@@ -42,7 +42,7 @@ type upstreamJSON struct {
 	OlderThanSource *upstream.SourceAhead `json:"older_than_source,omitempty"`
 	CreatedAt       string                `json:"created_at"`
 	CreatedBy       string                `json:"created_by"`
-	Credential      string                `json:"credential,omitempty"` // a configured credential's name (spec 0009 phase 3)
+	Credential      string                `json:"credential,omitempty"` // a configured credential's name (spec 0009 phase 3), or tenant:<name> (spec 0049)
 	Usage           string                `json:"usage"`                // forward | off (spec 0012 phase 1c)
 	// spec 0039: the remote answers kista's revocations; the switch applying them
 	RemoteKista bool `json:"remote_kista"`
@@ -593,9 +593,15 @@ func (h *Handler) usageForward(w http.ResponseWriter, r *http.Request, c caller,
 }
 
 // listCredentials answers GET /api/v1/credentials: the configured credentials' names, tenants and
-// prefixes, never their settings (server administrators).
+// prefixes, never their settings, and the tenants' own credentials that upstreams name (spec 0049)
+// (server administrators).
 func (h *Handler) listCredentials(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	out := []map[string]any{}
+	tenants, err := h.tenantCredentialsInUse(r)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
 	if h.o.Upstreams != nil {
 		// which credentials carry the tenants' usage upstream (spec 0012 phase 1c)
 		fws, err := h.o.Store.UsageForwarders(r.Context())
@@ -614,5 +620,5 @@ func (h *Handler) listCredentials(w http.ResponseWriter, r *http.Request, c call
 				"prefixes": nonNil(i.Prefixes), "allow_public": i.AllowPublic, "forwards_usage": usage})
 		}
 	}
-	reply(w, r, http.StatusOK, map[string]any{"credentials": out}, "", noStore)
+	reply(w, r, http.StatusOK, map[string]any{"credentials": out, "tenant_credentials": tenants}, "", noStore)
 }

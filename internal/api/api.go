@@ -25,6 +25,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/licenses"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
@@ -63,6 +64,7 @@ type Options struct {
 	Attachments      *attachment.Service // spec 0011; nil: no attachment routes
 	Feeds            *attachment.Feeds   // spec 0011 phase 1b; nil: no feed management routes
 	Licenses         *licenses.Service   // spec 0012; nil: no licence routes
+	Credentials      *credential.Service // spec 0049: a tenant's credentials; nil: no credential routes
 	Events           Recorder            // spec 0010: refusals and failures; nil: none recorded
 	AdminTokenMaxAge time.Duration       // default 1h
 	// EventSettle is how far behind now an ascending events read stops (spec 0040: events.settle);
@@ -727,6 +729,13 @@ func init() {
 		{"tenants/{t}/client-keys", map[string]rule{http.MethodGet: audited((*Handler).listClientKeys),
 			http.MethodPost: mb(serverAdmin, (*Handler).addClientKey)}},
 		{"tenants/{t}/client-keys/{id}/retire", map[string]rule{http.MethodPost: m(pathAdmin, (*Handler).retireClientKey)}},
+		// spec 0049: a tenant's credentials: written by its administrators, read by them and its auditors
+		{"tenants/{t}/credentials", map[string]rule{http.MethodGet: audited(credentialRoute((*Handler).listCredentialsOf)),
+			http.MethodPost: mb(pathAdmin, credentialRoute((*Handler).addCredential))}},
+		{"tenants/{t}/credentials/{name}", map[string]rule{http.MethodGet: audited(credentialRoute((*Handler).getCredential)),
+			http.MethodPut:    mb(pathAdmin, credentialRoute((*Handler).putCredential)),
+			http.MethodDelete: m(pathAdmin, credentialRoute((*Handler).removeCredential))}},
+		{"tenants/{t}/credentials/{name}/check", map[string]rule{http.MethodPost: m(pathAdmin, credentialRoute((*Handler).checkCredential))}},
 		{"tenants/{t}/feed", map[string]rule{http.MethodPost: {access: tenantPrincipal, body: true, handle: attachmentRoute((*Handler).feed)}}},
 		{"tenants/{t}/feed/documents/{id}", map[string]rule{http.MethodGet: {access: tenantPrincipal, handle: attachmentRoute((*Handler).feedDocument)}}},
 		{"tenants/{t}/feeds", map[string]rule{http.MethodGet: m(pathAdmin, feedRoute((*Handler).listFeeds)),

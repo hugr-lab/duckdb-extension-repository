@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -2065,6 +2066,26 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 					strings.Join(by, ","))
 			}
 		})
+		// spec 0049: the tenants' own credentials that upstreams name: which tenant talks to which
+		// source is its administrator's choice, and this is the operator's view of it
+		uses, err := a.svc.Upstreams.Store.TenantCredentialUses(ctx)
+		if err != nil {
+			return err
+		}
+		if len(uses) > 0 {
+			relay := a.svc.Licenses != nil && a.svc.Licenses.Enabled
+			fmt.Fprintln(a.out)
+			a.table("TENANT\tCREDENTIAL\tPREFIX\tTOKEN HOST\tUPSTREAM\tFORWARDS USAGE\tRELAYS LICENCES", func(w io.Writer) {
+				for _, u := range uses {
+					host := ""
+					if tu, err := url.Parse(u.TokenURL); err == nil {
+						host = tu.Host
+					}
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%v\t%v\n", u.Tenant, store.TenantCredentialRef(u.Credential), u.Prefix, host, u.Upstream,
+						u.ForwardsUsage, u.Relays && relay)
+				}
+			})
+		}
 	case sub == "sync" && len(pos) == 2:
 		if _, err := a.svc.Upstreams.Sync(ctx, a.actor, pos[0], pos[1], *dryRun); err != nil {
 			return err

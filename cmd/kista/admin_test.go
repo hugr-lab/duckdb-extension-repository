@@ -34,6 +34,42 @@ import (
 // publisherKeyLine is a publisher's public key (spec 0023's vectors).
 const publisherKeyLine = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIvmAKxjbOkVN7MhsYLLHONcPMZXvhAR+JPGbBHEmWgz ci ed25519"
 
+// tenantCredentialInUse writes a credential of the tenant and an upstream that names it, straight
+// in the store (spec 0049: the CLI writes no credential, and an upstream's add reads its source).
+func tenantCredentialInUse(t *testing.T, db, tenant, channel string) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.OpenSQLite(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	tn, err := st.GetTenant(ctx, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := st.GetChannel(ctx, tenant, channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks, err := st.ClientKeys(ctx, tn.ID)
+	if err != nil || len(ks) == 0 {
+		t.Fatalf("the tenant's client keys: %v %v", ks, err)
+	}
+	if err := st.InTx(ctx, "", func(tx *store.Tx) error {
+		c := store.TenantCredential{TenantID: tn.ID, Name: "enterest", TokenURL: "https://idp.example:8443/oauth2/token", ClientID: "client-1",
+			Prefix: "https://source.example/acme", KeyID: ks[0].ID}
+		if err := tx.InsertTenantCredential(ctx, &c, "os:1:t"); err != nil {
+			return err
+		}
+		u := store.Upstream{TenantID: tn.ID, Name: "private-mirror", Kind: store.UpstreamRepo, Prefix: "https://source.example/acme/prod", ChannelID: ch.ID,
+			Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: "tenant:enterest"}
+		return tx.InsertUpstream(ctx, &u)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // withdrawable lands a build of a name's version from a tenant's publisher in its catalogue, straight
 // in the store (a publication needs a server and a signed request).
 func withdrawable(t *testing.T, db, tenant, publisher, name, version string) {
@@ -497,6 +533,24 @@ func TestAdminCLI(t *testing.T) {
 	run(1, "upstream", "hold", "acme", "core", "100d") // more than a hold may be
 	run(1, "upstream", "fetch", "acme", "core", "lazy")
 	run(0, "upstream", "hold", "acme", "core", "0")
+	// the operator's list (spec 0049): the configured credentials, then the tenants' own credentials
+	// that upstreams name, each upstream with its usage forwarding and licence relay
+	if got := run(0, "upstream", "credentials"); !strings.Contains(got, "NAME") || strings.Contains(got, "TOKEN HOST") {
+		t.Fatalf("upstream credentials without a tenant credential in use: %q", got)
+	}
+	tenantCredentialInUse(t, filepath.Join(dir, "k.db"), "acme", "staging")
+	listed := run(0, "upstream", "credentials")
+	var line []string
+	for _, l := range strings.Split(listed, "\n") {
+		if f := strings.Fields(l); len(f) > 0 && f[0] == "acme" {
+			line = f
+		}
+	}
+	if !strings.Contains(listed, "TENANT") || !strings.Contains(listed, "TOKEN HOST") || !strings.Contains(listed, "RELAYS LICENCES") ||
+		strings.Join(line, " ") != "acme tenant:enterest https://source.example/acme idp.example:8443 private-mirror true true" ||
+		strings.Contains(listed, "client-1") || strings.Contains(listed, "/oauth2/token") {
+		t.Fatalf("upstream credentials: %q", listed)
+	}
 	// lazy mirrors (spec 0032)
 	run(0, "upstream", "fetch", "acme", "core", "lazy")
 	run(1, "upstream", "hold", "acme", "core", "1h") // a lazy mirror takes none

@@ -20,7 +20,8 @@ type clientKeyJSON struct {
 	// PublicKey is a PKIX PEM block with nothing before or after it: what the source of a private
 	// upstream registers for the client.
 	PublicKey string `json:"public_key"`
-	// Credentials are the tenant's credentials that name the key (none until a credential is a row).
+	// Credentials are the names of the tenant's credentials that name the key: it is not retired
+	// while there is one.
 	Credentials []string `json:"credentials"`
 	SignerRef   string   `json:"signer_ref,omitempty"` // server administrators only
 	Protection  string   `json:"protection,omitempty"` // server administrators only (spec 0026)
@@ -29,10 +30,10 @@ type clientKeyJSON struct {
 	ETag        string   `json:"etag"`
 }
 
-func (h *Handler) clientKeyOf(k store.ClientKey, c caller) clientKeyJSON {
+func (h *Handler) clientKeyOf(k store.ClientKey, c caller, credentials []string) clientKeyJSON {
 	o := clientKeyJSON{ID: k.ID, Fingerprint: k.Fingerprint, Retired: k.Retired(),
 		PublicKey:   string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: k.PublicKey})),
-		Credentials: []string{}, CreatedAt: timeOf(k.CreatedAt), RetiredAt: timeOf(k.RetiredAt), ETag: versionTag(k.Version)}
+		Credentials: nonNil(credentials), CreatedAt: timeOf(k.CreatedAt), RetiredAt: timeOf(k.RetiredAt), ETag: versionTag(k.Version)}
 	if c.admin {
 		o.SignerRef = k.SignerRef
 		o.Protection = keys.Protection(h.o.Keys.Signers, k.SignerRef)
@@ -56,9 +57,16 @@ func (h *Handler) listClientKeys(w http.ResponseWriter, r *http.Request, c calle
 		return k.CreatedAt.UTC().Format("20060102T150405.000000000") + "|" + k.ID
 	}
 	ks, next := paged(ks, key, limit, after)
+	named := map[string][]string{}
+	if len(ks) > 0 {
+		if named, err = h.o.Store.CredentialsNaming(r.Context(), ks[0].TenantID); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
 	out := []clientKeyJSON{}
 	for _, k := range ks {
-		out = append(out, h.clientKeyOf(k, c))
+		out = append(out, h.clientKeyOf(k, c, named[k.ID]))
 	}
 	reply(w, r, http.StatusOK, list("client_keys", out, next), "", noStore)
 }
@@ -86,7 +94,7 @@ func (h *Handler) addClientKey(w http.ResponseWriter, r *http.Request, c caller,
 		return
 	}
 	// no Location: a key has no route of its own, the list carries it
-	reply(w, r, http.StatusCreated, h.clientKeyOf(k, c), versionTag(k.Version), noStore)
+	reply(w, r, http.StatusCreated, h.clientKeyOf(k, c, nil), versionTag(k.Version), noStore) // a new key: no credential names it
 }
 
 // retireClientKey retires a live client key (If-Match: the key's etag from the list).
@@ -101,5 +109,5 @@ func (h *Handler) retireClientKey(w http.ResponseWriter, r *http.Request, c call
 		h.channelErr(w, err, false)
 		return
 	}
-	reply(w, r, http.StatusOK, h.clientKeyOf(k, c), versionTag(k.Version), noStore)
+	reply(w, r, http.StatusOK, h.clientKeyOf(k, c, nil), versionTag(k.Version), noStore) // retired: none named it
 }
