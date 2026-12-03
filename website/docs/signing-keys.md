@@ -995,7 +995,7 @@ build yet.)
   source is the operator's.
 - **At every use** kista opens the key for its purpose and checks that the source's public key is
   the registered one. A key that is retired, gone from its source or changed there signs nothing:
-  the credential's check answers `key`, and no token is asked for.
+  the credential's check answers `key` with its `key_state`, and no token is asked for.
 - **How many.** A tenant holds at most `limits.ceilings.signing_keys` live client keys (16 by
   default), counted apart from its channels' keys and its attestation keys.
 

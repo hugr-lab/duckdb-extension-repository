@@ -215,6 +215,12 @@ so the operator declares it:
 - **Migration `0059_upstream_credential_width`** widens `upstreams.credential` from 32 to 64
   characters (PostgreSQL and SQL Server; SQLite's text has no length) for `tenant:<name>`. It is
   additive and keeps `min_reader`.
+- **PostgreSQL, replicas running through the migration.** Widening `upstreams.credential` changes
+  the column's type, and a connection that prepared a read of `upstreams` before it answers its next
+  such read with `cached plan must not change result type`: one failed request per connection,
+  after which the statement is prepared again (seen once per connection in a test against
+  PostgreSQL 17). It can only meet replicas that keep running while 0059 is applied, and `0057` and
+  `0058` already require every older replica to be stopped first.
 - **What changes.**
   - A [tenant's credentials](../upstreams.md#a-tenants-credentials): six routes under
     `tenants/{t}/credentials` (with `POST …/{name}/check`), written by the tenant's administrators
@@ -226,9 +232,11 @@ so the operator declares it:
     ceiling, `limits.ceilings.credentials` (20).
   - A client key's answer lists the credentials that name it, and its retire is `409` while one
     does.
-  - `GET /api/v1/credentials` gains `tenant_credentials`, and `kista admin upstream credentials` a
-    second table: the tenants' credentials that upstreams name, with each upstream's usage
-    forwarding and licence relay.
+  - A new route for server administrators, `GET /api/v1/tenant-credentials` (in pages, `?tenant=`),
+    and a second table of `kista admin upstream credentials`: every tenant's credentials, with the
+    upstreams that name each and their usage forwarding and licence relay.
+  - A tenant at `limits.ceilings.signing_keys` live client keys is answered `400`, as every other
+    ceiling is (it was `409`).
   - A tenant's administrator alone now starts a licence relay from, and usage forwarding to, any
     host egress allows, by adding a credential and an upstream. Where that is not wanted, enforce
     [`egress.hosts`](../upstreams.md#the-host-list).

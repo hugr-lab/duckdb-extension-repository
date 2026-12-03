@@ -590,7 +590,8 @@ its API, CLI and console, was 2,031 insertions; spec 0041 was 4,545.
 
 **As implemented, PR 2** (credentials):
 
-- **Three migrations in all.** `0058_tenant_credentials` creates the table and raises `min_reader`
+- **Three migrations in all** (`0057`, `0058`, `0059`), where "Data model" says two: PR 1 split the
+  tables in two, and the column is the third. `0058_tenant_credentials` creates the table and raises `min_reader`
   to 58. Its reason: a client key that a credential names is not retired, and the retire reads this
   table under the lock; a replica at level 57 (PR 1's) retires without that read. No release is cut
   at level 57, so the raise locks out no released binary. `0059_upstream_credential_width` widens
@@ -609,15 +610,35 @@ its API, CLI and console, was 2,031 insertions; spec 0041 was 4,545.
 - **A `PUT`** states every member; its body may state the name, which must be the path's, and must
   state the row's `prefix`. One that changes nothing writes nothing: no version, no event, no new
   token request.
-- **The ceiling's refusal** is `400`, as an upstream's ceiling is. **A failed read of the database**
-  is the API's `503`, its answer for every internal failure, never `400`.
-- **Check now** asks the endpoint even when a token is cached, unless that token is younger than 30
-  seconds: with the failure's 30 seconds, no caller makes the endpoint answer more often. A check
-  that fails does not drop a cached token that is still valid. Its answer has two members beside
-  the spec's: `key` (`retired`, `missing`, `changed`) for the outcome `key`, and `host` for
-  `egress-host`. `clock_skew_seconds` is positive when this server's clock is ahead.
-- **The back-off that survives a rewrite is the failure's.** A credential rewritten while its
-  endpoint answers tokens asks for one token per new version: the new members must be used.
+- **The ceiling's refusal** is `400`, as every other ceiling's is. PR 1's ceiling on a tenant's live
+  client keys answered `409`: it answers `400` from this pull request. **A failed read of the
+  database** is the API's `503`, its answer for every internal failure, never `400`. In a run it is
+  a failed cell, as any store error in a cell is, and the run goes on; in the names and revocations
+  passes a problem of the run; in the relay its result; usage forwarding returns it and records no
+  day. Wherever a tenant reads it, its text is fixed (`credential: the credential could not be
+  read`): the driver's words are in the server's log only. A failed read of the client key's row is
+  the same, never "no token".
+- **The request budget is the name's.** The single flight, a failure's 30 seconds and the 30 seconds
+  between two checks belong to the tenant and the credential's name as well as to the row: a
+  credential removed and added again does not start its back-off anew, and no sequence of writes
+  buys a request that one row left alone would not make. A replica remembers at most
+  `limits.ceilings.credentials` names per tenant, each until 30 seconds after its last request; a
+  name beyond them is not asked for until one is free (the answer: `no-token` without `checked_at`,
+  with `retry_after_seconds`). A token request runs detached from its caller, under the egress
+  client's own timeout: a caller that goes away stops waiting, and the outcome is recorded all the
+  same. A holder (a run) keeps no source of its own: each use takes the row's one source, so there
+  are never two requests at once for one row.
+- **What still costs a request per write**: in use (not at a check), a new version of a row whose
+  endpoint answers tokens asks for one token with the new members. A failure is never cleared by a
+  new version.
+- **Check now** asks the endpoint unless it was asked for the name within 30 seconds (or a failure's
+  30 seconds run); then it answers that request's outcome from memory, whatever was written since.
+  A check that fails does not drop a cached token that is still valid. The answer's members beside
+  `outcome`, `status` and `error`: `checked_at` (when the endpoint was asked; absent only when it
+  never was), `retry_after_seconds` (present when no request was made for this check),
+  `clock_skew_seconds` (only with the outcome `clock`, where the spec's example shows it beside
+  `client`; positive when this server's clock is ahead), `key_state` (`retired`, `missing`,
+  `changed`; only with `key`) and `host` (only with `egress-host`).
 - **The token** must be printable ASCII without a space, or it is no token; an answer over the
   egress client's limit is `no-token` too.
 - **The words in use**: `upstream.auth: the client is refused (<outcome>)`,
@@ -626,17 +647,48 @@ its API, CLI and console, was 2,031 insertions; spec 0041 was 4,545.
   `credential`. Usage forwarding with a failed read of the credential returns the error: no day is
   sent, and none is recorded as failed for it.
 - **Egress at the write** checks the two hosts against `egress.hosts` and the grammar; the port,
-  the deployment's own host and the addresses are the dial's, at the use.
-- **The operator's list** is a second member of `GET /api/v1/credentials`, `tenant_credentials`,
-  and a second table of `kista admin upstream credentials`; an upstream relays licences there only
-  when the server relays at all.
+  the deployment's own host and the addresses are the dial's, at the use. A `%` in the authority of
+  `token_url` or `prefix` is refused at the write: the parser would decode it into the host.
+  `http` in the dev profile is to a loopback address or `localhost`.
+- **The operator's list** is a route of its own, `GET /api/v1/tenant-credentials`, for server
+  administrators: in pages bounded in the database, with `?tenant=`; every credential of the live
+  tenants, also one no upstream names, each with the upstreams that name it and whether an
+  upstream, usage forwarding or the licence relay uses it (a paused upstream forwards and relays
+  nothing; an upstream relays only when the server relays at all). `GET /api/v1/credentials` is
+  unchanged. `kista admin upstream credentials` prints it as a second table.
+- **Logs**: a tenant credential's failure is one warning a run and one a usage pass, naming the
+  tenant; the token source's own lines name the tenant too.
+- **The key service** opens a client key's signer only for `SignAssertion`: the open is not
+  exported.
 - **Pages**: `upstreams.md` (the server's and a tenant's credentials, the settings, check now, the
   failures), `configuration.md`, `api.md`, `signing-keys.md`, `administration/key-rotation.md`
   (each credential moved to the new key), `administration/commands.md`, `access.md`,
   `security.md`, `observability.md`, `administration/upgrading.md`, and the two install pages
   (the setting for an own kista). They say that credentials are written over the API and that the
-  console's card is not in this build: PR 3 removes that, writes the journey through the console
-  and `console.md`. `state.md` has nothing to add.
+  console's card is not in this build. `upstreams.md` names which identity providers fit by the
+  rule (`private_key_jwt` with `aud` equal to the token endpoint, the key found by a `kid` the
+  client chooses or by trying the registered keys).
+
+**For PR 3**:
+
+- The console's **Credentials card** and the **one-submit upstream form**: three calls (the
+  credential, the upstream, the check), showing the check's `checked_at` and
+  `retry_after_seconds` ("checked N seconds ago; asked again in M").
+- **"The last check" on the card**: a check is no event and no read-back member carries it, so the
+  card can show the check of this session only. If it is to show a stored one, that is a member of
+  the credential's answer, to decide before the API freezes.
+- **A text per outcome on an upstream's last run** (the run's reason and the cells' details carry
+  the outcome in brackets).
+- The **server console's Credentials screen** reading `GET /api/v1/tenant-credentials` beside the
+  configured credentials.
+- The paste block's `token_url` and `client_id`.
+- The end-to-end case with a bench token endpoint.
+- `console.md`, the journey through the console, and the removal of the "console's card is not in
+  this build" sentences (`upstreams.md`, `signing-keys.md`).
+- What PR 1 deferred to PR 3: folding the Client keys card into Credentials, `console.md` and
+  `upgrading.md` with it.
+- `state.md`, which the spec's Pages list names: it lists no credential's state today (nor a
+  configured credential's token cache); decide whether the per-replica token sources belong there.
 
 **Deploy recipes.** `deploy/aws-ecs/main.tf:373-379` allows `kms:Sign` only on keys tagged
 `channel-signing` or `attestation-signing`: `client-assertion` becomes the third value. The

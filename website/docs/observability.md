@@ -557,7 +557,7 @@ Metrics never carry a principal or a client address.
   `tenant` and the record (`upstream`, `issuer`, `feed`). A token of an issuer whose host is off the
   list fails with the reason `issuer host not allowed` in the token-failure line.
 - A token request of a [tenant's credential](upstreams.md#a-tenants-credentials) that brings no
-  token is logged at WARN, `a tenant's credential brought no token`, with the tenant, the upstream,
+  token is logged at WARN, once a run and once a usage pass, `a tenant's credential brought no token`, with the tenant, the upstream,
   the credential, the `outcome`, the endpoint's `status` and its OAuth error `code`: it is the
   tenant administrator's matter, so never an error. The same refusal of a configured credential is
   the operator's and stays an ERROR, `the identity provider refuses kista's own client`. Nothing

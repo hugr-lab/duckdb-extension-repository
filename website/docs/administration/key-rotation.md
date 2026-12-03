@@ -210,7 +210,7 @@ not retired while one names it.
 ka client-key add acme prod:client-acme-2/7a1c...          # the new key
 ka client-key list acme                                     # both live
 # each credential moved to the new key: PUT states every member, with the new key_id
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'If-Match: "v1"' \
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -H 'If-Match: "v1"' \
   https://kista.example.com/api/v1/tenants/acme/credentials/enterest -d '{
   "token_url": "https://enterest.example/oauth2/token", "client_id": "sa-0b6f...",
   "prefix": "https://enterest.example/acme", "key_id": "<the new key's id>"}'

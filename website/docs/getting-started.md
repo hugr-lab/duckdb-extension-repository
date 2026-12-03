@@ -181,7 +181,10 @@ tenant's administrator writes one over the API, with no edit of this file and no
 
 On an own kista, where the mirror may re-publish what its source serves privately, set
 `upstreams.tenant_credentials_public: true` in the server's file at install: without it, what a
-tenant's credential brings stays private.
+tenant's credential brings stays private. The setting holds for **every tenant of this server**: with
+it, any tenant's administrator may make public what that tenant's credentials fetched from a private
+source, served to anyone from this server's address. A server that hosts tenants of several
+organisations leaves it off (see [Security](security.md#a-tenants-credentials)).
 
 ## Put an extension into the channel
 

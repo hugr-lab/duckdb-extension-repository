@@ -334,17 +334,21 @@ upstream: an address kista posts a token request to, and a prefix the token is s
   it is posted to and nothing else, so an endpoint that receives one cannot use it at another. The
   claims are built and signed inside the key service: no route has a client key sign bytes of the
   caller's choosing.
-- **The request** is the one named above, bounded as an issuer's or an upstream's URL is: one form
+- **The request** is bounded as an issuer's or an upstream's URL is: one form
   `POST` to a path on a host the tenants' egress reaches, with three values the administrator chose
   (`client_id`, `scope`, `audience`) and an assertion valid a minute for that endpoint only. The
   URL takes no query and no fragment. Not the configured credentials' client: a tenant credential
   has no `allow` of its own.
 - **The answer is untrusted**: its token's size and life are bounded by settings, its error code
-  by a grammar, and a failure's 30 seconds cannot be reset by rewriting the credential.
+  by a grammar. **The request budget is the name's**: a failure's 30 seconds, and the 30 seconds
+  between two checks, cannot be reset by rewriting the credential, by removing and adding it, or by
+  abandoning a request; the names a replica remembers for a tenant are bounded by its ceiling of
+  credentials. A host in either URL takes no percent-encoding, so nothing decoded reaches a record,
+  a list or a log.
 - **Where the token goes**: only to an upstream of the same tenant whose prefix is under the
   credential's one prefix, on a host egress allows, never on a redirect.
 - **Who decides.** A tenant's administrator alone starts a licence relay from, and usage forwarding
-  to, any host egress allows. The operator keeps the view of it (`GET /api/v1/credentials`) and the
+  to, any host egress allows. The operator keeps the view of it (`GET /api/v1/tenant-credentials`) and the
   [host list](#the-host-list).
 - **Public.** With `upstreams.tenant_credentials_public` off, content fetched with a tenant's
   credential is not served to anonymous callers. That guards against an accident and is not a

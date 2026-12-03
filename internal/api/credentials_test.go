@@ -442,3 +442,61 @@ func TestCredentialRoutes(t *testing.T) {
 		t.Errorf("egress-host refusals audited: %d, want 3: %+v", hosts, refused)
 	}
 }
+
+// The requests the docs give for the API journey (upstreams.md, "A tenant's credentials", and
+// key-rotation.md, "Client keys"), sent as written: the key's public key, the credential, the
+// check, and the move to a new key. A write without Content-Type: application/json, which is what
+// curl -d alone sends, is 415.
+func TestCredentialJourneyAsDocumented(t *testing.T) {
+	idp := &checkIDP{status: 200, body: `{"access_token":"tok","expires_in":600}`}
+	m := newMgmt(t, func(o *api.Options) {
+		tc := &credential.Tenants{Store: o.Store, Post: idp, Keys: o.Keys}
+		o.Credentials = &credential.Service{Store: o.Store, Authz: o.Authz, Tenants: tc}
+	})
+	const T = "/api/v1/tenants/acme"
+	tom, root := m.toks["tenant admin"], m.toks["server admin"]
+	call := func(want int, method, path, tok, body string, hdr ...string) resp {
+		t.Helper()
+		r := m.call(t, method, path, tok, body, hdr...)
+		if r.status != want {
+			t.Fatalf("%s %s: %d, want %d: %s", method, path, r.status, want, r.body)
+		}
+		return r
+	}
+	for _, f := range []string{"client.pem", "client2.pem"} {
+		if err := signer.GenerateKeyFile(filepath.Join(m.dir, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call(201, "POST", T+"/client-keys", root, `{"signer_ref":"file:client.pem"}`)
+	// curl … $T/client-keys | jq -r '.client_keys[0].public_key'
+	ks := call(200, "GET", T+"/client-keys", tom, "").json(t)["client_keys"].([]any)
+	if pk, _ := ks[0].(map[string]any)["public_key"].(string); !strings.HasPrefix(pk, "-----BEGIN PUBLIC KEY-----\n") {
+		t.Fatalf("the public key: %q", pk)
+	}
+	add := `{
+  "name": "enterest",
+  "token_url": "https://enterest.example/oauth2/token",
+  "client_id": "sa-0b6f...",
+  "prefix": "https://enterest.example/acme"
+}`
+	call(415, "POST", T+"/credentials", tom, add, "Content-Type", "application/x-www-form-urlencoded")
+	c := call(201, "POST", T+"/credentials", tom, add)
+	if c.header.Get("ETag") != `"v1"` {
+		t.Fatalf("the credential's ETag: %s", c.header.Get("ETag"))
+	}
+	if res := call(200, "POST", T+"/credentials/enterest/check", tom, "").json(t); res["outcome"] != "ok" || res["checked_at"] == nil {
+		t.Fatalf("the check: %v", res)
+	}
+	// the rotation: a second key, the credential moved to it with If-Match: "v1", the old key retired
+	k2 := call(201, "POST", T+"/client-keys", root, `{"signer_ref":"file:client2.pem"}`).json(t)
+	move := `{
+  "token_url": "https://enterest.example/oauth2/token", "client_id": "sa-0b6f...",
+  "prefix": "https://enterest.example/acme", "key_id": "` + k2["id"].(string) + `"}`
+	call(415, "PUT", T+"/credentials/enterest", tom, move, "If-Match", `"v1"`, "Content-Type", "application/x-www-form-urlencoded")
+	if moved := call(200, "PUT", T+"/credentials/enterest", tom, move, "If-Match", `"v1"`).json(t); moved["key_id"] != k2["id"] {
+		t.Fatalf("moved: %v", moved)
+	}
+	old := ks[0].(map[string]any)["id"].(string)
+	call(200, "POST", T+"/client-keys/"+old+"/retire", tom, "", "If-Match", "*")
+}
