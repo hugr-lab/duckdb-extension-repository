@@ -83,7 +83,7 @@ func parseRoute(r *http.Request) route {
 	if !ok {
 		return route{}
 	}
-	return matchRest(tenant, channel, rest)
+	return matchRest(routeTable, tenant, channel, rest)
 }
 
 // routeRule is one route under a channel's prefix: the shape of the rest of the path, and what it
@@ -95,13 +95,22 @@ type routeRule struct {
 	pat []string
 	// take fills the route from the rest and reports whether its segments are valid; nil for a rule
 	// of literals alone.
-	take func(rt *route, s []string) bool
+	take func(rt route, s []string) (route, bool)
 }
 
 // routeTable is every route under a channel's prefix, <prefix>/<rest>: a route is added here once,
-// for every form of the prefix. The first rule whose shape and take both accept the rest is the
-// route. The literal first segments, "-" and ".well-known", are no DuckDB version and no extension
-// name, so a rule of captured segments never answers under them (spec 0012; a test holds it).
+// for every form of the prefix.
+//
+// A rule answers when the rest has its shape and its take accepts the segments; a rule whose shape
+// fits and whose take refuses is passed over and the next one is tried. Today no rest is accepted by
+// two rules, so the order of the rows decides nothing (a test holds both). The literal first
+// segments, "-" and ".well-known", are no DuckDB version and no extension name, so a rule of
+// captured segments never answers under them (spec 0012). The order would start to matter with two
+// rules of one shape whose takes both accept some rest: spec 0050's <name>.info.json beside a build
+// has the flat and the versioned shapes and stays apart from them only by its suffix.
+//
+// The rest never holds "%", "\", an empty or a dot segment: parseRoute refuses those before the
+// table. Every grammar below refuses them too, so those guards protect a later row with a looser one.
 var routeTable = []routeRule{
 	{kind: routeWellKnown, pat: []string{".well-known", wellKnownFn}},
 	{kind: routeLicenses, pat: []string{"-", "licenses"}},
@@ -113,26 +122,29 @@ var routeTable = []routeRule{
 	{kind: routeNames, pat: []string{"-", "names"}},
 	{kind: routeNames, pat: []string{"-", "names", ""}, take: takeCursor},
 	// <duckdb version>/<platform>/<name>.duckdb_extension[.gz]
-	{kind: routeFlat, pat: []string{"", "", ""}, take: func(rt *route, s []string) bool {
+	{kind: routeFlat, pat: []string{"", "", ""}, take: func(rt route, s []string) (route, bool) {
 		rt.duckdbVersion, rt.platform = s[0], s[1]
-		return rt.file(s[2]) && rt.validBuild()
+		return rt, rt.file(s[2]) && rt.validBuild()
 	}},
 	// <name>/<extension version>/<duckdb version>/<platform>/<name>.duckdb_extension[.gz]
-	{kind: routeVersioned, pat: []string{"", "", "", "", ""}, take: func(rt *route, s []string) bool {
+	{kind: routeVersioned, pat: []string{"", "", "", "", ""}, take: func(rt route, s []string) (route, bool) {
 		rt.extVersion, rt.duckdbVersion, rt.platform = s[1], s[2], s[3]
-		return rt.file(s[4]) && rt.name == s[0] && release.ValidExtVersion(rt.extVersion) == nil && rt.validBuild()
+		return rt, rt.file(s[4]) && rt.name == s[0] && release.ValidExtVersion(rt.extVersion) == nil && rt.validBuild()
 	}},
 }
 
-// matchRest finds the route of the rest of a path under a channel's prefix.
-func matchRest(tenant, channel string, rest []string) route {
-	for i := range routeTable {
-		ru := &routeTable[i]
+// matchRest finds the route of the rest of a path under a channel's prefix in a table of rules.
+func matchRest(table []routeRule, tenant, channel string, rest []string) route {
+	for i := range table {
+		ru := &table[i]
 		if !ru.shape(rest) {
 			continue
 		}
 		rt := route{kind: ru.kind, tenant: tenant, channel: channel}
-		if ru.take == nil || ru.take(&rt, rest) {
+		if ru.take == nil {
+			return rt
+		}
+		if rt, ok := ru.take(rt, rest); ok {
 			return rt
 		}
 	}
@@ -153,15 +165,15 @@ func (ru *routeRule) shape(rest []string) bool {
 }
 
 // takeName reads the last segment as an extension's name.
-func takeName(rt *route, s []string) bool {
+func takeName(rt route, s []string) (route, bool) {
 	rt.name = s[len(s)-1]
-	return release.ValidName(rt.name) == nil
+	return rt, release.ValidName(rt.name) == nil
 }
 
 // takeCursor reads the last segment as a page cursor.
-func takeCursor(rt *route, s []string) bool {
+func takeCursor(rt route, s []string) (route, bool) {
 	rt.cursor = s[len(s)-1]
-	return cursorRe.MatchString(rt.cursor)
+	return rt, cursorRe.MatchString(rt.cursor)
 }
 
 // validBuild checks the segments both layouts of a build's file share.

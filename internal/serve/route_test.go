@@ -5,7 +5,9 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -317,6 +319,15 @@ var routeSegments = []string{
 	long64, long64[:63], long64 + "a", long512, long512 + "a", long64 + ".duckdb_extension", long64 + "a.duckdb_extension",
 }
 
+// restSegments are the segments the exhaustive rests under a prefix are made of: the literals of the
+// table, and values each captured segment takes and refuses.
+var restSegments = []string{
+	"-", ".well-known", wellKnownFn, "licenses", "usage", "revocations", "names", "index", "main", "prod",
+	"v2.0.0", "0123456789", "012345678", "latest", "linux_amd64", "wasm_mvp", "Linux", "acl", "http", "ACL", "a-b", "1.4.2",
+	"acl.duckdb_extension", "acl.duckdb_extension.gz", "http.duckdb_extension", ".duckdb_extension", "acl.duckdb_extension.gz.gz", "acl.info.json",
+	"abc_-123", "a=", "a.b", "...", "~", long64, long64 + "a", long512, long512 + "a", long64 + ".duckdb_extension",
+}
+
 // routeBases are valid paths of every route: mutated one segment at a time below.
 var routeBases = []string{
 	"/healthz", "/readyz",
@@ -327,11 +338,14 @@ var routeBases = []string{
 	"/main/prod/acl/1.4.2/v2.0.0/linux_amd64/acl.duckdb_extension", "/main/prod/acl/-/v2.0.0/linux_amd64/acl.duckdb_extension.gz",
 }
 
-// routeCorpus is a large set of request targets around the grammar: every path of up to three
-// segments, every valid path with each segment replaced, dropped and doubled and a segment inserted
-// at each place, each of those with the endings a client or an attacker adds, and seeded random paths
-// of up to nine segments.
-func routeCorpus() []string {
+// routeCorpus is a large set of request targets around the grammar: every path of one and two
+// segments at the root (the prefix step); every rest of two and three segments of restSegments under
+// a valid prefix (the table: each row of those lengths exhaustively); every valid path with each
+// segment replaced or dropped and a segment inserted at each place and appended, with the endings a
+// client or an attacker adds (all of them on the valid and the shortened paths, one in turn on the
+// others); and seeded random paths of up to nine segments. The fuzz target takes the search further;
+// this set is sized to cost a few seconds under the race detector, which every CI job runs with.
+var routeCorpus = sync.OnceValue(func() []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(target string) {
@@ -348,15 +362,26 @@ func routeCorpus() []string {
 		add("/" + a)
 		for _, b := range routeSegments {
 			add("/" + a + "/" + b)
-			for _, c := range routeSegments {
-				add("/" + a + "/" + b + "/" + c)
+		}
+	}
+	for _, a := range restSegments {
+		for _, b := range restSegments {
+			add("/main/prod/" + a + "/" + b)
+			for _, c := range restSegments {
+				add("/main/prod/" + a + "/" + b + "/" + c)
 			}
 		}
 	}
 	endings := []string{"/", "//", "/.", "/..", "?", "?a=b", "#", "#f", "%20", "%2F", "\\", ".gz", ";a", "/-", "/-/licenses"}
-	mutant := func(segs []string) {
+	n := 0
+	mutant := func(segs []string, every bool) {
 		p := "/" + strings.Join(segs, "/")
 		add(p)
+		if !every { // one ending, each in its turn
+			n++
+			add(p + endings[n%len(endings)])
+			return
+		}
 		add("/" + p)
 		add(p[1:])
 		for _, e := range endings {
@@ -365,25 +390,25 @@ func routeCorpus() []string {
 	}
 	for _, base := range routeBases {
 		segs := strings.Split(base[1:], "/")
-		mutant(segs)
+		mutant(segs, true)
 		for i := range segs {
-			mutant(append(append([]string{}, segs[:i]...), segs[i+1:]...))
+			mutant(append(append([]string{}, segs[:i]...), segs[i+1:]...), true)
 			for _, s := range routeSegments {
 				repl := append([]string{}, segs...)
 				repl[i] = s
-				mutant(repl)
-				mutant(append(append(append([]string{}, segs[:i]...), s), segs[i:]...))
+				mutant(repl, false)
+				mutant(append(append(append([]string{}, segs[:i]...), s), segs[i:]...), false)
 			}
 		}
 		for _, s := range routeSegments {
-			mutant(append(append([]string{}, segs...), s))
+			mutant(append(append([]string{}, segs...), s), false)
 		}
 	}
 	// random paths: half of the segments from a small set that often makes a route
 	likely := []string{"main", "prod", "-", ".well-known", wellKnownFn, "licenses", "usage", "revocations", "names", "v2.0.0", "linux_amd64",
 		"acl", "1.4.2", "acl.duckdb_extension", "acl.duckdb_extension.gz", "abc_-123"}
 	rng := rand.New(rand.NewPCG(51, 0))
-	for range 300000 {
+	for range 30000 {
 		var b strings.Builder
 		for n := 1 + rng.IntN(9); n > 0; n-- {
 			b.WriteByte('/')
@@ -396,7 +421,7 @@ func routeCorpus() []string {
 		add(b.String())
 	}
 	return out
-}
+})
 
 // TestRouteSameAsBefore holds spec 0051's PR 0 to "no behaviour change": over the corpus the parser
 // answers what the old one did, field by field. The corpus must reach every kind of route, both file
@@ -424,7 +449,7 @@ func TestRouteSameAsBefore(t *testing.T) {
 			t.Errorf("the corpus reaches route %s %d times", k, kinds[k])
 		}
 	}
-	if gz == 0 || cursors == 0 || kinds[routeNone] < 100000 || carried < 400000 {
+	if gz == 0 || cursors == 0 || kinds[routeNone] < 50000 || carried < 80000 {
 		t.Errorf("the corpus: %d targets, %d carried, %d refused, %d gz, %d cursors", len(corpus), carried, kinds[routeNone], gz, cursors)
 	}
 	t.Logf("%d targets, %d carried by a request; by kind: %v", len(corpus), carried, kinds)
@@ -464,6 +489,74 @@ func TestRouteTable(t *testing.T) {
 	}
 	if kinds[routeNone] || kinds[routeHealthz] || kinds[routeReadyz] {
 		t.Error("a top-level route is in the table of routes under a prefix")
+	}
+}
+
+// TestRouteOneRule holds what makes the order of the table's rows free: over the corpus no rest is
+// accepted by two rules. A row added later that another shadows, or that shadows another, fails here.
+func TestRouteOneRule(t *testing.T) {
+	rests, accepted := 0, 0
+	for _, target := range routeCorpus() {
+		if strings.ContainsAny(target, "?#%\\ \t\r\n") || !strings.HasPrefix(target, "/main/prod/") {
+			continue
+		}
+		rest := strings.Split(strings.TrimPrefix(target, "/main/prod/"), "/")
+		if slices.ContainsFunc(rest, func(s string) bool { return s == "" || s == "." || s == ".." }) {
+			continue
+		}
+		rests++
+		var by []string
+		for i := range routeTable {
+			if rt := matchRest(routeTable[i:i+1], "main", "prod", rest); rt.kind != routeNone {
+				by = append(by, strings.Join(routeTable[i].pat, "/"))
+			}
+		}
+		if len(by) > 1 {
+			t.Fatalf("%q is accepted by %d rules: %q", target, len(by), by)
+		}
+		accepted += len(by)
+	}
+	if rests < 50000 || accepted < 300 {
+		t.Errorf("%d rests, %d accepted", rests, accepted)
+	}
+}
+
+// TestRouteFallThrough holds the one property of matching the next rows depend on (spec 0050's
+// <name>.info.json has the shapes of the flat and the versioned rows): a rule whose shape fits and
+// whose take refuses does not end the search, in either order of the two rules.
+func TestRouteFallThrough(t *testing.T) {
+	suffix := func(kind routeKind, suffix string) routeRule {
+		return routeRule{kind: kind, pat: []string{"", "", ""}, take: func(rt route, s []string) (route, bool) {
+			rt.name = strings.TrimSuffix(s[2], suffix)
+			return rt, rt.name != s[2]
+		}}
+	}
+	// two test kinds, named by existing ones: a build's file and a file beside it
+	build, info := suffix(routeFlat, ".duckdb_extension"), suffix(routeLicense, ".info.json")
+	rest := func(file string) []string { return []string{"v2.0.0", "linux_amd64", file} }
+	for _, table := range [][]routeRule{{build, info}, {info, build}} {
+		for file, want := range map[string]route{
+			"acl.duckdb_extension": {kind: routeFlat, tenant: "main", channel: "prod", name: "acl"},
+			"acl.info.json":        {kind: routeLicense, tenant: "main", channel: "prod", name: "acl"},
+			"acl.txt":              {},
+		} {
+			if got := matchRest(table, "main", "prod", rest(file)); got != want {
+				t.Errorf("%s in a table that starts with %s: %+v, want %+v", file, table[0].kind, got, want)
+			}
+		}
+	}
+	// a refusing rule leaves nothing of what it read in the next rule's route
+	leaky := routeRule{kind: routeUsage, pat: []string{"", "", ""}, take: func(rt route, s []string) (route, bool) {
+		rt.cursor, rt.gz = s[0], true
+		return rt, false
+	}}
+	if got, want := matchRest([]routeRule{leaky, build}, "main", "prod", rest("acl.duckdb_extension")),
+		(route{kind: routeFlat, tenant: "main", channel: "prod", name: "acl"}); got != want {
+		t.Errorf("after a rule that refuses: %+v, want %+v", got, want)
+	}
+	// and the real table: a rest of the flat shape that is no build falls through every row to none
+	if got := matchRest(routeTable, "main", "prod", rest("acl.info.json")); got != (route{}) {
+		t.Errorf("acl.info.json beside a build is no route yet: %+v", got)
 	}
 }
 

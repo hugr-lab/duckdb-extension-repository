@@ -2,6 +2,7 @@ package layout
 
 import (
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -15,13 +16,18 @@ func TestPrefix(t *testing.T) {
 		{"https://kista.example", "https://kista.example"},
 		{"https://kista.example/", "https://kista.example"},
 		{"https://Kista.Example/", "https://kista.example"},
+		{"HTTPS://kista.example", "https://kista.example"},
 		{"https://kista.example:443", "https://kista.example"},
 		{"https://KISTA.example:443/", "https://kista.example"},
 		{"https://kista.example:8443", "https://kista.example:8443"},
 		{"https://kista.example:4430", "https://kista.example:4430"},
+		{"https://kista.example:0443", "https://kista.example:0443"},
 		{"https://[::1]:443", "https://[::1]"},
 		{"https://[2001:DB8::1]:8443", "https://[2001:db8::1]:8443"},
+		{"https://[::ffff:10.0.0.1]", "https://[::ffff:10.0.0.1]"},
 		{"https://10.0.0.1", "https://10.0.0.1"},
+		{"https://xn--e1afmkfd.example", "https://xn--e1afmkfd.example"},
+		{"https://my_kista.example.", "https://my_kista.example."},
 		{"http://localhost:8080", "http://localhost:8080"}, // profile dev
 		{"http://127.0.0.1:80", "http://127.0.0.1"},
 		{"http://localhost:443", "http://localhost:443"},
@@ -42,23 +48,42 @@ func TestPrefix(t *testing.T) {
 		{"https://user@kista.example", ""},
 		{"https://kista.example:port", ""},
 		{"https://kista example", ""},
+		// a host that would not be printed back as a URL, or as it is compared
+		{"https://:443", ""},
+		{"https://:8443", ""},
+		{"https://kista.example:", ""},
+		{"https://[::1]:", ""},
+		{"https://[fe80::1%25eth0]", ""},
+		{"https://[fe80::1%25eth0]:8443", ""},
+		{"https://[]", ""},
+		{"https://é.example", ""},
+		{"https://%C3%A9.example", ""},
+		{"https://Kista.example", ""}, // KELVIN SIGN lower-cases to k
+		{"https://kista%2eexample", ""},
+		{"https://kista.example%41", ""},
+		{"https://kista!.example", ""},
+		{"https://kista.example;x", ""},
+		{"https://a,b", ""},
+		{"https://<kista>", ""},
 	} {
 		s := New(c.publicURL)
 		if s.Base() != c.base {
 			t.Errorf("New(%q).Base() = %q, want %q", c.publicURL, s.Base(), c.base)
 		}
-		want := ""
-		if c.base != "" {
-			want = c.base + "/acme/prod"
+		got, ok := s.Prefix("acme", "prod")
+		if ok != (c.base != "") || ok && got != c.base+"/acme/prod" || !ok && got != "" {
+			t.Errorf("New(%q).Prefix = %q, %v", c.publicURL, got, ok)
 		}
-		got := s.Prefix("acme", "prod")
-		if got != want {
-			t.Errorf("New(%q).Prefix = %q, want %q", c.publicURL, got, want)
-		}
-		if c.base == "" {
+		if !ok {
+			if _, _, own := s.ParsePrefix(c.publicURL + "/acme/prod"); own {
+				t.Errorf("New(%q) has no public URL and takes a prefix as its own", c.publicURL)
+			}
 			continue
 		}
-		// the parser is the builder's inverse, and what the builder prints is a plan's normalised form
+		// what is printed is a URL of that origin, the parser's input, and (https) a plan's normalised form
+		if u, err := url.Parse(got); err != nil || u.Scheme+"://"+u.Host != c.base || u.Path != "/acme/prod" || u.RawPath != "" {
+			t.Errorf("%q does not parse back: %+v %v", got, u, err)
+		}
 		if tenant, channel, ok := s.ParsePrefix(got); !ok || tenant != "acme" || channel != "prod" {
 			t.Errorf("New(%q).ParsePrefix(%q) = %q, %q, %v", c.publicURL, got, tenant, channel, ok)
 		}
@@ -66,25 +91,26 @@ func TestPrefix(t *testing.T) {
 			t.Errorf("%q as a bundle source's prefix: %v", got, err)
 		}
 	}
-	if tenant, channel, rest, ok := (Server{}).Split([]string{"acme", "prod", "-", "licenses"}); !ok || tenant != "acme" || channel != "prod" ||
+	segs := []string{"acme", "prod", "-", "licenses"}
+	if tenant, channel, rest, ok := (Server{}).Split(segs); !ok || tenant != "acme" || channel != "prod" ||
 		!slices.Equal(rest, []string{"-", "licenses"}) {
 		t.Errorf("the zero layout splits a path: %q %q %q %v", tenant, channel, rest, ok)
 	}
 }
 
 func TestParsePrefix(t *testing.T) {
-	s := New("https://Kista.Example/")
+	s := New("https://Kista.Example:443/")
 	for raw, want := range map[string][2]string{
-		"https://kista.example/acme/prod":     {"acme", "prod"},
-		"https://kista.example/main/main":     {"main", "main"},
-		"https://kista.example/0/a-b":         {"0", "a-b"},
-		"https://KISTA.example/acme/prod":     {"acme", "prod"}, // a host in any case
-		"HTTPS://kista.example/acme/prod":     {"acme", "prod"},
-		"https://kista.example:443/acme/prod": {"acme", "prod"}, // the default port written
+		"https://kista.example/acme/prod": {"acme", "prod"},
+		"https://kista.example/main/main": {"main", "main"},
+		"https://kista.example/0/a-b":     {"0", "a-b"},
 		"https://kista.example/" + strings.Repeat("a", 63) + "/" + strings.Repeat("b", 63): {strings.Repeat("a", 63), strings.Repeat("b", 63)},
 	} {
 		if tenant, channel, ok := s.ParsePrefix(raw); !ok || tenant != want[0] || channel != want[1] {
 			t.Errorf("ParsePrefix(%q) = %q, %q, %v", raw, tenant, channel, ok)
+		}
+		if p, ok := s.Prefix(want[0], want[1]); !ok || p != raw {
+			t.Errorf("Prefix(%q, %q) = %q, want %q", want[0], want[1], p, raw)
 		}
 	}
 	for _, raw := range []string{
@@ -117,17 +143,34 @@ func TestParsePrefix(t *testing.T) {
 		"https://kista.example/acme/prod?a=b",
 		"https://kista.example/acme/prod#",
 		"https://kista.example/acme/prod#f",
+		"https://kista.example/acme/prod;x",
 		"https://kista.example/acme/pr%6Fd",
 		"https://kista.example/acme%2Fprod/x",
 		"https://kista.example/acme/prod%2F",
 		"https://kista.example/acme\\prod",
 		"https://kista.example/acme/prod ",
 		" https://kista.example/acme/prod",
+		"https://kista.example/acme/prod\n",
+		"https://kista.example/acme/prod\t",
+		"https://kista.example/acme/prod\x00",
+		"https://kista.example/acme/pröd",
+		"https://kista.example/acme/prod\xff",
+		// another spelling of this server: the parser is the builder's inverse, with no tolerance
+		"HTTPS://kista.example/acme/prod",
+		"Https://kista.example/acme/prod",
+		"https://KISTA.example/acme/prod",
+		"https://Kista.Example/acme/prod",
+		"https://Kista.example/acme/prod", // KELVIN SIGN
+		"https://kista.example:443/acme/prod",
+		"https://kista.example:/acme/prod",
+		"https://kista.example./acme/prod",
+		"https://kista%2Eexample/acme/prod",
+		"https:/kista.example/acme/prod",
+		"https:///kista.example/acme/prod",
 		// another server: never a match by a shorter or a longer base
 		"http://kista.example/acme/prod",
 		"https://kista.example:8443/acme/prod",
 		"https://kista.example:80/acme/prod",
-		"https://kista.example:/acme/prod",
 		"https://kista.example.evil.test/acme/prod",
 		"https://kista.exampl/e/acme/prod",
 		"https://kista.examplex/acme/prod",
@@ -135,7 +178,7 @@ func TestParsePrefix(t *testing.T) {
 		"https://kista.example@evil.test/acme/prod",
 		"https://evil.test@kista.example/acme/prod",
 		"https://user:pw@kista.example/acme/prod",
-		"https://kista.example./acme/prod",
+		"https://kista.example:443@evil.test/acme/prod",
 		"https://evil.test/https://kista.example/acme/prod",
 		"https://evil.test/kista.example/acme/prod",
 		"//kista.example/acme/prod",
@@ -155,14 +198,16 @@ func TestParsePrefix(t *testing.T) {
 	if _, _, ok := p.ParsePrefix("https://kista.example:8443/acme/prod"); !ok {
 		t.Error("a server on a port does not recognise its own prefix")
 	}
-	for _, raw := range []string{"https://kista.example/acme/prod", "https://kista.example:443/acme/prod", "https://kista.example:84430/acme/prod"} {
+	for _, raw := range []string{"https://kista.example/acme/prod", "https://kista.example:443/acme/prod", "https://kista.example:84430/acme/prod",
+		"https://kista.example:08443/acme/prod"} {
 		if _, _, ok := p.ParsePrefix(raw); ok {
 			t.Errorf("a server on port 8443 takes %q as its own", raw)
 		}
 	}
 	// without a public URL nothing is the server's own
-	for _, s := range []Server{{}, New(""), New("https://kista.example/x")} {
-		for _, raw := range []string{"https://kista.example/acme/prod", "/acme/prod", "", "https:///acme/prod", "://acme/prod"} {
+	for _, s := range []Server{{}, New(""), New("https://kista.example/x"), New("https://:443"), New("https://é.example")} {
+		for _, raw := range []string{"https://kista.example/acme/prod", "/acme/prod", "", "https:///acme/prod", "://acme/prod", "https://é.example/acme/prod",
+			"https://%C3%A9.example/acme/prod", "https://:443/acme/prod"} {
 			if _, _, ok := s.ParsePrefix(raw); ok {
 				t.Errorf("a layout without a public URL takes %q as its own", raw)
 			}
@@ -185,90 +230,157 @@ func oldOwnPrefix(publicURL, tenant, prefix string) (string, bool) {
 	return strings.TrimPrefix(prefix, own+"/"), true
 }
 
-// sameOwn compares the parser with the old code where an export uses it: for a public URL the
-// configuration accepts, a tenant's name and a plan source's prefix (bundle.ValidPrefix), both find
-// the same channel. The old code also returned strings that are no channel's name ("a/b"), which
-// name no channel row: the parser refuses those.
+// newOwn is internal/upstream's ownPrefix as it is now.
+func newOwn(publicURL, tenant, prefix string) (string, bool) {
+	t, channel, ok := New(publicURL).ParsePrefix(prefix)
+	if !ok || t != tenant {
+		return "", false
+	}
+	return channel, true
+}
+
+// plainHost is a public URL's authority in the form New takes, written here on its own: letters,
+// digits, '.', '-', '_' or a bracketed IPv6 address without a zone, and a port of digits or none.
+var plainHost = regexp.MustCompile(`^([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?$`)
+
+// sameOwn compares the parser with the old code where an export uses it: a public URL the
+// configuration accepts (validateServe), a tenant's name, and a plan source's prefix
+// (bundle.ValidPrefix). They find the same channel but for the two differences
+// TestOwnPrefixDifferences holds, which this function leaves out:
+//
+//  1. a public URL whose host New does not print (not plainHost);
+//  2. a rest that is no channel's name, which the old code handed on and no channel row has.
 func sameOwn(t testing.TB, publicURL, tenant, prefix string) {
 	t.Helper()
-	if u, err := url.Parse(publicURL); err != nil || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil ||
-		u.Scheme != "https" && u.Scheme != "http" ||
-		store.ValidName(tenant) != nil || bundle.ValidPrefix(prefix) != nil {
-		return
+	u, err := url.Parse(publicURL)
+	if err != nil || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil ||
+		u.Scheme != "https" && u.Scheme != "http" || store.ValidName(tenant) != nil || bundle.ValidPrefix(prefix) != nil {
+		return // not a configuration, a tenant or a plan
+	}
+	if !plainHost.MatchString(u.Host) {
+		return // difference 1
 	}
 	oldName, oldOK := oldOwnPrefix(publicURL, tenant, prefix)
-	oldOK = oldOK && store.ValidName(oldName) == nil
-	gotTenant, name, ok := New(publicURL).ParsePrefix(prefix)
-	ok = ok && gotTenant == tenant
+	oldOK = oldOK && store.ValidName(oldName) == nil // difference 2
+	name, ok := newOwn(publicURL, tenant, prefix)
 	if ok != oldOK || ok && name != oldName {
 		t.Fatalf("public URL %q, tenant %q, prefix %q: channel %q (%v), before spec 0051 %q (%v)", publicURL, tenant, prefix, name, ok, oldName, oldOK)
 	}
 }
 
+// TestOwnPrefixDifferences is the whole list of inputs on which an export's own-channel check
+// answers differently than before spec 0051's PR 0, for a public URL the configuration accepts and
+// a prefix a plan may carry. Each is a refusal now: nothing is an own channel that was not one.
+func TestOwnPrefixDifferences(t *testing.T) {
+	for _, c := range []struct{ why, publicURL, prefix, oldName string }{
+		// 1. a host New does not print: the old code escaped it into the base, and a prefix in that
+		// same spelling was under it
+		{"a host that is not ASCII, the prefix escaped", "https://é.example", "https://%C3%A9.example/acme/prod", "prod"},
+		{"an empty port", "https://kista.example:", "https://kista.example:/acme/prod", "prod"},
+		{"a host with other punctuation", "https://kista!.example", "https://kista!.example/acme/prod", "prod"},
+		// 2. a rest that is no channel's name: no channel row has it, so both end in "not mirrored here"
+		{"a path under a channel", "https://kista.example", "https://kista.example/acme/prod/x", "prod/x"},
+		{"a name no channel has", "https://kista.example", "https://kista.example/acme/Prod", "Prod"},
+		{"a reserved name", "https://kista.example", "https://kista.example/acme/api", "api"},
+	} {
+		if err := bundle.ValidPrefix(c.prefix); err != nil {
+			t.Errorf("%s: %v", c.why, err)
+		}
+		if name, ok := oldOwnPrefix(c.publicURL, "acme", c.prefix); !ok || name != c.oldName {
+			t.Errorf("%s: before spec 0051 %q (%v), want %q", c.why, name, ok, c.oldName)
+		}
+		if name, ok := newOwn(c.publicURL, "acme", c.prefix); ok {
+			t.Errorf("%s: %q is an own channel", c.why, name)
+		}
+	}
+	// and where the old code refused, the parser refuses: these were suspected and are no difference
+	for _, c := range [][2]string{
+		{"https://kista.example", "HTTPS://kista.example/acme/prod"}, // bundle.ValidPrefix lets the scheme's case through
+		{"https://é.example", "https://é.example/acme/prod"},
+		{"https://kista.example", "https://kista.example:/acme/prod"},
+		{"http://localhost:8080", "https://localhost:8080/acme/prod"}, // an http base: a plan's prefix is https
+		{"https://kista.example", "https://kista.example/other/prod"}, // another tenant's channel
+	} {
+		if err := bundle.ValidPrefix(c[1]); err != nil {
+			t.Errorf("%q: %v", c[1], err)
+		}
+		_, oldOK := oldOwnPrefix(c[0], "acme", c[1])
+		if _, ok := newOwn(c[0], "acme", c[1]); ok || oldOK {
+			t.Errorf("public URL %q, prefix %q: own now %v, before %v", c[0], c[1], ok, oldOK)
+		}
+	}
+}
+
 func TestOwnPrefixSameAsBefore(t *testing.T) {
-	publicURLs := []string{"https://kista.example", "https://Kista.Example", "https://kista.example:443", "https://kista.example:8443",
-		"https://[::1]:8443", "https://10.0.0.1", "http://localhost:8080", "http://kista.example", "https://kista"}
-	hosts := []string{"kista.example", "kista.example:8443", "kista.example:80", "kista.examplex", "kista.exampl", "a.kista.example",
-		"kista.example.evil.test", "[::1]:8443", "[::1]", "10.0.0.1", "localhost:8080", "kista", "evil.test"}
+	publicURLs := []string{"https://kista.example", "https://Kista.Example", "HTTPS://kista.example", "https://kista.example:443",
+		"https://kista.example:8443", "https://[::1]:8443", "https://10.0.0.1", "http://localhost:8080", "http://kista.example", "https://kista"}
+	schemes := []string{"https://", "HTTPS://", "Https://"}
+	hosts := []string{"kista.example", "Kista.example", "kista.example:8443", "kista.example:80", "kista.example:", "kista.examplex", "kista.exampl",
+		"a.kista.example", "kista.example.evil.test", "[::1]:8443", "[::1]", "10.0.0.1", "localhost:8080", "kista", "evil.test", "é.example"}
 	paths := []string{"", "/acme", "/acme/prod", "/acme/prod/x", "/other/prod", "/acme/acme", "/prod", "/api/v1", "/acme/api", "/acme/-",
 		"/acme/Prod", "/acme/pr_od", "/acme/prod.x", "/acmex/prod", "/acm/prod", "/acme/" + strings.Repeat("b", 63), "/acme/" + strings.Repeat("b", 64),
 		"/kista.example/acme/prod", "/acme/prod/-/licenses", "/-/acme/prod"}
-	n := 0
+	n, own := 0, 0
 	for _, pub := range publicURLs {
 		for _, tenant := range []string{"acme", "prod", "other", "a"} {
-			for _, h := range hosts {
-				for _, p := range paths {
-					sameOwn(t, pub, tenant, "https://"+h+p)
-					n++
+			for _, scheme := range schemes {
+				for _, h := range hosts {
+					for _, p := range paths {
+						sameOwn(t, pub, tenant, scheme+h+p)
+						n++
+						if _, ok := newOwn(pub, tenant, scheme+h+p); ok {
+							own++
+						}
+					}
 				}
 			}
 		}
 	}
-	// the cases must reach an own channel, or they compare nothing
-	if _, _, ok := New(publicURLs[0]).ParsePrefix("https://" + hosts[0] + paths[2]); !ok || n < 5000 {
-		t.Fatal(n, ok)
+	// the cases must reach own channels, or they compare nothing
+	if n < 30000 || own < 20 {
+		t.Fatal(n, own)
 	}
 }
 
-// FuzzParsePrefix holds the parser's contract on any string: what it accepts is exactly what the
-// builder prints (but for the host's case and a written default port), and an export finds the
-// channels it found before spec 0051.
+// FuzzParsePrefix holds the parser's contract on any string: it accepts exactly what the builder
+// prints for two names, and an export finds the channels it found before spec 0051.
 func FuzzParsePrefix(f *testing.F) {
 	for _, s := range []string{"https://kista.example/acme/prod", "https://KISTA.example:443/acme/prod", "https://kista.example/prod",
 		"https://kista.example/acme/prod/", "https://kista.example.evil.test/acme/prod", "https://kista.example/api/v1", "http://kista.example/acme/prod",
-		"https://kista.example/acme/pr%6Fd", "https://u@kista.example/acme/prod", "https://kista.example/acme/prod?x#y", ""} {
+		"https://kista.example/acme/pr%6Fd", "https://u@kista.example/acme/prod", "https://kista.example/acme/prod?x#y", "",
+		"HTTPS://kista.example/acme/prod", "httpS://kista.example/acme/0", "https://kista.example:/acme/prod", "https://Kista.example/acme/prod"} {
 		f.Add("https://kista.example", "acme", s)
 	}
+	f.Add("https://kistA.eXAmple", "acme", "httpS://kista.example/acme/0") // the reviewer's failure
 	f.Add("https://Kista.Example:8443/", "acme", "https://kista.example:8443/acme/prod")
 	f.Add("http://localhost:8080", "main", "http://localhost:8080/main/prod")
+	f.Add("https://é.example", "acme", "https://é.example/acme/prod")
+	f.Add("https://é.example", "acme", "https://%C3%A9.example/acme/prod")
+	f.Add("https://kista.example:", "acme", "https://kista.example:/acme/prod")
+	f.Add("https://:443", "acme", "https:///acme/prod")
+	f.Add("https://[fe80::1%25eth0]", "acme", "https://[fe80::1%25eth0]/acme/prod")
 	f.Fuzz(func(t *testing.T, publicURL, tenant, raw string) {
 		s := New(publicURL)
+		if base := s.Base(); base != "" {
+			// a base is a URL that prints back as itself, in ASCII
+			u, err := url.Parse(base)
+			if err != nil || u.String() != base || u.Hostname() == "" || u.Path != "" || strings.ToLower(base) != base ||
+				strings.HasSuffix(base, ":") || strings.ContainsFunc(base, func(r rune) bool { return r >= 0x80 || r == '%' }) {
+				t.Fatalf("New(%q).Base() = %q", publicURL, base)
+			}
+		}
 		gotTenant, channel, ok := s.ParsePrefix(raw)
-		if !ok {
-			if gotTenant != "" || channel != "" {
-				t.Fatalf("a refusal with names: %q %q", gotTenant, channel)
-			}
-		} else {
-			printed := s.Prefix(gotTenant, channel)
-			if store.ValidName(gotTenant) != nil || store.ValidName(channel) != nil || s.Base() == "" {
-				t.Fatalf("New(%q).ParsePrefix(%q) = %q, %q", publicURL, raw, gotTenant, channel)
-			}
-			if t2, c2, ok2 := s.ParsePrefix(printed); !ok2 || t2 != gotTenant || c2 != channel {
-				t.Fatalf("%q does not parse back: %q %q %v", printed, t2, c2, ok2)
-			}
-			// the same string but for the scheme's and the host's case and a written default port
-			u, err := url.Parse(raw)
-			if err != nil {
-				t.Fatalf("%q is no URL: %v", raw, err)
-			}
-			host := strings.ToLower(u.Host)
-			if u.Scheme == "https" {
-				host = strings.TrimSuffix(host, ":443")
-			} else {
-				host = strings.TrimSuffix(host, ":80")
-			}
-			if u.Scheme+"://"+host+"/"+gotTenant+"/"+channel != printed || !strings.HasSuffix(raw, "/"+gotTenant+"/"+channel) {
-				t.Fatalf("New(%q).ParsePrefix(%q) accepts what it would print as %q", publicURL, raw, printed)
+		printed, has := s.Prefix(gotTenant, channel)
+		switch {
+		case !ok && (gotTenant != "" || channel != ""):
+			t.Fatalf("a refusal with names: %q %q", gotTenant, channel)
+		case ok && (!has || printed != raw || store.ValidName(gotTenant) != nil || store.ValidName(channel) != nil):
+			t.Fatalf("New(%q).ParsePrefix(%q) = %q, %q: the builder prints %q", publicURL, raw, gotTenant, channel, printed)
+		}
+		// and the other way: what the builder prints for two names parses back
+		if p, has := s.Prefix(tenant, "prod"); has && store.ValidName(tenant) == nil {
+			if t2, c2, ok := s.ParsePrefix(p); !ok || t2 != tenant || c2 != "prod" {
+				t.Fatalf("%q does not parse back: %q %q %v", p, t2, c2, ok)
 			}
 		}
 		sameOwn(t, publicURL, tenant, raw)

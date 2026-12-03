@@ -6,6 +6,7 @@ package layout
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -17,31 +18,36 @@ type Server struct {
 	base string // the public URL in its normalised form, or "" when there is none
 }
 
-// New is the layout of the server at publicURL (serve.public_url: scheme://host[:port], one trailing
-// slash tolerated). A value that is no such URL gives a layout without a public URL.
+// plainAuthority is an authority this package prints: a name or an IPv4 address of ASCII letters,
+// digits, '.', '-' and '_', or a bracketed IPv6 address without a zone, and a port of digits.
+var plainAuthority = regexp.MustCompile(`^([a-z0-9._-]+|\[[0-9a-f:.]+\])(:[0-9]+)?$`)
+
+// New is the layout of the server at publicURL, which the caller has validated as serve.public_url:
+// scheme://host[:port], one trailing slash tolerated. It is normalised once, here: lower case, no
+// default port. Any other value gives a layout without a public URL, silently, and so does a host
+// that could not be printed back as it is compared: one that is not ASCII (two hosts are never made
+// equal by Unicode case folding), one with an escape or a zone, an empty host and an empty port.
 func New(publicURL string) Server {
 	u, err := url.Parse(strings.TrimSuffix(publicURL, "/"))
-	if err != nil || u.Path != "" {
+	if err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Opaque != "" || u.User != nil || u.Path != "" ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
 		return Server{}
 	}
-	return Server{base: origin(u)}
-}
-
-// origin is a URL's scheme and authority in the one form prefixes are printed and compared in: lower
-// case, no default port. It is "" for a URL that is not plain http or https: an opaque one, one with
-// user info, a query or a fragment, or one without a host.
-func origin(u *url.URL) string {
-	if u.Scheme != "https" && u.Scheme != "http" || u.Host == "" || u.Opaque != "" || u.User != nil ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
-		return ""
+	for i := 0; i < len(u.Host); i++ {
+		if u.Host[i] >= 0x80 {
+			return Server{}
+		}
 	}
-	host := strings.ToLower(u.Host)
+	host := strings.ToLower(u.Host) // ASCII only
+	if !plainAuthority.MatchString(host) {
+		return Server{}
+	}
 	if u.Scheme == "https" {
 		host = strings.TrimSuffix(host, ":443")
 	} else {
 		host = strings.TrimSuffix(host, ":80")
 	}
-	return u.Scheme + "://" + host
+	return Server{base: u.Scheme + "://" + host}
 }
 
 // Base is the server's public URL in its normalised form (lower-case host, no default port, no
@@ -49,29 +55,26 @@ func origin(u *url.URL) string {
 func (s Server) Base() string { return s.base }
 
 // Prefix prints a channel's prefix, the string a client registers the channel by: no trailing slash.
-// It is "" on a server without a public URL. The names are a tenant row's and a channel row's.
-func (s Server) Prefix(tenant, channel string) string {
+// It is false on a server without a public URL, which has no address to print. The names are a
+// tenant row's and a channel row's.
+func (s Server) Prefix(tenant, channel string) (string, bool) {
 	if s.base == "" {
-		return ""
+		return "", false
 	}
-	return s.base + "/" + tenant + "/" + channel
+	return s.base + "/" + tenant + "/" + channel, true
 }
 
-// ParsePrefix is Prefix's inverse: the tenant and the channel a prefix of this server names. It is
-// exact. The scheme, the host and the port must be the server's (the host in any case, the default
-// port written or not), and the path must be a tenant's name and a channel's name and nothing more:
-// no trailing slash, no escaping, no query. A prefix of another server, the server's base alone and
-// a path under a channel are not a channel's prefix.
+// ParsePrefix is Prefix's exact inverse: it accepts the strings Prefix prints for a tenant's and a
+// channel's name, and no other spelling of them. The scheme and the host in another case, a written
+// default port, a trailing slash, an escape, a query: each is another string, and "the form a client
+// was given is the form it keeps" (spec 0051). So a prefix of another server, the server's base alone
+// and a path under a channel are never a channel's prefix, and nothing is matched by a shorter base.
 func (s Server) ParsePrefix(raw string) (tenant, channel string, ok bool) {
-	u, err := url.Parse(raw)
-	if s.base == "" || err != nil || origin(u) != s.base || strings.ContainsAny(raw, "#?") {
+	path, found := strings.CutPrefix(raw, s.base+"/")
+	if s.base == "" || !found {
 		return "", "", false
 	}
-	p := u.EscapedPath()
-	if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "%\\") {
-		return "", "", false
-	}
-	tenant, channel, rest, ok := s.Split(strings.Split(p[1:], "/"))
+	tenant, channel, rest, ok := s.Split(strings.Split(path, "/"))
 	if !ok || len(rest) != 0 {
 		return "", "", false
 	}
@@ -80,7 +83,7 @@ func (s Server) ParsePrefix(raw string) (tenant, channel string, ok bool) {
 
 // Split is the prefix step of a path under the server's root: the leading segments that name a
 // channel, and the rest. Both names pass store.ValidName, so a reserved first segment (api, ui, …),
-// an empty one and a dot segment are never a prefix.
+// an empty one and a dot segment are never a prefix. The rest is a part of segs, not a copy.
 func (s Server) Split(segs []string) (tenant, channel string, rest []string, ok bool) {
 	if len(segs) < 2 || store.ValidName(segs[0]) != nil || store.ValidName(segs[1]) != nil {
 		return "", "", nil, false

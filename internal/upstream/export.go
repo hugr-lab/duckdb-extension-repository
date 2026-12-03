@@ -524,7 +524,8 @@ func carry(cells []bundle.Cell, held []store.License, entries func(name string) 
 
 // ownPrefix reports the tenant's own channel a repository source's prefix names on this server, by
 // the layout's exact parser (spec 0051): the server's own address, this tenant, one channel's name
-// and nothing after it.
+// and nothing after it. A source of another kind carries no prefix (a plan's validation), so the
+// caller's check of the kind is a second guard, not the one that decides.
 func ownPrefix(own layout.Server, tenant, prefix string) (channel string, ok bool) {
 	t, channel, ok := own.ParsePrefix(prefix)
 	return channel, ok && t == tenant
