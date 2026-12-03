@@ -86,7 +86,7 @@ func (s *Store) InTenantTxForUpdate(ctx context.Context, tenantID string, lockKe
 
 // DeletionKey is a key a deleted tenant leaves in its key source, for the operator to retire.
 type DeletionKey struct {
-	Kind        string `json:"kind"` // channel | attestation
+	Kind        string `json:"kind"` // channel | attestation | client
 	ID          string `json:"id"`
 	Fingerprint string `json:"fingerprint"`
 	SignerRef   string `json:"signer_ref"`
@@ -150,6 +150,7 @@ func (t *Tx) StartDeletion(ctx context.Context, tn *Tenant, by string) (Deletion
 	for _, q := range []struct{ kind, sql string }{
 		{"channel", "SELECT id, fingerprint, signer_ref FROM channel_keys WHERE tenant_id = ? ORDER BY created_at, id"},
 		{"attestation", "SELECT id, fingerprint, signer_ref FROM attestation_keys WHERE tenant_id = ? ORDER BY created_at, id"},
+		{"client", "SELECT id, fingerprint, signer_ref FROM client_keys WHERE tenant_id = ? ORDER BY created_at, id"}, // spec 0049
 	} {
 		if err := t.each(ctx, q.sql, []any{tn.ID}, func(r *sql.Rows) error {
 			k := DeletionKey{Kind: q.kind}
@@ -274,6 +275,7 @@ var reapSteps = []reapStep{
 	{"statements", ofTenant, false}, {"statement_counters", ofTenant, false},
 	{"attachments", ofTenant, false},
 	{"attestation_keys", ofTenant, false},
+	{"client_keys", ofTenant, false}, // spec 0049; its fingerprints stay in key_fingerprints
 	{"package_group_grants", ofTenant, false}, {"package_group_members", ofTenant, false}, {"package_groups", ofTenant, false},
 	{"grants", ofTenant, false}, {"issuer_console_clients", "issuer_id IN (SELECT id FROM issuers WHERE tenant_id = ?)", false},
 	{"issuers", ofTenant, false},

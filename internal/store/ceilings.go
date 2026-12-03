@@ -16,7 +16,7 @@ type Ceilings struct {
 	Publishers            int // the tenant's own
 	DistributorPublishers int // distributors' publishers, counted apart (spec 0037)
 	PublisherKeys         int // per publisher, expired ones included
-	SigningKeys           int // non-retired keys per channel, and attestation keys per tenant
+	SigningKeys           int // non-retired keys per set: a channel's keys, a tenant's attestation keys, a tenant's client keys
 	Issuers               int
 	Grants                int
 	PackageGroups         int
@@ -53,7 +53,8 @@ func DefaultCeilings() Ceilings {
 	}
 }
 
-// MaxSigningKeys is the most non-retired keys a channel may hold, and attestation keys a tenant.
+// MaxSigningKeys is the most non-retired keys a set may hold: a channel's keys, a tenant's
+// attestation keys, a tenant's client keys (spec 0049).
 var MaxSigningKeys = 16
 
 // MaxKeyLifetime is the furthest a publisher key's expiry may be.

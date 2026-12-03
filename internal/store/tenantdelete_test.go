@@ -29,6 +29,8 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 	key := addKey(t, s, ch, fp("a"), store.KeyActive)
 	att := store.Key{TenantID: tn.ID, Fingerprint: fp("b"), SignerRef: "file:att", PublicKey: []byte{1}, State: store.KeyActive}
 	inTx(t, s, func(tx *store.Tx) error { return tx.InsertAttestationKey(ctx, &att, "os:1:t") })
+	client := store.ClientKey{TenantID: tn.ID, Fingerprint: fp("k"), SignerRef: "file:client", PublicKey: []byte{1}} // spec 0049
+	inTx(t, s, func(tx *store.Tx) error { return tx.InsertClientKey(ctx, &client, "os:1:t") })
 	now := store.TimeArg(s, time.Date(2026, 10, 12, 10, 0, 0, 0, time.UTC))
 	id := func(k string) string { return n + "0000000-0000-0000-0000-00000000000" + k }
 	hash := strings.Repeat(n, 64)
@@ -275,11 +277,11 @@ func TestReapTenant(t *testing.T) {
 		if !errors.Is(err, store.ErrDeleting) {
 			t.Fatalf("a Build for a deleting tenant: %v", err)
 		}
-		if len(d.Keys) != 2 || d.Keys[0].Kind != "channel" || d.Keys[1].Kind != "attestation" || d.Keys[0].SignerRef == "" ||
+		if len(d.Keys) != 3 || d.Keys[0].Kind != "channel" || d.Keys[1].Kind != "attestation" || d.Keys[2].Kind != "client" || d.Keys[0].SignerRef == "" ||
 			!slices.Equal(d.ChannelIDs, []string{goneCh.ID}) {
 			t.Fatalf("deletion record: %+v", d)
 		}
-		if got, err := s.GetDeletion(ctx, gone.ID); err != nil || len(got.Keys) != 2 || got.StartedBy != "os:1:t" {
+		if got, err := s.GetDeletion(ctx, gone.ID); err != nil || len(got.Keys) != 3 || got.StartedBy != "os:1:t" {
 			t.Fatalf("stored record: %+v %v", got, err)
 		}
 
@@ -343,12 +345,12 @@ func TestReapTenant(t *testing.T) {
 		if _, err := s.GetTenant(ctx, "gone"); !errors.Is(err, store.ErrDeleted) {
 			t.Fatalf("a tombstone by name: %v", err)
 		}
-		for table, where := range map[string]string{"tenant_audiences": "tenant_id = ?", "key_fingerprints": "key_id IN (?, ?)"} {
+		for table, where := range map[string]string{"tenant_audiences": "tenant_id = ?", "key_fingerprints": "key_id IN (?, ?, ?)"} {
 			args := []any{gone.ID}
 			if table == "key_fingerprints" {
-				args = []any{d.Keys[0].ID, d.Keys[1].ID}
+				args = []any{d.Keys[0].ID, d.Keys[1].ID, d.Keys[2].ID}
 			}
-			if n, err := store.CountRaw(ctx, s, table, where, args...); err != nil || n == 0 {
+			if n, err := store.CountRaw(ctx, s, table, where, args...); err != nil || n == 0 || (table == "key_fingerprints" && n != 3) {
 				t.Errorf("%s kept: %d %v", table, n, err)
 			}
 		}

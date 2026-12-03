@@ -87,7 +87,7 @@ func (t *Tx) DeleteBootstrap(ctx context.Context) (bool, error) {
 	return n > 0, err
 }
 
-// FingerprintKey answers the key (a channel's or a tenant's attestation key) a fingerprint is
+// FingerprintKey answers the key (a channel's, or a tenant's attestation or client key) a fingerprint is
 // registered to, server-wide; "" when none.
 func (s *Store) FingerprintKey(ctx context.Context, fingerprint string) (string, error) {
 	var id string
