@@ -476,7 +476,7 @@ func TestTenantCredentialLazyRelayUsage(t *testing.T) {
 				}
 			}
 			if !strings.Contains(relayLog.String(), "level=WARN") || !strings.Contains(relayLog.String(), "tenant=acme") ||
-				!strings.Contains(usageLog.String(), "level=WARN") {
+				!strings.Contains(usageLog.String(), "level=WARN") || !strings.Contains(usageLog.String(), "tenant=acme") {
 				t.Fatalf("no warning: the relay\n%s\nusage\n%s", relayLog.String(), usageLog.String())
 			}
 

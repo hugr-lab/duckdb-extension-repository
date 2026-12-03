@@ -161,7 +161,7 @@ func (f *Forwarder) Forward(ctx context.Context, upstreamID string) (ForwardResu
 			res.Failed = append(res.Failed, ForwardFailed{day, "reading the day's usage: " + err.Error()})
 			continue
 		}
-		switch reason, skip := f.send(ctx, u, cred, parts); {
+		switch reason, skip := f.send(ctx, t.Name, u, cred, parts); {
 		case skip:
 			res.Skipped = append(res.Skipped, day)
 		case reason != "":
@@ -286,7 +286,7 @@ func sumMax(a, b int64) int64 { return min(a+b, MaxValue) } // both within 0..Ma
 // send posts a day's parts in order; skip true for a 404 (the upstream takes no usage). A 401
 // forgets the token and tries once more. A part that fails does not stop the next ones (the first
 // failure is the reason); a pass that lost its lease stops.
-func (f *Forwarder) send(ctx context.Context, u store.Upstream, cred *credential.Credential, parts []Daily) (reason string, skip bool) {
+func (f *Forwarder) send(ctx context.Context, tenant string, u store.Upstream, cred *credential.Credential, parts []Daily) (reason string, skip bool) {
 	first := ""
 	for _, p := range parts {
 		if f.Holder != "" {
@@ -294,7 +294,7 @@ func (f *Forwarder) send(ctx context.Context, u store.Upstream, cred *credential
 				return "the forwarding lease was lost", false
 			}
 		}
-		if r, skip := f.post(ctx, u, cred, p); skip {
+		if r, skip := f.post(ctx, tenant, u, cred, p); skip {
 			return "", true
 		} else if r != "" && first == "" {
 			first = r
@@ -312,14 +312,14 @@ func hostReason(err error) string {
 }
 
 // post sends one part.
-func (f *Forwarder) post(ctx context.Context, u store.Upstream, cred *credential.Credential, p Daily) (reason string, skip bool) {
+func (f *Forwarder) post(ctx context.Context, tenant string, u store.Upstream, cred *credential.Credential, p Daily) (reason string, skip bool) {
 	body, _ := json.Marshal(p)
 	for attempt := 0; ; attempt++ {
 		tok, err := cred.Token(ctx)
 		var tf *credential.Failure
 		if errors.As(err, &tf) {
 			// a tenant's credential (spec 0049): the outcome in its own words, a warning naming the tenant
-			f.Log.Warn("usage: a tenant's credential brought no token", "tenant_id", u.TenantID, "upstream", u.Name, "credential", u.Credential,
+			f.Log.Warn("usage: a tenant's credential brought no token", "tenant", tenant, "upstream", u.Name, "credential", u.Credential,
 				"outcome", tf.Outcome, "status", tf.Status, "code", tf.Code)
 			return tf.Error(), false
 		}
