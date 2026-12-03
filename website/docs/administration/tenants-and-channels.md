@@ -179,8 +179,8 @@ ka tenant delete acme -confirm acme    # the name twice, so a pasted command can
 - The delete is refused for an active tenant, for one suspended for less than the minimum (the
   answer says when it may be deleted), for one already being deleted, and for one suspended by a
   kista older than this feature: resume it and suspend it again.
-- `tenant delete` prints the **keys to retire**: the tenant's channel keys and attestation keys,
-  with their fingerprints and signer references. kista only signed with them; disable or destroy
+- `tenant delete` prints the **keys to retire**: the tenant's channel keys, attestation keys and
+  [client keys](../signing-keys.md#client-keys), with their fingerprints and signer references. kista only signed with them; disable or destroy
   them in their key sources (Vault, Key Vault, a key file). It also warns when `gc.interval` is `0`,
   since the tenant's bodies then stay in storage until `ka blob gc -apply` runs.
 

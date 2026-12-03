@@ -15,7 +15,7 @@ backup.
 | --- | --- | --- | --- |
 | The database | PostgreSQL, SQL Server or SQLite (`store`) | tenants, channels, DuckDB versions, keys (public keys and signer references), key history, releases and their signatures, blob records (body length and chunk digests), issuers, grants, publishers, upstreams, attachments' records, feeds, events, statistics, the deployment id and the storage domain pins | the engine's own backups; `kista admin backup` for SQLite |
 | Blob storage | each storage domain's store (`blob.domains`: `fs`, `s3`, `azureblob`) | extension bodies (`streams/`), attachment contents (`attachments/`), the domain marker `kista-domain.json` | the object store's own backup, snapshots or versioning |
-| Private keys | each key source (`signers.sources`; key files in `signers.file_dir`) | the channel and attestation signing keys | the key source's own backup; kista never sees private keys |
+| Private keys | each key source (`signers.sources`; key files in `signers.file_dir`) | the channel and attestation signing keys, and the tenants' client keys (a lost client key means every source refuses the tenant until a new key's public key is registered there) | the key source's own backup; kista never sees private keys |
 
 Also part of a deployment, and backed up with your configuration management:
 

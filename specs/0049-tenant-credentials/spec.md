@@ -1,6 +1,6 @@
 # Spec 0049: A tenant's credentials: a private upstream connected without the server's file
 
-- **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews applied)
+- **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews applied); PR 1 implemented
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 
@@ -515,11 +515,15 @@ Two migrations in three dialects.
 | The tables | `client_keys` (`fingerprint` references `key_fingerprints`; an index by tenant); `tenant_credentials` (unique (tenant, name); `key_id` references `client_keys`) | **raised** |
 | The column | `upstreams.credential` widened to 64 (PostgreSQL: `ALTER COLUMN … TYPE varchar(64)`; SQL Server: `ALTER COLUMN credential nvarchar(64) COLLATE Latin1_General_100_BIN2 NULL`; SQLite: nothing, the column is `TEXT`) | not raised |
 
-- **Why raised.** An older replica's tenant reaper does not know the tables. The tenant's row
-  is kept as a tombstone, so no foreign key stops it: it would finish a deletion and leave both
-  tables behind. Migrations 0051 to 0053 raise it for the same reason
-  (`internal/store/migrations/postgres/0051_decisions.sql:1-6`). For fetching alone it was not
-  needed: an older binary does not find `tenant:<name>` and fails closed.
+- **Why raised** (corrected in the review of PR 1). Not for the reaper: it runs only on a binary
+  at the database's schema level (`Store.SchemaCurrent`, `internal/tenants/reaper.go`), so an
+  older replica reaps nothing whatever `min_reader` says. The reason that holds for `client_keys`
+  is the start of a deletion: an older replica that serves `DELETE tenants/{t}` writes a deletion
+  record without the tenant's client keys, and the operator is never told which signer references
+  to retire, while a current replica's reaper deletes the rows. The comments of migrations 0051 to
+  0053 give the reaper as their reason and have the same flaw; applied migrations are not edited.
+  PR 2's migration states its own reason for `tenant_credentials`. For fetching alone the raise
+  was not needed: an older binary does not find `tenant:<name>` and fails closed.
 - Both tables join `reapSteps` and the store suite's table list
   (`internal/store/storetest/storetest.go:260-261`).
 - **Numbers** are taken at merge. This spec merges first; spec 0050's later phases renumber
@@ -542,10 +546,53 @@ resolver in place for its index pass.
 About 5,500 lines. The comparison is merged work of the same shape: spec 0043, one table with
 its API, CLI and console, was 2,031 insertions; spec 0041 was 4,545.
 
+**As implemented, PR 1** (client keys):
+
+- **Two migrations for the tables**, one per pull request: `0057_client_keys` creates
+  `client_keys` and raises `min_reader` to 57, for the reason under "Why raised";
+  `tenant_credentials` comes with PR 2 in a migration of its own.
+- **The answer's extra members**: `created_at`, `retired_at` and `etag`. A retire takes
+  `If-Match`, and a key has no `GET` of its own to read an `ETag` from, so each row of the list
+  carries it; for the same reason the `201` has no `Location`. `credentials` is a list of the
+  credentials' names, empty until PR 2.
+- **A retire** takes the key's id or its fingerprint, as a channel key's does. It is refused only
+  for a key retired already: the refusal "named by a credential" lands with PR 2, read in the same
+  locked transaction.
+- **No release is cut between PR 1 and PR 2**: a release with an always-empty `credentials` and a
+  retire without the "in use" refusal would freeze both.
+- **Failures of a key source** on `POST …/client-keys`: `400` for a reference not allowed or a key
+  the source refuses (and any failure of a `file:` key), `503` with `Retry-After` for anything
+  else, the backend's words in the log only. The channel and attestation key routes still answer
+  `400` for both: making them agree is a follow-up.
+- **The signer of a client key** is opened by tenant and key id (`OpenClientSigner`): the service
+  reads the row, refuses a retired key and another tenant's, and answers an error that never
+  carries the backend's words. A client key is never opened without its purpose: an opener that
+  cannot take one is refused, where channel and attestation keys fall back to a plain open.
+- **`kubesecret`'s refusal** now reads "holds channel and client keys, not attestation-signing
+  keys": the words it had would be untrue.
+- **The bootstrap refuses more than the text says**: a `client_key` that is the section's channel
+  key or its attestation key (by fingerprint), another key's, a retired client key of the tenant,
+  and (with `-adopt`) a tenant at `limits.ceilings.signing_keys` live client keys. Without these
+  the plan would say `create` and the apply fail half-way.
+- **The deletion record** (spec 0019) lists a tenant's client keys among the keys to retire, with
+  the kind `client`.
+- **The console's card is "Client keys"**, a card of its own on the Upstreams screen, not yet the
+  "Credentials" card: PR 3 decides whether to fold it in, and updates `console.md` and
+  `upgrading.md` with it. The Upstreams section is the tenant administrators'; an auditor reads
+  the keys through the API.
+- **Pages deferred** to the pull requests that make them true: `upstreams.md` (the journey),
+  the three settings, the ceiling and "the server's credentials" in `configuration.md`,
+  `state.md`. Until then `signing-keys.md`, `getting-started.md`, `deployment/kubernetes.md`,
+  `administration/key-rotation.md` and `upgrading.md` say that nothing signs with a client key
+  yet; PR 3 removes that and adds "move each credential to the new key" to the rotation.
+- **The live EKS script** (`deploy/aws/recipe-live.sh`) holds a second copy of the task role's
+  condition and takes the third value too.
+
 **Deploy recipes.** `deploy/aws-ecs/main.tf:373-379` allows `kms:Sign` only on keys tagged
 `channel-signing` or `attestation-signing`: `client-assertion` becomes the third value. The
-Azure and GCP recipes grant per key they create: a client key the operator adds needs the same
-grant and the tag or label, and their pages say so. The helm chart needs no values change: `bootstrap` passes through.
+Azure recipe grants per key it creates: a client key the operator adds needs the same grant and
+the tag. The GCP recipe grants on the key ring: a key added to the ring needs its label only.
+Their pages say so. The helm chart needs no values change: `bootstrap` passes through.
 
 **Pages**: `getting-started.md` and `deployment/kubernetes.md` (the client key at install, the
 setting for an own kista); `deployment/aws.md`, `azure.md`, `gcp.md` (the purposes);

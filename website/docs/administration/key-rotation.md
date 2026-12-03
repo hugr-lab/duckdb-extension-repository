@@ -196,3 +196,34 @@ ka attestation-key retire acme <old id or fingerprint>      # after min_demoted,
   subscribers pin before it signs: once the new key is added, each subscriber adds its fingerprint
   to the feed's pinned keys (`ka feed set <tenant> <feed> -key <old fp>,<new fp>` replaces the
   list), then the source activates it. A subscriber stops trusting a key by unpinning it.
+
+## Client keys
+
+A tenant's **client key** identifies it to the source of a private upstream (see
+[Client keys](../signing-keys.md#client-keys)). It has two states, live and retired, and no timing
+rules: no client of the channel learns it, only the sources that registered its public key do. A
+tenant may hold several live keys, so a rotation never leaves it without one.
+Nothing signs with a client key in this build yet: the tenant credentials that do are delivered
+after it (see [Client keys](../signing-keys.md#client-keys)).
+
+```bash
+ka client-key add acme prod:client-acme-2/7a1c...          # the new key
+ka client-key list acme                                     # both live
+ka client-key retire acme <old id or fingerprint>           # once every source has the new public key
+```
+
+1. **Make the new key** in a key source, for the purpose `client-assertion`, and have a server
+   administrator register it (the CLI, the console's **Upstreams** screen, or
+   `POST /api/v1/tenants/{t}/client-keys`).
+2. **Register its public key at every source** beside the old one. The tenant's administrator
+   copies it from the console or from `GET /api/v1/tenants/{t}/client-keys`.
+3. **Retire the old key** (the tenant's administrator: the console, or
+   `POST …/client-keys/{id}/retire` with `If-Match`; or the CLI) and remove its public key at the
+   sources. A retired key signs nothing and is never registered again.
+4. **Remove the old key in its key source**: the operator's, as for a channel key.
+
+A configuration whose `bootstrap.client_key` names the retired key is refused if the bootstrap is
+ever applied again (`-rearm`, or a new database): point it at the new key.
+
+To revoke a key at once, remove its public key at the source: the source then refuses it, whatever
+kista holds.

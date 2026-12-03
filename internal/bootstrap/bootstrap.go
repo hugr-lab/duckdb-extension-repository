@@ -156,6 +156,7 @@ func Digest(b config.Bootstrap) (string, string, error) {
 		c.Channels[i].Key = unversioned(c.Channels[i].Key)
 	}
 	c.AttestationKey = unversioned(c.AttestationKey)
+	c.ClientKey = unversioned(c.ClientKey)
 	data, err := json.Marshal(c)
 	if err != nil {
 		return "", "", err
@@ -238,7 +239,7 @@ func transient(err error) bool {
 	if errors.Is(err, egress.ErrHostNotAllowed) { // spec 0044: the configuration's, until a restart
 		return false
 	}
-	return errors.Is(err, keys.ErrSigner) || errors.Is(err, tenants.ErrIssuerFetch) || errors.Is(err, upstream.ErrSourceFetch) ||
+	return errors.Is(err, keys.ErrSigner) || errors.Is(err, keys.ErrSource) || errors.Is(err, tenants.ErrIssuerFetch) || errors.Is(err, upstream.ErrSourceFetch) ||
 		errors.Is(err, store.ErrBusy) || errors.As(err, &ne)
 }
 
@@ -333,12 +334,24 @@ func lease(ctx context.Context, d Deps, o Options) (context.Context, func(), boo
 	}
 }
 
+func liveClientKeys(ks []store.ClientKey) int {
+	n := 0
+	for _, k := range ks {
+		if !k.Retired() {
+			n++
+		}
+	}
+	return n
+}
+
 // open opens and probes a signer reference for its purpose, answering its fingerprint.
 func (d Deps) open(ctx context.Context, ref, purpose string) (string, error) {
 	var sg signer.Signer
 	var err error
 	if po, ok := d.Keys.Signers.(keys.PurposeOpener); ok {
 		sg, err = po.OpenPurpose(ctx, ref, purpose)
+	} else if purpose == keysource.PurposeClientAssertion {
+		return "", fmt.Errorf("%s: %w", ref, keys.ErrPurpose) // never opened as a channel key (spec 0049)
 	} else {
 		sg, err = d.Keys.Signers.Open(ctx, ref)
 	}
@@ -552,11 +565,13 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 		}
 	}
 	// the attestation key
+	attestationFP := ""
 	if b.AttestationKey != "" {
 		fp, err := d.open(ctx, b.AttestationKey, keysource.PurposeAttestation)
 		if err != nil {
 			return p, err
 		}
+		attestationFP = fp
 		var atts []store.Key
 		if p.TenantExists {
 			if atts, err = d.Store.AttestationKeys(ctx, tenantID); err != nil {
@@ -578,6 +593,37 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 			item("attestation key", tb.Name, Refused, "the tenant has attestation keys, none of them this one active")
 		default:
 			item("attestation key", tb.Name, Create, "%s", fp)
+		}
+	}
+	// the client key (spec 0049): one of the tenant's live keys, or registered
+	if b.ClientKey != "" {
+		fp, err := d.open(ctx, b.ClientKey, keysource.PurposeClientAssertion)
+		if err != nil {
+			return p, err
+		}
+		var clients []store.ClientKey
+		if p.TenantExists {
+			if clients, err = d.Store.ClientKeys(ctx, tenantID); err != nil {
+				return p, err
+			}
+		}
+		owner, err := d.Store.FingerprintKey(ctx, fp)
+		if err != nil {
+			return p, err
+		}
+		switch other, dup := fingerprints[fp]; {
+		case dup:
+			item("client key", tb.Name, Refused, "%s is %s's key too", fp, other)
+		case fp == attestationFP:
+			item("client key", tb.Name, Refused, "%s is the attestation key too", fp)
+		case owner != "" && slices.ContainsFunc(clients, func(x store.ClientKey) bool { return x.ID == owner && !x.Retired() }):
+			item("client key", tb.Name, Same, "%s", fp)
+		case owner != "":
+			item("client key", tb.Name, Refused, "%s is another key's, or a retired client key", fp)
+		case liveClientKeys(clients) >= store.MaxSigningKeys: // what AddClient would refuse, said before any write
+			item("client key", tb.Name, Refused, "the tenant holds %d live client keys already (limits.ceilings.signing_keys)", store.MaxSigningKeys)
+		default:
+			item("client key", tb.Name, Create, "%s", fp)
 		}
 	}
 	// the issuer, its console client, grants
@@ -849,6 +895,12 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 			return res, err
 		}
 		made("attestation key", tb.Name)
+	}
+	if b.ClientKey != "" && p.action("client key", tb.Name) == Create {
+		if _, err := d.Keys.AddClient(ctx, a, tb.Name, b.ClientKey); err != nil {
+			return res, err
+		}
+		made("client key", tb.Name)
 	}
 	if ib := b.Issuer; ib != nil {
 		if p.action("issuer", ib.Name) == Create {

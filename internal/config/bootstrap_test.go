@@ -14,6 +14,7 @@ bootstrap:
   versions: [ { version: v1.4.1, kind: release, c_apis: [v1.2.0] } ]
   tenant: { name: acme, display_name: Acme, audiences: [api://kista-acme] }
   channels: [ { name: prod, kind: signed, versions: [v1.4.1], key: "azure:kista-channel/abc" } ]
+  client_key: "azure:kista-client/abc"
   issuer:
     name: entra
     url: https://login.example/tid/v2.0
@@ -26,7 +27,8 @@ bootstrap:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Bootstrap.Set() || cfg.Bootstrap.Issuer.Console.ScopeList()[0] != "openid" || cfg.Source == "" {
+	if !cfg.Bootstrap.Set() || cfg.Bootstrap.Issuer.Console.ScopeList()[0] != "openid" || cfg.Source == "" ||
+		cfg.Bootstrap.ClientKey != "azure:kista-client/abc" { // spec 0049
 		t.Fatalf("loaded: %+v", cfg.Bootstrap)
 	}
 	const server = "auth: { server_issuers: [ { name: ops, url: 'https://login.example/tid/v2.0', required_claims: { tid: t1 } } ], server_audiences: [api://kista] }\n"
@@ -69,6 +71,11 @@ bootstrap:
 		"an http issuer":               {base + "bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'http://login.example/x' } }\n", "bootstrap.issuer"},
 		"a console at a server issuer": {base + server + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/tid/v2.0', console: { client_id: c } } }
 `, "server issuer ops's URL"},
+		// spec 0049: bootstrap.client_key
+		"a client key without a tenant":        {base + "bootstrap: { client_key: 'file:c.pem' }\n", "needs a tenant"},
+		"a client key that is no reference":    {base + "bootstrap: { tenant: { name: acme }, client_key: c.pem }\n", "bootstrap.client_key must be a signer reference"},
+		"a client key that is a channel's":     {base + "bootstrap: { tenant: { name: acme }, channels: [ { name: a, kind: signed, key: 'file:k.pem' } ], client_key: 'file:k.pem' }\n", "listed twice"},
+		"a client key that is the attestation": {base + "bootstrap: { tenant: { name: acme }, attestation_key: 'file:k.pem', client_key: 'file:k.pem' }\n", "listed twice"},
 	} {
 		if _, err := Load(write(t, c.file), nil); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)

@@ -219,6 +219,8 @@ func (h *harness) Mutate(t *testing.T, m sourcetest.Mutation) bool {
 		f.purpose = "ASYMMETRIC_DECRYPT"
 	case sourcetest.NoPurpose:
 		delete(f.labels, gcpkms.PurposeLabel)
+	case sourcetest.ClientKey:
+		f.labels[gcpkms.PurposeLabel] = keysource.PurposeClientAssertion
 	case sourcetest.OtherVersion:
 		f.ver["name"] = key + "/cryptoKeyVersions/2"
 	case sourcetest.PublicKeyChange:

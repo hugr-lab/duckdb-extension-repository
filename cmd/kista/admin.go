@@ -92,6 +92,9 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   attestation-key add <tenant> <signer-ref> [-active]   a key that signs the feed's statements (spec 0011)
   attestation-key list <tenant>
   attestation-key activate|retire <tenant> <id|fingerprint> [-force]
+  client-key add <tenant> <signer-ref>          a key that signs the tenant's credentials' assertions (spec 0049)
+  client-key list <tenant>
+  client-key retire <tenant> <id|fingerprint>
   feed add <tenant> <name> -url https://<host>/api/v1/tenants/<t> -credential <c> -key <fingerprint,...>
            [-kinds <k,...>] [-readers] [-channels <c,...>] [-export] [-via https://<relay>/api/v1/tenants/<t>]
                                                  a subscription to another repository's feed; -via: taken through a
@@ -476,6 +479,8 @@ func (a *adminCmd) dispatch(ctx context.Context, args []string) error {
 		return a.attachment(ctx, sub, args[min(2, len(args)):])
 	case "attestation-key":
 		return a.attestationKey(ctx, sub, args[min(2, len(args)):])
+	case "client-key":
+		return a.clientKey(ctx, sub, args[min(2, len(args)):])
 	case "feed":
 		return a.feed(ctx, sub, args[min(2, len(args)):])
 	case "block":
@@ -2468,6 +2473,51 @@ func (a *adminCmd) attestationKey(ctx context.Context, sub string, args []string
 			return err
 		}
 		a.logf("attestation-key %s %s %s (%s)", sub, pos[0], k.ID, k.Fingerprint)
+	default:
+		return errUsage
+	}
+	return nil
+}
+
+// clientKey manages a tenant's client keys (spec 0049): the keys that sign its credentials'
+// assertions.
+func (a *adminCmd) clientKey(ctx context.Context, sub string, args []string) error {
+	pos, err := flags(flag.NewFlagSet("client-key", flag.ContinueOnError), args)
+	if err != nil || len(pos) < 1 {
+		return errUsage
+	}
+	switch {
+	case sub == "add" && len(pos) == 2:
+		k, err := a.svc.Keys.AddClient(ctx, a.actor, pos[0], pos[1])
+		if err != nil {
+			return err
+		}
+		a.logf("client-key add %s %s (%s)", pos[0], k.ID, k.Fingerprint)
+		fmt.Fprintln(a.out, k.ID)
+	case sub == "list" && len(pos) == 1:
+		ks, err := a.svc.Keys.ListClient(ctx, a.actor, pos[0])
+		if err != nil {
+			return err
+		}
+		a.table("ID\tFINGERPRINT\tSTATE\tSIGNER\tPROTECTION\tCREATED\tRETIRED", func(w io.Writer) {
+			for _, k := range ks {
+				state := "live"
+				if k.Retired() {
+					state = "retired"
+				}
+				p := a.svc.Sources.Protection(k.SignerRef)
+				if p == "" {
+					p = "-" // a source no longer configured
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", k.ID, k.Fingerprint, state, k.SignerRef, p, ts(k.CreatedAt), tsOpt(k.RetiredAt))
+			}
+		})
+	case sub == "retire" && len(pos) == 2:
+		k, err := a.svc.Keys.RetireClient(ctx, a.actor, pos[0], pos[1], 0)
+		if err != nil {
+			return err
+		}
+		a.logf("client-key retire %s %s (%s)", pos[0], k.ID, k.Fingerprint)
 	default:
 		return errUsage
 	}

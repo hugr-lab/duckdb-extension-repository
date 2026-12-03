@@ -139,6 +139,8 @@ are all the kinds in `internal/audit`:
 | | `attachment.remove` | `ext:<name>/attachment:<id>` | `body_hash`, `kind`, `origin`, `size`, `statement` |
 | | `attestation_key.add` | `attestation-key:<id>` | `key`, `fingerprint`, `scheme`, `state` |
 | | `attestation_key.activate`, `attestation_key.retire` | `attestation-key:<id>` | `key`, `fingerprint`, `from`, `forced` |
+| | `client_key.add` | `client-key:<id>` | `key`, `fingerprint`, `scheme`, `protection` (the source's tier); never the signer reference (spec 0049) |
+| | `client_key.retire` | `client-key:<id>` | `key`, `fingerprint` |
 | | `feed.add` | `feed:<name>` | `name`, `url`, `credential`, `kinds`, `readers`, `offer`, `channels`, `keys`, `mode`, `export`, and `via` for a feed taken through a relay |
 | | `feed.change` | `feed:<name>` | `name`, `change` (with `export`, `cursors: reset` or `kept: dropped`) |
 | | `feed.remove` | `feed:<name>` | `name`, `documents`, `export` |

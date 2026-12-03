@@ -229,6 +229,8 @@ func (h *harness) Mutate(t *testing.T, m sourcetest.Mutation) bool {
 		f.keyField("key_ops", []string{"sign", "encrypt"})
 	case sourcetest.NoPurpose:
 		setB("tags", map[string]string{})
+	case sourcetest.ClientKey:
+		setB("tags", map[string]string{azurekv.PurposeTag: keysource.PurposeClientAssertion})
 	case sourcetest.CertBacked:
 		setB("managed", true)
 	case sourcetest.OtherVersion:
@@ -384,8 +386,8 @@ func TestSignKidOtherHost(t *testing.T) {
 	}
 }
 
-// A key is opened for its role (spec 0011): a channel key's tag does not open it as an attestation
-// key, nor the reverse.
+// A key is opened for its role (spec 0011, spec 0049): a channel key's tag does not open it as an
+// attestation key or a client key, nor the reverse.
 func TestPurpose(t *testing.T) {
 	open := func(tag, purpose string) error {
 		f := newFakeVault(t)
@@ -409,6 +411,9 @@ func TestPurpose(t *testing.T) {
 		{keysource.PurposeAttestation, keysource.PurposeAttestation, true},
 		{keysource.PurposeChannel, keysource.PurposeAttestation, false},
 		{keysource.PurposeAttestation, keysource.PurposeChannel, false},
+		{keysource.PurposeClientAssertion, keysource.PurposeClientAssertion, true}, // spec 0049
+		{keysource.PurposeClientAssertion, keysource.PurposeAttestation, false},
+		{keysource.PurposeAttestation, keysource.PurposeClientAssertion, false},
 	} {
 		if err := open(c.tag, c.purpose); (err == nil) != c.ok {
 			t.Errorf("tag %s opened for %s: %v", c.tag, c.purpose, err)

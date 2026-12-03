@@ -69,7 +69,7 @@ func TestAdminCLI(t *testing.T) {
 	if err := os.Mkdir(keys, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"a.pem", "b.pem", "c.pem", "att.pem"} {
+	for _, k := range []string{"a.pem", "b.pem", "c.pem", "att.pem", "client.pem", "client2.pem"} {
 		if err := signer.GenerateKeyFile(filepath.Join(keys, k)); err != nil {
 			t.Fatal(err)
 		}
@@ -357,6 +357,36 @@ func TestAdminCLI(t *testing.T) {
 		t.Fatalf("attestation-key list: %q", got)
 	}
 	run(1, "attestation-key", "retire", "acme", kid) // the active one
+	// client keys (spec 0049): registered by reference, listed live or retired, retired by id or fingerprint
+	run(2, "client-key", "add", "acme")               // no reference
+	run(1, "client-key", "add", "acme", "file:a.pem") // a channel key already
+	run(1, "client-key", "add", "nobody", "file:client.pem")
+	cid := strings.TrimSpace(run(0, "client-key", "add", "acme", "file:client.pem"))
+	run(1, "client-key", "add", "acme", "file:client.pem") // the same key twice
+	if got := run(0, "client-key", "list", "acme"); !strings.Contains(got, cid) || !strings.Contains(got, "live") ||
+		!strings.Contains(got, "file:client.pem") || strings.Contains(got, "retired") {
+		t.Fatalf("client-key list: %q", got)
+	}
+	run(1, "client-key", "retire", "acme", "nosuch")
+	run(0, "client-key", "retire", "acme", cid)
+	run(1, "client-key", "retire", "acme", cid) // retired already
+	if got := run(0, "client-key", "list", "acme"); !strings.Contains(got, "retired") {
+		t.Fatalf("client-key list after a retire: %q", got)
+	}
+	run(2, "client-key", "activate", "acme", cid) // a client key is live or retired
+	// by fingerprint: the second column of the list
+	cid2 := strings.TrimSpace(run(0, "client-key", "add", "acme", "file:client2.pem"))
+	fp2 := ""
+	for _, line := range strings.Split(run(0, "client-key", "list", "acme"), "\n") {
+		if f := strings.Fields(line); len(f) > 2 && f[0] == cid2 {
+			fp2 = f[1]
+		}
+	}
+	if !strings.HasPrefix(fp2, "sha256:") {
+		t.Fatalf("no fingerprint of %s in client-key list", cid2)
+	}
+	run(0, "client-key", "retire", "acme", fp2)
+	run(1, "client-key", "retire", "acme", fp2) // retired already
 	run(0, "attachment", "feedable", "acme", "tresor", aid)
 	run(0, "attachment", "unfeedable", "acme", "tresor", aid)
 	feedURL := idp.URL + "/api/v1/tenants/upstream"

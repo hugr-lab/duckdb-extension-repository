@@ -50,6 +50,11 @@ const (
 	SecretInSignBody Mutation = "sign error body carries a secret"
 	Transient        Mutation = "one transient failure"
 	AlwaysFail       Mutation = "every attempt fails"
+
+	// ClientKey marks the fake's key a client key (spec 0049: kista-purpose=client-assertion). A
+	// backend without a purpose marker (Vault Transit, a Kubernetes Secret) has no such property:
+	// there the fingerprint registry alone keeps the roles apart.
+	ClientKey Mutation = "marked a client key"
 )
 
 // KeyMutations are refused at open and stop signing after open.
@@ -94,6 +99,44 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		}
 		if sg.ID() != ref {
 			t.Fatalf("ID %q, want the reference %q", sg.ID(), ref)
+		}
+	})
+	// spec 0049: a client key signs the SHA-256 digest of an assertion's signing input, which is
+	// RS256; where the backend marks purposes, the marker decides which role a key opens for
+	t.Run("a client key signs an assertion's digest", func(t *testing.T) {
+		h := newHarness(t)
+		reg, ref := h.New(t, keysource.Options{})
+		marked := h.Mutate(t, ClientKey)
+		sg, err := reg.OpenPurpose(ctx, ref, keysource.PurposeClientAssertion)
+		if err != nil {
+			t.Fatalf("opening a client key: %v", err)
+		}
+		d := sha256.Sum256([]byte("eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJjbGllbnQifQ"))
+		sig, err := sg.Sign(ctx, extfile.BodyHash(d))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rsa.VerifyPKCS1v15(&h.Key().PublicKey, crypto.SHA256, d[:], sig); err != nil {
+			t.Fatalf("not an RS256 signature over the signing input: %v", err)
+		}
+		if !marked {
+			return
+		}
+		for _, purpose := range []string{keysource.PurposeChannel, keysource.PurposeAttestation} {
+			if _, err := reg.OpenPurpose(ctx, ref, purpose); !errors.Is(err, keysource.ErrKey) {
+				t.Errorf("a client key opened for %s: %v", purpose, err)
+			}
+		}
+	})
+	t.Run("a channel key is not a client key", func(t *testing.T) {
+		h := newHarness(t)
+		reg, ref := h.New(t, keysource.Options{})
+		_, err := reg.OpenPurpose(ctx, ref, keysource.PurposeClientAssertion)
+		if !h.Mutate(t, ClientKey) {
+			t.Skip("this backend has no purpose marker")
+		}
+		if !errors.Is(err, keysource.ErrKey) {
+			t.Fatalf("got %v, want ErrKey", err)
 		}
 	})
 	for _, m := range KeyMutations {

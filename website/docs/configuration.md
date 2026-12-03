@@ -728,7 +728,7 @@ limits:
     publishers: 200            # its own
     distributor_publishers: 10 # distributors' publishers, counted apart
     publisher_keys: 10         # per publisher, expired ones included
-    signing_keys: 16           # non-retired keys per channel; attestation keys per tenant
+    signing_keys: 16           # non-retired keys per set: a channel's keys; a tenant's attestation keys; a tenant's client keys
     issuers: 16
     grants: 1000
     package_groups: 100
@@ -917,6 +917,7 @@ bootstrap:
       versions: [v1.4.1]                 # added to the channel, never removed
       key: azure:kista-channel/<version> # a signer reference: the channel's first, active key
   attestation_key: azure:kista-att/<v>   # optional, the tenant's active attestation key
+  client_key: azure:kista-client/<v>     # optional, a signer reference: the tenant's client key, as client-key add
   issuer:                                # optional, as issuer add
     name: entra
     url: https://login.microsoftonline.com/<tid>/v2.0
@@ -956,6 +957,9 @@ bootstrap:
   - another channel kind;
   - a channel whose keys do not include the section's key active;
   - a key that another channel or tenant holds (compared by fingerprint);
+  - a `client_key` that is another key's, the section's channel or attestation key, or a client key
+    of the tenant that was retired; or, with `-adopt`, a tenant already at
+    `limits.ceilings.signing_keys` live client keys;
   - an issuer with any field different;
   - another console client;
   - another C API for a major a version already has;
@@ -965,7 +969,8 @@ bootstrap:
   A version's C APIs and core extensions the server does not have yet are added (`add`), and the
   core extensions reserved.
 
-  The check opens and probes the signers (an attestation key for its own purpose) and fetches a new
+  The check opens and probes the signers (an attestation key and a client key each for its own
+  purpose) and fetches a new
   issuer's discovery document and JWKS. For an upstream, it makes the checks `upstream add` makes:
   - a source's `.well-known` is read, and one of the pinned keys must be in it;
   - in a channel that exists, a name another upstream lists is refused;
@@ -975,6 +980,10 @@ bootstrap:
   and credential are, its keys and platforms include the section's, and each of the section's names
   is on its allowlist with the same versions, `allow_reserved` and `eager`. More than the section lists is the
   administrator's.
+- **The client key.** `client_key` registers the tenant's [client key](signing-keys.md#client-keys)
+  where the section makes its channel key: make the key in the same key source at install, for the
+  purpose `client-assertion`. It is the same when it is one of the tenant's live client keys; a
+  tenant may hold others. A section without `client_key` keeps the digest it had.
 - **Existing tenants.** The bootstrap never creates anything in a tenant it did not make. Only
   `kista admin bootstrap -adopt` does. Server-wide DuckDB versions and C APIs are not a tenant's.
   A tenant whose objects are all the same is just recorded.

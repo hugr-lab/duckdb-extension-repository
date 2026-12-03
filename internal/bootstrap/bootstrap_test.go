@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bootstrap"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -72,7 +74,7 @@ func newEnv(t *testing.T, e storetest.Engine) *env {
 	t.Helper()
 	st := e.Open(t)
 	dir := t.TempDir()
-	for _, f := range []string{"a.pem", "att.pem", "other.pem"} {
+	for _, f := range []string{"a.pem", "att.pem", "other.pem", "client.pem"} {
 		if err := signer.GenerateKeyFile(filepath.Join(dir, f)); err != nil {
 			t.Fatal(err)
 		}
@@ -83,8 +85,25 @@ func newEnv(t *testing.T, e storetest.Engine) *env {
 	return &env{st: st, dir: dir, idp: idp, d: bootstrap.Deps{Store: st,
 		Tenants: &tenants.Service{Store: st, Authz: az, HasDomain: func(d string) bool { return d == "default" }},
 		Auth:    &tenants.AuthAdmin{Store: st, Authz: az, Fetch: idp, PublicURL: "https://kista.example"},
-		Keys:    &keys.Service{Store: st, Signers: signer.Resolver{FileDir: dir, AllowFile: true}, Authz: az},
-		Log:     slog.New(slog.DiscardHandler)}}
+		Keys: &keys.Service{Store: st, Authz: az, Signers: purposeFiles{Resolver: signer.Resolver{FileDir: dir, AllowFile: true},
+			purposes: map[string]string{"file:a.pem": keysource.PurposeChannel, "file:att.pem": keysource.PurposeAttestation,
+				"file:client.pem": keysource.PurposeClientAssertion}}},
+		Log: slog.New(slog.DiscardHandler)}}
+}
+
+// purposeFiles is a file resolver that opens for a purpose, as the server's key sources do: a key
+// listed in purposes opens for that purpose only (a cloud key's kista-purpose marker), so a
+// bootstrap that opened the client key as a channel key would be refused here.
+type purposeFiles struct {
+	signer.Resolver
+	purposes map[string]string
+}
+
+func (p purposeFiles) OpenPurpose(ctx context.Context, ref, purpose string) (signer.Signer, error) {
+	if want, ok := p.purposes[ref]; ok && want != purpose {
+		return nil, fmt.Errorf("%w: %s is marked %s, opened for %s", keysource.ErrKey, ref, want, purpose)
+	}
+	return p.Open(ctx, ref)
 }
 
 func section() config.Bootstrap {
@@ -93,6 +112,7 @@ func section() config.Bootstrap {
 		Tenant:         config.BootstrapTenant{Name: "acme", DisplayName: "Acme", Audiences: []string{"api://kista-acme"}},
 		Channels:       []config.BootstrapChannel{{Name: "prod", Kind: store.ChannelSigned, Versions: []string{"v1.4.1"}, Key: "file:a.pem"}},
 		AttestationKey: "file:att.pem",
+		ClientKey:      "file:client.pem",
 		Issuer: &config.BootstrapIssuer{Name: "entra", URL: idpURL, RequiredClaims: map[string]string{"tid": "tid"}, RolesClaim: "roles",
 			Console: &config.BootstrapConsole{ClientID: "console-app", Audience: "api://kista-acme"}},
 		Grants: []config.BootstrapGrant{{Principal: "role:entra|kista-admin", Verbs: []string{"admin"}}},
@@ -154,7 +174,11 @@ func TestBootstrapApplies(t *testing.T) {
 			if atts, _ := en.st.AttestationKeys(ctx, tn.ID); len(atts) != 1 || atts[0].State != store.KeyActive {
 				t.Fatalf("the attestation key: %+v", atts)
 			}
-			for _, kind := range []string{"tenant.create", "channel.create", "key.add", "issuer.add", "grant.add", "issuer.console.set"} {
+			// spec 0049: the client key, registered live
+			if cks, _ := en.st.ClientKeys(ctx, tn.ID); len(cks) != 1 || cks[0].Retired() || cks[0].SignerRef != "file:client.pem" {
+				t.Fatalf("the client key: %+v", cks)
+			}
+			for _, kind := range []string{"tenant.create", "channel.create", "key.add", "client_key.add", "issuer.add", "grant.add", "issuer.console.set"} {
 				evs := en.events(t, kind)
 				if len(evs) != 1 || evs[0].Actor != "system:bootstrap" {
 					t.Fatalf("%s: %+v", kind, evs)
@@ -241,6 +265,18 @@ func TestBootstrapDigest(t *testing.T) {
 	if da != db {
 		t.Fatal("a key version changed the digest")
 	}
+	// spec 0049: the client key's version too, by itself
+	c, d := section(), section()
+	c.ClientKey, d.ClientKey = "azure:kista-client/0123456789abcdef0123456789abcdef", "azure:kista-client/fedcba9876543210fedcba9876543210"
+	dc, _, _ := bootstrap.Digest(c)
+	dd, _, _ := bootstrap.Digest(d)
+	if dc != dd {
+		t.Fatal("a client key's version changed the digest")
+	}
+	d.ClientKey = "azure:kista-client-2/fedcba9876543210fedcba9876543210"
+	if de, _, _ := bootstrap.Digest(d); de == dc {
+		t.Fatal("another client key kept the digest")
+	}
 	b.Tenant.DisplayName = "Other"
 	if dc, _, _ := bootstrap.Digest(b); dc == da {
 		t.Fatal("a change kept the digest")
@@ -260,6 +296,7 @@ func TestBootstrapDigest(t *testing.T) {
 // one v0.1.4 computed for it) and its plan's grants.
 func TestBootstrapDigestPackageTypes(t *testing.T) {
 	b := section()
+	b.ClientKey = "" // spec 0049: a section without a client key keeps the digest it had before the member
 	b.Grants = append(b.Grants, config.BootstrapGrant{Principal: "role:entra|ops", Verbs: []string{"install"}, Channel: "prod"},
 		config.BootstrapGrant{Principal: "role:entra|dev", Verbs: []string{"publish", "promote"}, Extension: "tresor"})
 	const before = "2a62a40c48d65d821ea3e1a652de415c4474a9d7fb05f229b6b7a54c07020d68" // origin/main's Digest of this section
@@ -356,6 +393,39 @@ func TestBootstrapRefuses(t *testing.T) {
 						return err
 					})
 					must(t, func() error { _, err := en.d.Keys.Add(ctx, cli, "acme", "prod", "file:other.pem", true); return err })
+				}},
+				// spec 0049: the client key
+				{"a client key another tenant holds", func(t *testing.T, en *env, b *config.Bootstrap) {
+					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "other", "", "", ""); return err })
+					must(t, func() error { _, err := en.d.Keys.AddClient(ctx, cli, "other", "file:client.pem"); return err })
+				}},
+				{"a client key that was retired", func(t *testing.T, en *env, b *config.Bootstrap) {
+					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme", "", ""); return err })
+					must(t, func() error {
+						k, err := en.d.Keys.AddClient(ctx, cli, "acme", "file:client.pem")
+						if err != nil {
+							return err
+						}
+						_, err = en.d.Keys.RetireClient(ctx, cli, "acme", k.ID, 0)
+						return err
+					})
+				}},
+				{"a tenant at its client keys' ceiling", func(t *testing.T, en *env, b *config.Bootstrap) {
+					was := store.CurrentCeilings()
+					one := was
+					one.SigningKeys = 1
+					store.SetCeilings(one)
+					t.Cleanup(func() { store.SetCeilings(was) })
+					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme", "", ""); return err })
+					must(t, func() error { _, err := en.d.Keys.AddClient(ctx, cli, "acme", "file:other.pem"); return err })
+				}},
+				{"a client key that is a channel's key", func(t *testing.T, en *env, b *config.Bootstrap) {
+					must(t, func() error { return os.Link(filepath.Join(en.dir, "a.pem"), filepath.Join(en.dir, "same.pem")) })
+					b.ClientKey = "file:same.pem"
+				}},
+				{"a client key that is the attestation key", func(t *testing.T, en *env, b *config.Bootstrap) {
+					must(t, func() error { return os.Link(filepath.Join(en.dir, "att.pem"), filepath.Join(en.dir, "same.pem")) })
+					b.ClientKey = "file:same.pem"
 				}},
 				{"an issuer whose required claims differ", func(t *testing.T, en *env, b *config.Bootstrap) {
 					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme", "", ""); return err })

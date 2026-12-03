@@ -73,6 +73,12 @@ records the rejection as an `upstream.rejected` event.
   imported; version pinned; HSM-backed on Azure and Google Cloud by default; tagged or labelled with
   their purpose on Azure, AWS and Google Cloud; properties re-read while in use; every signature
   verified against the registered public key and the key identity the backend reports.
+- **One key, one role.** A key is a channel key, a tenant's attestation key or a tenant's client
+  key, and never two of them, nor two tenants': a fingerprint is registered once on the server and
+  never again, and a cloud key is opened only for the role its `kista-purpose` tag or label names
+  (`channel-signing`, `attestation-signing`, `client-assertion`). A signer signs the 32-byte digest
+  it is given, so it is this separation, not the signing call, that keeps a channel key from signing
+  anything but extensions.
 - **References come from the server administrator only.** A reference names a configured source and
   a key inside it, limited by the source's allow list. It never carries a host, so no tenant can make
   kista call another vault with its identity.
@@ -91,7 +97,9 @@ records the rejection as an `upstream.rejected` event.
   protected only by the cluster's etcd encryption and its RBAC on Secrets. The configuration must
   acknowledge it, kista checks the files come from a read-only Secret volume, and every start logs
   a warning and records `signer.source.weak`
-  ([Kubernetes Secrets](signing-keys.md#kubernetes-secrets)).
+  ([Kubernetes Secrets](signing-keys.md#kubernetes-secrets)). Such a source holds channel keys and
+  client keys, never an attestation key; a client key there is held at this weakest tier, which
+  server administrators see beside the key and its `client_key.add` event records.
 - Signing happens when a release is made, never on a download, so a KMS outage stops publishing,
   not serving.
 
@@ -377,7 +385,8 @@ Between repositories, documents travel as **signed statements**: a JSON object c
 RFC 8785, signed RSA PKCS#1 v1.5 over SHA-256 of `kista-statement-v1\0` followed by it, with a
 tenant's attestation key. The domain separator keeps a statement signature apart from an extension
 signature, and the fingerprint registry (and on Azure, AWS and Google Cloud the
-`attestation-signing` tag or label) keeps an attestation key apart from a channel key. A subscriber
+`attestation-signing` tag or label) keeps an attestation key apart from a channel key and from a
+tenant's [client key](signing-keys.md#client-keys). A subscriber
 accepts statements only under keys it pinned, only for bodies it holds, and verifies every field it
 shows; content is fetched only from the fixed path under the configured feed URL, through egress.
 

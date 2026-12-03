@@ -209,6 +209,8 @@ func (h *harness) Mutate(t *testing.T, m sourcetest.Mutation) bool {
 		f.meta["KeyUsage"], f.usage = "ENCRYPT_DECRYPT", "ENCRYPT_DECRYPT"
 	case sourcetest.NoPurpose:
 		f.tags = f.tags[:1]
+	case sourcetest.ClientKey:
+		f.tags[1]["TagValue"] = keysource.PurposeClientAssertion
 	case sourcetest.OtherVersion:
 		f.meta["Arn"] = other
 	case sourcetest.PublicKeyChange:

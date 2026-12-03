@@ -351,6 +351,20 @@ The protection tier is the source's: `file`, `kubesecret` (a Kubernetes Secret, 
 `key check`, `key add` and `key resign` need access to the key source. See
 [Key rotation](key-rotation.md).
 
+## Client keys
+
+A tenant's [client keys](../signing-keys.md#client-keys): the keys that identify it to the source of
+a private upstream.
+
+| Command | What it does | Output |
+| --- | --- | --- |
+| `client-key add <tenant> <signer ref>` | registers a key: opened for the purpose `client-assertion`, checked, probed with a signature, its public key stored; refused for a key that is or was a channel, an attestation or a client key anywhere on the server, and over `limits.ceilings.signing_keys` live client keys | the key id |
+| `client-key list <tenant>` | the tenant's keys, the retired ones too: `ID`, `FINGERPRINT`, `STATE` (`live` or `retired`), `SIGNER`, `PROTECTION`, `CREATED`, `RETIRED` | |
+| `client-key retire <tenant> <id or fingerprint>` | retires a live key: it signs nothing from then on and is never registered again | |
+
+`client-key add` needs access to the key source. `key check` opens a key for the channel purpose, so
+it refuses a cloud key tagged `client-assertion`: `client-key add` is that key's check.
+
 ## Releases
 
 | Command | What it does | Output |

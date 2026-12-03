@@ -722,6 +722,11 @@ func init() {
 		{"tenants/{t}/attestation-keys/{id}", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).getAttestationKey)}},
 		{"tenants/{t}/attestation-keys/{id}/activate", map[string]rule{http.MethodPost: m(pathAdmin, attestationKeyState(true))}},
 		{"tenants/{t}/attestation-keys/{id}/retire", map[string]rule{http.MethodPost: m(pathAdmin, attestationKeyState(false))}},
+		// spec 0049: a tenant's client keys: registered by a server administrator, read by the tenant's
+		// administrators and auditors, retired by its administrators
+		{"tenants/{t}/client-keys", map[string]rule{http.MethodGet: audited((*Handler).listClientKeys),
+			http.MethodPost: mb(serverAdmin, (*Handler).addClientKey)}},
+		{"tenants/{t}/client-keys/{id}/retire", map[string]rule{http.MethodPost: m(pathAdmin, (*Handler).retireClientKey)}},
 		{"tenants/{t}/feed", map[string]rule{http.MethodPost: {access: tenantPrincipal, body: true, handle: attachmentRoute((*Handler).feed)}}},
 		{"tenants/{t}/feed/documents/{id}", map[string]rule{http.MethodGet: {access: tenantPrincipal, handle: attachmentRoute((*Handler).feedDocument)}}},
 		{"tenants/{t}/feeds", map[string]rule{http.MethodGet: m(pathAdmin, feedRoute((*Handler).listFeeds)),
