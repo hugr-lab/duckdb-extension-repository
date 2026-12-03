@@ -186,8 +186,10 @@ so the operator declares it:
 
 - **Migration `0057_client_keys`** creates `client_keys`: a tenant's
   [client keys](../signing-keys.md#client-keys), each with its fingerprint in `key_fingerprints`. It
-  raises `min_reader` to 57: stop every older replica first. An older replica's tenant reaper does
-  not know the table and would finish a tenant's deletion leaving its client keys behind.
+  raises `min_reader` to 57: stop every older replica first. An older replica that starts a tenant's
+  deletion (`DELETE tenants/{t}`, `tenant delete`) would not list the tenant's client keys among the
+  keys to retire, while a current replica's reaper deletes their rows. (The reaper itself runs only
+  on a binary at the database's schema level, so it is not the reason.)
 - **What changes.**
   - A third key purpose, `client-assertion`, beside `channel-signing` and `attestation-signing`. A
     cloud key registered as a client key carries `kista-purpose=client-assertion`. The AWS recipe's

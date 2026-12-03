@@ -32,7 +32,7 @@ Some operations are **server-only**, whatever the grant, in the CLI and the API 
 - creating, suspending and resuming tenants; choosing a tenant's storage domain;
 - adding DuckDB versions and their C API maxima;
 - assigning token audiences to tenants;
-- registering a key by signer reference (channel keys and attestation keys);
+- registering a key by signer reference (channel keys, attestation keys and client keys);
 - `force` on key activation and retirement;
 - storage operations: `blob check`, `blob verify`, `blob gc` (CLI only).
 

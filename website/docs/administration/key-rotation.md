@@ -203,6 +203,8 @@ A tenant's **client key** identifies it to the source of a private upstream (see
 [Client keys](../signing-keys.md#client-keys)). It has two states, live and retired, and no timing
 rules: no client of the channel learns it, only the sources that registered its public key do. A
 tenant may hold several live keys, so a rotation never leaves it without one.
+Nothing signs with a client key in this build yet: the tenant credentials that do are delivered
+after it (see [Client keys](../signing-keys.md#client-keys)).
 
 ```bash
 ka client-key add acme prod:client-acme-2/7a1c...          # the new key
@@ -219,6 +221,9 @@ ka client-key retire acme <old id or fingerprint>           # once every source 
    `POST …/client-keys/{id}/retire` with `If-Match`; or the CLI) and remove its public key at the
    sources. A retired key signs nothing and is never registered again.
 4. **Remove the old key in its key source**: the operator's, as for a channel key.
+
+A configuration whose `bootstrap.client_key` names the retired key is refused if the bootstrap is
+ever applied again (`-rearm`, or a new database): point it at the new key.
 
 To revoke a key at once, remove its public key at the source: the source then refuses it, whatever
 kista holds.

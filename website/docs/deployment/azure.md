@@ -73,7 +73,8 @@ az deployment group show -g kista -n main --query properties.outputs.address.val
   the template. Create it in the recipe's vault with the tag `kista-purpose=client-assertion`
   (the tag names the key's one role: `channel-signing`, `attestation-signing` or
   `client-assertion`, and kista opens a key for no other), assign the identity the signer's role
-  on that key, as the template does for its own keys, and register it as a server administrator:
+  on that key, as the template does for its own keys, and register it as a server administrator.
+  Creating a key needs a data-plane role of your own on the vault (Key Vault Crypto Officer):
 
   ```sh
   az keyvault key create --vault-name <vault> --name <prefix>-client \

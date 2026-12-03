@@ -259,23 +259,29 @@ ka key add acme/prod -signer k8s:ext-prod -active
 ```
 
 **The tenant's client key** is made at install too, where the channel key is: a second data key of
-the Secret (or a key of your KMS or Vault, tagged or labelled `kista-purpose=client-assertion`
+the same Secret (or a key of your KMS or Vault, tagged or labelled `kista-purpose=client-assertion`
 where the backend has tags). It identifies the tenant to the source of a private upstream
 ([Client keys](../signing-keys.md#client-keys)). A `kubesecret` source holds channel keys and
-client keys, never an attestation key.
+client keys, never an attestation key. Add it to the Secret made above under a new name, the way
+a rotation adds a key ([Rotation](../signing-keys.md#rotation)):
 
 ```bash
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out ext-client.pem
-kubectl -n kista create secret generic kista-signing-prod \
-  --from-file=ext-prod=ext-prod.pem --from-file=ext-client=ext-client.pem   # both keys, at install
-shred -u ext-client.pem
-ka client-key add acme k8s:ext-client
+# only when the name is new: an add on an existing name would replace that key
+test -z "$(kubectl -n kista get secret kista-signing-prod -o jsonpath='{.data.ext-client}')" &&
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out ext-client.pem &&
+  kubectl -n kista patch secret kista-signing-prod --type json \
+    -p "[{\"op\":\"add\",\"path\":\"/data/ext-client\",\"value\":\"$(base64 <ext-client.pem | tr -d '\n')\"}]" &&
+  shred -u ext-client.pem
+ka client-key add acme k8s:ext-client     # once the kubelet has updated the mount, within a minute or so
 ```
 
 With a `bootstrap` section in `config`, `bootstrap.client_key: k8s:ext-client` registers it at the
-first start, beside the channel's `key`; the chart passes the section through. On a server that
-already ran its bootstrap, add the data key to the Secret (a new name, see below) and register it
+first start, beside the channel's `key` (the Secret then holds both keys before the first start);
+the chart passes the section through. On a server that already ran its bootstrap, register the key
 with `ka client-key add` or in the console.
+
+Nothing signs with a client key in this build yet: the tenant credentials that do are delivered
+after it (see [Client keys](../signing-keys.md#client-keys)).
 
 kista checks at every open that `dir` is a read-only tmpfs mount (Linux only), that the files have
 the kubelet's layout, and that each key file is root-owned with kista's group (`fsGroup` 65532) and

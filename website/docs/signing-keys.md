@@ -978,7 +978,8 @@ takes its token from a [configured credential](upstreams.md#private-upstreams).
   key: `kista admin client-key add <tenant> <signer-ref>`, the console's **Upstreams** screen, or
   `POST /api/v1/tenants/{t}/client-keys` with `{"signer_ref": "..."}`. kista opens the key for
   its purpose, runs [every check](#the-contract-every-key-meets), signs a probe and stores the
-  public key. `bootstrap.client_key` does the same at the first start (see
+  public key. Over the API a reference that is not allowed, or a key the source refuses, is `400`;
+  a key source that fails is `503`, to be tried again. `bootstrap.client_key` does the same at the first start (see
   [Configuration](configuration.md#bootstrap)).
 - **Reading it.** The tenant's administrators and auditors list the keys
   (`GET /api/v1/tenants/{t}/client-keys`, `kista admin client-key list <tenant>`, the console).

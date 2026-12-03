@@ -21,7 +21,7 @@ memory (the spool would cost as much). The design is in
 | --- | --- |
 | **The cluster** | GKE Autopilot with private nodes and Workload Identity, on the REGULAR release channel |
 | **The identity** | a service account `<prefix>-kista`, no key: kista's Kubernetes service account acts as it through Workload Identity. It holds `cloudkms.signerVerifier` and `cloudkms.viewer` on the key ring, `storage.objectUser` on the bucket, and `cloudsql.instanceUser` with a condition naming the instance |
-| **Cloud KMS** | a key ring `<prefix>` and a channel key `<prefix>-channel`: `RSA_SIGN_PKCS1_2048_SHA256`, protection level `HSM`, label `kista-purpose=channel-signing` |
+| **Cloud KMS** | a key ring `<prefix>-<random suffix>` (the output `key_ring`) and a channel key `<prefix>-channel`: `RSA_SIGN_PKCS1_2048_SHA256`, protection level `HSM`, label `kista-purpose=channel-signing` |
 | **GCS** | a bucket `<project>-<prefix>`: uniform access, public access prevented, GCS's default soft delete (7 days) |
 | **Cloud SQL** | PostgreSQL 17 on a private IP (private services access), TLS only, IAM authentication, backups with point-in-time recovery; the Google-managed CA (`GOOGLE_MANAGED_CAS_CA`), whose certificates name the instance's DNS name, served by a private Cloud DNS zone on the network |
 | **db-init** | a one-time Job (`postgres:17-alpine`, `verify-full`) that grants the IAM user what kista's migrations need, then replaces the built-in `postgres` user's password with one printed nowhere |
@@ -39,10 +39,11 @@ A key's label `kista-purpose` names its one role, and kista opens a key for no o
 [attestation key](../attachments.md#attestation-keys), `client-assertion` for a tenant's
 [client key](../signing-keys.md#client-keys). The recipe makes the channel key only. The service
 account's roles are on the key ring, so a key you add to the ring needs no new grant, only its
-label:
+label. The ring's name ends in a random suffix; `terraform output -raw key_ring` prints its full
+resource id, which carries the project and the location:
 
 ```sh
-gcloud kms keys create <prefix>-client --keyring <prefix> --location <region> \
+gcloud kms keys create <prefix>-client --keyring "$(terraform output -raw key_ring)" \
   --purpose asymmetric-signing --default-algorithm rsa-sign-pkcs1-2048-sha256 \
   --protection-level hsm --labels kista-purpose=client-assertion
 # then, as a server administrator: kista admin client-key add <tenant> gcp:<prefix>-client/1

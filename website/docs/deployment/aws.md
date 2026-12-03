@@ -94,7 +94,8 @@ aws kms create-key --key-spec RSA_2048 --key-usage SIGN_VERIFY \
 `channel-signing` for a channel key, `attestation-signing` for a tenant's
 [attestation key](../attachments.md#attestation-keys), `client-assertion` for a tenant's
 [client key](../signing-keys.md#client-keys). The task role's policy allows the three values, so a
-client key needs no policy change:
+client key needs no policy change; a deployment applied from an earlier revision of the recipe
+allows two, and is applied again first:
 
 ```sh
 aws kms create-key --key-spec RSA_2048 --key-usage SIGN_VERIFY \

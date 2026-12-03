@@ -175,8 +175,9 @@ ka client-key add acme file:acme-client.pem
 ka client-key list acme
 ```
 
-The console's **Upstreams** screen shows the key's public key, which the source registers. See
-[Client keys](signing-keys.md#client-keys).
+The console's **Upstreams** screen shows the key's public key, which the source registers.
+Nothing signs with a client key in this build yet: the tenant credentials that do are delivered
+after it (see [Client keys](signing-keys.md#client-keys)).
 
 ## Put an extension into the channel
 

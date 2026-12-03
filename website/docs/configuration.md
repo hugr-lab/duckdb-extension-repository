@@ -958,7 +958,8 @@ bootstrap:
   - a channel whose keys do not include the section's key active;
   - a key that another channel or tenant holds (compared by fingerprint);
   - a `client_key` that is another key's, the section's channel or attestation key, or a client key
-    of the tenant that was retired;
+    of the tenant that was retired; or, with `-adopt`, a tenant already at
+    `limits.ceilings.signing_keys` live client keys;
   - an issuer with any field different;
   - another console client;
   - another C API for a major a version already has;

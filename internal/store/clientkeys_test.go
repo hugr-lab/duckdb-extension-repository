@@ -16,7 +16,7 @@ import (
 func TestClientKeys(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
-		// an older replica's tenant reaper does not know the table
+		// an older replica's start of a deletion would not list the client keys to retire
 		if n, err := store.CountRaw(ctx, s, "schema_migrations", "version = 57 AND min_reader = 57"); err != nil || n != 1 {
 			t.Fatalf("migration 57 raises min_reader: %d %v", n, err)
 		}

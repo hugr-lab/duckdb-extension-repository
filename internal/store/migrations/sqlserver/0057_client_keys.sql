@@ -2,9 +2,10 @@
 -- spec 0049: a tenant's client keys: RSA keys in the server's key sources that sign the
 -- private_key_jwt assertion of the tenant's credentials. A key is live or retired (retired_at). Its
 -- fingerprint is registered in key_fingerprints, so one key is never a channel, an attestation and
--- a client key. An older replica's tenant reaper does not know the table: the tenant's row is kept
--- as a tombstone, so no foreign key would stop it finishing a deletion and leaving these rows
--- behind, and it no longer runs here.
+-- a client key. An older replica that starts a tenant's deletion would not list the tenant's client
+-- keys in the deletion record, the keys its operator is told to retire in their key source, while a
+-- current replica's reaper deletes the rows: it no longer starts here. (The reaper itself is not
+-- the reason: it runs only on a binary at the database's schema level.)
 CREATE TABLE client_keys (
 	id          nvarchar(36) COLLATE Latin1_General_100_BIN2 PRIMARY KEY,
 	tenant_id   nvarchar(36) COLLATE Latin1_General_100_BIN2 NOT NULL REFERENCES tenants (id) ON DELETE NO ACTION,
