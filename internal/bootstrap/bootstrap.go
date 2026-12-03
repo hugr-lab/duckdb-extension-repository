@@ -239,7 +239,7 @@ func transient(err error) bool {
 	if errors.Is(err, egress.ErrHostNotAllowed) { // spec 0044: the configuration's, until a restart
 		return false
 	}
-	return errors.Is(err, keys.ErrSigner) || errors.Is(err, tenants.ErrIssuerFetch) || errors.Is(err, upstream.ErrSourceFetch) ||
+	return errors.Is(err, keys.ErrSigner) || errors.Is(err, keys.ErrSource) || errors.Is(err, tenants.ErrIssuerFetch) || errors.Is(err, upstream.ErrSourceFetch) ||
 		errors.Is(err, store.ErrBusy) || errors.As(err, &ne)
 }
 
@@ -334,12 +334,24 @@ func lease(ctx context.Context, d Deps, o Options) (context.Context, func(), boo
 	}
 }
 
+func liveClientKeys(ks []store.ClientKey) int {
+	n := 0
+	for _, k := range ks {
+		if !k.Retired() {
+			n++
+		}
+	}
+	return n
+}
+
 // open opens and probes a signer reference for its purpose, answering its fingerprint.
 func (d Deps) open(ctx context.Context, ref, purpose string) (string, error) {
 	var sg signer.Signer
 	var err error
 	if po, ok := d.Keys.Signers.(keys.PurposeOpener); ok {
 		sg, err = po.OpenPurpose(ctx, ref, purpose)
+	} else if purpose == keysource.PurposeClientAssertion {
+		return "", fmt.Errorf("%s: %w", ref, keys.ErrPurpose) // never opened as a channel key (spec 0049)
 	} else {
 		sg, err = d.Keys.Signers.Open(ctx, ref)
 	}
@@ -608,6 +620,8 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 			item("client key", tb.Name, Same, "%s", fp)
 		case owner != "":
 			item("client key", tb.Name, Refused, "%s is another key's, or a retired client key", fp)
+		case liveClientKeys(clients) >= store.MaxSigningKeys: // what AddClient would refuse, said before any write
+			item("client key", tb.Name, Refused, "the tenant holds %d live client keys already (limits.ceilings.signing_keys)", store.MaxSigningKeys)
 		default:
 			item("client key", tb.Name, Create, "%s", fp)
 		}
