@@ -389,7 +389,7 @@ included (`test/sql/extensions/extension_repository_from_host.test:5-8`).
 | At most 64 KiB | `manager.cpp:29`, `:485-510` |
 | Redirects are followed for this file and the keys; an install follows none | `http_util.hpp:53`; `extension_install_dynamic.cpp:234` |
 | The certificate is always verified. A secret with `VERIFY_SSL false` for the URL refuses the statement; a setting that switches verification off is overruled | `manager.cpp:470-478`; httpfs `httpfs.cpp:194` |
-| The keys come from `<repository_url>/.well-known/…`, read the same way; `USING PUBLIC KEY` is refused | `manager.cpp:733-741`, `:763-770` |
+| The keys come from `<repository_url>/.well-known/…`, read the same way; `USING PUBLIC KEY` cannot be written with a host (a syntax error, before the manager is reached) | `manager.cpp:733-741`, `:763-770`; observed |
 | Both reads use the statement's context: `ca_cert_file`, `http_proxy` and the http secret matching each URL apply. The default client is curl | `manager.cpp:463-466`; `http_util.cpp:570-608`; httpfs `httpfs.cpp:93-107`, `:185-197`, `httpfs_curl_client.cpp:238-284` |
 | **A prefix's keys (`WITH PREFIX`) are read through the database's file system: the http secret and GLOBAL settings apply; session settings do not** | `manager.cpp:162-173`; the reviewer's experiment |
 | Stored: `<name>.duckdb_extension.repo.json` with `version`, `name`, `url`, `host`, `public_keys`; installs land in `…/repositories/<host>/` | `manager.cpp:789-802`; `extension_install_dynamic.cpp:438` |
@@ -397,7 +397,7 @@ included (`test/sql/extensions/extension_repository_from_host.test:5-8`).
 | `allow_extension_repositories`: `hosts` (default), `allowed`, `hosts_only`, `forbidden`; it only tightens. By host needs no opt-in; by prefix needs `allowed`; installing from an existing repository needs none | `settings.json:60-64`; `manager.cpp:283-314`; `custom_settings.cpp:195-226`; `extension_install_dynamic.cpp:428-437` |
 | An install records `repository_url` = the repository's stored `url` | `extension_install_dynamic.cpp:192-194`, `:335-337`; `manager.cpp:690`, `:765` |
 | `duckdb_extension_repositories()` gains `host`; the statement returns name, url and fingerprints | `duckdb_extension_repositories.cpp:35`, `:84`; `physical_load.cpp:48-55` |
-| A bare `UPDATE EXTENSIONS` reaches installs from a user's repository; `UPDATE EXTENSIONS (name)` does not. It goes to the repository's stored URL, found by name, and installs the flat path: **an install made with `VERSION` is replaced by the channel's current build** | `extension_helper.cpp:307-342`, `:361-398` |
+| A bare `UPDATE EXTENSIONS` reaches installs from a user's repository; `UPDATE EXTENSIONS (name)` does not. It goes to the repository's stored URL, found by name, and installs the flat path: **an install made with `VERSION` is replaced by the channel's current build**. Observed on v2.0.1: from an `https` prefix DuckDB records no ETag, so every extension is downloaded again at each run and then reported as not updated; and any failed download (a repository that cannot be reached, a refused or missing token, a missing file) fails the whole statement with no row. The result's `repository` column is the repository's name | `extension_helper.cpp:307-342`, `:361-398` |
 | A scope of scheme and authority alone matches at the authority's end | `src/main/secret/secret.cpp:27-39` |
 
 Consequences:
@@ -411,7 +411,9 @@ Consequences:
   of a deployment that was multi-tenant holds a long-scoped secret; after it registers by host
   its URLs are short and the secret does not match (the table under "two strings").
 - **`UPDATE EXTENSIONS` now touches a kista's installs.** A node that pins a version must not
-  run it bare. The docs say so, and an end-to-end case holds what happens.
+  run it bare; it also downloads every extension again and fails as a whole when one download
+  fails. The docs say so and advise updating by reinstalling, and end-to-end cases hold what
+  happens.
 
 **Rows of spec 0001's table that change**: the keys (the host form, `version`); the
 user-repository row (`hosts`, no `allowed` for an existing repository); the scope row; the
@@ -551,8 +553,9 @@ About 1,000 lines of code, 2,000 of tests, 800 of docs, scripts and templates.
   5. no `host_repository`: the statement fails and names `WITH PREFIX`;
   6. `CREATE OR REPLACE` after a rotation pins the new key;
   7. httpfs not loaded: `Missing Extension Error`;
-  8. a bare `UPDATE EXTENSIONS`: `304` with the secret, and a version-pinned install replaced;
-     `UPDATE EXTENSIONS (name)`: not installed.
+  8. a bare `UPDATE EXTENSIONS`: downloaded again from an `https` prefix (no ETag at this pin;
+     kista's own `304` is held by a Go client), a version-pinned install replaced, the whole
+     statement failing when one download fails; `UPDATE EXTENSIONS (name)`: not installed.
 - **The by-host harness.**
   - A CONNECT proxy in the test maps `repo.kista.test:443` to kista's listener; the certificate
     carries that name under the harness's CA (`e2e/auth_test.go:99`). DuckDB gets `SET GLOBAL
@@ -622,6 +625,15 @@ About 1,000 lines of code, 2,000 of tests, 800 of docs, scripts and templates.
 ## Open questions for the owner
 
 None.
+
+## Before the tag
+
+- The Azure Marketplace form offers DuckDB v2.0.1 with its core names (`sirius` is new); today
+  it offers v2.0.0 only, and a fresh deployment answers `404` to a v2.0.1 client.
+- `hugr-lab/extension-template` builds against DuckDB v2.0.1 (its submodule and README), and
+  `development.md` says so. `hugr-lab/extension-ci-tools` moved with PR 1.
+- A server learns a DuckDB version's core names when the version is registered: the docs'
+  examples register v2.0.1 with v2.0.1's list.
 
 ## Follow-ups
 
