@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -24,8 +25,17 @@ import (
 // distributor's publisher's; a publisher, by a signed request, its own. Every refusal is the same
 // not-found.
 
-// MaxSummary is a summary's length in code points, after NFC.
-const MaxSummary = 160
+// MetaLimits bound an entry's metadata (spec 0050: the metadata block's settings, which replace
+// spec 0036's constants).
+type MetaLimits struct {
+	// SummaryMax and LicenseMax are a summary's and the licence text's lengths in code points, after
+	// NFC (metadata.summary_max, metadata.license_max).
+	SummaryMax, LicenseMax int
+	// URLMax is the length of docs, homepage and repository in bytes (metadata.url_max).
+	URLMax int
+	// Icon bounds the icon (metadata.icon_max_size, icon_min_side, icon_max_side).
+	Icon icon.Limits
+}
 
 // maxMarks is how many combining marks may follow a base character.
 const maxMarks = 4
@@ -46,35 +56,114 @@ var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var fillers = map[rune]bool{0x115F: true, 0x1160: true, 0x3164: true, 0xFFA0: true, 0x2800: true}
 
 // CheckSummary checks a summary (spec 0036) and returns it as stored: trimmed of spaces and
-// normalised to NFC, "" for none. It is plain text: at most 160 code points, each printable or a
-// space, no format, line or paragraph separator, no invisible filler, and at most 4 combining marks
-// after any base character.
-func CheckSummary(s string) (string, error) {
+// normalised to NFC, "" for none. It is plain text: at most max code points
+// (metadata.summary_max), each printable or a space, no format, line or paragraph separator, no
+// invisible filler, and at most 4 combining marks after any base character.
+func CheckSummary(s string, max int) (string, error) { return checkText("summary", s, max) }
+
+// CheckLicense checks the licence text (spec 0050) and returns it as stored: plain text under the
+// summary's character rules, at most max code points (metadata.license_max), "" for none. It is
+// text, not an SPDX identifier: nothing reads it for meaning.
+func CheckLicense(s string, max int) (string, error) { return checkText("license", s, max) }
+
+func checkText(what, s string, max int) (string, error) {
 	if !utf8.ValidString(s) {
-		return "", fmt.Errorf("%w: the summary is not valid UTF-8", store.ErrInvalid)
+		return "", fmt.Errorf("%w: the %s is not valid UTF-8", store.ErrInvalid, what)
 	}
 	s = norm.NFC.String(strings.TrimSpace(s))
-	if n := utf8.RuneCountInString(s); n > MaxSummary {
-		return "", fmt.Errorf("%w: the summary is at most %d characters (this one has %d)", store.ErrInvalid, MaxSummary, n)
+	if n := utf8.RuneCountInString(s); n > max {
+		return "", fmt.Errorf("%w: the %s is at most %d characters (this one has %d)", store.ErrInvalid, what, max, n)
 	}
 	marks := 0
 	for _, r := range s {
 		switch {
 		// IsPrint already excludes Cf, Zl and Zp (and every space but U+0020); they are named for the reader
 		case unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || !unicode.IsPrint(r) && r != ' ':
-			return "", fmt.Errorf("%w: the summary is plain text on one line: it has a control, format or separator character (U+%04X)",
-				store.ErrInvalid, r)
+			return "", fmt.Errorf("%w: the %s is plain text on one line: it has a control, format or separator character (U+%04X)",
+				store.ErrInvalid, what, r)
 		case fillers[r]:
-			return "", fmt.Errorf("%w: the summary has an invisible filler (U+%04X)", store.ErrInvalid, r)
+			return "", fmt.Errorf("%w: the %s has an invisible filler (U+%04X)", store.ErrInvalid, what, r)
 		case unicode.Is(unicode.M, r):
 			if marks++; marks > maxMarks {
-				return "", fmt.Errorf("%w: the summary has more than %d combining marks after a character", store.ErrInvalid, maxMarks)
+				return "", fmt.Errorf("%w: the %s has more than %d combining marks after a character", store.ErrInvalid, what, maxMarks)
 			}
 		default:
 			marks = 0
 		}
 	}
 	return s, nil
+}
+
+// urlHost is a DNS name in its ASCII form (an internationalised name as its xn-- labels) or an
+// IPv4 address: what a link's host is.
+var urlHost = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
+
+// CheckURL checks one of an entry's links (spec 0050: docs, homepage, repository) and returns it
+// as stored: trimmed of spaces, "" for none. It is an absolute https URL without credentials, at
+// most max bytes (metadata.url_max), written in ASCII: the characters of RFC 3986 only, so anything
+// else is percent-encoded and an internationalised host is in its xn-- form. What is shown as a
+// link's host is therefore what the browser opens. The URL is shown, never fetched.
+func CheckURL(member, s string, max int) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", nil
+	}
+	bad := func(why string) (string, error) {
+		return "", fmt.Errorf("%w: %s is an absolute https URL without credentials: %s", store.ErrInvalid, member, why)
+	}
+	if len(s) > max {
+		return bad(fmt.Sprintf("at most %d bytes (this one has %d)", max, len(s)))
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'; !letter && strings.IndexByte("-._~:/?#[]@!$&'()*+,;=%", c) < 0 {
+			return bad("it is written in ASCII, anything else percent-encoded")
+		}
+	}
+	if !strings.HasPrefix(s, "https://") {
+		return bad("it begins with https://")
+	}
+	u, err := url.Parse(s)
+	switch {
+	case err != nil:
+		return bad("it does not parse")
+	case u.User != nil:
+		return bad("it names a user")
+	case !urlHost.MatchString(u.Hostname()):
+		return bad("its host is a DNS name in ASCII")
+	}
+	return s, nil
+}
+
+// metaText is a write's text members, checked and as stored ("" for none).
+type metaText struct{ summary, docs, homepage, repository, license string }
+
+// checkMetaText checks a write's text members against the limits: a member nil is cleared.
+func (s *Service) checkMetaText(w MetaWrite) (metaText, error) {
+	var t metaText
+	var err error
+	opt := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	if t.summary, err = CheckSummary(opt(w.Summary), s.Meta.SummaryMax); err != nil {
+		return t, err
+	}
+	if t.license, err = CheckLicense(opt(w.License), s.Meta.LicenseMax); err != nil {
+		return t, err
+	}
+	for _, l := range []struct {
+		member string
+		in     *string
+		out    *string
+	}{{"docs", w.Docs, &t.docs}, {"homepage", w.Homepage, &t.homepage}, {"repository", w.Repository, &t.repository}} {
+		if *l.out, err = CheckURL(l.member, opt(l.in), s.Meta.URLMax); err != nil {
+			return t, err
+		}
+	}
+	return t, nil
 }
 
 // IconInput is a write's icon: a new one's bytes and declared type, or the stored one kept by its
@@ -90,6 +179,8 @@ type IconInput struct {
 type MetaWrite struct {
 	Summary *string
 	Icon    *IconInput
+	// Docs, Homepage and Repository are the entry's links, License its licence text (spec 0050)
+	Docs, Homepage, Repository, License *string
 	// SignedAt, BodySHA256, KeyID and KeyFingerprint are a signed request's (zero for a token's)
 	SignedAt                          time.Time
 	BodySHA256, KeyID, KeyFingerprint string
@@ -290,11 +381,9 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 	if err != nil {
 		return EntryMetaView{}, err
 	}
-	summary := ""
-	if w.Summary != nil {
-		if summary, err = CheckSummary(*w.Summary); err != nil {
-			return EntryMetaView{}, err
-		}
+	text, err := s.checkMetaText(w)
+	if err != nil {
+		return EntryMetaView{}, err
 	}
 	var data []byte
 	var info icon.Info
@@ -313,7 +402,7 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 		if w.Icon.ContentType != icon.ContentType {
 			return EntryMetaView{}, fmt.Errorf("%w: the icon's content_type is %s", store.ErrInvalid, icon.ContentType)
 		}
-		if info, err = icon.Check(ctx, w.Icon.Data); errors.Is(err, icon.ErrInvalid) {
+		if info, err = icon.Check(ctx, w.Icon.Data, s.Meta.Icon); errors.Is(err, icon.ErrInvalid) {
 			return EntryMetaView{}, fmt.Errorf("%w: %s", store.ErrInvalid, strings.TrimPrefix(err.Error(), icon.ErrInvalid.Error()+": "))
 		} else if err != nil {
 			return EntryMetaView{}, err
@@ -350,7 +439,7 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 		}
 	}
 	if data == nil {
-		v, err := s.commitMeta(ctx, a, x, w, summary, keep, "", "", info, 0)
+		v, err := s.commitMeta(ctx, a, x, w, text, keep, "", "", info, 0)
 		if !derived || !errors.Is(err, ErrIconChanged) {
 			return v, err
 		}
@@ -382,7 +471,7 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 		if err != nil {
 			return EntryMetaView{}, err
 		}
-		v, err := s.commitMeta(ctx, a, x, w, summary, "", sha, claim, info, int64(len(data)))
+		v, err := s.commitMeta(ctx, a, x, w, text, "", sha, claim, info, int64(len(data)))
 		if errors.Is(err, store.ErrClaimLost) && attempt < 2 {
 			continue // claim again, upload again
 		}
@@ -403,7 +492,7 @@ func (e *UploadedError) Unwrap() error { return e.Err }
 
 // commitMeta writes the row (step 4 of an icon's write when sha is a new icon's), under the
 // tenant's auth lock, checking again what the write was checked against before.
-func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w MetaWrite, summary, keep, sha, claim string,
+func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w MetaWrite, text metaText, keep, sha, claim string,
 	info icon.Info, size int64) (EntryMetaView, error) {
 	if s.beforeMetaCommit != nil {
 		s.beforeMetaCommit()
@@ -450,7 +539,8 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 		if err := checkWrite(cur, had, w, keep); err != nil {
 			return err
 		}
-		next := store.EntryMeta{TenantID: x.t.ID, PackageType: x.typ, Source: x.src, Name: x.name, Summary: summary}
+		next := store.EntryMeta{TenantID: x.t.ID, PackageType: x.typ, Source: x.src, Name: x.name, Summary: text.summary,
+			Docs: text.docs, Homepage: text.homepage, Repository: text.repository, License: text.license}
 		switch {
 		case keep != "":
 			next.IconSHA256, next.IconWidth, next.IconHeight, next.IconBytes = cur.IconSHA256, cur.IconWidth, cur.IconHeight, cur.IconBytes
@@ -463,7 +553,8 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 			}
 			next.IconSHA256, next.IconWidth, next.IconHeight, next.IconBytes = sha, info.Width, info.Height, size
 		}
-		changed := next.Summary != cur.Summary || next.IconSHA256 != cur.IconSHA256
+		changed := next.Summary != cur.Summary || next.IconSHA256 != cur.IconSHA256 || next.Docs != cur.Docs ||
+			next.Homepage != cur.Homepage || next.Repository != cur.Repository || next.License != cur.License
 		signed := !w.SignedAt.IsZero()
 		if !changed && !signed {
 			out = x.view(cur, had) // a token's no-op writes nothing, its mark included
@@ -490,7 +581,8 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 		if !changed {
 			return nil
 		}
-		f := map[string]any{"source": x.label, "name": x.name, "summary": next.Summary, "icon": next.IconSHA256, "icon_before": cur.IconSHA256}
+		f := map[string]any{"source": x.label, "name": x.name, "summary": next.Summary, "icon": next.IconSHA256, "icon_before": cur.IconSHA256,
+			"docs": next.Docs, "homepage": next.Homepage, "repository": next.Repository, "license": next.License}
 		if w.KeyFingerprint != "" {
 			f["key"] = w.KeyFingerprint
 		}

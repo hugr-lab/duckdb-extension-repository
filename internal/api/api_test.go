@@ -28,6 +28,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob/fs"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/icon"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -36,6 +37,10 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
+
+// metaLimits are the metadata block's defaults (spec 0050).
+var metaLimits = release.MetaLimits{SummaryMax: 160, LicenseMax: 100, URLMax: 400,
+	Icon: icon.Limits{MaxBytes: 256 << 10, MinSide: 64, MaxSide: 512}}
 
 var (
 	ctx   = context.Background()
@@ -152,7 +157,7 @@ func newEnv(t *testing.T) *env {
 	}
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	en := &env{st: st, ten: ten, idp: &fakeIDP{key: key}, ids: map[string]string{}, keys: ks, blob: bs, dir: dir,
-		rel: &release.Service{Store: st, Blob: bs, Signers: ks, Authz: authz.ServerAdmin{}}}
+		rel: &release.Service{Store: st, Blob: bs, Signers: ks, Authz: authz.ServerAdmin{}, Meta: metaLimits}}
 	en.adm = &tenants.AuthAdmin{Store: st, Authz: authz.ServerAdmin{}, Fetch: en.idp, PublicURL: publicURL}
 	must(en.adm.AddIssuer(ctx, admin, "acme", store.Issuer{Name: "corp", URL: idpURL}))
 	auths, snaps := &auth.TenantAuths{Store: st}, &release.Snapshots{Store: st}

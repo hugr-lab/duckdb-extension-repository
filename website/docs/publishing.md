@@ -449,13 +449,16 @@ opaque and grant nothing.
 
 ## An entry's icon and summary
 
-A publisher sets the icon and the summary of its own catalogue entries (spec 0036; what they are and
-who else sets them: [The catalogue](catalogue.md#give-an-entry-an-icon-and-a-summary)), with a signed
-request, any publisher of the tenant, a distributor's or the tenant's own:
+A publisher sets the metadata of its own catalogue entries: the icon and the summary (spec 0036),
+the links and the licence text (spec 0050; what they are and who else sets them:
+[The catalogue](catalogue.md#give-an-entry-an-icon-and-a-summary)), with a signed request, any
+publisher of the tenant, a distributor's or the tenant's own:
 
 ```text
 PUT /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/meta[?type=]
-    {"summary": "Geometry tools", "icon": {"content_type": "image/png", "data": "<standard base64>"}}
+    {"summary": "Geometry tools", "icon": {"content_type": "image/png", "data": "<standard base64>"},
+     "docs": "https://docs.example/geo", "homepage": "https://geo.example",
+     "repository": "https://github.com/acme/geo", "license": "Apache-2.0"}
 GET /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/meta[?type=]
 GET /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/icon[?type=]
 ```
@@ -464,15 +467,27 @@ GET /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/icon[?type=]
 not exist (no build of the name and type from the source), or a name a distributor's publisher may
 not publish answers `404`. A signed `GET` names an empty body, as `whoami` does.
 
-- **The whole metadata.** A `PUT` replaces both fields: a field left out or `null` clears it, and
-  `"summary": ""` clears the summary. The icon is new (`{"content_type": "image/png", "data": …}`),
-  the stored one kept by its hash (`{"sha256": "<the icon's sha256>"}`), or `null`. To change the
-  summary alone, read the metadata and send the icon back by its hash: a hash that is no longer the
-  stored one is `409`, type `conflict` (someone wrote meanwhile: read again). The same metadata again
-  changes nothing.
+- **The whole metadata.** A `PUT` replaces every member (`summary`, `icon`, `docs`, `homepage`,
+  `repository`, `license`): one left out or `null` is cleared, and so is a text member sent as `""`.
+  The icon is new (`{"content_type": "image/png", "data": …}`), the stored one kept by its hash
+  (`{"sha256": "<the icon's sha256>"}`), or `null`. To change one member alone, read the metadata
+  and send the others back, the icon by its hash: a hash that is no longer the stored one is `409`,
+  type `conflict` (someone wrote meanwhile: read again). The same metadata again changes nothing.
+  **A client written before the links existed** sends the summary and the icon only, and so clears
+  the links and the licence text someone else set: update it to send back what it read.
+- **The links and the licence text** (`400`, type `invalid`, naming the member): `docs`, `homepage`
+  and `repository` are absolute `https` URLs without credentials, in ASCII (anything else
+  percent-encoded, an internationalised host in its `xn--` form), at most `url_max` bytes; `license`
+  is plain text under the summary's character rules, at most `license_max` characters. kista never
+  fetches a link.
 - **The answer**: `{"source", "name", "summary": string | null, "icon": {"sha256", "width",
-  "height"} | null, "set_at", "signed_at", "distributor"}`; `set_by` too, to the tenant's
-  administrators, server administrators and distribution admins only.
+  "height"} | null, "docs", "homepage", "repository", "license" (each a string or `null`), "set_at",
+  "signed_at", "distributor", "limits"}`; `set_by` too, to the tenant's administrators, server
+  administrators and distribution admins only.
+- **The bounds** are the server's [`metadata`](configuration.md#metadata) settings, answered as
+  `limits`: `{"summary_max", "license_max"` (code points)`, "url_max"` (bytes)`, "icon_max_size"`
+  (bytes)`, "icon_min_side", "icon_max_side"` (pixels)`}`. A client reads them instead of holding
+  the defaults named on this page.
 - **Replay.** A signed write whose `signed-at` is older than the entry's `signed_at`, or the same
   second with another body, is `409`, type `stale`: within the five minutes a signed request lives, a
   captured one never undoes a newer write, and the same request again changes nothing. Every
@@ -486,8 +501,9 @@ not publish answers `404`. A signed `GET` names an empty body, as `whoami` does.
   the byte cap before anything is uploaded; an icon the entry has already is not uploaded again
   while its object is there and matches (a missing one is uploaded again: the write repairs it). A
   write that fails after its icon was uploaded leaves the object to the collector, and is recorded.
-- **The body** is at most 384 KiB (`413`, "the body is at most 384 KiB"); every other management
-  route keeps 64 KiB. The caller is authorized before the body is read.
+- **The body** is at most the largest icon in base64 and 64 KiB: about 405 KiB with the default
+  256 KiB icon (`413`, "the body is at most 405 KiB"); every other management route keeps 64 KiB.
+  The caller is authorized before the body is read.
 - **The rate**: a caller's metadata writes in a tenant are limited, on each replica, to one a
   second in bursts of ten (`429`, type `rate-limited`, with `Retry-After`), beside the API's
   per-client rate. A write spends it only once its body is the signed one and it passed its checks:
@@ -505,7 +521,8 @@ not publish answers `404`. A signed `GET` names an empty body, as `whoami` does.
 
 **The icon's rules** (`400`, type `invalid`, naming the rule):
 
-- `content_type` `image/png`, at most 256 KiB, square, 64 to 512 pixels a side;
+- `content_type` `image/png`, at most 256 KiB, square, 64 to 512 pixels a side (the defaults of
+  `metadata.icon_max_size`, `icon_min_side` and `icon_max_side`);
 - PNG chunks: the image's own (`IHDR`, `PLTE`, `tRNS`, `IDAT`, `IEND`) and `sRGB`, `gAMA`, `cHRM`,
   `pHYs`, `bKGD` with their exact sizes and in the PNG specification's order, each once but `IDAT`,
   the `IDAT` chunks consecutive and their image data ending with the last of them, nothing after
@@ -539,7 +556,8 @@ The publication's body stays the file alone: the metadata travels in its own req
 version keeps the entry's metadata. `kista_publish.py` in the [developer kit](#publishing-from-ci)
 sets them with `--entry-summary <text>` and `--icon <file.png>` after an extension's builds: it
 reads the metadata, merges what is given (the icon kept by its hash), and writes only a change; an
-empty value clears that field. `_kista_publish.yml` passes its `entry_summary` and `icon` inputs
+empty value clears that field. Until it sends back the links and the licence text too, a run with
+either flag clears them. `_kista_publish.yml` passes its `entry_summary` and `icon` inputs
 (an empty input leaves the field as it is).
 
 ## Changing a release

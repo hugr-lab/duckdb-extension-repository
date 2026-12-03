@@ -15,14 +15,40 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Spec 0036 phase 1: an entry's metadata, an icon and a summary.
+// Spec 0036 phase 1: an entry's metadata, an icon and a summary; spec 0050: its links (docs,
+// homepage, repository) and its licence text.
 //
-//	PUT …/catalogue/{source}/extensions/{ext}/meta {"summary": …, "icon": {"content_type", "data"} | {"sha256"} | null}
+//	PUT …/catalogue/{source}/extensions/{ext}/meta {"summary": …, "icon": {"content_type", "data"} | {"sha256"} | null,
+//	                                                "docs": …, "homepage": …, "repository": …, "license": …}
 //	GET …/catalogue/{source}/extensions/{ext}/meta
 //	GET …/catalogue/{source}/extensions/{ext}/icon
 
-// maxMetaBody is the metadata route's body: a 256 KiB icon is about 342 KiB in base64.
-const maxMetaBody = 384 << 10
+// metaText is the room the metadata route's body has beside its icon: the text members and the
+// JSON around them.
+const metaText = 64 << 10
+
+// maxMetaBody is the metadata route's body: the largest icon (metadata.icon_max_size) in base64,
+// and the text. With the default 256 KiB icon it is about 405 KiB.
+func (h *Handler) maxMetaBody() int64 {
+	return (h.o.Releases.Meta.Icon.MaxBytes+2)/3*4 + metaText
+}
+
+// metaLimitsJSON are the bounds a metadata write is checked against (spec 0050: the metadata
+// block's settings), answered with the metadata so that no client holds them.
+type metaLimitsJSON struct {
+	SummaryMax  int   `json:"summary_max"`   // code points
+	LicenseMax  int   `json:"license_max"`   // code points
+	URLMax      int   `json:"url_max"`       // bytes
+	IconMaxSize int64 `json:"icon_max_size"` // bytes
+	IconMinSide int   `json:"icon_min_side"` // pixels
+	IconMaxSide int   `json:"icon_max_side"`
+}
+
+func (h *Handler) metaLimits() metaLimitsJSON {
+	m := h.o.Releases.Meta
+	return metaLimitsJSON{SummaryMax: m.SummaryMax, LicenseMax: m.LicenseMax, URLMax: m.URLMax, IconMaxSize: m.Icon.MaxBytes,
+		IconMinSide: m.Icon.MinSide, IconMaxSide: m.Icon.MaxSide}
+}
 
 type iconJSON struct {
 	SHA256 string `json:"sha256"`
@@ -38,12 +64,12 @@ func iconOf(m store.EntryMeta) *iconJSON {
 	return &iconJSON{SHA256: m.IconSHA256, Width: m.IconWidth, Height: m.IconHeight}
 }
 
-// summaryOf is an entry's summary as answers show it, nil for none.
-func summaryOf(m store.EntryMeta) *string {
-	if m.Summary == "" {
+// textOf is a text member of an entry's metadata as the metadata route answers it, nil for none.
+func textOf(s string) *string {
+	if s == "" {
 		return nil
 	}
-	return &m.Summary
+	return &s
 }
 
 type entryMetaJSON struct {
@@ -53,18 +79,26 @@ type entryMetaJSON struct {
 	Distributor string    `json:"distributor,omitempty"`
 	Summary     *string   `json:"summary"`
 	Icon        *iconJSON `json:"icon"`
-	SetAt       string    `json:"set_at,omitempty"`
+	// Docs, Homepage and Repository are the entry's links, License its licence text (spec 0050)
+	Docs       *string `json:"docs"`
+	Homepage   *string `json:"homepage"`
+	Repository *string `json:"repository"`
+	License    *string `json:"license"`
+	SetAt      string  `json:"set_at,omitempty"`
 	// SignedAt is the mark a signed write must not be older than: the last signed write's signed-at,
 	// or a token's write's time (to the microsecond)
 	SignedAt string `json:"signed_at,omitempty"`
 	// SetBy is who wrote it last: to tenant administrators, server administrators and distribution
 	// admins only, never to a publisher
 	SetBy string `json:"set_by,omitempty"`
+	// Limits are what a write is checked against (spec 0050)
+	Limits metaLimitsJSON `json:"limits"`
 }
 
 func (h *Handler) answerMeta(w http.ResponseWriter, r *http.Request, c caller, v release.EntryMetaView) {
 	out := entryMetaJSON{PackageType: shownType(v.PackageType), Source: v.Label, Name: v.Name, Distributor: v.Distributor,
-		Summary: summaryOf(v.EntryMeta), Icon: iconOf(v.EntryMeta), SetAt: timeOf(v.SetAt)}
+		Summary: textOf(v.Summary), Icon: iconOf(v.EntryMeta), Docs: textOf(v.Docs), Homepage: textOf(v.Homepage),
+		Repository: textOf(v.Repository), License: textOf(v.License), SetAt: timeOf(v.SetAt), Limits: h.metaLimits()}
 	if !v.SignedAt.IsZero() {
 		out.SignedAt = v.SignedAt.UTC().Format(time.RFC3339Nano)
 	}
@@ -178,11 +212,15 @@ func (h *Handler) setEntryMeta(w http.ResponseWriter, r *http.Request, c caller,
 			Data        *string `json:"data"`
 			SHA256      *string `json:"sha256"`
 		} `json:"icon"`
+		Docs       *string `json:"docs"`
+		Homepage   *string `json:"homepage"`
+		Repository *string `json:"repository"`
+		License    *string `json:"license"`
 	}
-	if !body(w, r, &in, maxMetaBody) {
+	if !body(w, r, &in, h.maxMetaBody()) {
 		return
 	}
-	mw := release.MetaWrite{Summary: in.Summary}
+	mw := release.MetaWrite{Summary: in.Summary, Docs: in.Docs, Homepage: in.Homepage, Repository: in.Repository, License: in.License}
 	if ic := in.Icon; ic != nil {
 		switch {
 		case ic.SHA256 != nil && ic.ContentType == nil && ic.Data == nil:

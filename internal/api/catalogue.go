@@ -40,6 +40,12 @@ type catalogueEntryJSON struct {
 	Distributor string    `json:"distributor,omitempty"`
 	Summary     string    `json:"summary,omitempty"`
 	Icon        *iconJSON `json:"icon,omitempty"`
+	// Docs, Homepage and Repository are the entry's links, License its licence text (spec 0050),
+	// omitted for none
+	Docs       string `json:"docs,omitempty"`
+	Homepage   string `json:"homepage,omitempty"`
+	Repository string `json:"repository,omitempty"`
+	License    string `json:"license,omitempty"`
 }
 
 func (h *Handler) catalogue(w http.ResponseWriter, r *http.Request, c caller, p params) {
@@ -54,7 +60,8 @@ func (h *Handler) catalogue(w http.ResponseWriter, r *http.Request, c caller, p 
 	for _, e := range es {
 		ej := catalogueEntryJSON{PackageType: shownType(reqType(r)), Source: e.Source, Name: e.Name, Versions: e.Versions, Rules: e.Rules,
 			Held: e.Held, Revoked: e.Revoked, Withdrawn: e.Withdrawn, PublisherID: e.PublisherID, Distributor: e.Distributor,
-			Summary: e.Meta.Summary, Icon: iconOf(e.Meta)}
+			Summary: e.Meta.Summary, Icon: iconOf(e.Meta), Docs: e.Meta.Docs, Homepage: e.Meta.Homepage, Repository: e.Meta.Repository,
+			License: e.Meta.License}
 		for v, at := range e.HeldUntil {
 			if ej.HeldUntil == nil {
 				ej.HeldUntil = map[string]string{}
@@ -131,8 +138,11 @@ func (h *Handler) catalogueEntry(w http.ResponseWriter, r *http.Request, c calle
 	// catalogue reader does, but a distributor's publisher on a name reserved server-wide since)
 	switch m, err := h.o.Releases.EntryMeta(r.Context(), a, p["t"], reqType(r), p["source"], p["ext"]); {
 	case err == nil:
-		if m.Summary != "" {
-			ans["summary"] = m.Summary
+		for k, v := range map[string]string{"summary": m.Summary, "docs": m.Docs, "homepage": m.Homepage, "repository": m.Repository,
+			"license": m.License} { // spec 0050: the links and the licence text beside the summary
+			if v != "" {
+				ans[k] = v
+			}
 		}
 		if ic := iconOf(m.EntryMeta); ic != nil {
 			ans["icon"] = ic

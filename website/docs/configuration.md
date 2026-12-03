@@ -645,6 +645,35 @@ File-only. See [The catalogue](upstreams.md#the-catalogue-and-a-channels-rules).
 Beside this per-source cap, each tenant has [limits](administration/tenants-and-channels.md#limits)
 on its own bytes as a whole (spec 0038); a refusal names its own type (`tenant-limit`).
 
+## metadata
+
+The bounds of a catalogue entry's [metadata](catalogue.md#give-an-entry-an-icon-and-a-summary)
+(spec 0050): its summary, its licence text, its links and its icon. They hold for every writer, and
+the API answers them with an entry's metadata (`limits`), so the console and other clients hold
+none. File-only.
+
+```yaml
+metadata:
+  summary_max: 160        # code points
+  license_max: 100        # code points
+  url_max: 400            # bytes, each of docs, homepage and repository
+  icon_max_size: 256KiB
+  icon_min_side: 64       # pixels
+  icon_max_side: 512
+```
+
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `metadata.summary_max` | integer | `160` | A summary's length in code points, after Unicode NFC; `1..1000`. |
+| `metadata.license_max` | integer | `100` | The licence text's length in code points, after Unicode NFC; `1..1000`. |
+| `metadata.url_max` | integer | `400` | The length in bytes of each link (`docs`, `homepage`, `repository`); `16..2000`. |
+| `metadata.icon_max_size` | size | `256KiB` | The largest icon; 1 KiB..4 MiB. The metadata route's body follows it: the icon in base64 and 64 KiB (about 405 KiB by default). |
+| `metadata.icon_min_side` | integer | `64` | An icon's least side in pixels; `16..1024`, at most `icon_max_side`. |
+| `metadata.icon_max_side` | integer | `512` | An icon's largest side in pixels; `16..1024`. A full decode holds about 4 MiB at 512 pixels and 16 MiB at 1024, four at once on a replica. |
+
+Lowering a bound refuses new writes over it and changes nothing stored: an entry keeps a summary or
+an icon written under the earlier bound until its next write.
+
 ## limits
 
 A tenant's default limits (spec 0038): what a tenant without values of its own may make its

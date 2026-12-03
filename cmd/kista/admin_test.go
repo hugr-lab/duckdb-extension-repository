@@ -267,6 +267,30 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "catalogue", "meta", "acme", "tenant", "tresor", "-clear-summary"); !strings.Contains(got, "summary: -") {
 		t.Fatalf("catalogue meta -clear-summary: %q", got)
 	}
+	// spec 0050: the links and the licence text, each flag keeping the members it does not name
+	if got := run(0, "catalogue", "meta", "acme", "tenant", "tresor"); !strings.Contains(got, "docs: -\nhomepage: -\nrepository: -\nlicense: -\n") {
+		t.Fatalf("catalogue meta without links: %q", got)
+	}
+	if got := run(0, "catalogue", "meta", "acme", "tenant", "tresor", "-docs", "https://docs.example/tresor", "-license", "Apache-2.0",
+		"-summary", "Secrets"); !strings.Contains(got, "summary: Secrets\nicon: -\ndocs: https://docs.example/tresor\nhomepage: -\nrepository: -\nlicense: Apache-2.0\n") {
+		t.Fatalf("catalogue meta -docs -license: %q", got)
+	}
+	if got := run(0, "catalogue", "meta", "acme", "tenant", "tresor", "-homepage", "https://tresor.example", "-repository",
+		"https://github.com/hugr-lab/tresor", "-clear-docs"); !strings.Contains(got,
+		"summary: Secrets\nicon: -\ndocs: -\nhomepage: https://tresor.example\nrepository: https://github.com/hugr-lab/tresor\nlicense: Apache-2.0\n") {
+		t.Fatalf("catalogue meta -homepage -repository -clear-docs keeps the rest: %q", got)
+	}
+	if got := run(0, "catalogue", "show", "acme", "tenant", "tresor"); !strings.Contains(got, "homepage: https://tresor.example\n") {
+		t.Fatalf("catalogue show with the links: %q", got)
+	}
+	run(1, "catalogue", "meta", "acme", "tenant", "tresor", "-docs", "http://docs.example") // not https
+	run(1, "catalogue", "meta", "acme", "tenant", "tresor", "-license", "two\nlines")
+	run(2, "catalogue", "meta", "acme", "tenant", "tresor", "-homepage", "https://x.example", "-clear-homepage") // contradicting flags
+	run(2, "catalogue", "list", "acme", "-clear-license")                                                        // meta's flag
+	if got := run(0, "catalogue", "meta", "acme", "tenant", "tresor", "-clear-homepage", "-clear-repository", "-clear-license",
+		"-clear-summary"); !strings.Contains(got, "summary: -\nicon: -\ndocs: -\nhomepage: -\nrepository: -\nlicense: -\n") {
+		t.Fatalf("catalogue meta cleared: %q", got)
+	}
 	run(2, "catalogue", "meta", "acme", "tenant", "tresor", "-summary", "x", "-clear-summary") // contradicting flags
 	run(2, "catalogue", "list", "acme", "-summary", "x")                                       // meta's flag
 	run(1, "catalogue", "meta", "acme", "tenant", "nothere")

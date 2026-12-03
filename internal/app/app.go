@@ -27,6 +27,7 @@ import (
 	gcpcloud "github.com/hugr-lab/duckdb-extension-repository/internal/cloud/gcp"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/icon"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource/awskms"
@@ -352,7 +353,8 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 		MinDemoted: cfg.Rotation.MinDemoted,
 	}
 	cat := cfg.CatalogueSettings()
-	rel := &release.Service{Store: s, Signers: ks, Authz: az, MaxEntries: cat.MaxEntries, MaxBytes: int64(cat.MaxBytes)}
+	rel := &release.Service{Store: s, Signers: ks, Authz: az, MaxEntries: cat.MaxEntries, MaxBytes: int64(cat.MaxBytes),
+		Meta: MetaLimits(cfg)}
 	maxBody, maxIngests := cfg.BlobLimits()
 	ul := cfg.UpstreamLimits()
 	creds, err := Credentials(cfg)
@@ -398,6 +400,13 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 		Feeds:       feeds,
 		Licenses:    lic,
 	}, nil
+}
+
+// MetaLimits are the metadata block's bounds on an entry's metadata (spec 0050).
+func MetaLimits(cfg config.Config) release.MetaLimits {
+	m := cfg.MetadataSettings()
+	return release.MetaLimits{SummaryMax: m.SummaryMax, LicenseMax: m.LicenseMax, URLMax: m.URLMax,
+		Icon: icon.Limits{MaxBytes: int64(m.IconMaxSize), MinSide: m.IconMinSide, MaxSide: m.IconMaxSide}}
 }
 
 // Credentials builds the private upstreams' credentials (spec 0009 phase 3): each token endpoint
