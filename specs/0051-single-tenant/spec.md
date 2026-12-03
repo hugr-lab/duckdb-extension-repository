@@ -39,7 +39,6 @@ Taken in review:
 - A single-tenant server has exactly one tenant in `v0.2.0`. More tenants with the short form
   kept is a later, additive change.
 - The docs are written once, in the single-tenant form.
-
 - The first path segment decides the form: a tenant's name is the long form, anything else is a
   channel of the default tenant.
 - The names `t`, `server` and `[0-9a-f]{10}` are **not** reserved: they protect no route and
