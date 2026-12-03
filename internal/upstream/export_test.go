@@ -477,11 +477,20 @@ func TestExportSources(t *testing.T) {
 			}
 			cell := []bundle.PlanCell{{DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor", Versions: []string{}}}
 			own := "https://kista.example/acme"
+			// no own channel of acme (spec 0051: the prefix is parsed exactly): another tenant's channel
+			// on this server, a path under an own channel, and a host that starts as this server's
+			siteProd, lookalike := "https://kista.example/site/prod", "https://kista.example.evil.test/acme/prod"
+			if chs, err := g.st.ListChannels(ctx, "site"); err != nil || !slices.ContainsFunc(chs, func(c store.Channel) bool { return c.Name == "prod" }) {
+				t.Fatalf("the other tenant has a channel prod: %+v %v", chs, err)
+			}
 			plan := bundle.Plan{Format: bundle.PlanFormat, CreatedAt: time.Now().UTC(), Tenant: "site", BundleKeys: []string{g.fp},
 				Sources: []bundle.PlanSource{
+					{Kind: store.UpstreamRepo, Prefix: lookalike, Keys: []string{prodFP}, Cells: cell},
 					{Kind: store.UpstreamRepo, Prefix: own + "/mirror", Keys: []string{prodFP}, Cells: cell},
 					{Kind: store.UpstreamRepo, Prefix: own + "/other", Keys: []string{g.env.fp}, Cells: cell},
 					{Kind: store.UpstreamRepo, Prefix: own + "/prod", Keys: []string{prodFP}, Cells: cell},
+					{Kind: store.UpstreamRepo, Prefix: own + "/prod/x", Keys: []string{prodFP}, Cells: cell},
+					{Kind: store.UpstreamRepo, Prefix: siteProd, Keys: []string{prodFP}, Cells: cell},
 					{Kind: store.UpstreamRepo, Prefix: "https://nowhere.example/x", Keys: []string{prodFP}, Cells: cell},
 				}}
 			res, data := g.export(t, plan, upstream.ExportOptions{PublicURL: "https://Kista.Example/", Private: []string{own + "/prod"}})
@@ -491,7 +500,8 @@ func TestExportSources(t *testing.T) {
 			}
 			if errs[own+"/mirror"] != "a passthrough channel has no key of its own and is never a source" ||
 				errs[own+"/other"] != "the .well-known file lists none of the plan's keys" || errs[own+"/prod"] != "" ||
-				errs["https://nowhere.example/x"] != "not mirrored here" || !res.Failed() {
+				errs["https://nowhere.example/x"] != "not mirrored here" || errs[siteProd] != "not mirrored here" ||
+				errs[own+"/prod/x"] != "not mirrored here" || errs[lookalike] != "not mirrored here" || len(errs) != 7 || !res.Failed() {
 				t.Fatalf("sources: %v", errs)
 			}
 			m, cells, files := g.open(t, data)
