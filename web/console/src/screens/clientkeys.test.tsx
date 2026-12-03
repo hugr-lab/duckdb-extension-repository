@@ -69,7 +69,25 @@ describe('ClientKeys', () => {
     await waitFor(() => expect(calls.filter((c) => c.method === 'GET').length).toBeGreaterThan(1))
   })
 
-  it('lets an auditor read and copy, and retire nothing', async () => {
+  it('says so when the browser does not copy, and how to take the key by hand', async () => {
+    for (const clipboard of [{ writeText: vi.fn(async () => { throw new Error('denied') }) }, undefined]) {
+      vi.stubGlobal('navigator', { clipboard })
+      show(new Perms(false, admin as never), () => json({ client_keys: [live] }))
+      fireEvent.click(await screen.findByText('Public key'))
+      fireEvent.click(screen.getByText('Copy'))
+      expect((await screen.findByRole('alert')).textContent).toMatch(/did not copy it\. Select the whole block below/)
+      expect(screen.queryByText('Copied')).toBeNull()
+      expect(screen.getByLabelText('public key').textContent).toBe(pem) // still there to select
+      // another key opened: the message goes
+      fireEvent.click(screen.getByText('Hide public key'))
+      expect(screen.queryByRole('alert')).toBeNull()
+      cleanup()
+    }
+  })
+
+  // The Upstreams section is the tenant administrators'; an auditor reads the keys through the API.
+  // If it opens the screen by its address, the list is read-only.
+  it('shows an auditor the list read-only', async () => {
     show(new Perms(false, [], true), () => json({ client_keys: [live] }))
     expect(await screen.findByText(live.fingerprint)).toBeTruthy()
     expect(screen.getByText('Public key')).toBeTruthy()
