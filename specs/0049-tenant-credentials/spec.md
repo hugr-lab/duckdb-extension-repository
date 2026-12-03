@@ -1,6 +1,6 @@
 # Spec 0049: A tenant's credentials: a private upstream connected without the server's file
 
-- **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews applied)
+- **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews applied); PR 1 implemented
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 
@@ -541,6 +541,22 @@ resolver in place for its index pass.
 
 About 5,500 lines. The comparison is merged work of the same shape: spec 0043, one table with
 its API, CLI and console, was 2,031 insertions; spec 0041 was 4,545.
+
+**As implemented, PR 1** (client keys):
+
+- The tables' migration is two, one per pull request: `0057_client_keys` creates `client_keys`
+  and raises `min_reader` to 57 (the reaper must know the table from the day it exists);
+  `tenant_credentials` comes with PR 2 in a migration of its own, which raises it again.
+- A key's answer also carries `created_at`, `retired_at` and `etag` (the `If-Match` of a retire;
+  a key has no route of its own, so the `201` carries no `Location`). `credentials` is empty, and
+  a retire is refused only for a key retired already, until PR 2 makes a credential a row: the
+  "named by a credential" refusal lands with it, in the same locked transaction.
+- A retire takes the key's id or its fingerprint, as a channel key's does.
+- The deletion record (spec 0019) lists a tenant's client keys among the keys to retire, with the
+  kind `client`.
+- The Google Cloud recipe grants the service account on the key ring, not per key: a client key
+  added to the ring needs its label only. Its page says that; the Azure page says grant and tag.
+- The docs say that nothing signs with a client key until the credentials land.
 
 **Deploy recipes.** `deploy/aws-ecs/main.tf:373-379` allows `kms:Sign` only on keys tagged
 `channel-signing` or `attestation-signing`: `client-assertion` becomes the third value. The

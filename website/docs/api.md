@@ -93,7 +93,7 @@ its writer (a `sub` or a client claim). Either failure answers `401`.
 ### ETags and If-Match
 
 Resources that writes change carry a version: their `GET` returns `ETag: "v<version>"` and list rows
-carry it as `etag`. Tenants, keys, attestation keys, releases, attachments, feeds and other
+carry it as `etag`. Tenants, keys, attestation keys, client keys, releases, attachments, feeds and other
 versioned resources work this way.
 
 - A change to a versioned resource needs `If-Match` with its ETag: `428` without one, `412` when it is
@@ -264,8 +264,8 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
   kista); and, on `GET tenants/{t}` and `DELETE tenants/{t}` of a deleting or deleted tenant,
   `deletion`: `started_at`, `started_by`, `passes`, `table` (the table the reaper reached),
   `deleted_rows`, `last_error` (a class: `lease`, `interrupted` or `error`), `next_attempt_at`
-  (until it finishes), `finished_at`, and `keys`, the keys to retire (`kind` `channel` or
-  `attestation`, `id`, `fingerprint`, `signer_ref`).
+  (until it finishes), `finished_at`, and `keys`, the keys to retire (`kind` `channel`,
+  `attestation` or `client`, `id`, `fingerprint`, `signer_ref`).
 - `holder_id` is the holder the tenant's licences must name, when one is set (its administrators
   see it too).
 - `GET tenants?state=deleting,deleted` lists the tenants in those states (`400` for another value).
@@ -398,6 +398,9 @@ channel. See [Using kista from DuckDB](duckdb.md).
 | `POST tenants/{t}/channels/{c}/keys` | server: a key by signer reference |
 | `GET …/keys/events`, `GET …/keys/{id}` | channel admin |
 | `POST …/keys/{id}/activate`, `/retire` (`?force=true` for server) | channel admin |
+| `GET tenants/{t}/client-keys[?cursor=&limit=]` | tenant admin, auditor: the tenant's [client keys](signing-keys.md#client-keys), oldest first, the retired ones too, `{"client_keys": [{"id", "fingerprint", "retired", "public_key", "credentials", "created_at", "retired_at", "etag"}]}`. `public_key` is one PKIX PEM block (`-----BEGIN PUBLIC KEY-----`) with nothing before or after it; `credentials` are the tenant's credentials that name the key (none today); a server administrator also sees each key's `signer_ref` and `protection` tier |
+| `POST tenants/{t}/client-keys {"signer_ref": "…"}` | server: a client key by signer reference, `201` with the key and its `ETag`; a reference that cannot be opened or whose key is refused is `400`, a key that is or was registered anywhere `409`, as is a tenant at `limits.ceilings.signing_keys` live client keys |
+| `POST tenants/{t}/client-keys/{id}/retire` (`If-Match`: the key's `etag`) | tenant admin: retires a live key, by id or fingerprint; `409` for a key retired already |
 
 See [Tenants and channels](administration/tenants-and-channels.md) and
 [Key rotation](administration/key-rotation.md).

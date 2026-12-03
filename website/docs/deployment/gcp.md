@@ -34,6 +34,20 @@ the instance's name on private services access (`….sql-psa.goog.`, from its `d
 trailing dot, as the certificate does, and `store.ca_pem` holds the instance's CA. Cloud SQL leaves
 that name's record to the customer: the recipe's private zone serves it.
 
+A key's label `kista-purpose` names its one role, and kista opens a key for no other:
+`channel-signing` for a channel key, `attestation-signing` for a tenant's
+[attestation key](../attachments.md#attestation-keys), `client-assertion` for a tenant's
+[client key](../signing-keys.md#client-keys). The recipe makes the channel key only. The service
+account's roles are on the key ring, so a key you add to the ring needs no new grant, only its
+label:
+
+```sh
+gcloud kms keys create <prefix>-client --keyring <prefix> --location <region> \
+  --purpose asymmetric-signing --default-algorithm rsa-sign-pkcs1-2048-sha256 \
+  --protection-level hsm --labels kista-purpose=client-assertion
+# then, as a server administrator: kista admin client-key add <tenant> gcp:<prefix>-client/1
+```
+
 ## Deploy
 
 Terraform 1.5 or later (or OpenTofu), credentials for the project (`gcloud auth

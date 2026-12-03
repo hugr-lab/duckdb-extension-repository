@@ -258,6 +258,25 @@ ka key check -signer k8s:ext-prod      # prints protection=kubesecret
 ka key add acme/prod -signer k8s:ext-prod -active
 ```
 
+**The tenant's client key** is made at install too, where the channel key is: a second data key of
+the Secret (or a key of your KMS or Vault, tagged or labelled `kista-purpose=client-assertion`
+where the backend has tags). It identifies the tenant to the source of a private upstream
+([Client keys](../signing-keys.md#client-keys)). A `kubesecret` source holds channel keys and
+client keys, never an attestation key.
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out ext-client.pem
+kubectl -n kista create secret generic kista-signing-prod \
+  --from-file=ext-prod=ext-prod.pem --from-file=ext-client=ext-client.pem   # both keys, at install
+shred -u ext-client.pem
+ka client-key add acme k8s:ext-client
+```
+
+With a `bootstrap` section in `config`, `bootstrap.client_key: k8s:ext-client` registers it at the
+first start, beside the channel's `key`; the chart passes the section through. On a server that
+already ran its bootstrap, add the data key to the Secret (a new name, see below) and register it
+with `ka client-key add` or in the console.
+
 kista checks at every open that `dir` is a read-only tmpfs mount (Linux only), that the files have
 the kubelet's layout, and that each key file is root-owned with kista's group (`fsGroup` 65532) and
 mode `0440` or narrower. The directory and each key file must be on that mount (the same device),

@@ -324,7 +324,8 @@ kista reads the key at the pinned version and refuses it unless:
 - `key_ops` holds `sign`, optionally `verify`, and nothing else;
 - it is not exportable, has no release policy and does not back a certificate;
 - it carries the tag `kista-purpose` with its role's value: `channel-signing` for a channel key,
-  `attestation-signing` for an [attestation key](attachments.md).
+  `attestation-signing` for an [attestation key](attachments.md), `client-assertion` for a
+  [client key](#client-keys).
 
 Key Vault does not report imported (BYOK) material, so kista cannot detect it. Keep import rights
 out of kista's role, let whoever creates keys set the tag, and alert on key creation and import in
@@ -466,7 +467,8 @@ the configuration and the reference only. It reads `DescribeKey`, `ListResourceT
 - it is not a multi-Region key, unless `allow_multi_region` is set;
 - it has no `ValidTo` (an expiry, which only imported material has);
 - it carries the tag `kista-purpose` with its role's value: `channel-signing` for a channel key,
-  `attestation-signing` for an [attestation key](attachments.md);
+  `attestation-signing` for an [attestation key](attachments.md), `client-assertion` for a
+  [client key](#client-keys);
 - `GetPublicKey` reports `SIGN_VERIFY`, lists `RSASSA_PKCS1_V1_5_SHA_256`, and returns an RSA
   public key, the same one at every re-check.
 
@@ -637,7 +639,8 @@ kista reads the key version, the key and the public key, and refuses the key unl
 - it has no `importJob` (imported material is refused) and no `externalProtectionLevelOptions`;
 - the key's `purpose` is `ASYMMETRIC_SIGN`, and `importOnly` is false;
 - the key carries the label `kista-purpose` with its role's value: `channel-signing` for a channel
-  key, `attestation-signing` for an [attestation key](attachments.md);
+  key, `attestation-signing` for an [attestation key](attachments.md), `client-assertion` for a
+  [client key](#client-keys);
 - `getPublicKey` names the same version, with the version's `algorithm` and `protectionLevel`; its
   `pemCrc32c` matches the PEM (CRC32C); the PEM is an RSA public key, the same one at every
   re-check.
@@ -814,7 +817,8 @@ logged or written anywhere.
 A projected volume passes the same checks. Use one only with Secret sources: a ConfigMap source in
 it would put the key in a ConfigMap. The chart mounts plain Secret volumes (`secretVolumes`).
 
-A `kubesecret` source holds channel keys only: an attestation key through it is refused.
+A `kubesecret` source holds channel keys and [client keys](#client-keys): an attestation key
+through it is refused.
 
 ### Making it visible
 
@@ -922,9 +926,10 @@ server log. See [HTTP API](api.md).
 | `kista admin key events <tenant>/<channel>` | the key's state transitions |
 | `kista admin key resign <tenant>/<channel>` | sign releases with the active key; move the serving key |
 | `kista admin attestation-key add <tenant> <signer-ref> [-active]` | register a tenant's attestation key |
+| `kista admin client-key add <tenant> <signer-ref>` | register a tenant's [client key](#client-keys) |
 
 `key check` opens a key for the channel purpose, so on Azure, AWS and Google Cloud it refuses a key
-tagged or labelled `attestation-signing`. The API's key objects carry `protection` next to
+tagged or labelled `attestation-signing` or `client-assertion`. The API's key objects carry `protection` next to
 `signer_ref`, for server administrators only.
 
 ## Fingerprints
@@ -941,17 +946,62 @@ openssl pkey -in key.pem -pubout -outform DER | sha256sum
 
 One key holds one role. Two mechanisms keep the roles apart:
 
-- **The fingerprint registry.** A fingerprint exists once on the server, across channel keys and
-  attestation keys. The same key can never serve two channels, two tenants, or a channel and a
-  feed.
+- **The fingerprint registry.** A fingerprint exists once on the server, across channel keys,
+  attestation keys and client keys, and is never registered again, even after its key is retired or
+  its tenant deleted. The same key can never serve two channels, two tenants, or two roles.
 - **The purpose tag**, where the backend has tags. On Azure and AWS the `kista-purpose` tag, and on
-  Google Cloud the `kista-purpose` label, must be `channel-signing` for a channel key and
-  `attestation-signing` for an attestation key. A file key
+  Google Cloud the `kista-purpose` label, must be `channel-signing` for a channel key,
+  `attestation-signing` for an attestation key and `client-assertion` for a client key. A file key
   and a Vault Transit key have no tags and rely on the registry. A `kubesecret` source opens
-  channel keys only.
+  channel keys and client keys, never an attestation key.
 
 Attestation keys sign the statements a tenant's feed serves; they live in the same sources. See
 [Attachments](attachments.md).
+
+## Client keys
+
+A tenant's **client key** identifies the tenant to the source of a private upstream. The source
+registers the key's public key for a client; kista signs a short-lived assertion with the key
+(OAuth 2.0 `private_key_jwt`, RS256) when it asks the source's token endpoint for a token. No
+secret is stored: the private key stays in its key source.
+
+:::note Delivered in steps
+The tenant credentials that sign with a client key are not in this build yet. Today a client key is
+registered, listed with its public key, and retired; nothing signs with it. A private upstream
+takes its token from a [configured credential](upstreams.md#private-upstreams).
+:::
+
+- **The key** is RSA-2048 in any key source, made the way a channel key is, for this role only:
+  on Azure, AWS and Google Cloud it carries `kista-purpose=client-assertion`. Never reuse a channel
+  key, an attestation key, or the key file of a configured `key_file` credential.
+- **Registering it** points kista at a key, so it is a server administrator's act, as for every
+  key: `kista admin client-key add <tenant> <signer-ref>`, the console's **Upstreams** screen, or
+  `POST /api/v1/tenants/{t}/client-keys` with `{"signer_ref": "..."}`. kista opens the key for
+  its purpose, runs [every check](#the-contract-every-key-meets), signs a probe and stores the
+  public key. `bootstrap.client_key` does the same at the first start (see
+  [Configuration](configuration.md#bootstrap)).
+- **Reading it.** The tenant's administrators and auditors list the keys
+  (`GET /api/v1/tenants/{t}/client-keys`, `kista admin client-key list <tenant>`, the console).
+  Each key carries its id, its fingerprint, whether it is retired, and its public key as one PKIX
+  PEM block (`-----BEGIN PUBLIC KEY-----`), the form a source takes. The signer reference and the
+  protection tier are shown to server administrators only.
+- **Live or retired.** A client key has no `trusted` and `active` states. The tenant's
+  administrators retire one (`POST …/client-keys/{id}/retire` with `If-Match`,
+  `kista admin client-key retire <tenant> <id|fingerprint>`); a retired key signs nothing, stays
+  listed, and is never registered again. Removing the key in its key source is the operator's.
+- **How many.** A tenant holds at most `limits.ceilings.signing_keys` live client keys (16 by
+  default), counted apart from its channels' keys and its attestation keys.
+
+```bash
+# the key: a file for a test, a vault or KMS key in production
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /etc/kista/keys/acme-client.pem
+chmod 0600 /etc/kista/keys/acme-client.pem
+kista admin -config kista.yaml client-key add acme file:acme-client.pem
+kista admin -config kista.yaml client-key list acme
+```
+
+The events `client_key.add` and `client_key.retire` record every change, with the source's scheme
+and protection tier and never the reference.
 
 ## Monitoring
 
@@ -961,8 +1011,8 @@ CloudTrail (`CreateKey`, `ImportKeyMaterial`, `TagResource`, `UntagResource`, `P
 `DisableKey`, `ScheduleKeyDeletion`), Google Cloud Audit Logs for Cloud KMS (`CreateCryptoKey`,
 `CreateCryptoKeyVersion`, `ImportCryptoKeyVersion`, `UpdateCryptoKey`, `DestroyCryptoKeyVersion`,
 `SetIamPolicy`; Admin Activity logs are always on). On kista's
-side, the events `key.add`, `key.activate`, `key.retire`, `key.resign` and
-`attestation_key.add|activate|retire` record every change (see [Observability](observability.md)).
+side, the events `key.add`, `key.activate`, `key.retire`, `key.resign`,
+`attestation_key.add|activate|retire` and `client_key.add|retire` record every change (see [Observability](observability.md)).
 A `kubesecret` source has no backend log: an API server audit policy logging reads of Secrets in
 kista's namespace is the only record, and `signer.source.weak` marks every start with such a
 source.

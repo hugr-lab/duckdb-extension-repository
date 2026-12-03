@@ -24,7 +24,7 @@ itself, and what a later release may change, is in [Compatibility](../compatibil
   replicas starting together never apply one twice.
 - Applied migrations are recorded in the table `schema_migrations` (`version`, `name`,
   `min_reader`, `applied_at`).
-- A binary's **schema level** is the number of migrations it carries. The next release carries 56; v0.1.0 to v0.1.3 carry 28.
+- A binary's **schema level** is the number of migrations it carries. The next release carries 57; v0.1.0 to v0.1.3 carry 28.
 
 ### Who migrates: `store.migrate`
 
@@ -180,7 +180,28 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 56)
+## Upgrading to the next release (schema 57)
+
+### Client keys (spec 0049)
+
+- **Migration `0057_client_keys`** creates `client_keys`: a tenant's
+  [client keys](../signing-keys.md#client-keys), each with its fingerprint in `key_fingerprints`. It
+  raises `min_reader` to 57: stop every older replica first. An older replica's tenant reaper does
+  not know the table and would finish a tenant's deletion leaving its client keys behind.
+- **What changes.**
+  - A third key purpose, `client-assertion`, beside `channel-signing` and `attestation-signing`. A
+    cloud key registered as a client key carries `kista-purpose=client-assertion`. The AWS recipe's
+    task role allows the value (`deploy/aws-ecs/main.tf`): apply the recipe again before
+    registering such a key. On Azure the identity needs the signer's role on the new key; on
+    Google Cloud the recipe's grant on the key ring covers it.
+  - A `kubesecret` source opens client keys as well as channel keys; an attestation key through it
+    is still refused.
+  - Three routes, `GET` and `POST tenants/{t}/client-keys` and `POST …/client-keys/{id}/retire`;
+    `kista admin client-key add|list|retire`; `bootstrap.client_key`; the events `client_key.add`
+    and `client_key.retire`; the console's **Client keys** card on the Upstreams screen.
+  - `limits.ceilings.signing_keys` applies to a third set, a tenant's live client keys.
+  - A tenant's deletion lists its client keys among the keys to retire (`kind: client`).
+  - Nothing signs with a client key yet: the tenant credentials that do are delivered after it.
 
 ### Entry metadata: links, licence text and settings (spec 0050 phase 1)
 

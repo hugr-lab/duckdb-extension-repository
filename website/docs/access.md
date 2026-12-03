@@ -274,7 +274,7 @@ when it is not the default, and `GET /extension-groups?extension=` takes `?type=
 | Who | a principal of a server issuer listed in `auth.server_admins`, or the OS user running `kista admin` | a principal holding `admin` on the tenant |
 | Token audience | `auth.server_audiences` (default `serve.public_url`) | the tenant's audiences |
 | Scope | every tenant and the server | its tenant |
-| Server-only | creating, suspending and resuming tenants; DuckDB versions and their C APIs; assigned audiences; registering signing and attestation keys by signer reference; `-force` on key operations; the configured credentials list | - |
+| Server-only | creating, suspending and resuming tenants; DuckDB versions and their C APIs; assigned audiences; registering signing, attestation and client keys by signer reference; `-force` on key operations; the configured credentials list | - |
 
 Administrators of a channel, an extension or an extension group administer that resource only.
 
@@ -437,7 +437,8 @@ the two; `kista admin publisher list` shows it as `HELD FOR`, `publisher show` a
   reads, read-only and with the administrators' answers, the tenant's structure: `GET` on
   `issuers`, `issuers/{name}`, `audiences`, `grants`, `grants/{id}`, `extension-groups` (every
   group with its grants, `?extension=` too), `extension-groups/{g}` and its `members`, `publishers`,
-  `publishers/{name}`, their `keys` and `keys/{id}`, `upstreams` and `upstreams/{name}`. It writes
+  `publishers/{name}`, their `keys` and `keys/{id}`, `upstreams` and `upstreams/{name}`, and `client-keys` (the tenant's
+  [client keys](signing-keys.md#client-keys) with their public keys, without signer references). It writes
   nothing, and reads neither `grants/principals` nor an upstream's sub-routes. An administrator of
   one package type, a channel, an extension or a group holds no tenant-wide `audit` (a group's
   administrator still reads its own group); a distribution admin still reads only distributors'

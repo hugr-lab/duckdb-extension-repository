@@ -289,18 +289,22 @@ a release's page; tenant administrators also mark a document `readers` or feedab
 
 A tenant that offers documents to subscribers signs them with an **attestation key**: RSA-2048, held
 in the same key sources as channel keys (see [Signing keys](signing-keys.md)), with its own registry
-rows. One key never serves both roles.
+rows. One key never serves two roles: an attestation key is no channel key and no
+[client key](signing-keys.md#client-keys).
 
 - In Azure Key Vault and AWS KMS the key must carry the tag `kista-purpose`, and in Google Cloud
   KMS the label `kista-purpose`, with the value `attestation-signing`; a channel key carries
-  `channel-signing`.
+  `channel-signing`, a client key `client-assertion`.
 - File keys and Vault/OpenBao Transit keys have no tags: the fingerprint registry alone keeps the
   roles apart.
+- A `kubesecret` source holds no attestation key: it opens channel keys and client keys only.
 
 ### Lifecycle
 
 The lifecycle is a channel key's: `trusted`, `active`, `retired`, one active key per tenant, at most
-16 keys that are not retired by default (`limits.ceilings.signing_keys`).
+16 keys that are not retired by default (`limits.ceilings.signing_keys`: one number applied to each
+set of keys, so a tenant's attestation keys are counted apart from its channels' keys and from its
+client keys).
 
 1. A server administrator registers a key by its signer reference. kista opens it, checks it and
    signs a probe. It is added as `trusted`, or `active` (`-active`) only for a tenant that never

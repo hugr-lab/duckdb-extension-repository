@@ -162,6 +162,22 @@ ka wellknown acme/prod
 {"signature_keys":["-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkq…\n-----END PUBLIC KEY-----\n"]}
 ```
 
+### A client key, for a private upstream
+
+Optional. A tenant that will mirror a **private** upstream identifies itself to the source with a
+client key: a second RSA-2048 key, made now beside the channel key and registered for the tenant.
+Never use one key for both.
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/kista/keys/acme-client.pem
+chmod 600 /tmp/kista/keys/acme-client.pem
+ka client-key add acme file:acme-client.pem
+ka client-key list acme
+```
+
+The console's **Upstreams** screen shows the key's public key, which the source registers. See
+[Client keys](signing-keys.md#client-keys).
+
 ## Put an extension into the channel
 
 Do one of the two.
