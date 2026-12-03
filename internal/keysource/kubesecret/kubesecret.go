@@ -113,7 +113,7 @@ type handle struct {
 // than a channel key allows), and no attestation key (spec 0026, open question 4).
 func (s *Source) Open(ctx context.Context, k keysource.Key) (keysource.Handle, error) {
 	if k.Purpose != "" && k.Purpose != keysource.PurposeChannel && k.Purpose != keysource.PurposeClientAssertion {
-		return nil, fmt.Errorf("%w: a kubesecret source holds channel keys only, not %s keys", keysource.ErrKey, k.Purpose)
+		return nil, fmt.Errorf("%w: a kubesecret source holds channel and client keys, not %s keys", keysource.ErrKey, k.Purpose)
 	}
 	key, err := s.load(ctx, k.Name)
 	if err != nil {

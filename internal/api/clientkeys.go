@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/pem"
+	"errors"
 	"net/http"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
@@ -73,8 +74,15 @@ func (h *Handler) addClientKey(w http.ResponseWriter, r *http.Request, c caller,
 	}
 	a, _ := c.actor()
 	k, err := h.o.Keys.AddClient(r.Context(), a, p["t"], in.SignerRef)
+	if errors.Is(err, keys.ErrSource) {
+		// the key source failed, not the reference: try again. Its words stay in the log.
+		h.o.Log.Warn("api: a key source failed while a client key was registered", "error", err)
+		w.Header().Set("Retry-After", "5")
+		problem(w, http.StatusServiceUnavailable, typeUnavailable, "the key source could not be used now: try again")
+		return
+	}
 	if err != nil {
-		h.keyAddErr(w, err)
+		h.keyAddErr(w, err) // 400 for a reference not allowed or a key the source refuses
 		return
 	}
 	// no Location: a key has no route of its own, the list carries it

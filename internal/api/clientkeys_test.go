@@ -2,13 +2,17 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -171,16 +175,64 @@ func TestClientKeyRoutes(t *testing.T) {
 		}
 	}
 
-	// the set's ceiling: live keys only
+	// retire by fingerprint, as a channel key's
+	if got := call(200, "POST", T+"/client-keys/"+second["fingerprint"].(string)+"/retire", tom, "", "If-Match", second["etag"].(string)).json(t); got["id"] != second["id"] ||
+		got["retired"] != true {
+		t.Fatalf("retired by fingerprint: %v", got)
+	}
+
+	// the set's ceiling counts live keys only: with two retired keys and a ceiling of 1, one more is
+	// registered and the next is refused
 	was := store.CurrentCeilings()
 	c := was
 	c.SigningKeys = 1
 	store.SetCeilings(c)
 	t.Cleanup(func() { store.SetCeilings(was) })
-	if err := signer.GenerateKeyFile(filepath.Join(m.dir, "client3.pem")); err != nil {
-		t.Fatal(err)
+	for _, f := range []string{"client3.pem", "client4.pem"} {
+		if err := signer.GenerateKeyFile(filepath.Join(m.dir, f)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if r := call(409, "POST", T+"/client-keys", root, `{"signer_ref":"file:client3.pem"}`); !strings.Contains(string(r.body), "at most 1 live client keys") {
+	call(201, "POST", T+"/client-keys", root, `{"signer_ref":"file:client3.pem"}`)
+	if r := call(409, "POST", T+"/client-keys", root, `{"signer_ref":"file:client4.pem"}`); !strings.Contains(string(r.body), "at most 1 live client keys") {
 		t.Errorf("over the ceiling: %s", r.body)
+	}
+}
+
+// sourceOpener is a key source that answers err to every open.
+type sourceOpener struct{ err error }
+
+func (o sourceOpener) Open(context.Context, string) (signer.Signer, error) { return nil, o.err }
+func (o sourceOpener) OpenPurpose(context.Context, string, string) (signer.Signer, error) {
+	return nil, o.err
+}
+
+// Registering a client key: a reference not allowed or a key the source refuses is the caller's,
+// 400; a key source that fails is 503 with Retry-After, to be tried again. Neither answer carries
+// the backend's words.
+func TestClientKeySourceFailure(t *testing.T) {
+	m := newMgmt(t)
+	root := m.toks["server admin"]
+	const secret = "arn:aws:kms:eu-central-1:123456789012:key/abc"
+	for name, c := range map[string]struct {
+		err  error
+		want int
+	}{
+		"a reference not allowed":  {fmt.Errorf("%w: %s", keysource.ErrReference, secret), 400},
+		"a key the source refuses": {fmt.Errorf("%w: %s lacks the tag", keysource.ErrKey, secret), 400},
+		"a throttled backend":      {errors.New("awskms: ThrottlingException for " + secret), 503},
+		"a timeout":                {context.DeadlineExceeded, 503},
+	} {
+		m.keySvc.Signers = sourceOpener{c.err}
+		r := m.call(t, "POST", "/api/v1/tenants/acme/client-keys", root, `{"signer_ref":"kms:abc"}`)
+		if r.status != c.want || strings.Contains(string(r.body), "arn:") || strings.Contains(string(r.body), "Throttling") ||
+			(c.want == 503) != (r.header.Get("Retry-After") != "") {
+			t.Errorf("%s: %d %s (Retry-After %q)", name, r.status, r.body, r.header.Get("Retry-After"))
+		}
+	}
+	// the channel and attestation key routes keep their one answer (a follow-up of spec 0049)
+	m.keySvc.Signers = sourceOpener{errors.New("awskms: ThrottlingException")}
+	if r := m.call(t, "POST", "/api/v1/tenants/acme/attestation-keys", root, `{"signer_ref":"kms:abc"}`); r.status != 400 {
+		t.Errorf("the attestation key route: %d", r.status)
 	}
 }

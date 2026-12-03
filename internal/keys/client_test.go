@@ -7,10 +7,12 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
@@ -49,6 +51,7 @@ var (
 func TestClientKeys(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.svc.Authz = roles{}
+		en.svc.Signers = keysource.NewRegistry(signer.Resolver{FileDir: en.dir, AllowFile: true}) // opens for a purpose
 		st := en.svc.Store
 		if _, err := en.ten.CreateTenant(ctx, admin, "other", "Other", "", ""); err != nil {
 			t.Fatal(err)
@@ -83,7 +86,7 @@ func TestClientKeys(t *testing.T) {
 		}
 		ev, err := st.LastEvent(ctx, k.TenantID, "client_key.add")
 		if err != nil || ev.Subject != "client-key:"+k.ID || ev.Actor != admin.String() ||
-			ev.Data != `{"fingerprint":"`+k.Fingerprint+`","key":"`+k.ID+`","scheme":"file"}` {
+			ev.Data != `{"fingerprint":"`+k.Fingerprint+`","key":"`+k.ID+`","protection":"file","scheme":"file"}` {
 			t.Fatalf("client_key.add: %+v %v", ev, err)
 		}
 
@@ -122,7 +125,11 @@ func TestClientKeys(t *testing.T) {
 		}
 
 		// the signer: the registered key, signing an assertion's digest as RS256
-		opened, err := en.svc.OpenClientSigner(ctx, k)
+		other, err := st.GetTenant(ctx, "other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened, err := en.svc.OpenClientSigner(ctx, k.TenantID, k.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -131,14 +138,10 @@ func TestClientKeys(t *testing.T) {
 		if err != nil || rsa.VerifyPKCS1v15(sg.Public(), crypto.SHA256, d[:], sig) != nil {
 			t.Fatalf("the assertion's signature: %v", err)
 		}
-		for name, mutate := range map[string]func(*store.ClientKey){
-			"empty fingerprint": func(k *store.ClientKey) { k.Fingerprint = "" },
-			"other public key":  func(k *store.ClientKey) { k.PublicKey = append([]byte{}, k.PublicKey[:len(k.PublicKey)-1]...) },
-			"no public key":     func(k *store.ClientKey) { k.PublicKey = nil },
-		} {
-			bad := k
-			mutate(&bad)
-			if _, err := en.svc.OpenClientSigner(ctx, bad); !errors.Is(err, keys.ErrMismatch) {
+		// the row is read by the service: a key is opened for its own tenant only, by its id
+		for name, c := range map[string][2]string{"another tenant": {other.ID, k.ID}, "an unknown key": {k.TenantID, "nosuch"},
+			"a fingerprint": {k.TenantID, k.Fingerprint}} {
+			if _, err := en.svc.OpenClientSigner(ctx, c[0], c[1]); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
@@ -175,7 +178,7 @@ func TestClientKeys(t *testing.T) {
 			t.Fatalf("retiring twice: %v", err)
 		}
 		// a retired key signs nothing, and is never registered again
-		if _, err := en.svc.OpenClientSigner(ctx, retired); !errors.Is(err, keys.ErrState) {
+		if _, err := en.svc.OpenClientSigner(ctx, retired.TenantID, retired.ID); !errors.Is(err, keys.ErrState) {
 			t.Fatalf("a retired key's signer: %v", err)
 		}
 		if _, err := en.svc.AddClient(ctx, admin, "acme", ref); !errors.Is(err, store.ErrExists) {
@@ -198,7 +201,7 @@ func TestClientKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 		en.keyFile(t, "client3.pem")
-		if _, err := en.svc.OpenClientSigner(ctx, third); !errors.Is(err, keys.ErrMismatch) {
+		if _, err := en.svc.OpenClientSigner(ctx, third.TenantID, third.ID); !errors.Is(err, keys.ErrMismatch) {
 			t.Fatalf("a changed key file: %v", err)
 		}
 	})
@@ -213,6 +216,7 @@ func TestClientKeyCeiling(t *testing.T) {
 		c.SigningKeys = 3
 		store.SetCeilings(c)
 		t.Cleanup(func() { store.SetCeilings(was) })
+		en.svc.Signers = keysource.NewRegistry(signer.Resolver{FileDir: en.dir, AllowFile: true})
 		// the other sets do not count
 		if _, err := en.svc.Add(ctx, admin, "acme", "prod", en.keyFile(t, "channel.pem"), true); err != nil {
 			t.Fatal(err)
@@ -269,7 +273,7 @@ func TestClientKeyPurpose(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.svc.OpenClientSigner(ctx, k); err != nil {
+		if _, err := en.svc.OpenClientSigner(ctx, k.TenantID, k.ID); err != nil {
 			t.Fatal(err)
 		}
 		if len(purposes) != 2 || purposes[0] != keysource.PurposeClientAssertion || purposes[1] != keysource.PurposeClientAssertion {
@@ -282,6 +286,155 @@ func TestClientKeyPurpose(t *testing.T) {
 		// a key its source marks for another purpose is refused as the caller's reference
 		if _, err := en.svc.AddAttestation(ctx, admin, "acme", en.keyFile(t, "att.pem"), false); !errors.Is(err, keys.ErrSigner) {
 			t.Fatalf("another purpose: %v", err)
+		}
+	})
+}
+
+// A client key is never opened without its purpose: an opener that cannot take one would open it
+// as a channel key, so it is refused, at registration and at use.
+func TestClientKeyNeedsPurposeOpener(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		ref := en.keyFile(t, "client.pem")
+		if _, err := en.svc.AddClient(ctx, admin, "acme", ref); !errors.Is(err, keys.ErrPurpose) || !errors.Is(err, keys.ErrSigner) {
+			t.Fatalf("registered through an opener without purposes: %v", err)
+		}
+		withPurposes := *en.svc
+		withPurposes.Signers = keysource.NewRegistry(signer.Resolver{FileDir: en.dir, AllowFile: true})
+		k, err := withPurposes.AddClient(ctx, admin, "acme", ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = en.svc.OpenClientSigner(ctx, k.TenantID, k.ID)
+		var se *keys.SignerError
+		if !errors.As(err, &se) || !errors.Is(se.Cause, keys.ErrPurpose) {
+			t.Fatalf("opened through an opener without purposes: %v", err)
+		}
+	})
+}
+
+// failingOpener answers what a key source would: the file resolver's key, or err.
+type failingOpener struct {
+	signer.Resolver
+	err *error
+}
+
+func (f failingOpener) OpenPurpose(ctx context.Context, ref, _ string) (signer.Signer, error) {
+	if *f.err != nil {
+		return nil, *f.err
+	}
+	_, name, _ := strings.Cut(ref, ":")
+	return f.Open(ctx, "file:"+name)
+}
+
+// A failure at registration is the reference's or the key's (ErrSigner: the API's 400), or the key
+// source's (ErrSource: its 503). At use, a signer that cannot be opened is an ErrSigner whose text
+// never carries the backend's words.
+func TestClientKeySourceFailures(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		var fail error
+		en.svc.Signers = failingOpener{Resolver: signer.Resolver{FileDir: en.dir, AllowFile: true}, err: &fail}
+		en.keyFile(t, "client.pem")
+		const ref = "kms:client.pem" // a source with a backend
+		for name, c := range map[string]struct {
+			err  error
+			want error
+		}{
+			"a reference not allowed":  {fmt.Errorf("%w: not in the allow list", keysource.ErrReference), keys.ErrSigner},
+			"a key the source refuses": {fmt.Errorf("%w: the key lacks the tag", keysource.ErrKey), keys.ErrSigner},
+			"a throttled backend":      {errors.New("awskms: KMS answered ThrottlingException"), keys.ErrSource},
+			"a timeout":                {context.DeadlineExceeded, keys.ErrSource},
+		} {
+			fail = c.err
+			_, err := en.svc.AddClient(ctx, admin, "acme", ref)
+			if !errors.Is(err, c.want) || (c.want == keys.ErrSource) == errors.Is(err, keys.ErrSigner) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		// a file key has no backend: its failures are the reference's
+		fail = errors.New("signer: open: no such file")
+		if _, err := en.svc.AddClient(ctx, admin, "acme", "file:client.pem"); !errors.Is(err, keys.ErrSigner) || errors.Is(err, keys.ErrSource) {
+			t.Errorf("a file key: %v", err)
+		}
+		fail = nil
+		k, err := en.svc.AddClient(ctx, admin, "acme", ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fail = errors.New("awskms: key arn:aws:kms:eu-central-1:123456789012:key/abc is disabled")
+		_, err = en.svc.OpenClientSigner(ctx, k.TenantID, k.ID)
+		var se *keys.SignerError
+		if !errors.As(err, &se) || !errors.Is(err, keys.ErrSigner) || se.Cause != fail || strings.Contains(err.Error(), "arn:") ||
+			strings.Contains(fmt.Sprintf("%v %+v", err, err), "disabled") {
+			t.Fatalf("a signer that cannot be opened: %v", err)
+		}
+	})
+}
+
+// Two registrations at once never pass the ceiling together: the count and the insert are one
+// transaction under the tenant's upstream lock. (On SQLite every transaction is exclusive; on
+// PostgreSQL and SQL Server it is the lock that holds this.)
+func TestClientKeyCeilingConcurrent(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		was := store.CurrentCeilings()
+		c := was
+		c.SigningKeys = 1
+		store.SetCeilings(c)
+		t.Cleanup(func() { store.SetCeilings(was) })
+		en.svc.Signers = keysource.NewRegistry(signer.Resolver{FileDir: en.dir, AllowFile: true})
+		const n = 12
+		refs := make([]string, n)
+		for i := range refs {
+			refs[i] = en.keyFile(t, "c"+strconv.Itoa(i)+".pem")
+		}
+		for round := range 3 {
+			start := make(chan struct{})
+			errs := make([]error, n)
+			var wg sync.WaitGroup
+			for i := range n {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					_, errs[i] = en.svc.AddClient(ctx, admin, "acme", refs[i])
+				}()
+			}
+			close(start)
+			wg.Wait()
+			added := -1
+			for i, err := range errs {
+				switch {
+				case err == nil && added < 0:
+					added = i
+				case err == nil:
+					t.Fatalf("round %d: two keys registered over a ceiling of 1", round)
+				case !errors.Is(err, keys.ErrState) && !errors.Is(err, store.ErrExists):
+					t.Fatalf("round %d: %v", round, err)
+				}
+			}
+			ks, err := en.svc.ListClient(ctx, admin, "acme")
+			if err != nil || added < 0 {
+				t.Fatalf("round %d: none registered: %v %v", round, errs, err)
+			}
+			live := 0
+			for _, k := range ks {
+				if !k.Retired() {
+					live++
+				}
+			}
+			if live != 1 {
+				t.Fatalf("round %d: %d live keys over a ceiling of 1", round, live)
+			}
+			// make room for the next round, with fresh keys
+			for _, k := range ks {
+				if !k.Retired() {
+					if _, err := en.svc.RetireClient(ctx, admin, "acme", k.ID, 0); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for i := range refs {
+				refs[i] = en.keyFile(t, "r"+strconv.Itoa(round)+"c"+strconv.Itoa(i)+".pem")
+			}
 		}
 	})
 }

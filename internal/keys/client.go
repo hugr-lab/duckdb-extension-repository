@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -21,11 +22,40 @@ import (
 // administrator registers one, as for every key; a tenant's administrator retires it. A key is live
 // or retired: there is no trusted and active, a credential names the key it signs with.
 
+// ErrSource is a key source that failed while a client key was opened or probed: not the
+// reference's fault and not the key's, so worth another try (the API's 503).
+var ErrSource = errors.New("keys: the key source failed")
+
+// ErrPurpose is an opener that cannot open a key for a purpose. A client key is never opened
+// without its purpose: a purpose-less open is a channel key's.
+var ErrPurpose = errors.New("keys: the signers cannot open a key for a purpose")
+
+// SignerError is a client key's signer that could not be opened for use. Its text is fixed and it
+// is an ErrSigner; the backend's own words (they may name the backend's key) are in Cause, for the
+// server's log only.
+type SignerError struct{ Cause error }
+
+func (e *SignerError) Error() string        { return ErrSigner.Error() }
+func (e *SignerError) Is(target error) bool { return target == ErrSigner }
+
 func (s *Service) openClient(ctx context.Context, ref string) (signer.Signer, error) {
-	if po, ok := s.Signers.(PurposeOpener); ok {
-		return po.OpenPurpose(ctx, ref, keysource.PurposeClientAssertion)
+	po, ok := s.Signers.(PurposeOpener)
+	if !ok {
+		return nil, ErrPurpose
 	}
-	return s.Signers.Open(ctx, ref)
+	return po.OpenPurpose(ctx, ref, keysource.PurposeClientAssertion)
+}
+
+// clientAddErr sorts a failure of a client key's open or probe: the reference's or the key's
+// (ErrSigner: a reference not allowed, a key the source refuses, and any failure of a file key,
+// which has no backend to be down), or the key source's (ErrSource).
+func clientAddErr(ref string, err error) error {
+	scheme, _, _ := strings.Cut(ref, ":")
+	if scheme == "file" || errors.Is(err, keysource.ErrReference) || errors.Is(err, keysource.ErrKey) ||
+		errors.Is(err, signer.ErrReference) || errors.Is(err, ErrPurpose) {
+		return fmt.Errorf("%w: %w", ErrSigner, err)
+	}
+	return fmt.Errorf("%w: %w", ErrSource, err)
 }
 
 func clientSubject(k store.ClientKey) string { return "client-key:" + k.ID }
@@ -43,14 +73,14 @@ func (s *Service) AddClient(ctx context.Context, a authz.Actor, tenant, ref stri
 	}
 	sg, err := s.openClient(ctx, ref)
 	if err != nil {
-		return store.ClientKey{}, fmt.Errorf("%w: %w", ErrSigner, err)
+		return store.ClientKey{}, clientAddErr(ref, err)
 	}
 	pub := sg.Public()
 	if err := extfile.CheckKey(pub); err != nil {
 		return store.ClientKey{}, fmt.Errorf("%w: %w", ErrSigner, err)
 	}
 	if err := Probe(ctx, sg); err != nil {
-		return store.ClientKey{}, fmt.Errorf("%w: %w", ErrSigner, err)
+		return store.ClientKey{}, clientAddErr(ref, err)
 	}
 	der, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {
@@ -136,21 +166,35 @@ func (s *Service) ListClient(ctx context.Context, a authz.Actor, tenant string) 
 	return s.Store.ClientKeys(ctx, t.ID)
 }
 
-// OpenClientSigner opens a live client key's signer and checks it is the registered key: at every
-// open the source's public key must be the stored one. A retired key signs nothing (ErrState).
-func (s *Service) OpenClientSigner(ctx context.Context, k store.ClientKey) (signer.Signer, error) {
-	if k.Retired() {
-		return nil, fmt.Errorf("%w: the client key is retired", ErrState)
-	}
-	if k.Fingerprint == "" || len(k.PublicKey) == 0 {
-		return nil, ErrMismatch
-	}
-	sg, err := s.openClient(ctx, k.SignerRef)
+// OpenClientSigner opens the signer of a tenant's live client key and checks it is the registered
+// key: at every open the source's public key must be the stored one. It reads the row itself, so
+// the tenant binding and "retired" are the service's: another tenant's key is store.ErrNotFound, a
+// retired key signs nothing (ErrState). A signer that cannot be opened is a *SignerError, whose
+// text never carries the backend's words.
+func (s *Service) OpenClientSigner(ctx context.Context, tenantID, keyID string) (signer.Signer, error) {
+	ks, err := s.Store.ClientKeys(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
+	var k *store.ClientKey
+	for i := range ks {
+		if ks[i].ID == keyID {
+			k = &ks[i]
+		}
+	}
+	if k == nil {
+		return nil, fmt.Errorf("%w: client key %s of this tenant", store.ErrNotFound, keyID)
+	}
+	if k.Retired() {
+		return nil, fmt.Errorf("%w: the client key is retired", ErrState)
+	}
+	sg, err := s.openClient(ctx, k.SignerRef)
+	if err != nil {
+		return nil, &SignerError{Cause: err}
+	}
+	// the fingerprint is a function of the public key, so this comparison covers it
 	der, err := x509.MarshalPKIXPublicKey(sg.Public())
-	if err != nil || !bytes.Equal(der, k.PublicKey) || extfile.Fingerprint(sg.Public()) != k.Fingerprint {
+	if err != nil || len(k.PublicKey) == 0 || !bytes.Equal(der, k.PublicKey) {
 		return nil, ErrMismatch
 	}
 	return sg, nil

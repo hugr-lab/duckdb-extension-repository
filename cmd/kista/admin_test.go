@@ -69,7 +69,7 @@ func TestAdminCLI(t *testing.T) {
 	if err := os.Mkdir(keys, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"a.pem", "b.pem", "c.pem", "att.pem", "client.pem"} {
+	for _, k := range []string{"a.pem", "b.pem", "c.pem", "att.pem", "client.pem", "client2.pem"} {
 		if err := signer.GenerateKeyFile(filepath.Join(keys, k)); err != nil {
 			t.Fatal(err)
 		}
@@ -374,6 +374,19 @@ func TestAdminCLI(t *testing.T) {
 		t.Fatalf("client-key list after a retire: %q", got)
 	}
 	run(2, "client-key", "activate", "acme", cid) // a client key is live or retired
+	// by fingerprint: the second column of the list
+	cid2 := strings.TrimSpace(run(0, "client-key", "add", "acme", "file:client2.pem"))
+	fp2 := ""
+	for _, line := range strings.Split(run(0, "client-key", "list", "acme"), "\n") {
+		if f := strings.Fields(line); len(f) > 2 && f[0] == cid2 {
+			fp2 = f[1]
+		}
+	}
+	if !strings.HasPrefix(fp2, "sha256:") {
+		t.Fatalf("no fingerprint of %s in client-key list", cid2)
+	}
+	run(0, "client-key", "retire", "acme", fp2)
+	run(1, "client-key", "retire", "acme", fp2) // retired already
 	run(0, "attachment", "feedable", "acme", "tresor", aid)
 	run(0, "attachment", "unfeedable", "acme", "tresor", aid)
 	feedURL := idp.URL + "/api/v1/tenants/upstream"
