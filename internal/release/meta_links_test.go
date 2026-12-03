@@ -3,8 +3,10 @@ package release_test
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -13,60 +15,40 @@ import (
 
 // Spec 0050: a link is an absolute https URL without credentials, written in ASCII.
 func TestCheckURL(t *testing.T) {
-	for in, want := range map[string]string{
-		"":                           "",
-		"   ":                        "",
-		" https://docs.example/acl ": "https://docs.example/acl",
-		"https://duckdb.org/community_extensions/extensions/acl": "https://duckdb.org/community_extensions/extensions/acl",
-		"https://github.com/hugr-lab/duckdb-acl":                 "https://github.com/hugr-lab/duckdb-acl",
-		"https://example.com":                                    "https://example.com",
-		"https://example.com:8443/a/b?x=1&y=%20#top":             "https://example.com:8443/a/b?x=1&y=%20#top",
-		"https://xn--bcher-kva.example/":                         "https://xn--bcher-kva.example/", // an internationalised host, in ASCII
-		"https://192.0.2.1/docs":                                 "https://192.0.2.1/docs",
-		"https://Example.COM/Docs":                               "https://Example.COM/Docs", // kept as written
-		"https://example.com/@scope/pkg":                         "https://example.com/@scope/pkg",
-		"https://example.com/" + strings.Repeat("p", 380):        "https://example.com/" + strings.Repeat("p", 380), // 400 bytes
-	} {
+	// the table the console's linkProblem is tested against too
+	raw, err := os.ReadFile("testdata/links.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Cases []struct {
+			URL string `json:"url"`
+			OK  bool   `json:"ok"`
+			Why string `json:"why"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &table); err != nil || len(table.Cases) < 80 {
+		t.Fatalf("the table: %d cases, %v", len(table.Cases), err)
+	}
+	for _, c := range table.Cases {
+		got, err := release.CheckURL("docs", c.URL, 400)
+		if c.OK && (err != nil || got != c.URL) {
+			t.Errorf("%q refused: %q %v", c.URL, got, err)
+		}
+		if !c.OK && (!errors.Is(err, store.ErrInvalid) || got != "" || !strings.Contains(err.Error(), "docs is an absolute https URL")) {
+			t.Errorf("%s (%q) accepted: %q %v", c.Why, c.URL, got, err)
+		}
+	}
+	// none, trimmed, the bound, bytes that are not text
+	for in, want := range map[string]string{"": "", "   ": "", " https://docs.example/acl ": "https://docs.example/acl",
+		"https://example.com/" + strings.Repeat("p", 380): "https://example.com/" + strings.Repeat("p", 380)} {
 		if got, err := release.CheckURL("docs", in, 400); err != nil || got != want {
 			t.Errorf("%q: %q %v", in, got, err)
 		}
 	}
-	for name, in := range map[string]string{
-		"http":                    "http://docs.example/acl",
-		"no scheme":               "docs.example/acl",
-		"a relative path":         "/docs/acl",
-		"scheme-relative":         "//docs.example/acl",
-		"another scheme":          "ftp://docs.example/acl",
-		"javascript":              "javascript:alert(1)",
-		"data":                    "data:text/html,<script>alert(1)</script>",
-		"HTTPS in capitals":       "HTTPS://docs.example/acl",
-		"https without slashes":   "https:docs.example/acl",
-		"no host":                 "https:///docs",
-		"a user":                  "https://user@docs.example/acl",
-		"a user and a password":   "https://user:secret@docs.example/acl",
-		"an empty user":           "https://@docs.example/acl",
-		"a host that is a user":   "https://docs.example@evil.example/",
-		"a bad port":              "https://docs.example:port/",
-		"an IPv6 literal":         "https://[2001:db8::1]/docs",
-		"a host with underscore":  "https://docs_site.example/",
-		"a host that ends on dot": "https://docs.example./",
-		"a host of a hyphen":      "https://-.example/",
-		"a non-ASCII host":        "https://b\u00FCcher.example/",
-		"a homograph host":        "https://ex\u0430mple.com/", // a Cyrillic a
-		"a non-ASCII path":        "https://docs.example/\u00FCber",
-		"a space":                 "https://docs.example/a b",
-		"a tab":                   "https://docs.example/a\tb",
-		"a newline":               "https://docs.example/a\nb",
-		"a control":               "https://docs.example/\x1b[0m",
-		"a backslash":             `https://docs.example\@evil.example/`,
-		"a quote":                 `https://docs.example/"onmouseover="x`,
-		"an angle bracket":        "https://docs.example/<script>",
-		"a bad escape":            "https://docs.example/%zz",
-		"a right-to-left mark":    "https://docs.example/\u200Fgpj.exe",
-		"invalid UTF-8":           "https://docs.example/\xff",
-		"401 bytes":               "https://example.com/" + strings.Repeat("p", 381),
-	} {
-		if got, err := release.CheckURL("docs", in, 400); !errors.Is(err, store.ErrInvalid) || got != "" || !strings.Contains(err.Error(), "docs is an absolute https URL") {
+	for name, in := range map[string]string{"invalid UTF-8": "https://docs.example/\xff", "401 bytes": "https://example.com/" + strings.Repeat("p", 381),
+		"a NUL": "https://docs.example/\x00"} {
+		if got, err := release.CheckURL("docs", in, 400); !errors.Is(err, store.ErrInvalid) || got != "" {
 			t.Errorf("%s accepted: %q %v", name, got, err)
 		}
 	}
@@ -179,6 +161,32 @@ func TestEntryMetaLinks(t *testing.T) {
 		if err != nil || len(es) != 1 || es[0].Meta.Docs != got.Docs || es[0].Meta.License != "MIT" || es[0].Meta.Repository != got.Repository {
 			t.Fatalf("the catalogue: %+v %v", es, err)
 		}
+		// at the widest settings the event keeps who wrote and what: a link is cut in it (the entry
+		// holds it whole), and the members that identify the write come before the text
+		limits := rel.Meta
+		rel.Meta.SummaryMax, rel.Meta.LicenseMax, rel.Meta.URLMax = 1000, 1000, 2000
+		amp := func(n int) string { return strings.Repeat("&", n) } // six bytes each in the event's JSON
+		wide := release.MetaWrite{Summary: str(amp(1000)), License: str(amp(1000)), Icon: keep, Docs: str("https://d.example/" + amp(1982)),
+			Homepage: str("https://h.example/" + amp(1982)), Repository: str("https://r.example/" + amp(1982)),
+			SignedAt: time.Now().UTC().Add(time.Minute).Truncate(time.Second), BodySHA256: strings.Repeat("c", 64), KeyFingerprint: "sha256:" + strings.Repeat("f", 64)}
+		if v, err := rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "acl", wide); err != nil || len(v.Docs) != 2000 {
+			t.Fatalf("the widest metadata: %d %v", len(v.Docs), err)
+		}
+		var last store.Event // the one event over its size
+		for _, e := range events() {
+			if strings.Contains(e.Data, `"truncated":true`) {
+				last = e
+			}
+		}
+		f = nil
+		if err := json.Unmarshal([]byte(last.Data), &f); err != nil || f["key"] != wide.KeyFingerprint || f["name"] != "acl" || f["source"] != "tenant" ||
+			f["icon"] == nil {
+			t.Fatalf("the widest event lost who wrote it: %d bytes, %v %v", len(last.Data), f, err)
+		}
+		if d, ok := f["docs"].(string); ok && len(d) > 400+len("…") {
+			t.Fatalf("a link whole in the event: %d bytes", len(d))
+		}
+		rel.Meta = limits
 		// a write that names none of them clears them: the request carries the whole metadata
 		v, err = rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "acl", release.MetaWrite{Summary: str("Access control"), Icon: keep})
 		if err != nil || v.Docs != "" || v.Homepage != "" || v.Repository != "" || v.License != "" || v.Summary != "Access control" || v.IconSHA256 == "" {
@@ -196,7 +204,8 @@ func TestEntryMetaLinks(t *testing.T) {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
-		if got, _ := rel.EntryMeta(ctx, admin, "acme", "", "tenant", "acl"); got.Summary != "Access control" || got.IconSHA256 == "" {
+		if got, _ := rel.EntryMeta(ctx, admin, "acme", "", "tenant", "acl"); got.Summary != "Access control" || got.IconSHA256 == "" ||
+			got.Docs != "" || got.Homepage != "" || got.Repository != "" || got.License != "" {
 			t.Fatalf("a refused write wrote: %+v", got)
 		}
 		// the rights are the route's: a publisher its own entry, never another source's

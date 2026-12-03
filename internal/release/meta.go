@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -94,15 +96,24 @@ func checkText(what, s string, max int) (string, error) {
 	return s, nil
 }
 
-// urlHost is a DNS name in its ASCII form (an internationalised name as its xn-- labels) or an
-// IPv4 address: what a link's host is.
+// urlHost is a DNS name in its ASCII form (an internationalised name as its xn-- labels) or a
+// dotted-quad IPv4 address: what a link's host is.
 var urlHost = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
+
+// numericLabel is a host's last label that a browser reads as a number (decimal, octal or hex): the
+// host is then an IPv4 address in whatever form, and https://2130706433/ opens 127.0.0.1.
+var numericLabel = regexp.MustCompile(`^([0-9]+|0[xX][0-9A-Fa-f]*)$`)
 
 // CheckURL checks one of an entry's links (spec 0050: docs, homepage, repository) and returns it
 // as stored: trimmed of spaces, "" for none. It is an absolute https URL without credentials, at
 // most max bytes (metadata.url_max), written in ASCII: the characters of RFC 3986 only, so anything
-// else is percent-encoded and an internationalised host is in its xn-- form. What is shown as a
-// link's host is therefore what the browser opens. The URL is shown, never fetched.
+// else is percent-encoded and an internationalised host is in its xn-- form. Its host is a DNS
+// name, or an IPv4 address written as four decimal parts of 0 to 255: a host whose last label is a
+// number in any other form is refused, since a browser would open another address than the one
+// written. A port, when written, is 1 to 5 digits up to 65535. So the host a reader sees in the
+// stored text is the host a browser opens (compared without case). The URL is shown, never
+// fetched. The console's linkProblem applies the same rule: the cases of testdata/links.json hold
+// both.
 func CheckURL(member, s string, max int) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -124,15 +135,43 @@ func CheckURL(member, s string, max int) (string, error) {
 		return bad("it begins with https://")
 	}
 	u, err := url.Parse(s)
-	switch {
-	case err != nil:
+	if err != nil {
 		return bad("it does not parse")
-	case u.User != nil:
+	}
+	if u.User != nil {
 		return bad("it names a user")
-	case !urlHost.MatchString(u.Hostname()):
+	}
+	host := u.Hostname()
+	if !urlHost.MatchString(host) {
 		return bad("its host is a DNS name in ASCII")
 	}
+	if last := host[strings.LastIndexByte(host, '.')+1:]; numericLabel.MatchString(last) {
+		if a, err := netip.ParseAddr(host); err != nil || !a.Is4() {
+			return bad("a host that ends in a number is an IPv4 address of four decimal parts")
+		}
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return bad("its port is empty")
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || len(p) > 5 || n > 65535 {
+			return bad("its port is at most 65535")
+		}
+	}
 	return s, nil
+}
+
+// maxEventLink bounds a link in the catalogue.meta event: the event says that the link changed and
+// where it points, the entry holds it whole. Three links at the widest metadata.url_max would
+// otherwise take the event past its size.
+const maxEventLink = 400
+
+// eventLink is a link as its event carries it: cut at maxEventLink bytes (it is ASCII), marked.
+func eventLink(s string) string {
+	if len(s) <= maxEventLink {
+		return s
+	}
+	return s[:maxEventLink] + "…"
 }
 
 // metaText is a write's text members, checked and as stored ("" for none).
@@ -582,7 +621,7 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 			return nil
 		}
 		f := map[string]any{"source": x.label, "name": x.name, "summary": next.Summary, "icon": next.IconSHA256, "icon_before": cur.IconSHA256,
-			"docs": next.Docs, "homepage": next.Homepage, "repository": next.Repository, "license": next.License}
+			"docs": eventLink(next.Docs), "homepage": eventLink(next.Homepage), "repository": eventLink(next.Repository), "license": next.License}
 		if w.KeyFingerprint != "" {
 			f["key"] = w.KeyFingerprint
 		}

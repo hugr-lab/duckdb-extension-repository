@@ -192,7 +192,10 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                  [-clear-repository] [-clear-license] [-type t]
                                                   an entry's metadata: its icon and summary (spec 0036), its links
                                                   and its licence text (spec 0050): without a flag, printed; a
-                                                  member not named keeps its value
+                                                  member not named keeps its value. It reads, then
+                                                  writes the whole metadata: a text member someone
+                                                  else changed between the two is overwritten (only
+                                                  the icon is guarded, by its hash)
   publisher add|remove <tenant> <name>          an identity that only publishes and promotes
   publisher add <tenant> <name> -distributor <distributor>   a distributor's publisher (spec 0033), marked at
                                                   its creation: it publishes into the catalogue only, without

@@ -1,0 +1,434 @@
+{
+ "comment": "Links of an entry's metadata (spec 0050): what release.CheckURL takes and refuses, and the console's linkProblem with it. One table for both tests; every url is at most 400 bytes.",
+ "cases": [
+  {
+   "url": "https://docs.example/acl",
+   "ok": true
+  },
+  {
+   "url": "https://duckdb.org/community_extensions/extensions/acl",
+   "ok": true
+  },
+  {
+   "url": "https://github.com/hugr-lab/duckdb-acl",
+   "ok": true
+  },
+  {
+   "url": "https://example.com",
+   "ok": true
+  },
+  {
+   "url": "https://example.com:8443/a/b?x=1&y=%20#top",
+   "ok": true
+  },
+  {
+   "url": "https://xn--bcher-kva.example/",
+   "ok": true
+  },
+  {
+   "url": "https://192.0.2.1/docs",
+   "ok": true
+  },
+  {
+   "url": "https://Example.COM/Docs",
+   "ok": true
+  },
+  {
+   "url": "https://example.com/@scope/pkg",
+   "ok": true
+  },
+  {
+   "url": "https://example.com/?@x",
+   "ok": true
+  },
+  {
+   "url": "https://example.com/#@x",
+   "ok": true
+  },
+  {
+   "url": "https://localhost/",
+   "ok": true
+  },
+  {
+   "url": "https://example.com:443/",
+   "ok": true
+  },
+  {
+   "url": "https://example.com:65535/",
+   "ok": true
+  },
+  {
+   "url": "https://example.com:0/",
+   "ok": true
+  },
+  {
+   "url": "https://example.com/a'b",
+   "ok": true
+  },
+  {
+   "url": "https://example.com/%00",
+   "ok": true
+  },
+  {
+   "url": "https://example.com/?q=%zz",
+   "ok": true
+  },
+  {
+   "url": "https://1.2.3.4:8443/",
+   "ok": true
+  },
+  {
+   "url": "https://255.255.255.255/",
+   "ok": true
+  },
+  {
+   "url": "https://0.0.0.0/",
+   "ok": true
+  },
+  {
+   "url": "https://a1.example/",
+   "ok": true
+  },
+  {
+   "url": "https://1a.example/",
+   "ok": true
+  },
+  {
+   "url": "https://example.1a/",
+   "ok": true
+  },
+  {
+   "url": "https://0x.example/",
+   "ok": true
+  },
+  {
+   "url": "https://example.x0/",
+   "ok": true
+  },
+  {
+   "url": "http://docs.example/acl",
+   "ok": false,
+   "why": "http"
+  },
+  {
+   "url": "docs.example/acl",
+   "ok": false,
+   "why": "no scheme"
+  },
+  {
+   "url": "/docs/acl",
+   "ok": false,
+   "why": "a relative path"
+  },
+  {
+   "url": "//docs.example/acl",
+   "ok": false,
+   "why": "scheme-relative"
+  },
+  {
+   "url": "ftp://docs.example/acl",
+   "ok": false,
+   "why": "another scheme"
+  },
+  {
+   "url": "javascript:alert(1)",
+   "ok": false,
+   "why": "javascript"
+  },
+  {
+   "url": "data:text/html,x",
+   "ok": false,
+   "why": "data"
+  },
+  {
+   "url": "HTTPS://docs.example/acl",
+   "ok": false,
+   "why": "HTTPS in capitals"
+  },
+  {
+   "url": "https:docs.example/acl",
+   "ok": false,
+   "why": "https without slashes"
+  },
+  {
+   "url": "https:/docs.example",
+   "ok": false,
+   "why": "one slash"
+  },
+  {
+   "url": "https:///docs",
+   "ok": false,
+   "why": "no host"
+  },
+  {
+   "url": "https://",
+   "ok": false,
+   "why": "only the scheme"
+  },
+  {
+   "url": "https://user@docs.example/acl",
+   "ok": false,
+   "why": "a user"
+  },
+  {
+   "url": "https://user:secret@docs.example/acl",
+   "ok": false,
+   "why": "a user and a password"
+  },
+  {
+   "url": "https://@docs.example/acl",
+   "ok": false,
+   "why": "an empty user"
+  },
+  {
+   "url": "https://:@docs.example/",
+   "ok": false,
+   "why": "an empty user and password"
+  },
+  {
+   "url": "https://docs.example@evil.example/",
+   "ok": false,
+   "why": "a host that is a user"
+  },
+  {
+   "url": "https://a@b@c.example/",
+   "ok": false,
+   "why": "two at signs"
+  },
+  {
+   "url": "https://evil.example%23@docs.example/",
+   "ok": false,
+   "why": "an escaped hash before the at"
+  },
+  {
+   "url": "https://docs.example:port/",
+   "ok": false,
+   "why": "a bad port"
+  },
+  {
+   "url": "https://docs.example:-1/",
+   "ok": false,
+   "why": "a negative port"
+  },
+  {
+   "url": "https://docs.example:80:80/",
+   "ok": false,
+   "why": "two ports"
+  },
+  {
+   "url": "https://example.com:",
+   "ok": false,
+   "why": "an empty port"
+  },
+  {
+   "url": "https://example.com:/x",
+   "ok": false,
+   "why": "an empty port and a path"
+  },
+  {
+   "url": "https://example.com:65536/",
+   "ok": false,
+   "why": "a port over 65535"
+  },
+  {
+   "url": "https://example.com:99999999/x",
+   "ok": false,
+   "why": "a port of eight digits"
+  },
+  {
+   "url": "https://example.com:000080/",
+   "ok": false,
+   "why": "a port with leading zeros"
+  },
+  {
+   "url": "https://[2001:db8::1]/docs",
+   "ok": false,
+   "why": "an IPv6 literal"
+  },
+  {
+   "url": "https://[::1]/x",
+   "ok": false,
+   "why": "IPv6 loopback"
+  },
+  {
+   "url": "https://[example.com]/",
+   "ok": false,
+   "why": "a name in brackets"
+  },
+  {
+   "url": "https://docs_site.example/",
+   "ok": false,
+   "why": "a host with underscore"
+  },
+  {
+   "url": "https://docs.example./",
+   "ok": false,
+   "why": "a host that ends on dot"
+  },
+  {
+   "url": "https://-.example/",
+   "ok": false,
+   "why": "a host of a hyphen"
+  },
+  {
+   "url": "https://-a.example/",
+   "ok": false,
+   "why": "a label that begins with a hyphen"
+  },
+  {
+   "url": "https://a-.example/",
+   "ok": false,
+   "why": "a label that ends with a hyphen"
+  },
+  {
+   "url": "https://a..b/",
+   "ok": false,
+   "why": "an empty label"
+  },
+  {
+   "url": "https://./",
+   "ok": false,
+   "why": "a dot alone"
+  },
+  {
+   "url": "https://2130706433/",
+   "ok": false,
+   "why": "a decimal address"
+  },
+  {
+   "url": "https://0x7f.1/",
+   "ok": false,
+   "why": "a hex address"
+  },
+  {
+   "url": "https://127.1/",
+   "ok": false,
+   "why": "a short address"
+  },
+  {
+   "url": "https://0177.0.0.1/",
+   "ok": false,
+   "why": "an octal address"
+  },
+  {
+   "url": "https://example.0x1f/",
+   "ok": false,
+   "why": "a hex last label"
+  },
+  {
+   "url": "https://example.0x/",
+   "ok": false,
+   "why": "a bare 0x"
+  },
+  {
+   "url": "https://example.123/",
+   "ok": false,
+   "why": "a numeric top level"
+  },
+  {
+   "url": "https://999.999.999.999/",
+   "ok": false,
+   "why": "parts over 255"
+  },
+  {
+   "url": "https://1.2.3.4.5/",
+   "ok": false,
+   "why": "five parts"
+  },
+  {
+   "url": "https://1.2.3/",
+   "ok": false,
+   "why": "three parts"
+  },
+  {
+   "url": "https://01.2.3.4/",
+   "ok": false,
+   "why": "a leading zero"
+  },
+  {
+   "url": "https://exa%6dple.com/",
+   "ok": false,
+   "why": "an escaped host"
+  },
+  {
+   "url": "https://a.example%2eevil.example/",
+   "ok": false,
+   "why": "an escaped dot in the host"
+  },
+  {
+   "url": "https://ex%C3%A9.com/",
+   "ok": false,
+   "why": "an escaped UTF-8 host"
+  },
+  {
+   "url": "https://b\u00fccher.example/",
+   "ok": false,
+   "why": "a non-ASCII host"
+  },
+  {
+   "url": "https://ex\u0430mple.com/",
+   "ok": false,
+   "why": "a homograph host"
+  },
+  {
+   "url": "https://docs.example/\u00fcber",
+   "ok": false,
+   "why": "a non-ASCII path"
+  },
+  {
+   "url": "https://docs.example/a b",
+   "ok": false,
+   "why": "a space"
+  },
+  {
+   "url": "https://docs.example/a\tb",
+   "ok": false,
+   "why": "a tab"
+  },
+  {
+   "url": "https://docs.example/a\nb",
+   "ok": false,
+   "why": "a newline"
+  },
+  {
+   "url": "https://docs.example/\u001b[0m",
+   "ok": false,
+   "why": "a control"
+  },
+  {
+   "url": "https://docs.example\\@evil.example/",
+   "ok": false,
+   "why": "a backslash"
+  },
+  {
+   "url": "https://docs.example/\"onmouseover=\"x",
+   "ok": false,
+   "why": "a quote"
+  },
+  {
+   "url": "https://docs.example/<script>",
+   "ok": false,
+   "why": "an angle bracket"
+  },
+  {
+   "url": "https://docs.example/a|b",
+   "ok": false,
+   "why": "a pipe"
+  },
+  {
+   "url": "https://docs.example/{x}^`",
+   "ok": false,
+   "why": "braces and a caret"
+  },
+  {
+   "url": "https://docs.example/%zz",
+   "ok": false,
+   "why": "a bad escape"
+  },
+  {
+   "url": "https://docs.example/\u200fgpj.exe",
+   "ok": false,
+   "why": "a right-to-left mark"
+  }
+ ]
+}
