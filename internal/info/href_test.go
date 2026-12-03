@@ -70,6 +70,8 @@ func TestCheckInfoHref(t *testing.T) {
 	}
 	for name, href := range map[string]string{
 		"no directory":      "acl.info.json",
+		"the name's part":   "-/index/acl.info.json", // under -/ are the index's own files
+		"among artifacts":   "-/artifacts/acl/acl.info.json",
 		"another name":      "v2.0.0/linux_amd64/tresor.info.json",
 		"a longer name":     "v2.0.0/linux_amd64/my_acl.info.json",
 		"another suffix":    "v2.0.0/linux_amd64/acl.info.json.gz",

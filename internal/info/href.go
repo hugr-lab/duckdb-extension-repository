@@ -38,13 +38,17 @@ func hrefByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '+' || c == '-'
 }
 
-// CheckInfoHref checks the href of a build's info: an href that ends in /<name>.info.json.
+// CheckInfoHref checks the href of a build's info: an href that ends in /<name>.info.json and is
+// not under -/, where the index's own files are (an info is beside its build's file).
 func CheckInfoHref(href, name string) error {
 	if err := CheckHref(href); err != nil {
 		return err
 	}
-	if !nameRE.MatchString(name) || !strings.HasSuffix(href, "/"+name+Suffix) {
+	if !ValidName(name) || !strings.HasSuffix(href, "/"+name+Suffix) {
 		return fmt.Errorf("%w: an info's ends in /<name>%s", ErrHref, Suffix)
+	}
+	if strings.HasPrefix(href, "-/") {
+		return fmt.Errorf("%w: an info is beside its build, not under -/", ErrHref)
 	}
 	return nil
 }
