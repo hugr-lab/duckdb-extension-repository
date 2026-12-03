@@ -227,8 +227,15 @@ func TestPostFormAndAuth(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"access_token":"t"}`))
 		case "/refused":
+			w.Header().Set("Date", "Thu, 03 Dec 2026 10:00:00 GMT")
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
+		case "/nodate":
+			w.Header()["Date"] = nil
+			w.WriteHeader(http.StatusBadRequest)
+		case "/baddate":
+			w.Header().Set("Date", "yesterday")
+			w.WriteHeader(http.StatusBadRequest)
 		case "/big":
 			_, _ = w.Write(make([]byte, 2048))
 		case "/moved":
@@ -253,6 +260,16 @@ func TestPostFormAndAuth(t *testing.T) {
 	}
 	if st, b, err := c.PostForm(ctx, base+"/refused", form); err != nil || st != 400 || !strings.Contains(string(b), "invalid_client") {
 		t.Fatalf("an error answer: %d %s %v", st, b, err)
+	}
+	// spec 0049: the answer's Date beside the status and the body; none, or one that does not parse, is the zero time
+	if st, b, date, err := c.PostFormDate(ctx, base+"/refused", form); err != nil || st != 400 || !strings.Contains(string(b), "invalid_client") ||
+		!date.Equal(time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("an error answer with its Date: %d %s %v %v", st, b, date, err)
+	}
+	for _, path := range []string{"/nodate", "/baddate"} {
+		if st, _, date, err := c.PostFormDate(ctx, base+path, form); err != nil || st != 400 || !date.IsZero() {
+			t.Fatalf("%s: %d %v %v", path, st, date, err)
+		}
 	}
 	if _, _, err := c.PostForm(ctx, base+"/big", form); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("the cap: %v", err)

@@ -6,6 +6,8 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
@@ -435,6 +438,150 @@ func TestClientKeyCeilingConcurrent(t *testing.T) {
 			for i := range refs {
 				refs[i] = en.keyFile(t, "r"+strconv.Itoa(round)+"c"+strconv.Itoa(i)+".pem")
 			}
+		}
+	})
+}
+
+// Spec 0049: the assertion a tenant's credential sends: RS256 by the tenant's client key, verified
+// here with the stored public key; aud the token endpoint and nothing else, iss and sub the client
+// id, kid the 64 hex digits of the fingerprint, a minute's life, a jti never twice. A retired key,
+// another tenant's and a key that changed in its source sign nothing.
+func TestSignAssertion(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		en.svc.Signers = keysource.NewRegistry(signer.Resolver{FileDir: en.dir, AllowFile: true})
+		if _, err := en.ten.CreateTenant(ctx, admin, "other", "Other", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		k, err := en.svc.AddClient(ctx, admin, "acme", en.keyFile(t, "client.pem"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ko, err := en.svc.AddClient(ctx, admin, "other", en.keyFile(t, "other.pem"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubAny, err := x509.ParsePKIXPublicKey(k.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub := pubAny.(*rsa.PublicKey)
+		now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+		const tokenURL = "https://idp.example/oauth2/token"
+		seen := map[string]bool{}
+		for range 20 {
+			a, err := en.svc.SignAssertion(ctx, k.TenantID, k.ID, "client-1", tokenURL, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts := strings.Split(a, ".")
+			if len(parts) != 3 {
+				t.Fatalf("not a compact JWS: %q", a)
+			}
+			sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+			if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, d[:], sig); err != nil {
+				t.Fatalf("the assertion does not verify with the stored public key: %v", err)
+			}
+			var h map[string]string
+			var cl map[string]any
+			hb, _ := base64.RawURLEncoding.DecodeString(parts[0])
+			cb, _ := base64.RawURLEncoding.DecodeString(parts[1])
+			if json.Unmarshal(hb, &h) != nil || json.Unmarshal(cb, &cl) != nil {
+				t.Fatalf("header or claims: %s %s", hb, cb)
+			}
+			if len(h) != 3 || h["alg"] != "RS256" || h["typ"] != "JWT" || h["kid"] != strings.TrimPrefix(k.Fingerprint, "sha256:") || len(h["kid"]) != 64 {
+				t.Fatalf("header: %v", h)
+			}
+			if len(cl) != 6 || cl["iss"] != "client-1" || cl["sub"] != "client-1" || cl["aud"] != tokenURL ||
+				cl["iat"] != float64(now.Unix()) || cl["exp"] != float64(now.Add(time.Minute).Unix()) {
+				t.Fatalf("claims: %v", cl)
+			}
+			jti, _ := cl["jti"].(string)
+			if len(jti) != 32 || seen[jti] {
+				t.Fatalf("jti %q: empty, short or used twice", jti)
+			}
+			seen[jti] = true
+		}
+
+		// a key of another tenant is no key of this one: a credential signs with its own tenant's key
+		if _, err := en.svc.SignAssertion(ctx, k.TenantID, ko.ID, "client-1", tokenURL, now); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("another tenant's key: %v", err)
+		}
+		// a key that changed in its source, then a retired one
+		if err := os.Remove(filepath.Join(en.dir, "client.pem")); err != nil {
+			t.Fatal(err)
+		}
+		en.keyFile(t, "client.pem")
+		if _, err := en.svc.SignAssertion(ctx, k.TenantID, k.ID, "client-1", tokenURL, now); !errors.Is(err, keys.ErrMismatch) {
+			t.Fatalf("a changed key: %v", err)
+		}
+		if err := os.Remove(filepath.Join(en.dir, "client.pem")); err != nil {
+			t.Fatal(err)
+		}
+		var se *keys.SignerError
+		if _, err := en.svc.SignAssertion(ctx, k.TenantID, k.ID, "client-1", tokenURL, now); !errors.As(err, &se) || strings.Contains(err.Error(), "client.pem") {
+			t.Fatalf("a key gone from its source: %v", err)
+		}
+		if _, err := en.svc.RetireClient(ctx, admin, "acme", k.ID, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := en.svc.SignAssertion(ctx, k.TenantID, k.ID, "client-1", tokenURL, now); !errors.Is(err, keys.ErrState) {
+			t.Fatalf("a retired key: %v", err)
+		}
+	})
+}
+
+// Spec 0049: a client key a credential names is not retired; the refusal names the credentials, and
+// it goes once they are moved to another key or removed.
+func TestRetireClientNamed(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		en.svc.Signers = keysource.NewRegistry(signer.Resolver{FileDir: en.dir, AllowFile: true})
+		st := en.svc.Store
+		k1, err := en.svc.AddClient(ctx, admin, "acme", en.keyFile(t, "c1.pem"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		k2, err := en.svc.AddClient(ctx, admin, "acme", en.keyFile(t, "c2.pem"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cred := func(name, keyID string) store.TenantCredential {
+			c := store.TenantCredential{TenantID: k1.TenantID, Name: name, TokenURL: "https://idp.example/token", ClientID: "c",
+				Prefix: "https://source.example", KeyID: keyID}
+			if err := st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertTenantCredential(ctx, &c, "os:1:t") }); err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}
+		b, a := cred("beta", k1.ID), cred("alpha", k1.ID)
+		_, err = en.svc.RetireClient(ctx, admin, "acme", k1.ID, 0)
+		if !errors.Is(err, keys.ErrState) || !strings.Contains(err.Error(), "the credentials alpha, beta") {
+			t.Fatalf("retiring a key two credentials name: %v", err)
+		}
+		if ks, _ := en.svc.ListClient(ctx, admin, "acme"); len(ks) != 2 || ks[0].Retired() {
+			t.Fatalf("the refused retire changed the key: %+v", ks)
+		}
+		if n, err := store.CountRaw(ctx, st, "events", "kind = 'client_key.retire'"); err != nil || n != 0 {
+			t.Fatalf("a refused retire wrote an event: %d %v", n, err)
+		}
+		// a key no credential names goes; then one credential moved and one removed frees the other
+		if _, err := en.svc.RetireClient(ctx, admin, "acme", k2.ID, 0); err != nil {
+			t.Fatalf("a key no credential names: %v", err)
+		}
+		if err := st.InTx(ctx, "", func(tx *store.Tx) error { return tx.DeleteTenantCredential(ctx, a) }); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := en.svc.RetireClient(ctx, admin, "acme", k1.ID, 0); !errors.Is(err, keys.ErrState) || !strings.Contains(err.Error(), "the credentials beta") {
+			t.Fatalf("one credential still names it: %v", err)
+		}
+		if err := st.InTx(ctx, "", func(tx *store.Tx) error { return tx.DeleteTenantCredential(ctx, b) }); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := en.svc.RetireClient(ctx, admin, "acme", k1.ID, 0); err != nil {
+			t.Fatalf("no credential names it now: %v", err)
 		}
 	})
 }

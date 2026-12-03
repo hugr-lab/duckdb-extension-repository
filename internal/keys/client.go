@@ -3,10 +3,16 @@ package keys
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
@@ -116,7 +122,8 @@ func (s *Service) AddClient(ctx context.Context, a authz.Actor, tenant, ref stri
 
 // RetireClient retires a tenant's live client key, named by id or fingerprint (a non-zero expected
 // version must be the key's: store.ErrConflict otherwise). A retired key signs nothing and stays
-// listed; its fingerprint is never registered again.
+// listed; its fingerprint is never registered again. A key a credential names is not retired
+// (ErrState, naming the credentials).
 func (s *Service) RetireClient(ctx context.Context, a authz.Actor, tenant, keyRef string, expected int64) (store.ClientKey, error) {
 	t, err := s.tenantAdmin(ctx, a, tenant)
 	if err != nil {
@@ -142,6 +149,16 @@ func (s *Service) RetireClient(ctx context.Context, a authz.Actor, tenant, keyRe
 		}
 		if target.Retired() {
 			return fmt.Errorf("%w: the key is retired already", ErrState)
+		}
+		// read under the lock a credential's write takes: no credential comes to name the key between
+		// this read and the retire
+		named, err := tx.CredentialsNaming(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		if by := named[target.ID]; len(by) > 0 {
+			return fmt.Errorf("%w: the key signs for the credentials %s: move each to another key or remove it first", ErrState,
+				strings.Join(by, ", "))
 		}
 		if err := tx.RetireClientKey(ctx, target, a.String()); err != nil {
 			return err
@@ -198,4 +215,35 @@ func (s *Service) OpenClientSigner(ctx context.Context, tenantID, keyID string) 
 		return nil, ErrMismatch
 	}
 	return sg, nil
+}
+
+// AssertionLife is how long a client assertion is valid.
+const AssertionLife = time.Minute
+
+// SignAssertion makes the private_key_jwt assertion a tenant's credential sends to its token
+// endpoint (RFC 7523), signed with the tenant's live client key keyID: RS256, iss and sub the
+// client id, aud the token endpoint and nothing else, AssertionLife from now, a fresh jti, kid the
+// 64 hex digits of the key's fingerprint. The claims are built, hashed and signed here, beside the
+// open: no caller holds a client key's signer, and none has it sign bytes of its own choosing. The
+// errors are OpenClientSigner's; a signature the source refuses is a *SignerError too.
+func (s *Service) SignAssertion(ctx context.Context, tenantID, keyID, clientID, tokenURL string, now time.Time) (string, error) {
+	sg, err := s.OpenClientSigner(ctx, tenantID, keyID)
+	if err != nil {
+		return "", err
+	}
+	jti := make([]byte, 16)
+	if _, err := rand.Read(jti); err != nil {
+		return "", err
+	}
+	enc := base64.RawURLEncoding
+	kid := strings.TrimPrefix(extfile.Fingerprint(sg.Public()), "sha256:")
+	h, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT", "kid": kid})
+	cl, _ := json.Marshal(map[string]any{"iss": clientID, "sub": clientID, "aud": tokenURL, "iat": now.Unix(),
+		"exp": now.Add(AssertionLife).Unix(), "jti": hex.EncodeToString(jti)})
+	in := enc.EncodeToString(h) + "." + enc.EncodeToString(cl)
+	sig, err := sg.Sign(ctx, extfile.BodyHash(sha256.Sum256([]byte(in))))
+	if err != nil {
+		return "", &SignerError{Cause: err}
+	}
+	return in + "." + enc.EncodeToString(sig), nil
 }
