@@ -29,14 +29,16 @@ The owner's:
 
 - Two flavours: multi-tenant, and one default tenant with the tenant out of the path and the
   console. One image.
-- **The default is single-tenant.** A multi-tenant server says so explicitly.
+- **The default is single-tenant** (the owner's words: "with one default tenant"). A multi-tenant
+  server says so explicitly.
 - Both parts in `v0.2.0`. The management API keeps `/api/v1/tenants/{t}`.
 - AWS's repository is an example of a repository to mirror, with no rules of its own.
+
+Taken in review:
+
 - A single-tenant server has exactly one tenant in `v0.2.0`. More tenants with the short form
   kept is a later, additive change.
 - The docs are written once, in the single-tenant form.
-
-Taken in review:
 
 - The first path segment decides the form: a tenant's name is the long form, anything else is a
   channel of the default tenant.
