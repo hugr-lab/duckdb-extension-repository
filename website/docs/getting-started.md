@@ -276,8 +276,9 @@ LOAD my_ext FROM local;
 keys it pinned; they match the fingerprint `key add` printed. The repository is kept by DuckDB (in
 its `extension_repository_directory`) for later sessions.
 
-- `allow_extension_repositories` starts as `undecided`, which blocks adding a repository. In a
-  running database it can move from `undecided` to `allowed` once; it can also be set at startup.
+- `allow_extension_repositories` starts as `hosts` (since DuckDB v2.0.1; `undecided` on v2.0.0),
+  which blocks adding a repository by its prefix. In a running database it can move to `allowed`
+  once; it can also be set at startup.
 - Use `LOAD my_ext FROM local`, not a bare `LOAD my_ext`: a bare `LOAD` checks DuckDB's own keys.
 - Run this in a session where httpfs is not loaded. Once httpfs is loaded, DuckDB fetches an
   `http://` prefix over `https://` on the same host and port, which this plain `http` listener does

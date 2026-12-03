@@ -6,7 +6,7 @@ title: Using kista from DuckDB
 
 DuckDB 2.0 uses a kista channel as a trusted extension repository with no plugin. This page shows
 the SQL a client runs, what DuckDB requests, and the server settings each case needs. The behaviour
-described here is that of the DuckDB commit in `e2e/DUCKDB_PIN` (the v2.0.0 release), most of it
+described here is that of the DuckDB commit in `e2e/DUCKDB_PIN` (the v2.0.1 release), most of it
 confirmed by kista's end-to-end tests; the source locations are in
 [spec 0001](https://github.com/hugr-lab/duckdb-extension-repository/blob/main/specs/0001-architecture/spec.md)
 ("DuckDB behaviour relied on").
@@ -96,10 +96,15 @@ that DuckDB never uses. See [Configuration](configuration.md) for every listener
 SET allow_extension_repositories = 'allowed';
 ```
 
-The setting starts as `undecided`: repositories created earlier are still trusted, but no new one
-can be added. While the database is running it can move from `undecided` to `allowed` or
-`forbidden`, and from `allowed` to `forbidden`, never back. `forbidden` also distrusts existing
-repositories. It can be set to any value at startup.
+A repository added by its prefix needs `allowed`. Since DuckDB v2.0.1 the setting starts as `hosts`:
+repositories created earlier are still trusted and can be installed and loaded from, but a new one
+can be added only by its host, not by a prefix. While the database is running the setting can only
+be tightened, in this order: `hosts`, `allowed`, `hosts_only` (only repositories registered by their
+host are trusted), `forbidden` (nothing can be added, and existing repositories are distrusted too).
+It can be set to any value at startup.
+
+On DuckDB v2.0.0 the setting starts as `undecided` instead, with the same meaning for a prefix, and
+has no `hosts` or `hosts_only`. The statement above is the same on both.
 
 DuckDB keeps each repository in its `extension_repository_directory`, so it survives the session.
 `CREATE OR REPLACE EXTENSION REPOSITORY` changes one; `DROP EXTENSION REPOSITORY` removes it.
@@ -118,8 +123,10 @@ CREATE EXTENSION REPOSITORY corp WITH PREFIX 'https://extensions.example.com/acm
 ```
 
 DuckDB reads this file through httpfs: on an `http(s)` prefix without httpfs loaded, the statement
-fails. The file is also read without the session's secrets and without `ca_cert_file`, so a server
-whose certificate comes from a private CA cannot serve it; give the key instead.
+fails. The read does not see a setting made with a plain `SET` in the session: for a server whose
+certificate comes from a private CA, set the CA for the whole database first
+(`SET GLOBAL ca_cert_file = '…'`), or give the key instead. An http secret whose scope matches the
+URL applies, so its token goes with this request too; kista ignores it there.
 
 **In the statement.** `USING PUBLIC KEY` and `USING PUBLIC KEYS` are the same clause: a
 comma-separated list of one or more keys, each an SPKI PEM string or base64 DER:
@@ -209,16 +216,28 @@ key rotation anyway.
 
 ## Updating
 
-`UPDATE EXTENSIONS` does not see installs from a named repository. Update with `FORCE INSTALL`:
+Update one extension with `FORCE INSTALL`:
 
 ```sql
 FORCE INSTALL my_ext FROM corp;                     -- the current release
 FORCE INSTALL my_ext FROM corp VERSION '1.3.0';     -- a given version
 ```
 
+`UPDATE EXTENSIONS` depends on the DuckDB version:
+
+- **Since v2.0.1 a bare `UPDATE EXTENSIONS` also updates installs from a named repository**, a kista
+  channel included. It asks the repository's flat path, so **an install made with `VERSION` is
+  replaced by the channel's current release**: a client that pins versions must not run it. From an
+  `https` prefix it downloads every such extension again each time (DuckDB keeps no `ETag` for
+  those), and it fails as a whole when one repository cannot be reached.
+- `UPDATE EXTENSIONS (my_ext)` looks only at DuckDB's own folder and answers that an extension from
+  a named repository is not installed.
+- On v2.0.0 neither form sees an install from a named repository.
+
 Moving a client from one channel to another means a new repository name, or
 `CREATE OR REPLACE EXTENSION REPOSITORY` of the same name with the new prefix followed by
-`FORCE INSTALL`. A channel's prefix never changes, because DuckDB records it with each install.
+`FORCE INSTALL` (or, since v2.0.1, a bare `UPDATE EXTENSIONS`). A channel's prefix never changes,
+because DuckDB records it with each install.
 
 ## Private extensions
 
@@ -308,12 +327,13 @@ kista admin -config kista.yaml upstream add acme core-pass -kind duckdb-core -ch
 
 | Symptom | Likely cause |
 | --- | --- |
-| `CREATE EXTENSION REPOSITORY` refused | `allow_extension_repositories` is not `allowed` |
+| `CREATE EXTENSION REPOSITORY … WITH PREFIX` refused | `allow_extension_repositories` is not `allowed` (it starts as `hosts` since DuckDB v2.0.1, `undecided` on v2.0.0) |
 | `CREATE` without a key fails on an `http` prefix | httpfs is not loaded; give `USING PUBLIC KEY` |
-| `CREATE` without a key fails on a certificate error | the server's CA is private; give `USING PUBLIC KEY` |
+| `CREATE` without a key fails on a certificate error | the server's CA is private and `ca_cert_file` is set for the session only; use `SET GLOBAL ca_cert_file`, or give `USING PUBLIC KEY` |
 | install fails with a signature error | the pinned keys do not include the key that signed the served file; recreate the repository with the channel's current keys |
 | `LOAD x FROM r` fails after a key rotation | the key that signed the installed file is no longer pinned; `FORCE INSTALL` or pin both keys |
 | a private extension fails to install | no httpfs, an `http` prefix, a scope without the trailing slash, a wrong audience, or no `install` grant |
 | `http://host:port` fails after `LOAD httpfs` | the port does not speak TLS; use a `dual` listener |
-| `UPDATE EXTENSIONS` says the extension is not installed | installs from a named repository are updated with `FORCE INSTALL x FROM r` |
+| `UPDATE EXTENSIONS (x)` says the extension is not installed | an install from a named repository is updated with `FORCE INSTALL x FROM r` |
+| a bare `UPDATE EXTENSIONS` replaced a pinned version | since DuckDB v2.0.1 it updates installs from a named repository to the channel's current release; reinstall with `FORCE INSTALL x FROM r VERSION '…'` and do not run it bare |
 | the first install from a lazily mirrored channel fails after retries | the fetch took longer than DuckDB's retries (a large body, a slow upstream), was dropped by a limit, or could not start (the upstream's keys unreadable); the next run fetches it, or install again |

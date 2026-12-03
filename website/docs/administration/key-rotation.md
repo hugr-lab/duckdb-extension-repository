@@ -115,8 +115,9 @@ earlier are still signed by the old key, and keep loading because the client sti
 
 ### 5. Let clients reinstall, then retire the old key
 
-Clients replace their files with `FORCE INSTALL x FROM corp` (DuckDB's `UPDATE EXTENSIONS` does not
-cover extensions from a kista channel). After `min_demoted`:
+Clients replace their files with `FORCE INSTALL x FROM corp` (or, since DuckDB v2.0.1, a bare
+`UPDATE EXTENSIONS`, which also moves every install to the channel's current release; on v2.0.0 it
+does not cover extensions from a kista channel). After `min_demoted`:
 
 ```bash
 ka key retire acme/prod <old key id or fingerprint>
