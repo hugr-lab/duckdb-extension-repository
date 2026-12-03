@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/layout"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -54,7 +55,9 @@ const (
 )
 
 // parseRoute matches the request target exactly as sent: no unescaping, no cleaning. Anything that
-// does not match a grammar is routeNone.
+// does not match a grammar is routeNone. It works in two steps (spec 0051): the top-level routes and
+// the channel's prefix, then the rest of the path against routeTable, which never learns what form
+// the prefix had.
 func parseRoute(r *http.Request) route {
 	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.Fragment != "" || !strings.HasPrefix(r.RequestURI, "/") {
 		return route{}
@@ -75,65 +78,96 @@ func parseRoute(r *http.Request) route {
 			return route{}
 		}
 	}
-	if len(segs) < 4 || store.ValidName(segs[0]) != nil || store.ValidName(segs[1]) != nil {
+	// the prefix: the one place that knows where a channel is in a path
+	tenant, channel, rest, ok := layout.Server{}.Split(segs)
+	if !ok {
 		return route{}
 	}
-	rt := route{tenant: segs[0], channel: segs[1]}
-	// spec 0012's routes under "-", which is no DuckDB version, extension name or .well-known
-	if segs[2] == "-" {
-		switch {
-		case len(segs) == 4 && segs[3] == "licenses":
-			rt.kind = routeLicenses
-			return rt
-		case len(segs) == 4 && segs[3] == "usage":
-			rt.kind = routeDaily
-			return rt
-		case len(segs) == 4 && segs[3] == "revocations":
-			rt.kind = routeRevocations
-			return rt
-		case len(segs) == 5 && segs[3] == "revocations" && cursorRe.MatchString(segs[4]):
-			rt.kind, rt.cursor = routeRevocations, segs[4]
-			return rt
-		case len(segs) == 4 && segs[3] == "names":
-			rt.kind = routeNames
-			return rt
-		case len(segs) == 5 && segs[3] == "names" && cursorRe.MatchString(segs[4]):
-			rt.kind, rt.cursor = routeNames, segs[4]
-			return rt
-		case len(segs) == 5 && segs[3] == "licenses" && release.ValidName(segs[4]) == nil:
-			rt.kind, rt.name = routeLicense, segs[4]
-			return rt
-		case len(segs) == 5 && segs[3] == "usage" && release.ValidName(segs[4]) == nil:
-			rt.kind, rt.name = routeUsage, segs[4]
+	return matchRest(tenant, channel, rest)
+}
+
+// routeRule is one route under a channel's prefix: the shape of the rest of the path, and what it
+// takes from it.
+type routeRule struct {
+	kind routeKind
+	// pat is the rest, segment by segment: a literal, or "" for a segment take reads. No request
+	// segment is empty, so "" is never a literal.
+	pat []string
+	// take fills the route from the rest and reports whether its segments are valid; nil for a rule
+	// of literals alone.
+	take func(rt *route, s []string) bool
+}
+
+// routeTable is every route under a channel's prefix, <prefix>/<rest>: a route is added here once,
+// for every form of the prefix. The first rule whose shape and take both accept the rest is the
+// route. The literal first segments, "-" and ".well-known", are no DuckDB version and no extension
+// name, so a rule of captured segments never answers under them (spec 0012; a test holds it).
+var routeTable = []routeRule{
+	{kind: routeWellKnown, pat: []string{".well-known", wellKnownFn}},
+	{kind: routeLicenses, pat: []string{"-", "licenses"}},
+	{kind: routeLicense, pat: []string{"-", "licenses", ""}, take: takeName},
+	{kind: routeDaily, pat: []string{"-", "usage"}},
+	{kind: routeUsage, pat: []string{"-", "usage", ""}, take: takeName},
+	{kind: routeRevocations, pat: []string{"-", "revocations"}},
+	{kind: routeRevocations, pat: []string{"-", "revocations", ""}, take: takeCursor},
+	{kind: routeNames, pat: []string{"-", "names"}},
+	{kind: routeNames, pat: []string{"-", "names", ""}, take: takeCursor},
+	// <duckdb version>/<platform>/<name>.duckdb_extension[.gz]
+	{kind: routeFlat, pat: []string{"", "", ""}, take: func(rt *route, s []string) bool {
+		rt.duckdbVersion, rt.platform = s[0], s[1]
+		return rt.file(s[2]) && rt.validBuild()
+	}},
+	// <name>/<extension version>/<duckdb version>/<platform>/<name>.duckdb_extension[.gz]
+	{kind: routeVersioned, pat: []string{"", "", "", "", ""}, take: func(rt *route, s []string) bool {
+		rt.extVersion, rt.duckdbVersion, rt.platform = s[1], s[2], s[3]
+		return rt.file(s[4]) && rt.name == s[0] && release.ValidExtVersion(rt.extVersion) == nil && rt.validBuild()
+	}},
+}
+
+// matchRest finds the route of the rest of a path under a channel's prefix.
+func matchRest(tenant, channel string, rest []string) route {
+	for i := range routeTable {
+		ru := &routeTable[i]
+		if !ru.shape(rest) {
+			continue
+		}
+		rt := route{kind: ru.kind, tenant: tenant, channel: channel}
+		if ru.take == nil || ru.take(&rt, rest) {
 			return rt
 		}
-		return route{}
 	}
-	switch len(segs) {
-	case 4:
-		if segs[2] == ".well-known" && segs[3] == wellKnownFn {
-			rt.kind = routeWellKnown
-			return rt
-		}
-	case 5:
-		rt.kind, rt.duckdbVersion, rt.platform = routeFlat, segs[2], segs[3]
-		if !rt.file(segs[4]) {
-			return route{}
-		}
-	case 7:
-		rt.kind, rt.name, rt.extVersion, rt.duckdbVersion, rt.platform = routeVersioned, segs[2], segs[3], segs[4], segs[5]
-		name := rt.name
-		if !rt.file(segs[6]) || rt.name != name || release.ValidExtVersion(rt.extVersion) != nil {
-			return route{}
-		}
-	default:
-		return route{}
+	return route{}
+}
+
+// shape reports whether the rest has the rule's length and literals.
+func (ru *routeRule) shape(rest []string) bool {
+	if len(rest) != len(ru.pat) {
+		return false
 	}
-	if release.ValidName(rt.name) != nil || release.ValidPlatform(rt.platform) != nil ||
-		store.ValidDuckDBVersion(rt.duckdbVersion) != nil {
-		return route{}
+	for i, lit := range ru.pat {
+		if lit != "" && lit != rest[i] {
+			return false
+		}
 	}
-	return rt
+	return true
+}
+
+// takeName reads the last segment as an extension's name.
+func takeName(rt *route, s []string) bool {
+	rt.name = s[len(s)-1]
+	return release.ValidName(rt.name) == nil
+}
+
+// takeCursor reads the last segment as a page cursor.
+func takeCursor(rt *route, s []string) bool {
+	rt.cursor = s[len(s)-1]
+	return cursorRe.MatchString(rt.cursor)
+}
+
+// validBuild checks the segments both layouts of a build's file share.
+func (rt *route) validBuild() bool {
+	return release.ValidName(rt.name) == nil && release.ValidPlatform(rt.platform) == nil &&
+		store.ValidDuckDBVersion(rt.duckdbVersion) == nil
 }
 
 // file parses "<name>.duckdb_extension[.gz]" into rt.name and rt.gz.
