@@ -19,9 +19,12 @@ publishes under its prefix:
 2. a **channel index**, `-/index.info.json`: the names the channel serves, the hash of each
    build's info, the builds it took back, and whether it accepts usage.
 
-A source with neither is mirrored as today: binaries only. **Feeds between kistas are removed**
-(the owner's decision): the relay of spec 0045, `via` feeds, the feed route a kista serves and the
-`feed` grant. `-/names` and `-/revocations` (spec 0039) are removed: the index replaces them. A
+A source with neither is mirrored as today: binaries only. **Feeds are removed** (the owner's
+decision): the relay of spec 0045, `via` feeds, the feed route a kista serves, the `feed` grant,
+and the feed client with its cursors. A document signed by an outside issuer (Enterest's reports)
+is **pushed** into a tenant through the API, under a key the server's administrator listed for
+that issuer in that tenant.
+`-/names` and `-/revocations` (spec 0039) are removed: the index replaces them. A
 mirror of DuckDB's community or core repository, which has no info file, fills the metadata from
 DuckDB's own sources, and from there it travels in the info like any other.
 
@@ -65,13 +68,26 @@ Three things share the word (specs 0011, 0014, 0045):
 
 | Part | Code | After this spec |
 | --- | --- | --- |
-| **The feed client**: a tenant pulls signed statements, and then their documents, from an issuer's URL | `internal/attachment/client.go`, `runner.go`; `feeds`, `feed_keys`, `feed_channels`, `feed_cursors` | **stays**, for an issuer that is not a kista (Enterest's report source, spec 0018 there). It is the only way a document signed by an outside issuer enters a tenant: the attach route (`internal/api/api.go:705-708`) makes a tenant's or a publisher's own document and takes no statement |
+| **The feed client**: a tenant pulls signed statements, and then their documents, from an issuer's URL | `internal/attachment/client.go`, `runner.go`; `feeds`, `feed_keys`, `feed_channels`, `feed_cursors` | **removed**; its intake checks stay, behind a push route |
 | **The feed route a kista serves**: its own feedable documents, to holders of `feed` | `internal/attachment/feed.go:147-306`, `internal/api/feeds.go:124-153`, `internal/authz/authz.go:64` | **removed** |
 | **Handing on**: the relay, `via`, `export` online, and feeds in bundles | `relay.go`, `bundleimport.go`, `internal/upstream/exportfeeds.go`, `importfeeds.go`, `internal/bundle/feeds.go`, `internal/store/feedkeep.go` | **removed**; documents travel in the info |
 
-So the subscription side does not go entirely. What stays of it keeps its purpose: cursors, the
-waiting state and the reader level (spec 0046) because an issuer may be newer than the kista, and
-the quota hold (spec 0045) because the issuer's daily documents can fill a tenant.
+The feed client is today the only way a document signed by an outside issuer enters a tenant, and
+Enterest planned to be such a source (its spec 0018, "Delivery into kista (P3)", not built yet):
+a feed per entitled tenant, a credential per organisation, Enterest's key pinned on the feed, its
+host on the tenant's egress list. The API has no other way in:
+
+- `POST …/extensions/{ext}/attachments` (`internal/api/api.go:705-708`,
+  `internal/attachment/service.go:99-200`) stores a document as the **tenant's or a publisher's
+  own**: it takes no statement, records no issuer, and refuses to supersede a document that has
+  one (`:150`). The check at `internal/api/attachments.go:308` is of a publisher's signed
+  **request** (spec 0023), not of an issuer's statement.
+- What it does have: it attaches by body hash to any build the tenant holds, a catalogue build
+  no channel has taken included (`TouchBuild` reads `builds`, `internal/store/attachments.go:85`).
+  That is item 1 of what Enterest's spec says kista lacks, and it needs no feed offer.
+
+So a push route is new, and small: the checks it needs are the feed client's own
+(`run.store`, `internal/attachment/client.go:1191`).
 
 ## Design
 
@@ -215,13 +231,13 @@ missing paths.
 
 - **Who downloads an artifact.** An icon, and a document whose audience is `readers`: whoever may
   see a build of the name that lists it. A document for `administrators`: a token holding `install`
-  on the name. Anyone else gets the answer of a missing path. See open question 3.
+  on the name. Anyone else gets the answer of a missing path. See open question 2.
 - **Which documents are listed**: the heads (spec 0011) of the build's documents that are handed
   on. A tenant's own document is handed on by its existing flag (`feedable`, shown as "Offered to
   mirrors"), which signs its statement with the tenant's attestation key as today
-  (`internal/attachment/feed.go:62`). A document received from a feed is handed on when its feed
-  has `hand_on` (today's `export`), one received from an upstream when that upstream has
-  `hand_on`. Its issuer's statement goes unchanged, through any number of kistas.
+  (`internal/attachment/feed.go:62`). A pushed document is handed on when its issuer has
+  `hand_on` (below), one received from an upstream when that upstream has `hand_on`. Its issuer's
+  statement goes unchanged, through any number of kistas.
 - **`seq` is stored, not computed.** A table holds, per channel and build, the hash of the
   payload without `seq`, `issued_at` and the signature, the current `seq` and the signed file.
   An info is made when first asked for or when a part is built; it is signed again only when that
@@ -268,7 +284,7 @@ A `repository` upstream, in any mode; nothing new is configured.
      administrator's write is. A member that fails is left out, not the info.
    - an `icon` is fetched and passes `icon.Check`;
    - a document's statement is verified with the key `issuers` gives for its issuer, then stored
-     by the feed client's intake (`run.store`, `internal/attachment/client.go:1191`): the same
+     by the intake a pushed document goes through (below; today's `run.store`): the same
      kind, size, content-hash and quota checks, the issuer recorded and shown, the statement's
      bytes kept. It is stored for `administrators`; one whose signed audience is `readers` may be
      widened by an administrator, as today. The same document from two sources is stored once;
@@ -292,6 +308,73 @@ A `repository` upstream, in any mode; nothing new is configured.
 - A switch per upstream, `info`, default on; off takes binaries only.
 - `upstreams.remote_kista` and `revocations_etag` give way to "the source has an index" and the
   root's `seq` and `ETag`.
+
+### Documents pushed by an issuer
+
+The owner's decision (2026-12-03): an outside issuer puts a document, with its signed statement,
+into a tenant through a new route, and the feed client is removed entirely.
+
+**A tenant's document issuers.** The issuers whose documents a tenant accepts: a name, the
+issuer's identity (the URL its statements name as `issuer`), its public keys (given as keys,
+shown by fingerprint), whether its `readers` documents may be shown to readers, and `hand_on`.
+
+- **A server administrator writes them** (`…/tenants/{t}/document-issuers`, `kista admin
+  document-issuer add|list|show|remove`); the tenant's administrators read them, and switch
+  `hand_on`. This is who vouches for an issuer's key now that no feed pins it: the server's
+  operator, as for an attestation key (spec 0011). Enterest lists itself at provisioning; a lone
+  operator of an own kista is both roles.
+- This is what remains of a feed's row. No address is contacted, so there is no credential,
+  schedule, offer, cursor or egress host.
+- Bounded by `limits.ceilings.document_issuers` and `document_issuer_keys` (today's `feeds` and
+  `feed_keys`).
+
+**The route.**
+
+```text
+POST /api/v1/tenants/{t}/documents     {statement, signature, content}     (base64 each)
+```
+
+- **Who**: a principal holding `admin` on the tenant, or a server administrator (the API's
+  `pathAdmin`, `internal/api/api.go:558`), by a fresh token as other management routes. No new
+  grant. The right admits the request; what is trusted is the statement's signature.
+- **The statement** is `kista-statement-v1`, unchanged, verified by `attachment.Verify` with the
+  keys of the document issuer whose identity is the statement's `issuer`. `content` is absent for
+  a withdrawal.
+- **The body** must be one of a build the tenant holds, a catalogue build still waiting for a
+  decision included; the statement names it, so the route names no extension. Spec 0045's summary
+  on the "Needs a decision" row is fed by this.
+- **The checks** are the feed client's, moved: kind, media type, title, size and content hash
+  against the statement, the document's own checks and summary, the heads limit per issuer, the
+  tenant's quota of received documents, spec 0016's intake rule.
+- **Later pushes.** A statement with a higher `seq` about a document held updates it (validity,
+  audience, which only narrows). A new document supersedes by `supersedes`, as today; one naming
+  a document never received is kept as an unresolved link. A withdrawal marks its target; one for
+  a document never received is answered as applied and stores nothing.
+- **Repeats and replays.** The same statement again is `200` and changes nothing. One with a
+  `seq` below the one held for the document is refused: an old statement never undoes a newer one.
+
+| Answer | When | What the pusher does |
+| --- | --- | --- |
+| `201`, `200` | stored; updated, withdrawn, or the same statement again | nothing |
+| `400` `statement` | it does not verify, its issuer is not listed, its key is not the issuer's, a member is malformed, the content is not the statement's | fixes it |
+| `409` `stale` | a `seq` below the one held for the document | nothing: it is behind |
+| `409` `not-held` | the tenant holds no build with the body | pushes again when it does |
+| `409` `limits` | the heads limit or the quota (`ErrAttachmentQuota`, `internal/store/attachments.go:133`) | pushes again later |
+| `413` | over `attachments.max_size` | sends less |
+| `422` `unreadable`, with the reason (`newer`, `unknown kind`, `media type`, `document version`) | this kista does not read it | pushes again later |
+
+- **Nothing waits inside kista.** A refused push leaves no row; the pusher knows what it sent and
+  what was refused. The quota hold, the cursors and the retake have no subject left.
+- **No version skew is designed for here.** The tenants Enterest writes into are on the kista
+  Enterest runs: pusher and receiver are one release. A kista elsewhere gets the documents
+  through the info, where skew is handled by reading again after an upgrade. `422` is the plain
+  answer for the rest.
+- Events: `document.push` with the outcome; refusals are counted, not one event each.
+- Handing a pushed document on is only through the info: there is no other way out of a tenant.
+
+**The pull client is not kept for anyone.** One case loses its direct path: an own kista behind
+a firewall taking an issuer that is not its upstream. It gets that issuer's documents through its
+upstream's info, or by a script on its side pushing them.
 
 ### Usage going back
 
@@ -426,43 +509,60 @@ Spec 0046's five rules, on the new formats:
    higher `v` withdraws nothing.
 
 **Taking again after an upgrade** needs no cursor: a mirror records the reader level each info
-was applied at, and one applied below the binary's level is read again from the kept file.
+was applied at, and one applied below the binary's level is read again from the kept file. A
+pushed document this kista could not read was refused `422`; its issuer pushes it again.
+
+What the five rules still govern: the info, the root and a part (above); statements, wherever
+they arrive; licences; usage reports; bundles.
 
 What becomes of spec 0046:
 
 | Part of 0046 | Now |
 | --- | --- |
-| The rules, statements, `Verify`, licences, usage, the compatibility table | unchanged |
-| Waiting, the reader level and the retake on `feed_cursors` | stay, for an issuer's feed |
+| The five rules, statements and `Verify`, licences, usage, the compatibility table | unchanged |
+| The table "A verified statement": waits | the same words, as a skipped artifact at a mirror, and as a `422` to a pusher |
+| The floor (administrators), a kind's floor (`report`) | unchanged |
+| `attachments.narrowed` | stays, with a new subject: a mirror that meets, in an info, a statement of a higher `v` not for `readers` about a document it holds narrows the document, as a feed's run did. The push route never needs it |
+| A feed's record and run counts: `waiting`, `waiting_without_content`, `narrowed`, `would_wait`; `OlderThanSource` on a feed | removed. An upstream's `older_than_source` stays, fed by the index and infos: a root's `v`, infos and artifacts skipped, unknown states |
+| Migration 0054 | its `feed_cursors` columns go with the table; the dropped `CHECK` on kinds and `attachments.narrowed` stay |
+| "Waiting and taking again": `feed_cursors.waiting_from`, `waiting`, `waiting_why`, `reader_level`, the retake, a plan's retake | removed: no cursor exists. The reader level becomes a constant of the info reader, kept per applied info |
 | "Export feeds and relays", level-0 states, "the exporting kista is older" | removed with what they served |
 | `"api": 1` on the dash routes, `errNewerAPI`, `SourceAhead.API` | replaced by a root's `v` |
-| `POST …/feed` reading `issuer` | removed: a kista serves no feed. The request a feed client sends stays frozen |
+| `POST …/feed` reading `issuer`; a feed's and a plan's `kinds` | removed |
 
-**Fixtures** (`testdata/wire/1/`, regenerated once before the tag): lose `names.json` and
-`revocations.json`; gain `index.json`, `index-part.json`, `info.json` and an icon; `bundle.kbundle`
-is made again with `files` and without feeds; `plan.json` without feeds. `feed-request.json` stays
-as what kista writes; `feed-answer.json` and `feed-document.json` stay as what kista reads,
-written by the tests' stand-in issuer.
+**Fixtures** (`testdata/wire/1/`, regenerated once before the tag): lose `names.json`,
+`revocations.json`, `feed-request.json`, `feed-answer.json` and `feed-document.json`; gain
+`index.json`, `index-part.json`, `info.json`, an icon, and `document-push.json` (what an issuer
+writes and kista reads); `bundle.kbundle` is made again with `files` and without feeds, and
+`plan.json` without feeds. `attestation-keys.json` stays: the route is public and statements are
+still signed.
 
 ### What is removed
 
 | What | Where |
 | --- | --- |
-| Routes | `GET <prefix>/-/names`, `-/revocations`; `POST …/tenants/{t}/feed`, `GET …/feed/documents/{id}` |
+| Routes | `GET <prefix>/-/names`, `-/revocations`; `POST …/tenants/{t}/feed`, `GET …/feed/documents/{id}`; `…/tenants/{t}/feeds` and below (`internal/api/api.go:725-731`) |
 | Grant | the verb `feed` (`internal/store/auth.go:34-38`, `internal/authz/authz.go:64`, `:303`, `:339`); existing grants lose it by migration |
-| A feed's settings | `via`, `mode` (bundle), `export` becomes `hand_on`; the one-feed-per-issuer rule (`oneExport`, `ErrHandedOn`, `internal/store/feeds.go:331-348`); `relay_stopped_at` |
-| Configuration | `attachments.feed_answer_max`; `limits.ceilings.feed_kept` |
-| Tables and columns | `feed_refusals`, `feed_kept`; `feeds.via`, `relay_stopped_at`, the bundle columns and `export_epoch`; `feed_refusals.issuer_id` (all of migration 0055); `upstreams.remote_kista`, `revocations_etag` |
-| Go | `internal/attachment/relay.go`, `bundleimport.go`, most of `feed.go`; `internal/upstream/names.go`, `exportfeeds.go`, `importfeeds.go`, the reads in `revocations.go:95-205` and `probeKista`; `internal/bundle/feeds.go`; `internal/store/feedkeep.go`; `internal/serve/names.go`, `revocations.go`; `internal/release/names.go` |
-| CLI | `kista admin feed add -via`, `-mode bundle`, `-export`; `bundle plan -feed`, `bundle reset -feed` |
-| Console | the feed form's "Hand on…" confirmation and `via`; the relay's status lines; bundle feeds in `BundleUploads.tsx` |
-| Docs | the relay and export sections of `attachments.md` and `upstreams.md`, the feed parts of `deployment/air-gapped.md`, `access.md` (`feed`), `api.md`, `compatibility.md`, `configuration.md` |
+| Configuration | `attachments.feed_interval`, `attachments.feed_answer_max`; `limits.ceilings.feed_kept`; `feeds` and `feed_keys` renamed for document issuers; a feed URL as a credential's prefix and as an egress host (spec 0044) |
+| Tables and columns | `feeds`, `feed_keys`, `feed_channels`, `feed_cursors`, `feed_refusals`, `feed_kept` (migrations 0018, 0021, and 0054's and 0055's columns with them); `upstreams.remote_kista`, `revocations_etag`. New: `document_issuers` and their keys; `attachments.feed_id` gives way to the issuer's or the upstream's id |
+| Go | `internal/attachment/client.go` but its intake, `runner.go`, `relay.go`, `bundleimport.go`, most of `feed.go`; `internal/store/feeds.go` but what document issuers keep, `feedkeep.go`; `internal/upstream/names.go`, `exportfeeds.go`, `importfeeds.go`, the reads in `revocations.go:95-205` and `probeKista`; `internal/bundle/feeds.go`; `internal/api/feeds.go` but the attestation keys; `internal/serve/names.go`, `revocations.go`; `internal/release/names.go` |
+| CLI | `kista admin feed …`; `bundle plan -feed`, `bundle reset -feed` |
+| Console | `Feeds.tsx` (a short list of document issuers takes its place); the feed lines on reports and uploads |
+| Events | `feed.add`, `feed.run` and the rest of `feed.*` |
+| Docs | the feed, relay and export sections of `attachments.md` and `upstreams.md`, the feed parts of `deployment/air-gapped.md`, `access.md` (`feed`), `api.md`, `compatibility.md`, `configuration.md`, `administration/commands.md` |
 
-About 3,500 lines of Go outside tests and 5,000 of tests go; about 3,800 and 5,000 are written.
+About 5,500 lines of Go outside tests and 8,000 of tests go; about 4,300 and 5,500 are written.
+
+**Migrations.** New migrations drop the tables and columns and raise `min_reader`
+(`-- +min_reader`, `internal/store/migrate.go:35`), as every schema change does today; the
+applied ones are not edited or squashed. `v0.1.x` has no upgrade path, but development and bench
+databases exist, a squash would save nothing at run time, and the rule "never edit an applied
+migration" then needs no exception. `migrate54_internal_test.go` goes with what it tests.
 
 **What stays of spec 0045**: the kind `report`, its summary, the sandboxed page and the download
-rule; the feed's offer over catalogue builds; the quota hold; the vulnerabilities summaries; the
-console's row. Its section "Handing received documents downstream" and the grant are replaced.
+rule; the vulnerabilities summaries; the console's row; a document for a build no channel has
+taken. **What goes**: the feed offer, the relay, `via`, the one-feed-per-issuer rule, the grant,
+the quota hold, `attachments.feed_answer_max`, and migration 0055's columns.
 
 ### Delivery
 
@@ -473,17 +573,26 @@ Each phase is a pull request with its reviews; `main` works after each.
 | 1 | `internal/info`: the formats, signing, verifying, `href`. The new metadata members through the API, CLI and console. The `metadata.*` and `info.*` settings in place of the constants | about 2,200 |
 | 2 | Serving: the info, the index, the artifacts route, the stored `seq`, the bumps; `kista repo`. The old dash routes still answer | about 3,000 |
 | 3 | The mirror reads the index and infos: names, revocations, metadata, icons, documents; the usage rules. `-/names` and `-/revocations` and their readers are removed | about 2,500 written, 1,500 removed |
-| 4 | Feeds between kistas removed: the feed route, the relay, `via`, the verb, `hand_on` | about 300 written, 4,000 removed |
+| 4 | Document issuers and the push route, on the feed client's intake | about 1,500 |
 | 5 | Bundles: `files`, no feeds, one format | about 1,200 written, 3,000 removed |
-| 6 | Derived metadata for community and core | about 1,200 |
-| 7 | The fixtures made again, the end-to-end cases, the amendments below | about 800 |
+| 6 | Feeds removed: the client, the feed route, the relay, the verb, the tables, the console screen and CLI | about 200 written, 9,000 removed |
+| 7 | Derived metadata for community and core | about 1,200 |
+| 8 | The fixtures made again, the end-to-end cases, the amendments below | about 800 |
 
-Between phases 3 and 4 a document can arrive by both ways; it is stored once.
+Between phases 3 and 6 a document can arrive by a feed, a push and an info; it is stored once.
 
 **For Enterest** (not part of this spec):
 
-- Enterest stays an issuer whose feed its tenants pull (its spec 0018, "Delivery into kista"),
-  and provisioning sets `hand_on` on that feed. Nothing is provisioned for the own kista.
+- Enterest's spec 0018, "Delivery into kista (P3)", is rewritten before it is built: Enterest
+  has no feed endpoint. Its worker signs each statement as planned and **pushes** it, with the
+  document, into each entitled tenant. Provisioning lists Enterest as a document issuer of the
+  tenant, with its key and `hand_on`, and removes it when the entitlement ends, keeping the
+  documents.
+- Which bodies to push for, Enterest reads from the tenant's catalogue through the API; no
+  tenant tells an outside address what it holds. A `409` `not-held` or `limits` is pushed again
+  later.
+- No feed is provisioned, no credential per organisation for one, and Enterest's host is not on
+  any tenant's egress list. Nothing is provisioned for the own kista.
 - The own kista's credential needs `install` only. The "connect your own kista" page is an
   address and a credential; no feed, no key to pin.
 - Enterest writes `docs`, `homepage`, `repository` and `license` through the metadata route.
@@ -517,6 +626,11 @@ Between phases 3 and 4 a document can arrive by both ways; it is stored once.
   - **not** a lifted revocation: a mirror lifts nothing by itself (an administrator does, spec
     0039), and a row that disappears only stops being due.
   Such a key can already serve any binary, so this widens what it says, not what it can run.
+- **The push route.** The caller's right only admits the request. A document is stored only
+  under a statement signed by a key a server administrator listed for that issuer in that tenant,
+  so a tenant's administrator cannot make a document look like an issuer's. A replayed statement
+  changes nothing and an older one is refused. The route contacts no address. A document is held
+  in memory as an attachment is, under the same upload slots and size limit.
 - **Rights at the download.** An info lists a document to everyone who sees the build: its
   existence, kind, size, date and signed title and summary are visible, its content only to those
   entitled. A tenant that must hide a document's existence does not hand it on.
@@ -536,9 +650,12 @@ Between phases 3 and 4 a document can arrive by both ways; it is stored once.
   a string, with anchors, over the size; each new metadata member's checks; each setting replacing
   a constant.
 - **Store suite**, three dialects: the new tables and columns, the migration that drops the
-  feed verb and columns, the stored `seq` under two writers.
+  feed tables and the verb, the document issuers, the stored `seq` under two writers.
 - **Serve**: the info's access equal to the binary's; the root's views and their `ETag`s; a part
   and an artifact outside the view answered as missing; a suspended tenant; a passthrough channel.
+- **Push**: each answer of the table; a statement under another issuer's key; an unlisted issuer;
+  a body not held, then held; pushes out of order; a supersession and a withdrawal; a `v: 2`
+  statement narrowing a held document; the quota.
 - **Mirror**: against a fake source, each failure of step 6; a document withdrawn by absence; a
   full quota read again next run; `*` and revocations from the index; usage with and without the
   declaration, and `405`.
@@ -558,27 +675,33 @@ Between phases 3 and 4 a document can arrive by both ways; it is stored once.
 - **0039**: the routes section (`-/revocations`, `-/names`) and "A kista remote" are replaced by
   the index; the rows, states, precedence, the switch and the lift stand. Status gains "changed
   by 0050".
-- **0045**: "Handing received documents downstream", the grant, `via`, `feed_answer_max`,
-  `relay_stopped_at`, the one-feed rule and the relay's tests are removed; "What a source must do"
-  items 5 and 6 change (no fingerprints out of band for an own kista, no `feed`).
+- **0045**: "The default offer", "Handing received documents downstream", the quota hold under
+  "Limits", the grant, `via`, `feed_answer_max`, `relay_stopped_at` and the one-feed rule are
+  removed; "What a source must do" items 2 and 4 to 6 are restated for a push.
 - **0046**: as the table under "Forward compatibility"; the fixtures list; "What spec 0045 and
   Enterest must respect" loses the relay.
 - **0036**: the model gains four members; "Relaying metadata through a `repository` upstream"
   leaves its follow-ups; the limits become settings.
 - **0012**: phase 1c's "`404` means the upstream takes no usage" gains the declaration, `405`
   and `501`.
-- **0011**: the feed route, the verb and "A feed's documents are handed on…" are removed; the
-  feed client's source is an issuer's.
+- **0011**: phase 1b's feed route, feed client, verb and cursors are replaced by document
+  issuers and the push route; statements, attestation keys and the intake checks stand.
 - **0014**: feeds in plans and bundles are removed; a source gains `files`; one format.
 - **0034**: "how a remote channel advertises its type" is the root's `package_type`.
 - **0030**: the community sync also reads metadata; `core-extensions` prints descriptions.
-- **0044**: a `via` feed's host is gone; an `href` adds no host.
+- **0044**: a feed's host is gone from what `egress.hosts` checks; an `href` adds no host.
 - **0048** (draft): dropped.
 
 ## Alternatives considered
 
 - **Keep the feeds between kistas.** Two mechanisms for ever, the second one unusable by a
   static repository and configured apart.
+- **Keep the pull client for outside issuers only.** It keeps the cursors, the waiting state, a
+  feed's credential and egress host, and a feed protocol frozen for ever, for a case with no
+  known user. The owner chose the push.
+- **Push through the attach route, as the tenant's own document.** No new route, but the
+  tenant's key would vouch for the issuer's words, and a tenant administrator's own upload would
+  look the same downstream.
 - **`-/meta` routes** (draft 0048): a fifth mechanism, and again only a kista can answer it.
 - **A detached `.sig` file.** Two requests and two files that can be out of step.
 - **The revocation in the info.** A build taken back has no path to carry it; see open question 1.
@@ -595,16 +718,16 @@ Between phases 3 and 4 a document can arrive by both ways; it is stored once.
 1. **Revocations are rows of the signed index, not a member of the info.** A build taken back is
    served nowhere, so there is no file next to it. Keeping them in the info would mean serving
    infos of dead builds and listing replaced bodies in them. Recommended: as written.
-2. **An outside issuer still delivers by the pull feed.** No route puts a signed statement into
-   a tenant; the feed client is that route, and Enterest's spec 0018 is designed on it. A push
-   route would delete the cursors and the waiting state too (about 2,500 more lines), but is a
-   new API to design, and the feed's format freezes with `v0.2.0` either way. Recommended: keep
-   the pull feed in this release.
-3. **`install` by token downloads the administrators' documents that are handed on.** A node's
-   token holds `install` too. Recommended: accept; the alternative is keeping `feed` as a second
-   grant on the own kista's credential.
-4. **Handing on is a switch per upstream and per feed, off by default**, as `export` was.
-   Recommended: keep it deliberate; metadata is always passed on.
+2. **`install` by token downloads the administrators' documents that are handed on.** With the
+   `feed` verb gone, nothing else tells a mirror's credential from a node's, and a node's token
+   holds `install` too. Recommended: accept; a tenant that minds does not hand the issuer on. The
+   alternative is a new grant for one route.
+3. **Handing on is a switch per upstream and per document issuer, off by default**, as `export`
+   was. The info is now the only way a received document leaves a tenant, so this switch is the
+   whole decision. Recommended: keep it deliberate; Enterest sets it at provisioning; metadata is
+   always passed on.
+4. **A server administrator lists a tenant's document issuers.** Recommended: yes; a tenant's
+   administrators only read them and switch `hand_on`.
 5. **Usage is posted only when the index declares it.** Recommended: yes.
 6. **A long community description is cut**, not skipped. Recommended: cut.
 7. **Core summaries come through `version add -core-extensions`**, because the server never
@@ -618,7 +741,6 @@ Between phases 3 and 4 a document can arrive by both ways; it is stored once.
 ## Follow-ups
 
 - A long description as an artifact kind.
-- A push route for issuers, if question 2 is decided so later.
 - The node agent reading the info (links and licence text at install time).
 - **Popularity**, a channel-level artifact kind: weekly downloads by name. For a community
   mirror, from `https://community-extensions.duckdb.org/downloads-last-week.json` (a JSON object
