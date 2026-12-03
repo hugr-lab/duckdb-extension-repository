@@ -42,7 +42,7 @@ type upstreamJSON struct {
 	OlderThanSource *upstream.SourceAhead `json:"older_than_source,omitempty"`
 	CreatedAt       string                `json:"created_at"`
 	CreatedBy       string                `json:"created_by"`
-	Credential      string                `json:"credential,omitempty"` // a configured credential's name (spec 0009 phase 3)
+	Credential      string                `json:"credential,omitempty"` // a configured credential's name (spec 0009 phase 3), or tenant:<name> (spec 0049)
 	Usage           string                `json:"usage"`                // forward | off (spec 0012 phase 1c)
 	// spec 0039: the remote answers kista's revocations; the switch applying them
 	RemoteKista bool `json:"remote_kista"`
@@ -593,7 +593,8 @@ func (h *Handler) usageForward(w http.ResponseWriter, r *http.Request, c caller,
 }
 
 // listCredentials answers GET /api/v1/credentials: the configured credentials' names, tenants and
-// prefixes, never their settings (server administrators).
+// prefixes, never their settings (server administrators). The tenants' own credentials have a list
+// of their own, GET /api/v1/tenant-credentials (spec 0049).
 func (h *Handler) listCredentials(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	out := []map[string]any{}
 	if h.o.Upstreams != nil {

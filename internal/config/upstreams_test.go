@@ -34,6 +34,55 @@ func TestUpstreamsConfig(t *testing.T) {
 	}
 }
 
+// Spec 0049: the three settings of a tenant's credentials: file-only, with their defaults and
+// bounds. "Public" is off unless the file says so.
+func TestTenantCredentialSettings(t *testing.T) {
+	cfg, err := Load(write(t, base), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := cfg.UpstreamLimits(); cfg.Upstreams.TenantCredentialsPublic || u.TenantTokenMaxSize != 16<<10 || u.TenantTokenMaxLife != time.Hour {
+		t.Fatalf("defaults: public %v, %+v", cfg.Upstreams.TenantCredentialsPublic, u)
+	}
+	cfg, err = Load(write(t, base+"upstreams: { tenant_credentials_public: true, tenant_token_max_size: 4KiB, tenant_token_max_life: 10m }\n"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := cfg.UpstreamLimits(); !cfg.Upstreams.TenantCredentialsPublic || u.TenantTokenMaxSize != 4<<10 || u.TenantTokenMaxLife != 10*time.Minute {
+		t.Fatalf("set: %+v", u)
+	}
+	for name, c := range map[string]struct{ file, want string }{
+		"a size below a token":     {base + "upstreams: { tenant_token_max_size: 10 }\n", "upstreams.tenant_token_max_size"},
+		"a size over egress's cap": {base + "upstreams: { tenant_token_max_size: 2MiB }\n", "upstreams.tenant_token_max_size"},
+		"a life below a minute":    {base + "upstreams: { tenant_token_max_life: 5s }\n", "upstreams.tenant_token_max_life"},
+		"a life over a day":        {base + "upstreams: { tenant_token_max_life: 48h }\n", "upstreams.tenant_token_max_life"},
+		"public, not a boolean":    {base + "upstreams: { tenant_credentials_public: [acme] }\n", ""},
+		"a setting per tenant":     {base + "upstreams: { tenant_credentials_public: { acme: true } }\n", ""},
+	} {
+		if _, err := Load(write(t, c.file), nil); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// file-only: the environment sets none of them
+	for _, env := range []string{"KISTA_UPSTREAMS__TENANT_CREDENTIALS_PUBLIC=true", "KISTA_UPSTREAMS__TENANT_TOKEN_MAX_SIZE=1MiB",
+		"KISTA_UPSTREAMS__TENANT_TOKEN_MAX_LIFE=24h"} {
+		if _, err := Load(write(t, base), []string{env}); err == nil {
+			t.Errorf("%s was taken from the environment", env)
+		}
+	}
+	// the ceiling, declared as the others
+	cfg, err = Load(write(t, base+"limits: { ceilings: { credentials: 5 } }\n"), nil)
+	if err != nil || cfg.Limits.Ceilings.Settings().Credentials != 5 || cfg.Limits.Ceilings.Set()["credentials"] != "5" {
+		t.Fatalf("limits.ceilings.credentials: %+v %v", cfg.Limits.Ceilings.Set(), err)
+	}
+	if cfg, _ := Load(write(t, base), nil); cfg.Limits.Ceilings.Settings().Credentials != 20 {
+		t.Fatalf("the default ceiling: %d", cfg.Limits.Ceilings.Settings().Credentials)
+	}
+	if _, err := Load(write(t, base+"limits: { ceilings: { credentials: 0 } }\n"), nil); err == nil || !strings.Contains(err.Error(), "limits.ceilings.credentials") {
+		t.Fatalf("a ceiling of 0: %v", err)
+	}
+}
+
 // Spec 0009 phase 3: credentials are configuration, validated.
 func TestUpstreamCredentials(t *testing.T) {
 	ok := `upstreams:

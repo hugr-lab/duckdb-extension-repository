@@ -203,7 +203,43 @@ so the operator declares it:
     and `client_key.retire`; the console's **Client keys** card on the Upstreams screen.
   - `limits.ceilings.signing_keys` applies to a third set, a tenant's live client keys.
   - A tenant's deletion lists its client keys among the keys to retire (`kind: client`).
-  - Nothing signs with a client key yet: the tenant credentials that do are delivered after it.
+  - A tenant's credentials sign with a client key: the next entry.
+
+### A tenant's credentials (spec 0049, part 2)
+
+- **Migration `0058_tenant_credentials`** creates `tenant_credentials` and **raises `min_reader` to
+  58**. The reason: a client key that a credential names is not retired, and the retire reads this
+  table under the tenant's upstream lock. A replica at schema level 57 retires a client key without
+  that read, and would leave a credential naming a key that signs nothing. (Fetching is not the
+  reason: an older replica does not find `tenant:<name>` and fails closed.)
+- **Migration `0059_upstream_credential_width`** widens `upstreams.credential` from 32 to 64
+  characters (PostgreSQL and SQL Server; SQLite's text has no length) for `tenant:<name>`. It is
+  additive and keeps `min_reader`.
+- **PostgreSQL, replicas running through the migration.** Widening `upstreams.credential` changes
+  the column's type, and a connection that prepared a read of `upstreams` before it answers its next
+  such read with `cached plan must not change result type`: one failed request per connection,
+  after which the statement is prepared again (seen once per connection in a test against
+  PostgreSQL 17). It can only meet replicas that keep running while 0059 is applied, and `0057` and
+  `0058` already require every older replica to be stopped first.
+- **What changes.**
+  - A [tenant's credentials](../upstreams.md#a-tenants-credentials): six routes under
+    `tenants/{t}/credentials` (with `POST …/{name}/check`), written by the tenant's administrators
+    and read by its auditors; the events `credential.add`, `credential.change` and
+    `credential.remove`. An upstream names one as `tenant:<name>`; the configured credentials keep
+    their bare names and are unchanged.
+  - Three file-only settings: `upstreams.tenant_credentials_public` (default `false`),
+    `upstreams.tenant_token_max_size` (16 KiB) and `upstreams.tenant_token_max_life` (1 h); and a
+    ceiling, `limits.ceilings.credentials` (20).
+  - A client key's answer lists the credentials that name it, and its retire is `409` while one
+    does.
+  - A new route for server administrators, `GET /api/v1/tenant-credentials` (in pages, `?tenant=`),
+    and a second table of `kista admin upstream credentials`: every tenant's credentials, with the
+    upstreams that name each and their usage forwarding and licence relay.
+  - A tenant at `limits.ceilings.signing_keys` live client keys is answered `400`, as every other
+    ceiling is (it was `409`).
+  - A tenant's administrator alone now starts a licence relay from, and usage forwarding to, any
+    host egress allows, by adding a credential and an upstream. Where that is not wanted, enforce
+    [`egress.hosts`](../upstreams.md#the-host-list).
 
 ### Entry metadata: links, licence text and settings (spec 0050 phase 1)
 

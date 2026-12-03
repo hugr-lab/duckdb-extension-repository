@@ -29,7 +29,7 @@ type Poster interface {
 type Forwarder struct {
 	Store       *store.Store
 	Post        Poster
-	Credentials credential.Registry
+	Credentials *credential.Resolver
 	// Hosts is egress.hosts (spec 0044), checked before a token is asked for; nil: no list
 	Hosts       egress.HostChecker
 	Holder      string
@@ -138,9 +138,13 @@ func (f *Forwarder) Forward(ctx context.Context, upstreamID string) (ForwardResu
 	if err != nil {
 		return res, err
 	}
-	cred, cerr := f.Credentials.For(u.Credential, t.Name, u.Prefix)
+	cred, cerr := f.Credentials.For(ctx, u.Credential, t.Name, u.Prefix)
+	if cerr != nil && !credential.NotConfigured(cerr) {
+		return res, cerr // a failed read is itself: no day is sent and none is recorded as failed for it
+	}
 	// spec 0044: a host off egress.hosts: no token, no request, a reason of its own
 	herr := egress.CheckHost(f.Hosts, u.Prefix, f.Log, "tenant", t.Name, "upstream", u.Name)
+	warned := false // a tenant credential's failure is logged once a pass
 	for _, day := range days {
 		if reason := hostReason(herr); reason != "" {
 			res.Failed = append(res.Failed, ForwardFailed{day, reason})
@@ -158,7 +162,7 @@ func (f *Forwarder) Forward(ctx context.Context, upstreamID string) (ForwardResu
 			res.Failed = append(res.Failed, ForwardFailed{day, "reading the day's usage: " + err.Error()})
 			continue
 		}
-		switch reason, skip := f.send(ctx, u, cred, parts); {
+		switch reason, skip := f.send(ctx, t.Name, u, cred, parts, &warned); {
 		case skip:
 			res.Skipped = append(res.Skipped, day)
 		case reason != "":
@@ -283,7 +287,7 @@ func sumMax(a, b int64) int64 { return min(a+b, MaxValue) } // both within 0..Ma
 // send posts a day's parts in order; skip true for a 404 (the upstream takes no usage). A 401
 // forgets the token and tries once more. A part that fails does not stop the next ones (the first
 // failure is the reason); a pass that lost its lease stops.
-func (f *Forwarder) send(ctx context.Context, u store.Upstream, cred *credential.Credential, parts []Daily) (reason string, skip bool) {
+func (f *Forwarder) send(ctx context.Context, tenant string, u store.Upstream, cred *credential.Credential, parts []Daily, warned *bool) (reason string, skip bool) {
 	first := ""
 	for _, p := range parts {
 		if f.Holder != "" {
@@ -291,7 +295,7 @@ func (f *Forwarder) send(ctx context.Context, u store.Upstream, cred *credential
 				return "the forwarding lease was lost", false
 			}
 		}
-		if r, skip := f.post(ctx, u, cred, p); skip {
+		if r, skip := f.post(ctx, tenant, u, cred, p, warned); skip {
 			return "", true
 		} else if r != "" && first == "" {
 			first = r
@@ -309,10 +313,23 @@ func hostReason(err error) string {
 }
 
 // post sends one part.
-func (f *Forwarder) post(ctx context.Context, u store.Upstream, cred *credential.Credential, p Daily) (reason string, skip bool) {
+func (f *Forwarder) post(ctx context.Context, tenant string, u store.Upstream, cred *credential.Credential, p Daily, warned *bool) (reason string, skip bool) {
 	body, _ := json.Marshal(p)
 	for attempt := 0; ; attempt++ {
 		tok, err := cred.Token(ctx)
+		var tf *credential.Failure
+		if errors.As(err, &tf) {
+			// a tenant's credential (spec 0049): the outcome in its own words, a warning naming the tenant
+			if !*warned { // once a pass: the failure is given back for every part of every day
+				*warned = true
+				f.Log.Warn("usage: a tenant's credential brought no token", "tenant", tenant, "upstream", u.Name, "credential", u.Credential,
+					"outcome", tf.Outcome, "status", tf.Status, "code", tf.Code)
+			}
+			return tf.Error(), false
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return "stopped", false
+		}
 		if err != nil {
 			return "no token for the credential", false
 		}

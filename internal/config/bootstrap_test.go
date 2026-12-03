@@ -148,12 +148,14 @@ func TestBootstrapUpstreamsConfig(t *testing.T) {
 		"a private passthrough":    {sec("    - { name: c, kind: duckdb-core, channel: core, visibility: private, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "releases are public"},
 		"a credential on core":     {sec("    - { name: c, kind: duckdb-core, credential: hosted, channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "only a repository upstream"},
 		"an unknown credential":    {sec(repo(", credential: nope")), "none of upstreams.credentials"},
-		"another prefix":           {sec("    - { name: r, kind: repository, prefix: 'https://repo.example/other/x', keys: [" + fp + "], credential: hosted, channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "its prefixes"},
-		"public without allow":     {sec(repo(", credential: hosted, visibility: public")), "allow_public"},
-		"a bad fetch":              {sec(repo(", fetch: sometimes")), "fetch must be eager or lazy"},
-		"a lazy pull-through":      {sec(repo(", mode: pull-through, fetch: lazy")), "only a mirror takes one"},
-		"a lazy passthrough":       {sec("    - { name: c, kind: duckdb-core, channel: core, fetch: lazy, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "no lazy mirror"},
-		"an eager pull-through":    {sec("    - { name: r, kind: repository, prefix: 'https://repo.example/acme/x', keys: [" + fp + "], channel: prod, mode: pull-through, platforms: [linux_amd64], extensions: [{ name: tresor, eager: true }] }\n"), "only a mirror's entry is eager"},
+		// spec 0049: a bootstrap upstream names configured credentials only
+		"a tenant's credential": {sec(repo(", credential: 'tenant:hosted'")), "none of upstreams.credentials"},
+		"another prefix":        {sec("    - { name: r, kind: repository, prefix: 'https://repo.example/other/x', keys: [" + fp + "], credential: hosted, channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "its prefixes"},
+		"public without allow":  {sec(repo(", credential: hosted, visibility: public")), "allow_public"},
+		"a bad fetch":           {sec(repo(", fetch: sometimes")), "fetch must be eager or lazy"},
+		"a lazy pull-through":   {sec(repo(", mode: pull-through, fetch: lazy")), "only a mirror takes one"},
+		"a lazy passthrough":    {sec("    - { name: c, kind: duckdb-core, channel: core, fetch: lazy, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "no lazy mirror"},
+		"an eager pull-through": {sec("    - { name: r, kind: repository, prefix: 'https://repo.example/acme/x', keys: [" + fp + "], channel: prod, mode: pull-through, platforms: [linux_amd64], extensions: [{ name: tresor, eager: true }] }\n"), "only a mirror's entry is eager"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Load(write(t, c.file), nil)

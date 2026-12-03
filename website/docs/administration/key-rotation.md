@@ -202,14 +202,19 @@ ka attestation-key retire acme <old id or fingerprint>      # after min_demoted,
 A tenant's **client key** identifies it to the source of a private upstream (see
 [Client keys](../signing-keys.md#client-keys)). It has two states, live and retired, and no timing
 rules: no client of the channel learns it, only the sources that registered its public key do. A
-tenant may hold several live keys, so a rotation never leaves it without one.
-Nothing signs with a client key in this build yet: the tenant credentials that do are delivered
-after it (see [Client keys](../signing-keys.md#client-keys)).
+tenant may hold several live keys, so a rotation never leaves it without one. The tenant's
+[credentials](../upstreams.md#a-tenants-credentials) each name the key they sign with, and a key is
+not retired while one names it.
 
 ```bash
 ka client-key add acme prod:client-acme-2/7a1c...          # the new key
 ka client-key list acme                                     # both live
-ka client-key retire acme <old id or fingerprint>           # once every source has the new public key
+# each credential moved to the new key: PUT states every member, with the new key_id
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -H 'If-Match: "v1"' \
+  https://kista.example.com/api/v1/tenants/acme/credentials/enterest -d '{
+  "token_url": "https://enterest.example/oauth2/token", "client_id": "sa-0b6f...",
+  "prefix": "https://enterest.example/acme", "key_id": "<the new key's id>"}'
+ka client-key retire acme <old id or fingerprint>           # once no credential names it
 ```
 
 1. **Make the new key** in a key source, for the purpose `client-assertion`, and have a server
@@ -217,13 +222,19 @@ ka client-key retire acme <old id or fingerprint>           # once every source 
    `POST /api/v1/tenants/{t}/client-keys`).
 2. **Register its public key at every source** beside the old one. The tenant's administrator
    copies it from the console or from `GET /api/v1/tenants/{t}/client-keys`.
-3. **Retire the old key** (the tenant's administrator: the console, or
+3. **Move each credential to the new key**: `PUT /api/v1/tenants/{t}/credentials/{name}` with the
+   new `key_id` (the key's list names the credentials still on the old one). The next token request
+   signs with the new key; `POST …/credentials/{name}/check` says at once whether the source takes
+   it. Nothing is down in between: both keys are registered at the source.
+4. **Retire the old key** (the tenant's administrator: the console, or
    `POST …/client-keys/{id}/retire` with `If-Match`; or the CLI) and remove its public key at the
-   sources. A retired key signs nothing and is never registered again.
-4. **Remove the old key in its key source**: the operator's, as for a channel key.
+   sources. It is refused, naming them, while a credential names the key. A retired key signs
+   nothing and is never registered again.
+5. **Remove the old key in its key source**: the operator's, as for a channel key.
 
 A configuration whose `bootstrap.client_key` names the retired key is refused if the bootstrap is
 ever applied again (`-rearm`, or a new database): point it at the new key.
 
-To revoke a key at once, remove its public key at the source: the source then refuses it, whatever
-kista holds.
+To revoke a key at once, remove its public key (or the client) at the source: the source then
+refuses it, whatever kista holds. kista holds nothing that outlives it but a token, cached for at
+most `upstreams.tenant_token_max_life`.

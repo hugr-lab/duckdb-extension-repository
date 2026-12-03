@@ -322,31 +322,40 @@ func (c *Client) Post(ctx context.Context, raw, contentType string, header http.
 // PostForm posts a form (an OAuth 2.0 token request) and returns the answer's status and body (at
 // most MaxBytes), whatever the status: the caller reads an error answer too.
 func (c *Client) PostForm(ctx context.Context, raw string, form url.Values) (int, []byte, error) {
+	status, b, _, err := c.PostFormDate(ctx, raw, form)
+	return status, b, err
+}
+
+// PostFormDate is PostForm with the answer's Date header beside the status and the body: the zero
+// time when the answer has none that parses (spec 0049: a refused client assertion is told from a
+// clock that is off).
+func (c *Client) PostFormDate(ctx context.Context, raw string, form url.Values) (int, []byte, time.Time, error) {
 	u, err := c.checkURL(raw)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), strings.NewReader(form.Encode()))
 	if err != nil {
-		return 0, nil, fmt.Errorf("%w: not an absolute URL", ErrRefused)
+		return 0, nil, time.Time{}, fmt.Errorf("%w: not an absolute URL", ErrRefused)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return 0, nil, doErr(err, u)
+		return 0, nil, time.Time{}, doErr(err, u)
 	}
 	defer resp.Body.Close()
+	date, _ := http.ParseTime(resp.Header.Get("Date"))
 	b, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBytes+1))
 	if err != nil {
-		return resp.StatusCode, nil, fmt.Errorf("%w: %s", ErrConnect, u.Hostname())
+		return resp.StatusCode, nil, date, fmt.Errorf("%w: %s", ErrConnect, u.Hostname())
 	}
 	if int64(len(b)) > c.maxBytes {
-		return resp.StatusCode, nil, fmt.Errorf("%w: %s", ErrTooLarge, u.Hostname())
+		return resp.StatusCode, nil, date, fmt.Errorf("%w: %s", ErrTooLarge, u.Hostname())
 	}
-	return resp.StatusCode, b, nil
+	return resp.StatusCode, b, date, nil
 }
 
 // StatusError is another unexpected answer (errors.Is ErrStatus).

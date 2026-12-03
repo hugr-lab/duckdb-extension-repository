@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -224,7 +225,8 @@ func (s *Service) revocationPass(ctx context.Context, sc store.ServeChannel, u s
 	case errors.Is(err, errNewerAPI):
 		return fmt.Errorf("%w: %w", errFailed, err)
 	case errors.Is(err, credential.ErrClient):
-		problem("", "", "the identity provider refuses kista's own client")
+		// a tenant's credential in its own words (spec 0049), never as kista's own client
+		problem("", "", cmp.Or(failureDetail(err), "the identity provider refuses kista's own client"))
 		return nil
 	case errors.As(err, &ae) && (ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden) && !u.Revocations && !u.RemoteKista &&
 		!u.AnyMirror():

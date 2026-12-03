@@ -24,6 +24,15 @@ type Upstreams struct {
 	BundleKeys []BundleKey `yaml:"bundle_keys"`
 	// BundleSources say which authenticated bundle sources' releases may be public (spec 0014).
 	BundleSources []BundleSource `yaml:"bundle_sources"`
+	// TenantCredentialsPublic says what a tenant's credential (spec 0049) brought may be made public:
+	// the one setting that decides it, for every tenant. False by default; the operator of an own
+	// kista sets it, a hosted service never does.
+	TenantCredentialsPublic bool `yaml:"tenant_credentials_public"`
+	// TenantTokenMaxSize and TenantTokenMaxLife bound what a tenant credential's token endpoint, an
+	// untrusted one, answers: a longer access_token is no token (default 16 KiB), and a token is
+	// cached no longer whatever expires_in says (default 1h).
+	TenantTokenMaxSize ByteSize      `yaml:"tenant_token_max_size"`
+	TenantTokenMaxLife time.Duration `yaml:"tenant_token_max_life"`
 }
 
 // BundleSource plays a credential's part for bundle imports (spec 0014): releases from cells the
@@ -84,6 +93,8 @@ const (
 	DefaultUpstreamMinRate      = ByteSize(64 << 10)
 	DefaultUpstreamInterval     = 6 * time.Hour
 	DefaultUpstreamNegativeTTL  = time.Hour
+	DefaultTenantTokenMaxSize   = ByteSize(16 << 10)
+	DefaultTenantTokenMaxLife   = time.Hour
 )
 
 // UpstreamLimits returns upstreams: with its defaults.
@@ -104,6 +115,12 @@ func (c Config) UpstreamLimits() Upstreams {
 	if u.NegativeTTL == 0 {
 		u.NegativeTTL = DefaultUpstreamNegativeTTL
 	}
+	if u.TenantTokenMaxSize == 0 {
+		u.TenantTokenMaxSize = DefaultTenantTokenMaxSize
+	}
+	if u.TenantTokenMaxLife == 0 {
+		u.TenantTokenMaxLife = DefaultTenantTokenMaxLife
+	}
 	return u
 }
 
@@ -123,6 +140,13 @@ func validateUpstreams(bad func(string, ...any), c Config) {
 	}
 	if u.MinRate != 0 && u.MinRate < 1<<10 {
 		bad("upstreams.min_rate must be at least 1KiB")
+	}
+	// spec 0049: the answer is read up to egress's own limit (1 MiB), so a larger bound would bound nothing
+	if u.TenantTokenMaxSize != 0 && (u.TenantTokenMaxSize < 64 || u.TenantTokenMaxSize > 1<<20) {
+		bad("upstreams.tenant_token_max_size must be within 64B..1MiB")
+	}
+	if u.TenantTokenMaxLife != 0 && (u.TenantTokenMaxLife < time.Minute || u.TenantTokenMaxLife > 24*time.Hour) {
+		bad("upstreams.tenant_token_max_life must be within 1m..24h")
 	}
 	names := map[string]bool{}
 	for i, cr := range u.Credentials {

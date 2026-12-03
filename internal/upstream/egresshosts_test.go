@@ -206,7 +206,7 @@ func TestEgressHostsRelayAndUsage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			en.up.Credentials = creds
+			en.up.Credentials = credential.Configured(creds)
 			sp := en.spec(store.UpstreamEntry{Name: "tresor"})
 			sp.Credential = "cc"
 			u, err := en.up.Add(ctx, admin, "acme", sp)
@@ -216,12 +216,12 @@ func TestEgressHostsRelayAndUsage(t *testing.T) {
 			added := idp.n // the add's kista probe takes one
 			refusing := hostsClient(t, "other.example")
 			svc := &licenses.Service{Store: en.st, Authz: authz.ServerAdmin{}, Enabled: true, Fetch: en.up.Fetch, Hosts: refusing,
-				Credentials: creds, Interval: time.Hour, Log: slog.New(slog.DiscardHandler)}
+				Credentials: credential.Configured(creds), Interval: time.Hour, Log: slog.New(slog.DiscardHandler)}
 			res, err := svc.RunUpstream(ctx, u.ID)
 			if err != nil || res.Error != hostMsg {
 				t.Fatalf("the relay: %+v %v", res, err)
 			}
-			fw := &usage.Forwarder{Store: en.st, Post: en.up.Fetch.(usage.Poster), Hosts: refusing, Credentials: creds, Holder: "test",
+			fw := &usage.Forwarder{Store: en.st, Post: en.up.Fetch.(usage.Poster), Hosts: refusing, Credentials: credential.Configured(creds), Holder: "test",
 				Log: slog.New(slog.DiscardHandler)}
 			fr, err := fw.Forward(ctx, u.ID)
 			if err != nil || len(fr.Failed) != usage.ForwardDays || len(fr.Sent) != 0 {

@@ -280,8 +280,14 @@ first start, beside the channel's `key` (the Secret then holds both keys before 
 the chart passes the section through. On a server that already ran its bootstrap, register the key
 with `ka client-key add` or in the console.
 
-Nothing signs with a client key in this build yet: the tenant credentials that do are delivered
-after it (see [Client keys](../signing-keys.md#client-keys)).
+A [tenant's credential](../upstreams.md#a-tenants-credentials) names the key and signs with it; a
+tenant's administrator writes one over the API. On an own kista, set
+`upstreams.tenant_credentials_public: true` in `config` at install if the mirror may re-publish
+what its source serves privately: without it, what a tenant's credential brings stays private. The
+setting holds for **every tenant of this server**: with it, any tenant's administrator may make
+public what that tenant's credentials fetched from a private source, served to anyone from this
+server's address. A hosted service, or any server with tenants of several organisations, leaves it
+off (see [Security](../security.md#a-tenants-credentials)).
 
 kista checks at every open that `dir` is a read-only tmpfs mount (Linux only), that the files have
 the kubelet's layout, and that each key file is root-owned with kista's group (`fsGroup` 65532) and

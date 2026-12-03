@@ -146,6 +146,8 @@ type Services struct {
 	Feeds *attachment.Feeds
 	// Licenses are the tenants' licences (spec 0012).
 	Licenses *licenses.Service
+	// Credentials are the tenants' own credentials (spec 0049): rows their administrators write.
+	Credentials *credential.Service
 }
 
 // WithBlob gives the release, upstream and attachment services a blob service (adding a release
@@ -365,15 +367,16 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 	if err != nil {
 		return nil, err
 	}
-	// what a private upstream brought becomes public only as its credential allows (spec 0009 phase
-	// 3), and what an authenticated bundle source brought as upstreams.bundle_sources allows (0014)
-	rel.MayPublish = func(tenant, name string) bool {
-		if prefix, ok := credential.BundlePrefix(name); ok {
-			return bundles.AllowPublic(tenant, prefix)
-		}
-		c, ok := creds[name]
-		return ok && c.AllowPublic
-	}
+	// the one resolver (spec 0049), shared by upstreams, the licence relay and usage forwarding: the
+	// configured credentials and the tenants' own, whose token endpoints are untrusted and go through
+	// the tenants' egress client (eg), never the configured credentials' own
+	tc := &credential.Tenants{Store: s, Post: eg, Hosts: eg, Keys: ks, MaxSize: int(ul.TenantTokenMaxSize), MaxLife: ul.TenantTokenMaxLife,
+		Log: slog.Default()}
+	resolver := &credential.Resolver{Configured: creds, Bundles: bundles, TenantPublic: cfg.Upstreams.TenantCredentialsPublic, Tenants: tc}
+	// what a private upstream brought becomes public only as the one rule allows: a configured
+	// credential's allow_public (spec 0009 phase 3), upstreams.bundle_sources for an authenticated
+	// bundle source (0014), upstreams.tenant_credentials_public for a tenant's credential (0049)
+	rel.MayPublish = resolver.MayPublish
 	// a purge before every replica keeps purged slots could see its slot refilled (spec 0016)
 	rel.PurgeOff = cfg.GCSettings().Interval == 0
 	rel.RetentionInterval = cfg.Retention.IntervalOrDefault() // spec 0042: a channel's next run
@@ -381,7 +384,7 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 		FeedAnswerMax: int(cfg.Attachments.FeedAnswerMax), Log: slog.Default()}
 	feeds := &attachment.Feeds{Store: s, Authz: az, Attachments: at, Fetch: eg, Hosts: eg, Credentials: creds,
 		Interval: cfg.Attachments.FeedIntervalOrDefault(), Log: slog.Default(), TempDir: filepath.Join(cfg.SpoolDir(), "feeds")}
-	lic := &licenses.Service{Store: s, Authz: az, Enabled: cfg.Licenses.On(), Refuse: cfg.Licenses.Refused(), Fetch: eg, Hosts: eg, Credentials: creds,
+	lic := &licenses.Service{Store: s, Authz: az, Enabled: cfg.Licenses.On(), Refuse: cfg.Licenses.Refused(), Fetch: eg, Hosts: eg, Credentials: resolver,
 		Interval: cfg.Licenses.RefreshOrDefault(), Log: slog.Default()}
 	return &Services{
 		Store:    s,
@@ -395,10 +398,12 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 		Upstreams: &upstream.Service{Store: s, Releases: rel, Fetch: eg, Hosts: eg, Authz: az, MaxBody: maxBody, MaxIngests: maxIngests,
 			TempDir: filepath.Join(cfg.SpoolDir(), "upstream"), Log: slog.Default(),
 			Config: upstream.Config{Concurrency: ul.Concurrency, FetchTimeout: ul.FetchTimeout, MinRate: int64(ul.MinRate),
-				Interval: ul.Interval}, Credentials: creds, Feeds: feeds, Uploads: uploadSettings(cfg), Licenses: lic},
+				Interval: ul.Interval}, Credentials: resolver, Feeds: feeds, Uploads: uploadSettings(cfg), Licenses: lic},
 		Attachments: at,
 		Feeds:       feeds,
 		Licenses:    lic,
+		Credentials: &credential.Service{Store: s, Authz: az, Hosts: eg, Tenants: tc, AllowHTTP: cfg.Egress.AllowLoopbackHTTP,
+			Log: slog.Default()},
 	}, nil
 }
 
@@ -448,9 +453,11 @@ func (s *Services) WithAuthz(az authz.Authorizer) *Services {
 	up.Releases = &rel
 	at.Keys = &ks
 	fd.Attachments = &at
-	up.Feeds = &fd // a bundle's feeds, imported under the copy's authorizer too
+	up.Feeds = &fd       // a bundle's feeds, imported under the copy's authorizer too
+	cr := *s.Credentials // the token sources (Tenants) stay the one instance
+	cr.Authz = az
 	return &Services{Store: s.Store, Sources: s.Sources, Tenants: &ten, Keys: &ks, Releases: &rel, Auth: &au, Upstreams: up, Attachments: &at,
-		Feeds: &fd, Licenses: s.Licenses.WithAuthz(az)}
+		Feeds: &fd, Licenses: s.Licenses.WithAuthz(az), Credentials: &cr}
 }
 
 func serverIssuerURLs(cfg config.Config) []string {

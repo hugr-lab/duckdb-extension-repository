@@ -443,6 +443,7 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 		}
 	}
 	fresh := freshness(s.Store, u.ID)
+	rc := &runCredential{}           // the run's credential, resolved once for its cells
 	holder := "run:" + store.NewID() // a lazy upstream's cell leases (spec 0032)
 	var wg sync.WaitGroup
 	for _, grp := range groups {
@@ -495,11 +496,11 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 						continue
 					}
 				}
-				outcome := s.cell(cctx, actor, sc, cur, e, ks, base, hostGate, c, prev, res.DryRun, trigger, room)
+				outcome := s.cell(cctx, actor, sc, cur, e, ks, base, hostGate, c, prev, res.DryRun, trigger, room, rc)
 				lost := cctx.Err() != nil
 				done()
-				if outcome.Outcome == "" { // the identity provider refuses kista's own client: the run fails
-					cancel(fmt.Errorf("%w: %w", errFailed, credential.ErrClient))
+				if outcome.Outcome == "" { // the identity provider refuses the client: the run fails
+					cancel(fmt.Errorf("%w: %w", errFailed, refused(outcome.Detail)))
 					return
 				}
 				if rctx.Err() != nil {
@@ -616,7 +617,7 @@ const (
 // (spec 0038): a cell meeting the tenant's limit or the source's full catalogue refuses it.
 func (s *Service) cell(ctx context.Context, a authz.Actor, sc store.ServeChannel, u store.Upstream, e store.UpstreamEntry,
 	keys []*rsa.PublicKey, base string, hostGate chan struct{}, c cell, prev store.UpstreamCell, dryRun bool, trigger string,
-	room *bodyRoom) store.UpstreamCell {
+	room *bodyRoom, rc *runCredential) store.UpstreamCell {
 	rec := store.UpstreamCell{UpstreamID: u.ID, DuckDBVersion: c.version, Platform: c.platform, Name: c.name, FetchedAt: time.Now().UTC()}
 	fail := func(outcome string, err error) store.UpstreamCell {
 		rec.Outcome = outcome
@@ -684,9 +685,11 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, sc store.ServeChannel
 	}
 	// a private upstream's token, before the host's slot (a slow identity provider holds none);
 	// its failures are classes in the cell, the details in the log (spec 0009 phase 3)
-	cred, tok, err := s.token(ctx, sc.Tenant.Name, u)
+	cred, tok, err := s.tokenOf(ctx, rc, sc.Tenant.Name, u)
 	if errors.Is(err, credential.ErrClient) {
-		rec.Outcome = "" // the operator's configuration: the run stops, the cell is not recorded
+		// the client is refused (the operator's configuration, or a tenant's credential): the run
+		// stops, the cell is not recorded
+		rec.Outcome, rec.Detail = "", failureDetail(err)
 		return rec
 	}
 	if err != nil {
@@ -722,10 +725,15 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, sc store.ServeChannel
 	var ae *egress.AuthError
 	switch {
 	case errors.Is(err, credential.ErrClient):
-		rec.Outcome = ""
+		rec.Outcome, rec.Detail = "", failureDetail(err)
 		return rec
 	case errors.As(err, &ae):
 		return fail(store.CellFailed, fmt.Errorf("upstream.auth: the upstream answered %d", ae.Status))
+	case failureDetail(err) != "": // a tenant's credential, after a 401: its own words (spec 0049)
+		if rc.warnOnce(u.Credential + " " + failureDetail(err)) {
+			s.Log.Warn("upstream: a tenant's credential brought no token", "tenant", sc.Tenant.Name, "upstream", u.Name, "error", err)
+		}
+		return fail(store.CellFailed, err)
 	case errors.Is(err, credential.ErrToken):
 		s.Log.Warn("upstream: no token for a private upstream", "tenant", sc.Tenant.Name, "upstream", u.Name, "error", err)
 		return fail(store.CellFailed, errors.New("upstream.auth: no token"))
@@ -760,8 +768,8 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, sc store.ServeChannel
 	}
 	defer sp.Close()
 	vis := u.Visibility
-	if u.Credential != "" && (cred == nil || !cred.AllowPublic) {
-		vis = store.Private // whatever the upstream's visibility says (spec 0009 phase 3)
+	if u.Credential != "" && (cred == nil || !s.Credentials.MayPublish(sc.Tenant.Name, u.Credential)) {
+		vis = store.Private // whatever the upstream's visibility says (spec 0009 phase 3; the one rule, spec 0049)
 	}
 	in := release.Ingest{Name: c.name, DuckDBVersion: c.version, Platform: c.platform, Upstream: u.Name, UpstreamID: u.ID, URL: url, Versions: e.Versions, Keys: keys,
 		Trigger:    trigger,
@@ -897,19 +905,82 @@ func runClass(err error) string {
 	return "error"
 }
 
+// runCredential is a run's credential, resolved once for the run's cells (a tenant's credential is
+// a row: spec 0049). A resolve that failed is not kept: the next cell asks again.
+type runCredential struct {
+	mu   sync.Mutex
+	name string
+	c    *credential.Credential
+	// warned is the credential and outcome the run said a warning for: a failure is given back to
+	// every cell of a run, and is logged once
+	warned string
+}
+
+// warnOnce reports whether the run did not log this credential's outcome yet (always, without a run).
+func (rc *runCredential) warnOnce(what string) bool {
+	if rc == nil {
+		return true
+	}
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if rc.warned == what {
+		return false
+	}
+	rc.warned = what
+	return true
+}
+
+// resolve is the credential an upstream names, from rc when the run resolved that name already.
+func (s *Service) resolve(ctx context.Context, rc *runCredential, tenant string, u store.Upstream) (*credential.Credential, error) {
+	if rc == nil {
+		return s.Credentials.For(ctx, u.Credential, tenant, u.Prefix)
+	}
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if rc.c != nil && rc.name == u.Credential {
+		return rc.c, nil
+	}
+	c, err := s.Credentials.For(ctx, u.Credential, tenant, u.Prefix)
+	if err == nil {
+		rc.name, rc.c = u.Credential, c
+	}
+	return c, err
+}
+
 // token is the credential an upstream uses (nil for none) and a token of it.
 func (s *Service) token(ctx context.Context, tenant string, u store.Upstream) (*credential.Credential, string, error) {
+	return s.tokenOf(ctx, nil, tenant, u)
+}
+
+// tokenOf is token for a run that resolves its credential once (rc; nil resolves now). Its errors
+// are the classes a cell records: the credential's own words, never an identity provider's.
+func (s *Service) tokenOf(ctx context.Context, rc *runCredential, tenant string, u store.Upstream) (*credential.Credential, string, error) {
 	if u.Credential == "" {
 		return nil, "", nil
 	}
-	c, err := s.Credentials.For(u.Credential, tenant, u.Prefix)
-	if err != nil {
+	c, err := s.resolve(ctx, rc, tenant, u)
+	switch {
+	case credential.NotConfigured(err):
 		s.Log.Warn("upstream: a private upstream's credential is not configured for it", "tenant", tenant, "upstream", u.Name,
 			"credential", u.Credential, "error", err)
 		return nil, "", errors.New("upstream.auth: the credential is not configured for this upstream")
+	case err != nil: // a failed read is itself, not "not configured": a fixed text, the cause in the resolver's log
+		return nil, "", err
 	}
 	tok, err := c.Token(ctx)
+	var f *credential.Failure
+	var re *credential.ReadError
 	switch {
+	case errors.As(err, &f):
+		// a tenant's credential (spec 0049): the tenant administrator's matter, not the operator's
+		// configuration, so a warning that names the tenant, once a run; the failure's words are the cell's
+		if rc.warnOnce(u.Credential + " " + f.Outcome) {
+			s.Log.Warn("upstream: a tenant's credential brought no token", "tenant", tenant, "upstream", u.Name, "credential", u.Credential,
+				"outcome", f.Outcome, "status", f.Status, "code", f.Code)
+		}
+		return nil, "", f
+	case errors.As(err, &re): // a failed read of the client key's row: itself too, never "no token"
+		return nil, "", err
 	case errors.Is(err, credential.ErrClient):
 		s.Log.Error("upstream: the identity provider refuses kista's own client; check the credential's configuration",
 			"tenant", tenant, "upstream", u.Name, "credential", u.Credential)
@@ -919,6 +990,29 @@ func (s *Service) token(ctx context.Context, tenant string, u store.Upstream) (*
 		return nil, "", errors.New("upstream.auth: no token")
 	}
 	return c, tok, nil
+}
+
+// refused is a run stopped because its credential's client is refused: for a tenant's credential,
+// with the failure's words (the outcome) as the run's reason.
+func refused(detail string) error {
+	if detail == "" {
+		return credential.ErrClient
+	}
+	return &refusedClient{detail}
+}
+
+type refusedClient struct{ detail string }
+
+func (e *refusedClient) Error() string        { return e.detail }
+func (e *refusedClient) Is(target error) bool { return target == credential.ErrClient }
+
+// failureDetail is a tenant credential's failure in its own words, "" for any other error.
+func failureDetail(err error) string {
+	var f *credential.Failure
+	if errors.As(err, &f) {
+		return f.Error()
+	}
+	return ""
 }
 
 // download fetches a cell's file, with the credential's token when there is one: a 401 forgets

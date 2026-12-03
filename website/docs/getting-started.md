@@ -175,9 +175,16 @@ ka client-key add acme file:acme-client.pem
 ka client-key list acme
 ```
 
-The console's **Upstreams** screen shows the key's public key, which the source registers.
-Nothing signs with a client key in this build yet: the tenant credentials that do are delivered
-after it (see [Client keys](signing-keys.md#client-keys)).
+The console's **Upstreams** screen shows the key's public key, which the source registers. A
+[tenant's credential](upstreams.md#a-tenants-credentials) then names the key and signs with it; a
+tenant's administrator writes one over the API, with no edit of this file and no restart.
+
+On an own kista, where the mirror may re-publish what its source serves privately, set
+`upstreams.tenant_credentials_public: true` in the server's file at install: without it, what a
+tenant's credential brings stays private. The setting holds for **every tenant of this server**: with
+it, any tenant's administrator may make public what that tenant's credentials fetched from a private
+source, served to anyone from this server's address. A server that hosts tenants of several
+organisations leaves it off (see [Security](security.md#a-tenants-credentials)).
 
 ## Put an extension into the channel
 

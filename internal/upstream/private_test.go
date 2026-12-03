@@ -55,7 +55,7 @@ func privateEnv(t *testing.T, e storetest.Engine) (*env, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	en.up.Credentials = creds
+	en.up.Credentials = credential.Configured(creds)
 	return en, tokenFile
 }
 
@@ -217,7 +217,7 @@ func TestPrivateUpstreamRules(t *testing.T) {
 			reg := en.up.Credentials
 			restricted, _ := credential.New([]config.Credential{{Name: "open", Tenants: []string{"acme"}, Prefixes: []string{en.repo.srv.URL + "/"},
 				Kind: "token_file", TokenFile: tokenFile}}, credential.Deps{})
-			en.up.Credentials = restricted
+			en.up.Credentials = credential.Configured(restricted)
 			if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
 				t.Fatalf("a run: %+v", r)
 			}
@@ -248,7 +248,7 @@ func TestPrivateUpstreamRules(t *testing.T) {
 				t.Fatal("a promoted subscription's release made public")
 			}
 			// a credential gone from the configuration: the cells say so
-			en.up.Credentials = credential.Registry{}
+			en.up.Credentials = credential.Configured(credential.Registry{})
 			en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.1", "v2.0.0"), 2, "tresor_duckdb_cpp_init"))
 			en.sync(t, false)
 			if c := en.cell(t, "tresor"); c.Detail != "upstream.auth: the credential is not configured for this upstream" {
@@ -277,7 +277,7 @@ func TestPrivateUpstreamRules(t *testing.T) {
 			cmu.Lock()
 			clock = clock.Add(31 * time.Second)
 			cmu.Unlock()
-			en.up.Credentials = cc
+			en.up.Credentials = credential.Configured(cc)
 			if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 || idp.n != 2 {
 				t.Fatalf("a refused token, then a new one: %+v (%d tokens)", r, idp.n)
 			}

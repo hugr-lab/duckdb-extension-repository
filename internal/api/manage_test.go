@@ -180,7 +180,7 @@ func newMgmt(t *testing.T, opts ...func(*api.Options)) *mgmt {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lic := &licenses.Service{Store: en.st, Authz: grants, Enabled: true, Fetch: eg, Credentials: creds, Log: slog.New(slog.DiscardHandler)}
+	lic := &licenses.Service{Store: en.st, Authz: grants, Enabled: true, Fetch: eg, Credentials: credential.Configured(creds), Log: slog.New(slog.DiscardHandler)}
 	o := api.Options{Licenses: lic, Store: en.st, Snapshots: &release.Snapshots{Store: en.st}, Auths: auths, Events: events,
 		Verifier: &auth.Verifier{Fetch: ks}, PublicURL: publicURL, Rate: 1000, Burst: 1000, Log: slog.New(slog.DiscardHandler),
 		Server: server, Authz: grants, Tenants: ten, Auth: adm, Keys: &keySvc, Releases: &relSvc, Upstreams: ups,

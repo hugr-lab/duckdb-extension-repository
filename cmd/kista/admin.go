@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -233,8 +234,10 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   and its eager entries; sync fetches the whole matrix
   upstream hold <tenant> <name> <duration>        an eager mirror's hold (spec 0033): its entries are held this long
                                                   before a channel takes them (24h, 2d; 0 for none)
-  upstream credential <tenant> <name> <credential|->   a private upstream's credential (- clears it)
-  upstream credentials                            the configured credentials (names, tenants, prefixes, who forwards usage)
+  upstream credential <tenant> <name> <credential|->   a private upstream's credential: a configured name, or
+                                                  tenant:<name> for one of the tenant's own (- clears it)
+  upstream credentials                            the configured credentials (names, tenants, prefixes, who forwards
+                                                  usage), then the tenants' own with the upstreams that name each
   upstream list <tenant>
   upstream show|remove|pause|resume|public|private <tenant> <name>
   upstream sync <tenant> <name> [-dry-run]        a running kista serve takes the run
@@ -2065,6 +2068,41 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 					strings.Join(by, ","))
 			}
 		})
+		// spec 0049: the tenants' own credentials: which tenant talks to which source is its
+		// administrator's choice, and this is the operator's view of it, a line per upstream that names
+		// one ("-": none does)
+		var rows []store.OperatorCredential
+		for after := ([2]string{}); ; {
+			page, err := a.svc.Upstreams.Store.OperatorCredentials(ctx, "", after, 500)
+			if err != nil {
+				return err
+			}
+			rows = append(rows, page...)
+			if len(page) < 500 {
+				break
+			}
+			after = [2]string{page[len(page)-1].Tenant, page[len(page)-1].Name}
+		}
+		if len(rows) > 0 {
+			relay := a.svc.Licenses != nil && a.svc.Licenses.Enabled
+			fmt.Fprintln(a.out)
+			a.table("TENANT\tCREDENTIAL\tPREFIX\tTOKEN HOST\tUPSTREAM\tFORWARDS USAGE\tRELAYS LICENCES", func(w io.Writer) {
+				for _, c := range rows {
+					host := ""
+					if tu, err := url.Parse(c.TokenURL); err == nil {
+						host = tu.Host
+					}
+					ups := c.Upstreams
+					if len(ups) == 0 {
+						ups = []store.CredentialUpstream{{Name: "-"}}
+					}
+					for _, u := range ups {
+						fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%v\t%v\n", c.Tenant, store.TenantCredentialRef(c.Name), c.Prefix, host, u.Name,
+							u.ForwardsUsage, u.Relays && relay)
+					}
+				}
+			})
+		}
 	case sub == "sync" && len(pos) == 2:
 		if _, err := a.svc.Upstreams.Sync(ctx, a.actor, pos[0], pos[1], *dryRun); err != nil {
 			return err

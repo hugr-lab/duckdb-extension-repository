@@ -172,14 +172,24 @@ func (s *Service) fetch(ctx context.Context, tenant string, u store.Upstream) ([
 	if err := egress.CheckHost(s.Hosts, u.Prefix, s.Log, "tenant", tenant, "upstream", u.Name); err != nil {
 		return nil, false, err
 	}
-	cred, err := s.Credentials.For(u.Credential, tenant, u.Prefix)
-	if err != nil {
+	cred, err := s.Credentials.For(ctx, u.Credential, tenant, u.Prefix)
+	switch {
+	case credential.NotConfigured(err):
 		return nil, false, errors.New("upstream.auth: the credential is not configured for this upstream")
+	case err != nil: // a failed read is itself: the run fails, the stored licences stay
+		return nil, false, err
 	}
 	var buf bytes.Buffer
 	for attempt := 0; ; attempt++ {
 		tok, err := cred.Token(ctx)
-		if errors.Is(err, credential.ErrClient) {
+		var f *credential.Failure
+		if errors.As(err, &f) {
+			// a tenant's credential (spec 0049): its own words with the outcome, never "kista's own
+			// client (its configuration)"; the tenant administrator's matter, so a warning
+			s.Log.Warn("licenses: a tenant's credential brought no token", "tenant", tenant, "upstream", u.Name, "credential", u.Credential,
+				"outcome", f.Outcome, "status", f.Status, "code", f.Code)
+			return nil, false, f
+		} else if errors.Is(err, credential.ErrClient) {
 			return nil, false, err
 		} else if err != nil {
 			return nil, false, errors.New("upstream.auth: no token")

@@ -194,7 +194,8 @@ func TestClientKeyRoutes(t *testing.T) {
 		}
 	}
 	call(201, "POST", T+"/client-keys", root, `{"signer_ref":"file:client3.pem"}`)
-	if r := call(409, "POST", T+"/client-keys", root, `{"signer_ref":"file:client4.pem"}`); !strings.Contains(string(r.body), "at most 1 live client keys") {
+	// a ceiling answers 400, as every other ceiling does
+	if r := call(400, "POST", T+"/client-keys", root, `{"signer_ref":"file:client4.pem"}`); !strings.Contains(string(r.body), "at most 1 live client keys") {
 		t.Errorf("over the ceiling: %s", r.body)
 	}
 }

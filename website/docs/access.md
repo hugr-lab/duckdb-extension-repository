@@ -437,8 +437,10 @@ the two; `kista admin publisher list` shows it as `HELD FOR`, `publisher show` a
   reads, read-only and with the administrators' answers, the tenant's structure: `GET` on
   `issuers`, `issuers/{name}`, `audiences`, `grants`, `grants/{id}`, `extension-groups` (every
   group with its grants, `?extension=` too), `extension-groups/{g}` and its `members`, `publishers`,
-  `publishers/{name}`, their `keys` and `keys/{id}`, `upstreams` and `upstreams/{name}`, and `client-keys` (the tenant's
-  [client keys](signing-keys.md#client-keys) with their public keys, without signer references). It writes
+  `publishers/{name}`, their `keys` and `keys/{id}`, `upstreams` and `upstreams/{name}`, `client-keys` (the tenant's
+  [client keys](signing-keys.md#client-keys) with their public keys, without signer references), and
+  `credentials` and `credentials/{name}` (the tenant's
+  [credentials](upstreams.md#a-tenants-credentials), which hold no secret; not their `check`). It writes
   nothing, and reads neither `grants/principals` nor an upstream's sub-routes. An administrator of
   one package type, a channel, an extension or a group holds no tenant-wide `audit` (a group's
   administrator still reads its own group); a distribution admin still reads only distributors'

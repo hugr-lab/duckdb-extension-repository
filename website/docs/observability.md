@@ -141,6 +141,9 @@ are all the kinds in `internal/audit`:
 | | `attestation_key.activate`, `attestation_key.retire` | `attestation-key:<id>` | `key`, `fingerprint`, `from`, `forced` |
 | | `client_key.add` | `client-key:<id>` | `key`, `fingerprint`, `scheme`, `protection` (the source's tier); never the signer reference (spec 0049) |
 | | `client_key.retire` | `client-key:<id>` | `key`, `fingerprint` |
+| | `credential.add` | `credential:<name>` | `name`, `token_url`, `client_id`, `scope`, `audience`, `prefix`, `key` (the client key's id), `fingerprint`: a [tenant's credential](upstreams.md#a-tenants-credentials), which holds no secret (spec 0049) |
+| | `credential.change` | `credential:<name>` | the same, and `changed`: the names of the members that moved (`token_url`, `client_id`, `scope`, `audience`, `key`) |
+| | `credential.remove` | `credential:<name>` | `name` |
 | | `feed.add` | `feed:<name>` | `name`, `url`, `credential`, `kinds`, `readers`, `offer`, `channels`, `keys`, `mode`, `export`, and `via` for a feed taken through a relay |
 | | `feed.change` | `feed:<name>` | `name`, `change` (with `export`, `cursors: reset` or `kept: dropped`) |
 | | `feed.remove` | `feed:<name>` | `name`, `documents`, `export` |
@@ -553,6 +556,13 @@ Metrics never carry a principal or a client address.
   `egress: refused: the host is not on egress.hosts`, with `host` and, where the caller knows them,
   `tenant` and the record (`upstream`, `issuer`, `feed`). A token of an issuer whose host is off the
   list fails with the reason `issuer host not allowed` in the token-failure line.
+- A token request of a [tenant's credential](upstreams.md#a-tenants-credentials) that brings no
+  token is logged at WARN, once a run and once a usage pass, `a tenant's credential brought no token`, with the tenant, the upstream,
+  the credential, the `outcome`, the endpoint's `status` and its OAuth error `code`: it is the
+  tenant administrator's matter, so never an error. The same refusal of a configured credential is
+  the operator's and stays an ERROR, `the identity provider refuses kista's own client`. Nothing
+  else of a token endpoint's answer is logged; a key source's own words about a client key go to
+  the log only, never into a cell, a result or an answer.
 
 The `kista admin` commands write their messages to stderr.
 
