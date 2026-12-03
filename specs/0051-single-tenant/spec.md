@@ -1,240 +1,329 @@
 # Spec 0051: A single-tenant server and registration by host
 
-- **Status**: draft (2026-12-03; the owner's decisions of 2026-12-03)
+- **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews applied)
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 
 ## Summary
 
-kista is offered in two flavours from one image. A **multi-tenant** server is today's: a
-channel's address is `https://<host>/<tenant>/<channel>`. A **single-tenant** server has one
-tenant, named by one file-only setting, and that tenant leaves the address:
-`https://<host>/<channel>`. The console stops asking which tenant, and `kista admin` stops
-taking it. The short address is an **alias**: the tenant still exists under its name in the
-management API, in events, in a token's audience and in a statement's issuer. A single-tenant
-server answers both addresses and prints the short one.
+kista comes in two flavours from one image. **A server that is told nothing is single-tenant**:
+it has one tenant, `main`, and that tenant is not in a channel's address
+(`https://<host>/<channel>`), not asked for by the console, and not typed in `kista admin`. A
+**multi-tenant** server says so with one line, `serve.multi_tenant: true`, and is today's:
+`https://<host>/<tenant>/<channel>`. Enterest is multi-tenant.
+
+The short address is an **alias**. The tenant still exists under its name in the management
+API, in events, in a token's audience and in a statement's issuer. A single-tenant server
+answers both addresses and prints the short one.
 
 Second, a server can name one channel as **the host's repository**. DuckDB v2.0.1 registers a
-repository by its host, `CREATE EXTENSION REPOSITORY repo.example.com;`, with no prefix, no key
-and no opt-in setting. kista answers the file DuckDB reads for that.
+repository by its host, `CREATE EXTENSION REPOSITORY repo.example.com;`. kista answers the file
+DuckDB reads for that, and prints the statement.
 
-Both parts are required in `v0.2.0`, the first release with a compatibility promise (spec 0046).
-The release waits for the second part to be proven on DuckDB v2.0.1 by the end-to-end suite.
+Both parts are in `v0.2.0`, the first release with a compatibility promise (spec 0046). The
+release waits for the second part to be proven on DuckDB v2.0.1 end to end.
 
 ### Decisions (2026-12-03)
 
 The owner's:
 
-- Two flavours: multi-tenant (Enterest) and one default tenant, with the tenant out of the path
-  and out of the console.
-- One image, one setting chosen at install.
-- Both parts in `v0.2.0`: the short path, the console, `kista admin`; and registration by host.
-  The management API keeps `/api/v1/tenants/{t}`.
-- AWS's repository is an example of a repository to mirror. It gets no rules of its own.
+- Two flavours: multi-tenant, and one default tenant with the tenant out of the path and the
+  console. One image.
+- **The default is single-tenant.** A multi-tenant server says so explicitly.
+- Both parts in `v0.2.0`. The management API keeps `/api/v1/tenants/{t}`.
+- AWS's repository is an example of a repository to mirror, with no rules of its own.
+- A single-tenant server has exactly one tenant in `v0.2.0`. More tenants with the short form
+  kept is a later, additive change.
+- The docs are written once, in the single-tenant form.
 
-Proposed here:
+Taken in review:
 
-- The short form is an alias for a named tenant, not a mode without tenants.
-- **The first path segment decides the form**, and one name rule makes that total: a channel is
-  never named as its tenant.
-- A single-tenant server has one tenant. A second one is refused while the setting is set.
-- The CLI's tenant comes from a flag, else from the setting; never from an environment variable.
+- The first path segment decides the form: a tenant's name is the long form, anything else is a
+  channel of the default tenant.
+- The names `t`, `server` and `[0-9a-f]{10}` are **not** reserved: they protect no route and
+  would refuse organisations Enterest accepts.
+- New name rules are creation rules. No existing row stops being served.
+- A host's short prefixes belong to one tenant for the life of the store.
+- `kista admin` has one grammar on both flavours: the tenant is never a bare positional argument.
+- The host's repository is named by an explicit setting only; the console and the CLI print the
+  statements and say what is missing.
 
 ## Problem
 
 Checked in the code at `2e10dfc`, and in DuckDB's source at tag `v2.0.1` (`8d78114`).
 
 - **Most installations have one tenant, and every address carries it.** A bootstrap creates
-  exactly one (`internal/config/bootstrap.go:20-23`). The Azure Marketplace form has one "First
-  tenant" step with the default `main` (`deploy/azure-marketplace/createUiDefinition.json:193-200`).
-  Yet a user types `https://host/main/prod`, the console opens on a form that asks for the
-  tenant's name (`web/console/src/screens/Landing.tsx:41-47`), and 111 usage lines of `kista
-  admin` take `<tenant>` (`cmd/kista/admin.go`).
-- **The serving path knows one shape.** `parseRoute` reads segment 0 as the tenant and segment 1
-  as the channel and needs four segments (`internal/serve/route.go:78-81`).
-- **The serving layout is not a named interface.** `website/docs/compatibility.md:140-148` lists
-  wire formats, the API, the config file, the schema and the mount contract. The URL layout,
-  which every client pins, is not there.
-- **DuckDB v2.0.1 can register a repository by host; kista cannot be registered so.** The path
-  `/.well-known/duckdb-extension-repo.json` at the host's root is two segments: no route, `404`.
-  A channel's file holds `signature_keys` only (`internal/keys/keys.go:369-381`).
-- **By host is the only form that needs no opt-in on v2.0.1.** Its default
-  `allow_extension_repositories` is `hosts`: a repository named by its host can be added, one
-  added by prefix needs `allowed` first (`src/common/settings.json:60-64`,
-  `extension_repository_manager.cpp:307-314`). A user of a kista types two statements more than a
-  user of a repository that serves the host's file.
-- **kista is tested on v2.0.0** (`e2e/DUCKDB_PIN`). Nothing above can be proven on it.
+  exactly one (`internal/config/bootstrap.go:20-23`); the Marketplace form has one "First tenant"
+  step (`deploy/azure-marketplace/createUiDefinition.json:193-200`). Yet a user types
+  `https://host/main/prod`, the console opens on a form that asks for the tenant's name
+  (`web/console/src/screens/Landing.tsx:41-47`), and 111 usage lines of `kista admin` take
+  `<tenant>` (`cmd/kista/admin.go:42-282`).
+- **The serving path knows one shape** (`internal/serve/route.go:78-81`).
+- **The serving layout is not a named interface.** `website/docs/compatibility.md:142-148` does
+  not list the URL layout, which every client pins.
+- **kista cannot be registered by host.** `/.well-known/duckdb-extension-repo.json` at the root
+  is no route. On v2.0.1 that form needs no opt-in where httpfs is loaded or can be autoloaded:
+  the default `allow_extension_repositories` is `hosts`, and a repository added by prefix needs
+  `allowed` first (`src/common/settings.json:60-64`).
+- **Nothing prints a channel's address or a DuckDB statement** (no `WITH PREFIX` in `cmd`,
+  `internal` or `web/console/src`).
+- **kista is tested on v2.0.0** (`e2e/DUCKDB_PIN`).
 
 ## Design
 
-### The setting and the two flavours
+### The two settings
 
 ```yaml
 serve:
-  default_tenant: main        # file-only; absent: a multi-tenant server, as today
+  multi_tenant: true          # file-only; absent: single-tenant
+  default_tenant: main        # file-only; the default is main
   host_repository: prod       # file-only; absent: no host's repository
 ```
 
-- **Absent, nothing changes.** An existing deployment and Enterest see the same routes, console
-  and CLI as before. This is what the compatibility table asks of a new key.
-- **Set, the server is single-tenant.** The tenant it names is the default tenant, `T` below.
-  - `T` follows the name rule (`store.ValidName`). With a `bootstrap` section its tenant must be
-    `T`, or the configuration is refused.
-  - No second tenant: `POST /api/v1/tenants` and `kista admin tenant create` refuse any name but
-    `T`, and say which setting makes it so.
-  - `kista serve` refuses to start when the store holds another tenant that is not `deleted`, or
-    when `T` has a channel named `T`. Both messages name the setting.
-  - `T` not created yet is not an error: the server starts, the short paths answer `404`, and the
-    log says once that `serve.default_tenant` names a tenant that does not exist.
-- **One recommended name: `main`.** The docs, the chart's notes and the recipes use it. It is
-  already the Marketplace form's default. `default` is avoided: it is the default storage
-  domain's name (`internal/store/blobs.go:13`) and a keyword of `kista admin tenant limits`.
-- **A new install is single-tenant.** The binary's default is unchanged (no setting). The chart's
-  example values, `getting-started`, and the three cloud recipes set `serve.default_tenant: main`
-  with a bootstrap tenant `main`. Enterest's configuration does not set it.
-- **No second image.** Nothing in the binary, the console bundle or the migrations differs.
+| `multi_tenant` | `default_tenant` | The server |
+| --- | --- | --- |
+| absent or `false` | absent | single-tenant; its tenant is `main` |
+| absent or `false` | a name | single-tenant; its tenant is that name (a deployment whose one tenant is `acme`) |
+| `true` | absent | multi-tenant, as today |
+| `true` | a name | refused at start in `v0.2.0`. It is the spelling a later release gives to "more tenants, the short form kept" |
+
+`T` below is a single-tenant server's tenant. **What `v0.2.0` does on a single-tenant server**
+(the behaviour of this release, not the meaning of the keys):
+
+- **A fresh store gets `T`.** When the store holds no tenant at all and the configuration has
+  no `bootstrap` section, `kista admin migrate` and the start of `kista serve` create `T` with
+  the defaults of `tenant create`, as the event `tenant.create` by the bootstrap's actor. If
+  that cannot be done (the default storage domain is not configured) the server starts, logs
+  the one command to run, and answers `404`.
+- **A bootstrap's tenant is `T`.** `bootstrap.tenant.name` may be left out; given, it must be
+  `T`, or the configuration is refused.
+- **One tenant.** `POST /api/v1/tenants` and `tenant create` refuse any other name and name the
+  setting. `tenant delete T` is refused while `T` is the default.
+- **`kista serve` refuses to start**, naming the row and the settings, when:
+  - another tenant is `active` or `suspended`. The message names it and both ways out:
+    `serve.multi_tenant: true`, or `serve.default_tenant: <it>` if it is the only one. A tenant
+    that is `deleting` or `deleted` does not block: the reaper runs in `kista serve`
+    (`internal/app/serve.go:349-356`), so the way from two tenants to one needs no detour;
+  - `T` is `deleting` or `deleted`;
+  - another tenant's row carries the short-prefix mark (below).
+- **`kista admin` always runs**: it is the tool that fixes a store a server refuses.
+- The refusal of a second tenant lives in each process's configuration. A CLI run with another
+  file can create one; the running servers do not see it, and the next start is refused with
+  the message above.
+
+**What an existing deployment sees after upgrading without a line.** With several tenants: the
+new pods refuse to start and say `serve.multi_tenant: true`; the old pods keep serving. With one
+tenant `acme`: the same, and the message says `serve.default_tenant: acme`. Enterest and our
+benches write their line before the upgrade.
+
+**The short-prefix mark.** At its first single-tenant start a server marks `T`'s row: one
+nullable column on `tenants`, on three dialects, an expand-only migration. A server never
+starts single-tenant with another marked row. So `https://host/prod` names a channel of one
+tenant for good, as spec 0019 keeps a deleted tenant's name.
 
 ### Two forms of a channel's prefix
 
 ```text
 https://<host>/<tenant>/<channel>      the long form: every server
-https://<host>/<channel>               the short form: a single-tenant server, for T's channels
+https://<host>/<channel>               the short form: a single-tenant server, T's channels
 ```
 
-Everything DuckDB or a mirror requests is `<prefix>/<rest>`: `.well-known/…`, the flat and the
-versioned paths, spec 0012's and spec 0050's routes under `-/`.
+Everything DuckDB or a mirror requests is `<prefix>/<rest>`.
 
-**The rule.** `parseRoute` works in two steps.
+**The rule**, as the compatibility page states it:
 
-1. **The prefix, from the first segment alone.**
-   - No `serve.default_tenant`: segment 0 is the tenant, segment 1 the channel. Today's parser.
-   - With it: if segment 0 equals `T`, the path is in the long form and segment 1 is the channel.
-     Otherwise the path is in the short form: segment 0 is a channel of `T`.
-2. **The rest, by one table.** What follows the prefix is matched against one list of routes.
-   The table never learns which form the prefix had.
+> On a single-tenant server, a first segment that is a tenant's name is the long form. Any other
+> first segment is a channel of the default tenant.
 
-Why this cannot be ambiguous:
+A tenant's name is any tenant row's, a deleted tenant's included. In `v0.2.0` those are `T` and
+the tombstones the store already holds. A multi-tenant server has the long form only.
 
-- Step 1 needs one fact: no channel of `T` is named `T`. So **a channel is never named as its
-  tenant**. The rule is for every tenant on every server, checked when a channel is made, so a
-  server can become single-tenant later without a look at its names. The trial tags are outside
-  the compatibility rules, and the check at start catches a store made by one.
-- Step 2 is shared. A route added under a prefix exists in both forms by construction, and
-  cannot make them collide. Spec 0050's routes (`-/index.info.json`, `-/index/<name>.info.json`,
-  `-/artifacts/<name>/<sha256>`, `<name>.info.json` beside a build) need nothing for the short
-  form. Neither does a route nobody has thought of yet.
-- The parser stays pure: no store lookup, the same database work for both forms, the same
-  metrics label.
+`parseRoute` works in two steps.
 
-The inventory before this spec told the forms apart by segment count and the position of `-`.
-That works for today's routes and would have to be proven again for each new one (`-` alone is a
-valid extension version, `internal/release/grammar.go:17`). It is rejected for that reason.
+1. **The prefix**, from the first segment and the set of tenants' names, which the server reads
+   at start (on a single-tenant server it cannot change while the server runs).
+2. **The rest**, matched against one route table. The table never learns which form the prefix
+   had. A route added under a prefix exists in both forms by construction: spec 0050's
+   `-/index.info.json`, `-/index/<name>.info.json`, `-/artifacts/<name>/<sha256>` and
+   `<name>.info.json` need nothing for the short form.
 
-**What a single-tenant server answers.**
+Telling the forms apart by segment count and the place of `-` is rejected: equal counts exist
+(4, 5 and 6), `-` alone is a valid extension version (`internal/release/grammar.go:17`), and it
+would need a new proof for every route.
 
-| Request | Read as |
+| Request on a single-tenant server (`T` is `main`) | Read as |
 | --- | --- |
-| `/prod/<rest>` | channel `prod` of `T` |
-| `/main/prod/<rest>` (`T` is `main`) | the same channel, the same bytes, the same `ETag` |
-| `/acme/prod/<rest>` | channel `acme` of `T`, rest `prod/…`: no route, `404` |
-| `/.well-known/duckdb-extension-repo.json` | the host's file (below) |
+| `/prod/<rest>` | channel `prod` of `main` |
+| `/main/prod/<rest>` | the same channel, the same bytes, the same `ETag` |
+| `/acme/<rest>`, `acme` a deleted tenant | the long form of a tenant that is gone: `404` |
+| `/other/prod/<rest>`, `other` no tenant | channel `other`, rest `prod/…`: no route, `404` |
+| `/.well-known/duckdb-extension-repo.json` | the host's file |
 
-It answers both forms so that a deployment that was multi-tenant with one tenant can set the
-setting and break nothing: every pinned prefix, secret scope and upstream row keeps working.
+**No path is ever ambiguous.** A channel of `T` that is named as a tenant (itself or a
+tombstone; possible only in a store made before this rule) is reachable by its long address
+alone. The server logs each such channel at start and does not refuse.
 
-**Top-level routes.** A new route at the host's root starts with a segment that is no valid
-name: it begins with `-` or `.`, or is one of the reserved words. `api`, `ui`, `healthz`,
-`readyz`, `metrics`, `static` and `admin` are reserved already (`internal/store/store.go:163-165`).
-A test holds this for every word the dispatcher matches (`internal/serve/handler.go:284-304`).
+### Names
 
-### Name rules, decided before the freeze
+**One rule, where rows are made.** On a single-tenant server a channel is never created with
+the name of a tenant row, tombstones included. A tenant is never created with the name of a
+channel of the default tenant; in `v0.2.0` only `T` can be created, so this half matters when a
+later release admits more tenants: a name a channel of `T` holds is lost to tenants for good. A
+multi-tenant server has no short form and no such rule. A bootstrap checks its channels against
+the rule before it applies anything, not at every start.
 
-A reserved word cannot be added once names exist. For tenants and channels alike:
+**The reserved first segments, reviewed once for the major.** A reservation can be lifted
+later and never added.
 
-| Name | Decision | Why |
-| --- | --- | --- |
-| a channel named as its tenant | refused | the rule above |
-| `[0-9a-f]{10}` | refused | it reads as a DuckDB source id (`store.go:178`), so `/<it>/<platform>/…` reads as a flat path at the host's root |
-| `t`, `server` | reserved | the console's scope words (`web/console/src/lib/scope.ts:12-13`) |
-| a version tag (`v2.0.1`) | nothing to do | a dot is not in the grammar; a test pins it |
-| an extension's name (`httpfs`, `prod`) | allowed | the first segment is never an extension's name; the grammars overlap and cannot be separated |
-| `default` | allowed, not recommended | a plausible channel name |
-| `.well-known`, `-` | nothing to do | not in the grammar |
+| Word | Why |
+| --- | --- |
+| `api`, `ui`, `healthz`, `readyz` | routes today |
+| `admin`, `metrics`, `static` | reserved today, unused |
+| `livez` | the third probe name |
+| `v2` | the root a container registry's clients hard-code, for a later package type |
+| `auth`, `oauth`, `login` | an identity flow a browser or a client expects at the root |
+| `assets` | a web bundle's root |
+
+- The six new words are **creation rules**: a second function used by `CreateTenant`,
+  `CreateChannel` and the bootstrap. `store.ValidName` validates both segments of every request
+  (`internal/serve/route.go:78`) and also upstream names, feed names and a bundle's tenant; it
+  gains nothing, so no existing row is unserved and no existing bundle stops validating.
+- **Any other later top-level route lives under `/-/…`**. `-` and `.well-known` are no names.
+- Not reserved, and why: `t`, `server` (console words under `/ui/`, colliding with nothing);
+  `[0-9a-f]{10}` (the first segment is never a DuckDB version); an extension's name (the first
+  segment is never one); `default`.
+- `T` passes the creation rules, or the configuration is refused.
 
 ### What stays long
 
-These name the tenant on every server and do not change:
+- **The management API**: `/api/v1/tenants/{t}/…`. A publisher's signed request binds the exact
+  path (`internal/api/signed.go:53-57`).
+- **A token's canonical audience**: `<public_url>/<tenant>` (`internal/auth/cache.go:49-75`).
+- **A statement's issuer**: `<public_url>/api/v1/tenants/<t>`
+  (`internal/attachment/feed.go:29-32`), inside signed payloads and spec 0050's root.
+- **The console's paths**: `/ui/t/<tenant>/…`, `/ui/server/tenants/<tenant>/…`, and the
+  redirect URI registered at the identity provider.
+- **Events and actor ids.**
 
-- **The management API**: `/api/v1/tenants/{t}/…`, nine in ten of its routes. A publisher's signed
-  request binds the exact path (`internal/api/signed.go:53-57`).
-- **A token's canonical audience**: `<public_url>/<tenant>` (`internal/auth/cache.go:49-75`). It
-  is a string in the token, not a request path.
-- **A statement's issuer**: `<public_url>/api/v1/tenants/<t>` (`internal/attachment/feed.go:29-32`).
-  It is inside signed payloads and in spec 0050's root.
-- **The console's paths**, with the redirect URI registered at the identity provider:
-  `/ui/t/<tenant>/callback`.
-- **Events and actor ids**, which carry the tenant's name as data.
+So whoever configures an identity provider or reads an event sees `main`.
 
-So the tenant's name is not secret and not gone: whoever configures an identity provider or
-reads an event sees `main`.
+### One prefix builder, and two strings
 
-### One prefix builder
+One function prints a channel's prefix (short for `T`, long otherwise; lowercase host, no
+default port, no trailing slash) and one parses it back. The parser is exact: after the base,
+one name (short, single-tenant only) or `<tenant>/<name>`; never a prefix match, so a short
+base does not match the whole host, and on a multi-tenant server a short string is not the
+server's own.
 
-No code prints a channel's address today; the only builder is `ownPrefix`, for a bundle export
-(`internal/upstream/export.go:525-533`). This spec adds one function: the public URL, the
-default tenant, a tenant and a channel in; the prefix out, short when the tenant is `T`, long
-otherwise, in the normalised form (lowercase host, no default port, no trailing slash).
+The two forms are two strings wherever prefixes are compared. kista treats them as one channel
+only where it parses its own address. Everywhere else **the form a client was given is the form
+it keeps**, and the long form never stops being answered.
 
-Its users: the host's file; `ownPrefix`, which must recognise **both** forms as the server's
-own; the paste block of specs 0050 and 0049, its first printer; `kista admin channel show`; the
-console. `GET /api/v1/console` gains `default_tenant` (present when set), so the console and a
-host application learn the flavour before any sign-in.
+| Where | What happens | What makes it safe |
+| --- | --- | --- |
+| A DuckDB secret's scope | `'https://host/main/'` does not match `https://host/prod/…`: no token is sent | The console and the docs print the scope for the prefix shown. The docs also name `'https://host/'`: on a single-tenant server the whole host is one tenant's, and that scope survives either form and a registration by host |
+| A private install without a token | `401` | loud |
+| A licence fetch without a token | `401` (`internal/serve/handler.go:255`, `licenses.go:144-150`), which the SDK does not read as "no licence": it asks again and keeps the stored one (`specs/0012-licensing/spec.md:575-578`) | An end-to-end case shows what `<ext>_license()` says then |
+| Spec 0049's credential | Its prefix never changes; `Covers` compares on a segment boundary (`internal/upstream/upspec`). A credential for `https://up/main` does not cover `https://up/prod` | Existing upstream rows keep their long prefix and their credential. A new row takes the prefix the source prints; one credential for all channels of a single-tenant source is scoped to the host, and a token is only ever sent under the upstream's own prefix |
+| Two upstream rows for one channel, one per form | kista cannot know a foreign host's two strings are one channel: two rows, the bodies stored once | The docs say it; the paste block prints one form |
+| A bundle plan's sources, `-private <prefix>` | Compared as written (`internal/upstream/export.go:237-244`); a mismatch fails closed | unchanged |
+| `ownPrefix` (`export.go:525-533`) | Uses the parser: both forms of an own channel are the server's own | the parser's refusals are tested |
+| A token's audience | `https://host/main`, on both flavours | printed beside the prefix |
 
-A secret's scope is printed as the prefix with a trailing slash, as everywhere (spec 0001):
-`'https://host/prod/'`.
+### Printing the statements
+
+`GET /api/v1/console` (public; the landing reads it, `Landing.tsx:21`) gains `default_tenant`
+and `host_repository`, each present when set.
+
+`kista admin channel show` (the command spec 0050's paste block needs; whichever lands first
+adds it) and one card on the channel's page print, from the builder:
+
+```sql
+-- when this channel is the host's repository
+CREATE EXTENSION REPOSITORY kista.example.com;
+INSTALL x FROM kista.example.com;  LOAD x FROM kista.example.com;
+
+-- always
+SET allow_extension_repositories = 'allowed';
+CREATE EXTENSION REPOSITORY prod WITH PREFIX 'https://kista.example.com/prod';
+
+-- for a private extension
+CREATE SECRET (TYPE http, BEARER_TOKEN '…', SCOPE 'https://kista.example.com/prod/');
+-- the token's audience: https://kista.example.com/main
+```
+
+When the first block is absent the card says why in one line: no `serve.host_repository`; it
+names another channel; or `serve.public_url` is not a host DuckDB can name. Beside it, always:
+by host needs httpfs; a private CA needs `SET GLOBAL ca_cert_file`.
 
 ### The console
 
-The console learns the flavour from `GET /api/v1/console`, which the landing reads already
-(`Landing.tsx:21`).
+On a single-tenant server:
 
-- **The landing**: no form for a tenant's name. One button opens `/ui/t/<T>/`. The server's
-  administration stays below it when the server has console issuers. With none, the landing goes
-  to `/ui/t/<T>/` at once.
-- **The switch** in the header (`Shell.tsx:84`, "Server or another tenant") says "Server
-  administration" in a tenant's scope and "Repository" in the server's. It is hidden when there
-  is nothing to switch to.
-- **The server's scope** has no "Tenants" list and no "New tenant" (`Server.tsx:57`, `:115`,
-  `:144`).
-  One entry, "Repository", opens the one tenant's server-level page: limits, suspend, the holder.
-- **No sweep of the word "tenant".** About 130 strings in 46 files say it. The tenant exists
-  under that word in the API, the CLI and events, so the word is true. A sweep is about 150 edits
-  with their tests and changes no behaviour. It is a follow-up. The strings on the three
-  screens above are the ones this spec changes.
+- **The landing offers only scopes that can sign in.** It reads `/api/v1/tenants/<T>/console`
+  (anonymous, exists: `internal/api/api.go:662`) beside `/api/v1/console`. One scope with an
+  issuer: it goes there at once. Both: two buttons, "Repository" and "Server administration".
+  None: it says no sign-in is configured. There is no form for a tenant's name. A tenant's
+  console signs in at the tenant's issuers only (`ScopeRoot.tsx:41-44`), and a one-directory
+  install has server issuers only, so this is the usual case.
+- **The server's scope opens on the repository**: its index is `/ui/server/tenants/<T>/`, the
+  tenant's area the server scope already renders (`Server.tsx:172-227`), with the server's own
+  entries beside it. No "Tenants" list, no "New tenant" (`Server.tsx:57`, `:115`, `:144`), no
+  delete for `T`.
+- **The browser's paths do not change** (`/ui/t/main/…`, `/ui/server/tenants/main/…`).
+- **Strings that change**, and no others:
+
+  | Place | Today | Single-tenant |
+  | --- | --- | --- |
+  | `Landing.tsx:42-44` | "Tenant administration", the name's input | the buttons above |
+  | `ScopeRoot.tsx:80` (the sign-in card and every page's sidebar) | "Tenant main" | "Repository" |
+  | `ScopeRoot.tsx:148` | "Another tenant" | "Server administration", or nothing |
+  | `Shell.tsx:84` | "Server or another tenant" | the other scope's name, or hidden |
+  | `ScopeRoot.tsx:46`, `Tenant.tsx:14`, `mfe.tsx:164,168,223` | "No such tenant." | "This repository is not set up yet." |
+  | `Server.tsx:191` | "Tenant main" | "Repository" |
+
+- **No sweep of the word elsewhere** (grant vocabulary, "Tenant default" in retention, the
+  empty states): the tenant exists under that word in the API and events. A follow-up.
 - **The mount contract of spec 0047 does not change.** No `tenant` option still means the
-  server's scope (`mfe.tsx:31-32`). A host of a single-tenant kista passes `tenant: 'main'`; it
-  can read the name from `/api/v1/console`.
+  server's scope (`mfe.tsx:31-32`). A host passes `tenant: 'main'`, read from `/api/v1/console`.
 
-### `kista admin`
+### `kista admin`: one grammar
 
-The tenant a command runs for comes from the flag `kista admin -tenant <name>`, written before
-the command; else from `serve.default_tenant`.
+The tenant is never a bare positional argument. It comes from `kista admin -tenant <name>`,
+written before the command; else from the single-tenant server's `T`. A multi-tenant server has
+no default: a command that needs a tenant and has none fails with "name the tenant: `kista
+admin -tenant <name>`".
 
-- **When a tenant is in effect**, no command takes a positional `<tenant>`, and
-  `<tenant>/<channel>` is written `<channel>`. `<tenant>/<channel>` is also accepted when its
-  tenant is the one in effect: the slash makes it unambiguous.
-- **When none is in effect** (a multi-tenant server, no flag), every form is today's.
-- **The `tenant` command keeps its argument always**: `tenant create main`, `tenant limits main`,
-  `tenant audience add main <audience>`. It names a tenant as its object.
-- The mode is known before the arguments are read. Nothing is decided by counting them.
-- A command line in today's form, run under a tenant in effect, fails or means the same. It
-  never acts on something else: a stray tenant where a channel is expected finds no channel,
-  because no channel is named as its tenant. A table test over all 111 forms holds this.
-- `kista admin -tenant acme channel create prod` works on both flavours. That is the form for
-  a script meant for both.
-- No environment variable: the configuration loader refuses unknown `KISTA_` variables
-  (`internal/config/config.go:1-2`), and a tenant taken from a pod's environment is too easy to
-  miss.
+| Commands | Arguments | The tenant |
+| --- | --- | --- |
+| `migrate`, `check`, `backup`, `bootstrap`, `version …`, `reserved …`, `key check`, `license verify`, `upstream credentials`, `blob …` | as today | none |
+| `tenant …`, `tenant audience …` | as today: the tenant's name is the command's object | its argument; `-tenant` is refused |
+| `issuer`, `grant`, `attachment`, `attestation-key`, `client-key`, `feed`, `extension-group`, `catalogue`, `publisher`, `upstream` (but `credentials`), `license` (but `verify`), `shadow`, `bundle plan/import/export/list/show/reset`, `block` | today's without the leading `<tenant>`: `issuer remove <name>`, `upstream sync <name>`, `license keys [<name>]`, `bundle import <file>` | in effect |
+| `channel list`, `channel order [<channel>… \| -clear]` | no tenant argument | in effect |
+| `channel create/versions/source/follow/unfollow/hold/retention/retention-plan/pin/unpin/retire-line`, `key add/list/activate/retire/events/resign`, `release …`, `wellknown` | `<channel>` | in effect |
+| `retention run [<channel>] [-apply]` | a channel, or none | in effect: that tenant's channels. None in effect and no channel: every tenant, as today. None in effect and a channel: refused |
+| `events list [-server] …` | no tenant argument | in effect: the tenant's. `-server`: the server's, and refused together with an explicit `-tenant`. Neither on a multi-tenant server: refused, as today |
+
+- `<tenant>/<channel>` is accepted wherever `<channel>` is: it carries its tenant, which must
+  agree with the one in effect when there is one.
+- `-tenant` other than `T` on a single-tenant server is refused.
+- **A line written for one flavour fails clearly on the other.** A single-tenant line on a
+  multi-tenant server has no tenant and is refused before it reads its arguments; it cannot
+  reach a tenant named like its channel. A line with `-tenant acme` on a single-tenant server is
+  refused unless `T` is `acme`, and then means the same.
+- **Mechanism**: one table, each command to the place of its tenant argument. The tenant is
+  put there before the command runs; the 148 argument checks are not edited. One usage text;
+  `kista admin help` needs no configuration.
+- Today's lines with a positional tenant stop working. Nothing is released; the docs, the notes,
+  the chart's job example and the four live scripts move in the same pull request.
+- No environment variable: the loader refuses unknown `KISTA_` variables
+  (`internal/config/config.go:1-2`).
+
+**The docs' convention.** Every page is written once, in the single-tenant form: `ka channel
+create prod`, `https://kista.example.com/prod`. One box on the commands page tells a
+multi-tenant reader the whole difference: `alias ka='kista admin -config … -tenant acme'`, and
+the long address. API examples keep `/api/v1/tenants/main/…`. Pages about several tenants
+(`air-gapped.md`) write `-tenant` out.
 
 ### The host's repository
 
@@ -243,291 +332,302 @@ GET https://<host>/.well-known/duckdb-extension-repo.json
 {"version":1,"repository_url":"https://<host>/prod"}
 ```
 
-- **`serve.host_repository`** names one channel: `<channel>` on a single-tenant server, or
-  `<tenant>/<channel>` on any. A multi-tenant server may set it: one channel for the whole host,
-  the operator's choice (Enterest's public channel, say).
-- **`repository_url` comes from the prefix builder**, so it is the string kista prints
-  elsewhere. It is built from `serve.public_url`, never from the request.
+- **`serve.host_repository`** names one channel: `<channel>` on a single-tenant server,
+  `<tenant>/<channel>` on a multi-tenant one. There is no default: the server cannot know which
+  channel, and a guess that moved when a channel was added would break registrations. The
+  install surfaces that create a first channel write the line with it; the card says when it is
+  missing.
+- **`repository_url` is what the builder prints for the channel**: the short form on a
+  single-tenant server. It is built from `serve.public_url`, never from the request.
 - **The configuration is refused** when `host_repository` is set and `serve.public_url` is not
-  `https`, has a port, or has a host DuckDB will not take as a name (below). The feature could
-  not work, and the operator should hear it at start.
-- **Absent, `404`**, as today. Also `404`, with one log line: the channel does not exist, is a
-  passthrough channel, has no keys, or its tenant is not active. DuckDB would fail on the keys
-  next anyway; `404` gives its clearer message, which names `WITH PREFIX`.
-- **A private channel** can be the host's repository. Visibility is per release. The file and
-  the channel's keys are public; an install needs a secret scoped to the prefix, as always.
-- **A channel is never removed** (no such operation exists), so the file cannot dangle.
-  Suspending the tenant makes it `404`.
-- **Key rotation** does not touch the file: it holds no keys. A client pins the channel's keys
-  when it registers, as with a prefix, and follows a rotation with `CREATE OR REPLACE`.
-- **Headers**: those of a channel's `.well-known` (`internal/serve/handler.go:371-374`):
-  `application/json`, `nosniff`, `Cache-Control: public, no-cache`, an `ETag` of the bytes.
-- **`https` only.** DuckDB reads it over nothing else. Never a redirect.
-- **A channel's own `.well-known` gains `"version": 1`** beside `signature_keys`. It is DuckDB's
-  format for the file (`extension_repository_manager.hpp:42-45`). DuckDB does not read it at a
-  prefix today, and kista's four readers take `signature_keys` only.
+  `https`, has a port, or its host fails DuckDB's rule, which kista copies with DuckDB's own test
+  table (`extension_repository_manager.cpp:402-447`): two or more labels separated by single
+  dots; each label one or more words of ASCII letters and digits joined by single dashes (no
+  `_`, no leading or trailing `-`, no `--` but a leading `xn--`); the last label letters only;
+  not `localhost` and not ending in `.localhost`; compared in lower case.
+- **`404`** when the setting is absent, as today; and, with one log line, when the channel does
+  not exist yet, is a passthrough channel, has no keys, or its tenant is not active.
+- **A private channel** can be the host's repository: the file and the keys are public, an
+  install needs a secret.
+- **Headers**: a channel's `.well-known`'s (`internal/serve/handler.go:371-374`). `https` only.
+  Never a redirect. It is one `GET`, never cached by DuckDB.
+- **Repointing it.** A client never reads the host again. After the operator names another
+  channel, a client sees it at `CREATE OR REPLACE`, then needs `FORCE INSTALL` or a bare `UPDATE
+  EXTENSIONS`; until then the SDK fetches the licence from the old prefix. The docs say so.
+- **A channel's own `.well-known` gains `"version": 1`** beside `signature_keys`: DuckDB's
+  format for the file (`extension_repository_manager.hpp:42-45`). DuckDB does not check it at a
+  prefix, and kista's four readers take `signature_keys` only.
 
-**A company's main domain.** `CREATE EXTENSION REPOSITORY example.com` reads the file from
-`example.com`, which is rarely the kista. The file may point at another host, so the web server
-of `example.com` serves the two lines above as a static file. The docs show it.
+**What a user needs for the by-host statement**, in the docs beside it:
+
+- httpfs loaded or autoloadable. A client that takes httpfs from the kista itself (every
+  air-gapped install) first registers by prefix with `SET allow_extension_repositories =
+  'allowed'` and `USING PUBLIC KEY`, as today; by host saves that client nothing.
+- A name DuckDB accepts, on port 443. A kista on another port, an IP, `localhost`,
+  `*.localhost` or a single-label name keeps `WITH PREFIX`.
+- A certificate the client trusts. With a private CA: `SET GLOBAL ca_cert_file` first.
+- Under `hosts_only` a client can use a kista only by host, so only that one channel.
+- An Enterest tenant cannot be registered by host: one host has one file.
+- **A company's main domain** (`CREATE EXTENSION REPOSITORY example.com`) is a static two-line
+  file on that domain's web server, pointing at the kista. Docs only.
 
 ### DuckDB v2.0.1: what the source says
 
-Read at tag `v2.0.1`, compared with `v2.0.0`. Paths are in the duckdb tree; `manager.cpp` is
-`src/main/extension/extension_repository_manager.cpp`. None of it was run: every row is confirmed
-by the end-to-end cases below, or the release waits.
+Read at tag `v2.0.1`, compared with `v2.0.0`; a reviewer fetched it again and ran an experiment
+on the v2.0.0 build. `manager.cpp` is `src/main/extension/extension_repository_manager.cpp`.
+`CREATE EXTENSION REPOSITORY <host>` itself has not been run by anyone, DuckDB's own suite
+included (`test/sql/extensions/extension_repository_from_host.test:5-8`).
 
 | Behaviour | Source at `v2.0.1` |
 | --- | --- |
-| Without a prefix the name is the host. DuckDB reads `https://<name>/.well-known/duckdb-extension-repo.json` | `manager.cpp:554-576`, `:726` |
-| The name is a public host: two or more labels, the last of letters only, not `localhost`. No port, no path, no IP literal, no single word | `manager.cpp:425-447`, `:341-357` |
-| The file is JSON: `version` is the unsigned integer 1, anything else is refused; `repository_url` is a non-empty string. Nothing else is read, `signature_keys` included | `manager.cpp:531-552`, `:597-603`; `extension_repository_manager.hpp:42-45` |
-| `repository_url` must be `https`. It may be on another host and may have a path. A trailing `/` is trimmed | `manager.cpp:604-611` |
-| At most 64 KiB, by `Content-Length` or as it arrives | `manager.cpp:29`, `:485-510` |
-| Redirects are followed for this file and for the keys. An install follows none | `manager.cpp:454-457`; `http_util.hpp:53`; `extension_install_dynamic.cpp:234` |
-| The certificate is always verified. A secret or setting with `VERIFY_SSL false` for the URL refuses the statement | `manager.cpp:470-478` |
-| The keys come from `<repository_url>/.well-known/duckdb-extension-repo.json`, read the same strict way. `USING PUBLIC KEY` is refused in this form | `manager.cpp:733-741`, `:763-770` |
-| Both reads go through the HTTP provider with the statement's context. With httpfs that applies `ca_cert_file` and the http secret matching each URL: its Bearer token, proxy and `verify_ssl` | `manager.cpp:463-466`; httpfs `f71cfdb`: `src/http/httpfs.cpp:80-107`, `:185-197`, `httpfs_httplib_client.cpp:117-118` |
-| A prefix's keys (`WITH PREFIX`) are still read through the file system, without an opener | `manager.cpp:162-173` |
-| Stored: `<name>.duckdb_extension.repo.json` with `name`, `url` (the `repository_url`), `host`, `public_keys` | `manager.cpp:789-802`, `:618-628` |
-| The host is never read again. The keys are pinned. `IF NOT EXISTS` returns what is stored; only `OR REPLACE` resolves again, keeping the old definition if that fails | `manager.cpp:743-757`, `:777` |
-| `allow_extension_repositories` is `hosts` by default, then `allowed`, `hosts_only`, `forbidden`; it only tightens. By host needs no opt-in; by prefix needs `allowed`. Installing from an existing repository needs no opt-in; under `hosts_only` only a repository resolved from its host is trusted | `src/common/settings.json:60-64`; `manager.cpp:283-292`, `:307-314`; `custom_settings.cpp:218-225`; `extension_install_dynamic.cpp:428-437` |
-| An install records `repository_url` = the repository's stored `url`, and its name | `extension_install_dynamic.cpp:192-194`, `:335-337`; `manager.cpp:765`, `:690` |
-| `duckdb_extension_repositories()` gains `host` | `duckdb_extension_repositories.cpp:35`, `:84` |
-| `UPDATE EXTENSIONS` updates an extension from a user's repository while that repository exists and is trusted | `extension_helper.cpp:307-337`, `:361-371`; `test/extension/update_extensions_user_repository.test:2` |
-| A secret's scope that is only scheme and authority matches at the authority's end, not inside a longer host name | `src/main/secret/secret.cpp:27-39` |
+| Without a prefix the name is the host; DuckDB reads `https://<name>/.well-known/duckdb-extension-repo.json` | `manager.cpp:554-576`, `:726` |
+| The host's rule, as under "The host's repository". Unquoted, `xn--…` is cut at the SQL comment: a punycode host is quoted | `manager.cpp:402-447` |
+| It needs httpfs loaded or autoloadable, before any request; otherwise `Missing Extension Error` | `manager.cpp:140-159`, `:463` |
+| `version` is the unsigned integer 1; `repository_url` a non-empty string; nothing else is read | `manager.cpp:531-552`, `:597-603` |
+| `repository_url` must be `https`; another host and a path are allowed; a trailing `/` is trimmed | `manager.cpp:604-611` |
+| At most 64 KiB | `manager.cpp:29`, `:485-510` |
+| Redirects are followed for this file and the keys; an install follows none | `http_util.hpp:53`; `extension_install_dynamic.cpp:234` |
+| The certificate is always verified. A secret with `VERIFY_SSL false` for the URL refuses the statement; a setting that switches verification off is overruled | `manager.cpp:470-478`; httpfs `httpfs.cpp:194` |
+| The keys come from `<repository_url>/.well-known/…`, read the same way; `USING PUBLIC KEY` is refused | `manager.cpp:733-741`, `:763-770` |
+| Both reads use the statement's context: `ca_cert_file`, `http_proxy` and the http secret matching each URL apply. The default client is curl | `manager.cpp:463-466`; `http_util.cpp:570-608`; httpfs `httpfs.cpp:93-107`, `:185-197`, `httpfs_curl_client.cpp:238-284` |
+| **A prefix's keys (`WITH PREFIX`) are read through the database's file system: the http secret and GLOBAL settings apply; session settings do not** | `manager.cpp:162-173`; the reviewer's experiment |
+| Stored: `<name>.duckdb_extension.repo.json` with `version`, `name`, `url`, `host`, `public_keys`; installs land in `…/repositories/<host>/` | `manager.cpp:789-802`; `extension_install_dynamic.cpp:438` |
+| The host is never read again; `IF NOT EXISTS` returns what is stored without a request; `OR REPLACE` resolves again and keeps the old on failure | `manager.cpp:743-757`, `:777` |
+| `allow_extension_repositories`: `hosts` (default), `allowed`, `hosts_only`, `forbidden`; it only tightens. By host needs no opt-in; by prefix needs `allowed`; installing from an existing repository needs none | `settings.json:60-64`; `manager.cpp:283-314`; `custom_settings.cpp:195-226`; `extension_install_dynamic.cpp:428-437` |
+| An install records `repository_url` = the repository's stored `url` | `extension_install_dynamic.cpp:192-194`, `:335-337`; `manager.cpp:690`, `:765` |
+| `duckdb_extension_repositories()` gains `host`; the statement returns name, url and fingerprints | `duckdb_extension_repositories.cpp:35`, `:84`; `physical_load.cpp:48-55` |
+| A bare `UPDATE EXTENSIONS` reaches installs from a user's repository; `UPDATE EXTENSIONS (name)` does not. It goes to the repository's stored URL, found by name, and installs the flat path: **an install made with `VERSION` is replaced by the channel's current build** | `extension_helper.cpp:307-342`, `:361-398` |
+| A scope of scheme and authority alone matches at the authority's end | `src/main/secret/secret.cpp:27-39` |
 
-Three consequences.
+Consequences:
 
-- **The licence fetch works after a registration by host**, by this reading. The SDK fetches
-  `<install_info->repository_url>/-/licenses/<name>` and relies on the http secret matching that
-  URL (`specs/0012-licensing/spec.md:559-565`). After `CREATE EXTENSION REPOSITORY <host>` the
-  recorded value is the channel's prefix, exactly as kista wrote it in the host's file, not the
-  host. A secret scoped to the prefix matches the install and the licence fetch alike. An
-  end-to-end case proves it.
-- **Not every kista can be registered by host.** A kista on a port other than 443, on an IP, on
-  `localhost` or on a single-label name (`kista`) cannot. Those keep `WITH PREFIX`. The docs say
-  so beside the statement.
-- **DuckDB's own suite does not run the resolution**
-  (`test/sql/extensions/extension_repository_from_host.test:5-8`). kista's cases are the first
-  proof kista has; that is why the release waits for them.
+- **The licence fetch works after a registration by host.** The SDK asks
+  `<install_info->repository_url>/-/licenses/<name>` with the http secret matching that URL
+  (`specs/0012-licensing/spec.md:559-565`; `sdk.cpp:278-303` at `e2e/CI_TOOLS_PIN`). The
+  recorded value is the channel's prefix as kista wrote it in the host's file. Confirmed by two
+  readings of the source, in both forms; proven by an end-to-end case.
+- **The secret's scope must be the prefix `duckdb_extension_repositories()` shows.** A client
+  of a deployment that was multi-tenant holds a long-scoped secret; after it registers by host
+  its URLs are short and the secret does not match (the table under "two strings").
+- **`UPDATE EXTENSIONS` now touches a kista's installs.** A node that pins a version must not
+  run it bare. The docs say so, and an end-to-end case holds what happens.
 
-**Rows of spec 0001's table that change** at v2.0.1: the keys' row (the host form, `version`,
-`repository_url`); the user-repository row (no `allowed` to install from an existing repository;
-`hosts`, `hosts_only`); the scope row (an authority-only scope); the `.well-known` row (the host
-form goes through the provider, with secrets and `ca_cert_file`; the prefix form as before); the
-`UPDATE EXTENSIONS` row and the consequence that names it. The docs page for AWS says `UPDATE
-EXTENSIONS` skips such extensions; the source and its test say otherwise, and the pin move
-settles it. Every row's line numbers move. The transport row is unchanged in
-`extension_install_dynamic.cpp` between the tags; httpfs moves from `77392a7` to `f71cfdb`
-(`.github/config/extensions/httpfs.cmake`) and was not compared: the existing cases re-confirm it.
+**Rows of spec 0001's table that change**: the keys (the host form, `version`); the
+user-repository row (`hosts`, no `allowed` for an existing repository); the scope row; the
+`.well-known` row, which was wrong for a prefix too (it held only for a session `SET`; the docs
+can offer `SET GLOBAL ca_cert_file` to a private-CA kista); the `UPDATE EXTENSIONS` row, the
+layout bullet "`UPDATE EXTENSIONS` goes back to it" and consequences 2 and 3. Every line number
+moves. httpfs's HTTP path is identical between `77392a7` and `f71cfdb` (the reviewer's diff).
 
 ### Moving the pin
 
-`e2e/DUCKDB_PIN` moves to `v2.0.1` (`8d78114e90a53823803660bf821f6073ac87da8c`) with httpfs
-`f71cfdb4bff85b9e15b1f3b842d9aa395aff0167`. With it:
+`e2e/DUCKDB_PIN` moves to `v2.0.1` (`8d78114e90a53823803660bf821f6073ac87da8c`), httpfs
+`f71cfdb4bff85b9e15b1f3b842d9aa395aff0167`.
 
-- the build (`e2e/build-duckdb.sh` checks both commits, `:33-47`); CI's cache key follows the
-  file (`.github/workflows/e2e.yml:55`);
-- `hugr-lab/extension-ci-tools`' `kista/DUCKDB_PIN` and `e2e/CI_TOOLS_PIN`, which must agree
-  (`e2e/sdk_test.go:364`), and the extension template;
-- the lists generated from the pin: aliases, DuckDB's keys, the reserved core and community
-  names (`Makefile:38`);
-- `v2.0.1` as a DuckDB version in the harness; `allow_extension_repositories` in
-  `e2e/harness_test.go:138` stays `allowed` for the existing cases;
-- spec 0001's table read again row by row, and `website/docs/duckdb.md`.
+- `hugr-lab/extension-ci-tools` moves first; then `e2e/DUCKDB_PIN` and `e2e/CI_TOOLS_PIN` in one
+  commit (`e2e/sdk_test.go:364` compares them; the cache key hashes both,
+  `.github/workflows/e2e.yml:55`). One cold build per OS.
+- The extension template: its `duckdb` submodule and `README.md:47`.
+- `make reserved` in the same pull request (a CI check). `sirius` is a new core name
+  (`.github/config/extensions/sirius.cmake`). Aliases and signing keys did not change.
+- Docs that name the pin or the old setting value: `website/docs/development.md:345-350`,
+  `:416`; `getting-started.md:255-273`; `duckdb.md:17`, `:96-100`, `:152`, `:311`; `CLAUDE.md`.
+  `undecided` is not accepted at v2.0.1 and `hosts` is not at v2.0.0: "since v2.0.1" gives both.
+- Spec 0001's table, row by row.
+- Unchanged between the tags, checked by the reviewer: the C API versions, the footer and the
+  signature, the URL templates, gzip handling, core-typed URLs. Not checked: release note
+  #29057 ("export only the entrypoint from C API loadable extensions") against the dev kit.
 
-One pin, not two. Clients on v2.0.0 keep working: the paths, the signature and the file under a
-prefix are the same. The docs mark what differs "since v2.0.1".
+One pin. Clients on v2.0.0 keep working: the paths, the signature and the file under a prefix
+are the same.
 
 ### Mirroring a repository that is registered by host
 
-An upstream is added by its prefix, as today. kista does not resolve a host: the docs show how
-to find the prefix, and one more outbound fetch with redirects is not worth a `curl`.
+An upstream is added by its prefix, as today; kista does not resolve a host.
 
 ```bash
 curl https://aws.amazon.com/.well-known/duckdb-extension-repo.json
 # {"version": 1, "repository_url": "https://downloads.aws.com/duckdb-extensions"}
 ```
 
-The prefix is `repository_url`; the keys are pinned by fingerprint from the prefix's own
-`.well-known`. Such a repository has no index and answers `403` for a missing object: spec 0050
-mirrors it as binaries only (`specs/0050-info-file/spec.md:291`).
+The prefix is `repository_url`; the keys are pinned from the prefix's own `.well-known`. Such a
+repository has no index and answers `403` for a missing object: binaries only
+(`specs/0050-info-file/spec.md:291`).
 
 ### Switching later
 
 | From | To | What it costs |
 | --- | --- | --- |
-| multi-tenant with one tenant | single-tenant | Set the setting. Nothing breaks: the long form stays answered. kista prints the short form from then on |
-| single-tenant | multi-tenant, in `v0.2.0` | Remove the setting. The short form stops. Every client that pinned it registers again and reinstalls with `FORCE`; secrets are scoped again; mirrors get a new upstream and credential. Clients that were given the long form notice nothing |
-| single-tenant | multi-tenant, keeping the short form | A follow-up (below). Nothing in `v0.2.0` closes it |
-
-The docs say: if more tenants are likely, give clients the long form from the start.
+| multi-tenant, one tenant `acme` | single-tenant | Replace `multi_tenant: true` with `default_tenant: acme`. Addresses: nothing breaks; the long form stays, the short one starts, kista prints the short one. Hand it out after every replica has restarted. Admin lines keep working with or without `-tenant acme`. A channel named `acme` or as a deleted tenant keeps its long address only |
+| multi-tenant, several tenants | single-tenant | Suspend and delete the others; the server starts once they are `deleting` |
+| single-tenant | multi-tenant | Set `multi_tenant: true`, drop `default_tenant`. **The short form stops.** Clients that pinned it register again and reinstall; a secret scoped to a short prefix is made again (one scoped to the host survives). `host_repository` becomes `main/prod`, the host's file names the long prefix, and every client registered by host answers `404` until `CREATE OR REPLACE`. Downstream upstream rows and their credentials are made again. Every admin line needs `-tenant` |
+| single-tenant | a second tenant, the short form kept | Not in `v0.2.0`. Until a later release: the row above, or a second kista. An operator who expects several tenants starts multi-tenant |
+| single-tenant `main` | single-tenant under another name | Never. Tenants are not renamed, and the mark keeps a host's short prefixes with their first tenant |
+| single-tenant | single-tenant, `T` deleted | Refused while `T` is the default |
 
 ### Delivery
 
-Five pull requests, each with its reviews, tests and pages.
+Seven pull requests, each with its reviews, tests and pages.
 
 | PR | Content | Code | Tests |
 | --- | --- | --- | --- |
-| 1 | The name rules; `serve.default_tenant` with its checks and the refusal of a second tenant; `parseRoute` in two steps; the prefix builder and `ownPrefix`; `default_tenant` on `/api/v1/console`; the compatibility row | 300 | 550 |
-| 2 | `kista admin -tenant` and the default; the usage text | 200 | 250 |
-| 3 | The console's three screens; the docs for a single-tenant install; the chart's values and notes; the recipes | 120, and 350 of docs | 150 |
-| 4 | The pin at v2.0.1, with everything under "Moving the pin" | 100, and generated files | the suite as it is |
-| 5 | `serve.host_repository`, the route, `version` in a channel's file; the end-to-end cases for both parts; the docs, the mirroring example included | 80 | 120, and 500 end to end |
+| 0 | **No behaviour change.** `parseRoute` as a prefix and a route table; the prefix builder and its parser; `ownPrefix` on it | 120 | 200 |
+| 1 | The pin at v2.0.1 with everything under "Moving the pin", and **the by-host harness as a spike**: the proxy, the two processes, a by-host registration against a file the harness serves | 60, and generated files | 300 |
+| 2 | The two settings and the default; the start refusals; the mark's migration; `T` on a fresh store; the name rule and the reserved words as creation rules; one tenant; the short form; `/api/v1/console`; the compatibility page | 330 | 550 |
+| 3 | `kista admin`: one grammar; `NOTES.txt`, the chart's job example, `deploy/helm/kind/run.sh` and the three `recipe-live.sh` (86 lines) | 180 | 250, and about 300 call sites edited |
+| 4 | The console | 160 | 180 |
+| 5 | `serve.host_repository`, the route, `version`; `channel show` and the card; the end-to-end cases of both parts | 150 | 120, and 450 end to end |
+| 6 | The docs in the single-tenant form (about 340 occurrences in 25 pages), the box for multi-tenant, the by-host and mirroring pages; the recipes (a `host_repository` variable for AWS and GCP, no hand-made tenant); the Marketplace form without its tenant-name field (the template keeps `main`) | 800 of docs and templates | the recipes' tests |
 
-About 800 lines of code and 1,600 of tests. The inventory's estimate was 500 to 700 and about
-1,000 for the first part, 80 and 120 plus the pin for the second; the difference is the
-end-to-end harness for a host name.
+About 1,000 lines of code, 2,000 of tests, 800 of docs, scripts and templates.
 
-Order against the planned work:
-
-- **PR 1 lands before spec 0050's phase 2.** Phase 2 adds routes to `parseRoute`. On the
-  two-step parser each is written once, into the table. It also lands before spec 0049's PR 3
-  and whichever phase of 0050 prints the paste block, so the block is born on the builder.
-- PR 2 is independent.
-- PR 3 does not touch the mount contract. If spec 0047's code is open at the same time, PR 3
-  goes after it: both edit `Shell.tsx`.
-- PR 4 can go at any time; sooner is better, since every later end-to-end case runs on it.
-- PR 5 needs 1 and 4.
-- **The `v0.2.0` tag waits for PR 5's cases to pass.**
+- **PR 0 first**: it unblocks spec 0050's phase 2 (its routes go into the table) and the paste
+  block (spec 0049's PR 3) at once.
+- **PR 1 next**, before the feature: the release waits on what it spikes.
+- PR 4 after spec 0047's code if both are open (`Shell.tsx`, `ScopeRoot.tsx`).
+- PR 5 needs 1 and 2. PR 6 needs 3 and 5.
+- **Enterest**: `serve.multi_tenant: true` in its kista's configuration, before the upgrade.
+  Nothing else: it manages through the API and builds long prefixes itself. Two things to check
+  there, not changes: any bench script that calls `kista admin` with a positional tenant, and
+  that its forms refuse the six new reserved words (kista refuses them as it refuses `api`).
+- **The `v0.2.0` tag waits for**: the pin on v2.0.1; by host, install and load; a private
+  channel with a secret; a licensed extension's licence after a registration by host; `UPDATE
+  EXTENSIONS`.
 
 ## Security
 
-- **The short path serves nobody new.** Both forms become the same parsed route before any
-  decision, so authorization, the `401`/`404` rule, the headers and the database work are one
-  code path. A test runs the access matrix through both forms and compares the answers byte by
-  byte.
-- **A first segment cannot be taken over.** On a single-tenant server there is no second
-  tenant, and no channel is named as the tenant. The checks are at creation and again at start.
+- **The short path serves nobody new.** Both forms become one parsed route before any decision.
+  A test runs the access matrix through both and compares the answers byte by byte.
+- **A short prefix never changes owner.** One tenant; no channel made with a tenant's name; a
+  tombstone's name read as the long form; `T` not deletable while default; the mark.
+- **No existing row is unserved** by a rule of this spec, and none stops a start by its name.
 - **The host's file reveals a channel's name**, and on a multi-tenant server its tenant's. Both
-  are public already: a signed channel's `.well-known` is always public (spec 0001). Only a
-  server's operator sets it, in the file. No tenant administrator can point the host at a
-  channel.
-- **Who serves the host's file decides what every by-host client trusts.** That is why the
-  setting is file-only, and why on Enterest it is ours alone.
-- **Cache poisoning.** The file's content comes from the configuration, never from `Host` or a
-  forwarded header. It is `public, no-cache` with an `ETag`, like a channel's file.
-- **A hostile or careless reverse proxy.** Paths are matched as sent: no unescaping, `%`, `\`
-  and dot segments refused (`route.go:59-76`). The two forms add no way to reach another
-  tenant's channel: there is no other tenant. `serve.public_url` has no path
-  (`internal/config/serve.go:95-96`), so kista is not served under one, as before.
-- **Redirects.** DuckDB follows them for the host's file, wherever they lead. kista never sends
-  one. The first hop is verified `https`.
-- **A token on the file's request.** A secret scoped to the host sends its Bearer token with
-  the host's file and the keys. kista ignores it there and logs none.
-- **A wide scope.** On a single-tenant server `'https://host/'` is tempting and would send the
-  token to `/api/` and `/ui/` too. kista prints the channel's scope, with the slash.
-- **Fail closed.** A host's repository that cannot serve keys answers `404`. A configuration
-  that cannot work is refused at start.
-- **The CLI** acts on the tenant in effect or fails. The table test holds it.
+  are public (spec 0001). Only the operator sets it, in the file.
+- **Who serves the host's file decides what every by-host client trusts**: file-only, and on
+  Enterest ours alone.
+- **Cache poisoning.** The file comes from the configuration, never from `Host` or a forwarded
+  header; `public, no-cache` with an `ETag`.
+- **A reverse proxy.** Paths are matched as sent (`route.go:59-76`); `serve.public_url` has no
+  path (`internal/config/serve.go:95-96`). The two forms reach no other tenant: there is none.
+- **Redirects.** DuckDB follows them for the host's file; kista sends none.
+- **A token on `.well-known`.** A matching secret's token is sent with the host's file and the
+  keys, by host and by prefix alike. kista ignores it there and logs none.
+- **The host-wide scope** sends a tenant's token to `/api/` and `/ui/` of the same server, which
+  is the party it was issued for. Not on a host shared with something else.
+- **Fail closed.** A host's repository that cannot serve keys is `404`; a configuration that
+  cannot work is refused at start; a command without its tenant does nothing.
 
 ## Testing
 
-- **The route table**, in `internal/serve`: every route (today's, and each of spec 0050's as its
-  phase adds it) in the flat and the versioned layout, through the long form, the short form,
-  and with no setting. The same parsed route from both forms. The `T`-named first segment; an
-  unknown first segment; the host's file; every top-level word against the name rule.
-- **The name rules**, in the store suite on three dialects: a channel named as its tenant, ten
-  hex digits, `t`, `server`; a version tag and `-` against the grammar.
-- **The setting**: validation with and without a bootstrap; the start-time refusals; the second
-  tenant refused through the API and the CLI.
-- **The prefix builder**: both forms, the normal form; `ownPrefix` recognising both.
-- **The CLI**: the table over 111 forms, under a flag, under the setting, and under neither.
-- **The console**: unit tests for the landing, the switch and the server's menu in both
-  flavours; one end-to-end case that signs in on a single-tenant server without typing a name.
-- **The host's file**: its bytes, headers and `ETag`; each `404` reason; `https` only; the
-  refused configurations; `version` in a channel's file with the four readers unchanged.
-- **The wire fixtures** gain the host's file and the channel's file with `version`.
-- **End to end, the short form** (`e2e/single_test.go`, one more server start, the suite is not
-  run twice): register by the short prefix, install and load a public extension; a private one
-  with a secret scoped to the short prefix; a licensed extension fetching its licence; the long
-  form answering the same bytes. The existing suite stays on `/acme/prod` with no setting, which
-  is the multi-tenant flavour.
-- **End to end, by host**, on v2.0.1, with `allow_extension_repositories` left at its default:
-  1. `CREATE EXTENSION REPOSITORY <host>`; `duckdb_extension_repositories()` shows `host` and a
-     prefix equal to what kista prints;
-  2. `INSTALL x FROM <host>` and `LOAD x FROM <host>`;
-  3. a private extension with a secret scoped to the prefix;
-  4. a licensed extension: the licence fetched at load, the recorded `repository_url` being the
-     prefix;
+- **The route table**: every route (spec 0050's as its phases add them), flat and versioned,
+  through the long form, the short form and a multi-tenant server; one parsed route from both
+  forms; a tombstone's name; an unknown first segment; the host's file; every top-level word.
+- **Names**, in the store suite on three dialects: the creation rule in both directions with a
+  tombstone; the six words refused at creation; **an existing row with such a name still
+  served**, and still valid as an upstream's name and a bundle's tenant.
+- **The settings**: the four combinations; each start refusal with its message; a `deleting`
+  tenant not blocking; the mark; `T` created on a fresh store and not on any other; the
+  bootstrap's tenant and its check; the second tenant and the deletion of `T` refused.
+- **The builder and its parser**: both forms; the refusals (two segments under a short base,
+  `api/v1/…`, a short string on a multi-tenant server); one channel in both forms in one plan.
+- **The CLI**: the table over every command, on a single-tenant server, on a multi-tenant one
+  with and without `-tenant`, and each line of one flavour run on the other.
+- **The console**: the landing with tenant issuers, server issuers, both and none; the server
+  scope's index; the strings; an end-to-end case that reaches the repository without typing a
+  name on a server-issuers-only install.
+- **The host's file**: bytes, headers, each `404`; the refused configurations against DuckDB's
+  host table; `version` in a channel's file. The wire fixtures gain both files.
+- **End to end, the short form** (one more server start; the suite is not run twice): register
+  by the short prefix, install, load; a private extension; a licence; the long form answering
+  the same bytes. The existing suite stays long, on a harness that says `multi_tenant`.
+- **End to end, by host**, on v2.0.1:
+  1. `CREATE EXTENSION REPOSITORY <host>` under the default `hosts`; the statement's result and
+     `duckdb_extension_repositories()` show the host and the prefix kista prints;
+  2. `INSTALL` and `LOAD … FROM <host>`;
+  3. a private extension with a secret scoped to the prefix; and with a long-scoped secret: `401`;
+  4. a licensed extension: the licence fetched at load; without a token, what `<ext>_license()`
+     says;
   5. no `host_repository`: the statement fails and names `WITH PREFIX`;
-  6. `CREATE OR REPLACE` after a rotation pins the new key.
-- **How the harness names a host.** DuckDB takes a name of two labels on port 443 with a verified
-  certificate. The harness has a CA already (`e2e/auth_test.go:99`). It adds a name to the
-  certificate and a small CONNECT proxy that maps that name to kista's listener; DuckDB gets
-  `http_proxy` and `ca_cert_file` as global settings, so the SDK's own connection sees them.
-  Whether httpfs tunnels `https` through `http_proxy` is the first thing PR 5 checks. If not, the
-  cases run in the kind run (`deploy/helm/kind/run.sh`), where DuckDB already goes through an
-  ingress.
-- **CI minutes.** One DuckDB build, as today. One extra server start for the short form and one
-  for the host. No second pin.
+  6. `CREATE OR REPLACE` after a rotation pins the new key;
+  7. httpfs not loaded: `Missing Extension Error`;
+  8. a bare `UPDATE EXTENSIONS`: `304` with the secret, and a version-pinned install replaced;
+     `UPDATE EXTENSIONS (name)`: not installed.
+- **The by-host harness.**
+  - A CONNECT proxy in the test maps `repo.kista.test:443` to kista's listener; the certificate
+    carries that name under the harness's CA (`e2e/auth_test.go:99`). DuckDB gets `SET GLOBAL
+    http_proxy` and `SET GLOBAL ca_cert_file`: global, because the SDK's fetch opens its own
+    connection. The proxy is set after the `http` bootstrap. The reviewer's experiment showed
+    the tunnel, the CA and the Bearer token on the v2.0.0 build.
+  - Two runner processes share one `extension_directory` and one temporary
+    `extension_repository_directory` (the harness uses the caller's `~/.duckdb` today, where a
+    second run of a plain `CREATE` would fail on the name). The first, with `allowed`, registers
+    by prefix and installs httpfs. The second, with no setting, loads it from that repository
+    and runs the by-host statements. The setting only tightens, so one process cannot do both.
+  - No `*.localhost` name; the kind run is on `kista.localhost` and cannot run these cases.
+  - **Not exercised**: DNS, and a listener on a real port 443. One by-host statement in a live
+    cloud run covers both when the owner next allows a live run. It is not a condition of these
+    pull requests.
+- **CI minutes.** One DuckDB build. Two extra server starts.
 
 ## Changes to earlier specs
 
 | Spec | Amended |
 | --- | --- |
-| 0001 | "URL layout": both forms and the host's file; the table of DuckDB behaviour at v2.0.1, the rows named above; the bootstrap text on `allow_extension_repositories` |
-| 0003 | the name rules; the two settings |
-| 0006 | the route grammar is a prefix and a rest; top-level routes |
+| 0001 | "URL layout": both forms, the host's file; the DuckDB table at v2.0.1 and the rows named above; the bootstrap text on `allow_extension_repositories` |
+| 0003 | the settings; the creation rules; the reserved words |
+| 0006 | the route grammar is a prefix and a rest; top-level routes; `/-/` |
 | 0012 | the SDK's source lines at v2.0.1; `repository_url` after a registration by host |
-| 0013, 0020, 0025 | the chart's values and notes and the recipes default to a single tenant `main` |
-| 0014 | an export recognises both forms of its own prefix |
-| 0015 | the landing, the switch and the server's menu on a single-tenant server |
-| 0047 | a note only: the contract is unchanged; a host reads `default_tenant` from `/api/v1/console` |
-| 0049 | the paste block's prefix comes from the builder; a credential's prefix may be either form |
-| 0050 | its routes are under a prefix in either form; phase 2 adds to the route table; the paste block |
+| 0013, 0025 | the chart's notes and job example; the default flavour |
+| 0014 | an export parses both forms of its own prefix |
+| 0015 | the landing, the server scope's index, the strings |
+| 0019 | `T` is not deleted while default; the mark; a tombstone's name as a first segment |
+| 0020 | a bootstrap's tenant is `T`; its check before applying; `T` on a fresh store; the recipes; the Marketplace form |
+| 0047 | a note only: the contract is unchanged |
+| 0049 | the paste block's prefix is the builder's; a credential for a single-tenant source |
+| 0050 | its routes are under a prefix in either form; phase 2 adds to the table; `channel show` |
 
-`website/docs/compatibility.md` gains a row:
+`website/docs/compatibility.md` gains:
 
 | Interface | A later release may | Never, within the major |
 | --- | --- | --- |
-| Serving URL layout: `<host>/<tenant>/<channel>/…`, `<host>/<channel>/…` on a single-tenant server, the host's file | add a route under a prefix, in both forms at once; add a top-level route whose first segment is no valid name; add a member to the host's file | change what a path means; stop answering the long form; reserve a name that was valid |
+| Serving URL layout: `<host>/<tenant>/<channel>/…` on every server. On a single-tenant server a first segment that is a tenant's name is the long form, and any other first segment is a channel of the default tenant. The host's file | add a route under a prefix, in both forms at once; add a top-level route under `/-/` or at a reserved word; admit more tenants on a single-tenant server; lift a reservation | change what an answered path means; give a short prefix to another tenant; stop answering the long form; reserve a name that was valid |
+| The flavour | give `multi_tenant: true` with `default_tenant` a meaning | change the default: a configuration that says nothing is single-tenant, and its tenant is `main` |
 
 ## Alternatives considered
 
-- **Two images.** They would differ by one configuration value. A values preset does that.
-- **A mode without tenants.** The tenant is in a token's audience, a statement's issuer, signed
-  request paths and every event. Removing it is a second data model, and a single-tenant server
-  could never take a second tenant.
+- **Multi-tenant when nothing is said.** Six install surfaces would each need a hand edit to be
+  what the owner called the default, and the default could never change after `v0.2.0`.
+- **One setting, an empty `default_tenant` for multi-tenant.** A template that renders an empty
+  value by accident would change the flavour, and the later "more tenants, the short form
+  kept" would need a second key anyway.
+- **Two images**; **a mode without tenants**: one configuration value; a second data model.
 - **Removing the tenant from the API too.** Nine in ten of the routes, about 200 reads of the
-  path's tenant, the `Location` builders, signed publisher requests that bind the path, the
-  issuer identity, the mount option, the docs' API examples, and the publish action and
-  Enterest as clients. As a second set of routes it is 1,200 to 2,000 lines of code and as
-  many of tests, carried for the whole major, and the tenant would stay in signed paths anyway.
-  It is additive later; nothing is lost by waiting.
-- **Telling the forms apart by segment count and `-`.** Above: true today, unproven for every
-  later route.
-- **The short form only on a single-tenant server.** Simpler by one branch, and it breaks every
-  client of a deployment that turns the setting on.
-- **Resolving the first segment in the store** (a tenant if one exists, else a channel). A
-  lookup before the route is known, and a tenant created later could take over a channel's
-  address. It is the follow-up's problem, with a rule there.
-- **The host as the repository** (`repository_url` the host itself, one file for both). The
-  versioned path would start with an extension's name at the root, which no name rule can keep
-  apart from a channel.
-- **A tenant from `KISTA_TENANT`.** The loader refuses unknown variables, and the mode would
-  hide in the environment.
-- **kista resolving a host when an upstream is added.** One more fetch with redirects to save
-  one `curl`.
-- **Keeping v2.0.0 as a second pin.** A second build in CI for behaviour that did not change.
+  path's tenant, signed request paths, the issuer identity, the mount option, and the publish
+  action and Enterest as clients: 1,200 to 2,000 lines carried for the major. Additive later.
+- **Two CLI grammars**, positional on a multi-tenant server. A short line there could act on a
+  tenant named like its channel (`retention run prod -apply`), and the docs would need two
+  variants of every command.
+- **Reserving `t`, `server`, ten hex digits; a rule for every server that a channel is not
+  named as its tenant.** They protect no route; Enterest accepts such names today.
+- **Refusing to start on a name conflict.** Reading a tenant's name as the long form leaves no
+  conflict to refuse.
+- **A default host's repository** (the only channel, the first one). It would move.
+- **The host as the repository** (`repository_url` the host itself): the versioned path would
+  start with an extension's name at the root.
+- **The short form only on a single-tenant server**: it breaks a deployment that turns it on.
+- **kista resolving a host when an upstream is added**; **v2.0.0 as a second pin**; **the kind
+  run for the by-host cases** (`*.localhost` is refused).
 
 ## Open questions for the owner
 
-1. **A single-tenant server that takes more tenants and keeps its short form**, in `v0.2.0` or
-   later? It needs the first segment looked up (a tenant's name, else a channel of `T`) and one
-   namespace for tenants' names and `T`'s channels, checked across two tables: about 150 lines
-   and 250 of tests. **Recommendation: later.** It is additive, and `v0.2.0` closes nothing.
-2. **`t` and `server` as reserved names.** They cost one line now and cannot be added later.
-   **Recommendation: reserve.** `default` stays allowed.
-3. **A company's main domain** pointing at a kista is a static file on another web server.
-   **Recommendation: docs only**, no feature.
+None.
 
 ## Follow-ups
 
-- A single-tenant server that admits more tenants and keeps the short form (question 1).
-- The console's copy without the word "tenant" on a single-tenant server.
-- kista resolving a host when an upstream is added, if operators ask.
+- A single-tenant server that admits more tenants and keeps the short form: `multi_tenant: true`
+  with `default_tenant`; the first segment looked up as it changes; the name rule's second half.
+- The console's and the Marketplace form's remaining "tenant" words, the audience's
+  explanation included.
+- One by-host statement in a live cloud run.
 - Short management routes, if ever wanted: additive.
-- A custom domain per tenant (spec 0001's follow-up) could give each tenant a host's repository
-  of its own.
+- A custom domain per tenant (spec 0001's follow-up) could give each tenant a host's repository.
