@@ -1,6 +1,6 @@
 # Spec 0050: The info file: what a repository says about a build beyond its binary
 
-- **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews and a re-review applied)
+- **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews and a re-review applied); phase 1 implemented
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 
@@ -111,7 +111,11 @@ different structure.
 
 - `package_type`: a mirror refuses a source whose type is not its home channel's.
 - `issuers`: the public keys of the statements in **this view's** infos. A reader computes each
-  fingerprint itself and takes RSA of at least 2,048 bits.
+  fingerprint itself and takes RSA of 2,048 to 4,096 bits (the upper bound keeps a root from making
+  each verification as costly as it likes). A statement's signature is as long as its key: the
+  256 bytes of an extension's signature are DuckDB's rule, not a statement's.
+- `package_type` is `[a-z][a-z0-9_]{0,31}`, the grammar of every type's name; `issued_at` is
+  written in UTC to the second, so two replicas write one form.
 - `partial: true`: the names are not all of them (a suspended tenant).
 - `issued_at` orders nothing. It says when the source last signed, and is shown.
 
@@ -135,7 +139,9 @@ different structure.
 ```
 
 - **`revoked`** rows are today's `release.RevokedRow` (`internal/release/revocations.go:15-22`),
-  with spec 0039's states and precedence. A build the channel took back is served at no path
+  with spec 0039's states and precedence. A row is read by its own frozen members: `version`,
+  `platform`, `body_hash`, `state`; `reason` is not frozen, and one that does not read is an empty
+  reason. A writer words a state as `[a-z][a-z0-9_-]{0,15}`. A build the channel took back is served at no path
   (`Flat` takes active releases, `Versioned` active and deprecated,
   `internal/release/resolve.go:193`, `:210`), so no file next to it could say so.
 - **`builds`** are those the channel serves at a path; a build without an info has no `info`.
@@ -143,11 +149,14 @@ different structure.
   text under the summary's character rules (`release.CheckSummary`); `docs`, `homepage`,
   `repository` are absolute `https` URLs without credentials. The icon is a PNG (spec 0036).
 - **A document** (spec 0011's kinds and 0045's `report`) carries the statement its issuer
-  signed, unchanged. `sha256` and `size` must be the statement's `content_hash` and `size`, and
+  signed, unchanged. `kind`, `media_type`, `sha256` and `size` must be the statement's `kind`,
+  `media_type`, `content_hash` and `size` (the unsigned row cannot relabel a signed document), and
   the statement's `body_hash` the info's. One build serves several DuckDB versions
   (`release.Serves`, `resolve.go:119-136`), so an info names none and is the same at each path.
 - **A `withdrawal`** is the issuer's signed withdrawal statement, listed for as long as the
-  source holds its record.
+  source holds its record. What a row is, is its signed statement's word: a row whose statement
+  withdraws is a withdrawal whatever kind it names and whatever sits beside it; a row of the kind
+  `withdrawal` whose statement does not withdraw is refused.
 - **Absence means nothing.** What a newer file no longer lists keeps its state at the reader. A
   document goes only by its issuer's withdrawal; a re-issue is seen by `supersedes`.
 - **Sizes.** A root, a part and an info are each at most 4 MiB, an `href` 512 bytes, a statement
@@ -158,8 +167,8 @@ different structure.
   (oldest heads first, down to its `info.max_size`), then a part's `builds`.
 - **An `href`** is relative to the repository's prefix, never to the file's own address and
   never absolute: segments of `[A-Za-z0-9._+-]`, no `.` or `..`, no scheme, host or query. An
-  info's ends in `/<name>.info.json`; an artifact's begins with `-/artifacts/`; any other is
-  skipped. A reader follows no redirect (`internal/egress/client.go:110`) and reads no more than
+  info's ends in `/<name>.info.json` and is not under `-/` (an info is beside its build); an
+  artifact's begins with `-/artifacts/`; any other is skipped. A reader follows no redirect (`internal/egress/client.go:110`) and reads no more than
   the declared `size` before hashing.
 - Licences are not mentioned: `-/licenses` stays (specs 0012, 0035).
 
@@ -284,7 +293,7 @@ is today (`internal/upstream/revocations.go:211`). A pull-through upstream, whic
 | a part or an info that does not match its hash | the root is read again once, then the next pass |
 | a fetch that failed; a full document quota | that item at the next pass |
 | a check that will not pass later (an icon refused, a statement that does not verify) | remembered with the file's hash and the reader's stamp: its level, its settings, and the version of the tenant's issuer list. Read again only when one changes |
-| an unknown kind; a part or an info of a higher `v` | skipped and counted; read again after an upgrade (the stamp) |
+| an unknown kind; a part or an info of a higher `v` | skipped and counted; read again after an upgrade (the stamp). A part of a higher `v` still gives its `revoked` rows, which apply (they are frozen, and can only take away) |
 
 - **Back to "no index"** is an administrator's act, `kista admin upstream index forget`
   (audited), for a source that stopped having one. It keeps everything applied.
@@ -502,7 +511,25 @@ files: [ { path, size, sha256 } ]     paths relative to the source's prefix
 Spec 0046's rules hold on the new formats: `v` is each file's major; unknown members are
 ignored under the member-name rule (`attachment.MemberNames`), so a later release may add what
 this one left out without a new major; one unreadable item waits and the rest goes on; a
-`revoked` row in an unknown state is a yank. **Frozen in every major**: the wrapper's three
+`revoked` row in an unknown state is a yank.
+
+**What refuses a whole file, and what does not.** A reader refuses a file only for what makes it
+untrustworthy or unidentifiable: its size, its signature or its hash, a root's payload that is not
+its own canonical form, bytes that are not one JSON object in UTF-8 under the member-name rule,
+and a frozen member that is missing, of the wrong type, or another file's (a part of another name,
+an info of another build). A name twice in a root has no right answer and refuses it too.
+Everything else degrades item by item, the same in major 1 and above it, and is counted by what it
+was: a non-frozen member of the wrong type (a `null` too) is taken as absent; a list item that
+does not read or is outside its grammar is left out (a root's name, one issuer's row, a `revoked`
+row, the icon, a build, a build's info, an artifact); a document whose content is outside the
+grammar is kept as its statement alone. So a revocation or a withdrawal is never lost to an
+unrelated defect in the same file. Only a verified root of this major that is not `partial`, with
+no name and no member left out, lists all of its names.
+
+**In every major** a file's member names are `[a-z0-9_]{1,64}` at every depth and none is twice
+in its object, also inside members a reader does not know: a map keyed by data is an array. A
+writer writes no `null`: a list that is required is `[]`, anything else without a value is left
+out. **Frozen in every major**: the wrapper's three
 members; a root's `v`, `names` with `name` and `sha256`; a part's `v`, `name`, `revoked`; an
 info's `v`, `name`, `version`, `platform`, `body_hash`. The root's `v` is not expected to rise
 while a `v0.2.x` mirror runs: it grows by members. Taking again after an upgrade needs no
@@ -570,6 +597,23 @@ added or removed with its reader or writer. `main` works after each.
 | 6 | Derived metadata for community and core | 1,200 | 0 |
 | 7 | The skew test, the docs sweep, the amendments below | 600 | 100 |
 
+**Phase 1 as built.** `internal/info` holds the formats, readers and writers alike; the statement's
+format moved to a leaf package (`internal/statement`) so that `release`, `store` and `config` may
+import `internal/info`. Left to later phases, each with its consumer: the new members **on the
+decision row and in the index API**, which need the effective metadata (the index API with phase
+2, where the parts carry `meta`; the decision row with phase 4, whose end-to-end case shows it);
+**the writer's cut** (phase 2: it needs `info.max_size` and a writer; until then a file over the
+format's size is refused, not cut); the settings `info.max_size`, `info.root_age` and
+`info.root_cache` (phase 2), `info.max_pass_size` and `upstreams.index_stale_after` (phase 4);
+**spec 0036's text** and the frozen members in `website/docs/compatibility.md` (phase 7; the
+latter no later than the phase that first serves a root). The `metadata` settings have ranges
+(`summary_max` and `license_max` 1 to 1,000 code points, `url_max` 16 to 2,000 bytes,
+`icon_max_size` 1 KiB to 4 MiB, a side 16 to 1,024 pixels): what the `entry_meta` columns and an
+icon's decode are sized for, so a value beyond them is a migration, not a setting. A link is
+written in ASCII (RFC 3986's characters, an internationalised host in its `xn--` form), its host
+a DNS name or an IPv4 address of four decimal parts. The console reads the bounds from the
+metadata route's answer (`limits`).
+
 About 13,200 lines written and 14,300 removed, tests included. `internal/api/compat_test.go` and
 `internal/attachment/compat_more_test.go` are rewritten, not removed.
 
@@ -617,6 +661,11 @@ metadata members with the icon and summary (the route replaces the whole metadat
   listed key, and a publisher pushes only for the issuer that names it. A statement names no
   recipient: an administrator who has a listed issuer's genuine statement and document from
   elsewhere can push them into their own tenant. Entitlement is not in the signature.
+- **A root names no channel.** A root, and the parts and infos it binds, verify at any prefix
+  whose reader pins its key: where one key serves two channels, a carrier can serve one channel's
+  index at the other. This is the trust binaries have.
+- **The key an upstream shows as "not pinned"** is the file's own claim, in a fingerprint's
+  grammar; nothing verified it. The page says so and points at the source's `.well-known`.
 - **Signing.** One signature per replica and view when its content changes, and once a day. A
   signer that is down delays new roots; mirrors keep what they applied.
 
@@ -700,6 +749,14 @@ metadata members with the icon and summary (the route replaces the whole metadat
 ## Open questions for the owner
 
 None.
+
+## Before the tag
+
+- **The dev kit and Enterest send the four new members.** The metadata route replaces the whole
+  metadata, so a client that sends the summary and the icon only clears `docs`, `homepage`,
+  `repository` and `license` that someone else set. `kista_publish.py`
+  (hugr-lab/extension-ci-tools) reads the metadata and merges two members: it must send back every
+  member it read. Enterest's writer sends all six. Both before `v0.2.0`.
 
 ## Follow-ups
 

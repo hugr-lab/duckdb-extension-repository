@@ -26,6 +26,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob/fs"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/duckdbsrc"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/icon"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/licenses"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -36,6 +37,10 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
+
+// metaLimits are the metadata block's defaults (spec 0050).
+var metaLimits = release.MetaLimits{SummaryMax: 160, LicenseMax: 100, URLMax: 400,
+	Icon: icon.Limits{MaxBytes: 256 << 10, MinSide: 64, MaxSide: 512}}
 
 // Spec 0006: DuckDB at the pin against kista serve itself (internal/serve on a dual listener: TLS
 // and plain http on one port, as DuckDB's http->https rewrite after LOAD httpfs needs).
@@ -217,7 +222,7 @@ func startKistaOpts(t *testing.T, b *build, opts kistaOpts) *kista {
 	_, err = ten.SetChannelVersions(ctx, serveAdmin, "acme", "prod", []string{b.versionDir}, nil)
 	must(err)
 	k := &kista{t: t, st: st, keys: ks, keyDir: keyDir, b: b, blob: bs, puller: &latePuller{}, clock: clock,
-		rel: &release.Service{Store: st, Blob: bs, Signers: ks, Authz: authz.ServerAdmin{}}}
+		rel: &release.Service{Store: st, Blob: bs, Signers: ks, Authz: authz.ServerAdmin{}, Meta: metaLimits}}
 	k.addKey("a.pem", true)
 
 	certFile, keyFile := writeLeaf(t)
@@ -244,7 +249,7 @@ func startKistaOpts(t *testing.T, b *build, opts kistaOpts) *kista {
 	apiOpts := api.Options{Store: st, Snapshots: snaps, Auths: auths, Verifier: verifier,
 		PublicURL: "https://" + k.addr, Log: slog.New(slog.DiscardHandler), KistaVersion: "e2e",
 		Authz: grants, Tenants: &mten, Auth: &tenants.AuthAdmin{Store: st, Authz: grants, PublicURL: "https://" + k.addr},
-		Keys: &mks, Releases: &release.Service{Store: st, Blob: bs, Signers: &mks, Authz: grants}, Licenses: mlic}
+		Keys: &mks, Releases: &release.Service{Store: st, Blob: bs, Signers: &mks, Authz: grants, Meta: metaLimits}, Licenses: mlic}
 	if opts.api != nil {
 		opts.api(&apiOpts)
 	}

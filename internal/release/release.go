@@ -147,6 +147,10 @@ type Service struct {
 	MaxEntries int
 	MaxBytes   int64
 
+	// Meta bounds an entry's metadata (spec 0050: the metadata block's settings). The zero value
+	// takes no metadata.
+	Meta MetaLimits
+
 	// PurgeOff refuses purges (spec 0016 phase 2): replicas may still run a version that does not
 	// know purged slots and would refill them. kista sets it while gc.interval is 0 (the rollout
 	// not declared done).

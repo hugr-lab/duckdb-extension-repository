@@ -32,6 +32,45 @@ func TestMigrationEntryMeta(t *testing.T) {
 	})
 }
 
+// Migration 0056 (spec 0050 phase 1) on a level-55 database: a row written before keeps its
+// summary and icon and has none of the new members; the columns take the settings' largest values
+// (text beyond the Basic Multilingual Plane too); the level an older replica needs stays 55.
+func TestMigrationEntryMetaLinks(t *testing.T) {
+	each(t, func(t *testing.T, e storetest.Engine) {
+		s := e.Fresh(t, 1)[0]
+		if err := store.MigrateTo(ctx, s, 55); err != nil {
+			t.Fatal(err)
+		}
+		tn, _ := fixture(t, s)
+		at := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+		if err := store.ExecRaw(ctx, s, "INSERT INTO entry_meta (tenant_id, package_type, source, name, summary, icon_sha256, icon_width, "+
+			"icon_height, icon_bytes, set_by, set_at) VALUES (?, 'duckdb_extension', 'tenant', 'acl', ?, ?, 64, 64, 100, 'os:1:t', ?)",
+			tn.ID, strings.Repeat("\U0001F30D", 160), strings.Repeat("a", 64), store.TimeArg(s, at)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := store.CountRaw(ctx, s, "schema_migrations", "version = 56 AND min_reader = 55"); err != nil || n != 1 {
+			t.Fatalf("migration 0056 needs no newer reader: %d %v", n, err)
+		}
+		m, ok, err := s.EntryMeta(ctx, tn.ID, "duckdb_extension", "tenant", "acl")
+		if err != nil || !ok || m.Summary != strings.Repeat("\U0001F30D", 160) || m.IconSHA256 != strings.Repeat("a", 64) || m.IconBytes != 100 ||
+			m.Docs != "" || m.Homepage != "" || m.Repository != "" || m.License != "" || !m.SetAt.Equal(at) {
+			t.Fatalf("a row from before: %+v %v %v", m, ok, err)
+		}
+		url := func(host string) string {
+			return "https://" + host + "/" + strings.Repeat("p", 2000-len("https://"+host+"/"))
+		}
+		m.Summary, m.License = strings.Repeat("\U0001F30D", 1000), strings.Repeat("\U0001F4DC", 1000)
+		m.Docs, m.Homepage, m.Repository = url("docs.example"), url("home.example"), url("code.example")
+		inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, m) })
+		if got, _, err := s.EntryMeta(ctx, tn.ID, "duckdb_extension", "tenant", "acl"); err != nil || got != m {
+			t.Fatalf("the largest values: %v (summary %d, license %d, docs %d)", err, len([]rune(got.Summary)), len([]rune(got.License)), len(got.Docs))
+		}
+	})
+}
+
 // An entry's metadata: written, replaced and cleared; read alone and by type; its icon's bytes
 // counting toward its source's usage, with or without builds.
 func TestEntryMeta(t *testing.T) {
@@ -45,7 +84,9 @@ func TestEntryMeta(t *testing.T) {
 		}
 		m := store.EntryMeta{TenantID: tn.ID, PackageType: typ, Source: src, Name: "geo", Summary: "Geometry \u2014 f\u00FCr alle \U0001F30D",
 			IconSHA256: strings.Repeat("a", 64), IconWidth: 128, IconHeight: 128, IconBytes: 4096, SetBy: "os:1:t", SetAt: now,
-			SignedAt: now.Add(-time.Minute), SignedBody: strings.Repeat("b", 64)}
+			SignedAt: now.Add(-time.Minute), SignedBody: strings.Repeat("b", 64),
+			// spec 0050: the links and the licence text
+			Docs: "https://docs.example/geo", Homepage: "https://geo.example", Repository: "https://github.com/acme/geo", License: "Apache-2.0"}
 		inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, m) })
 		got, ok, err := s.EntryMeta(ctx, tn.ID, typ, src, "geo")
 		if err != nil || !ok || got != m {

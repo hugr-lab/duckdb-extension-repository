@@ -15,6 +15,9 @@ import (
 type EntryMeta struct {
 	TenantID, PackageType, Source, Name string
 	Summary                             string // "" for none
+	// Docs, Homepage and Repository are absolute https URLs, License plain text (spec 0050); "" for
+	// none
+	Docs, Homepage, Repository, License string
 	// IconSHA256 is the icon's hash, the object icons/<sha256> of the tenant's storage domain; ""
 	// for none
 	IconSHA256            string
@@ -30,15 +33,16 @@ type EntryMeta struct {
 }
 
 const entryMetaCols = "tenant_id, package_type, source, name, summary, icon_sha256, icon_width, icon_height, icon_bytes, set_by, set_at, " +
-	"signed_at, signed_body"
+	"signed_at, signed_body, docs, homepage, repository, license"
 
 func scanEntryMeta(sc func(...any) error) (EntryMeta, error) {
 	var m EntryMeta
-	var summary, icon, signedBody sql.NullString
+	var summary, icon, signedBody, docs, homepage, repository, license sql.NullString
 	var w, h, n sql.NullInt64
 	err := sc(&m.TenantID, &m.PackageType, &m.Source, &m.Name, &summary, &icon, &w, &h, &n, &m.SetBy, scanTime{&m.SetAt},
-		scanTime{&m.SignedAt}, &signedBody)
+		scanTime{&m.SignedAt}, &signedBody, &docs, &homepage, &repository, &license)
 	m.Summary, m.IconSHA256, m.SignedBody = summary.String, icon.String, signedBody.String
+	m.Docs, m.Homepage, m.Repository, m.License = docs.String, homepage.String, repository.String, license.String
 	m.IconWidth, m.IconHeight, m.IconBytes = int(w.Int64), int(h.Int64), n.Int64
 	return m, err
 }
@@ -95,18 +99,19 @@ func (t *Tx) PutEntryMeta(ctx context.Context, m EntryMeta) error {
 	}
 	d := t.s.d
 	res, err := t.exec(ctx, "UPDATE entry_meta SET summary = ?, icon_sha256 = ?, icon_width = ?, icon_height = ?, icon_bytes = ?, set_by = ?, "+
-		"set_at = ?, signed_at = ?, signed_body = ? WHERE tenant_id = ? AND package_type = ? AND source = ? AND name = ?",
+		"set_at = ?, signed_at = ?, signed_body = ?, docs = ?, homepage = ?, repository = ?, license = ? "+
+		"WHERE tenant_id = ? AND package_type = ? AND source = ? AND name = ?",
 		null(m.Summary), null(m.IconSHA256), w, h, n, m.SetBy, d.timeArg(m.SetAt), d.nullTimeArg(m.SignedAt), null(m.SignedBody),
-		m.TenantID, m.PackageType, m.Source, m.Name)
+		null(m.Docs), null(m.Homepage), null(m.Repository), null(m.License), m.TenantID, m.PackageType, m.Source, m.Name)
 	if err != nil {
 		return err
 	}
 	if k, err := res.RowsAffected(); err != nil || k == 1 {
 		return err
 	}
-	_, err = t.exec(ctx, "INSERT INTO entry_meta ("+entryMetaCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err = t.exec(ctx, "INSERT INTO entry_meta ("+entryMetaCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		m.TenantID, m.PackageType, m.Source, m.Name, null(m.Summary), null(m.IconSHA256), w, h, n, m.SetBy, d.timeArg(m.SetAt),
-		d.nullTimeArg(m.SignedAt), null(m.SignedBody))
+		d.nullTimeArg(m.SignedAt), null(m.SignedBody), null(m.Docs), null(m.Homepage), null(m.Repository), null(m.License))
 	return err
 }
 

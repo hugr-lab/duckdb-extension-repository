@@ -20,6 +20,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob/fs"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/icon"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
@@ -27,6 +28,10 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
+
+// metaLimits are the metadata block's defaults (spec 0050).
+var metaLimits = release.MetaLimits{SummaryMax: 160, LicenseMax: 100, URLMax: 400,
+	Icon: icon.Limits{MaxBytes: 256 << 10, MinSide: 64, MaxSide: 512}}
 
 var (
 	ctx   = context.Background()
@@ -64,7 +69,7 @@ func newEnv(t *testing.T, e storetest.Engine) *env {
 	}
 	t.Cleanup(func() { bs.Close() })
 	en := &env{st: st, keys: ks, dir: dir, blobs: fsStore,
-		rel: &release.Service{Store: st, Blob: bs, Signers: ks, Authz: authz.ServerAdmin{}},
+		rel: &release.Service{Store: st, Blob: bs, Signers: ks, Authz: authz.ServerAdmin{}, Meta: metaLimits},
 		ten: &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, HasDomain: func(d string) bool { return d == "default" }}}
 	must(t, func() error { _, err := en.ten.CreateTenant(ctx, admin, "acme", "", "", ""); return err })
 	must(t, func() error {

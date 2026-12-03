@@ -30,6 +30,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/icon"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/license/vectors"
@@ -310,7 +311,8 @@ func TestCoverage(t *testing.T) {
 	}
 	t.Cleanup(func() { bs.Close() })
 	idpKey, _ := rsa.GenerateKey(rand.Reader, 2048)
-	rel := &release.Service{Store: st, Blob: bs, Signers: ks, Authz: authz.ServerAdmin{}}
+	rel := &release.Service{Store: st, Blob: bs, Signers: ks, Authz: authz.ServerAdmin{},
+		Meta: release.MetaLimits{SummaryMax: 160, LicenseMax: 100, URLMax: 400, Icon: icon.Limits{MaxBytes: 256 << 10, MinSide: 64, MaxSide: 512}}}
 	en := &env{st: st, ks: ks, dir: dir, t: t, rel: rel, hit: map[string]bool{},
 		ten: &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, HasDomain: func(d string) bool { return d == "default" }},
 		adm: &tenants.AuthAdmin{Store: st, Authz: authz.ServerAdmin{}, Fetch: &fakeIDP{idpKey}, PublicURL: "https://kista.example"},

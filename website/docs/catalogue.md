@@ -212,9 +212,10 @@ does not fall back to an older version by itself: a newer version, or a placemen
 ### Give an entry an icon and a summary
 
 An entry (a source's name, of a package type) may carry an **icon** and a **summary**, shown in the
-catalogue and on the entry's page. They belong to the entry, not to a version: a new version keeps
-them, and they outlive the entry's builds (purged or collected), so a re-publication finds them again.
-Only the tenant's deletion removes them.
+catalogue and on the entry's page, and (spec 0050) three **links** (`docs`, `homepage`,
+`repository`) and a **licence text**, shown on the entry's page. They belong to the entry, not to a
+version: a new version keeps them, and they outlive the entry's builds (purged or collected), so a
+re-publication finds them again. Only the tenant's deletion removes them.
 
 Who sets them depends on the entry's source:
 
@@ -228,10 +229,17 @@ Who sets them depends on the entry's source:
 kista admin catalogue meta acme tenant maps                    # the metadata, and who set it
 kista admin catalogue meta acme tenant maps -summary "Vector tiles for the maps team" -icon maps.png
 kista admin catalogue meta acme tenant maps -clear-icon        # the summary stays
+kista admin catalogue meta acme tenant maps -docs https://docs.example/maps \
+  -repository https://github.com/acme/maps -license "Apache-2.0"
+kista admin catalogue meta acme tenant maps -clear-docs        # the other members stay
 ```
 
-A field not named keeps its value. `catalogue show` prints the summary and the icon's hash and size
-after its table.
+A member not named keeps its value (`-summary`, `-icon`, `-docs`, `-homepage`, `-repository`,
+`-license`, each with its `-clear-…`). `catalogue show` prints the metadata after its table. The API
+is different: a `PUT` carries the whole metadata, and a member it leaves out is cleared.
+
+The lengths and the icon's bounds below are the defaults of the
+[`metadata`](configuration.md#metadata) settings.
 
 - **The summary** is plain text on one line: at most 160 characters (after Unicode NFC), printable,
   no control, format or line-separator character (bidirectional controls, zero-width characters,
@@ -245,6 +253,17 @@ after its table.
   `catalogue-full`); a tenant's or a server administrator's is not bounded. An icon of the tenant's
   own source counts toward its [bytes limit](administration/tenants-and-channels.md#limits) too
   (spec 0038), for every writer (`429`, `tenant-limit`).
+- **The links** (`docs`, `homepage`, `repository`) are absolute `https` URLs without credentials,
+  at most 400 bytes each, written in ASCII: anything else is percent-encoded, and an
+  internationalised host is in its `xn--` form. The host is a DNS name, or an IPv4 address written
+  as four decimal parts (`192.0.2.1`; a number in another form, such as `2130706433` or `0x7f.1`,
+  is refused: a browser would open another address than the one written), and a port is at most
+  65535. So the host shown is the host opened. kista shows the links and never fetches them. The
+  console opens one in a new tab with `rel="noopener noreferrer"` and prints its host, with its
+  port when it has one, beside it.
+- **The licence text** is plain text on one line under the summary's character rules, at most 100
+  characters: `Apache-2.0`, `MIT OR Apache-2.0`, `Proprietary`. It is text, not an SPDX identifier,
+  and nothing reads it for meaning; it is not a [licence](licensing.md) that lets an extension run.
 - Every write that changes something is a `catalogue.meta` event in the tenant, naming the writer
   and, for a signed write, the key.
 
@@ -256,7 +275,9 @@ after its table.
   source's rule or a follow's skip, and **+ Rule…**; filtered by a name prefix and a source. **Needs
   a decision** under it is the [queue](#know-what-waits), with its count. An entry's page is per
   name, every source side by side: each channel's rule for it edited in place, then per source its
-  licence, **Edit…** (the summary, a PNG file, or removing the icon) on the tenant's own sources,
+  licence, its links and licence text, **Edit…** (the summary, the links, the licence text, a PNG
+  file, or removing the icon; it starts from the metadata and the bounds the API answers when it
+  opens) on the tenant's own sources,
   never on a distributor's entry, and each version's builds: platform, DuckDB version or C API,
   state (held until when, withdrawn and why, revoked), visibility and the channels it is placed in. **Place…**
   places a version into a signed channel where the caller holds `promote` on the name (privately, not

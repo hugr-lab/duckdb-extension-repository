@@ -64,21 +64,69 @@ func TestEntryMetaRoutes(t *testing.T) {
 	own, geo := T+"/catalogue/publisher:own-ci/extensions/own_ext", T+"/catalogue/publisher:enterest-ci/extensions/geo_tools"
 
 	// the tenant's own publisher, signed, its own entry: no set_by in its answer
-	r := call(200, "PUT", own+"/meta", ownKey, `{"summary":"Own tools"}`).json(t)
-	if r["summary"] != "Own tools" || r["icon"] != nil || r["set_by"] != nil || r["signed_at"] == nil {
+	// (spec 0050: with a link and the licence text, under the same signed-write rule)
+	r := call(200, "PUT", own+"/meta", ownKey, `{"summary":"Own tools","repository":"https://github.com/acme/own","license":"MIT"}`).json(t)
+	if r["summary"] != "Own tools" || r["icon"] != nil || r["set_by"] != nil || r["signed_at"] == nil ||
+		r["repository"] != "https://github.com/acme/own" || r["license"] != "MIT" || r["docs"] != nil {
 		t.Fatalf("a publisher's write: %v", r)
 	}
 	// a tenant administrator: the tenant's source, with an icon; set_by answered
 	ic := pngIcon(t, 64)
 	r = call(200, "PUT", own+"/meta", ta, iconBody("Own tools", ic)).json(t)
 	icon, _ := r["icon"].(map[string]any)
-	if icon == nil || icon["width"] != float64(64) || icon["sha256"] == "" || r["set_by"] == nil {
+	if icon == nil || icon["width"] != float64(64) || icon["sha256"] == "" || r["set_by"] == nil ||
+		r["repository"] != nil || r["license"] != nil { // replaced: the members it left out are cleared
 		t.Fatalf("an administrator's write: %v", r)
 	}
 	sha := icon["sha256"].(string)
 	if got := call(200, "GET", own+"/meta", ta, "").json(t); got["summary"] != "Own tools" || got["icon"] == nil {
 		t.Fatalf("read back: %v", got)
 	}
+	// spec 0050: the answer carries the bounds a write is checked against (the metadata block's
+	// settings), to a publisher too, so that no client holds them
+	for _, tok := range []string{ta, ownKey} {
+		lim, _ := call(200, "GET", own+"/meta", tok, "").json(t)["limits"].(map[string]any)
+		for k, want := range map[string]float64{"summary_max": 160, "license_max": 100, "url_max": 400, "icon_max_size": 256 << 10,
+			"icon_min_side": 64, "icon_max_side": 512} {
+			if lim[k] != want {
+				t.Fatalf("limits: %s is %v, want %v (%v)", k, lim[k], want, lim)
+			}
+		}
+		if len(lim) != 6 {
+			t.Fatalf("limits: %v", lim)
+		}
+	}
+	// spec 0050: the links and the licence text, written through the same route under replace
+	// semantics: a request carries the whole metadata, so a member left out is cleared
+	keep := `"summary":"Own tools","icon":{"sha256":"` + sha + `"}`
+	r = call(200, "PUT", own+"/meta", ta, `{`+keep+`,"docs":" https://docs.example/own ","homepage":"https://own.example",`+
+		`"repository":"https://github.com/acme/own","license":" Apache-2.0 "}`).json(t)
+	if r["docs"] != "https://docs.example/own" || r["homepage"] != "https://own.example" || r["repository"] != "https://github.com/acme/own" ||
+		r["license"] != "Apache-2.0" || r["summary"] != "Own tools" || r["icon"] == nil {
+		t.Fatalf("the links and the licence: %v", r)
+	}
+	for _, path := range []string{T + "/catalogue?name=own_ext", own} { // the catalogue's reads answer them
+		got := call(200, "GET", path, ta, "").json(t)
+		if es, ok := got["entries"].([]any); ok {
+			got = es[0].(map[string]any)
+		}
+		if got["docs"] != "https://docs.example/own" || got["homepage"] != "https://own.example" ||
+			got["repository"] != "https://github.com/acme/own" || got["license"] != "Apache-2.0" || got["summary"] != "Own tools" {
+			t.Fatalf("%s: %v", path, got)
+		}
+	}
+	// what a write leaves out is cleared, null too
+	r = call(200, "PUT", own+"/meta", ta, `{`+keep+`,"docs":"https://docs.example/own","homepage":null}`).json(t)
+	if r["docs"] != "https://docs.example/own" || r["homepage"] != nil || r["repository"] != nil || r["license"] != nil || r["icon"] == nil {
+		t.Fatalf("replaced: %v", r)
+	}
+	if _, has := r["license"]; !has {
+		t.Fatalf("a member with no value is answered null: %v", r)
+	}
+	if got := call(200, "GET", own, ta, "").json(t); got["docs"] != "https://docs.example/own" || got["homepage"] != nil || got["license"] != nil {
+		t.Fatalf("the entry after the replace: %v", got)
+	}
+	call(200, "PUT", own+"/meta", ta, `{`+keep+`}`)
 	// the icon: kista's type and headers, the bytes as sent
 	ir := call(200, "GET", own+"/icon", ta, "")
 	for h, want := range map[string]string{"Content-Type": "image/png", "X-Content-Type-Options": "nosniff",
@@ -150,16 +198,25 @@ func TestEntryMetaRoutes(t *testing.T) {
 		"a JPEG type":      `{"icon":{"content_type":"image/jpeg","data":"` + base64.StdEncoding.EncodeToString(ic) + `"}}`,
 		"too small":        iconBody("x", pngIcon(t, 32)),
 		"new and kept":     `{"icon":{"content_type":"image/png","data":"AA==","sha256":"` + sha + `"}}`,
-		"an unknown field": `{"summary":"x","homepage":"https://example.com"}`,
-		"SVG":              `{"icon":{"content_type":"image/png","data":"` + base64.StdEncoding.EncodeToString([]byte("<svg/>")) + `"}}`,
-		"no content type":  `{"icon":{"data":"AA=="}}`,
+		"an unknown field": `{"summary":"x","readme":"# Geo"}`,
+		// spec 0050: the links and the licence text
+		"http":               `{"docs":"http://docs.example/geo"}`,
+		"credentials":        `{"homepage":"https://user:secret@example.com/"}`,
+		"a relative link":    `{"repository":"/acme/geo"}`,
+		"a link a number":    `{"docs":7}`,
+		"a long link":        `{"docs":"https://docs.example/` + strings.Repeat("p", 400) + `"}`,
+		"a long licence":     `{"license":"` + strings.Repeat("x", 101) + `"}`,
+		"a licence of lines": `{"license":"MIT\nApache-2.0"}`,
+		"SVG":                `{"icon":{"content_type":"image/png","data":"` + base64.StdEncoding.EncodeToString([]byte("<svg/>")) + `"}}`,
+		"no content type":    `{"icon":{"data":"AA=="}}`,
 	} {
 		if r := m.call(t, "PUT", own+"/meta", ta, body); r.status != 400 || !strings.Contains(string(r.body), "problem:invalid") {
 			t.Errorf("%s: %d %s", name, r.status, r.body)
 		}
 	}
-	big := `{"summary":"` + strings.Repeat("x", 400<<10) + `"}`
-	if r := m.call(t, "PUT", own+"/meta", ta, big); r.status != 413 || !strings.Contains(string(r.body), "the body is at most 384 KiB") {
+	// the body's limit follows the icon's (metadata.icon_max_size): 256 KiB in base64, and the text
+	big := `{"summary":"` + strings.Repeat("x", 420<<10) + `"}`
+	if r := m.call(t, "PUT", own+"/meta", ta, big); r.status != 413 || !strings.Contains(string(r.body), "the body is at most 405 KiB") {
 		t.Fatalf("over the body limit: %d %s", r.status, r.body)
 	}
 	// another route keeps 64 KiB

@@ -24,7 +24,7 @@ itself, and what a later release may change, is in [Compatibility](../compatibil
   replicas starting together never apply one twice.
 - Applied migrations are recorded in the table `schema_migrations` (`version`, `name`,
   `min_reader`, `applied_at`).
-- A binary's **schema level** is the number of migrations it carries. The next release carries 55; v0.1.0 to v0.1.3 carry 28.
+- A binary's **schema level** is the number of migrations it carries. The next release carries 56; v0.1.0 to v0.1.3 carry 28.
 
 ### Who migrates: `store.migrate`
 
@@ -180,7 +180,36 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 55)
+## Upgrading to the next release (schema 56)
+
+### Entry metadata: links, licence text and settings (spec 0050 phase 1)
+
+- **Migration `0056_entry_meta_links`** adds `entry_meta.docs`, `homepage`, `repository` and
+  `license`, and widens `entry_meta.summary` to the largest `metadata.summary_max` (PostgreSQL and
+  SQL Server; SQLite's text has no length). It is additive and does not raise `min_reader`: during
+  a rolling upgrade an older replica's metadata write keeps the new members as they are instead of
+  clearing them.
+- **PostgreSQL, replicas running through the migration.** Widening `summary` changes the column's
+  type, and a connection that prepared a read of `entry_meta` before it may answer its next such
+  read with `cached plan must not change result type`: possibly one failed request per connection,
+  after which the statement is prepared again. This is from PostgreSQL's and the driver's
+  documented behaviour, not observed here. It can only meet replicas of a build at schema 44 to 55
+  that keep running while 0056 is applied; restarting them after the migration avoids it.
+- **What changes.**
+  - An entry's metadata gains three links (`docs`, `homepage`, `repository`) and a licence text
+    (`license`), written through the same route (`PUT …/meta`), `kista admin catalogue meta` and the
+    console's **Edit…**, and answered by the catalogue's reads. See
+    [The catalogue](../catalogue.md#give-an-entry-an-icon-and-a-summary).
+  - **The route replaces the whole metadata**, so a client that sends the summary and the icon
+    only now clears the links and the licence text: a client that edits one member reads the
+    metadata and sends the others back.
+  - The summary's length and the icon's bounds are [settings](../configuration.md#metadata)
+    (`metadata.summary_max`, `icon_max_size`, `icon_min_side`, `icon_max_side`; `license_max` and
+    `url_max` for the new members), with the former constants as defaults. The metadata answer
+    carries them as `limits`.
+  - The metadata route's body limit follows `metadata.icon_max_size`: about 405 KiB by default,
+    where it was 384 KiB.
+  - The event `catalogue.meta` gains `docs`, `homepage`, `repository` and `license`.
 
 ### Received reports (spec 0045)
 

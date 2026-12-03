@@ -187,9 +187,15 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   withdraw a version of a distributor's publisher (spec 0033):
                                                   served nowhere in the tenant from then on, for good, and no
                                                   build of it arrives again from that source
-  catalogue meta <tenant> <source> <name> [-summary <text>] [-icon <file.png>] [-clear-summary] [-clear-icon] [-type t]
-                                                  an entry's icon and summary (spec 0036): without a flag, printed;
-                                                  a field not named keeps its value
+  catalogue meta <tenant> <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>]
+                 [-repository <url>] [-license <text>] [-clear-summary] [-clear-icon] [-clear-docs] [-clear-homepage]
+                 [-clear-repository] [-clear-license] [-type t]
+                                                  an entry's metadata: its icon and summary (spec 0036), its links
+                                                  and its licence text (spec 0050): without a flag, printed; a
+                                                  member not named keeps its value. It reads, then
+                                                  writes the whole metadata: a text member someone
+                                                  else changed between the two is overwritten (only
+                                                  the icon is guarded, by its hash)
   publisher add|remove <tenant> <name>          an identity that only publishes and promotes
   publisher add <tenant> <name> -distributor <distributor>   a distributor's publisher (spec 0033), marked at
                                                   its creation: it publishes into the catalogue only, without
@@ -3102,9 +3108,12 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 	private := fs.Bool("private", false, "")
 	ptype := fs.String("type", "", "")    // spec 0034: the catalogue's package type
 	reason := fs.String("reason", "", "") // spec 0033 phase B: a withdrawal's
-	// spec 0036: an entry's metadata
-	summary, iconFile := fs.String("summary", "", ""), fs.String("icon", "", "")
-	clearSummary, clearIcon := fs.Bool("clear-summary", false, ""), fs.Bool("clear-icon", false, "")
+	// spec 0036: an entry's metadata; spec 0050: its links and its licence text
+	iconFile, clearIcon := fs.String("icon", "", ""), fs.Bool("clear-icon", false, "")
+	text, clearText := map[string]*string{}, map[string]*bool{}
+	for _, m := range metaTextFlags {
+		text[m], clearText[m] = fs.String(m, "", ""), fs.Bool("clear-"+m, false, "")
+	}
 	pos, err := flags(fs, args)
 	if err != nil {
 		return err
@@ -3115,15 +3124,26 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	metaFlags := set["summary"] || set["icon"] || *clearSummary || *clearIcon
+	metaFlags := set["icon"] || *clearIcon
+	edit := metaEdit{iconFile: *iconFile, clearIcon: *clearIcon, text: map[string]*string{}, clear: map[string]bool{}}
+	for _, m := range metaTextFlags {
+		if set[m] && *clearText[m] {
+			return errUsage // two flags that contradict
+		}
+		if set[m] {
+			edit.text[m] = text[m]
+		}
+		edit.clear[m] = *clearText[m]
+		metaFlags = metaFlags || set[m] || *clearText[m]
+	}
 	if *reason != "" && sub != "withdraw" || sub == "withdraw" && (*source != "" || *name != "" || *private) ||
 		metaFlags && sub != "meta" || sub == "meta" && (*source != "" || *name != "" || *private || *reason != "") ||
-		set["summary"] && *clearSummary || set["icon"] && (*clearIcon || *iconFile == "") {
+		set["icon"] && (*clearIcon || *iconFile == "") {
 		return errUsage // a flag another subcommand takes, or two that contradict
 	}
 	switch {
 	case sub == "meta" && len(pos) == 3:
-		return a.catalogueMeta(ctx, pos, typ, metaFlags, set["summary"], *summary, *iconFile, *clearSummary, *clearIcon)
+		return a.catalogueMeta(ctx, pos, typ, metaFlags, edit)
 	case sub == "withdraw" && len(pos) == 4 && *reason != "":
 		w, err := a.svc.Releases.Withdraw(ctx, a.actor, pos[0], typ, pos[1], pos[2], pos[3], *reason)
 		if err != nil {
@@ -3226,11 +3246,24 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 	return nil
 }
 
+// metaTextFlags are the text members of an entry's metadata that catalogue meta sets (-<member>
+// <value>) and clears (-clear-<member>): the summary (spec 0036), the links and the licence text
+// (spec 0050).
+var metaTextFlags = []string{"summary", "docs", "homepage", "repository", "license"}
+
+// metaEdit is what catalogue meta's flags ask for: a text member set (text) or cleared (clear), a
+// new icon's file or the icon cleared.
+type metaEdit struct {
+	text      map[string]*string
+	clear     map[string]bool
+	iconFile  string
+	clearIcon bool
+}
+
 // catalogueMeta prints an entry's metadata or, given a flag, writes it (spec 0036): it reads the
-// current metadata and writes both fields, a field not named keeping its value (the icon by its
-// hash).
-func (a *adminCmd) catalogueMeta(ctx context.Context, pos []string, typ string, write, setSummary bool, summary, iconFile string,
-	clearSummary, clearIcon bool) error {
+// current metadata and writes the whole of it, a member not named keeping its value (the icon by
+// its hash).
+func (a *adminCmd) catalogueMeta(ctx context.Context, pos []string, typ string, write bool, e metaEdit) error {
 	cur, err := a.svc.Releases.EntryMeta(ctx, a.actor, pos[0], typ, pos[1], pos[2])
 	if err != nil {
 		return err
@@ -3240,20 +3273,26 @@ func (a *adminCmd) catalogueMeta(ctx context.Context, pos []string, typ string, 
 		return nil
 	}
 	w := release.MetaWrite{}
-	switch {
-	case setSummary:
-		w.Summary = &summary
-	case clearSummary:
-	default:
-		w.Summary = &cur.Summary
+	for m, f := range map[string]struct {
+		cur string
+		out **string
+	}{"summary": {cur.Summary, &w.Summary}, "docs": {cur.Docs, &w.Docs}, "homepage": {cur.Homepage, &w.Homepage},
+		"repository": {cur.Repository, &w.Repository}, "license": {cur.License, &w.License}} {
+		switch {
+		case e.text[m] != nil:
+			*f.out = e.text[m]
+		case e.clear[m]:
+		default:
+			*f.out = &f.cur
+		}
 	}
 	switch {
-	case iconFile != "":
-		f, err := os.Open(iconFile)
+	case e.iconFile != "":
+		f, err := os.Open(e.iconFile)
 		if err != nil {
 			return err
 		}
-		data, err := io.ReadAll(io.LimitReader(f, icon.MaxBytes+1))
+		data, err := io.ReadAll(io.LimitReader(f, a.svc.Releases.Meta.Icon.MaxBytes+1))
 		f.Close()
 		if err != nil {
 			return err
@@ -3265,7 +3304,7 @@ func (a *adminCmd) catalogueMeta(ctx context.Context, pos []string, typ string, 
 		defer func() { _ = svc.Close() }()
 		a.svc.WithBlob(svc)
 		w.Icon = &release.IconInput{ContentType: icon.ContentType, Data: data}
-	case clearIcon:
+	case e.clearIcon:
 	case cur.IconSHA256 != "":
 		w.Icon = &release.IconInput{Keep: cur.IconSHA256}
 	}
@@ -3278,7 +3317,8 @@ func (a *adminCmd) catalogueMeta(ctx context.Context, pos []string, typ string, 
 	return nil
 }
 
-// printMeta prints an entry's metadata: its summary and icon, and with who, who wrote it last.
+// printMeta prints an entry's metadata: its summary, its icon, its links and its licence text, and
+// with who, who wrote it last.
 func (a *adminCmd) printMeta(m release.EntryMetaView, who bool) {
 	fmt.Fprintf(a.out, "summary: %s\n", dash(m.Summary))
 	if m.IconSHA256 == "" {
@@ -3286,6 +3326,8 @@ func (a *adminCmd) printMeta(m release.EntryMetaView, who bool) {
 	} else {
 		fmt.Fprintf(a.out, "icon: %s %dx%d\n", m.IconSHA256, m.IconWidth, m.IconHeight)
 	}
+	fmt.Fprintf(a.out, "docs: %s\nhomepage: %s\nrepository: %s\nlicense: %s\n", dash(m.Docs), dash(m.Homepage), dash(m.Repository),
+		dash(m.License))
 	if who && m.SetBy != "" {
 		fmt.Fprintf(a.out, "set: %s by %s\n", ts(m.SetAt), m.SetBy)
 	}

@@ -21,6 +21,9 @@ import (
 
 var ctx = context.Background()
 
+// limits are the settings' defaults (metadata.icon_max_size, icon_min_side, icon_max_side).
+var limits = icon.Limits{MaxBytes: 256 << 10, MinSide: 64, MaxSide: 512}
+
 type chunk struct {
 	typ  string
 	data []byte
@@ -103,7 +106,7 @@ func insert(t *testing.T, b []byte, before string, c ...chunk) []byte {
 
 func accepted(t *testing.T, name string, b []byte, side int) {
 	t.Helper()
-	info, err := icon.Check(ctx, b)
+	info, err := icon.Check(ctx, b, limits)
 	if err != nil || info.Width != side || info.Height != side {
 		t.Errorf("%s: %+v %v", name, info, err)
 	}
@@ -112,7 +115,7 @@ func accepted(t *testing.T, name string, b []byte, side int) {
 // refusedExactly checks a refusal's whole message.
 func refusedExactly(t *testing.T, name string, b []byte, want string) {
 	t.Helper()
-	_, err := icon.Check(ctx, b)
+	_, err := icon.Check(ctx, b, limits)
 	if !errors.Is(err, icon.ErrInvalid) || err.Error() != icon.ErrInvalid.Error()+": "+want {
 		t.Errorf("%s: %v, want the refusal %q", name, err, want)
 	}
@@ -120,7 +123,7 @@ func refusedExactly(t *testing.T, name string, b []byte, want string) {
 
 func refused(t *testing.T, name string, b []byte, want string) {
 	t.Helper()
-	_, err := icon.Check(ctx, b)
+	_, err := icon.Check(ctx, b, limits)
 	if !errors.Is(err, icon.ErrInvalid) || !strings.Contains(err.Error(), want) {
 		t.Errorf("%s: %v, want a refusal with %q", name, err, want)
 	}
@@ -191,7 +194,7 @@ func TestRefused(t *testing.T) {
 	refused(t, "not square", encode(t, 64, 65, false), "square")
 	refused(t, "63 pixels", encode(t, 63, 63, false), "square")
 	refused(t, "513 pixels", encode(t, 513, 513, false), "square")
-	if big := noise(t, 512); len(big) <= icon.MaxBytes {
+	if big := noise(t, 512); len(big) <= int(limits.MaxBytes) {
 		t.Fatalf("the noise fixture is %d bytes", len(big))
 	} else {
 		refused(t, "over 256 KiB", big, "at most 256 KiB")
@@ -247,9 +250,50 @@ func TestRefused(t *testing.T) {
 	refusedExactly(t, "bKGD before PLTE (truecolour)", insert(t, rgba, "IDAT", chunk{"bKGD", make([]byte, 6)}, chunk{"PLTE", make([]byte, 3)}),
 		"the palette (PLTE) comes after tRNS or bKGD; it must come before them")
 	// the size's boundary: 256 KiB is not refused for its size, a byte more is
-	at := append(append([]byte{}, rgba...), make([]byte, icon.MaxBytes-len(rgba))...)
-	if _, err := icon.Check(ctx, at); err == nil || strings.Contains(err.Error(), "256 KiB") {
+	at := append(append([]byte{}, rgba...), make([]byte, int(limits.MaxBytes)-len(rgba))...)
+	if _, err := icon.Check(ctx, at, limits); err == nil || strings.Contains(err.Error(), "256 KiB") {
 		t.Errorf("256 KiB exactly: %v", err)
 	}
 	refusedExactly(t, "256 KiB and a byte", append(at, 0), "the icon is at most 256 KiB")
+}
+
+// Spec 0050: the bounds are the settings', not constants.
+func TestLimits(t *testing.T) {
+	small, large := encode(t, 32, 32, false), encode(t, 1024, 1024, false)
+	wide := icon.Limits{MaxBytes: 4 << 20, MinSide: 32, MaxSide: 1024}
+	for name, b := range map[string][]byte{"32 pixels": small, "1024 pixels": large} {
+		if _, err := icon.Check(ctx, b, limits); !errors.Is(err, icon.ErrInvalid) || !strings.Contains(err.Error(), "64 to 512 pixels") {
+			t.Errorf("%s under the defaults: %v", name, err)
+		}
+		if _, err := icon.Check(ctx, b, wide); err != nil {
+			t.Errorf("%s under wider limits: %v", name, err)
+		}
+	}
+	// a 16-bit image of the largest side passes the inflate bound, which follows the side
+	deep := image.NewRGBA64(image.Rect(0, 0, 1024, 1024))
+	for i := range deep.Pix {
+		deep.Pix[i] = uint8(i)
+	}
+	var b bytes.Buffer
+	if err := png.Encode(&b, deep); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := icon.Check(ctx, b.Bytes(), icon.Limits{MaxBytes: int64(b.Len()), MinSide: 16, MaxSide: 1024}); err != nil || info.Width != 1024 {
+		t.Errorf("16-bit 1024 pixels: %+v %v", info, err)
+	}
+	if _, err := icon.Check(ctx, b.Bytes(), icon.Limits{MaxBytes: int64(b.Len()) - 1, MinSide: 16, MaxSide: 1024}); err == nil ||
+		!strings.Contains(err.Error(), "bytes") {
+		t.Errorf("a byte over the size: %v", err)
+	}
+	// the refusal names the size as it is set
+	for max, want := range map[int64]string{1 << 10: "at most 1 KiB", 3 << 20: "at most 3 MiB", 1500: "at most 1500 bytes"} {
+		if _, err := icon.Check(ctx, make([]byte, max+1), icon.Limits{MaxBytes: max, MinSide: 64, MaxSide: 512}); err == nil ||
+			!strings.Contains(err.Error(), want) {
+			t.Errorf("%d: %v", max, err)
+		}
+	}
+	// the zero limits take nothing
+	if _, err := icon.Check(ctx, small, icon.Limits{}); !errors.Is(err, icon.ErrInvalid) {
+		t.Errorf("zero limits: %v", err)
+	}
 }

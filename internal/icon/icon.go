@@ -18,19 +18,36 @@ import (
 )
 
 const (
-	// MaxBytes is the largest icon: a 256x256 PNG fits.
-	MaxBytes = 256 << 10
-	// MinSide and MaxSide bound a side, in pixels.
-	MinSide, MaxSide = 64, 512
 	// ContentType is the one type an icon is declared and served as.
 	ContentType = "image/png"
-	// maxRaw bounds the image data inflated by the end check: a 16-bit RGBA 512x512 image's, its
-	// filter bytes and interlacing's included (about 2 MiB), is well under it.
-	maxRaw = 4 << 20
 	// decodesAtOnce bounds the full decodes running at once on a replica: a decode holds about 4 MiB
-	// at its peak (an interlaced 16-bit RGBA 512x512 image: its passes and the image).
+	// at its peak for a 512-pixel side (an interlaced 16-bit RGBA image: its passes and the image),
+	// and four times that for each doubling of the largest side.
 	decodesAtOnce = 4
 )
+
+// Limits bound an icon (spec 0050: metadata.icon_max_size, icon_min_side, icon_max_side).
+type Limits struct {
+	// MaxBytes is the largest icon, in bytes.
+	MaxBytes int64
+	// MinSide and MaxSide bound a side, in pixels.
+	MinSide, MaxSide int
+}
+
+// maxRaw bounds the image data inflated by the end check: twice a 16-bit RGBA image of the largest
+// side (8 bytes a pixel), which covers its filter bytes and interlacing's.
+func (l Limits) maxRaw() int64 { return 16 * int64(l.MaxSide) * int64(l.MaxSide) }
+
+// sizeText words a size for a refusal.
+func sizeText(n int64) string {
+	switch {
+	case n >= 1<<20 && n%(1<<20) == 0:
+		return fmt.Sprintf("%d MiB", n>>20)
+	case n >= 1<<10 && n%(1<<10) == 0:
+		return fmt.Sprintf("%d KiB", n>>10)
+	}
+	return fmt.Sprintf("%d bytes", n)
+}
 
 // Info is what a checked icon is.
 type Info struct{ Width, Height int }
@@ -47,12 +64,12 @@ var signature = []byte("\x89PNG\r\n\x1a\n")
 // decodes holds a slot per running decode.
 var decodes = make(chan struct{}, decodesAtOnce)
 
-// Check checks an icon's bytes, in order: the size, the PNG signature and its chunks, the header's
-// dimensions (before anything is decoded, so a decompression bomb allocates nothing), the image
-// data's end, and a full decode. A refusal wraps ErrInvalid.
-func Check(ctx context.Context, b []byte) (Info, error) {
-	if len(b) > MaxBytes {
-		return Info{}, refuse("the icon is at most 256 KiB")
+// Check checks an icon's bytes against the limits, in order: the size, the PNG signature and its
+// chunks, the header's dimensions (before anything is decoded, so a decompression bomb allocates
+// nothing), the image data's end, and a full decode. A refusal wraps ErrInvalid.
+func Check(ctx context.Context, b []byte, l Limits) (Info, error) {
+	if int64(len(b)) > l.MaxBytes {
+		return Info{}, refuse("the icon is at most %s", sizeText(l.MaxBytes))
 	}
 	idat, err := chunks(b)
 	if err != nil {
@@ -62,10 +79,10 @@ func Check(ctx context.Context, b []byte) (Info, error) {
 	if err != nil {
 		return Info{}, refuse("the PNG header is not valid")
 	}
-	if cfg.Width != cfg.Height || cfg.Width < MinSide || cfg.Width > MaxSide {
-		return Info{}, refuse("the icon is square, %d to %d pixels a side (this one is %dx%d)", MinSide, MaxSide, cfg.Width, cfg.Height)
+	if cfg.Width != cfg.Height || cfg.Width < l.MinSide || cfg.Width > l.MaxSide {
+		return Info{}, refuse("the icon is square, %d to %d pixels a side (this one is %dx%d)", l.MinSide, l.MaxSide, cfg.Width, cfg.Height)
 	}
-	if err := zlibEnd(idat); err != nil {
+	if err := zlibEnd(idat, l.maxRaw()); err != nil {
 		return Info{}, err
 	}
 	select {
@@ -208,7 +225,7 @@ func chunks(b []byte) ([]byte, error) {
 // zlibEnd checks the image data is one zlib stream that ends exactly at the last IDAT's last byte:
 // Go's decoder ignores what follows the stream. The data read is bounded (maxRaw), and the header's
 // size was checked before.
-func zlibEnd(idat []byte) error {
+func zlibEnd(idat []byte, maxRaw int64) error {
 	br := bytes.NewReader(idat) // an io.ByteReader: zlib reads no byte past its stream
 	zr, err := zlib.NewReader(br)
 	if err != nil {

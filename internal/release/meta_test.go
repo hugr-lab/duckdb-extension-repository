@@ -91,7 +91,7 @@ func TestCheckSummary(t *testing.T) {
 		"\u00DCn\u00EFcode \U0001F30D ok": "\u00DCn\u00EFcode \U0001F30D ok",
 		"q\u0301\u0302\u0303\u0304":       "q\u0301\u0302\u0303\u0304", // four marks (q has no precomposed form)
 	} {
-		if got, err := release.CheckSummary(in); err != nil || got != want {
+		if got, err := release.CheckSummary(in, 160); err != nil || got != want {
 			t.Errorf("%q: %q %v", in, got, err)
 		}
 	}
@@ -114,12 +114,19 @@ func TestCheckSummary(t *testing.T) {
 		"five marks":       "q\u0301\u0302\u0303\u0304\u0305",
 		"invalid UTF-8":    "a\xffb",
 	} {
-		if _, err := release.CheckSummary(in); !errors.Is(err, store.ErrInvalid) {
+		if _, err := release.CheckSummary(in, 160); !errors.Is(err, store.ErrInvalid) {
 			t.Errorf("%s accepted: %v", name, err)
 		}
 	}
-	if got, err := release.CheckSummary(strings.Repeat("\U0001F30D", 160)); err != nil || len([]rune(got)) != 160 {
+	if got, err := release.CheckSummary(strings.Repeat("\U0001F30D", 160), 160); err != nil || len([]rune(got)) != 160 {
 		t.Errorf("160 code points: %v", err)
+	}
+	// the length is the setting's (metadata.summary_max), and the refusal names it
+	if _, err := release.CheckSummary(strings.Repeat("x", 161), 300); err != nil {
+		t.Errorf("161 characters of 300: %v", err)
+	}
+	if _, err := release.CheckSummary("four", 3); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "at most 3 characters (this one has 4)") {
+		t.Errorf("4 characters of 3: %v", err)
 	}
 }
 
