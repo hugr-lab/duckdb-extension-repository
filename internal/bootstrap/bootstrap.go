@@ -156,6 +156,7 @@ func Digest(b config.Bootstrap) (string, string, error) {
 		c.Channels[i].Key = unversioned(c.Channels[i].Key)
 	}
 	c.AttestationKey = unversioned(c.AttestationKey)
+	c.ClientKey = unversioned(c.ClientKey)
 	data, err := json.Marshal(c)
 	if err != nil {
 		return "", "", err
@@ -552,11 +553,13 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 		}
 	}
 	// the attestation key
+	attestationFP := ""
 	if b.AttestationKey != "" {
 		fp, err := d.open(ctx, b.AttestationKey, keysource.PurposeAttestation)
 		if err != nil {
 			return p, err
 		}
+		attestationFP = fp
 		var atts []store.Key
 		if p.TenantExists {
 			if atts, err = d.Store.AttestationKeys(ctx, tenantID); err != nil {
@@ -578,6 +581,35 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 			item("attestation key", tb.Name, Refused, "the tenant has attestation keys, none of them this one active")
 		default:
 			item("attestation key", tb.Name, Create, "%s", fp)
+		}
+	}
+	// the client key (spec 0049): one of the tenant's live keys, or registered
+	if b.ClientKey != "" {
+		fp, err := d.open(ctx, b.ClientKey, keysource.PurposeClientAssertion)
+		if err != nil {
+			return p, err
+		}
+		var clients []store.ClientKey
+		if p.TenantExists {
+			if clients, err = d.Store.ClientKeys(ctx, tenantID); err != nil {
+				return p, err
+			}
+		}
+		owner, err := d.Store.FingerprintKey(ctx, fp)
+		if err != nil {
+			return p, err
+		}
+		switch other, dup := fingerprints[fp]; {
+		case dup:
+			item("client key", tb.Name, Refused, "%s is %s's key too", fp, other)
+		case fp == attestationFP:
+			item("client key", tb.Name, Refused, "%s is the attestation key too", fp)
+		case owner != "" && slices.ContainsFunc(clients, func(x store.ClientKey) bool { return x.ID == owner && !x.Retired() }):
+			item("client key", tb.Name, Same, "%s", fp)
+		case owner != "":
+			item("client key", tb.Name, Refused, "%s is another key's, or a retired client key", fp)
+		default:
+			item("client key", tb.Name, Create, "%s", fp)
 		}
 	}
 	// the issuer, its console client, grants
@@ -849,6 +881,12 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 			return res, err
 		}
 		made("attestation key", tb.Name)
+	}
+	if b.ClientKey != "" && p.action("client key", tb.Name) == Create {
+		if _, err := d.Keys.AddClient(ctx, a, tb.Name, b.ClientKey); err != nil {
+			return res, err
+		}
+		made("client key", tb.Name)
 	}
 	if ib := b.Issuer; ib != nil {
 		if p.action("issuer", ib.Name) == Create {

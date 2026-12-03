@@ -160,6 +160,9 @@ var catalogue = map[Kind][]string{
 	"feed.remove":              {"name", "documents", "export"},
 	"feed.change":              {"name", "change"},
 	"feed.run":                 {"feed", "counts", "refused", "error", "bundle", "dry_run"},
+	// client keys (spec 0049): never the signer reference
+	"client_key.add":    {"key", "fingerprint", "scheme", "protection"},
+	"client_key.retire": {"key", "fingerprint"},
 	// identity
 	"issuer.add":              {"name", "url", "algorithms"},
 	"issuer.remove":           {"name", "url"},
@@ -352,7 +355,7 @@ func SubjectForm(k Kind) string {
 		"channel": "channel:<channel>", "key": "channel:<channel>/key:<id>", "issuer": "issuer:<name>", "grant": "grant:<id>",
 		"publisher": "publisher:<name>", "release": release, "usage": "channel:<channel>", "block": "block:<body hash>", "upstream": "upstream:<name>",
 		"shadow": "shadow:<name>", "extension_group": "extension-group:<name>", "attachment": "ext:<name>/attachment:<id>",
-		"attestation_key": "attestation-key:<id>", "feed": "feed:<name>", "license": "license:<name>", "catalogue": "ext:<name>",
+		"attestation_key": "attestation-key:<id>", "client_key": "client-key:<id>", "feed": "feed:<name>", "license": "license:<name>", "catalogue": "ext:<name>",
 		"follow": "channel:<channel>"}[prefix]
 }
 

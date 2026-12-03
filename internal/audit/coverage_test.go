@@ -101,6 +101,8 @@ var writes = map[string]map[string][]audit.Kind{
 		"List": nil, "Events": nil, "PublicWellKnown": nil, "WellKnownOf": nil, "WellKnown": nil, "OpenSigner": nil,
 		"AddAttestation": {"attestation_key.add"}, "ActivateAttestation": {"attestation_key.activate"},
 		"RetireAttestation": {"attestation_key.retire"}, "ListAttestation": nil, "PublicAttestation": nil, "OpenAttestationSigner": nil,
+		// spec 0049: a tenant's client keys
+		"AddClient": {"client_key.add"}, "RetireClient": {"client_key.retire"}, "ListClient": nil, "OpenClientSigner": nil,
 	},
 	"release.Service": {
 		// spec 0035 phase 2: a public release, or a rule, of an entry holding a licence warns
@@ -814,6 +816,23 @@ func TestCoverage(t *testing.T) {
 		_, err := en.ks.RetireAttestation(rctx, admin, "acme", attKeys[0], 0, false)
 		return err
 	}), "attestation_key.retire")
+	// client keys (spec 0049)
+	if err := signer.GenerateKeyFile(filepath.Join(dir, "client.pem")); err != nil {
+		t.Fatal(err)
+	}
+	var clientKey string
+	en.expect("keys.Service.AddClient", do(func() error {
+		k, err := en.ks.AddClient(rctx, admin, "acme", "file:client.pem")
+		clientKey = k.ID
+		return err
+	}), "client_key.add")
+	if ev := en.newest(1)[0]; strings.Contains(ev.Data, "client.pem") || !strings.Contains(ev.Data, `"scheme":"file"`) {
+		t.Errorf("a client key's event names the scheme, never the reference: %s", ev.Data)
+	}
+	en.expect("keys.Service.RetireClient", do(func() error {
+		_, err := en.ks.RetireClient(rctx, admin, "acme", clientKey, 0)
+		return err
+	}), "client_key.retire")
 	att.Keys, att.PublicURL = en.ks, "https://kista.example"
 	feedable := true
 	en.expect("attachment.Service.SetFlags", do(func() error {

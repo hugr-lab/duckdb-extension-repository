@@ -25,6 +25,7 @@ type Bootstrap struct {
 	Tenant         BootstrapTenant    `yaml:"tenant" json:"tenant,omitempty"`
 	Channels       []BootstrapChannel `yaml:"channels" json:"channels,omitempty"`
 	AttestationKey string             `yaml:"attestation_key" json:"attestation_key,omitempty"` // a signer reference, added active
+	ClientKey      string             `yaml:"client_key" json:"client_key,omitempty"`           // a signer reference, the tenant's client key (spec 0049)
 	Issuer         *BootstrapIssuer   `yaml:"issuer" json:"issuer,omitempty"`
 	Grants         []BootstrapGrant   `yaml:"grants" json:"grants,omitempty"`
 	// Upstreams are the channels' upstreams (upstream add, spec 0024); omitempty keeps the digest of
@@ -249,7 +250,7 @@ var (
 func validateBootstrap(bad func(string, ...any), c Config) {
 	b := c.Bootstrap
 	if !b.Set() {
-		if len(b.Channels) > 0 || b.Issuer != nil || len(b.Grants) > 0 || b.AttestationKey != "" || len(b.Upstreams) > 0 {
+		if len(b.Channels) > 0 || b.Issuer != nil || len(b.Grants) > 0 || b.AttestationKey != "" || b.ClientKey != "" || len(b.Upstreams) > 0 {
 			bad("bootstrap needs a tenant")
 		}
 		return
@@ -340,6 +341,12 @@ func validateBootstrap(bad func(string, ...any), c Config) {
 			bad("bootstrap.attestation_key must be a signer reference (scheme:…)")
 		}
 		once("signer reference", b.AttestationKey)
+	}
+	if b.ClientKey != "" {
+		if !signerRef.MatchString(b.ClientKey) {
+			bad("bootstrap.client_key must be a signer reference (scheme:…)")
+		}
+		once("signer reference", b.ClientKey)
 	}
 	if is := b.Issuer; is != nil {
 		if err := store.ValidIssuerName(is.Name); err != nil {
