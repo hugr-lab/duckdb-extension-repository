@@ -1,6 +1,6 @@
 # Spec 0049: A tenant's credentials: a private upstream connected without the server's file
 
-- **Status**: draft (2026-12-03; the owner's decisions of 2026-12-03; three reviews applied)
+- **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews applied)
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 
