@@ -34,6 +34,7 @@ type Ceilings struct {
 	UpstreamCells         int // one upstream's matrix
 	TenantCells           int // every upstream of a tenant
 	DiscoveredNames       int // a mirror's "*" (spec 0039)
+	Credentials           int // a tenant's credentials (spec 0049)
 	MaxHold               time.Duration
 	PublisherKeyLifetime  time.Duration
 	IssuerTokenLifetime   time.Duration // the most an issuer's max_token_lifetime may be
@@ -47,7 +48,7 @@ func DefaultCeilings() Ceilings {
 		SigningKeys: 16, Issuers: 16, Grants: 1000, PackageGroups: 100, GroupMembers: 1000,
 		TenantGroupMembers: 10000, Feeds: 50, FeedKeys: 10, FeedKept: 100000, Blocks: 10000,
 		Attachments: 100000, AttachmentHeads: 20, UpstreamEntries: 1000, EntryVersions: 100,
-		UpstreamKeys: 10, UpstreamCells: 20000, TenantCells: 100000, DiscoveredNames: 1000,
+		UpstreamKeys: 10, UpstreamCells: 20000, TenantCells: 100000, DiscoveredNames: 1000, Credentials: 20,
 		MaxHold: 90 * 24 * time.Hour, PublisherKeyLifetime: 366 * 24 * time.Hour, IssuerTokenLifetime: 7 * 24 * time.Hour,
 		RetentionGrace: 90 * 24 * time.Hour,
 	}
@@ -93,7 +94,7 @@ func (c *Ceilings) counts() []struct {
 		{"attachment_heads", &c.AttachmentHeads}, {"upstream_entries", &c.UpstreamEntries},
 		{"entry_versions", &c.EntryVersions}, {"upstream_keys", &c.UpstreamKeys},
 		{"upstream_cells", &c.UpstreamCells}, {"tenant_cells", &c.TenantCells},
-		{"discovered_names", &c.DiscoveredNames},
+		{"discovered_names", &c.DiscoveredNames}, {"credentials", &c.Credentials},
 	}
 }
 
@@ -112,6 +113,7 @@ func SetCeilings(c Ceilings) {
 	MaxTenantAttachments, MaxAttachmentHeads = c.Attachments, c.AttachmentHeads
 	MaxUpstreamEntries, MaxEntryVersions, MaxUpstreamKeys = c.UpstreamEntries, c.EntryVersions, c.UpstreamKeys
 	MaxUpstreamCells, MaxTenantCells, MaxDiscoveredNames = c.UpstreamCells, c.TenantCells, c.DiscoveredNames
+	MaxCredentials = c.Credentials
 	MaxHold, MaxKeyLifetime, MaxIssuerTokenLifetime, MaxRetentionGrace = c.MaxHold, c.PublisherKeyLifetime, c.IssuerTokenLifetime, c.RetentionGrace
 }
 
@@ -125,7 +127,7 @@ func CurrentCeilings() Ceilings {
 		FeedKeys: MaxFeedKeys, FeedKept: MaxFeedKept, Blocks: MaxBlocks, Attachments: MaxTenantAttachments,
 		AttachmentHeads: MaxAttachmentHeads, UpstreamEntries: MaxUpstreamEntries,
 		EntryVersions: MaxEntryVersions, UpstreamKeys: MaxUpstreamKeys, UpstreamCells: MaxUpstreamCells,
-		TenantCells: MaxTenantCells, DiscoveredNames: MaxDiscoveredNames, MaxHold: MaxHold,
+		TenantCells: MaxTenantCells, DiscoveredNames: MaxDiscoveredNames, Credentials: MaxCredentials, MaxHold: MaxHold,
 		PublisherKeyLifetime: MaxKeyLifetime, IssuerTokenLifetime: MaxIssuerTokenLifetime, RetentionGrace: MaxRetentionGrace,
 	}
 }

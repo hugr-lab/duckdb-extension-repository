@@ -275,7 +275,8 @@ var reapSteps = []reapStep{
 	{"statements", ofTenant, false}, {"statement_counters", ofTenant, false},
 	{"attachments", ofTenant, false},
 	{"attestation_keys", ofTenant, false},
-	{"client_keys", ofTenant, false}, // spec 0049; its fingerprints stay in key_fingerprints
+	// spec 0049: a credential names a client key; the keys' fingerprints stay in key_fingerprints
+	{"tenant_credentials", ofTenant, false}, {"client_keys", ofTenant, false},
 	{"package_group_grants", ofTenant, false}, {"package_group_members", ofTenant, false}, {"package_groups", ofTenant, false},
 	{"grants", ofTenant, false}, {"issuer_console_clients", "issuer_id IN (SELECT id FROM issuers WHERE tenant_id = ?)", false},
 	{"issuers", ofTenant, false},

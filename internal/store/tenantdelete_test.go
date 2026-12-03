@@ -31,6 +31,9 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 	inTx(t, s, func(tx *store.Tx) error { return tx.InsertAttestationKey(ctx, &att, "os:1:t") })
 	client := store.ClientKey{TenantID: tn.ID, Fingerprint: fp("k"), SignerRef: "file:client", PublicKey: []byte{1}} // spec 0049
 	inTx(t, s, func(tx *store.Tx) error { return tx.InsertClientKey(ctx, &client, "os:1:t") })
+	cred := store.TenantCredential{TenantID: tn.ID, Name: "c" + n, TokenURL: "https://idp.example/token", ClientID: "client",
+		Prefix: "https://source.example", KeyID: client.ID}
+	inTx(t, s, func(tx *store.Tx) error { return tx.InsertTenantCredential(ctx, &cred, "os:1:t") })
 	now := store.TimeArg(s, time.Date(2026, 10, 12, 10, 0, 0, 0, time.UTC))
 	id := func(k string) string { return n + "0000000-0000-0000-0000-00000000000" + k }
 	hash := strings.Repeat(n, 64)
