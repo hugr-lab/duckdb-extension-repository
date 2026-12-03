@@ -337,17 +337,25 @@ describe('the pages', () => {
     expect(await screen.findByText(/^The licence keys could not be read/)).toBeTruthy()
   })
 
-  it("shows an entry's links and licence text, and reads the metadata's bounds from the API when Edit opens (spec 0050)", async () => {
+  it("shows an entry's links and licence text; Edit starts from the metadata and the bounds the API answers then (spec 0050)", async () => {
     const r = reads()
+    // the page's copy: read when the page opened
     r.entries = [entry('tenant', 'maps', { docs: 'https://docs.example/maps', repository: 'https://github.com/acme/maps', license: 'Apache-2.0' })]
     api(r)
     const inner = globalThis.fetch
     let metaReads = 0
+    const puts: unknown[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       if (!new URL(input).pathname.endsWith('/catalogue/tenant/extensions/maps/meta')) return inner(input, init)
+      if (init?.method === 'PUT') {
+        puts.push(JSON.parse(init.body as string))
+        // the first write meets an icon someone replaced meanwhile; the second goes through
+        return puts.length === 1 ? json({ type: 'urn:kista:problem:conflict', status: 409, detail: 'the icon changed; read the metadata again' }, 409) : json({})
+      }
       metaReads++
-      // a server whose settings are not the defaults
-      return json({ source: 'tenant', name: 'maps', summary: null, icon: null,
+      // someone else set the homepage since the page was read; the server's settings are not the defaults
+      return json({ source: 'tenant', name: 'maps', summary: null, icon: { sha256: (metaReads === 1 ? 'aa' : 'bb').repeat(32), width: 64, height: 64 },
+        docs: 'https://docs.example/maps', homepage: 'https://maps.example', repository: 'https://github.com/acme/maps', license: 'Apache-2.0',
         limits: { summary_max: 300, license_max: 50, url_max: 200, icon_max_size: 1 << 20, icon_min_side: 32, icon_max_side: 1024 } })
     }))
     const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
@@ -359,24 +367,37 @@ describe('the pages', () => {
           </HomeProvider>
         </TenantContext.Provider>
       </MemoryRouter>)
-    const docs = await screen.findByRole('link', { name: 'Docs' })
-    expect([docs.getAttribute('href'), docs.getAttribute('rel'), docs.getAttribute('target')]).toEqual(['https://docs.example/maps', 'noopener noreferrer', '_blank'])
+    const docs = await screen.findByRole('link', { name: 'Docs of maps from tenant (opens in a new tab)' })
+    expect([docs.textContent, docs.getAttribute('href'), docs.getAttribute('rel'), docs.getAttribute('target')])
+      .toEqual(['Docs', 'https://docs.example/maps', 'noopener noreferrer', '_blank'])
     expect(screen.getByText('docs.example')).toBeTruthy() // the host, beside the link
-    expect(screen.getByRole('link', { name: 'Repository' }).getAttribute('href')).toBe('https://github.com/acme/maps')
-    expect(screen.queryByRole('link', { name: 'Homepage' })).toBeNull()
+    expect(screen.getByRole('link', { name: /^Repository of maps/ }).getAttribute('href')).toBe('https://github.com/acme/maps')
+    expect(screen.queryByRole('link', { name: /^Homepage/ })).toBeNull()
     expect(screen.getByText('Apache-2.0')).toBeTruthy()
-    expect(metaReads).toBe(0) // the bounds are read when they are needed
+    expect(metaReads).toBe(0) // the metadata is read when the dialog opens
     fireEvent.click(screen.getByRole('button', { name: 'Edit…' }))
     expect(await screen.findByText(/32 to 1024 pixels a side, at most 1 MiB/)).toBeTruthy()
     expect(metaReads).toBe(1)
-    expect((screen.getByLabelText('Docs') as HTMLInputElement).value).toBe('https://docs.example/maps')
-    expect((screen.getByLabelText('Licence') as HTMLInputElement).value).toBe('Apache-2.0')
-    // 200 characters pass under this server's 300
-    fireEvent.change(screen.getByLabelText('Summary'), { target: { value: 'x'.repeat(200) } })
+    // the dialog holds what the API answered now: the other writer's homepage, which the page does not show
+    expect((screen.getByLabelText('Homepage') as HTMLInputElement).value).toBe('https://maps.example')
+    expect((screen.getByLabelText('Licence text') as HTMLInputElement).value).toBe('Apache-2.0')
     const dialog = within(screen.getByLabelText('Summary').closest('dialog')!)
-    expect((dialog.getByText('Save') as HTMLButtonElement).disabled).toBe(false)
+    // 200 characters pass under this server's 300
     fireEvent.change(screen.getByLabelText('Summary'), { target: { value: 'x'.repeat(301) } })
     expect(screen.getByText('At most 300 characters.')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Summary'), { target: { value: 'x'.repeat(200) } })
+    expect((dialog.getByText('Save') as HTMLButtonElement).disabled).toBe(false)
+    // a 409: the dialog stays with what was typed, the metadata is read again, and the same Save goes through
+    fireEvent.click(dialog.getByText('Save'))
+    expect((await dialog.findByRole('alert', { hidden: true })).textContent).toContain('changed meanwhile')
+    await waitFor(() => expect(metaReads).toBe(2))
+    expect((screen.getByLabelText('Summary') as HTMLInputElement).value).toBe('x'.repeat(200))
+    expect(puts[0]).toMatchObject({ homepage: 'https://maps.example', icon: { sha256: 'aa'.repeat(32) } })
+    await waitFor(() => expect((dialog.getByText('Save') as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(dialog.getByText('Save'))
+    await waitFor(() => expect(puts.length).toBe(2))
+    expect(puts[1]).toEqual({ summary: 'x'.repeat(200), icon: { sha256: 'bb'.repeat(32) }, docs: 'https://docs.example/maps', homepage: 'https://maps.example',
+      repository: 'https://github.com/acme/maps', license: 'Apache-2.0' })
   })
 
   it("dismisses a follow's skip with its reason", async () => {
