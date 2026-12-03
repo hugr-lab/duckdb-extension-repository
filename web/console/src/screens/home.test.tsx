@@ -337,6 +337,48 @@ describe('the pages', () => {
     expect(await screen.findByText(/^The licence keys could not be read/)).toBeTruthy()
   })
 
+  it("shows an entry's links and licence text, and reads the metadata's bounds from the API when Edit opens (spec 0050)", async () => {
+    const r = reads()
+    r.entries = [entry('tenant', 'maps', { docs: 'https://docs.example/maps', repository: 'https://github.com/acme/maps', license: 'Apache-2.0' })]
+    api(r)
+    const inner = globalThis.fetch
+    let metaReads = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      if (!new URL(input).pathname.endsWith('/catalogue/tenant/extensions/maps/meta')) return inner(input, init)
+      metaReads++
+      // a server whose settings are not the defaults
+      return json({ source: 'tenant', name: 'maps', summary: null, icon: null,
+        limits: { summary_max: 300, license_max: 50, url_max: 200, icon_max_size: 1 << 20, icon_min_side: 32, icon_max_side: 1024 } })
+    }))
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+    render(
+      <MemoryRouter initialEntries={['/t/acme/catalogue/maps']}>
+        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(false, [{ principal: 'p', verbs: ['admin'] }]), api: '/tenants/acme', base: '/t/acme' }}>
+          <HomeProvider>
+            <Routes><Route path="/t/acme/catalogue/:name" element={<CatalogueNamePage />} /></Routes>
+          </HomeProvider>
+        </TenantContext.Provider>
+      </MemoryRouter>)
+    const docs = await screen.findByRole('link', { name: 'Docs' })
+    expect([docs.getAttribute('href'), docs.getAttribute('rel'), docs.getAttribute('target')]).toEqual(['https://docs.example/maps', 'noopener noreferrer', '_blank'])
+    expect(screen.getByText('docs.example')).toBeTruthy() // the host, beside the link
+    expect(screen.getByRole('link', { name: 'Repository' }).getAttribute('href')).toBe('https://github.com/acme/maps')
+    expect(screen.queryByRole('link', { name: 'Homepage' })).toBeNull()
+    expect(screen.getByText('Apache-2.0')).toBeTruthy()
+    expect(metaReads).toBe(0) // the bounds are read when they are needed
+    fireEvent.click(screen.getByRole('button', { name: 'Edit…' }))
+    expect(await screen.findByText(/32 to 1024 pixels a side, at most 1 MiB/)).toBeTruthy()
+    expect(metaReads).toBe(1)
+    expect((screen.getByLabelText('Docs') as HTMLInputElement).value).toBe('https://docs.example/maps')
+    expect((screen.getByLabelText('Licence') as HTMLInputElement).value).toBe('Apache-2.0')
+    // 200 characters pass under this server's 300
+    fireEvent.change(screen.getByLabelText('Summary'), { target: { value: 'x'.repeat(200) } })
+    const dialog = within(screen.getByLabelText('Summary').closest('dialog')!)
+    expect((dialog.getByText('Save') as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.change(screen.getByLabelText('Summary'), { target: { value: 'x'.repeat(301) } })
+    expect(screen.getByText('At most 300 characters.')).toBeTruthy()
+  })
+
   it("dismisses a follow's skip with its reason", async () => {
     const calls = api(reads())
     home(<Decisions />)

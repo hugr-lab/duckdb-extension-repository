@@ -6,6 +6,7 @@ import { useLoad, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
 import { ApiError, seg, sourceSeg } from '../lib/http'
 import { type Cell, type HomeReads, cellOf, groups } from '../lib/queue'
+import { sizeText } from '../lib/size'
 import { bytesOf } from '../lib/upload'
 import { AddBuildButton } from './AddBuild'
 import { PromoteButton } from './Promote'
@@ -34,6 +35,34 @@ export interface CatalogueEntry {
   /** the entry's metadata (spec 0036): a line of plain text, and an icon by its hash */
   summary?: string
   icon?: EntryIconRef
+  /** its links (absolute https URLs) and its licence text (spec 0050) */
+  docs?: string
+  homepage?: string
+  repository?: string
+  license?: string
+}
+
+/** The bounds a metadata write is checked against, as the API answers them with an entry's
+ * metadata (spec 0050: the server's metadata settings; the console holds none). */
+export interface MetaLimits {
+  summary_max: number // code points
+  license_max: number // code points
+  url_max: number // bytes
+  icon_max_size: number // bytes
+  icon_min_side: number // pixels
+  icon_max_side: number
+}
+
+/** The links of an entry's metadata, with the words the console shows them under. */
+export const metaLinks = [['docs', 'Docs'], ['homepage', 'Homepage'], ['repository', 'Repository']] as const
+
+/** An entry's text metadata as the Edit dialog holds it: '' for none. */
+export interface MetaText {
+  summary: string
+  docs: string
+  homepage: string
+  repository: string
+  license: string
 }
 
 /** An entry's icon as the API answers it (spec 0036). */
@@ -63,14 +92,31 @@ export function base64Of(bytes: Uint8Array): string {
 /** What an Edit sends for the icon: a new file's bytes, the stored one kept, or none. */
 export type IconChoice = { file: Uint8Array } | { keep: string } | null
 
-/** The body of a metadata write (PUT …/meta): the whole metadata, so the icon not changed is sent
- * back by its hash and a summary-only edit uploads nothing. */
-export function metaBody(summary: string, icon: IconChoice) {
-  const s = summary.trim()
+/** The body of a metadata write (PUT …/meta): the whole metadata, since the route replaces it. So
+ * every text member is sent (null for none), and the icon not changed is sent back by its hash: a
+ * summary-only edit uploads nothing and clears nothing. */
+export function metaBody(text: MetaText, icon: IconChoice) {
+  const t = (v: string) => (v.trim() === '' ? null : v.trim())
   let i: unknown = null
   if (icon && 'file' in icon) i = { content_type: iconTypes[0], data: base64Of(icon.file) }
   else if (icon) i = { sha256: icon.keep }
-  return { summary: s === '' ? null : s, icon: i }
+  return { summary: t(text.summary), icon: i, docs: t(text.docs), homepage: t(text.homepage), repository: t(text.repository), license: t(text.license) }
+}
+
+/** A link of an entry's metadata as the console shows it: the address a click opens and its host
+ * in ASCII form (an internationalised name as its xn-- labels), both from one parse, so the host
+ * shown is the host opened. Null for anything that is not an absolute https URL without
+ * credentials: the server refuses those, and the console never renders one as a link. */
+export function linkOf(value: string | undefined): { href: string; host: string } | null {
+  if (!value) return null
+  let u: URL
+  try {
+    u = new URL(value)
+  } catch {
+    return null
+  }
+  if (u.protocol !== 'https:' || u.username !== '' || u.password !== '' || u.hostname === '') return null
+  return { href: u.href, host: u.hostname }
 }
 
 /** Whether the console offers to edit an entry's metadata: the tenant's administrators, on the
@@ -82,6 +128,16 @@ export function mayEditMeta(e: Pick<CatalogueEntry, 'distributor' | 'source'> | 
 
 /** An entry's summary as the server counts it: code points. */
 export const codePoints = (s: string) => [...s.trim().normalize('NFC')].length
+
+/** Why the Edit dialog does not send a link, or '' when it may: the server's rule, checked here
+ * only to say so before the request (the API decides anyway). */
+export function linkProblem(value: string, limits: MetaLimits): string {
+  const v = value.trim()
+  if (v === '') return ''
+  if (new TextEncoder().encode(v).length > limits.url_max) return `At most ${limits.url_max} bytes.`
+  if (!v.startsWith('https://') || /[^\x21-\x7e]/.test(v) || !linkOf(v)) return 'An absolute https:// URL without credentials, in ASCII.'
+  return ''
+}
 
 export interface CatalogueBuild {
   id: string
@@ -274,17 +330,41 @@ export function EntrySummary({ summary }: { summary?: string }) {
   return <bdi className="text-[13px] text-ink-muted">{summary}</bdi>
 }
 
-/** Editing an entry's metadata (spec 0036): the summary, a PNG file for the icon, or clearing it.
- * The icon not changed is sent back by its hash, so a summary-only edit uploads nothing. */
+/** An entry's links and licence text (spec 0050), on its page: each link opens in a new tab with
+ * rel="noopener noreferrer" and shows its host in ASCII form; the licence is plain text. A value
+ * that is no https link is not rendered. */
+export function EntryLinks({ entry }: { entry: Pick<CatalogueEntry, 'docs' | 'homepage' | 'repository' | 'license'> }) {
+  const links = metaLinks.map(([key, label]) => ({ label, link: linkOf(entry[key]) })).filter((l) => l.link !== null)
+  if (links.length === 0 && !entry.license) return null
+  return (
+    <p className="m-0 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
+      {links.map(({ label, link }) => (
+        <span key={label}>
+          <a href={link!.href} target="_blank" rel="noopener noreferrer">{label}</a> <span className="font-mono text-ink-muted">{link!.host}</span>
+        </span>
+      ))}
+      {entry.license && <span className="text-ink-muted">Licence: <bdi className="text-ink">{entry.license}</bdi></span>}
+    </p>
+  )
+}
+
+/** Editing an entry's metadata (spec 0036; spec 0050: its links and licence text): the summary, the
+ * links, the licence text, a PNG file for the icon, or clearing it. The write replaces the whole
+ * metadata, so every member is sent, the icon not changed by its hash. The bounds are the API's
+ * (limits, read with the entry's metadata when the dialog opens): until they are read nothing is
+ * saved. */
 export function MetaDialog(props: {
   open: boolean
   name: string
-  summary?: string
-  icon?: EntryIconRef
+  entry: Pick<CatalogueEntry, 'summary' | 'icon' | 'docs' | 'homepage' | 'repository' | 'license'>
+  limits?: MetaLimits
+  /** the read of the limits failed */
+  error?: unknown
   onSave: (body: ReturnType<typeof metaBody>) => void
   onClose: () => void
 }) {
-  const [summary, setSummary] = useState('')
+  const { entry, limits } = props
+  const [text, setText] = useState<MetaText>({ summary: '', docs: '', homepage: '', repository: '', license: '' })
   const [file, setFile] = useState<File | null>(null)
   const [clear, setClear] = useState(false)
   const [failure, setFailure] = useState('')
@@ -293,33 +373,50 @@ export function MetaDialog(props: {
     // each opening starts from the entry's metadata
     setOpened(props.open)
     if (props.open) {
-      setSummary(props.summary ?? '')
+      setText({ summary: entry.summary ?? '', docs: entry.docs ?? '', homepage: entry.homepage ?? '', repository: entry.repository ?? '',
+        license: entry.license ?? '' })
       setFile(null)
       setClear(false)
       setFailure('')
     }
   }
-  const long = codePoints(summary) > 160
+  const set = (key: keyof MetaText) => (e: { target: { value: string } }) => setText((t) => ({ ...t, [key]: e.target.value }))
+  const long = !!limits && codePoints(text.summary) > limits.summary_max
+  const longLicence = !!limits && codePoints(text.license) > limits.license_max
+  const problems = Object.fromEntries(metaLinks.map(([key]) => [key, limits ? linkProblem(text[key], limits) : ''])) as Record<string, string>
+  const invalid = !limits || long || longLicence || metaLinks.some(([key]) => problems[key] !== '')
   const save = async () => {
+    if (!limits) return
     let icon: IconChoice = null
     if (file) {
-      if (file.size > 256 << 10) {
-        setFailure('The icon is at most 256 KiB.')
+      if (file.size > limits.icon_max_size) {
+        setFailure(`The icon is at most ${sizeText(limits.icon_max_size)}.`)
         return
       }
       icon = { file: new Uint8Array(await bytesOf(file)) }
-    } else if (!clear && props.icon) icon = { keep: props.icon.sha256 }
-    props.onSave(metaBody(summary, icon))
+    } else if (!clear && entry.icon) icon = { keep: entry.icon.sha256 }
+    props.onSave(metaBody(text, icon))
   }
   return (
-    <Confirm open={props.open} title={`Edit ${props.name}`} confirm="Save" disabled={long} onConfirm={() => void save()} onClose={props.onClose}>
-      <Field label="Summary" hint={long ? 'At most 160 characters.' : 'One line of plain text; empty for none.'}>
-        <input className="field" value={summary} onChange={(e) => setSummary(e.target.value)} data-autofocus />
+    <Confirm open={props.open} title={`Edit ${props.name}`} confirm="Save" disabled={invalid} onConfirm={() => void save()} onClose={props.onClose}>
+      {props.error != null && <ErrorBox error={props.error} />}
+      <Field label="Summary" hint={limits && long ? `At most ${limits.summary_max} characters.` : 'One line of plain text; empty for none.'}>
+        <input className="field" value={text.summary} onChange={set('summary')} data-autofocus />
       </Field>
-      <Field label="Icon" hint="A square PNG, 64 to 512 pixels a side, at most 256 KiB, without text or colour-profile chunks.">
+      {metaLinks.map(([key, label]) => (
+        <Field key={key} label={label} hint={problems[key] || undefined}>
+          <input className="field" type="url" inputMode="url" placeholder="https://" value={text[key]} onChange={set(key)} />
+        </Field>
+      ))}
+      <Field label="Licence" hint={limits && longLicence ? `At most ${limits.license_max} characters.` : 'Plain text, as Apache-2.0; empty for none.'}>
+        <input className="field" value={text.license} onChange={set('license')} />
+      </Field>
+      <Field label="Icon" hint={limits
+        ? `A square PNG, ${limits.icon_min_side} to ${limits.icon_max_side} pixels a side, at most ${sizeText(limits.icon_max_size)}, without text or colour-profile chunks.`
+        : 'A square PNG, without text or colour-profile chunks.'}>
         <input className="field" type="file" accept="image/png" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setFailure('') }} />
       </Field>
-      {props.icon && (
+      {entry.icon && (
         <label className="flex items-center gap-2 text-[13px]">
           <input type="checkbox" checked={clear && !file} disabled={!!file} onChange={(e) => setClear(e.target.checked)} /> remove the icon
         </label>
@@ -722,6 +819,9 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
   const [reason, setReason] = useState('')
   const [purging, setPurging] = useState<{ b: CatalogueBuild; version: string } | null>(null)
   const [editing, setEditing] = useState(false)
+  // spec 0050: the bounds of a metadata write are the API's, read with the entry's metadata when
+  // the Edit dialog opens
+  const limits = useLoad(() => (editing ? client.get<{ limits: MetaLimits }>(`${path}/meta`) : Promise.resolve(null)), [path, editing])
   const done = (ok: boolean) => ok && reload()
   const actions = (v: string) => (many ? `${source} ${v} actions` : `${v} actions`)
   return (
@@ -732,6 +832,7 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
         <span className="flex items-center gap-2 text-ink-muted">Taken by <Rules rules={e.rules} /></span>
         {mayEditMeta(e, perms.tenantAdmin) && <span className="ml-auto"><Button disabled={busy} onClick={() => setEditing(true)}>Edit…</Button></span>}
       </div>
+      <EntryLinks entry={e} />
       {perms.tenantAdmin && <SourceLicence source={source} name={name} />}
       {failure != null && <ErrorBox error={failure} />}
       {versions.error instanceof ApiError && versions.error.status === 404 ? <Empty>No build of it from this source in the catalogue.</Empty>
@@ -790,7 +891,8 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
           <input className="field" value={reason} onChange={(ev) => setReason(ev.target.value)} data-autofocus />
         </Field>
       </Confirm>
-      <MetaDialog open={editing} name={name} summary={e.summary} icon={e.icon} onClose={() => setEditing(false)}
+      <MetaDialog open={editing} name={name} entry={e} limits={limits.data?.data.limits} error={editing ? limits.error : undefined}
+        onClose={() => setEditing(false)}
         onSave={(body) => {
           setEditing(false)
           act(() => client.put(`${path}/meta`, { body })).then(done)
