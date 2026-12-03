@@ -7,6 +7,7 @@ import { ApiError, fingerprintSeg, seg } from '../lib/http'
 import { entryNames } from '../lib/names'
 import { platforms } from './Channel'
 import { BundleUploads } from './BundleUploads'
+import { ClientKeys } from './ClientKeys'
 import { Feeds } from './Feeds'
 import { HoldForm } from './Holds'
 import { holdWords } from './Sources'
@@ -190,6 +191,7 @@ export function Upstreams() {
       )}
       <Pager page={list.page} size={list.size} count={list.items.length} hasNext={list.hasNext} onPrev={list.prev} onNext={list.next} onSize={list.setSize} />
       <Note>Each upstream feeds one channel. Two upstreams of a channel never supply the same name: one source decides its current release.</Note>
+      <ClientKeys />
       {perms.server && <BundleUploads />}
       <Shadows />
       <Feeds />
