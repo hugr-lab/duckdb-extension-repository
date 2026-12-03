@@ -28,10 +28,12 @@ func TestHTTPBootstrap(t *testing.T) {
 		createRepo("r", srv.URL(), k.pem),
 		"INSTALL httpfs FROM r",
 		"LOAD httpfs FROM r",
-		"SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'httpfs'",
+		// since v2.0.1 duckdb_extensions() has a row per install: httpfs, a name DuckDB knows, is
+		// there twice, as its own (not installed) and as the one from r
+		"SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'httpfs' AND installed",
 	)
 	mustOK(t, res)
-	if res[3].Rows[0][0] != "true" {
+	if len(res[3].Rows) != 1 || res[3].Rows[0][0] != "true" {
 		t.Fatalf("httpfs not loaded: %v", res[3].Rows)
 	}
 	log := srv.requests()
@@ -150,7 +152,8 @@ const bootstrapLen = 4
 // Case 14: with httpfs loaded, CREATE reads the keys from .well-known (a trailing / on the prefix is
 // trimmed), and a .well-known over 64 KiB is refused. The repository is plain http: .well-known is
 // read through httpfs's file system, which is not bumped to https (only extension downloads are), and
-// is read without ca_cert_file (case 18), so a private-CA https server cannot serve it.
+// is read without the session's ca_cert_file (case 18), so a private-CA https server cannot serve it
+// to this session.
 func TestHTTPSWellKnown(t *testing.T) {
 	b := needBuild(t)
 	k := newKey(t)
@@ -268,8 +271,9 @@ func TestHTTPSSecretScope(t *testing.T) {
 	}
 }
 
-// Case 18: a private CA. ca_cert_file applies to installs, but .well-known is read without the
-// statement's context.
+// Case 18: a private CA. A session's ca_cert_file applies to installs, but .well-known is read
+// through the database's file system, which sees GLOBAL settings only (TestByHost, "a prefix's
+// keys", has the GLOBAL one working).
 func TestHTTPSPrivateCA(t *testing.T) {
 	b := needBuild(t)
 	k := newKey(t)
@@ -288,7 +292,7 @@ func TestHTTPSPrivateCA(t *testing.T) {
 	res := newSession(t, b, nil).exec(stmts...)
 	n := bootstrapLen + 2
 	mustOK(t, res[:n])
-	// .well-known is read without ca_cert_file: the certificate is not trusted
+	// .well-known is read without the session's ca_cert_file: the certificate is not trusted
 	mustFail(t, res[n], "certificate")
 	mustOK(t, res[n+1:])
 

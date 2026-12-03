@@ -1,5 +1,5 @@
 # DuckDB commit kista is tested against (full hash; the tag is informational).
-DUCKDB_COMMIT=d54cbbe3df17e8e5ce68312f483b4155836112aa
-DUCKDB_TAG=v2.0.0
+DUCKDB_COMMIT=8d78114e90a53823803660bf821f6073ac87da8c
+DUCKDB_TAG=v2.0.1
 # duckdb-httpfs commit that DUCKDB_COMMIT's .github/config/extensions/httpfs.cmake fetches.
-HTTPFS_COMMIT=77392a72077a85897db2519fae11e2c0da972b8a
+HTTPFS_COMMIT=f71cfdb4bff85b9e15b1f3b842d9aa395aff0167
