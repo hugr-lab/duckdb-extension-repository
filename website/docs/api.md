@@ -398,9 +398,14 @@ channel. See [Using kista from DuckDB](duckdb.md).
 | `POST tenants/{t}/channels/{c}/keys` | server: a key by signer reference |
 | `GET …/keys/events`, `GET …/keys/{id}` | channel admin |
 | `POST …/keys/{id}/activate`, `/retire` (`?force=true` for server) | channel admin |
-| `GET tenants/{t}/client-keys[?cursor=&limit=]` | tenant admin, auditor: the tenant's [client keys](signing-keys.md#client-keys), oldest first, the retired ones too, `{"client_keys": [{"id", "fingerprint", "retired", "public_key", "credentials", "created_at", "retired_at", "etag"}]}`. `public_key` is one PKIX PEM block (`-----BEGIN PUBLIC KEY-----`) with nothing before or after it; `credentials` are the tenant's credentials that name the key (none today); a server administrator also sees each key's `signer_ref` and `protection` tier |
+| `GET tenants/{t}/client-keys[?cursor=&limit=]` | tenant admin, auditor: the tenant's [client keys](signing-keys.md#client-keys), oldest first, the retired ones too, `{"client_keys": [{"id", "fingerprint", "retired", "public_key", "credentials", "created_at", "retired_at", "etag"}]}`. `public_key` is one PKIX PEM block (`-----BEGIN PUBLIC KEY-----`) with nothing before or after it; `credentials` are the names of the tenant's [credentials](upstreams.md#a-tenants-credentials) that name the key; a server administrator also sees each key's `signer_ref` and `protection` tier |
 | `POST tenants/{t}/client-keys {"signer_ref": "…"}` | server: a client key by signer reference, `201` with the key and its `ETag`; a reference that is not allowed or whose key the source refuses is `400` (any failure of a `file:` key too); a key source that fails (unreachable, throttled, a timeout) is `503` with `Retry-After`, the reason in the server log only; a key that is or was registered anywhere is `409`, as is a tenant at `limits.ceilings.signing_keys` live client keys |
-| `POST tenants/{t}/client-keys/{id}/retire` (`If-Match`: the key's `etag`) | tenant admin: retires a live key, by id or fingerprint; `409` for a key retired already |
+| `POST tenants/{t}/client-keys/{id}/retire` (`If-Match`: the key's `etag`) | tenant admin: retires a live key, by id or fingerprint; `409` for a key retired already, and `409` naming them while a credential names the key |
+| `GET tenants/{t}/credentials[?cursor=&limit=]`; `GET tenants/{t}/credentials/{name}` | tenant admin, auditor: the tenant's [credentials](upstreams.md#a-tenants-credentials), by name, `{"credentials": [{"name", "token_url", "client_id", "scope", "audience", "prefix", "key_id", "fingerprint", "public_key", "used_by", "created_at", "created_by", "changed_at", "changed_by", "etag"}]}`. Nothing in one is a secret. `fingerprint` and `public_key` are its client key's (the PEM block the source registers); `used_by` are the upstreams that name it as `tenant:<name>` |
+| `POST tenants/{t}/credentials {"name", "token_url", "client_id", "scope"?, "audience"?, "prefix", "key_id"?}` | tenant admin: `201` with the credential, its `ETag` and `Location`; `400` for a member off its grammar, an unknown member, a tenant without a live client key, two live keys and no `key_id`, a `key_id` that is not a live key of this tenant, and at `limits.ceilings.credentials`; `400` `egress-host` for a `token_url` or `prefix` on a host off `egress.hosts`; `409` for a name taken |
+| `PUT tenants/{t}/credentials/{name}` (`If-Match`) | tenant admin: every member stated; the name (the path's) and the `prefix` do not change (`400`); a body that changes nothing writes nothing |
+| `DELETE tenants/{t}/credentials/{name}` (`If-Match`) | tenant admin: `204`; `409` naming them while an upstream names the credential |
+| `POST tenants/{t}/credentials/{name}/check` | tenant admin: one token request now, `200` with `{"outcome", "status"?, "error"?, "clock_skew_seconds"?, "key"?, "host"?}`, the outcome one of `ok`, `client`, `clock`, `denied`, `egress-host`, `unreachable`, `no-token`, `key` ([Check now](upstreams.md#a-tenants-credentials)); not an event |
 
 See [Tenants and channels](administration/tenants-and-channels.md) and
 [Key rotation](administration/key-rotation.md).
@@ -501,7 +506,7 @@ A `PUT` that changes the order writes `channel.order` (subject `tenant:<name>`, 
 | `GET, POST …/upstreams/{name}/platforms`; `DELETE …/platforms/{item}` | tenant admin |
 | `GET, POST …/upstreams/{name}/keys`; `DELETE …/keys/{item}` | tenant admin |
 | `GET tenants/{t}/shadows`; `DELETE tenants/{t}/shadows/{name}` | tenant admin |
-| `GET credentials` | server: the configured upstream credentials (names, tenants, prefixes, and the upstreams that forward usage with each) |
+| `GET credentials` | server: `credentials`, the configured upstream credentials (names, tenants, prefixes, and the upstreams that forward usage with each), and `tenant_credentials`, the tenants' own credentials that upstreams name: `{"tenant", "name", "prefix", "token_host", "upstreams": [{"name", "forwards_usage", "relays_licenses"}]}` |
 
 See [Upstreams](upstreams.md).
 

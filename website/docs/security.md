@@ -320,6 +320,41 @@ Key sources and object stores are configured by the server administrator and use
 clients, with the same rules: TLS 1.2 or later, no proxy from the environment, no redirects. See
 [Configuration](configuration.md).
 
+### A tenant's credentials {#a-tenants-credentials}
+
+A tenant's administrator may write a [credential](upstreams.md#a-tenants-credentials) for a private
+upstream: an address kista posts a token request to, and a prefix the token is sent under.
+
+- **No secret at rest.** No row, answer, event or log holds one. The credential names a client key
+  of its own tenant; the private key never leaves its key source. Pointing kista at a key stays a
+  server administrator's act: a tenant's administrator names no signer reference, so cannot make
+  kista sign with another tenant's key or probe a key source.
+- **One key, one tenant, one audience.** Two tenants never share a key, so a tenant that names
+  another's client id signs with its own key and is refused. The assertion's `aud` is the endpoint
+  it is posted to and nothing else, so an endpoint that receives one cannot use it at another. The
+  claims are built and signed inside the key service: no route has a client key sign bytes of the
+  caller's choosing.
+- **The request** is the one named above, bounded as an issuer's or an upstream's URL is: one form
+  `POST` to a path on a host the tenants' egress reaches, with three values the administrator chose
+  (`client_id`, `scope`, `audience`) and an assertion valid a minute for that endpoint only. The
+  URL takes no query and no fragment. Not the configured credentials' client: a tenant credential
+  has no `allow` of its own.
+- **The answer is untrusted**: its token's size and life are bounded by settings, its error code
+  by a grammar, and a failure's 30 seconds cannot be reset by rewriting the credential.
+- **Where the token goes**: only to an upstream of the same tenant whose prefix is under the
+  credential's one prefix, on a host egress allows, never on a redirect.
+- **Who decides.** A tenant's administrator alone starts a licence relay from, and usage forwarding
+  to, any host egress allows. The operator keeps the view of it (`GET /api/v1/credentials`) and the
+  [host list](#the-host-list).
+- **Public.** With `upstreams.tenant_credentials_public` off, content fetched with a tenant's
+  credential is not served to anonymous callers. That guards against an accident and is not a
+  boundary: an administrator who can fetch a private file can publish it as an own build. With it
+  on, the mirror re-publishes a source's private content when its administrator chooses so. A
+  hosted service leaves it off.
+- **Fail closed.** No credential of the name, a retired key, a key that changed in its source, a
+  wrong purpose, a refused host: no token, no fetch, nothing published. A failed read of the
+  database is reported as one, never as "not configured".
+
 ### The host list
 
 The address rules stop SSRF into private networks and cloud metadata, but not kista fetching from

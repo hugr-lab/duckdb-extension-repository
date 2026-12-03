@@ -965,11 +965,11 @@ registers the key's public key for a client; kista signs a short-lived assertion
 (OAuth 2.0 `private_key_jwt`, RS256) when it asks the source's token endpoint for a token. No
 secret is stored: the private key stays in its key source.
 
-:::note Delivered in steps
-The tenant credentials that sign with a client key are not in this build yet. Today a client key is
-registered, listed with its public key, and retired; nothing signs with it. A private upstream
-takes its token from a [configured credential](upstreams.md#private-upstreams).
-:::
+What signs with it is a [tenant's credential](upstreams.md#a-tenants-credentials): a row the
+tenant's administrator writes over the API, which names the key. One key may sign for several
+credentials: the assertion's `aud` is always the credential's own token endpoint, so an endpoint
+that receives one cannot use it at another. (The console's card for credentials is not in this
+build yet.)
 
 - **The key** is RSA-2048 in any key source, made the way a channel key is, for this role only:
   on Azure, AWS and Google Cloud it carries `kista-purpose=client-assertion`. Never reuse a channel
@@ -983,13 +983,19 @@ takes its token from a [configured credential](upstreams.md#private-upstreams).
   [Configuration](configuration.md#bootstrap)).
 - **Reading it.** The tenant's administrators and auditors list the keys
   (`GET /api/v1/tenants/{t}/client-keys`, `kista admin client-key list <tenant>`, the console).
-  Each key carries its id, its fingerprint, whether it is retired, and its public key as one PKIX
-  PEM block (`-----BEGIN PUBLIC KEY-----`), the form a source takes. The signer reference and the
+  Each key carries its id, its fingerprint, whether it is retired, the names of the credentials
+  that name it, and its public key as one PKIX PEM block (`-----BEGIN PUBLIC KEY-----`), the form
+  a source takes. The signer reference and the
   protection tier are shown to server administrators only.
 - **Live or retired.** A client key has no `trusted` and `active` states. The tenant's
   administrators retire one (`POST …/client-keys/{id}/retire` with `If-Match`,
   `kista admin client-key retire <tenant> <id|fingerprint>`); a retired key signs nothing, stays
-  listed, and is never registered again. Removing the key in its key source is the operator's.
+  listed, and is never registered again. A key that a credential names is not retired (`409`,
+  naming the credentials): move each to another key or remove it first. Removing the key in its key
+  source is the operator's.
+- **At every use** kista opens the key for its purpose and checks that the source's public key is
+  the registered one. A key that is retired, gone from its source or changed there signs nothing:
+  the credential's check answers `key`, and no token is asked for.
 - **How many.** A tenant holds at most `limits.ceilings.signing_keys` live client keys (16 by
   default), counted apart from its channels' keys and its attestation keys.
 

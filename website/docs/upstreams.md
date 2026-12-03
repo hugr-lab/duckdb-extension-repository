@@ -133,7 +133,7 @@ kista admin -config /etc/kista/kista.yaml upstream add acme hugr \
 | `-public` | `visibility` | releases it makes from now on are public; default `private` |
 | `-mode` | `mode` | `mirror` (default), `pull-through` or `bundle` (fixed) |
 | `-fetch` | `fetch` | a mirror's: `eager` (default) or `lazy` ([Lazy mirrors](#lazy-mirrors)); changed later with `upstream fetch` |
-| `-credential` | `credential` | `repository` only: a configured credential's name (see [Private upstreams](#private-upstreams)) |
+| `-credential` | `credential` | `repository` only: a configured credential's name, or `tenant:<name>` for one of the tenant's own (see [Private upstreams](#private-upstreams)) |
 | `-revocations` | `revocations` | apply the source's revocations: a `repository` mirror of a kista, or a `bundle` upstream ([Revocations from a kista](#revocations-from-a-kista)); default off |
 
 Over the API, the same record is `POST /api/v1/tenants/{t}/upstreams` with a JSON body:
@@ -266,7 +266,10 @@ upstreams:                   # file-only
   min_rate: 64KiB            # a download's least rate after 30s; at least 1KiB
   interval: 6h               # between a mirror's scheduled runs; 15m..168h
   negative_ttl: 1h           # pull-through and lazy asks: a refused, missing or limited cell is not fetched again within it; 1m..24h
-  credentials: []            # private upstreams, below
+  credentials: []            # the server's credentials for private upstreams, below
+  tenant_credentials_public: false   # what a tenant's own credential brought may be made public (an own kista: true)
+  tenant_token_max_size: 16KiB       # a tenant credential's token endpoint: a longer access_token is no token; 64B..1MiB
+  tenant_token_max_life: 1h          # and a token is cached no longer, whatever expires_in says; 1m..24h
 ```
 
 ## Statuses
@@ -1270,8 +1273,22 @@ licensing is on, and sends it this tenant's daily usage of the versions it suppl
 `<prefix>/-/usage`, unless the upstream's `usage` is `off`
 ([Licensing](licensing.md#forwarding-usage-upstream)).
 
-**Credentials are configuration, never data.** The operator names them in `upstreams.credentials`;
-a tenant administrator picks one by name. The database and the API hold the name only.
+A credential comes from one of two places, and an upstream's `credential` says which by its form:
+
+| The upstream's `credential` | Is |
+| --- | --- |
+| a bare name, `[a-z][a-z0-9-]{0,31}` | one of [the server's credentials](#the-servers-credentials), from the server's file |
+| exactly `tenant:` and a name of that grammar | one of [the tenant's own credentials](#a-tenants-credentials), a row its administrator writes |
+
+The two never collide: a configured name holds no colon. Anything else (another case, an empty or
+longer name, a second colon) is unknown.
+
+### The server's credentials {#the-servers-credentials}
+
+They are for what is the server's own: the platform's identity, files mounted into the pod, a
+credential shared by several tenants, a bootstrap's upstream. The operator names them in
+`upstreams.credentials`; a tenant administrator picks one by name. The database and the API hold the
+name only.
 
 ```yaml title="kista.yaml"
 upstreams:
@@ -1316,8 +1333,9 @@ kista admin -config /etc/kista/kista.yaml upstream add acme hugr -kind repositor
 - A token is cached until a minute before it expires (or half its life when that is shorter), and
   fetched again once on a `401`; a refused token younger than 30 seconds is kept, so an upstream
   refusing every token costs one token request in 30 seconds.
-- **Visibility**: a public upstream takes a credential only when the credential sets `allow_public`
-  (`400` otherwise). Releases a credentialed upstream brings are private unless the credential, as
+- **Visibility**: a public upstream takes a server credential only when the credential sets
+  `allow_public` (`400` otherwise; a tenant's credential follows
+  [one server setting](#a-tenants-credentials) instead). Releases a credentialed upstream brings are private unless the credential, as
   configured at the time, sets `allow_public`. Making such a release public, or promoting it as
   public, is refused unless the credential, as configured now, allows it.
 - **Failures**: the upstream's `401` or `403` is a `failed` cell with the detail
@@ -1327,7 +1345,129 @@ kista admin -config /etc/kista/kista.yaml upstream add acme hugr -kind repositor
 
 `GET /api/v1/credentials` lists, to server administrators, each credential's name, kind, tenants,
 prefixes and `allow_public`, never its settings. The same credentials serve feed subscriptions (see
-[Attachments](attachments.md)).
+[Attachments](attachments.md)); a feed takes no tenant credential.
+
+### A tenant's credentials {#a-tenants-credentials}
+
+A tenant's administrator connects a private upstream without the server's file and without a
+restart: a **credential** of the tenant, written over the API. It is an OAuth 2.0
+`client_credentials` login with one client authentication, `private_key_jwt`, and it holds **no
+secret**: it names one of the tenant's [client keys](signing-keys.md#client-keys), a key in one of
+the server's key sources, which signs the assertion. The source registers that key's public key for
+the client. (The console's card for credentials is not in this build yet: use the API.)
+
+```bash
+T=https://kista.example.com/api/v1/tenants/acme
+# the public key the source registers for the client
+curl -H "Authorization: Bearer $TOKEN" $T/client-keys | jq -r '.client_keys[0].public_key'
+curl -X POST -H "Authorization: Bearer $TOKEN" $T/credentials -d '{
+  "name": "enterest",
+  "token_url": "https://enterest.example/oauth2/token",
+  "client_id": "sa-0b6f...",
+  "prefix": "https://enterest.example/acme"
+}'
+curl -X POST -H "Authorization: Bearer $TOKEN" $T/credentials/enterest/check     # one token request, now
+kista admin -config /etc/kista/kista.yaml upstream add acme hugr -kind repository \
+  -prefix https://enterest.example/acme/prod -keys sha256:3f9a… \
+  -channel prod -platforms linux_amd64 -extensions tresor -credential tenant:enterest
+```
+
+| Member | Rule |
+| --- | --- |
+| `name` | `[a-z][a-z0-9-]{0,31}`, unique in the tenant; an upstream names it as `tenant:<name>` |
+| `token_url` | an `https` URL with a host: no user info, **no query, no fragment**, no `..`; at most 1,024 bytes. `http` to a loopback address only in the dev profile with `egress.allow_loopback_http` |
+| `client_id` | printable ASCII without a space, 1 to 255 bytes |
+| `scope` | optional: scope tokens (RFC 6749) separated by single spaces, at most 1,024 bytes |
+| `audience` | optional: printable ASCII without a space, at most 255 bytes |
+| `prefix` | the one `https` prefix its token is sent under: no user info, query, fragment or `..`, at most 1,024 bytes. Set at creation and never changed: another prefix is another credential |
+| `key_id` | one of this tenant's live client keys. Left out, the tenant's only live key; with two it must be named |
+
+There is no `kind`, no `client_auth`, no file, no `tenants`, no `allow_public` and no
+`assertion_audience`: an unknown member is refused. A tenant holds at most
+`limits.ceilings.credentials` credentials (20 by default).
+
+- **The assertion** is RS256, `iss` and `sub` the client id, a minute's life, a fresh `jti`, `kid`
+  the 64 hex digits of the key's fingerprint. **`aud` is always `token_url`**: one key signs for
+  several credentials, so an endpoint that receives an assertion cannot use it at another. A
+  provider that needs a `kid` of its own or another `aud` takes a server credential with `key_file`.
+- **Where the token goes**: only to an upstream of the same tenant whose prefix is under the
+  credential's `prefix`, never on a redirect. `tenant:<name>` carries no tenant: it is resolved
+  inside the upstream's own.
+- **Where the request goes**: the token endpoint is reached through the tenants' egress client, as
+  an upstream is: its [address rules](#egress), port 443 or a port of `egress.allow`, never the
+  deployment's own host, no redirect, and [`egress.hosts`](#the-host-list) when enforced. A
+  `token_url` or a `prefix` on a host off the list is `400` `egress-host` at the write; at a token
+  request the dial decides again. An identity provider on a private address needs `egress.allow` in
+  the server's file: a tenant credential has no `allow` of its own.
+- **The answer is untrusted.** A tenant's administrator picks the endpoint, on a server shared with
+  others. An `access_token` over `upstreams.tenant_token_max_size` (16 KiB) is no token; a token is
+  cached no longer than `upstreams.tenant_token_max_life` (1 h), whatever `expires_in` says.
+  Nothing of the answer is kept but the token, the status and an OAuth error code of lowercase
+  letters and underscores, at most 64 bytes.
+- **Tokens** are cached per replica, one source per credential: until a minute before the end, one
+  request at a time, a failure given back for 30 seconds. A changed credential asks for a new token
+  with its new members, but the 30 seconds of a failure hold through any change: a credential
+  rewritten in a loop costs one token request in that while.
+- **A change** (`PUT`, with `If-Match`) states every member. **A removal** is refused, `409` naming
+  them, while an upstream names the credential; a client key is not retired, `409` naming them,
+  while a credential names it. To rotate a key, see
+  [Key rotation](administration/key-rotation.md#client-keys).
+
+**Public or private.** One server setting decides whether what a tenant's credential brought may be
+public: `upstreams.tenant_credentials_public`, in the server's file, `false` by default. No route
+changes it and a credential has no member for it.
+
+| `tenant_credentials_public` | A public upstream with `tenant:<name>` | A run | A release it brought |
+| --- | --- | --- | --- |
+| `false` | refused (`400`) | stores private, whatever the upstream's visibility says | cannot be made public |
+| `true` | allowed | follows the upstream's visibility | may be made public by an administrator |
+
+The operator of an own kista sets it at install: there the mirror re-publishes a source's private
+content when its administrator chooses so, and what the organisation's licence with the source
+allows is between the two. A hosted service leaves it off: a tenant would publish from the
+operator's address. The answer follows the name's form alone, so with the setting on a release keeps
+it after its credential is removed.
+
+**Check now.** `POST …/credentials/{name}/check` makes one token request and answers what happened,
+`200` whatever the outcome; a token it obtains is cached for use. It goes through the credential's
+token source, so within 30 seconds of a failure it answers that failure without a request, and a
+token younger than 30 seconds answers `ok` without one.
+
+```json
+{ "outcome": "clock", "status": 401, "error": "invalid_client", "clock_skew_seconds": 42 }
+```
+
+| `outcome` | When | What to do |
+| --- | --- | --- |
+| `ok` | a token came | - |
+| `client` | `invalid_client` or `unauthorized_client` | register the client key's public key at the source, or correct the client id |
+| `clock` | the same, and the answer's `Date` is more than 30 seconds from this server's clock (`clock_skew_seconds`, positive when this server is ahead) | set this server's clock |
+| `denied` | `access_denied`, or a `403` | the client is known and may not have a token: at the source, give it the channels |
+| `egress-host` | the endpoint's host is off `egress.hosts` (`host`) | the server's operator lists the host |
+| `unreachable` | no connection, TLS, a timeout, an address egress refuses, the deployment's own host | the address, or `egress.allow` |
+| `no-token` | any other answer, a token over the size (`status`, `error`) | the endpoint's answer |
+| `key` | the client key is `retired`, `missing` from its source, or `changed` there (`key`) | a server administrator restores the key or registers another |
+
+**In use**, the same outcomes are what a run, a lazy mirror's cell, the licence relay's result and
+usage forwarding's result say:
+
+| Outcome | A run | A lazy cell, the licence relay, usage |
+| --- | --- | --- |
+| no credential of the name, or a prefix it does not cover | cells fail with `upstream.auth: the credential is not configured for this upstream` | the same |
+| `client`, `clock`, `denied` | the run fails with the class `credential`; its reason is `upstream.auth: the client is refused (<outcome>)` | `upstream.auth: the client is refused (<outcome>)` |
+| `key`, `no-token`, `unreachable` | cells fail with `upstream.auth: no token (<outcome>)` | `upstream.auth: no token (<outcome>)` |
+| `egress-host` | cells fail with `egress-host: <host>` | `egress-host: <host>` |
+
+A refused client of a tenant's credential is the tenant administrator's matter, not the operator's
+configuration: the server logs it as a warning that names the tenant, where a configured
+credential's is an error.
+
+**What the operator sees.** With a tenant credential the tenant's administrator decides which source
+the tenant talks to, and two things follow a credential's presence: the licence relay and usage
+forwarding. `GET /api/v1/credentials` and `kista admin upstream credentials` therefore also list the
+tenants' credentials that upstreams name: the tenant, the prefix, the token endpoint's host, and
+each upstream with whether it forwards usage and relays licences. A bootstrap upstream names the
+server's credentials only.
 
 ## Egress
 

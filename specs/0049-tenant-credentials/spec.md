@@ -1,6 +1,6 @@
 # Spec 0049: A tenant's credentials: a private upstream connected without the server's file
 
-- **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews applied); PR 1 implemented
+- **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews applied); PRs 1 and 2 implemented
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 
@@ -587,6 +587,56 @@ its API, CLI and console, was 2,031 insertions; spec 0041 was 4,545.
   yet; PR 3 removes that and adds "move each credential to the new key" to the rotation.
 - **The live EKS script** (`deploy/aws/recipe-live.sh`) holds a second copy of the task role's
   condition and takes the third value too.
+
+**As implemented, PR 2** (credentials):
+
+- **Three migrations in all.** `0058_tenant_credentials` creates the table and raises `min_reader`
+  to 58. Its reason: a client key that a credential names is not retired, and the retire reads this
+  table under the lock; a replica at level 57 (PR 1's) retires without that read. No release is cut
+  at level 57, so the raise locks out no released binary. `0059_upstream_credential_width` widens
+  the column and keeps the level; in SQLite it is a statement that changes nothing, so the three
+  dialects keep one numbering.
+- **The resolver** is `credential.Resolver` (`For`, `ForTx`, `MayPublish`), over the configured
+  `credential.Registry` and `credential.Tenants`, which holds the token sources. The feed client's
+  field keeps the type `credential.Registry`. A run resolves its credential once for its cells; the
+  run's names pass and its revocations pass resolve it once each, as a fetch at a request does.
+- **The assertion is built in the key service** (`keys.Service.SignAssertion`): the claims, the
+  hash and the signature are made beside the key's open, so no caller hands a client key bytes to
+  sign.
+- **The lock.** A credential's add, change and removal, a key's retire and an upstream's credential
+  change read what guards them inside their own locked transaction. An upstream's add checks a
+  tenant's credential before its transaction, where the source is read, and again inside it.
+- **A `PUT`** states every member; its body may state the name, which must be the path's, and must
+  state the row's `prefix`. One that changes nothing writes nothing: no version, no event, no new
+  token request.
+- **The ceiling's refusal** is `400`, as an upstream's ceiling is. **A failed read of the database**
+  is the API's `503`, its answer for every internal failure, never `400`.
+- **Check now** asks the endpoint even when a token is cached, unless that token is younger than 30
+  seconds: with the failure's 30 seconds, no caller makes the endpoint answer more often. A check
+  that fails does not drop a cached token that is still valid. Its answer has two members beside
+  the spec's: `key` (`retired`, `missing`, `changed`) for the outcome `key`, and `host` for
+  `egress-host`. `clock_skew_seconds` is positive when this server's clock is ahead.
+- **The back-off that survives a rewrite is the failure's.** A credential rewritten while its
+  endpoint answers tokens asks for one token per new version: the new members must be used.
+- **The token** must be printable ASCII without a space, or it is no token; an answer over the
+  egress client's limit is `no-token` too.
+- **The words in use**: `upstream.auth: the client is refused (<outcome>)`,
+  `upstream.auth: no token (<outcome>)`, `egress-host: <host>`. A run stopped by a refused client
+  records `the run failed: upstream.auth: the client is refused (<outcome>)` and the class
+  `credential`. Usage forwarding with a failed read of the credential returns the error: no day is
+  sent, and none is recorded as failed for it.
+- **Egress at the write** checks the two hosts against `egress.hosts` and the grammar; the port,
+  the deployment's own host and the addresses are the dial's, at the use.
+- **The operator's list** is a second member of `GET /api/v1/credentials`, `tenant_credentials`,
+  and a second table of `kista admin upstream credentials`; an upstream relays licences there only
+  when the server relays at all.
+- **Pages**: `upstreams.md` (the server's and a tenant's credentials, the settings, check now, the
+  failures), `configuration.md`, `api.md`, `signing-keys.md`, `administration/key-rotation.md`
+  (each credential moved to the new key), `administration/commands.md`, `access.md`,
+  `security.md`, `observability.md`, `administration/upgrading.md`, and the two install pages
+  (the setting for an own kista). They say that credentials are written over the API and that the
+  console's card is not in this build: PR 3 removes that, writes the journey through the console
+  and `console.md`. `state.md` has nothing to add.
 
 **Deploy recipes.** `deploy/aws-ecs/main.tf:373-379` allows `kms:Sign` only on keys tagged
 `channel-signing` or `attestation-signing`: `client-assertion` becomes the third value. The

@@ -528,11 +528,14 @@ Upstream runs and the credentials of private upstreams. The whole block is file-
 | `upstreams.min_rate` | size | `64KiB` | A download's least rate, and a bundle import's input's; at least `1KiB`. |
 | `upstreams.interval` | duration | `6h` | Between a mirror's scheduled runs; `15m..168h`. |
 | `upstreams.negative_ttl` | duration | `1h` | A pull-through miss, or a lazy mirror's ask, whose fetch was refused, found nothing, or met a tenant's [limit](administration/tenants-and-channels.md#limits) or a full catalogue is not fetched again within it (a failed fetch: within a minute); `1m..24h`. |
-| `upstreams.credentials` | list | none | Named credentials, below. |
+| `upstreams.credentials` | list | none | The server's credentials, below: the platform's identity, files mounted into the pod, a credential shared by several tenants, a bootstrap's upstream. A tenant's administrator writes [the tenant's own credentials](upstreams.md#a-tenants-credentials) over the API; they are not in this file. |
+| `upstreams.tenant_credentials_public` | boolean | `false` | Whether what a [tenant's credential](upstreams.md#a-tenants-credentials) brought may be public, for every tenant: with `false` a public upstream is refused such a credential, a run stores private and a release it brought cannot be made public; with `true` an administrator may make them public, as a server credential with `allow_public` allows. The operator of an own kista sets it at install; a hosted service leaves it off. Read at start. |
+| `upstreams.tenant_token_max_size` | size | `16KiB` | A tenant credential's token endpoint is untrusted: an `access_token` longer than this is no token; `64B..1MiB`. |
+| `upstreams.tenant_token_max_life` | duration | `1h` | A tenant credential's token is cached no longer than this, whatever the endpoint's `expires_in` says; `1m..24h`. |
 | `upstreams.bundle_keys` | list | none | Bundle keys a site accepts ([Bundle mode](upstreams.md#bundle-mode)), at most 10: each `{fingerprint: "sha256:<hex>", tenants: [<name>…] or ["*"]}`. A bundle is imported into a tenant only when its key is pinned for that tenant. Read at start. |
 | `upstreams.bundle_sources` | list | none | Which authenticated bundle sources' releases may be public ([Importing a bundle](upstreams.md#importing-a-bundle)), at most 100: each `{prefixes: [<https URL>…], tenants: [<name>…] or ["*"], allow_public: true}`. A prefix covers a source at or below its path, on the same host and port. Without an entry, a release from an authenticated cell stays private. Read at start (by the CLI, when it runs). |
 
-Each credential:
+Each of the server's credentials:
 
 | Setting | Type | Meaning |
 | --- | --- | --- |
@@ -746,6 +749,7 @@ limits:
     upstream_cells: 20000      # one upstream's matrix
     tenant_cells: 100000       # every upstream of a tenant
     discovered_names: 1000     # a mirror's "*"
+    credentials: 20            # a tenant's own credentials
     max_hold: 2160h            # the longest hold (90 days)
     retention_grace: 2160h     # the longest grace a tenant's or a channel's retention sets (90 days)
     publisher_key_lifetime: 8784h # the furthest a publisher key's expiry (366 days)
@@ -1038,7 +1042,8 @@ bootstrap:
       with public releases, never lazy;
     - `fetch` is a mirror's, `eager` (the default) or `lazy`, and `eager` entries are a mirror's;
     - a credential names one of `upstreams.credentials` that is for this tenant, covers the prefix,
-      and allows public releases when the upstream makes them;
+      and allows public releases when the upstream makes them (a tenant's own credential,
+      `tenant:<name>`, is not one: it is written over the API once the server runs);
     - the ceilings (`limits.ceilings`): by default 100 upstreams, 1,000 names, 100 versions per
       name, 10 keys, and 20,000 cells per upstream (and 100,000 per tenant) counted from the
       section's channels;
