@@ -190,9 +190,9 @@ func newWireKista(t *testing.T, net *wireNet, token string) *wireKista {
 	att := &attachment.Service{Store: m.st, Blob: m.blob, Authz: authz.ServerAdmin{}}
 	k := &wireKista{t: t, m: m}
 	k.feeds = &attachment.Feeds{Store: m.st, Authz: authz.ServerAdmin{}, Attachments: att, Fetch: net, Credentials: creds, Log: quiet}
-	k.lic = &licenses.Service{Store: m.st, Authz: authz.ServerAdmin{}, Enabled: true, Fetch: net, Credentials: creds, Log: quiet}
+	k.lic = &licenses.Service{Store: m.st, Authz: authz.ServerAdmin{}, Enabled: true, Fetch: net, Credentials: credential.Configured(creds), Log: quiet}
 	k.ups = &upstream.Service{Store: m.st, Releases: rel, Blob: m.blob, Fetch: net, Authz: authz.ServerAdmin{}, MaxBody: 1 << 20, MaxIngests: 4,
-		TempDir: t.TempDir(), Log: quiet, Feeds: k.feeds, Licenses: k.lic, Credentials: creds}
+		TempDir: t.TempDir(), Log: quiet, Feeds: k.feeds, Licenses: k.lic, Credentials: credential.Configured(creds)}
 	return k
 }
 

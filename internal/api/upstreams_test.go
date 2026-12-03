@@ -380,7 +380,7 @@ func TestUpstreamCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.ups.Credentials = creds
+	m.ups.Credentials = credential.Configured(creds)
 	r := m.call(t, "GET", "/api/v1/credentials", m.toks["server admin"], "")
 	if r.status != 200 || !strings.Contains(string(r.body), `"name":"sub"`) || strings.Contains(string(r.body), "/run/secrets") {
 		t.Fatalf("credentials: %d %s", r.status, r.body)
@@ -447,7 +447,7 @@ func TestUpstreamUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.ups.Credentials = creds
+	m.ups.Credentials = credential.Configured(creds)
 	acme, _ := m.st.GetTenant(ctx, "acme")
 	ch, _ := m.st.GetChannel(ctx, "acme", "staging")
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {

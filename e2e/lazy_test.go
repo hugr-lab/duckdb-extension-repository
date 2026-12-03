@@ -121,7 +121,7 @@ func TestUpstreamLazy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dup := &upstream.Service{Store: down.st, Releases: down.rel, Blob: down.blob, Fetch: deg, Authz: authz.ServerAdmin{}, Credentials: creds,
+	dup := &upstream.Service{Store: down.st, Releases: down.rel, Blob: down.blob, Fetch: deg, Authz: authz.ServerAdmin{}, Credentials: credential.Configured(creds),
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler),
 		Config: upstream.Config{Interval: 6 * time.Hour}}
 	if _, err := dup.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "dst", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + dstPort + "/acme/prod",

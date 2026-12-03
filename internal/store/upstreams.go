@@ -80,7 +80,7 @@ type Upstream struct {
 	LastRun                                     string // JSON
 	CreatedAt                                   time.Time
 	CreatedBy                                   string
-	Credential                                  string // a configured credential's name (spec 0009 phase 3); "": none
+	Credential                                  string // a configured credential's name (spec 0009 phase 3), or tenant:<name> (spec 0049); "": none
 	Usage                                       string // UsageForward or UsageOff (spec 0012 phase 1c)
 	FetchMode                                   string // FetchEager or FetchLazy (spec 0032)
 	// Hold is an eager mirror's hold (spec 0033): an entry its runs bring is held until its arrival

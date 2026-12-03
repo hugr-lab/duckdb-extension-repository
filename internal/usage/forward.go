@@ -29,7 +29,7 @@ type Poster interface {
 type Forwarder struct {
 	Store       *store.Store
 	Post        Poster
-	Credentials credential.Registry
+	Credentials *credential.Resolver
 	// Hosts is egress.hosts (spec 0044), checked before a token is asked for; nil: no list
 	Hosts       egress.HostChecker
 	Holder      string
@@ -138,7 +138,10 @@ func (f *Forwarder) Forward(ctx context.Context, upstreamID string) (ForwardResu
 	if err != nil {
 		return res, err
 	}
-	cred, cerr := f.Credentials.For(u.Credential, t.Name, u.Prefix)
+	cred, cerr := f.Credentials.For(ctx, u.Credential, t.Name, u.Prefix)
+	if cerr != nil && !credential.NotConfigured(cerr) {
+		return res, cerr // a failed read is itself: no day is sent and none is recorded as failed for it
+	}
 	// spec 0044: a host off egress.hosts: no token, no request, a reason of its own
 	herr := egress.CheckHost(f.Hosts, u.Prefix, f.Log, "tenant", t.Name, "upstream", u.Name)
 	for _, day := range days {
@@ -313,6 +316,13 @@ func (f *Forwarder) post(ctx context.Context, u store.Upstream, cred *credential
 	body, _ := json.Marshal(p)
 	for attempt := 0; ; attempt++ {
 		tok, err := cred.Token(ctx)
+		var tf *credential.Failure
+		if errors.As(err, &tf) {
+			// a tenant's credential (spec 0049): the outcome in its own words, a warning naming the tenant
+			f.Log.Warn("usage: a tenant's credential brought no token", "tenant_id", u.TenantID, "upstream", u.Name, "credential", u.Credential,
+				"outcome", tf.Outcome, "status", tf.Status, "code", tf.Code)
+			return tf.Error(), false
+		}
 		if err != nil {
 			return "no token for the credential", false
 		}

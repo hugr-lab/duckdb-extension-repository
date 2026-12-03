@@ -163,6 +163,10 @@ var catalogue = map[Kind][]string{
 	// client keys (spec 0049): never the signer reference
 	"client_key.add":    {"key", "fingerprint", "scheme", "protection"},
 	"client_key.retire": {"key", "fingerprint"},
+	// a tenant's credentials (spec 0049): nothing in one is a secret; a change names the members that moved
+	"credential.add":    {"name", "token_url", "client_id", "scope", "audience", "prefix", "key", "fingerprint"},
+	"credential.change": {"name", "token_url", "client_id", "scope", "audience", "prefix", "key", "fingerprint", "changed"},
+	"credential.remove": {"name"},
 	// identity
 	"issuer.add":              {"name", "url", "algorithms"},
 	"issuer.remove":           {"name", "url"},
@@ -355,7 +359,7 @@ func SubjectForm(k Kind) string {
 		"channel": "channel:<channel>", "key": "channel:<channel>/key:<id>", "issuer": "issuer:<name>", "grant": "grant:<id>",
 		"publisher": "publisher:<name>", "release": release, "usage": "channel:<channel>", "block": "block:<body hash>", "upstream": "upstream:<name>",
 		"shadow": "shadow:<name>", "extension_group": "extension-group:<name>", "attachment": "ext:<name>/attachment:<id>",
-		"attestation_key": "attestation-key:<id>", "client_key": "client-key:<id>", "feed": "feed:<name>", "license": "license:<name>", "catalogue": "ext:<name>",
+		"attestation_key": "attestation-key:<id>", "client_key": "client-key:<id>", "credential": "credential:<name>", "feed": "feed:<name>", "license": "license:<name>", "catalogue": "ext:<name>",
 		"follow": "channel:<channel>"}[prefix]
 }
 

@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"cmp"
 	"context"
 	"crypto/rsa"
 	"errors"
@@ -436,7 +437,7 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 		}
 		return store.CellFailed, err
 	}
-	rec := s.cell(ctx, actor, sc, u, e, keys, base, gate, cell{m.DuckDBVersion, m.Platform, m.Name}, prev, false, triggerAsk, room)
+	rec := s.cell(ctx, actor, sc, u, e, keys, base, gate, cell{m.DuckDBVersion, m.Platform, m.Name}, prev, false, triggerAsk, room, nil)
 	if ctx.Err() != nil {
 		return "", nil // stopping, or the lease was lost: nothing is recorded
 	}
@@ -448,9 +449,10 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	}
 	if rec.Outcome == "" { // the identity provider refuses kista's own client: logged, nothing recorded
 		if lazy { // but a lazy mirror's cell is failed (spec 0032), as above
-			p.putFailed(ctx, u, m, "upstream.auth: kista's client is refused")
+			// a tenant's credential says its own words, with the outcome (spec 0049)
+			p.putFailed(ctx, u, m, cmp.Or(rec.Detail, "upstream.auth: kista's client is refused"))
 		}
-		return "", credential.ErrClient
+		return "", refused(rec.Detail)
 	}
 	if rec.FetchedAt.Equal(prev.FetchedAt) && prev.Outcome != "" {
 		return store.CellUnchanged, nil // a 304: the cell keeps its record

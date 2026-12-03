@@ -103,6 +103,12 @@ var writes = map[string]map[string][]audit.Kind{
 		"RetireAttestation": {"attestation_key.retire"}, "ListAttestation": nil, "PublicAttestation": nil, "OpenAttestationSigner": nil,
 		// spec 0049: a tenant's client keys
 		"AddClient": {"client_key.add"}, "RetireClient": {"client_key.retire"}, "ListClient": nil, "OpenClientSigner": nil,
+		"SignAssertion": nil, // a token request is not an event
+	},
+	// spec 0049: a tenant's credentials; a check is not an event
+	"credential.Service": {
+		"Add": {"credential.add"}, "Put": {"credential.change"}, "Remove": {"credential.remove"},
+		"List": nil, "Get": nil, "Check": nil,
 	},
 	"release.Service": {
 		// spec 0035 phase 2: a public release, or a rule, of an entry holding a licence warns
@@ -173,7 +179,8 @@ const publisherKeyLine = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIvmAKxjbOkVN7MhsY
 func TestRegistry(t *testing.T) {
 	for name, v := range map[string]any{"tenants.Service": &tenants.Service{}, "tenants.AuthAdmin": &tenants.AuthAdmin{},
 		"keys.Service": &keys.Service{}, "release.Service": &release.Service{}, "upstream.Service": &upstream.Service{},
-		"attachment.Service": &attachment.Service{}, "attachment.Feeds": &attachment.Feeds{}, "licenses.Service": &licenses.Service{}} {
+		"attachment.Service": &attachment.Service{}, "attachment.Feeds": &attachment.Feeds{}, "licenses.Service": &licenses.Service{},
+		"credential.Service": &credential.Service{}} {
 		typ := reflect.TypeOf(v)
 		for i := range typ.NumMethod() {
 			m := typ.Method(i).Name
@@ -735,7 +742,7 @@ func TestCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	en.up.Credentials = creds
+	en.up.Credentials = credential.Configured(creds)
 	en.expect("upstream.Service.SetCredential", do(func() error {
 		_, err := en.up.SetCredential(rctx, admin, "acme", "repo", "repo-token", 0)
 		return err
@@ -829,6 +836,27 @@ func TestCoverage(t *testing.T) {
 	if ev := en.newest(1)[0]; strings.Contains(ev.Data, "client.pem") || !strings.Contains(ev.Data, `"scheme":"file"`) {
 		t.Errorf("a client key's event names the scheme, never the reference: %s", ev.Data)
 	}
+	// a tenant's credentials (spec 0049): each write, with the members its event holds
+	tcreds := &credential.Service{Store: st, Authz: authz.ServerAdmin{}}
+	credSpec := credential.Spec{Name: "enterest", TokenURL: "https://idp.example/oauth2/token", ClientID: "client-1", Scope: "install",
+		Prefix: "https://source.example/acme"}
+	en.expect("credential.Service.Add", do(func() error {
+		_, err := tcreds.Add(rctx, admin, "acme", credSpec)
+		return err
+	}), "credential.add")
+	if ev := en.newest(1)[0]; ev.Subject != "credential:enterest" || !strings.Contains(ev.Data, `"key":"`+clientKey+`"`) ||
+		!strings.Contains(ev.Data, `"token_url":"https://idp.example/oauth2/token"`) || !strings.Contains(ev.Data, `"fingerprint":"sha256:`) {
+		t.Errorf("a credential's event: %s %s", ev.Subject, ev.Data)
+	}
+	credSpec.ClientID, credSpec.Audience = "client-2", "aud"
+	en.expect("credential.Service.Put", do(func() error {
+		_, err := tcreds.Put(rctx, admin, "acme", credSpec, 0)
+		return err
+	}), "credential.change")
+	if ev := en.newest(1)[0]; !strings.Contains(ev.Data, `"changed":["client_id","audience"]`) {
+		t.Errorf("a change names the members that moved: %s", ev.Data)
+	}
+	en.expect("credential.Service.Remove", do(func() error { return tcreds.Remove(rctx, admin, "acme", "enterest", 0) }), "credential.remove")
 	en.expect("keys.Service.RetireClient", do(func() error {
 		_, err := en.ks.RetireClient(rctx, admin, "acme", clientKey, 0)
 		return err

@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
@@ -49,12 +50,41 @@ func TestServicesWithAuthzKeepCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := svc.WithAuthz(authz.ServerAdmin{})
-	if m.Upstreams.Credentials["c"] == nil || m.Releases.MayPublish == nil || !m.Releases.MayPublish("acme", "c") || m.Releases.MayPublish("acme", "x") {
+	if m.Upstreams.Credentials.Configured["c"] == nil || m.Releases.MayPublish == nil || !m.Releases.MayPublish("acme", "c") || m.Releases.MayPublish("acme", "x") {
 		t.Fatal("the credentials are lost")
 	}
 	// spec 0014: a bundle's pseudo-credential follows upstreams.bundle_sources, per tenant
 	if !m.Releases.MayPublish("acme", "bundle:https://b.example/x") || m.Releases.MayPublish("beta", "bundle:https://b.example/x") ||
 		m.Releases.MayPublish("acme", "bundle:https://c.example/x") {
 		t.Error("bundle_sources")
+	}
+	// spec 0049: a tenant's credential by the one setting, off by default; the one resolver and its
+	// token sources are shared by the services and survive WithAuthz; the feed client keeps the
+	// configured registry
+	if m.Releases.MayPublish("acme", "tenant:c") || svc.Upstreams.Credentials.TenantPublic {
+		t.Error("a tenant's credential may publish by default")
+	}
+	if m.Upstreams.Credentials != svc.Upstreams.Credentials || m.Licenses.Credentials != svc.Upstreams.Credentials ||
+		svc.Upstreams.Credentials.Tenants == nil || m.Credentials == nil || m.Credentials == svc.Credentials ||
+		m.Credentials.Tenants != svc.Upstreams.Credentials.Tenants || m.Credentials.Authz == nil {
+		t.Error("the resolver or its token sources are not the one instance")
+	}
+	if tc := svc.Upstreams.Credentials.Tenants; tc.MaxSize != 16<<10 || tc.MaxLife != time.Hour || tc.Post == nil || tc.Keys == nil {
+		t.Errorf("the tenants' token bounds: %d %s", tc.MaxSize, tc.MaxLife)
+	}
+	if m.Feeds.Credentials["c"] == nil {
+		t.Error("the feed client lost the configured credentials")
+	}
+	cfg.Upstreams.TenantCredentialsPublic, cfg.Upstreams.TenantTokenMaxSize, cfg.Upstreams.TenantTokenMaxLife = true, 1<<10, time.Minute
+	on, err := NewServices(cfg, nil, authz.ServerAdmin{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !on.Releases.MayPublish("acme", "tenant:c") || !on.Releases.MayPublish("beta", "tenant:anything") || on.Releases.MayPublish("acme", "tenant:Bad") ||
+		!on.Releases.MayPublish("acme", "c") || on.Releases.MayPublish("acme", "x") {
+		t.Error("upstreams.tenant_credentials_public: true")
+	}
+	if tc := on.Upstreams.Credentials.Tenants; tc.MaxSize != 1<<10 || tc.MaxLife != time.Minute {
+		t.Errorf("the tenants' token bounds, set: %d %s", tc.MaxSize, tc.MaxLife)
 	}
 }

@@ -74,7 +74,7 @@ type Service struct {
 	Refuse map[string]bool
 	// Fetch and Credentials are the relay's (spec 0009's egress client and credentials).
 	Fetch       Fetcher
-	Credentials credential.Registry
+	Credentials *credential.Resolver
 	// Hosts is egress.hosts (spec 0044), checked before a relay's token; nil: no list.
 	Hosts egress.HostChecker
 	// Interval is the time between an upstream's relay runs (licenses.refresh).

@@ -1,8 +1,15 @@
-// Package credential obtains the tokens private upstreams take (spec 0009 phase 3). Credentials
-// are named in configuration, limited to tenants and upstream prefixes; nothing of them is in the
-// database or the API. Tokens come from a file read at each use, or from an OAuth 2.0 token
-// endpoint (client credentials) that kista logs in to with the platform's identity, a projected
-// token, a private_key_jwt from a key file, or, the last resort, a client secret.
+// Package credential obtains the tokens private upstreams take (spec 0009 phase 3).
+//
+// The server's credentials are named in configuration, limited to tenants and upstream prefixes;
+// nothing of them is in the database or the API. Their tokens come from a file read at each use,
+// or from an OAuth 2.0 token endpoint (client credentials) that kista logs in to with the
+// platform's identity, a projected token, a private_key_jwt from a key file, or, the last resort,
+// a client secret.
+//
+// A tenant's credentials (spec 0049) are rows its administrators write through the API: client
+// credentials with private_key_jwt and no secret, the assertion signed by the tenant's client key
+// in a key source, the token endpoint untrusted and reached through the tenants' egress client. An
+// upstream names one as tenant:<name>; the Resolver answers both kinds.
 package credential
 
 import (

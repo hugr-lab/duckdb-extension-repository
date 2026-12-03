@@ -176,7 +176,7 @@ func TestUpstreamPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	up := &upstream.Service{Store: dst.st, Releases: dst.rel, Blob: dst.blob, Fetch: eg, Authz: authz.ServerAdmin{}, Credentials: creds,
+	up := &upstream.Service{Store: dst.st, Releases: dst.rel, Blob: dst.blob, Fetch: eg, Authz: authz.ServerAdmin{}, Credentials: credential.Configured(creds),
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
 	spec := upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: prefix, Channel: "prod", Credential: "src",
 		Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform},

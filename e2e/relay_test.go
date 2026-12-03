@@ -82,7 +82,7 @@ func TestSDKLicenseRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	up := &upstream.Service{Store: dst.st, Releases: dst.rel, Blob: dst.blob, Fetch: eg, Authz: authz.ServerAdmin{}, Credentials: creds,
+	up := &upstream.Service{Store: dst.st, Releases: dst.rel, Blob: dst.blob, Fetch: eg, Authz: authz.ServerAdmin{}, Credentials: credential.Configured(creds),
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
 	u, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + port + "/acme/prod",
 		Channel: "prod", Credential: "src", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
@@ -98,7 +98,7 @@ func TestSDKLicenseRelay(t *testing.T) {
 		cells[0].Outcome != store.CellReleased {
 		t.Fatalf("the mirror run: %+v %v", cells, err)
 	}
-	dst.licenses.Fetch, dst.licenses.Credentials = eg, creds
+	dst.licenses.Fetch, dst.licenses.Credentials = eg, credential.Configured(creds)
 	res, err := dst.licenses.RunUpstream(ctx, u.ID)
 	if err != nil || res.Counts["stored"] != 1 {
 		t.Fatalf("the relay: %+v %v", res, err)
