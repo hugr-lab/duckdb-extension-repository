@@ -481,7 +481,7 @@ func TestTenantCredentialLazyRelayUsage(t *testing.T) {
 			}
 
 			// a failed read is itself: the relay's run fails with it, the forwarder sends and records no day
-			te.res.Tenants = &credential.Tenants{Store: closedStore(t, e), Post: te.idp, Keys: te.tc.Keys}
+			te.res.Tenants = &credential.Tenants{Store: closedStore(t), Post: te.idp, Keys: te.tc.Keys}
 			res, err := lic.RunUpstream(ctx, u.ID)
 			if err != nil || res.Error == "" || strings.Contains(res.Error, "not configured") {
 				t.Fatalf("the relay with a failed read: %+v %v", res, err)
@@ -504,10 +504,14 @@ func TestTenantCredentialLazyRelayUsage(t *testing.T) {
 	}
 }
 
-// closedStore is a store of the engine that is closed: every read of it fails.
-func closedStore(t *testing.T, e storetest.Engine) *store.Store {
+// closedStore is a store that is closed: every read of it fails. It is a database of its own, so
+// the engine's is left as it is.
+func closedStore(t *testing.T) *store.Store {
 	t.Helper()
-	s := e.Open(t)
+	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "closed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	s.Close()
 	return s
 }
