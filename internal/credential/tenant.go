@@ -541,10 +541,11 @@ func (r *rowToken) invalidate(tok string) {
 }
 
 func (t *Tenants) ask(ctx context.Context, tenant string, row store.TenantCredential, fresh bool) (string, asked, error) {
-	s, wait := t.source(tenant, row)
+	s, _ := t.source(tenant, row)
 	if s == nil {
 		// the names remembered may be of rows removed on another replica: forget those, and try once more
 		t.reconcile(ctx, tenant, row.TenantID)
+		var wait time.Duration
 		if s, wait = t.source(tenant, row); s == nil {
 			return "", asked{memory: true, retry: wait}, paced()
 		}
