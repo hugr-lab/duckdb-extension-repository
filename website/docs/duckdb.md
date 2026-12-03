@@ -98,7 +98,8 @@ SET allow_extension_repositories = 'allowed';
 
 A repository added by its prefix needs `allowed`. Since DuckDB v2.0.1 the setting starts as `hosts`:
 repositories created earlier are still trusted and can be installed and loaded from, but a new one
-can be added only by its host, not by a prefix. While the database is running the setting can only
+can be added only by its host (`CREATE EXTENSION REPOSITORY <host>;`, for a host that publishes the
+file DuckDB reads for it), not by a prefix. This page adds repositories by prefix. While the database is running the setting can only
 be tightened, in this order: `hosts`, `allowed`, `hosts_only` (only repositories registered by their
 host are trusted), `forbidden` (nothing can be added, and existing repositories are distrusted too).
 It can be set to any value at startup.
@@ -122,8 +123,8 @@ only at `INSTALL`. There are two ways to give them.
 CREATE EXTENSION REPOSITORY corp WITH PREFIX 'https://extensions.example.com/acme/prod';
 ```
 
-DuckDB reads this file through httpfs: on an `http(s)` prefix without httpfs loaded, the statement
-fails. The read does not see a setting made with a plain `SET` in the session: for a server whose
+DuckDB reads this file through httpfs: on an `http(s)` prefix, when httpfs is not loaded and DuckDB
+cannot autoload it, the statement fails with a `Missing Extension Error`. The read does not see a setting made with a plain `SET` in the session: for a server whose
 certificate comes from a private CA, set the CA for the whole database first
 (`SET GLOBAL ca_cert_file = '…'`), or give the key instead. An http secret whose scope matches the
 URL applies, so its token goes with this request too; kista ignores it there.
@@ -229,7 +230,13 @@ FORCE INSTALL my_ext FROM corp VERSION '1.3.0';     -- a given version
   channel included. It asks the repository's flat path, so **an install made with `VERSION` is
   replaced by the channel's current release**: a client that pins versions must not run it. From an
   `https` prefix it downloads every such extension again each time (DuckDB keeps no `ETag` for
-  those), and it fails as a whole when one repository cannot be reached.
+  those).
+- **A bare `UPDATE EXTENSIONS` is all or nothing.** When any one extension cannot be downloaded, the
+  whole statement fails with `Extension updating failed when trying to install '<name>'` and
+  reports nothing for the others, DuckDB's own extensions included. For a kista channel that is: the
+  server cannot be reached, the token of a private extension is missing or has expired in that
+  session, or the extension is no longer served for this DuckDB version and platform (yanked,
+  retired). Update one extension with `FORCE INSTALL`, as above, or create the secret first.
 - `UPDATE EXTENSIONS (my_ext)` looks only at DuckDB's own folder and answers that an extension from
   a named repository is not installed.
 - On v2.0.0 neither form sees an install from a named repository.
@@ -328,12 +335,13 @@ kista admin -config kista.yaml upstream add acme core-pass -kind duckdb-core -ch
 | Symptom | Likely cause |
 | --- | --- |
 | `CREATE EXTENSION REPOSITORY … WITH PREFIX` refused | `allow_extension_repositories` is not `allowed` (it starts as `hosts` since DuckDB v2.0.1, `undecided` on v2.0.0) |
-| `CREATE` without a key fails on an `http` prefix | httpfs is not loaded; give `USING PUBLIC KEY` |
+| `CREATE` without a key fails on an `http` prefix with a `Missing Extension Error` | httpfs is not loaded and cannot be autoloaded; give `USING PUBLIC KEY` |
 | `CREATE` without a key fails on a certificate error | the server's CA is private and `ca_cert_file` is set for the session only; use `SET GLOBAL ca_cert_file`, or give `USING PUBLIC KEY` |
 | install fails with a signature error | the pinned keys do not include the key that signed the served file; recreate the repository with the channel's current keys |
 | `LOAD x FROM r` fails after a key rotation | the key that signed the installed file is no longer pinned; `FORCE INSTALL` or pin both keys |
 | a private extension fails to install | no httpfs, an `http` prefix, a scope without the trailing slash, a wrong audience, or no `install` grant |
 | `http://host:port` fails after `LOAD httpfs` | the port does not speak TLS; use a `dual` listener |
 | `UPDATE EXTENSIONS (x)` says the extension is not installed | an install from a named repository is updated with `FORCE INSTALL x FROM r` |
+| a bare `UPDATE EXTENSIONS` fails with `Extension updating failed when trying to install …` | one extension could not be downloaded, which fails the whole statement: no http secret in the session (or an expired token) for a private extension, an extension that is no longer served, or a server that cannot be reached. Create the secret, or update by name with `FORCE INSTALL x FROM r` |
 | a bare `UPDATE EXTENSIONS` replaced a pinned version | since DuckDB v2.0.1 it updates installs from a named repository to the channel's current release; reinstall with `FORCE INSTALL x FROM r VERSION '…'` and do not run it bare |
 | the first install from a lazily mirrored channel fails after retries | the fetch took longer than DuckDB's retries (a large body, a slow upstream), was dropped by a limit, or could not start (the upstream's keys unreadable); the next run fetches it, or install again |

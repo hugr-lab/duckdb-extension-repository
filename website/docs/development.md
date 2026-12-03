@@ -421,8 +421,9 @@ There are two kinds of extension:
 ### Starting an extension: the template
 
 [hugr-lab/extension-template](https://github.com/hugr-lab/extension-template) is DuckDB's C++
-extension template with the kit, built against the DuckDB commit kista is tested against
-(`e2e/DUCKDB_PIN`, `v2.0.0`). Make a repository from it, clone it with its submodules, and
+extension template with the kit. It builds against DuckDB v2.0.0 (its `duckdb` submodule), which
+kista was tested against until its pin moved to v2.0.1; the template has not moved yet. Make a
+repository from it, clone it with its submodules, and
 run once:
 
 ```bash

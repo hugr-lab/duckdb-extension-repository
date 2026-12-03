@@ -76,9 +76,12 @@ A DuckDB client only knows the keys it read when its repository was created. Dur
 `min_trusted` period, clients recreate the repository so they pin both keys:
 
 ```sql
+SET allow_extension_repositories = 'allowed';
 CREATE OR REPLACE EXTENSION REPOSITORY corp WITH PREFIX 'https://extensions.example.com/acme/prod';
 ```
 
+Replacing a repository by its prefix needs `allowed` in that session, as creating it did (DuckDB's
+default since v2.0.1, `hosts`, refuses the statement; so did `undecided` on v2.0.0).
 `.well-known` is served with `Cache-Control: public, no-cache`, so a `CREATE OR REPLACE` sees the
 current keys. A client can also pass keys explicitly with `USING PUBLIC KEY`. See
 [Using kista from DuckDB](../duckdb.md).
