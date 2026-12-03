@@ -120,11 +120,6 @@ func (s *Store) TenantCredentialOf(ctx context.Context, tenant, name string) (Te
 	return c, notFound(err, "credential "+name)
 }
 
-// TenantCredentials reads a tenant's credentials in a transaction, by name.
-func (t *Tx) TenantCredentials(ctx context.Context, tenantID string) ([]TenantCredential, error) {
-	return collectTenantCredentials(t.query(ctx, "SELECT "+tenantCredentialCols+" FROM tenant_credentials c WHERE c.tenant_id = ? ORDER BY c.name", tenantID))
-}
-
 // TenantCredentials reads a tenant's credentials, by name.
 func (s *Store) TenantCredentials(ctx context.Context, tenantID string) ([]TenantCredential, error) {
 	return collectTenantCredentials(s.query(ctx, "SELECT "+tenantCredentialCols+" FROM tenant_credentials c WHERE c.tenant_id = ? ORDER BY c.name", tenantID))
@@ -133,7 +128,7 @@ func (s *Store) TenantCredentials(ctx context.Context, tenantID string) ([]Tenan
 // UpstreamsNaming lists the names of a tenant's upstreams whose credential is ref, by name: the "in
 // use" read of a credential's removal, made in its transaction.
 func (t *Tx) UpstreamsNaming(ctx context.Context, tenantID, ref string) ([]string, error) {
-	return collectStrings(t.query(ctx, "SELECT name FROM upstreams WHERE tenant_id = ? AND credential = ? ORDER BY name", tenantID, ref))
+	return t.strings(ctx, "SELECT name FROM upstreams WHERE tenant_id = ? AND credential = ? ORDER BY name", tenantID, ref)
 }
 
 // CredentialUses maps each credential of a tenant that an upstream names to those upstreams' names.
@@ -154,68 +149,79 @@ func (s *Store) CredentialUses(ctx context.Context, tenantID string) (map[string
 	return out, rows.Err()
 }
 
-func collectStrings(rows *sql.Rows, err error) ([]string, error) {
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
-}
-
-// TenantCredentialUse is a tenant's credential as the server's operator sees it in use: one row per
-// upstream that names it.
-type TenantCredentialUse struct {
-	Tenant, Credential, Prefix, TokenURL string
-	Upstream                             string
+// CredentialUpstream is an upstream that names a tenant's credential, as the server's operator sees
+// it.
+type CredentialUpstream struct {
+	Name string
 	// ForwardsUsage: the upstream sends this tenant's usage to its source with the credential's token
-	// (spec 0012). Relays: it is one whose licences are relayed (a repository, online), when the
-	// server relays licences at all.
+	// (spec 0012). Relays: it is one whose licences are relayed, when the server relays licences at
+	// all. Both need an active repository upstream that is online.
 	ForwardsUsage, Relays bool
 }
 
-// TenantCredentialUses lists the credentials of live tenants that an upstream names, by tenant,
-// credential and upstream.
-func (s *Store) TenantCredentialUses(ctx context.Context) ([]TenantCredentialUse, error) {
-	type key struct{ tenantID, name string }
-	creds := map[key]TenantCredentialUse{}
-	err := s.eachRow(ctx, `SELECT c.tenant_id, t.name, c.name, c.prefix, c.token_url FROM tenant_credentials c JOIN tenants t ON t.id = c.tenant_id
-WHERE t.deleting_at IS NULL`, nil, func(sc func(...any) error) error {
+// OperatorCredential is a tenant's credential as the server's operator sees it: where it posts and
+// sends, and the upstreams that name it (none: nothing uses it but a check).
+type OperatorCredential struct {
+	Tenant, Name, Prefix, TokenURL string
+	Upstreams                      []CredentialUpstream
+}
+
+// OperatorCredentials lists the credentials of live tenants (a tenant in deletion is left out), by
+// tenant and name, at most limit after the pair after; tenant, when not empty, names the one tenant
+// to list. The bound is the database's.
+func (s *Store) OperatorCredentials(ctx context.Context, tenant string, after [2]string, limit int) ([]OperatorCredential, error) {
+	q := `SELECT c.tenant_id, t.name, c.name, c.prefix, c.token_url FROM tenant_credentials c JOIN tenants t ON t.id = c.tenant_id
+WHERE t.deleting_at IS NULL`
+	var args []any
+	if tenant != "" {
+		q += " AND t.name = ?"
+		args = append(args, tenant)
+	}
+	if after != [2]string{} {
+		q += " AND (t.name > ? OR (t.name = ? AND c.name > ?))"
+		args = append(args, after[0], after[0], after[1])
+	}
+	q += " ORDER BY t.name, c.name" + s.limit(limit)
+	var out []OperatorCredential
+	var ids []string // each row's tenant id
+	err := s.eachRow(ctx, q, args, func(sc func(...any) error) error {
 		var id string
-		var u TenantCredentialUse
-		if err := sc(&id, &u.Tenant, &u.Credential, &u.Prefix, &u.TokenURL); err != nil {
+		var c OperatorCredential
+		if err := sc(&id, &c.Tenant, &c.Name, &c.Prefix, &c.TokenURL); err != nil {
 			return err
 		}
-		creds[key{id, u.Credential}] = u
+		out, ids = append(out, c), append(ids, id)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	var out []TenantCredentialUse
-	err = s.eachRow(ctx, `SELECT u.tenant_id, u.credential, u.name, u.usage, u.kind, u.mode FROM upstreams u JOIN tenants t ON t.id = u.tenant_id
-WHERE u.credential LIKE 'tenant:%' AND t.deleting_at IS NULL ORDER BY t.name, u.credential, u.name`, nil, func(sc func(...any) error) error {
-		var tenantID, ref, name, usage, kind, mode string
-		if err := sc(&tenantID, &ref, &name, &usage, &kind, &mode); err != nil {
-			return err
+	// the upstreams that name them, a tenant at a time
+	for i := 0; i < len(out); {
+		j := i
+		for j < len(out) && ids[j] == ids[i] {
+			j++
 		}
-		c, ok := creds[key{tenantID, ref[len(TenantCredentialPrefix):]}]
-		if !ok {
-			return nil // removed between the two reads
+		by := map[string][]CredentialUpstream{}
+		err := s.eachRow(ctx, `SELECT credential, name, usage, kind, mode, state FROM upstreams
+WHERE tenant_id = ? AND credential LIKE 'tenant:%' ORDER BY name`, []any{ids[i]}, func(sc func(...any) error) error {
+			var ref, name, usage, kind, mode, state string
+			if err := sc(&ref, &name, &usage, &kind, &mode, &state); err != nil {
+				return err
+			}
+			online := kind == UpstreamRepo && mode != ModeBundle && state == UpstreamActive
+			n := ref[len(TenantCredentialPrefix):]
+			by[n] = append(by[n], CredentialUpstream{Name: name, ForwardsUsage: online && usage == UsageForward, Relays: online})
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		online := kind == UpstreamRepo && mode != ModeBundle
-		c.Upstream, c.ForwardsUsage, c.Relays = name, online && usage == UsageForward, online
-		out = append(out, c)
-		return nil
-	})
-	return out, err
+		for ; i < j; i++ {
+			out[i].Upstreams = by[out[i].Name]
+		}
+	}
+	return out, nil
 }
 
 // CredentialsNaming maps each client key of a tenant to the names of the credentials that name it,

@@ -228,17 +228,34 @@ func TestCredentialRoutes(t *testing.T) {
 	}
 	call(401, "POST", check, "", "")
 	call(404, "POST", T+"/credentials/nosuch/check", tom, "")
-	if r := call(200, "POST", check, tom, ""); string(r.body) != `{"outcome":"ok"}`+"\n" && string(r.body) != `{"outcome":"ok"}` {
-		t.Fatalf("a check that brought a token: %s", r.body)
+	first := call(200, "POST", check, tom, "").json(t)
+	asked, _ := first["checked_at"].(string)
+	if _, err := time.Parse(time.RFC3339, asked); err != nil || len(first) != 2 || first["outcome"] != "ok" {
+		t.Fatalf("a check that brought a token: %v", first)
+	}
+	// again at once: the endpoint was asked a moment ago, so the answer is that request's, and says so
+	if again := call(200, "POST", check, tom, "").json(t); again["outcome"] != "ok" || again["checked_at"] != asked ||
+		again["retry_after_seconds"] != float64(30) || idp.n != 1 {
+		t.Fatalf("a second check at once: %v after %d requests", again, idp.n)
 	}
 	idp.answer(401, `{"error":"invalid_client","error_description":"the endpoint's own words"}`)
 	later()
-	if r := call(200, "POST", check, tom, ""); strings.TrimSpace(string(r.body)) != `{"outcome":"client","status":401,"error":"invalid_client"}` {
-		t.Fatalf("a refused client: %s", r.body)
+	wasRefused := call(200, "POST", check, tom, "").json(t)
+	if wasRefused["outcome"] != "client" || wasRefused["status"] != float64(401) || wasRefused["error"] != "invalid_client" || wasRefused["checked_at"] == asked ||
+		len(wasRefused) != 4 {
+		t.Fatalf("a wasRefused client: %v", wasRefused)
 	}
-	if r := call(200, "POST", check, root, ""); strings.TrimSpace(string(r.body)) != `{"outcome":"client","status":401,"error":"invalid_client"}` || idp.n != 2 {
-		t.Fatalf("a second check within the back-off asks nothing: %s after %d requests", r.body, idp.n)
+	if again := call(200, "POST", check, root, "").json(t); again["outcome"] != "client" || again["checked_at"] != wasRefused["checked_at"] ||
+		again["retry_after_seconds"] != float64(30) || len(again) != 5 || idp.n != 2 {
+		t.Fatalf("a second check within the back-off asks nothing: %v after %d requests", again, idp.n)
 	}
+	// the save, fail, correct, save of a form: the check after the correction is still the old request's,
+	// and says how long until the corrected credential is tried
+	fixed := call(200, "PUT", one, tom, strings.Replace(put, "client-2", "client-3", 1), "If-Match", `"v2"`)
+	if again := call(200, "POST", check, tom, "").json(t); again["outcome"] != "client" || again["retry_after_seconds"] == nil || idp.n != 2 {
+		t.Fatalf("a check after a correction: %v", again)
+	}
+	call(200, "PUT", one, tom, put, "If-Match", fixed.header.Get("ETag"))
 
 	// a host off egress.hosts: 400 egress-host naming it, at an add and at a change, nothing stored
 	for name, bad := range map[string]string{
@@ -282,36 +299,95 @@ func TestCredentialRoutes(t *testing.T) {
 		t.Fatalf("a removal while in use: %s", r.body)
 	}
 
-	// what the operator sees: the tenants' credentials in use, with the token endpoint's host and each
-	// upstream's usage forwarding and licence relay
-	for who, tok := range map[string]string{"a tenant administrator": tom, "an auditor": aud} {
-		if r := m.call(t, "GET", "/api/v1/credentials", tok, ""); r.status != 404 && r.status != 401 {
+	// what the operator sees: every credential of the tenants, on a route of its own, in pages, with the
+	// token endpoint's host and whether an upstream, usage forwarding or the licence relay uses it
+	const OP = "/api/v1/tenant-credentials"
+	for who, tok := range map[string]string{"a tenant administrator": tom, "an auditor": aud, "a licence manager": m.toks["server licence mgr"]} {
+		if r := m.call(t, "GET", OP, tok, ""); r.status != 404 && r.status != 401 {
 			t.Errorf("%s reads the server's list: %d", who, r.status)
 		}
 	}
-	var listed struct {
-		Tenant []struct {
-			Tenant, Name, Prefix string
-			TokenHost            string `json:"token_host"`
-			Upstreams            []struct {
-				Name           string
-				ForwardsUsage  bool `json:"forwards_usage"`
-				RelaysLicenses bool `json:"relays_licenses"`
-			}
-		} `json:"tenant_credentials"`
+	call(401, "GET", OP, "", "")
+	if old := call(200, "GET", "/api/v1/credentials", root, "").json(t); old["tenant_credentials"] != nil {
+		t.Fatalf("the configured credentials' list holds the tenants': %v", old)
 	}
-	lr := call(200, "GET", "/api/v1/credentials", root, "")
-	if err := json.Unmarshal(lr.body, &listed); err != nil || len(listed.Tenant) != 1 {
-		t.Fatalf("the operator's list: %s %v", lr.body, err)
+	type opRow struct {
+		Tenant, Name, Credential, Prefix string
+		TokenHost                        string `json:"token_host"`
+		Used                             bool
+		ForwardsUsage                    bool `json:"forwards_usage"`
+		RelaysLicenses                   bool `json:"relays_licenses"`
+		Upstreams                        []struct {
+			Name           string
+			ForwardsUsage  bool `json:"forwards_usage"`
+			RelaysLicenses bool `json:"relays_licenses"`
+		}
 	}
-	if got := listed.Tenant[0]; got.Tenant != "acme" || got.Name != "enterest" || got.Prefix != "https://source.example/acme" || got.TokenHost != "idp.example" ||
+	type opList struct {
+		Rows []opRow `json:"tenant_credentials"`
+		Next string  `json:"next"`
+	}
+	read := func(query string) opList {
+		t.Helper()
+		var l opList
+		lr := call(200, "GET", OP+query, root, "")
+		if err := json.Unmarshal(lr.body, &l); err != nil {
+			t.Fatalf("the operator's list: %s %v", lr.body, err)
+		}
+		if strings.Contains(string(lr.body), "client-2") || strings.Contains(string(lr.body), "/v2/token") {
+			t.Errorf("the operator's list holds a credential's settings: %s", lr.body)
+		}
+		return l
+	}
+	listed := read("")
+	if len(listed.Rows) != 2 || listed.Next != "" {
+		t.Fatalf("the operator's list: %+v", listed)
+	}
+	if got := listed.Rows[0]; got.Tenant != "acme" || got.Name != "enterest" || got.Credential != "tenant:enterest" ||
+		got.Prefix != "https://source.example/acme" || got.TokenHost != "idp.example" || !got.Used || !got.ForwardsUsage || !got.RelaysLicenses ||
 		len(got.Upstreams) != 2 || got.Upstreams[0].Name != "mirror" || !got.Upstreams[0].ForwardsUsage || !got.Upstreams[0].RelaysLicenses ||
 		got.Upstreams[1].Name != "quiet" || got.Upstreams[1].ForwardsUsage || !got.Upstreams[1].RelaysLicenses {
-		t.Fatalf("the operator's list: %s", lr.body)
+		t.Fatalf("a credential upstreams name: %+v", got)
 	}
-	if strings.Contains(string(lr.body), "client-2") || strings.Contains(string(lr.body), "/v2/token") {
-		t.Errorf("the operator's list holds a credential's settings: %s", lr.body)
+	// a credential no upstream names is listed too: a check still makes its requests
+	if got := listed.Rows[1]; got.Name != "second" || got.Used || got.ForwardsUsage || got.RelaysLicenses || got.Upstreams == nil || len(got.Upstreams) != 0 {
+		t.Fatalf("a credential no upstream names: %+v", got)
 	}
+	// in pages, as every list; one tenant's; a tenant that is none
+	p1op := read("?limit=1")
+	if len(p1op.Rows) != 1 || p1op.Rows[0].Name != "enterest" || p1op.Next == "" {
+		t.Fatalf("the first page: %+v", p1op)
+	}
+	if p2op := read("?limit=1&cursor=" + p1op.Next); len(p2op.Rows) != 1 || p2op.Rows[0].Name != "second" || p2op.Next != "" {
+		t.Fatalf("the second page: %+v", p2op)
+	}
+	if l := read("?tenant=acme"); len(l.Rows) != 2 {
+		t.Fatalf("one tenant's: %+v", l)
+	}
+	if l := read("?tenant=other"); len(l.Rows) != 0 || l.Rows == nil {
+		t.Fatalf("a tenant without credentials: %+v", l)
+	}
+	call(400, "GET", OP+"?tenant=No+Such", root, "")
+	call(400, "GET", OP+"?cursor=bm90LWEtcGFpcg", root, "") // not a pair
+	call(400, "GET", OP+"?limit=0", root, "")
+	// a paused upstream forwards and relays nothing
+	if err := store.ExecRaw(ctx, m.st, "UPDATE upstreams SET state = 'paused' WHERE name = 'mirror'"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read("").Rows[0]; got.ForwardsUsage || !got.RelaysLicenses || got.Upstreams[0].ForwardsUsage || got.Upstreams[0].RelaysLicenses {
+		t.Fatalf("with a paused upstream: %+v", got)
+	}
+
+	// the ceiling answers 400, as every ceiling does
+	was := store.CurrentCeilings()
+	ceil := was
+	ceil.Credentials = 2
+	store.SetCeilings(ceil)
+	t.Cleanup(func() { store.SetCeilings(was) })
+	if r := call(400, "POST", T+"/credentials", tom, strings.Replace(body, `"enterest"`, `"third"`, 1)); !strings.Contains(string(r.body), "at most 2 credentials") {
+		t.Fatalf("over the ceiling: %s", r.body)
+	}
+	store.SetCeilings(was)
 
 	// removal, once no upstream names it
 	if err := store.ExecRaw(ctx, m.st, "UPDATE upstreams SET credential = NULL WHERE credential = 'tenant:enterest'"); err != nil {
@@ -323,11 +399,11 @@ func TestCredentialRoutes(t *testing.T) {
 		}
 	}
 	call(412, "DELETE", one, tom, "", "If-Match", `"v1"`)
-	call(204, "DELETE", one, tom, "", "If-Match", `"v2"`)
+	call(204, "DELETE", one, tom, "", "If-Match", `"v4"`)
 	call(404, "GET", one, tom, "")
 	call(404, "DELETE", one, tom, "", "If-Match", "*")
-	if tc := call(200, "GET", "/api/v1/credentials", root, "").json(t)["tenant_credentials"].([]any); len(tc) != 0 {
-		t.Fatalf("the operator's list after the removal: %v", tc)
+	if l := read(""); len(l.Rows) != 1 || l.Rows[0].Name != "second" {
+		t.Fatalf("the operator's list after the removal: %+v", l)
 	}
 	// the key is free once nothing names it
 	call(204, "DELETE", T+"/credentials/second", root, "", "If-Match", "*")
@@ -336,7 +412,7 @@ func TestCredentialRoutes(t *testing.T) {
 	// the events and the catalogue of kinds; a check and a token request are none
 	m.events.Close(ctx)
 	evs := string(call(200, "GET", T+"/events?kind=credential.add,credential.change,credential.remove", aud, "").body)
-	if strings.Count(evs, `"kind":"credential.add"`) != 2 || strings.Count(evs, `"kind":"credential.change"`) != 1 ||
+	if strings.Count(evs, `"kind":"credential.add"`) != 2 || strings.Count(evs, `"kind":"credential.change"`) != 3 ||
 		strings.Count(evs, `"kind":"credential.remove"`) != 2 || !strings.Contains(evs, `"subject":"credential:enterest"`) ||
 		!strings.Contains(evs, `"changed":["token_url","client_id","scope","audience"]`) {
 		t.Errorf("the events: %s", evs)

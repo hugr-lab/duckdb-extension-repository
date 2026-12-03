@@ -232,6 +232,18 @@ func TestCredentialGrammar(t *testing.T) {
 			{"token_url: a tab", func(s *credential.Spec) { s.TokenURL = "https://idp.example/\ttoken" }, false},
 			{"token_url: not ASCII", func(s *credential.Spec) { s.TokenURL = "https://idp.example/tok\u00e9n" }, false},
 
+			// a percent in the authority: Go's parser decodes it, into a control character or bytes that are not UTF-8
+			{"token_url: a C1 control character in the host", func(s *credential.Spec) { s.TokenURL = "https://%C2%85evil.example/t" }, false},
+			{"token_url: bytes that are not UTF-8 in the host", func(s *credential.Spec) { s.TokenURL = "https://%FF%FEidp.example/t" }, false},
+			{"token_url: an encoded letter in the host", func(s *credential.Spec) { s.TokenURL = "https://idp%2Eexample/t" }, false},
+			{"token_url: a percent in the port", func(s *credential.Spec) { s.TokenURL = "https://idp.example:%34%34%33/t" }, false},
+			{"token_url: a backslash before an at sign", func(s *credential.Spec) { s.TokenURL = "https://idp.example\\@evil.example/t" }, false},
+			{"token_url: a percent in the path only", func(s *credential.Spec) { s.TokenURL = "https://idp.example/a%20b/token" }, true},
+			{"prefix: a C1 control character in the host", func(s *credential.Spec) { s.Prefix = "https://%C2%85evil.example/acme" }, false},
+			{"prefix: bytes that are not UTF-8 in the host", func(s *credential.Spec) { s.Prefix = "https://%FF.example" }, false},
+			{"prefix: an encoded letter in the host", func(s *credential.Spec) { s.Prefix = "https://source%2Eexample/acme" }, false},
+			{"prefix: a percent in the path only", func(s *credential.Spec) { s.Prefix = "https://source.example/a%20b" }, true},
+
 			{"prefix: a host alone", func(s *credential.Spec) { s.Prefix = "https://source.example" }, true},
 			{"prefix: 1,024 bytes", func(s *credential.Spec) { s.Prefix = long("https://source.example/", 1024) }, true},
 			{"prefix: 1,025 bytes", func(s *credential.Spec) { s.Prefix = long("https://source.example/", 1025) }, false},

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -34,6 +36,7 @@ type tenantIDP struct {
 	n     int
 	token string
 	fail  func() (int, string, error)
+	date  func() time.Time // the answer's Date; nil: none
 }
 
 func (i *tenantIDP) PostFormDate(context.Context, string, url.Values) (int, []byte, time.Time, error) {
@@ -42,7 +45,11 @@ func (i *tenantIDP) PostFormDate(context.Context, string, url.Values) (int, []by
 	i.n++
 	if i.fail != nil {
 		st, body, err := i.fail()
-		return st, []byte(body), time.Time{}, err
+		var date time.Time
+		if i.date != nil {
+			date = i.date()
+		}
+		return st, []byte(body), date, err
 	}
 	return 200, []byte(`{"access_token":"` + i.token + `","expires_in":600}`), time.Time{}, nil
 }
@@ -97,6 +104,12 @@ func (te *tenantEnv) later() {
 	te.mu.Lock()
 	defer te.mu.Unlock()
 	te.clock = te.clock.Add(time.Hour)
+}
+
+func (te *tenantEnv) advance(d time.Duration) {
+	te.mu.Lock()
+	defer te.mu.Unlock()
+	te.clock = te.clock.Add(d)
 }
 
 func newTenantEnv(t *testing.T, e storetest.Engine) *tenantEnv {
@@ -355,11 +368,19 @@ func TestTenantCredentialRunOutcomes(t *testing.T) {
 				mustJSON(t, up.LastRun, &r)
 				return r
 			}
+			failsAgain := func() upstream.Result { return fails(te.idp.fail) }
 			// client, clock and denied: the run fails, class credential, the outcome its reason, no cell
 			for outcome, fail := range map[string]func() (int, string, error){
 				"client": func() (int, string, error) { return 401, `{"error":"invalid_client"}`, nil },
+				"clock":  func() (int, string, error) { return 401, `{"error":"invalid_client"}`, nil },
 				"denied": func() (int, string, error) { return 403, `{"error":"access_denied"}`, nil },
 			} {
+				te.idp.mu.Lock()
+				te.idp.date = nil
+				if outcome == "clock" { // the endpoint's clock is two hours from this server's
+					te.idp.date = func() time.Time { return te.now().Add(2 * time.Hour) }
+				}
+				te.idp.mu.Unlock()
 				before := te.cell(t, "tresor")
 				r := fails(fail)
 				if r.Error != "the run failed: upstream.auth: the client is refused ("+outcome+")" {
@@ -390,6 +411,41 @@ func TestTenantCredentialRunOutcomes(t *testing.T) {
 					t.Fatalf("the cell: %+v, want %s", c, want)
 				}
 			}
+			// key: the client key is gone from its source: no token, and nothing is posted
+			mustRenameFile(t, filepath.Join(te.dir, "client.pem"), filepath.Join(te.dir, "elsewhere.pem"))
+			posted := te.idp.n
+			te.idp.set(nil)
+			if r := failsAgain(); r.Error != "" || r.Counts[store.CellFailed] != 1 || te.idp.n != posted {
+				t.Fatalf("a key gone from its source: %+v, %d requests", r, te.idp.n-posted)
+			}
+			if c := te.cell(t, "tresor"); c.Detail != "upstream.auth: no token (key)" {
+				t.Fatalf("the cell: %+v", c)
+			}
+			mustRenameFile(t, filepath.Join(te.dir, "elsewhere.pem"), filepath.Join(te.dir, "client.pem"))
+
+			// a failed read of the credential is itself: the cell fails with a fixed text, never "not
+			// configured" and never the driver's words; the run goes on, as with any store error in a cell
+			te.res.Tenants = &credential.Tenants{Store: closedStore(t), Post: te.idp, Keys: te.tc.Keys, Log: slog.New(slog.DiscardHandler)}
+			if r := failsAgain(); r.Error != "" || r.Counts[store.CellFailed] != 1 {
+				t.Fatalf("a failed read in a run: %+v", r)
+			}
+			if c := te.cell(t, "tresor"); c.Detail != "credential: the credential could not be read" {
+				t.Fatalf("a failed read in a cell: %+v", c)
+			}
+			te.res.Tenants = te.tc
+			// and so is a failed read of its client key's row: never "no token"
+			whole := te.tc.Keys
+			broken := *whole.(*keys.Service)
+			broken.Store = closedStore(t)
+			te.tc.Keys = &broken
+			if r := failsAgain(); r.Counts[store.CellFailed] != 1 {
+				t.Fatalf("a failed read of the key in a run: %+v", r)
+			}
+			if c := te.cell(t, "tresor"); c.Detail != "credential: the credential could not be read" {
+				t.Fatalf("a failed read of the key in a cell: %+v", c)
+			}
+			te.tc.Keys = whole
+
 			// whose it is: warnings that name the tenant; never an error, never "kista's own client"
 			logged := te.log.all()
 			if strings.Contains(logged, "ERROR") || strings.Contains(logged, "kista's own client") || strings.Contains(logged, "check the credential's configuration") {
@@ -470,6 +526,32 @@ func TestTenantCredentialLazyRelayUsage(t *testing.T) {
 					}
 				}
 			}
+			// a token the upstream refuses with a 401, old enough to be forgotten, and no new one: the
+			// cell says the tenant credential's own words, with the outcome (a fetch at a request has
+			// no pass before it that would meet the refusal first)
+			fetchCell := func() store.UpstreamCell {
+				t.Helper()
+				if err := store.ExecRaw(ctx, te.st, "DELETE FROM upstream_cells WHERE upstream_id = ?", u.ID); err != nil {
+					t.Fatal(err)
+				}
+				p := te.puller()
+				p.Offer(miss)
+				p.Drain(ctx)
+				return te.cell(t, "tresor")
+			}
+			te.later()
+			te.idp.set(nil)
+			te.idp.token = "stale-1"
+			if c := fetchCell(); c.Detail != "upstream.auth: the upstream answered 401" {
+				t.Fatalf("a token the upstream refuses: %+v", c)
+			}
+			te.advance(31 * time.Second)
+			te.idp.set(func() (int, string, error) { return 500, `oops`, nil })
+			if c := fetchCell(); c.Outcome != store.CellFailed || c.Detail != "upstream.auth: no token (no-token)" {
+				t.Fatalf("no token after a 401: %+v", c)
+			}
+			te.idp.token = "T-sub"
+
 			for name, logged := range map[string]string{"the relay": relayLog.String(), "usage": usageLog.String(), "the run": te.log.all()} {
 				if strings.Contains(logged, "ERROR") || strings.Contains(logged, "kista's own client") {
 					t.Errorf("%s logged a tenant's mistake as the operator's:\n%s", name, logged)
@@ -483,7 +565,7 @@ func TestTenantCredentialLazyRelayUsage(t *testing.T) {
 			// a failed read is itself: the relay's run fails with it, the forwarder sends and records no day
 			te.res.Tenants = &credential.Tenants{Store: closedStore(t), Post: te.idp, Keys: te.tc.Keys}
 			res, err := lic.RunUpstream(ctx, u.ID)
-			if err != nil || res.Error == "" || strings.Contains(res.Error, "not configured") {
+			if err != nil || res.Error != "credential: the credential could not be read" {
 				t.Fatalf("the relay with a failed read: %+v %v", res, err)
 			}
 			if fr, err := fw.Forward(ctx, u.ID); err == nil || len(fr.Failed) != 0 {
@@ -514,4 +596,138 @@ func closedStore(t *testing.T) *store.Store {
 	}
 	s.Close()
 	return s
+}
+
+func mustRenameFile(t *testing.T, from, to string) {
+	t.Helper()
+	if err := os.Rename(from, to); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// removingDownload removes the tenant's credential row when the first cell's file is downloaded:
+// after the run resolved its credential, before its next cell.
+type removingDownload struct {
+	upstream.Fetcher
+	remove func()
+	once   sync.Once
+}
+
+func (f *removingDownload) Download(ctx context.Context, raw string, o egress.DownloadOptions, w io.Writer) (egress.Download, error) {
+	if strings.HasSuffix(raw, ".duckdb_extension.gz") {
+		f.once.Do(f.remove)
+	}
+	return f.Fetcher.Download(ctx, raw, o, w)
+}
+
+// Spec 0049: a run resolves its credential once for its cells: a row that goes while the run is at
+// its first cell does not fail the cells after it. And a failure that every cell of a run is given
+// back is logged once for the run, not once a cell.
+func TestTenantCredentialResolvedOncePerRun(t *testing.T) {
+	for _, e := range storetest.Engines(t) {
+		t.Run(e.Name, func(t *testing.T) {
+			te := newTenantEnv(t, e)
+			te.up.Config.Concurrency, te.up.Config.PerHost = 1, 1
+			names := []string{"aaa", "bbb", "ccc", "ddd", "eee", "fff"}
+			var entries []store.UpstreamEntry
+			for i, n := range names {
+				te.repo.put("v2.0.0", "linux_amd64", n, signed(t, te.key, cpp("1.0", "v2.0.0"), 10+i, n+"_duckdb_cpp_init"))
+				entries = append(entries, store.UpstreamEntry{Name: n})
+			}
+			sp := te.spec(entries...)
+			sp.Credential = "tenant:enterest"
+			if _, err := te.up.Add(ctx, admin, "acme", sp); err != nil {
+				t.Fatal(err)
+			}
+			inner := te.up.Fetch
+			te.up.Fetch = &removingDownload{Fetcher: inner, remove: func() {
+				if err := store.ExecRaw(ctx, te.st, "DELETE FROM tenant_credentials WHERE name = 'enterest'"); err != nil {
+					t.Error(err)
+				}
+			}}
+			if r := te.sync(t, false); r.Counts[store.CellReleased] != len(names) {
+				t.Fatalf("a run whose credential's row went after its first cell: %+v", r)
+			}
+			// the next run resolves anew, and finds none
+			te.repo.put("v2.0.0", "linux_amd64", "aaa", signed(t, te.key, cpp("1.1", "v2.0.0"), 30, "aaa_duckdb_cpp_init"))
+			te.sync(t, false)
+			if c := te.cell(t, "aaa"); c.Detail != "upstream.auth: the credential is not configured for this upstream" {
+				t.Fatalf("the next run: %+v", c)
+			}
+
+			// every cell given back one failure: one warning for the run
+			te.up.Fetch = inner
+			te.credential(t, "enterest", te.repo.srv.URL)
+			te.later()
+			te.idp.set(func() (int, string, error) { return 500, `oops`, nil })
+			for i, n := range names {
+				te.repo.put("v2.0.0", "linux_amd64", n, signed(t, te.key, cpp("1.2", "v2.0.0"), 40+i, n+"_duckdb_cpp_init"))
+			}
+			before := strings.Count(te.log.all(), "a tenant's credential brought no token")
+			if r := te.sync(t, false); r.Counts[store.CellFailed] != len(names) {
+				t.Fatalf("a run without a token: %+v", r)
+			}
+			if n := strings.Count(te.log.all(), "a tenant's credential brought no token") - before; n < 1 || n > 2 { // the cells', and at most a pass's
+				t.Fatalf("%d warnings for %d cells of one run:\n%s", n, len(names), te.log.all())
+			}
+			if te.idp.n < 1 {
+				t.Fatal("no token request")
+			}
+		})
+	}
+}
+
+// Spec 0049: the names pass and the revocations pass of a run (a mirror of a kista) say a tenant
+// credential's failure in its own words, never as "kista's own client"; with a token they read the
+// source with it.
+func TestTenantCredentialRunPasses(t *testing.T) {
+	for _, e := range storetest.Engines(t) {
+		t.Run(e.Name, func(t *testing.T) {
+			te := newTenantEnv(t, e)
+			te.kista()
+			te.repo.mu.Lock()
+			te.repo.names = []string{"tresor"}
+			te.repo.mu.Unlock()
+			te.version(t, 0)
+			sp := te.spec(store.UpstreamEntry{Name: "*"})
+			sp.Credential, sp.Revocations = "tenant:enterest", true
+			u, err := te.up.Add(ctx, admin, "acme", sp)
+			if err != nil || !u.RemoteKista || !u.Revocations {
+				t.Fatalf("a mirror of a kista with a tenant credential: %+v %v", u, err)
+			}
+			if r := te.sync(t, false); r.Counts[store.CellReleased] != 1 || len(r.Problems) != 0 {
+				t.Fatalf("a run: %+v", r)
+			}
+			problems := func(fail func() (int, string, error)) map[string]string {
+				t.Helper()
+				te.idp.set(fail)
+				te.later()
+				if _, err := te.up.Sync(ctx, admin, "acme", "acme-repo", false); err != nil {
+					t.Fatal(err)
+				}
+				te.run.Once(ctx)
+				up, _ := te.up.Get(ctx, admin, "acme", "acme-repo")
+				var r upstream.Result
+				mustJSON(t, up.LastRun, &r)
+				out := map[string]string{}
+				for _, p := range r.Problems {
+					out[p.Outcome] = p.Detail
+				}
+				if strings.Contains(up.LastRun, "kista's own client") || strings.Contains(up.LastRun, "configuration") {
+					t.Fatalf("a tenant's credential said as the operator's: %s", up.LastRun)
+				}
+				return out
+			}
+			got := problems(func() (int, string, error) { return 401, `{"error":"invalid_client"}`, nil })
+			for _, pass := range []string{"names", "revocations"} {
+				if got[pass] != "upstream.auth: the client is refused (client)" {
+					t.Errorf("the %s pass with a refused client: %q (%v)", pass, got[pass], got)
+				}
+			}
+			got = problems(func() (int, string, error) { return 500, ``, nil })
+			if got["names"] != "upstream.auth: no token (no-token)" || !strings.Contains(got["revocations"], "upstream.auth: no token (no-token)") {
+				t.Errorf("the passes without a token: %v", got)
+			}
+		})
+	}
 }

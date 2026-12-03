@@ -74,8 +74,21 @@ func printable(s string) bool {
 	return true
 }
 
+// plainAuthority reports a URL whose authority (between "//" and the path) holds no "%": Go's
+// parser decodes one there, and a host could then carry a control character or bytes that are not
+// UTF-8 into a host member, an event, a record, the operator's table or a log.
+func plainAuthority(raw string) bool {
+	_, rest, ok := strings.Cut(raw, "//")
+	if !ok {
+		return false
+	}
+	authority, _, _ := strings.Cut(rest, "/")
+	return !strings.Contains(authority, "%")
+}
+
 // checkTokenURL is token_url's grammar: an https URL with a host, no user info, no query, no
-// fragment, no "..", at most 1,024 bytes; http to a loopback address when allowHTTP.
+// fragment, no "..", no percent-encoding in the host, at most 1,024 bytes; http to a loopback
+// address or localhost when allowHTTP.
 func checkTokenURL(raw string, allowHTTP bool) error {
 	bad := func(why string) error { return invalid("token_url %s", why) }
 	if raw == "" || len(raw) > maxURL || !printable(raw) {
@@ -84,6 +97,9 @@ func checkTokenURL(raw string, allowHTTP bool) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.Opaque != "" || u.Hostname() == "" {
 		return bad("is not an absolute URL")
+	}
+	if !plainAuthority(raw) {
+		return bad("takes no percent-encoding in its host")
 	}
 	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(raw, "?#") {
 		return bad("takes no user info, query or fragment")
@@ -107,8 +123,8 @@ func checkTokenURL(raw string, allowHTTP bool) error {
 // checkPrefix is prefix's grammar, a configured credential's (httpsPrefix): an https URL without
 // user info, query, fragment or "..", at most 1,024 bytes.
 func checkPrefix(raw string) error {
-	bad := invalid("prefix must be an https URL without user info, query, fragment or \"..\", of at most %d bytes", maxURL)
-	if raw == "" || len(raw) > maxURL || !printable(raw) || strings.ContainsAny(raw, "?#") {
+	bad := invalid("prefix must be an https URL without user info, query, fragment, \"..\" or a percent-encoded host, of at most %d bytes", maxURL)
+	if raw == "" || len(raw) > maxURL || !printable(raw) || strings.ContainsAny(raw, "?#") || !plainAuthority(raw) {
 		return bad
 	}
 	u, err := url.Parse(raw)

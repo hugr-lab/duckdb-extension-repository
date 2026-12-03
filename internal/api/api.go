@@ -925,6 +925,8 @@ func init() {
 		// spec 0039 PR 2: the names a mirror's "*" took from its kista remote
 		{"tenants/{t}/upstreams/{name}/names", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).upstreamNames)}},
 		{"credentials", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listCredentials)}},
+		// spec 0049: the tenants' own credentials, as the server's operator sees them
+		{"tenant-credentials", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listTenantCredentials)}},
 		// spec 0012: licences (tenant administrators and, spec 0029, licence managers, who never make one
 		// public), their relay per upstream (tenant administrators only); spec 0021: the keys
 		{"tenants/{t}/license-keys", map[string]rule{http.MethodGet: m(licenseAdmin, licenseRoute((*Handler).licenseKeys))}},

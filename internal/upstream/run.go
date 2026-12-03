@@ -730,7 +730,9 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, sc store.ServeChannel
 	case errors.As(err, &ae):
 		return fail(store.CellFailed, fmt.Errorf("upstream.auth: the upstream answered %d", ae.Status))
 	case failureDetail(err) != "": // a tenant's credential, after a 401: its own words (spec 0049)
-		s.Log.Warn("upstream: a tenant's credential brought no token", "tenant", sc.Tenant.Name, "upstream", u.Name, "error", err)
+		if rc.warnOnce(u.Credential + " " + failureDetail(err)) {
+			s.Log.Warn("upstream: a tenant's credential brought no token", "tenant", sc.Tenant.Name, "upstream", u.Name, "error", err)
+		}
 		return fail(store.CellFailed, err)
 	case errors.Is(err, credential.ErrToken):
 		s.Log.Warn("upstream: no token for a private upstream", "tenant", sc.Tenant.Name, "upstream", u.Name, "error", err)
@@ -909,6 +911,23 @@ type runCredential struct {
 	mu   sync.Mutex
 	name string
 	c    *credential.Credential
+	// warned is the credential and outcome the run said a warning for: a failure is given back to
+	// every cell of a run, and is logged once
+	warned string
+}
+
+// warnOnce reports whether the run did not log this credential's outcome yet (always, without a run).
+func (rc *runCredential) warnOnce(what string) bool {
+	if rc == nil {
+		return true
+	}
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if rc.warned == what {
+		return false
+	}
+	rc.warned = what
+	return true
 }
 
 // resolve is the credential an upstream names, from rc when the run resolved that name already.
@@ -945,18 +964,23 @@ func (s *Service) tokenOf(ctx context.Context, rc *runCredential, tenant string,
 		s.Log.Warn("upstream: a private upstream's credential is not configured for it", "tenant", tenant, "upstream", u.Name,
 			"credential", u.Credential, "error", err)
 		return nil, "", errors.New("upstream.auth: the credential is not configured for this upstream")
-	case err != nil: // a failed read is itself, not "not configured"
+	case err != nil: // a failed read is itself, not "not configured": a fixed text, the cause in the resolver's log
 		return nil, "", err
 	}
 	tok, err := c.Token(ctx)
 	var f *credential.Failure
+	var re *credential.ReadError
 	switch {
 	case errors.As(err, &f):
 		// a tenant's credential (spec 0049): the tenant administrator's matter, not the operator's
-		// configuration, so a warning that names the tenant; the failure's words are the cell's
-		s.Log.Warn("upstream: a tenant's credential brought no token", "tenant", tenant, "upstream", u.Name, "credential", u.Credential,
-			"outcome", f.Outcome, "status", f.Status, "code", f.Code)
+		// configuration, so a warning that names the tenant, once a run; the failure's words are the cell's
+		if rc.warnOnce(u.Credential + " " + f.Outcome) {
+			s.Log.Warn("upstream: a tenant's credential brought no token", "tenant", tenant, "upstream", u.Name, "credential", u.Credential,
+				"outcome", f.Outcome, "status", f.Status, "code", f.Code)
+		}
 		return nil, "", f
+	case errors.As(err, &re): // a failed read of the client key's row: itself too, never "no token"
+		return nil, "", err
 	case errors.Is(err, credential.ErrClient):
 		s.Log.Error("upstream: the identity provider refuses kista's own client; check the credential's configuration",
 			"tenant", tenant, "upstream", u.Name, "credential", u.Credential)

@@ -238,7 +238,7 @@ func TestClientKeyCeiling(t *testing.T) {
 			}
 		}
 		ref := en.keyFile(t, "over.pem")
-		if _, err := en.svc.AddClient(ctx, admin, "acme", ref); !errors.Is(err, keys.ErrState) || !strings.Contains(err.Error(), "at most 3 live client keys") {
+		if _, err := en.svc.AddClient(ctx, admin, "acme", ref); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "at most 3 live client keys") {
 			t.Fatalf("over the ceiling: %v", err)
 		}
 		if _, err := en.svc.RetireClient(ctx, admin, "acme", first.ID, 0); err != nil {
@@ -410,7 +410,7 @@ func TestClientKeyCeilingConcurrent(t *testing.T) {
 					added = i
 				case err == nil:
 					t.Fatalf("round %d: two keys registered over a ceiling of 1", round)
-				case !errors.Is(err, keys.ErrState) && !errors.Is(err, store.ErrExists):
+				case !errors.Is(err, store.ErrInvalid) && !errors.Is(err, store.ErrExists):
 					t.Fatalf("round %d: %v", round, err)
 				}
 			}

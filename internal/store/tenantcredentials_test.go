@@ -2,6 +2,8 @@ package store_test
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -161,20 +163,71 @@ func TestTenantCredentials(t *testing.T) {
 			t.Fatalf("uses by credential: %v %v", uses, err)
 		}
 
-		// the operator's view: the credentials in use, each upstream with its usage and relay
-		view, err := s.TenantCredentialUses(ctx)
-		if err != nil || len(view) != 3 {
-			t.Fatalf("the operator's view: %+v %v", view, err)
+		// the operator's view: every credential of a live tenant, by tenant and name, each with the
+		// upstreams that name it; an upstream forwards usage and relays only while it is active
+		up(tn.ID, ch.ID, "paused", "tenant:second", store.UsageForward, store.ModeMirror)
+		if err := store.ExecRaw(ctx, s, "UPDATE upstreams SET state = 'paused' WHERE name = 'paused'"); err != nil {
+			t.Fatal(err)
 		}
-		want := []store.TenantCredentialUse{
-			{Tenant: "acme", Credential: long, Prefix: "https://source.example/" + long, TokenURL: "https://idp.example/oauth2/token", Upstream: "wide", Relays: true},
-			{Tenant: "acme", Credential: "enterest", Prefix: c1.Prefix, TokenURL: "https://idp.example/t2", Upstream: "a-up", Relays: true},
-			{Tenant: "acme", Credential: "enterest", Prefix: c1.Prefix, TokenURL: "https://idp.example/t2", Upstream: "b-up", ForwardsUsage: true, Relays: true},
-		}
-		for i, w := range want {
-			if view[i] != w {
-				t.Errorf("the operator's view [%d]: %+v, want %+v", i, view[i], w)
+		type row struct{ tenant, name, ups string }
+		flat := func(cs []store.OperatorCredential) []row {
+			var out []row
+			for _, c := range cs {
+				r := row{tenant: c.Tenant, name: c.Name}
+				for _, u := range c.Upstreams {
+					r.ups += fmt.Sprintf("%s:%v:%v ", u.Name, u.ForwardsUsage, u.Relays)
+				}
+				out = append(out, r)
 			}
+			return out
+		}
+		all, err := s.OperatorCredentials(ctx, "", [2]string{}, 100)
+		want := []row{{"acme", long, "wide:false:true "}, {"acme", "enterest", "a-up:false:true b-up:true:true "},
+			{"acme", "second", "paused:false:false "}, {"other", "enterest", ""}}
+		if err != nil || !slices.Equal(flat(all), want) {
+			t.Fatalf("the operator's view: %+v %v, want %+v", flat(all), err, want)
+		}
+		if got := all[1]; got.Prefix != c1.Prefix || got.TokenURL != "https://idp.example/t2" {
+			t.Fatalf("the operator's view of a credential: %+v", got)
+		}
+		// in pages, by the pair after; the bound is the database's
+		var paged []row
+		for after := ([2]string{}); ; {
+			page, err := s.OperatorCredentials(ctx, "", after, 3)
+			if err != nil || len(page) > 3 {
+				t.Fatalf("a page: %+v %v", page, err)
+			}
+			paged = append(paged, flat(page)...)
+			if len(page) < 3 {
+				break
+			}
+			after = [2]string{page[2].Tenant, page[2].Name}
+		}
+		if !slices.Equal(paged, want) {
+			t.Fatalf("the pages: %+v", paged)
+		}
+		if after, err := s.OperatorCredentials(ctx, "", [2]string{"acme", "enterest"}, 100); err != nil || !slices.Equal(flat(after), want[2:]) {
+			t.Fatalf("after a pair: %+v %v", flat(after), err)
+		}
+		// one tenant's
+		if one, err := s.OperatorCredentials(ctx, "other", [2]string{}, 100); err != nil || !slices.Equal(flat(one), want[3:]) {
+			t.Fatalf("one tenant's: %+v %v", flat(one), err)
+		}
+		if none, err := s.OperatorCredentials(ctx, "nobody", [2]string{}, 100); err != nil || len(none) != 0 {
+			t.Fatalf("an unknown tenant's: %+v %v", none, err)
+		}
+		// a tenant whose deletion started is left out, listed whole or asked for by name
+		if err := store.ExecRaw(ctx, s, "UPDATE tenants SET deleting_at = created_at WHERE name = 'other'"); err != nil {
+			t.Fatal(err)
+		}
+		if live, err := s.OperatorCredentials(ctx, "", [2]string{}, 100); err != nil || !slices.Equal(flat(live), want[:3]) {
+			t.Fatalf("with a tenant in deletion: %+v %v", flat(live), err)
+		}
+		if gone, err := s.OperatorCredentials(ctx, "other", [2]string{}, 100); err != nil || len(gone) != 0 {
+			t.Fatalf("a tenant in deletion, by name: %+v %v", gone, err)
+		}
+		if err := store.ExecRaw(ctx, s, "UPDATE tenants SET deleting_at = NULL WHERE name = 'other'"); err != nil {
+			t.Fatal(err)
 		}
 
 		// removal: compare-and-set; the key's foreign key holds while a row names it

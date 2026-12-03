@@ -102,7 +102,7 @@ var writes = map[string]map[string][]audit.Kind{
 		"AddAttestation": {"attestation_key.add"}, "ActivateAttestation": {"attestation_key.activate"},
 		"RetireAttestation": {"attestation_key.retire"}, "ListAttestation": nil, "PublicAttestation": nil, "OpenAttestationSigner": nil,
 		// spec 0049: a tenant's client keys
-		"AddClient": {"client_key.add"}, "RetireClient": {"client_key.retire"}, "ListClient": nil, "OpenClientSigner": nil,
+		"AddClient": {"client_key.add"}, "RetireClient": {"client_key.retire"}, "ListClient": nil,
 		"SignAssertion": nil, // a token request is not an event
 	},
 	// spec 0049: a tenant's credentials; a check is not an event

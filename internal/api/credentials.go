@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"net/http"
@@ -178,32 +179,57 @@ func (h *Handler) checkCredential(w http.ResponseWriter, r *http.Request, c call
 	reply(w, r, http.StatusOK, res, "", noStore)
 }
 
-// tenantCredentialsInUse are the tenants' credentials that upstreams name, for the server's
-// operator (GET /api/v1/credentials): each with its tenant, its prefix, the token endpoint's host,
-// and its upstreams with whether each forwards usage and relays licences. With a tenant's
-// credential its administrator decides which source the tenant talks to; this is the operator's
-// view of it.
-func (h *Handler) tenantCredentialsInUse(r *http.Request) ([]map[string]any, error) {
-	uses, err := h.o.Store.TenantCredentialUses(r.Context())
+// listTenantCredentials answers GET /api/v1/tenant-credentials[?tenant=&cursor=&limit=]: the tenants'
+// own credentials, for the server's operator (server administrators), by tenant and name, in pages.
+// With a tenant's credential its administrator decides which source the tenant talks to; this is
+// the operator's view of it: where each posts and sends, and whether an upstream, usage forwarding
+// or the licence relay uses it. A credential no upstream names is listed too (a check still makes
+// its token requests). Never a credential's other members; a tenant in deletion is left out.
+func (h *Handler) listTenantCredentials(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	limit, after, ok := page(w, r)
+	if !ok {
+		return
+	}
+	tenant := r.URL.Query().Get("tenant")
+	if tenant != "" && store.ValidName(tenant) != nil {
+		problem(w, http.StatusBadRequest, typeInvalid, "tenant is a tenant's name")
+		return
+	}
+	var from [2]string
+	if after != "" {
+		t, n, found := strings.Cut(after, "|")
+		if !found || t == "" || n == "" {
+			problem(w, http.StatusBadRequest, typeInvalid, "the cursor is not one of this list")
+			return
+		}
+		from = [2]string{t, n}
+	}
+	rows, err := h.o.Store.OperatorCredentials(r.Context(), tenant, from, limit+1)
 	if err != nil {
-		return nil, err
+		h.fail(w, err)
+		return
+	}
+	next := ""
+	if len(rows) > limit {
+		rows = rows[:limit]
+		next = base64.RawURLEncoding.EncodeToString([]byte(rows[limit-1].Tenant + "|" + rows[limit-1].Name))
 	}
 	relay := h.o.Licenses != nil && h.o.Licenses.Enabled
 	out := []map[string]any{}
-	var cur map[string]any
-	var last store.TenantCredentialUse
-	for _, u := range uses {
-		if cur == nil || u.Tenant != last.Tenant || u.Credential != last.Credential {
-			host := ""
-			if tu, err := url.Parse(u.TokenURL); err == nil {
-				host = tu.Host
-			}
-			cur = map[string]any{"tenant": u.Tenant, "name": u.Credential, "prefix": u.Prefix, "token_host": host, "upstreams": []map[string]any{}}
-			out = append(out, cur)
+	for _, row := range rows {
+		host := ""
+		if tu, err := url.Parse(row.TokenURL); err == nil {
+			host = tu.Host
 		}
-		last = u
-		cur["upstreams"] = append(cur["upstreams"].([]map[string]any), map[string]any{"name": u.Upstream,
-			"forwards_usage": u.ForwardsUsage, "relays_licenses": u.Relays && relay})
+		ups := []map[string]any{}
+		usage, relays := false, false
+		for _, u := range row.Upstreams {
+			ups = append(ups, map[string]any{"name": u.Name, "forwards_usage": u.ForwardsUsage, "relays_licenses": u.Relays && relay})
+			usage, relays = usage || u.ForwardsUsage, relays || u.Relays && relay
+		}
+		out = append(out, map[string]any{"tenant": row.Tenant, "name": row.Name, "credential": store.TenantCredentialRef(row.Name),
+			"prefix": row.Prefix, "token_host": host, "used": len(ups) > 0, "forwards_usage": usage, "relays_licenses": relays,
+			"upstreams": ups})
 	}
-	return out, nil
+	reply(w, r, http.StatusOK, list("tenant_credentials", out, next), "", noStore)
 }

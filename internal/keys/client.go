@@ -105,7 +105,8 @@ func (s *Service) AddClient(ctx context.Context, a authz.Actor, tenant, ref stri
 			}
 		}
 		if live > store.MaxSigningKeys {
-			return fmt.Errorf("%w: a tenant holds at most %d live client keys", ErrState, store.MaxSigningKeys)
+			// as every other ceiling answers (the API's 400)
+			return fmt.Errorf("%w: a tenant holds at most %d live client keys", store.ErrInvalid, store.MaxSigningKeys)
 		}
 		if err := tx.InsertClientKey(ctx, &k, a.String()); err != nil {
 			return err
@@ -183,12 +184,12 @@ func (s *Service) ListClient(ctx context.Context, a authz.Actor, tenant string) 
 	return s.Store.ClientKeys(ctx, t.ID)
 }
 
-// OpenClientSigner opens the signer of a tenant's live client key and checks it is the registered
+// openClientSigner opens the signer of a tenant's live client key and checks it is the registered
 // key: at every open the source's public key must be the stored one. It reads the row itself, so
 // the tenant binding and "retired" are the service's: another tenant's key is store.ErrNotFound, a
 // retired key signs nothing (ErrState). A signer that cannot be opened is a *SignerError, whose
 // text never carries the backend's words.
-func (s *Service) OpenClientSigner(ctx context.Context, tenantID, keyID string) (signer.Signer, error) {
+func (s *Service) openClientSigner(ctx context.Context, tenantID, keyID string) (signer.Signer, error) {
 	ks, err := s.Store.ClientKeys(ctx, tenantID)
 	if err != nil {
 		return nil, err
@@ -225,9 +226,9 @@ const AssertionLife = time.Minute
 // client id, aud the token endpoint and nothing else, AssertionLife from now, a fresh jti, kid the
 // 64 hex digits of the key's fingerprint. The claims are built, hashed and signed here, beside the
 // open: no caller holds a client key's signer, and none has it sign bytes of its own choosing. The
-// errors are OpenClientSigner's; a signature the source refuses is a *SignerError too.
+// errors are openClientSigner's; a signature the source refuses is a *SignerError too.
 func (s *Service) SignAssertion(ctx context.Context, tenantID, keyID, clientID, tokenURL string, now time.Time) (string, error) {
-	sg, err := s.OpenClientSigner(ctx, tenantID, keyID)
+	sg, err := s.openClientSigner(ctx, tenantID, keyID)
 	if err != nil {
 		return "", err
 	}

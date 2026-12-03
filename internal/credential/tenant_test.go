@@ -816,6 +816,11 @@ func TestCheckOutcomes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
+			// asked now: the answer says when, and gives no time to wait
+			if at, err := time.Parse(time.RFC3339, res.CheckedAt); err != nil || !at.Equal(en.now().Truncate(time.Second)) || res.RetryAfter != nil {
+				t.Errorf("%s: checked_at %q, retry_after %v", name, res.CheckedAt, res.RetryAfter)
+			}
+			res.CheckedAt = ""
 			got, _ := json.Marshal(res)
 			want, _ := json.Marshal(c.want)
 			if string(got) != string(want) {
@@ -848,7 +853,8 @@ func TestCheckOutcomes(t *testing.T) {
 		a = ans{401, `{"error":"invalid_client"}`, -2 * time.Minute, nil}
 		en.advance(time.Minute)
 		res, _ := en.svc.Check(ctx, tenantAdmin, "acme", "enterest")
-		if b, _ := json.Marshal(res); string(b) != `{"outcome":"clock","status":401,"error":"invalid_client","clock_skew_seconds":120}` {
+		if b, _ := json.Marshal(res); string(b) != `{"outcome":"clock","status":401,"error":"invalid_client","clock_skew_seconds":120,"checked_at":"`+
+			en.now().UTC().Format(time.RFC3339)+`"}` {
 			t.Fatalf("the answer: %s", b)
 		}
 
@@ -869,7 +875,7 @@ func TestCheckOutcomes(t *testing.T) {
 			n := en.idp.requests()
 			en.advance(time.Minute)
 			res, err := en.svc.Check(ctx, tenantAdmin, "acme", "enterest")
-			if err != nil || res.Outcome != "key" || res.Key != want || en.idp.requests() != n {
+			if err != nil || res.Outcome != "key" || res.KeyState != want || en.idp.requests() != n {
 				t.Fatalf("key %s: %+v %v", want, res, err)
 			}
 			if _, err := en.resolve(t, "enterest").Token(ctx); !errors.Is(err, credential.ErrToken) || err.Error() != "upstream.auth: no token (key)" {

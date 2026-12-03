@@ -593,15 +593,10 @@ func (h *Handler) usageForward(w http.ResponseWriter, r *http.Request, c caller,
 }
 
 // listCredentials answers GET /api/v1/credentials: the configured credentials' names, tenants and
-// prefixes, never their settings, and the tenants' own credentials that upstreams name (spec 0049)
-// (server administrators).
+// prefixes, never their settings (server administrators). The tenants' own credentials have a list
+// of their own, GET /api/v1/tenant-credentials (spec 0049).
 func (h *Handler) listCredentials(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	out := []map[string]any{}
-	tenants, err := h.tenantCredentialsInUse(r)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
 	if h.o.Upstreams != nil {
 		// which credentials carry the tenants' usage upstream (spec 0012 phase 1c)
 		fws, err := h.o.Store.UsageForwarders(r.Context())
@@ -620,5 +615,5 @@ func (h *Handler) listCredentials(w http.ResponseWriter, r *http.Request, c call
 				"prefixes": nonNil(i.Prefixes), "allow_public": i.AllowPublic, "forwards_usage": usage})
 		}
 	}
-	reply(w, r, http.StatusOK, map[string]any{"credentials": out, "tenant_credentials": tenants}, "", noStore)
+	reply(w, r, http.StatusOK, map[string]any{"credentials": out}, "", noStore)
 }
