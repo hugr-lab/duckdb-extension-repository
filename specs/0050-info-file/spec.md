@@ -1,6 +1,6 @@
 # Spec 0050: The info file: what a repository says about a build beyond its binary
 
-- **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews and a re-review applied)
+- **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews and a re-review applied); phase 1 implemented
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 
