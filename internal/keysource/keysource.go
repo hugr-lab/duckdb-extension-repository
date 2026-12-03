@@ -31,6 +31,9 @@ var (
 const (
 	PurposeChannel     = "channel-signing"
 	PurposeAttestation = "attestation-signing"
+	// PurposeClientAssertion is a tenant's client key (spec 0049): it signs the private_key_jwt
+	// assertion a tenant credential sends to its token endpoint, and nothing else.
+	PurposeClientAssertion = "client-assertion"
 )
 
 // Protection tiers: how a source's keys are held, as `key check`, `key list`, the management API
@@ -173,7 +176,8 @@ func (r *Registry) Open(ctx context.Context, ref string) (signer.Signer, error) 
 	return r.OpenPurpose(ctx, ref, PurposeChannel)
 }
 
-// OpenPurpose resolves a reference to a signer for a role (PurposeChannel, PurposeAttestation).
+// OpenPurpose resolves a reference to a signer for a role (PurposeChannel, PurposeAttestation,
+// PurposeClientAssertion).
 func (r *Registry) OpenPurpose(ctx context.Context, ref, purpose string) (signer.Signer, error) {
 	name, k, err := r.Parse(ref)
 	if err != nil {

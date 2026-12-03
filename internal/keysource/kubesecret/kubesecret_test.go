@@ -479,6 +479,18 @@ func TestFileRefusals(t *testing.T) {
 	})
 }
 
+// spec 0049: a kubesecret source opens a client key, as it opens a channel key.
+func TestClientKeyOpened(t *testing.T) {
+	v := newVolume(t, map[string][]byte{"ext-prod": pemOf(t, key2048)})
+	sg, err := registry(t, v.secretSource(t), keysource.Options{}).OpenPurpose(ctx, "k8s:ext-prod", keysource.PurposeClientAssertion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sg.Sign(ctx, extfile.BodyHash(sha256.Sum256([]byte("header.claims")))); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAttestationRefused(t *testing.T) {
 	v := newVolume(t, map[string][]byte{"ext-prod": pemOf(t, key2048)})
 	_, err := registry(t, v.secretSource(t), keysource.Options{}).OpenPurpose(ctx, "k8s:ext-prod", keysource.PurposeAttestation)

@@ -1,8 +1,11 @@
-// Package signer signs DuckDB extension body hashes.
+// Package signer signs SHA-256 digests with RSA keys: DuckDB extension body hashes, a statement's
+// digest (spec 0011), and the digest of a client assertion's signing input (spec 0049).
 //
-// A Signer signs only an extfile.BodyHash: the API cannot be used to sign arbitrary data, so a key
-// configured as a channel key is never an oracle for anything else. Every implementation checks
-// each signature it produces against its own public key before returning it.
+// A Signer takes an extfile.BodyHash, a 32-byte digest, and signs it as it is. The argument's type
+// does not keep a key to one use: keys are kept apart by the purpose they are opened for and by the
+// fingerprint registry, which never lets one key be a channel key, an attestation key and a client
+// key at once. Every implementation checks each signature it produces against its own public key
+// before returning it.
 package signer
 
 import (
@@ -14,8 +17,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 )
 
-// Signer signs body hashes of DuckDB extensions: RSA-2048, PKCS#1 v1.5, SHA-256 DigestInfo, with the
-// composite hash as the precomputed digest (never hashed again).
+// Signer signs a digest: RSA-2048, PKCS#1 v1.5, SHA-256 DigestInfo, with the given hash as the
+// precomputed digest (never hashed again). Over the digest of a JWT's signing input that is RS256.
 type Signer interface {
 	Sign(ctx context.Context, h extfile.BodyHash) ([]byte, error)
 	Public() *rsa.PublicKey
