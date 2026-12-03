@@ -73,8 +73,9 @@ func TestHTTPNoAuthorizationOnBuiltinClient(t *testing.T) {
 	}
 }
 
-// Case 12: a repeated INSTALL makes no request. UPDATE EXTENSIONS does not see installs from a
-// user-provided repository at all; on a core-typed flat install from an http URL it sends
+// Case 12: a repeated INSTALL makes no request. UPDATE EXTENSIONS (name) does not see an install from
+// a user-provided repository (the bare statement does since v2.0.1: TestByHost); on a core-typed
+// flat install from an http URL it sends
 // If-None-Match with the served ETag, and a 304 keeps the install. The second part checks transport
 // only, so it runs with allow_unsigned_extensions: the binary is not DuckDB-signed.
 func TestHTTPUpdateUsesETag(t *testing.T) {
@@ -333,8 +334,10 @@ func TestAutoloadIsCoreOnly(t *testing.T) {
 	if installed, _ := filepath.Glob(filepath.Join(extDir, "*", "*", "httpfs.duckdb_extension")); len(installed) != 0 {
 		t.Fatalf("httpfs was installed: %v", installed)
 	}
-	if res[1].Rows[0][0] != "false" {
-		t.Fatalf("httpfs loaded: %v", res[1].Rows)
+	for _, row := range res[1].Rows {
+		if row[0] != "false" {
+			t.Fatalf("httpfs loaded: %v", res[1].Rows)
+		}
 	}
 	var fetched bool
 	for _, q := range srv.requests() {

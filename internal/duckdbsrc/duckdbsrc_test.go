@@ -148,6 +148,10 @@ func TestCommunityNames(t *testing.T) {
 // in the seed migration 0030 loads, but for the names DuckDB added after the seed was frozen (it was
 // generated at v2.0.0). Those reach a server as data, with the version's core extensions (spec
 // 0030); they are listed here so that a pin move shows each new one.
+//
+// A local check: it needs e2e/.build/src, which no CI job has (the e2e job caches the build's
+// outputs, not the checkout, and runs ./e2e/... only), so in CI it always skips. Run make test after
+// make e2e-build when the pin moves; a build left at an older pin fails here until it is rebuilt.
 func TestPinCoreNames(t *testing.T) {
 	root := filepath.Join("..", "..", "e2e", ".build", "src")
 	if _, err := os.Stat(filepath.Join(root, "src", "main", "extension", "extension_helper.cpp")); err != nil {
