@@ -189,6 +189,12 @@ so the operator declares it:
   SQL Server; SQLite's text has no length). It is additive and does not raise `min_reader`: during
   a rolling upgrade an older replica's metadata write keeps the new members as they are instead of
   clearing them.
+- **PostgreSQL, replicas running through the migration.** Widening `summary` changes the column's
+  type, and a connection that prepared a read of `entry_meta` before it may answer its next such
+  read with `cached plan must not change result type`: possibly one failed request per connection,
+  after which the statement is prepared again. This is from PostgreSQL's and the driver's
+  documented behaviour, not observed here. It can only meet replicas of a build at schema 44 to 55
+  that keep running while 0056 is applied; restarting them after the migration avoids it.
 - **What changes.**
   - An entry's metadata gains three links (`docs`, `homepage`, `repository`) and a licence text
     (`license`), written through the same route (`PUT …/meta`), `kista admin catalogue meta` and the

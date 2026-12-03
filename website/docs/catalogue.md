@@ -255,9 +255,12 @@ The lengths and the icon's bounds below are the defaults of the
   (spec 0038), for every writer (`429`, `tenant-limit`).
 - **The links** (`docs`, `homepage`, `repository`) are absolute `https` URLs without credentials,
   at most 400 bytes each, written in ASCII: anything else is percent-encoded, and an
-  internationalised host is in its `xn--` form, so the host shown is the host opened. kista shows
-  them and never fetches them. The console opens one in a new tab with `rel="noopener noreferrer"`
-  and prints its host beside it.
+  internationalised host is in its `xn--` form. The host is a DNS name, or an IPv4 address written
+  as four decimal parts (`192.0.2.1`; a number in another form, such as `2130706433` or `0x7f.1`,
+  is refused: a browser would open another address than the one written), and a port is at most
+  65535. So the host shown is the host opened. kista shows the links and never fetches them. The
+  console opens one in a new tab with `rel="noopener noreferrer"` and prints its host, with its
+  port when it has one, beside it.
 - **The licence text** is plain text on one line under the summary's character rules, at most 100
   characters: `Apache-2.0`, `MIT OR Apache-2.0`, `Proprietary`. It is text, not an SPDX identifier,
   and nothing reads it for meaning; it is not a [licence](licensing.md) that lets an extension run.
@@ -273,7 +276,8 @@ The lengths and the icon's bounds below are the defaults of the
   a decision** under it is the [queue](#know-what-waits), with its count. An entry's page is per
   name, every source side by side: each channel's rule for it edited in place, then per source its
   licence, its links and licence text, **Edit…** (the summary, the links, the licence text, a PNG
-  file, or removing the icon; the bounds read from the API) on the tenant's own sources,
+  file, or removing the icon; it starts from the metadata and the bounds the API answers when it
+  opens) on the tenant's own sources,
   never on a distributor's entry, and each version's builds: platform, DuckDB version or C API,
   state (held until when, withdrawn and why, revoked), visibility and the channels it is placed in. **Place…**
   places a version into a signed channel where the caller holds `promote` on the name (privately, not

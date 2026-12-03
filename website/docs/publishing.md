@@ -477,7 +477,8 @@ not publish answers `404`. A signed `GET` names an empty body, as `whoami` does.
   the links and the licence text someone else set: update it to send back what it read.
 - **The links and the licence text** (`400`, type `invalid`, naming the member): `docs`, `homepage`
   and `repository` are absolute `https` URLs without credentials, in ASCII (anything else
-  percent-encoded, an internationalised host in its `xn--` form), at most `url_max` bytes; `license`
+  percent-encoded, an internationalised host in its `xn--` form), their host a DNS name or an IPv4
+  address of four decimal parts, a port at most 65535, at most `url_max` bytes; `license`
   is plain text under the summary's character rules, at most `license_max` characters. kista never
   fetches a link.
 - **The answer**: `{"source", "name", "summary": string | null, "icon": {"sha256", "width",

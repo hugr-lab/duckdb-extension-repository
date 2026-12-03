@@ -155,7 +155,7 @@ Errors are `application/problem+json`:
 | `not-computed` | `400`: a [distributor's statistics](observability.md#a-distributors-statistics) query before any week is computed, or with `from` after the newest week computed (spec 0036); the same query is answered once its weeks are |
 | `precondition-failed` | `412` |
 | `precondition-required` | `428` |
-| `too-large` | `413`: a management body over 64 KiB (384 KiB for an entry's metadata), the detail saying which |
+| `too-large` | `413`: a management body over 64 KiB (for an entry's metadata, over the largest icon in base64 and 64 KiB: about 405 KiB by default), the detail saying which |
 | `unsupported-media-type` | `415` |
 | `distributors-entry` | `404`: a tenant administrator's write on a distributor's publisher's licence entry ([who writes it](access.md#server-administrators-and-tenant-administrators), spec 0037), the one `404` with a type and a detail of its own |
 | `rate-limited` | `429`: the per-client [rate limit](#rate-limits), or a caller's entry metadata writes (per replica); `Retry-After` the limiter's |
