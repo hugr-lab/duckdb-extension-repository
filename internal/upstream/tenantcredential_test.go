@@ -210,7 +210,7 @@ func TestTenantCredentialUpstream(t *testing.T) {
 			newest := func() store.Release {
 				t.Helper()
 				for _, c := range te.releases(t, "tresor") {
-					if c.Release.State == store.ReleaseActive {
+					if c.State == store.ReleaseActive {
 						return c.Release
 					}
 				}

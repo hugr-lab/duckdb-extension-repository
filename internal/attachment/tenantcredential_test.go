@@ -18,7 +18,7 @@ import (
 func TestFeedTakesNoTenantCredential(t *testing.T) {
 	s := newSubscriber(t)
 	// the field's type is the configured registry: no resolver of tenant credentials fits it
-	var _ credential.Registry = s.feeds.Credentials
+	func(credential.Registry) {}(s.feeds.Credentials)
 	tn, err := s.st.GetTenant(ctx, "acme")
 	if err != nil {
 		t.Fatal(err)
