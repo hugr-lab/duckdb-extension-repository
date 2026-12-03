@@ -366,6 +366,15 @@ make e2e
   pin rebuilds `kista_demo` with the rest (ccache keeps it short).
 - The checkout is verified against `DUCKDB_COMMIT` and must have no local changes.
 - `make e2e` sets `KISTA_E2E_DUCKDB` to the build directory; without it the e2e cases skip.
+- The by-host cases (`e2e/byhost_test.go`) register a repository by its host, as DuckDB v2.0.1 does
+  (`CREATE EXTENSION REPOSITORY repo.kista.test;`). DuckDB takes no IP, port or `localhost` as such
+  a name, so the test process runs a CONNECT proxy (`SET GLOBAL http_proxy`) that maps
+  `repo.kista.test:443` to a TLS front with the test CA's certificate (`SET GLOBAL ca_cert_file`),
+  which hands the requests to the kista the test started. Nothing privileged is needed: no DNS, no
+  `/etc/hosts`, no port 443. Each client has its own `extension_directory` and
+  `extension_repository_directory`, and two processes: one with `allow_extension_repositories =
+  'allowed'` that installs httpfs from a prefix, and one at the default that runs the by-host
+  statements. `go test -v -run TestByHost ./e2e/` prints every statement with DuckDB's exact answer.
 - The build also fills `e2e/.build/sdk` with what the C++ SDK builds against: DuckDB's headers,
   its bundled mbedtls and the library. `make sdk-test` runs
   every licence vector (`internal/license/testdata/vectors.json`) through the C++ verifier, which

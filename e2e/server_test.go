@@ -123,8 +123,8 @@ func (fs *fileServer) serve(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(rec, r, fi.Name(), time.Time{}, f)
 }
 
-// tlsCert is a per-run test CA and a leaf for 127.0.0.1; the CA is written to a file for
-// ca_cert_file and never added to a system trust store.
+// tlsCert is a per-run test CA and a leaf for 127.0.0.1 and the by-host cases' name (byHostName);
+// the CA is written to a file for ca_cert_file and never added to a system trust store.
 type tlsCert struct {
 	leaf   tls.Certificate
 	caFile string
@@ -167,7 +167,7 @@ func makeCA() (*tlsCert, error) {
 	leaf := &x509.Certificate{
 		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "127.0.0.1"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
-		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, DNSNames: []string{"localhost"},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, DNSNames: []string{"localhost", byHostName},
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, caParsed, &leafKey.PublicKey, caKey)
