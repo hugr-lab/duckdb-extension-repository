@@ -116,6 +116,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0062_remove_distributor_layer` | 62 | the distributor layer, the expected holder, the licence-key mark and usage forwarding are dropped: an older replica reads the dropped columns with every tenant and publisher, and writes the dropped tables |
 | `0063_remove_feeds` | 63 | feeds, issuers' statements and attestation keys are dropped: an older replica runs feeds and offers statements against the dropped tables |
 | `0064_rules_and_follows` | 64 | a follow has a mode, and rules a new precedence: an older replica would place under a manual follow, by the old precedence, and with a source's hold; it refuses a store holding any upstream, publisher or build (start from a fresh store) |
+| `0065_upstream_matrix` | 65 | an upstream fills the catalogue, its matrix the server's DuckDB versions or its own list: an older replica would release a run's builds straight into the upstream's home channel, by that channel's DuckDB versions |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -180,7 +181,31 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 64)
+## Upgrading to the next release (schema 65)
+
+### Upstreams fill the catalogue (spec 0053, phase 4b)
+
+- **Migration `0065_upstream_matrix`** adds an upstream's own list of DuckDB versions
+  (`upstream_duckdb_versions`) and **raises `min_reader` to 65**: stop every older replica first.
+- **An upstream fills the catalogue.** Its runs, lazy and pull-through fetches and bundle imports
+  land builds in the catalogue as the upstream's, never straight into a channel; the channel an
+  upstream is added in follows it (`follow.set`), and every channel whose rule names the upstream, or
+  that follows it, places what arrives at once, as the placement pass would. Unfollowing the home
+  channel leaves the upstream filling the catalogue for the channels that do take it. A lazy or
+  pull-through upstream is asked from any such channel, not its home channel only. The migration
+  makes the channel each upstream was made in follow it (`auto`), as adding it does now.
+- **A cell's outcome** is the catalogue's: `landed` (a new build) or `unchanged` (a body the
+  catalogue has), besides `conflict`, `missing`, `rejected`, `blocked` and `failed`; a dry run counts
+  `would_land` (was `would_release`). `released`, `yanked`, `retired`, `held`, `shadowed` and
+  `other_source` are no longer recorded. The event of a build an upstream brings is
+  `catalogue.arrival` (with `upstream`, `url`, `key`, `trigger`, `bundle`); `upstream.release` is no
+  longer written, its placements being `release.place`.
+- **The matrix** is the server's DuckDB versions (a `dev` version only for a `repository`
+  upstream), or the upstream's own list: an eager mirror whose home channel served fewer versions
+  than the server registers fetches the others too, into the catalogue. Registering a version makes
+  the mirrors without a list of their own due; adding one to a channel does not.
+- **A removed upstream's successor** takes the rules naming the removed one, for the names it lists,
+  when it is added (spec 0031), with their releases.
 
 ### Rules and follows on the catalogue (spec 0053, phase 4a): a fresh store
 

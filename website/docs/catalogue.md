@@ -63,18 +63,19 @@ source's hold (`upstream hold`, `publisher hold`) and `catalogue add` have a pla
 
 ### Mirror a DuckDB extension into a channel
 
-Add an upstream with the name in its allowlist and the channel as its home channel, as
-[Upstreams](upstreams.md) describes. Its runs keep the channel current: the first release writes the
-channel's rule for the name, without a mode. Another channel takes the same mirror with a rule of its
-own:
+Add an upstream with the name in its allowlist in the channel, as [Upstreams](upstreams.md)
+describes: the upstream fills the catalogue, and the channel follows it (spec 0053 phase 4b), so
+its runs keep the channel current, the follow writing the channel's rule for the name. Another
+channel takes the same mirror by a follow or a rule of its own:
 
 ```bash
+kista admin channel follow acme/nightly upstream:community
 kista admin channel source acme/nightly h3 -set upstream:community -mode auto
 ```
 
-Two limits remain: a mirror's matrix follows its home channel's DuckDB versions (another channel
-gets the builds of the versions both serve), and a lazy or pull-through upstream fetches on a miss in
-its home channel only. An upstream without a home channel is a follow-up.
+A mirror's matrix is the server's DuckDB versions (or the upstream's own list), whatever channel
+takes it: each channel takes the builds its own DuckDB versions serve. A lazy or pull-through upstream
+fetches on a miss in any channel whose rule of the name names it, or that follows it.
 
 ### Take a publisher's builds
 
