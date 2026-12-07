@@ -329,7 +329,7 @@ func (s *Store) SourceNamesSince(ctx context.Context, tenantID, packageType, sou
 // (released nowhere, a purge took the body out of a channel), whose body is blocked neither in the
 // tenant nor by its upstream (upstreams: the followed upstreams' ids). The caller checks which of
 // them the channel can serve.
-func (s *Store) FollowOffers(ctx context.Context, tenantID, packageType, channelID string, upstreams []string) ([]Build, error) {
+func (s *Store) FollowOffers(ctx context.Context, tenantID, packageType, channelID string, upstreams []string, names ...string) ([]Build, error) {
 	q := `SELECT DISTINCT b.source, b.name, b.abi, b.duckdb_version, b.c_api_major, b.c_api_minor, b.c_api_patch FROM builds b
 WHERE b.tenant_id = ? AND b.package_type = ? AND b.checked = ? AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
 AND b.source IN (SELECT f.source FROM channel_follows f WHERE f.channel_id = ?)
@@ -338,6 +338,8 @@ AND (EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id) OR NOT EXISTS (SE
 	WHERE c.tenant_id = b.tenant_id AND c.package_type = b.package_type AND p.name = b.name AND p.package_version = b.package_version
 	AND p.body_hash = b.body_hash AND p.source IN (b.source, '*')))`
 	args := []any{tenantID, packageType, true, channelID}
+	of, args := namesIn("b.name", names, args)
+	q += of
 	for _, id := range upstreams {
 		q += ` AND NOT (b.source = ? AND EXISTS (SELECT 1 FROM upstream_blocks ub WHERE ub.upstream_id = ? AND ub.body_hash = b.body_hash))`
 		args = append(args, UpstreamSource(id), id)

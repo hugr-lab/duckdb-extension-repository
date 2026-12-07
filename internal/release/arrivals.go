@@ -12,13 +12,15 @@ import (
 // PlaceArrivals places a source's builds of names that just arrived in the tenant's catalogue (spec
 // 0053 phase 4b: an upstream's run, a lazy or pull-through fetch, a bundle import fill the catalogue,
 // and a build reaches a channel only by its rules) into the channels that take them, at once, as the
-// placement pass's look would: each channel whose rule of a name names the source places by that
-// rule, and each channel that follows the source takes a name with no rule by the follow (spec 0053's
-// precedence). The pass keeps its bookkeeping (a look's record, a waiting version's tell, a loss's
-// event) for its next look, which these placements leave nothing to do for. No lease is taken: a
-// placement is made under its channel's lock, and the same build placed twice is one release. A
-// failure on one name or channel does not stop the others; the first is returned.
-func (s *Service) PlaceArrivals(ctx context.Context, tenantID, source string, names []string) error {
+// placement pass's look would, its reads narrowed to those names: each channel whose rule of a name
+// names the source places by that rule, and each channel that follows the source takes a name with
+// no rule by the follow (spec 0053's precedence). only, when set, is the one channel placed (a
+// fetch's asking channel: the others are the pass's). The pass keeps its bookkeeping (a look's
+// record, a waiting version's tell, a loss's event) for its next look. No lease is taken: a placement
+// is made under its channel's lock, and the same build placed twice is one release. A failure on one
+// name or channel does not stop the others; the first is returned; a cancelled context stops them
+// (the pass catches up).
+func (s *Service) PlaceArrivals(ctx context.Context, tenantID, source string, names []string, only string) error {
 	if len(names) == 0 {
 		return nil
 	}
@@ -33,6 +35,9 @@ func (s *Service) PlaceArrivals(ctx context.Context, tenantID, source string, na
 	}
 	var first error
 	for _, id := range channels {
+		if only != "" && id != only {
+			continue
+		}
 		if err := s.placeArrivals(ctx, tenantID, id, source, names); err != nil && first == nil {
 			first = err
 		}
@@ -81,7 +86,7 @@ func (s *Service) placeArrivals(ctx context.Context, tenantID, channelID, source
 			continue
 		}
 		if lk == nil {
-			look, ok, err := s.followLook(ctx, f)
+			look, ok, err := s.followLook(ctx, f, names...)
 			if err != nil {
 				return err
 			}

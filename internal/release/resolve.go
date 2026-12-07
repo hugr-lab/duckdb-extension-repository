@@ -385,25 +385,41 @@ func SelectedOnly(rels []store.Candidate, selected map[string]string) []store.Ca
 }
 
 // PullThroughFor returns the pull-through upstream or lazy mirror a miss of the cell may be offered
-// to (spec 0009 phase 2, 0032), or nil: a DuckDB version the channel serves (and the upstream's own
-// list holds, when it has one), a platform the upstream fetches, and a name it lists, or for "*" any
-// name no other upstream the channel follows lists that is not an alias. Spec 0053 phase 4b: the
-// upstream is the source the channel's rule of the name names; a name with no rule goes to the first
-// upstream the channel follows that takes it (the follows' order).
+// to (spec 0009 phase 2, 0032), or nil. Spec 0053 phase 4b: the upstream the channel takes the name
+// from. With a rule of the name (with a mode), the upstream it names, when it lists the name, or
+// takes any by "*". Without one, the first upstream the channel follows that lists the name for the
+// cell (its platform, and a DuckDB version of its matrix), eager or not: when that one does not ask
+// (an eager mirror, a paused upstream) nothing is offered; and when none lists it, the first followed
+// one whose "*" takes it (any name but an alias). The DuckDB version must be one the channel serves.
 func (s *Snapshot) PullThroughFor(version, platform, name string) *store.PullThrough {
 	if _, ok := s.CAPIs[version]; !ok {
 		return nil
 	}
-	src, ruled := s.Selected[name]
+	asks := func(i int) *store.PullThrough {
+		if p := &s.PullThrough[i]; p.Asks && p.Fetches(version, platform) {
+			return p
+		}
+		return nil
+	}
+	if src, ruled := s.Selected[name]; ruled {
+		for i, p := range s.PullThrough {
+			if store.UpstreamSource(p.UpstreamID) == src && p.Ruled[name] && (p.Names[name] || p.Any && AnyTakes(s.Channel.PackageType, name)) {
+				return asks(i)
+			}
+		}
+		return nil // spec 0031: another source holds the name, or a rule without a mode
+	}
 	for i, p := range s.PullThrough {
-		if !p.Platforms[platform] || p.Versions != nil && !p.Versions[version] {
-			continue
+		if p.Followed && p.Names[name] && p.Fetches(version, platform) {
+			return asks(i) // the first that lists it decides
 		}
-		if ruled && src != store.UpstreamSource(p.UpstreamID) || !ruled && !p.Followed {
-			continue // spec 0031: another source holds the name in the channel; spec 0053: a source no rule or follow takes
-		}
-		if p.Names[name] || p.Any && (ruled || !s.Listed[name]) && AnyTakes(s.Channel.PackageType, name) {
-			return &s.PullThrough[i]
+	}
+	if s.Listed[name] || !AnyTakes(s.Channel.PackageType, name) {
+		return nil
+	}
+	for i, p := range s.PullThrough {
+		if p.Followed && p.Any && p.Fetches(version, platform) {
+			return asks(i)
 		}
 	}
 	return nil

@@ -329,7 +329,7 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 		return err
 	}
 	if u.AnyMirror() { // spec 0039: "*" on a mirror takes the names its kista remote lists
-		if u, err = s.discover(rctx, t.Name, u, res); err != nil {
+		if u, err = s.discover(rctx, actor, t.Name, u, res); err != nil {
 			return err
 		}
 	}
@@ -374,8 +374,11 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 	}); err != nil {
 		return err
 	}
-	// groups: one (name, platform), its cells in ascending DuckDB-version order; a lazy upstream's
-	// run takes the cells asked for and its eager entries' (spec 0032)
+	// groups: one (name, platform), its cells newest DuckDB version first (spec 0053 phase 4b: room
+	// is spent on current versions first; the pass orders an upstream's versions by the cells that
+	// hold them, not by when they landed); a lazy upstream's run takes the cells asked for and its
+	// eager entries' (spec 0032)
+	slices.Reverse(versions)
 	var groups [][]cell
 	inMatrix := map[[3]string]bool{}
 	for _, e := range names {
@@ -501,6 +504,13 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 				}
 				outcome := s.cell(cctx, actor, t, cur, e, ks, base, hostGate, c, prev, res.DryRun, trigger, room, rc)
 				lost := cctx.Err() != nil
+				// spec 0053 phase 4b: a lazy run places a cell someone asked for as it lands, before its
+				// lease goes, so a request answered 503 meanwhile is served by its retry
+				if _, asked := asks[[3]string{c.version, c.platform, c.name}]; asked && !lost && outcome.Outcome == store.CellLanded {
+					if err := s.Releases.PlaceArrivals(cctx, u.TenantID, store.UpstreamSource(u.ID), []string{c.name}, ""); err != nil {
+						s.Log.Warn("upstream: placing an asked cell", "tenant", t.Name, "upstream", u.Name, "name", c.name, "error", err)
+					}
+				}
 				done()
 				if outcome.Outcome == "" { // the identity provider refuses the client: the run fails
 					cancel(fmt.Errorf("%w: %w", errFailed, refused(outcome.Detail)))
@@ -551,9 +561,9 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 	}
 	wg.Wait()
 	// spec 0053 phase 4b: what the run brought is placed by the channels' rules and follows of the
-	// upstream now (a stopped run's too: it landed), as the placement pass would at its next look
+	// upstream now (a stopped run's too, unless its context ended: the placement pass catches up)
 	if len(arrived) > 0 {
-		if err := s.Releases.PlaceArrivals(context.WithoutCancel(ctx), u.TenantID, store.UpstreamSource(u.ID), slices.Collect(maps.Keys(arrived))); err != nil {
+		if err := s.Releases.PlaceArrivals(ctx, u.TenantID, store.UpstreamSource(u.ID), slices.Collect(maps.Keys(arrived)), ""); err != nil {
 			s.Log.Warn("upstream: placing what a run brought", "tenant", t.Name, "upstream", u.Name, "error", err)
 		}
 	}
@@ -601,20 +611,18 @@ func (s *Service) paused(ctx context.Context, id string) (bool, error) {
 }
 
 // refusal outcomes: a cell turning into one is an upstream.rejected event.
-var refusal = map[string]bool{store.CellRejected: true, store.CellConflict: true, store.CellBlocked: true, store.CellShadowed: true,
-	store.CellOtherSource: true}
+var refusal = map[string]bool{store.CellRejected: true, store.CellConflict: true, store.CellBlocked: true}
 
-// conditional outcomes: the same answer changes nothing, so the last ETag is sent. A record made
-// before spec 0053 phase 4b (released, yanked, retired, held) held its body too.
-var conditional = map[string]bool{store.CellLanded: true, store.CellUnchanged: true, store.CellConflict: true,
-	store.CellReleased: true, store.CellYanked: true, store.CellRetired: true, store.CellHeld: true}
+// conditional outcomes: the same answer changes nothing, so the last ETag is sent.
+var conditional = map[string]bool{store.CellLanded: true, store.CellUnchanged: true, store.CellConflict: true}
 
 // taken outcomes: the cell's build is in the catalogue (or would be, in a dry run); a run lists the
 // others among its problems.
 var taken = map[string]bool{store.CellLanded: true, store.CellUnchanged: true, would: true}
 
-// What made a cell's fetch, for its upstream.release event (spec 0032): a scheduled run, an
-// administrator's sync (a bundle export's too), or a caller's miss (pull-through, a lazy ask).
+// What made a cell's fetch, for its build's catalogue.arrival event (spec 0032; spec 0053 phase 4b): a
+// scheduled run, an administrator's sync (a bundle export's too), or a caller's miss (pull-through, a
+// lazy ask).
 const (
 	triggerRun  = "run"
 	triggerSync = "sync"

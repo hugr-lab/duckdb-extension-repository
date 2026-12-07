@@ -167,6 +167,9 @@ func CredentialOf(r store.Release) string {
 
 func lockKey(channelID string) string { return "kista/channel/" + channelID }
 
+// ChannelLock is a channel's lock, which every release into it takes.
+func ChannelLock(channelID string) string { return lockKey(channelID) }
+
 // AddOptions are the choices of an add or a publication.
 type AddOptions struct {
 	Name string

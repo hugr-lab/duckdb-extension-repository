@@ -467,6 +467,27 @@ func TestUpstreamFetch(t *testing.T) {
 	if len(evs) != 1 || !strings.Contains(evs[0].Data, `"change":"fetch"`) || !strings.Contains(evs[0].Data, `"value":"lazy"`) {
 		t.Fatalf("upstream.change: %+v", evs)
 	}
+	// spec 0053 phase 4b: its own matrix's DuckDB versions, each registered; [] for the server's
+	if r := m.call(t, "GET", U, ta, "").json(t); r["duckdb_versions"] != nil {
+		t.Fatalf("an upstream without its own list: %v", r)
+	}
+	if r := m.call(t, "POST", U+"/duckdb-versions", ta, `{"duckdb_versions":["v9.9.9"]}`, "If-Match", "*"); r.status != 400 {
+		t.Fatalf("an unregistered version: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "POST", U+"/duckdb-versions", ta, `{}`, "If-Match", "*"); r.status != 400 {
+		t.Fatalf("no list: %d", r.status)
+	}
+	vs, err := m.st.ListDuckDBVersions(ctx)
+	if err != nil || len(vs) == 0 {
+		t.Fatalf("the server's versions: %v %v", vs, err)
+	}
+	r := m.call(t, "POST", U+"/duckdb-versions", ta, `{"duckdb_versions":["`+vs[0].Name+`"]}`, "If-Match", "*")
+	if got, _ := r.json(t)["duckdb_versions"].([]any); r.status != 200 || len(got) != 1 || got[0] != vs[0].Name {
+		t.Fatalf("its own list: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "POST", U+"/duckdb-versions", ta, `{"duckdb_versions":[]}`, "If-Match", "*"); r.status != 200 || r.json(t)["duckdb_versions"] != nil {
+		t.Fatalf("back to the server's: %d %s", r.status, r.body)
+	}
 	if r := m.call(t, "POST", U+"/extensions", ta, `{"name":"tresor","versions":[],"eager":true}`); r.status != 201 || r.json(t)["eager"] != true {
 		t.Fatalf("an eager entry: %d %s", r.status, r.body)
 	}

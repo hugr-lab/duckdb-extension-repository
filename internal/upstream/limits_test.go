@@ -52,7 +52,7 @@ func TestRunAtTenantLimit(t *testing.T) {
 		en.repo.put("v2.0.0", "linux_amd64", "pg", signed(t, en.key, cpp("1.0", "v2.0.0"), 4, "pg_duckdb_cpp_init"))
 		en.repo.put("v2.0.0", "linux_amd64", "bad", signed(t, nil, cpp("1.0", "v2.0.0"), 6, "bad_duckdb_cpp_init")) // unsigned: rejected
 		en.repo.put("v2.0.0", "linux_amd64", "cf", signed(t, en.key, cpp("1.0", "v2.0.0"), 7, "cf_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "pg"},
+		u, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "pg"},
 			store.UpstreamEntry{Name: "acl"}, store.UpstreamEntry{Name: "geo"}, store.UpstreamEntry{Name: "bad"}, store.UpstreamEntry{Name: "cf"}))
 		if err != nil {
 			t.Fatal(err)
@@ -125,7 +125,7 @@ func TestRunMeetsTenantLimit(t *testing.T) {
 		en.up.Config.Concurrency = 1 // the cells in the entries' order
 		en.up.Config.Interval = time.Hour
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"}, store.UpstreamEntry{Name: "geo"},
+		u, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "acl"}, store.UpstreamEntry{Name: "geo"},
 			store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "pg"}))
 		if err != nil {
 			t.Fatal(err)

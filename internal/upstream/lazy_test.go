@@ -32,7 +32,7 @@ func lazySetup(t *testing.T, en *env) store.Upstream {
 		}
 	}
 	sp := en.spec(store.UpstreamEntry{Name: "a", Eager: true}, store.UpstreamEntry{Name: "b"}, store.UpstreamEntry{Name: "c"})
-	sp.FetchMode, sp.DuckDBVersions = store.FetchLazy, nil // its matrix: the server's two versions
+	sp.FetchMode = store.FetchLazy // its matrix: the server's two versions
 	u, err := en.up.Add(ctx, admin, "acme", sp)
 	if err != nil {
 		t.Fatal(err)

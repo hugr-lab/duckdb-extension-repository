@@ -134,8 +134,7 @@ func (s *Service) Plan(ctx context.Context, a authz.Actor, tenant string, sel Pl
 						}
 					}
 					c, ok := cells[ck]
-					conditional := ok && c.BodyHash != "" && slices.Contains([]string{store.CellLanded, store.CellUnchanged, store.CellConflict,
-						store.CellReleased, store.CellYanked, store.CellRetired}, c.Outcome)
+					conditional := ok && c.BodyHash != "" && slices.Contains([]string{store.CellLanded, store.CellUnchanged, store.CellConflict}, c.Outcome)
 					switch {
 					case m.held == nil && conditional:
 						m.held = &held{etag: c.ETag, hash: c.BodyHash, ok: true}

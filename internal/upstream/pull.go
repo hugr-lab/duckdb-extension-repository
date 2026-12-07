@@ -90,13 +90,18 @@ func cellKey(m release.Miss) string {
 	return m.UpstreamID + "\x00" + m.DuckDBVersion + "\x00" + m.Platform + "\x00" + m.Name
 }
 
+// flightKey is a miss's key while it is queued or fetching: its cell's in its asking channel (spec
+// 0053 phase 4b: a fetch places into the asking channel, so another channel's miss of the cell is
+// its own, and finds the cell fetched, or waits for its lease).
+func flightKey(m release.Miss) string { return cellKey(m) + "\x00" + m.ChannelID }
+
 // Offer queues a miss unless it is not to be fetched again yet, already queued or fetching here, its
 // tenant or caller has its share of the queue waiting, or the queue is full.
 func (p *Puller) Offer(m release.Miss) {
 	p.init()
-	k := cellKey(m)
+	k, fk := cellKey(m), flightKey(m)
 	p.mu.Lock()
-	if until, ok := p.negative[k]; ok && time.Now().Before(until) || p.inflight[k] {
+	if until, ok := p.negative[k]; ok && time.Now().Before(until) || p.inflight[fk] {
 		p.mu.Unlock()
 		return
 	}
@@ -105,7 +110,7 @@ func (p *Puller) Offer(m release.Miss) {
 		p.mu.Unlock()
 		return
 	}
-	p.inflight[k] = true
+	p.inflight[fk] = true
 	p.queued[m.TenantID]++
 	p.callers[m.Principal]++
 	p.mu.Unlock()
@@ -113,7 +118,7 @@ func (p *Puller) Offer(m release.Miss) {
 	case p.queue <- m:
 	default:
 		p.mu.Lock()
-		delete(p.inflight, k)
+		delete(p.inflight, fk)
 		p.dequeued(m)
 		p.dropped(m)
 		p.mu.Unlock()
@@ -280,10 +285,10 @@ func (p *Puller) Drain(ctx context.Context) {
 }
 
 func (p *Puller) work(ctx context.Context, m release.Miss) {
-	k := cellKey(m)
+	k, fk := cellKey(m), flightKey(m)
 	defer func() {
 		p.mu.Lock()
-		delete(p.inflight, k)
+		delete(p.inflight, fk)
 		p.mu.Unlock()
 	}()
 	p.mu.Lock()
@@ -382,7 +387,10 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 		return "", err
 	}
 	if !slices.Contains(versions, m.DuckDBVersion) {
-		return "", nil
+		if lazy { // a first request is answered 404 now, not 503 while nothing comes (spec 0032)
+			p.putFailed(ctx, u, m, "the DuckDB version is not in the upstream's matrix")
+		}
+		return store.CellFailed, nil
 	}
 	// one fetch of a cell at a time across replicas
 	lctx, done, held, err := s.holdCell(ctx, p.Holder, u.ID, cell{m.DuckDBVersion, m.Platform, m.Name})
@@ -488,28 +496,29 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 }
 
 // channelTakes reports whether a miss's channel still takes its name from its upstream (spec 0053
-// phase 4b): its rule of the name names the upstream, or it has no rule of the name and follows the
-// upstream, which lists the name (listed) or takes it by "*" while no other upstream the channel
-// follows lists it.
+// phase 4b), as its snapshot decided: its rule of the name, with a mode, names the upstream; or it has
+// no rule of the name, and the upstream is the first it follows that lists the name for the cell's
+// platform, or, when none lists it, the upstream takes it by "*" (listed: it lists it).
 func (p *Puller) channelTakes(ctx context.Context, m release.Miss, listed bool) (bool, error) {
 	takes := false
 	err := p.Service.Store.InTx(ctx, "", func(tx *store.Tx) error {
 		src := store.UpstreamSource(m.UpstreamID)
 		r, ruled, err := tx.ChannelSourceOf(ctx, m.ChannelID, m.Name)
 		if err != nil || ruled {
-			takes = ruled && r.Source == src
+			takes = ruled && r.Source == src && r.Mode != store.RuleNone
 			return err
 		}
 		fs, err := tx.FollowsTx(ctx, m.ChannelID)
 		if err != nil {
 			return err
 		}
-		takes = slices.ContainsFunc(fs, func(f store.Follow) bool { return f.Source == src })
+		follows := false
 		for _, f := range fs {
 			id, ok := strings.CutPrefix(f.Source, store.SourceUpstreamPrefix)
-			if !takes || listed || !ok || id == m.UpstreamID {
+			if !ok {
 				continue
 			}
+			follows = follows || id == m.UpstreamID
 			o, err := tx.GetUpstreamByID(ctx, id)
 			if errors.Is(err, store.ErrNotFound) {
 				continue
@@ -517,19 +526,22 @@ func (p *Puller) channelTakes(ctx context.Context, m release.Miss, listed bool) 
 			if err != nil {
 				return err
 			}
-			if _, lists := o.Entry(m.Name); lists {
-				takes = false // another upstream the channel follows lists it: "*" leaves it
+			if _, lists := o.Entry(m.Name); lists && slices.Contains(o.Platforms, m.Platform) {
+				takes = id == m.UpstreamID // the first that lists it decides
+				return nil
 			}
 		}
+		takes = follows && !listed // none lists it: the upstream's "*"
 		return nil
 	})
 	return takes, err
 }
 
-// place places what a miss's fetch brought into the channels that take the upstream's name (spec
-// 0053 phase 4b), the asking one among them; a failure is logged (the placement pass tries again).
+// place places what a miss's fetch brought into the asking channel (spec 0053 phase 4b; the other
+// channels that take it are the placement pass's), while the fetch holds the cell's lease, so a
+// request answered 503 meanwhile is served by its retry; a failure is logged (the pass tries again).
 func (p *Puller) place(ctx context.Context, u store.Upstream, m release.Miss) {
-	if err := p.Service.Releases.PlaceArrivals(context.WithoutCancel(ctx), u.TenantID, store.UpstreamSource(u.ID), []string{m.Name}); err != nil {
+	if err := p.Service.Releases.PlaceArrivals(ctx, u.TenantID, store.UpstreamSource(u.ID), []string{m.Name}, m.ChannelID); err != nil {
 		p.Log.Warn("upstream: placing what a fetch brought", "upstream", u.Name, "name", m.Name, "error", err)
 	}
 }

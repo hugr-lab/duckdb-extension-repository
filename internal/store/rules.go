@@ -57,6 +57,22 @@ WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_
 	return rules, err
 }
 
+// MaxNamesIn is the most names a read narrowed to names lists in one statement (namesIn); more read
+// every name.
+const MaxNamesIn = 500
+
+// namesIn narrows a statement to names (a column), appending them to args; none, or more than
+// MaxNamesIn, narrows nothing.
+func namesIn(column string, names []string, args []any) (string, []any) {
+	if len(names) == 0 || len(names) > MaxNamesIn {
+		return "", args
+	}
+	for _, n := range names {
+		args = append(args, n)
+	}
+	return " AND " + column + " IN (?" + strings.Repeat(", ?", len(names)-1) + ")", args
+}
+
 // SourceBuilds lists a tenant's builds of a package (type, name) from a source: its catalogue
 // entries.
 func (s *Store) SourceBuilds(ctx context.Context, tenantID, packageType, source, name string) ([]Build, error) {
@@ -127,6 +143,33 @@ type RuleReads struct {
 	// Slots are the channel's purged slots by name, Source "*" for one purged before slots had a
 	// source (it is every source's)
 	Slots map[string][]Candidate
+	// Cells are, for an upstream source's names, the bodies its cells hold now (CellBodies)
+	Cells map[[2]string]map[string]string
+}
+
+// CellBodies are the bodies an upstream's cells of a name ("": every name) hold now, by name, each
+// with the newest DuckDB version of the cells that hold it (spec 0053 phase 4b: what orders an
+// upstream's versions).
+func (s *Store) CellBodies(ctx context.Context, upstreamID, name string) (map[string]map[string]string, error) {
+	q, args := "SELECT name, duckdb_version, body_hash FROM upstream_cells WHERE upstream_id = ? AND body_hash IS NOT NULL", []any{upstreamID}
+	if name != "" {
+		q, args = q+" AND name = ?", append(args, name)
+	}
+	out := map[string]map[string]string{}
+	err := s.eachRow(ctx, q, args, func(sc func(...any) error) error {
+		var n, v, h string
+		if err := sc(&n, &v, &h); err != nil {
+			return err
+		}
+		if out[n] == nil {
+			out[n] = map[string]string{}
+		}
+		if cur, ok := out[n][h]; !ok || CompareVersions(v, cur) > 0 {
+			out[n][h] = v
+		}
+		return nil
+	})
+	return out, err
 }
 
 // Of are a (source, name)'s builds, and its releases and purged slots in the channel, as
@@ -147,7 +190,8 @@ func (rr RuleReads) Of(source, name string) ([]Build, []Candidate) {
 // slots of those names in the channel: four statements, however many rules. A rule without a mode
 // (an arrival's: a mirror's names in its own channel) waits for nothing, and is not read.
 func (s *Store) ChannelRuleReads(ctx context.Context, ch Channel, name string) (RuleReads, error) {
-	rr := RuleReads{Builds: map[[2]string][]Build{}, Purged: map[string]bool{}, Releases: map[[2]string][]Candidate{}, Slots: map[string][]Candidate{}}
+	rr := RuleReads{Builds: map[[2]string][]Build{}, Purged: map[string]bool{}, Releases: map[[2]string][]Candidate{}, Slots: map[string][]Candidate{},
+		Cells: map[[2]string]map[string]string{}}
 	of, args := "", []any{ch.ID, ch.TenantID, ch.PackageType}
 	if name != "" {
 		of, args = " AND cs.name = ?", append(args, name)
@@ -190,6 +234,23 @@ AND EXISTS (SELECT 1 FROM purged_slots p JOIN channels c ON c.id = p.channel_id 
 			return err
 		}); err != nil {
 		return rr, err
+	}
+	// spec 0053 phase 4b: the bodies an upstream source's cells hold now, which order its versions;
+	// one read per upstream
+	read := map[string]map[string]map[string]string{}
+	for k := range rr.Builds {
+		id, ok := strings.CutPrefix(k[0], SourceUpstreamPrefix)
+		if !ok {
+			continue
+		}
+		if _, done := read[id]; !done {
+			cells, err := s.CellBodies(ctx, id, name)
+			if err != nil {
+				return rr, err
+			}
+			read[id] = cells
+		}
+		rr.Cells[k] = read[id][k[1]]
 	}
 	on = strings.ReplaceAll(on, "r.", "p.")
 	err := s.eachRow(ctx, "SELECT p.release_id, p.package_version, p.platform, p.slot, p.abi, p.body_hash, p.seq, p.source, p.name FROM purged_slots p WHERE p.channel_id = ?"+on,
@@ -311,11 +372,13 @@ func ValidRuleMode(m string) error {
 }
 
 // SourceVersions are a tenant's catalogue of a type: the versions of each (source, name) it has
-// builds of.
-func (s *Store) SourceVersions(ctx context.Context, tenantID, packageType string) (map[[2]string][]string, error) {
+// builds of, in the order they arrived (by their earliest build; spec 0053 phase 4b: an upstream's
+// versions are ordered so); of the names given only (none: every name).
+func (s *Store) SourceVersions(ctx context.Context, tenantID, packageType string, names ...string) (map[[2]string][]string, error) {
 	out := map[[2]string][]string{}
-	err := s.eachRow(ctx, `SELECT source, name, package_version FROM builds WHERE tenant_id = ? AND package_type = ?
-GROUP BY source, name, package_version`, []any{tenantID, packageType}, func(sc func(...any) error) error {
+	of, args := namesIn("name", names, []any{tenantID, packageType})
+	err := s.eachRow(ctx, `SELECT source, name, package_version FROM builds WHERE tenant_id = ? AND package_type = ?`+of+`
+GROUP BY source, name, package_version ORDER BY MIN(created_at), package_version`, args, func(sc func(...any) error) error {
 		var src, name, v string
 		if err := sc(&src, &name, &v); err != nil {
 			return err

@@ -48,6 +48,10 @@ type BootstrapUpstream struct {
 	Extensions []BootstrapUpstreamEntry `yaml:"extensions" json:"extensions,omitempty"`
 	Visibility string                   `yaml:"visibility" json:"visibility,omitempty"`
 	Credential string                   `yaml:"credential" json:"credential,omitempty"`
+	// DuckDBVersions is its own matrix's DuckDB versions (spec 0053 phase 4b), each registered on the
+	// server or by the section; none: the server's registered versions. omitempty keeps the digest of
+	// a section without it as it was.
+	DuckDBVersions []string `yaml:"duckdb_versions" json:"duckdb_versions,omitempty"`
 }
 
 // BootstrapUpstreamEntry is an allowlist entry: a name and the versions taken (none: any).
@@ -198,7 +202,7 @@ func (b Bootstrap) Defaulted() Bootstrap {
 			if p, err := upspec.Prefix(u.Prefix, u.Mode, func(uint16) bool { return true }); err == nil && u.Prefix != "" {
 				u.Prefix = p
 			}
-			u.Keys, u.Platforms = upspec.Dedup(u.Keys), upspec.Dedup(u.Platforms)
+			u.Keys, u.Platforms, u.DuckDBVersions = upspec.Dedup(u.Keys), upspec.Dedup(u.Platforms), upspec.Dedup(u.DuckDBVersions)
 			ext := make([]BootstrapUpstreamEntry, len(u.Extensions))
 			for j, e := range u.Extensions {
 				e.Versions = upspec.Dedup(e.Versions)
@@ -581,8 +585,18 @@ func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(wh
 				bad("%s.credential %q does not allow public releases (allow_public)", where, u.Credential)
 			}
 		}
-		// the matrix: the server's DuckDB versions × platforms × entries, as the store counts them
-		cells := matrix[u.Kind == store.UpstreamRepo] * len(u.Platforms) * len(names)
+		for _, v := range u.DuckDBVersions {
+			if err := store.ValidDuckDBVersion(v); err != nil {
+				bad("%s.duckdb_versions: %v", where, err)
+			}
+		}
+		// the matrix: the server's DuckDB versions (or its own list) × platforms × entries, as the
+		// store counts them
+		versions := matrix[u.Kind == store.UpstreamRepo]
+		if len(u.DuckDBVersions) > 0 {
+			versions = len(u.DuckDBVersions)
+		}
+		cells := versions * len(u.Platforms) * len(names)
 		if cells > ceil.UpstreamCells {
 			bad("%s: its matrix would be %d cells (at most %d)", where, cells, ceil.UpstreamCells)
 		}

@@ -83,7 +83,8 @@ func (en *env) withUpstreams(t *testing.T, src *source, fp string) config.Bootst
 		{Name: "core", Kind: store.UpstreamCore, Channel: "prod", Platforms: []string{"linux_amd64"}, Fetch: store.FetchLazy,
 			Extensions: []config.BootstrapUpstreamEntry{{Name: "httpfs", Eager: true}}},
 		{Name: "vendor", Kind: store.UpstreamRepo, Prefix: sourcePrefix + "/", Keys: []string{fp}, Channel: "prod",
-			Platforms: []string{"linux_amd64", "linux_arm64"}, Extensions: []config.BootstrapUpstreamEntry{{Name: "acl", Versions: []string{"1.0.0"}}}},
+			Platforms: []string{"linux_amd64", "linux_arm64"}, Extensions: []config.BootstrapUpstreamEntry{{Name: "acl", Versions: []string{"1.0.0"}}},
+			DuckDBVersions: []string{"v1.4.1"}}, // spec 0053 phase 4b: its own matrix
 	}
 	return b
 }
@@ -121,7 +122,8 @@ func TestBootstrapUpstreams(t *testing.T) {
 				return err
 			})
 			if len(ups) != 2 || ups[1].Name != "vendor" || ups[1].Prefix != sourcePrefix || ups[1].Visibility != store.Private ||
-				!ups[1].NextRunAt.IsZero() || ups[1].FetchMode != store.FetchEager || ups[0].FetchMode != store.FetchLazy || !ups[0].Entries[0].Eager {
+				!ups[1].NextRunAt.IsZero() || ups[1].FetchMode != store.FetchEager || ups[0].FetchMode != store.FetchLazy || !ups[0].Entries[0].Eager ||
+				len(ups[1].DuckDBVersions) != 1 || ups[1].DuckDBVersions[0] != "v1.4.1" || len(ups[0].DuckDBVersions) != 0 {
 				t.Fatalf("the upstreams: %+v", ups)
 			}
 			evs := en.events(t, "upstream.add")
@@ -164,6 +166,14 @@ func TestBootstrapUpstreamsRefused(t *testing.T) {
 			}
 			if _, err := en.st.GetTenant(ctx, "acme"); !errors.Is(err, store.ErrNotFound) {
 				t.Fatal("written before the refusal")
+			}
+
+			// its own DuckDB versions registered neither by the section nor on the server (spec 0053 phase 4b)
+			src3, fp3 := newSource(t)
+			b = en.withUpstreams(t, src3, fp3)
+			b.Upstreams[1].DuckDBVersions = []string{"v9.9.9"}
+			if _, err := bootstrap.Run(ctx, en.d, b, serveOpts); !errors.Is(err, bootstrap.ErrRefused) || !strings.Contains(err.Error(), "v9.9.9") {
+				t.Fatalf("an unregistered DuckDB version: %v", err)
 			}
 
 			// a source that is gone (404) is a refusal, not a wait

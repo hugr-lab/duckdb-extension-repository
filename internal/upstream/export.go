@@ -615,7 +615,8 @@ func (x *exporter) source(ctx context.Context, src *xsource, ups []store.Upstrea
 	return nil
 }
 
-// upstream reads an exporting upstream's channel snapshot and cell records, once per export.
+// upstream reads an exporting upstream's channel snapshot (its home channel's, until spec 0053 phase
+// 6c: a bundle carries the index) and cell records, once per export.
 func (x *exporter) upstream(ctx context.Context, u store.Upstream) (*xupstream, error) {
 	if xu := x.ups[u.ID]; xu != nil {
 		return xu, nil
@@ -734,7 +735,7 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 			return missing(whyPullThrough), nil, nil
 		case !ok:
 			return missing(""), nil, nil
-		case slices.Contains([]string{store.CellRejected, store.CellBlocked, store.CellShadowed, store.CellConflict, store.CellOtherSource}, rec.Outcome):
+		case slices.Contains([]string{store.CellRejected, store.CellBlocked, store.CellConflict}, rec.Outcome):
 			return rejected(cmpOr(rec.Detail, rec.Outcome)), nil, nil
 		case rec.Outcome == store.CellFailed:
 			return missing("the last fetch failed"), nil, nil // the fetch's own error stays on the exporting side

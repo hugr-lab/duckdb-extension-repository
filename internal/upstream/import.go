@@ -259,10 +259,10 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 		}
 	}
 	// spec 0053 phase 4b: what the import brought is placed by the channels' rules and follows of each
-	// target now (a stopped import's too: it landed)
+	// target now (a stopped import's too, unless the import's context ended: the placement pass catches up)
 	for _, tg := range targets {
 		if len(tg.arrived) > 0 && !o.DryRun {
-			if err := s.Releases.PlaceArrivals(context.WithoutCancel(ctx), t.ID, store.UpstreamSource(tg.u.ID), slices.Collect(maps.Keys(tg.arrived))); err != nil {
+			if err := s.Releases.PlaceArrivals(ctx, t.ID, store.UpstreamSource(tg.u.ID), slices.Collect(maps.Keys(tg.arrived)), ""); err != nil {
 				s.Log.Warn("upstream: placing what a bundle import brought", "tenant", t.Name, "upstream", tg.u.Name, "error", err)
 			}
 		}

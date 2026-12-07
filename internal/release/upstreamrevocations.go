@@ -113,18 +113,20 @@ func (s *Service) UpstreamBlocks(ctx context.Context, a authz.Actor, tenantID, u
 	return done, nil
 }
 
-// UpstreamYank applies an upstream's yank of a build (spec 0039, decision C): its releases in the
-// upstream's home channel are yanked and recorded (a copy promoted or placed elsewhere is that
-// channel's own choice), in one transaction under the tenant's upstream lock and the channel's.
-func (s *Service) UpstreamYank(ctx context.Context, a authz.Actor, tenantID, upstreamID, channelID, buildID, hash string, h RevocationHooks) (int, bool, error) {
+// UpstreamYank applies an upstream's yank of a build (spec 0039, decision C; spec 0053 phase 4b: an
+// upstream fills the catalogue, and every channel takes its builds alike): its live releases in every
+// channel of the tenant, placed by a rule, a follow or by hand, promoted copies included, are yanked
+// and recorded, in one transaction under the tenant's upstream lock and every channel's, as its
+// blocks are.
+func (s *Service) UpstreamYank(ctx context.Context, a authz.Actor, tenantID, upstreamID, buildID, hash string, h RevocationHooks) (int, bool, error) {
 	n, done := 0, false
-	err := s.Store.InTenantTx(ctx, tenantID, []string{store.TenantUpstreamLock(tenantID), lockKey(channelID)}, func(tx *store.Tx) error {
+	err := s.allChannels(ctx, tenantID, func(tx *store.Tx) error {
 		n, done = 0, false
 		if ok, err := h.Check(tx); err != nil || !ok {
 			return err
 		}
 		var err error
-		if n, err = upstreamYank(ctx, tx, a, channelID, tenantID, upstreamID, hash, buildID, store.YankCauseYank, map[string]bool{}); err != nil {
+		if n, err = upstreamYank(ctx, tx, a, "", tenantID, upstreamID, hash, buildID, store.YankCauseYank, map[string]bool{}); err != nil {
 			return err
 		}
 		done = true

@@ -334,7 +334,7 @@ func (s *Service) followWinner(ctx context.Context, lk followLook, f store.DueFo
 // build the channel can serve (one of its DuckDB versions, or a C API one of them accepts), checked,
 // neither withdrawn nor revoked nor purged for good, its body blocked neither in the tenant nor by its
 // upstream: what the placement pass could place.
-func (s *Service) offered(ctx context.Context, lk followLook) (map[[2]string]bool, error) {
+func (s *Service) offered(ctx context.Context, lk followLook, names ...string) (map[[2]string]bool, error) {
 	capis, err := s.Store.ChannelCAPIs(ctx, lk.channel.ID)
 	if err != nil {
 		return nil, err
@@ -345,7 +345,7 @@ func (s *Service) offered(ctx context.Context, lk followLook) (map[[2]string]boo
 			upstreams = append(upstreams, id)
 		}
 	}
-	bs, err := s.Store.FollowOffers(ctx, lk.tenant.ID, lk.channel.PackageType, lk.channel.ID, upstreams)
+	bs, err := s.Store.FollowOffers(ctx, lk.tenant.ID, lk.channel.PackageType, lk.channel.ID, upstreams, names...)
 	if err != nil {
 		return nil, err
 	}
@@ -358,9 +358,10 @@ func (s *Service) offered(ctx context.Context, lk followLook) (map[[2]string]boo
 	return out, nil
 }
 
-// followLook reads what a follow's look needs; ok is false when the source is gone or the channel
-// does not follow it any more.
-func (s *Service) followLook(ctx context.Context, f store.DueFollow) (followLook, bool, error) {
+// followLook reads what a follow's look needs, of the names given only (spec 0053 phase 4b: an
+// arrival's look; none: every name); ok is false when the source is gone or the channel does not
+// follow it any more.
+func (s *Service) followLook(ctx context.Context, f store.DueFollow, names ...string) (followLook, bool, error) {
 	var lk followLook
 	if mode, err := s.Store.FollowMode(ctx, f.ChannelID, f.Source); err != nil || mode == store.RuleNone {
 		return lk, false, err
@@ -383,7 +384,7 @@ func (s *Service) followLook(ctx context.Context, f store.DueFollow) (followLook
 		return lk, false, nil // spec 0034: a channel of a type this binary does not know places nothing
 	}
 	// spec 0034: a follow takes only its source's names of the channel's type
-	vers, err := s.Store.SourceVersions(ctx, f.TenantID, lk.channel.PackageType)
+	vers, err := s.Store.SourceVersions(ctx, f.TenantID, lk.channel.PackageType, names...)
 	if err != nil {
 		return lk, false, err
 	}
@@ -403,7 +404,7 @@ func (s *Service) followLook(ctx context.Context, f store.DueFollow) (followLook
 	for i, g := range lk.follows {
 		lk.order[g.Source] = i
 	}
-	if lk.offered, err = s.offered(ctx, lk); err != nil {
+	if lk.offered, err = s.offered(ctx, lk, names...); err != nil {
 		return lk, false, err
 	}
 	if _, ok := lk.order[f.Source]; !ok {

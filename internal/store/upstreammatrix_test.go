@@ -1,7 +1,9 @@
 package store_test
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
@@ -25,10 +27,31 @@ func TestMigrationUpstreamFollows(t *testing.T) {
 		}
 		inTx(t, s, func(tx *store.Tx) error {
 			_, _, err := tx.SetFollow(ctx, ch.ID, store.UpstreamSource(ids[1]), store.RuleManual, "os:1:t")
-			return err
+			if err != nil {
+				return err
+			}
+			// cells recorded before: their outcomes become the catalogue's
+			for i, o := range []string{"released", "yanked", "retired", "held", "shadowed", "other_source", "missing"} {
+				if err := tx.PutCell(ctx, store.UpstreamCell{UpstreamID: ids[0], DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
+					Name: fmt.Sprintf("n%d", i), Outcome: o, FetchedAt: time.Now()}); err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 		if err := s.Migrate(ctx); err != nil {
 			t.Fatal(err)
+		}
+		outcomes := map[string]int{}
+		inTx(t, s, func(tx *store.Tx) error {
+			cells, err := tx.Cells(ctx, ids[0])
+			for _, c := range cells {
+				outcomes[c.Outcome]++
+			}
+			return err
+		})
+		if len(outcomes) != 2 || outcomes[store.CellUnchanged] != 4 || outcomes[store.CellMissing] != 1 {
+			t.Fatalf("the cells' outcomes after 0065: %v", outcomes)
 		}
 		fs, err := s.Follows(ctx, ch.ID)
 		if err != nil || len(fs) != 2 {

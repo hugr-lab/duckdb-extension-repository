@@ -251,22 +251,68 @@ type served struct {
 	held         map[string]bool
 	private      map[string]bool
 	capis        map[string][]store.CAPI
+	order        versionOrder
 }
 
-func newServed(cands []store.Candidate, capis map[string][]store.CAPI) served {
+// versionOrder orders a source's versions, older first. A publisher's and the tenant's are ordered by
+// their strings (CompareVersions). An upstream's are not (spec 0053 phase 4b): core and community
+// versions are often commit hashes, which kista does not order. What the upstream serves now is the
+// newer: a version whose body a cell of the upstream holds now is newer than one no cell holds, and
+// among those held, the one a newer DuckDB version's cell holds (a C API build serves the DuckDB
+// versions of several cells); otherwise the version that arrived later, by its earliest build (a
+// version the catalogue holds no build of any more, a purged slot's, is the oldest).
+type versionOrder func(a, b string) int
+
+// orderOf is a source's versionOrder, from its builds of a name and, for an upstream, the bodies its
+// cells of the name hold now (store.CellBodies: body → the newest DuckDB version holding it).
+func orderOf(source string, builds []store.Build, cells map[string]string) versionOrder {
+	if !strings.HasPrefix(source, store.SourceUpstreamPrefix) {
+		return CompareVersions
+	}
+	first, held := map[string]time.Time{}, map[string]string{}
+	for _, b := range builds {
+		if t, ok := first[b.PackageVersion]; !ok || b.CreatedAt.Before(t) {
+			first[b.PackageVersion] = b.CreatedAt
+		}
+		if v, ok := cells[b.BodyHash]; ok && (held[b.PackageVersion] == "" || CompareVersions(v, held[b.PackageVersion]) > 0) {
+			held[b.PackageVersion] = v
+		}
+	}
+	return func(a, b string) int {
+		if a == b {
+			return 0
+		}
+		ha, hb := held[a], held[b]
+		switch {
+		case ha != "" && hb == "":
+			return 1
+		case ha == "" && hb != "":
+			return -1
+		}
+		if c := CompareVersions(ha, hb); c != 0 {
+			return c
+		}
+		if c := first[a].Compare(first[b]); c != 0 {
+			return c
+		}
+		return CompareVersions(a, b) // arrived at the same instant: any order, the same every time
+	}
+}
+
+func newServed(cands []store.Candidate, capis map[string][]store.CAPI, order versionOrder) served {
 	s := served{had: map[[3]string]bool{}, newest: map[cell]string{}, live: map[cell]string{}, held: map[string]bool{},
-		private: map[string]bool{}, capis: capis}
+		private: map[string]bool{}, capis: capis, order: order}
 	for i := range cands {
 		c := &cands[i]
 		s.had[[3]string{c.PackageVersion, c.Platform, c.Slot}] = true
 		for v := range capis {
 			if c.State == store.ReleasePurged && c.ABI != store.ABICStruct && c.Slot == v || Serves(c, v, capis) {
 				k := cell{c.Platform, v}
-				if cur, ok := s.newest[k]; !ok || CompareVersions(c.PackageVersion, cur) > 0 {
+				if cur, ok := s.newest[k]; !ok || order(c.PackageVersion, cur) > 0 {
 					s.newest[k] = c.PackageVersion
 				}
 				if c.State == store.ReleaseActive { // a withdrawn release too: completion never makes an older version current
-					if cur, ok := s.live[k]; !ok || CompareVersions(c.PackageVersion, cur) > 0 {
+					if cur, ok := s.live[k]; !ok || order(c.PackageVersion, cur) > 0 {
 						s.live[k] = c.PackageVersion
 					}
 				}
@@ -292,10 +338,11 @@ func (s served) cells(b store.Build) []cell {
 	return out
 }
 
-// newer reports whether version is newer than what every cell has or had (live: what it serves).
-func newer(version string, cells []cell, by map[cell]string) bool {
+// newer reports whether version is newer than what every cell has or had (live: what it serves), in
+// the source's order.
+func newer(version string, cells []cell, by map[cell]string, order versionOrder) bool {
 	for _, k := range cells {
-		if v, ok := by[k]; ok && CompareVersions(version, v) <= 0 {
+		if v, ok := by[k]; ok && order(version, v) <= 0 {
 			return false
 		}
 	}
@@ -315,7 +362,7 @@ func overlap(a, b []cell) bool {
 // complete adjusts an item that completes a held version (spec 0033): not current where a newer
 // version serves one of its cells, and private where the version is private in the channel.
 func (s served) complete(it *item) {
-	if !newer(it.b.PackageVersion, s.cells(it.b), s.live) {
+	if !newer(it.b.PackageVersion, s.cells(it.b), s.live, s.order) {
 		it.notCurrent = true
 	}
 	if s.private[it.b.PackageVersion] {
@@ -337,12 +384,14 @@ type candidate struct {
 }
 
 // ruleLook is what a look at a rule reads (spec 0041: the pass and the sources answer share it):
-// what the source's releases serve in the channel, the source's candidates, and the newest version
-// the channel holds from the source (an active or deprecated release, not withdrawn).
+// what the source's releases serve in the channel, the source's candidates, the newest version the
+// channel holds from the source (an active or deprecated release, not withdrawn), and the source's
+// order of its versions.
 type ruleLook struct {
 	sv      served
 	cands   []candidate
 	current string
+	order   versionOrder
 }
 
 // lookAt reads a rule's look: the source's builds of the name in the channel's catalogue, and the
@@ -368,16 +417,27 @@ func (s *Service) lookAt(ctx context.Context, ch store.Channel, source, name str
 	}); err != nil {
 		return ruleLook{}, err
 	}
-	return lookOf(ch, capis, builds, purged, rels), nil
+	var cells map[string]string
+	if id, ok := strings.CutPrefix(source, store.SourceUpstreamPrefix); ok { // what orders an upstream's versions
+		all, err := s.Store.CellBodies(ctx, id, name)
+		if err != nil {
+			return ruleLook{}, err
+		}
+		cells = all[name]
+	}
+	return lookOf(ch, source, capis, builds, purged, rels, cells), nil
 }
 
 // lookOf is a rule's look from what was read of it: the channel's DuckDB versions, the source's
-// builds of the name (purged: those purged for good), and its releases and purged slots there.
-func lookOf(ch store.Channel, capis map[string][]store.CAPI, builds []store.Build, purged map[string]bool, rels []store.Candidate) ruleLook {
-	lk := ruleLook{sv: newServed(rels, capis)}
+// builds of the name (purged: those purged for good), its releases and purged slots there, and for an
+// upstream the bodies its cells hold now.
+func lookOf(ch store.Channel, source string, capis map[string][]store.CAPI, builds []store.Build, purged map[string]bool,
+	rels []store.Candidate, cells map[string]string) ruleLook {
+	order := orderOf(source, builds, cells)
+	lk := ruleLook{sv: newServed(rels, capis, order), order: order}
 	for _, r := range rels {
 		if (r.State == store.ReleaseActive || r.State == store.ReleaseDeprecated) && !r.Withdrawn &&
-			(lk.current == "" || CompareVersions(r.PackageVersion, lk.current) > 0) {
+			(lk.current == "" || order(r.PackageVersion, lk.current) > 0) {
 			lk.current = r.PackageVersion
 		}
 	}
@@ -388,7 +448,7 @@ func lookOf(ch store.Channel, capis map[string][]store.CAPI, builds []store.Buil
 		if b.Revoked() || b.Withdrawn() { // spec 0033: revoked, only a channel administrator places it (early); withdrawn, no one
 			continue
 		}
-		lk.cands = append(lk.cands, candidate{b: b, at: b.DelayedIn(ch.Hold), newer: newer(b.PackageVersion, lk.sv.cells(b), lk.sv.newest)})
+		lk.cands = append(lk.cands, candidate{b: b, at: b.DelayedIn(ch.Hold), newer: newer(b.PackageVersion, lk.sv.cells(b), lk.sv.newest, order)})
 	}
 	return lk
 }
@@ -424,7 +484,7 @@ func waitingOf(ctx context.Context, source string, lk ruleLook, now time.Time, a
 			cands = append(cands, c.b)
 		}
 	}
-	slices.SortFunc(cands, func(x, y store.Build) int { return CompareVersions(y.PackageVersion, x.PackageVersion) })
+	slices.SortFunc(cands, func(x, y store.Build) int { return lk.order(y.PackageVersion, x.PackageVersion) })
 	if auto {
 		return autoWaiting(ctx, source, lk, cands, blocked)
 	}
@@ -456,7 +516,7 @@ func autoWaiting(ctx context.Context, source string, lk ruleLook, cands []store.
 	for i, b := range best {
 		shadowed := false
 		for _, o := range best[:i] { // the newer ones
-			if CompareVersions(o.PackageVersion, b.PackageVersion) > 0 && overlap(lk.sv.cells(b), lk.sv.cells(o)) {
+			if lk.order(o.PackageVersion, b.PackageVersion) > 0 && overlap(lk.sv.cells(b), lk.sv.cells(o)) {
 				shadowed = true
 				break
 			}
@@ -486,7 +546,7 @@ func (lk ruleLook) waitsUntil(now time.Time) (time.Time, string) {
 		if !c.newer || !c.at.After(now) {
 			continue
 		}
-		if at.IsZero() || c.at.Before(at) || c.at.Equal(at) && CompareVersions(c.b.PackageVersion, version) > 0 {
+		if at.IsZero() || c.at.Before(at) || c.at.Equal(at) && lk.order(c.b.PackageVersion, version) > 0 {
 			at, version = c.at, c.b.PackageVersion
 		}
 	}
@@ -505,7 +565,7 @@ func earliest(a, b time.Time) time.Time {
 // acting as manual) newer than the one the rule last told of (spec 0041), once per version: with
 // told_version, in one transaction, only if the rule is as its look read it (store.TellWaiting).
 func (s *Service) tellWaiting(ctx context.Context, r store.DueRule, start time.Time, res lookResult) error {
-	if res.waiting == "" || r.Told != "" && CompareVersions(res.waiting, r.Told) <= 0 {
+	if res.waiting == "" || r.Told != "" && res.order(res.waiting, r.Told) <= 0 {
 		return nil
 	}
 	ch, err := s.channelByID(ctx, r.ChannelID)
@@ -553,6 +613,7 @@ type lookResult struct {
 	failure          string
 	due              time.Time
 	waiting, current string
+	order            versionOrder // the source's (tellWaiting compares the version it last told of)
 }
 
 // placeRule is PlaceRule, with the rest of its look (lookResult). A rule without a mode (an
@@ -637,7 +698,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 			continue
 		}
 		k := [2]string{b.Platform, b.Slot()}
-		if cur, ok := best[k]; !ok || CompareVersions(b.PackageVersion, cur.PackageVersion) > 0 {
+		if cur, ok := best[k]; !ok || lk.order(b.PackageVersion, cur.PackageVersion) > 0 {
 			best[k] = b
 		}
 	}
@@ -647,7 +708,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 		cells := sv.cells(b)
 		shadowed := false
 		for k2, o := range best {
-			if k2 != k && CompareVersions(o.PackageVersion, b.PackageVersion) > 0 && overlap(cells, sv.cells(o)) {
+			if k2 != k && lk.order(o.PackageVersion, b.PackageVersion) > 0 && overlap(cells, sv.cells(o)) {
 				shadowed = true
 				break
 			}
@@ -664,12 +725,12 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 	}
 	// oldest version first, so the newest placed is current
 	slices.SortFunc(items, func(x, y item) int {
-		if c := CompareVersions(x.b.PackageVersion, y.b.PackageVersion); c != 0 {
+		if c := lk.order(x.b.PackageVersion, y.b.PackageVersion); c != 0 {
 			return c
 		}
 		return strings.Compare(x.b.Platform+"/"+x.b.Slot(), y.b.Platform+"/"+y.b.Slot())
 	})
-	res := lookResult{current: lk.current}
+	res := lookResult{current: lk.current, order: lk.order}
 	if r.Mode == store.RuleManual {
 		if res.waiting, err = waitingOf(ctx, r.Source, lk, now, false, s.blockedNow(r.TenantID)); err != nil {
 			return lookResult{}, err

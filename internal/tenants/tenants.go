@@ -140,7 +140,18 @@ func (s *Service) AddVersion(ctx context.Context, a authz.Actor, name, kind stri
 				return err
 			}
 		}
-		// spec 0053 phase 4b: the mirrors whose matrix is the server's DuckDB versions fetch it now
+		// spec 0053 phase 4b: the version joins the matrix of every upstream without a list of its own;
+		// refused when one, or a tenant, would pass the matrix caps (their administrators narrow their
+		// lists first); those mirrors fetch it now
+		over, err := tx.MatrixOver(ctx, kind == "dev")
+		if err != nil {
+			return err
+		}
+		if len(over) > 0 {
+			return fmt.Errorf("%w: the version would take past the matrix caps (limits.ceilings upstream_cells %d, tenant_cells %d): %s; "+
+				"give those upstreams their own DuckDB versions first", store.ErrInvalid, store.MaxUpstreamCells, store.MaxTenantCells,
+				strings.Join(over, ", "))
+		}
 		if err := tx.MakeMatrixDue(ctx); err != nil {
 			return err
 		}
@@ -303,7 +314,7 @@ func (s *Service) CreatePassthrough(ctx context.Context, a authz.Actor, tenant, 
 // passthroughUpstream checks that an upstream may be a passthrough channel's one follow (spec 0053):
 // a duckdb-core upstream (DuckDB checks a core-typed repository against its core keys only), an eager
 // mirror or a bundle-mode one (a passthrough channel's callers carry no token: none would ask a lazy
-// mirror or a pull-through upstream), public.
+// mirror or a pull-through upstream), public, without a hold (the rule upstream.SetHold keeps).
 func passthroughUpstream(u store.Upstream) error {
 	switch {
 	case u.Kind != store.UpstreamCore:
@@ -312,6 +323,8 @@ func passthroughUpstream(u store.Upstream) error {
 		return fmt.Errorf("%w: a passthrough channel follows an eager mirror or a bundle-mode upstream: its requests carry no token, so no one could ask", store.ErrInvalid)
 	case u.Visibility != store.Public:
 		return fmt.Errorf("%w: a passthrough channel's releases are public: its upstream must be", store.ErrInvalid)
+	case u.Hold > 0:
+		return fmt.Errorf("%w: a passthrough channel's upstream takes no hold", store.ErrInvalid)
 	}
 	return nil
 }

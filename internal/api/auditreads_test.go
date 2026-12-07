@@ -102,6 +102,7 @@ func TestAuditReads(t *testing.T) {
 		{"DELETE", T + "/publishers/own-ci/keys/" + kid, ""},
 		{"PUT", T + "/publishers/own-ci/hold", `{"hold":"1h"}`},
 		{"POST", T + "/upstreams/core/fetch", `{"fetch":"lazy"}`},
+		{"POST", T + "/upstreams/core/duckdb-versions", `{"duckdb_versions":[]}`},
 		{"PUT", T + "/upstreams/core/hold", `{"hold":"1h"}`},
 		{"POST", T + "/upstreams", `{"name":"x","kind":"duckdb-core","channel":"prod","platforms":["linux_amd64"]}`},
 		{"DELETE", T + "/upstreams/core", ""},

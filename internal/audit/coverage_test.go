@@ -139,11 +139,12 @@ var writes = map[string]map[string][]audit.Kind{
 		"Add": {"upstream.add", "follow.set", "source.set"}, "Remove": {"upstream.remove", "license.remove", "follow.clear"}, "Set": {"upstream.change"}, "PutEntry": {"upstream.change"},
 		"RemoveEntry": {"upstream.change"}, "AddPlatform": {"upstream.change"}, "RemovePlatform": {"upstream.change"},
 		"AddKey": {"upstream.change"}, "RemoveKey": {"upstream.change"},
-		"SetCredential": {"upstream.change"},
-		"SetFetchMode":  {"upstream.change"},
-		"SetHold":       {"catalogue.hold"},
-		"RunUpstream":   {"upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected", "upstream.revocation"},
-		"Import":        {"bundle.import", "upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected", "upstream.revocation"},
+		"SetCredential":     {"upstream.change"},
+		"SetFetchMode":      {"upstream.change"},
+		"SetDuckDBVersions": {"upstream.change"}, // spec 0053 phase 4b: its own matrix
+		"SetHold":           {"catalogue.hold"},
+		"RunUpstream":       {"upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected", "upstream.revocation"},
+		"Import":            {"bundle.import", "upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected", "upstream.revocation"},
 		// spec 0039: the switch, the stored revocations, a lift
 		"SetRevocations": {"upstream.revocations"}, "RevocationsOf": nil, "LiftRevocation": {"upstream.revocation.lift"},
 		"ResetBundle": {"bundle.reset"}, "Imports": nil,
@@ -682,6 +683,13 @@ func TestCoverage(t *testing.T) {
 		{"Set", func() error { _, err := en.up.Set(rctx, admin, "acme", "core", store.Public, "", 0); return err }},
 		{"SetFetchMode", func() error {
 			_, err := en.up.SetFetchMode(rctx, admin, "acme", "core", store.FetchLazy, 0)
+			return err
+		}},
+		{"SetDuckDBVersions", func() error {
+			vs, err := en.ten.ListVersions(rctx)
+			if err == nil && len(vs) > 0 {
+				_, err = en.up.SetDuckDBVersions(rctx, admin, "acme", "core", []string{vs[0].Name}, 0)
+			}
 			return err
 		}},
 	} {

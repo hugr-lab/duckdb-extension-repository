@@ -123,24 +123,31 @@ type allowAll struct{}
 func (allowAll) Allow(context.Context, authz.Actor, authz.Verb, authz.Resource) error { return nil }
 
 // Spec 0031: pull-through never offers a name another source holds in the channel. Spec 0053 phase
-// 4b: a name with no rule goes to the first upstream the channel follows that takes it; an upstream
-// only a rule names takes the names whose rule names it, and the DuckDB versions of its own list.
+// 4b: a rule of the name (with a mode) names the upstream asked; without one, the first upstream the
+// channel follows that lists the name for the cell decides, and nothing is asked when that one does
+// not ask (an eager mirror); "*" takes a name no followed upstream lists; an upstream only a rule
+// names takes the names whose rule names it; a version out of an upstream's matrix is never offered.
 func TestPullThroughSource(t *testing.T) {
 	s := release.NewSnapshot(store.Channel{Kind: store.ChannelSigned}, nil, map[string][]store.CAPI{"v2.0.0": nil, "v2.1.0": nil}, nil)
 	lin := map[string]bool{"linux_amd64": true}
+	both := map[string]bool{"v2.0.0": true, "v2.1.0": true}
 	s.PullThrough = []store.PullThrough{
-		{UpstreamID: "u1", Platforms: lin, Names: map[string]bool{"x": true}, Followed: true},
-		{UpstreamID: "u3", Platforms: lin, Names: map[string]bool{"x": true, "y": true}, Versions: map[string]bool{"v2.0.0": true}},
-		{UpstreamID: "u4", Platforms: lin, Any: true, Followed: true},
+		{UpstreamID: "e1", Platforms: lin, Names: map[string]bool{"e": true}, Followed: true, Versions: both}, // an eager mirror
+		{UpstreamID: "u1", Platforms: lin, Names: map[string]bool{"x": true, "e": true}, Followed: true, Asks: true, Lazy: true, Versions: both},
+		{UpstreamID: "u3", Platforms: lin, Names: map[string]bool{"x": true, "y": true}, Asks: true, Ruled: map[string]bool{"x": true, "y": true},
+			Versions: map[string]bool{"v2.0.0": true}},
+		{UpstreamID: "u4", Platforms: lin, Any: true, Followed: true, Asks: true, Ruled: map[string]bool{"x": true}, Versions: both},
 	}
-	s.Listed = map[string]bool{"x": true}
+	s.Listed = map[string]bool{"x": true, "e": true}
 	for _, c := range []struct{ name, sel, version, want string }{
-		{"x", "", "v2.0.0", "u1"}, {"x", "upstream:u1", "v2.0.0", "u1"}, {"x", "tenant", "v2.0.0", ""}, {"x", "upstream:u2", "v2.0.0", ""},
+		{"x", "", "v2.0.0", "u1"}, {"x", "upstream:u1", "v2.0.0", ""}, {"x", "tenant", "v2.0.0", ""}, {"x", "upstream:u2", "v2.0.0", ""},
 		{"x", "publisher:p", "v2.0.0", ""},
-		// only a rule names u3: its names, by their rule, within its own versions
+		// the first that lists it is an eager mirror: nothing is asked
+		{"e", "", "v2.0.0", ""},
+		// only a rule names u3: its names, by their rule, within its matrix
 		{"x", "upstream:u3", "v2.0.0", "u3"}, {"x", "upstream:u3", "v2.1.0", ""}, {"y", "", "v2.0.0", "u4"}, {"y", "upstream:u3", "v2.0.0", "u3"},
 		// "*" takes a name no followed upstream lists, or one its rule names
-		{"z", "", "v2.0.0", "u4"}, {"x", "upstream:u4", "v2.0.0", "u4"},
+		{"z", "", "v2.0.0", "u4"}, {"x", "upstream:u4", "v2.0.0", "u4"}, {"z", "", "v9.9.9", ""},
 	} {
 		s.Selected = map[string]string{}
 		if c.sel != "" {

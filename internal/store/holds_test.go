@@ -318,11 +318,6 @@ func TestDueRulesHolds(t *testing.T) {
 		if rs := due(); len(rs) != 0 {
 			t.Fatalf("due after a look begun after the recheck: %+v", rs)
 		}
-		// one rule made to be looked at again (a mirror's entry found again, left to the pass)
-		inTx(t, s, func(tx *store.Tx) error { return tx.RecheckRule(ctx, ch.ID, "geo") })
-		if rs := due(); len(rs) != 1 || rs[0].ChannelID != ch.ID {
-			t.Fatalf("a rule rechecked: %+v", rs)
-		}
 	})
 }
 

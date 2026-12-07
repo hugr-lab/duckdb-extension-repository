@@ -97,36 +97,16 @@ func (s *Service) Ingest(ctx context.Context, a authz.Actor, t store.Tenant, sp 
 	if in.KeySource != "" && f.LicenseKeys.Err == nil && len(f.LicenseKeys.Keys) > 0 {
 		it.keys, it.keyKind, it.keySources = licenseKeys(f), store.KeySourceUpstream, []string{in.KeySource}
 	}
-	_, existed, err := s.Store.BuildOf(ctx, t.ID, it.b.PackageType, it.source, b.Name, b.BodyHash)
+	existed, err := s.intake(ctx, sp, &it, f.BodySize, false, in.DryRun, func(tx *store.Tx, bb store.Build) error {
+		return upstreamArrival(ctx, tx, a, in, key, bb)
+	})
 	if err != nil {
 		return res, err
 	}
-	if !existed {
-		if err := s.Store.SlotTaken(ctx, it.b); err != nil { // spec 0033: before the body is stored
-			return res, slotErr(store.OriginUpstream, err)
-		}
-		if err := s.room(ctx, it.b, f.BodySize, false); err != nil { // spec 0033: the source's catalogue
-			return res, err
-		}
-	} else if err := s.Store.BytesRoom(ctx, t.ID, b.BodyHash, f.BodySize); err != nil {
-		// spec 0038: a build the source has, that the tenant no longer counts (unlanded, waiting for
-		// the collector), is new bytes again
-		return res, usageErr(err)
+	res.Existed = existed
+	if !in.DryRun {
+		res.Build = it.b
 	}
-	if in.DryRun {
-		res.Existed = existed
-		return res, nil
-	}
-	created := false
-	if err := s.land(ctx, sp, &it, func(tx *store.Tx, bb store.Build, inserted bool) error {
-		if created = inserted; !inserted {
-			return nil
-		}
-		return upstreamArrival(ctx, tx, a, in, key, bb)
-	}); err != nil {
-		return res, slotErr(store.OriginUpstream, err)
-	}
-	res.Build, res.Existed = it.b, !created
 	return res, nil
 }
 

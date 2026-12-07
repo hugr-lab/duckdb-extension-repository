@@ -131,8 +131,8 @@ func states(t *testing.T, en *env, channel, name string) map[string]string {
 // Spec 0039: a mirror of a kista reads its revocations first in each run, matches them by build and
 // stores them; switched off it shows them and applies nothing; switched on it applies them: a
 // withdrawal as the upstream's block (its builds' releases yanked in the home channel and in the
-// channels they were promoted to, the body refused from it), a yank as a yank in the home channel
-// only. A stronger state is applied again; a lift restores what it yanked and is not applied again
+// channels they were promoted to, the body refused from it), a yank as a yank in every channel (spec
+// 0053 phase 4b: every channel takes the upstream's builds alike). A stronger state is applied again; a lift restores what it yanked and is not applied again
 // unless stronger; an administrator's block takes over what an upstream yanked.
 func TestRevocationPass(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
@@ -202,13 +202,13 @@ func TestRevocationPass(t *testing.T) {
 			t.Fatalf("the blocked body fetched again: %+v", r)
 		}
 
-		// a yank: the home channel only; then a withdrawal of the same build, applied again as a block
+		// a yank: every channel; then a withdrawal of the same build, applied again as a block
 		k.set(row(v10, store.RevokeWithdrawn, "CVE-2026"), row(v11, store.RevokeYanked, ""))
 		if r := en.sync(t, false); r.Counts["revoked"] != 1 {
 			t.Fatalf("a yank: %+v", r)
 		}
-		if p, o := states(t, en, "prod", "tresor"), states(t, en, "other", "tresor"); p["1.1"] != store.ReleaseYanked || o["1.1"] != store.ReleaseActive {
-			t.Fatalf("a yank in the home channel only: %+v %+v", p, o)
+		if p, o := states(t, en, "prod", "tresor"), states(t, en, "other", "tresor"); p["1.1"] != store.ReleaseYanked || o["1.1"] != store.ReleaseYanked {
+			t.Fatalf("a yank in every channel: %+v %+v", p, o)
 		}
 		k.set(row(v10, store.RevokeWithdrawn, "CVE-2026"), row(v11, store.RevokeBlocked, "malware"))
 		if r := en.sync(t, false); r.Counts["revoked"] != 1 {

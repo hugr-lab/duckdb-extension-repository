@@ -232,7 +232,6 @@ func TestSchedule(t *testing.T) {
 		en.up.Config.Interval = time.Hour
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
 		sp := en.spec(store.UpstreamEntry{Name: "tresor"})
-		sp.DuckDBVersions = nil // the server's matrix
 		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
 			t.Fatal(err)
 		}

@@ -767,6 +767,8 @@ func init() {
 		{"tenants/{t}/upstreams/{name}/sync", map[string]rule{http.MethodPost: m(pathAdmin, (*Handler).syncUpstream)}},
 		{"tenants/{t}/upstreams/{name}/credential", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).setCredential)}},
 		{"tenants/{t}/upstreams/{name}/fetch", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).setFetch)}},
+		// spec 0053 phase 4b: its own matrix's DuckDB versions
+		{"tenants/{t}/upstreams/{name}/duckdb-versions", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).setDuckDBVersions)}},
 		// spec 0033 phase A2: an eager mirror's hold
 		{"tenants/{t}/upstreams/{name}/hold", map[string]rule{http.MethodPut: mb(pathAdmin, (*Handler).setUpstreamHold)}},
 		// spec 0039: the switch applying a kista remote's revocations, those stored, an administrator's lift

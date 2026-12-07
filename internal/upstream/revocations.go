@@ -391,7 +391,7 @@ func (s *Service) applyRevocations(ctx context.Context, u store.Upstream, a auth
 		case r.State != store.RevokeYanked:
 			blocks = append(blocks, r)
 		default:
-			_, done, err := s.Releases.UpstreamYank(ctx, a, u.TenantID, u.ID, u.ChannelID, r.BuildID, r.BodyHash, revocationHooks(ctx, u, a, r))
+			_, done, err := s.Releases.UpstreamYank(ctx, a, u.TenantID, u.ID, r.BuildID, r.BodyHash, revocationHooks(ctx, u, a, r))
 			if err != nil {
 				problem(r.Name, r.Platform, "applying the source's revocation: "+err.Error())
 			} else if done {

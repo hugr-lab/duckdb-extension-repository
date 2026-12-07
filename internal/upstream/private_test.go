@@ -70,7 +70,7 @@ func TestPrivateUpstream(t *testing.T) {
 				t.Fatal(err)
 			}
 			en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-			sp := en.spec(store.UpstreamEntry{Name: "tresor"})
+			sp := en.specOne(store.UpstreamEntry{Name: "tresor"})
 			// who may use a credential: refused alike, unknown or another's
 			for name, mutate := range map[string]func(s *struct{ cred, kind, vis string }){
 				"another tenant's":  func(s *struct{ cred, kind, vis string }) { s.cred = "beta-only" },

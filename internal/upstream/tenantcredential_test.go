@@ -346,7 +346,7 @@ func TestTenantCredentialRunOutcomes(t *testing.T) {
 		t.Run(e.Name, func(t *testing.T) {
 			te := newTenantEnv(t, e)
 			te.version(t, 0)
-			sp := te.spec(store.UpstreamEntry{Name: "tresor"})
+			sp := te.specOne(store.UpstreamEntry{Name: "tresor"})
 			sp.Credential = "tenant:enterest"
 			u, err := te.up.Add(ctx, admin, "acme", sp)
 			if err != nil {
@@ -620,7 +620,7 @@ func TestTenantCredentialResolvedOncePerRun(t *testing.T) {
 				te.repo.put("v2.0.0", "linux_amd64", n, signed(t, te.key, cpp("1.0", "v2.0.0"), 10+i, n+"_duckdb_cpp_init"))
 				entries = append(entries, store.UpstreamEntry{Name: n})
 			}
-			sp := te.spec(entries...)
+			sp := te.specOne(entries...)
 			sp.Credential = "tenant:enterest"
 			if _, err := te.up.Add(ctx, admin, "acme", sp); err != nil {
 				t.Fatal(err)
@@ -675,7 +675,7 @@ func TestTenantCredentialRunPasses(t *testing.T) {
 			te.repo.names = []string{"tresor"}
 			te.repo.mu.Unlock()
 			te.version(t, 0)
-			sp := te.spec(store.UpstreamEntry{Name: "*"})
+			sp := te.specOne(store.UpstreamEntry{Name: "*"})
 			sp.Credential, sp.Revocations = "tenant:enterest", true
 			u, err := te.up.Add(ctx, admin, "acme", sp)
 			if err != nil || !u.RemoteKista || !u.Revocations {

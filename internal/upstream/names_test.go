@@ -25,14 +25,15 @@ func (en *env) discovered(t *testing.T) []string {
 
 // Spec 0039 PR 2: "*" on a mirror of a kista channel takes the names the remote's -/names lists,
 // DuckDB's among them (spec 0052), except what a pull-through "*" never takes (an alias, a bad
-// name), names another upstream of the channel lists, and names a source of the tenant other than
-// an upstream holds; they join the matrix as listed names and are fetched.
+// name) and names another upstream of the channel lists (a name another source of the tenant holds
+// is taken too, spec 0053 phase 4b: the channel's rule decides); they join the matrix as listed
+// names and are fetched.
 // A failed or cut listing deletes nothing; a complete one removes a name that left, its releases
 // kept. "*" is refused on a mirror whose remote is not a kista, and its removal forgets the names.
 func TestDiscovery(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		// not a kista: "*" refused
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "*"})); !errors.Is(err, store.ErrInvalid) ||
+		if _, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "*"})); !errors.Is(err, store.ErrInvalid) ||
 			!strings.Contains(err.Error(), "not a kista") {
 			t.Fatalf("a mirror of no kista with *: %v", err)
 		}
@@ -45,7 +46,7 @@ func TestDiscovery(t *testing.T) {
 			release.AddOptions{Name: "own"}); err != nil {
 			t.Fatal(err)
 		}
-		other := en.spec(store.UpstreamEntry{Name: "other"})
+		other := en.specOne(store.UpstreamEntry{Name: "other"})
 		other.Name = "second"
 		if _, err := en.up.Add(ctx, admin, "acme", other); err != nil {
 			t.Fatal(err)
@@ -53,16 +54,19 @@ func TestDiscovery(t *testing.T) {
 		en.repo.mu.Lock()
 		en.repo.names, en.repo.namesPage = []string{"tresor", "geo", "zzz", "http", "httpfs", "own", "other", "Bad"}, 2
 		en.repo.mu.Unlock()
-		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "*"}))
+		u, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "*"}))
 		if err != nil || !u.RemoteKista || !u.AnyMirror() {
 			t.Fatalf("add: %+v %v", u, err)
 		}
 		r := en.sync(t, false)
-		if r.Counts["discovered"] != 4 || r.Counts[store.CellLanded] != 3 || r.Counts[store.CellMissing] != 1 {
+		if r.Counts["discovered"] != 5 || r.Counts[store.CellLanded] != 3 || r.Counts[store.CellMissing] != 2 {
 			t.Fatalf("run: %+v", r)
 		}
-		if got := en.discovered(t); !slices.Equal(got, []string{"geo", "httpfs", "tresor", "zzz"}) {
+		if got := en.discovered(t); !slices.Equal(got, []string{"geo", "httpfs", "own", "tresor", "zzz"}) {
 			t.Fatalf("discovered: %v", got)
+		}
+		if rs := en.releases(t, "own"); len(rs) != 1 || rs[0].Source != store.SourceTenant {
+			t.Fatalf("own, the tenant's rule in prod: %+v", rs)
 		}
 		if len(en.releases(t, "geo")) != 1 || len(en.releases(t, "tresor")) != 1 || len(en.releases(t, "httpfs")) != 1 {
 			t.Fatalf("releases: %v %v %v", en.releases(t, "geo"), en.releases(t, "tresor"), en.releases(t, "httpfs"))
@@ -73,7 +77,7 @@ func TestDiscovery(t *testing.T) {
 			var err error
 			cells, err = tx.TenantCells(ctx, en.tenantID(t), "")
 			return err
-		}); err != nil || cells != 4+1 {
+		}); err != nil || cells != 5+1 {
 			t.Fatalf("tenant cells: %d %v", cells, err)
 		}
 		// another upstream of the channel listing a discovered name is a collision
@@ -85,7 +89,7 @@ func TestDiscovery(t *testing.T) {
 		en.repo.mu.Lock()
 		en.repo.namesStatus = http.StatusBadGateway
 		en.repo.mu.Unlock()
-		if r := en.sync(t, false); !hasProblem(r, "names") || !slices.Equal(en.discovered(t), []string{"geo", "httpfs", "tresor", "zzz"}) {
+		if r := en.sync(t, false); !hasProblem(r, "names") || !slices.Equal(en.discovered(t), []string{"geo", "httpfs", "own", "tresor", "zzz"}) {
 			t.Fatalf("a failed listing: %+v %v", r, en.discovered(t))
 		}
 		// a complete listing without geo removes it; its release stays

@@ -366,10 +366,18 @@ func signedWith(t *testing.T, key *rsa.PrivateKey, m extfile.Metadata, extra []b
 }
 
 // spec is the tests' repository upstream, made in prod (spec 0053 phase 4b: an upstream and prod's
-// follow of it), its matrix v2.0.0 (its own list: the server registers v2.1.0 too).
+// follow of it), its matrix the server's DuckDB versions (v2.0.0 and v2.1.0).
 func (en *env) spec(entries ...store.UpstreamEntry) upstream.Spec {
 	return upstream.Spec{Name: "acme-repo", Kind: store.UpstreamRepo, Prefix: en.repo.srv.URL, Channel: "prod",
-		Keys: []string{en.fp}, Platforms: []string{"linux_amd64"}, Entries: entries, DuckDBVersions: []string{"v2.0.0"}}
+		Keys: []string{en.fp}, Platforms: []string{"linux_amd64"}, Entries: entries}
+}
+
+// specOne is spec with its own list of DuckDB versions, v2.0.0: the tests that count one version's
+// cells.
+func (en *env) specOne(entries ...store.UpstreamEntry) upstream.Spec {
+	sp := en.spec(entries...)
+	sp.DuckDBVersions = []string{"v2.0.0"}
+	return sp
 }
 
 // sync requests a run and runs it on this replica.
@@ -419,7 +427,7 @@ func (en *env) cell(t *testing.T, name string) store.UpstreamCell {
 func TestMirror(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "gone"}))
+		u, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "gone"}))
 		if err != nil || u.Visibility != store.Private || u.Version != 1 {
 			t.Fatalf("add: %+v %v", u, err)
 		}
@@ -525,7 +533,7 @@ func TestIntakeRejects(t *testing.T) {
 		// not gzip, not an extension
 		en.repo.putRaw("/v2.0.0/linux_amd64/junk.duckdb_extension.gz", []byte("<html>not here</html>"))
 		entries = append(entries, store.UpstreamEntry{Name: "bomb"}, store.UpstreamEntry{Name: "junk"})
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(entries...)); err != nil {
+		if _, err := en.up.Add(ctx, admin, "acme", en.specOne(entries...)); err != nil {
 			t.Fatal(err)
 		}
 		r := en.sync(t, false)
@@ -557,11 +565,11 @@ func TestOtherSourceAndBlocks(t *testing.T) {
 			t.Fatal(err)
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "acl"})); err != nil {
+		if _, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "acl"})); err != nil {
 			t.Fatalf("an entry another source holds: %v", err)
 		}
 		// a second upstream of the channel cannot list acl
-		sp := en.spec(store.UpstreamEntry{Name: "acl"})
+		sp := en.specOne(store.UpstreamEntry{Name: "acl"})
 		sp.Name = "second"
 		if _, err := en.up.Add(ctx, admin, "acme", sp); !errors.Is(err, upstream.ErrCollision) {
 			t.Fatalf("a name on two upstreams of a channel: %v", err)
@@ -723,7 +731,7 @@ func TestConditionalRequests(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := cellPath("v2.0.0", "linux_amd64", "tresor")
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "stale"},
+		if _, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "stale"},
 			store.UpstreamEntry{Name: "fixme"})); err != nil {
 			t.Fatal(err)
 		}
@@ -825,7 +833,6 @@ func TestCStructOrder(t *testing.T) {
 		en.repo.put("v2.0.0", "linux_amd64", "capx", signed(t, en.key, capiMeta("1.0"), 1, "capx_init_c_api"))
 		en.repo.put("v2.1.0", "linux_amd64", "capx", signed(t, en.key, capiMeta("1.1"), 2, "capx_init_c_api"))
 		sp := en.spec(store.UpstreamEntry{Name: "capx"})
-		sp.DuckDBVersions = nil // the server's: v2.0.0 and v2.1.0
 		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
 			t.Fatal(err)
 		}
@@ -868,11 +875,10 @@ func TestRunControl(t *testing.T) {
 			_, err := en.ten.SetChannelVersions(ctx, admin, "acme", "prod", []string{"v2.1.0"}, nil)
 			return err
 		})
-		p0 := cellPath("v2.0.0", "linux_amd64", "slow")
+		p0 := cellPath("v2.1.0", "linux_amd64", "slow") // a run fetches the newest DuckDB version first (spec 0053 phase 4b)
 		en.repo.put("v2.0.0", "linux_amd64", "slow", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "slow_duckdb_cpp_init"))
 		en.repo.put("v2.1.0", "linux_amd64", "slow", signed(t, en.key, cpp("1.0", "v2.1.0"), 1, "slow_duckdb_cpp_init"))
 		sp := en.spec(store.UpstreamEntry{Name: "slow"})
-		sp.DuckDBVersions = nil // the server's: v2.0.0 and v2.1.0
 		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
 			t.Fatal(err)
 		}
@@ -906,7 +912,7 @@ func TestRunControl(t *testing.T) {
 		if _, err := en.up.Sync(ctx, admin, "acme", "acme-repo", false); err != nil {
 			t.Fatal(err)
 		}
-		// pausing during the run stops it after the cell in progress: v2.1.0's cell is not fetched
+		// pausing during the run stops it after the cell in progress: v2.0.0's cell is not fetched
 		u, _ = en.up.Get(ctx, admin, "acme", "acme-repo")
 		if _, err := en.up.Set(ctx, admin, "acme", "acme-repo", "", store.UpstreamPaused, u.Version); err != nil {
 			t.Fatal(err)
@@ -917,7 +923,7 @@ func TestRunControl(t *testing.T) {
 		if g, _ := en.repo.count(p0); g != 1 {
 			t.Fatalf("the slow cell was fetched %d times", g)
 		}
-		if g, _ := en.repo.count(cellPath("v2.1.0", "linux_amd64", "slow")); g != 0 {
+		if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "slow")); g != 0 {
 			t.Fatal("a paused run went on")
 		}
 		u, _ = en.up.Get(ctx, admin, "acme", "acme-repo")

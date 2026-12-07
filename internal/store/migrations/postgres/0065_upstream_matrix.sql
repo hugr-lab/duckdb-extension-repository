@@ -5,7 +5,10 @@
 -- the upstream's home channel. Its eager matrix is the DuckDB versions registered on the server, or
 -- its own list (this table: the server administrator's), not its home channel's. An older replica
 -- would release a run's builds straight into the home channel, so it no longer runs here. An upstream
--- made before is followed in the channel it was made in, as one made now is.
+-- made before is followed in the channel it was made in, as one made now is. A cell's outcome is the
+-- catalogue's now: what said a release in the home channel (released, yanked, retired, held) is
+-- unchanged, and what said the name was another source's there (shadowed, other_source) is fetched
+-- again.
 CREATE TABLE upstream_duckdb_versions (
 	upstream_id    varchar(36) NOT NULL REFERENCES upstreams (id) ON DELETE CASCADE,
 	duckdb_version varchar(64) NOT NULL,
@@ -15,3 +18,7 @@ CREATE TABLE upstream_duckdb_versions (
 INSERT INTO channel_follows (channel_id, source, mode, set_by, set_at)
 SELECT u.channel_id, 'upstream:' || u.id, 'auto', 'system:migration', u.created_at FROM upstreams u
 WHERE NOT EXISTS (SELECT 1 FROM channel_follows f WHERE f.channel_id = u.channel_id AND f.source = 'upstream:' || u.id)
+-- +statement
+UPDATE upstream_cells SET outcome = 'unchanged' WHERE outcome IN ('released', 'yanked', 'retired', 'held')
+-- +statement
+DELETE FROM upstream_cells WHERE outcome IN ('shadowed', 'other_source')
