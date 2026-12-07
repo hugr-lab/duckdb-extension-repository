@@ -159,7 +159,7 @@ const usageGroups: Record<UsageBy, string> = { day: 'day,status', extension: 'ex
 
 /** The usage answer's rows as lines per (day | extension | extension and version) and event and
  * counter: a valid licence or its grace counts as licensed, any other status (missing, expired,
- * invalid, …) as without a licence. Users summed over the statuses. */
+ * invalid, …) as without a licence. Users carry no status: a principal counts whatever it reported. */
 export function usageLines(rows: UsageRow[], users: UsageUsers[]): { events: UsageLine[]; users: UsersLine[] } {
   const dims = (r: { day?: string; extension?: string; version?: string }) => ({ day: r.day, extension: r.extension, version: r.version })
   const id = (r: { day?: string; extension?: string; version?: string }) => [r.day ?? '', r.extension ?? '', r.version ?? ''].join('|')

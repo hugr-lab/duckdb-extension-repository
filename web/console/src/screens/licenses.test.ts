@@ -81,7 +81,7 @@ describe('usage', () => {
         { extension: 'tresor', status: 'valid', event: 'attach', counter: 'sources', value: 9 },
         { extension: 'acl', status: 'valid', event: 'load', value: 7 },
       ],
-      [{ extension: 'tresor', users: 3 }, { extension: 'tresor', status: 'missing', users: 6 }, { extension: 'acl', users: 5 }],
+      [{ extension: 'tresor', users: 9 }, { extension: 'acl', users: 5 }],
     )
     expect(events.map((e) => [e.extension, e.event, e.counter, e.licensed, e.unlicensed])).toEqual([
       ['acl', 'load', undefined, 7, 0],
