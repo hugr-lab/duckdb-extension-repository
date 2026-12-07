@@ -4,13 +4,14 @@ title: Command reference
 
 # Command reference
 
-`kista` is one binary with three command groups and a version command:
+`kista` is one binary with four command groups and a version command:
 
 | Command | What it does |
 | --- | --- |
 | `kista serve -config <file\|env:NAME>` | runs the repository server |
 | `kista ext inspect` and `kista ext verify` | read an extension file on disk; no config, no database |
 | `kista bundle keygen\|keys\|sign\|inspect` | bundle keys and bundles ([Bundles](#kista-bundle)); no config, no database |
+| `kista repo index` | writes a static repository's index ([kista repo](#kista-repo)); no config, no database |
 | `kista admin -config <file\|env:NAME> <command> ...` | the server administrator's CLI |
 | `kista version` | prints kista's own version |
 
@@ -224,6 +225,31 @@ kista bundle inspect <bundle> [-plan <plan.json>] [-max-body <bytes>]
   issuer, its body within a covered range, and that a statement with content has its document after
   the batch that names it. It prints the feeds' statements, withdrawals, statements without content
   and documents.
+
+## kista repo
+
+The index of a static repository (spec 0050): a tree of signed extension files served without a
+kista. No configuration, no database, no previous output.
+
+```text
+kista repo index -dir <tree> -key <key file> [-meta <file>] [-revoked <file>]
+```
+
+- `-dir` is the tree in DuckDB's layouts; `-key` the one private key (RSA-2048 PEM, mode `0600`)
+  whose signature every extension in it already carries and which signs the index. The command
+  signs no extension, and refuses a tree with a file that does not verify, or whose `.well-known`
+  file does not list the key (it writes that file when there is none).
+- `-meta` is YAML by name (`summary`, `docs`, `homepage`, `repository`, `license`, `icon`: a path to
+  a PNG), checked with the defaults of the `metadata.*` settings; `-revoked` a YAML list of the
+  builds taken back (`name`, `version`, `platform`, `body_hash`, `state`, `reason`). Both are parsed
+  strictly: an unknown key refuses the run.
+- It writes `<name>.info.json` beside each build, `-/index/<name>.info.json` per name, an icon as
+  `-/artifacts/<name>/<sha256>` and the signed root `-/index.info.json`, and prints the files
+  written in the order to upload them: artifacts and infos, then parts, the root last.
+- It exits `0` when the index was written, `1` when the run was refused (nothing was written), `2`
+  on a usage error.
+
+See [A static repository](../static-repository.md) for the formats and the upload.
 
 ## Database
 

@@ -614,6 +614,34 @@ written in ASCII (RFC 3986's characters, an internationalised host in its `xn--`
 a DNS name or an IPv4 address of four decimal parts. The console reads the bounds from the
 metadata route's answer (`limits`).
 
+**Phase 2 (static repository) as built.** `internal/repoindex` computes the index and
+`cmd/kista/repo.go` is the command; serving is the phase's other half. Choices made, each tested:
+
+- **`-key` is a key file** (`signer.OpenFile`: RSA-2048 PEM, mode `0600`). **A key source's
+  reference is not taken yet**: a channel key's registration resolves one through the server's
+  `signers` configuration (`app.KeySources`), which a command with no server does not read. It
+  needs a decision (a `-config` with the `signers` block alone, or flags per source); the code
+  takes any `signer.Signer`.
+- **A build with no document has no `artifacts` member**: phase 1's writer leaves out a list that
+  is not required (`Info.Encode`), so any writer of the format gives the same bytes for the same build.
+- **The path a part names** for a build at several: the versioned one when there is one, then the
+  first in byte order. A flat path is the next version's tomorrow.
+- **What is read**: every `<name>.duckdb_extension` and `.duckdb_extension.gz` outside `-/` and
+  `.well-known/`; the plain file and its `.gz` in one directory are one build. A file is refused
+  when it is in neither layout, when its directory names another platform or (versioned) another
+  version than its footer, when kista would not take it as a build (`release.BuildFrom`, which
+  gives the `body_hash`), or when the key does not verify it. DuckDB itself installs a versioned
+  path whose version is not the footer's; a kista could not mirror it by version, so it is refused.
+- **`-meta`** is a mapping by name; an icon's path is relative to the file. A name it describes has
+  a build or a `-revoked` row. **`-revoked`** is a list of rows with `name`; `state` is `withdrawn`,
+  `blocked` or `yanked`, `reason` printable text of at most 400 bytes (`store.CleanReason`
+  unchanged), a build once. A row whose build is still in the tree refuses the run; a name with
+  rows and no build has a part. Either file is at most 64 MiB, a bound against a wrong path: the
+  format's bound is each part's 4 MiB, refused by name.
+- **Nothing is written before everything is checked**, and each file is written through a
+  temporary one beside it. Files of an earlier run that nothing names any more are left. Standard
+  output lists the files written, in upload order, `.well-known` (when written) first.
+
 About 13,200 lines written and 14,300 removed, tests included. `internal/api/compat_test.go` and
 `internal/attachment/compat_more_test.go` are rewritten, not removed.
 

@@ -28,7 +28,8 @@ make build            # bin/kista
 go build ./cmd/kista  # the same, in the current directory
 ```
 
-The binary has three commands: `kista serve`, `kista admin` and `kista ext inspect|verify`. See
+The binary's commands are `kista serve`, `kista admin`, and the offline tools `kista ext`, `kista bundle`,
+`kista repo` and `kista duckdb`. See
 [Commands](administration/commands.md).
 
 The administration console is embedded at build time. Without a console build, kista serves a
