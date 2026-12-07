@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
@@ -204,6 +205,24 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	}
 	res.Names = len(rootFile.Names)
 
+	byPath := func(a, b file) int { return cmp.Compare(a.rel, b.rel) }
+	slices.SortFunc(artifacts, byPath)
+	slices.SortFunc(infos, byPath)
+	var out []file
+	if wellKnown != nil {
+		out = append(out, file{WellKnownPath, wellKnown})
+	}
+	out = append(append(append(out, artifacts...), infos...), parts...) // parts are in name order already
+	rels := []string{info.RootPath}
+	for _, f := range out {
+		rels = append(rels, f.rel)
+	}
+	slices.Sort(rels)
+	// the last check, before the key is asked for anything: a refused run makes no signature
+	if err := preflight(root, rels); err != nil {
+		return res, err
+	}
+
 	now := time.Now
 	if o.Now != nil {
 		now = o.Now
@@ -218,19 +237,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 		return res, fmt.Errorf("%s: %w", info.RootPath, err)
 	}
 
-	var out []file
-	if wellKnown != nil {
-		out = append(out, file{WellKnownPath, wellKnown})
-	}
-	byPath := func(a, b file) int { return cmp.Compare(a.rel, b.rel) }
-	slices.SortFunc(artifacts, byPath)
-	slices.SortFunc(infos, byPath)
-	out = append(append(append(out, artifacts...), infos...), parts...) // parts are in name order already
-	out = append(out, file{info.RootPath, signed})
-	if err := preflight(root, out); err != nil {
-		return res, err
-	}
-	res.Files, err = write(root, out)
+	res.Files, err = write(root, append(out, file{info.RootPath, signed}))
 	return res, err
 }
 
@@ -247,7 +254,7 @@ func compareHref(a, b string) int {
 // remote repository's); this one decides what a tree may claim, so it is strict and stays here.
 func checkWellKnown(root *os.Root, pub *rsa.PublicKey, fp string) ([]byte, error) {
 	data, err := regfile.ReadIn(root, WellKnownPath, keys.MaxWellKnown)
-	if errors.Is(err, fs.ErrNotExist) {
+	if absent(err) { // a file in .well-known's place is refused where the output is checked, by name
 		pemKey, err := extfile.MarshalPublicKeyPEM(pub)
 		if err != nil {
 			return nil, err
@@ -435,32 +442,57 @@ func readBuild(root *os.Root, rel, name string, pub *rsa.PublicKey, maxBody int6
 	return b, signed, nil
 }
 
+// absent reports that a path names nothing: it is not there, or something above it is not a
+// directory (and is refused by its own name where the output's places are checked).
+func absent(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
 // preflight checks that every file can be written where it goes: nothing but directories above it,
 // and nothing but a regular file, or nothing, in its place. It is the last check: nothing was
-// written yet.
-func preflight(root *os.Root, out []file) error {
-	for _, f := range out {
-		for dir := path.Dir(f.rel); dir != "."; dir = path.Dir(dir) {
+// written yet, and nothing was signed.
+func preflight(root *os.Root, rels []string) error {
+	for _, rel := range rels {
+		for dir := path.Dir(rel); dir != "."; dir = path.Dir(dir) {
 			fi, err := root.Lstat(dir)
-			if errors.Is(err, fs.ErrNotExist) {
+			if absent(err) {
 				continue
 			}
 			if err != nil {
 				return err
 			}
 			if !fi.IsDir() {
-				return fmt.Errorf("%s cannot be written: %s is not a directory", f.rel, dir)
+				return fmt.Errorf("%s cannot be written: %s is not a directory", rel, dir)
 			}
 		}
-		fi, err := root.Lstat(f.rel)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		fi, err := root.Lstat(rel)
+		if err != nil && !absent(err) {
 			return err
 		}
 		if err == nil && !fi.Mode().IsRegular() {
-			return fmt.Errorf("%s cannot be written: something that is not a regular file is in its place", f.rel)
+			return fmt.Errorf("%s cannot be written: something that is not a regular file is in its place", rel)
 		}
 	}
 	return nil
+}
+
+// makeDirs makes a directory of the tree and those above it, and answers the ones it made, the
+// deepest last.
+func makeDirs(root *os.Root, dir string) ([]string, error) {
+	var missing []string
+	for d := dir; d != "."; d = path.Dir(d) {
+		if _, err := root.Lstat(d); err == nil {
+			break
+		}
+		missing = append(missing, d)
+	}
+	slices.Reverse(missing)
+	for i, d := range missing {
+		if err := root.Mkdir(d, 0o755); err != nil {
+			return missing[:i], err
+		}
+	}
+	return missing, nil
 }
 
 // rename puts a written file in its place (a test fails it).
@@ -472,20 +504,47 @@ var rename = (*os.Root).Rename
 // replaced, which after a failed rename are not all of them.
 func write(root *os.Root, out []file) (replaced []string, err error) {
 	temps := make([]string, 0, len(out))
+	var made []string // directories this run made
 	defer func() {
 		for _, t := range temps[len(replaced):] {
 			_ = root.Remove(t)
 		}
+		if len(replaced) == 0 { // nothing was put in them: a failed run leaves no new directory
+			for _, d := range slices.Backward(made) {
+				_ = root.Remove(d)
+			}
+		}
 	}()
+	seen := map[string]bool{}
 	for _, f := range out {
 		dir := path.Dir(f.rel)
-		if err := root.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
+		nothing := func(err error) ([]string, error) {
+			return nil, fmt.Errorf("writing %s: %w (nothing of the tree was replaced)", f.rel, err)
+		}
+		if !seen[dir] {
+			seen[dir] = true
+			dirs, err := makeDirs(root, dir)
+			made = append(made, dirs...)
+			if err != nil {
+				return nothing(err)
+			}
+			// what a killed run left here: only this command writes names of this prefix
+			entries, err := fs.ReadDir(root.FS(), dir)
+			if err != nil {
+				return nothing(err)
+			}
+			for _, e := range entries {
+				if e.Type().IsRegular() && strings.HasPrefix(e.Name(), tempPrefix) {
+					if err := root.Remove(dir + "/" + e.Name()); err != nil {
+						return nothing(err)
+					}
+				}
+			}
 		}
 		tmp := dir + "/" + tempPrefix + rand.Text()
 		w, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if err != nil {
-			return nil, err
+			return nothing(err)
 		}
 		temps = append(temps, tmp)
 		_, err = w.Write(f.data)
@@ -496,7 +555,7 @@ func write(root *os.Root, out []file) (replaced []string, err error) {
 			err = cerr
 		}
 		if err != nil {
-			return nil, fmt.Errorf("writing %s: %w (nothing of the tree was replaced)", f.rel, err)
+			return nothing(err)
 		}
 	}
 	for i, f := range out {
@@ -656,6 +715,9 @@ func readRevoked(p string) (map[string][]info.Revoked, error) {
 		}
 		if store.RevocationRank(state) == 0 {
 			return bad("state is %s, %s or %s", store.RevokeWithdrawn, store.RevokeBlocked, store.RevokeYanked)
+		}
+		if strings.ContainsAny(r.Reason, "\r\n") {
+			return bad("reason is on one line (a block scalar written with | or > keeps a line break at its end: quote the text instead)")
 		}
 		if r.Reason != store.CleanReason(r.Reason) {
 			return bad("reason is printable text of at most %d bytes", store.MaxRevocationReason)

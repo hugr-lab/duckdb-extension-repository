@@ -76,6 +76,9 @@ func (y yamlFile) members(n *yaml.Node, what string, allowed ...string) ([]strin
 	if n == nil {
 		return nil, nil, fmt.Errorf("%s: %s is required", y.path, what)
 	}
+	if len(allowed) == 0 && n.ShortTag() == "!!null" {
+		return nil, nil, y.errorf(n, "%s has no value: for none, write %s: {}", what, what)
+	}
 	if n.Kind != yaml.MappingNode {
 		return nil, nil, y.errorf(n, "%s is a mapping", what)
 	}
@@ -104,6 +107,9 @@ func (y yamlFile) members(n *yaml.Node, what string, allowed ...string) ([]strin
 
 // list reads a sequence's items.
 func (y yamlFile) list(n *yaml.Node, what string) ([]*yaml.Node, error) {
+	if n.ShortTag() == "!!null" {
+		return nil, y.errorf(n, "%s has no value: for none, write %s: []", what, what)
+	}
 	if n.Kind != yaml.SequenceNode {
 		return nil, y.errorf(n, "%s is a list", what)
 	}

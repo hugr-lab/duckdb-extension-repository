@@ -2,12 +2,51 @@ package regfile
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// /dev/stdin redirected from a regular file is read: the path names a device node on some systems
+// (macOS), the opened file is the regular one.
+func TestReadStdin(t *testing.T) {
+	if os.Getenv("REGFILE_READ_STDIN") != "" {
+		data, err := Read("/dev/stdin", 64)
+		fmt.Printf("%q %v", data, err)
+		return
+	}
+	if _, err := os.Stat("/dev/stdin"); err != nil {
+		t.Skip("no /dev/stdin here")
+	}
+	file := filepath.Join(t.TempDir(), "key.pub")
+	if err := os.WriteFile(file, []byte("a key"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		size int
+		want string
+	}{{5, `"a key" <nil>`}, {65, "is larger than 64 bytes"}} {
+		if err := os.WriteFile(file, []byte("a key"+strings.Repeat("!", c.size-5)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		in, err := os.Open(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestReadStdin$")
+		cmd.Env = append(os.Environ(), "REGFILE_READ_STDIN=1")
+		cmd.Stdin = in
+		out, err := cmd.Output()
+		in.Close()
+		if err != nil || !strings.Contains(string(out), c.want) {
+			t.Fatalf("%d bytes: %s %v", c.size, out, err)
+		}
+	}
+}
 
 func TestRead(t *testing.T) {
 	dir := t.TempDir()

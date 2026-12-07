@@ -654,8 +654,9 @@ info, an icon), are the phase's other half. Choices made, each tested:
   and no build has a part. Neither file has a size bound of its own (a path that is not a regular
   file is refused before it is opened): the format's bound is each part's 4 MiB, refused by name.
 - **A refused tree is left as it was**: every check, the places of the output included, comes
-  before the first write. Each file is then written whole and flushed beside its place, and all
-  are renamed into place in upload order. An I/O error while writing may leave part of the output;
+  before the first write and before the root is signed. Each file is then written whole and
+  flushed beside its place, and all are renamed into place in upload order; what a killed run left
+  under the command's own temporary prefix, in the directories a run writes to, is removed first. An I/O error while writing may leave part of the output;
   the error names what was replaced, and the next run writes it whole. Files of an earlier run that
   nothing names any more are left. Standard output lists the files written, in upload order,
   `.well-known` (when written) first.

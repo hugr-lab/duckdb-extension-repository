@@ -3,7 +3,11 @@
 package repoindex
 
 import (
+	"context"
+	"maps"
+	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -24,4 +28,34 @@ func TestRefusalsOfSpecialFiles(t *testing.T) {
 		run(t, s, ext, fifo("v2.0.0/linux_amd64/y.duckdb_extension.gz"))
 	refusal{name: "a FIFO where an info goes", want: "v2.0.0/linux_amd64/x.info.json cannot be written: something that is not a regular file is in its place"}.
 		run(t, s, ext, fifo("v2.0.0/linux_amd64/x.info.json"))
+}
+
+// A directory the run cannot write into: the error says that nothing was replaced, and the
+// directories the run made for its other files are gone again.
+func TestFailureBeforeReplacing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	s := newSigner(t)
+	dir := t.TempDir()
+	tree(t, dir, s)
+	locked := filepath.Join(dir, "v2.0.0", "osx_arm64")
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	before := files(t, dir)
+	res, err := Run(context.Background(), opts(dir, s))
+	if err == nil || !strings.Contains(err.Error(), "writing v2.0.0/osx_arm64/otel.info.json: ") ||
+		!strings.Contains(err.Error(), "(nothing of the tree was replaced)") || len(res.Files) != 0 {
+		t.Fatalf("got %v, %v", err, res.Files)
+	}
+	if !maps.Equal(before, files(t, dir)) {
+		t.Fatal("a failed run changed the tree")
+	}
+	for _, d := range []string{".well-known", "-"} {
+		if _, err := os.Stat(filepath.Join(dir, d)); !os.IsNotExist(err) {
+			t.Fatalf("a failed run left the directory %s", d)
+		}
+	}
 }

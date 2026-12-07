@@ -172,9 +172,11 @@ reads, with the same meaning.
 
 A later release may add a top-level key beside `extensions` or `revoked`, and a member to an entry
 or a row. It never renames or removes one, and never changes what a value means. The files are read
-strictly, and stay so: an unknown key, a key twice, an entry, a row or a value that is empty, an
-anchor, an alias, a merge key, an explicit tag, and a value YAML reads as anything but text (an
-unquoted `1.10`) refuse the run. So a file written for a later release is refused by this one, not
+strictly, and stay so: an unknown key, a key twice, an entry, a row or a value that is null (a key
+or a `-` without a value, or `~`), an anchor, an alias, a merge key, an explicit tag, and a value
+YAML reads as anything but text (an unquoted `1.10`) refuse the run. What is empty but not null is
+accepted and says nothing: `summary: ""`, an entry `{}`, `extensions: {}`, `revoked: []`, and a file
+with no document at all. So a file written for a later release is refused by this one, not
 half read: the command runs where its operator chose the release.
 
 ## What a later release may change

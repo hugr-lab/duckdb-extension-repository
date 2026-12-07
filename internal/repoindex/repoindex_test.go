@@ -451,7 +451,8 @@ extensions:
 // A file that holds no document, or a list that holds nothing, lists nothing.
 func TestEmptyInputs(t *testing.T) {
 	s := newSigner(t)
-	for _, c := range [][2]string{{"", ""}, {"# nothing yet\n", "# nothing yet\n"}, {"extensions: {}\n", "revoked: []\n"}} {
+	for _, c := range [][2]string{{"", ""}, {"# nothing yet\n", "# nothing yet\n"}, {"extensions: {}\n", "revoked: []\n"},
+		{"extensions:\n  acl: {}\n  otel: {summary: \"\"}\n", "revoked: []\n"}} {
 		dir, in := t.TempDir(), t.TempDir()
 		tree(t, dir, s)
 		put(t, in, "meta.yaml", []byte(c[0]))
@@ -593,6 +594,8 @@ func TestRefusals(t *testing.T) {
 
 		// what is in the way of the output
 		{name: "a file where the parts go", tree: map[string][]byte{"-/index": []byte("x")}, want: "-/index/x.info.json cannot be written: -/index is not a directory"},
+		{name: "a file named -", tree: map[string][]byte{"-": []byte("x")}, want: "-/index.info.json cannot be written: - is not a directory"},
+		{name: "a file named .well-known", tree: map[string][]byte{".well-known": []byte("x")}, want: WellKnownPath + " cannot be written: .well-known is not a directory"},
 		{name: "a directory where the root goes", tree: map[string][]byte{"-/index.info.json/keep": []byte("x")},
 			want: "-/index.info.json cannot be written: something that is not a regular file is in its place"},
 		{name: "a directory where an info goes", tree: map[string][]byte{"v2.0.0/linux_amd64/x.info.json/keep": []byte("x")},
@@ -622,7 +625,8 @@ func TestRefusals(t *testing.T) {
 		{name: "meta: an unknown top-level key", meta: "extensions: {}\ndefaults: {}\n", want: `line 2: the file has no member "defaults"`},
 		{name: "meta: no wrapper", meta: "x: {summary: s}\n", want: `the file has no member "x"`},
 		{name: "meta: an empty mapping", meta: "{}\n", want: "the file is a mapping with the one key extensions"},
-		{name: "meta: extensions without a value", meta: "extensions:\n", want: "extensions is a mapping"},
+		{name: "meta: extensions without a value", meta: "extensions:\n", want: "line 1: extensions has no value: for none, write extensions: {}"},
+		{name: "meta: a YAML 1.2 directive", meta: "%YAML 1.2\n---\nextensions: {}\n", want: "meta.yaml: it is not YAML"},
 		{name: "meta: malformed", meta: "extensions: [summary", want: "meta.yaml: it is not YAML"},
 		{name: "meta: a list", meta: "- x\n", want: "line 1: the file is a mapping"},
 		{name: "meta: an entry without a value", meta: "extensions:\n  x:\n", want: "line 2: x is a mapping"},
@@ -658,7 +662,7 @@ func TestRefusals(t *testing.T) {
 		{name: "revoked: an unknown top-level key", revoked: "revoked: []\nextensions: {}\n", want: `the file has no member "extensions"`},
 		{name: "revoked: no wrapper", revoked: "- {name: x}\n", want: "line 1: the file is a mapping"},
 		{name: "revoked: a mapping for the list", revoked: "revoked: {}\n", want: "revoked is a list"},
-		{name: "revoked: revoked without a value", revoked: "revoked:\n", want: "revoked is a list"},
+		{name: "revoked: revoked without a value", revoked: "revoked:\n", want: "line 1: revoked has no value: for none, write revoked: []"},
 		{name: "revoked: malformed", revoked: "revoked:\n- {name: x", want: "revoked.yaml: it is not YAML"},
 		{name: "revoked: a bare row", revoked: "revoked:\n-\n", want: "line 2: row 1 is a mapping"},
 		{name: "revoked: a null row", revoked: "revoked:\n- ~\n", want: "line 2: row 1 is a mapping"},
@@ -676,7 +680,10 @@ func TestRefusals(t *testing.T) {
 			want: `row 1: platform "Linux"`},
 		{name: "revoked: a name outside the grammar", revoked: "revoked:\n- {name: X, version: \"0.9\", platform: linux_amd64, body_hash: " + quoted + ", state: yanked}\n",
 			want: `row 1: extension name "X" must match`},
-		{name: "revoked: a reason of two lines", revoked: row(`version: "0.9", body_hash: ` + quoted + `, reason: "a\nb"`), want: "row 1: reason is printable text of at most 400 bytes"},
+		{name: "revoked: a reason of two lines", revoked: row(`version: "0.9", body_hash: ` + quoted + `, reason: "a\nb"`), want: "row 1: reason is on one line"},
+		{name: "revoked: a reason in a block scalar", revoked: "revoked:\n- name: x\n  version: \"0.9\"\n  platform: linux_amd64\n  state: yanked\n  body_hash: " + quoted + "\n  reason: |\n    broken\n",
+			want: "row 1: reason is on one line (a block scalar written with | or > keeps a line break at its end: quote the text instead)"},
+		{name: "revoked: a reason with a control character", revoked: row(`version: "0.9", body_hash: ` + quoted + `, reason: "a\tb"`), want: "row 1: reason is printable text of at most 400 bytes"},
 		{name: "revoked: a long reason", revoked: row(`version: "0.9", body_hash: ` + quoted + `, reason: ` + strings.Repeat("r", 401)), want: "row 1: reason is printable text of at most 400 bytes"},
 		{name: "revoked: a row twice", revoked: other9 + strings.TrimPrefix(other9, "revoked:\n"), want: "row 2: x 0.9 linux_amd64 (" + hash + ") is listed twice"},
 		{name: "revoked: a build still in the tree", revoked: row(`version: "1.0", body_hash: ` + quoted),
@@ -778,6 +785,11 @@ func TestFailureWhileReplacing(t *testing.T) {
 			}
 		}
 		if failAt == 1 {
+			for _, d := range []string{".well-known", "-"} { // made by this run, for nothing
+				if _, serr := os.Stat(filepath.Join(dir, d)); !os.IsNotExist(serr) {
+					t.Fatalf("a failed run left the directory %s", d)
+				}
+			}
 			if err == nil || !strings.Contains(err.Error(), "the disk is gone (nothing of the tree was replaced)") || len(res.Files) != 0 || !maps.Equal(before, after) {
 				t.Fatalf("got %v, %v", err, res.Files)
 			}
@@ -797,6 +809,72 @@ func TestFailureWhileReplacing(t *testing.T) {
 		}
 		verify(t, dir, s.Public())
 	}
+}
+
+// countingSigner counts what its key was asked to sign.
+type countingSigner struct {
+	signer.Signer
+	signed int
+}
+
+func (c *countingSigner) Sign(ctx context.Context, h extfile.BodyHash) ([]byte, error) {
+	c.signed++
+	return c.Signer.Sign(ctx, h)
+}
+
+// A refused run asks the key for nothing: the places of the output are checked before the root is
+// signed. A run that writes signs once.
+func TestRefusedRunSignsNothing(t *testing.T) {
+	s := &countingSigner{Signer: newSigner(t)}
+	dir := t.TempDir()
+	tree(t, dir, s)
+	s.signed = 0 // the extensions were signed with it
+	put(t, dir, "-", []byte("in the way"))
+	if _, err := Run(context.Background(), opts(dir, s)); err == nil || !strings.Contains(err.Error(), "- is not a directory") || s.signed != 0 {
+		t.Fatalf("got %v, %d signatures", err, s.signed)
+	}
+	if err := os.Remove(filepath.Join(dir, "-")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(context.Background(), opts(dir, s)); err != nil || s.signed != 1 {
+		t.Fatalf("got %v, %d signatures", err, s.signed)
+	}
+}
+
+// What a killed run left in the directories a run writes to is removed: files of the command's own
+// prefix, and nothing else.
+func TestLeftoverTemporaryFiles(t *testing.T) {
+	s := newSigner(t)
+	dir := t.TempDir()
+	tree(t, dir, s)
+	left := []string{"-/" + tempPrefix + "OLD", "-/index/" + tempPrefix + "OLD", "v2.0.0/linux_amd64/" + tempPrefix + "OLD", ".well-known/" + tempPrefix + "OLD"}
+	for _, p := range left {
+		put(t, dir, p, []byte("half a file"))
+	}
+	put(t, dir, "-/index/.kista-other", []byte("not ours"))
+	put(t, dir, "docs/"+tempPrefix+"OLD", []byte("where this run writes nothing"))
+	// a refused run removes nothing
+	put(t, dir, "x/y.duckdb_extension", []byte("in neither layout"))
+	before := files(t, dir)
+	if _, err := Run(context.Background(), opts(dir, s)); err == nil || !maps.Equal(before, files(t, dir)) {
+		t.Fatalf("got %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "x")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(context.Background(), opts(dir, s)); err != nil {
+		t.Fatal(err)
+	}
+	after := files(t, dir)
+	for _, p := range left {
+		if _, has := after[p]; has {
+			t.Errorf("%s was left", p)
+		}
+	}
+	if after["-/index/.kista-other"] != "not ours" || after["docs/"+tempPrefix+"OLD"] != "where this run writes nothing" {
+		t.Fatal("a file that is not a leftover of this run's directories was removed")
+	}
+	verify(t, dir, s.Public())
 }
 
 // The path a part names for a build at several: a versioned one before a flat one, then byte order.

@@ -173,7 +173,9 @@ infos, parts and artifacts, and a root that differs in `issued_at` and its signa
 **A refused tree is left as it was**: everything is checked before anything is written. Each file
 is first written whole beside its place, as `.kista-repo-index-<random>`, and only when all are on
 disk is each renamed into place, in upload order. An I/O error while writing may leave part of the
-output (the message names the files already replaced): run again. A `.gz` extension is inflated
+output (the message names the files already replaced): run again. A run that was killed can leave
+`.kista-repo-index-*` files behind; the next run removes them from the directories it writes to
+(it removes nothing else, and nothing when it refuses the tree). A `.gz` extension is inflated
 into a temporary file in the system's temporary directory (`$TMPDIR`) while it is read, so that
 directory needs room for the largest extension.
 
@@ -276,8 +278,15 @@ silently ignored. The run is refused for:
   `body_hash` of digits alone is a number too: the command refuses each and says "quote it"
   (`version: "1.10"`), instead of keeping a spelling you did not write.
 
-An empty file lists nothing. Neither file has a size limit of its own; a path that is not a regular
-file (a directory, a device) is refused before it is opened.
+An empty file lists nothing. A top-level key without a value is refused like any other member
+without one: for none, write `extensions: {}` or `revoked: []`. A `reason` is on one line, so write
+it plain or quoted, not as a block scalar (`|` keeps a line break at its end).
+
+The files are YAML as kista's YAML library reads it, with YAML 1.1's rules for what is text; a
+`%YAML 1.2` directive is refused.
+
+Neither file has a size limit of its own; a path that is not a regular file (a directory, a device)
+is refused before it is opened.
 
 ## Exit codes
 

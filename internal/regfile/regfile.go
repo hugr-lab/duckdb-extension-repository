@@ -12,27 +12,28 @@ import (
 )
 
 // Read reads the regular file at path, of at most max bytes; a negative max is no bound. A link is
-// followed to the file it names: these are the operator's own files.
+// followed to the file it names: these are the operator's own files. The check before the open only
+// keeps a FIFO or a device from being opened; what is read is judged by the opened file itself, so
+// /dev/stdin redirected from a regular file reads (there the path and the open file are two files).
 func Read(path string, max int64) ([]byte, error) {
-	return read(path, max, os.Stat, os.Open)
+	return read(path, max, os.Stat, os.Open, false)
 }
 
 // ReadIn is Read for a file inside a root, by its name there. A link is not followed: it is refused
 // as not a regular file.
 func ReadIn(root *os.Root, name string, max int64) ([]byte, error) {
-	return read(name, max, root.Lstat, root.Open)
+	return read(name, max, root.Lstat, root.Open, true)
 }
 
-func read(name string, max int64, stat func(string) (fs.FileInfo, error), open func(string) (*os.File, error)) ([]byte, error) {
+// read: with same, the opened file must be the one the check saw (a tree's file is not swapped for
+// a link between the two).
+func read(name string, max int64, stat func(string) (fs.FileInfo, error), open func(string) (*os.File, error), same bool) ([]byte, error) {
 	before, err := stat(name)
 	if err != nil {
 		return nil, err
 	}
 	if !before.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", name)
-	}
-	if max >= 0 && before.Size() > max {
-		return nil, fmt.Errorf("%s is larger than %d bytes", name, max)
 	}
 	f, err := open(name)
 	if err != nil {
@@ -43,8 +44,14 @@ func read(name string, max int64, stat func(string) (fs.FileInfo, error), open f
 	if err != nil {
 		return nil, err
 	}
-	if !os.SameFile(before, fi) || !fi.Mode().IsRegular() {
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", name)
+	}
+	if same && !os.SameFile(before, fi) {
 		return nil, fmt.Errorf("%s changed while it was opened", name)
+	}
+	if max >= 0 && fi.Size() > max {
+		return nil, fmt.Errorf("%s is larger than %d bytes", name, max)
 	}
 	var r io.Reader = f
 	if max >= 0 {
