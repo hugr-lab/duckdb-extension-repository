@@ -1,6 +1,6 @@
 # Spec 0052: Reserved names and tenant shadows are removed
 
-- **Status**: draft (the owner's decisions of 2026-12-07 applied)
+- **Status**: accepted (2026-12-07; delivered as spec 0053's phase 1)
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 

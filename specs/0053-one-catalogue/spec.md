@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: draft (the owner's decisions of 2026-12-07 and three reviews applied)
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied)
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
