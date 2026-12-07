@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2 and 3 implemented
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3 and 4a implemented
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -443,6 +443,51 @@ About 31,500 written and 55,000 removed.
 
 **For the developer kit**: ci-tools' `kista_publish.py` and the extension template publish into
 the catalogue as the tenant, and drop the channel route.
+
+### As built (phase 4a)
+
+On today's per-tenant model, additive: no route, table or mechanism of 4d's goes.
+
+- **The clean-store check**: a migration may carry a Go check run in its transaction before its
+  statements (`prechecks` in `internal/store/migrate.go`, by number). `0064_rules_and_follows`
+  (`min_reader` 64) refuses a store holding any upstream, publisher or build, naming the first and
+  ending "start from a fresh store", and applies nothing; tenants, channels and keys pass.
+- **A follow's mode**: `channel_follows.mode` (`auto` by default, or `manual`); a follow's rules act
+  as it while the channel follows the source, `manual` after. Changing it keeps the follow's place
+  in the order and makes it and its rules due. `follow.set` carries `mode` (and `before`). The API,
+  the CLI and the console set no mode before 4c: a follow made through them is `auto`.
+- **Precedence**: a follow takes any name; the limits "the tenant uses it from another source" and
+  `contested` go (a publisher's grants check stays, 5a's). A named rule (an administrator's, a
+  placement by hand, an arrival's, or a follow's rule whose follow is gone) wins over a follow. The
+  follows of a channel are ordered by when each was set, then by source; the first that offers a
+  name wins it, taking over a rule a later follow wrote (`source.set` with `before`, the channel's
+  release version bumped). A loss stays a skip row until 4d and is told as `follow.skip` (`source`,
+  `name`, `reason`, `winner`) once per build of the name the follow's source brought since its last
+  look.
+- **Placing by hand**: anyone placing where the name has no rule writes the `manual` rule. A promote
+  holder who does not administer the channel places the builds of the version live (active or
+  deprecated) in the channel's previous channel of the order, nothing without one (`404`); the
+  promotion route is 4d's.
+- **The one delay**, read as the automatic placements': the placement pass, a mirror's run into its
+  home channel and the insert of an automatic placement wait for the channel's delay alone
+  (`Build.DelayedIn`); a source's hold still holds an entry from a placement by hand (`early`) and a
+  promotion, and `purge_held` still purges, until 4d removes source holds. `waiting` under an
+  automatic rule counts a source-held version; under a manual rule it does not.
+- **The source `tenant` catalogue-only**: `Add` for the tenant's own source (`release add`, a tenant
+  principal's publication on a channel's route) lands the build (`catalogue.arrival`, kept landed)
+  and places it by hand (the `manual` rule where none); the checks before the upload still refuse
+  before anything is stored. A publisher's publication on a channel's route is unchanged (4d).
+- **Passthrough as a follow**: an upstream can only be made with a home channel before 4b, so the
+  checks "at the channel's creation" are made when the upstream is made in the passthrough channel
+  (eager, public; the channel takes no delay), which writes its one follow; a second upstream there
+  (the bootstrap's check too), another follow, removing the follow or a rule naming another source
+  are refused. Removing the upstream (a tenant administrator's before 5b) proceeds: the snapshot
+  keeps only the follow's source, so the channel serves nothing, and `follow.clear` with a `reason`
+  is written for every channel that followed the removed upstream.
+- **The public rule**: the tenant is the build's source when it is `tenant` or a publisher (5a makes
+  the publishers its keys). A mirrored build's visibility is its upstream's setting: a release that
+  came through a credential or a bundle allowing public releases (`allow_public`) counts as of a
+  public build. `NarrowBuild` goes. A promotion narrows another source's private build's release.
 
 ## Security
 

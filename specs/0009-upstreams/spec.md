@@ -2,6 +2,7 @@
 
 - **Status**: implemented (phases 1a, 1b, 2, 3)
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: "Reservation and shadowing": an upstream's name is not reserved in the tenant; `allow_reserved` goes; `*` takes any name no other upstream of the channel lists, on a `duckdb-core` upstream too; "Tenant shadows" goes whole (the table, `shadows_backfilled`, the routes, the CLI, the passthrough `404`); the cell outcome `shadowed` stands.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 4a): a passthrough channel is exactly one follow, of a `duckdb-core` upstream: the upstream made in it is its follow (a second refused, in the bootstrap too); removing its follow, another follow or a rule naming another source is refused; removing the upstream proceeds and the channel serves nothing until one is made again (`follow.clear` with the reason). An upstream's hold no longer delays its runs' releases into its home channel: only the channel's delay does.
 - **Date**: 2026-10-08
 - **Author**: vgsml, Claude
 
