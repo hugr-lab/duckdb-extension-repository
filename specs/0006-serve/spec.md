@@ -2,6 +2,7 @@
 
 - **Status**: implemented (phases 1-2)
 - **Changed by** [0042](../0042-channel-retention/spec.md): a release has a fourth state, `retired` (the channel's retention took it out): served nowhere, every path answers the channel's missing answer as for a version that never existed, and the index's status of it is `retired`; a restore serves it again.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: the grant verb `feed` goes (migration 0063 strips it from every grant, deleting a grant left with no verb and one that became the same as an older one).
 - **Date**: 2026-10-08
 - **Author**: vgsml, Claude
 

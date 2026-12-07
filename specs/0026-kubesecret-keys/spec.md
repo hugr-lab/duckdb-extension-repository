@@ -1,6 +1,7 @@
 # Spec 0026: Signing keys from a Kubernetes Secret, as an explicit opt-in
 
 - **Status**: implemented (2026-10-21); the kind case (Testing) is in the bench, its first run to come
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: with attestation keys removed, a `kubesecret` source opens channel and client keys, and a key opened for any other role is refused.
 - **Date**: 2026-10-21
 - **Author**: vgsml, Claude
 

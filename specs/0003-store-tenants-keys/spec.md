@@ -3,6 +3,7 @@
 - **Status**: implemented
 - **Amended** 2026-10-31: the `24h` floor under the rotation minimums outside `profile: dev` is the setting `rotation.min_floor` (see "Amendment: a configured rotation floor").
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: `version add` takes a kind and C APIs only.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: the attestation keys go (migration 0063 drops `attestation_keys`); their fingerprints stay registered in `key_fingerprints`, so such a key never becomes a channel or client key.
 - **Date**: 2026-10-07
 - **Author**: vgsml, Claude
 

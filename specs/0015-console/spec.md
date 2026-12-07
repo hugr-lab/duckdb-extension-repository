@@ -4,6 +4,7 @@
 - **Changed by** [0036](../0036-entry-meta/spec.md) (phase 1): the catalogue and an entry's page show the entry's icon and summary, with an Edit… dialog on the tenant's own sources; an icon is shown from a `blob:` URL, so the CSP's `img-src` takes `blob:`.
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: the Reserved names screen, the Core extensions field, the entry's override and the Shadows list go.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: the console's parts for them go (a distributor's publisher, its effective hold and the tenant's minimum hold, the licence-key badge, a distributor's read-only licence entry, the expected holder in the server scope, the warnings notice, an upstream's usage forwarding and the credentials' forwarding).
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: the Feeds section of the Upstreams page, the offer in the feed and its withdrawal, a document's expiry and feed origin, and the feeds' last success on "No report held" go.
 - **Date**: 2026-10-10
 - **Author**: vgsml, Claude
 
