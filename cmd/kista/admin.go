@@ -169,7 +169,9 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   else changed between the two is overwritten (only
                                                   the icon is guarded, by its hash)
   publisher add|remove <tenant> <name>          an identity that only publishes and promotes; its
-                                                  publications record their builds' licence keys (spec 0021)
+                                                  publications record their builds' licence keys (spec 0021);
+                                                  remove purges every build of it no release holds, and
+                                                  keeps those placed, revoked (spec 0053)
   publisher list <tenant>
   publisher show <tenant> <name>                a publisher, with its id (spec 0037)
   publisher key add <tenant> <name> <file.pub|-> [-expires <365d|RFC 3339>]
@@ -177,8 +179,9 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                    requests with it (spec 0023)
   publisher key list <tenant> <name>
   publisher key remove <tenant> <name> <key-id> [-purge-held]
-                                                  -purge-held: purge the entries it published that are
-                                                  still held (a revoked key; spec 0033)
+                                                  -purge-held: purge the builds it published that no release
+                                                  holds, whatever their hold (a stolen key; spec 0053); those
+                                                  placed are kept, revoked: block their bodies
   publisher hold <tenant> <name> <duration>       the publisher's hold (spec 0033): its entries are held this
                                                   long and it publishes into the catalogue only (24h, 2d; 0 for none)
   upstream add <tenant> <name> -kind duckdb-core|duckdb-community|repository -channel <channel>
@@ -1549,10 +1552,12 @@ func (a *adminCmd) publisher(ctx context.Context, sub string, args []string) err
 		}
 		a.logf("publisher add %s %s", pos[0], pos[1])
 	case sub == "remove" && len(pos) == 2:
-		if _, err := a.svc.Auth.RemovePublisher(ctx, a.actor, pos[0], pos[1]); err != nil {
+		hp, err := a.svc.Auth.RemovePublisher(ctx, a.actor, pos[0], pos[1])
+		if err != nil {
 			return err
 		}
 		a.logf("publisher remove %s %s", pos[0], pos[1])
+		a.purged(hp) // spec 0053: what its removal purged and kept
 	case sub == "hold" && len(pos) == 3:
 		d, err := parseHold(pos[2])
 		if err != nil {
@@ -1611,7 +1616,7 @@ func (a *adminCmd) publisher(ctx context.Context, sub string, args []string) err
 func (a *adminCmd) publisherKey(ctx context.Context, sub string, args []string) error {
 	fs := flag.NewFlagSet("publisher key", flag.ContinueOnError)
 	expires := fs.String("expires", "", "")
-	purgeHeld := fs.Bool("purge-held", false, "") // spec 0033: a revoked key's held entries
+	purgeHeld := fs.Bool("purge-held", false, "") // spec 0053: a revoked key's builds no release holds
 	pos, err := flags(fs, args)
 	if err != nil || *purgeHeld && sub != "remove" {
 		return errUsage
@@ -1673,21 +1678,28 @@ func (a *adminCmd) publisherKey(ctx context.Context, sub string, args []string) 
 		if err != nil {
 			return err
 		}
-		a.logf("publisher key remove %s %s %s%s", pos[0], pos[1], pos[2], map[bool]string{true: " (held entries purged)"}[*purgeHeld])
-		if *purgeHeld { // spec 0033: what the purge did; the entries placed early are kept, revoked
-			fmt.Fprintf(a.out, "purged %d held entries\n", len(hp.Purged))
-			if len(hp.Kept) > 0 {
-				a.table("KEPT (REVOKED)\tNAME\tVERSION\tPLATFORM\tSLOT\tCHANNELS", func(w io.Writer) {
-					for _, k := range hp.Kept {
-						fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\n", k.ID, k.Name, k.PackageVersion, k.Platform, k.Slot(), k.Channels)
-					}
-				})
-			}
+		a.logf("publisher key remove %s %s %s%s", pos[0], pos[1], pos[2], map[bool]string{true: " (its unreleased builds purged)"}[*purgeHeld])
+		if *purgeHeld { // spec 0053: what the purge did; the builds placed are kept, revoked
+			a.purged(hp)
 		}
 	default:
 		return errUsage
 	}
 	return nil
+}
+
+// purged prints what a key's removal with -purge-held, or a publisher's removal, purged and kept
+// (spec 0053: every build no release holds is purged; one placed is kept, revoked, still served until
+// its body is blocked).
+func (a *adminCmd) purged(hp tenants.HeldPurge) {
+	fmt.Fprintf(a.out, "purged %d builds no release held\n", len(hp.Purged))
+	if len(hp.Kept) > 0 {
+		a.table("KEPT (REVOKED, STILL SERVED: BLOCK THEM)\tNAME\tVERSION\tPLATFORM\tSLOT\tCHANNELS", func(w io.Writer) {
+			for _, k := range hp.Kept {
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\n", k.ID, k.Name, k.PackageVersion, k.Platform, k.Slot(), k.Channels)
+			}
+		})
+	}
 }
 
 func commaList(s string) []string {

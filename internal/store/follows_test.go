@@ -188,8 +188,51 @@ func TestFollowModes(t *testing.T) {
 		if !dueRule() {
 			t.Fatal("the follow's rule is not due after its mode changed")
 		}
-		if fs, err := s.DueFollows(ctx, false); err != nil || len(fs) != 1 || fs[0].Source != srcs[0] || !fs[0].CheckedAt.IsZero() {
-			t.Fatalf("the follow is due again: %+v %v", fs, err)
+		lookedAt := clock.Add(-time.Minute)
+		if fs, err := s.DueFollows(ctx, false); err != nil || len(fs) != 1 || fs[0].Source != srcs[0] || !fs[0].CheckedAt.Equal(lookedAt) {
+			t.Fatalf("the follow is due again, its last look kept: %+v %v", fs, err)
+		}
+		// its look clears the due; one begun before it was made due does not
+		f0 := store.DueFollow{TenantID: tn.ID, ChannelID: ch.ID, Source: srcs[0]}
+		if err := s.FollowLook(ctx, f0, clock.Add(-time.Second), clock, nil); err != nil {
+			t.Fatal(err)
+		}
+		if fs, err := s.DueFollows(ctx, false); err != nil || len(fs) != 1 {
+			t.Fatalf("a look begun before the due cleared it: %+v %v", fs, err)
+		}
+		if err := s.FollowLook(ctx, f0, clock, clock, nil); err != nil {
+			t.Fatal(err)
+		}
+		if fs, err := s.DueFollows(ctx, false); err != nil || len(fs) != 0 {
+			t.Fatalf("due after its look: %+v %v", fs, err)
+		}
+		// a DuckDB version added to the channel makes its follows due
+		clock = clock.Add(time.Minute)
+		v := store.DuckDBVersion{Name: "v9.9.9", Kind: "release"}
+		inTx(t, s, func(tx *store.Tx) error {
+			if err := tx.AddDuckDBVersion(ctx, &v); err != nil {
+				return err
+			}
+			return tx.AddChannelVersion(ctx, ch.ID, v.ID)
+		})
+		fs, err = s.DueFollows(ctx, false)
+		if err != nil || len(fs) != 3 {
+			t.Fatalf("follows due after a DuckDB version was added: %+v %v", fs, err)
+		}
+		// and a C API maximum added to a DuckDB version it serves
+		clock = clock.Add(time.Minute)
+		for _, f := range fs {
+			if err := s.FollowLook(ctx, f, clock, clock, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if fs, err := s.DueFollows(ctx, false); err != nil || len(fs) != 0 {
+			t.Fatalf("due after their looks: %+v %v", fs, err)
+		}
+		clock = clock.Add(time.Minute)
+		inTx(t, s, func(tx *store.Tx) error { return tx.BumpChannelsServing(ctx, v.ID) })
+		if fs, err := s.DueFollows(ctx, false); err != nil || len(fs) != 3 {
+			t.Fatalf("follows due after a C API maximum was added: %+v %v", fs, err)
 		}
 		inTx(t, s, func(tx *store.Tx) error {
 			var err error

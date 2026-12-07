@@ -239,9 +239,10 @@ function Follows({ channel, known, onChanged }: { channel: string; known: string
   return (
     <Card title="Follows">
       <div className="flex flex-col gap-4">
-        <Note>A follow takes every name of a source the channel has no rule for, each new version once the channel's hold (its delay) has
-          passed. It skips a name a rule of the channel names another source for, and one with no rule that a follow set before it
-          takes; a rule naming the source takes such a name.</Note>
+        <Note>A follow takes a name of its source the channel has no rule for once the source has a build of it the channel can serve
+          (fitting its DuckDB versions or C API, not withdrawn, revoked or blocked), each new version once the channel's hold (its
+          delay) has passed. It skips a name a rule of the channel names another source for, and one with no rule that a follow set
+          before it takes; a rule naming the source takes such a name.</Note>
         {failure != null && <ErrorBox error={failure} />}
         {list.error ? <ErrorBox error={list.error} /> : !list.data ? <Loading /> : follows.length === 0 ? <Empty>Follows no source.</Empty> : (
           <Table rows={follows} rowKey={(f) => f.source} columns={[

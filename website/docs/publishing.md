@@ -335,8 +335,9 @@ kista admin -config /etc/kista/kista.yaml \
   writes it, mode `manual`, whoever places. A channel administrator places any checked build of the
   catalogue. Anyone else places only a version live (active or deprecated) in the channel's
   previous channel of the [order](administration/tenants-and-channels.md#the-channels-order), which
-  must serve the name from that source: the builds of the version released there, private where they
-  are private there; for anything else (no previous channel, a previous channel serving the name from
+  must serve the name from that source: the builds of the version released there, with their
+  visibility there, as a promotion takes it (public where public, even a build that arrived private;
+  private where private; a mirror's no wider than its upstream now); for anything else (no previous channel, a previous channel serving the name from
   another source, no such source or build, a version the previous channel does not serve) it gets
   `404`. A placement under a name
   whose rule names another source is `409` (problem type `…/source`). A build whose body a purge
@@ -588,12 +589,15 @@ Over the API (tenant administrators):
 | Route (under `/api/v1/tenants/{t}`) | |
 | --- | --- |
 | `GET /publishers`, `POST /publishers {"name": …}` | list, add; a publisher's answer has its `id` (spec 0037) and lists its keys |
-| `GET /publishers/{name}`, `DELETE /publishers/{name}` | read, remove |
+| `GET /publishers/{name}`, `DELETE /publishers/{name}` | read, remove: `200` with `{"purged": [...], "kept": [...]}`, as a key's removal with `purge_held` (spec 0053: every build of it that no release holds is purged; those released are kept, revoked, still served until their bodies are blocked) |
 | `GET /publishers/{name}/keys`, `POST /publishers/{name}/keys {"public_key": …, "expires_at": …}` | list, register a key |
 | `GET /publishers/{name}/keys/{id}`, `DELETE /publishers/{name}/keys/{id}[?purge_held=true]` | read, remove one; `purge_held` purges what it published that no release holds (spec 0053: whatever its hold), and answers what it purged and kept (released, revoked: block their bodies to stop serving them) |
 | `PUT /publishers/{name}/hold {"hold": "24h"}` | its [hold](#holds-and-early-placement) (`0s` for none); answers the publisher, with `hold` |
 
-Removing a publisher removes its keys and grants; caches drop it at the next request.
+Removing a publisher removes its keys and grants, and purges every build it published that no
+release holds, whatever its hold (spec 0053); those placed in channels stay there, revoked and still
+served: block their bodies to stop that. `kista admin publisher remove` prints what it purged and
+kept. Caches drop the publisher at the next request.
 
 The tenant's auditors (`audit` on the tenant) read every publisher and its keys through the `GET`
 routes, with the administrators' answers, and change nothing (spec 0040).

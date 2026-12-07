@@ -113,6 +113,7 @@ func (s *Service) promote(ctx context.Context, a authz.Actor, tenant, channel, n
 		return nil, false, fmt.Errorf("%w: release", store.ErrNotFound)
 	}
 	var items []item
+	visOf := s.visibilities()
 	for _, r := range picked {
 		if r.State != store.ReleaseActive {
 			if o.Version != "" {
@@ -141,7 +142,7 @@ func (s *Service) promote(ctx context.Context, a authz.Actor, tenant, channel, n
 		if !store.TenantOwnSource(b.Source) {
 			// spec 0053: public only if its build is (a mirror's: its upstream's current setting), unless
 			// the tenant is the build's source
-			bv, err := s.sourceVisibility(ctx, b.Source)
+			bv, err := visOf.of(ctx, b.Source)
 			if err != nil {
 				return nil, false, err
 			}

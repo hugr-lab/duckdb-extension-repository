@@ -198,7 +198,7 @@ type Publication struct {
 	// 0053: every publisher). Those that hold publish on the name themselves record the build's keys.
 	KeySources []string
 	// KeyID is the publisher's key that signed the request (spec 0023), recorded on a new build: revoking
-	// it purges the entries it published that are still held (spec 0033 phase A2). "": none.
+	// it with purge_held purges the entries it published that no release holds (spec 0053). "": none.
 	KeyID string
 }
 
@@ -673,6 +673,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 			if err != nil {
 				return err
 			}
+			upVis := map[string]string{} // a mirror's upstream's visibility, read once per source in this transaction
 			for i, it := range items {
 				b := it.b
 				// spec 0008: a body blocked after the caller's first check is never released
@@ -762,6 +763,21 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				if err := servable(capis, b); err != nil {
 					return err
 				}
+				// spec 0053: a mirror's release is public only while its upstream is, read again under the
+				// tenant's upstream lock its visibility change takes (a passthrough channel's upstream is
+				// public by nature)
+				if it.visibility == store.Public && !store.TenantOwnSource(it.source) {
+					vis, read := upVis[it.source]
+					if !read {
+						if vis, err = buildVisibility(ctx, tx, b); err != nil {
+							return err
+						}
+						upVis[it.source] = vis
+					}
+					if vis != store.Public {
+						it.visibility = store.Private
+					}
+				}
 				if !it.early { // spec 0033 phase A2: a held entry reaches no channel
 					if err := heldNow(ctx, tx, c, it); err != nil {
 						return err
@@ -833,8 +849,8 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 	return nil, false, errors.New("release: the channel's keys kept changing; try again")
 }
 
-// heldNow refuses an item's entry when it is held now, or revoked (spec 0033 phase A2: its key was
-// revoked with purge_held, or its publisher removed, while it was placed early), read under the
+// heldNow refuses an item's entry when it is held now, or revoked (spec 0053: its key was revoked
+// with purge_held, or its publisher removed, after it was released), read under the
 // channel lock (a hold raised meanwhile counts). An automatic placement waits for the channel's
 // delay only (spec 0053: the one delay); anything else for the entry's source's hold, until spec
 // 0053 phase 4d removes it.
@@ -844,7 +860,7 @@ func heldNow(ctx context.Context, tx *store.Tx, c store.Channel, it item) error 
 		return err
 	}
 	if !revoked.IsZero() {
-		return fmt.Errorf("%w: %s %s %s was revoked (its publisher key or publisher was removed while it was held); "+
+		return fmt.Errorf("%w: %s %s %s was revoked (its publisher key revoked with purge_held, or its publisher removed, after it was released); "+
 			"only a channel administrator places it (early)", ErrHeld, it.b.Name, it.b.PackageVersion, it.b.Platform)
 	}
 	b := store.Build{CreatedAt: created, AvailableAt: available}
@@ -1101,25 +1117,43 @@ func buildVisibility(ctx context.Context, tx *store.Tx, b store.Build) (string, 
 	if !ok {
 		return b.Visibility, nil
 	}
-	u, err := tx.GetUpstreamByID(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return store.Private, nil
+	vis, live, err := tx.UpstreamVisibility(ctx, id)
+	if err != nil || !live {
+		return store.Private, err
 	}
-	return u.Visibility, err
+	return vis, nil
 }
 
-// sourceVisibility is the visibility a source gives its builds now (spec 0053): a mirror's live
-// upstream's current setting (private for a removed upstream); "" for another source, whose builds
-// carry their own.
-func (s *Service) sourceVisibility(ctx context.Context, source string) (vis string, err error) {
-	if !strings.HasPrefix(source, store.SourceUpstreamPrefix) {
+// visibilities reads the visibility a source gives its builds now (spec 0053: a mirror's is its live
+// upstream's current setting, private for a removed one; "" for another source, whose builds carry
+// their own), lazily, once per source within a call.
+type visibilities struct {
+	st *store.Store
+	m  map[string]string
+}
+
+func (s *Service) visibilities() *visibilities {
+	return &visibilities{st: s.Store, m: map[string]string{}}
+}
+
+// of is a source's visibility now ("": its builds' own).
+func (v *visibilities) of(ctx context.Context, source string) (string, error) {
+	id, ok := strings.CutPrefix(source, store.SourceUpstreamPrefix)
+	if !ok {
 		return "", nil
 	}
-	err = s.Store.InTx(ctx, "", func(tx *store.Tx) error {
-		vis, err = buildVisibility(ctx, tx, store.Build{Source: source})
-		return err
-	})
-	return vis, err
+	if vis, read := v.m[source]; read {
+		return vis, nil
+	}
+	vis, live, err := v.st.UpstreamVisibility(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if !live {
+		vis = store.Private
+	}
+	v.m[source] = vis
+	return vis, nil
 }
 
 // credentialAllows reports whether a private upstream's credential, or a bundle import's

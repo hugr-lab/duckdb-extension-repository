@@ -194,19 +194,39 @@ so the operator declares it:
   by default) and **raises `min_reader` to 64**: stop every older replica first. An older replica
   would place under a manual follow, by the old precedence, and with a source's hold. Spec 0053's
   phase 5a will refuse a store that is not clean again.
-- **Starting from a fresh store**, when the migration refuses yours:
-  1. Stop every replica.
-  2. Take a backup of the database and of each blob domain's store
+- **Starting from a fresh store**, when the migration refuses yours. Nothing is converted: what the
+  old store held is made again, in this order.
+  1. Stop every replica, and take a backup of the database and of each blob domain's store
      ([Backup and restore](backup-restore.md)).
+  2. With the old binary, against the old database (restore the backup taken before the upgrade
+     first if the new binary migrated it past the old binary's level), write down what the new one
+     needs and the bootstrap does not carry: each tenant's blocks (`block list`) and withdrawn versions
+     (`catalogue list`, `WITHDRAWN`), its licences (`license list`, `license show`, or the licence
+     files you imported), its tenant credentials (`GET …/credentials`) and client keys
+     (`client-key list`: their signer references), the server's DuckDB versions with their C API
+     maxima (`version list`) and each channel's (`channel versions`), the channels' order
+     (`channel order`), retention rules and pins (`tenant retention`, `channel retention`), each
+     channel's hold, rules and follows (`channel hold`, `channel source`, `channel follow`), the
+     upstreams (`upstream list`, `upstream show`), the publishers with their keys and grants
+     (`publisher list`, `publisher key list`, `grant list`), and every channel's signing keys
+     (`key list`: their signer references).
   3. Empty each blob domain's store, or point the domain at a new prefix: the store's marker,
      `kista-domain.json`, names the old deployment, and a new database refuses it.
-  4. Create a new, empty database and point `store` at it.
-  5. Register each signed channel's key again by the same signer reference (`key add … -signer
-     <the same reference> -active`): the key pair is the same, so the keys DuckDB clients pinned
-     stay valid.
-  6. Make the upstreams, the publishers with their keys and grants, the rules, follows and channel
-     delays again, by the bootstrap (apply it again) or the CLI and the API; the builds come back
-     from their sources (the mirrors' runs, the publishers' CI).
+  4. Create a new, empty database, point `store` at it, and start the new binary: the bootstrap
+     makes its tenants, channels, keys, issuers and grants again.
+  5. Register the server's DuckDB versions and C API maxima (`version add`, `version c-api`), then
+     each channel's (`channel versions`), the channels' order and the retention settings.
+  6. Register every channel key the bootstrap does not carry by the same signer reference (`key add
+     … -signer <the same reference> -active`): the key pair is the same, so the keys DuckDB clients
+     pinned stay valid. Register the client keys by their references and the tenant credentials
+     again.
+  7. Make the upstreams, the publishers with their keys, the grants the bootstrap does not carry, the
+     rules, follows and channel delays again.
+  8. Apply the blocks and the withdrawals again (`block add`, `catalogue withdraw`: a version is
+     withdrawn whether its builds have come back or not), before any build returns.
+  9. Bring the builds back: the mirrors' runs fetch theirs; the publishers' CI publishes again; the
+     tenant's own uploads (`release add`, `catalogue add`) and bundle imports are uploaded again.
+  10. Import the licences again (`license import`).
 - **What changes.**
   - **A follow has a mode** as a rule has: `auto` (the default) or `manual`, which takes the
     source's names and leaves their versions to an administrator. The API, the CLI and the console

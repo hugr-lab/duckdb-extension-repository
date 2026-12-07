@@ -170,7 +170,7 @@ var catalogue = map[Kind][]string{
 	"extension_group.change":  {"description"},
 	"extension_group.members": {"added", "removed", "package_type"},
 	"publisher.add":           {"name", "id"},                   // spec 0037: its id
-	"publisher.remove":        {"name", "id", "purged", "kept"}, // spec 0033 phase A2: the held entries purged (how many) and kept, revoked
+	"publisher.remove":        {"name", "id", "purged", "kept"}, // spec 0053: the entries no release held, purged (how many), and those kept, revoked
 	"publisher.key.add":       {"publisher", "key", "fingerprint", "type", "title", "expires_at"},
 	"publisher.key.remove":    {"publisher", "key", "fingerprint", "type", "title", "purge_held", "purged", "kept"},
 	// releases

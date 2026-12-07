@@ -445,10 +445,20 @@ func TestFollowPrecedence(t *testing.T) {
 		// fit: no rule, ci's builds are for a DuckDB version prod does not serve
 		pr.by(t, "ci", "fit", "1.0", "v2.1.0")
 		pr.by(t, "other", "fit", "1.0", "v2.0.0")
+		// blk: no rule, ci's build blocked in the tenant: other's is placed
+		pr.by(t, "ci", "blk", "1.0", "v2.0.0")
+		pr.by(t, "other", "blk", "1.0", "v2.0.0")
+		vs, err := pr.rel.CatalogueVersions(ctx, admin, "acme", "duckdb_extension", "publisher:ci", "blk")
+		if err != nil || len(vs) != 1 {
+			t.Fatal(vs, err)
+		}
+		if _, _, err := pr.rel.Block(ctx, admin, "acme", vs[0].Builds[0].BodyHash, "CVE"); err != nil {
+			t.Fatal(err)
+		}
 		// kept: other's first; ci's (another DuckDB version) comes later
 		pr.by(t, "other", "kept", "1.0", "v2.0.0")
 		pr.pass(t, false)
-		want := map[string]string{"arr": "other@1.1", "adm": "other@2.0", "both": "ci@1.0", "fit": "other@1.0", "kept": "other@1.0"}
+		want := map[string]string{"arr": "other@1.1", "adm": "other@2.0", "both": "ci@1.0", "fit": "other@1.0", "blk": "other@1.0", "kept": "other@1.0"}
 		for n, w := range want {
 			if got := pr.serves(t, "prod", n, pr.byName); got != w {
 				t.Errorf("prod serves %s: %q, want %q", n, got, w)
@@ -469,7 +479,8 @@ func TestFollowPrecedence(t *testing.T) {
 				t.Errorf("follow.skip %q missing: %q", s, skips)
 			}
 		}
-		if strings.Contains(skips, "kept") || strings.Contains(skips, "fit publisher:other") || strings.Count(skips, ",")+1 > 4 {
+		if strings.Contains(skips, "kept") || strings.Contains(skips, "fit publisher:other") || strings.Contains(skips, "blk publisher:other") ||
+			strings.Count(skips, ",")+1 > 5 {
 			t.Fatalf("follow.skip: %q", skips)
 		}
 		// ci brings kept (a build prod cannot serve, then one it can): other's rule stays, and serves
@@ -483,6 +494,35 @@ func TestFollowPrecedence(t *testing.T) {
 		}
 		if skips := pr.skipsIn(t, "prod"); skips[len(skips)-1] != "kept publisher:ci publisher:other" {
 			t.Fatalf("kept's loss: %q", skips)
+		}
+	})
+}
+
+// Spec 0053 phase 4a: a DuckDB version added to a channel makes its follows look again (due_at): a
+// name whose only build was for that version is taken and placed by the next pass, not the hourly
+// sweep.
+func TestFollowDue(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		pr := newPrecedence(t, en, "")
+		must(t, func() error {
+			_, err := pr.ten.AddVersion(ctx, admin, "v2.1.0", "release", []string{"v1.5.6", "v2.0.0"})
+			return err
+		})
+		pr.by(t, "ci", "late", "1.0", "v2.1.0")
+		pr.pass(t, false)
+		if s, err := pr.rel.Source(ctx, admin, "acme", "prod", "late"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("a name prod cannot serve, taken: %+v %v", s, err)
+		}
+		*pr.clock = pr.clock.Add(time.Minute)
+		must(t, func() error {
+			_, err := pr.ten.SetChannelVersions(ctx, admin, "acme", "prod", []string{"v2.1.0"}, nil)
+			return err
+		})
+		pr.pass(t, false) // not a sweep: the follow is due
+		ch, _ := pr.st.GetChannel(ctx, "acme", "prod")
+		rs, err := pr.st.ListReleases(ctx, ch.ID, "late")
+		if err != nil || len(rs) != 1 || rs[0].PackageVersion != "1.0" {
+			t.Fatalf("placed after the version was added: %+v %v", rs, err)
 		}
 	})
 }

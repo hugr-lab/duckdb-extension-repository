@@ -166,7 +166,7 @@ type followLook struct {
 	byName  map[string][]string // name → the live sources with builds of it
 	order   map[string]int      // a followed source → its follow's place in the order
 	follows []store.Follow
-	capis   map[string][]store.CAPI // the channel's DuckDB versions, what it can serve
+	offered map[[2]string]bool // (source, name) a follow of the channel offers: a build of it the channel can serve
 }
 
 // FollowLoss is a name a follow does not take because another rule wins it (spec 0053's
@@ -300,16 +300,11 @@ func (s *Service) followWinner(ctx context.Context, lk followLook, f store.DueFo
 		}
 		return FollowLoss{}, true, nil
 	}
-	if ok, err := s.offers(ctx, lk, f.Source, name); err != nil || !ok {
-		return FollowLoss{}, false, err
+	if !lk.offered[[2]string{f.Source, name}] {
+		return FollowLoss{}, false, nil
 	}
 	for _, g := range lk.follows[:lk.order[f.Source]] {
-		if !slices.Contains(lk.byName[name], g.Source) {
-			continue
-		}
-		if ok, err := s.offers(ctx, lk, g.Source, name); err != nil {
-			return FollowLoss{}, false, err
-		} else if !ok {
+		if !lk.offered[[2]string{g.Source, name}] {
 			continue
 		}
 		if reason, err := s.followLimit(ctx, lk, g.Source, name); err != nil {
@@ -322,20 +317,32 @@ func (s *Service) followWinner(ctx context.Context, lk followLook, f store.DueFo
 	return FollowLoss{}, true, nil
 }
 
-// offers reports whether a source offers a name to a follow's channel (spec 0053): it has a build
-// of it the channel can serve (one of its DuckDB versions, or a C API it accepts), checked, neither
-// withdrawn nor revoked.
-func (s *Service) offers(ctx context.Context, lk followLook, source, name string) (bool, error) {
-	builds, err := s.Store.SourceBuilds(ctx, lk.tenant.ID, lk.channel.PackageType, source, name)
+// offered reads, in one statement, what the channel's follows offer (spec 0053): (source, name) with a
+// build the channel can serve (one of its DuckDB versions, or a C API one of them accepts), checked,
+// neither withdrawn nor revoked nor purged for good, its body blocked neither in the tenant nor by its
+// upstream: what the placement pass could place.
+func (s *Service) offered(ctx context.Context, lk followLook) (map[[2]string]bool, error) {
+	capis, err := s.Store.ChannelCAPIs(ctx, lk.channel.ID)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	for _, b := range builds {
-		if b.Checked && !b.Withdrawn() && !b.Revoked() && servable(lk.capis, b) == nil {
-			return true, nil
+	var upstreams []string
+	for _, f := range lk.follows {
+		if id, ok := strings.CutPrefix(f.Source, store.SourceUpstreamPrefix); ok {
+			upstreams = append(upstreams, id)
 		}
 	}
-	return false, nil
+	bs, err := s.Store.FollowOffers(ctx, lk.tenant.ID, lk.channel.PackageType, lk.channel.ID, upstreams)
+	if err != nil {
+		return nil, err
+	}
+	out := map[[2]string]bool{}
+	for _, b := range bs {
+		if servable(capis, b) == nil {
+			out[[2]string{b.Source, b.Name}] = true
+		}
+	}
+	return out, nil
 }
 
 // followLook reads what a follow's look needs; ok is false when the source is gone or the channel
@@ -383,7 +390,7 @@ func (s *Service) followLook(ctx context.Context, f store.DueFollow) (followLook
 	for i, g := range lk.follows {
 		lk.order[g.Source] = i
 	}
-	if lk.capis, err = s.Store.ChannelCAPIs(ctx, f.ChannelID); err != nil {
+	if lk.offered, err = s.offered(ctx, lk); err != nil {
 		return lk, false, err
 	}
 	if _, ok := lk.order[f.Source]; !ok {

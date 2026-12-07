@@ -206,8 +206,8 @@ func (t *Tx) HeldAtArrival(ctx context.Context, buildID string) error {
 	return err
 }
 
-// KeptEntry is a held entry a purge kept (PurgeHeld): released, or released once, so it is marked
-// revoked instead; Channels is how many of the tenant's channels hold a release of it.
+// KeptEntry is an entry a purge kept (PurgeHeld): released, or released once, so it is marked revoked
+// instead; Channels is how many of the tenant's channels hold a release of it.
 type KeptEntry struct {
 	Build
 	Channels int

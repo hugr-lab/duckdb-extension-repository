@@ -95,15 +95,15 @@ type Build struct {
 	// a removed upstream's released build): with the original's CreatedAt (its arrival, which a
 	// channel's hold counts from), AvailableAt and RevokedAt, not its new source's hold. Never read.
 	Copied bool
-	// PublisherKeyID is the publisher's key a publication was signed with (spec 0023): revoking it
-	// purges the entries it published that are still held. "": none.
+	// PublisherKeyID is the publisher's key a publication was signed with (spec 0023): revoking it with
+	// purge_held purges the entries it published that no release holds (spec 0053). "": none.
 	PublisherKeyID string
 	// Landed is a build kept in the catalogue placed nowhere (spec 0033), as read.
 	Landed bool
-	// RevokedAt is when the publisher key that published a held entry was revoked with purge_held, or
-	// its publisher removed, while a channel administrator had placed it early (spec 0033 phase A2):
-	// the purge kept it, and it is never placed automatically nor promoted again, only placed early by
-	// a channel administrator. Zero: not revoked.
+	// RevokedAt is when the publisher key that published an entry was revoked with purge_held, or its
+	// publisher removed, after it was released (spec 0053): the purge kept it, still served where it
+	// is until its body is blocked, and it is never placed automatically nor promoted again, only
+	// placed early by a channel administrator. Zero: not revoked.
 	RevokedAt time.Time
 	// WithdrawnAt is when a server administrator withdrew it, with the reason
 	// (spec 0033 phase B): served nowhere, never placed again, its body never arriving again in its
@@ -864,9 +864,18 @@ func (t *Tx) AddCAPI(ctx context.Context, versionID string, c CAPI) error {
 	return t.s.mapErr(err, "C API major "+strconv.Itoa(c.Major))
 }
 
-// BumpChannelsServing bumps channels.version of every channel serving a DuckDB version.
+// BumpChannelsServing bumps channels.version of every channel serving a DuckDB version, and makes
+// their rules and follows due (spec 0053: a C API maximum added lets them take what fits it).
 func (t *Tx) BumpChannelsServing(ctx context.Context, versionID string) error {
-	_, err := t.exec(ctx, "UPDATE channels SET version = version + 1 WHERE id IN (SELECT channel_id FROM channel_duckdb_versions WHERE duckdb_version_id = ?)", versionID)
+	const serving = "(SELECT channel_id FROM channel_duckdb_versions WHERE duckdb_version_id = ?)"
+	if _, err := t.exec(ctx, "UPDATE channels SET version = version + 1 WHERE id IN "+serving, versionID); err != nil {
+		return err
+	}
+	now := t.s.d.timeArg(t.Now())
+	if _, err := t.exec(ctx, "UPDATE channel_sources SET checked_at = NULL, due_at = ? WHERE channel_id IN "+serving, now, versionID); err != nil {
+		return err
+	}
+	_, err := t.exec(ctx, "UPDATE channel_follows SET due_at = ? WHERE channel_id IN "+serving, now, versionID)
 	return err
 }
 

@@ -557,7 +557,10 @@ func (t *Tx) AddChannelVersion(ctx context.Context, channelID, versionID string)
 	if err != nil {
 		return t.s.mapErr(err, "channel version")
 	}
-	return t.RecheckRules(ctx, channelID) // spec 0033: the builds for the version are placed by the rules
+	if err := t.RecheckRules(ctx, channelID); err != nil { // spec 0033: the builds for the version are placed by the rules
+		return err
+	}
+	return t.RecheckFollows(ctx, channelID) // spec 0053: and the follows offer what fits it
 }
 
 // RemoveChannelVersion stops a channel serving a DuckDB version; ErrNotFound if it did not.

@@ -98,9 +98,11 @@ the names the publisher may publish in the channel. Which rule wins a name (spec
   release's rule of its source becomes the follow's), and a follow whose source it does not name
   loses the name; the channel keeps serving what the rule names;
 - **between two follows, the one set first wins a name that has no rule** among those that offer
-  it: whose source has a build of it the channel can serve (one of its DuckDB versions and
-  platforms, neither withdrawn nor revoked). A follow offering nothing of the name the channel can
-  serve neither takes it nor stands in the way of a later follow that does.
+  it: whose source has a build of it the channel can serve (it fits the channel's DuckDB versions,
+  or its C API; checked, neither withdrawn nor revoked, its body not blocked, not purged). A follow
+  offering nothing of the name the channel can serve neither takes it nor stands in the way of a
+  later follow that does. Adding a DuckDB version or a C API maximum to the channel makes its
+  follows look again at the next pass.
 
 A name a follow loses is listed as skipped, with the reason, after the placement pass's next look at
 the source (a new build of it, or hourly), and told once per new build of it as the event
@@ -122,7 +124,8 @@ is the manual rule (spec 0053): where the name has no rule, it writes the `manua
 source, so none is needed beforehand. A channel's administrator places any available version; a
 holder of `promote` who does not administer the channel places a version live (active or
 deprecated) in the channel's previous channel of the [order](administration/tenants-and-channels.md#the-channels-order),
-which must serve the name from that source, private where it is private there, and learns of
+which must serve the name from that source, with its visibility there (public or private, as a
+promotion takes it; a mirror's no wider than its upstream now), and learns of
 nothing else (`404`). Its builds for DuckDB versions or platforms that arrive later
 follow it. A held version is placed only with `-early`, by a channel administrator; the choice is
 recorded in the `release.place` event.

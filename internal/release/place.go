@@ -107,10 +107,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 			return nil, false, err
 		}
 	}
-	sourceVis, err := s.sourceVisibility(ctx, src)
-	if err != nil {
-		return nil, false, err
-	}
+	vis := s.visibilities()
 	builds, err := s.Store.SourceBuilds(ctx, ch.TenantID, ch.PackageType, src, name)
 	if err != nil {
 		return nil, false, err
@@ -129,13 +126,16 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		if b.PackageVersion != o.Version || servable(capis, b) != nil || purged[b.ID] {
 			continue
 		}
-		private := o.Private
+		prevVis := ""
 		if !admin {
 			live, privately := liveIn(placed[b.ID], prev)
 			if !live {
 				continue
 			}
-			private = private || privately // the previous channel's privacy goes with it
+			prevVis = store.Public
+			if privately {
+				prevVis = store.Private
+			}
 		}
 		if !b.Checked {
 			return nil, false, fmt.Errorf("%w: %s %s %s was added unchecked; publish it to check it", ErrState, b.Name, b.PackageVersion, b.Platform)
@@ -146,7 +146,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		if b.Held(now) || b.Revoked() { // spec 0033 phase A2: checked again under the channel lock
 			if !o.Early {
 				if b.Revoked() {
-					return nil, false, fmt.Errorf("%w: %s %s %s was revoked (its publisher key or publisher was removed while it was held); "+
+					return nil, false, fmt.Errorf("%w: %s %s %s was revoked (its publisher key revoked with purge_held, or its publisher removed, after it was released); "+
 						"a channel administrator places it early (early)", ErrHeld, b.Name, b.PackageVersion, b.Platform)
 				}
 				return nil, false, fmt.Errorf("%w: %s %s %s is held until %s; a channel administrator places it early (early)", ErrHeld,
@@ -154,7 +154,21 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 			}
 			early = true
 		}
-		it := s.placement(tenant, b, src, sourceVis, a, "hand", private)
+		sv, err := vis.of(ctx, src)
+		if err != nil {
+			return nil, false, err
+		}
+		base := cmp.Or(sv, b.Visibility)
+		if !admin {
+			// a promote holder takes what the previous channel serves, as a promotion does: its
+			// release's visibility, never wider than the build's (a mirror's: its upstream now) unless the
+			// tenant is the build's source
+			base = prevVis
+			if !store.TenantOwnSource(b.Source) && cmp.Or(sv, b.Visibility) != store.Public {
+				base = store.Private
+			}
+		}
+		it := s.placement(tenant, b, src, base, a, "hand", o.Private)
 		it.notCurrent, it.early, it.hand = o.NotCurrent, o.Early, true
 		items = append(items, it)
 	}
@@ -182,11 +196,11 @@ func liveIn(placed []store.Placed, channel string) (live, private bool) {
 
 // placement is the item that places a catalogue build of a tenant (by name): as its arrival made its
 // release (its origin and original signature for a mirrored build, its visibility narrowed as a
-// private upstream's credential allows now, its provenance), with who placed it and how. sourceVis
-// is the source's visibility now (sourceVisibility: a mirror's upstream's current setting, which is
-// its builds' visibility; "" for a build carrying its own).
-func (s *Service) placement(tenant string, b store.Build, source, sourceVis string, a authz.Actor, how string, private bool) item {
-	vis := cmp.Or(sourceVis, b.Visibility)
+// private upstream's credential allows now, its provenance), with who placed it and how. base is the
+// visibility it starts from: the build's now (a mirror's: its upstream's current setting,
+// visibilities), or for a promote holder the previous channel's release's (spec 0053).
+func (s *Service) placement(tenant string, b store.Build, source, base string, a authz.Actor, how string, private bool) item {
+	vis := base
 	cr := CredentialOf(store.Release{Origin: store.OriginPlacement, Provenance: b.Provenance})
 	if private || cr != "" && (s.MayPublish == nil || !s.MayPublish(tenant, cr)) {
 		vis = store.Private
@@ -633,9 +647,10 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 	if err != nil {
 		return lookResult{}, err
 	}
-	sourceVis, err := s.sourceVisibility(ctx, r.Source)
-	if err != nil {
-		return lookResult{}, err
+	vis := s.visibilities()
+	base := func(b store.Build) (string, error) {
+		v, err := vis.of(ctx, r.Source)
+		return cmp.Or(v, b.Visibility), err
 	}
 	sv := lk.sv
 	var items []item
@@ -663,7 +678,11 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 			continue
 		}
 		if sv.held[b.PackageVersion] {
-			it := s.placement(tn.Name, b, r.Source, sourceVis, placer, how, false)
+			bv, err := base(b)
+			if err != nil {
+				return lookResult{}, err
+			}
+			it := s.placement(tn.Name, b, r.Source, bv, placer, how, false)
 			it.auto, it.discovered = true, hc.discovered
 			sv.complete(&it)
 			items = append(items, it)
@@ -689,7 +708,11 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 			}
 		}
 		if !shadowed {
-			it := s.placement(tn.Name, b, r.Source, sourceVis, placer, how, false)
+			bv, err := base(b)
+			if err != nil {
+				return lookResult{}, err
+			}
+			it := s.placement(tn.Name, b, r.Source, bv, placer, how, false)
 			it.auto, it.discovered = true, hc.discovered
 			items = append(items, it)
 		}

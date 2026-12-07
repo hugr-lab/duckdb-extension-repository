@@ -22,7 +22,8 @@ type Follow struct {
 // SetFollow makes a channel follow a source in a mode (RuleAuto or RuleManual; "" keeps a follow's,
 // auto for a new one). It reports whether the follow is new, and the mode it had (none for a new
 // one). A follow whose mode changes keeps when it was set (spec 0053: between two follows the first
-// set wins), and the pass looks at it and its rules again.
+// set wins), and the pass looks at it and its rules again (due now; its last look stays, so the
+// names it lost are not told again).
 func (t *Tx) SetFollow(ctx context.Context, channelID, source, mode, actor string) (created bool, before string, err error) {
 	if !ValidSource(source) || mode != RuleNone && mode != RuleAuto && mode != RuleManual {
 		return false, "", ErrInvalid
@@ -33,8 +34,8 @@ func (t *Tx) SetFollow(ctx context.Context, channelID, source, mode, actor strin
 		if mode == RuleNone || mode == before {
 			return false, before, nil
 		}
-		if _, err := t.exec(ctx, "UPDATE channel_follows SET mode = ?, checked_at = NULL WHERE channel_id = ? AND source = ?",
-			mode, channelID, source); err != nil {
+		if _, err := t.exec(ctx, "UPDATE channel_follows SET mode = ?, due_at = ? WHERE channel_id = ? AND source = ?",
+			mode, t.s.d.timeArg(t.Now()), channelID, source); err != nil {
 			return false, before, err
 		}
 		_, err = t.exec(ctx, "UPDATE channel_sources SET checked_at = NULL, due_at = ? WHERE channel_id = ? AND source = ? AND mode = ?",
@@ -75,6 +76,14 @@ func (t *Tx) dropFollows(ctx context.Context, source string) error {
 		}
 	}
 	return nil
+}
+
+// RecheckFollows makes the placement pass look at every follow of a channel again (spec 0053: a
+// DuckDB version added to the channel, or a C API maximum to one it serves, may let a follow offer a
+// name it could not), as RecheckRules does its rules.
+func (t *Tx) RecheckFollows(ctx context.Context, channelID string) error {
+	_, err := t.exec(ctx, "UPDATE channel_follows SET due_at = ? WHERE channel_id = ?", t.s.d.timeArg(t.Now()), channelID)
+	return err
 }
 
 // Followers lists the channels that follow a source.
@@ -188,16 +197,20 @@ type DueFollow struct {
 }
 
 // DueFollows lists the follows of signed channels of active tenants the placement pass should look
-// at: every one (sweep), or those whose source has a build made since the pass last looked.
+// at: every one (sweep), or those whose source has a build made since the pass last looked, or made
+// due (spec 0053: due_at, a DuckDB version or a C API maximum added to the channel, the mode
+// changed).
 func (s *Store) DueFollows(ctx context.Context, sweep bool) ([]DueFollow, error) {
 	q := `SELECT c.tenant_id, f.channel_id, f.source, c.package_type, f.checked_at FROM channel_follows f JOIN channels c ON c.id = f.channel_id
 JOIN tenants t ON t.id = c.tenant_id WHERE c.kind = 'signed' AND t.state = 'active' AND t.deleting_at IS NULL`
+	var args []any
 	if !sweep {
-		q += ` AND EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = c.tenant_id AND b.package_type = c.package_type AND b.source = f.source
-	AND (f.checked_at IS NULL OR b.created_at > f.checked_at))`
+		q += ` AND (f.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = c.tenant_id AND b.package_type = c.package_type
+	AND b.source = f.source AND (f.checked_at IS NULL OR b.created_at > f.checked_at)))`
+		args = append(args, s.d.timeArg(s.Now()))
 	}
 	var out []DueFollow
-	err := s.eachRow(ctx, q+" ORDER BY c.tenant_id, f.channel_id, f.source", nil, func(sc func(...any) error) error {
+	err := s.eachRow(ctx, q+" ORDER BY c.tenant_id, f.channel_id, f.source", args, func(sc func(...any) error) error {
 		var f DueFollow
 		if err := sc(&f.TenantID, &f.ChannelID, &f.Source, &f.PackageType, scanTime{&f.CheckedAt}); err != nil {
 			return err
@@ -212,12 +225,14 @@ JOIN tenants t ON t.id = c.tenant_id WHERE c.kind = 'signed' AND t.state = 'acti
 
 // FollowLook records the placement pass's look at a follow, begun at start: when (builds made after
 // it are looked at next time) and the names it skipped, with the reason (transitional: the skip rows
-// go in spec 0053 phase 4d, a loss being an event, follow.skip). A follow set again since the look
-// began is left alone.
+// go in spec 0053 phase 4d, a loss being an event, follow.skip). It is due no more, unless made due
+// since the look began (due_at after start: looked at again). A follow set again since the look began
+// is left alone.
 func (s *Store) FollowLook(ctx context.Context, f DueFollow, start, at time.Time, skips map[string]string) error {
 	return s.InTx(ctx, "", func(tx *Tx) error {
-		res, err := tx.exec(ctx, "UPDATE channel_follows SET checked_at = ? WHERE channel_id = ? AND source = ? AND set_at <= ?",
-			tx.s.d.timeArg(at), f.ChannelID, f.Source, tx.s.d.timeArg(start))
+		res, err := tx.exec(ctx, `UPDATE channel_follows SET checked_at = ?, due_at = CASE WHEN due_at > ? THEN due_at ELSE NULL END
+WHERE channel_id = ? AND source = ? AND set_at <= ?`,
+			tx.s.d.timeArg(at), tx.s.d.timeArg(start), f.ChannelID, f.Source, tx.s.d.timeArg(start))
 		if err != nil {
 			return err
 		}
@@ -270,5 +285,42 @@ func (s *Store) SourceNamesSince(ctx context.Context, tenantID, packageType, sou
 			out[n] = true
 			return nil
 		})
+	return out, err
+}
+
+// FollowOffers lists what a channel's followed sources could place there (spec 0053: what a follow
+// offers), one read for a look: each distinct (source, name, ABI, DuckDB version, C API) of their
+// builds of the channel's type that are checked, neither withdrawn nor revoked, nor purged for good
+// (released nowhere, a purge took the body out of a channel), whose body is blocked neither in the
+// tenant nor by its upstream (upstreams: the followed upstreams' ids). The caller checks which of
+// them the channel can serve.
+func (s *Store) FollowOffers(ctx context.Context, tenantID, packageType, channelID string, upstreams []string) ([]Build, error) {
+	q := `SELECT DISTINCT b.source, b.name, b.abi, b.duckdb_version, b.c_api_major, b.c_api_minor, b.c_api_patch FROM builds b
+WHERE b.tenant_id = ? AND b.package_type = ? AND b.checked = ? AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
+AND b.source IN (SELECT f.source FROM channel_follows f WHERE f.channel_id = ?)
+AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.tenant_id = b.tenant_id AND bl.body_hash = b.body_hash)
+AND (EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id) OR NOT EXISTS (SELECT 1 FROM purged_slots p JOIN channels c ON c.id = p.channel_id
+	WHERE c.tenant_id = b.tenant_id AND c.package_type = b.package_type AND p.name = b.name AND p.package_version = b.package_version
+	AND p.body_hash = b.body_hash AND p.source IN (b.source, '*')))`
+	args := []any{tenantID, packageType, true, channelID}
+	for _, id := range upstreams {
+		q += ` AND NOT (b.source = ? AND EXISTS (SELECT 1 FROM upstream_blocks ub WHERE ub.upstream_id = ? AND ub.body_hash = b.body_hash))`
+		args = append(args, UpstreamSource(id), id)
+	}
+	var out []Build
+	err := s.eachRow(ctx, q, args, func(sc func(...any) error) error {
+		var b Build
+		var dv sql.NullString
+		var ma, mi, pa sql.NullInt64
+		if err := sc(&b.Source, &b.Name, &b.ABI, &dv, &ma, &mi, &pa); err != nil {
+			return err
+		}
+		b.DuckDBVersion = dv.String
+		if ma.Valid {
+			b.CAPI = &CAPI{int(ma.Int64), int(mi.Int64), int(pa.Int64)}
+		}
+		out = append(out, b)
+		return nil
+	})
 	return out, err
 }

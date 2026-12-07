@@ -411,13 +411,13 @@ A principal is `subject:<issuer>|<value>`, `role:<issuer>|<value>`, `group:<issu
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `publisher add <tenant> <name>`, `publisher remove <tenant> <name>` | an identity that only publishes and promotes; its publications record their builds' licence keys (spec 0021); removing it purges every build of it that no release holds (spec 0053) | |
+| `publisher add <tenant> <name>`, `publisher remove <tenant> <name>` | an identity that only publishes and promotes; its publications record their builds' licence keys (spec 0021); removing it purges every build of it that no release holds (spec 0053) | `remove`: `purged N builds no release held`, and the kept ones (revoked, still served: block them) with their channels |
 | `publisher list <tenant>` | `PUBLISHER`, `ID`, `KEY`, `FINGERPRINT`, `TITLE`, `HOLD` | |
 | `publisher show <tenant> <name>` | a publisher: `name`, `id` (spec 0037), `created`, `created by`, `hold`, `keys` (how many) | |
 | `publisher hold <tenant> <name> <duration>` | its [hold](../publishing.md#holds-and-early-placement) (`24h`, `2d`; `0` for none): what it publishes is held, and it publishes into the catalogue only | |
 | `publisher key add <tenant> <name> <file.pub or -> [-expires <days>d or <RFC 3339 time>]` | registers a public SSH key (`ssh-ed25519` or `ecdsa-sha2-nistp256`) the publisher signs its requests with (spec 0023); an expiry within `limits.ceilings.publisher_key_lifetime` (a year by default), or none | the key id |
 | `publisher key list <tenant> <name>` | `ID`, `FINGERPRINT`, `TYPE`, `TITLE`, `EXPIRES`, `LAST USED`, `CREATED`, `BY` | |
-| `publisher key remove <tenant> <name> <key id> [-purge-held]` | removes it: it stops at once; `-purge-held` purges the builds it published that no release holds, whatever their hold (spec 0053), and prints how many and those it kept, revoked (already placed, still served: block their bodies) | |
+| `publisher key remove <tenant> <name> <key id> [-purge-held]` | removes it: it stops at once; `-purge-held` purges the builds it published that no release holds, whatever their hold (spec 0053), and prints how many and those it kept, revoked (already placed, still served: block their bodies) | `purged N builds no release held`, the kept ones with their channels |
 
 See [Publishing](../publishing.md).
 

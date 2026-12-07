@@ -13,7 +13,7 @@ import (
 // Spec 0033 phase B: withdrawing a version marks its entries withdrawn and bumps every channel
 // holding a release of them; serving leaves those releases out, listings show them withdrawn; the
 // body never arrives again in the source, the entry is never purged nor collected, its key records
-// count for nothing, a purge of held entries leaves it, and the catalogue's backlog does not count it.
+// count for nothing, a publisher's purge leaves it, and the catalogue's backlog does not count it.
 func TestWithdraw(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)

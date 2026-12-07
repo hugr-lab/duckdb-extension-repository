@@ -112,7 +112,7 @@ func TestLicenseKeySources(t *testing.T) {
 	}
 
 	// removing the publisher drops the keys it brought
-	if r := m.call(t, "DELETE", T+"/publishers/issuer-ci", ta, ""); r.status != 204 {
+	if r := m.call(t, "DELETE", T+"/publishers/issuer-ci", ta, ""); r.status != 200 {
 		t.Fatalf("a tenant administrator removes the publisher: %d %s", r.status, r.body)
 	}
 	if got := keys(); got != "[]" {

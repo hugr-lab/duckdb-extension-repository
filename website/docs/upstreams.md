@@ -411,10 +411,13 @@ an administrator gives it.
   (spec 0053): `auto` (the default, and what the API and the CLI set until spec 0053 phase 4c) or
   `manual`. Every name of the source the channel has no rule for is taken, its rule written with
   mode `follow` (a rule an arrival wrote for the source, with no mode, becomes the follow's), and
-  placed as the follow's mode says. A follow takes any name; which rule wins a name: a **named rule**
-  (an administrator's, a placement by hand, an arrival's, a follow's left behind) wins over a follow,
-  and between two follows the one **set first** wins a name that has no rule among those offering
-  it, a build of it the channel can serve (a rule, once written, stays: no follow takes it over).
+  placed as the follow's mode says. Which source serves a name ([precedence](catalogue.md#take-a-publishers-builds)): a
+  name with a rule stays with the source its rule names, whoever wrote the rule (an administrator, a
+  placement by hand, an arrival, a follow): a follow of another source loses it, and no follow takes
+  it over. A name with no rule goes to the follow **set first** among those offering it: whose
+  source has a build of it the channel can serve (it fits the channel's DuckDB versions, or its C
+  API; checked, not withdrawn, revoked, blocked or purged); a follow offering nothing of it does not
+  stand in the way of a later one.
   Skipped, each listed with the reason (`kista admin channel follow <tenant>/<channel>`, `GET
   …/follows[/{source}]`), refreshed at each look (a new build of the source, or hourly): a name
   another rule wins (told once per new build as `follow.skip`); and, for a publisher, a name it may
@@ -1070,8 +1073,9 @@ them under `licenses`, and the console shows them with the import.
 ETag and fetch time, the verifying key, `bundle` (the manifest's id) and `imported_at`. A cell the
 exporting side needed a credential for (`authenticated` in the manifest) is private, whatever the
 upstream's visibility, and its provenance records `credential: "bundle:<prefix>"`: it can be made
-public, or promoted as public, only where `upstreams.bundle_sources` allows that source for the
-tenant ([Configuration](configuration.md)).
+public, or promoted as public, only while the upstream is public now **and** `upstreams.bundle_sources`
+allows that source for the tenant ([Configuration](configuration.md); spec 0053: a mirror's build is
+as its upstream is now, and the bundle source's setting is a ceiling besides).
 
 ### Uploading a bundle
 
@@ -1205,7 +1209,8 @@ kista admin -config /etc/kista/kista.yaml upstream add acme hugr -kind repositor
   `allow_public` (`400` otherwise; a tenant's credential follows
   [one server setting](#a-tenants-credentials) instead). Releases a credentialed upstream brings are private unless the credential, as
   configured at the time, sets `allow_public`. Making such a release public, or promoting it as
-  public, is refused unless the credential, as configured now, allows it.
+  public, is refused unless the upstream is public now **and** the credential, as configured now,
+  allows it (spec 0053: a mirror's build is as its upstream is now; `allow_public` is a ceiling).
 - **Failures**: the upstream's `401` or `403` is a `failed` cell with the detail
   `upstream.auth: the upstream answered <status>`; a removed credential gives
   `upstream.auth: the credential is not configured for this upstream` until an administrator picks another. The IdP refusing kista's own client
@@ -1308,7 +1313,7 @@ changes it and a credential has no member for it.
 | `tenant_credentials_public` | A public upstream with `tenant:<name>` | A run | A release it brought |
 | --- | --- | --- | --- |
 | `false` | refused (`400`) | stores private, whatever the upstream's visibility says | cannot be made public |
-| `true` | allowed | follows the upstream's visibility | may be made public by an administrator |
+| `true` | allowed | follows the upstream's visibility | may be made public by an administrator while the upstream is public (spec 0053) |
 
 The operator of an own kista sets it at install: there the mirror re-publishes a source's private
 content when its administrator chooses so, and what the organisation's licence with the source

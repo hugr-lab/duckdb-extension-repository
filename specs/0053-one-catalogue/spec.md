@@ -458,7 +458,11 @@ after the three reviews (the coordinator's, drafting within this spec) are marke
 - **A follow's mode**: `channel_follows.mode` (`auto` by default, or `manual`); a follow's rules act
   as it while the channel follows the source (the placement pass, a mirror's run, the `waiting`
   read), `manual` after. Changing it keeps the follow's place in the order and makes it and its
-  rules due. `follow.set` carries `mode` (and `before`). The API, the CLI and the console set no mode
+  rules due. `follow.set` carries `mode` (and `before`). *(review)* A follow is made due by
+  `channel_follows.due_at` (0064), as a rule by its `due_at`: set by a mode change, a DuckDB version
+  added to the channel and a C API maximum added to a version it serves, cleared by the follow's
+  next look unless set after that look began; the pass's non-sweep read takes a due follow besides
+  one whose source brought a build since its last look. The API, the CLI and the console set no mode
   before 4c: a follow made through them is `auto`.
 - **Precedence** *(review: no takeover)*: a follow takes any name; the limits "the tenant uses it
   from another source" and `contested` go (a publisher's grants check stays, 5a's). A rule of a name
@@ -468,17 +472,20 @@ after the three reviews (the coordinator's, drafting within this spec) are marke
   source"), never switching the served source. "Between two follows the first set wins" applies to a
   name with no rule only: among the follows offering it the first set (by `set_at`, then source)
   writes the follow rule. *(review)* Offering is having a build of the name the channel can serve
-  (one of its DuckDB versions and platforms, checked, neither withdrawn nor revoked), the grants
-  check passing: a follow offering nothing of it neither takes it nor stands in the way of a later
-  one. A loss stays a skip row until 4d and is told as `follow.skip` (`source`,
+  (it fits one of the channel's DuckDB versions, or its C API; checked, neither withdrawn nor
+  revoked, its body blocked neither in the tenant nor by the build's upstream, not purged for good),
+  the grants check passing: a follow offering nothing of it neither takes it nor stands in the way
+  of a later one. The offers of a look are read in one query (each followed source's names, ABIs,
+  DuckDB versions and C APIs), matched against the channel in memory. A loss stays a skip row until 4d and is told as `follow.skip` (`source`,
   `name`, `reason`, `winner`) once per build of the name the follow's source brought since its last
   look.
 - **Placing by hand**: anyone placing where the name has no rule writes the `manual` rule, with the
   release in the insert's transaction (`source.set` with `arrival` false). A promote holder who does
   not administer the channel places the builds of the version live (active or deprecated) in the
   channel's previous channel of the order *(review)*: only where that channel serves the name from the
-  source, as a promotion takes it, and private where the release there is private; nothing without a
-  previous channel (`404`). The promotion route is 4d's.
+  source, as a promotion takes it, with the release there's visibility (public where it is public
+  there, a tenant's own build too, private where it is private; a mirror's never wider than its
+  upstream now); nothing without a previous channel (`404`). The promotion route is 4d's.
 - **The one delay**, read as the automatic placements': the placement pass, a mirror's run into its
   home channel and the insert of an automatic placement wait for the channel's delay alone
   (`Build.DelayedIn`); a source's hold still holds an entry from a placement by hand (`early`) and a
@@ -486,7 +493,8 @@ after the three reviews (the coordinator's, drafting within this spec) are marke
   version; under a manual rule it does not. *(review)* Revoking a key with `purge_held` purges every
   build published with it that no release holds, whatever its hold; one already placed stays,
   revoked and still served, its body to be blocked. *(review)* Removing a publisher purges every
-  build of it that no release holds, the same way.
+  build of it that no release holds, the same way, and answers what it purged and kept (`200`
+  `{"purged","kept"}`, as a key's removal with `purge_held`; the CLI prints it).
 - **The source `tenant` catalogue-only**: `Add` for the tenant's own source (`release add`, a tenant
   principal's publication on a channel's route) lands the build (`catalogue.arrival`, kept landed)
   and places it by hand (the `manual` rule where none); the checks before the upload still refuse
@@ -503,7 +511,12 @@ after the three reviews (the coordinator's, drafting within this spec) are marke
   the publishers its keys). *(review)* A mirrored build's visibility is its upstream's current setting
   (a removed upstream's: private), read in the public rule, in placements and in promotions; a
   credential's or bundle's `allow_public` is a ceiling only: public iff (the build or its upstream is
-  public, or the tenant is its source) and the credential allows. `NarrowBuild` goes.
+  public, or the tenant is its source) and the credential allows. `NarrowBuild` goes. *(review)*
+  The upstream's visibility is one column read once per source within a call (a placement by hand,
+  a rule's look, a promotion), and read again in the insert's transaction under the tenant's
+  upstream lock its change takes (a public item narrowed to private if the upstream is no longer
+  public). A promote holder's placement takes the previous channel's release's visibility, as a
+  promotion does. The catalogue's answer shows a build's stored visibility, as its arrival gave it.
 - *(review)* Accepted as built: `set_at` from the replica's clock, a follow's mode read outside the
   channel lock, a build told twice in `follow.skip` within the look's skew, and the migration tests
   of earlier levels pinned at level 63 (to be deleted with 5a's check).

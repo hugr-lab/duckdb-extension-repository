@@ -165,8 +165,10 @@ func TestSignedPublishing(t *testing.T) {
 		t.Errorf("a removed key: %d %s", r.status, r.body)
 	}
 	// a removed publisher's keys stop at once, and its grants go
-	if r := m.call(t, "DELETE", T+"/publishers/acl-ci", ta, ""); r.status != 204 {
-		t.Fatalf("remove publisher: %d", r.status)
+	// spec 0053: the answer says what it purged (every build of it no release holds) and kept
+	if r := m.call(t, "DELETE", T+"/publishers/acl-ci", ta, ""); r.status != 200 || !strings.Contains(string(r.body), `"purged":[`) ||
+		!strings.Contains(string(r.body), `"kept":[`) {
+		t.Fatalf("remove publisher: %d %s", r.status, r.body)
 	}
 	if r := m.call(t, "GET", S, ci2, ""); r.status != 401 {
 		t.Errorf("after the publisher's removal: %d", r.status)

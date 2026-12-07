@@ -127,7 +127,9 @@ function PublisherView({ name }: { name: string }) {
           holds. 0 clears it.</>} />
       <PublisherGrants publisher={p.name} />
       <Confirm open={removing} title={`Remove the publisher ${p.name}?`} confirm="Remove" danger onConfirm={remove} onClose={() => setRemoving(false)}>
-        <p>Its keys and grants go with it: CI signing with them can no longer publish.</p>
+        <p>Its keys and grants go with it: CI signing with them can no longer publish. Every build it published that no release holds
+          is purged from the catalogue; those placed in channels stay there, revoked (still served: block their bodies to stop
+          that).</p>
       </Confirm>
     </>
   )

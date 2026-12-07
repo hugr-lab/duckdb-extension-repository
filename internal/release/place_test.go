@@ -333,6 +333,27 @@ func TestPlaceByHand(t *testing.T) {
 		if _, _, err := place(&promoting, "1.3"); !errors.Is(err, store.ErrWithdrawn) {
 			t.Fatalf("a promote holder placing a withdrawn version: %v", err)
 		}
+		// a publisher's private build (the tenant's own source), made public in staging: a promote holder
+		// places it public, as the previous channel serves it (as a promotion would)
+		o := publish("tresor", "1.5", "linux_amd64")
+		o.Private = true
+		if _, _, err := p.pubs.Add(ctx, p.pub, "acme", "staging", bytes.NewReader(built(t, cpp("1.5"), "tresor_duckdb_cpp_init")), o); err != nil {
+			t.Fatal(err)
+		}
+		rels, err = p.rel.List(ctx, admin, "acme", "staging", "tresor")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rels {
+			if r.PackageVersion == "1.5" {
+				if _, err := p.rel.Apply(ctx, admin, "acme", "staging", "tresor", r.ID, release.SetPublic, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if rs, _, err := place(&promoting, "1.5"); err != nil || len(rs) != 1 || rs[0].Visibility != store.Public {
+			t.Fatalf("the tenant's private build, public in staging, placed by a promote holder: %+v %v", rs, err)
+		}
 		// the tenant's own upload into staging, which serves the name from ci: refused before its body is
 		// stored, so nothing lands
 		if _, _, err := en.addTo(t, "staging", built(t, cpp("3.0"), "tresor_duckdb_cpp_init"), release.AddOptions{Name: "tresor"}); !errors.Is(err, release.ErrOtherSource) {
@@ -358,12 +379,12 @@ func TestPlaceByHand(t *testing.T) {
 		}
 		// the catalogue: the entry, its versions, its builds and where they are released
 		es, err := p.rel.Catalogue(ctx, admin, "acme", pkgtype.DuckDBExtension, "publisher:ci", "tresor")
-		if err != nil || len(es) != 1 || es[0].Source != "publisher:ci" || strings.Join(es[0].Versions, " ") != "1.4 1.3 1.1 1.0" ||
+		if err != nil || len(es) != 1 || es[0].Source != "publisher:ci" || strings.Join(es[0].Versions, " ") != "1.5 1.4 1.3 1.1 1.0" ||
 			es[0].Rules["prod"] != "manual" || es[0].Rules["staging"] != "" {
 			t.Fatalf("the catalogue: %+v %v", es, err)
 		}
 		vs, err := p.rel.CatalogueVersions(ctx, admin, "acme", pkgtype.DuckDBExtension, "publisher:ci", "tresor")
-		if err != nil || len(vs) != 4 || vs[3].Version != "1.0" || len(vs[3].Builds) != 1 || len(vs[3].Builds[0].Placed) != 2 {
+		if err != nil || len(vs) != 5 || vs[4].Version != "1.0" || len(vs[4].Builds) != 1 || len(vs[4].Builds[0].Placed) != 2 {
 			t.Fatalf("the entry: %+v %v", vs, err)
 		}
 	})
