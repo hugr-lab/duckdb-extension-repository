@@ -109,7 +109,7 @@ func TestCommunitySync(t *testing.T) {
 			if added, err := other.Once(ctx); err != nil || len(added) != 0 || hits.Load() != before {
 				t.Fatalf("another replica: %v %v, %d fetches", added, err, hits.Load()-before)
 			}
-			// a name a tenant publishes under is skipped; too many new names are refused
+			// a name a tenant publishes under is skipped; a jump of many names is reserved whole
 			tn := store.Tenant{Name: "acme"}
 			ch := store.Channel{Name: "prod", Kind: store.ChannelSigned}
 			if err := st.InTx(ctx, "", func(tx *store.Tx) error {
@@ -138,13 +138,14 @@ func TestCommunitySync(t *testing.T) {
 			if l, _ := st.ListReservedNames(ctx, pkgtype.DuckDBExtension, "kista_theirs"); len(l) != 0 {
 				t.Fatalf("a tenant's name was reserved: %+v", l)
 			}
-			many := make([]string, reservedsync.MaxNew+1)
+			// the seed lags the source by whatever it gained since: a first pass may add hundreds
+			many := make([]string, 250)
 			for i := range many {
 				many[i] = fmt.Sprintf("kista_many_%03d", i)
 			}
-			body.Store(tarball(t, true, many...))
-			if added, err := s.Once(ctx); err == nil || len(added) != 0 {
-				t.Fatalf("too many new names: %d %v", len(added), err)
+			body.Store(tarball(t, true, append(many, "kista_theirs", "kista_comm_d")...))
+			if added, err := s.Once(ctx); err != nil || !slices.Equal(added, many) {
+				t.Fatalf("many new names: %d %v", len(added), err)
 			}
 			// a failed read, a tarball without its commit: an error, nothing changed
 			v1, _ := st.ReservedVersion(ctx)

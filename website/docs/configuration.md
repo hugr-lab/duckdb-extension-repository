@@ -903,10 +903,11 @@ When enabled, one replica per interval reads the tarball through egress (a publi
 community, with the source `community-sync@<commit>`: one `reserved.add` event (`sync:community`,
 actor `system:community-sync`) with the names. A failed read is logged and tried again at the next
 interval (a `reserved.sync` event with outcome `failed`); it never removes a name, and a name
-already reserved (core, or community from another source) is left as it is. Two names are left to
-an administrator instead (logged, and in the event's `skipped`): a name a tenant has releases under,
-which reserving would take from the tenant's wide grants on a third party's say, and more than 100
-new names in one pass, a source that changed too much at once. The sync trusts what the URL serves
+already reserved (core, or community from another source) is left as it is. A name a tenant has
+releases under is left to an administrator instead (logged, and in the event's `skipped`):
+reserving it would take from the tenant's wide grants on a third party's say. A pass reserves every
+other new name, however many: a new server's first pass adds whatever the source gained since the
+names kista ships with. The sync trusts what the URL serves
 (TLS, and DuckDB's review of what is merged); what it changes only narrows who may publish a name. A server that does not sync can add the names by hand: `kista duckdb
 community-extensions | ...` then `kista admin reserved add <name>... -kind community`.
 

@@ -18,6 +18,7 @@ const sidebars: SidebarsConfig = {
     'signing-keys',
     'storage',
     'publishing',
+    'static-repository',
     'upstreams',
     'catalogue',
     'access',

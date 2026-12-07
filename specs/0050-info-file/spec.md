@@ -691,6 +691,55 @@ Choices made in the code, each within the design:
 Left: `kista repo index` with its end-to-end case is the other half of this phase, and the frozen
 members in `website/docs/compatibility.md` come with it (#203); both halves land before any tag.
 
+**Phase 2 (static repository) as built.** `internal/repoindex` computes the index and
+`cmd/kista/repo.go` is the command; serving, and the phase's wire fixtures (a root, a part, an
+info, an icon), are the phase's other half. Choices made, each tested:
+
+- **`-key` is a key file** (`signer.OpenFile`: RSA-2048 PEM, mode `0600`) or, with
+  **`-config <file|env:NAME>`**, **a signer reference**. The flag is an implementation choice
+  (2026-12-07) for the reference this spec asks for: a reference names a key inside a configured
+  source, so it needs the configuration that defines the source. The command loads a complete,
+  valid kista configuration as `kista admin -config` does (`KISTA_*` variables included) and uses
+  its signers alone, through the server's own code (`app.KeySources`, the registry's `Open`,
+  `keys.Probe`). No database is opened. The metadata limits stay the defaults with `-config` too.
+- **A build with no document has no `artifacts` member**: phase 1's writer leaves out a list that
+  is not required (`Info.Encode`), so any writer of the format gives the same bytes for the same build.
+- **The path a part names** for a build at several: the versioned one when there is one, then the
+  first in byte order. A flat path is the next version's tomorrow.
+- **What is read**: every `<name>.duckdb_extension` and `.duckdb_extension.gz` outside the top-level
+  `-/` and `.well-known/`; the plain file and its `.gz` in one directory are one build. A file is
+  refused when it is in neither layout, when its directory names another platform or (versioned)
+  another version than its footer, when a C++ or unstable-ABI build sits under another DuckDB
+  version than its footer's (a C API build is not checked: it is served under several), when kista
+  would not take it as a build (`release.BuildFrom`, which gives the `body_hash`), or when the key
+  does not verify it. DuckDB itself installs a versioned path whose version is not the footer's; a
+  kista could not mirror it by version, so it is refused.
+- **The tree is read and written through an `os.Root`** of `-dir` (resolved once), and **a link
+  anywhere in it refuses the run**, the index's own directories and `.well-known` included.
+- **`.well-known` is read exactly**: `signature_keys` by that name, once, every entry a key DuckDB
+  takes; a file that lists any key but the given one is refused (one key, one tree). This reader is
+  the command's own: kista's others read a remote repository's file and stay lenient.
+- **The two YAML formats** have a top-level key each, so they can grow: `-meta` is
+  `extensions:`, a mapping by name (an icon's path is absolute or relative to the file);
+  `-revoked` is `revoked:`, a list of rows with `name`, `version`, `platform`, `body_hash`,
+  `state` (`withdrawn`, `blocked`, `yanked`) and an optional `reason` (printable, at most 400
+  bytes: `store.CleanReason` unchanged), a build once. They are read from the parsed nodes: an
+  unknown key at any level, a key twice, a null key, entry, row or value, an anchor, alias, merge
+  key or explicit tag, and a scalar under a text member that YAML does not read as text (an
+  unquoted `1.10`) refuse the run. A name `-meta` describes has a build or a `-revoked` row. A row
+  whose body is still in the tree under its name, at any path, refuses the run; a name with rows
+  and no build has a part. Neither file has a size bound of its own (a path that is not a regular
+  file is refused before it is opened): the format's bound is each part's 4 MiB, refused by name.
+- **A refused tree is left as it was**: every check, the places of the output included, comes
+  before the first write and before the root is signed. Each file is then written whole and
+  flushed beside its place, and all are renamed into place in upload order; what a killed run left
+  under the command's own temporary prefix, in the directories a run writes to, is removed first. An I/O error while writing may leave part of the output;
+  the error names what was replaced, and the next run writes it whole. Files of an earlier run that
+  nothing names any more are left. Standard output lists the files written, in upload order,
+  `.well-known` (when written) first.
+- The frozen members of the three formats and the two YAML formats are in
+  `website/docs/compatibility.md` from this phase: it is the first that produces a root.
+
 About 13,200 lines written and 14,300 removed, tests included. `internal/api/compat_test.go` and
 `internal/attachment/compat_more_test.go` are rewritten, not removed.
 

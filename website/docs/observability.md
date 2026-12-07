@@ -67,7 +67,7 @@ are all the kinds in `internal/audit`:
 | | `version.c_apis` | `version:<name>` | `version`, `c_api` |
 | | `reserved.add` | `version:<name>` (a version's core extensions), `reserved:<name>` (an administrator's) or `sync:community` (the community sync) | `kind`, `names`, `source`; a version's: `version`; forced over tenants' releases: `forced`, `tenants` |
 | | `reserved.remove` | `reserved:<name>` | `name`, `sources` |
-| | `reserved.sync` | `sync:community` | `error` (a failed community sync pass: `fetch`, `too_many`, `error`) |
+| | `reserved.sync` | `sync:community` | `error` (a failed community sync pass: `fetch`, `error`) |
 | | `server.start` | `server` | `version`, `schema`, `digests`, `changed` |
 | | `signer.source.weak` | `source:<name>` | `source`, `kind`, `protection` |
 | Channels and keys | `channel.create` | `channel:<channel>` | `name`, `kind` |
@@ -204,7 +204,7 @@ Notes on some kinds:
   `system:gc` (every garbage collection pass, scheduled or `kista admin blob gc`),
   `system:tenant-delete` (the reaper of a deleted tenant), and `system:community-sync` (the
   community sync: `reserved.add` when it reserves names, `reserved.sync` with outcome `failed` and
-  `error` `fetch`, `too_many` or `error` when a pass fails).
+  `error` `fetch` or `error` when a pass fails).
 - `tenant.delete` and `tenant.purge` are the tenant's events, like `tenant.suspend`. `tenant.delete`
   is the server administrator's delete: its `keys` are fingerprints, never signer references.
   `tenant.purge` is written when the reaper writes the tombstone (`rows` deleted over `passes`);
