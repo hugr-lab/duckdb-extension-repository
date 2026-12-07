@@ -602,9 +602,10 @@ format moved to a leaf package (`internal/statement`) so that `release`, `store`
 import `internal/info`. Left to later phases, each with its consumer: the new members **on the
 decision row and in the index API**, which need the effective metadata (the index API with phase
 2, where the parts carry `meta`; the decision row with phase 4, whose end-to-end case shows it);
-**the writer's cut** (phase 2: it needs `info.max_size` and a writer; until then a file over the
-format's size is refused, not cut); the settings `info.max_size`, `info.root_age` and
-`info.root_cache` (phase 2), `info.max_pass_size` and `upstreams.index_stale_after` (phase 4);
+**the writer's cut** (a part's `builds` with phase 2's writer; an info's documents, and the
+setting `info.max_size` that bounds them, with the model that lists documents, see "Phase 2
+(serving) as built"; until then a file over the format's size is refused, not cut); the settings
+`info.root_age` and `info.root_cache` (phase 2), `info.max_pass_size` and `upstreams.index_stale_after` (phase 4);
 **spec 0036's text** and the frozen members in `website/docs/compatibility.md` (phase 7; the
 latter no later than the phase that first serves a root). The `metadata` settings have ranges
 (`summary_max` and `license_max` 1 to 1,000 code points, `url_max` 16 to 2,000 bytes,
@@ -642,13 +643,19 @@ Choices made in the code, each within the design:
   every part, so a write no replica marked (an older replica's during a rolling upgrade) is served
   from then on. Marks decide only between two snapshots: the marked names are read and computed
   again, the others kept.
-- **A part's cut** takes the builds of the oldest versions first, and is logged.
+- **One order and one `href` for every writer** (`info.SortBuilds`, `info.ChooseHref`): a part's
+  builds are written by version, platform and body hash in byte order, and a build's `href` is a
+  versioned path before a flat one, then the first in byte order. The server and `kista repo index`
+  use both, so the same builds and metadata give the same part, byte for byte (a test holds it).
+- **A part's cut** takes the builds of the oldest versions first (as versions are numbered), and is
+  logged.
 - **A file that is not served.** A part whose `revoked` rows do not fit is not written: the root
   says `partial: true` and does not list the name (a reader removes nothing on a partial root) and
   the part answers `503`. A root that does not fit, as a payload or as its file, is refused before
   any key is opened and answers `503`. Administrators see why in a new event, `index.refused`,
   under a subject of its own (`index:<channel>[/ext:<name>]`), once per file and reason by each
-  replica (a root: once per content and `info.root_age`): the events are the one place
+  replica while it keeps the channel's index (a root: once per channel and `info.root_age`, however
+  many views do not fit): the events are the one place
   administrators already see a channel's advisory problems (`source.waiting`,
   `license.public_warning`). It is read by the tenant's administrators and auditors, not by a
   channel's administrators, whose reads are of `channel:<c>` subjects.
@@ -657,7 +664,9 @@ Choices made in the code, each within the design:
   so a mirror that has not followed the rotation reads the new root and shows the key it does not
   pin, as "Connecting an own kista" wants, instead of being answered `304` for ever. A request
   with a matching `If-None-Match` signs nothing, so while the signer is down a mirror that holds
-  the root is still answered; a root that cannot be signed is `503`.
+  the root is still answered; a root that cannot be signed is `503`. The root is signed with the
+  serving key of the index its `ETag` was computed from, whatever the channel's row said when the
+  request read it.
 - **Signing.** One signature however many requests ask at once; it does not end with the request
   that started it and has the time a snapshot's reads have. The public view's content and `ETag`
   are computed once with the channel's index and its signed root kept with it, standing while that
@@ -670,7 +679,9 @@ Choices made in the code, each within the design:
   is wrong. On the info and artifact routes a header that gives no token is no token, as on the
   binary; unread grants are `503` on the artifact too.
 - **A missing path** is `404` on the root, part and artifact routes, as on the other dash routes;
-  an info's miss is the binary's (`401` without a token), for a channel without a serving key too.
+  an info's miss is the binary's (`401` without a token), for a channel without a serving key too,
+  and a valid token without `install` is recorded as `authz.refused` (`route:info`), as on the
+  binary.
 - **An icon is a download**: it is read whole before anything is sent, and a `GET` takes a
   download slot of the replica and of the client and the deadline the API's download has.
 - **Headers.** Every answer has `Vary: Authorization`; a private one is `private, no-cache` (a
@@ -678,7 +689,8 @@ Choices made in the code, each within the design:
 - **Settings and ranges**: `info.root_age` 1 minute to 720 hours,
   `info.root_cache` 4 MiB to 4 GiB, and one the spec's table does not have, `info.index_cache`
   (256 MiB, 16 MiB to 64 GiB): the parts and infos a replica keeps, by channel, the least recently
-  used dropped.
+  used dropped. An index counts its names' files and rows, a fixed overhead, its snapshot's
+  releases and its public root, approximately.
 - **The index API** is `GET …/channels/{c}/extensions/{name}`: it gains `meta` and `icon` as the
   part carries them, beside rows only.
 - **The effective metadata** is the entry's own (`infoindex.Effective`); received and derived

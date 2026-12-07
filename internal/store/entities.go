@@ -98,7 +98,7 @@ type Channel struct {
 	ServingKeyID   string // the key whose signatures are served; empty before the first release
 	ReleaseVersion int64  // bumped by every release change and serving-key move (spec 0006)
 	// InfoVersion is bumped by what moves the channel's index without touching a release (spec 0050):
-	// an entry's metadata, a document, an attestation key. The names it touched are marked with it.
+	// an entry's metadata, its icon too. The name it touched is marked with it.
 	InfoVersion int64
 	// Hold is the channel's hold (spec 0033): an automatic placement into it waits until an entry's
 	// arrival plus the hold, if that is later than the entry's own; 0 for none.

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/rsa"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +23,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/info"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/infoindex"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/repoindex"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
@@ -345,7 +348,7 @@ func TestIndexRootSingleFlight(t *testing.T) {
 // Spec 0050: a root that does not fit the format's size is refused before any key is opened; the
 // tenant's administrators are told once per content and info.root_age, and nothing is served.
 func TestIndexRootRefused(t *testing.T) {
-	x, _, _ := newIndexEnv(t)
+	x, idp, adm := newIndexEnv(t)
 	ev := &fakeEvents{}
 	x.h.o.Events = ev
 	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
@@ -353,6 +356,12 @@ func TestIndexRootRefused(t *testing.T) {
 	for i := range 28000 { // 64-byte names: over 4 MiB of names and hashes
 		many = append(many, store.Candidate{Release: store.Release{ID: "y" + itoa(i), Name: fmt.Sprintf("n%063d", i), PackageVersion: "1.0",
 			Platform: "linux_amd64", State: store.ReleaseYanked, Visibility: store.Public}, BodyHash: strings.Repeat("a", 64)})
+	}
+	for who, name := range map[string]string{"alice": "acl", "bob": "hidden"} {
+		x.add(t, ext(t, 2000, uint64(len(name)), cpp("1.0")), release.AddOptions{Unchecked: true, Name: name, Private: true})
+		if _, err := adm.AddGrant(ctx, admin, "acme", "subject:corp|"+who, []string{"install"}, tenants.GrantOn{Package: name}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	x.h.idx.Snapshots = &snapshotsWith{real: x.h.o.Snapshots, revoked: many}
 	cs := &countingSigners{next: x.keys.Signers}
@@ -376,6 +385,12 @@ func TestIndexRootRefused(t *testing.T) {
 	for range 3 {
 		if g := x.do(t, "GET", rootPath, nil); g.status != 503 || g.header.Get("ETag") != "" {
 			t.Fatalf("a root that does not fit: %d", g.status)
+		}
+	}
+	// two tokens' views do not fit either: told once for the channel, not once per view
+	for _, who := range []string{"alice", "bob"} {
+		if g := x.do(t, "GET", rootPath, bearerHdr(idp.token(t, map[string]any{"sub": who}))); g.status != 503 {
+			t.Fatalf("%s's root, which does not fit: %d", who, g.status)
 		}
 	}
 	if told() != 1 || cs.opens.Load() != 0 {
@@ -476,8 +491,19 @@ func dump(t *testing.T, x *infoindex.Index) map[string]string {
 	t.Helper()
 	out := map[string]string{}
 	all := func(string) bool { return true }
-	for _, name := range x.Names() {
+	var names []string
+	for _, list := range [][]store.Candidate{x.Snap.Releases, x.Snap.Revoked} {
+		for _, c := range list {
+			if !slices.Contains(names, c.Name) {
+				names = append(names, c.Name)
+			}
+		}
+	}
+	for _, name := range names {
 		n := x.Name(name)
+		if n == nil {
+			t.Fatalf("the index has nothing of %s", name)
+		}
 		for view, at := range map[string][2]bool{"public": {false, false}, "whole": {true, false}, "suspended": {true, true}} {
 			switch f, refused := n.Part(at[0], at[1]); {
 			case refused:
@@ -619,8 +645,16 @@ func TestIndexCache(t *testing.T) {
 	if get("prod") != prod || get("empty") != empty {
 		t.Fatal("an index was computed again with room for it")
 	}
+	// an index costs something whatever it holds: of two channels without a name, a small cache
+	// keeps one
+	x.h.idx.MaxBytes = 1 << 10
+	none, other := get("empty"), get("mirror")
+	if get("mirror") != other || get("empty") == none {
+		t.Fatal("two indexes without names are kept in a cache smaller than either")
+	}
 	// room for one: the least recently used goes, the one just used stays
 	x.h.idx.MaxBytes = 1
+	empty = get("empty")
 	x.add(t, ext(t, 2000, 2, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor"})
 	prod = get("prod") // computed again for the release: over the bound, the other channel's goes
 	if get("prod") != prod {
@@ -658,5 +692,221 @@ func TestIndexUnmarkedWrite(t *testing.T) {
 	_, root = x.root(nil)
 	if _, p := x.part(root, "tresor", nil); p.Meta.Summary != "Written by an older replica" {
 		t.Fatalf("an unmarked write after the channel's next release: %+v", p.Meta)
+	}
+}
+
+// The root is signed by the serving key of the index its ETag was computed from, whatever the
+// channel's row said when the request read it: a rotation between the two reads must not sign with
+// the old key under the new key's ETag.
+func TestIndexRootKeyIsTheIndexs(t *testing.T) {
+	x, _, _ := newIndexEnv(t)
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	stale, err := x.st.GetServeChannel(ctx, "acme", "prod") // read before the rotation
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := signer.GenerateKeyFile(filepath.Join(x.dir, "b.pem")); err != nil {
+		t.Fatal(err)
+	}
+	k2, err := x.keys.Add(ctx, admin, "acme", "prod", "file:b.pem", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.keys.Activate(ctx, admin, "acme", "prod", k2.ID, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, moved, err := x.rel.Resign(ctx, stale.Channel.ID, nil); err != nil || !moved {
+		t.Fatalf("the serving key did not move: %v", err)
+	}
+	now, err := x.st.GetServeChannel(ctx, "acme", "prod")
+	if err != nil || now.Channel.ServingKeyID == stale.Channel.ServingKeyID {
+		t.Fatalf("the channel after the rotation: %v", err)
+	}
+	idx, err := x.h.idx.Get(ctx, now.Channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := x.h.signedRoot(ctx, stale, idx, idx.Public(), idx.PublicRoot)
+	pub, _ := x509.ParsePKIXPublicKey(k2.PublicKey)
+	if _, err := info.VerifyRoot(file, map[string]*rsa.PublicKey{k2.Fingerprint: pub.(*rsa.PublicKey)}); err != nil {
+		t.Fatalf("a root signed for a request that read the channel before the rotation: %v", err)
+	}
+	if served := x.do(t, "GET", rootPath, nil); !bytes.Equal(served.body, file) || served.header.Get("ETag") != idx.Public().ETag {
+		t.Fatal("the root served is not the one signed for the index")
+	}
+}
+
+// panicSigners is a key source whose signatures panic.
+type panicSigners struct{ next countingOpener }
+
+type countingOpener interface {
+	Open(ctx context.Context, ref string) (signer.Signer, error)
+}
+
+func (p panicSigners) Open(ctx context.Context, ref string) (signer.Signer, error) {
+	sg, err := p.next.Open(ctx, ref)
+	return panicSigner{sg}, err
+}
+
+type panicSigner struct{ signer.Signer }
+
+func (panicSigner) Sign(context.Context, extfile.BodyHash) ([]byte, error) { panic("the signer broke") }
+
+// A signature or a computation that panics leaves nothing waiting for it: the requests that shared
+// it are answered, and the next one starts again.
+func TestIndexFlightsSurviveAPanic(t *testing.T) {
+	x, _, _ := newIndexEnv(t)
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	sc, err := x.st.GetServeChannel(ctx, "acme", "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx, err := x.h.idx.Get(ctx, sc.Channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signers := x.keys.Signers
+	x.keys.Signers = panicSigners{signers}
+	panicked := func(f func()) (did bool) {
+		defer func() { did = recover() != nil }()
+		f()
+		return false
+	}
+	if !panicked(func() { x.h.signedRoot(ctx, sc, idx, idx.Public(), idx.PublicRoot) }) {
+		t.Fatal("the signer did not panic")
+	}
+	idx.PublicRoot.Mu.Lock()
+	flight, file := idx.PublicRoot.Flight, idx.PublicRoot.File
+	idx.PublicRoot.Mu.Unlock()
+	if flight != nil || file != nil {
+		t.Fatal("a signature that panicked left its flight, or a file")
+	}
+	x.keys.Signers = signers
+	if g := x.do(t, "GET", rootPath, nil); g.status != 200 {
+		t.Fatalf("the root after a signature that panicked: %d", g.status)
+	}
+
+	// the index: a computation that panics (here, telling of a part that is not served)
+	x.h.idx.Snapshots = &snapshotsWith{real: x.h.o.Snapshots, revoked: []store.Candidate{{Release: store.Release{ID: "w", Name: "tresor",
+		PackageVersion: "0.1", Platform: "linux_amd64", State: store.ReleaseYanked, Visibility: store.Public}, BodyHash: strings.Repeat("a", 64),
+		Withdrawn: true, WithdrawnReason: strings.Repeat("r", 5<<20)}}}
+	refused := x.h.idx.Refused
+	x.h.idx.Refused = func(context.Context, store.Channel, string, string, string) { panic("telling broke") }
+	if !panicked(func() { _, _ = x.h.idx.Get(ctx, sc.Channel) }) {
+		t.Fatal("the computation did not panic")
+	}
+	x.h.idx.Refused = refused
+	done := make(chan error, 1)
+	go func() { _, err := x.h.idx.Get(ctx, sc.Channel); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the index after a computation that panicked: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("a computation that panicked left the channel's requests waiting")
+	}
+}
+
+// An info answers a valid token without install on the name as the binary does: a missing path, and
+// the refusal recorded.
+func TestIndexInfoRefusal(t *testing.T) {
+	x, idp, _ := newIndexEnv(t)
+	ev := &fakeEvents{}
+	x.h.o.Events = ev
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor", Private: true})
+	tok := bearerHdr(idp.token(t, nil))
+	const p = "/acme/prod/tresor/1.0/v2.0.0/linux_amd64/tresor"
+	if g := x.do(t, "GET", p+".info.json", tok); g.status != 404 {
+		t.Fatalf("a private build's info, a token without install: %d", g.status)
+	}
+	if g := x.do(t, "GET", p+".duckdb_extension", tok); g.status != 404 {
+		t.Fatalf("its binary: %d", g.status)
+	}
+	if g := x.do(t, "GET", p+".info.json", nil); g.status != 401 {
+		t.Fatalf("anonymous: %d", g.status)
+	}
+	ev.mu.Lock()
+	defer ev.mu.Unlock()
+	var info, binary int
+	for i, e := range ev.events {
+		switch {
+		case strings.HasPrefix(e, "authz.refused ") && strings.HasSuffix(e, " route:info"):
+			info++
+			if ev.data[i]["route"] != "GET info" || ev.data[i]["status"] != 404 || ev.tenants[i] == "" {
+				t.Fatalf("the info's refusal: %s %+v", e, ev.data[i])
+			}
+		case strings.HasPrefix(e, "authz.refused ") && strings.HasSuffix(e, " route:extension"):
+			binary++
+		}
+	}
+	if info != 1 || binary != 1 {
+		t.Fatalf("refusals recorded: %d for the info, %d for the binary: %v", info, binary, ev.events)
+	}
+}
+
+// Spec 0050: a server and a static tree that hold the same builds and metadata write the same
+// part, byte for byte: one order of the builds and one choice of a build's href (internal/info).
+func TestIndexPartEqualsStaticTree(t *testing.T) {
+	x, _, _ := newIndexEnv(t)
+	// versions whose byte order is not their number order, one of them current
+	for i, v := range []string{"1.9", "1.10", "1.2"} {
+		x.add(t, ext(t, 2000, uint64(i+1), cpp(v)), release.AddOptions{Unchecked: true, Name: "tresor"})
+	}
+	x.add(t, ext(t, 2000, 9, cpp("2.0")), release.AddOptions{Unchecked: true, Name: "acl"})
+	x.meta("tresor", "A vault", nil)
+	// the tree: what the channel serves, file by file, at the paths it serves them
+	tree := t.TempDir()
+	fetch := func(rel string) {
+		t.Helper()
+		a := x.do(t, "GET", "/acme/prod/"+rel, nil)
+		if a.status != 200 {
+			t.Fatalf("%s: %d", rel, a.status)
+		}
+		if err := os.MkdirAll(filepath.Join(tree, filepath.Dir(rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tree, rel), a.body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, rel := range []string{"v2.0.0/linux_amd64/tresor.duckdb_extension.gz", "v2.0.0/linux_amd64/acl.duckdb_extension.gz",
+		"tresor/1.9/v2.0.0/linux_amd64/tresor.duckdb_extension.gz", "tresor/1.10/v2.0.0/linux_amd64/tresor.duckdb_extension.gz",
+		"tresor/1.2/v2.0.0/linux_amd64/tresor.duckdb_extension.gz", "acl/2.0/v2.0.0/linux_amd64/acl.duckdb_extension.gz"} {
+		fetch(rel)
+	}
+	meta := filepath.Join(t.TempDir(), "meta.yaml")
+	if err := os.WriteFile(meta, []byte("extensions:\n  tresor:\n    summary: A vault\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sg, err := x.keys.Signers.Open(ctx, "file:a.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repoindex.Run(ctx, repoindex.Options{Dir: tree, Signer: sg, Meta: meta, Limits: x.rel.Meta, MaxBody: 1 << 20}); err != nil {
+		t.Fatalf("the static tree: %v", err)
+	}
+	_, root := x.root(nil)
+	for _, name := range []string{"tresor", "acl"} {
+		served, part := x.part(root, name, nil)
+		static, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(info.PartPath(name))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(static, served.body) {
+			t.Fatalf("the part of %s:\nthe server  %s\nthe tree    %s", name, served.body, static)
+		}
+		// and the info at the href both name is the same file
+		for _, b := range part.Builds {
+			tree, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(b.Href)))
+			if a := x.do(t, "GET", "/acme/prod/"+b.Href, nil); err != nil || !bytes.Equal(a.body, tree) {
+				t.Fatalf("the info of %s %s at %s: %v", name, b.Version, b.Href, err)
+			}
+		}
+	}
+	// the order is the format's, not the versions': 1.10 before 1.2 before 1.9
+	_, part := x.part(root, "tresor", nil)
+	if got := []string{part.Builds[0].Version, part.Builds[1].Version, part.Builds[2].Version}; !slices.Equal(got, []string{"1.10", "1.2", "1.9"}) {
+		t.Fatalf("the builds' order: %v", got)
 	}
 }

@@ -595,19 +595,39 @@ func TestIndexPartRefused(t *testing.T) {
 	x.root(nil)
 	x.meta("tresor", "B vault", nil) // the name is computed again, to the same size: told no second time
 	x.root(nil)
-	ev.mu.Lock()
-	defer ev.mu.Unlock()
-	told := 0
-	for i, e := range ev.events {
-		if strings.HasPrefix(e, "index.refused ") {
-			told++
-			if e != "index.refused "+indexActor+" index:prod/ext:tresor" || ev.data[i]["file"] != info.PartPath("tresor") ||
-				!strings.Contains(ev.data[i]["reason"].(string), "size") {
-				t.Fatalf("the refusal: %s %+v", e, ev.data[i])
+	told := func() (n int) {
+		ev.mu.Lock()
+		defer ev.mu.Unlock()
+		for _, e := range ev.events {
+			if strings.HasPrefix(e, "index.refused ") && strings.HasSuffix(e, " index:prod/ext:tresor") {
+				n++
 			}
 		}
+		return n
 	}
-	if told != 1 {
-		t.Fatalf("the refusal was told %d times: %v", told, ev.events)
+	if told() != 1 {
+		t.Fatalf("told %d times", told())
+	}
+	// what was told of a channel goes with its index: dropped from the cache and computed again, it
+	// is told again
+	x.h.idx.MaxBytes = 1
+	other, err := x.st.GetChannel(ctx, "acme", "empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.h.idx.Get(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	x.root(nil)
+	if told() != 2 {
+		t.Fatalf("after the index was dropped and computed again: told %d times", told())
+	}
+	ev.mu.Lock()
+	defer ev.mu.Unlock()
+	for i, e := range ev.events {
+		if strings.HasPrefix(e, "index.refused ") && !strings.Contains(e, "index:empty") && (e != "index.refused "+indexActor+" index:prod/ext:tresor" ||
+			ev.data[i]["file"] != info.PartPath("tresor") || !strings.Contains(ev.data[i]["reason"].(string), "size")) {
+			t.Fatalf("the refusal: %s %+v", e, ev.data[i])
+		}
 	}
 }

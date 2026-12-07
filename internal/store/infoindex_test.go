@@ -111,18 +111,6 @@ func TestInfoVersion(t *testing.T) {
 				t.Fatalf("every name marked in %s: %v", name, got)
 			}
 		}
-		// more names than one statement lists, in one change: each marked once, at one count
-		var many []string
-		for i := range 2*store.InfoNamesChunk + 3 {
-			many = append(many, "n"+strconv.Itoa(i))
-		}
-		inTx(t, s, func(tx *store.Tx) error { return store.TouchInfo(ctx, tx, tn.ID, pkgtype.DuckDBExtension, many) })
-		slices.Sort(many)
-		for _, name := range []string{"prod", "beta"} {
-			if got := since(name, at(name).InfoVersion-1); !slices.Equal(got, many) {
-				t.Fatalf("%d names marked in %s: %d", len(many), name, len(got))
-			}
-		}
 		// a channel made after a change has no mark, and counts from the next one
 		late := store.Channel{TenantID: tn.ID, Name: "late", Kind: store.ChannelSigned}
 		inTx(t, s, func(tx *store.Tx) error { return tx.CreateChannel(ctx, &late) })
@@ -151,7 +139,7 @@ func TestInfoVersionConcurrent(t *testing.T) {
 			t.Fatal(err)
 		}
 		tn, ch := fixture(t, stores[0])
-		const rounds = 20
+		const rounds = 21
 		type seen struct {
 			version int64
 			names   []string
@@ -164,11 +152,11 @@ func TestInfoVersionConcurrent(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				for i := range rounds {
-					// one name both replicas mark, one of the replica's own, one of this change alone
-					names := []string{"shared", "own" + strconv.Itoa(w), "n" + strconv.Itoa(w) + "x" + strconv.Itoa(i)}
+					// a name both replicas mark, the replica's own, and one of this change alone, in turn
+					names := []string{[]string{"shared", "own" + strconv.Itoa(w), "n" + strconv.Itoa(w) + "x" + strconv.Itoa(i)}[i%3]}
 					var at int64
 					err := s.InTx(ctx, "", func(tx *store.Tx) error {
-						if err := store.TouchInfo(ctx, tx, tn.ID, pkgtype.DuckDBExtension, names); err != nil {
+						if err := tx.TouchInfoName(ctx, tn.ID, pkgtype.DuckDBExtension, names[0]); err != nil {
 							return err
 						}
 						c, err := tx.GetChannel(ctx, "acme", "prod")

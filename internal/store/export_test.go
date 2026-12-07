@@ -50,11 +50,3 @@ func SetAfterDecisionRead(f func(t *Tx, exec func(q string, args ...any) error))
 	}
 	return func() { afterDecisionRead = nil }
 }
-
-// InfoNamesChunk is the names one marking statement lists.
-const InfoNamesChunk = infoNamesChunk
-
-// TouchInfo marks names of a package type in the tenant's signed channels.
-func TouchInfo(ctx context.Context, t *Tx, tenantID, packageType string, names []string) error {
-	return t.touchInfo(ctx, tenantID, packageType, names)
-}

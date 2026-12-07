@@ -698,12 +698,11 @@ info:
 | --- | --- | --- | --- |
 | `info.root_age` | duration | `24h` | How old a replica lets its signed copy of a root get before it signs it again, so that `issued_at` shows a live source; `1m..720h`. Signing again moves no `ETag`. |
 | `info.root_cache` | size | `64MiB` | The memory a replica gives the signed roots of tokens' views, one per set of names a token holds `install` on (the public view's root is kept with the channel's parts, in `info.index_cache`); the least recently used go first, and are signed again when asked for; 4 MiB..4 GiB. |
+| `info.index_cache` | size | `256MiB` | The memory a replica gives the parts and infos it computed, by channel, with what they were computed from and the snapshot they are of (counted approximately); the least recently used channels' go first, and are computed again, from the database, when asked for; 16 MiB..64 GiB. The index of the channel last asked for is kept whatever its size. |
 
-| `info.index_cache` | size | `256MiB` | The memory a replica gives the parts and infos it computed, by channel, with what they were computed from (counted approximately); the least recently used channels' go first, and are computed again, from the database, when asked for; 16 MiB..64 GiB. The index of the channel last asked for is kept whatever its size. |
-
-The sizes of the files themselves (4 MiB a root, a part and an info, 512 bytes a path, 16 KiB a
-statement) are the format's, the same for every reader and writer, and no setting: the lower end of
-`info.root_cache` is that 4 MiB.
+The sizes of the files themselves (4 MiB a root, a part and an info, 512 bytes a path) are the
+format's, the same for every reader and writer, and no setting: the lower end of `info.root_cache`
+is that 4 MiB.
 
 ## limits
 

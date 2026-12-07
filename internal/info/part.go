@@ -1,9 +1,12 @@
 package info
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // Part is a name's part: the entry's metadata, the builds the channel serves at a path, and the
@@ -82,6 +85,24 @@ type Build struct {
 	BodyHash string `json:"body_hash"`
 	Info     string `json:"info,omitempty"`
 	Href     string `json:"href,omitempty"`
+}
+
+// SortBuilds puts a part's builds in the order every writer writes them: by version, platform and
+// body hash, each in byte order. A server and a static tree that hold the same builds then write
+// the same part, byte for byte.
+func SortBuilds(builds []Build) {
+	slices.SortFunc(builds, func(a, b Build) int {
+		return cmp.Or(cmp.Compare(a.Version, b.Version), cmp.Compare(a.Platform, b.Platform), cmp.Compare(a.BodyHash, b.BodyHash))
+	})
+}
+
+// ChooseHref answers, of the paths one build's info is served at, the one its part names, for every
+// writer the same: a versioned path before a flat one (a flat path is the next version's
+// tomorrow), then the first in byte order. hrefs is not empty.
+func ChooseHref(hrefs []string) string {
+	return slices.MinFunc(hrefs, func(a, b string) int {
+		return cmp.Or(cmp.Compare(strings.Count(b, "/"), strings.Count(a, "/")), cmp.Compare(a, b))
+	})
 }
 
 // checkInfo checks a build's reference to its info: both members or neither.

@@ -98,8 +98,10 @@ A part:
 
 - `revoked` are the builds the channel took back, each at its strongest state (`withdrawn`,
   `blocked`, `yanked`): a build taken back is served at no path, so no file beside it could say so.
-- `builds` are the builds the channel serves at a path in the view. `href` is one of the build's
-  paths; the info answers at each.
+- `builds` are the builds the channel serves at a path in the view, by version, platform and body
+  hash in byte order. `href` is one of the build's paths (a versioned one before a flat one, then
+  the first in byte order); the info answers at each. A [static repository](static-repository.md)
+  with the same builds and metadata writes the same part, byte for byte.
 - `meta` and `icon` are the entry's metadata, of the source the channel serves the name from.
 
 An info:

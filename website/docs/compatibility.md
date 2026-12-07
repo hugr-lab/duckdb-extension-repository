@@ -139,7 +139,8 @@ type stays within them.
 
 ### The frozen members of the index
 
-A repository's [index](static-repository.md) is three formats, each with its own major `v`: the
+A repository's index (a [static repository's](static-repository.md), and the one
+[a kista serves](index-files.md)) is three formats, each with its own major `v`: the
 signed **root** (`-/index.info.json`), a name's **part** (`-/index/<name>.info.json`) and a build's
 **info** (`<name>.info.json` beside the build). These keep their name, type and meaning in every
 major:

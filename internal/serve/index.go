@@ -6,11 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/info"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/infoindex"
@@ -223,29 +223,43 @@ func (h *Handler) signedRoot(ctx context.Context, sc store.ServeChannel, idx *in
 	f := &infoindex.Flight{Done: make(chan struct{})}
 	slot.Flight = f
 	slot.Mu.Unlock()
+	refused := false
+	// whatever happens, a panic too, the requests waiting for this signature are answered
+	defer func() {
+		slot.Mu.Lock()
+		slot.Flight = nil
+		if f.File != nil || refused {
+			// a signer that is down changes nothing: the next request tries again
+			slot.File, slot.At = f.File, now
+		}
+		slot.Mu.Unlock()
+		close(f.Done)
+	}()
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), release.BuildTimeout)
-	file, refused := h.signRoot(sctx, sc, idx, v, now)
-	cancel()
-	slot.Mu.Lock()
-	slot.Flight = nil
-	if file != nil || refused {
-		// a signer that is down changes nothing: the next request tries again
-		slot.File, slot.At, slot.Refused = file, now, refused
-	}
-	slot.Mu.Unlock()
-	f.File = file
-	close(f.Done)
-	return file
+	defer cancel()
+	f.File, refused = h.signRoot(sctx, sc, idx, v, now)
+	return f.File
 }
 
-// signRoot signs a view's root. A root that does not fit the format's size is refused before any
-// key is opened: it is not served, and the tenant's administrators are told (the caller keeps the
-// refusal, so once per content and info.root_age).
+// signRoot signs a view's root, with the serving key of the index the view is of: the key its ETag
+// names, whatever the channel's row says by now. A root that does not fit the format's size is
+// refused before any key is opened: it is not served (the caller keeps the refusal for
+// info.root_age), and the tenant's administrators are told, once per channel and info.root_age
+// however many views do not fit.
 func (h *Handler) signRoot(ctx context.Context, sc store.ServeChannel, idx *infoindex.Index, v *infoindex.View, now time.Time) (file []byte, refused bool) {
 	ch := sc.Channel
 	refuse := func(err error) ([]byte, bool) {
-		h.log.Error("serve: a root is not served", "tenant", sc.Tenant.Name, "channel", ch.Name, "error", err)
-		h.indexRefused(ctx, ch, "", info.RootPath, err.Error())
+		h.rootMu.Lock()
+		told := h.rootTold[ch.ID]
+		tell := told.IsZero() || now.Sub(told) >= h.rootAge
+		if tell {
+			h.rootTold[ch.ID] = now
+		}
+		h.rootMu.Unlock()
+		if tell {
+			h.log.Error("serve: a root is not served", "tenant", sc.Tenant.Name, "channel", ch.Name, "error", err)
+			h.indexRefused(ctx, ch, "", info.RootPath, err.Error())
+		}
 		return nil, true
 	}
 	if v.Err != nil {
@@ -260,7 +274,7 @@ func (h *Handler) signRoot(ctx context.Context, sc store.ServeChannel, idx *info
 	}
 	var key store.Key
 	for _, k := range idx.Snap.Keys {
-		if k.ID == ch.ServingKeyID {
+		if k.ID == idx.Snap.Channel.ServingKeyID {
 			key = k
 		}
 	}
@@ -324,10 +338,14 @@ func (h *Handler) buildInfo(w http.ResponseWriter, r *http.Request, rt route) {
 		return
 	}
 	miss := func() {
-		if actor != "" {
-			notFound(w)
-		} else {
+		if actor == "" {
 			h.missing(w)
+			return
+		}
+		notFound(w)                            // a valid token without the grant, or a path that does not exist: the same
+		if v != viewAll && h.o.Events != nil { // without install on the name: refused, as on the binary
+			h.o.Events.Refusal(r.Context(), sc.Tenant.ID, actor, "authz.refused", audit.Refused, "route:info",
+				map[string]any{"route": r.Method + " info", "status": http.StatusNotFound})
 		}
 	}
 	if sc.Channel.ServingKeyID == "" {
@@ -439,11 +457,7 @@ func (h *Handler) artifact(w http.ResponseWriter, r *http.Request, rt route) {
 			return
 		}
 	}
-	mt := a.MediaType
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(mt)), "text/html") {
-		mt = "application/octet-stream" // never a page
-	}
-	hd.Set("Content-Type", mt)
+	hd.Set("Content-Type", infoindex.IconMediaType)
 	hd.Set("Content-Disposition", `attachment; filename="`+a.SHA256+`"`)
 	hd.Set("Content-Security-Policy", "sandbox")
 	hd.Set("Content-Length", strconv.FormatInt(a.Size, 10))

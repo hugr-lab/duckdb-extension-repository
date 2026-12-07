@@ -24,17 +24,20 @@ func encodedSize(v any) int {
 }
 
 // writePart encodes a name's part with as many of its builds as fit in the format's size, and
-// answers how many it left out: those of the oldest versions first. The revoked rows, the metadata
-// and the icon are all written; a part they do not fit in is ErrSize.
+// answers how many it left out: those of the oldest versions first. The builds are written in the
+// order every writer writes them (info.SortBuilds). The revoked rows, the metadata and the icon
+// are all written; a part they do not fit in is ErrSize.
 func writePart(p info.Part) (data []byte, cut int, err error) {
 	p.V = info.Major
-	slices.SortFunc(p.Builds, func(a, b info.Build) int {
-		return cmp.Or(store.CompareVersions(a.Version, b.Version), cmp.Compare(a.Platform, b.Platform), cmp.Compare(a.BodyHash, b.BodyHash))
-	})
+	info.SortBuilds(p.Builds)
 	if data, err = p.Encode(); err == nil || !errors.Is(err, info.ErrSize) || len(p.Builds) == 0 {
 		return data, 0, err
 	}
-	all := p.Builds
+	// what stays: the newest versions, as versions are numbered
+	all := slices.Clone(p.Builds)
+	slices.SortFunc(all, func(a, b info.Build) int {
+		return cmp.Or(store.CompareVersions(a.Version, b.Version), cmp.Compare(a.Platform, b.Platform), cmp.Compare(a.BodyHash, b.BodyHash))
+	})
 	p.Builds = nil
 	base, err := p.Encode()
 	if err != nil {
@@ -48,7 +51,8 @@ func writePart(p info.Part) (data []byte, cut int, err error) {
 		n++
 	}
 	for ; ; n-- {
-		p.Builds = all[len(all)-n:]
+		p.Builds = slices.Clone(all[len(all)-n:])
+		info.SortBuilds(p.Builds)
 		data, err = p.Encode()
 		if err == nil || !errors.Is(err, info.ErrSize) || n == 0 {
 			return data, len(all) - n, err

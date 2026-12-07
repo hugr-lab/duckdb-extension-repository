@@ -110,8 +110,8 @@ func TestCompute(t *testing.T) {
 	if f, _ := n.Part(false, true); f != nil {
 		t.Fatal("a suspended tenant's part without install")
 	}
-	// every build served has an info that names it and lists nothing; the href is the versioned
-	// path of the first DuckDB version
+	// every build served has an info that names it and lists nothing; the href is the one every
+	// writer chooses: a versioned path, the first in byte order
 	for i, b := range wp.Builds {
 		f := n.Info(&snap.Releases[i])
 		if f == nil || b.Info != f.Sum || b.Href != "acl/"+b.Version+"/v2.0.0/linux_amd64/acl.info.json" {
@@ -126,7 +126,7 @@ func TestCompute(t *testing.T) {
 		t.Fatalf("a build in two views: %+v %+v", pp.Builds[1], wp.Builds[1])
 	}
 	// the one artifact is the icon, to anyone: the name has a public part
-	if a := n.Artifact(strings.Repeat("c", 64)); a == nil || *a != (Artifact{SHA256: strings.Repeat("c", 64), MediaType: IconMediaType, Size: 99, Public: true}) ||
+	if a := n.Artifact(strings.Repeat("c", 64)); a == nil || *a != (Artifact{SHA256: strings.Repeat("c", 64), Size: 99, Public: true}) ||
 		len(n.artifacts) != 1 {
 		t.Fatalf("the artifacts: %+v", n.artifacts)
 	}

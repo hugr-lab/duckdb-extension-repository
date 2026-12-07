@@ -145,9 +145,12 @@ type Handler struct {
 	idx     *infoindex.Builder
 	roots   *rootCache
 	rootAge time.Duration
-	o       Options
-	log     *slog.Logger
-	slots   chan struct{}
+	// when the administrators of a channel were last told that a root of it does not fit
+	rootMu   sync.Mutex
+	rootTold map[string]time.Time
+	o        Options
+	log      *slog.Logger
+	slots    chan struct{}
 
 	mu        sync.Mutex
 	perClient map[string]int
@@ -182,7 +185,7 @@ func NewHandler(st *store.Store, ks *keys.Service, bs *blob.Service, o Options) 
 	}
 	h := &Handler{st: st, keys: ks, blob: bs, rv: newResolver(st, o.Snapshots), o: o, log: o.Log,
 		slots: make(chan struct{}, o.MaxDownloads), perClient: map[string]int{}, failures: &auth.FailureLog{Log: o.Log},
-		roots: newRootCache(o.RootCache), rootAge: o.RootAge}
+		roots: newRootCache(o.RootCache), rootAge: o.RootAge, rootTold: map[string]time.Time{}}
 	if o.IndexCache == 0 {
 		o.IndexCache = int64(config.DefaultInfoIndexCache)
 	}

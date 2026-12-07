@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -43,8 +44,8 @@ type File struct {
 
 // Artifact is what <prefix>/-/artifacts/<name>/<sha256> serves: an entry's icon.
 type Artifact struct {
-	SHA256, MediaType string
-	Size              int64
+	SHA256 string
+	Size   int64
 	// Public: a part that lists it is served to anyone; else to a caller holding install on the name.
 	Public bool
 }
@@ -104,18 +105,14 @@ type Index struct {
 // Name is a name's part and infos, or nil for a name the channel has nothing of.
 func (x *Index) Name(name string) *Name { return x.names[name] }
 
-// Names are the channel's names, in order: those it has a release of, live or revoked.
-func (x *Index) Names() []string { return x.sorted }
-
-// Signed is a view's root as its signer keeps it: the file and when it was signed, or that it was
-// refused then; and the signing in flight, which the requests that find it wait for. The signer
+// Signed is a view's root as its signer keeps it: the file and when it was signed, or no file and
+// when it was refused; and the signing in flight, which the requests that find it wait for. The signer
 // (internal/serve) owns its fields, under Mu.
 type Signed struct {
-	Mu      sync.Mutex
-	File    []byte
-	At      time.Time
-	Refused bool
-	Flight  *Flight // nil for none
+	Mu     sync.Mutex
+	File   []byte // nil at At: refused then
+	At     time.Time
+	Flight *Flight // nil for none
 }
 
 // Flight is one signing of a root, shared by the requests that arrived while it ran: Done is closed
@@ -140,7 +137,8 @@ type View struct {
 	// mirror reads the root its new key signed.
 	ETag string
 	// Err is why the root is not served: it does not fit the format's size (info.ErrSize).
-	Err error
+	Err  error
+	size int // of the payload
 }
 
 // Public is the root's content for a caller without a token.
@@ -164,6 +162,7 @@ func (x *Index) View(installs func(name string) bool, suspended bool) *View {
 		}
 	} else {
 		sum.Write(payload)
+		v.size = len(payload)
 	}
 	v.ETag = `"` + hex.EncodeToString(sum.Sum(nil)[:16]) + `"`
 	return v
@@ -232,18 +231,19 @@ type served struct {
 }
 
 // servedBuilds lists the builds of a name the channel serves at a path in a view, each once, with
-// the path of its info: beside its file on the versioned path of the first DuckDB version that
-// serves it, or on the flat path when only that one does.
+// the path its part names for its info: of every path that serves the build, the one every writer
+// chooses (info.ChooseHref).
 func servedBuilds(snap *release.Snapshot, name string, vis release.Visible) []served {
 	var out []served
-	seen := map[buildKey]bool{}
+	at := map[buildKey]int{}
+	hrefs := map[buildKey][]string{}
 	add := func(c *store.Candidate, href string) {
 		k := buildKey{c.PackageVersion, c.Platform, c.BodyHash}
-		if seen[k] {
-			return
+		if _, seen := at[k]; !seen {
+			at[k] = len(out)
+			out = append(out, served{c: c})
 		}
-		seen[k] = true
-		out = append(out, served{c, href})
+		hrefs[k] = append(hrefs[k], href)
 	}
 	versions := snap.Versions()
 	for _, platform := range snap.Platforms(name) {
@@ -259,12 +259,13 @@ func servedBuilds(snap *release.Snapshot, name string, vis release.Visible) []se
 					add(c, name+"/"+ev+"/"+v+"/"+platform+"/"+name+info.Suffix)
 				}
 			}
-		}
-		for _, v := range versions {
 			if c := snap.Flat(v, platform, name, vis); c != nil {
 				add(c, v+"/"+platform+"/"+name+info.Suffix)
 			}
 		}
+	}
+	for k, i := range at {
+		out[i].href = info.ChooseHref(hrefs[k])
 	}
 	return out
 }
@@ -326,7 +327,7 @@ func compute(snap *release.Snapshot, name string, in *input, revoked, publicRevo
 	n.public, n.refusedPublic = part(public, publicRevoked, true)
 	n.suspended, n.refusedSuspended = part(nil, revoked, false)
 	if icon != nil && (n.whole != nil || n.public != nil) {
-		n.artifacts[icon.SHA256] = &Artifact{SHA256: icon.SHA256, MediaType: IconMediaType, Size: icon.Size, Public: n.public != nil}
+		n.artifacts[icon.SHA256] = &Artifact{SHA256: icon.SHA256, Size: icon.Size, Public: n.public != nil}
 	}
 	return n, refused
 }
@@ -415,11 +416,22 @@ func (b *Builder) Get(ctx context.Context, c store.Channel) (*Index, error) {
 		e := &entry{channel: c.ID, snap: snap, infoVersion: c.InfoVersion, done: make(chan struct{})}
 		b.chans[c.ID] = e
 		b.mu.Unlock()
-		// one caller's cancellation must not fail the others waiting for the same index, and a read
-		// that hangs must not keep them for ever
-		bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), release.BuildTimeout)
-		e.idx, e.in, e.err = b.build(bctx, prev, c, snap)
-		cancel()
+		b.run(ctx, e, prev, c, snap)
+		return e.idx, e.err
+	}
+}
+
+// errBuild answers the requests that waited for a build that did not end.
+var errBuild = errors.New("infoindex: the index was not built")
+
+// run builds an entry and keeps it, or puts back what was served; whatever happens, a panic too,
+// the requests waiting for it are answered.
+func (b *Builder) run(ctx context.Context, e, prev *entry, c store.Channel, snap *release.Snapshot) {
+	built := false
+	defer func() {
+		if !built {
+			e.idx, e.err = nil, errBuild
+		}
 		b.mu.Lock()
 		switch {
 		case e.err == nil:
@@ -433,6 +445,7 @@ func (b *Builder) Get(ctx context.Context, c store.Channel) (*Index, error) {
 				b.drop(old)
 				if b.chans[old.channel] == old {
 					delete(b.chans, old.channel)
+					delete(b.told, old.channel) // what is told of it is kept no longer than it
 				}
 			}
 		case b.chans[c.ID] != e:
@@ -443,8 +456,13 @@ func (b *Builder) Get(ctx context.Context, c store.Channel) (*Index, error) {
 		}
 		b.mu.Unlock()
 		close(e.done)
-		return e.idx, e.err
-	}
+	}()
+	// one caller's cancellation must not fail the others waiting for the same index, and a read
+	// that hangs must not keep them for ever
+	bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), release.BuildTimeout)
+	defer cancel()
+	e.idx, e.in, e.err = b.build(bctx, prev, c, snap)
+	built = true
 }
 
 // drop takes a built entry out of what is kept.
@@ -574,19 +592,26 @@ func (b *Builder) build(ctx context.Context, prev *entry, c store.Channel, snap 
 		idx.names[n] = nm
 		b.tell(ctx, c, n, refused)
 	}
+	idx.public, idx.PublicRoot = idx.View(func(string) bool { return false }, false), &Signed{}
+	// what the index takes of memory, approximately: itself, the snapshot it is of (which lives as
+	// long), its names' files and rows, and the public root once signed
+	idx.cost = indexOverhead + int64(len(snap.Releases)+len(snap.Revoked))*releaseCost + int64(idx.public.size)*4/3 + nameOverhead
 	for _, n := range names {
 		idx.cost += idx.names[n].cost() + in[n].cost()
 	}
-	idx.public, idx.PublicRoot = idx.View(func(string) bool { return false }, false), &Signed{}
 	if prev != nil && prev.err == nil && prev.idx.public.ETag == idx.public.ETag {
 		idx.PublicRoot = prev.idx.PublicRoot // the same content under the same key: its signature stands
 	}
 	return idx, in, nil
 }
 
-// nameOverhead is what a name takes of memory beside its files' bytes, roughly: its maps, its
-// structures and their hashes.
-const nameOverhead = 1 << 10
+// What an index takes of memory beside its files' bytes, roughly: a name's maps, structures and
+// hashes; a release's row in the snapshot; the index's own maps and the snapshot's.
+const (
+	nameOverhead  = 1 << 10
+	releaseCost   = 1 << 10
+	indexOverhead = 16 << 10
+)
 
 // cost is what a name's files take of memory, approximately.
 func (n *Name) cost() int64 {
