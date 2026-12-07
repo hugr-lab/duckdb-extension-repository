@@ -12,7 +12,7 @@ export interface BundleUpload {
   chunks: number
   received?: number[]
   state: 'uploading' | 'queued' | 'importing' | 'imported' | 'failed' | 'aborted' | 'expired'
-  options: { dry_run?: boolean; upstreams?: string[]; feeds?: string[]; any_tenant?: boolean }
+  options: { dry_run?: boolean; upstreams?: string[]; any_tenant?: boolean }
   import_id?: string
   input_sha256?: string
   attempts: number
@@ -24,7 +24,7 @@ export interface BundleUpload {
   expires_at?: string
 }
 
-/** An import target's outcome: an upstream's, or a feed's ("feed:<name>"). */
+/** An import target's outcome: an upstream's. */
 export interface ImportTarget {
   status: string
   counts?: Record<string, number> | null
@@ -41,7 +41,6 @@ export interface BundleImport {
   counts?: {
     targets?: Record<string, ImportTarget>
     problem?: string
-    gaps?: number
     skipped_bytes?: number
     unplanned?: unknown
     /** the licences the bundle carried (spec 0021) */

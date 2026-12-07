@@ -96,7 +96,7 @@ export function ClientKeys() {
       {failure != null && <div className="mt-3"><ErrorBox error={failure} /></div>}
       {perms.server && (
         <form className="mt-4 flex flex-wrap items-end gap-2 border-t border-line pt-4" onSubmit={(e) => { e.preventDefault(); act(() => client.post(`${api}/client-keys`, { body: { signer_ref: signer } }).then(() => setSigner(''))) }}>
-          <Field label="Register a client key" hint="a signer reference (vault:…, kms:…, file:…) to a key made for this purpose: never a channel or an attestation key">
+          <Field label="Register a client key" hint="a signer reference (vault:…, kms:…, file:…) to a key made for this purpose: never a channel key">
             <input className="field w-[28rem] font-mono" required value={signer} onChange={(e) => setSigner(e.target.value)} />
           </Field>
           <Button type="submit" disabled={busy}>Register key</Button>

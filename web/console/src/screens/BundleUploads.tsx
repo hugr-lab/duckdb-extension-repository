@@ -27,13 +27,12 @@ export function uploadStatus(u: Pick<BundleUpload, 'state' | 'error' | 'attempts
   }
 }
 
-/** An import's outcome, a line per target: "core: imported · released 2", "feed:enterest: busy". */
+/** An import's outcome, a line per target: "core: imported · released 2", "air: busy". */
 export function importLines(i?: Pick<BundleImport, 'counts'>): string[] {
   const out = Object.entries(i?.counts?.targets ?? {}).map(([name, t]) => {
     const c = Object.entries(t?.counts ?? {}).filter(([, n]) => typeof n === 'number' && n > 0).map(([k, n]) => `${k} ${n}`)
     return `${name}: ${t?.status ?? '?'}${c.length ? ` · ${c.join(' · ')}` : ''}`
   })
-  if (i?.counts?.gaps) out.push(`gaps ${i.counts.gaps}`)
   const lic = i?.counts?.licenses
   if (lic) {
     const c = Object.entries(lic.counts ?? {}).filter(([k, n]) => k !== 'received' && n > 0).sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => `${k} ${n}`)
