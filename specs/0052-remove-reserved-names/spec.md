@@ -106,7 +106,7 @@ in `passthrough_test.go`), `Upstreams.tsx` and 10 docs pages.
 | `upstream.go:1118-1140`; `api/api.go:951-952`, `api/upstreams.go:461-493`; `admin.go:268-269`, `:495-496`, `:2229-2250` | `GET /api/v1/tenants/{t}/shadows`, `DELETE …/shadows/{name}`; `kista admin shadow list, remove` | go |
 | `audit.go:268`, `:272`, `:361` | `shadow.add`, `shadow.remove`, the subject `shadow:<name>` | go |
 | `Upstreams.tsx:204-232` and its tests | the console's Shadows list | goes |
-| `release.go:32-33`, `store/upstreams.go:49` | `ErrShadowed`, the cell outcome `shadowed` | stay: an upstream's build of a name another source holds in its channel, not a tenant shadow |
+| `release.go:32-33`, `store/upstreams.go:49` | `ErrShadowed`, the cell outcome `shadowed` | stay: spec 0039's tenant-wide check of a name a mirror's `*` discovered, which a source of the tenant other than an upstream holds since; not a tenant shadow (a name another source holds in the channel is `ErrOtherSource`) |
 | A version's core extensions: `tenants.go:158-216`, `:232-236`, `:259-285`; `api/api.go:670`, `api/manage.go:284-371`; `admin.go:119-124`, `:727-751`; `config/bootstrap.go:73-79`, `:271-278`; `bootstrap/bootstrap.go:396-428`, `:789-810`, `:1203-1210`; `Server.tsx:318-369` | `core_extensions`, `core_extensions_commit`, `force`; `POST …/core-extensions`; `version core-extensions` | go |
 | `cmd/kista/duckdb.go` (143, and 89 of tests), `main.go:6`, `:52` | `kista duckdb core-extensions`, `community-extensions` | goes whole |
 | `internal/duckdbsrc` (332, and 167 of tests) | the core generator (`CoreNames`, `CoreFiles`, `Fetch`); the tarball reader and the community files | *(amended)* goes whole, with `app.CommunityEgress`: nothing calls it, and spec 0050's phase 6 needs the `description.yml` files, not the names; it restores what it needs from git history |
@@ -134,7 +134,7 @@ reservations were. Spec 0050's phase 6 is not built.
 | The act | Today | After |
 | --- | --- | --- |
 | A publisher publishes `x` into a channel (spec 0023) | `publish` on the channel; for a reserved `x`, a grant naming it | `publish` on the channel. Refused when the channel's rule for `x` names another source (`release.go:102-125`). With no rule, the first arrival writes one, as today (`:979-998`) |
-| A promotion, a placement by hand | `promote`, the same rule | `promote`. A non-administrator still needs an existing rule and takes only its source's builds (`place.go:118-120`) |
+| A promotion, a placement by hand | `promote`, the same rule | `promote`. A promotion is an arrival: with no rule, its release writes one, as a publication's (`release.go:979-998`). A placement from the catalogue by a non-administrator still needs an existing rule and takes only its source's builds (`place.go:118-120`) |
 | A publication into the catalogue | `publish` tenant-wide, the same rule | `publish`. It reaches no channel by itself |
 | A distributor's publisher | the catalogue only, and no reserved name | the catalogue only, any name |
 | A follow | skips a reserved name; a distributor's also a name an upstream lists | takes every name of its source the channel has no rule for, but one the tenant uses from another source, or another follow of the channel offers (`follows.go:328-337`, unchanged). *(amended)* That includes a name a lazy mirror or a pull-through upstream of the channel lists but has not landed yet |
@@ -246,9 +246,9 @@ From what the code does at `107e90b`.
 
 - **What still refuses.** A release under a name whose rule names another source: for every
   caller, under the channel lock, whatever its grants (`release.go:102-125`, `:803`). A
-  promotion or placement by a non-administrator into a channel with no rule for the name
-  (`place.go:118-120`). Two upstreams of one channel listing one name
-  (`internal/upstream/upstream.go:585-603`). An alias as a name.
+  placement from the catalogue by a non-administrator into a channel with no rule for the name
+  (`place.go:118-120`); a promotion is an arrival and writes the rule. Two upstreams of one channel
+  listing one name (`internal/upstream/upstream.go:585-603`). An alias as a name.
 - **A distributor cannot place.** Its publisher's publication into a channel is
   `authz.ErrDenied` before anything is read (`release.go:263-269`), and a grant to it is refused
   (`internal/tenants/auth.go:343`), so it holds neither `publish` nor `promote` anywhere. The
@@ -257,11 +257,13 @@ From what the code does at `107e90b`.
   channel by the tenant's rule naming that source, by an administrator's decision or placement,
   or by a follow the tenant set up. In an organisation's own kista the same holds for Enterest
   as an upstream: one source among others.
-- **Weaker: a follow and a `*` take DuckDB's names**, and *(amended)* a name a lazy mirror or a
-  pull-through upstream of the channel lists but has not landed yet: the rule is written by the
-  first build to land, a followed source's as a publisher's. A follow is the tenant's consent to a
-  source, not to a name. A tenant that follows a distributor, or lists `*` on a `repository`
-  upstream, and uses `httpfs` from no other source, gets that source's `httpfs` in the channel
+- **Weaker: a follow and a `*` take DuckDB's names.** *(amended)* A follow also takes a name a lazy
+  mirror or a pull-through upstream of the channel lists but has not landed yet, as a publisher
+  does. A `*` takes no name another upstream of the channel lists when its fetch starts; a name
+  listed after that is settled by the channel's rule. The rule is written by the first build to
+  land, a followed source's as a publisher's. A follow is the tenant's consent to a source, not to
+  a name. A tenant that follows a distributor, or lists `*` on a `repository` upstream, and uses
+  `httpfs` from no other source, gets that source's `httpfs` in the channel
   (after the hold, for a follow). Today both skip it. A client receives it only by `INSTALL
   httpfs FROM <repo>`: autoload fetches core from DuckDB's repository or a passthrough channel
   and accepts DuckDB's key only (`e2e/http_test.go:308-342`). Not verified at the pin: whether a
@@ -357,10 +359,11 @@ removed.
 | 0020 | the recipes and the Marketplace form register a version without a list |
 | 0023 | a publication into a channel: the grant, then the channel's rule |
 | 0024 | the bootstrap's versions have no `core_extensions`, its entries no `allow_reserved` |
-| 0031 | "Reserved names stay" (line 119) goes: the source rule alone decides |
+| 0031 | "What changes in spec 0009": "Tenant shadows … stay as they are" goes with the shadows; "Reserved names … stay" goes: the source rule alone decides |
+| 0032 | "What does not change": a lazy mirror's allowlisted names are not provided in the tenant, and its first fetch reserves nothing server-wide: the first build to land writes the channel's rule |
 | 0033 | a distributor's publisher publishes any name; a follow's limits are another source's use and another follow's offer; the landing transaction's reservation check goes |
 | 0034 | reservations per type and "shadows are DuckDB's" are history |
-| 0036 | `distributorMay` is the name's grammar only; no metadata is blanked for a reserved name |
+| 0036 | `distributorMay` and `distributorMayNow` go: a distributor's publisher's name needs only an existing entry; the row's transaction checks the tenant active as for every caller but a server administrator; no metadata is blanked for a reserved name |
 | 0037 | "not reserved server-wide" goes from the distributor's rules; the distribution admin's read of `reserved-names` and the follow's skip of an upstream-listed name go |
 | 0039 | a discovered name passes the grammar and the aliases; `UpstreamProvides` as a reservation goes |
 | 0044 | the community sync's row goes; phase 6's pass (`metadata.community.url`) brings its own client under the same rule |

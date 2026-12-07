@@ -404,9 +404,8 @@ opaque and grant nothing.
   admit, and to a tenant administrator, for
   whom its grants are not theirs): what it publishes reaches no channel by itself. Channels take its builds by their rules: an `auto` rule naming it, or
   a follow (`channel follow <tenant>/<channel> publisher:enterest-ci`), which takes its names the
-  tenant does not use from another source, as any follow does, but for a name an upstream of the
-  tenant lists: a grant reaches such a name only by naming it, and a distributor's publisher holds
-  none, so a rule naming it takes it (spec 0037).
+  tenant does not use from another source, as any follow does, a name a lazy or pull-through
+  upstream of the channel lists but has not fetched yet included.
 - **Held for the tenant's minimum** (spec 0037). What it publishes is held for the larger of its own
   hold and the tenant's [minimum hold for distributors'
   publishers](access.md#the-minimum-hold-for-distributors-publishers), one day unless the tenant's

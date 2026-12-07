@@ -3,18 +3,25 @@ package upstream_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
 // Spec 0052: "*" on a pull-through upstream takes any name, DuckDB's too, that is not an alias,
-// that no other upstream of the channel lists, and that no other source holds in the channel.
+// that no other upstream of the channel lists, and that no other source holds in the channel. On a
+// core upstream in a signed channel its fetch is verified with DuckDB's core keys and released
+// under the channel's key.
 func TestPullThroughAnyName(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		u, err := en.up.Add(ctx, admin, "acme", en.pullSpec(store.UpstreamEntry{Name: "*"}))
@@ -38,6 +45,62 @@ func TestPullThroughAnyName(t *testing.T) {
 		}
 		if got := ptID(en.snapshot(t, "other").PullThroughFor("v2.0.0", "linux_amd64", "httpfs")); got != core.ID {
 			t.Errorf("httpfs through the core upstream's *: %q", got)
+		}
+		// one fetch through it from a test core server: verified with DuckDB's core keys, released
+		// under the channel's key, the arrival writing the rule upstream:<id>; a body the core keys do
+		// not verify is rejected
+		en.up.DuckDB = upstream.DuckDB{CoreURL: en.repo.srv.URL, CoreKeys: []*rsa.PublicKey{&en.key.PublicKey}}
+		file := signed(t, en.key, cpp("1.0", "v2.0.0"), 11, "httpfs_duckdb_cpp_init")
+		en.repo.put("v2.0.0", "linux_amd64", "httpfs", file)
+		stranger, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		en.repo.put("v2.0.0", "linux_amd64", "parquet", signed(t, stranger, cpp("1.0", "v2.0.0"), 12, "parquet_duckdb_cpp_init"))
+		var logs strings.Builder
+		en.up.Log = slog.New(slog.NewTextHandler(&logs, nil))
+		p := en.puller()
+		for _, n := range []string{"httpfs", "parquet"} {
+			p.Offer(release.Miss{TenantID: core.TenantID, UpstreamID: core.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: n})
+		}
+		p.Drain(ctx)
+		rs := en.releasesIn(t, "other", "httpfs")
+		if len(rs) != 1 || rs[0].Origin != store.OriginUpstream {
+			t.Fatalf("httpfs fetched through the core upstream's *: %+v", rs)
+		}
+		keys, err := en.ks.List(ctx, admin, "acme", "other")
+		if err != nil || len(keys) != 1 {
+			t.Fatalf("the channel's keys: %+v %v", keys, err)
+		}
+		sig, err := en.st.Signature(ctx, rs[0].ID, keys[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ef, err := extfile.Open(bytes.NewReader(file), int64(len(file)), 1<<30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := x509.ParsePKIXPublicKey(keys[0].PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := extfile.Verify(ef.Hash, sig, []*rsa.PublicKey{pub.(*rsa.PublicKey)}); !ok {
+			t.Fatal("httpfs is not signed with the channel's key")
+		}
+		ch, err := en.st.GetChannel(ctx, "acme", "other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules, err := en.st.ChannelSources(ctx, ch.ID)
+		if err != nil || rules["httpfs"].Source != store.UpstreamSource(core.ID) {
+			t.Fatalf("the rule the arrival wrote: %+v %v", rules["httpfs"], err)
+		}
+		if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "parquet")); g != 1 || len(en.releasesIn(t, "other", "parquet")) != 0 ||
+			!strings.Contains(logs.String(), "name=parquet outcome=rejected") {
+			t.Fatalf("a body the core keys do not verify: fetched %d times; %s", g, logs.String())
+		}
+		if _, ok := rules["parquet"]; ok {
+			t.Fatal("a rejected body wrote a rule")
 		}
 		snap := en.snapshot(t, "prod")
 		for name, want := range map[string]string{

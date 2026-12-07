@@ -31,7 +31,7 @@ func TestWideGrantPublishesAnyName(t *testing.T) {
 		"SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'httpfs' AND installed",
 	)
 	mustOK(t, res)
-	if res[3].Rows[0][0] != "true" {
+	if len(res[3].Rows) != 1 || res[3].Rows[0][0] != "true" {
 		t.Fatalf("httpfs not loaded: %v", res[3].Rows)
 	}
 	second := k.publisherKey(t, "other-ci", false)

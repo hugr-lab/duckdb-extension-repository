@@ -73,14 +73,13 @@ is held.
 - **What refuses.**
   - A release under a name whose rule names another source: for every caller, under the channel's
     lock, whatever its grants (`409`).
-  - A promotion or a placement by a caller who does not administer the channel, into a channel with
-    no rule for the name.
+  - A placement from the catalogue by a caller who does not administer the channel, into a channel
+    with no rule for the name. A promotion is an arrival: its build writes the rule when it lands.
   - Two upstreams of one channel listing one name.
   - An alias (`postgres`, `s3`) as a name.
 - **A name without a rule goes to the first arrival.** The first build to land under a name writes
-  its rule (`source.set` with `arrival: true`). That holds for DuckDB's core and community names,
-  and for a name a lazy mirror or a pull-through upstream of the channel lists but has not fetched
-  yet: listing a name does not hold it. It holds for every way a build arrives:
+  its rule (`source.set` with `arrival: true`), DuckDB's core and community names included. It holds
+  for every way a build arrives:
   - a publisher with `publish` on the tenant or the channel publishes it. The tenant's own
     administrators gave that grant and can give a narrow one; the publisher could already publish
     any other name the channel's clients install;
@@ -88,7 +87,11 @@ is held.
     holds have passed. A follow is the tenant's consent to a source, not to a name: a tenant that
     follows a distributor and uses `httpfs` from no other source gets that distributor's `httpfs`;
   - `*` on a pull-through upstream, or on a mirror of a kista channel, takes any name no other
-    upstream of the channel lists when it fetches; a name listed meanwhile is settled by the rule.
+    upstream of the channel lists when its fetch starts; a name listed after that is settled by the
+    channel's rule.
+- **Listing a name does not hold it.** A publisher or a follow takes a name a lazy mirror or a
+  pull-through upstream of the channel lists but has not fetched yet, as any name without a rule.
+  `*` never takes a name another upstream of the channel lists.
 - **A distributor cannot place.** Its publisher publishes into the tenant's catalogue only, under
   any name; a publication on a channel's route is refused, and so is a grant to it. Its build
   reaches a channel by the tenant's rule naming that source, by an administrator's decision or
@@ -97,11 +100,12 @@ is held.
   channel administrator writes a rule for any name and any source of the tenant before a build
   exists. An administrator who finds a name taken switches the rule back, which lets the other
   source in again.
-- **Autoload is not affected.** DuckDB autoloads core extensions from its own repository or a
-  passthrough channel, and accepts DuckDB's key only: pointed at a signed channel it fetches the
-  file and refuses the signature. A client gets a signed channel's `httpfs` only by
-  `INSTALL httpfs FROM <repo>`. A passthrough channel serves DuckDB's own bytes whatever the
-  tenant's signed channels hold.
+- **Autoload installs DuckDB's builds only.** DuckDB autoloads core extensions from its own
+  repository or a passthrough channel, and accepts DuckDB's key only: pointed at a signed channel it
+  fetches the file and refuses the signature. A client gets a signed channel's `httpfs` only by
+  `INSTALL httpfs FROM <repo>`. Not verified at kista's DuckDB pin: whether a later autoload loads
+  the copy such an install left in the extension directory. A passthrough channel serves DuckDB's
+  own bytes whatever the tenant's signed channels hold.
 - **Reads.** `publish` or `promote` on a tenant or a channel reads the provenance and the download
   statistics of every name in its scope, mirrored ones included, and attaches documents to their
   builds.

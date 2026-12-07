@@ -245,8 +245,8 @@ type metaTarget struct {
 // and resolves it: a tenant's own source needs a tenant-wide administrator; a distributor's
 // publisher's source (live or removed) a distribution admin or a server administrator to write, and
 // a catalogue reader (the tenant's administrators too) to read; a publisher, by a signed request,
-// its own source only (publisher:<its name> or publisher-id:<its id>), a distributor's publisher a
-// name it may publish. The entry must exist: a build of the name and type from the source. Every
+// its own source only (publisher:<its name> or publisher-id:<its id>), a distributor's publisher as
+// a tenant's own. The entry must exist: a build of the name and type from the source. Every
 // refusal is authz.ErrDenied or store.ErrNotFound, both the same 404.
 func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, label, name string, write bool) (metaTarget, error) {
 	if typ == "" {

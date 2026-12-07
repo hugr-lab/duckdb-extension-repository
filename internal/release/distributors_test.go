@@ -129,3 +129,41 @@ func TestDistributorFollowAndWithdraw(t *testing.T) {
 		}
 	})
 }
+
+// Spec 0033 phase B: a distributor's publication is checked again in its landing transaction. The
+// tenant suspended while the upload is in flight lands nothing (authz.ErrDenied, as for a missing
+// grant); resumed, the same publication lands.
+func TestDistributorLandingSuspended(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		p := newPlacing(t, en)
+		dist := store.Publisher{TenantID: p.ci.TenantID, Name: "enterest-ci", Distributor: "enterest"}
+		must(t, func() error {
+			return p.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &dist) })
+		})
+		state := func(s string) {
+			must(t, func() error { _, err := en.ten.SetTenantState(ctx, admin, "acme", s, 0); return err })
+		}
+		file := built(t, cpp("1.0"), "geo_duckdb_cpp_init")
+		hr := &hookReader{r: bytes.NewReader(file), once: func() { state(store.TenantSuspended) }}
+		if _, _, err := p.rel.AddToCatalogue(ctx, authzOf(dist), "acme", hr, publish("geo", "1.0", "linux_amd64")); !errors.Is(err, authz.ErrDenied) {
+			t.Fatalf("the tenant suspended during the upload: %v", err)
+		}
+		entries := func() int {
+			bs, err := p.st.SourceBuilds(ctx, dist.TenantID, "duckdb_extension", store.PublisherSource(dist.ID), "geo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(bs)
+		}
+		if n := entries(); n != 0 {
+			t.Fatalf("entries after the refusal: %d", n)
+		}
+		state(store.TenantActive)
+		if _, _, err := p.rel.AddToCatalogue(ctx, authzOf(dist), "acme", bytes.NewReader(file), publish("geo", "1.0", "linux_amd64")); err != nil {
+			t.Fatalf("resumed: %v", err)
+		}
+		if n := entries(); n != 1 {
+			t.Fatalf("entries once resumed: %d", n)
+		}
+	})
+}

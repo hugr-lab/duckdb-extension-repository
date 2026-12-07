@@ -199,8 +199,10 @@ so the operator declares it:
     among them. What holds a name in a channel is the channel's rule for it: a release from another
     source than the rule's is refused (`409`), whatever the caller's grants. A channel that must
     never take a name from a publisher gets a rule for it beforehand.
-  - A follow and `*` take any name of their source the channel has no rule for, a name a lazy or
-    pull-through upstream lists but has not fetched yet among them; an alias is never taken. An
+  - A follow takes any name of its source the channel has no rule for. That includes a name a lazy
+    or pull-through upstream of the channel lists but has not fetched yet, which a publisher with
+    `publish` takes too. `*` takes any name no other upstream of the channel lists when its fetch
+    starts; a name listed after that is settled by the channel's rule. An alias is never taken. An
     entry `httpfs` on a `repository` upstream is an entry like any other, and `*` is accepted on a
     pull-through `duckdb-core` upstream.
   - A passthrough channel serves every name its upstreams brought, whatever the tenant's signed

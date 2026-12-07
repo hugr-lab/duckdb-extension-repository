@@ -118,11 +118,12 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 			return store.Build{}, false, err
 		}
 	}
-	if dist != "" {
-		// a distributor's publisher needs no grant, for any name: what it publishes reaches no channel
-		// by itself (spec 0033 phase B, spec 0052)
-	} else if err := s.Authz.Allow(ctx, a, verb, res); err != nil {
-		return store.Build{}, false, err
+	// a distributor's publisher needs no grant, for any name: what it publishes reaches no channel by
+	// itself (spec 0033 phase B, spec 0052)
+	if dist == "" {
+		if err := s.Authz.Allow(ctx, a, verb, res); err != nil {
+			return store.Build{}, false, err
+		}
 	}
 	if typ != pkgtype.DuckDBExtension { // the intake reads DuckDB extensions (spec 0008); another type's is its spec's
 		return store.Build{}, false, fmt.Errorf("%w: this server takes DuckDB extensions only, not %s", ErrPackageType, typ)
