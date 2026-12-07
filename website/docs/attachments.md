@@ -543,10 +543,9 @@ kista admin -config kista.yaml feed add bigcorp enterest \
 | Via | `-via` / `via` | the relaying tenant's feed URL ([A feed through a relay](#a-feed-through-a-relay)); set at creation only |
 
 **Offer.** By default (`offer: upstreams`) the subscriber sends the bodies of its catalogue builds
-that **came from outside**: an upstream's, or a distributor's publisher's (a removed one's too), not
-withdrawn, released or not, so a version that still waits for a decision gets its documents. It never
-sends a body that a build of the tenant's own has (the tenant's, or a publisher's that is not a
-distributor's). With `-channels a,b` (`offer: channels`) it sends the bodies released in those
+that **came from outside**, an upstream's, not withdrawn, released or not, so a version that still
+waits for a decision gets its documents. It never sends a body that a build of the tenant's own has
+(the tenant's, or a publisher's). With `-channels a,b` (`offer: channels`) it sends the bodies released in those
 channels. The source learns every body hash offered: the default tells it the hashes of every build
 the tenant received from outside, undecided ones and other upstreams' included, and never its own
 builds.

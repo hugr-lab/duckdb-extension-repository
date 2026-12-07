@@ -83,18 +83,6 @@ variable "server_admins" {
   description = "auth.server_admins as YAML."
 }
 
-variable "server_license_admins" {
-  type        = string
-  default     = "[]"
-  description = "auth.server_license_admins as YAML: the licence managers' principals (spec 0029); empty, none."
-}
-
-variable "server_distribution_admins" {
-  type        = string
-  default     = "[]"
-  description = "auth.server_distribution_admins as YAML: the distribution admins' principals (spec 0030), who create and manage distributors' publishers in tenants (never a tenant's own publishers, nor grants: spec 0037); empty, none."
-}
-
 variable "replicas" {
   type    = number
   default = 2

@@ -427,8 +427,8 @@ feeds and OTLP sinks. The whole block is file-only. See [Upstreams](upstreams.md
 The deployment's own `public_url` host is always refused.
 
 **The host list** (spec 0044) narrows what kista fetches on a tenant's behalf: upstreams (add, runs,
-lazy and pull-through fetches, a bundle export's `.well-known` reads, the licence relay, usage
-forwarding), tenants' issuers (discovery and JWKS) and feeds. It is checked on the URL's host name
+lazy and pull-through fetches, a bundle export's `.well-known` reads, the licence relay), tenants'
+issuers (discovery and JWKS) and feeds. It is checked on the URL's host name
 before any DNS resolution, connection or proxy request; a listed host then meets the address rules
 above on every address, as without the list. Server issuers, credential token endpoints and OTLP sinks
 are not narrowed: their URLs are already in this file.
@@ -481,8 +481,6 @@ role. See [Access](access.md).
 | `auth.server_audiences` | list | `[serve.public_url]` | Audiences a server token must carry. Required (or `public_url`) with server issuers. Values under `public_url/` are refused: those are tenants' audiences. |
 | `auth.server_egress_allow` | list | none | Like `egress.allow` (`cidr`, `ports`), reached only by the server issuers' fetcher. |
 | `auth.server_admins` | list | none | Principals of server issuers who are server administrators. |
-| `auth.server_license_admins` | list | none | Principals of server issuers who are licence managers: they read every tenant's licences and write those of distributors' publishers' entries, and nothing else (specs 0029, 0035). |
-| `auth.server_distribution_admins` | list | none | Principals of server issuers who are distribution admins: on every tenant they create and manage distributors' publishers and their catalogue entries (never the tenant's own publishers, nor grants: spec 0037), and read the tenant's state and expected holder; nothing else (spec 0030). Not also a licence manager. |
 | `auth.admin_token_max_age` | duration | `1h` | How recently a management token must have been issued; at least `1m`, at most [`limits.ceilings.admin_token_max_age`](#limitsceilings) (`24h` by default), and below `limits.ceilings.issuer_token_lifetime`. Above `24h`, every start warns. |
 
 Each server issuer:
@@ -501,9 +499,7 @@ A server administrator is written `kind:issuer|value`, where `kind` is `subject`
 or `client`, and `issuer` is a server issuer's name: `role:ops|kista-admin`. `issuer:<name>` is
 refused, since every account of the issuer would be an administrator, and so is `publisher:`. A
 `role:`, `group:` or `client:` principal needs its issuer's `roles_claim`, `groups_claim` or
-`client_claim`; without it the principal could never match and is refused. A licence manager and a
-distribution admin are written and checked the same way: `role:ops|kista-licenses`; a token whose
-principals make it both is refused.
+`client_claim`; without it the principal could never match and is refused.
 
 ## publish
 
@@ -578,7 +574,7 @@ Each sink:
 | `kind` | `otlp`, `jsonl` | required | |
 | `tenants` | list | none | Tenant names, or `"*"`. |
 | `server` | boolean | `false` | The server's own events too. |
-| `unmasked` | boolean | `false` | Send server administrators', licence managers', distribution admins' and the CLI's identities on tenants' events as they are (by default they show as `server`, `license-manager` or `distribution-admin`). |
+| `unmasked` | boolean | `false` | Send server administrators' and the CLI's identities on tenants' events as they are (by default they show as `server`). |
 | `url` | URL | | `otlp`: an OTLP/HTTP logs endpoint, https. |
 | `allow` | list | none | `otlp`: private addresses of the endpoint (`cidr`, `ports`). |
 | `headers_file` | absolute path | none | `otlp`: `Name: value` lines. A secret file ([Files kista reads](security.md#files-kista-reads)). |
@@ -591,10 +587,8 @@ Each sink:
 
 | Setting | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `statistics.retention` | duration | `26280h` (3 years) | How long download counts and installers, and usage counts, users and received aggregates, are kept; at least `720h` (the API answers the last 30 days' downloads), at most [`limits.ceilings.statistics_retention`](#limitsceilings) (`87600h`, 10 years, by default). |
-| `statistics.usage_accept` | bool | `true` | `false` answers licensed extensions' usage reports and downstream kistas' daily usage, and keeps nothing ([Licensing](licensing.md#usage-reports)). |
-| `statistics.distributor_min_tenants` | integer | `3` | In a [distributor's statistics](observability.md#a-distributors-statistics), how many non-public tenants a row needs before their downloads (and, on their own, their installer-days) are answered; at least 2 (`0` means 3). Applied when a week's snapshot is computed: a change affects the weeks computed after it. |
-| `statistics.public_tenants` | list | none | Tenant names whose downloads always count in a distributor's statistics, outside the minimum (a tenant serving free extensions to anyone). Matched against tenants when a week's snapshot is computed; a name matching no tenant exempts nothing and is logged at start. |
+| `statistics.retention` | duration | `26280h` (3 years) | How long download counts and installers, and usage counts and users, are kept; at least `720h` (the API answers the last 30 days' downloads), at most [`limits.ceilings.statistics_retention`](#limitsceilings) (`87600h`, 10 years, by default). |
+| `statistics.usage_accept` | bool | `true` | `false` answers licensed extensions' usage reports, and keeps nothing ([Licensing](licensing.md#usage-reports)). |
 
 File-only. See [Observability](observability.md).
 
@@ -716,15 +710,15 @@ limits:
   bytes: unlimited     # its own catalogue bytes: a size (50GiB), 0 (none) or unlimited
   channels: unlimited  # a number up to its ceiling (1000 by default), 0 (none) or unlimited (the ceiling)
   upstreams: unlimited # up to its ceiling (100)
-  publishers: unlimited # its own publishers, up to its ceiling (200)
+  publishers: unlimited # up to its ceiling (200)
 ```
 
 | Setting | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `limits.bytes` | size, `0` or `unlimited` | `unlimited` | The tenant's own catalogue bytes: each distinct body of its kept builds, and its entries' icons; distributors' sources are never counted. |
+| `limits.bytes` | size, `0` or `unlimited` | `unlimited` | The tenant's own catalogue bytes: each distinct body of its kept builds, and its entries' icons. |
 | `limits.channels` | number, `0` or `unlimited` | `unlimited` (the ceiling) | Its channels. |
 | `limits.upstreams` | number, `0` or `unlimited` | `unlimited` (the ceiling) | Its upstreams. |
-| `limits.publishers` | number, `0` or `unlimited` | `unlimited` (the ceiling) | Its own publishers; distributors' publishers are counted apart (`limits.ceilings.distributor_publishers`). |
+| `limits.publishers` | number, `0` or `unlimited` | `unlimited` (the ceiling) | Its publishers. |
 
 :::warning `0` means none here
 Unlike kista's other settings, where `0` means "the default", a limit of `0` allows **no** growth
@@ -749,8 +743,7 @@ limits:
   ceilings:
     channels: 1000             # per tenant
     upstreams: 100
-    publishers: 200            # its own
-    distributor_publishers: 10 # distributors' publishers, counted apart
+    publishers: 200
     publisher_keys: 10         # per publisher, expired ones included
     signing_keys: 16           # non-retired keys per set: a channel's keys; a tenant's attestation keys; a tenant's client keys
     issuers: 16

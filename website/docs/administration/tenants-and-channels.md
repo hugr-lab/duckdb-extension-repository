@@ -60,10 +60,6 @@ ka tenant list
 
 `tenant create` prints the new tenant's id. Only server administrators create tenants.
 
-`-holder-id <id>` sets the holder the tenant's licences must name (their `sub`); `ka tenant holder
-<name> <id>|-clear` sets or clears it later. Only server administrators change it; the tenant's
-administrators see it. See [An expected holder](../licensing.md#an-expected-holder).
-
 ### Storage domains
 
 A tenant's extension bodies live in one **storage domain**, a named store configured under
@@ -91,7 +87,7 @@ make it grow by (spec 0038): four limits, each a number, `0` (none at all) or `u
 | `bytes` | the tenant's own catalogue bytes (below) | none |
 | `channels` | its channels | 1000 |
 | `upstreams` | its upstreams | 100 |
-| `publishers` | its own publishers (not distributors') | 200 |
+| `publishers` | its publishers | 200 |
 
 ```bash
 ka tenant limits acme                                   # what is set, in force and used
@@ -108,10 +104,8 @@ given at creation are one in the server's events, beside `tenant.create`.
 
 - **What bytes count.** Each distinct body of the tenant's builds that the collector keeps (placed in
   a channel, landed in the catalogue, or withdrawn) once, whatever source holds it, mirrors
-  included; and the icons of its entries that still have such a build. Builds of distributors'
-  publishers, live or removed, are never counted nor refused: a customer at its limit still gets
-  what it bought. A purged release's build no longer counts at once, before the collector removes
-  it.
+  included; and the icons of its entries that still have such a build. A purged release's build no
+  longer counts at once, before the collector removes it.
 - **Who is checked.** Everyone who makes the tenant grow: its administrators, its publishers, a
   server administrator's call, its upstreams' runs and lazy fetches. Only a bundle import and the
   bootstrap are counted but never refused. A server administrator who needs more raises the limit.
@@ -143,9 +137,7 @@ the first step of deleting a tenant.
 ### Deleting a tenant
 
 Deleting a tenant removes its channels, keys, releases, grants, issuers, publishers, upstreams,
-documents, feeds and download statistics, and cannot be undone. A distributor's weekly snapshots
-(spec 0036) are sums over tenants and are kept: the deleted tenant's share stays in the weeks
-already computed, for up to 106 weeks. It takes two steps:
+documents, feeds and download statistics, and cannot be undone. It takes two steps:
 
 1. **Suspend** the tenant (above). This can be undone.
 2. **Delete** it, once it has been suspended for at least `tenants.min_suspended` (default `168h`,

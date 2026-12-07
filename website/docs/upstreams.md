@@ -175,7 +175,6 @@ wanted later are added here, as above: the bootstrap is not a reconciler.
 | `GET /{name}/cells[?outcome=…]` | `upstream cells <tenant> <name> [-outcome <outcome>]` |
 | `POST /{name}/credential {"credential": name or ""}` (`If-Match`) | `upstream credential <tenant> <name> <credential>\|-` |
 | `POST /{name}/fetch {"fetch": "eager" or "lazy"}` (`If-Match`) | `upstream fetch <tenant> <name> eager\|lazy` ([Lazy mirrors](#lazy-mirrors)) |
-| `POST /{name}/usage {"usage": "forward" or "off"}` (`If-Match`); `GET /{name}/usage` | `upstream usage <tenant> <name> [forward\|off]` ([forwarding usage](licensing.md#forwarding-usage-upstream)) |
 | `POST /{name}/revocations {"revocations": true or false}` (`If-Match`); `GET /{name}/revocations` | `upstream revocations <tenant> <name> [on\|off]` ([Revocations from a kista](#revocations-from-a-kista)) |
 | `DELETE /{name}/revocations/{build}` (`If-Match`) | `upstream revocation lift <tenant> <name> <build>` |
 
@@ -329,8 +328,8 @@ A channel serves each extension name from one **source** (spec 0031):
 | `publisher:<name>` | published by a request signed with that publisher's key |
 | `tenant` | an administrator's `release add`, or a publication by a tenant principal |
 
-A promotion keeps the source of the release it promotes: a build a distributor published into
-`incoming` and an administrator promoted to `prod` is the distributor's publisher's in `prod` too.
+A promotion keeps the source of the release it promotes: a build a publisher published into
+`incoming` and an administrator promoted to `prod` is the publisher's in `prod` too.
 
 - **The first release of a name sets its source** in the channel (an `source.set` event with
   `arrival: true`).
@@ -408,21 +407,18 @@ an administrator gives it.
   new build of the source, or hourly): a name the tenant uses from another source (another source
   has builds of it, or a channel serves it from another source); one
   two of the channel's follows offer; and, for a publisher, a name it may not publish in the channel
-  (a follow follows a source, not every grant anyone gives it; a distributor's publisher holds no
-  grants: the names it publishes into the catalogue are what a follow takes). A rule naming
+  (a follow follows a source, not every grant anyone gives it). A rule naming
   one takes it. A name
   whose rule is cleared is taken again at the follow's next look: a rule naming another source
   keeps it out. `channel unfollow` (`DELETE`) places nothing more; what it placed stays, its rules
   completing the versions they hold. Removing the source removes its follows.
 - **Reading the catalogue**: `kista admin catalogue list <tenant>` and `catalogue show <tenant>
   <source> <name>`, or `GET /api/v1/tenants/{t}/catalogue` and `…/catalogue/{source}/extensions/{ext}`
-  (tenant administrators; a distribution admin reads its distributors' publishers' entries only,
-  without rules or channels).
+  (tenant administrators).
 - **Publishing into the catalogue only**: `POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/builds`
   (see [Publishing](publishing.md#publishing-into-the-catalogue)), or `kista admin catalogue add`.
 - **Purging an entry**: `kista admin catalogue purge <tenant> <build-id>` or `DELETE
-  /api/v1/tenants/{t}/catalogue/builds/{id}` (tenant administrators; a distribution admin for a
-  distributor's publisher's build) deletes a build that was never released (`409` otherwise); since
+  /api/v1/tenants/{t}/catalogue/builds/{id}` (tenant administrators) deletes a build that was never released (`409` otherwise); since
   no one could have installed it, its slot is free again, and a mirror's cell that landed it fetches
   it again. A [withdrawn](#withdrawals) build is never purged (`409`, `…/withdrawn`).
 
@@ -439,9 +435,7 @@ at a build, or to revoke a stolen key, before an automatic placement serves it.
   A tenant's administrators set it: `kista admin upstream hold <tenant> <name> <duration>` and
   `kista admin publisher hold <tenant> <name> <duration>` (`24h`, `2d`; `0` for none), or `PUT
   …/upstreams/{name}/hold` and `PUT …/publishers/{name}/hold` with `{"hold": "24h"}`. At most 90
-  days. A [distributor's publisher](publishing.md#distributors-publishers)'s hold is a distribution
-  admin's or a server administrator's only (`404` to a tenant administrator): a tenant that wants
-  more waits with a channel hold. An upstream removed and added again (its successor) starts with no hold: set it again.
+  days. An upstream removed and added again (its successor) starts with no hold: set it again.
 - **A channel's hold**, set by its administrators (`kista admin channel hold <tenant>/<channel>
   <duration>`, `GET|PUT …/channels/{c}/hold`): an automatic placement into the channel (a rule's,
   a follow's, a mirror's run into its own channel) waits until an entry's arrival plus the channel's
@@ -466,8 +460,7 @@ at a build, or to revoke a stolen key, before an automatic placement serves it.
   places a held version: a channel administrator's choice to take it sooner, recorded in its
   `release.place` event (`early`). Anyone else is refused.
 - **Revoking a key** with `kista admin publisher key remove … -purge-held` (`DELETE
-  …/publishers/{name}/keys/{id}?purge_held=true`, a tenant administrator's; a distribution admin's
-  for a distributor's publisher) purges the entries
+  …/publishers/{name}/keys/{id}?purge_held=true`, a tenant administrator's) purges the entries
   published with it that are still held and placed nowhere, each with a `catalogue.purge` event;
   removing the publisher purges all of its held entries. A held entry a channel administrator placed
   early is kept, **revoked**: it stays where it is placed, but no rule, follow or promotion takes it
@@ -485,15 +478,13 @@ at a build, or to revoke a stolen key, before an automatic placement serves it.
 
 ### Withdrawals
 
-A distributor withdraws a version it published into a tenant's catalogue (spec 0033): a distribution
-admin or a server administrator, with a reason, for a
-[distributor's publisher](publishing.md#distributors-publishers), removed or not. A suspended
-tenant is reached too (spec 0037): a distribution admin reads its distributors' entries and
-withdraws there, so a tenant resumed later serves nothing withdrawn meanwhile.
+A server administrator withdraws a version a publisher published into a tenant's catalogue (spec
+0033), with a reason. A suspended tenant is reached too, so a tenant resumed later serves nothing
+withdrawn meanwhile.
 
 ```bash
 kista admin -config /etc/kista/kista.yaml \
-  catalogue withdraw acme publisher:enterest-ci geo_tools 1.4.0 -reason "CVE-2026-0001"
+  catalogue withdraw acme publisher:geo-ci geo_tools 1.4.0 -reason "CVE-2026-0001"
 ```
 
 ```text
@@ -523,28 +514,26 @@ POST /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdr
   the catalogue, which the pass takes only when it is newer than what the channel had, a withdrawn
   version included.
 - **The tenant is told**: a `catalogue.withdrawn` event (the source, name, version, reason, the
-  builds and how many channels it bumped). The answer to the distributor names the tenant, the
-  version and the builds withdrawn, never the tenant's channels; withdrawing again answers
-  `"already": true`.
-- **Per source.** A withdrawal is the distributor's source's: the same body from another of the
-  tenant's sources (its own publisher, an administrator's add) is the tenant's to serve, or to
-  [block](publishing.md#blocking-a-body) for every source. A tenant's own sources need no
-  withdrawal: blocks and yanks do it. A tenant administrator is refused (`404`).
-- **Naming the source**: `publisher:<name>`; when two of the tenant's distributors' publishers,
-  live or removed, had that name, it is ambiguous (`409`) and `publisher-id:<id>` names one (the
-  distribution admins' catalogue lists such entries by `publisher-id:<id>`, with `publisher_id`).
+  builds and how many channels it bumped). The answer names the tenant, the version and the builds
+  withdrawn; withdrawing again answers `"already": true`.
+- **Per source.** A withdrawal is the publisher's source's: the same body from another of the
+  tenant's sources (another publisher, an administrator's add) is the tenant's to serve, or to
+  [block](publishing.md#blocking-a-body) for every source. A tenant administrator is refused (`404`):
+  blocks and yanks are theirs.
+- **Naming the source**: `publisher:<name>`, a live publisher of the tenant (spec 0053: the
+  general take-back comes later).
 - **Reading**: the catalogue lists each entry's `withdrawn` versions, and a build's `state` is
   `withdrawn` with `withdrawn_at` and `withdrawn_reason` (`catalogue list`'s `WITHDRAWN`, `catalogue
   show`'s `WITHDRAWN`); `release list` shows such a release's state with `(withdrawn)`. A withdrawn
   build, released or not, counts in its source's `catalogue.max_entries` and `catalogue.max_bytes`:
   its body is kept with it, and it is never purged, so a source full of withdrawn builds stays full
-  (`429`, which says so); the distributor publishes through a new publisher then.
+  (`429`, which says so); the publisher's builds go through a new publisher then.
 
 ## Revocations from a kista
 
 A kista answers, under each signed channel's prefix, `GET <prefix>/-/revocations`: the channel's
 revoked releases of every source, one row per (name, version, platform, body hash) at its strongest
-state, `withdrawn` (with the distributor's reason), then `blocked`, then `yanked`
+state, `withdrawn` (with the withdrawal's reason), then `blocked`, then `yanked`
 ([DuckDB's routes](duckdb.md#url-layout)). A `repository` mirror whose source answers it is a
 **kista remote**: the upstream's record shows `remote_kista` (checked when the upstream is added, and
 at every run).
@@ -729,8 +718,8 @@ every page, with the upstream's credential, and keeps a name when:
 
 - it is one a pull-through `*` would take: the name grammar, no alias;
 - no upstream of the channel lists it, and it is not one of the upstream's own entries;
-- no source of the tenant other than an upstream (its own publications, a publisher's or a
-  distributor's) holds a release of it in any channel.
+- no source of the tenant other than an upstream (its own publications, a publisher's) holds a
+  release of it in any channel.
 
 The names kept fit a room: at most 1,000 by default (`limits.ceilings.discovered_names`), and no more than the [matrix limits](#what-is-fetched)
 hold beside the explicit entries and the tenant's other upstreams. The names already kept stay, new
@@ -1159,9 +1148,9 @@ each licence:
   upstream must ([Licensing](licensing.md#licences-in-a-tenant)); the licence goes into each one's
   own entry. None: refused, `not_supplied` or `no_target`.
 - **The checks**: the licence is in force (`not_in_force`), of the name it is carried for
-  (`ext_mismatch`), of the holder the plan named and of the holder this tenant expects, when either
-  is set (`holder_mismatch`; [An expected holder](licensing.md#an-expected-holder)), and signed with a key live
-  for the target's entry, as the bundle brought its builds (`kid_untrusted`) ([The keys a licence verifies against](licensing.md#the-keys-a-licence-verifies-against)).
+  (`ext_mismatch`), of the holder the plan named, when it is set (`holder_mismatch`), and signed with
+  a key live for the target's entry, as the bundle brought its builds (`kid_untrusted`)
+  ([The keys a licence verifies against](licensing.md#the-keys-a-licence-verifies-against)).
   Each target is checked on its own: one may take the licence while another refuses it.
   Licensing off at the site refuses each (`off`).
 - **Replacing**: the relay's rules ([Licensing](licensing.md#licences-in-a-tenant)), except that a
@@ -1251,9 +1240,7 @@ principal it grants `install` (see [Access](access.md)). kista obtains it withou
 the platform has an identity.
 
 The credential also reads the upstream's licences for this kista, at `<prefix>/-/licenses`, when
-licensing is on, and sends it this tenant's daily usage of the versions it supplied, at
-`<prefix>/-/usage`, unless the upstream's `usage` is `off`
-([Licensing](licensing.md#forwarding-usage-upstream)).
+licensing is on ([Licensing](licensing.md)).
 
 A credential comes from one of two places, and an upstream's `credential` says which by its form:
 
@@ -1465,10 +1452,10 @@ the failure, with `retry_after_seconds`: the corrected credential is tried when 
 | `no-token` | any other answer, a token over the size (`status`, `error`); without `checked_at`: the tenant's names are over the budget and nothing was asked | the endpoint's answer, or wait `retry_after_seconds` |
 | `key` | the client key is `retired`, `missing` from its source, or `changed` there (`key_state`) | a server administrator restores the key or registers another |
 
-**In use**, the same outcomes are what a run, a lazy mirror's cell, the licence relay's result and
-usage forwarding's result say:
+**In use**, the same outcomes are what a run, a lazy mirror's cell and the licence relay's result
+say:
 
-| Outcome | A run | A lazy cell, the licence relay, usage |
+| Outcome | A run | A lazy cell, the licence relay |
 | --- | --- | --- |
 | no credential of the name, or a prefix it does not cover | cells fail with `upstream.auth: the credential is not configured for this upstream` | the same |
 | `client`, `clock`, `denied` | the run fails with the class `credential`; its reason is `upstream.auth: the client is refused (<outcome>)` | `upstream.auth: the client is refused (<outcome>)` |
@@ -1476,18 +1463,18 @@ usage forwarding's result say:
 | `egress-host` | cells fail with `egress-host: <host>` | `egress-host: <host>` |
 
 A refused client of a tenant's credential is the tenant administrator's matter, not the operator's
-configuration: the server logs it as a warning that names the tenant, once a run and once a usage
-pass, where a configured credential's is an error. A failed read of the database behind a credential
+configuration: the server logs it as a warning that names the tenant, once a run, where a configured
+credential's is an error. A failed read of the database behind a credential
 is none of these: the cell, or the relay's result, says `credential: the credential could not be
 read` and the cause is in the server's log.
 
 **What the operator sees.** With a tenant credential the tenant's administrator decides which source
-the tenant talks to, and two things follow a credential's presence: the licence relay and usage
-forwarding. Server administrators therefore read every tenant's credentials at
+the tenant talks to, and the licence relay follows a credential's presence. Server administrators
+therefore read every tenant's credentials at
 `GET /api/v1/tenant-credentials` (in pages, `?tenant=` for one tenant) and in the second table of
 `kista admin upstream credentials`: the tenant, the prefix, the token endpoint's host, and each
-upstream that names the credential with whether it forwards usage and relays licences (an upstream
-that is paused does neither). A credential no upstream names is listed too: a check still makes its
+upstream that names the credential with whether it relays licences (an upstream that is paused does
+not). A credential no upstream names is listed too: a check still makes its
 token requests. A tenant in deletion is left out. A bootstrap upstream names the server's
 credentials only.
 
@@ -1552,7 +1539,7 @@ A host off the list:
 - **a pull-through** miss is answered as any miss, and nothing is recorded;
 - **a bundle export's** read of a source's `.well-known` fails that source, naming the host.
 
-The licence relay and usage forwarding check the host too, before asking for a token (see
+The licence relay checks the host too, before asking for a token (see
 [Licensing](licensing.md)).
 
 Upstream changes, runs, releases and rejected cells are recorded as events (`upstream.add`,

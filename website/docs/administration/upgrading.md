@@ -24,7 +24,7 @@ itself, and what a later release may change, is in [Compatibility](../compatibil
   replicas starting together never apply one twice.
 - Applied migrations are recorded in the table `schema_migrations` (`version`, `name`,
   `min_reader`, `applied_at`).
-- A binary's **schema level** is the number of migrations it carries. The next release carries 61; v0.1.0 to v0.1.3 carry 28.
+- A binary's **schema level** is the number of migrations it carries. The next release carries 62; v0.1.0 to v0.1.3 carry 28.
 
 ### Who migrates: `store.migrate`
 
@@ -113,6 +113,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0057_client_keys` | 57 | an older replica that starts a tenant's deletion would not list the tenant's client keys in the deletion record, the keys its operator is told to retire in their key source |
 | `0058_tenant_credentials` | 58 | an older replica retires a client key without reading the tenant's credentials: a credential would be left naming a key that signs nothing |
 | `0061_remove_reserved_names` | 61 | reserved names and tenant shadows are dropped: an older replica reads `reserved_version` with every channel row and `shadows` for every passthrough snapshot, and writes `allow_reserved` with every entry |
+| `0062_remove_distributor_layer` | 62 | the distributor layer, the expected holder, the licence-key mark and usage forwarding are dropped: an older replica reads the dropped columns with every tenant and publisher, and writes the dropped tables |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -121,13 +122,7 @@ it relayed: they are served until their grace ends, or until an administrator re
 (`kista admin license remove`). During one to the release with 0025, older replicas answer usage
 reports `404`, a day the statistics pass counts on an older replica gets no usage users, and a
 tenant deleted by an older replica's reaper leaves its usage rows until `statistics.retention`.
-Usage forwarding starts with the release that has 0026: the first replica on it forwards to every
-credentialed upstream, all of which start at `forward`. An upstream receives only usage it
-supplied, and only if it takes usage (an upstream that answers `404` gets nothing). To keep an
-upstream from receiving it, run `kista admin migrate` and then
-`kista admin upstream usage <tenant> <name> off` before the new `kista serve` starts.
-`/stats/usage` grouped by `status` now answers users received from downstream kistas in their own
-row (`status: received`) beside this kista's; a client that sums `users` sees the same totals.
+Usage forwarding, which 0026 added, is removed again by 0062 (spec 0053).
 
 ## Upgrading one server
 
@@ -183,7 +178,61 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 61)
+## Upgrading to the next release (schema 62)
+
+### The distributor layer, licence managers, the expected holder and usage forwarding are removed (spec 0053, phase 2)
+
+- **Migration `0062_remove_distributor_layer`** drops the tables `removed_distributor_publishers`,
+  `distributor_weeks`, `distributor_weeks_done`, `usage_received` and `usage_forwards`, and the
+  columns `tenants.holder_id`, `tenants.distributor_hold_seconds`, `publishers.distributor` and
+  `publishers.license_keys`. It **raises `min_reader` to 62**: stop every older replica first. An
+  older replica reads the dropped columns with every tenant and publisher, and writes the dropped
+  tables: it would fail on each.
+- **What changes.**
+  - A distributor's publisher is an ordinary publisher: it publishes into the catalogue with
+    `publish` on the name, as any publisher does, and its keys, hold and builds are the tenant
+    administrators'. A tenant's minimum hold for distributors' publishers is gone: a publisher's
+    own [hold](../upstreams.md#holds) and a channel's hold remain.
+  - Every publisher's publication records its build's licence keys (the publisher holding
+    `publish` on the name), and a malformed key block refuses every publication (`400`,
+    `license_keys`). A publisher's keys count for its own entry only.
+  - The licence routes are the tenant administrators' and the server administrators'; no entry is
+    read-only to a tenant administrator. No licence is refused for its holder (a bundle plan's
+    `-license-holder` stays). A licence older (by `iat`) than the one its entry holds from the same
+    issuer for the same holder is refused; licences in other entries are not compared.
+  - No licence warnings: write answers carry no `warnings`, and `kista admin` prints no
+    `kista admin: warning:` lines.
+  - No usage is forwarded upstream or received from downstream: `/stats/usage` answers no
+    `received` status. SDK usage reports are counted as before.
+  - The catalogue's reads and purge are the tenant administrators'; a version is
+    [withdrawn](../upstreams.md#withdrawals) by a server administrator only, naming a live
+    publisher (`publisher:<name>`). `GET /api/v1/tenants/{t}` is the tenant administrators' and the
+    server administrators'.
+- **Before the upgrade, remove from what you run:**
+  - the configuration's `auth.server_license_admins`, `auth.server_distribution_admins`,
+    `statistics.distributor_min_tenants`, `statistics.public_tenants` and
+    `limits.ceilings.distributor_publishers`: refused as unknown keys, and kista does not start;
+    the cloud recipes' `server_license_admins` and `server_distribution_admins` (Azure:
+    `serverLicenseAdmins`, `serverDistributionAdmins`) are gone too;
+  - `holder_id` in `POST /api/v1/tenants`, and `distributor` in `POST …/publishers`: refused as
+    unknown members (`400`);
+  - `-holder-id` on `kista admin tenant create`, and `-distributor` on `kista admin publisher add`:
+    unknown flags.
+- **Gone** (`404`, or an unknown command): `PUT`, `DELETE /api/v1/tenants/{t}/holder`;
+  `GET`, `PUT …/tenants/{t}/distributor-hold`; `PUT …/publishers/{name}/distributor`; `POST`,
+  `DELETE …/publishers/{name}/license-keys`; `GET`, `POST …/upstreams/{name}/usage`;
+  `GET /api/v1/distributor-stats/downloads`; `POST <prefix>/-/usage`; `kista admin tenant holder`,
+  `tenant distributor-hold`, `publisher distributor`, `publisher license-keys` and
+  `upstream usage`. Answers lose `license_manager` and `distribution_admin` (`GET /api/v1/whoami`),
+  `holder_id` (a tenant), `license_keys`, `distributor` and `effective_hold` (a publisher),
+  `publisher_id` and `distributor` (a catalogue entry), `distributor` (a publication, an entry's
+  metadata, a licence, a licence key's sources, a publisher's `whoami`), `usage` (an upstream) and
+  `forwards_usage` (the credentials' lists). The problem types `distributors-entry`,
+  `publisher-taken` and `not-computed` go. The events `tenant.holder`, `tenant.read`,
+  `publisher.change`, `license.public_warning`, `usage.forward` and `usage.receive` are no longer
+  written, `tenant.create` carries no `holder_id`, `publisher.add` no `distributor`, and
+  `authz.refused` no `name`, `source`, `entry` or `operation`; those already recorded stay until
+  retention removes them.
 
 ### Reserved names and tenant shadows are removed (spec 0052)
 
@@ -518,8 +567,8 @@ so the operator declares it:
   by anyone.
 - **The minimum hold for distributors' publishers** is one day in every tenant from the upgrade on:
   a distributor's builds reach the tenant's channels a day after publication unless its
-  administrators lower it (`kista admin tenant distributor-hold <tenant> 0`,
-  [the minimum hold](../access.md#the-minimum-hold-for-distributors-publishers)). Entries held
+  administrators lower it (`kista admin tenant distributor-hold <tenant> 0`; spec 0053 removes the
+  minimum again). Entries held
   already keep their hold; lowering the minimum releases none of them.
 
 ### A distributor's download statistics (spec 0036, phase 2)
@@ -532,7 +581,7 @@ so the operator declares it:
   replica first.
 - **What changes.** A download counts under its release's source, and `install` events carry
   `source`; `GET …/stats/downloads` groups by `source`; `GET /api/v1/distributor-stats/downloads`
-  answers a [distributor's statistics](../observability.md#a-distributors-statistics) to distribution
+  answers a distributor's statistics (removed again by spec 0053) to distribution
   admins and server administrators, from the weekly snapshots the daily pass computes (its first
   pass computes the complete weeks the retention holds, at most 106). New settings:
   `statistics.distributor_min_tenants` (default 3, at least 2) and `statistics.public_tenants` (none
@@ -647,7 +696,7 @@ As 0042 recorded it:
   withdrawn versions (`withdrawn_versions`, empty) and a table remembering removed distributors'
   publishers; it raises `min_reader` to 41: stop every older replica first.
 - Nothing changes until a distribution admin or a server administrator marks a publisher a
-  [distributor's](../publishing.md#distributors-publishers): such a publisher publishes into the
+  distributor's (spec 0053 removes the mark again): such a publisher publishes into the
   catalogue only, without grants, and its keys and hold are the distributor's, no longer a tenant
   administrator's (`404`). A server administrator creates one marked (`POST …/publishers` with
   `distributor`, `publisher add … -distributor`); an existing publisher is marked only when a
@@ -787,8 +836,8 @@ A channel serves each extension name from one source, which its administrator se
 
 ### An expected holder per tenant (spec 0028)
 
-A server administrator may set the holder a tenant's licences must name
-([An expected holder](../licensing.md#an-expected-holder)).
+A server administrator may set the holder a tenant's licences must name (spec 0053 removes the
+expected holder again).
 
 - **Migration `0029_tenant_holder`** adds the nullable column `tenants.holder_id` and raises
   `min_reader` to 29: stop every older replica first, since one would store licences without the

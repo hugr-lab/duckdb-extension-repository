@@ -118,7 +118,7 @@ the same name side by side. A channel serves each name from one source, and take
 versions from the catalogue by a **rule**: automatically, each new version (`auto`), or the versions
 an administrator places (`manual`); a channel may also **follow** a whole source. A source, or a
 channel, may set a **hold**, so new versions reach no channel automatically before it has passed,
-and a distributor may **withdraw** a version it published. See [The catalogue](catalogue.md).
+and a server administrator may **withdraw** a version a publisher published. See [The catalogue](catalogue.md).
 
 ## Upstreams
 

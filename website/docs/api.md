@@ -32,8 +32,8 @@ tokens, so there is no CSRF surface.
 | Token | Used on |
 | --- | --- |
 | A **tenant token**: issued by one of the tenant's issuer records, for one of its audiences | that tenant's routes, `/api/v1/tenants/{t}/…` |
-| A **server token**: issued by a server issuer (`auth.server_issuers`), for a server audience | routes without a tenant; on tenant routes a server administrator acts with every right, a licence manager on the licence routes only, a distribution admin on a distributor's calls only ([Access](access.md)) |
-| A publisher's **signed request**: `Kista-Statement` and `Kista-Signature`, signed with one of its keys, no `Authorization` | its tenant's `whoami`, and the publication, promotion, release-read and attachment routes only; a distributor's publisher also its own catalogue entries (`GET …/catalogue`, `GET …/catalogue/{source}/extensions/{ext}`, spec 0037); any publisher its own entries' metadata and icon (`PUT`, `GET …/meta`, `GET …/icon`, spec 0036) |
+| A **server token**: issued by a server issuer (`auth.server_issuers`), for a server audience | routes without a tenant; on tenant routes a server administrator acts with every right ([Access](access.md)) |
+| A publisher's **signed request**: `Kista-Statement` and `Kista-Signature`, signed with one of its keys, no `Authorization` | its tenant's `whoami`, and the publication, promotion, release-read and attachment routes only; any publisher its own entries' metadata and icon (`PUT`, `GET …/meta`, `GET …/icon`, spec 0036) |
 
 Server and tenant audiences are disjoint, so a token is one or the other. See [Access](access.md)
 for issuers, principals and grants, and [Publishing](publishing.md#signed-requests) for signed requests.
@@ -49,9 +49,9 @@ for issuers, principals and grants, and [Publishing](publishing.md#signed-reques
   same bytes and headers, to every caller. Server administrators alone still reach its record
   (`GET tenants/{t}`), `DELETE tenants/{t}` and its events; see [Deleting a tenant](#deleting-a-tenant).
 - `GET /api/v1/tenants/{t}/whoami` shows a tenant token's principals, the grants that match them,
-  `holds_admin` and `holds_audit`. `GET /api/v1/whoami` shows a server token's issuer, principals,
-  `administrator`, `license_manager` and `distribution_admin`. A server token on the tenant `whoami` answers `404`; a
-  tenant token on the server `whoami` answers `400`.
+  `holds_admin` and `holds_audit`. `GET /api/v1/whoami` shows a server token's issuer, principals
+  and `administrator`. A server token on the tenant `whoami` answers `404`; a tenant token on the
+  server `whoami` answers `400`.
 
 ### Fresh tokens for management
 
@@ -109,27 +109,6 @@ versioned resources work this way.
 
 A `412` means "it changed: read it again".
 
-### Warnings
-
-An administrator's change may answer, besides its usual body, a `warnings` array: advisory notes
-about what it did, which went through. Today they are licence warnings (spec 0035 phase 2): an entry
-that holds a licence served publicly ([Licensing](licensing.md#public-serving-of-licensed-entries)),
-written as events right after the change commits, best effort.
-
-```json
-{"name": "tresor", "visibility": "public", "…": "…",
- "warnings": [{"name": "tresor", "source": "publisher:enterest-ci", "channel": "prod",
-               "message": "publisher:enterest-ci holds a licence for tresor and has a public release in channel prod: …"}]}
-```
-
-Each warning names the extension, the entry (`source`, as answers name a source), the channel and
-a message; one per entry, name and channel, however many platforms or releases the change touched.
-The member is left out when there is none, and the answer's status and ETag are as without it. It
-is answered only to a caller who administers the route's path (a server administrator; a tenant,
-channel or extension administrator): a publisher's signed request, a principal without `admin`
-there (one holding `publish` or `promote`), a licence manager and a distribution admin get none,
-and their change writes only the event. A read's answer and an error answer never carry it.
-
 ### Errors
 
 Errors are `application/problem+json`:
@@ -150,14 +129,11 @@ Errors are `application/problem+json`:
 | `withdrawn` | `409`: a [withdrawn](upstreams.md#withdrawals) build placed, its release made active, current, public or restored, its body published again, or the build purged |
 | `retired` | `409`: a publication, promotion or placement into the slot of a [retired](administration/tenants-and-channels.md#retention) release, of its body or another (spec 0042); restore it instead |
 | `stale` | `409`: a signed metadata write older than the entry's last one, or of its second with another body ([spec 0036](publishing.md#an-entrys-icon-and-summary)); read the metadata again |
-| `publisher-taken` | `409`: a distribution admin's new [distributor's publisher](publishing.md#distributors-publishers) whose name a tenant's own publisher holds (spec 0037); it says nothing else about that publisher |
 | `egress-host` | `400`: an upstream, issuer or feed add naming a host that is off the server's [`egress.hosts`](upstreams.md#the-host-list) (spec 0044): the problem's `host` member names it (a prefix's or a duckdb-core or duckdb-community upstream's built-in host, an issuer's URL or JWKS host, discovered included, a feed URL's), with the detail `<host> is not among the hosts this server may reach (egress.hosts); the server's operator adds it`. It wins over the generic `invalid`, and each is recorded as an audited refusal (`authz.refused`, reason `egress-host`) |
-| `not-computed` | `400`: a [distributor's statistics](observability.md#a-distributors-statistics) query before any week is computed, or with `from` after the newest week computed (spec 0036); the same query is answered once its weeks are |
 | `precondition-failed` | `412` |
 | `precondition-required` | `428` |
 | `too-large` | `413`: a management body over 64 KiB (for an entry's metadata, over the largest icon in base64 and 64 KiB: about 405 KiB by default), the detail saying which |
 | `unsupported-media-type` | `415` |
-| `distributors-entry` | `404`: a tenant administrator's write on a distributor's publisher's licence entry ([who writes it](access.md#server-administrators-and-tenant-administrators), spec 0037), the one `404` with a type and a detail of its own |
 | `rate-limited` | `429`: the per-client [rate limit](#rate-limits), or a caller's entry metadata writes (per replica); `Retry-After` the limiter's |
 | `upload-slots` | `429`: the upload slots per caller, tenant or server, for publications and attachments; `Retry-After: 5` |
 | `ingest-busy` | `429`: every ingest slot taken, for a publication (`Retry-After: 5`) or a bundle's chunk (`Retry-After: 1`) |
@@ -168,8 +144,8 @@ Errors are `application/problem+json`:
 | `unavailable` | `503`; with `Retry-After: 1` when the store or the storage collector is busy |
 
 `401` and `404` have constant bytes and no `detail`, except a publisher's signed request's `401`,
-which names the key's fingerprint kista found and kista's clock ([spec 0023](publishing.md#signed-requests)),
-and the `distributors-entry` `404`, which says why. Each `429` has its own type (spec 0037): a client
+which names the key's fingerprint kista found and kista's clock ([spec 0023](publishing.md#signed-requests)).
+Each `429` has its own type (spec 0037): a client
 acts on the type, retrying all but `catalogue-full` and `tenant-limit`. Other answers to an allowed caller carry a
 `detail`: a fixed message, or for an invalid value the service's own wording of the value and the
 rule (at most 300 bytes). It is never an internal error.
@@ -240,9 +216,8 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
 | `GET duckdb-versions`, `GET duckdb-versions/{v}` | public |
 | `POST duckdb-versions`, `POST duckdb-versions/{v}/c-apis` | server: [DuckDB versions](#duckdb-versions) |
 | `GET tenants[?state=]`, `POST tenants`; `POST tenants/{t}/suspend`, `/resume` | server |
-| `GET tenants/{t}` | tenant admin; a deleting or deleted tenant: server; a distribution admin: `{"name", "state", "holder_id"}` of an active or suspended tenant (spec 0037; `holder_id` left out when none is set; no ETag; a `tenant.read` event each time) |
+| `GET tenants/{t}` | tenant admin; a deleting or deleted tenant: server |
 | `DELETE tenants/{t}` | server: [deleting a tenant](#deleting-a-tenant) |
-| `PUT tenants/{t}/holder {"holder_id"}`, `DELETE tenants/{t}/holder` (`If-Match`) | server: [the expected holder](#the-expected-holder) |
 | `GET tenants/{t}/limits`; `PUT tenants/{t}/limits` (`If-Match` optional) | tenant admin reads, server sets: [the tenant's limits](#the-tenants-limits) |
 | `GET tenants/{t}/audiences` | tenant admin, an auditor (spec 0040) |
 | `POST tenants/{t}/audiences`, `POST tenants/{t}/audiences/remove` | server |
@@ -252,7 +227,7 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
 ```json
 {"name": "acme", "display_name": "Acme Corp", "state": "suspended", "storage_domain": "default",
  "created_at": "2026-10-01T09:00:00Z", "suspended_at": "2026-10-02T09:00:00Z",
- "deletable_at": "2026-10-09T09:00:00Z", "holder_id": "org-7f3a", "etag": "\"v7\""}
+ "deletable_at": "2026-10-09T09:00:00Z", "etag": "\"v7\""}
 ```
 
 - `state` is `active`, `suspended`, `deleting` or `deleted`.
@@ -264,11 +239,9 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
   `deleted_rows`, `last_error` (a class: `lease`, `interrupted` or `error`), `next_attempt_at`
   (until it finishes), `finished_at`, and `keys`, the keys to retire (`kind` `channel`,
   `attestation` or `client`, `id`, `fingerprint`, `signer_ref`).
-- `holder_id` is the holder the tenant's licences must name, when one is set (its administrators
-  see it too).
 - `GET tenants?state=deleting,deleted` lists the tenants in those states (`400` for another value).
   Without `state`, every state but `deleted` is listed.
-- `POST tenants` takes `name`, and optionally `display_name`, `storage_domain`, `holder_id` and
+- `POST tenants` takes `name`, and optionally `display_name`, `storage_domain` and
   `limits` (the limits' `PUT` body: [the tenant's limits](#the-tenants-limits)), applied in the
   creating transaction and recorded as `tenant.limits` beside `tenant.create`.
 
@@ -291,23 +264,6 @@ upstreams and publishers of its own it holds (spec 0038, [Limits](administration
   answers as the `GET`. A change writes `tenant.limits` with each changed limit's `old` and `new`
   stored value and the `limit` in force; one that changes nothing writes nothing. The tenant's
   version is not bumped.
-
-#### The expected holder
-
-A server administrator may set the holder a tenant's licences must name: their `sub`, 1 to 128
-bytes. kista then refuses, on every path that stores a licence, one of another holder (see
-[Licensing](licensing.md#an-expected-holder)). A tenant administrator reads it on the tenant record,
-and cannot change or clear it.
-
-- `PUT tenants/{t}/holder` with `{"holder_id": "…"}` sets it, `DELETE tenants/{t}/holder` clears it.
-  Both answer the tenant record, and need `If-Match` with the tenant's ETag (or `*`): `428` without
-  one, `412` when it is stale. Each change is a `tenant.holder` event with the `old` and the `new`
-  holder.
-- Setting it while the tenant holds a licence of another holder answers `409`, naming those
-  licences (the first 20, and how many more); remove them first. Nothing is removed for you.
-- Setting the holder the tenant already has, or clearing none, changes nothing: `200` with the
-  same ETag and no event. A provisioning service may `PUT` it on every run.
-- A deleting or deleted tenant answers `404`.
 
 #### Deleting a tenant
 
@@ -345,7 +301,7 @@ curl -sS -X DELETE -H "Authorization: Bearer $SERVER_TOKEN" -H "If-Match: $ETAG"
 
 | Route | Who |
 | --- | --- |
-| `GET tenants/{t}/whoami` | public (a tenant token or a publisher credential; a publisher's `publishers` give each one's `id`, and a distributor's publisher's `distributor`, spec 0037) |
+| `GET tenants/{t}/whoami` | public (a tenant token or a publisher credential; a publisher's `publishers` give each one's `id`, spec 0037) |
 | `GET tenants/{t}/channels` | public |
 | `GET tenants/{t}/channels/{c}` | public: kind, DuckDB versions and C API maxima, signing keys |
 | `GET tenants/{t}/channels/{c}/extensions[?duckdb_version=&platform=&prefix=&cursor=&limit=]` | public, in the caller's view |
@@ -365,13 +321,13 @@ channel. See [Using kista from DuckDB](duckdb.md).
 | `GET, POST tenants/{t}/channels/{c}/duckdb-versions`; `DELETE …/duckdb-versions/{v}` | channel admin |
 | `GET tenants/{t}/channels/{c}/sources`; `GET, PUT, DELETE …/sources/{name}` | channel admin: [a name's source in the channel](upstreams.md#a-names-source-in-a-channel) and its [rule](upstreams.md#the-catalogue-and-a-channels-rules) (`PUT` takes `{"source": "tenant" \| "upstream:<name>" \| "publisher:<name>", "mode": "auto" \| "manual"}`, `mode` optional; a follow's rules have mode `follow`; each answer is `{"name", "source", "mode", "current", "newest" (the newest available in the catalogue: a version with a held, withdrawn or revoked build is not), "waiting" (spec 0041: the newest version the rule could take that the channel has not had, as the placement pass reads its candidates; omitted for none), "waits_until" (a rule placing automatically, while its next placement waits for the source's or the channel's hold; omitted otherwise) and "waits_for" (the version it is of), "outcome", "outcome_at", "set_by", "set_at", "available": {"<source>": <releases>}}`, `source` `""` when none; a list is `{"sources": [...]}`). A release's management answer carries `source` and `selected` (whether it is the channel's source of the name: only those are served) |
 | `GET tenants/{t}/channels/{c}/follows`; `GET, PUT, DELETE …/follows/{source}` | channel admin: the channel's [follows](upstreams.md#the-catalogue-and-a-channels-rules) (`PUT` takes no body; each answer is `{"source", "set_by", "set_at", "skips": {"<name>": "<reason>"}}`; a list is `{"follows": [...]}`) |
-| `GET tenants/{t}/catalogue[?source=&name=]` | tenant admin: the tenant's [catalogue](upstreams.md#the-catalogue-and-a-channels-rules), `{"entries": [{"source", "name", "versions": [newest first], "rules": {"<channel>": "<mode>"}, "held": [the versions with a held build, omitted for none], "held_until": {"<version>": "<the moment it leaves held>"} (spec 0041), "revoked": [...], "withdrawn": [...], "summary", "icon": {"sha256", "width", "height"}, "docs", "homepage", "repository", "license" (spec 0050), "distributor" (a distributor's publisher's entry; spec 0036, the metadata omitted for none)}]}`; a distribution admin: its distributors' publishers' entries only (removed ones too), `rules` empty, each with its `publisher_id` (a name two of them had is `publisher-id:<id>` as a source), in a suspended tenant too (spec 0037); a distributor's publisher's signed request (spec 0037): its own entries so, `?source=` left out or `publisher:<its name>` or `publisher-id:<its id>` (any other `404`) |
-| `GET tenants/{t}/catalogue/{source}/extensions/{ext}` | tenant admin: an entry's versions (newest first), each with its builds: `{"versions": [{"version", "builds": [{"id", "platform", "slot", "abi", "duckdb_version", "c_api", "body_hash", "visibility", "origin", "checked", "created_at", "state": "held" \| "available" \| "withdrawn", "available_at" (held), "revoked_at", "withdrawn_at", "withdrawn_reason", "placed": [{"channel", "state"}]}]}], "summary", "icon", "docs", "homepage", "repository", "license", "distributor"}` (specs 0036 and 0050); a distribution admin: a distributor's publisher's entry (`publisher:<name>` or `publisher-id:<id>`, removed or not), without `placed`, in a suspended tenant too (spec 0037); a distributor's publisher's signed request: its own entry so (`publisher:<its name>` or `publisher-id:<its id>`, either meaning the signer; any other `404`) |
+| `GET tenants/{t}/catalogue[?source=&name=]` | tenant admin: the tenant's [catalogue](upstreams.md#the-catalogue-and-a-channels-rules), `{"entries": [{"source", "name", "versions": [newest first], "rules": {"<channel>": "<mode>"}, "held": [the versions with a held build, omitted for none], "held_until": {"<version>": "<the moment it leaves held>"} (spec 0041), "revoked": [...], "withdrawn": [...], "summary", "icon": {"sha256", "width", "height"}, "docs", "homepage", "repository", "license" (spec 0050; spec 0036, the metadata omitted for none)}]}` |
+| `GET tenants/{t}/catalogue/{source}/extensions/{ext}` | tenant admin: an entry's versions (newest first), each with its builds: `{"versions": [{"version", "builds": [{"id", "platform", "slot", "abi", "duckdb_version", "c_api", "body_hash", "visibility", "origin", "checked", "created_at", "state": "held" \| "available" \| "withdrawn", "available_at" (held), "revoked_at", "withdrawn_at", "withdrawn_reason", "placed": [{"channel", "state"}]}]}], "summary", "icon", "docs", "homepage", "repository", "license"}` (specs 0036 and 0050) |
 | `GET, PUT tenants/{t}/channels/{c}/hold` | channel admin: the channel's [hold](upstreams.md#holds), `{"channel", "hold": "2h0m0s"}`; `PUT` takes `{"hold": "2h"}` (`0s` for none, at most `limits.ceilings.max_hold`, 90 days by default) |
-| `POST tenants/{t}/catalogue/extensions/{ext}/builds?version=&platform=[&visibility=]` | `publish` on the extension tenant-wide, or a [distributor's publisher](publishing.md#distributors-publishers) without grants: [publishing into the catalogue](publishing.md#publishing-into-the-catalogue) only; the answer names the publisher that published (`publisher_id`, and `distributor` for a distributor's), neither for a tenant principal's publication |
-| `GET, PUT tenants/{t}/catalogue/{source}/extensions/{ext}/meta`; `GET …/icon` | spec 0036, [an entry's icon and summary](publishing.md#an-entrys-icon-and-summary), a rule of their own: any verified caller of the tenant (a signed request from any of its publishers too), the service deciding by the entry's source, every refusal `404`. The tenant's own sources: tenant admin; a distributor's publisher's: a distribution admin or a server administrator (a tenant admin reads it); a publisher's signed request: its own source only. `PUT {"summary": string \| null, "icon": {"content_type": "image/png", "data": "<base64>"} \| {"sha256"} \| null, "docs", "homepage", "repository" (absolute `https` URLs without credentials), "license" (plain text): each a string or `null`}` replaces the whole metadata, a member left out cleared (the body at most the largest icon in base64 and 64 KiB, about 405 KiB by default); answers `{"package_type" (omitted for the default), "source", "name", "summary", "icon": {"sha256", "width", "height"} \| null, "docs", "homepage", "repository", "license", "set_at", "signed_at", "set_by" (not to a publisher), "distributor", "limits": {"summary_max", "license_max", "url_max", "icon_max_size", "icon_min_side", "icon_max_side"}}` (spec 0050: the [`metadata`](configuration.md#metadata) settings a write is checked against); `409` `stale`, or `conflict` when a kept icon's hash changed; `429` `catalogue-full`, or `rate-limited` beyond a caller's metadata writes (one a second, bursts of ten); `503` when the icon is being collected. The caller is authorized before the body is read. `GET …/icon` answers the PNG with kista's own headers |
-| `DELETE tenants/{t}/catalogue/builds/{id}` | tenant admin; a distribution admin for a distributor's publisher's build: purge a build no release holds (`409` when one does, or it was withdrawn) |
-| `POST tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw {"reason": "…"}` | server, a distribution admin: [withdraw](upstreams.md#withdrawals) a version of a distributor's publisher (`publisher:<name>`, or `publisher-id:<id>` when the name is ambiguous, `409` otherwise; removed or not), whether it holds builds of it or not, a suspended tenant's too (spec 0037); answers `{"tenant", "source", "name", "version", "reason", "withdrawn": [{"build", "platform", "slot"}], "already"}`, never the channels |
+| `POST tenants/{t}/catalogue/extensions/{ext}/builds?version=&platform=[&visibility=]` | `publish` on the extension tenant-wide: [publishing into the catalogue](publishing.md#publishing-into-the-catalogue) only; the answer names the publisher that published (`publisher_id`), not for a tenant principal's publication |
+| `GET, PUT tenants/{t}/catalogue/{source}/extensions/{ext}/meta`; `GET …/icon` | spec 0036, [an entry's icon and summary](publishing.md#an-entrys-icon-and-summary), a rule of their own: any verified caller of the tenant (a signed request from any of its publishers too), the service deciding by the entry's source, every refusal `404`. Any source: tenant admin; a publisher's signed request: its own source only. `PUT {"summary": string \| null, "icon": {"content_type": "image/png", "data": "<base64>"} \| {"sha256"} \| null, "docs", "homepage", "repository" (absolute `https` URLs without credentials), "license" (plain text): each a string or `null`}` replaces the whole metadata, a member left out cleared (the body at most the largest icon in base64 and 64 KiB, about 405 KiB by default); answers `{"package_type" (omitted for the default), "source", "name", "summary", "icon": {"sha256", "width", "height"} \| null, "docs", "homepage", "repository", "license", "set_at", "signed_at", "set_by" (not to a publisher), "limits": {"summary_max", "license_max", "url_max", "icon_max_size", "icon_min_side", "icon_max_side"}}` (spec 0050: the [`metadata`](configuration.md#metadata) settings a write is checked against); `409` `stale`, or `conflict` when a kept icon's hash changed; `429` `catalogue-full`, or `rate-limited` beyond a caller's metadata writes (one a second, bursts of ten); `503` when the icon is being collected. The caller is authorized before the body is read. `GET …/icon` answers the PNG with kista's own headers |
+| `DELETE tenants/{t}/catalogue/builds/{id}` | tenant admin: purge a build no release holds (`409` when one does, or it was withdrawn) |
+| `POST tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw {"reason": "…"}` | server: [withdraw](upstreams.md#withdrawals) a version of a publisher (`publisher:<name>`, a live one), whether it holds builds of it or not, a suspended tenant's too; answers `{"tenant", "source", "name", "version", "reason", "withdrawn": [{"build", "platform", "slot"}], "already"}` |
 | `GET tenants/{t}/channels/{c}/keys` | channel admin: keys, serving and active key, re-sign progress; a server administrator also sees each key's `signer_ref` and `protection` tier |
 | `POST tenants/{t}/channels/{c}/keys` | server: a key by signer reference |
 | `GET …/keys/events`, `GET …/keys/{id}` | channel admin |
@@ -396,24 +352,16 @@ See [Tenants and channels](administration/tenants-and-channels.md) and
 | `GET tenants/{t}/channels/{c}/extensions/{ext}/releases[/{id}]` | extension admin, its publishers |
 | `POST …/extensions/{ext}/releases?version=&platform=[&visibility=&current=]` | `publish` on the extension (raw file body) |
 | `POST …/extensions/{ext}/releases/promote` | `promote` on the extension |
-| `POST …/extensions/{ext}/releases/place` | `promote` on the extension; a name without a rule in the channel, or `"early": true` (a held version), channel admin ([placing from the catalogue](publishing.md#placing-from-the-catalogue)); `source` as answers name it, and for a server administrator also `publisher-id:<id>` of a live distributor's publisher, as its catalogue names one |
+| `POST …/extensions/{ext}/releases/place` | `promote` on the extension; a name without a rule in the channel, or `"early": true` (a held version), channel admin ([placing from the catalogue](publishing.md#placing-from-the-catalogue)); `source` as answers name it |
 | `POST …/extensions/{ext}/releases/{id}/yank`, `/deprecate`, `/activate`, `/current`, `/public`, `/private`, `/restore` | extension admin; `restore` returns a retired release to its state before (spec 0042), until the next retention pass unless the rule or a pin keeps it: pin what must stay (channel admin) |
 | `DELETE …/extensions/{ext}/releases/{id}` | extension admin: purge a yanked or retired release |
 | `GET, POST tenants/{t}/blocks`; `GET, DELETE tenants/{t}/blocks/{hash}` | tenant admin; the reads answer each block with `builds` (spec 0041), what the body is in the tenant's catalogue: `[{"source", "name", "version", "platform", "slot", "package_type" (omitted for the default)}]`, any state, `[]` when the tenant holds nothing of it |
-| `GET, POST tenants/{t}/publishers`; `GET, DELETE …/publishers/{name}` | tenant admin, an auditor (`GET`, spec 0040: every publisher); `POST {"name", "distributor"}` creates a [distributor's publisher](publishing.md#distributors-publishers): server, a distribution admin (`404` to a tenant admin). A distribution admin (spec 0037) lists and reads distributors' publishers only (a tenant's own one is left out of a list, and reading it is `404`), creates only with `distributor` (`404` without), and gets `409` `publisher-taken` for a name a tenant's own publisher holds; never `DELETE`. A tenant holds at most 200 publishers of its own and, counted apart, 10 distributors' publishers by default (`limits.ceilings`). Every publisher answer carries its `id` (spec 0037) |
-| `GET, POST …/publishers/{name}/keys`; `GET, DELETE …/keys/{id}` | tenant admin, an auditor (`GET`); a distribution admin for a distributor's publisher only (spec 0037: the tenant's own publishers, marked or not, answer it the `404` of a missing publisher); a key is unique in the tenant: one another publisher holds is `409`, recorded for a distribution admin as an `authz.refused` (`reason` `key-taken`) when a tenant's own publisher holds it; `DELETE …?purge_held=true` purges the builds the key published that are still held, and answers what it purged and kept, revoked ([holds](publishing.md#holds-and-early-placement)) |
-| `PUT …/publishers/{name}/hold {"hold": "24h"}` | tenant admin: the publisher's [hold](publishing.md#holds-and-early-placement); a publisher answers `hold` (omitted for none); a distributor's publisher's: server, a distribution admin only, and its answer carries `effective_hold`, the larger of its hold and the tenant's minimum (spec 0037; omitted for none) |
-| `GET, PUT tenants/{t}/distributor-hold` | tenant admin: the tenant's [minimum hold for distributors' publishers](access.md#the-minimum-hold-for-distributors-publishers) (spec 0037), `{"hold": "24h0m0s"}`, one day by default; `PUT` takes `{"hold": "24h"}` (`0s` for none, at most `limits.ceilings.max_hold`, 90 days by default). A distribution admin gets `404`: it reads the minimum only as its publishers' `effective_hold` |
-| `PUT …/publishers/{name}/distributor {"distributor": "enterest"}` | server, a distribution admin: rename a [distributor's publisher](publishing.md#distributors-publishers)'s distributor (`409` once it is used: builds, releases, rules, a hold or downloads, spec 0036); an existing publisher is never marked one (spec 0037: a publisher without the mark answers `404` to everyone); a publisher answers `distributor` (omitted for the tenant's own) |
-| `POST, DELETE …/publishers/{name}/license-keys` | server; a distribution admin for a distributor's publisher only: mark a publisher a source of licence keys, or unmark it |
+| `GET, POST tenants/{t}/publishers`; `GET, DELETE …/publishers/{name}` | tenant admin, an auditor (`GET`, spec 0040: every publisher). A tenant holds at most 200 publishers by default (`limits.ceilings`). Every publisher answer carries its `id` (spec 0037) |
+| `GET, POST …/publishers/{name}/keys`; `GET, DELETE …/keys/{id}` | tenant admin, an auditor (`GET`); a key is unique in the tenant: one another publisher holds is `409`; `DELETE …?purge_held=true` purges the builds the key published that are still held, and answers what it purged and kept, revoked ([holds](publishing.md#holds-and-early-placement)) |
+| `PUT …/publishers/{name}/hold {"hold": "24h"}` | tenant admin: the publisher's [hold](publishing.md#holds-and-early-placement); a publisher answers `hold` (omitted for none) |
 
-A publisher answers with its `id`, its `keys` and `license_keys` (true when marked). While it is marked, adding or
-removing its keys and grants is a server administrator's (`404` to a tenant administrator), and a
-distribution admin's for a distributor's publisher only: to a distribution admin, the tenant's own
-publishers, marked or not, answer `404` as missing ones (spec 0037). A distributor's publisher is
-marked so too, and holds no grants (`400` to a server administrator, `404` to a tenant
-administrator and to a distribution admin, whom the grant routes do not admit). A marked publisher's publication of a body whose key block is malformed answers
-`400` (`license_keys`).
+A publisher answers with its `id` and its `keys`. A publication of a body whose key block is
+malformed answers `400` (`license_keys`).
 
 See [Publishing](publishing.md).
 
@@ -483,8 +431,8 @@ A `PUT` that changes the order writes `channel.order` (subject `tenant:<name>`, 
 | `GET, POST …/upstreams/{name}/extensions`; `DELETE …/extensions/{entry}` | tenant admin |
 | `GET, POST …/upstreams/{name}/platforms`; `DELETE …/platforms/{item}` | tenant admin |
 | `GET, POST …/upstreams/{name}/keys`; `DELETE …/keys/{item}` | tenant admin |
-| `GET credentials` | server: the configured upstream credentials (names, tenants, prefixes, and the upstreams that forward usage with each) |
-| `GET tenant-credentials[?tenant=&cursor=&limit=]` | server: the tenants' [own credentials](upstreams.md#a-tenants-credentials), by tenant and name, in pages: `{"tenant_credentials": [{"tenant", "name", "credential", "prefix", "token_host", "used", "forwards_usage", "relays_licenses", "upstreams": [{"name", "forwards_usage", "relays_licenses"}]}], "next"?}`. `credential` is the form an upstream names it by, `tenant:<name>`. Every credential is listed, also one no upstream names (`used` false); a paused upstream forwards and relays nothing; `?tenant=` lists one tenant's; a tenant in deletion is left out; never a credential's other members |
+| `GET credentials` | server: the configured upstream credentials (names, tenants, prefixes) |
+| `GET tenant-credentials[?tenant=&cursor=&limit=]` | server: the tenants' [own credentials](upstreams.md#a-tenants-credentials), by tenant and name, in pages: `{"tenant_credentials": [{"tenant", "name", "credential", "prefix", "token_host", "used", "relays_licenses", "upstreams": [{"name", "relays_licenses"}]}], "next"?}`. `credential` is the form an upstream names it by, `tenant:<name>`. Every credential is listed, also one no upstream names (`used` false); a paused upstream relays nothing; `?tenant=` lists one tenant's; a tenant in deletion is left out; never a credential's other members |
 
 See [Upstreams](upstreams.md).
 
@@ -492,21 +440,18 @@ See [Upstreams](upstreams.md).
 
 | Route | Who |
 | --- | --- |
-| `GET tenants/{t}/licenses[?source=]`; `GET …/licenses/{name}[?source=]` | a tenant admin or a licence manager |
-| `POST tenants/{t}/licenses?source=` (the licence as the body; `If-Match` to replace one) | a tenant admin, except into a distributor's publisher's entry (spec 0037: `404 distributors-entry`); a licence manager into a distributor's publisher's entry only |
-| `DELETE …/licenses/{name}?source=`; `POST …/licenses/{name}/private?source=` (`If-Match`) | a tenant admin, except in a distributor's publisher's entry; a licence manager in a distributor's publisher's entry only |
-| `POST …/licenses/{name}/public?source=` (`If-Match`) | tenant admin, except in a distributor's publisher's entry (a server administrator's) |
+| `GET tenants/{t}/licenses[?source=]`; `GET …/licenses/{name}[?source=]` | tenant admin |
+| `POST tenants/{t}/licenses?source=` (the licence as the body; `If-Match` to replace one) | tenant admin |
+| `DELETE …/licenses/{name}?source=`; `POST …/licenses/{name}/private?source=`, `…/public?source=` (`If-Match`) | tenant admin |
 | `GET …/upstreams/{name}/licenses`; `POST …/upstreams/{name}/licenses/sync` | tenant admin |
-| `GET …/upstreams/{name}/usage`; `POST …/upstreams/{name}/usage {"usage": "forward"\|"off"}` (`If-Match`) | tenant admin: the usage switch and the last forwarding run |
 | `GET …/upstreams/{name}/revocations`; `POST …/upstreams/{name}/revocations {"revocations": true\|false}` (`If-Match`) | tenant admin: [revocations from a kista](upstreams.md#revocations-from-a-kista), `{"remote_kista", "revocations", "stored": [{"build", "name", "version", "platform", "body_hash", "state", "reason", "seen_at", "applied_state", "applied_at", "lifted_state", "lifted_at", "unlisted_at" (the source no longer lists it: kept for what was applied or lifted), "status": "applied" (something applied is left to lift) \| "lifted" \| "waiting" (nothing applied)}]}`, its `ETag` the answer's content (a run moves it); the switch answers the upstream (`400` on one that is neither a repository mirror of a kista nor in bundle mode) |
 | `DELETE …/upstreams/{name}/revocations/{build}` (`If-Match`) | tenant admin: lift the upstream's revocation of a build; answers `{"build", "restored"}`; `409` when nothing applied is left to lift (never applied, or lifted already) |
 | `GET …/upstreams/{name}/names[?prefix=&limit=&after=]` | tenant admin: the names a mirror's `*` took from its kista remote ([`*` on a mirror of a kista](upstreams.md#on-a-mirror-of-a-kista)), `{"names": [...], "next"}`; none without `*`. The upstream's answer carries their number, `discovered`, on a mirror with `*` |
-| `GET tenants/{t}/license-keys[?source=]`, `GET …/license-keys/{name}[?source=]` | a tenant admin or a licence manager: the tenant's live licence keys, each with the entries it is live for |
+| `GET tenants/{t}/license-keys[?source=]`, `GET …/license-keys/{name}[?source=]` | tenant admin: the tenant's live licence keys, each with the entries it is live for |
 
 A licence is answered as its claims and state (`name`, `entry`, `id`, `issuer`, `holder_id`,
 `holder`, `plan`, `versions`, `limits`, `issued_at`, `expires_at`, `grace_until`, `key`, `source`,
-`upstream`, `visibility`, `status`, `etag`, and `distributor` when its entry is a distributor's
-publisher's, spec 0037), never with the token. A tenant holds a licence per
+`upstream`, `visibility`, `status`, `etag`), never with the token. A tenant holds a licence per
 catalogue entry (spec 0035): `entry` is the licence's entry, by its source (`upstream:<name>`,
 `publisher:<name>`, or a removed one's `upstream-id:<id>` or `publisher-id:<id>`), and `source` how
 it arrived (`import` or `upstream`): the query's `?source=` names the entry, the answer's `source`
@@ -517,14 +462,10 @@ is how the licence arrived. Every write (the import, `DELETE`, `…/public`, `�
 source, or a DuckDB core or community upstream; `DELETE` also takes the id form of a removed source
 whose entry still holds a licence (`400` when it holds none, `404` for a live entry without one).
 The checks run in that order: the caller, licensing (`409` while it is off, on an import), the
-entry, then the licence itself. A licence manager names only the entries of distributors'
-publishers (`publisher:<name>` of a live one, `publisher-id:<id>`, and a removed one's id form on
-`DELETE`): any other `?source=`, whatever it is, answers as a missing path does (`404`, the refusal
-recorded as `authz.refused`), before anything about it is checked. A read (`GET
+entry, then the licence itself. A read (`GET
 …/licenses/{name}`) takes `?source=` optionally: without it, the extension's only licence, and
 `409` naming the entries where it has several. A removed source is `upstream-id:<id>` or
-`publisher-id:<id>` in the licence routes, even where the catalogue routes still show it by name (a
-removed distributor's publisher). An import stores the licence in the entry it names; a new one
+`publisher-id:<id>` in the licence routes. An import stores the licence in the entry it names; a new one
 answers `201` with `Location` (`…/licenses/<name>?source=<entry>`); over the licence stored in that
 entry without `If-Match`, `409`. `GET …/upstreams/{name}/licenses`
 answers the last relay run, `{"last_run_at", "result": {"counts", "refused", "error"}}`, and the sync
@@ -532,27 +473,21 @@ request (`202`) answers the same; `409` for an upstream that relays nothing or i
 licensing is off (an import too). An import verifies against the live keys of the entry it names,
 and a relayed licence against those of its upstream's own entry (spec 0021, 0035: that source's own
 live builds declaring the key, or its newest available version in the catalogue); without one it is
-refused (`400`, `kid_untrusted`, naming the entry). In a tenant with
-an [expected holder](#the-expected-holder), an import of another holder's licence answers `400`
-with `holder_mismatch` in its detail, naming the expected and the given holder. A licence older (by
-`iat`) than one the tenant holds of the same name from the same issuer for the same holder, in a
-distributor's entry whatever its key or in any other entry when verified by the same key, is refused (`400`, "the licence is refused (older): …"), checked after the key and the
-holder and before the stored licence is compared, so not `409` (spec 0037,
+refused (`400`, `kid_untrusted`, naming the entry). A licence older (by `iat`) than the one its
+entry holds of the same name from the same issuer for the same holder is refused (`400`, "the
+licence is refused (older): …"), checked after the key and before the stored licence is compared, so not `409` (spec 0037,
 [Licensing](licensing.md#older-licences-are-refused)), recorded as a `license.refused` event; the
 relay and bundles refuse it with the rule `older` in their results.
 `GET …/license-keys` answers `{"names": [{"name", "keys": [{"kid", "sources": [{"kind":
-"publisher"|"upstream", "name", "distributor", "builds": n}]}]}]}`: exactly what an import's key
-check would accept now, per entry (`sources`: the entries the key is live for, `distributor` for a
-distributor's publisher, `builds` the entry's builds declaring the key); keys the server refuses are
+"publisher"|"upstream", "name", "builds": n}]}]}]}`: exactly what an import's key check would accept
+now, per entry (`sources`: the entries the key is live for, `builds` the entry's builds declaring
+the key); keys the server refuses are
 left out. With `?source=`, one entry's keys: `200` with an empty list when it has none, `400` as for
-a write (an unknown, removed or malformed source, `tenant`, a DuckDB core or community upstream);
-from a licence manager, a source that is not a distributor's publisher answers `404`. A licence is a
+a write (an unknown, removed or malformed source, `tenant`, a DuckDB core or community upstream).
+A licence is a
 package's (spec 0034): these
 routes take `?type=` (`duckdb_extension` by default), an import stores the licence under that type,
-and a channel serves only its own type's licences. An import and a `…/public` may answer licence
-[warnings](#warnings) to a tenant administrator, as may a release made public, a placement, a
-promotion and a source's switch to an administrator of the path; a relay run (the sync request is
-`202`) and an uploaded bundle's import write only the events. See [Licensing](licensing.md).
+and a channel serves only its own type's licences. See [Licensing](licensing.md).
 
 ### Identity, grants and groups
 
@@ -560,7 +495,7 @@ promotion and a source's switch to an administrator of the path; a relay run (th
 | --- | --- |
 | `GET, POST tenants/{t}/issuers`; `GET, DELETE …/issuers/{name}` | tenant admin, an auditor (`GET`, spec 0040). An issuer answers its `id` (the one a principal's `created_by` names) and, once set, its console client as `console` (`client_id`, `scopes`, `audience_parameter`, `audience`, `created_at`, `created_by`); its ETag is its id, so `GET …/issuers/{name}` never answers `304` |
 | `POST, DELETE …/issuers/{name}/console` | tenant admin: the console's client at that issuer |
-| `GET tenants/{t}/grants[?principal=&extension_group=&extension=]`, `POST tenants/{t}/grants` | tenant admin, an auditor (`GET`, spec 0040) (spec 0037: not a distribution admin) |
+| `GET tenants/{t}/grants[?principal=&extension_group=&extension=]`, `POST tenants/{t}/grants` | tenant admin, an auditor (`GET`, spec 0040) |
 | `GET tenants/{t}/grants/principals[?prefix=]` | tenant admin |
 | `GET, DELETE tenants/{t}/grants/{id}` | tenant admin, an auditor (`GET`) |
 | `GET tenants/{t}/extension-groups` | principal (tenant admins and auditors see all, with their grants, and may ask `?extension=`; group administrators theirs) |
@@ -604,12 +539,11 @@ last, `404`; a chunk without `Content-Length`, `411`; too many chunks at once, `
 | Route | Who |
 | --- | --- |
 | `GET event-kinds` | public: the event catalogue |
-| `GET tenants/{t}/events[?since=&until=&kind=&actor=&subject=&outcome=&order=&cursor=&limit=]`, `GET …/events/{id}` | auditor; a deleting or deleted tenant: server. `kind` is a comma-separated list of kinds and families (`grant.*`), or of the kinds left out, each after a `!` (`!install,!usage.*`); the answer carries `pruned_through` (the newest time retention removed), and `covered_at` with `order=asc` ([Following the events](observability.md#following-the-events), spec 0040). A channel admin (spec 0041): its channel's events only, naming `subject=channel:<c>` (that subject and those under `channel:<c>/`, never `channel:<c>2`'s) or a longer prefix, without the serving plane's kinds (`install`, `extension.use`, `usage.receive`; an explicit `kind=install` is `404`), each event without `actor_name` and `client`; `…/events/{id}` of an event it could list; anything else `404` |
+| `GET tenants/{t}/events[?since=&until=&kind=&actor=&subject=&outcome=&order=&cursor=&limit=]`, `GET …/events/{id}` | auditor; a deleting or deleted tenant: server. `kind` is a comma-separated list of kinds and families (`grant.*`), or of the kinds left out, each after a `!` (`!install,!extension.*`); the answer carries `pruned_through` (the newest time retention removed), and `covered_at` with `order=asc` ([Following the events](observability.md#following-the-events), spec 0040). A channel admin (spec 0041): its channel's events only, naming `subject=channel:<c>` (that subject and those under `channel:<c>/`, never `channel:<c>2`'s) or a longer prefix, without the serving plane's kinds (`install`, `extension.use`; an explicit `kind=install` is `404`), each event without `actor_name` and `client`; `…/events/{id}` of an event it could list; anything else `404` |
 | `GET events[...]`, `GET events/{id}` | server: the server's own events |
 | `GET tenants/{t}/stats/downloads?from=&to=&channel=&extension=&group=` | principal: everything with `audit`, otherwise what its `admin`, `publish` or `promote` grants cover; `group` takes `source` too, a label (`unknown` for counts before spec 0036) |
 | `GET tenants/{t}/stats/releases?channel=&extension=` | the same |
-| `GET tenants/{t}/stats/usage?from=&to=&channel=&extension=&group=` | the same; usage reports, users received from downstream marked `received` when grouped by `status` ([Licensing](licensing.md#usage-reports)) |
-| `GET distributor-stats/downloads?distributor=&from=&to=[&type=]` | server, a distribution admin: a [distributor's statistics](observability.md#a-distributors-statistics) (spec 0036), `{"distributor", "from", "to", "rows": [{"week", "extension", "downloads", "public", "installer_days", "withheld", "min_tenants"}]}`, one row per week and extension, read from the weekly snapshots summed over every tenant, of the weeks computed only. `from` and `to` take any day, widened to whole weeks (`to` clamped to the newest week computed, `from` to the oldest kept); the answer's `from`, `to` and `week` are Mondays. `withheld`: the downloads' non-public part left out (`downloads` equals `public`, `installer_days` omitted); `installer_days` is omitted whenever its non-public part is left out; `min_tenants` is the minimum the week was computed with. `400` `invalid` for a missing, repeated or overlong (over 128 bytes) `distributor`, an unknown `type`, a day that is not one, `from` after `to`, a range before the oldest kept and more than 53 weeks; `400` `not-computed` before any week is computed and for `from` after the newest week computed |
+| `GET tenants/{t}/stats/usage?from=&to=&channel=&extension=&group=` | the same; usage reports ([Licensing](licensing.md#usage-reports)) |
 
 Statistics are of one package type, `?type=` (`duckdb_extension` by default): the rows of that
 type's channels. A `?channel=` of another type is `400`.
