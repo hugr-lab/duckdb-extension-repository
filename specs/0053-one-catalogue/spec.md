@@ -42,6 +42,10 @@ The owner's:
   server-level publisher. An administrator's upload by hand is a publication by that tenant. A
   server administrator posting a build names an existing source.
 - Upstreams and their credentials are the server administrator's. Spec 0049 is simplified.
+- **Every key is per package type** (spec 0034; the owner, 2026-12-07: DuckDB extensions today,
+  ADBC drivers later): a catalogue entry, a channel, a rule, a licence, a document, its
+  visibility and a take-back all carry the type. Only passthrough channels and an upstream's
+  DuckDB versions are DuckDB extensions' alone.
 - Any tenant may take any catalogue entry. A paid extension is limited by the tenant's licence.
 - Every tenant sees every catalogue name and description.
 - No private source in the hosted kista: "if they need private extensions, let them run their
@@ -414,7 +418,14 @@ About 31,500 written and 55,000 removed.
   "Registering an extension": repository and read access, name, description, terms, licence key,
   release tags; an operator approves before the first build), today an operator's command only,
   with the extension's builds, review state and reports. It is the one way into the shared
-  catalogue in the hosted service (the owner, 2026-12-07).
+  catalogue in the hosted service (the owner, 2026-12-07). Registration names the package type,
+  and the pipeline is per type (DuckDB extensions now, ADBC drivers later).
+- A new version is submitted as in an app store: the developer picks a tag in the console, or
+  its CI calls Enterest's API after pushing the tag (the host's webhook and the poll of tags stay).
+  Enterest builds, reviews and reports, then the version is approved and published into the
+  shared catalogue with the organisation's key. Approval (the owner, 2026-12-07): every version by
+  an operator to start with; an operator may set, per organisation, automatic approval after a
+  clean build, or automatic unless the review finds something that needs an operator.
 - Reports: `POST /api/v1/catalogue/{source}/extensions/{ext}/attachments` once, with the
   server token; visibility per entitled tenant and entry.
 - A customer's choice is its tenant's rule: "add to my organisation" writes the rule.
