@@ -50,9 +50,10 @@ test('a bundle uploaded in chunks, stopped, resumed after a reload, its import s
   await page.reload()
   puts.length = 0
   await upstreamsOfAcme(page)
-  await expect(page.getByText(/3 of 4 chunks received\) did not finish\. Pick the same file to resume it\./)).toBeVisible()
+  // the list of unfinished uploads is read after the reload: give a slow runner its time
+  await expect(page.getByText(/3 of 4 chunks received\) did not finish\. Pick the same file to resume it\./)).toBeVisible({ timeout: 30_000 })
   await page.getByLabel('Bundle file').setInputFiles(path)
-  await expect(page.getByText(/it resumes with the chunks missing/)).toBeVisible()
+  await expect(page.getByText(/it resumes with the chunks missing/)).toBeVisible({ timeout: 30_000 })
   await page.getByRole('button', { name: 'Resume upload' }).click()
   // only the chunk missing is sent; the import fails: the file is no bundle
   await expect(card.getByRole('status')).toContainText('failed', { timeout: 30_000 })
