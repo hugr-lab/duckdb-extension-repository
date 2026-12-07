@@ -274,6 +274,11 @@ func (t *Tx) SetAttachmentFlags(ctx context.Context, a *Attachment, visibility s
 	if expected == 0 {
 		expected = a.Version
 	}
+	if a.Feedable || feedable { // spec 0050: a shared document is listed by the tenant's channels' indexes
+		if err := t.TouchInfoBody(ctx, a.TenantID, a.BodyHash); err != nil {
+			return err
+		}
+	}
 	return t.cas(ctx, "UPDATE attachments SET visibility = ?, feedable = ?, version = version + 1 WHERE id = ? AND version = ? AND removed_at IS NULL",
 		[]any{visibility, feedable, a.ID, expected}, func() { a.Visibility, a.Feedable, a.Version = visibility, feedable, expected+1 })
 }
@@ -282,6 +287,11 @@ func (t *Tx) SetAttachmentFlags(ctx context.Context, a *Attachment, visibility s
 // not bring it back; the tenant's own and a publisher's go. It answers whether the object is to be
 // deleted.
 func (t *Tx) RemoveAttachment(ctx context.Context, a Attachment) (deleteObject bool, err error) {
+	if a.Feedable { // spec 0050: no index lists it any more, with or without a withdrawal
+		if err := t.TouchInfoBody(ctx, a.TenantID, a.BodyHash); err != nil {
+			return false, err
+		}
+	}
 	if a.Origin == AttachedByFeed {
 		return true, t.cas(ctx, "UPDATE attachments SET removed_at = ? WHERE id = ? AND removed_at IS NULL",
 			[]any{t.s.d.timeArg(t.Now()), a.ID}, func() {})

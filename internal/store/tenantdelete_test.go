@@ -67,6 +67,8 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 			"VALUES (?, 'duckdb_extension', 'tenant', 'acl', 'Access control', ?, 64, 64, 100, 'os:1:t', ?)", []any{tid, hash, now}},
 		{"INSERT INTO channel_sources (channel_id, name, source, set_by, set_at) VALUES (?, 'json', 'tenant', 'os:1:t', ?)", []any{cid, now}},
 		{"INSERT INTO channel_follows (channel_id, source, set_by, set_at) VALUES (?, 'publisher:x', 'os:1:t', ?)", []any{cid, now}},
+		// spec 0050: a name an index change marked, which references the channel
+		{"INSERT INTO channel_info_names (channel_id, name, version) VALUES (?, 'acl', 1)", []any{cid}},
 		{"INSERT INTO follow_skips (channel_id, source, name, reason) VALUES (?, 'publisher:x', 'json', 'reserved')", []any{cid}},
 		// spec 0041: a channel's decision, which references the channel
 		{"INSERT INTO decisions (id, tenant_id, package_type, channel_id, kind, source, name, package_version, version, decided_by, decided_at) " +
@@ -172,7 +174,7 @@ func rowsOf(t *testing.T, s *store.Store, tenantID, channelID string) map[string
 		case "issuer_console_clients":
 			where = "issuer_id IN (SELECT id FROM issuers WHERE tenant_id = ?)"
 		case "release_signatures", "channel_duckdb_versions", "purged_slots", "channel_sources", "channel_follows", "follow_skips", "channel_next",
-			"retention_pins":
+			"retention_pins", "channel_info_names":
 			where, arg = "channel_id = ?", channelID
 		case "key_events":
 			where = "key_id IN (SELECT id FROM channel_keys WHERE tenant_id = ?)"
