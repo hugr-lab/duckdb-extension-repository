@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -28,12 +29,14 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/info"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/license/vectors"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/licenses"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/serve"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/statement"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
@@ -52,10 +55,12 @@ import (
 //   - makes the same things again with this binary's producers and fails if one no longer writes a
 //     member a fixture has (a producer may add members, never drop one);
 //   - reads the fixtures with this binary's readers: a mirror's run over the dash routes and the
-//     .well-known file, a feed's run over the feed's answers, and an import of the bundle with its
-//     licence, its revocation and its statements.
+//     .well-known file, a feed's run over the feed's answers, an import of the bundle with its
+//     licence, its revocation and its statements, and the index's files (spec 0050: a root, a part,
+//     an info and an icon, written by a later run with keys of its own) with internal/info.
 //
-// KISTA_WRITE_WIRE=1 writes the files that are missing, once, when the directory is first made.
+// KISTA_WRITE_WIRE=1 writes the files that are missing, once, with their lines of the checksums:
+// when the directory is first made, and when a format gains a fixture.
 const (
 	wireDir     = "../../testdata/wire/1"
 	wireSource  = publicURL + "/acme/prod"           // the source channel's prefix
@@ -72,7 +77,20 @@ func sha256hex(b []byte) string {
 }
 
 var wireFiles = []string{"well-known.json", "names.json", "revocations.json", "attestation-keys.json", "feed-request.json",
-	"feed-answer.json", "feed-document.json", "plan.json", "bundle.kbundle"}
+	"feed-answer.json", "feed-document.json", "plan.json", "bundle.kbundle",
+	// the index (spec 0050), written by a later run than the files above, so with keys of its own:
+	// the .well-known file of that run stands beside them
+	wireIndexKeys, wireRoot, wirePart, wireInfo, wireIcon}
+
+// The index's fixtures (spec 0050 phase 2): the source's root, the part of its extension, the info
+// of the build it serves, and the entry's icon, with the .well-known file whose key signed the root.
+const (
+	wireIndexKeys = "index-well-known.json"
+	wireRoot      = "index.info.json"
+	wirePart      = "part.info.json"
+	wireInfo      = "build.info.json"
+	wireIcon      = "icon.png"
+)
 
 // wireNet is the network between two kistas, without one: live, it calls the source kista's own
 // handler and records what crossed; replaying, it answers with the fixtures' bytes.
@@ -442,7 +460,28 @@ func wireProduce(t *testing.T) wireWorld {
 			doc = k
 		}
 	}
+	// the source's index (spec 0050), as anyone reads it: the entry given its metadata and an icon,
+	// then the root, the part it names, the info of the build the part lists, and the icon
+	if r := src.call(t, "PUT", wireAPI+"/catalogue/tenant/extensions/wire/meta", src.toks["tenant admin"],
+		`{"docs":"https://docs.example/wire","homepage":"https://wire.example","repository":"https://github.com/acme/wire","license":"Apache-2.0",`+
+			iconBody("A wire fixture", pngIcon(t, 64))[1:]); r.status != 200 {
+		t.Fatalf("the entry's metadata: %d %s", r.status, r.body)
+	}
+	index := func(rest string) []byte {
+		t.Helper()
+		b, _, err := net.Get(ctx, wireSource+"/"+rest)
+		fail(rest, err)
+		return b
+	}
+	rootFile := index(info.RootPath)
+	partFile := index(info.PartPath("wire"))
+	var part info.Part
+	fail("the part", json.Unmarshal(partFile, &part))
+	if len(part.Builds) != 1 || part.Builds[0].Href == "" || part.Icon == nil {
+		t.Fatalf("the source's part: %s", partFile)
+	}
 	return wireWorld{src: src, gw: gw, token: token, files: map[string][]byte{
+		wireIndexKeys: wk, wireRoot: rootFile, wirePart: partFile, wireInfo: index(part.Builds[0].Href), wireIcon: index(part.Icon.Href),
 		"well-known.json":       wk,
 		"names.json":            net.got["GET "+wirePath+"/-/names"],
 		"revocations.json":      net.got["GET "+wirePath+"/-/revocations"],
@@ -453,6 +492,82 @@ func wireProduce(t *testing.T) wireWorld {
 		"plan.json":             planData,
 		"bundle.kbundle":        bundleData,
 	}}
+}
+
+// wireIndex reads the index's fixtures with this binary's readers (spec 0050): the root verifies
+// with the key of the .well-known file written with it and lists every name; the part is the one
+// its hash names, with the entry's metadata, its icon, the build served and the one taken back; the
+// info is the one the part names, with a document and a withdrawal whose statements verify with
+// the keys the root gives and bind to their rows; the icon is the bytes the part names.
+func wireIndex(t *testing.T, fix map[string][]byte) {
+	t.Helper()
+	var wk struct {
+		Keys []string `json:"signature_keys"`
+	}
+	if err := json.Unmarshal(fix[wireIndexKeys], &wk); err != nil || len(wk.Keys) == 0 {
+		t.Fatalf("%s: %v", wireIndexKeys, err)
+	}
+	pinned := map[string]*rsa.PublicKey{}
+	for _, k := range wk.Keys {
+		pub, err := extfile.ParsePublicKey(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pinned[extfile.Fingerprint(pub)] = pub
+	}
+	root, err := info.VerifyRoot(fix[wireRoot], pinned)
+	if err != nil || !root.Complete() || root.Skipped.Total() != 0 || root.PackageType != pkgtype.DuckDBExtension || root.IssuedAt == "" ||
+		len(root.Issuers) != 1 || root.Issuers[0].Issuer != wireFeedURL {
+		t.Fatalf("%s: %v %+v", wireRoot, err, root)
+	}
+	at := slices.IndexFunc(root.Names, func(n info.RootName) bool { return n.Name == "wire" })
+	if at < 0 {
+		t.Fatalf("%s lists no wire: %+v", wireRoot, root.Names)
+	}
+	part, err := info.DecodePart(fix[wirePart], root.Names[at])
+	if err != nil || part.Skipped.Total() != 0 || part.Meta == nil || part.Meta.Summary != "A wire fixture" || part.Meta.Docs == "" ||
+		part.Meta.Homepage == "" || part.Meta.Repository == "" || part.Meta.License != "Apache-2.0" || part.Icon == nil ||
+		len(part.Builds) != 1 || part.Builds[0].Version != "1.1" || part.Builds[0].Info == "" ||
+		len(part.Revoked) != 1 || part.Revoked[0].Version != "1.0" || part.Revoked[0].State != store.RevokeYanked {
+		t.Fatalf("%s: %v %+v", wirePart, err, part)
+	}
+	if b := fix[wireIcon]; info.Sum(b) != part.Icon.SHA256 || int64(len(b)) != part.Icon.Size || info.CheckArtifactHref(part.Icon.Href) != nil {
+		t.Fatalf("%s is not the icon the part names: %+v", wireIcon, part.Icon)
+	}
+	in, err := info.DecodeInfo(fix[wireInfo], "wire", part.Builds[0])
+	if err != nil || in.Skipped.Total() != 0 || len(in.Artifacts) != 2 {
+		t.Fatalf("%s: %v %+v", wireInfo, err, in)
+	}
+	keys, unread := root.Issuers[0].PublicKeys()
+	if unread != 0 || len(keys) == 0 {
+		t.Fatalf("the root's issuer keys: %d, %d unread", len(keys), unread)
+	}
+	withdrawals, documents := 0, 0
+	for _, a := range in.Artifacts {
+		stmt, sig, err := a.Signed()
+		if err != nil {
+			t.Fatalf("%s: an artifact's statement: %v", wireInfo, err)
+		}
+		st, err := statement.Verify(stmt, sig, keys)
+		if err != nil {
+			t.Fatalf("%s: a statement does not verify with the root's keys: %v", wireInfo, err)
+		}
+		w, err := a.Bind(in, st)
+		switch {
+		case err != nil:
+			t.Fatalf("%s: a statement does not bind: %v", wireInfo, err)
+		case w:
+			withdrawals++
+		default:
+			documents++
+			if a.Kind != store.KindReview || info.CheckArtifactHref(a.Href) != nil || st.Title != "Review of wire 1.1" {
+				t.Fatalf("%s: the document: %+v", wireInfo, a)
+			}
+		}
+	}
+	if withdrawals != 1 || documents != 1 {
+		t.Fatalf("%s: %d withdrawals, %d documents", wireInfo, withdrawals, documents)
+	}
 }
 
 func itoa(n int64) string { b, _ := json.Marshal(n); return string(b) }
@@ -556,6 +671,9 @@ func readBundle(t *testing.T, data []byte, pinned []string) bundleParts {
 // wireMembers are a fixture's member paths, by part for the bundle.
 func wireMembers(t *testing.T, name string, data []byte) map[string][]string {
 	t.Helper()
+	if name == wireIcon {
+		return nil // an image: bound by its hash in the part
+	}
 	if name != "bundle.kbundle" {
 		return map[string][]string{name: members(t, data)}
 	}
@@ -595,18 +713,21 @@ func TestWireFixtures(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := os.Stat(filepath.Join(wireDir, wireSums)); err != nil {
-			var sums bytes.Buffer
-			for _, name := range wireFiles {
-				b, err := os.ReadFile(filepath.Join(wireDir, name))
-				if err != nil {
-					t.Fatal(err)
-				}
-				sums.WriteString(sha256hex(b) + "  " + name + "\n")
+		// a file's line is written once, with the file: a later format's fixtures are added to the
+		// list, and no line of it is ever written again
+		sums, _ := os.ReadFile(filepath.Join(wireDir, wireSums))
+		for _, name := range wireFiles {
+			if strings.Contains(string(sums), "  "+name+"\n") {
+				continue
 			}
-			if err := os.WriteFile(filepath.Join(wireDir, wireSums), sums.Bytes(), 0o644); err != nil {
+			b, err := os.ReadFile(filepath.Join(wireDir, name))
+			if err != nil {
 				t.Fatal(err)
 			}
+			sums = append(sums, sha256hex(b)+"  "+name+"\n"...)
+		}
+		if err := os.WriteFile(filepath.Join(wireDir, wireSums), sums, 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
 	fix := map[string][]byte{}
@@ -663,6 +784,8 @@ func TestWireFixtures(t *testing.T) {
 			}
 		}
 	}
+
+	wireIndex(t, fix)
 
 	// the readers: a kista of this binary downstream of the fixtures
 	var plan bundle.Plan

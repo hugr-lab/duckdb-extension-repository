@@ -139,7 +139,7 @@ func TestWritePartCut(t *testing.T) {
 	}
 	// a part that fits is written whole, in the order of its versions
 	p.Builds = p.Builds[:100]
-	if data, cut, err = writePart(p); err != nil || cut != 0 {
+	if data, cut, err = writePart(p); err != nil || cut != 0 || len(data) == 0 {
 		t.Fatalf("a part that fits: %d %v", cut, err)
 	}
 	// revoked rows over the format's size: refused, with or without builds

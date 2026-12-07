@@ -467,8 +467,7 @@ func (b *Builder) build(ctx context.Context, st *state, c store.Channel, snap *r
 	idx := &Index{Snap: snap, sorted: names, names: make(map[string]*Name, len(names))}
 	in := make(map[string]*input, len(names))
 	var stale []string // the names to read again
-	switch {
-	case st.idx == nil:
+	if st.idx == nil {
 		// everything, in three reads
 		metas, err := b.Store.EntryMetas(ctx, c.TenantID, c.PackageType)
 		if err != nil {
@@ -482,7 +481,7 @@ func (b *Builder) build(ctx context.Context, st *state, c store.Channel, snap *r
 			src := snap.Selected[n]
 			in[n] = &input{source: src, meta: metas[[2]string{src, n}], docs: docs[n]}
 		}
-	default:
+	} else {
 		marked := map[string]bool{}
 		if st.infoVersion < c.InfoVersion {
 			list, err := b.Store.InfoNamesSince(ctx, c.ID, st.infoVersion)

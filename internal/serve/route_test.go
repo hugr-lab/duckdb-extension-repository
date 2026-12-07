@@ -232,8 +232,8 @@ func TestRouteGolden(t *testing.T) {
 		return rt
 	}
 	with := func(rt route, set func(*route)) route { set(&rt); return rt }
-	if "-/index.info.json" != info.RootPath || "-/index/acl.info.json" != info.PartPath("acl") ||
-		"-/artifacts/acl/"+hex64a != info.ArtifactPath("acl", hex64a) {
+	if info.RootPath != "-/index.info.json" || info.PartPath("acl") != "-/index/acl.info.json" ||
+		info.ArtifactPath("acl", hex64a) != "-/artifacts/acl/"+hex64a {
 		t.Fatal("the index's paths are not internal/info's")
 	}
 	for target, want := range map[string]route{

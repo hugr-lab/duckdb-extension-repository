@@ -386,6 +386,16 @@ from a feed are handed on another way, with their issuer's statements unchanged
 kista admin -config kista.yaml attachment feedable acme httpfs <id>
 ```
 
+### Feedable documents in the channel's index
+
+A feedable document is also listed, with its signed statement, by the [index](index-files.md) of
+every signed channel that serves a build with its body (spec 0050): in the info beside the build,
+its content under `-/artifacts/`. **Whoever may install the build reads it there**: anyone, for a
+public build, whatever the document's visibility in the API and whatever `feed` grants exist; the
+holders of `install` on the name, for a private one. Its statement's title and summary are in the
+info itself. Mark feedable only what those callers may read, or keep the build private. A
+withdrawal is listed the same way for as long as kista holds the statement.
+
 ### Granting the feed
 
 A subscriber reads the feed with a token whose principal holds the verb `feed` at the source:

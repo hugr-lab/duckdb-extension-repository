@@ -124,8 +124,9 @@ A replica signs a view's root on the first request for it and keeps it in memory
 [`info.root_cache`](configuration.md#info) bytes in all. Once its copy is older than
 [`info.root_age`](configuration.md#info) it signs again, so `issued_at` shows a live source. The
 root's `ETag` is of the payload without `issued_at`: replicas agree on it, and signing again moves
-nothing a reader holds. While the key source is down the root answers `503` to a reader that does
-not hold it (`304` to one that does); parts, infos and artifacts are answered as before.
+nothing a reader holds. While the key source is down, a root this replica has not signed, or whose
+copy is older than `info.root_age`, answers `503` (`304` to a reader that holds it); a younger
+copy, the parts, the infos and the artifacts are answered as before.
 
 ## Sizes
 

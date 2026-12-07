@@ -614,6 +614,57 @@ written in ASCII (RFC 3986's characters, an internationalised host in its `xn--`
 a DNS name or an IPv4 address of four decimal parts. The console reads the bounds from the
 metadata route's answer (`limits`).
 
+**Phase 2 (serving) as built.** `internal/infoindex` computes a name's parts and infos and keeps
+them per channel; `internal/serve` answers the four routes through the route table (five rows, the
+prefix step untouched) and signs the root. Migration `0060_info_version` is additive. Choices made
+in the code, each within the design:
+
+- **Three variants of a part**, not two: public, whole, and what a suspended tenant says (the
+  `revoked` rows alone). A suspended tenant's root lists the names its token holds that have such
+  rows.
+- **What marks a name.** A document is a tenant's and an entry's metadata its source's, so a change
+  marks the name in every signed channel of the tenant of that type. The store's writes mark
+  (`PutEntryMeta`, `InsertStatement`, `SetAttachmentFlags`, `RemoveAttachment`, `DeleteStatements`,
+  the attestation key writes), so no caller can forget. A snapshot that moves computes every part
+  again, from memory; the database is read again only for marked names, for a name new to the
+  channel and for one whose selected source changed.
+- **An info lists** every shared document of the build's body whose last statement does not
+  withdraw it, superseded ones too, and the last statement of each document that does. The cut
+  takes superseded documents first, then the oldest heads; a part's cut takes the builds of the
+  oldest versions first. Both are logged.
+- **A file that is not served.** A part or an info whose `revoked` rows or withdrawals do not fit
+  is not written: the root says `partial: true` and does not list the name (a reader removes
+  nothing on a partial root), the part answers `503`, a build whose info is not served has no
+  `info`. Administrators see why in a new event, `index.refused`, under a subject of its own
+  (`index:<channel>[/ext:<name>]`), once per file and reason by each replica: the events are the
+  one place administrators already see a channel's advisory problems (`source.waiting`,
+  `license.public_warning`). It is read by the tenant's administrators and auditors, not by a
+  channel's administrators, whose reads are of `channel:<c>` subjects.
+- **The root.** Its `ETag` is of the payload with a fixed `issued_at`, and does not name the key:
+  after a rotation a mirror that holds the root is answered `304`. A request with a matching
+  `If-None-Match` signs nothing, so while the signer is down a mirror that holds the root is still
+  answered. A root that cannot be signed is `503`.
+- **A missing path** is `404` on the root, part and artifact routes, as on the other dash routes;
+  an info's miss is the binary's (`401` without a token). A token that is not accepted is no token
+  on the info and artifact routes, as on the binary.
+- **Headers.** Every answer has `Vary: Authorization`; a private one is `private, no-cache` (a
+  private binary is `no-store`: these files are read conditionally by mirrors).
+- **Ranges** of the settings: `info.max_size` 64 KiB to 4 MiB, `info.root_age` 1 minute to 720
+  hours, `info.root_cache` 4 MiB to 4 GiB.
+- **The index API** is `GET …/channels/{c}/extensions/{name}`: it gains `meta` and `icon` as the
+  part carries them, beside rows only.
+- **The effective metadata** is the entry's own (`infoindex.Effective`); received and derived
+  metadata join there in phases 4 and 6.
+- **Fixtures**: `index.info.json`, `part.info.json`, `build.info.json`, `icon.png`, and
+  `index-well-known.json`, the `.well-known` file whose key signed that root (the earlier
+  fixtures' keys were thrown away).
+
+Left: the frozen members in `website/docs/compatibility.md` and `kista repo index` with its
+end-to-end case are the other half of this phase. An older replica running through a rolling
+upgrade marks no name, so a replica at the new level shows its metadata or document change only at
+the channel's next release or after a restart. The number of channels whose parts a replica keeps
+is bounded as its snapshots are (4,096, a constant of the cache, not a setting).
+
 About 13,200 lines written and 14,300 removed, tests included. `internal/api/compat_test.go` and
 `internal/attachment/compat_more_test.go` are rewritten, not removed.
 
