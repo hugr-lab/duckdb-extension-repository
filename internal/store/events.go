@@ -104,6 +104,9 @@ func scanEvent(r interface{ Scan(...any) error }) (Event, error) {
 type EventFilter struct {
 	Since, Until         time.Time // zero: open
 	Kind, Actor, Outcome string
+	// MaskedActor selects the events whose actor audit.MaskActor masks (a tenant reader's
+	// actor=server: every such actor shows to it as server)
+	MaskedActor bool
 	// Kinds are exact kinds too (spec 0040: the API's list, its families expanded from the
 	// catalogue), or with NotKinds those left out
 	Kinds    []string
@@ -135,6 +138,20 @@ func (s *Store) ListEvents(ctx context.Context, tenantID string, f EventFilter) 
 		if v != "" {
 			q, args = q+" AND "+col+" = ?", append(args, v)
 		}
+	}
+	if f.MaskedActor { // none of the actors audit.MaskActor shows as recorded, compared exactly
+		substr := "substr"
+		if s.d.Name == "sqlserver" {
+			substr = "SUBSTRING"
+		}
+		var shown []string
+		for _, a := range audit.UnmaskedActors {
+			shown, args = append(shown, "actor = ?"), append(args, a)
+		}
+		for _, p := range audit.UnmaskedPrefixes {
+			shown, args = append(shown, fmt.Sprintf("%s(actor, 1, %d) = ?", substr, len([]rune(p)))), append(args, p)
+		}
+		q += " AND NOT (" + strings.Join(shown, " OR ") + ")"
 	}
 	if len(f.Kinds) > 0 { // exact matches: one kind on ix_events_tenant_kind, more a filter on ix_events_tenant_at
 		not := ""

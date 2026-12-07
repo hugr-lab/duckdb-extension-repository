@@ -79,15 +79,12 @@ func TestAdminLicense(t *testing.T) {
 	lic := filepath.Join(dir, "tresor.lic")
 	_ = os.WriteFile(lic, []byte(sign("pro")+"\n"), 0o600)
 	run(0, "", "publisher", "add", "acme", "ci")
-	run(0, "", "publisher", "license-keys", "acme", "ci", "on")
-	if got := run(0, "", "publisher", "list", "acme"); !strings.Contains(got, "LICENSE KEYS") || len(strings.Fields(strings.Split(got, "\n")[1])) < 3 || strings.Fields(strings.Split(got, "\n")[1])[2] != "yes" {
+	// spec 0053 phase 2: no licence-key mark; every publisher's publications record their keys
+	if got := run(0, "", "publisher", "list", "acme"); strings.Contains(got, "LICENSE KEYS") {
 		t.Fatalf("publisher list: %q", got)
 	}
-	run(2, "", "publisher", "license-keys", "acme", "ci", "maybe")
-	// a marked publisher's keys are the server administrator's: the CLI is one (spec 0021, 0023)
+	run(2, "", "publisher", "license-keys", "acme", "ci", "on")
 	keyID := strings.TrimSpace(run(0, publisherKeyLine, "publisher", "key", "add", "acme", "ci", "-"))
-	run(0, "", "publisher", "license-keys", "acme", "ci", "off")
-	run(1, "", "publisher", "license-keys", "acme", "ci", "on") // not while it holds a key
 	run(0, "", "publisher", "key", "remove", "acme", "ci", keyID)
 	// spec 0035: a write names its entry, refused before any call without one
 	for _, sub := range [][]string{{"import", "acme", lic}, {"remove", "acme", "tresor"}, {"public", "acme", "tresor"}, {"private", "acme", "tresor"}} {
@@ -98,7 +95,7 @@ func TestAdminLicense(t *testing.T) {
 	if got := run(0, "", "license", "keys", "acme"); strings.Contains(got, "tresor") {
 		t.Fatalf("keys before any were recorded: %q", got)
 	}
-	// a trusted intake of a body declaring the key, as a marked publisher's publication records it
+	// a trusted intake of a body declaring the key, as a publisher's publication records it
 	st, err := store.OpenSQLite(context.Background(), db)
 	if err != nil {
 		t.Fatal(err)
@@ -132,17 +129,16 @@ func TestAdminLicense(t *testing.T) {
 		}
 		return errw.String()
 	}
-	// spec 0035 phase 2: tresor of publisher:ci is released public in prod: the import succeeds and
-	// warns on stderr, advisory
-	if got := stderrOf(0, "", "license", "import", "acme", lic, "-source", "publisher:ci"); !strings.Contains(got,
-		"kista admin: warning: acme: publisher:ci holds a licence for tresor and has a public release in channel prod") {
-		t.Fatalf("the import's warning: %q", got)
+	// tresor of publisher:ci is released public in prod: the import succeeds, and nothing warns (spec
+	// 0053 phase 2: spec 0035 phase 2's warnings are removed)
+	if got := stderrOf(0, "", "license", "import", "acme", lic, "-source", "publisher:ci"); strings.Contains(got, "warning:") {
+		t.Fatalf("the import: %q", got)
 	}
 	run(1, "", "license", "import", "acme", "-", "-replace", "-source", "publisher:ci") // nothing on stdin
 	run(1, sign("max"), "license", "import", "acme", "-", "-source", "publisher:ci")    // a licence is stored: -replace replaces it
 	run(0, sign("max"), "license", "import", "acme", "-", "-replace", "-source", "publisher:ci")
-	// spec 0037: a licence older than the one stored, from its issuer for its holder, is refused by
-	// the rule older
+	// spec 0037, narrowed by spec 0053: a licence older than the one its entry holds, from its issuer
+	// for its holder, is refused by the rule older
 	older := vectors.Sign(k, vectors.Header(k), fmt.Sprintf(
 		`{"v":1,"iss":"https://issuer.example","jti":"lic-older","sub":"acme","ext":"tresor","plan":"older","iat":%d,"exp":%d}`, now-600, now+86400))
 	if got := stderrOf(1, older, "license", "import", "acme", "-", "-replace", "-source", "publisher:ci"); !strings.Contains(got, "the licence is refused (older)") ||
@@ -165,45 +161,15 @@ func TestAdminLicense(t *testing.T) {
 	if got := run(0, "", "license", "token", "acme", "tresor"); strings.TrimSpace(got) != sign("max") {
 		t.Fatalf("token: %q", got)
 	}
-	if got := stderrOf(0, "", "license", "public", "acme", "tresor", "-source", "publisher:ci"); strings.Count(got, "kista admin: warning:") != 1 {
-		t.Fatalf("made public, its warning: %q", got)
+	// spec 0053 phase 2: made public, nothing warns
+	if got := stderrOf(0, "", "license", "public", "acme", "tresor", "-source", "publisher:ci"); strings.Contains(got, "warning") {
+		t.Fatalf("made public: %q", got)
 	}
-	if got := stderrOf(0, "", "license", "show", "acme", "tresor"); strings.Contains(got, "kista admin: warning:") {
-		t.Fatalf("a read warns: %q", got)
-	}
-
-	// spec 0028: the expected holder, set and cleared by the CLI, and enforced on its import
-	if got := stderrOf(1, "", "tenant", "holder", "acme", "org-1"); !strings.Contains(got, `tresor (lic-max, holder "acme")`) {
-		t.Fatalf("the holder over another holder's licence: %q", got)
-	}
-	run(2, "", "tenant", "holder", "acme")
-	run(2, "", "tenant", "holder", "acme", "acme", "-clear")
-	// an empty id (an unset variable) is refused, never a clear; -clear with none set changes nothing
-	if got := stderrOf(1, "", "tenant", "holder", "acme", ""); !strings.Contains(got, "-clear clears it") {
-		t.Fatalf("an empty holder id: %q", got)
-	}
-	run(0, "", "tenant", "holder", "acme", "-clear")
-	if got := stderrOf(1, "", "tenant", "holder", "nope", "org-1"); !strings.Contains(got, "not found") {
-		t.Fatalf("a missing tenant: %q", got)
-	}
-	run(0, "", "tenant", "holder", "acme", "acme")
-	if got := run(0, "", "tenant", "show", "acme"); !strings.Contains(got, "holder id:") || !strings.Contains(got, " acme\n") {
-		t.Fatalf("show with a holder: %q", got)
-	}
+	// spec 0053 phase 2: no expected holder: another holder's licence replaces the stored one
 	other := vectors.Sign(k, vectors.Header(k), fmt.Sprintf(
 		`{"v":1,"iss":"https://issuer.example","jti":"lic-other","sub":"org-2","ext":"tresor","plan":"other","iat":%d,"exp":%d}`, now-60, now+86400))
-	if got := stderrOf(1, other, "license", "import", "acme", "-", "-replace", "-source", "publisher:ci"); !strings.Contains(got, "holder_mismatch") {
-		t.Fatalf("another holder's import: %q", got)
-	}
-	run(0, "", "tenant", "holder", "acme", "-clear")
-	if got := run(0, "", "tenant", "show", "acme"); strings.Contains(got, "holder id") {
-		t.Fatalf("show after the clear: %q", got)
-	}
-	run(0, "", "tenant", "create", "beta", "-holder-id", "org-b")
-	if got := run(0, "", "tenant", "show", "beta"); !strings.Contains(got, "org-b") {
-		t.Fatalf("show beta: %q", got)
-	}
-	run(1, "", "tenant", "create", "gamma", "-holder-id", strings.Repeat("a", 129))
+	run(0, other, "license", "import", "acme", "-", "-replace", "-source", "publisher:ci")
+	run(0, sign("max"), "license", "import", "acme", "-", "-replace", "-source", "publisher:ci")
 
 	if got := run(0, "", "license", "verify", lic, "-key", keyFile); !strings.Contains(got, `"plan": "pro"`) || !strings.Contains(got, "status: valid") {
 		t.Fatalf("verify: %q", got)

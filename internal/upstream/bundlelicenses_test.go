@@ -19,7 +19,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/license"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/licenses"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
@@ -275,35 +274,8 @@ func TestBundleLicenses(t *testing.T) {
 			if l := importSite(data, true).Licenses; l.Counts["replaced"] != 2 || stored().Token == later {
 				t.Fatalf("a dry run: %+v", l)
 			}
-			// spec 0035 phase 2: air's tresor made public at the site warns (its entry holds a licence);
-			// then the import storing the later licence into air's entry warns once, by the bundle's
-			// import, and air2's entry (its release in staging private) not at all
-			warnings := func() []store.Event {
-				t.Helper()
-				evs, err := g.st.ListEvents(ctx, site.ID, store.EventFilter{Kind: string(store.LicenseWarningKind), Limit: 100})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return evs
-			}
-			rs, err := g.rel.List(ctx, admin, "site", "prod", "tresor")
-			if err != nil || len(rs) != 1 {
-				t.Fatalf("the site's tresor: %+v %v", rs, err)
-			}
-			g.rel.MayPublish = func(string, string) bool { return true }
-			if _, err := g.rel.Apply(ctx, admin, "site", "prod", "tresor", rs[0].ID, release.SetPublic, 0); err != nil {
-				t.Fatal(err)
-			}
-			g.rel.MayPublish = nil
-			if evs := warnings(); len(evs) != 1 || !strings.Contains(evs[0].Data, `"act":"release.public"`) {
-				t.Fatalf("made public: %+v", evs)
-			}
 			if l := importSite(data, false).Licenses; l.Counts["replaced"] != 2 || stored().Token != later || in(air2).Token != later {
 				t.Fatalf("the later licence: %+v", l)
-			}
-			if evs := warnings(); len(evs) != 2 || !strings.Contains(evs[0].Data, `"act":"bundle.import"`) ||
-				!strings.Contains(evs[0].Data, `"source":"upstream:air"`) || !strings.Contains(evs[0].Data, `"channel":"prod"`) {
-				t.Fatalf("the bundle's licence into a public entry: %+v", evs)
 			}
 
 			// the site's own checks, through a bundle the exporter's key signed: a licence signed with a
@@ -396,54 +368,14 @@ func TestBundleLicenses(t *testing.T) {
 					t.Errorf("%s: %+v", c.rule, r)
 				}
 			}
-			// spec 0028: the site tenant's expected holder, besides the plan's, on the import's path:
-			// refused, counted in the import's record and in bundle.import, a dry run alike
-			if _, err := g.ten.SetTenantHolder(ctx, admin, "site", "org-site", 0); err != nil {
-				t.Fatal(err)
-			}
-			_, data = g.export(t, plan(""), upstream.ExportOptions{Private: private, Licenses: true})
-			for _, dry := range []bool{true, false} {
-				ir := importSite(data, dry)
-				if l := ir.Licenses; l == nil || l.Counts["refused"] != 2 || l.Counts["stored"] != 0 || l.Refused[0].Rule != licenses.RuleHolder ||
-					!strings.Contains(l.Refused[0].Reason, `"org-site"`) {
-					t.Fatalf("the tenant's holder (dry run %v): %+v", dry, ir.Licenses)
-				}
-				rec, err := g.up.GetImport(ctx, admin, "site", ir.Import.ID)
-				if err != nil || !strings.Contains(rec.Counts, licenses.RuleHolder) {
-					t.Fatalf("the import's record: %+v %v", rec, err)
-				}
-				ev, err := g.st.ListEvents(ctx, site.ID, store.EventFilter{Kind: "bundle.import", Limit: 1})
-				if err != nil || len(ev) != 1 || !strings.Contains(ev[0].Data, licenses.RuleHolder) {
-					t.Fatalf("bundle.import: %+v %v", ev, err)
-				}
-			}
-			if in(air).Token != "" || in(air2).Token != "" {
-				t.Fatal("another holder's licence from a bundle")
-			}
-			if r := apply("", licenses.BundleLicense{Name: "tresor", Token: tok, Upstreams: []store.Upstream{air}}); r.Counts["refused"] != 1 ||
-				r.Refused[0].Rule != licenses.RuleHolder {
-				t.Fatalf("the tenant's holder, applied: %+v", r)
-			}
-			// the holder the bundle's licences name: stored through the import
-			if _, err := g.ten.SetTenantHolder(ctx, admin, "site", "acme", 0); err != nil {
-				t.Fatal(err)
-			}
-			_, data = g.export(t, plan(""), upstream.ExportOptions{Private: private, Licenses: true})
-			if l := importSite(data, false).Licenses; l == nil || l.Counts["stored"] != 2 || l.Counts["refused"] != 0 || stored().HolderID != "acme" {
-				t.Fatalf("the tenant's holder's licence: %+v", l)
-			}
-			removeAll()
-			// a bundle with one of another holder: refused, the other stored
-			mixed := apply("", licenses.BundleLicense{Name: "tresor", Token: lic.signFor("org-x", "tresor", "max", now, now+86400),
+			// a bundle with one of another holder than the plan names: refused, the other stored
+			mixed := apply("acme", licenses.BundleLicense{Name: "tresor", Token: lic.signFor("org-x", "tresor", "max", now, now+86400),
 				Upstreams: []store.Upstream{air}}, licenses.BundleLicense{Name: "tresor", Token: tok, Upstreams: []store.Upstream{air}})
 			if mixed.Counts["received"] != 2 || mixed.Counts["refused"] != 1 || mixed.Refused[0].Rule != licenses.RuleHolder ||
 				mixed.Counts["stored"] != 1 || stored().Token != tok {
 				t.Fatalf("a mixed bundle: %+v", mixed)
 			}
 			removeAll()
-			if _, err := g.ten.SetTenantHolder(ctx, admin, "site", "", 0); err != nil {
-				t.Fatal(err)
-			}
 			// every target of a licence, each once: one gone is passed over, one named twice counts once
 			gone := store.Upstream{ID: "0192f0c4-1b2a-7c3d-8e4f-0123456789ab", Name: "gone"}
 			if r := apply("acme", licenses.BundleLicense{Name: "tresor", Token: tok, Upstreams: []store.Upstream{gone, air2, air, air2}}); r.Counts["stored"] != 2 ||

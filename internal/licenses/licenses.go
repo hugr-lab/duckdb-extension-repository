@@ -36,29 +36,10 @@ var (
 	// ErrSources is a licence read without its entry where the name has licences in several
 	// entries (spec 0033 phase B; spec 0035).
 	ErrSources = errors.New("licenses: the extension has licences in several entries")
-	// ErrDistributorsEntry is a write on a distributor's publisher's entry by another writer than
-	// its licence manager or a server administrator (spec 0037); the error is a *DistributorsEntry.
-	ErrDistributorsEntry = errors.New("licenses: a distributor's entry: its licence manager or a server administrator writes it")
 )
 
-// DistributorsEntry is a write refused on a distributor's publisher's entry (spec 0037): what it
-// would have written, for the refusal's event.
-type DistributorsEntry struct {
-	Name string // the licence's name ("" when the import's token names none)
-	// NameUnverified: Name was read from an import's token before it was verified
-	NameUnverified bool
-	Source         string // the entry, as the caller named it
-	Entry          string // the entry, resolved: upstream-id:<id> or publisher-id:<id>
-	Op             string // import, remove, public or private
-}
-
-func (e *DistributorsEntry) Error() string { return ErrDistributorsEntry.Error() }
-
-// Is makes a DistributorsEntry an ErrDistributorsEntry.
-func (e *DistributorsEntry) Is(target error) bool { return target == ErrDistributorsEntry }
-
-// RuleOlder refuses a licence older (by iat) than one the tenant holds of the same package, from
-// the same issuer for the same holder (spec 0037).
+// RuleOlder refuses a licence older (by iat) than the one its entry holds, from the same issuer for
+// the same holder (spec 0037; spec 0053: within the entry).
 const RuleOlder = "older"
 
 // Create is Import's expected version for a licence that must not exist yet.
@@ -89,11 +70,9 @@ func (s *Service) WithAuthz(az authz.Authorizer) *Service {
 	return &c
 }
 
-// tenant authorizes verb on the tenant and reads it: license for the licences themselves (spec
-// 0029: a licence manager's, and a tenant administrator's, whom admin implies it), admin for the
-// rest (the upstreams' relay, the stored token).
-func (s *Service) tenant(ctx context.Context, a authz.Actor, verb authz.Verb, name string) (store.Tenant, error) {
-	if err := s.Authz.Allow(ctx, a, verb, authz.Resource{Tenant: name}); err != nil {
+// tenant authorizes admin on the tenant and reads it.
+func (s *Service) tenant(ctx context.Context, a authz.Actor, name string) (store.Tenant, error) {
+	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: name}); err != nil {
 		return store.Tenant{}, err
 	}
 	return s.Store.GetTenant(ctx, name)
@@ -122,43 +101,24 @@ type View struct {
 	Upstream   string            `json:"upstream,omitempty"`
 	Visibility string            `json:"visibility"`
 	Status     license.Status    `json:"status"`
-	// Distributor is its entry's distributor when the entry is a distributor's publisher's (spec
-	// 0037: its licence manager or a server administrator writes it), omitted otherwise
-	Distributor string          `json:"distributor,omitempty"`
-	Version     int64           `json:"-"`
-	Claims      *license.Claims `json:"-"`
-	Created     bool            `json:"-"` // an import stored it where none was
+	Version    int64             `json:"-"`
+	Claims     *license.Claims   `json:"-"`
+	Created    bool              `json:"-"` // an import stored it where none was
 }
 
 func seconds(n int64) string { return time.Unix(n, 0).UTC().Format(time.RFC3339) }
 
 // labels names entries by their sources as the licence routes do (spec 0033 phase B; spec 0035): a
 // live upstream's or publisher's as spec 0031 does (upstream:<name>, publisher:<name>), a removed
-// one's by its id (upstream-id:<id>, publisher-id:<id>); and knows the distributors' publishers'
-// entries, live or removed, with their distributors (spec 0037).
-type labels struct {
-	names map[string]string
-	dists map[string]string // source -> its distributor
-}
+// one's by its id (upstream-id:<id>, publisher-id:<id>).
+type labels map[string]string
 
 func (s *Service) labels(ctx context.Context, tenantID string) (labels, error) {
-	m, err := s.Store.SourceLabels(ctx, tenantID)
-	if err != nil {
-		return labels{}, err
-	}
-	ds, err := s.Store.DistributorSources(ctx, tenantID)
-	if err != nil {
-		return labels{}, err
-	}
-	lb := labels{names: m, dists: map[string]string{}}
-	for src, d := range ds {
-		lb.dists[src] = d.Distributor
-	}
-	return lb, nil
+	return s.Store.SourceLabels(ctx, tenantID)
 }
 
 func (lb labels) of(src string) string {
-	if l, ok := lb.names[src]; ok {
+	if l, ok := lb[src]; ok {
 		return l
 	}
 	return idLabel(src)
@@ -179,7 +139,7 @@ func (lb labels) named(src, given string) bool { return given == lb.of(src) || g
 func (s *Service) view(ctx context.Context, lb labels, l store.License) View {
 	v := View{Name: l.Name, Entry: lb.of(l.Entry), ID: l.LicenseID, Issuer: l.Issuer, HolderID: l.HolderID, Holder: l.Holder, Plan: l.Plan,
 		IssuedAt: seconds(l.IssuedAt), ExpiresAt: seconds(l.ExpiresAt), GraceUntil: seconds(l.GraceUntil), Key: l.Key,
-		Source: l.Source, Visibility: l.Visibility, Version: l.Version, Distributor: lb.dists[l.Entry]}
+		Source: l.Source, Visibility: l.Visibility, Version: l.Version}
 	if l.PackageType != pkgtype.Default {
 		v.PackageType = l.PackageType
 	}
@@ -220,7 +180,7 @@ func parseType(t string) (string, error) {
 // List lists a tenant's licences of a package type ("": the default), of one entry (its source's
 // label or id form; "": every entry).
 func (s *Service) List(ctx context.Context, a authz.Actor, tenant, packageType, source string) ([]View, error) {
-	t, err := s.tenant(ctx, a, authz.VerbLicense, tenant)
+	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +241,7 @@ func (s *Service) licenseOf(ctx context.Context, tx *store.Tx, lb labels, tenant
 // Get reads a tenant's licence for a package (type, "": the default; name) in an entry (its source's
 // label or id form; "": the name's only licence).
 func (s *Service) Get(ctx context.Context, a authz.Actor, tenant, packageType, name, source string) (View, error) {
-	t, err := s.tenant(ctx, a, authz.VerbLicense, tenant)
+	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
 		return View{}, err
 	}
@@ -304,7 +264,7 @@ func (s *Service) Get(ctx context.Context, a authz.Actor, tenant, packageType, n
 
 // Token is the stored licence's token, as received (the CLI's license token).
 func (s *Service) Token(ctx context.Context, a authz.Actor, tenant, packageType, name, source string) (string, error) {
-	t, err := s.tenant(ctx, a, authz.VerbAdmin, tenant)
+	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
 		return "", err
 	}
@@ -393,12 +353,11 @@ func (s *Service) verifyIn(ctx context.Context, tx *store.Tx, tenantID, packageT
 	return s.verify(tok, keys, " from "+label)
 }
 
-// entry reads the catalogue entry a caller names by its source (spec 0035): for an administrator, a
-// live upstream or publisher of the tenant whose builds can declare licence keys (upstream:<name>,
-// publisher:<name>, upstream-id:<id>, publisher-id:<id>). With removed set (a removal), the id
-// form of a removed source names its entry too, live false. Anything else is invalid, naming why.
-// A licence manager names only distributors' publishers' entries (distributorEntry).
-func (s *Service) entry(ctx context.Context, a authz.Actor, tenantID, label string, removed bool) (src string, live bool, err error) {
+// entry reads the catalogue entry a caller names by its source (spec 0035): a live upstream or
+// publisher of the tenant whose builds can declare licence keys (upstream:<name>, publisher:<name>,
+// upstream-id:<id>, publisher-id:<id>). With removed set (a removal), the id form of a removed
+// source names its entry too, live false. Anything else is invalid, naming why.
+func (s *Service) entry(ctx context.Context, tenantID, label string, removed bool) (src string, live bool, err error) {
 	invalid := func(why string) (string, bool, error) {
 		return "", false, fmt.Errorf("%w: ?source= %s", store.ErrInvalid, why)
 	}
@@ -407,13 +366,7 @@ func (s *Service) entry(ctx context.Context, a authz.Actor, tenantID, label stri
 	case "":
 		return invalid("names the licence's entry: upstream:<name>, publisher:<name>, upstream-id:<id> or publisher-id:<id>")
 	case store.SourceTenant:
-		if a.Kind == authz.ActorLicenseManager {
-			return "", false, authz.ErrDenied
-		}
 		return invalid("tenant: the tenant's own builds declare no licence keys, so its entries carry no licence")
-	}
-	if a.Kind == authz.ActorLicenseManager {
-		return s.distributorEntry(ctx, tenantID, label, removed)
 	}
 	for _, kind := range []string{store.KeySourceUpstream, store.KeySourcePublisher} {
 		if id, ok := strings.CutPrefix(label, kind+"-id:"); ok {
@@ -449,121 +402,29 @@ func (s *Service) entry(ctx context.Context, a authz.Actor, tenantID, label stri
 	return src, true, nil
 }
 
-// distributorEntry reads the entry a licence manager names (spec 0035): one of the tenant's
-// distributors' publishers, as distribution admins name them: a live one by publisher:<name> or
-// publisher-id:<id>, a removed one by publisher-id:<id> on a removal only. Any other source,
-// whatever it is, answers as a refused caller (authz.ErrDenied: a missing path, audited), before
-// anything about it is checked: its server-wide token reads every licence, but writes only into
-// distributors' publishers' entries.
-func (s *Service) distributorEntry(ctx context.Context, tenantID, label string, removed bool) (string, bool, error) {
-	srcs, err := s.Store.DistributorSources(ctx, tenantID)
-	if err != nil {
-		return "", false, err
-	}
-	if id, ok := strings.CutPrefix(label, store.SourcePublisherIDPrefix); ok {
-		if d, ok := srcs[store.PublisherSource(id)]; ok && id != "" && (!d.Removed || removed) {
-			return d.Source, !d.Removed, nil
-		}
-		return "", false, authz.ErrDenied
-	}
-	if name, ok := strings.CutPrefix(label, store.SourcePublisherPrefix); ok {
-		for _, d := range srcs {
-			if !d.Removed && d.Name == name {
-				return d.Source, true, nil
-			}
-		}
-	}
-	return "", false, authz.ErrDenied
-}
-
-// write is a licence write as its refusal names it (spec 0037): the licence's name (unverified:
-// read from an import's token before it was verified), the entry as the caller named it, and the
-// operation (import, remove, public, private).
-type write struct {
-	name, label, op string
-	unverified      bool
-}
-
 // recheck reads a write's entry again in its transaction, under the licence lock (spec 0035): a
-// licence manager's entry must still be a distributor's publisher's in the tenant (a refused caller
-// otherwise), anyone else's must not be one unless a server administrator writes (spec 0037:
-// refuseDistributorsEntry), and a source removed since the entry was read takes no import and no
-// visibility change (live).
-func (s *Service) recheck(ctx context.Context, tx *store.Tx, a authz.Actor, tenantID, entry string, live bool, w write) error {
-	if a.Kind == authz.ActorLicenseManager {
-		d, err := tx.SourceDistributor(ctx, tenantID, entry)
-		if err != nil {
-			return err
-		}
-		if d == "" {
-			return authz.ErrDenied
-		}
-	} else if err := s.refuseDistributorsEntry(ctx, tx, a, tenantID, entry, w); err != nil {
-		return err
-	}
-	if !live {
-		return nil
-	}
+// source removed since the entry was read (label, as the caller named it) takes no import and no
+// visibility change.
+func recheck(ctx context.Context, tx *store.Tx, tenantID, entry, label string) error {
 	ok, _, err := tx.LicenseEntrySource(ctx, tenantID, entry)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("%w: ?source= %q was removed", store.ErrInvalid, w.label)
+		return fmt.Errorf("%w: ?source= %q was removed", store.ErrInvalid, label)
 	}
 	return nil
 }
 
-// refuseDistributorsEntry refuses a write on a distributor's publisher's entry, live or removed
-// (spec 0037), unless a server administrator makes it (a licence manager's entries are those only:
-// distributorEntry, recheck): the licence is the distributor's contract with the holder, which a
-// tenant administrator only reads. The refusal names what the write was. It reads in tx when one is
-// given, outside a transaction otherwise.
-func (s *Service) refuseDistributorsEntry(ctx context.Context, tx *store.Tx, a authz.Actor, tenantID, src string, w write) error {
-	if a.Kind == authz.ActorLicenseManager {
-		return nil
-	}
-	var d string
-	var err error
-	if tx != nil {
-		d, err = tx.SourceDistributor(ctx, tenantID, src)
-	} else {
-		d, err = s.Store.SourceDistributor(ctx, tenantID, src)
-	}
-	if err != nil || d == "" {
-		return err
-	}
-	if ok, err := s.serverAdmin(ctx, a); ok || err != nil {
-		return err
-	}
-	return &DistributorsEntry{Name: w.name, NameUnverified: w.unverified, Source: w.label, Entry: idLabel(src), Op: w.op}
-}
-
-// serverAdmin reports whether an actor is a server administrator (a server token, the CLI): admin
-// on the server.
-func (s *Service) serverAdmin(ctx context.Context, a authz.Actor) (bool, error) {
-	err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server)
-	if errors.Is(err, authz.ErrDenied) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
-// older refuses (rule older) a licence l when the tenant holds a later one, by iat, of the same
-// package from the same issuer for the same holder, in any entry, that still counts (spec 0037): in
-// a distributor's publisher's entry (live or removed) whatever its key, since only licence managers
-// and server administrators write there (so an issuer's rotated key still supersedes its older
-// licences); in any other entry only when verified by the same key. A stored licence's key is the
-// fingerprint of the key material that verified it (license.ParseKeys computes it), so a licence a
-// tenant administrator signs with another key, whatever its claims say (their own key on an
-// upstream's build, a forged kid), never blocks the issuer's. It counts until its grace ends, or while the server refuses its key
-// (licenses.refuse_keys: a licence signed with a key later compromised blocks nothing); a key no
-// longer live in its entry still counts, since a tenant administrator can make it so (removing the
-// distributor's publisher, blocking its bodies). An equal iat is not older. The caller holds the
-// tenant's licence lock, which every licence write takes: nothing is stored between this check and
-// its write.
+// older refuses (rule older) a licence l when its entry holds a later one, by iat, of the same
+// package from the same issuer for the same holder, that still counts (spec 0037; spec 0053: a
+// licence with an earlier issue time never replaces a later one in the same entry). It counts until
+// its grace ends, or while the server refuses its key (licenses.refuse_keys: a licence signed with a
+// key later compromised blocks nothing). An equal iat is not older. The caller holds the tenant's
+// licence lock, which every licence write takes: nothing is stored between this check and its
+// write.
 func (s *Service) older(ctx context.Context, tx *store.Tx, lb labels, l store.License) error {
-	ls, err := tx.LaterLicenses(ctx, l.TenantID, l.PackageType, l.Name, l.Issuer, l.HolderID, l.IssuedAt)
+	ls, err := tx.LaterLicenses(ctx, l.TenantID, l.PackageType, l.Name, l.Entry, l.Issuer, l.HolderID, l.IssuedAt)
 	if err != nil {
 		return err
 	}
@@ -572,30 +433,11 @@ func (s *Service) older(ctx context.Context, tx *store.Tx, lb labels, l store.Li
 		if o.GraceUntil <= now || s.Refuse[o.Key] {
 			continue
 		}
-		if o.Key != l.Key {
-			d, err := tx.SourceDistributor(ctx, l.TenantID, o.Entry)
-			if err != nil {
-				return err
-			}
-			if d == "" {
-				continue // another key outside a distributor's entry: anyone's
-			}
-		}
 		return fmt.Errorf("%w: %w", ErrRefused, &license.Error{Rule: RuleOlder, Msg: fmt.Sprintf(
 			"a later licence of %s from this issuer for this holder is stored in %s (issued %s, this one %s): to go back, remove it first",
 			l.Name, lb.of(o.Entry), seconds(o.IssuedAt), seconds(l.IssuedAt))})
 	}
 	return nil
-}
-
-// holderRefused turns the store's refusal of a licence of another holder than its tenant expects
-// (spec 0028) into a licence refusal by the rule holder_mismatch; any other error is unchanged.
-func holderRefused(err error) error {
-	var hm *store.HolderMismatch
-	if !errors.As(err, &hm) {
-		return err
-	}
-	return fmt.Errorf("%w: %w", ErrRefused, &license.Error{Rule: RuleHolder, Msg: hm.Error()})
 }
 
 func record(t *license.Token, tenantID, packageType, token, actor string) store.License {
@@ -604,14 +446,13 @@ func record(t *license.Token, tenantID, packageType, token, actor string) store.
 		GraceUntil: t.GraceUntil(), Visibility: store.Private, Actor: actor}
 }
 
-// Import stores a licence an administrator or a licence manager posts, under the name it names, of
-// the package type the import names ("": the default; spec 0034), in the catalogue entry the
-// import names by its source (spec 0035; a licence manager: a distributor's publisher's only). It
-// verifies against that entry's live keys. expected is the stored licence's version to replace
-// (If-Match), 0 for whichever is stored (If-Match: *), or Create for none: a stored licence is never
-// replaced without an If-Match.
+// Import stores a licence an administrator posts, under the name it names, of the package type the
+// import names ("": the default; spec 0034), in the catalogue entry the import names by its source
+// (spec 0035). It verifies against that entry's live keys. expected is the stored licence's version
+// to replace (If-Match), 0 for whichever is stored (If-Match: *), or Create for none: a stored
+// licence is never replaced without an If-Match.
 func (s *Service) Import(ctx context.Context, a authz.Actor, tenant, packageType, source, token string, expected int64) (View, error) {
-	t, err := s.tenant(ctx, a, authz.VerbLicense, tenant)
+	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
 		return View{}, err
 	}
@@ -621,15 +462,8 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant, packageType
 	if !s.Enabled {
 		return View{}, ErrOff
 	}
-	src, _, err := s.entry(ctx, a, t.ID, source, false)
+	src, _, err := s.entry(ctx, t.ID, source, false)
 	if err != nil {
-		return View{}, err
-	}
-	name := "" // the refusal's, read from the token unverified
-	if p, err := license.Parse(token); err == nil {
-		name = p.Extension
-	}
-	if err := s.refuseDistributorsEntry(ctx, nil, a, t.ID, src, write{name: name, label: source, op: "import", unverified: true}); err != nil {
 		return View{}, err
 	}
 	tok, err := s.parse(token)
@@ -643,8 +477,7 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant, packageType
 	l := record(tok, t.ID, packageType, token, a.String())
 	l.Entry, l.Source = src, store.LicenseImport
 	err = s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseLock(t.ID)}, func(tx *store.Tx) error {
-		// the token's name, not verified yet (verifyIn comes next)
-		if err := s.recheck(ctx, tx, a, t.ID, src, true, write{name: l.Name, label: source, op: "import", unverified: true}); err != nil {
+		if err := recheck(ctx, tx, t.ID, src, source); err != nil {
 			return err
 		}
 		// the entry's live keys: those its source recorded on its own live builds anywhere in the
@@ -652,13 +485,7 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant, packageType
 		if err := s.verifyIn(ctx, tx, t.ID, l.PackageType, src, tok, lb.of(src)); err != nil {
 			return err
 		}
-		// spec 0028: the tenant's expected holder, as it is in this transaction. PutLicense checks it
-		// again, for every path; checking here first refuses another holder's licence before the
-		// stored one is compared (409 without If-Match), so the refusal names the rule
-		if err := tx.CheckLicenseHolder(ctx, t.ID, l.HolderID); err != nil {
-			return holderRefused(err)
-		}
-		// spec 0037: never older than a licence the tenant holds, a replacement's too; before the
+		// spec 0037: never older than the licence its entry holds, a replacement's too; before the
 		// stored one is compared, so the refusal names the rule (not 409 without If-Match)
 		if err := s.older(ctx, tx, lb, l); err != nil {
 			return err
@@ -680,9 +507,8 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant, packageType
 		default:
 			l.Visibility, replaced = old.Visibility, old.LicenseID
 		}
-		tx.SetWarningAct("license.import") // spec 0035 phase 2
 		if err := tx.PutLicense(ctx, &l, old.Version); err != nil {
-			return holderRefused(err)
+			return err
 		}
 		return tx.Event(ctx, t.ID, a.String(), "license.import", "license:"+l.Name, typed(map[string]any{"name": l.Name,
 			"license": l.LicenseID, "issuer": l.Issuer, "holder": l.HolderID, "plan": l.Plan, "expires_at": seconds(l.ExpiresAt),
@@ -708,19 +534,15 @@ func typed(f map[string]any, packageType string) map[string]any {
 // caller names by its source (spec 0035: required; a removed source's by its id form)
 // (expected: its version; 0 any).
 func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, packageType, name, source string, expected int64) error {
-	t, err := s.tenant(ctx, a, authz.VerbLicense, tenant)
+	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
 		return err
 	}
 	if packageType, err = parseType(packageType); err != nil {
 		return err
 	}
-	src, live, err := s.entry(ctx, a, t.ID, source, true)
+	src, live, err := s.entry(ctx, t.ID, source, true)
 	if err != nil {
-		return err
-	}
-	w := write{name: name, label: source, op: "remove"}
-	if err := s.refuseDistributorsEntry(ctx, nil, a, t.ID, src, w); err != nil {
 		return err
 	}
 	lb, err := s.labels(ctx, t.ID)
@@ -728,9 +550,6 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, packageType
 		return err
 	}
 	return s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseLock(t.ID)}, func(tx *store.Tx) error {
-		if err := s.recheck(ctx, tx, a, t.ID, src, false, w); err != nil {
-			return err
-		}
 		l, err := tx.GetLicense(ctx, t.ID, packageType, name, src)
 		if errors.Is(err, store.ErrNotFound) && !live {
 			return fmt.Errorf("%w: ?source= %q is removed, and its entry holds no licence of %s", store.ErrInvalid, source, name)
@@ -747,27 +566,17 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, packageType
 }
 
 // SetVisibility makes a licence private or public, in the entry the caller names by its source
-// (spec 0035: required) (expected: its version; 0 any). Making one public is an administrator's
-// (spec 0029): a public licence's token is served to anyone served a public release of the name, so
-// a licence manager only makes one private, of a distributor's publisher's entry.
+// (spec 0035: required) (expected: its version; 0 any).
 func (s *Service) SetVisibility(ctx context.Context, a authz.Actor, tenant, packageType, name, source, visibility string, expected int64) (View, error) {
-	verb := authz.VerbLicense
-	if visibility != store.Private {
-		verb = authz.VerbAdmin
-	}
-	t, err := s.tenant(ctx, a, verb, tenant)
+	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
 		return View{}, err
 	}
 	if packageType, err = parseType(packageType); err != nil {
 		return View{}, err
 	}
-	src, _, err := s.entry(ctx, a, t.ID, source, false)
+	src, _, err := s.entry(ctx, t.ID, source, false)
 	if err != nil {
-		return View{}, err
-	}
-	w := write{name: name, label: source, op: visibility}
-	if err := s.refuseDistributorsEntry(ctx, nil, a, t.ID, src, w); err != nil {
 		return View{}, err
 	}
 	lb, err := s.labels(ctx, t.ID)
@@ -776,7 +585,7 @@ func (s *Service) SetVisibility(ctx context.Context, a authz.Actor, tenant, pack
 	}
 	var l store.License
 	err = s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseLock(t.ID)}, func(tx *store.Tx) error {
-		if err := s.recheck(ctx, tx, a, t.ID, src, true, w); err != nil {
+		if err := recheck(ctx, tx, t.ID, src, source); err != nil {
 			return err
 		}
 		if l, err = tx.GetLicense(ctx, t.ID, packageType, name, src); err != nil {
@@ -788,7 +597,6 @@ func (s *Service) SetVisibility(ctx context.Context, a authz.Actor, tenant, pack
 		if l.Visibility == visibility && expected == l.Version {
 			return nil
 		}
-		tx.SetWarningAct("license.change") // spec 0035 phase 2
 		if err := tx.SetLicenseVisibility(ctx, &l, visibility, a.String(), expected); err != nil {
 			return err
 		}
@@ -864,7 +672,7 @@ type KeyView struct {
 // import's key check would accept now, per entry (spec 0035; of one entry, named by its source, or
 // of all: source "").
 func (s *Service) LicenseKeys(ctx context.Context, a authz.Actor, tenant, packageType, name, source string) ([]NameKeys, error) {
-	t, err := s.tenant(ctx, a, authz.VerbLicense, tenant)
+	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -873,7 +681,7 @@ func (s *Service) LicenseKeys(ctx context.Context, a authz.Actor, tenant, packag
 	}
 	src := ""
 	if source != "" {
-		if src, _, err = s.entry(ctx, a, t.ID, source, false); err != nil {
+		if src, _, err = s.entry(ctx, t.ID, source, false); err != nil {
 			return nil, err
 		}
 	}

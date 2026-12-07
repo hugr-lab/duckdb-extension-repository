@@ -16,7 +16,7 @@ import (
 // with its channel. n makes its ids and fingerprints distinct from another fullTenant's.
 func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, store.Channel) {
 	t.Helper()
-	tn := store.Tenant{Name: name, DisplayName: "The " + name, HolderID: "org-" + name}
+	tn := store.Tenant{Name: name, DisplayName: "The " + name}
 	ch := store.Channel{Name: "prod", Kind: store.ChannelSigned}
 	inTx(t, s, func(tx *store.Tx) error {
 		if err := tx.CreateTenant(ctx, &tn); err != nil {
@@ -58,8 +58,6 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 		{"INSERT INTO purged_slots (channel_id, source, name, package_version, platform, slot, abi, body_hash, seq, release_id, purged_at) " +
 			"VALUES (?, 'tenant', 'old', '0.1', 'linux_amd64', 'v2.0.0', 'cpp', ?, 1, ?, ?)", []any{cid, hash, id("q"), now}},
 		{"INSERT INTO blocks (tenant_id, body_hash, reason, created_at, created_by) VALUES (?, ?, 'CVE', ?, 'os:1:t')", []any{tid, hash, now}},
-		{"INSERT INTO removed_distributor_publishers (tenant_id, publisher_id, name, distributor, removed_at, removed_by) VALUES (?, ?, 'dist', 'enterest', ?, 'os:1:t')",
-			[]any{tid, id("d"), now}},
 		{"INSERT INTO withdrawn_versions (tenant_id, package_type, source, name, package_version, reason, withdrawn_by, withdrawn_at) " +
 			"VALUES (?, 'duckdb_extension', ?, 'geo', '1.0', 'CVE', 'os:1:t', ?)", []any{tid, "publisher:" + id("d"), now}},
 		{"INSERT INTO entry_meta (tenant_id, package_type, source, name, summary, icon_sha256, icon_width, icon_height, icon_bytes, set_by, set_at) " +
@@ -104,9 +102,6 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 			"grace_until, source, upstream_id, visibility, actor, updated_at, version, entry_source) VALUES (?, 'json', 'l1', 'https://i.example', 'acme', '', " +
 			"'pro', 't', ?, 1, 2, 3, 'upstream', ?, 'private', 'system:licenses', ?, 1, ?)", []any{tid, fp("l"), id("u"), now, "upstream:" + id("u")}},
 		{"INSERT INTO license_syncs (upstream_id, tenant_id, last_run_at, last_result) VALUES (?, ?, ?, '{}')", []any{id("u"), tid, now}},
-		{"INSERT INTO usage_forwards (upstream_id, tenant_id, last_run_at, last_result) VALUES (?, ?, ?, '{}')", []any{id("u"), tid, now}},
-		{"INSERT INTO usage_received (tenant_id, channel_id, sender, day, name, package_version, event, counter, users, value) " +
-			"VALUES (?, ?, 'x', '2026-10-11', 'acl', '1.0', 'load', '', 0, 4)", []any{tid, cid}},
 		{"INSERT INTO publishers (id, tenant_id, name, created_at, created_by) VALUES (?, ?, 'ci', ?, 'os:1:t')", []any{id("p"), tid, now}},
 		{"INSERT INTO publisher_keys (id, tenant_id, publisher_id, type, public_key, fingerprint, title, created_at, created_by) " +
 			"VALUES (?, ?, ?, 'ssh-ed25519', 'ssh-ed25519 AAAA', ?, '', ?, 'os:1:t')", []any{id("k"), tid, id("p"), "SHA256:" + hash[:43], now}},
@@ -343,7 +338,7 @@ func TestReapTenant(t *testing.T) {
 			t.Errorf("the other tenant changed: %v, was %v", after, before)
 		}
 		tomb, err := s.GetTenantAny(ctx, "gone")
-		if err != nil || tomb.Phase() != store.TenantDeleted || tomb.DisplayName != "" || tomb.HolderID != "" { // spec 0028: no holder kept
+		if err != nil || tomb.Phase() != store.TenantDeleted || tomb.DisplayName != "" {
 			t.Fatalf("tombstone: %+v %v", tomb, err)
 		}
 		if _, err := s.GetTenant(ctx, "gone"); !errors.Is(err, store.ErrDeleted) {

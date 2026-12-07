@@ -16,7 +16,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 const upstream = (over: Partial<Upstream>): Upstream => ({
   name: 'enterest', kind: 'repository', channel: 'prod', mode: 'mirror', visibility: 'private', state: 'active', run: 'idle', keys: [],
-  platforms: ['linux_amd64'], extensions: [{ name: '*', versions: [] }], created_at: '', created_by: '', usage: 'off',
+  platforms: ['linux_amd64'], extensions: [{ name: '*', versions: [] }], created_at: '', created_by: '',
   etag: '"v1"', remote_kista: true, discovered: 2, ...over,
 } as Upstream)
 

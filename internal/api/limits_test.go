@@ -14,10 +14,10 @@ import (
 // in force and used); only a server administrator sets them, a partial PUT leaving the others, a
 // no-op writing nothing, If-Match honoured when sent; each change is a tenant.limits event;
 // POST /tenants takes them; growth past a count is 429 tenant-limit naming the limit, with no
-// figures; a distributor's publisher is not counted; a suspended tenant's limits are read and set.
+// figures; every publisher is counted (spec 0053); a suspended tenant's limits are read and set.
 func TestTenantLimitsAPI(t *testing.T) {
 	m := newMgmt(t)
-	ta, sa, da := m.toks["tenant admin"], m.toks["server admin"], m.toks["server dist admin"]
+	ta, sa, su := m.toks["tenant admin"], m.toks["server admin"], m.toks["server user"]
 	const T = "/api/v1/tenants/acme"
 	call := func(want int, method, path, tok, body string, hdr ...string) resp {
 		t.Helper()
@@ -43,10 +43,10 @@ func TestTenantLimitsAPI(t *testing.T) {
 		t.Fatal("the ETag, and never a 304: what is used changes without it")
 	}
 	call(200, "GET", T+"/limits", sa, "")
-	call(404, "GET", T+"/limits", da, "")
+	call(404, "GET", T+"/limits", su, "")
 	call(404, "GET", T+"/limits", m.toks["no grants"], "")
 	call(404, "PUT", T+"/limits", ta, `{"channels": 3}`)
-	call(404, "PUT", T+"/limits", da, `{"channels": 3}`)
+	call(404, "PUT", T+"/limits", su, `{"channels": 3}`)
 
 	// set: a partial PUT, sizes, unlimited, 0
 	call(412, "PUT", T+"/limits", sa, `{"channels": 3}`, "If-Match", `"l0.0.0.0"`)
@@ -110,9 +110,11 @@ func TestTenantLimitsAPI(t *testing.T) {
 	if r := call(429, "POST", T+"/publishers", ta, `{"name":"ci"}`); r.json(t)["limit"] != "publishers" {
 		t.Fatalf("a publisher past 0: %s", r.body)
 	}
-	call(201, "POST", T+"/publishers", da, `{"name":"enterest-ci","distributor":"enterest"}`) // not counted
+	if r := call(429, "POST", T+"/publishers", sa, `{"name":"enterest-ci"}`); r.json(t)["limit"] != "publishers" {
+		t.Fatalf("a server administrator's publisher past 0: %s", r.body)
+	}
 	if r := call(200, "GET", T+"/limits", ta, ""); limit(r, "publishers")["used"] != 0.0 {
-		t.Fatalf("a distributor's publisher counted: %s", r.body)
+		t.Fatalf("the publishers used: %s", r.body)
 	}
 	if r := call(429, "POST", T+"/upstreams", ta,
 		`{"name":"core","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`); r.json(t)["limit"] != "upstreams" {
@@ -143,7 +145,7 @@ func TestTenantLimitsAPI(t *testing.T) {
 	if _, _, err := m.ten.SetTenantLimits(ctx, admin, "beta", map[string]int64{"egress": 1}, ""); !errors.Is(err, store.ErrInvalid) {
 		t.Fatalf("an unknown limit: %v", err)
 	}
-	if _, err := m.ten.CreateTenantWithLimits(ctx, admin, "delta", "", "", "", map[string]int64{"egress": 1}); !errors.Is(err, store.ErrInvalid) {
+	if _, err := m.ten.CreateTenantWithLimits(ctx, admin, "delta", "", "", map[string]int64{"egress": 1}); !errors.Is(err, store.ErrInvalid) {
 		t.Fatalf("an unknown limit at creation: %v", err)
 	}
 }
@@ -199,10 +201,10 @@ func TestLoweredCeilings(t *testing.T) {
 }
 
 // Spec 0038: a publisher's publication past its tenant's bytes limit is 429 tenant-limit, without
-// figures; the same body again passes; a distributor's publisher's publication passes past it.
+// figures; the same body again passes; spec 0053: no publisher's publication passes past it.
 func TestTenantLimitPublication(t *testing.T) {
 	m := newMgmt(t)
-	ta, sa, da := m.toks["tenant admin"], m.toks["server admin"], m.toks["server dist admin"]
+	ta, sa := m.toks["tenant admin"], m.toks["server admin"]
 	const T = "/api/v1/tenants/acme"
 	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"ci"}`); r.status != 201 {
 		t.Fatalf("the publisher: %d %s", r.status, r.body)
@@ -232,13 +234,16 @@ func TestTenantLimitPublication(t *testing.T) {
 	if r := m.upload(t, B+"1.0", key, built(t, "1.0", "geo_tools_duckdb_cpp_init")); r.status != 200 {
 		t.Fatalf("the same body again: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "POST", T+"/publishers", da, `{"name":"enterest-ci","distributor":"enterest"}`); r.status != 201 {
+	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"enterest-ci"}`); r.status != 201 {
 		t.Fatal(r.status)
 	}
-	dkey := m.addKey(t, da, "acme", "enterest-ci")
+	if r := m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:enterest-ci","verbs":["publish"],"extension":"tile"}`); r.status != 201 {
+		t.Fatalf("the grant: %d %s", r.status, r.body)
+	}
+	dkey := m.addKey(t, ta, "acme", "enterest-ci")
 	if r := m.upload(t, T+"/catalogue/extensions/tile/builds?platform=linux_amd64&version=1.0", dkey,
-		built(t, "1.0", "tile_duckdb_cpp_init")); r.status != 201 {
-		t.Fatalf("a distributor's publication past the limit: %d %s", r.status, r.body)
+		built(t, "1.0", "tile_duckdb_cpp_init")); r.status != 429 {
+		t.Fatalf("another publisher's publication past the limit: %d %s", r.status, r.body)
 	}
 	if n := store.LimitRefusals()[store.LimitBytes]; n == 0 {
 		t.Fatal("the refusal not counted")

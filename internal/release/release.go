@@ -192,8 +192,8 @@ type Publication struct {
 	Provenance        string // JSON, recorded on the release
 	// Statement and Signature are the publisher's signed request (spec 0023), recorded on the release.
 	Statement, Signature string
-	// KeySources are the ids of the matched publishers marked as sources of licence keys (spec
-	// 0021). Those that hold publish on the name themselves record the build's keys.
+	// KeySources are the ids of the matched publishers, sources of licence keys (spec 0021; spec
+	// 0053: every publisher). Those that hold publish on the name themselves record the build's keys.
 	KeySources []string
 	// KeyID is the publisher's key that signed the request (spec 0023), recorded on a new build: revoking
 	// it purges the entries it published that are still held (spec 0033 phase A2). "": none.
@@ -219,13 +219,6 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant, channel string
 	}
 	if err := s.Authz.Allow(ctx, a, verb, res); err != nil {
 		return store.Release{}, false, err
-	}
-	if o.Publish != nil { // spec 0033 phase B: a distributor's publisher publishes into the catalogue only
-		if dist, err := s.distributorOf(ctx, a); err != nil {
-			return store.Release{}, false, err
-		} else if dist != "" {
-			return store.Release{}, false, authz.ErrDenied
-		}
 	}
 	if o.Publish != nil { // spec 0033 phase A2: a publisher with a hold publishes into the catalogue
 		if hold, err := s.Store.SourceHold(ctx, sourceOf(a)); err != nil {
@@ -317,8 +310,8 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant, channel string
 				return store.Release{}, false, err
 			}
 		}
-		// publishing the same body with the checks marks its Build checked, and a marked publisher's
-		// publication records its keys (spec 0021)
+		// publishing the same body with the checks marks its Build checked, and a publication records
+		// its keys (spec 0021)
 		// a publication finding its release still needs its publisher and key (spec 0033 phase A2; a
 		// publication is always checked)
 		if it.b.Checked || len(it.keySources) > 0 {
@@ -365,7 +358,6 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant, channel string
 		return s.insert(ctx, a, ch.ID, []item{it}, func(tx *store.Tx, c store.Channel, made []store.Release) error {
 			r := made[0]
 			f := releaseFields(r, it.b, kind == "release.publish")
-			tx.SetWarningAct(kind) // spec 0035 phase 2
 			return tx.Event(ctx, c.TenantID, a.String(), kind, releaseSubject(c, r), f)
 		})
 	})
@@ -1005,7 +997,6 @@ func (s *Service) Apply(ctx context.Context, a authz.Actor, tenant, channel, nam
 				out = r
 				return nil
 			}
-			tx.SetWarningAct("release.public") // spec 0035 phase 2
 			err = tx.SetReleaseVisibility(ctx, &r, string(c), actor)
 		case Restore:
 			if ch.Kind == store.ChannelPassthrough { // spec 0042: a passthrough channel takes no retention (400)

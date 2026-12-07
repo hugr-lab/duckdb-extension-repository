@@ -2,6 +2,7 @@
 
 - **Status**: implemented (PR 1, revocations; PR 2, `*` on a mirror); the owner's decisions of 2026-10-30, below
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: a discovered name passes the grammar and the aliases; `UpstreamProvides` as a reservation goes.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: a withdrawal is a server administrator's, for any live publisher's source, its reason the withdrawal's.
 - **Date**: 2026-10-30
 - **Author**: vgsml, Claude
 

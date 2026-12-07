@@ -5,6 +5,7 @@
 - **Changed by** [0036](../0036-entry-meta/spec.md) (phase 1): the reaper deletes `entry_meta`; a deleted tenant's icons go with the collector's next pass.
 - **Amended** 2026-10-31: the `24h` floor under `tenants.min_suspended` outside `profile: dev` is the setting `tenants.min_suspended_floor` (see "Amendment: a configured floor").
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: the tables a deletion leaves; the reaper's `shadows` step.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: migration 0062 drops `removed_distributor_publishers`, `usage_received`, `usage_forwards`, `distributor_weeks` and `distributor_weeks_done`, so the reaper deletes none of them and the server's tables list none; the tombstone no longer clears `holder_id`.
 - **Date**: 2026-10-12
 - **Author**: vgsml, Claude
 

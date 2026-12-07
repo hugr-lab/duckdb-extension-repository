@@ -2,6 +2,7 @@
 
 - **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews and a re-review applied); phase 1 implemented
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: phase 6's community pass reads `metadata.community.url` at `metadata.community.interval`, and restores its tarball reader (`internal/duckdbsrc`, removed) from git history; "reserving names stays the sync's own switch" and "names are still reserved" go. Core descriptions (`core_descriptions`, `kista duckdb core-extensions`): decided at phase 6.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: "Usage going back" is superseded (usage forwarding is removed); `license.public_warning` goes.
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 

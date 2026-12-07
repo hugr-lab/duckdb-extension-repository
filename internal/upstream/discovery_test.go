@@ -78,7 +78,7 @@ func TestDiscoveryRoom(t *testing.T) {
 	})
 }
 
-// Spec 0039 PR 2: "*" takes no name another source has: a distributor's, an alias, the upstream's
+// Spec 0039 PR 2: "*" takes no name another source has: a publisher's, an alias, the upstream's
 // own entry, a name another "*" mirror of the channel discovered first. A discovered name listed
 // later is its entry's, counted once.
 func TestDiscoveryRefused(t *testing.T) {
@@ -86,7 +86,7 @@ func TestDiscoveryRefused(t *testing.T) {
 		en.kista()
 		en.up.Config.Interval = time.Hour // a run made due runs
 		tid := en.tenantID(t)
-		// a distributor's publisher's release of "dist"
+		// a publisher's release of "dist"
 		if _, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(signed(t, nil, cpp("1.0", "v2.0.0"), 9, "dist_duckdb_cpp_init")),
 			release.AddOptions{Name: "dist"}); err != nil {
 			t.Fatal(err)
@@ -106,7 +106,7 @@ func TestDiscoveryRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		en.runDue(t, u)
-		if got := en.discovered(t); !slices.Equal(got, []string{"geo", "zzz"}) { // not the distributor's, the alias, its own entry
+		if got := en.discovered(t); !slices.Equal(got, []string{"geo", "zzz"}) { // not the publisher's, the alias, its own entry
 			t.Fatalf("discovered: %v", got)
 		}
 		// "*" is one upstream's in a channel: another mirror's is refused, so none discovers a name first

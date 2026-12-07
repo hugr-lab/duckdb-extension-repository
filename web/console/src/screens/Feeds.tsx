@@ -289,8 +289,8 @@ export function NewFeed({ onDone }: { onDone: () => void }) {
           <Checks label="channels" options={(channels.data?.data.channels ?? []).map((c) => c.name)} value={f.channels}
             onChange={(chs) => setF({ ...f, channels: chs })} />
         )}
-        <Note>The source learns which of these bodies this tenant holds. Builds from outside are those of its upstreams and its
-          distributors' publishers, released or not (a version that waits for a decision too); the tenant's own builds stay out of it.</Note>
+        <Note>The source learns which of these bodies this tenant holds. Builds from outside are those of its upstreams, released
+          or not (a version that waits for a decision too); the tenant's own builds and its publishers' stay out of it.</Note>
       </div>
       <label className="flex items-center gap-2 text-[13px]">
         <input type="checkbox" checked={f.readers} onChange={(e) => setF({ ...f, readers: e.target.checked })} />

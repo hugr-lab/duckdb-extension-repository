@@ -13,16 +13,16 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
-// Spec 0040: Read and ReadAll take audit on the tenant (a tenant-wide admin implies it), never a
-// distribution admin's distribute; Get and List, which the closed routes (an upstream's sub-routes)
-// and the writes use, and the writes keep admin.
+// Spec 0040: Read and ReadAll take audit on the tenant (a tenant-wide admin implies it); Get and
+// List, which the closed routes (an upstream's sub-routes) and the writes use, and the writes keep
+// admin.
 func TestUpstreamReaders(t *testing.T) {
 	osAdmin := authz.Actor{Kind: authz.ActorOS, ID: "1:t"}
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
 			st := e.Open(t)
 			ten := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, HasDomain: func(d string) bool { return d == "default" }}
-			tn, err := ten.CreateTenant(ctx, osAdmin, "acme", "", "", "")
+			tn, err := ten.CreateTenant(ctx, osAdmin, "acme", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -48,16 +48,14 @@ func TestUpstreamReaders(t *testing.T) {
 					Principals: auth.Principals{{IssuerID: is.ID, Kind: store.PrincipalSubject, Value: sub}: true}}
 			}
 			svc := &upstream.Service{Store: st, Authz: authz.Grants{Store: st, Auths: &auth.TenantAuths{Store: st}}}
-			dist := authz.Actor{Kind: authz.ActorDistributionAdmin, ID: "ops|distributor"}
 			for who, c := range map[string]struct {
 				a    authz.Actor
 				want error
 			}{
-				"auditor":            {principal("aud"), nil},
-				"tenant admin":       {principal("tom"), nil},
-				"server":             {authz.Actor{Kind: authz.ActorServer, ID: "ops|root"}, nil},
-				"nobody":             {principal("nobody"), authz.ErrDenied},
-				"distribution admin": {dist, authz.ErrDenied},
+				"auditor":      {principal("aud"), nil},
+				"tenant admin": {principal("tom"), nil},
+				"server":       {authz.Actor{Kind: authz.ActorServer, ID: "ops|root"}, nil},
+				"nobody":       {principal("nobody"), authz.ErrDenied},
 			} {
 				if _, err := svc.ReadAll(ctx, c.a, "acme"); !errors.Is(err, c.want) {
 					t.Errorf("%s lists: %v", who, err)

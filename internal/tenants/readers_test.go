@@ -14,7 +14,7 @@ import (
 )
 
 // Spec 0040: the structure's reads take audit on the tenant (a tenant-wide admin implies it, a
-// server administrator has it), never a distribution admin's distribute; the writes keep admin.
+// server administrator has it); the writes keep admin.
 func TestStructureReaders(t *testing.T) {
 	ctx := context.Background()
 	osAdmin := authz.Actor{Kind: authz.ActorOS, ID: "1:t"}
@@ -22,7 +22,7 @@ func TestStructureReaders(t *testing.T) {
 		t.Run(e.Name, func(t *testing.T) {
 			st := e.Open(t)
 			svc := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, HasDomain: func(d string) bool { return d == "default" }}
-			tn, err := svc.CreateTenant(ctx, osAdmin, "acme", "", "", "")
+			tn, err := svc.CreateTenant(ctx, osAdmin, "acme", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -57,7 +57,6 @@ func TestStructureReaders(t *testing.T) {
 				t.Fatal(err)
 			}
 			server := authz.Actor{Kind: authz.ActorServer, ID: "ops|root"}
-			dist := authz.Actor{Kind: authz.ActorDistributionAdmin, ID: "ops|distributor"}
 			reads := map[string]func(a authz.Actor) error{
 				"issuers": func(a authz.Actor) error { _, err := adm.ReadIssuers(ctx, a, "acme"); return err },
 				"console": func(a authz.Actor) error { _, err := adm.IssuerConsoleClients(ctx, a, "acme"); return err },
@@ -95,11 +94,8 @@ func TestStructureReaders(t *testing.T) {
 					}
 				}
 			}
-			for who, a := range map[string]authz.Actor{"installer": principal("ivan"), "nobody": principal("nobody"), "distribution admin": dist} {
+			for who, a := range map[string]authz.Actor{"installer": principal("ivan"), "nobody": principal("nobody")} {
 				for what, read := range reads {
-					if who == "distribution admin" && (what == "publishers" || what == "keys") {
-						continue
-					}
 					if err := read(a); !errors.Is(err, authz.ErrDenied) {
 						t.Errorf("%s reads %s: %v", who, what, err)
 					}
@@ -122,14 +118,6 @@ func TestStructureReaders(t *testing.T) {
 			}
 			if _, err := adm.ListPublisherKeys(ctx, principal("tom"), "acme", "own-ci"); err != nil {
 				t.Errorf("an administrator's publisher keys: %v", err)
-			}
-			// a distribution admin: the tenant's own publisher's keys are not its to read
-			if _, err := adm.ReadPublisherKeys(ctx, dist, "acme", "own-ci"); !errors.Is(err, authz.ErrDenied) {
-				t.Errorf("a distribution admin reads the tenant's own publisher's keys: %v", err)
-			}
-			// the publishers' reads: a distribution admin's, narrowed to the distributors' (none here)
-			if ps, err := adm.ReadPublishers(ctx, dist, "acme"); err != nil || len(ps) != 0 {
-				t.Errorf("a distribution admin's publishers: %v %v", ps, err)
 			}
 			if _, err := adm.ReadPublishers(ctx, principal("ivan"), "acme"); !errors.Is(err, authz.ErrDenied) {
 				t.Errorf("an installer's publishers: %v", err)

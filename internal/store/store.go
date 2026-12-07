@@ -32,7 +32,6 @@ const maxAttempts = 8
 type Tx struct {
 	s  *Store
 	tx *sql.Tx
-	w  txWarnings // spec 0035 phase 2: what the writes touched, for the licence warnings
 	// keys are the lock keys it holds (spec 0038: the tenant's bytes lock, taken late)
 	keys []string
 }
@@ -132,14 +131,7 @@ func (s *Store) once(ctx context.Context, lockKeys []string, fn func(*Tx) error)
 	if err = fn(tx); err != nil {
 		return err
 	}
-	if err = sqlTx.Commit(); err != nil {
-		return err
-	}
-	// spec 0035 phase 2: the act's licence warnings, best effort, once it stands
-	if tx.w.noted() {
-		s.writeLicenseWarnings(ctx, &tx.w)
-	}
-	return nil
+	return sqlTx.Commit()
 }
 
 // mapErr turns engine constraint errors into store errors.

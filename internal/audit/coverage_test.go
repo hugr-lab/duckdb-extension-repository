@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"io"
 	"log/slog"
 	"math/big"
@@ -21,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
@@ -74,19 +75,18 @@ func b64u(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 var writes = map[string]map[string][]audit.Kind{
 	"tenants.Service": {
 		"CreateTenant": {"tenant.create"}, "CreateTenantWithLimits": {"tenant.create", "tenant.limits"},
-		"SetTenantLimits": {"tenant.limits"}, "TenantLimits": nil, "SetTenantState": {"tenant.suspend", "tenant.resume"}, "SetTenantHolder": {"tenant.holder"}, "Delete": {"tenant.delete"}, "Show": nil,
+		"SetTenantLimits": {"tenant.limits"}, "TenantLimits": nil, "SetTenantState": {"tenant.suspend", "tenant.resume"}, "Delete": {"tenant.delete"}, "Show": nil,
 		"AddVersion": {"version.add"}, "AddVersionCAPI": {"version.c_apis"}, "CreateChannel": {"channel.create"},
 		"SetChannelVersions": {"channel.versions"},
-		"ListTenants":        nil, "GetTenant": nil, "ListVersions": nil, "ListChannels": nil, "ChannelVersions": nil, "TenantState": {"tenant.read"},
+		"ListTenants":        nil, "GetTenant": nil, "ListVersions": nil, "ListChannels": nil, "ChannelVersions": nil,
 		"ChannelOrder": nil, "SetChannelOrder": {"channel.order"}, // spec 0043
 	},
 	"tenants.AuthAdmin": {
 		"AddIssuer": {"issuer.add"}, "RemoveIssuer": {"issuer.remove"}, "AddAudience": {"audience.add"},
 		"RemoveAudience": {"audience.remove"}, "AddGrant": {"grant.add"}, "RemoveGrant": {"grant.remove"},
-		"AddPublisher": {"publisher.add"}, "RemovePublisher": {"publisher.remove", "catalogue.purge"}, "SetPublisherLicenseKeys": {"publisher.change"},
+		"AddPublisher": {"publisher.add"}, "RemovePublisher": {"publisher.remove", "catalogue.purge"},
 		"AddPublisherKey": {"publisher.key.add"}, "RemovePublisherKey": {"publisher.key.remove", "catalogue.purge"},
-		"SetPublisherHold": {"catalogue.hold"}, "SetPublisherDistributor": {"publisher.change"}, "AddDistributorPublisher": {"publisher.add"},
-		"SetDistributorHold": {"catalogue.hold"}, "DistributorHold": nil,
+		"SetPublisherHold": {"catalogue.hold"},
 		"SetConsoleClient": {"issuer.console.set"}, "RemoveConsoleClient": {"issuer.console.remove"}, "ConsoleIssuers": nil, "IssuerConsoleClients": nil,
 		"ReadIssuers": nil, "ReadAudiences": nil, "ReadGrants": nil, "ReadPublishers": nil, "ReadPublisherKeys": nil, "ReadTenantPublisherKeys": nil,
 		"ListIssuers": nil, "ListAudiences": nil, "ListGrants": nil, "ListPublishers": nil, "ListPublisherKeys": nil, "TenantPublisherKeys": nil,
@@ -112,19 +112,19 @@ var writes = map[string]map[string][]audit.Kind{
 	},
 	"release.Service": {
 		// spec 0035 phase 2: a public release, or a rule, of an entry holding a licence warns
-		"Add":       {"release.add", "release.publish", "source.set", "license.public_warning"},
-		"Promote":   {"release.promote", "source.set", "license.public_warning"},
-		"SetSource": {"source.set", "license.public_warning"}, "ClearSource": {"source.clear"}, "Sources": nil, "Source": nil, "Apply": {"release.yank",
-			"release.deprecate", "release.activate", "release.current", "release.public", "release.private", "release.restore", "license.public_warning"},
-		"Block": {"block.add"}, "Unblock": {"block.remove"}, "Ingest": {"upstream.release", "source.set", "license.public_warning"}, "Resign": {"key.resign"},
+		"Add":       {"release.add", "release.publish", "source.set"},
+		"Promote":   {"release.promote", "source.set"},
+		"SetSource": {"source.set"}, "ClearSource": {"source.clear"}, "Sources": nil, "Source": nil, "Apply": {"release.yank",
+			"release.deprecate", "release.activate", "release.current", "release.public", "release.private", "release.restore"},
+		"Block": {"block.add"}, "Unblock": {"block.remove"}, "Ingest": {"upstream.release", "source.set"}, "Resign": {"key.resign"},
 		"Purge": {"release.purge"}, "List": nil, "ListBlocks": nil, "GetBlock": nil, "BlockBuilds": nil,
 		// spec 0041: the decisions on the decision queue
 		"SetDecision": {"decision.set"}, "ClearDecision": {"decision.clear"}, "Decisions": nil, "ChannelDecisions": nil,
-		"Place":     {"release.place", "source.set", "license.public_warning"},
-		"PlaceRule": {"release.place", "license.public_warning"}, "Catalogue": nil,
+		"Place":     {"release.place", "source.set"},
+		"PlaceRule": {"release.place"}, "Catalogue": nil,
 		"CatalogueVersions": nil, "NewBodyRoom": nil, "AddToCatalogue": {"catalogue.arrival"}, "PurgeEntry": {"catalogue.purge"}, "TrimLanded": nil,
 		"SetFollow": {"follow.set"}, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
-		"PlaceFollow":    {"source.set", "release.place", "license.public_warning"},
+		"PlaceFollow":    {"source.set", "release.place"},
 		"SetChannelHold": {"catalogue.hold"}, "ChannelHold": nil,
 		"Withdraw":     {"catalogue.withdrawn"},
 		"SetEntryMeta": {"catalogue.meta"}, "EntryMeta": nil, "EntryIcon": nil, "MayWriteEntryMeta": nil, // spec 0036
@@ -140,11 +140,10 @@ var writes = map[string]map[string][]audit.Kind{
 		"RemoveEntry": {"upstream.change"}, "AddPlatform": {"upstream.change"}, "RemovePlatform": {"upstream.change"},
 		"AddKey": {"upstream.change"}, "RemoveKey": {"upstream.change"},
 		"SetCredential": {"upstream.change"},
-		"SetUsage":      {"upstream.change"},
 		"SetFetchMode":  {"upstream.change"},
 		"SetHold":       {"catalogue.hold"},
-		"RunUpstream":   {"upstream.run", "upstream.release", "upstream.rejected", "license.public_warning", "upstream.revocation"},
-		"Import": {"bundle.import", "upstream.run", "upstream.release", "upstream.rejected", "feed.run", "license.public_warning",
+		"RunUpstream":   {"upstream.run", "upstream.release", "upstream.rejected", "upstream.revocation"},
+		"Import": {"bundle.import", "upstream.run", "upstream.release", "upstream.rejected", "feed.run",
 			"upstream.revocation"},
 		// spec 0039: the switch, the stored revocations, a lift
 		"SetRevocations": {"upstream.revocations"}, "RevocationsOf": nil, "LiftRevocation": {"upstream.revocation.lift"},
@@ -161,10 +160,10 @@ var writes = map[string]map[string][]audit.Kind{
 		"Feed": nil, "FeedDocument": nil,
 	},
 	"licenses.Service": {
-		"Import": {"license.import", "license.public_warning"}, "Remove": {"license.remove"}, "SetVisibility": {"license.change", "license.public_warning"},
-		"RunUpstream": {"license.sync", "license.remove", "license.change", "license.public_warning"}, "ExpireOnce": {"license.remove"},
+		"Import": {"license.import"}, "Remove": {"license.remove"}, "SetVisibility": {"license.change"},
+		"RunUpstream": {"license.sync", "license.remove", "license.change"}, "ExpireOnce": {"license.remove"},
 		"Sync": nil, "List": nil, "Get": nil, "Token": nil, "LastSync": nil, "LicenseKeys": nil, "Serve": nil, "WithAuthz": nil,
-		"Exportable": nil, "ApplyBundle": nil, // a bundle's licences are recorded by the import's bundle.import (its license.public_warning, after its commit, by the import)
+		"Exportable": nil, "ApplyBundle": nil, // a bundle's licences are recorded by the import's bundle.import
 	},
 	"attachment.Feeds": {
 		"Add": {"feed.add"}, "Change": {"feed.change"}, "Remove": {"feed.remove"}, "RunFeed": {"feed.run"},
@@ -331,10 +330,10 @@ func TestCoverage(t *testing.T) {
 	rctx := audit.WithRequest(ctx, audit.Request{Client: "198.51.100.9", ID: "r1"})
 	do := func(f func() error) func() error { return f }
 
-	en.expect("tenants.Service.CreateTenant", do(func() error { _, err := en.ten.CreateTenant(rctx, admin, "acme", "Acme", "", ""); return err }), "tenant.create")
+	en.expect("tenants.Service.CreateTenant", do(func() error { _, err := en.ten.CreateTenant(rctx, admin, "acme", "Acme", ""); return err }), "tenant.create")
 	// spec 0038: a tenant created with its limits
 	en.expect("tenants.Service.CreateTenantWithLimits", do(func() error {
-		_, err := en.ten.CreateTenantWithLimits(rctx, admin, "limited", "", "", "", map[string]int64{store.LimitBytes: 1 << 30})
+		_, err := en.ten.CreateTenantWithLimits(rctx, admin, "limited", "", "", map[string]int64{store.LimitBytes: 1 << 30})
 		return err
 	}), "tenant.create", "tenant.limits")
 	en.expect("tenants.Service.AddVersion", do(func() error {
@@ -365,23 +364,11 @@ func TestCoverage(t *testing.T) {
 		"tenant.suspend")
 	en.expect("tenants.Service.SetTenantState", do(func() error { _, err := en.ten.SetTenantState(rctx, admin, "acme", store.TenantActive, 0); return err }),
 		"tenant.resume")
-	// spec 0028: set, then cleared (the licences below are of no particular holder)
-	for _, h := range []string{"org-1", ""} {
-		en.expect("tenants.Service.SetTenantHolder", do(func() error { _, err := en.ten.SetTenantHolder(rctx, admin, "acme", h, 0); return err }),
-			"tenant.holder")
-	}
 	// spec 0038: the tenant's limits changed
 	en.expect("tenants.Service.SetTenantLimits", do(func() error {
 		_, _, err := en.ten.SetTenantLimits(rctx, admin, "acme", map[string]int64{store.LimitChannels: 50}, "")
 		return err
 	}), "tenant.limits")
-	// spec 0037: a distribution admin's read of the tenant
-	dten := *en.ten
-	dten.Authz = authz.Grants{Store: en.st}
-	en.expect("tenants.Service.TenantState", do(func() error {
-		_, err := dten.TenantState(rctx, authz.Actor{Kind: authz.ActorDistributionAdmin, ID: "ops|enterest"}, "acme")
-		return err
-	}), "tenant.read")
 	// keys
 	var keyIDs []string
 	for _, f := range []string{"a.pem", "b.pem", "s.pem"} {
@@ -459,14 +446,6 @@ func TestCoverage(t *testing.T) {
 		_, err := en.adm.SetPublisherHold(rctx, admin, "acme", "ci", 24*time.Hour)
 		return err
 	}), "catalogue.hold")
-	en.expect("tenants.AuthAdmin.SetDistributorHold", do(func() error { // spec 0037
-		_, err := en.adm.SetDistributorHold(rctx, admin, "acme", 48*time.Hour)
-		return err
-	}), "catalogue.hold")
-	en.expect("tenants.AuthAdmin.SetPublisherLicenseKeys", do(func() error {
-		_, err := en.adm.SetPublisherLicenseKeys(rctx, admin, "acme", "ci", true)
-		return err
-	}), "publisher.change")
 	en.expect("tenants.AuthAdmin.RemovePublisher", do(func() error { _, err := en.adm.RemovePublisher(rctx, admin, "acme", "ci"); return err }), "publisher.remove")
 	// releases
 	var relID string
@@ -579,15 +558,11 @@ func TestCoverage(t *testing.T) {
 			t.Fatalf("the pass's tell: %+v", evs)
 		}
 	}
-	// spec 0033 phase B: a fresh publisher marked a distributor's, and a version of it withdrawn
-	en.expect("tenants.AuthAdmin.AddDistributorPublisher", do(func() error {
-		_, err := en.adm.AddDistributorPublisher(rctx, admin, "acme", "enterest-ci", "enterest")
+	// spec 0033 phase B: a fresh publisher, and a version of it withdrawn
+	en.expect("tenants.AuthAdmin.AddPublisher", do(func() error {
+		_, err := en.adm.AddPublisher(rctx, admin, "acme", "enterest-ci")
 		return err
 	}), "publisher.add")
-	en.expect("tenants.AuthAdmin.SetPublisherDistributor", do(func() error { // renamed
-		_, err := en.adm.SetPublisherDistributor(rctx, admin, "acme", "enterest-ci", "enterest-eu")
-		return err
-	}), "publisher.change")
 	en.expect("release.Service.Withdraw", do(func() error {
 		_, err := en.rel.Withdraw(rctx, admin, "acme", "", "publisher:enterest-ci", "geo", "1.0", "CVE-2026-0001")
 		return err
@@ -737,10 +712,6 @@ func TestCoverage(t *testing.T) {
 		_, err := en.up.SetCredential(rctx, admin, "acme", "repo", "repo-token", 0)
 		return err
 	}), "upstream.change")
-	en.expect("upstream.Service.SetUsage", do(func() error {
-		_, err := en.up.SetUsage(rctx, admin, "acme", "repo", store.UsageOff, 0)
-		return err
-	}), "upstream.change")
 	en.expect("upstream.Service.Remove", do(func() error { return en.up.Remove(rctx, admin, "acme", "core", 0) }), "upstream.remove")
 	// licences (spec 0012): an import, its visibility, its removal
 	licKey, err := vectors.LoadKey("../license/testdata", vectors.TrustedKey)
@@ -754,16 +725,15 @@ func TestCoverage(t *testing.T) {
 	licTok := vectors.Sign(licKey, vectors.Header(licKey), fmt.Sprintf(
 		`{"v":1,"iss":"https://issuer.example","jti":"l1","sub":"acme","ext":"tresor","plan":"pro","iat":%d,"exp":%d}`,
 		base.Unix()-60, base.Unix()+30*86400))
-	// spec 0035: each write names the licence's entry; p's tresor has a public release in prod, so
-	// the import and making the licence public each warn (phase 2), once
+	// spec 0035: each write names the licence's entry
 	en.expect("licenses.Service.Import", do(func() error {
 		_, err := lic.Import(rctx, admin, "acme", "", "publisher:p", licTok, licenses.Create)
 		return err
-	}), "license.import", "license.public_warning")
+	}), "license.import")
 	en.expect("licenses.Service.SetVisibility", do(func() error {
 		_, err := lic.SetVisibility(rctx, admin, "acme", "", "tresor", "publisher:p", store.Public, 0)
 		return err
-	}), "license.change", "license.public_warning")
+	}), "license.change")
 	en.expect("licenses.Service.Remove", do(func() error { return lic.Remove(rctx, admin, "acme", "", "tresor", "publisher:p", 0) }),
 		"license.remove")
 	en.expect("upstream.Service.Add", do(func() error {

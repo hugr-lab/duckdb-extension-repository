@@ -281,16 +281,6 @@ func (h *Handler) statsDownloads(w http.ResponseWriter, r *http.Request, c calle
 			h.fail(w, err)
 			return
 		}
-		ds, err := h.o.Store.DistributorSources(r.Context(), c.tenant.ID)
-		if err != nil {
-			h.fail(w, err)
-			return
-		}
-		for src, d := range ds {
-			if d.Removed { // as the catalogue names it: one row per removed distributor's publisher
-				labels[src] = store.SourcePublisherIDPrefix + d.PublisherID
-			}
-		}
 	}
 	label := func(src string) string {
 		if src == "" {
@@ -403,7 +393,6 @@ type usageUsersJSON struct {
 	Channel   string `json:"channel,omitempty"`
 	Extension string `json:"extension,omitempty"`
 	Version   string `json:"version,omitempty"`
-	Status    string `json:"status,omitempty"` // grouped by status: "received" for a downstream's, else none
 	Users     int64  `json:"users"`
 }
 
@@ -448,11 +437,10 @@ func (h *Handler) statsUsage(w http.ResponseWriter, r *http.Request, c caller, p
 	for _, row := range rows {
 		k := usageKey{day: pick("day", row.Day), channel: pick("channel", sr.names[row.ChannelID]), extension: pick("extension", row.Name),
 			version: pick("version", row.PackageVersion)}
-		if row.Event == "" { // a day's users: this kista's (any status), or received
-			k.status = pick("status", row.Status)
+		if row.Event == "" { // a day's users, of any status
 			o := users[k]
 			if o == nil {
-				o = &usageUsersJSON{Day: k.day, Channel: k.channel, Extension: k.extension, Version: k.version, Status: k.status}
+				o = &usageUsersJSON{Day: k.day, Channel: k.channel, Extension: k.extension, Version: k.version}
 				users[k] = o
 			}
 			o.Users = addCount(o.Users, row.Users)
@@ -482,7 +470,7 @@ func (h *Handler) statsUsage(w http.ResponseWriter, r *http.Request, c caller, p
 	}
 	slices.SortFunc(userList, func(a, b usageUsersJSON) int {
 		return cmp.Or(cmp.Compare(a.Day, b.Day), cmp.Compare(a.Channel, b.Channel), cmp.Compare(a.Extension, b.Extension),
-			cmp.Compare(a.Version, b.Version), cmp.Compare(a.Status, b.Status))
+			cmp.Compare(a.Version, b.Version))
 	})
 	reply(w, r, http.StatusOK, map[string]any{"from": sr.f.From, "to": sr.f.To, "group": group, "rows": rowList, "users": userList}, "", noStore)
 }

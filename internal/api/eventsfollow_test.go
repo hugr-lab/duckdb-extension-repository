@@ -63,17 +63,17 @@ func TestEventsFollow(t *testing.T) {
 
 	// the kind list: kinds and families, or the kinds left out; refused: unknown, twice, mixed
 	for q, want := range map[string][]string{
-		"kind=grant.*,install":       {e1.ID, e2.ID},
-		"kind=grant.add":             {e1.ID},
-		"kind=!install":              {e1.ID},
-		"kind=!grant.*,!tenant.read": {e2.ID},
-		"kind=!install,!grant.add":   {},
+		"kind=grant.*,install":         {e1.ID, e2.ID},
+		"kind=grant.add":               {e1.ID},
+		"kind=!install":                {e1.ID},
+		"kind=!grant.*,!tenant.limits": {e2.ID},
+		"kind=!install,!grant.add":     {},
 	} {
 		if got := ids(read(q + "&" + since)); !slices.Equal(got, want) {
 			t.Errorf("%s: %v, want %v", q, got, want)
 		}
 	}
-	for _, q := range []string{"kind=nope", "kind=nope.*", "kind=grant.add,grant.add", "kind=grant.add,!install", "kind=!grant.*,tenant.read",
+	for _, q := range []string{"kind=nope", "kind=nope.*", "kind=grant.add,grant.add", "kind=grant.add,!install", "kind=!grant.*,tenant.limits",
 		"kind=!install,!install", "kind=!", "kind=grant.add,", "kind=*", "kind=grant.add&kind=install"} {
 		if r := m.call(t, "GET", T+"/events?"+q, ta, ""); r.status != 400 {
 			t.Errorf("%s: %d %s", q, r.status, r.body)

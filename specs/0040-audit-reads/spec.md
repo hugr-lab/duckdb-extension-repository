@@ -1,6 +1,7 @@
 # Spec 0040: An auditor reads a tenant's structure and follows its events
 
 - **Status**: implemented
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: no distribution admin reads publishers: the publishers' reads are the tenant's administrators' and auditors'.
 - **Date**: 2026-10-31
 - **Author**: vgsml, Claude
 

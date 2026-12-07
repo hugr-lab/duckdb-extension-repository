@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 )
@@ -78,13 +76,13 @@ func (t *Tx) NameLicenses(ctx context.Context, tenantID, packageType, name strin
 		tenantID, packageType, name)
 }
 
-// LaterLicenses lists a tenant's licences of a package (type, name), in any entry, from issuer for
-// holderID, issued later than issuedAt (spec 0037: what makes a licence older), by entry. It compares
-// the issuer and the holder here, byte for byte: SQL Server's comparison ignores trailing spaces.
-// Whether each still counts (its key, its entry, its grace) is the caller's to decide.
-func (t *Tx) LaterLicenses(ctx context.Context, tenantID, packageType, name, issuer, holderID string, issuedAt int64) ([]License, error) {
-	ls, err := t.licenses(ctx, "SELECT "+licenseCols+` FROM licenses WHERE tenant_id = ? AND package_type = ? AND name = ? AND issued_at > ?
-ORDER BY entry_source`, tenantID, packageType, name, issuedAt)
+// LaterLicenses lists a tenant's licences of a package (type, name) in an entry, from issuer for
+// holderID, issued later than issuedAt (spec 0053: what makes a licence older, within its entry). It
+// compares the issuer and the holder here, byte for byte: SQL Server's comparison ignores trailing
+// spaces. Whether each still counts (its key, its grace) is the caller's to decide.
+func (t *Tx) LaterLicenses(ctx context.Context, tenantID, packageType, name, entry, issuer, holderID string, issuedAt int64) ([]License, error) {
+	ls, err := t.licenses(ctx, "SELECT "+licenseCols+` FROM licenses WHERE tenant_id = ? AND package_type = ? AND name = ? AND entry_source = ?
+AND issued_at > ?`, tenantID, packageType, name, entry, issuedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -133,89 +131,10 @@ func (s *Store) ListLicenses(ctx context.Context, tenantID, packageType string) 
 	return out, rows.Err()
 }
 
-// ErrHolderMismatch is a licence whose holder is not the one its tenant expects (spec 0028); the
-// error is a *HolderMismatch.
-var ErrHolderMismatch = errors.New("store: the licence names another holder than its tenant expects")
-
-// HolderMismatch names the holder a tenant expects and the one a licence names.
-type HolderMismatch struct{ Expected, Given string }
-
-func (e *HolderMismatch) Error() string {
-	return fmt.Sprintf("the tenant takes licences of holder %q only; this one is of %q", e.Expected, e.Given)
-}
-
-// Is makes a HolderMismatch an ErrHolderMismatch.
-func (e *HolderMismatch) Is(target error) bool { return target == ErrHolderMismatch }
-
-// ValidHolderID checks a tenant's expected holder: 1 to 128 bytes, as a licence's sub (spec 0028),
-// of UTF-8 without U+0000 (PostgreSQL stores no NUL; elsewhere it would be a holder no licence
-// matches). Other control characters stay, as a sub may carry them escaped.
-func ValidHolderID(id string) error {
-	if id == "" || len(id) > 128 || !utf8.ValidString(id) || strings.ContainsRune(id, 0) {
-		return fmt.Errorf("%w: a holder id is 1 to 128 bytes of UTF-8 without U+0000, as a licence's sub", ErrInvalid)
-	}
-	return nil
-}
-
-// CheckLicenseHolder refuses (a *HolderMismatch) a licence of holderID when its tenant expects
-// another holder (spec 0028). It reads the tenant's row with a shared lock held until commit: a
-// write later in the same transaction sees the holder as it is, since changing the holder waits
-// for the transaction (SetTenantHolder updates the row, after taking the licence lock every
-// licence write holds).
-func (t *Tx) CheckLicenseHolder(ctx context.Context, tenantID, holderID string) error {
-	var expected sql.NullString
-	if err := t.queryRow(ctx, t.lockedTenantQuery("SELECT holder_id FROM tenants", "id = ?", false), tenantID).Scan(&expected); err != nil {
-		return notFound(err, "tenant")
-	}
-	if expected.Valid && expected.String != holderID {
-		return &HolderMismatch{Expected: expected.String, Given: holderID}
-	}
-	return nil
-}
-
-// OtherHolderLicenses lists a tenant's licences of a holder other than holderID, by name. It
-// compares here, byte for byte, as CheckLicenseHolder does: SQL Server's comparison ignores
-// trailing spaces.
-func (t *Tx) OtherHolderLicenses(ctx context.Context, tenantID, holderID string) ([]License, error) {
-	rows, err := t.query(ctx, "SELECT "+licenseCols+" FROM licenses WHERE tenant_id = ? ORDER BY name, entry_source", tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []License
-	for rows.Next() {
-		l, err := scanLicense(rows)
-		if err != nil {
-			return nil, err
-		}
-		if l.HolderID != holderID {
-			out = append(out, l)
-		}
-	}
-	return out, rows.Err()
-}
-
-// SetTenantHolder sets (holder "": clears) the holder a tenant's licences must name, if the
-// tenant's version is still tn.Version and its deletion has not started (spec 0028). The caller
-// holds the tenant's licence lock and has checked the licences stored (OtherHolderLicenses).
-func (t *Tx) SetTenantHolder(ctx context.Context, tn *Tenant, holder string) error {
-	if holder != "" {
-		if err := ValidHolderID(holder); err != nil {
-			return err
-		}
-	}
-	return t.cas(ctx, "UPDATE tenants SET holder_id = ?, version = version + 1 WHERE id = ? AND version = ? AND deleting_at IS NULL",
-		[]any{nullable(holder), tn.ID, tn.Version}, func() { tn.HolderID = holder; tn.Version++ })
-}
-
 // PutLicense stores a licence in its entry (spec 0035): a new row, or a replacement of the row at
 // version expected (ErrConflict otherwise; 0 when there is none). The caller holds the tenant's
-// licence lock and has verified the licence. A licence of another holder than its tenant expects is
-// refused here, whatever the path (spec 0028: a *HolderMismatch, nothing written).
+// licence lock and has verified the licence.
 func (t *Tx) PutLicense(ctx context.Context, l *License, expected int64) error {
-	if err := t.CheckLicenseHolder(ctx, l.TenantID, l.HolderID); err != nil {
-		return err
-	}
 	if l.PackageType == "" {
 		l.PackageType = pkgtype.Default
 	}
@@ -236,42 +155,23 @@ func (t *Tx) PutLicense(ctx context.Context, l *License, expected int64) error {
 		} else if err != nil {
 			return err
 		}
-		t.warnLicense(l)
 		return nil
 	}
-	err := t.cas(ctx, `UPDATE licenses SET license_id = ?, issuer = ?, holder_id = ?, holder = ?, plan_name = ?, token = ?, key_fp = ?,
+	return t.cas(ctx, `UPDATE licenses SET license_id = ?, issuer = ?, holder_id = ?, holder = ?, plan_name = ?, token = ?, key_fp = ?,
 issued_at = ?, expires_at = ?, grace_until = ?, source = ?, upstream_id = ?, visibility = ?, actor = ?, updated_at = ?, version = version + 1
 WHERE tenant_id = ? AND package_type = ? AND name = ? AND entry_source = ? AND version = ?`,
 		[]any{l.LicenseID, l.Issuer, l.HolderID, l.Holder, l.Plan, l.Token, l.Key, l.IssuedAt, l.ExpiresAt, l.GraceUntil, l.Source,
 			nullable(l.UpstreamID), l.Visibility, l.Actor, t.s.d.timeArg(l.UpdatedAt), l.TenantID, l.PackageType, l.Name, l.Entry, expected},
 		func() { l.Version = expected + 1 })
-	if err == nil {
-		t.warnLicense(l)
-	}
-	return err
-}
-
-// warnLicense notes a licence stored (spec 0035 phase 2): its entry warns when it is served
-// publicly.
-func (t *Tx) warnLicense(l *License) {
-	act := "license.import"
-	if l.Source == LicenseUpstream {
-		act = "license.sync"
-	}
-	t.warnEntry(l, act)
 }
 
 // SetLicenseVisibility changes a licence's visibility (compare-and-set on its version).
 func (t *Tx) SetLicenseVisibility(ctx context.Context, l *License, visibility, actor string, expected int64) error {
 	now := t.Now()
-	err := t.cas(ctx, `UPDATE licenses SET visibility = ?, actor = ?, updated_at = ?, version = version + 1
+	return t.cas(ctx, `UPDATE licenses SET visibility = ?, actor = ?, updated_at = ?, version = version + 1
 WHERE tenant_id = ? AND package_type = ? AND name = ? AND entry_source = ? AND version = ?`,
 		[]any{visibility, actor, t.s.d.timeArg(now), l.TenantID, l.PackageType, l.Name, l.Entry, expected},
 		func() { l.Visibility, l.Actor, l.UpdatedAt, l.Version = visibility, actor, now, expected+1 })
-	if err == nil && visibility == Public { // spec 0035 phase 2: a public licence in an entry served publicly warns
-		t.warnEntry(l, "license.change")
-	}
-	return err
 }
 
 // DeleteLicense removes a licence (compare-and-set on its version; 0 skips the check).

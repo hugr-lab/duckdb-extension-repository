@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
 	"io"
 	"log/slog"
 	"net/http"
@@ -26,6 +25,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
@@ -71,9 +72,6 @@ type fakeRepo struct {
 	auths     []string          // the Authorization headers of file requests
 	wellAuth  []string          // the Authorization headers of .well-known requests
 	redirects map[string]string // path → where it redirects
-	// usage, when set, takes POST <prefix>/-/usage (spec 0012 phase 1c); posts are their bodies
-	usage bool
-	posts [][]byte
 	// busy answers a path 503 that many times first, with Retry-After retryAfter (spec 0032)
 	busy       map[string]int
 	retryAfter string
@@ -177,14 +175,8 @@ func newRepoTLS(t *testing.T, tls bool) *fakeRepo {
 				return
 			}
 		}
-		if q.Method == http.MethodPost {
-			if !r.usage || q.URL.Path != "/-/usage" {
-				http.NotFound(w, q)
-				return
-			}
-			b, _ := io.ReadAll(q.Body)
-			r.posts = append(r.posts, b)
-			w.WriteHeader(http.StatusNoContent)
+		if q.Method == http.MethodPost { // a repository takes no POST
+			http.NotFound(w, q)
 			return
 		}
 		if revocations && r.kista != nil { // spec 0039: a kista's revoked rows, a page at a time
@@ -301,7 +293,7 @@ func newEnvWith(t *testing.T, e storetest.Engine, maxBody int64, ec egress.Confi
 	en.up = &upstream.Service{Store: st, Releases: en.rel, Blob: bs, Fetch: eg, Authz: authz.ServerAdmin{},
 		MaxBody: maxBody, MaxIngests: 4, TempDir: filepath.Join(t.TempDir(), "spool", "upstream"), Log: slog.New(slog.DiscardHandler)}
 	en.run = &upstream.Runner{Service: en.up, Holder: "test", Log: slog.New(slog.DiscardHandler)}
-	must(t, func() error { _, err := en.ten.CreateTenant(ctx, admin, "acme", "", "", ""); return err })
+	must(t, func() error { _, err := en.ten.CreateTenant(ctx, admin, "acme", "", ""); return err })
 	must(t, func() error {
 		_, err := en.ten.AddVersion(ctx, admin, "v2.0.0", "release", []string{"v1.5.6", "v2.0.0"})
 		return err

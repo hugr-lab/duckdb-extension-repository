@@ -46,11 +46,6 @@ type Tenant struct {
 	// spec 0019: when it was suspended (zero while active, and for one an older binary suspended),
 	// when its deletion started, and when its tombstone was written
 	SuspendedAt, DeletingAt, DeletedAt time.Time
-	// HolderID is the holder its licences must name, their sub (spec 0028); empty, none
-	HolderID string
-	// DistributorHold is its minimum hold for distributors' publishers (spec 0037): an entry from one
-	// is held for the larger of the publisher's hold and this
-	DistributorHold time.Duration
 	// Limits are its own values of the limits (spec 0038): LimitDefault where the server's default
 	// applies
 	Limits Limits
@@ -124,17 +119,14 @@ type KeyEvent struct {
 
 // --- reads (outside transactions) ---
 
-const tenantCols = "id, name, display_name, state, storage_domain, auth_version, created_at, version, suspended_at, deleting_at, deleted_at, holder_id, distributor_hold_seconds, " +
+const tenantCols = "id, name, display_name, state, storage_domain, auth_version, created_at, version, suspended_at, deleting_at, deleted_at, " +
 	"limit_bytes, limit_channels, limit_upstreams, limit_publishers"
 
 func scanTenant(r interface{ Scan(...any) error }) (Tenant, error) {
 	var t Tenant
-	var holder sql.NullString
-	var hold int64
 	var lb, lc, lu, lp sql.NullInt64
 	err := r.Scan(&t.ID, &t.Name, &t.DisplayName, &t.State, &t.StorageDomain, &t.AuthVersion, scanTime{&t.CreatedAt}, &t.Version,
-		scanTime{&t.SuspendedAt}, scanTime{&t.DeletingAt}, scanTime{&t.DeletedAt}, &holder, &hold, &lb, &lc, &lu, &lp)
-	t.HolderID, t.DistributorHold = holder.String, time.Duration(hold)*time.Second
+		scanTime{&t.SuspendedAt}, scanTime{&t.DeletingAt}, scanTime{&t.DeletedAt}, &lb, &lc, &lu, &lp)
 	t.Limits = Limits{scanLimit(lb), scanLimit(lc), scanLimit(lu), scanLimit(lp)}
 	return t, err
 }
@@ -161,6 +153,17 @@ func (s *Store) GetTenant(ctx context.Context, name string) (Tenant, error) {
 func (s *Store) GetTenantAny(ctx context.Context, name string) (Tenant, error) {
 	t, err := scanTenant(s.db.QueryRowContext(ctx, s.d.rebind("SELECT "+tenantCols+" FROM tenants WHERE name = ?"), name))
 	return t, notFound(err, "tenant "+name)
+}
+
+// TenantActive reports, inside a transaction, whether a tenant is active (not suspended, its deletion
+// not started), reading its row with a shared lock held until commit (as WritableTenant).
+func (t *Tx) TenantActive(ctx context.Context, id string) (bool, error) {
+	var state string
+	var at time.Time
+	if err := t.queryRow(ctx, t.lockedTenantQuery("SELECT state, deleting_at FROM tenants", "id = ?", false), id).Scan(&state, scanTime{&at}); err != nil {
+		return false, notFound(err, "tenant")
+	}
+	return state == TenantActive && at.IsZero(), nil
 }
 
 // ListTenants returns all tenants by name, in every phase: callers filter by Phase.
@@ -401,15 +404,10 @@ func (t *Tx) CreateTenant(ctx context.Context, tn *Tenant) error {
 	if err := ValidDomain(tn.StorageDomain); err != nil {
 		return err
 	}
-	if tn.HolderID != "" {
-		if err := ValidHolderID(tn.HolderID); err != nil {
-			return err
-		}
-	}
-	tn.ID, tn.CreatedAt, tn.Version, tn.DistributorHold = NewID(), t.Now(), 1, DefaultDistributorHold // the column's default
-	tn.Limits = DefaultLimits()                                                                       // spec 0038: set apart (SetTenantLimits)
-	_, err := t.exec(ctx, "INSERT INTO tenants (id, name, display_name, state, storage_domain, created_at, version, holder_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-		tn.ID, tn.Name, tn.DisplayName, tn.State, tn.StorageDomain, t.s.d.timeArg(tn.CreatedAt), tn.Version, nullable(tn.HolderID))
+	tn.ID, tn.CreatedAt, tn.Version = NewID(), t.Now(), 1
+	tn.Limits = DefaultLimits() // spec 0038: set apart (SetTenantLimits)
+	_, err := t.exec(ctx, "INSERT INTO tenants (id, name, display_name, state, storage_domain, created_at, version) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		tn.ID, tn.Name, tn.DisplayName, tn.State, tn.StorageDomain, t.s.d.timeArg(tn.CreatedAt), tn.Version)
 	return t.s.mapErr(err, "tenant "+tn.Name)
 }
 
@@ -507,7 +505,7 @@ func (t *Tx) CreateChannel(ctx context.Context, c *Channel) error {
 		return fmt.Errorf("%w: a passthrough channel serves DuckDB extensions only", ErrInvalid)
 	}
 	// a name the tenant holds already is that, whatever its room (spec 0038): a caller that makes a
-	// channel or finds it (a distributor's provisioning) learns it is there, at the limit too
+	// channel or finds it (a provisioning service) learns it is there, at the limit too
 	var held int
 	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM channels WHERE tenant_id = ? AND name = ?", c.TenantID, c.Name).Scan(&held); err != nil {
 		return err

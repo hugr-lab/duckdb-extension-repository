@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Pager, Table, when } from '../components/ui'
+import { Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Pager, Table, when } from '../components/ui'
 import { useLoad, usePaged, useTenant } from '../lib/context'
 import { ApiError, seg } from '../lib/http'
 import { GrantForm, GrantsList, useGrants } from './Access'
@@ -23,21 +23,14 @@ interface PublisherKey {
 }
 
 interface Publisher {
-  /** its id (spec 0037): opaque; a distributor recognises its own publisher by it */
+  /** its id (spec 0037): opaque; it tells a publisher from one of the same name removed and made again */
   id: string
   name: string
   created_at: string
   created_by: string
   keys: PublisherKey[]
-  /** a source of licence keys (spec 0021): marked by a server administrator */
-  license_keys?: boolean
   /** its hold (spec 0033): what it publishes waits this long for any channel; omitted for none */
   hold?: string
-  /** a distributor's publisher's hold as its entries are held: the larger of its own and the tenant's
-   * minimum for distributors' publishers (spec 0037); omitted for none */
-  effective_hold?: string
-  /** a distributor's publisher's distributor (spec 0033 phase B): marked by a server administrator */
-  distributor?: string
 }
 
 export function Publishers() {
@@ -80,47 +73,15 @@ export function Publishers() {
           rows={list.items}
           rowKey={(p) => p.name}
           columns={[
-            ['Publisher', (p) => (
-              <span className="flex items-center gap-2">
-                <Link className="font-mono font-medium no-underline" to={`${base}/publishers/${seg(p.name)}`}>{p.name}</Link>
-                {p.license_keys && <Badge>licence keys</Badge>}
-                {p.distributor && <Badge>{`distributor ${p.distributor}`}</Badge>}
-              </span>
-            )],
+            ['Publisher', (p) => <Link className="font-mono font-medium no-underline" to={`${base}/publishers/${seg(p.name)}`}>{p.name}</Link>],
             ['Keys', (p) => (p.keys.length ? p.keys.map((k) => k.title || k.fingerprint).join(', ') : <span className="text-ink-muted">none</span>)],
-            ['Hold', (p) => holdWords(p.distributor ? p.effective_hold : p.hold)],
+            ['Hold', (p) => holdWords(p.hold)],
             ['Added', (p) => when(p.created_at)],
           ]}
         />
       )}
       <Pager page={list.page} size={list.size} count={list.items.length} hasNext={list.hasNext} onPrev={list.prev} onNext={list.next} onSize={list.setSize} />
-      <DistributorHold onChanged={list.reload} />
     </>
-  )
-}
-
-/** The tenant's minimum hold for distributors' publishers (spec 0037): an entry one publishes is held
- * for the larger of its publisher's hold and this, so a stolen distributor's credential cannot reach
- * a channel at once. Its administrators set it (a day by default); a caller who may not read it sees
- * nothing. onChanged runs after a change: the publishers' effective holds follow it. */
-export function DistributorHold({ onChanged }: { onChanged?: () => void }) {
-  const { client, api } = useTenant()
-  const path = `${api}/distributor-hold`
-  const hold = useLoad(() => client.get<{ hold: string }>(path), [path])
-  if (hold.error instanceof ApiError && hold.error.status === 404) return null
-  return (
-    <Card title="Minimum hold for distributors' publishers">
-      {hold.error != null && <ErrorBox error={hold.error} />}
-      <HoldForm path={path} label="minimum hold for distributors' publishers" caption="Minimum hold" input="new minimum hold" button="Set minimum"
-        current={hold.data ? hold.data.data.hold : null}
-        onChanged={() => {
-          hold.reload()
-          onChanged?.()
-        }}
-        note={<>What a distributor's publisher publishes is held at least this long, whatever hold its distributor sets: within it, removing
-          a stolen key with its held entries purged keeps them from every channel. Raising it holds what is held now longer; lowering it
-          applies to what arrives from then on.</>} />
-    </Card>
   )
 }
 
@@ -132,7 +93,7 @@ export function PublisherPage() {
 
 /** One publisher: its keys and grants. */
 function PublisherView({ name }: { name: string }) {
-  const { client, api, base, perms } = useTenant()
+  const { client, api, base } = useTenant()
   const nav = useNavigate()
   const path = `${api}/publishers/${seg(name)}`
   const pub = useLoad(() => client.get<Publisher>(path), [path])
@@ -158,25 +119,12 @@ function PublisherView({ name }: { name: string }) {
         <span className="ml-auto"><Button tone="danger-outline" onClick={() => setRemoving(true)}>Remove…</Button></span>
       </PageTitle>
       {failure != null && <ErrorBox error={failure} />}
-      {p.license_keys && (
-        <Note>A source of licence keys: its publications record the licence keys their builds declare, which this tenant's licences verify
-          against. A server administrator marked it, and only a server administrator changes its keys and grants: a change made here is refused.
-          Removing it drops the keys it brought.</Note>
-      )}
-      {p.distributor && (
-        <Note>A distributor's publisher, {p.distributor}'s: it publishes into the tenant's <Link to={`${base}/catalogue`}>catalogue</Link> only,
-          without grants, and reaches no channel by itself: channels take its builds by their rules. Its keys and its hold
-          ({holdWords(p.hold)}) are the distributor's: a change a tenant administrator makes here is refused. Its builds are held
-          for {holdWords(p.effective_hold)}: its hold, or the tenant's minimum for distributors' publishers when that is longer.</Note>
-      )}
       <Keys publisher={p} onChanged={pub.reload} />
-      {(!p.distributor || perms.server) && (
-        <HoldForm card="Hold" path={`${path}/hold`} label="publisher hold" current={p.hold} onChanged={pub.reload}
-          note={<>What it publishes waits this long in the <Link to={`${base}/catalogue`}>catalogue</Link> before a channel's automatic
-            placement takes it; a channel administrator may place it earlier by hand. Within it, removing a stolen key with its held
-            entries purged keeps them from every channel. 0 clears it.</>} />
-      )}
-      {!p.distributor && <PublisherGrants publisher={p.name} />}
+      <HoldForm card="Hold" path={`${path}/hold`} label="publisher hold" current={p.hold} onChanged={pub.reload}
+        note={<>What it publishes waits this long in the <Link to={`${base}/catalogue`}>catalogue</Link> before a channel's automatic
+          placement takes it; a channel administrator may place it earlier by hand. Within it, removing a stolen key with its held
+          entries purged keeps them from every channel. 0 clears it.</>} />
+      <PublisherGrants publisher={p.name} />
       <Confirm open={removing} title={`Remove the publisher ${p.name}?`} confirm="Remove" danger onConfirm={remove} onClose={() => setRemoving(false)}>
         <p>Its keys and grants go with it: CI signing with them can no longer publish.</p>
       </Confirm>

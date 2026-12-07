@@ -22,15 +22,14 @@ type Service struct {
 }
 
 // CreateTenant creates a tenant (server-wide action) in a storage domain (empty: the default one),
-// which must be configured and never changes, with the holder its licences must name (spec 0028;
-// empty: none).
-func (s *Service) CreateTenant(ctx context.Context, a authz.Actor, name, displayName, domain, holderID string) (store.Tenant, error) {
-	return s.CreateTenantWithLimits(ctx, a, name, displayName, domain, holderID, nil)
+// which must be configured and never changes.
+func (s *Service) CreateTenant(ctx context.Context, a authz.Actor, name, displayName, domain string) (store.Tenant, error) {
+	return s.CreateTenantWithLimits(ctx, a, name, displayName, domain, nil)
 }
 
 // CreateTenantWithLimits is CreateTenant setting the tenant's own values of the limits named in
 // limits in the creating transaction (spec 0038: recorded as tenant.limits beside tenant.create).
-func (s *Service) CreateTenantWithLimits(ctx context.Context, a authz.Actor, name, displayName, domain, holderID string,
+func (s *Service) CreateTenantWithLimits(ctx context.Context, a authz.Actor, name, displayName, domain string,
 	limits map[string]int64) (store.Tenant, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
 		return store.Tenant{}, err
@@ -41,15 +40,12 @@ func (s *Service) CreateTenantWithLimits(ctx context.Context, a authz.Actor, nam
 	if s.HasDomain == nil || !s.HasDomain(domain) {
 		return store.Tenant{}, fmt.Errorf("%w: storage domain %q is not configured", store.ErrInvalid, domain)
 	}
-	t := store.Tenant{Name: name, DisplayName: displayName, StorageDomain: domain, HolderID: holderID}
+	t := store.Tenant{Name: name, DisplayName: displayName, StorageDomain: domain}
 	err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
 		if err := tx.CreateTenant(ctx, &t); err != nil {
 			return err
 		}
 		fields := map[string]any{"name": t.Name, "display_name": t.DisplayName, "storage_domain": t.StorageDomain}
-		if t.HolderID != "" {
-			fields["holder_id"] = t.HolderID
-		}
 		if err := tx.Event(ctx, "", a.String(), "tenant.create", "tenant:"+t.Name, fields); err != nil {
 			return err
 		}
@@ -85,39 +81,6 @@ func (s *Service) GetTenant(ctx context.Context, a authz.Actor, name string) (st
 		return store.Tenant{}, err
 	}
 	return s.Store.GetTenant(ctx, name)
-}
-
-// TenantState is a tenant as a distribution admin reads it (spec 0037), so a distributor can check
-// that the tenant is its customer's before it writes there: active or suspended (the role is
-// server-wide), never one whose deletion started (not found). Each read is a tenant.read event in the
-// tenant, a suspended one's too.
-func (s *Service) TenantState(ctx context.Context, a authz.Actor, name string) (store.Tenant, error) {
-	if a.Kind != authz.ActorDistributionAdmin {
-		return store.Tenant{}, authz.ErrDenied
-	}
-	// distribute on the server, not on the tenant: the tenant's resource is an active tenant only
-	// (authz's activeTenant), and a suspended one is read too
-	if err := s.Authz.Allow(ctx, a, authz.VerbDistribute, authz.Server); err != nil {
-		return store.Tenant{}, err
-	}
-	// a closed tenant is not found (and still a deleting one, for the callers that tell)
-	gone := func(err error) (store.Tenant, error) {
-		return store.Tenant{}, fmt.Errorf("%w: tenant %s: %w", store.ErrNotFound, name, err)
-	}
-	t, err := s.Store.GetTenant(ctx, name)
-	switch {
-	case errors.Is(err, store.ErrDeleting) || errors.Is(err, store.ErrDeleted):
-		return gone(err)
-	case err != nil:
-		return store.Tenant{}, err
-	}
-	err = s.Store.InTenantTx(ctx, t.ID, nil, func(tx *store.Tx) error {
-		return tx.Event(ctx, t.ID, a.String(), "tenant.read", "tenant:"+t.Name, map[string]any{"state": t.State})
-	})
-	if errors.Is(err, store.ErrDeleting) { // its deletion started meanwhile
-		return gone(err)
-	}
-	return t, err
 }
 
 // SetTenantState suspends or resumes a tenant (server-wide action). A non-zero expected version must

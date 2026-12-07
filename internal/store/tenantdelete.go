@@ -280,9 +280,9 @@ var reapSteps = []reapStep{
 	{"package_group_grants", ofTenant, false}, {"package_group_members", ofTenant, false}, {"package_groups", ofTenant, false},
 	{"grants", ofTenant, false}, {"issuer_console_clients", "issuer_id IN (SELECT id FROM issuers WHERE tenant_id = ?)", false},
 	{"issuers", ofTenant, false},
-	{"publisher_keys", ofTenant, false}, {"publishers", ofTenant, false}, {"removed_distributor_publishers", ofTenant, false},
+	{"publisher_keys", ofTenant, false}, {"publishers", ofTenant, false},
 	{"withdrawn_versions", ofTenant, false}, {"entry_meta", ofTenant, false}, // spec 0036: its icons go with the collector
-	{"license_syncs", ofTenant, false}, {"licenses", ofTenant, false}, {"usage_forwards", ofTenant, false},
+	{"license_syncs", ofTenant, false}, {"licenses", ofTenant, false},
 	{"upstream_revocations", ofTenant, false}, {"upstream_blocks", ofTenant, false}, {"upstream_yanks", ofTenant, false}, // spec 0039
 	{"upstream_names", ofUpstreams, false}, {"upstream_asks", ofUpstreams, false}, {"upstream_cells", ofUpstreams, false}, {"upstream_versions", ofUpstreams, false}, {"upstream_entries", ofUpstreams, false},
 	{"upstream_platforms", ofUpstreams, false}, {"upstream_keys", ofUpstreams, false}, {"upstreams", ofTenant, false},
@@ -299,7 +299,7 @@ var reapSteps = []reapStep{
 	{"key_events", "key_id IN (SELECT id FROM channel_keys WHERE tenant_id = ?)", false}, {"channel_keys", ofTenant, false},
 	{"channel_duckdb_versions", ofChannels, false}, {"channels", ofTenant, false},
 	{"download_counts", ofTenant, false}, {"download_installers", ofTenant, false},
-	{"usage_counts", ofTenant, false}, {"usage_users", ofTenant, false}, {"usage_received", ofTenant, false},
+	{"usage_counts", ofTenant, false}, {"usage_users", ofTenant, false},
 }
 
 // KeptTables hold a deleted tenant's rows for good (spec 0019): its tombstone, its deletion record,
@@ -311,9 +311,7 @@ var KeptTables = []string{"tenants", "tenant_deletions", "tenant_audiences", "ke
 var GlobalTables = []string{"blobs", "blob_claims", "blob_tombstones", "icon_claims", "icon_tombstones", "storage_domains", "duckdb_versions", "duckdb_version_c_apis",
 	"deployment", "leases", "event_sinks", "statistics_days", "schema_migrations",
 	"bootstrap", // spec 0020: the bootstrap names its tenant, and outlives it
-	// spec 0036: weekly sums over tenants, naming none; a row may be one public tenant's figure alone,
-	// and a deleted tenant's share stays in them up to 106 weeks
-	"distributor_weeks", "distributor_weeks_done"}
+}
 
 // TenantRows counts a tenant's rows in every table the reaper deletes from (purged_slots by the
 // given channel ids).
@@ -405,7 +403,7 @@ func (s *Store) ReapTenant(ctx context.Context, tn Tenant, d Deletion, progress 
 				return err
 			}
 			now := tx.Now()
-			res, err := tx.exec(ctx, "UPDATE tenants SET deleted_at = ?, display_name = '', holder_id = NULL, version = version + 1 WHERE id = ? AND deleted_at IS NULL",
+			res, err := tx.exec(ctx, "UPDATE tenants SET deleted_at = ?, display_name = '', version = version + 1 WHERE id = ? AND deleted_at IS NULL",
 				tx.s.d.timeArg(now), tn.ID)
 			if err != nil {
 				return err

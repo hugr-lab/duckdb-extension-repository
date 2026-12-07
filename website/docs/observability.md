@@ -28,7 +28,7 @@ Each event has these fields:
 | `at` | when it happened (UTC) |
 | `kind`, `v` | the kind from the catalogue below, and the catalogue's version (1) |
 | `outcome` | `ok`, `refused` (a `401`, or a `404` that stands for forbidden) or `failed` (a `5xx`, a storage pass that failed or found damage, a failing sink) |
-| `actor` | who: `principal:<tenant>/<issuer id>\|<sub>`, `server:<issuer>\|<sub>`, `license-manager:<issuer>\|<sub>` (a licence manager), `distribution-admin:<issuer>\|<sub>` (a distribution admin), `os:<uid>:<user>` (the CLI), `publisher:<tenant>/<names>`, `system:<what>`, `anonymous`. `<sub>` is the token's bare `sub`; `client:<id>` for a token without one, and `sub:<sub>` only when the `sub` itself begins with `client:` or `sub:` |
+| `actor` | who: `principal:<tenant>/<issuer id>\|<sub>`, `server:<issuer>\|<sub>`, `os:<uid>:<user>` (the CLI), `publisher:<tenant>/<names>`, `system:<what>`, `anonymous`. `<sub>` is the token's bare `sub`; `client:<id>` for a token without one, and `sub:<sub>` only when the `sub` itself begins with `client:` or `sub:` |
 | `actor_name` | a token's `name`, `preferred_username` or `email` claim, for display |
 | `subject` | the resource as a path, such as `channel:prod/ext:acl/release:<id>` |
 | `data` | the kind's fields only, at most 16 KiB (a larger one is cut and marked `"truncated": true`) |
@@ -45,9 +45,9 @@ material. A failure carries an error class, never an error's text: for `storage.
 is in the server's log or the command's stderr. Validation errors and stale `If-Match` (`400`, `409`, `412`, `428`) are not events:
 nothing happened.
 
-To a tenant's readers, and to sinks unless `unmasked: true`, a server administrator's or the CLI's
-actor on a tenant's event shows as `server`, a licence manager's as `license-manager` and a
-distribution admin's as `distribution-admin`, without name or address.
+To a tenant's readers, and to sinks unless `unmasked: true`, an actor on a tenant's event shows as
+recorded only when it is a principal's, a publisher's, kista's own (`system:`) or `anonymous`; any
+other (a server administrator's, the CLI's) shows as `server`, without name or address.
 
 ### Event kinds
 
@@ -56,11 +56,9 @@ are all the kinds in `internal/audit`:
 
 | Group | Kind | Subject | Data fields |
 | --- | --- | --- | --- |
-| Tenants and server | `tenant.create` | `tenant:<name>` | `name`, `display_name`, `storage_domain`, `holder_id` (when set) |
-| | `tenant.holder` | `tenant:<name>` | `old`, `new` (the expected holder; empty: none) |
+| Tenants and server | `tenant.create` | `tenant:<name>` | `name`, `display_name`, `storage_domain` |
 | | `tenant.limits` | `tenant:<name>` | for each limit changed (`bytes`, `channels`, `upstreams`, `publishers`): `old` and `new` (the stored value: a number, `unlimited` or `default`) and `limit` (the value in force; `null` for unlimited bytes); a tenant created with limits has it in the server's events, beside `tenant.create` (spec 0038) |
 | | `tenant.suspend`, `tenant.resume` | `tenant:<name>` | none |
-| | `tenant.read` | `tenant:<name>` | `state`: a distribution admin read the tenant's state and expected holder (spec 0037), written for a suspended tenant too |
 | | `tenant.delete` | `tenant:<name>` | `channels` (a count), `suspended_at`, `keys` (the fingerprints), `min_suspended` (the minimum applied, as the configuration writes it: `168h`) |
 | | `tenant.purge` | `tenant:<name>` | `rows`, `passes`, `late`, `error` |
 | | `version.add` | `version:<name>` | `version`, `kind`, `c_apis` |
@@ -82,8 +80,7 @@ are all the kinds in `internal/audit`:
 | | `extension_group.remove` | `extension-group:<name>` | `name`, `description`, `members` |
 | | `extension_group.change` | `extension-group:<name>` | `description` |
 | | `extension_group.members` | `extension-group:<name>` | `added`, `removed` |
-| | `publisher.add`, `publisher.remove` | `publisher:<name>` | `name`, `id` (the publisher's, spec 0037); added, `distributor` (a distributor's publisher, spec 0033); removed, `purged` and `kept` (the held entries it purged, how many, and those it kept, revoked, each with its `channels`, spec 0033) |
-| | `publisher.change` | `publisher:<name>` | `name`, `license_keys` (marked or unmarked as a source of licence keys, spec 0021), or `distributor` and `before` (marked a distributor's publisher, spec 0033) |
+| | `publisher.add`, `publisher.remove` | `publisher:<name>` | `name`, `id` (the publisher's, spec 0037); removed, `purged` and `kept` (the held entries it purged, how many, and those it kept, revoked, each with its `channels`, spec 0033) |
 | | `publisher.key.add` | `publisher:<name>/key:<id>` | `publisher`, `key`, `fingerprint`, `type`, `title`, `expires_at` (a public SSH key, spec 0023) |
 | | `publisher.key.remove` | `publisher:<name>/key:<id>` | `publisher`, `key`, `fingerprint`, `type`, `title`, `purge_held`; with it, `purged` and `kept` (as `publisher.remove`) |
 | Licences | `license.refused` | `license:<name>` | `name`, `license`, `issuer`, `rule` (`older`), `source` (the entry named), `count`: an import refused as older than a licence the tenant holds (spec 0037), rate-limited as a refusal |
@@ -91,15 +88,14 @@ are all the kinds in `internal/audit`:
 | | `license.change` | `license:<name>` | `name`, `license`, `visibility`, `source` |
 | | `license.remove` | `license:<name>` | `name`, `license`, `reason` (`admin`, `revoked`, `expired`, `upstream removed`), `source` |
 | | `license.sync` | `upstream:<name>` | `upstream`, `counts`, `error`, `refused` (the system's relay run into its upstream's own entry) |
-| | `license.public_warning` | `channel:<channel>/ext:<name>` | `name`, `source` (the entry), `channel`, `act` (the kind of the act's event: `release.public`, `release.place`, `release.promote`, `source.set`, `upstream.release`, `license.import`, `license.change`, `license.sync`, `bundle.import`, …): an entry holding a licence served publicly (its build not withdrawn, its body not blocked), advisory and not complete, once per act, entry, name and channel; written right after the act commits, best effort (a failure is logged, the act stands), by the act's actor; it names the channel for auditors, whatever the caller was answered ([Licensing](licensing.md#public-serving-of-licensed-entries), spec 0035 phase 2) |
 | Releases | `release.add` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `name`, `version`, `platform`, `slot`, `body_hash`, `visibility`, `current` |
 | | `release.publish` | the release | as `release.add`, and `provenance` |
 | | `release.promote` | `channel:<channel>/ext:<name>` | `releases`, `name`, `from_channel`, `version`, `provenance` |
 | | `catalogue.arrival` | `ext:<name>` | `build`, `name`, `version`, `platform`, `slot`, `body_hash`, `source`, `visibility`, `available_at` (held until then), `provenance`: a build published into the catalogue only (spec 0033) |
 | | `catalogue.purge` | `ext:<name>` | `build`, `name`, `version`, `platform`, `slot`, `body_hash`, `reason` and `key` (a held entry purged with its key, `publisher.key.remove`, or its publisher, `publisher.remove`): an entry purged from the catalogue |
-| | `catalogue.hold` | `upstream:<name>`, `publisher:<name>`, `channel:<channel>` or `tenant:<name>` | `source` or `channel`, `hold`, `before`, `held` (the held entries a raise held longer): a hold set (spec 0033); with `tenant:<name>` and `source` `distributors`, the tenant's minimum hold for distributors' publishers (spec 0037), `held` counting every distributor's publisher's entries a raise held longer. A distributor alerts on a publisher's hold a distribution admin set, and on `publisher.key.add` by one |
-| | `catalogue.withdrawn` | `ext:<name>` | `source`, `name`, `version`, `reason`, `builds`, `channels` (how many of the tenant's channels it bumped), `package_type`: a distributor's version withdrawn, served nowhere (spec 0033) |
-| | `catalogue.meta` | `ext:<name>` | `source`, `name`, `summary` (the new text, `""` when cleared), `icon` and `icon_before` (the icons' hashes, `""` for none), `docs`, `homepage`, `repository`, `license` (the new values, `""` for none; spec 0050; a link over 400 bytes is cut in the event and ends in `…`: the entry holds it whole), `key` (a signed write's key fingerprint), `package_type`: an entry's [metadata](catalogue.md#give-an-entry-an-icon-and-a-summary) written; the same metadata again writes none (spec 0036). A write refused as `stale`, or failed after its icon was uploaded, is the same kind with the outcome `refused` or `failed`, a `reason` and a `count` (the refusals coalesced). A distribution admin's write shows under the generic `distribution-admin` actor in sinks unless unmasked; alert on one by a distribution admin or a newly added key |
+| | `catalogue.hold` | `upstream:<name>`, `publisher:<name>` or `channel:<channel>` | `source` or `channel`, `hold`, `before`, `held` (the held entries a raise held longer): a hold set (spec 0033) |
+| | `catalogue.withdrawn` | `ext:<name>` | `source`, `name`, `version`, `reason`, `builds`, `channels` (how many of the tenant's channels it bumped), `package_type`: a publisher's version withdrawn, served nowhere (spec 0033) |
+| | `catalogue.meta` | `ext:<name>` | `source`, `name`, `summary` (the new text, `""` when cleared), `icon` and `icon_before` (the icons' hashes, `""` for none), `docs`, `homepage`, `repository`, `license` (the new values, `""` for none; spec 0050; a link over 400 bytes is cut in the event and ends in `…`: the entry holds it whole), `key` (a signed write's key fingerprint), `package_type`: an entry's [metadata](catalogue.md#give-an-entry-an-icon-and-a-summary) written; the same metadata again writes none (spec 0036). A write refused as `stale`, or failed after its icon was uploaded, is the same kind with the outcome `refused` or `failed`, a `reason` and a `count` (the refusals coalesced) |
 | | `follow.set`, `follow.clear` | `channel:<channel>` | `source`: a channel follows a whole source, or no longer does (spec 0033) |
 | | `release.place` | `channel:<channel>/ext:<name>` | `releases`, `name`, `version`, `source`, `placed` (`hand`, or the rule's mode `auto` or `manual`, or `home`, a mirror's held version in its own channel: the placement pass, actor `system:placement`), `early` (a held version placed early by hand) (spec 0033) |
 | | `source.waiting` | `channel:<channel>/ext:<name>` | `source`, `version`, `current` (the newest version the channel holds from the source), `mode` (`manual`, or `follow` once the channel no longer follows the source), `package_type` (omitted for the default): a version waiting under a manual rule, told once per version by the placement pass (actor `system:placement`; spec 0041). kista delivers it to no one itself: alert on it through a sink |
@@ -146,11 +142,9 @@ are all the kinds in `internal/audit`:
 | | `feed.remove` | `feed:<name>` | `name`, `documents`, `export` |
 | | `feed.run` | `feed:<name>` | `feed`, `counts`, `refused`, `bundle` and `dry_run` (an import's), `error` (a class: `unauthorized`, `egress-host`, `refused`, `unreachable`, `credential`, `token`, `keys`, `limits`, `failed`) |
 | Access | `auth.failure` | `route:<route>` | `reason`, `route`, `count` |
-| | `authz.refused` | `route:<route>` | `route`, `verb`, `status`, `count`; for a tenant administrator's write on a distributor's licence entry (spec 0037), `name` (with `name_unverified` when read from an import's token before it was verified), `source` (the entry as named), `entry` (resolved, `upstream-id:<id>` or `publisher-id:<id>`) and `operation` (`import`, `remove`, `public`, `private`; refusals are coalesced per operation); for a distribution admin's `409` on a name or a key one of the tenant's publishers holds (spec 0037), `reason` (`publisher-taken`, `key-taken`; coalesced per reason); for an upstream, issuer or feed add on a host off `egress.hosts` (spec 0044), `reason` `egress-host` and `host` (coalesced per reason: the first event names its host, a burst within a second becomes one count naming the last host; every refused host is in the WARN log) |
+| | `authz.refused` | `route:<route>` | `route`, `verb`, `status`, `count`; for an upstream, issuer or feed add on a host off `egress.hosts` (spec 0044), `reason` `egress-host` and `host` (coalesced per reason: the first event names its host, a burst within a second becomes one count naming the last host; every refused host is in the WARN log) |
 | | `install` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `source` (the release's, as builds store it: `upstream:<id>`, `publisher:<id>`, `tenant`; spec 0036), `name`, `version`, `platform`, `duckdb_version`, `body_hash`, `user_agent` |
 | | `extension.use` | `channel:<channel>/ext:<name>` | `version`, `platform`, `duckdb_version`, `license`, `status`, `events` |
-| | `usage.forward` | `upstream:<name>` | `upstream`, `sent`, `skipped`, `failed` |
-| | `usage.receive` | `channel:<channel>` | `day`, `part`, `parts`, `sender`, `reports`, `dropped` |
 | | `request.failed` | `route:<route>` | `route`, `status`, `count` |
 | Storage | `storage.gc` | `domain:<domain>` | `domain`, `builds`, `bodies`, `marked` (streams and icons), `streams`, `icons` (entries' icons deleted, spec 0036), `tmp`, `attachments`, `uploads`, `chunks` (bundle uploads' chunks), `bytes`, `claims`, `resolved`, `dry_run`, `error` |
 | | `storage.verify` | `domain:<domain>` | `domain`, `full`, `mark`, `unmark`, `checked`, `ok`, `skipped`, `marked_ok`, `missing`, `short`, `long`, `corrupt`, `record`, `unreadable`, `marked`, `unmarked`, `bytes`, `error` |
@@ -188,8 +182,7 @@ Notes on some kinds:
 - **`package_type`** (spec 0034): the events that name a package without a channel, and a channel's
   creation, carry the package type when it is not the default (`duckdb_extension`; for a grant
   without a name, `*`): `channel.create`, `channel.order`, `grant.add`, `grant.remove`, `extension_group.members`,
-  `catalogue.arrival`, `catalogue.purge`, `license.import`, `license.change`, `license.remove` and
-  `license.public_warning`.
+  `catalogue.arrival`, `catalogue.purge`, `license.import`, `license.change` and `license.remove`.
   Subjects are unchanged. A group's removal lists its members in one `extension_group.members`
   event per type.
 - The background actors are `system:upstream:<tenant>/<name>`, `system:feed:<tenant>/<name>`,
@@ -236,11 +229,15 @@ A tenant's events are read with the `audit` verb on the tenant (`admin` on the t
 by a server administrator. Events are newest first by default. See [Access](access.md) for granting
 `audit`, and the console's **Events** section in [Console](console.md).
 
+`actor` is an exact actor. To a reader who is not a server administrator, actors show masked (see
+above), and the filter does not undo it: `actor=server` matches every actor shown as `server`, and an
+actor that would show as `server` named in its own form (`server:…`, `os:…`) is `400`.
+
 A channel's administrators read their channel's events too (spec 0041), over the API, naming the
 channel's subject: `subject=channel:<c>` is that subject and those under `channel:<c>/` (its rules,
 releases, placements, `source.waiting`, its decisions), never another channel's such as
 `channel:<c>2`, and a longer prefix (`channel:<c>/ext:<name>`) narrows it. The serving plane's kinds
-(`install`, `extension.use`, `usage.receive`) are never answered them, whatever the subject: they
+(`install`, `extension.use`) are never answered them, whatever the subject: they
 name the installers, of whom a channel's administrators read counts only
 ([statistics](#download-statistics)); and an event's actor is answered them by its id only, without
 `actor_name` or `client`. Without such a subject, for another channel, or for one of those kinds, the
@@ -253,7 +250,7 @@ A reader that follows a tenant's events (spec 0040), such as a watcher holding `
 - **`kind` takes a list**, comma-separated: kinds of the catalogue (`GET /api/v1/event-kinds`) and
   families of them, `grant.*`, none twice. A list whose every entry starts with `!` leaves those out
   instead, so a kind added later is not missed:
-  `kind=!install,!tenant.read,!authz.refused,!auth.failure,!usage.*`. An unknown kind or family, an
+  `kind=!install,!authz.refused,!auth.failure,!extension.*`. An unknown kind or family, an
   entry twice, a list mixing `!` and plain entries, or `kind` given twice is `400`.
 - **The tail settles.** The writer commits each replica's events in batches, so an event can commit
   after a later one is already readable. With `order=asc`, a read answers only events older than
@@ -329,7 +326,7 @@ events:                       # file-only
 | `kind` | `otlp` or `jsonl` |
 | `tenants` | tenant names, or `*` |
 | `server` | also the server's events |
-| `unmasked` | send server administrators', licence managers', distribution admins' and the CLI's identities on tenants' events as they are |
+| `unmasked` | send actors on tenants' events as they are (masked by default, as to the tenant's readers: a server administrator's and the CLI's show as `server`) |
 | `url` (otlp) | the collector's OTLP/HTTP logs URL; `https` (plain `http` to loopback only with profile `dev` and `egress.allow_loopback_http`) |
 | `allow` (otlp) | addresses the sink may reach besides `egress.allow` (`cidr` and `ports`) |
 | `headers_file` (otlp) | an absolute path to `Name: value` lines (`#` comments), for authentication headers. A secret file ([Files kista reads](security.md#files-kista-reads)) |
@@ -369,7 +366,7 @@ kista counts downloads of extension binaries:
 Counts are kept per (channel, source, extension, version, platform, DuckDB version, day,
 authenticated) with no principal and no address, and written to the database every minute. The
 **source** is whose entry was downloaded: the release's (an upstream, a publisher, or the tenant;
-a promotion keeps it), so a download is attributed to a distributor's entry exactly (spec 0036).
+a promotion keeps it), so a download is attributed to its entry exactly (spec 0036).
 Once a day has ended, an hourly pass counts its distinct **installers** from that day's `install`
 events, per release and its source (the event's `source`, else the release's; none when the release
 is gone). Counts and installers are kept for `statistics.retention` (default 3 years; at least 30
@@ -406,68 +403,6 @@ GET /api/v1/tenants/{t}/stats/releases?channel=&extension=
 
 The console's **Statistics** section shows these. Counts are not evidence: anyone may download a
 public release.
-
-### A distributor's statistics
-
-A distributor (such as a storefront publishing developers' extensions into many tenants) reads its
-downloads per extension per week, summed over every tenant (spec 0036):
-
-```text
-GET /api/v1/distributor-stats/downloads?distributor=<name>&from=&to=[&type=]
-    → {distributor, from, to,
-       rows: [{week, extension, downloads, public, installer_days, withheld, min_tenants}]}
-```
-
-- **Who**: distribution admins and server administrators, with a fresh token. The distributor is a
-  query parameter, as its publishers are marked (`publishers.distributor`). `?type=` is the package
-  type (the default when not named).
-- **Weekly snapshots.** The hourly daily pass computes each complete week once, two days after it
-  ends (the counts are flushed and the days' installers counted), and stores it: one row per
-  (distributor, package type, week, extension). It is never computed again, so an answered week
-  never changes, whatever happens later (a late count, a tenant deleted, the counts pruned by
-  `statistics.retention`, a setting changed). The route reads only these snapshots. On its first
-  pass after the upgrade it computes every complete week the retention still holds whole, at most
-  106 (once: later passes compute only the weeks after the newest one stored); snapshots older than
-  106 weeks are deleted. A tenant deleted later keeps its share in the weeks already computed (up to 106 weeks).
-- **What counts**: the downloads of the distributor's entries only, in every tenant: its publishers'
-  (live, and removed ones remembered), as marked when the week is computed. A tenant's own build of
-  the same name, or an upstream's, never counts. A suspended tenant counts; a tenant being deleted
-  does not. A used publisher's distributor is never renamed (`409`).
-- **Weeks** are complete ISO weeks in UTC, Monday to Sunday, named by their Monday. Only weeks
-  computed are answered. `from` and `to` are any days, widened to whole weeks; `to` is clamped to
-  the newest week computed, `from` to the oldest kept. The default is the 12 weeks up to the newest;
-  at most 53 weeks. The answer's `from`, `to` and each row's `week` are Mondays. Before the first
-  week is computed, and for `from` after the newest, the route answers `400` `not-computed`.
-- **Grouping is fixed**: one row per (week, extension). No row names a tenant, a channel or a
-  per-tenant figure.
-- **`downloads`** counts as above; **`public`** is the part from public tenants; **`installer_days`**
-  is the daily distinct installers summed over the days and the tenants (a principal installing on
-  two days, or in two tenants, counts twice), omitted when left out; **`min_tenants`** is the
-  minimum the week was computed with.
-
-**Public tenants and the minimum.** Tenants listed by name in `statistics.public_tenants` (such as
-a tenant serving free extensions to anyone) always count, with a token or without, and are outside
-the minimum. Every other tenant's downloads count in a row only when at least
-`statistics.distributor_min_tenants` such tenants (default 3, at least 2) downloaded there. With
-fewer, that part is left out and the row is **`withheld`**: `downloads` equals `public`, and
-`installer_days` is omitted. Installer-days take the minimum separately, by the tenants with
-installers in the row: with fewer, `installer_days` is omitted even when the downloads are
-answered. It is never answered in part. Both settings are applied when a week is computed; an empty
-list exempts no one, and a name matching no tenant is logged at start.
-
-```yaml title="kista.yaml"
-statistics:
-  distributor_min_tenants: 3
-  public_tenants: [free]
-```
-
-**What the minimum protects, and what it does not.** It keeps a single customer's downloads from
-being disclosed by accident in a row of their own. It does not protect against the server's
-operator, who lists public tenants and reads the counts anyway, nor against a distributor that
-controls several tenants (its own, or one organisation's several tenants): such tenants can make up
-the minimum, so a row may reflect one organisation alone. And `withheld` itself says yes or no:
-between one tenant and the minimum downloaded the extension that week, not which or how many times.
-kista publishes no public statistics of its own.
 
 Usage reports from licensed extensions' SDKs are counted the same way, with a budget of their own,
 and read at `GET /api/v1/tenants/{t}/stats/usage`: see [Licensing](licensing.md#usage-reports).
@@ -509,7 +444,7 @@ Export errors go to kista's log, at most once a minute.
 | `kista.store.login.expiry` | gauge, seconds | with `store.login.kind: vault`: how long the cached password may still be used; `0` when none is cached |
 
 `http.route` is never a path: `api`, `ui`, `cors`, `extension`, `extension-versioned`,
-`well-known`, `license`, `licenses`, `usage`, `usage-daily`, `healthz`, `readyz`, `none` (no route matched) or `other`.
+`well-known`, `license`, `licenses`, `usage`, `healthz`, `readyz`, `none` (no route matched) or `other`.
 
 `kista.events.pending` and `kista.upstream.cells` are read from the database at each export and are
 the same on every replica: take the maximum across `service.instance.id`, not the sum. A sink's name
@@ -551,7 +486,7 @@ Metrics never carry a principal or a client address.
   `tenant` and the record (`upstream`, `issuer`, `feed`). A token of an issuer whose host is off the
   list fails with the reason `issuer host not allowed` in the token-failure line.
 - A token request of a [tenant's credential](upstreams.md#a-tenants-credentials) that brings no
-  token is logged at WARN, once a run and once a usage pass, `a tenant's credential brought no token`, with the tenant, the upstream,
+  token is logged at WARN, once a run, `a tenant's credential brought no token`, with the tenant, the upstream,
   the credential, the `outcome`, the endpoint's `status` and its OAuth error `code`: it is the
   tenant administrator's matter, so never an error. The same refusal of a configured credential is
   the operator's and stays an ERROR, `the identity provider refuses kista's own client`. Nothing
@@ -587,8 +522,6 @@ load balancer that checks it must reach the pod port directly.
 | `events.sinks` | none | at most 16 |
 | `statistics.retention` | 26280h (3 years) | at least 30 days; at most `limits.ceilings.statistics_retention` (10 years) |
 | `statistics.usage_accept` | `true` | `false` keeps no usage reports |
-| `statistics.distributor_min_tenants` | `3` | at least 2: the non-public tenants a row of a [distributor's statistics](#a-distributors-statistics) needs |
-| `statistics.public_tenants` | none | the tenants, by name, whose downloads always count in a distributor's statistics |
 | `telemetry.metrics.tenants` | none | tenant names or `*` |
 | `telemetry.metrics.labels` | none | `version`, `platform`, `duckdb_version` |
 | `telemetry.metrics.max_series` | 10,000 | 100 to 1,000,000 |

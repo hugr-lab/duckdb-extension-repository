@@ -22,9 +22,6 @@ auth:
   server_audiences: [ "api://kista" ]
   server_egress_allow: [ { cidr: 10.1.0.0/16 } ]
   server_admins: [ "role:ops|kista.admin", "subject:ops|oid-1" ]
-  # a principal in both lists, and one twice: accepted
-  server_license_admins: [ "client:ops|reconciler", "role:ops|kista.admin", "client:ops|reconciler" ]
-  server_distribution_admins: [ "client:ops|enterest" ]
   admin_token_max_age: 30m
 `
 	cfg, err := Load(write(t, ok), nil)
@@ -38,16 +35,6 @@ auth:
 	admins := cfg.ServerAdmins()
 	if len(admins) != 2 || !admins[auth.Key{IssuerID: "server:ops", Kind: store.PrincipalRole, Value: "kista.admin"}] {
 		t.Fatalf("admins: %v", admins)
-	}
-	// spec 0030: the distribution admins
-	if da := cfg.ServerDistributionAdmins(); len(da) != 1 || !da[auth.Key{IssuerID: "server:ops", Kind: store.PrincipalClient, Value: "enterest"}] {
-		t.Fatalf("distribution admins: %v", da)
-	}
-	// spec 0029: the licence managers, apart from the administrators
-	lm := cfg.ServerLicenseAdmins()
-	if len(lm) != 2 || !lm[auth.Key{IssuerID: "server:ops", Kind: store.PrincipalClient, Value: "reconciler"}] ||
-		admins[auth.Key{IssuerID: "server:ops", Kind: store.PrincipalClient, Value: "reconciler"}] {
-		t.Fatalf("licence managers: %v", lm)
 	}
 	if cfg.AdminTokenMaxAge() != 30*time.Minute || cfg.ServerAudiences()[0] != "api://kista" {
 		t.Fatalf("%v %v", cfg.AdminTokenMaxAge(), cfg.ServerAudiences())
@@ -77,21 +64,12 @@ auth:
 		"issuer admin":       {base + iss + "server_audiences: [a], server_admins: [ 'issuer:ops' ] }\n", nil, "issuer: is refused"},
 		"unknown issuer":     {base + iss + "server_audiences: [a], server_admins: [ 'role:corp|x' ] }\n", nil, "not a server issuer"},
 		"bad admin":          {base + iss + "server_audiences: [a], server_admins: [ 'whatever' ] }\n", nil, "kind:issuer|value"},
-		// spec 0029: licence managers are checked as administrators are, and file-only
-		"issuer licence manager": {base + iss + "server_audiences: [a], server_license_admins: [ 'issuer:ops' ] }\n", nil, "server_license_admins[0]: issuer: is refused"},
-		"unknown licence issuer": {base + iss + "server_audiences: [a], server_license_admins: [ 'role:corp|x' ] }\n", nil, "server_license_admins[0]: corp is not a server issuer"},
-		"bad licence manager":    {base + iss + "server_audiences: [a], server_license_admins: [ 'whatever' ] }\n", nil, "server_license_admins[0]: \"whatever\" is kind:issuer|value"},
-		"publisher licence mgr":  {base + iss + "server_audiences: [a], server_license_admins: [ 'publisher:ci' ] }\n", nil, "server_license_admins[0]: publisher: is refused"},
-		"issuer distribution admin": {base + iss + "server_audiences: [a], server_distribution_admins: [ 'issuer:ops' ] }\n", nil,
-			"server_distribution_admins[0]: issuer: is refused"},
-		"two narrow roles": {base + iss + "server_audiences: [a], server_license_admins: [ 'role:ops|x' ], server_distribution_admins: [ 'role:ops|x' ] }\n", nil,
-			"server_distribution_admins[0]: role:ops|x is also a licence manager"},
-		"publisher admin": {base + iss + "server_audiences: [a], server_admins: [ 'publisher:ci' ] }\n", nil, "server_admins[0]: publisher: is refused"},
+		"publisher admin":    {base + iss + "server_audiences: [a], server_admins: [ 'publisher:ci' ] }\n", nil, "server_admins[0]: publisher: is refused"},
 		// a role, group or client principal of an issuer without the claim never matches
-		"role without roles_claim":    {base + iss + "server_audiences: [a], server_license_admins: [ 'role:ops|x' ] }\n", nil, "server_license_admins[0]: role:ops|x never matches: the server issuer ops has no roles_claim"},
+		"role without roles_claim":    {base + iss + "server_audiences: [a], server_admins: [ 'role:ops|x' ] }\n", nil, "server_admins[0]: role:ops|x never matches: the server issuer ops has no roles_claim"},
 		"group without groups_claim":  {base + iss + "server_audiences: [a], server_admins: [ 'group:ops|x' ] }\n", nil, "server_admins[0]: group:ops|x never matches: the server issuer ops has no groups_claim"},
 		"client without client_claim": {base + iss + "server_audiences: [a], server_admins: [ 'client:ops|x' ] }\n", nil, "server_admins[0]: client:ops|x never matches: the server issuer ops has no client_claim"},
-		"licence managers by env":     {base, []string{"KISTA_AUTH__SERVER_LICENSE_ADMINS=role:ops|x"}, "can only be set in the config file"},
+		"administrators by env":       {base, []string{"KISTA_AUTH__SERVER_ADMINS=role:ops|x"}, "can only be set in the config file"},
 		"under public_url":            {base + "serve: { public_url: https://k.example }\n" + iss + "server_audiences: [ 'https://k.example/acme' ] }\n", nil, "canonical"},
 		"bad egress cidr":             {base + "auth: { server_egress_allow: [ { cidr: host.example } ] }\n", nil, "not a CIDR"},
 		"short max age":               {base + "auth: { admin_token_max_age: 10s }\n", nil, "auth.admin_token_max_age must be at least 1m"},

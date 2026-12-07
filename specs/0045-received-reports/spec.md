@@ -1,6 +1,7 @@
 # Spec 0045: Received reports: the `report` kind, the feed over catalogue builds, and documents handed downstream
 
 - **Status**: implemented
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: the default offer is the bodies of the tenant's upstreams' builds (no distributor's publisher's, `removed_distributor_publishers` dropped).
 - **Date**: 2026-11-16
 - **Author**: vgsml, Claude
 

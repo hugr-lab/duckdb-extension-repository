@@ -47,9 +47,6 @@ func oldParseRoute(r *http.Request) route {
 		case len(segs) == 4 && segs[3] == "licenses":
 			rt.kind = routeLicenses
 			return rt
-		case len(segs) == 4 && segs[3] == "usage":
-			rt.kind = routeDaily
-			return rt
 		case len(segs) == 4 && segs[3] == "revocations":
 			rt.kind = routeRevocations
 			return rt
@@ -242,7 +239,6 @@ func TestRouteGolden(t *testing.T) {
 		"/main/prod/.well-known/duckdb-extension-repo.json": at(routeWellKnown),
 		"/main/prod/-/licenses":                             at(routeLicenses),
 		"/main/prod/-/licenses/acl":                         with(at(routeLicense), func(rt *route) { rt.name = "acl" }),
-		"/main/prod/-/usage":                                at(routeDaily),
 		"/main/prod/-/usage/acl":                            with(at(routeUsage), func(rt *route) { rt.name = "acl" }),
 		"/main/prod/-/revocations":                          at(routeRevocations),
 		"/main/prod/-/revocations/abc_-123":                 with(at(routeRevocations), func(rt *route) { rt.cursor = "abc_-123" }),
@@ -273,10 +269,11 @@ func TestRouteGolden(t *testing.T) {
 		"/main/prod/acl/-/v2.0.0/linux_amd64/acl.duckdb_extension":        versioned("-", false), // "-" is a version
 		"/main/prod/acl/licenses/v2.0.0/linux_amd64/acl.duckdb_extension": versioned("licenses", false),
 		// names of the prefix
-		"/a/b/-/licenses":                  {kind: routeLicenses, tenant: "a", channel: "b"},
-		"/0-x/" + long64[:63] + "/-/usage": {kind: routeDaily, tenant: "0-x", channel: long64[:63]},
+		"/a/b/-/licenses":                      {kind: routeLicenses, tenant: "a", channel: "b"},
+		"/0-x/" + long64[:63] + "/-/usage/acl": with(at(routeUsage), func(rt *route) { rt.tenant, rt.channel, rt.name = "0-x", long64[:63], "acl" }),
 
-		// the refusals
+		// the refusals (spec 0053 phase 2: <prefix>/-/usage, a downstream's daily aggregate, too)
+		"/main/prod/-/usage":        {},
 		"/":                         {},
 		"/main":                     {},
 		"/main/prod":                {},

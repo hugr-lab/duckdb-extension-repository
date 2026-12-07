@@ -26,10 +26,6 @@ const (
 	FetchLazy  = "lazy"
 
 	UpstreamActive = "active"
-
-	// an upstream's usage (spec 0012 phase 1c): forwarded daily, or not
-	UsageForward   = "forward"
-	UsageOff       = "off"
 	UpstreamPaused = "paused"
 
 	OriginUpstream = "upstream"
@@ -79,7 +75,6 @@ type Upstream struct {
 	CreatedAt                                   time.Time
 	CreatedBy                                   string
 	Credential                                  string // a configured credential's name (spec 0009 phase 3), or tenant:<name> (spec 0049); "": none
-	Usage                                       string // UsageForward or UsageOff (spec 0012 phase 1c)
 	FetchMode                                   string // FetchEager or FetchLazy (spec 0032)
 	// Hold is an eager mirror's hold (spec 0033): an entry its runs bring is held until its arrival
 	// plus the hold; 0 for none. A lazy or pull-through upstream has none.
@@ -169,7 +164,7 @@ func TenantUpstreamLock(tenantID string) string { return "kista/tenant-upstreams
 
 const upstreamCols = `id, tenant_id, name, kind, prefix, channel_id, mode, visibility, state, version, requested_at,
 request_dry_run, next_run_at, last_run_at, last_run, created_at, created_by, credential, bundle_id, bundle_created_at,
-bundle_manifest_sha256, usage, fetch_mode, hold_seconds, remote_kista, revocations, revocations_etag`
+bundle_manifest_sha256, fetch_mode, hold_seconds, remote_kista, revocations, revocations_etag`
 
 func scanUpstream(r interface{ Scan(...any) error }) (Upstream, error) {
 	var u Upstream
@@ -177,7 +172,7 @@ func scanUpstream(r interface{ Scan(...any) error }) (Upstream, error) {
 	var hold int64
 	err := r.Scan(&u.ID, &u.TenantID, &u.Name, &u.Kind, &prefix, &u.ChannelID, &u.Mode, &u.Visibility, &u.State, &u.Version,
 		scanTime{&u.RequestedAt}, &u.RequestDryRun, scanTime{&u.NextRunAt}, scanTime{&u.LastRunAt}, &lastRun,
-		scanTime{&u.CreatedAt}, &u.CreatedBy, &cred, &bundleID, scanTime{&u.BundleCreatedAt}, &bundleSHA, &u.Usage, &u.FetchMode, &hold,
+		scanTime{&u.CreatedAt}, &u.CreatedBy, &cred, &bundleID, scanTime{&u.BundleCreatedAt}, &bundleSHA, &u.FetchMode, &hold,
 		&u.RemoteKista, &u.Revocations, &revETag)
 	u.Hold, u.RevocationsETag = time.Duration(hold)*time.Second, revETag.String
 	u.Prefix, u.LastRun, u.Credential = prefix.String, lastRun.String, cred.String
@@ -209,16 +204,13 @@ func (t *Tx) InsertUpstream(ctx context.Context, u *Upstream) error {
 		return fmt.Errorf("%w: a tenant holds at most %d upstreams", ErrInvalid, MaxUpstreams)
 	}
 	u.ID, u.CreatedAt, u.Version = NewID(), t.Now(), 1
-	if u.Usage == "" {
-		u.Usage = UsageForward
-	}
 	if u.FetchMode == "" {
 		u.FetchMode = FetchEager
 	}
-	_, err := t.exec(ctx, "INSERT INTO upstreams ("+upstreamCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err := t.exec(ctx, "INSERT INTO upstreams ("+upstreamCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		u.ID, u.TenantID, u.Name, u.Kind, nullable(u.Prefix), u.ChannelID, u.Mode, u.Visibility, u.State, u.Version,
 		t.s.d.nullTimeArg(u.RequestedAt), u.RequestDryRun, t.s.d.nullTimeArg(u.NextRunAt), nil, nil,
-		t.s.d.timeArg(u.CreatedAt), u.CreatedBy, nullable(u.Credential), nil, nil, nil, u.Usage, u.FetchMode, int64(u.Hold/time.Second),
+		t.s.d.timeArg(u.CreatedAt), u.CreatedBy, nullable(u.Credential), nil, nil, nil, u.FetchMode, int64(u.Hold/time.Second),
 		u.RemoteKista, u.Revocations, nullable(u.RevocationsETag))
 	if err := t.s.mapErr(err, "upstream "+u.Name); err != nil {
 		return err
@@ -514,18 +506,6 @@ func (t *Tx) SetUpstreamCredential(ctx context.Context, u *Upstream, credential 
 		[]any{nullable(credential), u.ID, expected}, func() { u.Credential, u.Version = credential, expected+1 })
 }
 
-// SetUpstreamUsage sets whether an upstream gets this tenant's usage (spec 0012 phase 1c).
-func (t *Tx) SetUpstreamUsage(ctx context.Context, u *Upstream, usage string, expected int64) error {
-	if usage != UsageForward && usage != UsageOff {
-		return fmt.Errorf("%w: usage is %s or %s", ErrInvalid, UsageForward, UsageOff)
-	}
-	if expected == 0 {
-		expected = u.Version
-	}
-	return t.cas(ctx, "UPDATE upstreams SET usage = ?, version = version + 1 WHERE id = ? AND version = ?",
-		[]any{usage, u.ID, expected}, func() { u.Usage, u.Version = usage, expected+1 })
-}
-
 // SetUpstreamFetchMode sets a mirror's fetch mode (spec 0032; expected: its version).
 func (t *Tx) SetUpstreamFetchMode(ctx context.Context, u *Upstream, mode string, expected int64) error {
 	if mode != FetchEager && mode != FetchLazy {
@@ -681,7 +661,7 @@ WHERE u.channel_id = ? AND u.id <> ?`, channelID, exceptUpstreamID); err != nil 
 }
 
 // TenantNamesOfOtherSources are the names of a package type a source of the tenant other than an
-// upstream (its own, a publisher's, a distributor's) holds a release of in a channel of that type
+// upstream (its own, a publisher's) holds a release of in a channel of that type
 // (spec 0039: "*" takes none).
 func (t *Tx) TenantNamesOfOtherSources(ctx context.Context, tenantID, packageType string) (map[string]bool, error) {
 	names, err := t.strings(ctx, `SELECT DISTINCT r.name FROM releases r JOIN channels c ON c.id = r.channel_id

@@ -51,3 +51,42 @@ func TestDuration(t *testing.T) {
 		}
 	}
 }
+
+// Every actor form of spec 0010's actor row: a principal's, a publisher's, kista's own, anonymous
+// and none show as recorded; a server administrator's, the CLI's, the roles no longer written and
+// anything else show as server.
+func TestMaskActor(t *testing.T) {
+	for _, c := range []struct {
+		actor  string
+		masked bool
+	}{
+		{"principal:acme/0190f3a2-0000-7000-8000-000000000001|ann", false},
+		{"principal:acme/0190f3a2-0000-7000-8000-000000000001|client:cid", false},
+		{"principal:acme/0190f3a2-0000-7000-8000-000000000001|sub:client:x", false},
+		{"publisher:acme/ci", false},
+		{"system:upstream:acme/core", false},
+		{"system:placement", false},
+		{"anonymous", false},
+		{"", false},
+		{"server:ops|sub:root", true},
+		{"server:ops|root", true},
+		{"server:ops|client:deploy", true},
+		{"os:501:vg", true},
+		{"license-manager:ops|reconciler", true},
+		{"distribution-admin:ops|enterest", true},
+		{"0190f3a2-0000-7000-8000-000000000001", true},
+		{"server", true},
+		{"Principal:acme/x|ann", true},
+		{"principal", true},
+		{"anonymous:x", true},
+	} {
+		shown, masked := MaskActor(c.actor)
+		want := c.actor
+		if c.masked {
+			want = MaskedActor
+		}
+		if masked != c.masked || shown != want {
+			t.Errorf("%q: %q %v", c.actor, shown, masked)
+		}
+	}
+}

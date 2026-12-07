@@ -7,11 +7,14 @@ import "testing"
 func TestCatalogueFull(t *testing.T) {
 	m := newMgmt(t)
 	const T = "/api/v1/tenants/acme"
-	da := m.toks["server dist admin"]
-	if r := m.call(t, "POST", T+"/publishers", da, `{"name":"enterest-ci","distributor":"enterest"}`); r.status != 201 {
+	ta := m.toks["tenant admin"]
+	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"enterest-ci"}`); r.status != 201 {
 		t.Fatalf("the publisher: %d %s", r.status, r.body)
 	}
-	key := m.addKey(t, da, "acme", "enterest-ci")
+	if r := m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:enterest-ci","verbs":["publish"]}`); r.status != 201 {
+		t.Fatalf("its grant: %d %s", r.status, r.body)
+	}
+	key := m.addKey(t, ta, "acme", "enterest-ci")
 	m.apiRel.MaxEntries = 1
 	if r := m.upload(t, T+"/catalogue/extensions/geo_tools/builds?version=1.0&platform=linux_amd64", key,
 		built(t, "1.0", "geo_tools_duckdb_cpp_init")); r.status != 201 {

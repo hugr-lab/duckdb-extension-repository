@@ -4,10 +4,10 @@ import { useTenant } from '../lib/context'
 import { useAction } from '../lib/action'
 import { holdInput, holdWords } from './Sources'
 
-// A hold (spec 0033, 0037): what a source brings waits this long in the catalogue before a channel's
-// automatic placement takes it. One form for every hold the console sets: a channel's, a publisher's,
-// an eager mirror's, and the tenant's minimum for distributors' publishers; each PUTs {"hold": "24h"}
-// to its …/hold route ("0" clears it; days are sent as hours).
+// A hold (spec 0033): what a source brings waits this long in the catalogue before a channel's
+// automatic placement takes it. One form for every hold the console sets: a channel's, a publisher's
+// and an eager mirror's; each PUTs {"hold": "24h"} to its …/hold route ("0" clears it; days are sent
+// as hours).
 
 export interface HoldFormProps {
   /** the …/hold route */
@@ -16,13 +16,10 @@ export interface HoldFormProps {
   label: string
   /** the hold as the API answers it (omitted for none); null while it is read */
   current?: string | null
-  /** the words before the hold ("Hold", "Minimum hold") */
+  /** the words before the hold ("Hold", "Channel hold") */
   caption?: string
   /** a sentence after the hold, in the form's line */
   inline?: ReactNode
-  /** the input's accessible name and the button's text */
-  input?: string
-  button?: string
   /** the owner's ETag, sent as If-Match (a 412 reads it again) */
   ifMatch?: string
   /** what a 412 says changed ("The upstream"); default "The hold" */
@@ -52,9 +49,9 @@ export function HoldForm(p: HoldFormProps) {
         <span className="text-ink-muted">{p.caption ?? 'Hold'}</span>
         <b>{p.current === null ? '…' : holdWords(p.current)}</b>
         {p.inline && <span className="text-ink-muted">{p.inline}</span>}
-        <input aria-label={p.input ?? 'new hold'} className="field w-32 py-1 font-mono text-[13px]" placeholder="24h, 2d, 0" required value={value}
+        <input aria-label="new hold" className="field w-32 py-1 font-mono text-[13px]" placeholder="24h, 2d, 0" required value={value}
           onChange={(e) => setValue(e.target.value)} />
-        <Button type="submit" disabled={busy}>{p.button ?? 'Set hold'}</Button>
+        <Button type="submit" disabled={busy}>Set hold</Button>
       </form>
       {failure != null && <ErrorBox error={failure} />}
       {p.note && <Note>{p.note}</Note>}

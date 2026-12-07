@@ -89,9 +89,8 @@ describe('entry metadata', () => {
     const big = new Uint8Array(200_000).fill(65)
     expect(atob(base64Of(big)).length).toBe(200_000)
   })
-  it("never offers to edit a distributor's entry, nor to a caller who is no tenant administrator", () => {
+  it("never offers to edit a removed source's entry, nor to a caller who is no tenant administrator", () => {
     expect(mayEditMeta({ source: 'publisher:ci' }, true)).toBe(true)
-    expect(mayEditMeta({ source: 'publisher:enterest-ci', distributor: 'enterest' }, true)).toBe(false)
     expect(mayEditMeta({ source: 'publisher:ci' }, false)).toBe(false)
     expect(mayEditMeta({ source: 'upstream:(removed)' }, true)).toBe(false)
     expect(mayEditMeta(undefined, true)).toBe(false)

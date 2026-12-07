@@ -76,7 +76,6 @@ type entryMetaJSON struct {
 	PackageType string    `json:"package_type,omitempty"`
 	Source      string    `json:"source"`
 	Name        string    `json:"name"`
-	Distributor string    `json:"distributor,omitempty"`
 	Summary     *string   `json:"summary"`
 	Icon        *iconJSON `json:"icon"`
 	// Docs, Homepage and Repository are the entry's links, License its licence text (spec 0050)
@@ -88,15 +87,15 @@ type entryMetaJSON struct {
 	// SignedAt is the mark a signed write must not be older than: the last signed write's signed-at,
 	// or a token's write's time (to the microsecond)
 	SignedAt string `json:"signed_at,omitempty"`
-	// SetBy is who wrote it last: to tenant administrators, server administrators and distribution
-	// admins only, never to a publisher
+	// SetBy is who wrote it last: to tenant administrators and server administrators only, never to a
+	// publisher
 	SetBy string `json:"set_by,omitempty"`
 	// Limits are what a write is checked against (spec 0050)
 	Limits metaLimitsJSON `json:"limits"`
 }
 
 func (h *Handler) answerMeta(w http.ResponseWriter, r *http.Request, c caller, v release.EntryMetaView) {
-	out := entryMetaJSON{PackageType: shownType(v.PackageType), Source: v.Label, Name: v.Name, Distributor: v.Distributor,
+	out := entryMetaJSON{PackageType: shownType(v.PackageType), Source: v.Label, Name: v.Name,
 		Summary: textOf(v.Summary), Icon: iconOf(v.EntryMeta), Docs: textOf(v.Docs), Homepage: textOf(v.Homepage),
 		Repository: textOf(v.Repository), License: textOf(v.License), SetAt: timeOf(v.SetAt), Limits: h.metaLimits()}
 	if !v.SignedAt.IsZero() {
@@ -242,7 +241,7 @@ func (h *Handler) setEntryMeta(w http.ResponseWriter, r *http.Request, c caller,
 	}
 	// the caller's rate is spent once the body is the signed one (read above) and the write passed its
 	// checks (stale among them): a captured request replayed, or a refused write, takes none. A
-	// server-wide caller (a distribution admin, a server administrator) has a rate per tenant.
+	// server administrator has a rate per tenant.
 	mw.Admit = func() error {
 		if !h.metaLimiter.allow(p["t"] + " " + a.String()) {
 			return errMetaRate

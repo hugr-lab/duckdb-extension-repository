@@ -6,7 +6,7 @@ title: The catalogue
 
 Every build that arrives in a tenant (a publication, a mirror's run, a pull-through or lazy fetch, a
 bundle import, an administrator's add) lands in the tenant's **catalogue** first, as a build of its
-**source**. Names may coincide: DuckDB's community `h3`, a distributor's `h3` and the tenant's own
+**source**. Names may coincide: DuckDB's community `h3`, a publisher's `h3` and the tenant's own
 `h3` are three entries side by side. A channel serves each name from one source, and **takes** that
 source's versions from the catalogue by its administrators' rules. The catalogue itself is never
 served to DuckDB.
@@ -21,12 +21,12 @@ This page walks through what a tenant's administrators do with it. The reference
 
 | Part | What it is |
 | --- | --- |
-| **Source** | where a build came from: `upstream:<name>` (a mirror of DuckDB's core or community repository, another repository, a bundle's), `publisher:<name>` (the tenant's CI, or a [distributor's publisher](publishing.md#distributors-publishers)), or `tenant` (its administrators' adds and its principals' publications). To a distribution admin and a server administrator, a distributor's publisher is `publisher-id:<id>` where another distributor's publisher, live or removed, had its name (and that form always names it for them). |
+| **Source** | where a build came from: `upstream:<name>` (a mirror of DuckDB's core or community repository, another repository, a bundle's), `publisher:<name>` (the tenant's CI), or `tenant` (its administrators' adds and its principals' publications). |
 | **Entry** | a build of a source: name, version, platform, DuckDB version or C API, verified once, at arrival, against its source's signature. A version is immutable within its source in the whole tenant (the tenant's own source: within each channel). |
 | **Rule** | a channel's choice for a name: the source it serves it from, and a mode (below). |
 | **Follow** | a channel taking a whole source automatically: every name of it the channel has no rule for. |
 | **Hold** | a time a source's new versions (a publisher's, an eager mirror's), or a channel's automatic placements, wait before any channel takes them automatically. |
-| **Withdrawal** | a distributor taking back a version it published: served nowhere in the tenant from then on. |
+| **Withdrawal** | a server administrator taking back a version a publisher published: served nowhere in the tenant from then on. |
 | **Metadata** | an entry's icon (a small square PNG) and summary (one line of plain text), the same for every version: [below](#give-an-entry-an-icon-and-a-summary). |
 
 A rule's mode says what the channel takes:
@@ -43,7 +43,7 @@ publish in the tenant, so taking it automatically would let a grant on `dev` rea
 
 A version in the catalogue is **available**, **held** (until its hold ends), **revoked** (held when
 its publisher key was revoked, and placed early before: it stays where it is, but nothing places it
-automatically again) or **withdrawn** (by its distributor, with a reason: served nowhere).
+automatically again) or **withdrawn** (by a server administrator, with a reason: served nowhere).
 
 ## Common tasks
 
@@ -66,16 +66,14 @@ Two limits remain: a mirror's matrix follows its home channel's DuckDB versions 
 gets the builds of the versions both serve), and a lazy or pull-through upstream fetches on a miss in
 its home channel only. An upstream without a home channel is a follow-up.
 
-### Take a distributor's builds
+### Take a publisher's builds
 
-A distributor (such as Enterest) publishes into the catalogue only, through its publisher in the
-tenant, and reaches no channel by itself. Its builds are held for at least the tenant's minimum hold
-for distributors' publishers, one day unless you change it (below). A channel takes its builds by a
-rule per name, or by following it:
+A publisher with a [hold](#hold) publishes into the catalogue only, and reaches no channel by
+itself. A channel takes its builds by a rule per name, or by following it:
 
 ```bash
-kista admin channel source acme/prod geo_tools -set publisher:enterest-ci -mode auto
-kista admin channel follow acme/nightly publisher:enterest-ci
+kista admin channel source acme/prod geo_tools -set publisher:geo-ci -mode auto
+kista admin channel follow acme/nightly publisher:geo-ci
 kista admin channel follow acme/nightly          # the follows, and the names each skips
 ```
 
@@ -87,13 +85,6 @@ the names DuckDB's repositories have too, and a name a lazy or pull-through upst
 lists but has not fetched yet; a channel that must take a name from one source gets a
 [rule](#switch-a-names-source) for it beforehand.
 
-What the distributor reads of the tenant's catalogue is its own: a distribution admin reads its
-distributors' publishers' entries, and the publisher itself reads its own entries with a signed
-request (spec 0037: `GET …/catalogue`, `…/catalogue/publisher:<its name>/extensions/<name>`), so
-the distributor's publishing worker checks its versions, holds and withdrawals with its key alone.
-Neither reads the tenant's rules, follows or where a build is placed
-([Distributors' publishers](publishing.md#distributors-publishers)).
-
 ### Choose versions by hand
 
 Give the name a `manual` rule and place the version you want:
@@ -101,7 +92,7 @@ Give the name a `manual` rule and place the version you want:
 ```bash
 kista admin channel source acme/prod geo_tools -mode manual
 kista admin channel source acme/prod              # each name's current and newest version
-kista admin release place acme/prod -name geo_tools -source publisher:enterest-ci -version 1.4.0
+kista admin release place acme/prod -name geo_tools -source publisher:geo-ci -version 1.4.0
 ```
 
 Placing needs `promote` on the name in the channel, which `admin` does not imply. Its builds for
@@ -170,11 +161,7 @@ available version is placed by the next pass. The other source's releases stay s
 
 A source's hold (`kista admin publisher hold`, `kista admin upstream hold`) keeps its new versions
 out of every channel for a while: time to look at a build, or to revoke a stolen key before an
-automatic placement serves it. A distributor's publisher's hold is the distributor's, but its
-builds are held at least for the tenant's [minimum hold for distributors'
-publishers](access.md#the-minimum-hold-for-distributors-publishers) (spec 0037), one day by default
-(`kista admin tenant distributor-hold acme 2h`; `0` for none). A tenant that wants longer for one
-channel holds that channel:
+automatic placement serves it. A tenant that wants longer for one channel holds that channel:
 
 ```bash
 kista admin channel hold acme/prod 2d
@@ -196,15 +183,14 @@ it). A withdrawn build is never purged.
 **Room.** Each source's builds placed nowhere are bounded by `catalogue.max_entries` and
 `catalogue.max_bytes` (`429`, `catalogue-full`). Beside it, the tenant's
 [limit on its own bytes](administration/tenants-and-channels.md#limits) (spec 0038) counts every
-build it keeps, placed or not, each body once, distributors' builds left out (`429`,
-`tenant-limit`); purging a build placed nowhere, or a yanked release, frees its room at once.
+build it keeps, placed or not, each body once (`429`, `tenant-limit`); purging a build placed nowhere, or a yanked release, frees its room at once.
 
-### Withdraw a distributor's version
+### Withdraw a publisher's version
 
-A distribution admin or a server administrator, never a tenant administrator:
+A server administrator, never a tenant administrator:
 
 ```bash
-kista admin catalogue withdraw acme publisher:enterest-ci geo_tools 1.4.0 -reason "CVE-2026-0001"
+kista admin catalogue withdraw acme publisher:geo-ci geo_tools 1.4.0 -reason "CVE-2026-0001"
 ```
 
 Every channel of the tenant stops serving it at once, and no build of the version arrives from that
@@ -219,12 +205,11 @@ catalogue and on the entry's page, and (spec 0050) three **links** (`docs`, `hom
 version: a new version keeps them, and they outlive the entry's builds (purged or collected), so a
 re-publication finds them again. Only the tenant's deletion removes them.
 
-Who sets them depends on the entry's source:
+Who sets them:
 
 | Source | Who writes the metadata |
 | --- | --- |
-| the tenant's own (an upstream, the tenant's own publisher, `tenant`) | a tenant-wide administrator, or a server administrator |
-| a [distributor's publisher](publishing.md#distributors-publishers), live or removed | its distribution admin or a server administrator; never the tenant's administrators, who read it |
+| any of the tenant's (an upstream, a publisher, `tenant`) | a tenant-wide administrator, or a server administrator |
 | any publisher's own entries | the publisher itself, by a [signed request](publishing.md#an-entrys-icon-and-summary) |
 
 ```bash
@@ -251,7 +236,7 @@ The lengths and the icon's bounds below are the defaults of the
 - **The icon** is a square PNG, 64 to 512 pixels a side, at most 256 KiB, without text, Exif,
   colour-profile or animation chunks ([the rules](publishing.md#an-entrys-icon-and-summary)). It is
   kept as sent in the tenant's storage domain and counts toward its source's
-  `catalogue.max_bytes`: a publisher's or a distribution admin's write beyond it is refused (`429`,
+  `catalogue.max_bytes`: a publisher's write beyond it is refused (`429`,
   `catalogue-full`); a tenant's or a server administrator's is not bounded. An icon of the tenant's
   own source counts toward its [bytes limit](administration/tenants-and-channels.md#limits) too
   (spec 0038), for every writer (`429`, `tenant-limit`).
@@ -279,12 +264,11 @@ The lengths and the icon's bounds below are the defaults of the
   name, every source side by side: each channel's rule for it edited in place, then per source its
   licence, its links and licence text, **Edit…** (the summary, the links, the licence text, a PNG
   file, or removing the icon; it starts from the metadata and the bounds the API answers when it
-  opens) on the tenant's own sources,
-  never on a distributor's entry, and each version's builds: platform, DuckDB version or C API,
+  opens) on the tenant's own sources, and each version's builds: platform, DuckDB version or C API,
   state (held until when, withdrawn and why, revoked), visibility and the channels it is placed in. **Place…**
   places a version into a signed channel where the caller holds `promote` on the name (privately, not
   current, or early for a held version, a channel administrator's); **Purge…** deletes a build placed
-  nowhere; a server administrator withdraws a distributor's version with **Withdraw…** and a reason.
+  nowhere; a server administrator withdraws a publisher's version with **Withdraw…** and a reason.
 - A channel's **Sources** tab (its administrators) shows each name's source, the rule's mode, the
   version the channel holds and what waits (`waiting`, and `waits_until` while a hold lasts), and the
   placement pass's last outcome;

@@ -13,7 +13,7 @@ import (
 // with their answers, and writes nothing; nobody else gains a read.
 func TestAuditReads(t *testing.T) {
 	m := newMgmt(t)
-	ta, sa, da := m.toks["tenant admin"], m.toks["server admin"], m.toks["server dist admin"]
+	ta, sa := m.toks["tenant admin"], m.toks["server admin"]
 	const T = "/api/v1/tenants/acme"
 	call := func(want int, method, path, tok, body string, hdr ...string) resp {
 		t.Helper()
@@ -33,16 +33,16 @@ func TestAuditReads(t *testing.T) {
 	call(201, "POST", T+"/grants", ta, `{"principal":"subject:corp|aud","verbs":["audit"]}`)
 	aud := tok("aud")
 
-	// the structure: groups (one with a member and its administrator), the tenant's publisher and a
-	// distributor's with keys, an upstream
+	// the structure: groups (one with a member and its administrator), two publishers, one with keys
+	// a server administrator added, an upstream
 	call(201, "POST", T+"/extension-groups", ta, `{"name":"platform"}`)
 	call(201, "POST", T+"/extension-groups", ta, `{"name":"tools"}`)
 	call(200, "POST", T+"/extension-groups/platform/members", ta, `{"add":["acl"]}`)
 	gid := call(201, "POST", T+"/grants", ta, `{"principal":"subject:corp|gina","verbs":["admin"],"extension_group":"platform"}`).json(t)["id"].(string)
 	call(201, "POST", T+"/publishers", ta, `{"name":"own-ci"}`)
 	kid := call(201, "POST", T+"/publishers/own-ci/keys", ta, `{"public_key":"`+newSigner(t).authKey+`"}`).json(t)["id"].(string)
-	call(201, "POST", T+"/publishers", da, `{"name":"enterest-ci","distributor":"enterest"}`)
-	dkid := call(201, "POST", T+"/publishers/enterest-ci/keys", da, `{"public_key":"`+newSigner(t).authKey+`"}`).json(t)["id"].(string)
+	call(201, "POST", T+"/publishers", sa, `{"name":"enterest-ci"}`)
+	call(201, "POST", T+"/publishers/enterest-ci/keys", sa, `{"public_key":"`+newSigner(t).authKey+`"}`)
 	call(201, "POST", T+"/upstreams", ta, `{"name":"core","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`)
 
 	// the issuer's id is the one a principal's created_by names; its console client, once set
@@ -76,9 +76,8 @@ func TestAuditReads(t *testing.T) {
 	if g := call(200, "GET", T+"/extension-groups", aud, "").json(t)["extension_groups"].([]any); len(g) != 2 || g[0].(map[string]any)["grants"] == nil {
 		t.Errorf("the full view: %v", g)
 	}
-	if p := call(200, "GET", T+"/publishers/enterest-ci", aud, "").json(t); p["created_by"] != "distribution-admin" ||
-		len(p["keys"].([]any)) != 1 || p["distributor"] != "enterest" {
-		t.Errorf("a distributor's publisher: %v", p)
+	if p := call(200, "GET", T+"/publishers/enterest-ci", aud, "").json(t); p["created_by"] != "server" || len(p["keys"].([]any)) != 1 {
+		t.Errorf("a server administrator's publisher: %v", p)
 	}
 	if strings.Contains(string(call(200, "GET", T+"/upstreams/core", aud, "").body), "token") {
 		t.Error("an upstream's answer names a token")
@@ -102,7 +101,6 @@ func TestAuditReads(t *testing.T) {
 		{"POST", T + "/publishers/own-ci/keys", `{"public_key":"` + newSigner(t).authKey + `"}`},
 		{"DELETE", T + "/publishers/own-ci/keys/" + kid, ""},
 		{"PUT", T + "/publishers/own-ci/hold", `{"hold":"1h"}`},
-		{"PUT", T + "/publishers/enterest-ci/distributor", `{"distributor":"enterest-eu"}`},
 		{"POST", T + "/upstreams/core/fetch", `{"fetch":"lazy"}`},
 		{"PUT", T + "/upstreams/core/hold", `{"hold":"1h"}`},
 		{"POST", T + "/upstreams", `{"name":"x","kind":"duckdb-core","channel":"prod","platforms":["linux_amd64"]}`},
@@ -110,7 +108,6 @@ func TestAuditReads(t *testing.T) {
 		{"POST", T + "/upstreams/core/pause", ""},
 		{"GET", T + "/grants/principals", ""},
 		{"GET", T + "/upstreams/core/cells", ""},
-		{"GET", T + "/upstreams/core/usage", ""},
 		{"GET", T + "/upstreams/core/revocations", ""},
 		{"GET", T + "/upstreams/core/names", ""},
 		{"GET", T + "/upstreams/core/licenses", ""},
@@ -133,7 +130,7 @@ func TestAuditReads(t *testing.T) {
 	}
 
 	// refused: an administrator of one type, a group's administrator (but its own group), another
-	// tenant's auditor, a server token without a role, an installer, a licence manager; a stale token
+	// tenant's auditor, a server token without a role, an installer; a stale token
 	call(201, "POST", "/api/v1/tenants/other/grants", m.toks["other admin"], `{"principal":"subject:corp|oscar","verbs":["audit"]}`)
 	gina := tok("gina")
 	own := map[string]bool{T + "/extension-groups": true, T + "/extension-groups/platform": true, T + "/extension-groups/platform/members": true}
@@ -147,7 +144,6 @@ func TestAuditReads(t *testing.T) {
 		"other's auditor token": {m.keys.sign(t, otherIdPURL, map[string]any{"sub": "oscar", "aud": publicURL + "/other"}), 401},
 		"server user":           {m.toks["server user"], 404},
 		"install":               {m.toks["install"], 404},
-		"licence manager":       {m.toks["server licence mgr"], 404},
 		"stale auditor":         {tok("aud", "iat", time.Now().Add(-2*time.Hour).Unix()), 401},
 	} {
 		for _, p := range reads {
@@ -165,27 +161,11 @@ func TestAuditReads(t *testing.T) {
 		t.Errorf("a group administrator's list: %v", g)
 	}
 
-	// a distribution admin: the distributors' publishers and keys only
-	pubs := call(200, "GET", T+"/publishers", da, "").json(t)["publishers"].([]any)
-	if len(pubs) != 1 || pubs[0].(map[string]any)["name"] != "enterest-ci" {
-		t.Errorf("a distribution admin's publishers: %v", pubs)
-	}
-	call(200, "GET", T+"/publishers/enterest-ci", da, "")
-	call(200, "GET", T+"/publishers/enterest-ci/keys", da, "")
-	if k := call(200, "GET", T+"/publishers/enterest-ci/keys/"+dkid, da, "").json(t); k["id"] != dkid {
-		t.Errorf("a distributor's key: %v", k)
-	}
-	for _, p := range reads {
-		if !strings.Contains(p, "/publishers") || strings.Contains(p, "own-ci") {
-			call(404, "GET", p, da, "")
-		}
-	}
 	// a suspended tenant's publishers: nobody's but a server administrator's
 	call(200, "POST", T+"/suspend", sa, "", "If-Match", call(200, "GET", T, sa, "").header.Get("ETag"))
-	for _, tk := range []string{da, aud} {
-		call(404, "GET", T+"/publishers", tk, "")
-		call(404, "GET", T+"/publishers/enterest-ci", tk, "")
-	}
+	call(404, "GET", T+"/publishers", aud, "")
+	call(404, "GET", T+"/publishers/enterest-ci", aud, "")
+	call(200, "GET", T+"/publishers/enterest-ci", sa, "")
 
 	// the console client removed: absent again
 	call(200, "POST", T+"/resume", sa, "", "If-Match", call(200, "GET", T, sa, "").header.Get("ETag"))

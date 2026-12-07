@@ -25,8 +25,7 @@ test('a group, a grant on it, and who may use an extension through it', async ({
   // a member added by name
   await page.getByLabel('Add extensions by name').fill('hello_acme')
   await page.getByRole('button', { name: /^Add/ }).click()
-  // the page's own status (the warnings' region is always there too, spec 0035 phase 2)
-  await expect(page.getByRole('status').filter({ hasText: 'Added' })).toHaveText('Added hello_acme.')
+  await expect(page.getByRole('status')).toHaveText('Added hello_acme.')
   await expect(page.getByRole('cell', { name: 'hello_acme', exact: true })).toBeVisible()
 
   // a grant on the group, to a role
@@ -89,14 +88,6 @@ test('a publisher with a key, and an issuer record, added and removed', async ({
   await page.getByRole('button', { name: 'Remove…' }).first().click()
   await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click()
   await expect(page.getByRole('heading', { name: 'Publishers', exact: true })).toBeVisible()
-  // spec 0037: the tenant's minimum hold for distributors' publishers, its administrators' (run.sh set
-  // none; setting the same again changes nothing); tenant reservations are gone
-  await expect(page.getByRole('heading', { name: 'Names reserved for a distributor' })).toHaveCount(0)
-  const minimum = page.getByRole('group', { name: "minimum hold for distributors' publishers" })
-  await expect(minimum.getByText('none', { exact: true })).toBeVisible()
-  await minimum.getByLabel('new minimum hold').fill('0')
-  await minimum.getByRole('button', { name: 'Set minimum' }).click()
-  await expect(minimum.getByText('none', { exact: true })).toBeVisible()
 
   await nav(page, 'Identity').click()
   await page.getByRole('button', { name: 'Add an issuer' }).click()

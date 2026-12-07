@@ -15,7 +15,7 @@ func TestWideGrantPublishesAnyName(t *testing.T) {
 	k := startKista(t, b)
 	public := url.Values{"visibility": {"public"}}
 	const route = "channels/prod/extensions/httpfs/releases"
-	first := k.publisherKey(t, "wide-ci", false) // publish on prod, no extension named
+	first := k.publisherKey(t, "wide-ci") // publish on prod, no extension named
 	if st := k.publishTo(t, route, "httpfs", first, public); st != 201 {
 		t.Fatalf("httpfs under a wide grant: %d", st)
 	}
@@ -34,7 +34,7 @@ func TestWideGrantPublishesAnyName(t *testing.T) {
 	if len(res[3].Rows) != 1 || res[3].Rows[0][0] != "true" {
 		t.Fatalf("httpfs not loaded: %v", res[3].Rows)
 	}
-	second := k.publisherKey(t, "other-ci", false)
+	second := k.publisherKey(t, "other-ci")
 	if st := k.publishTo(t, route, "httpfs", second, public); st != 409 {
 		t.Fatalf("a second publisher under the name: %d", st)
 	}

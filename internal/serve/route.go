@@ -25,7 +25,6 @@ const (
 	routeLicense  // <prefix>/-/licenses/<name> (spec 0012)
 	routeLicenses // <prefix>/-/licenses
 	routeUsage    // <prefix>/-/usage/<name> (spec 0012 phase 1b)
-	routeDaily    // <prefix>/-/usage (spec 0012 phase 1c)
 	// <prefix>/-/revocations[/<cursor>] (spec 0039): paged by path, as no route takes a query
 	routeRevocations
 	routeNames // <prefix>/-/names[/<cursor>] (spec 0039 PR 2)
@@ -39,8 +38,7 @@ const (
 
 // String is a route kind's name for metrics.
 func (k routeKind) String() string {
-	return [...]string{"none", "healthz", "readyz", "well-known", "extension", "extension-versioned", "license", "licenses", "usage", "usage-daily",
-		"revocations", "names", "index-root", "index-part", "artifact", "info", "info-versioned"}[k]
+	return [...]string{"none", "healthz", "readyz", "well-known", "extension", "extension-versioned", "license", "licenses", "usage", "revocations", "names", "index-root", "index-part", "artifact", "info", "info-versioned"}[k]
 }
 
 // route is a parsed request path.
@@ -127,7 +125,6 @@ var routeTable = []routeRule{
 	{kind: routeWellKnown, pat: []string{".well-known", wellKnownFn}},
 	{kind: routeLicenses, pat: []string{"-", "licenses"}},
 	{kind: routeLicense, pat: []string{"-", "licenses", ""}, take: takeName},
-	{kind: routeDaily, pat: []string{"-", "usage"}},
 	{kind: routeUsage, pat: []string{"-", "usage", ""}, take: takeName},
 	{kind: routeRevocations, pat: []string{"-", "revocations"}},
 	{kind: routeRevocations, pat: []string{"-", "revocations", ""}, take: takeCursor},

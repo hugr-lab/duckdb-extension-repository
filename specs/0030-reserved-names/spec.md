@@ -5,6 +5,7 @@
 - **Changed by** [0036](../0036-entry-meta/spec.md) (phase 1): distribution admins write a distributor's entries' icon and summary.
 - **Changed by** [0036](../0036-entry-meta/spec.md) (phase 2): distribution admins read a distributor's download statistics across tenants (`GET /api/v1/distributor-stats/downloads`), and never rename a used publisher's distributor.
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names are removed: the server's list, its tables, routes, CLI and events, a version's core extensions, the community sync and `allow_reserved`. The distribution admins are spec 0037's.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: the distribution admins (`auth.server_distribution_admins`) go too, with their writes of a distributor's metadata and their statistics: nothing of this spec remains.
 - **Date**: 2026-10-22
 - **Author**: vgsml, Claude
 

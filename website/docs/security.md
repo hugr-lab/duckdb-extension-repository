@@ -85,17 +85,13 @@ is held.
     any other name the channel's clients install;
   - a **follow** takes every name of its source the channel has no rule for, once the source's
     holds have passed. A follow is the tenant's consent to a source, not to a name: a tenant that
-    follows a distributor and uses `httpfs` from no other source gets that distributor's `httpfs`;
+    follows a publisher and uses `httpfs` from no other source gets that publisher's `httpfs`;
   - `*` on a pull-through upstream, or on a mirror of a kista channel, takes any name no other
     upstream of the channel lists when its fetch starts; a name listed after that is settled by the
     channel's rule.
 - **Listing a name does not hold it.** A publisher or a follow takes a name a lazy mirror or a
   pull-through upstream of the channel lists but has not fetched yet, as any name without a rule.
   `*` never takes a name another upstream of the channel lists.
-- **A distributor cannot place.** Its publisher publishes into the tenant's catalogue only, under
-  any name; a publication on a channel's route is refused, and so is a grant to it. Its build
-  reaches a channel by the tenant's rule naming that source, by an administrator's decision or
-  placement, or by a follow the tenant set up.
 - **What to do.** A channel that must take a name from one source gets a rule for it beforehand: a
   channel administrator writes a rule for any name and any source of the tenant before a build
   exists. An administrator who finds a name taken switches the rule back, which lets the other
@@ -245,63 +241,10 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
 - **Server administrators** come from the configuration file (`auth.server_admins`, principals of
   `auth.server_issuers`, which must have required claims). The `kista admin` CLI acts as the server
   administrator: it runs as the service's OS user with the service's configuration.
-- **Licence managers** (`auth.server_license_admins`, from the configuration file only) manage
-  every tenant's licences and nothing else, so a job that writes licences needs no server
-  administrator's token. It reads every licence, and writes only the entries of distributors'
-  publishers (spec 0035): any other entry answers as a missing path does. A leaked licence manager's
-  token can import, replace, remove licences of those entries and make them private. It can never make one public (which would serve its token to anyone served a
-  public release), publish, block, or add upstreams or keys. A licence still has to verify against
-  a key a live release declares. A distributor's entry is its licence manager's and the server
-  administrators' to write (spec 0037): a tenant administrator, or a stolen tenant administrator's
-  token, can no longer remove, replace or make public a distributor's licence in its entry. They can
-  still import a copy of it into another entry where its key is live and make that public: the
-  distributor's terms and the public-serving warning cover it, kista does not prevent it. A licence
-  older (by `iat`) than one the tenant holds from the same issuer for the same holder (in a
-  distributor's entry whatever its key, elsewhere verified by the same key, so a licence a tenant
-  administrator signs with a key of their own never blocks the issuer's) is refused on every path.
-  The rule stops replays (a remote restored from a backup, a bundle imported
-  again) but not a writer who may remove the newer licence first; short licence lifetimes remain the
-  real control.
-- **Distribution admins** (`auth.server_distribution_admins`, from the configuration file only)
-  provision a distributor's part of every tenant. It reaches distributors' publishers only (spec
-  0037): never the tenant's own publishers, with the licence-key mark or without, so not a tenant's
-  CI publisher that holds its grants (they answer it `404`), and it writes no grants and creates no
-  ordinary publisher. A leaked distribution admin's token can create a distributor's publisher, add
-  its own key to one, and publish into the catalogue as the distributor does. Nothing it publishes
-  reaches a channel by itself, and a channel's `auto` rule or follow of that publisher, which the
-  tenant wrote, places it only once the tenant's [minimum hold for distributors'
-  publishers](access.md#the-minimum-hold-for-distributors-publishers) has passed (a day by default;
-  the role cannot lower it): time to revoke the key with `purge_held`, which purges what it
-  published. Through a follow of that publisher, or an `auto` rule, the token brings new versions
-  and, through a follow, new names too: a follow takes every name of its source the channel has no
-  rule for, DuckDB's names and a name an upstream lists but has not fetched yet among them
-  ([Who can take a name in a channel](#who-can-take-a-name-in-a-channel)). A distributor alerts on
-  `publisher.key.add` and on a `catalogue.hold` by a distribution admin. Probes are refusals: a
-  name one of the tenant's own publishers holds answers `409 publisher-taken`, recorded as
-  `authz.refused`; a key is unique in the tenant, so adding to a distributor's publisher a public
-  key one of the tenant's own publishers holds answers `409`, recorded as `authz.refused` (`reason`
-  `key-taken`; one a distributor's publisher holds already is a plain `409`). That `409` tells the
-  distribution admin that the tenant holds that public key (a public key, not a secret); and the
-  other way round, a key a distributor's publisher registered first cannot be registered on one of
-  the tenant's own publishers. Distributors' publishers are counted apart (at most 10 a tenant by default, `limits.ceilings.distributor_publishers`), so
-  they never use up the tenant's own room. It can still withdraw a distributor's versions. It cannot
-  read channels or keys, or change a tenant, a channel or a key set; it reads a tenant's state and
-  expected holder, each read an event. A server has one distributor: a second
-  one's publishers on the same server would be the first's distribution admin's and licence
-  manager's to reach. It reads a distributor's download statistics
-  across tenants (spec 0036), for the distributor's entries only: every row is a sum per week and
-  extension, naming no tenant or channel, and a tenant's downloads (and, on their own, its
-  installer-days) appear only in a row with at least `statistics.distributor_min_tenants` such
-  tenants. Each week is a snapshot computed once when it is complete and never again, so asking
-  twice, before and after a publisher's re-mark, a tenant's deletion, a late count or a prune,
-  answers the same week the same: two answers cannot be subtracted to isolate a tenant. Only tenants
-  the operator lists in `statistics.public_tenants` are answered whatever their size; an empty list
-  exempts no one. The minimum guards against accidental disclosure, not against the server's
-  operator nor against a distributor controlling several tenants (or one organisation's several
-  tenants), which can make up the minimum alone; and a `withheld` row still tells that at least one
-  tenant, fewer than the minimum, downloaded the extension that week. A deleted tenant's share
-  stays in the weeks already computed, for up to 106 weeks (sums naming no one, but a row may be a
-  single public tenant's figure).
+- **An older licence** (by `iat`) than the one its entry holds from the same issuer for the same
+  holder is refused on every path (spec 0037, within the entry since spec 0053). The rule stops
+  replays (a remote restored from a backup, a bundle imported again) but not a writer who may
+  remove the newer licence first; short licence lifetimes remain the real control.
 - **Publishers** sign each request with their developer's SSH key (spec 0023). kista stores only
   public keys, so a copy of its database cannot publish. A signature binds the method, the path and
   query, the body's SHA-256 and a time within five minutes, so a captured request cannot be sent
@@ -393,8 +336,8 @@ upstream: an address kista posts a token request to, and a prefix the token is s
   a list or a log.
 - **Where the token goes**: only to an upstream of the same tenant whose prefix is under the
   credential's one prefix, on a host egress allows, never on a redirect.
-- **Who decides.** A tenant's administrator alone starts a licence relay from, and usage forwarding
-  to, any host egress allows. The operator keeps the view of it (`GET /api/v1/tenant-credentials`) and the
+- **Who decides.** A tenant's administrator alone starts a licence relay from any host egress
+  allows. The operator keeps the view of it (`GET /api/v1/tenant-credentials`) and the
   [host list](#the-host-list).
 - **Public.** With `upstreams.tenant_credentials_public` off, content fetched with a tenant's
   credential is not served to anonymous callers. That guards against an accident and is not a
@@ -453,11 +396,8 @@ sandbox`, `inline` and `same-origin`, after the caller is authorized and the ent
 against its hash; the console shows it from a `blob:` URL of a fixed type. The summary is plain text
 on one line, without control, format, separator or invisible filler characters, and the console
 never makes it markup or a link. A publisher writes only its own entries; a tenant's administrators
-only the tenant's own sources; a distributor's entries are its publisher's, its distribution admins'
-and the server administrators'. A captured signed write never undoes a newer one (`409 stale`).
-A stolen distribution admin's token, or a publisher key it adds, could restyle every distributor's
-entry at once: every write is a `catalogue.meta` event naming the actor kind and the signing key,
-to alert on.
+the tenant's sources. A captured signed write never undoes a newer one (`409 stale`). Every write
+is a `catalogue.meta` event naming the actor kind and the signing key, to alert on.
 
 ## Attachments and signed statements
 

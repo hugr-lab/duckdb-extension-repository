@@ -191,7 +191,7 @@ A client that sends `Expect: 100-continue` gets its `401` or `404` before sendin
 
 A publication's body is read before the tenant's bytes are checked (it carries no digest before
 its body), so a full tenant costs one upload per refused publication; the same body again is no
-growth and always passes. A distributor's publisher is outside the tenant's limits.
+growth and always passes.
 
 **Limits.** The upload must arrive at no less than `serve.min_rate` (default 16 KiB/s) and within
 `Content-Length / min_rate` plus a minute. At most `publish.max_per_principal` uploads run at once
@@ -283,15 +283,13 @@ POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/builds?version=&platform=[&v
 The request is a channel's publication's, without `current`: the body is the file, a publisher
 signs it as any request (the signed statement is checked, not recorded on the build: a later
 placement carries the build's provenance only). It takes `publish` on the extension tenant-wide (a
-grant on a channel does not reach it), or a
-[distributor's publisher](#distributors-publishers), which needs no grant. The build's
+grant on a channel does not reach it). The build's
 DuckDB version must be registered on the server (a C API build's is not checked). The same body
 again answers the build as it is, whatever `visibility` asks. The answer is the build (`201`, or
 `200` when the source has the body already): `{"id", "platform", "slot", "abi", "duckdb_version", "c_api", "body_hash", "visibility",
-"origin", "checked", "created_at", "state", "available_at", "placed", "publisher_id", "distributor"}` (`state` is `held` until `available_at` when the
-publisher has a [hold](#holds-and-early-placement), else `available`; `publisher_id` and, for a
-distributor's publisher, `distributor` name the publisher that published, spec 0037, and are left
-out for a tenant principal's publication). The CLI's form is
+"origin", "checked", "created_at", "state", "available_at", "placed", "publisher_id"}` (`state` is `held` until `available_at` when the
+publisher has a [hold](#holds-and-early-placement), else `available`; `publisher_id` names the
+publisher that published, spec 0037, and is left out for a tenant principal's publication). The CLI's form is
 `kista admin catalogue add <tenant> <file|-> -name <name> [-private]` (a tenant administrator's,
 source `tenant`).
 
@@ -355,7 +353,7 @@ build it publishes is held until its arrival plus the hold.
   take a version sooner, recorded in `release.place` (`"early": true`). Anyone else is refused; a
   placement or a promotion of a held entry without it is `409` (`…/held`).
 - **Revoking a key.** Removing a publisher's key with `?purge_held=true` (`publisher key remove …
-  -purge-held`, a tenant administrator's; a distribution admin's for a distributor's publisher)
+  -purge-held`, a tenant administrator's)
   purges the builds published with it that are still held and placed nowhere: a hold is what lets a stolen key be revoked before its builds reach a channel.
   Removing the publisher purges all of its held builds. A held build a channel administrator placed
   early is kept, revoked: it stays where it was placed, but no rule, follow or promotion takes it
@@ -366,86 +364,12 @@ build it publishes is held until its arrival plus the hold.
   in flight when its key or its publisher is removed is refused (`401`). A rotation without
   `purge_held` keeps them (`204`).
 
-### Distributors' publishers
-
-A distributor, such as Enterest, publishes into a tenant's catalogue through a publisher a
-distribution admin or a server administrator creates as the distributor's (spec 0033):
-
-```bash
-kista admin -config /etc/kista/kista.yaml publisher add acme enterest-ci -distributor enterest
-```
-
-or `POST /api/v1/tenants/{t}/publishers {"name": "enterest-ci", "distributor": "enterest"}` (the
-distributor's name, 1 to 128 bytes of text; a tenant administrator passing `distributor` is
-refused, `404`). A distributor's publisher is only ever created marked: an existing publisher is
-never marked one (spec 0037), and `PUT …/publishers/{name}/distributor` on a publisher without the
-mark answers `404` to everyone. On a distributor's publisher it renames the distributor (`PUT
-…/publishers/{name}/distributor {"distributor": "enterest-eu"}`, `publisher distributor <tenant>
-<name> <distributor>`, a distribution admin's or a server administrator's), unless the publisher has
-been used (builds, releases, rules, a hold or downloads: `409`, spec 0036). The mark is never
-removed: the publisher is removed instead.
-
-A distribution admin creates only distributors' publishers: `POST …/publishers` without
-`distributor` answers it `404`. For a name a tenant's own publisher holds it answers `409` with the
-problem type `publisher-taken`: the name is taken, and nothing else is said about that publisher
-(the refusal is recorded as `authz.refused`, `reason` `publisher-taken`). A tenant holds at most 10 (by default, `limits.ceilings.distributor_publishers`)
-distributors' publishers, counted apart from its own publishers (at most 200 by default, `limits.ceilings`): a distributor never
-uses up the tenant's room.
-
-Every publisher answer carries the publisher's `id` (spec 0037): a distributor recognises its own
-publisher by it after a publisher of the same name was removed and created again. The ids are
-opaque and grant nothing.
-
-- **The catalogue only, without grants.** It publishes with `POST
-  …/catalogue/extensions/{ext}/builds` (above) any name, DuckDB's core and community names and a name an upstream of the tenant
-  lists included (each is its
-  own source in the catalogue). The channel's publication route refuses it (`404`), and it holds no
-  grant (`400` to a server administrator; `404` to a distribution admin, whom the grant routes do not
-  admit, and to a tenant administrator, for
-  whom its grants are not theirs): what it publishes reaches no channel by itself. Channels take its builds by their rules: an `auto` rule naming it, or
-  a follow (`channel follow <tenant>/<channel> publisher:enterest-ci`), which takes its names the
-  tenant does not use from another source, as any follow does, a name a lazy or pull-through
-  upstream of the channel lists but has not fetched yet included.
-- **Held for the tenant's minimum** (spec 0037). What it publishes is held for the larger of its own
-  hold and the tenant's [minimum hold for distributors'
-  publishers](access.md#the-minimum-hold-for-distributors-publishers), one day unless the tenant's
-  administrators change it. A distribution admin reads the minimum only as its publishers'
-  `effective_hold`, and cannot lower it.
-- **The distributor's, not the tenant's**: its keys (as a [marked publisher](#sources-of-licence-keys)'s),
-  its [hold](#holds-and-early-placement) (`publisher hold`, a distribution admin's or a server
-  administrator's: `404` to a tenant administrator; a tenant that wants more raises its minimum
-  hold, above),
-  revoking its key with `purge_held`, purging its builds placed nowhere (`DELETE
-  …/catalogue/builds/{id}`), and [withdrawing](upstreams.md#withdrawals) a version. A tenant's
-  administrators may still remove it, purge its builds placed nowhere, and choose what their
-  channels take.
-- **Its licences** (spec 0035): marked for licence keys, its publications record their keys, and
-  its builds of a name are a catalogue entry of their own. Its licence is imported into that entry,
-  named (`?source=publisher:<name>`, `-source`), as soon as a build is in the catalogue, by a server
-  administrator or a licence manager (Enterest's reconciler), and a channel serves it where its rule
-  names the publisher. A tenant administrator reads it and writes it no more (spec 0037:
-  [who writes a distributor's entry](access.md#server-administrators-and-tenant-administrators)). Another source of the same name, a pull-through `*`
-  upstream included, is another entry with its own licence or none: nothing to give or move
-  ([A licence's entry](licensing.md#a-licences-entry)).
-- **What a distribution admin reads**: its distributors' publishers' entries in the catalogue
-  (`GET …/catalogue`, `…/catalogue/{source}/extensions/{ext}`), removed publishers' included, without
-  the channels' rules or where a build is placed; the catalogue-only route's answer carries no
-  `placed` for a distributor's publisher either.
-- **What the publisher reads** (spec 0037): its own entries, with a signed request (the statement
-  naming an empty body, as a signed `whoami` does), so a publishing worker checks its versions,
-  holds and withdrawals with its key alone. `GET …/catalogue` and
-  `GET …/catalogue/{source}/extensions/{ext}` answer its source only, as a distribution admin reads
-  it: no rules, no placements, `publisher_id` on each entry; `?type=` is taken. `?source=` (on the
-  list, where it may be left out) or `{source}` is `publisher:<its name>` or `publisher-id:<its
-  id>`, both of which always mean the signer, even where a removed publisher had its name; any
-  other source answers `404`. A tenant's own publisher's signed read answers `404`.
-
 ## An entry's icon and summary
 
 A publisher sets the metadata of its own catalogue entries: the icon and the summary (spec 0036),
 the links and the licence text (spec 0050; what they are and who else sets them:
 [The catalogue](catalogue.md#give-an-entry-an-icon-and-a-summary)), with a signed request, any
-publisher of the tenant, a distributor's or the tenant's own:
+publisher of the tenant:
 
 ```text
 PUT /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/meta[?type=]
@@ -456,9 +380,8 @@ GET /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/meta[?type=]
 GET /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/icon[?type=]
 ```
 
-`{source}` is `publisher:<its name>` or `publisher-id:<its id>`; any other source, an entry that does
-not exist (no build of the name and type from the source), or a name a distributor's publisher may
-not publish answers `404`. A signed `GET` names an empty body, as `whoami` does.
+`{source}` is `publisher:<its name>`; any other source, or an entry that does not exist (no build of
+the name and type from the source), answers `404`. A signed `GET` names an empty body, as `whoami` does.
 
 - **The whole metadata.** A `PUT` replaces every member (`summary`, `icon`, `docs`, `homepage`,
   `repository`, `license`): one left out or `null` is cleared, and so is a text member sent as `""`.
@@ -476,8 +399,8 @@ not publish answers `404`. A signed `GET` names an empty body, as `whoami` does.
   fetches a link.
 - **The answer**: `{"source", "name", "summary": string | null, "icon": {"sha256", "width",
   "height"} | null, "docs", "homepage", "repository", "license" (each a string or `null`), "set_at",
-  "signed_at", "distributor", "limits"}`; `set_by` too, to the tenant's administrators, server
-  administrators and distribution admins only.
+  "signed_at", "limits"}`; `set_by` too, to the tenant's administrators and server administrators
+  only.
 - **The bounds** are the server's [`metadata`](configuration.md#metadata) settings, answered as
   `limits`: `{"summary_max", "license_max"` (code points)`, "url_max"` (bytes)`, "icon_max_size"`
   (bytes)`, "icon_min_side", "icon_max_side"` (pixels)`}`. A client reads them instead of holding
@@ -485,8 +408,8 @@ not publish answers `404`. A signed `GET` names an empty body, as `whoami` does.
 - **Replay.** A signed write whose `signed-at` is older than the entry's `signed_at`, or the same
   second with another body, is `409`, type `stale`: within the five minutes a signed request lives, a
   captured one never undoes a newer write, and the same request again changes nothing. Every
-  accepted signed write moves `signed_at` to its `signed-at`; a token's write (an administrator's, a
-  distribution admin's) that changes something moves it to the later of kista's clock and
+  accepted signed write moves `signed_at` to its `signed-at`; a token's write (an administrator's)
+  that changes something moves it to the later of kista's clock and
   `signed_at` (it never goes back), and a token's write that changes nothing writes nothing. A client
   answered `stale` reads again, and waits until its clock passes `signed_at` when that is ahead of
   it. A request signed ahead of kista's clock (within the five minutes) and never delivered can still
@@ -538,7 +461,7 @@ checked against its hash.
 With the [CI script below](#publishing-from-ci):
 
 ```bash
-M="/api/v1/tenants/acme/catalogue/publisher:enterest-ci/extensions/geo_tools/meta"
+M="/api/v1/tenants/acme/catalogue/publisher:geo-ci/extensions/geo_tools/meta"
 printf '{"summary":"Geometry tools","icon":{"content_type":"image/png","data":"%s"}}' \
   "$(base64 < icon.png | tr -d '\r\n')" > meta.json
 { read -r ST; read -r SIG; } < <(signed PUT "$M" meta.json)
@@ -621,9 +544,8 @@ without touching its grants.
 
 What a publisher may do, whatever its grants say: publish, promote, read the releases its grants
 cover, add attachments to what it publishes (see [Attachments](attachments.md)), and
-`GET …/whoami`, whose `publishers` give each publisher's `id` and, for a distributor's publisher, its
-`distributor` (spec 0037); a distributor's publisher also reads its own catalogue entries
-([above](#distributors-publishers)). Nothing else: no install, no management. A grant to a publisher may carry only
+`GET …/whoami`, whose `publishers` give each publisher's `id` (spec 0037). Nothing else: no install,
+no management. A grant to a publisher may carry only
 `publish` and `promote`.
 
 ```bash
@@ -652,8 +574,7 @@ Over the API (tenant administrators):
 Removing a publisher removes its keys and grants; caches drop it at the next request.
 
 The tenant's auditors (`audit` on the tenant) read every publisher and its keys through the `GET`
-routes, with the administrators' answers, and change nothing (spec 0040); a distribution admin reads
-its distributors' publishers only.
+routes, with the administrators' answers, and change nothing (spec 0040).
 
 ### Keys
 
@@ -800,36 +721,17 @@ audience; records that had one stay unused.
 
 A licensed extension's build declares its licence keys in a key block (see
 [Licensing](licensing.md#the-keys-a-licence-verifies-against)). kista records them only when a
-trusted source brings the build. A publisher is one when a **server administrator marks** it, for
-example the build pipeline of the issuer that signs the extension's licences:
+trusted source brings the build. Every publisher is one (spec 0053: the licence-key mark of spec
+0021 is gone): its keys count for its own [entry](licensing.md#a-licences-entry) only.
 
-```bash
-kista admin -config /etc/kista/kista.yaml publisher add acme tresor-ci
-kista admin -config /etc/kista/kista.yaml publisher license-keys acme tresor-ci on   # off unmarks it
-kista admin -config /etc/kista/kista.yaml grant add acme -principal publisher:tresor-ci -verb publish -channel prod -extension tresor
-kista admin -config /etc/kista/kista.yaml publisher key add acme tresor-ci tresor-ci.pub -expires 365d
-```
-
-Over the API: `POST` (mark) and `DELETE` (unmark) `/api/v1/tenants/{t}/publishers/{name}/license-keys`,
-server administrators only (and distribution admins, for a distributor's publisher). Each records a
-`publisher.change` event.
-
-- **Its publications record keys.** Each publication by the marked publisher records the keys the
-  body declares, including a publication of a body that is already released (from an unmarked path,
-  say). The publisher must hold `publish` on the name itself.
+- **Its publications record keys.** Each publication by a publisher records the keys the body
+  declares, including a publication of a body that is already released (from another path, say).
+  The publisher must hold `publish` on the name itself.
 - **A malformed key block is refused**: `400`, with `license_keys` in the detail. `kista ext
   inspect <file>` shows what kista reads.
-- **Its keys and grants are the server administrator's.** A distribution admin changes a
-  distributor's publisher's keys and licence-key mark only, never its grants (it holds none) nor the
-  tenant's own publishers', marked or not, which answer it `404` (spec 0037). A publisher holding a key is not marked
-  (`400`): keys a tenant administrator registered would outlive the mark. While it is marked,
-  adding or removing its keys and grants, and changing the members of an extension group its grants
-  name, is refused to a tenant administrator (`404`). A tenant administrator can still remove the
-  publisher, which drops the licence keys it brought.
-- **Unmarking** keeps the keys already recorded. Its credentials are then a tenant administrator's
-  again, so marking it again needs it to hold none.
+- **Removing the publisher** drops the licence keys it brought.
 
-Publications by any other publisher, by a principal, and `release add` record no keys.
+Publications by a principal, and `release add`, record no keys.
 
 ## Provenance in the index
 

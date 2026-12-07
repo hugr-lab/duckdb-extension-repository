@@ -29,7 +29,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/telemetry"
 	tenantsvc "github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/usage"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/vaultlogin"
 	"github.com/hugr-lab/duckdb-extension-repository/web/console"
 )
@@ -45,7 +44,6 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer st.Close()
-	st.Log = log
 	// spec 0038: the lengths of builds an older replica inserted during the rollout of migration
 	// 0047, for a server whose collector does not run (the collector fills them too)
 	if n, err := st.FillBodyLen(ctx, ""); err != nil {
@@ -148,7 +146,6 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		EventSettle:  cfg.EventSettings().Settle,
 		MinSuspended: apiMinSuspended(cfg.Tenants.MinSuspended),
 		Console:      ConsoleInfo(cfg)})
-	logPublicTenants(ctx, st, ss.PublicTenants, log)
 	// pull-through (spec 0009 phase 2): misses of callers holding install, fetched in the background
 	puller := &upstream.Puller{Service: svc.Upstreams, Holder: host + "/" + store.NewID(), Log: log,
 		NegativeTTL: cfg.UpstreamLimits().NegativeTTL}
@@ -157,9 +154,8 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// usage reports (spec 0012 phase 1b): counts of their own, unless statistics.usage_accept is false
 	reports := stats.Usage(st, log)
 	var usageCounter serve.UsageCounter
-	var received serve.Received
 	if ss.UsageAccepted() {
-		usageCounter, received = reports, st
+		usageCounter = reports
 	}
 	// OpenTelemetry metrics (spec 0010 phase 2b): where they go is the OTEL_* environment's
 	mp, flushMetrics, err := telemetry.Setup(ctx, telemetry.Options{Version: Version, Instance: instance,
@@ -224,7 +220,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		ui = c
 	}
 	h := serve.NewHandler(st, svc.Keys, bs, serve.Options{Console: ui, CORSOrigins: corsOrigins, Puller: puller, Events: events, Downloads: downloads, Metrics: metrics,
-		Licenses: licenses.Served{Service: svc.Licenses}, Usage: usageCounter, Received: received,
+		Licenses: licenses.Served{Service: svc.Licenses}, Usage: usageCounter,
 		PublicURL: cfg.Serve.PublicURL, Verifier: verifier, Server: server, Auths: auths, Snapshots: snaps, API: apiHandler,
 		MaxDownloads: lim.MaxDownloads, MaxDownloadsPerClient: lim.MaxDownloadsPerClient, MinRate: int64(lim.MinRate),
 		WriteIdleTimeout: lim.WriteIdleTimeout, TrustedProxies: cfg.TrustedProxyPrefixes(), Log: log,
@@ -307,7 +303,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	collector := Collector(cfg, st, bs, instance, log)
 	wg.Add(1)
 	go func() { defer wg.Done(); collector.Run(bg, cfg.GCSettings().Interval) }()
-	daily := newDaily(ss, st, instance, ev.Retention, log)
+	daily := &stats.Daily{Store: st, Holder: instance, Retention: ss.Retention, EventRetention: ev.Retention, Log: log}
 	wg.Add(1)
 	go func() { defer wg.Done(); daily.Run(bg) }()
 	m := &sinks.Manager{Store: st, Resolver: resolver, Sinks: eventSinks, Holder: instance, Log: log}
@@ -322,15 +318,10 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	lr := &licenses.Runner{Service: svc.Licenses, Holder: host + "/" + store.NewID()}
 	wg.Add(1)
 	go func() { defer wg.Done(); lr.Run(bg) }()
-	// usage forwarded daily to the upstreams that supplied the versions used (spec 0012 phase 1c)
-	fw := &usage.Forwarder{Store: st, Post: eg, Hosts: eg, Credentials: svc.Upstreams.Credentials, Holder: instance, Log: log}
-	wg.Add(1)
-	go func() { defer wg.Done(); fw.Run(bg) }()
 	if !svc.Licenses.Enabled {
 		log.Info("serve: licensing off (licenses.enabled: false)")
 	}
-	// the placement pass (spec 0033): what the channels' rules take from the catalogue
-	placer := &release.Placer{Service: svc.Releases, Holder: host + "/" + store.NewID(), Log: log}
+	placer := placementPass(svc, grants, host+"/"+store.NewID(), log)
 	wg.Add(1)
 	go func() { defer wg.Done(); placer.Run(bg) }()
 	// the retention pass (spec 0042): the channels' rules retire old versions and purge them after a grace
@@ -390,9 +381,7 @@ func ServerAuth(ctx context.Context, cfg config.Config, st *store.Store) (*auth.
 	if err != nil {
 		return nil, err
 	}
-	return &auth.Server{Issuers: issuers, Audiences: auds, Admins: cfg.ServerAdmins(), LicenseAdmins: cfg.ServerLicenseAdmins(),
-		DistributionAdmins: cfg.ServerDistributionAdmins(),
-		Verifier:           &auth.Verifier{Fetch: eg}}, nil
+	return &auth.Server{Issuers: issuers, Audiences: auds, Admins: cfg.ServerAdmins(), Verifier: &auth.Verifier{Fetch: eg}}, nil
 }
 
 // readiness recomputes /readyz every 5 seconds: the store reachable and its schema readable.
@@ -481,33 +470,6 @@ func apiMinSuspended(d time.Duration) time.Duration {
 	return d
 }
 
-// newDaily is the daily statistics pass with the statistics settings: retention, and the public
-// tenants and minimum the distributors' weekly snapshots apply (spec 0036 phase 2).
-func newDaily(ss config.Statistics, st *store.Store, holder string, eventRetention time.Duration, log *slog.Logger) *stats.Daily {
-	return &stats.Daily{Store: st, Holder: holder, Retention: ss.Retention, EventRetention: eventRetention, Log: log,
-		PublicTenants: ss.PublicTenants, MinTenants: ss.DistributorMinTenants}
-}
-
-// logPublicTenants says at start which of statistics.public_tenants match no active or suspended
-// tenant (spec 0036 phase 2): such a name, unknown or of a tenant being deleted, exempts nothing
-// until a tenant of that name exists.
-func logPublicTenants(ctx context.Context, st *store.Store, names []string, log *slog.Logger) {
-	if len(names) == 0 {
-		return
-	}
-	ids, err := st.TenantIDsByName(ctx, names)
-	if err != nil {
-		log.Error("serve: reading statistics.public_tenants' tenants", "error", err)
-		return
-	}
-	for _, n := range names {
-		if ids[n] == "" {
-			log.Warn("serve: statistics.public_tenants names no tenant (none, or one being deleted); it exempts nothing until a tenant of "+
-				"that name exists", "tenant", n)
-		}
-	}
-}
-
 // withStoreLogin adds the database login's metrics when it reads Vault (spec 0027).
 func withStoreLogin(l store.Login, g telemetry.Gauges) telemetry.Gauges {
 	if vl, ok := l.(*vaultlogin.Login); ok {
@@ -515,4 +477,13 @@ func withStoreLogin(l store.Login, g telemetry.Gauges) telemetry.Gauges {
 		g.StoreLoginExpiry = func() int64 { return int64(vl.Expiry() / time.Second) }
 	}
 	return g
+}
+
+// placementPass is the placement pass (spec 0033): what the channels' rules take from the catalogue.
+// It reads the tenants' grants as the API does: a follow of a publisher takes only the names the
+// publisher holds publish on in the channel (spec 0033's grants check, which stays until the publish
+// grants go, spec 0053 phase 5a). Under the server administrator's authorizer, which allows no
+// publisher, a follow of a publisher would take no name.
+func placementPass(svc *Services, grants authz.Grants, holder string, log *slog.Logger) *release.Placer {
+	return &release.Placer{Service: svc.WithAuthz(grants).Releases, Holder: holder, Log: log}
 }

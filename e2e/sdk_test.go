@@ -7,7 +7,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -19,7 +18,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/license"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/license/vectors"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/licenses"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -104,25 +102,28 @@ func TestSDKLicense(t *testing.T) {
 	sign := func(id, plan string, iat, exp int64, extra string) string {
 		return signWith(signKey, id, plan, iat, exp, extra)
 	}
-	// spec 0021: published by an unmarked publisher, kista_demo's key counts for nothing; published
-	// again by a marked one, its key block is the key its licences verify against
-	if st := k.publish(t, "kista_demo", k.publisherKey(t, "other-ci", false)); st != 201 {
-		t.Fatalf("an unmarked publication: %d", st)
+	// spec 0021: published by a publisher, kista_demo's key block is the key its licences verify
+	// against in that publisher's entry (spec 0053: every publisher's, no mark)
+	if st := k.publish(t, "kista_demo", k.publisherKey(t, "other-ci")); st != 201 {
+		t.Fatalf("a publication: %d", st)
 	}
-	if _, err := k.licenses.Import(ctx, serveAdmin, "acme", "", "publisher:other-ci", sign("lic-pro", "pro", now-60, now+30*86400, ""), licenses.Create); !errors.Is(err, license.ErrUntrustedKey) {
-		t.Fatalf("a licence for a build published by an unmarked publisher: %v", err)
+	if _, err := k.licenses.Import(ctx, serveAdmin, "acme", "", "publisher:other-ci", sign("lic-other", "pro", now-60, now+30*86400, ""), licenses.Create); err != nil {
+		t.Fatalf("a licence for a build a publisher published: %v", err)
+	}
+	if err := k.licenses.Remove(ctx, serveAdmin, "acme", "", "kista_demo", "publisher:other-ci", 0); err != nil {
+		t.Fatal(err)
 	}
 	// spec 0031: the channel serves kista_demo from other-ci until its administrator switches it
-	ci := k.publisherKey(t, "ci", true)
+	ci := k.publisherKey(t, "ci")
 	if st := k.publish(t, "kista_demo", ci); st != 409 {
-		t.Fatalf("the marked publication under another source: %d", st)
+		t.Fatalf("a publication under another source: %d", st)
 	}
 	if _, err := k.rel.SetSource(ctx, serveAdmin, "acme", "prod", "kista_demo", "publisher:ci", ""); err != nil {
 		t.Fatal(err)
 	}
-	// a release of the marked publisher's own (spec 0033: a slot is a source's)
+	// a release of the publisher's own (spec 0033: a slot is a source's)
 	if st := k.publish(t, "kista_demo", ci); st != 201 {
-		t.Fatalf("the marked publication: %d", st)
+		t.Fatalf("the publication: %d", st)
 	}
 	stored, err := k.licenses.Import(ctx, serveAdmin, "acme", "", "publisher:ci", sign("lic-pro", "pro", now-60, now+30*86400, ""), licenses.Create)
 	if err != nil {

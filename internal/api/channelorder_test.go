@@ -77,9 +77,9 @@ func TestIndexPurged(t *testing.T) {
 
 // Spec 0043: the channels' order. A tenant administrator sets it (If-Match optional, 412 when stale)
 // and its auditors and channels' administrators read it; a channel's administrator gets 404 on PUT;
-// install holders, extension administrators, distribution admins and other tenants' callers get 404;
-// a refused order is 400; a PUT that changes nothing writes no event; channel.order carries before and
-// after. The public index is unchanged.
+// install holders, extension administrators and other tenants' callers get 404; a refused order is
+// 400; a PUT that changes nothing writes no event; channel.order carries before and after. The public
+// index is unchanged.
 func TestChannelOrderRoutes(t *testing.T) {
 	m := newMgmt(t)
 	const T = "/api/v1/tenants/acme"
@@ -123,12 +123,12 @@ func TestChannelOrderRoutes(t *testing.T) {
 	call(400, "GET", T+"/channel-order?type=nope", ta, "")
 	// nobody else reads it, and only the tenant's administrators write it
 	for who, tok := range map[string]string{"install": m.toks["install"], "ext admin": m.toks["ext admin"], "no grants": m.toks["no grants"],
-		"dist admin": m.toks["server dist admin"]} {
+		"server user": m.toks["server user"]} {
 		if r := m.call(t, "GET", T+"/channel-order", tok, ""); r.status != 404 {
 			t.Errorf("%s reads: %d %s", who, r.status, r.body)
 		}
 	}
-	for who, tok := range map[string]string{"channel adm": carl, "auditor": aud, "install": m.toks["install"], "dist admin": m.toks["server dist admin"]} {
+	for who, tok := range map[string]string{"channel adm": carl, "auditor": aud, "install": m.toks["install"], "server user": m.toks["server user"]} {
 		if r := m.call(t, "PUT", T+"/channel-order", tok, `{"order":[]}`); r.status != 404 {
 			t.Errorf("%s writes: %d %s", who, r.status, r.body)
 		}

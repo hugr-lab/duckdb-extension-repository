@@ -1,6 +1,6 @@
 # Spec 0029: Licence managers
 
-- **Status**: implemented (2026-10-21)
+- **Status**: superseded by [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): licence managers are removed whole (`auth.server_license_admins`, the `license-manager` actor and the `license` verb, `license_manager` in `whoami`, the recipes' settings): the licence routes are a tenant administrator's and a server administrator's. It was implemented (2026-10-21)
 - **Changed by** [0037](../0037-distributor-in-a-tenant/spec.md) (PR 1): a distributor's publisher's entry is written by licence managers and server administrators only (a tenant administrator reads it); a licence manager still never makes a licence public.
 - **Date**: 2026-10-21
 - **Author**: vgsml, Claude

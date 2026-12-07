@@ -13,8 +13,8 @@ import (
 // LicenseKey records pub as a licence key of every build of name in the tenant, brought by the
 // source (kind, id), and bumps the tenant's channels: a test's stand-in for a trusted intake of a
 // body whose key block declares the key (spec 0021). For a publisher, source is its name, and a
-// marked publisher of that name is added when the tenant has none; for an upstream, its id. It
-// returns the key's kid.
+// publisher of that name is added when the tenant has none; for an upstream, its id. It returns the
+// key's kid.
 func LicenseKey(ctx context.Context, st *store.Store, tenantID, name, kind, source string, pub *rsa.PublicKey) (string, error) {
 	sourceID := source
 	if kind == store.KeySourcePublisher {
@@ -28,8 +28,7 @@ func LicenseKey(ctx context.Context, st *store.Store, tenantID, name, kind, sour
 				return err
 			}
 			sourceID = p.ID
-			_, err = tx.SetPublisherLicenseKeys(ctx, tenantID, source, true)
-			return err
+			return nil
 		})
 		if err != nil {
 			return "", err

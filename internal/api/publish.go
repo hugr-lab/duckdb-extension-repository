@@ -36,7 +36,7 @@ func (h *Handler) publishErr(w http.ResponseWriter, err error, bodyRef bool) {
 		problem(w, http.StatusBadRequest, typeInvalid, "the file is not a DuckDB extension: "+publicMessage(err))
 	case errors.Is(err, release.ErrLicenseKeys):
 		problem(w, http.StatusBadRequest, typeInvalid, "the file's licence key block is malformed (license_keys): "+
-			"a publisher marked as a source of licence keys publishes only builds whose keys kista reads (kista ext inspect)")
+			"a publisher publishes only builds whose keys kista reads (kista ext inspect)")
 	case errors.Is(err, release.ErrOtherSource):
 		// spec 0031: the caller may publish or promote here, so it learns the name's source
 		problem(w, http.StatusConflict, typeSource, publicRefusal(err))
@@ -219,17 +219,15 @@ func keyID(c caller) string {
 	return c.pub.Publishers[0].KeyID
 }
 
-// keySources are the ids of the caller's matched publishers marked as sources of licence keys
-// (spec 0021).
+// keySources are the ids of the caller's matched publishers, sources of licence keys (spec 0021;
+// spec 0053: every publisher).
 func keySources(c caller) []string {
 	if c.pub == nil {
 		return nil
 	}
 	var out []string
 	for _, m := range c.pub.Publishers {
-		if m.Publisher.LicenseKeys {
-			out = append(out, m.Publisher.ID)
-		}
+		out = append(out, m.Publisher.ID)
 	}
 	return out
 }

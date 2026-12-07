@@ -13,22 +13,8 @@ import (
 const (
 	RuleOff      = "off"             // licensing is off at the site
 	RuleNoTarget = "no_target"       // no bundle-mode upstream of the source took the bundle
-	RuleHolder   = "holder_mismatch" // not of the holder the plan named, or the tenant expects (spec 0028)
+	RuleHolder   = "holder_mismatch" // not of the holder the plan named (spec 0021)
 )
-
-// holderRefusal is the refusal of a licence of another holder than its tenant expects (spec
-// 0028), read in the transaction that would store it; nil when the tenant takes it.
-func holderRefusal(ctx context.Context, tx *store.Tx, tenantID string, tok *license.Token) (*Refusal, error) {
-	err := tx.CheckLicenseHolder(ctx, tenantID, tok.HolderID)
-	var hm *store.HolderMismatch
-	switch {
-	case err == nil:
-		return nil, nil
-	case errors.As(err, &hm):
-		return &Refusal{Name: tok.Extension, ID: tok.ID, Rule: RuleHolder, Reason: hm.Error()}, nil
-	}
-	return nil, err
-}
 
 // Exportable lists the licences of a package type of a tenant a bundle may carry (spec 0021; spec
 // 0034: a bundle's sources are of one type each), by name: those in force, whose key the server
@@ -132,7 +118,6 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 	var per map[string]map[string]int // by target
 	var refused []Refusal
 	err = s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseLock(t.ID)}, func(tx *store.Tx) error {
-		tx.SetWarningAct("bundle.import") // spec 0035 phase 2: a licence stored into an entry served publicly
 		counts, per, refused = map[string]int{}, map[string]map[string]int{}, nil
 		for _, it := range ok {
 			name := it.Name
@@ -187,13 +172,6 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 					}
 					return err
 				}
-				// spec 0028: the tenant's expected holder, besides the plan's (checked by both, a dry run too)
-				if r, err := holderRefusal(ctx, tx, t.ID, it.tok); err != nil {
-					return err
-				} else if r != nil {
-					refuse(*r)
-					continue
-				}
 				l := record(it.tok, t.ID, typ, it.Token, actor)
 				l.Entry, l.Source, l.UpstreamID = src, store.LicenseUpstream, u.ID
 				old, err := tx.GetLicense(ctx, t.ID, typ, name, src)
@@ -206,7 +184,7 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 					count("unchanged")
 					continue
 				}
-				// spec 0037: never older than a licence the tenant holds (a bundle imported again);
+				// spec 0037: never older than the licence its entry holds (a bundle imported again);
 				// before the refusal of a licence over an import, which an older one would also meet
 				if err := s.older(ctx, tx, lb, l); err != nil {
 					if r := refusal(err, it.tok); r != nil {

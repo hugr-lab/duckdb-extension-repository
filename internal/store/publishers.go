@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"regexp"
 	"time"
@@ -15,57 +14,34 @@ type Publisher struct {
 	ID, TenantID, Name string
 	CreatedAt          time.Time
 	CreatedBy          string
-	// LicenseKeys marks it a trusted source of licence keys (spec 0021), a server administrator's act.
-	LicenseKeys bool
 	// Hold is its hold (spec 0033): an entry it publishes is held until its arrival plus the hold,
 	// and it publishes into the catalogue only; 0 for none.
 	Hold time.Duration
-	// Distributor marks it a distributor's publisher (spec 0033 phase B): the distributor's name ("":
-	// the tenant's own). It publishes into the catalogue only, without grants; its hold (above the
-	// tenant's minimum, spec 0037), keys and withdrawals are the distributor's (a distribution admin's
-	// or a server administrator's).
-	Distributor string
 }
 
-// MaxPublishers is the most publishers of its own a tenant may hold; MaxDistributorPublishers, the
-// most distributors' publishers (spec 0037: counted apart, so a distribution admin never takes the
-// tenant's own room).
-var (
-	MaxPublishers            = 200
-	MaxDistributorPublishers = 10
-)
+// MaxPublishers is the most publishers a tenant may hold.
+var MaxPublishers = 200
 
 var publisherName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 
-// InsertPublisher adds a publisher: a distributor's, marked from its creation, when p.Distributor is
-// set (1 to 128 bytes of printable text). The tenant's own publishers and its distributors' are
-// counted apart (MaxPublishers, MaxDistributorPublishers).
+// InsertPublisher adds a publisher (MaxPublishers, and the tenant's limit).
 func (t *Tx) InsertPublisher(ctx context.Context, p *Publisher) error {
 	if !publisherName.MatchString(p.Name) {
 		return fmt.Errorf("%w: publisher name %q must match [a-z][a-z0-9-]{0,63}", ErrInvalid, p.Name)
 	}
-	kind, most, what := "distributor IS NULL", MaxPublishers, "publishers of its own"
-	if p.Distributor != "" {
-		if !validText(p.Distributor, MaxDistributor) {
-			return fmt.Errorf("%w: distributor: 1 to %d bytes of printable text", ErrInvalid, MaxDistributor)
-		}
-		kind, most, what = "distributor IS NOT NULL", MaxDistributorPublishers, "distributors' publishers"
-	}
 	var n int
-	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM publishers WHERE tenant_id = ? AND "+kind, p.TenantID).Scan(&n); err != nil {
+	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM publishers WHERE tenant_id = ?", p.TenantID).Scan(&n); err != nil {
 		return err
 	}
-	if p.Distributor == "" { // spec 0038: the tenant's own publishers' limit first; distributors' are outside it
-		if err := t.underLimit(ctx, p.TenantID, LimitPublishers, n); err != nil {
-			return err
-		}
+	if err := t.underLimit(ctx, p.TenantID, LimitPublishers, n); err != nil { // spec 0038: the tenant's limit first
+		return err
 	}
-	if n >= most {
-		return fmt.Errorf("%w: a tenant holds at most %d %s", ErrInvalid, most, what)
+	if n >= MaxPublishers {
+		return fmt.Errorf("%w: a tenant holds at most %d publishers", ErrInvalid, MaxPublishers)
 	}
 	p.ID, p.CreatedAt = NewID(), t.Now()
-	_, err := t.exec(ctx, "INSERT INTO publishers (id, tenant_id, name, created_at, created_by, distributor) VALUES (?, ?, ?, ?, ?, ?)",
-		p.ID, p.TenantID, p.Name, t.s.d.timeArg(p.CreatedAt), p.CreatedBy, nullable(p.Distributor))
+	_, err := t.exec(ctx, "INSERT INTO publishers (id, tenant_id, name, created_at, created_by) VALUES (?, ?, ?, ?, ?)",
+		p.ID, p.TenantID, p.Name, t.s.d.timeArg(p.CreatedAt), p.CreatedBy)
 	if err := t.s.mapErr(err, "publisher "+p.Name); err != nil {
 		return err
 	}
@@ -76,47 +52,17 @@ func (t *Tx) InsertPublisher(ctx context.Context, p *Publisher) error {
 func (t *Tx) GetPublisher(ctx context.Context, tenantID, name string) (Publisher, error) {
 	var p Publisher
 	var hold int64
-	var dist sql.NullString
-	err := t.queryRow(ctx, "SELECT id, tenant_id, name, created_at, created_by, license_keys, hold_seconds, distributor FROM publishers WHERE tenant_id = ? AND name = ?",
-		tenantID, name).Scan(&p.ID, &p.TenantID, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy, &p.LicenseKeys, &hold, &dist)
-	p.Hold, p.Distributor = time.Duration(hold)*time.Second, dist.String
+	err := t.queryRow(ctx, "SELECT id, tenant_id, name, created_at, created_by, hold_seconds FROM publishers WHERE tenant_id = ? AND name = ?",
+		tenantID, name).Scan(&p.ID, &p.TenantID, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy, &hold)
+	p.Hold = time.Duration(hold) * time.Second
 	return p, notFound(err, "publisher "+name)
 }
 
-// PublisherCredentials counts a publisher's keys.
-func (t *Tx) PublisherCredentials(ctx context.Context, publisherID string) (int, error) {
-	var n int
-	err := t.queryRow(ctx, "SELECT COUNT(*) FROM publisher_keys WHERE publisher_id = ?", publisherID).Scan(&n)
-	return n, err
-}
-
-// SetPublisherLicenseKeys marks a publisher a trusted source of licence keys, or unmarks it
-// (spec 0021). Unmarking keeps the keys it brought; removing the publisher drops them.
-func (t *Tx) SetPublisherLicenseKeys(ctx context.Context, tenantID, name string, on bool) (Publisher, error) {
-	p, err := t.GetPublisher(ctx, tenantID, name)
-	if err != nil {
-		return p, err
-	}
-	if _, err := t.exec(ctx, "UPDATE publishers SET license_keys = ? WHERE id = ?", on, p.ID); err != nil {
-		return p, err
-	}
-	p.LicenseKeys = on
-	return p, t.BumpAuth(ctx, tenantID)
-}
-
-// DeletePublisher removes a publisher, its credentials and its grants. A distributor's publisher is
-// remembered (spec 0033 phase B: its versions can still be withdrawn, and read by the distribution
-// admins); actor is who removed it.
-func (t *Tx) DeletePublisher(ctx context.Context, tenantID, name, actor string) error {
+// DeletePublisher removes a publisher, its credentials and its grants.
+func (t *Tx) DeletePublisher(ctx context.Context, tenantID, name string) error {
 	p, err := t.GetPublisher(ctx, tenantID, name)
 	if err != nil {
 		return err
-	}
-	if p.Distributor != "" {
-		if _, err := t.exec(ctx, `INSERT INTO removed_distributor_publishers (tenant_id, publisher_id, name, distributor, removed_at, removed_by)
-VALUES (?, ?, ?, ?, ?, ?)`, tenantID, p.ID, p.Name, p.Distributor, t.s.d.timeArg(t.Now()), actor); err != nil {
-			return err
-		}
 	}
 	if err := t.DeleteLicenseKeysOf(ctx, KeySourcePublisher, p.ID); err != nil {
 		return err
@@ -138,7 +84,7 @@ VALUES (?, ?, ?, ?, ?, ?)`, tenantID, p.ID, p.Name, p.Distributor, t.s.d.timeArg
 
 // publishers reads a tenant's publishers, by name.
 func publishers(ctx context.Context, query queryFn, tenantID string) ([]Publisher, error) {
-	rows, err := query(ctx, `SELECT id, tenant_id, name, created_at, created_by, license_keys, hold_seconds, distributor FROM publishers
+	rows, err := query(ctx, `SELECT id, tenant_id, name, created_at, created_by, hold_seconds FROM publishers
 WHERE tenant_id = ? ORDER BY name`, tenantID)
 	if err != nil {
 		return nil, err
@@ -148,11 +94,10 @@ WHERE tenant_id = ? ORDER BY name`, tenantID)
 	for rows.Next() {
 		var p Publisher
 		var hold int64
-		var dist sql.NullString
-		if err := rows.Scan(&p.ID, &p.TenantID, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy, &p.LicenseKeys, &hold, &dist); err != nil {
+		if err := rows.Scan(&p.ID, &p.TenantID, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy, &hold); err != nil {
 			return nil, err
 		}
-		p.Hold, p.Distributor = time.Duration(hold)*time.Second, dist.String
+		p.Hold = time.Duration(hold) * time.Second
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -247,19 +192,6 @@ created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, k.ID, k.TenantID
 	return t.s.mapErr(err, "key "+k.Fingerprint+" in this tenant")
 }
 
-// PublisherKeyHolder reads which of a tenant's publishers holds a key fingerprint (keys are unique
-// in the tenant): ok is false when none does; distributor is the holder's distributor ("": the
-// tenant's own publisher).
-func (t *Tx) PublisherKeyHolder(ctx context.Context, tenantID, fingerprint string) (distributor string, ok bool, err error) {
-	var d sql.NullString
-	err = t.queryRow(ctx, `SELECT p.distributor FROM publisher_keys k JOIN publishers p ON p.id = k.publisher_id
-WHERE k.tenant_id = ? AND k.fingerprint = ?`, tenantID, fingerprint).Scan(&d)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
-	return d.String, err == nil, err
-}
-
 // DeletePublisherKey removes a publisher's key and returns it. Keys are looked up on every request,
 // never cached, so no cache is bumped.
 func (t *Tx) DeletePublisherKey(ctx context.Context, publisherID, id string) (PublisherKey, error) {
@@ -307,12 +239,11 @@ func (s *Store) PublisherKeys(ctx context.Context, tenantID, publisherID string)
 func (s *Store) PublisherKeyByFingerprint(ctx context.Context, tenantID, fp string) (PublisherKey, Publisher, error) {
 	var p Publisher
 	row := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT k.id, k.tenant_id, k.publisher_id, k.type, k.public_key, k.fingerprint,
-k.title, k.expires_at, k.created_at, k.created_by, k.last_used_at, p.name, p.created_at, p.created_by, p.license_keys, p.hold_seconds,
-p.distributor FROM publisher_keys k JOIN publishers p ON p.id = k.publisher_id WHERE k.tenant_id = ? AND k.fingerprint = ?`), tenantID, fp)
+k.title, k.expires_at, k.created_at, k.created_by, k.last_used_at, p.name, p.created_at, p.created_by, p.hold_seconds
+FROM publisher_keys k JOIN publishers p ON p.id = k.publisher_id WHERE k.tenant_id = ? AND k.fingerprint = ?`), tenantID, fp)
 	var hold int64
-	var dist sql.NullString
-	k, err := scanPublisherKey(row, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy, &p.LicenseKeys, &hold, &dist)
-	p.ID, p.TenantID, p.Hold, p.Distributor = k.PublisherID, k.TenantID, time.Duration(hold)*time.Second, dist.String
+	k, err := scanPublisherKey(row, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy, &hold)
+	p.ID, p.TenantID, p.Hold = k.PublisherID, k.TenantID, time.Duration(hold)*time.Second
 	return k, p, notFound(err, "key")
 }
 

@@ -53,6 +53,9 @@ func (h *Handler) attachmentOf(a store.Attachment, manage bool, head bool, c cal
 		Expired: attachment.Expired(a, h.now())}
 	if manage {
 		o.AttachedBy, o.Supersedes, o.Visibility, o.ETag = createdBy(a.AttachedBy, c), a.Supersedes, a.Visibility, versionTag(a.Version)
+		if a.Origin == store.AttachedByFeed { // the feed's id, not an actor
+			o.AttachedBy = a.AttachedBy
+		}
 		o.Head, o.Feedable, o.Withdrawn = &head, &a.Feedable, !a.WithdrawnAt.IsZero()
 		o.SourceOrigin, o.Key = a.SourceOrigin, a.KeyFP
 		if a.Origin == store.AttachedByFeed {

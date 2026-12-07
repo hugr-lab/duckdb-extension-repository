@@ -26,7 +26,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/usage"
 )
 
 // tenantIDP is a fake token endpoint behind the tenants' poster: it answers a token, or what fail
@@ -470,8 +469,8 @@ func TestTenantCredentialRunOutcomes(t *testing.T) {
 	}
 }
 
-// Spec 0049: the same outcomes on a lazy mirror's cell, the licence relay and usage forwarding.
-func TestTenantCredentialLazyRelayUsage(t *testing.T) {
+// Spec 0049: the same outcomes on a lazy mirror's cell and the licence relay.
+func TestTenantCredentialLazyRelay(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
 			te := newTenantEnv(t, e)
@@ -482,11 +481,9 @@ func TestTenantCredentialLazyRelayUsage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var relayLog, usageLog strings.Builder
+			var relayLog strings.Builder
 			lic := &licenses.Service{Store: te.st, Authz: authz.ServerAdmin{}, Enabled: true, Fetch: te.up.Fetch, Credentials: te.res,
 				Interval: time.Hour, Log: slog.New(slog.NewTextHandler(&relayLog, nil))}
-			fw := &usage.Forwarder{Store: te.st, Post: te.up.Fetch.(usage.Poster), Credentials: te.res, Holder: "test",
-				Log: slog.New(slog.NewTextHandler(&usageLog, nil))}
 			miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor",
 				Principal: "user:alice", Lazy: true}
 			for want, fail := range map[string]func() (int, string, error){
@@ -513,17 +510,6 @@ func TestTenantCredentialLazyRelayUsage(t *testing.T) {
 				res, err := lic.RunUpstream(ctx, u.ID)
 				if err != nil || res.Error != want {
 					t.Errorf("the relay: %+v %v, want %s", res, err, want)
-				}
-				// usage forwarding: each day's reason
-				te.later()
-				fr, err := fw.Forward(ctx, u.ID)
-				if err != nil || len(fr.Failed) != usage.ForwardDays || len(fr.Sent) != 0 {
-					t.Fatalf("the forwarder: %+v %v", fr, err)
-				}
-				for _, f := range fr.Failed {
-					if f.Reason != want {
-						t.Errorf("a day's reason: %+v, want %s", f, want)
-					}
 				}
 			}
 			// a token the upstream refuses with a 401, old enough to be forgotten, and no new one: the
@@ -552,28 +538,24 @@ func TestTenantCredentialLazyRelayUsage(t *testing.T) {
 			}
 			te.idp.token = "T-sub"
 
-			for name, logged := range map[string]string{"the relay": relayLog.String(), "usage": usageLog.String(), "the run": te.log.all()} {
+			for name, logged := range map[string]string{"the relay": relayLog.String(), "the run": te.log.all()} {
 				if strings.Contains(logged, "ERROR") || strings.Contains(logged, "kista's own client") {
 					t.Errorf("%s logged a tenant's mistake as the operator's:\n%s", name, logged)
 				}
 			}
-			if !strings.Contains(relayLog.String(), "level=WARN") || !strings.Contains(relayLog.String(), "tenant=acme") ||
-				!strings.Contains(usageLog.String(), "level=WARN") || !strings.Contains(usageLog.String(), "tenant=acme") {
-				t.Fatalf("no warning: the relay\n%s\nusage\n%s", relayLog.String(), usageLog.String())
+			if !strings.Contains(relayLog.String(), "level=WARN") || !strings.Contains(relayLog.String(), "tenant=acme") {
+				t.Fatalf("no warning: the relay\n%s", relayLog.String())
 			}
 
-			// a failed read is itself: the relay's run fails with it, the forwarder sends and records no day
+			// a failed read is itself: the relay's run fails with it
 			te.res.Tenants = &credential.Tenants{Store: closedStore(t), Post: te.idp, Keys: te.tc.Keys}
 			res, err := lic.RunUpstream(ctx, u.ID)
 			if err != nil || res.Error != "credential: the credential could not be read" {
 				t.Fatalf("the relay with a failed read: %+v %v", res, err)
 			}
-			if fr, err := fw.Forward(ctx, u.ID); err == nil || len(fr.Failed) != 0 {
-				t.Fatalf("the forwarder with a failed read: %+v %v", fr, err)
-			}
 			te.res.Tenants = te.tc
 
-			// and with the endpoint answering: the relay asks the source with the token, usage is sent
+			// and with the endpoint answering: the relay asks the source with the token
 			te.idp.set(nil)
 			te.later()
 			if res, err := lic.RunUpstream(ctx, u.ID); err != nil || strings.Contains(res.Error, "upstream.auth") {

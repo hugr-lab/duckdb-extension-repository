@@ -5,28 +5,22 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// distributorPlacing is newPlacing with a fresh distributor's publisher, enterest-ci, and a function
-// publishing a name's version for a platform into the catalogue as it. The tenant's minimum hold for
-// distributors' publishers is 0 (spec 0037), so its entries are placed at once.
-func distributorPlacing(t *testing.T, en *env) (placing, func(name, version, platform string, file ...[]byte) error) {
+// publisherPlacing is newPlacing with a fresh publisher, enterest-ci, that may publish any name, and
+// a function publishing a name's version for a platform into the catalogue as it.
+func publisherPlacing(t *testing.T, en *env) (placing, func(name, version, platform string, file ...[]byte) error) {
 	t.Helper()
-	en.rel.Authz = publishes{}
+	en.rel.Authz = allowAll{}
 	p := newPlacing(t, en)
-	dist := store.Publisher{TenantID: p.ci.TenantID, Name: "enterest-ci", CreatedBy: "os:1:t", Distributor: "enterest"}
+	pb := store.Publisher{TenantID: p.ci.TenantID, Name: "enterest-ci", CreatedBy: "os:1:t"}
 	must(t, func() error {
-		return p.st.InTx(ctx, "", func(tx *store.Tx) error {
-			if err := tx.InsertPublisher(ctx, &dist); err != nil {
-				return err
-			}
-			_, err := tx.SetDistributorHold(ctx, dist.TenantID, 0)
-			return err
-		})
+		return p.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &pb) })
 	})
-	pub := authzOf(dist)
+	pub := authzOf(pb)
 	return p, func(name, version, platform string, file ...[]byte) error {
 		m := cpp(version)
 		m.Platform = platform
@@ -45,7 +39,7 @@ func distributorPlacing(t *testing.T, en *env) (placing, func(name, version, pla
 // one.
 func TestWithdrawnVersionFinal(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		p, land := distributorPlacing(t, en)
+		p, land := publisherPlacing(t, en)
 		must(t, func() error { return land("geo", "1.0", "linux_amd64") })
 		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "geo", "publisher:enterest-ci", store.RuleManual); err != nil {
 			t.Fatal(err)
@@ -109,7 +103,7 @@ func TestWithdrawnVersionFinal(t *testing.T) {
 // follow never goes back down to an older version by itself; a newer one is placed as usual.
 func TestWithdrawNoDowngrade(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		p, land := distributorPlacing(t, en)
+		p, land := publisherPlacing(t, en)
 		must(t, func() error { return land("geo", "1.0", "linux_amd64") })
 		must(t, func() error { return land("geo", "2.0", "linux_amd64") })
 		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:enterest-ci"); err != nil {
@@ -180,7 +174,7 @@ func TestWithdrawNoDowngrade(t *testing.T) {
 // same build already is refused, not answered as made.
 func TestWithdrawnPromotion(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		p, land := distributorPlacing(t, en)
+		p, land := publisherPlacing(t, en)
 		must(t, func() error { return land("geo", "1.0", "linux_amd64") })
 		for _, ch := range []string{"staging", "prod"} {
 			if _, _, err := p.rel.Place(ctx, admin, "acme", ch, "geo", release.PlaceOptions{Source: "publisher:enterest-ci", Version: "1.0"}); err != nil {
@@ -195,6 +189,38 @@ func TestWithdrawnPromotion(t *testing.T) {
 		}
 		if _, _, err := p.rel.Promote(ctx, admin, "acme", "prod", "geo", release.PromoteOptions{From: "staging", Version: "1.0"}); !errors.Is(err, store.ErrWithdrawn) {
 			t.Fatalf("a withdrawn release promoted: %v", err)
+		}
+	})
+}
+
+// Spec 0053 phase 2: until a source's take-back (phase 5b), withdrawing is a server administrator's
+// act for any live publisher of the tenant, named publisher:<name>; a tenant's administrator, a
+// publisher and a principal are refused; the tenant's own source, an upstream, a publisher-id: form
+// and an unknown publisher are no publisher to withdraw from.
+func TestWithdrawAccess(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		p, land := publisherPlacing(t, en)
+		must(t, func() error { return land("geo", "1.0", "linux_amd64") })
+		en.rel.Authz = metaRoles{}
+		for name, a := range map[string]authz.Actor{"a tenant administrator": tenantAdmin, "its publisher": p.pub,
+			"a principal": {Kind: authz.ActorPrincipal, ID: "acme/dev", Tenant: "acme"}} {
+			if _, err := p.rel.Withdraw(ctx, a, "acme", "", "publisher:enterest-ci", "geo", "1.0", "CVE"); !errors.Is(err, authz.ErrDenied) {
+				t.Errorf("%s withdraws: %v", name, err)
+			}
+		}
+		for _, src := range []string{"tenant", "upstream:core", "publisher-id:" + p.ci.ID} {
+			if _, err := p.rel.Withdraw(ctx, admin, "acme", "", src, "geo", "1.0", "CVE"); !errors.Is(err, store.ErrInvalid) {
+				t.Errorf("from %s: %v", src, err)
+			}
+		}
+		if _, err := p.rel.Withdraw(ctx, admin, "acme", "", "publisher:nope", "geo", "1.0", "CVE"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("an unknown publisher: %v", err)
+		}
+		// the tenant's own publisher and another: both a server administrator's to withdraw from
+		for _, src := range []string{"publisher:ci", "publisher:enterest-ci"} {
+			if w, err := p.rel.Withdraw(ctx, admin, "acme", "", src, "geo", "1.0", "CVE-2026-0001"); err != nil || w.Tenant != "acme" {
+				t.Errorf("from %s: %+v %v", src, w, err)
+			}
 		}
 	})
 }

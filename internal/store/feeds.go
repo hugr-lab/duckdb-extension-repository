@@ -517,25 +517,12 @@ func (t *Tx) FinishFeedRun(ctx context.Context, id, result, status, lastError st
 	return err
 }
 
-// fromDistributor is the condition of a build x of a distributor's publisher, live or removed (spec
-// 0033 phase B: a removed one's record is kept).
-func (s *Store) fromDistributor(x string) string {
-	id := "substr(" + x + ".source, 11)"
-	if s.d.Name == "sqlserver" {
-		id = "SUBSTRING(" + x + ".source, 11, 64)"
-	}
-	return `(` + x + `.source LIKE 'publisher:%' AND (
-	EXISTS (SELECT 1 FROM publishers p WHERE p.id = ` + id + ` AND p.tenant_id = ` + x + `.tenant_id AND p.distributor IS NOT NULL)
-	OR EXISTS (SELECT 1 FROM removed_distributor_publishers rd WHERE rd.tenant_id = ` + x + `.tenant_id AND rd.publisher_id = ` + id + `)))`
-}
-
 // OfferedBodies lists the bodies a feed offers its source, in order. By default (spec 0045) those
-// of the tenant's catalogue builds that came from outside: of an upstream, or of a distributor's
-// publisher (live or removed), not withdrawn, released or not (a build the catalogue keeps: landed,
-// or released); and never a body that a build of the tenant's own has (the tenant's, or a publisher's
-// that is not a distributor's, a removed one included). A revoked entry that remains is one a
-// channel still serves: it is offered. With the channels offer: the bodies released in its channels.
-// A bundle's plan takes its feeds' bodies from here too (spec 0014).
+// of the tenant's catalogue builds that came from outside, of an upstream, not withdrawn, released
+// or not (a build the catalogue keeps: landed, or released); and never a body that a build of the
+// tenant's own has (the tenant's, or a publisher's, a removed one included). A revoked entry that
+// remains is one a channel still serves: it is offered. With the channels offer: the bodies
+// released in its channels. A bundle's plan takes its feeds' bodies from here too (spec 0014).
 func (s *Store) OfferedBodies(ctx context.Context, f Feed) ([]string, error) {
 	var q string
 	args := []any{f.TenantID}
@@ -546,9 +533,9 @@ WHERE r.tenant_id = ? AND c.feed_id = ? AND r.state IN (?, ?) AND b.withdrawn_at
 	} else {
 		q = `SELECT DISTINCT b.body_hash FROM builds b WHERE b.tenant_id = ? AND b.withdrawn_at IS NULL
 AND (b.landed = ? OR EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id))
-AND (b.source LIKE 'upstream:%' OR ` + s.fromDistributor("b") + `)
+AND b.source LIKE 'upstream:%'
 AND NOT EXISTS (SELECT 1 FROM builds o WHERE o.tenant_id = b.tenant_id AND o.body_hash = b.body_hash
-	AND (o.source = ? OR o.source LIKE 'publisher:%' AND NOT ` + s.fromDistributor("o") + `))
+	AND (o.source = ? OR o.source LIKE 'publisher:%'))
 ORDER BY b.body_hash`
 		args = append(args, true, SourceTenant)
 	}

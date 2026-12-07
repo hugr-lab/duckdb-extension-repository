@@ -65,8 +65,7 @@ list, to administrators.
 | A relay's statement without content, with a `note` | waits when the note is a waiting reason (the relay is older than the issuer; asked for again at every run), else refused `no content` for good, as a bundle's is |
 
 `.well-known`, the attestation keys file, the feed's and the licence relay's answers, extension
-files, a bundle's tar, a licence's payload members and forwarded usage were tolerant before and
-need nothing.
+files, a bundle's tar and a licence's payload members were tolerant before and need nothing.
 
 ### Waiting, and taking again
 

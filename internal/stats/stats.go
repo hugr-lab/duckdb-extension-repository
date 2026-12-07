@@ -9,7 +9,6 @@ import (
 	"container/list"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -220,8 +219,7 @@ func (s *Installs) First(principal, releaseID, client, day string) bool {
 // Daily counts finished days' distinct installers from the install events (on one replica at a
 // time: a lease) and deletes statistics past their retention. A day is counted an hour after it
 // ends (the replicas' writers have flushed its events), and only while all its events are still in
-// the buffer (EventRetention); a day never counted stays without installers. It then stores the
-// distributors' snapshots of the weeks complete since (spec 0036 phase 2).
+// the buffer (EventRetention); a day never counted stays without installers.
 type Daily struct {
 	Store          *store.Store
 	Holder         string
@@ -232,11 +230,6 @@ type Daily struct {
 	// Days is how many finished days a pass looks back for one not counted yet (default 7: a pass
 	// late after an outage still counts, while the buffer has the days).
 	Days int
-	// PublicTenants and MinTenants are statistics.public_tenants and
-	// statistics.distributor_min_tenants (below 2: 3), which a week's distributor snapshots apply
-	// when the week is complete (spec 0036 phase 2).
-	PublicTenants []string
-	MinTenants    int
 }
 
 // grace is how long after a day's end its installers are counted.
@@ -300,19 +293,6 @@ func (d *Daily) Once(ctx context.Context) {
 		}
 		if held, err := d.Store.AcquireLease(ctx, lease, d.Holder, 30*time.Minute); err != nil || !held { // a long pass keeps its lease
 			return
-		}
-	}
-	// spec 0036 phase 2: the complete weeks' distributor snapshots, before the counts they read are
-	// pruned
-	keep := func() bool {
-		held, err := d.Store.AcquireLease(ctx, lease, d.Holder, 30*time.Minute)
-		return err == nil && held
-	}
-	if ctx.Err() == nil {
-		if err := d.distributorWeeks(ctx, now, keep); errors.Is(err, errLeaseLost) {
-			return
-		} else if err != nil { // logged; the retention's prune still runs
-			d.Log.Error("stats: computing distributors' weeks", "error", err)
 		}
 	}
 	if d.Retention > 0 && ctx.Err() == nil {

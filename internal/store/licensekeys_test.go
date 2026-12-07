@@ -19,15 +19,9 @@ func TestLicenseKeys(t *testing.T) {
 		tn, prod := fixture(t, s)
 		mirror := store.Channel{TenantID: tn.ID, Name: "mirror", Kind: store.ChannelPassthrough}
 		inTx(t, s, func(tx *store.Tx) error { return tx.CreateChannel(ctx, &mirror) })
-		// the sources: a marked publisher and an upstream
+		// the sources: a publisher and an upstream
 		p1 := store.Publisher{TenantID: tn.ID, Name: "p1", CreatedBy: "os:1:t"}
-		inTx(t, s, func(tx *store.Tx) error {
-			if err := tx.InsertPublisher(ctx, &p1); err != nil {
-				return err
-			}
-			_, err := tx.SetPublisherLicenseKeys(ctx, tn.ID, "p1", true)
-			return err
-		})
+		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p1) })
 		u1 := store.NewID()
 		if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, tenant_id, name, kind, channel_id, mode, visibility, state, version, "+
 			"request_dry_run, created_at, created_by) VALUES (?, ?, 'u1', 'repository', ?, 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",

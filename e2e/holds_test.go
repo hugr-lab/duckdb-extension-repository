@@ -26,7 +26,7 @@ func TestHeldPublisher(t *testing.T) {
 	k := startKista(t, b)
 	ctx := context.Background()
 	adm := &tenants.AuthAdmin{Store: k.st, Authz: authz.ServerAdmin{}}
-	key := k.publisherKey(t, "held-ci", false)
+	key := k.publisherKey(t, "held-ci")
 	// publish on its names tenant-wide: what the catalogue's route takes
 	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:held-ci", []string{"publish"}, tenants.GrantOn{}); err != nil {
 		t.Fatal(err)

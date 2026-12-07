@@ -37,7 +37,7 @@ func iconBody(summary string, data []byte) string {
 func TestEntryMetaRoutes(t *testing.T) {
 	m := newMgmt(t)
 	m.apiH.SetMetaRate(1e6, 1e6) // the actor's rate is tested at the end
-	da, ta, sa := m.toks["server dist admin"], m.toks["tenant admin"], m.toks["server admin"]
+	ta, sa := m.toks["tenant admin"], m.toks["server admin"]
 	const T = "/api/v1/tenants/acme"
 	call := func(want int, method, path, tok, body string) resp {
 		t.Helper()
@@ -48,10 +48,11 @@ func TestEntryMetaRoutes(t *testing.T) {
 		return r
 	}
 	ownID := call(201, "POST", T+"/publishers", ta, `{"name":"own-ci"}`).json(t)["id"].(string)
-	dist := call(201, "POST", T+"/publishers", da, `{"name":"enterest-ci","distributor":"enterest"}`).json(t)["id"].(string)
-	key := m.addKey(t, da, "acme", "enterest-ci")
+	dist := call(201, "POST", T+"/publishers", sa, `{"name":"enterest-ci"}`).json(t)["id"].(string)
+	key := m.addKey(t, sa, "acme", "enterest-ci")
 	ownKey := m.addKey(t, sa, "acme", "own-ci")
 	call(201, "POST", T+"/grants", sa, `{"principal":"publisher:own-ci","verbs":["publish"]}`)
+	call(201, "POST", T+"/grants", sa, `{"principal":"publisher:enterest-ci","verbs":["publish"]}`)
 	q := "?version=1.0&platform=linux_amd64"
 	for _, x := range []struct{ path, handle, name string }{
 		{T + "/catalogue/extensions/geo_tools/builds" + q, key, "geo_tools"},
@@ -145,14 +146,12 @@ func TestEntryMetaRoutes(t *testing.T) {
 		t.Fatalf("a changed icon: %s", r.body)
 	}
 
-	// a distributor's entry: the tenant's administrators read it and never write it; its
-	// distribution admin and its publisher write it, by either name
-	call(404, "PUT", geo+"/meta", ta, `{"summary":"Restyled"}`)
-	call(200, "GET", geo+"/meta", ta, "")
-	if r := call(200, "PUT", geo+"/meta", da, iconBody("Geometry", ic)).json(t); r["distributor"] != "enterest" || r["set_by"] == nil {
-		t.Fatalf("a distribution admin's write: %v", r)
+	// another publisher's entry (spec 0053: no publisher is a distributor's): the tenant's
+	// administrators and a server administrator write it, as its publisher does
+	call(200, "PUT", geo+"/meta", ta, `{"summary":"Restyled"}`)
+	if r := call(200, "PUT", geo+"/meta", sa, iconBody("Geometry", ic)).json(t); r["distributor"] != nil || r["set_by"] == nil {
+		t.Fatalf("a server administrator's write: %v", r)
 	}
-	call(404, "PUT", own+"/meta", da, `{"summary":"x"}`)
 	// a token's write moved the mark to the server's clock: a request signed before it is stale, one
 	// signed after it is not
 	m.signers[key].at = time.Now().Add(-time.Second)
@@ -160,7 +159,8 @@ func TestEntryMetaRoutes(t *testing.T) {
 		t.Fatalf("a request signed before the token's write: %d %s", r.status, r.body)
 	}
 	m.signers[key].at = time.Now().Add(2 * time.Second)
-	call(200, "PUT", T+"/catalogue/publisher-id:"+dist+"/extensions/geo_tools/meta", key, `{"summary":"Geometry tools"}`)
+	call(404, "PUT", T+"/catalogue/publisher-id:"+dist+"/extensions/geo_tools/meta", key, `{"summary":"x"}`) // spec 0053: no id form
+	call(200, "PUT", geo+"/meta", key, `{"summary":"Geometry tools"}`)
 	call(404, "PUT", own+"/meta", key, `{"summary":"x"}`)
 	call(404, "PUT", geo+"/meta", ownKey, `{"summary":"x"}`)
 	// the signer's own entry named by another source's label: refused, even where that label's
@@ -185,7 +185,6 @@ func TestEntryMetaRoutes(t *testing.T) {
 	call(404, "GET", T+"/catalogue/upstream:nope/extensions/own_ext/meta", ta, "")
 	call(404, "GET", own+"/meta", m.toks["no grants"], "")
 	call(404, "GET", own+"/meta", m.toks["server user"], "")
-	call(404, "GET", own+"/meta", m.toks["server licence mgr"], "")
 	call(401, "GET", own+"/meta", "", "")
 	call(401, "GET", "/api/v1/tenants/other/catalogue/publisher:own-ci/extensions/own_ext/meta", ta, "") // not a token of that tenant
 
@@ -232,18 +231,16 @@ func TestEntryMetaRoutes(t *testing.T) {
 	}
 	m.signers[key].at = time.Now().Add(10 * time.Second) // past every signed write above
 
-	// a full catalogue: the distributor's publisher and its distribution admin are bounded
+	// a full catalogue: a publisher is bounded
 	m.apiRel.MaxBytes = 1
-	for _, tok := range []string{key, da} {
-		if r := m.call(t, "PUT", geo+"/meta", tok, iconBody("Geometry tools", pngIcon(t, 96))); r.status != 429 ||
-			!strings.Contains(string(r.body), "problem:catalogue-full") || r.header.Get("Retry-After") != "" {
-			t.Fatalf("beyond the cap: %d %s", r.status, r.body)
-		}
+	if r := m.call(t, "PUT", geo+"/meta", key, iconBody("Geometry tools", pngIcon(t, 96))); r.status != 429 ||
+		!strings.Contains(string(r.body), "problem:catalogue-full") || r.header.Get("Retry-After") != "" {
+		t.Fatalf("beyond the cap: %d %s", r.status, r.body)
 	}
 	call(200, "PUT", own+"/meta", ta, iconBody("Own", pngIcon(t, 96))) // an administrator is not bounded
 	m.apiRel.MaxBytes = 0
 
-	// the catalogue's reads answer the metadata and a distributor's entry's distributor
+	// the catalogue's reads answer the metadata, and name no distributor
 	cat := call(200, "GET", T+"/catalogue", ta, "")
 	var geoEntry, ownEntry map[string]any
 	for _, e := range cat.json(t)["entries"].([]any) {
@@ -254,32 +251,30 @@ func TestEntryMetaRoutes(t *testing.T) {
 			ownEntry = x
 		}
 	}
-	if geoEntry["distributor"] != "enterest" || geoEntry["summary"] != "Geometry tools" || geoEntry["icon"] == nil {
-		t.Fatalf("the distributor's entry: %v", geoEntry)
+	if geoEntry["distributor"] != nil || geoEntry["summary"] != "Geometry tools" || geoEntry["icon"] == nil {
+		t.Fatalf("the publisher's entry: %v", geoEntry)
 	}
 	if ownEntry["distributor"] != nil || ownEntry["summary"] != "Own" {
 		t.Fatalf("the tenant's entry: %v", ownEntry)
 	}
-	if e := call(200, "GET", geo, ta, "").json(t); e["distributor"] != "enterest" || e["summary"] != "Geometry tools" || e["icon"] == nil {
+	if e := call(200, "GET", geo, ta, "").json(t); e["distributor"] != nil || e["summary"] != "Geometry tools" || e["icon"] == nil {
 		t.Fatalf("the entry's read: %v", e)
 	}
-	if e := call(200, "GET", geo, key, "").json(t); e["summary"] != "Geometry tools" {
-		t.Fatalf("the entry's signed read: %v", e)
-	}
+	call(401, "GET", geo, key, "") // spec 0053: no signed catalogue read
 
-	// the events: the kind is listed; a signed write names its key; the distribution admin's
+	// the events: the kind is listed; a signed write names its key
 	if r := call(200, "GET", "/api/v1/event-kinds", "", ""); !strings.Contains(string(r.body), "catalogue.meta") {
 		t.Fatal("event-kinds without catalogue.meta")
 	}
 	evs := call(200, "GET", T+"/events?kind=catalogue.meta", ta, "")
-	if !strings.Contains(string(evs.body), `"key":"`+m.signers[key].fp+`"`) || !strings.Contains(string(evs.body), "distribution-admin") {
+	if !strings.Contains(string(evs.body), `"key":"`+m.signers[key].fp+`"`) {
 		t.Fatalf("the events: %s", evs.body)
 	}
 
 	// the actor's rate: a burst of one, then 429 with Retry-After; a write refused before its body is
 	// read takes none
 	m.apiH.SetMetaRate(0.001, 1)
-	call(404, "PUT", geo+"/meta", ta, `{"summary":"x"}`)
+	call(404, "PUT", T+"/catalogue/publisher:own-ci/extensions/nope/meta", ta, `{"summary":"x"}`)
 	call(200, "PUT", own+"/meta", ta, `{"summary":"Own"}`)
 	if r := m.call(t, "PUT", own+"/meta", ta, `{"summary":"Own"}`); r.status != 429 || r.header.Get("Retry-After") == "" ||
 		!strings.Contains(string(r.body), "problem:rate-limited") {

@@ -4,7 +4,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -191,22 +189,12 @@ const (
 	// typeRetired: an insert into the slot of a release its channel's retention retired (spec 0042):
 	// an administrator restores it instead
 	typeRetired = "retired"
-	// typeDistributorsEntry: a write on a distributor's publisher's licence entry by a tenant
-	// administrator (spec 0037), the one 404 with a type and a detail of its own: the caller reads
-	// the licence and sees whose entry it is, so they reveal nothing
-	typeDistributorsEntry = "distributors-entry"
 	// typeStale: a signed metadata write older than the entry's last one, or of its second with another
 	// body (spec 0036): the client reads again
 	typeStale = "stale"
-	// typePublisherTaken: a distribution admin's new publisher whose name a tenant's own publisher
-	// holds (spec 0037): the name is taken, and nothing else is said about that publisher
-	typePublisherTaken = "publisher-taken"
 	// typeEgressHost: an upstream, issuer or feed on a host the server's egress.hosts leaves out (spec
 	// 0044): its operator adds it; the problem names the host
 	typeEgressHost = "egress-host"
-	// typeNotComputed: a distributor-stats query with no week computed in its range yet, before the
-	// first week is or from after the newest (spec 0036): the same query answers once its weeks are
-	typeNotComputed = "not-computed"
 )
 
 var titles = map[string]string{typeUnauthorized: "Unauthorized", typeNotFound: "Not Found", typeMethod: "Method Not Allowed",
@@ -214,8 +202,7 @@ var titles = map[string]string{typeUnauthorized: "Unauthorized", typeNotFound: "
 	typeRequired: "Precondition Required", typeTooLarge: "Content Too Large", typeMediaType: "Unsupported Media Type",
 	typeRateLimited: "Rate Limited", typeUploadSlots: "Upload Slots Taken", typeIngestBusy: "Ingest Busy", typeChunksBusy: "Chunks Busy",
 	typeCatalogueFull: "Catalogue Full", typeIssuerBusy: "Issuer Busy", typeUnavailable: "Service Unavailable", typeSource: "Another Source Holds the Name",
-	typeHeld: "Held", typeWithdrawn: "Withdrawn", typeRetired: "Retired", typeDistributorsEntry: "A Distributor's Entry", typeStale: "Stale",
-	typePublisherTaken: "Publisher Name Taken", typeNotComputed: "Not Computed Yet", typeTenantLimit: "Tenant Limit Reached",
+	typeHeld: "Held", typeWithdrawn: "Withdrawn", typeRetired: "Retired", typeStale: "Stale", typeTenantLimit: "Tenant Limit Reached",
 	typeEgressHost: "Host Not Allowed"}
 
 // problem writes application/problem+json. 401 and 404 have constant bytes.
@@ -281,7 +268,6 @@ func reply(w http.ResponseWriter, r *http.Request, status int, v any, etag, cach
 	case "-":
 		etag = ""
 	}
-	b = withWarnings(r, b)
 	hd := w.Header()
 	hd.Set("Content-Type", "application/json")
 	hd.Set("X-Content-Type-Options", "nosniff")
@@ -303,64 +289,6 @@ func reply(w http.ResponseWriter, r *http.Request, status int, v any, etag, cach
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(b)
 	}
-}
-
-// warningJSON is a licence warning in an act's answer (spec 0035 phase 2).
-type warningJSON struct {
-	Name    string `json:"name"`
-	Source  string `json:"source"`
-	Channel string `json:"channel"`
-	Message string `json:"message"`
-}
-
-type answerWarnings struct{}
-
-// seesWarnings reports whether a write's answer carries its licence warnings: the caller
-// administers the path (a server administrator; a tenant, channel or extension administrator),
-// and is no publisher, licence manager or distribution admin.
-func (h *Handler) seesWarnings(r *http.Request, c caller, p params) bool {
-	switch {
-	case c.admin:
-		return true
-	case c.pub != nil, c.licenseManager, c.distribution, c.principals == nil:
-		return false
-	}
-	return h.isAdmin(r, c, p)
-}
-
-// withWarnings adds the request's licence warnings to an answer object as its "warnings" member
-// (spec 0035 phase 2: one generic array, omitted when empty), after its ETag was taken, for a caller
-// who sees them. An answer that has a top-level "warnings" member of its own keeps it as it is.
-func withWarnings(r *http.Request, b []byte) []byte {
-	ws := store.LicenseWarnings(r.Context())
-	if len(ws) == 0 || len(b) < 2 || b[0] != '{' {
-		return b
-	}
-	if sees, _ := r.Context().Value(answerWarnings{}).(func() bool); sees == nil || !sees() {
-		return b
-	}
-	if bytes.Contains(b, []byte(`"warnings"`)) {
-		var top map[string]json.RawMessage
-		if err := json.Unmarshal(b, &top); err != nil {
-			return b
-		}
-		if _, ok := top["warnings"]; ok {
-			return b
-		}
-	}
-	out := make([]warningJSON, len(ws))
-	for i, x := range ws {
-		out[i] = warningJSON{Name: x.Name, Source: x.Source, Channel: x.Channel, Message: x.Message}
-	}
-	j, err := json.Marshal(out)
-	if err != nil {
-		return b
-	}
-	sep := ","
-	if len(b) == 2 { // {}
-		sep = ""
-	}
-	return slices.Concat(b[:len(b)-1], []byte(sep+`"warnings":`), j, []byte("}"))
 }
 
 // --- rate limiting ---
@@ -444,20 +372,18 @@ func (l *limiter) retryAfter() string {
 
 // --- callers ---
 
-// caller is who asks: anonymous, a server token (an administrator's, a licence manager's, or
-// neither), or a tenant token's principals.
+// caller is who asks: anonymous, a server token (an administrator's or not), or a tenant token's
+// principals.
 type caller struct {
-	tenant         store.Tenant // on tenant routes
-	ta             store.TenantAuth
-	principals     auth.Principals     // a tenant token's
-	id             auth.Identity       // a verified token's identity
-	verified       bool                // a valid token (server or tenant)
-	server         bool                // a valid server token
-	admin          bool                // a server administrator's
-	licenseManager bool                // a licence manager's (spec 0029); with admin, it acts as an administrator
-	distribution   bool                // a distribution admin's (spec 0030); with admin, it acts as an administrator
-	pub            *auth.Publication   // a publisher's credential (spec 0008)
-	signed         *auth.SignedRequest // a publisher's signed request (spec 0023)
+	tenant     store.Tenant // on tenant routes
+	ta         store.TenantAuth
+	principals auth.Principals     // a tenant token's
+	id         auth.Identity       // a verified token's identity
+	verified   bool                // a valid token (server or tenant)
+	server     bool                // a valid server token
+	admin      bool                // a server administrator's
+	pub        *auth.Publication   // a publisher's credential (spec 0008)
+	signed     *auth.SignedRequest // a publisher's signed request (spec 0023)
 }
 
 func (c caller) anonymous() bool { return !c.verified }
@@ -466,20 +392,11 @@ func (c caller) anonymous() bool { return !c.verified }
 func (c caller) held() auth.Held { return auth.HeldBy(c.principals, c.ta) }
 
 // actor is the caller as the services see it; false for a caller with no rights to act on anything
-// (anonymous, a server token that is neither an administrator's nor a licence manager's).
+// (anonymous, a server token that is not an administrator's).
 func (c caller) actor() (authz.Actor, bool) {
 	switch {
 	case c.admin:
 		return authz.Actor{Kind: authz.ActorServer, ID: c.id.Issuer.Name + "|" + c.id.Who()}, true
-	case c.licenseManager:
-		// spec 0029: the services allow it license on a tenant, and nothing else. A server token is
-		// never both a licence manager's and a distribution admin's (auth.Server.Verify refuses one
-		// whose principals hold both, 401); were it so, it would act as the licence manager, and the
-		// distribution admins' routes would answer it 404 (spec 0037)
-		return authz.Actor{Kind: authz.ActorLicenseManager, ID: c.id.Issuer.Name + "|" + c.id.Who()}, true
-	case c.distribution:
-		// spec 0030: the services allow it a distributor's calls, and nothing else
-		return authz.Actor{Kind: authz.ActorDistributionAdmin, ID: c.id.Issuer.Name + "|" + c.id.Who()}, true
 	case c.pub != nil:
 		names := make([]string, 0, len(c.pub.Publishers))
 		for _, m := range c.pub.Publishers {
@@ -519,13 +436,12 @@ func (h *Handler) identifyServer(ctx context.Context, tok string) (caller, bool,
 	if tok == "" || !h.o.Server.IsServerToken(tok) {
 		return caller{}, false, nil
 	}
-	id, roles, err := h.o.Server.Verify(ctx, tok)
+	id, admin, err := h.o.Server.Verify(ctx, tok)
 	if err != nil {
 		h.failures.Record(store.Tenant{Name: "(server)"}, "api", err)
 		return caller{}, true, errToken
 	}
-	return caller{id: id, verified: true, server: true, admin: roles.Admin, licenseManager: roles.LicenseManager,
-		distribution: roles.DistributionAdmin}, true, nil
+	return caller{id: id, verified: true, server: true, admin: admin}, true, nil
 }
 
 // identifyTenant verifies a tenant token against the tenant (spec 0006).
@@ -554,21 +470,16 @@ func (h *Handler) identifyTenant(ctx context.Context, t store.Tenant, tok string
 type access int
 
 const (
-	public            access = iota // anyone; a tenant route identifies a token for the view, others ignore one
-	serverToken                     // a valid server token
-	serverAdmin                     // a server administrator
-	pathAdmin                       // admin on the path's resource (tenant, channel {c}, extension {ext}, extension group {g} to read it), or a server administrator
-	pathVerbs                       // any of the rule's verbs on the path's resource (spec 0008: publish, promote), or a server administrator
-	tenantPrincipal                 // a token's principal of the path's tenant (its handler decides what it reads), or a server administrator
-	licenseAdmin                    // pathAdmin, or a licence manager (spec 0029): the tenant's licences only
-	distributionAdmin               // pathAdmin, or a distribution admin (spec 0030): its service narrows each call
+	public          access = iota // anyone; a tenant route identifies a token for the view, others ignore one
+	serverToken                   // a valid server token
+	serverAdmin                   // a server administrator
+	pathAdmin                     // admin on the path's resource (tenant, channel {c}, extension {ext}, extension group {g} to read it), or a server administrator
+	pathVerbs                     // any of the rule's verbs on the path's resource (spec 0008: publish, promote), or a server administrator
+	tenantPrincipal               // a token's principal of the path's tenant (its handler decides what it reads), or a server administrator
 	// tenantCaller: any verified caller of the path's tenant (spec 0036: an entry's metadata), a
 	// signed request from any of its publishers included on a route that admits publishers; its
 	// service decides, every refusal the same 404
 	tenantCaller
-	// auditOrDistributor: pathVerbs, or a distribution admin as distributionAdmin admits one (spec
-	// 0040: the publishers' reads, its service narrowing it to the distributors' publishers)
-	auditOrDistributor
 )
 
 type handler func(h *Handler, w http.ResponseWriter, r *http.Request, c caller, p params)
@@ -588,18 +499,9 @@ type rule struct {
 	// publishers marks the routes a publisher's credential may call (spec 0008); on other public
 	// routes it is anonymous, on the rest not a token
 	publishers bool
-	// distributors admits a distributor's publisher on a pathVerbs route without the verbs (spec 0033
-	// phase B: the catalogue-only publication, whose service checks the name), and on a
-	// distributionAdmin route with publishers (spec 0037: its own catalogue entries, which its service
-	// narrows it to)
-	distributors bool
 	// closed: server administrators reach a tenant whose deletion started (spec 0019: its record,
 	// its deletion and its events); to everyone else it is unknown
 	closed bool
-	// suspended: a distribution admin reaches a suspended tenant (spec 0037: its state, so a
-	// distributor tells "suspended, wait" from "gone"; its distributors' catalogue entries and their
-	// withdrawal); to everyone else but server administrators it is unknown
-	suspended bool
 	// channelAdmins admits a tenant principal without the verbs on a pathVerbs route (spec 0041: the
 	// events, which a channel's administrators read for their channel; the handler checks the subject)
 	channelAdmins bool
@@ -651,11 +553,8 @@ var decisionReaders = []authz.Verb{authz.VerbAdmin, authz.VerbAudit}
 func init() {
 	idx := func(f handler) map[string]rule { return map[string]rule{http.MethodGet: {access: public, handle: f}} }
 	m := func(a access, f handler) rule { return rule{access: a, manage: true, handle: f} }
-	// spec 0040: a structure read by the tenant's auditors (a publishers' read, by a distribution admin too)
+	// spec 0040: a structure read by the tenant's auditors
 	audited := func(f handler) rule { return rule{access: pathVerbs, verbs: auditors, manage: true, handle: f} }
-	auditedPub := func(f handler) rule {
-		return rule{access: auditOrDistributor, verbs: auditors, manage: true, handle: f}
-	}
 	mb := func(a access, f handler) rule { return rule{access: a, manage: true, body: true, handle: f} }
 	routes = []route{
 		{"info", idx((*Handler).info)},
@@ -669,17 +568,12 @@ func init() {
 		{"duckdb-versions/{v}/c-apis", map[string]rule{http.MethodPost: mb(serverAdmin, (*Handler).addCAPI)}},
 		{"tenants", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listTenants),
 			http.MethodPost: mb(serverAdmin, (*Handler).createTenant)}},
-		// spec 0037: a distribution admin reads a tenant's state and expected holder
-		{"tenants/{t}", map[string]rule{http.MethodGet: {access: distributionAdmin, manage: true, closed: true, suspended: true,
-			handle: (*Handler).getTenant},
+		{"tenants/{t}", map[string]rule{http.MethodGet: {access: pathAdmin, manage: true, closed: true, handle: (*Handler).getTenant},
 			http.MethodDelete: {access: serverAdmin, manage: true, closed: true, handle: (*Handler).deleteTenant}}},
 		{"tenants/{t}/suspend", map[string]rule{http.MethodPost: m(serverAdmin, (*Handler).suspend)}},
 		// spec 0038: a tenant's limits, which a server administrator sets
 		{"tenants/{t}/limits", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).tenantLimits),
 			http.MethodPut: mb(serverAdmin, (*Handler).setTenantLimits)}},
-		// spec 0028: the holder the tenant's licences must name
-		{"tenants/{t}/holder", map[string]rule{http.MethodPut: mb(serverAdmin, (*Handler).setTenantHolder),
-			http.MethodDelete: m(serverAdmin, (*Handler).clearTenantHolder)}},
 		// bundles uploaded over the API (spec 0014 phase 2), and every import's record
 		{"tenants/{t}/bundle-uploads", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listUploads),
 			http.MethodPost: mb(serverAdmin, (*Handler).createUpload)}},
@@ -768,19 +662,14 @@ func init() {
 			http.MethodPost: mb(pathAdmin, (*Handler).addChannelVersion)}},
 		{"tenants/{t}/channels/{c}/duckdb-versions/{v}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).removeChannelVersion)}},
 		// spec 0033: the tenant's catalogue, read by its administrators
-		// (spec 0033 phase B: and distribution admins, their distributors' publishers' entries only)
-		// (spec 0037: and a distributor's publisher, signing the request, its own entries)
-		{"tenants/{t}/catalogue", map[string]rule{http.MethodGet: {access: distributionAdmin, manage: true, publishers: true, distributors: true,
-			suspended: true, handle: (*Handler).catalogue}}},
+		{"tenants/{t}/catalogue", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogue)}},
 		// publishing into the catalogue only: publish on the name tenant-wide (a publisher's signed
-		// request), or a distributor's publisher without grants (spec 0033 phase B: its service checks
-		// the name); before the entry's route, which an extension named "extensions" would match
+		// request); before the entry's route, which an extension named "extensions" would match
 		{"tenants/{t}/catalogue/extensions/{ext}/builds", map[string]rule{
 			http.MethodPost: {access: pathVerbs, verbs: []authz.Verb{authz.VerbPublish}, manage: true, raw: true, publishers: true,
-				distributors: true, handle: (*Handler).publishToCatalogue}}},
-		{"tenants/{t}/catalogue/{source}/extensions/{ext}", map[string]rule{http.MethodGet: {access: distributionAdmin, manage: true,
-			publishers: true, distributors: true, suspended: true, handle: (*Handler).catalogueEntry}}},
-		{"tenants/{t}/catalogue/builds/{id}", map[string]rule{http.MethodDelete: m(distributionAdmin, (*Handler).purgeEntry)}},
+				handle: (*Handler).publishToCatalogue}}},
+		{"tenants/{t}/catalogue/{source}/extensions/{ext}", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogueEntry)}},
+		{"tenants/{t}/catalogue/builds/{id}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).purgeEntry)}},
 		// spec 0036: an entry's metadata and its icon, an access rule of their own: any verified caller
 		// of the tenant, any of its publishers' signed requests included; the service decides by the
 		// entry's source
@@ -789,12 +678,10 @@ func init() {
 			http.MethodPut: {access: tenantCaller, manage: true, body: true, publishers: true, handle: (*Handler).setEntryMeta}}},
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}/icon", map[string]rule{
 			http.MethodGet: {access: tenantCaller, manage: true, publishers: true, handle: (*Handler).entryIcon}}},
-		// spec 0033 phase B: withdrawing a version of a distributor's publisher (distribution admins and
-		// server administrators; the service refuses a tenant's administrators). Reading the catalogue
-		// and withdrawing reach a suspended tenant too (spec 0037), so a withdrawal never waits for
-		// its resumption.
+		// spec 0033 phase B: withdrawing a version of a publisher (server administrators; spec 0053: a
+		// source's take-back is server-wide)
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw", map[string]rule{
-			http.MethodPost: {access: distributionAdmin, manage: true, body: true, suspended: true, handle: (*Handler).withdraw}}},
+			http.MethodPost: mb(serverAdmin, (*Handler).withdraw)}},
 		// spec 0031: a name's source in a channel ({name}, not {ext}: a channel's administrators)
 		{"tenants/{t}/channels/{c}/sources", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).channelSources)}},
 		// spec 0033: a channel following a whole source (its administrators')
@@ -863,33 +750,19 @@ func init() {
 		{"tenants/{t}/stats/downloads", map[string]rule{http.MethodGet: m(tenantPrincipal, (*Handler).statsDownloads)}},
 		{"tenants/{t}/stats/releases", map[string]rule{http.MethodGet: m(tenantPrincipal, (*Handler).statsReleases)}},
 		{"tenants/{t}/stats/usage", map[string]rule{http.MethodGet: m(tenantPrincipal, (*Handler).statsUsage)}},
-		// spec 0036 phase 2: a distributor's downloads summed over the tenants (distribution admins
-		// and server administrators)
-		{"distributor-stats/downloads", map[string]rule{http.MethodGet: m(distributionAdmin, (*Handler).distributorStats)}},
 		{"events/{id}", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).serverEvent)}},
 		{"event-kinds", idx((*Handler).eventKinds)},
-		{"tenants/{t}/publishers", map[string]rule{http.MethodGet: auditedPub((*Handler).listPublishers),
-			http.MethodPost: mb(distributionAdmin, (*Handler).addPublisher)}},
-		{"tenants/{t}/publishers/{name}", map[string]rule{http.MethodGet: auditedPub((*Handler).getPublisher),
+		{"tenants/{t}/publishers", map[string]rule{http.MethodGet: audited((*Handler).listPublishers),
+			http.MethodPost: mb(pathAdmin, (*Handler).addPublisher)}},
+		{"tenants/{t}/publishers/{name}", map[string]rule{http.MethodGet: audited((*Handler).getPublisher),
 			http.MethodDelete: m(pathAdmin, (*Handler).removePublisher)}},
-		// spec 0021: marking a publisher a source of licence keys (server administrators; spec 0030:
-		// distribution admins, spec 0037: a distributor's publisher's only)
-		{"tenants/{t}/publishers/{name}/license-keys", map[string]rule{http.MethodPost: m(distributionAdmin, publisherLicenseKeys(true)),
-			http.MethodDelete: m(distributionAdmin, publisherLicenseKeys(false))}},
-		// spec 0033 phase A2: a publisher's hold (the tenant's administrators'; a distributor's
-		// publisher's is a distribution admin's, phase B)
-		{"tenants/{t}/publishers/{name}/hold", map[string]rule{http.MethodPut: mb(distributionAdmin, (*Handler).setPublisherHold)}},
-		// spec 0037: the tenant's minimum hold for distributors' publishers (its administrators')
-		{"tenants/{t}/distributor-hold", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).distributorHold),
-			http.MethodPut: mb(pathAdmin, (*Handler).setDistributorHold)}},
-		// spec 0033 phase B: renaming a distributor's publisher's distributor (distribution admins and
-		// server administrators; spec 0037: an existing publisher is never marked one)
-		{"tenants/{t}/publishers/{name}/distributor", map[string]rule{http.MethodPut: mb(distributionAdmin, (*Handler).setPublisherDistributor)}},
+		// spec 0033 phase A2: a publisher's hold (the tenant's administrators')
+		{"tenants/{t}/publishers/{name}/hold", map[string]rule{http.MethodPut: mb(pathAdmin, (*Handler).setPublisherHold)}},
 		// spec 0023: a publisher's public SSH keys
-		{"tenants/{t}/publishers/{name}/keys", map[string]rule{http.MethodGet: auditedPub((*Handler).listPublisherKeys),
-			http.MethodPost: mb(distributionAdmin, (*Handler).addPublisherKey)}},
-		{"tenants/{t}/publishers/{name}/keys/{id}", map[string]rule{http.MethodGet: auditedPub((*Handler).getPublisherKey),
-			http.MethodDelete: m(distributionAdmin, (*Handler).removePublisherKey)}},
+		{"tenants/{t}/publishers/{name}/keys", map[string]rule{http.MethodGet: audited((*Handler).listPublisherKeys),
+			http.MethodPost: mb(pathAdmin, (*Handler).addPublisherKey)}},
+		{"tenants/{t}/publishers/{name}/keys/{id}", map[string]rule{http.MethodGet: audited((*Handler).getPublisherKey),
+			http.MethodDelete: m(pathAdmin, (*Handler).removePublisherKey)}},
 		{"tenants/{t}/blocks", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).listBlocks),
 			http.MethodPost: mb(pathAdmin, (*Handler).addBlock)}},
 		{"tenants/{t}/blocks/{hash}", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).getBlock),
@@ -911,8 +784,6 @@ func init() {
 		{"tenants/{t}/upstreams/{name}/fetch", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).setFetch)}},
 		// spec 0033 phase A2: an eager mirror's hold
 		{"tenants/{t}/upstreams/{name}/hold", map[string]rule{http.MethodPut: mb(pathAdmin, (*Handler).setUpstreamHold)}},
-		{"tenants/{t}/upstreams/{name}/usage", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).usageForward),
-			http.MethodPost: mb(pathAdmin, (*Handler).setUsage)}},
 		// spec 0039: the switch applying a kista remote's revocations, those stored, an administrator's lift
 		{"tenants/{t}/upstreams/{name}/revocations", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).upstreamRevocations),
 			http.MethodPost: mb(pathAdmin, (*Handler).setRevocations)}},
@@ -922,16 +793,15 @@ func init() {
 		{"credentials", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listCredentials)}},
 		// spec 0049: the tenants' own credentials, as the server's operator sees them
 		{"tenant-credentials", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listTenantCredentials)}},
-		// spec 0012: licences (tenant administrators and, spec 0029, licence managers, who never make one
-		// public), their relay per upstream (tenant administrators only); spec 0021: the keys
-		{"tenants/{t}/license-keys", map[string]rule{http.MethodGet: m(licenseAdmin, licenseRoute((*Handler).licenseKeys))}},
-		{"tenants/{t}/license-keys/{name}", map[string]rule{http.MethodGet: m(licenseAdmin, licenseRoute((*Handler).licenseKeys))}},
-		{"tenants/{t}/licenses", map[string]rule{http.MethodGet: m(licenseAdmin, licenseRoute((*Handler).listLicenses)),
-			http.MethodPost: {access: licenseAdmin, manage: true, raw: true, handle: licenseRoute((*Handler).importLicense)}}},
-		{"tenants/{t}/licenses/{name}", map[string]rule{http.MethodGet: m(licenseAdmin, licenseRoute((*Handler).getLicense)),
-			http.MethodDelete: m(licenseAdmin, licenseRoute((*Handler).removeLicense))}},
+		// spec 0012: licences and their relay per upstream (tenant administrators); spec 0021: the keys
+		{"tenants/{t}/license-keys", map[string]rule{http.MethodGet: m(pathAdmin, licenseRoute((*Handler).licenseKeys))}},
+		{"tenants/{t}/license-keys/{name}", map[string]rule{http.MethodGet: m(pathAdmin, licenseRoute((*Handler).licenseKeys))}},
+		{"tenants/{t}/licenses", map[string]rule{http.MethodGet: m(pathAdmin, licenseRoute((*Handler).listLicenses)),
+			http.MethodPost: {access: pathAdmin, manage: true, raw: true, handle: licenseRoute((*Handler).importLicense)}}},
+		{"tenants/{t}/licenses/{name}", map[string]rule{http.MethodGet: m(pathAdmin, licenseRoute((*Handler).getLicense)),
+			http.MethodDelete: m(pathAdmin, licenseRoute((*Handler).removeLicense))}},
 		{"tenants/{t}/licenses/{name}/public", map[string]rule{http.MethodPost: m(pathAdmin, licenseRoute(licenseVisibility(store.Public)))}},
-		{"tenants/{t}/licenses/{name}/private", map[string]rule{http.MethodPost: m(licenseAdmin, licenseRoute(licenseVisibility(store.Private)))}},
+		{"tenants/{t}/licenses/{name}/private", map[string]rule{http.MethodPost: m(pathAdmin, licenseRoute(licenseVisibility(store.Private)))}},
 		{"tenants/{t}/upstreams/{name}/licenses", map[string]rule{http.MethodGet: m(pathAdmin, licenseRoute((*Handler).licenseSync))}},
 		{"tenants/{t}/upstreams/{name}/licenses/sync", map[string]rule{http.MethodPost: m(pathAdmin, licenseRoute((*Handler).syncLicenses))}},
 		{"tenants/{t}/upstreams/{name}/cells", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).listCells)}},
@@ -1013,14 +883,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ru.body && !ru.raw && (r.ContentLength != 0 || len(r.TransferEncoding) > 0) {
 		problem(sw, http.StatusBadRequest, typeInvalid, "this request has no body")
 		return
-	}
-	if ru.manage && method != http.MethodGet {
-		// spec 0035 phase 2: a write is one act, its licence warnings written once; they are answered
-		// (reply) only to a caller who administers the path, and to nobody else (a publisher, a
-		// promoter, a licence manager, a distribution admin), whose act writes only the events
-		asked := r // the caller's rights are read only when there is a warning to answer
-		ctx := context.WithValue(store.WithLicenseWarnings(r.Context()), answerWarnings{}, func() bool { return h.seesWarnings(asked, c, p) })
-		r = r.WithContext(ctx)
 	}
 	ru.handle(h, sw, r, c, p)
 	if ru.manage && method != http.MethodGet {
@@ -1120,9 +982,8 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 			h.fail(w, err)
 			return caller{}, false
 		}
-		// unknown and suspended tenants: 404 for everyone but server administrators (and, on a route
-		// that says so, a distribution admin for a suspended one: spec 0037)
-		if err != nil || t.State != store.TenantActive && !c.admin && (!ru.suspended || !c.distribution) {
+		// unknown and suspended tenants: 404 for everyone but server administrators
+		if err != nil || t.State != store.TenantActive && !c.admin {
 			notFound(w)
 			return caller{}, false
 		}
@@ -1204,30 +1065,6 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 		if !c.admin {
 			return refuse()
 		}
-	case licenseAdmin:
-		if c.licenseManager {
-			break // the licence service allows it license on the tenant, and nothing else
-		}
-		fallthrough
-	case distributionAdmin:
-		if ru.access == distributionAdmin && ru.distributors && c.pub != nil {
-			// spec 0037: a distributor's publisher's signed request, which its service narrows to its
-			// own entries; the tenant's own publisher's is refused
-			if !slices.ContainsFunc(c.pub.Publishers, func(m auth.MatchedPublisher) bool { return m.Publisher.Distributor != "" }) {
-				return refuse()
-			}
-			break
-		}
-		if ru.access == distributionAdmin && c.distribution && !c.admin {
-			break // the services allow it distribute on the tenant, and narrow each call
-		}
-		if ru.access == distributionAdmin && name == "" {
-			if !c.admin {
-				return refuse()
-			}
-			break // the server's routes: a server administrator
-		}
-		fallthrough
 	case pathAdmin:
 		a, ok := c.actor()
 		if !ok || h.o.Authz == nil {
@@ -1256,11 +1093,6 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 		if !c.verified {
 			return refuse()
 		}
-	case auditOrDistributor:
-		if c.distribution && !c.admin {
-			break // as distributionAdmin: the services allow it distribute on the tenant, and narrow each call
-		}
-		fallthrough
 	case pathVerbs:
 		a, ok := c.actor()
 		if !ok || h.o.Authz == nil {
@@ -1283,11 +1115,6 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 			if !errors.Is(err, authz.ErrDenied) {
 				h.fail(w, err)
 				return caller{}, false
-			}
-		}
-		if !allowed && ru.distributors && c.pub != nil {
-			for _, m := range c.pub.Publishers {
-				allowed = allowed || m.Publisher.Distributor != ""
 			}
 		}
 		if !allowed && ru.channelAdmins && c.principals != nil && c.pub == nil {
@@ -1359,8 +1186,7 @@ func takesType(pattern, method string) bool {
 	case strings.Contains(pattern, "/channels/{c}"), strings.HasPrefix(pattern, "tenants/{t}/upstreams/{name}"),
 		strings.HasPrefix(pattern, "tenants/{t}/extensions/{ext}/attachments"), strings.HasPrefix(pattern, "tenants/{t}/catalogue"),
 		strings.HasPrefix(pattern, "tenants/{t}/stats/"), strings.HasPrefix(pattern, "tenants/{t}/licenses"),
-		strings.HasPrefix(pattern, "tenants/{t}/license-keys"), pattern == "distributor-stats/downloads",
-		pattern == "tenants/{t}/channel-order": // spec 0043: an order is of one type
+		strings.HasPrefix(pattern, "tenants/{t}/license-keys"), pattern == "tenants/{t}/channel-order": // spec 0043: an order is of one type
 		return true
 	case pattern == "tenants/{t}/grants", pattern == "tenants/{t}/extension-groups", pattern == "tenants/{t}/decisions":
 		return get
@@ -1415,7 +1241,7 @@ type statusWriter struct {
 	actor  caller
 	// authFailure is why a sent token was not accepted (a 401); refused, that a known caller was
 	// refused (a 404 that stands for forbidden), with what the refused act was when its service says
-	// (refusal: spec 0037, a write on a distributor's licence entry).
+	// (refusal: spec 0044, a host off egress.hosts).
 	authFailure string
 	refused     bool
 	refusal     map[string]any

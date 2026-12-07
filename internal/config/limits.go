@@ -29,34 +29,33 @@ type Limits struct {
 // code), each left out for its default (store.DefaultCeilings). A ceiling is never 0: a count is at
 // least 1 and a duration at least a second (unlike a limit, where 0 means none).
 type Ceilings struct {
-	Channels              *int           `yaml:"channels"`
-	Upstreams             *int           `yaml:"upstreams"`
-	Publishers            *int           `yaml:"publishers"`
-	DistributorPublishers *int           `yaml:"distributor_publishers"`
-	PublisherKeys         *int           `yaml:"publisher_keys"`
-	SigningKeys           *int           `yaml:"signing_keys"`
-	Issuers               *int           `yaml:"issuers"`
-	Grants                *int           `yaml:"grants"`
-	PackageGroups         *int           `yaml:"package_groups"`
-	GroupMembers          *int           `yaml:"group_members"`
-	TenantGroupMembers    *int           `yaml:"tenant_group_members"`
-	Feeds                 *int           `yaml:"feeds"`
-	FeedKeys              *int           `yaml:"feed_keys"`
-	FeedKept              *int           `yaml:"feed_kept"`
-	Blocks                *int           `yaml:"blocks"`
-	Attachments           *int           `yaml:"attachments"`
-	AttachmentHeads       *int           `yaml:"attachment_heads"`
-	UpstreamEntries       *int           `yaml:"upstream_entries"`
-	EntryVersions         *int           `yaml:"entry_versions"`
-	UpstreamKeys          *int           `yaml:"upstream_keys"`
-	UpstreamCells         *int           `yaml:"upstream_cells"`
-	TenantCells           *int           `yaml:"tenant_cells"`
-	DiscoveredNames       *int           `yaml:"discovered_names"`
-	Credentials           *int           `yaml:"credentials"` // spec 0049
-	MaxHold               *time.Duration `yaml:"max_hold"`
-	PublisherKeyLifetime  *time.Duration `yaml:"publisher_key_lifetime"`
-	IssuerTokenLifetime   *time.Duration `yaml:"issuer_token_lifetime"`
-	RetentionGrace        *time.Duration `yaml:"retention_grace"` // spec 0042
+	Channels             *int           `yaml:"channels"`
+	Upstreams            *int           `yaml:"upstreams"`
+	Publishers           *int           `yaml:"publishers"`
+	PublisherKeys        *int           `yaml:"publisher_keys"`
+	SigningKeys          *int           `yaml:"signing_keys"`
+	Issuers              *int           `yaml:"issuers"`
+	Grants               *int           `yaml:"grants"`
+	PackageGroups        *int           `yaml:"package_groups"`
+	GroupMembers         *int           `yaml:"group_members"`
+	TenantGroupMembers   *int           `yaml:"tenant_group_members"`
+	Feeds                *int           `yaml:"feeds"`
+	FeedKeys             *int           `yaml:"feed_keys"`
+	FeedKept             *int           `yaml:"feed_kept"`
+	Blocks               *int           `yaml:"blocks"`
+	Attachments          *int           `yaml:"attachments"`
+	AttachmentHeads      *int           `yaml:"attachment_heads"`
+	UpstreamEntries      *int           `yaml:"upstream_entries"`
+	EntryVersions        *int           `yaml:"entry_versions"`
+	UpstreamKeys         *int           `yaml:"upstream_keys"`
+	UpstreamCells        *int           `yaml:"upstream_cells"`
+	TenantCells          *int           `yaml:"tenant_cells"`
+	DiscoveredNames      *int           `yaml:"discovered_names"`
+	Credentials          *int           `yaml:"credentials"` // spec 0049
+	MaxHold              *time.Duration `yaml:"max_hold"`
+	PublisherKeyLifetime *time.Duration `yaml:"publisher_key_lifetime"`
+	IssuerTokenLifetime  *time.Duration `yaml:"issuer_token_lifetime"`
+	RetentionGrace       *time.Duration `yaml:"retention_grace"` // spec 0042
 	// The ceilings on the server's own settings (SettingCeilings).
 	EventsRetention          *time.Duration `yaml:"events_retention"`
 	EventsRetentionWithSinks *time.Duration `yaml:"events_retention_with_sinks"`
@@ -140,7 +139,7 @@ type ceilingDuration struct {
 
 func (c Ceilings) fields(out *store.Ceilings) ([]ceilingCount, []ceilingDuration) {
 	return []ceilingCount{{"channels", &out.Channels, c.Channels}, {"upstreams", &out.Upstreams, c.Upstreams},
-			{"publishers", &out.Publishers, c.Publishers}, {"distributor_publishers", &out.DistributorPublishers, c.DistributorPublishers},
+			{"publishers", &out.Publishers, c.Publishers},
 			{"publisher_keys", &out.PublisherKeys, c.PublisherKeys}, {"signing_keys", &out.SigningKeys, c.SigningKeys},
 			{"issuers", &out.Issuers, c.Issuers}, {"grants", &out.Grants, c.Grants},
 			{"package_groups", &out.PackageGroups, c.PackageGroups}, {"group_members", &out.GroupMembers, c.GroupMembers},

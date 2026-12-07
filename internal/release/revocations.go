@@ -65,7 +65,7 @@ func (s *Snapshot) RevokedIndex() *RevokedIndex {
 
 // RevokedRows lists the channel's revoked rows a view sees, ordered by (name, version, platform, body
 // hash), one row each, at its strongest state:
-//   - withdrawn: its build was withdrawn (spec 0033 phase B), the distributor's reason;
+//   - withdrawn: its build was withdrawn (spec 0033 phase B), the withdrawal's reason;
 //   - blocked: its body is blocked by an administrator (spec 0008);
 //   - yanked: the release is yanked;
 //   - for a release this kista yanked applying an upstream's revocation, that revocation's state and

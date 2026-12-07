@@ -145,13 +145,10 @@ type followLook struct {
 // it writes the name's rule (mode follow) and places as an auto rule would; a rule an arrival wrote
 // for the same source becomes the follow's. It skips a name the tenant uses from another source, one
 // another follow of the channel offers too, and, for a publisher, one it may not publish in the
-// channel (a follow is consent to a source, not to every grant anyone gives it; a distributor's
-// publisher has no grants, and the names it publishes into the catalogue are its consent, spec 0033
-// phase B). It returns how
-// many builds it placed, the names it skipped with the reason, and the first failure's text; a
-// failure on one name does not stop the others.
+// channel (a follow is consent to a source, not to every grant anyone gives it). It returns how many
+// builds it placed, the names it skipped with the reason, and the first failure's text; a failure on
+// one name does not stop the others.
 func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func(context.Context) error) (int, map[string]string, string, error) {
-	ctx = store.WithLicenseWarnings(ctx) // spec 0035 phase 2: the look's licence warnings, once per source, name and channel
 	lk, ok, err := s.followLook(ctx, f)
 	if err != nil || !ok {
 		return 0, nil, "", err
@@ -284,13 +281,7 @@ func (s *Service) followLook(ctx context.Context, f store.DueFollow) (followLook
 			}
 		}
 	}
-	// a distributor's publisher has no grants (spec 0033 phase B): every name it publishes into the
-	// catalogue is consented to instead
-	distributor, err := s.Store.SourceDistributor(ctx, f.TenantID, f.Source)
-	if err != nil {
-		return lk, false, err
-	}
-	if id, ok := strings.CutPrefix(f.Source, store.SourcePublisherPrefix); ok && distributor == "" {
+	if id, ok := strings.CutPrefix(f.Source, store.SourcePublisherPrefix); ok {
 		a := authz.Actor{Kind: authz.ActorPublisher, ID: lk.tenant.Name + "/" + strings.TrimPrefix(lk.label, store.SourcePublisherPrefix),
 			Tenant: lk.tenant.Name, Principals: auth.Principals{auth.PublisherKey(id): true}}
 		lk.consent = &a
@@ -335,7 +326,6 @@ func (s *Service) takeName(ctx context.Context, lk followLook, f store.DueFollow
 		if err != nil || had && (cur.Source != f.Source || cur.Mode != store.RuleNone) {
 			return err
 		}
-		tx.SetWarningAct("source.set") // spec 0035 phase 2
 		if _, err := tx.SetChannelRule(ctx, f.ChannelID, name, f.Source, store.RuleFollow, placer.String()); err != nil {
 			return err
 		}

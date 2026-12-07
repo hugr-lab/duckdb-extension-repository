@@ -97,7 +97,8 @@ func TestTenantBytesLimit(t *testing.T) {
 }
 
 // Spec 0038: an icon's growth counts against its tenant's bytes limit, for every writer of an own
-// source's entry (an administrator too); a smaller icon passes; a distributor's icon is outside it.
+// source's entry (an administrator too); a smaller icon passes; spec 0053: every publisher's entry
+// counts.
 func TestTenantBytesLimitIcons(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		metaEnv(t, en)
@@ -123,8 +124,8 @@ func TestTenantBytesLimitIcons(t *testing.T) {
 		if now, _ := en.st.TenantBytes(ctx, tn.ID); now != used+int64(len(small.Data)) {
 			t.Fatalf("the icon counted: %d", now)
 		}
-		if _, err := rel.SetEntryMeta(ctx, distAdmin, "acme", "", "publisher:enterest-ci", "geo", release.MetaWrite{Icon: big}); err != nil {
-			t.Fatalf("a distributor's icon: %v", err)
+		if _, err := rel.SetEntryMeta(ctx, admin, "acme", "", "publisher:enterest-ci", "geo", release.MetaWrite{Icon: big}); !errors.Is(err, store.ErrTenantLimit) {
+			t.Fatalf("another publisher's icon past the limit: %v", err)
 		}
 	})
 }

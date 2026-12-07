@@ -101,23 +101,7 @@ type kista struct {
 	usage    *stats.Counts[store.UsageKey]
 	// puller takes the misses serving offers, once a test sets one (spec 0009 phase 2, 0032)
 	puller *latePuller
-	// clock is the store's clock: the wall clock until a test sets it
-	clock *testClock
 }
-
-// testClock is a clock a test sets while kista runs (no data race on the store's Now): the wall
-// clock until set.
-type testClock struct{ at atomic.Pointer[time.Time] }
-
-func (c *testClock) now() time.Time {
-	if t := c.at.Load(); t != nil {
-		return *t
-	}
-	return time.Now()
-}
-
-// set makes the clock answer t from now on.
-func (c *testClock) set(t time.Time) { c.at.Store(&t) }
 
 // latePuller is serving's puller, set after kista starts (a test makes the upstream service on the
 // started store); before that, misses offer nothing.
@@ -170,8 +154,7 @@ type kistaOpts struct {
 	api      func(*api.Options)
 }
 
-// startKistaOpts starts kista serve with opts. The store's clock is the test's (k.clock), set before
-// anything runs: a test moves it with k.clock.set, never by replacing the store's Now.
+// startKistaOpts starts kista serve with opts.
 func startKistaOpts(t *testing.T, b *build, opts kistaOpts) *kista {
 	t.Helper()
 	verifier, licensed := opts.verifier, opts.licensed
@@ -180,8 +163,6 @@ func startKistaOpts(t *testing.T, b *build, opts kistaOpts) *kista {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clock := &testClock{}
-	st.Now = clock.now
 	t.Cleanup(func() { st.Close() })
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
@@ -205,7 +186,7 @@ func startKistaOpts(t *testing.T, b *build, opts kistaOpts) *kista {
 			t.Fatal(err)
 		}
 	}
-	_, err = ten.CreateTenant(ctx, serveAdmin, "acme", "", "", "")
+	_, err = ten.CreateTenant(ctx, serveAdmin, "acme", "", "")
 	must(err)
 	kind := "dev"
 	if isRelease(b.versionDir) {
@@ -217,7 +198,7 @@ func startKistaOpts(t *testing.T, b *build, opts kistaOpts) *kista {
 	must(err)
 	_, err = ten.SetChannelVersions(ctx, serveAdmin, "acme", "prod", []string{b.versionDir}, nil)
 	must(err)
-	k := &kista{t: t, st: st, keys: ks, keyDir: keyDir, b: b, blob: bs, puller: &latePuller{}, clock: clock,
+	k := &kista{t: t, st: st, keys: ks, keyDir: keyDir, b: b, blob: bs, puller: &latePuller{},
 		rel: &release.Service{Store: st, Blob: bs, Signers: ks, Authz: authz.ServerAdmin{}, Meta: metaLimits}}
 	k.addKey("a.pem", true)
 

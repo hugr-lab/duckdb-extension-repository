@@ -182,8 +182,8 @@ func (h *Handler) checkCredential(w http.ResponseWriter, r *http.Request, c call
 // listTenantCredentials answers GET /api/v1/tenant-credentials[?tenant=&cursor=&limit=]: the tenants'
 // own credentials, for the server's operator (server administrators), by tenant and name, in pages.
 // With a tenant's credential its administrator decides which source the tenant talks to; this is
-// the operator's view of it: where each posts and sends, and whether an upstream, usage forwarding
-// or the licence relay uses it. A credential no upstream names is listed too (a check still makes
+// the operator's view of it: where each posts and sends, and whether an upstream or the licence
+// relay uses it. A credential no upstream names is listed too (a check still makes
 // its token requests). Never a credential's other members; a tenant in deletion is left out.
 func (h *Handler) listTenantCredentials(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	limit, after, ok := page(w, r)
@@ -222,14 +222,13 @@ func (h *Handler) listTenantCredentials(w http.ResponseWriter, r *http.Request, 
 			host = tu.Host
 		}
 		ups := []map[string]any{}
-		usage, relays := false, false
+		relays := false
 		for _, u := range row.Upstreams {
-			ups = append(ups, map[string]any{"name": u.Name, "forwards_usage": u.ForwardsUsage, "relays_licenses": u.Relays && relay})
-			usage, relays = usage || u.ForwardsUsage, relays || u.Relays && relay
+			ups = append(ups, map[string]any{"name": u.Name, "relays_licenses": u.Relays && relay})
+			relays = relays || u.Relays && relay
 		}
 		out = append(out, map[string]any{"tenant": row.Tenant, "name": row.Name, "credential": store.TenantCredentialRef(row.Name),
-			"prefix": row.Prefix, "token_host": host, "used": len(ups) > 0, "forwards_usage": usage, "relays_licenses": relays,
-			"upstreams": ups})
+			"prefix": row.Prefix, "token_host": host, "used": len(ups) > 0, "relays_licenses": relays, "upstreams": ups})
 	}
 	reply(w, r, http.StatusOK, list("tenant_credentials", out, next), "", noStore)
 }

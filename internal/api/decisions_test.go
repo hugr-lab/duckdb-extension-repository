@@ -134,8 +134,8 @@ func TestDecisionRoutes(t *testing.T) {
 		{"DELETE", T + "/decisions/" + skip["id"].(string), carl, ""},
 		{"PUT", T + "/decisions", aud, `{"kind":"skip","channel":"prod","source":"tenant","name":"acl","version":"1.0"}`},
 		{"DELETE", T + "/decisions/" + skip["id"].(string), aud, ""},
-		{"GET", T + "/decisions", m.toks["server dist admin"], ""},
-		{"GET", T + "/channels/prod/decisions", m.toks["server dist admin"], ""},
+		{"GET", T + "/decisions", m.toks["server user"], ""},
+		{"GET", T + "/channels/prod/decisions", m.toks["server user"], ""},
 		{"GET", T + "/decisions", m.toks["install"], ""},
 		{"GET", T + "/channels/prod/decisions", m.toks["install"], ""},
 		{"GET", T + "/channels/prod/decisions", m.toks["ext admin"], ""},
@@ -217,9 +217,6 @@ func TestChannelAdminEvents(t *testing.T) {
 			map[string]any{"release": "r1", "name": "acl"}); err != nil {
 			return err
 		}
-		if err := tx.Event(ctx, tid, "principal:acme/x|ivan", "usage.receive", "channel:prod", map[string]any{"day": "2026-11-05"}); err != nil {
-			return err
-		}
 		return tx.Event(ctx, tid, "principal:acme/x|ivan", "extension.use", "channel:prod/ext:acl", map[string]any{"version": "1.0"})
 	}); err != nil {
 		t.Fatal(err)
@@ -240,7 +237,7 @@ func TestChannelAdminEvents(t *testing.T) {
 	for _, k := range got {
 		_, subject, _ := strings.Cut(k, " ")
 		if subject != "channel:prod" && !strings.HasPrefix(subject, "channel:prod/") || strings.HasPrefix(k, "install ") ||
-			strings.HasPrefix(k, "extension.use ") || strings.HasPrefix(k, "usage.receive ") {
+			strings.HasPrefix(k, "extension.use ") {
 			t.Errorf("in prod's events: %s", k)
 		}
 	}
@@ -278,7 +275,6 @@ func TestChannelAdminEvents(t *testing.T) {
 	_, all := kinds(call(200, T+"/events", ta))
 	for _, p := range []string{
 		T + "/events?subject=channel:prod&kind=install", T + "/events?subject=channel:prod&kind=extension.use",
-		T + "/events?subject=channel:prod&kind=usage.receive", T + "/events/" + all["usage.receive channel:prod"],
 		T + "/events", T + "/events?subject=channel:", T + "/events?subject=channel:staging", T + "/events?subject=channel:prod2",
 		T + "/events?subject=ext:acl", T + "/events?subject=tenant:acme",
 		T + "/events/" + all["install channel:prod/ext:acl/release:r1"], T + "/events/" + all["extension.use channel:prod/ext:acl"],

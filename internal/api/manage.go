@@ -126,17 +126,12 @@ func (h *Handler) serviceErr(w http.ResponseWriter, err error, bodyRef bool) {
 		problem(w, http.StatusServiceUnavailable, typeUnavailable, "busy: try again")
 	case errors.Is(err, store.ErrWithdrawn): // spec 0033 phase B
 		problem(w, http.StatusConflict, typeWithdrawn, publicRefusal(err))
-	case errors.Is(err, store.ErrAmbiguousSource): // spec 0033 phase B: publisher-id:<id> names one
-		problem(w, http.StatusConflict, typeConflict, publicRefusal(err))
 	case errors.Is(err, store.ErrConflict):
 		problem(w, http.StatusPreconditionFailed, typePrecondition, "it changed: read it again")
 	case errors.Is(err, release.ErrPackageType): // spec 0034: across package types
 		problem(w, http.StatusConflict, typeConflict, publicRefusal(err))
 	case errors.Is(err, tenants.ErrGroupGranted):
 		problem(w, http.StatusConflict, typeConflict, "a grant names the extension group: revoke its grants first")
-	case errors.Is(err, tenants.ErrPublisherTaken): // spec 0037: a refusal, so a probe of the tenant's names is audited
-		note(w, func(sw *statusWriter) { sw.refused, sw.refusal = true, map[string]any{"reason": "publisher-taken"} })
-		problem(w, http.StatusConflict, typePublisherTaken, "the name is taken by a publisher of the tenant's own")
 	case errors.Is(err, tenants.ErrLastAdmin):
 		problem(w, http.StatusConflict, typeConflict, "the tenant's last tenant-wide admin grant; a server administrator can remove it")
 	case errors.As(err, new(*tenants.Refusal)):
@@ -269,8 +264,8 @@ func (h *Handler) serverWhoami(w http.ResponseWriter, r *http.Request, c caller,
 		ps = append(ps, g.Principal())
 	}
 	sort.Strings(ps)
-	reply(w, r, http.StatusOK, map[string]any{"issuer": c.id.Issuer.Name, "principals": nonNil(ps), "administrator": c.admin,
-		"license_manager": c.licenseManager, "distribution_admin": c.distribution}, "", "private, no-store")
+	reply(w, r, http.StatusOK, map[string]any{"issuer": c.id.Issuer.Name, "principals": nonNil(ps), "administrator": c.admin},
+		"", "private, no-store")
 }
 
 // --- DuckDB versions ---
@@ -362,7 +357,6 @@ type tenantOut struct {
 	SuspendedAt   string       `json:"suspended_at,omitempty"`
 	DeletableAt   string       `json:"deletable_at,omitempty"` // server administrators only
 	Deletion      *deletionOut `json:"deletion,omitempty"`     // server administrators only
-	HolderID      string       `json:"holder_id,omitempty"`    // the holder its licences must name (spec 0028)
 	ETag          string       `json:"etag"`
 }
 
@@ -405,7 +399,7 @@ func versionTag(v int64) string { return `"v` + strconv.FormatInt(v, 10) + `"` }
 
 func tenantOf(t store.Tenant, c caller) tenantOut {
 	o := tenantOut{Name: t.Name, DisplayName: t.DisplayName, State: t.Phase(), CreatedAt: t.CreatedAt.UTC().Format(time.RFC3339),
-		SuspendedAt: rfc3339(t.SuspendedAt), HolderID: t.HolderID, ETag: versionTag(t.Version)}
+		SuspendedAt: rfc3339(t.SuspendedAt), ETag: versionTag(t.Version)}
 	if c.admin {
 		o.StorageDomain = t.StorageDomain
 	}
@@ -441,7 +435,6 @@ func (h *Handler) createTenant(w http.ResponseWriter, r *http.Request, c caller,
 		Name          string `json:"name"`
 		DisplayName   string `json:"display_name"`
 		StorageDomain string `json:"storage_domain"`
-		HolderID      string `json:"holder_id"`
 		// Limits are the tenant's own limits, as a PUT of its limits takes them (spec 0038)
 		Limits map[string]json.RawMessage `json:"limits"`
 	}
@@ -454,7 +447,7 @@ func (h *Handler) createTenant(w http.ResponseWriter, r *http.Request, c caller,
 		return
 	}
 	a, _ := c.actor()
-	t, err := h.o.Tenants.CreateTenantWithLimits(r.Context(), a, in.Name, in.DisplayName, in.StorageDomain, in.HolderID, limits)
+	t, err := h.o.Tenants.CreateTenantWithLimits(r.Context(), a, in.Name, in.DisplayName, in.StorageDomain, limits)
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
@@ -464,21 +457,6 @@ func (h *Handler) createTenant(w http.ResponseWriter, r *http.Request, c caller,
 
 func (h *Handler) getTenant(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	if c.distribution && !c.admin {
-		// spec 0037: a distribution admin's view, its name, state and expected holder (omitted when
-		// none is set), without an ETag
-		t, err := h.o.Tenants.TenantState(r.Context(), a, p["t"])
-		if err != nil {
-			h.serviceErr(w, err, false)
-			return
-		}
-		out := map[string]string{"name": t.Name, "state": t.State}
-		if t.HolderID != "" {
-			out["holder_id"] = t.HolderID
-		}
-		reply(w, r, http.StatusOK, out, "-", noStore)
-		return
-	}
 	if c.admin { // spec 0019: any phase, with the deletion's record
 		t, d, err := h.o.Tenants.Show(r.Context(), a, p["t"])
 		if err != nil {
@@ -560,45 +538,6 @@ func (h *Handler) setTenantState(w http.ResponseWriter, r *http.Request, c calle
 	reply(w, r, http.StatusOK, h.withDeletion(tenantOf(t, c), t, nil, c), versionTag(t.Version), noStore)
 }
 
-// setTenantHolder sets the holder a tenant's licences must name (spec 0028): server administrators
-// only, If-Match on the tenant; 409 while it holds a licence of another holder.
-func (h *Handler) setTenantHolder(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	n, ok := tenantVersion(w, r)
-	if !ok {
-		return
-	}
-	var in struct {
-		HolderID string `json:"holder_id"`
-	}
-	if !body(w, r, &in, maxBody) {
-		return
-	}
-	if in.HolderID == "" {
-		problem(w, http.StatusBadRequest, typeInvalid, "holder_id is required: 1 to 128 bytes, as a licence's sub (DELETE clears it)")
-		return
-	}
-	h.tenantHolder(w, r, c, p, in.HolderID, n)
-}
-
-// clearTenantHolder clears a tenant's expected holder (spec 0028).
-func (h *Handler) clearTenantHolder(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	n, ok := tenantVersion(w, r)
-	if !ok {
-		return
-	}
-	h.tenantHolder(w, r, c, p, "", n)
-}
-
-func (h *Handler) tenantHolder(w http.ResponseWriter, r *http.Request, c caller, p params, holder string, n int64) {
-	a, _ := c.actor()
-	t, err := h.o.Tenants.SetTenantHolder(r.Context(), a, p["t"], holder, n)
-	if err != nil {
-		h.serviceErr(w, err, false)
-		return
-	}
-	reply(w, r, http.StatusOK, h.withDeletion(tenantOf(t, c), t, nil, c), versionTag(t.Version), noStore)
-}
-
 // --- audiences ---
 
 func (h *Handler) listAudiences(w http.ResponseWriter, r *http.Request, c caller, p params) {
@@ -669,20 +608,15 @@ type issuerConsoleJSON struct {
 
 func issuerTag(is store.Issuer) string { return `"` + is.ID + `"` }
 
-// createdBy shows who made a record: a server administrator's identity (over the API, or the CLI's
-// OS user) only to server administrators (on Enterest it is the operator's staff); a licence
-// manager's (spec 0029) shows as its kind alone, the same way.
+// createdBy shows who made a record: to server administrators as recorded; to anyone else masked
+// (audit.MaskActor), so a server administrator's identity (over the API, or the CLI's OS user) reads
+// as "server" (on Enterest it is the operator's staff).
 func createdBy(by string, c caller) string {
-	switch {
-	case c.admin: // sees who
-	case strings.HasPrefix(by, string(authz.ActorServer)+":") || strings.HasPrefix(by, string(authz.ActorOS)+":"):
-		return string(authz.ActorServer)
-	case strings.HasPrefix(by, string(authz.ActorLicenseManager)+":"):
-		return string(authz.ActorLicenseManager)
-	case strings.HasPrefix(by, string(authz.ActorDistributionAdmin)+":"):
-		return string(authz.ActorDistributionAdmin)
+	if c.admin {
+		return by
 	}
-	return by
+	shown, _ := audit.MaskActor(by)
+	return shown
 }
 
 // issuerOf is an issuer record's answer; cc is its console client, if it has one.

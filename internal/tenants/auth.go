@@ -46,44 +46,17 @@ func (s *AuthAdmin) tenant(ctx context.Context, a authz.Actor, name string) (sto
 	return s.Store.GetTenant(ctx, name)
 }
 
-// distributor reports whether an actor is a distribution admin (spec 0030): on a tenant it may create
-// distributors' publishers, read them and manage their licence-key marks, holds and keys (spec 0037:
-// never the tenant's own publishers, nor grants); each of those calls narrows it, and nothing else
-// admits it.
-func distributor(a authz.Actor) bool { return a.Kind == authz.ActorDistributionAdmin }
-
-// tenantOrDistributor is tenant for a call a distribution admin may make too.
-func (s *AuthAdmin) tenantOrDistributor(ctx context.Context, a authz.Actor, name string) (store.Tenant, error) {
-	if !distributor(a) {
-		return s.tenant(ctx, a, name)
-	}
-	if err := s.Authz.Allow(ctx, a, authz.VerbDistribute, authz.Resource{Tenant: name}); err != nil {
-		return store.Tenant{}, err
-	}
-	return s.Store.GetTenant(ctx, name)
-}
-
 // tenantCheck authorizes a call on a tenant and reads it: tenant, or readTenant.
 type tenantCheck func(ctx context.Context, a authz.Actor, name string) (store.Tenant, error)
 
 // readTenant is tenant for the reads spec 0040 opens to the tenant's auditors (the Read… variants,
 // which only those routes call; every other path, a closed route's included, keeps tenant): audit
-// on the tenant, which a tenant-wide admin implies, or a server administrator; never a distribution
-// admin.
+// on the tenant, which a tenant-wide admin implies, or a server administrator.
 func (s *AuthAdmin) readTenant(ctx context.Context, a authz.Actor, name string) (store.Tenant, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAudit, authz.Resource{Tenant: name}); err != nil {
 		return store.Tenant{}, err
 	}
 	return s.Store.GetTenant(ctx, name)
-}
-
-// readPublishers is readTenant for the publishers' reads, which a distribution admin makes too (its
-// callers narrow it to the distributors' publishers, spec 0037).
-func (s *AuthAdmin) readPublishers(ctx context.Context, a authz.Actor, name string) (store.Tenant, error) {
-	if distributor(a) {
-		return s.tenantOrDistributor(ctx, a, name)
-	}
-	return s.readTenant(ctx, a, name)
 }
 
 // keepAdmin runs inside a removal's transaction (under the tenant's auth lock): a tenant principal
@@ -334,15 +307,6 @@ func (s *AuthAdmin) AddGrant(ctx context.Context, a authz.Actor, tenant, princip
 			if err != nil {
 				return err
 			}
-			if err := s.marked(ctx, a, p); err != nil {
-				return err
-			}
-			if p.Distributor != "" {
-				// spec 0033 phase B: a distributor's publisher publishes into the catalogue only and
-				// reaches no channel by itself
-				return fmt.Errorf("%w: publisher %s is a distributor's: it holds no grants (it publishes into the catalogue only)",
-					store.ErrInvalid, p.Name)
-			}
 			g.PublisherID, g.PublisherName = p.ID, p.Name
 		} else {
 			rec, err := tx.GetIssuer(ctx, t.ID, issuer)
@@ -436,22 +400,13 @@ func (s *AuthAdmin) RemoveGrant(ctx context.Context, a authz.Actor, tenant, id s
 	if err != nil {
 		return err
 	}
-	fields, publisher := map[string]any{}, ""
+	fields := map[string]any{}
 	for _, g := range allGrants(ta) {
 		if g.ID == id {
-			fields, publisher = grantFields(g), g.PublisherName
+			fields = grantFields(g)
 		}
 	}
 	return s.Store.InTenantTxForUpdate(ctx, t.ID, []string{"kista/tenant-auth/" + t.ID}, func(tx *store.Tx) error {
-		if publisher != "" {
-			p, err := tx.GetPublisher(ctx, t.ID, publisher)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return err
-			}
-			if err := s.marked(ctx, a, p); err != nil {
-				return err
-			}
-		}
 		before, err := tx.TenantAdminGrants(ctx, t.ID)
 		if err != nil {
 			return err

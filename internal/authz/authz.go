@@ -1,7 +1,6 @@
 // Package authz holds the actor of a request and the authorization hook every service calls
 // (spec 0003). The CLI's server administrator is allowed everything; over the API (spec 0007)
-// server administrators are allowed everything, licence managers every tenant's licences (spec
-// 0029), and tenant principals act through their grants.
+// server administrators are allowed everything, and tenant principals act through their grants.
 package authz
 
 import (
@@ -26,10 +25,6 @@ const (
 	ActorServer    ActorKind = "server"    // a server administrator's token (spec 0007)
 	ActorPublisher ActorKind = "publisher" // a publisher's credential (spec 0008): publish and promote only
 	ActorSystem    ActorKind = "system"    // kista itself
-	// ActorLicenseManager is a licence manager's server token (spec 0029): license only
-	ActorLicenseManager ActorKind = "license-manager"
-	// ActorDistributionAdmin is a distribution admin's server token (spec 0030): distribute only
-	ActorDistributionAdmin ActorKind = "distribution-admin"
 )
 
 // Actor is who performs an action. Its String form is recorded with every change.
@@ -62,16 +57,6 @@ const (
 	VerbPromote Verb = "promote"
 	VerbAudit   Verb = "audit" // spec 0010: read the tenant's events; admin implies it
 	VerbFeed    Verb = "feed"  // spec 0011: take the tenant's feed in a channel; admin implies it
-	// VerbLicense manages a tenant's licences (spec 0029): admin on the tenant implies it, licence
-	// managers hold it on every tenant and nothing else. No grant gives it (store.Verbs lacks it).
-	VerbLicense Verb = "license"
-	// VerbDistribute is a distributor's set of calls on a tenant (spec 0030): distributors'
-	// publishers and their catalogue entries (spec 0037: never the tenant's own publishers, nor
-	// grants); on the server, reading a tenant's state, which is not the tenant's own resource since
-	// a suspended tenant is read too.
-	// Distribution admins hold it on every active tenant and the server, and nothing else; server
-	// administrators hold everything. No grant gives it.
-	VerbDistribute Verb = "distribute"
 )
 
 // Resource is what an action is on: the server (no tenant), a tenant, a channel, a package (an
@@ -115,8 +100,8 @@ func (ServerAdmin) Allow(_ context.Context, a Actor, _ Verb, _ Resource) error {
 }
 
 // Grants is the API's authorizer: OS and server actors (a server administrator; the API makes
-// server actors of administrators only) are allowed everything; a licence manager license on a
-// tenant (spec 0029); a principal actor what its grants in its own tenant allow.
+// server actors of administrators only) are allowed everything; a principal actor what its grants
+// in its own tenant allow.
 type Grants struct {
 	Store *store.Store
 	Auths *auth.TenantAuths
@@ -126,30 +111,6 @@ type Grants struct {
 func (g Grants) Allow(ctx context.Context, a Actor, verb Verb, r Resource) error {
 	switch a.Kind {
 	case ActorOS, ActorServer:
-		return nil
-	case ActorDistributionAdmin:
-		if verb != VerbDistribute || r.Channel != "" || r.Package != "" || r.PackageGroup != "" {
-			return ErrDenied
-		}
-		if r.Tenant == "" {
-			return nil // a tenant's state (a suspended tenant's too)
-		}
-		return activeTenant(ctx, g.Store, r.Tenant)
-	case ActorLicenseManager:
-		if verb != VerbLicense || r.Tenant == "" || r.Channel != "" || r.Package != "" || r.PackageGroup != "" {
-			return ErrDenied
-		}
-		// an active tenant only: the API refuses the others first, and so does this whatever
-		// reaches the service
-		t, err := g.Store.GetTenant(ctx, r.Tenant)
-		switch {
-		case errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDeleting) || errors.Is(err, store.ErrDeleted):
-			return ErrDenied
-		case err != nil:
-			return err
-		case t.State != store.TenantActive:
-			return ErrDenied
-		}
 		return nil
 	case ActorPrincipal:
 	case ActorPublisher:
@@ -209,20 +170,6 @@ func (g Grants) typed(ctx context.Context, tenantID string, r Resource) (Resourc
 		return r, ErrDenied
 	}
 	return r, nil
-}
-
-// activeTenant allows an active tenant only (a server role's calls on a tenant).
-func activeTenant(ctx context.Context, st *store.Store, name string) error {
-	t, err := st.GetTenant(ctx, name)
-	switch {
-	case errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDeleting) || errors.Is(err, store.ErrDeleted):
-		return ErrDenied
-	case err != nil:
-		return err
-	case t.State != store.TenantActive:
-		return ErrDenied
-	}
-	return nil
 }
 
 // Covers reports whether a caller holds verb on a resource: a grant without a channel or extension
@@ -293,9 +240,6 @@ func Reaching(g store.Grant, tenant, packageType, ext string) (via string, verbs
 
 // GrantCovers reports whether one grant gives verb on a resource (Covers' rule, per grant).
 func GrantCovers(g store.Grant, verb string, r Resource) bool {
-	if verb == string(VerbDistribute) {
-		return false // spec 0030: a server role's, never a grant's (admin does not imply it)
-	}
 	explicit := verb == store.VerbPublish || verb == store.VerbPromote
 	if g.Kind == store.PrincipalIssuer && (verb == store.VerbAdmin || verb == store.VerbAudit || verb == store.VerbFeed || explicit || !slices.Contains(g.Verbs, verb)) {
 		return false

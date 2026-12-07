@@ -2,6 +2,7 @@
 
 - **Status**: implemented (phase 1 2026-10-26, phase 2 2026-10-26)
 - **Changed by** [0037](../0037-distributor-in-a-tenant/spec.md) (PR 1): "Who writes which entry": tenant administrators write every entry but distributors' publishers', which licence managers and server administrators write; the rule `older` applies to an import, the relay and bundles.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: phase 2 (the public-serving warnings) goes whole, and so do the licence manager's and the distributor's entries; `older` (spec 0037) compares within a licence's entry only.
 - **Date**: 2026-10-26
 - **Author**: vgsml, Claude
 

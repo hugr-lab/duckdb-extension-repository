@@ -1,6 +1,7 @@
 # Spec 0011: Attachments and the feed
 
 - **Status**: implemented (1a 2026-10-11, 1b 2026-10-12)
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: a feed's default offer is the bodies of the tenant's upstreams' builds (no distributor's publisher's), never one a build of the tenant's own has (the tenant's, a publisher's).
 - **Date**: 2026-10-11
 - **Author**: vgsml, Claude
 

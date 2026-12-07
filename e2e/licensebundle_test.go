@@ -22,8 +22,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
-// Spec 0021: kista_demo, published by a marked publisher with a licence imported there, travels in
-// a bundle to an air-gapped site whose plan asks for licences; the site takes the licence into its
+// Spec 0021: kista_demo, published by a publisher with a licence imported there, travels in a bundle
+// to an air-gapped site whose plan asks for licences; the site takes the licence into its
 // bundle-mode upstream, and the pinned DuckDB installs kista_demo there and is licensed.
 func TestSDKLicenseBundle(t *testing.T) {
 	b := needBuild(t)
@@ -34,9 +34,9 @@ func TestSDKLicenseBundle(t *testing.T) {
 	idpKey, _ := rsa.GenerateKey(rand.Reader, 2048)
 	idp := &e2eIDP{key: idpKey}
 
-	// the exporting kista: kista_demo from a marked publisher in its own channel, and its licence
+	// the exporting kista: kista_demo from a publisher in its own channel, and its licence
 	src := startKistaLicensed(t, b, &auth.Verifier{Fetch: idp}, true)
-	if st := src.publish(t, "kista_demo", src.publisherKey(t, "issuer-ci", true)); st != 201 {
+	if st := src.publish(t, "kista_demo", src.publisherKey(t, "issuer-ci")); st != 201 {
 		t.Fatalf("publish: %d", st)
 	}
 	signKey, err := vectors.LoadKey("../internal/license/testdata", vectors.TrustedKey)

@@ -228,7 +228,7 @@ func (k *wireKista) tenant(name string) {
 			k.t.Fatal(err)
 		}
 	}
-	_, err := ten.CreateTenant(ctx, admin, name, "", "", "")
+	_, err := ten.CreateTenant(ctx, admin, name, "", "")
 	fail(err)
 	_, err = ten.CreateChannel(ctx, admin, name, "prod", store.ChannelSigned, "")
 	fail(err)
@@ -485,21 +485,22 @@ func wireProduce(t *testing.T) wireWorld {
 		t.Fatalf("the source's part: %s", partFile)
 	}
 	infoFile, iconFile := index(part.Builds[0].Href), index(part.Icon.Href)
-	// a distributor's version placed and withdrawn with a reason, then the tenant suspended: what it
+	// a publisher's version placed and withdrawn with a reason, then the tenant suspended: what it
 	// still says to a token holding install on that name
-	da, sa := src.toks["server dist admin"], src.toks["server admin"]
+	sa := src.toks["server admin"]
 	must := func(what string, want int, r resp) {
 		t.Helper()
 		if r.status != want {
 			t.Fatalf("%s: %d %s", what, r.status, r.body)
 		}
 	}
-	must("the distributor's publisher", 201, src.call(t, "POST", wireAPI+"/publishers", da, `{"name":"enterest-ci","distributor":"enterest"}`))
+	must("the publisher", 201, src.call(t, "POST", wireAPI+"/publishers", sa, `{"name":"enterest-ci"}`))
+	must("its grant", 201, src.call(t, "POST", wireAPI+"/grants", sa, `{"principal":"publisher:enterest-ci","verbs":["publish"],"extension":"geo_tools"}`))
 	must("its build", 201, src.upload(t, wireAPI+"/catalogue/extensions/geo_tools/builds?version=1.0&platform=linux_amd64",
-		src.addKey(t, da, "acme", "enterest-ci"), built(t, "1.0", "geo_tools_duckdb_cpp_init")))
+		src.addKey(t, sa, "acme", "enterest-ci"), built(t, "1.0", "geo_tools_duckdb_cpp_init")))
 	must("its placement", 201, src.call(t, "POST", wireAPI+"/channels/prod/extensions/geo_tools/releases/place", sa,
 		`{"source":"publisher:enterest-ci","version":"1.0","early":true}`))
-	must("its withdrawal", 200, src.call(t, "POST", wireAPI+"/catalogue/publisher:enterest-ci/extensions/geo_tools/versions/1.0/withdraw", da,
+	must("its withdrawal", 200, src.call(t, "POST", wireAPI+"/catalogue/publisher:enterest-ci/extensions/geo_tools/versions/1.0/withdraw", sa,
 		`{"reason":"CVE-2026-0001"}`))
 	_, err = src.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|feeder", []string{"install"}, tenants.GrantOn{Package: "geo_tools"})
 	fail("the install grant", err)
@@ -575,7 +576,7 @@ func wireIndex(t *testing.T, fix map[string][]byte) {
 		t.Fatalf("%s: %v %+v", wireInfo, err, in)
 	}
 	// a suspended source: a root that lists not all of its names, and removes none at its reader;
-	// a part that only takes away, its row with the distributor's reason
+	// a part that only takes away, its row with the withdrawal's reason
 	partial, err := info.VerifyRoot(fix[wirePartialRoot], pinned)
 	if err != nil || !partial.Partial || partial.Complete() || partial.Skipped.Total() != 0 || len(partial.Names) != 1 ||
 		partial.Names[0].Name != "geo_tools" || len(partial.Issuers) != 0 {

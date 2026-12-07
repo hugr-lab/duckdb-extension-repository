@@ -4,6 +4,7 @@
   part 2: the console's Sources tab and the DuckDB end to end)
 - **Changed by** [0037](../0037-distributor-in-a-tenant/spec.md) (PR 2): tenant reservations are removed, so "a distributor's tenant reservations remain available" no longer holds; reserved names are the server's (and an upstream's in its tenant) only.
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: in "What changes in spec 0009", "Tenant shadows … stay as they are" goes with the shadows (a passthrough channel serves every name its upstreams brought), and "Reserved names … stay" goes: the source rule alone decides.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: no distributor's publisher and no distribution admin remain; the refusal of a distribution admin's grants goes with them.
 - **Date**: 2026-10-22
 - **Author**: vgsml, Claude
 

@@ -148,7 +148,7 @@ const (
 // Failure is a tenant credential's token request that brought no token. It holds nothing of the
 // endpoint's answer but the status and an OAuth error code. It is ErrClient for a refused client
 // (client, clock, denied), an egress.HostError for a refused host, ErrToken otherwise; its text is
-// what a run, a cell, the licence relay and usage forwarding record.
+// what a run, a cell and the licence relay record.
 type Failure struct {
 	Outcome string
 	Status  int    // the endpoint's answer's, 0 without one

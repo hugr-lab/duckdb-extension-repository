@@ -3,6 +3,7 @@ package api_test
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +126,69 @@ func TestEvents(t *testing.T) {
 	}
 	if ev := m.call(t, "GET", T+"/events?kind=audience.add", m.toks["server admin"], "").json(t)["events"].([]any); ev[0].(map[string]any)["actor"] == "server" {
 		t.Errorf("a server administrator sees the actor: %v", ev)
+	}
+	// an actor of a role no longer written (a licence manager's, a distribution admin's, recorded
+	// before spec 0053) is masked by default: "server" to the tenant's readers, without name or
+	// address; as recorded to a server administrator
+	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
+		rq := audit.WithRequest(ctx, audit.Request{Client: "198.51.100.8", ActorName: "Reconciler"})
+		if err := tx.Event(rq, m.tenantID(t), "license-manager:ops|reconciler", "license.import", "license:tresor",
+			map[string]any{"name": "tresor"}); err != nil {
+			return err
+		}
+		return tx.Event(rq, m.tenantID(t), "distribution-admin:ops|enterest", "publisher.key.add", "publisher:enterest-ci/key:k1",
+			map[string]any{"publisher": "enterest-ci"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"license.import", "publisher.key.add"} {
+		ev := m.call(t, "GET", T+"/events?kind="+kind, aud, "").json(t)["events"].([]any)
+		if len(ev) != 1 || ev[0].(map[string]any)["actor"] != "server" || ev[0].(map[string]any)["actor_name"] != nil ||
+			ev[0].(map[string]any)["client"] != nil {
+			t.Errorf("%s by a removed role, for a tenant reader: %v", kind, ev)
+		}
+		ev = m.call(t, "GET", T+"/events?kind="+kind, m.toks["server admin"], "").json(t)["events"].([]any)
+		if len(ev) != 1 || !strings.Contains(ev[0].(map[string]any)["actor"].(string), "|") {
+			t.Errorf("%s by a removed role, for a server administrator: %v", kind, ev)
+		}
+	}
+	// the actor filter never undoes the masking: to a tenant's reader actor=server names every masked
+	// actor (the server administrator's, the removed roles'), and a masked actor's own form is 400;
+	// a server administrator filters by the actor as recorded
+	actors := func(q, tok string) []string {
+		t.Helper()
+		r := m.call(t, "GET", T+"/events?"+q, tok, "")
+		if r.status != 200 {
+			t.Fatalf("%s: %d %s", q, r.status, r.body)
+		}
+		var out []string
+		for _, e := range r.json(t)["events"].([]any) {
+			out = append(out, e.(map[string]any)["kind"].(string)+" "+e.(map[string]any)["actor"].(string))
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := actors("actor=server&kind=audience.add,license.import,publisher.key.add", aud); !slices.Equal(got,
+		[]string{"audience.add server", "license.import server", "publisher.key.add server"}) {
+		t.Errorf("actor=server for a tenant reader: %v", got)
+	}
+	if got := actors("actor=server&kind=grant.add", aud); len(got) == 0 || slices.ContainsFunc(got, func(a string) bool { return a != "grant.add server" }) {
+		t.Errorf("actor=server for a tenant reader, the CLI's grants of the fixture: %v", got)
+	}
+	for _, a := range []string{"server:ops|root", "license-manager:ops|reconciler", "distribution-admin:ops|enterest", "os:1:t", "nonsense"} {
+		if r := m.call(t, "GET", T+"/events?actor="+url.QueryEscape(a), aud, ""); r.status != 400 || !strings.Contains(string(r.body), "actor=server") {
+			t.Errorf("actor=%s for a tenant reader: %d %s", a, r.status, r.body)
+		}
+	}
+	if got := actors("actor="+url.QueryEscape("license-manager:ops|reconciler"), m.toks["server admin"]); !slices.Equal(got,
+		[]string{"license.import license-manager:ops|reconciler"}) {
+		t.Errorf("a recorded actor for a server administrator: %v", got)
+	}
+	if got := actors("actor=server", m.toks["server admin"]); len(got) != 0 {
+		t.Errorf("actor=server for a server administrator, who sees no masked actor: %v", got)
+	}
+	if got := actors("kind=grant.add&actor="+url.QueryEscape(evs[0].(map[string]any)["actor"].(string)), aud); len(got) == 0 {
+		t.Error("a principal's actor filters as recorded")
 	}
 	if g := m.call(t, "GET", "/api/v1/event-kinds", "", ""); g.status != 200 || !strings.Contains(string(g.body), `"release.promote"`) {
 		t.Errorf("the catalogue: %d", g.status)
@@ -350,11 +414,6 @@ func TestUsageStatistics(t *testing.T) {
 		{TenantID: acme.ID, ChannelID: ids["staging"], Name: "acl", PackageVersion: "1.0", Day: today}: 5}}); err != nil {
 		t.Fatal(err)
 	}
-	// a downstream kista's aggregate (phase 1c), shown apart when grouped by status
-	if err := m.st.PutReceived(ctx, acme.ID, ids["prod"], "downstream", today, true, []store.ReceivedRow{
-		{Name: "tresor", PackageVersion: "1.0", Users: 6}, {Name: "tresor", PackageVersion: "1.0", Event: "attach", Value: 10}}); err != nil {
-		t.Fatal(err)
-	}
 	get := func(who, q string) (int, map[string]any) {
 		r := m.call(t, "GET", T+"/stats/usage"+q, m.toks[who], "")
 		if r.status != 200 {
@@ -370,21 +429,19 @@ func TestUsageStatistics(t *testing.T) {
 	row := func(i int) map[string]any { return rows[i].(map[string]any) }
 	// acl load; tresor attach (all statuses summed), tresor attach.sources
 	if len(rows) != 3 || row(0)["extension"] != "acl" || row(0)["value"] != float64(7) || row(1)["event"] != "attach" ||
-		row(1)["counter"] != nil || row(1)["value"] != float64(19) || row(1)["authenticated"] != float64(7) ||
+		row(1)["counter"] != nil || row(1)["value"] != float64(9) || row(1)["authenticated"] != float64(7) ||
 		row(2)["counter"] != "sources" || row(2)["value"] != float64(9) {
 		t.Fatalf("by extension: %v", r)
 	}
-	if len(users) != 2 || users[1].(map[string]any)["users"] != float64(9) || users[1].(map[string]any)["status"] != nil {
+	if len(users) != 2 || users[1].(map[string]any)["users"] != float64(3) || users[1].(map[string]any)["status"] != nil {
 		t.Fatalf("users by extension: %v", users)
 	}
-	// by status: use without a licence apart, and what was received
+	// by status: use without a licence apart
 	_, r = get("tenant admin", "?group=status&extension=tresor")
-	if rows := r["rows"].([]any); len(rows) != 4 || rows[0].(map[string]any)["status"] != "missing" || rows[0].(map[string]any)["value"] != float64(4) ||
-		rows[1].(map[string]any)["status"] != "received" || rows[1].(map[string]any)["value"] != float64(10) {
+	if rows := r["rows"].([]any); len(rows) != 3 || rows[0].(map[string]any)["status"] != "missing" || rows[0].(map[string]any)["value"] != float64(4) {
 		t.Fatalf("by status: %v", r)
 	}
-	if users := r["users"].([]any); len(users) != 2 || users[0].(map[string]any)["status"] != nil || users[0].(map[string]any)["users"] != float64(3) ||
-		users[1].(map[string]any)["status"] != "received" || users[1].(map[string]any)["users"] != float64(6) {
+	if users := r["users"].([]any); len(users) != 1 || users[0].(map[string]any)["status"] != nil || users[0].(map[string]any)["users"] != float64(3) {
 		t.Fatalf("users by status: %v", users)
 	}
 	// a version is an extension's

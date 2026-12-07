@@ -1,8 +1,10 @@
 package store_test
 
 import (
-	"slices"
+	"fmt"
+	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -257,58 +259,46 @@ func TestUsageStatistics(t *testing.T) {
 	})
 }
 
-// Spec 0012 phase 1c: a sender's day is cleared by its first part, and each part replaces the
-// versions it carries; received counts are read with the tenant's usage.
-func TestUsageReceived(t *testing.T) {
+// A release lookup names a chunk of ids and the tenant's: under SQL Server's 2,100 parameters.
+func TestReleaseSourcesChunk(t *testing.T) {
+	if n := store.ReleaseSourcesChunk + 1; n >= 2100 {
+		t.Fatalf("a release lookup takes %d parameters", n)
+	}
+}
+
+// Releases' sources by id, in chunks; a release gone is left out, as another tenant's.
+func TestReleaseSources(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		tn, ch := fixture(t, s)
-		const day = "2026-10-09"
-		a := []store.ReceivedRow{{Name: "acl", PackageVersion: "1.0", Users: 6}, {Name: "acl", PackageVersion: "1.0", Event: "load", Value: 3}}
-		b := []store.ReceivedRow{{Name: "tresor", PackageVersion: "2.0", Event: "load", Value: 5}}
-		put := func(sender string, first bool, rows ...[]store.ReceivedRow) {
-			t.Helper()
-			if err := s.PutReceived(ctx, tn.ID, ch.ID, sender, day, first, slices.Concat(rows...)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		read := func() map[string]int64 {
-			t.Helper()
-			rows, err := s.UsageRows(ctx, tn.ID, store.StatsFilter{From: day, To: day}, 100, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			out := map[string]int64{}
-			for _, r := range rows {
-				if r.Event == "" {
-					out[r.Name+" users"] += r.Users
-				} else if r.Status == store.StatusReceived {
-					out[r.Name+" "+r.Event] += r.Value
+		now := store.TimeArg(s, time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC))
+		want := map[string]string{}
+		for i, src := range []string{"tenant", "publisher:p1", "upstream:u1"} {
+			b, r := fmt.Sprintf("b%d", i), fmt.Sprintf("r%d", i)
+			for _, q := range [][]any{
+				{"INSERT INTO builds (id, tenant_id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, origin, " +
+					"created_at, created_by, checked) VALUES (?, ?, ?, 'acl', ?, 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, 'publication', ?, 'os:1:t', ?)",
+					b, tn.ID, src, fmt.Sprintf("1.%d", i), strings.Repeat(fmt.Sprint(i), 64), now, true},
+				{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, created_at, " +
+					"created_by, state_changed_at, state_changed_by, version, origin, source) VALUES (?, ?, ?, ?, 'acl', ?, 'linux_amd64', 'v2.0.0', " +
+					"'active', 'public', ?, ?, 'os:1:t', ?, 'os:1:t', 1, 'publication', ?)", r, tn.ID, ch.ID, b, fmt.Sprintf("1.%d", i), i + 1, now, now, src},
+			} {
+				if err := store.ExecRaw(ctx, s, q[0].(string), q[1:]...); err != nil {
+					t.Fatalf("%s: %v", q[0], err)
 				}
 			}
-			return out
+			want[r] = src
 		}
-		put("s1", true, a, b)
-		put("s1", true, a, b) // the day again: replaced, not added
-		put("s2", true, a)    // another sender adds
-		if got := read(); got["acl load"] != 6 || got["acl users"] != 12 || got["tresor load"] != 5 {
-			t.Fatalf("two senders: %v", got)
+		for _, chunk := range []int{store.ReleaseSourcesChunk, 1, 2} {
+			restore := store.SetReleaseSourcesChunk(chunk)
+			got, err := s.ReleaseSources(ctx, tn.ID, []string{"r2", "r0", "gone", "r1", "r0"})
+			restore()
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("chunks of %d: %v %v", chunk, got, err)
+			}
 		}
-		// part 2 of s1 carries tresor again: replaced; acl from part 1 stays
-		put("s1", false, []store.ReceivedRow{{Name: "tresor", PackageVersion: "2.0", Event: "load", Value: 7}})
-		if got := read(); got["tresor load"] != 7 || got["acl load"] != 6 {
-			t.Fatalf("a later part: %v", got)
-		}
-		// a first part without tresor clears it
-		put("s1", true, a)
-		if got := read(); got["tresor load"] != 0 || got["acl load"] != 6 {
-			t.Fatalf("the day sent again without tresor: %v", got)
-		}
-		if _, err := s.PruneStatistics(ctx, "2026-10-10"); err != nil {
-			t.Fatal(err)
-		}
-		if n, _ := store.CountRaw(ctx, s, "usage_received", "tenant_id = ?", tn.ID); n != 0 {
-			t.Fatalf("received rows past the retention: %d", n)
+		if got, err := s.ReleaseSources(ctx, "another", []string{"r0"}); err != nil || len(got) != 0 {
+			t.Fatalf("another tenant's: %v %v", got, err)
 		}
 	})
 }

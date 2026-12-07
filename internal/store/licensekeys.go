@@ -9,7 +9,7 @@ import (
 
 // The trusted sources of a build's licence keys (spec 0021).
 const (
-	KeySourcePublisher = "publisher" // a marked publisher's publication
+	KeySourcePublisher = "publisher" // a publisher's publication
 	KeySourceUpstream  = "upstream"  // a repository upstream's fetch, or a bundle import through one
 )
 
@@ -51,18 +51,14 @@ func (t *Tx) RecordLicenseKeys(ctx context.Context, tenantID, buildID, kind, sou
 	if len(keys) == 0 {
 		return false, nil
 	}
-	// the source as it is now: a publisher removed or unmarked, or an upstream removed, since the
-	// intake began records nothing
+	// the source as it is now: a publisher or an upstream removed since the intake began records
+	// nothing
 	q := "SELECT COUNT(*) FROM upstreams WHERE id = ?"
 	if kind == KeySourcePublisher {
-		q = "SELECT COUNT(*) FROM publishers WHERE id = ? AND license_keys = ?"
-	}
-	args := []any{sourceID}
-	if kind == KeySourcePublisher {
-		args = append(args, true)
+		q = "SELECT COUNT(*) FROM publishers WHERE id = ?"
 	}
 	var n int
-	if err := t.queryRow(ctx, q, args...).Scan(&n); err != nil || n == 0 {
+	if err := t.queryRow(ctx, q, sourceID).Scan(&n); err != nil || n == 0 {
 		return false, err
 	}
 	rows, err := t.query(ctx, "SELECT kid FROM build_license_keys WHERE build_id = ? AND source_kind = ? AND source_id = ?",
@@ -233,14 +229,12 @@ type NameKey struct {
 	Sources   []KeySource
 }
 
-// KeySource is an entry a key is live for: its source by kind and name (and, for a distributor's
-// publisher, its distributor), and the number of the entry's builds declaring the key that count
-// (live, or of its newest available version).
+// KeySource is an entry a key is live for: its source by kind and name, and the number of the
+// entry's builds declaring the key that count (live, or of its newest available version).
 type KeySource struct {
-	Kind        string `json:"kind"`
-	Name        string `json:"name"`
-	Distributor string `json:"distributor,omitempty"`
-	Builds      int    `json:"builds"`
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Builds int    `json:"builds"`
 	// Source is the entry's source as stored: upstream:<id> or publisher:<id>
 	Source string `json:"-"`
 }
@@ -298,12 +292,11 @@ GROUP BY b.name, b.source, b.package_version`, args...)
 		name, kid, build, buildSource, version string
 		src                                    KeySource
 		srcID                                  string
-		distributor                            sql.NullString
 		live, avail                            bool
 	}
 	var recs []rec
 	rows, err = t.query(ctx, `SELECT b.name, k.kid, k.build_id, b.source, b.package_version, k.source_kind, k.source_id, `+keySourceName+`,
-p.distributor, CASE WHEN `+liveBuild+` THEN 1 ELSE 0 END,
+CASE WHEN `+liveBuild+` THEN 1 ELSE 0 END,
 CASE WHEN b.withdrawn_at IS NULL AND b.revoked_at IS NULL AND (b.available_at IS NULL OR b.available_at <= ?)
 	AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash) THEN 1 ELSE 0 END
 FROM build_license_keys k JOIN builds b ON b.id = k.build_id
@@ -317,8 +310,7 @@ ORDER BY b.name, k.kid, k.source_kind, `+keySourceName+`, k.build_id`, append([]
 	for rows.Next() {
 		var r rec
 		var live, avail int
-		if err := rows.Scan(&r.name, &r.kid, &r.build, &r.buildSource, &r.version, &r.src.Kind, &r.srcID, &r.src.Name, &r.distributor,
-			&live, &avail); err != nil {
+		if err := rows.Scan(&r.name, &r.kid, &r.build, &r.buildSource, &r.version, &r.src.Kind, &r.srcID, &r.src.Name, &live, &avail); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -346,7 +338,7 @@ ORDER BY b.name, k.kid, k.source_kind, `+keySourceName+`, k.build_id`, append([]
 		last := &out[len(out)-1]
 		if n := len(last.Sources); n == 0 || last.Sources[n-1].Source != src {
 			ks := r.src
-			ks.Source, ks.Distributor = src, r.distributor.String
+			ks.Source = src
 			last.Sources = append(last.Sources, ks)
 			builds = builds[:0]
 		}

@@ -78,11 +78,7 @@ func (a *adminCmd) license(ctx context.Context, sub string, args []string) error
 				for _, k := range nk.Keys {
 					srcs := make([]string, 0, len(k.Sources))
 					for _, s := range k.Sources {
-						d := ""
-						if s.Distributor != "" {
-							d = ", distributor " + s.Distributor
-						}
-						srcs = append(srcs, fmt.Sprintf("%s:%s (builds %d%s)", s.Kind, s.Name, s.Builds, d))
+						srcs = append(srcs, fmt.Sprintf("%s:%s (builds %d)", s.Kind, s.Name, s.Builds))
 					}
 					fmt.Fprintf(w, "%s\t%s\t%s\n", nk.Name, k.Kid, strings.Join(srcs, ", "))
 				}
@@ -125,7 +121,7 @@ func (a *adminCmd) license(ctx context.Context, sub string, args []string) error
 		}
 		v, err := ls.Import(ctx, a.actor, pos[0], *ptype, *source, tok, expected)
 		if err != nil {
-			// the rule, as the API names it (spec 0028: holder_mismatch)
+			// the rule, as the API names it (older, kid_untrusted, …)
 			var le *license.Error
 			if errors.Is(err, licenses.ErrRefused) && errors.As(err, &le) {
 				return fmt.Errorf("the licence is refused (%s): %s", le.Rule, strings.TrimPrefix(le.Error(), "license: "))

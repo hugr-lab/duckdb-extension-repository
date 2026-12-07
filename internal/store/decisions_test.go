@@ -193,7 +193,7 @@ func TestDecisions(t *testing.T) {
 			t.Fatalf("geo's decision after a purge of its last build: %d %v", n, err)
 		}
 		// a removed source takes its decisions
-		inTx(t, s, func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, "ci", "os:1:t") })
+		inTx(t, s, func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, "ci") })
 		if n, err := store.CountRaw(ctx, s, "decisions", "tenant_id = ?", tn.ID); err != nil || n != 0 {
 			t.Fatalf("the decisions of a removed source: %d %v", n, err)
 		}
@@ -368,7 +368,7 @@ func TestDecisionWriteRaces(t *testing.T) {
 			}
 			return err
 		}, func() error {
-			return s.InTx(ctx, "", func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, "ci", "os:1:t") })
+			return s.InTx(ctx, "", func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, "ci") })
 		})
 		if n, err := store.CountRaw(ctx, s, "decisions", "source = ?", pub); err != nil || n != 0 {
 			t.Fatalf("a decision outlived its source: %d %v", n, err)

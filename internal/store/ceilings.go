@@ -11,40 +11,39 @@ import (
 // (spec 0038) are set at or below these. The bounds that keep one request or one remote answer small
 // (page and body sizes, a statement's bytes) stay in code.
 type Ceilings struct {
-	Channels              int
-	Upstreams             int
-	Publishers            int // the tenant's own
-	DistributorPublishers int // distributors' publishers, counted apart (spec 0037)
-	PublisherKeys         int // per publisher, expired ones included
-	SigningKeys           int // non-retired keys per set: a channel's keys, a tenant's attestation keys, a tenant's client keys
-	Issuers               int
-	Grants                int
-	PackageGroups         int
-	GroupMembers          int // per group
-	TenantGroupMembers    int // per tenant, every group
-	Feeds                 int
-	FeedKeys              int // per feed
-	FeedKept              int // refusals and statements a tenant's export feeds keep
-	Blocks                int
-	Attachments           int
-	AttachmentHeads       int // per (body, kind, origin)
-	UpstreamEntries       int // per upstream
-	EntryVersions         int // per entry
-	UpstreamKeys          int // per upstream
-	UpstreamCells         int // one upstream's matrix
-	TenantCells           int // every upstream of a tenant
-	DiscoveredNames       int // a mirror's "*" (spec 0039)
-	Credentials           int // a tenant's credentials (spec 0049)
-	MaxHold               time.Duration
-	PublisherKeyLifetime  time.Duration
-	IssuerTokenLifetime   time.Duration // the most an issuer's max_token_lifetime may be
-	RetentionGrace        time.Duration // the longest grace a tenant or a channel's retention may set (spec 0042)
+	Channels             int
+	Upstreams            int
+	Publishers           int
+	PublisherKeys        int // per publisher, expired ones included
+	SigningKeys          int // non-retired keys per set: a channel's keys, a tenant's attestation keys, a tenant's client keys
+	Issuers              int
+	Grants               int
+	PackageGroups        int
+	GroupMembers         int // per group
+	TenantGroupMembers   int // per tenant, every group
+	Feeds                int
+	FeedKeys             int // per feed
+	FeedKept             int // refusals and statements a tenant's export feeds keep
+	Blocks               int
+	Attachments          int
+	AttachmentHeads      int // per (body, kind, origin)
+	UpstreamEntries      int // per upstream
+	EntryVersions        int // per entry
+	UpstreamKeys         int // per upstream
+	UpstreamCells        int // one upstream's matrix
+	TenantCells          int // every upstream of a tenant
+	DiscoveredNames      int // a mirror's "*" (spec 0039)
+	Credentials          int // a tenant's credentials (spec 0049)
+	MaxHold              time.Duration
+	PublisherKeyLifetime time.Duration
+	IssuerTokenLifetime  time.Duration // the most an issuer's max_token_lifetime may be
+	RetentionGrace       time.Duration // the longest grace a tenant or a channel's retention may set (spec 0042)
 }
 
 // DefaultCeilings are the ceilings a configuration that sets none has.
 func DefaultCeilings() Ceilings {
 	return Ceilings{
-		Channels: 1000, Upstreams: 100, Publishers: 200, DistributorPublishers: 10, PublisherKeys: 10,
+		Channels: 1000, Upstreams: 100, Publishers: 200, PublisherKeys: 10,
 		SigningKeys: 16, Issuers: 16, Grants: 1000, PackageGroups: 100, GroupMembers: 1000,
 		TenantGroupMembers: 10000, Feeds: 50, FeedKeys: 10, FeedKept: 100000, Blocks: 10000,
 		Attachments: 100000, AttachmentHeads: 20, UpstreamEntries: 1000, EntryVersions: 100,
@@ -85,8 +84,7 @@ func (c *Ceilings) counts() []struct {
 		name string
 		v    *int
 	}{
-		{"channels", &c.Channels}, {"upstreams", &c.Upstreams}, {"publishers", &c.Publishers},
-		{"distributor_publishers", &c.DistributorPublishers}, {"publisher_keys", &c.PublisherKeys},
+		{"channels", &c.Channels}, {"upstreams", &c.Upstreams}, {"publishers", &c.Publishers}, {"publisher_keys", &c.PublisherKeys},
 		{"signing_keys", &c.SigningKeys}, {"issuers", &c.Issuers}, {"grants", &c.Grants},
 		{"package_groups", &c.PackageGroups}, {"group_members", &c.GroupMembers},
 		{"tenant_group_members", &c.TenantGroupMembers}, {"feeds", &c.Feeds}, {"feed_keys", &c.FeedKeys},
@@ -106,7 +104,7 @@ func SetCeilings(c Ceilings) {
 	if c == CurrentCeilings() {
 		return
 	}
-	MaxChannels, MaxUpstreams, MaxPublishers, MaxDistributorPublishers = c.Channels, c.Upstreams, c.Publishers, c.DistributorPublishers
+	MaxChannels, MaxUpstreams, MaxPublishers = c.Channels, c.Upstreams, c.Publishers
 	MaxPublisherKeys, MaxSigningKeys, MaxIssuers, MaxGrants = c.PublisherKeys, c.SigningKeys, c.Issuers, c.Grants
 	MaxPackageGroups, MaxGroupMembers, MaxTenantMembers = c.PackageGroups, c.GroupMembers, c.TenantGroupMembers
 	MaxFeeds, MaxFeedKeys, MaxFeedKept, MaxBlocks = c.Feeds, c.FeedKeys, c.FeedKept, c.Blocks
@@ -120,8 +118,7 @@ func SetCeilings(c Ceilings) {
 // CurrentCeilings are the ceilings in force.
 func CurrentCeilings() Ceilings {
 	return Ceilings{
-		Channels: MaxChannels, Upstreams: MaxUpstreams, Publishers: MaxPublishers,
-		DistributorPublishers: MaxDistributorPublishers, PublisherKeys: MaxPublisherKeys,
+		Channels: MaxChannels, Upstreams: MaxUpstreams, Publishers: MaxPublishers, PublisherKeys: MaxPublisherKeys,
 		SigningKeys: MaxSigningKeys, Issuers: MaxIssuers, Grants: MaxGrants, PackageGroups: MaxPackageGroups,
 		GroupMembers: MaxGroupMembers, TenantGroupMembers: MaxTenantMembers, Feeds: MaxFeeds,
 		FeedKeys: MaxFeedKeys, FeedKept: MaxFeedKept, Blocks: MaxBlocks, Attachments: MaxTenantAttachments,

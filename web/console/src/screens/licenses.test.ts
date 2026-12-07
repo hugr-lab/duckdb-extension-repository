@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { declared, entriesFor, entryKind, expiry, importPath, licenseKey, licensePath, peek, preselect, replaced, sourcesLine, syncLine } from './Licenses'
+import { declared, entriesFor, expiry, importPath, licenseKey, licensePath, peek, preselect, replaced, sourcesLine, syncLine } from './Licenses'
 import type { License, NameKeys } from './Licenses'
 import { usageLines } from './Stats'
 
@@ -28,13 +28,10 @@ describe('licences', () => {
   })
   // spec 0035: a key with the entries it is live for, two of them here
   const names: NameKeys[] = [{ name: 'tresor', keys: [
-    { kid: 'sha256:aa', sources: [{ kind: 'publisher', name: 'enterest-ci', distributor: 'enterest', builds: 2 }, { kind: 'upstream', name: 'org', builds: 1 }] },
+    { kid: 'sha256:aa', sources: [{ kind: 'publisher', name: 'enterest-ci', builds: 2 }, { kind: 'upstream', name: 'org', builds: 1 }] },
     { kid: 'sha256:bb', sources: [{ kind: 'publisher', name: 'ci', builds: 1 }] }] }]
   it('reads the licence keys of live builds, each with its entries (spec 0021, 0035)', () => {
-    expect(sourcesLine(names[0].keys[0].sources)).toBe('publisher enterest-ci (2 builds, distributor enterest) · upstream org (1 build)')
-    expect(entryKind(names[0].keys[0].sources[0])).toBe("enterest's publisher (a distributor)")
-    expect(entryKind(names[0].keys[0].sources[1])).toBe('upstream')
-    expect(entryKind(names[0].keys[1].sources[0])).toBe('publisher')
+    expect(sourcesLine(names[0].keys[0].sources)).toBe('publisher enterest-ci (2 builds) · upstream org (1 build)')
     // the flag: a licence whose entry's live builds declare its key is not flagged; another entry
     // declaring the key, a removed source's entry, another key or name: flagged
     expect(declared(names, { name: 'tresor', key: 'sha256:aa', entry: 'publisher:enterest-ci' })).toBe(true)
@@ -74,24 +71,23 @@ describe('licences', () => {
 })
 
 describe('usage', () => {
-  it('shows use without a licence and received counts apart', () => {
+  it('shows use without a licence apart', () => {
     const { events, users } = usageLines(
       [
         { extension: 'tresor', status: 'valid', event: 'attach', value: 3 },
         { extension: 'tresor', status: 'grace', event: 'attach', value: 1 },
         { extension: 'tresor', status: 'missing', event: 'attach', value: 4 },
         { extension: 'tresor', status: 'expired', event: 'attach', value: 1 },
-        { extension: 'tresor', status: 'received', event: 'attach', value: 10 },
         { extension: 'tresor', status: 'valid', event: 'attach', counter: 'sources', value: 9 },
         { extension: 'acl', status: 'valid', event: 'load', value: 7 },
       ],
-      [{ extension: 'tresor', users: 3 }, { extension: 'tresor', status: 'received', users: 6 }, { extension: 'acl', users: 5 }],
+      [{ extension: 'tresor', users: 9 }, { extension: 'acl', users: 5 }],
     )
-    expect(events.map((e) => [e.extension, e.event, e.counter, e.licensed, e.unlicensed, e.received])).toEqual([
-      ['acl', 'load', undefined, 7, 0, 0],
-      ['tresor', 'attach', undefined, 4, 5, 10],
-      ['tresor', 'attach', 'sources', 9, 0, 0],
+    expect(events.map((e) => [e.extension, e.event, e.counter, e.licensed, e.unlicensed])).toEqual([
+      ['acl', 'load', undefined, 7, 0],
+      ['tresor', 'attach', undefined, 4, 5],
+      ['tresor', 'attach', 'sources', 9, 0],
     ])
-    expect(users.map((u) => [u.extension, u.users, u.received])).toEqual([['acl', 5, 0], ['tresor', 3, 6]])
+    expect(users.map((u) => [u.extension, u.users])).toEqual([['acl', 5], ['tresor', 9]])
   })
 })
