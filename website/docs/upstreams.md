@@ -413,8 +413,8 @@ an administrator gives it.
   mode `follow` (a rule an arrival wrote for the source, with no mode, becomes the follow's), and
   placed as the follow's mode says. A follow takes any name; which rule wins a name: a **named rule**
   (an administrator's, a placement by hand, an arrival's, a follow's left behind) wins over a follow,
-  and between two follows the one **set first** wins a name that has no rule (a rule, once written,
-  stays: no follow takes it over).
+  and between two follows the one **set first** wins a name that has no rule among those offering
+  it, a build of it the channel can serve (a rule, once written, stays: no follow takes it over).
   Skipped, each listed with the reason (`kista admin channel follow <tenant>/<channel>`, `GET
   …/follows[/{source}]`), refreshed at each look (a new build of the source, or hourly): a name
   another rule wins (told once per new build as `follow.skip`); and, for a publisher, a name it may
@@ -476,7 +476,8 @@ source's new versions from a placement by hand and a promotion, and lets revokin
 - **Revoking a key** with `kista admin publisher key remove … -purge-held` (`DELETE
   …/publishers/{name}/keys/{id}?purge_held=true`, a tenant administrator's) purges every entry
   published with it that no release holds, whatever its hold (spec 0053), each with a
-  `catalogue.purge` event; removing the publisher purges its entries still held. An entry already
+  `catalogue.purge` event; removing the publisher purges every entry of it that no release holds,
+  whatever its hold. An entry already
   placed (by a rule, a follow or by hand) is kept, **revoked**: it stays where it is placed and is
   still served there (block its body to stop that), but no rule, follow or promotion takes it again,
   and a placement by hand only with `early`. The answer (`200`, `{"purged": […], "kept":

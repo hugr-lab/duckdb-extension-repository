@@ -415,8 +415,9 @@ func (pr precedence) by(t *testing.T, who, name, version, duckdb string) {
 // An arrival's rule of a later follow's source becomes that follow's, the earlier follow offering the
 // name losing it; an administrator's rule naming the later follow's source stays as it is; a name
 // the later follow took first stays its own when the earlier follow's source brings it, even builds
-// the channel cannot serve; a name with no rule goes to the follow set first, even when its builds do
-// not fit the channel (the channel then serves nothing of it). Each serves what the rule names, and a
+// the channel cannot serve; a name with no rule goes to the follow set first among those offering it
+// (a build of it the channel can serve): an earlier follow whose builds do not fit the channel
+// neither takes it nor stands in the way of the later one. Each serves what the rule names, and a
 // loss is told as follow.skip.
 func TestFollowPrecedence(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
@@ -447,7 +448,7 @@ func TestFollowPrecedence(t *testing.T) {
 		// kept: other's first; ci's (another DuckDB version) comes later
 		pr.by(t, "other", "kept", "1.0", "v2.0.0")
 		pr.pass(t, false)
-		want := map[string]string{"arr": "other@1.1", "adm": "other@2.0", "both": "ci@1.0", "fit": "", "kept": "other@1.0"}
+		want := map[string]string{"arr": "other@1.1", "adm": "other@2.0", "both": "ci@1.0", "fit": "other@1.0", "kept": "other@1.0"}
 		for n, w := range want {
 			if got := pr.serves(t, "prod", n, pr.byName); got != w {
 				t.Errorf("prod serves %s: %q, want %q", n, got, w)
@@ -459,17 +460,16 @@ func TestFollowPrecedence(t *testing.T) {
 		if s, err := pr.rel.Source(ctx, admin, "acme", "prod", "arr"); err != nil || s.Mode != store.RuleFollow || s.Source != "publisher:other" {
 			t.Fatalf("the arrival's rule, the later follow's: %+v %v", s, err)
 		}
-		if s, err := pr.rel.Source(ctx, admin, "acme", "prod", "fit"); err != nil || s.Mode != store.RuleFollow || s.Source != "publisher:ci" {
-			t.Fatalf("fit, the first set follow's: %+v %v", s, err)
+		if s, err := pr.rel.Source(ctx, admin, "acme", "prod", "fit"); err != nil || s.Mode != store.RuleFollow || s.Source != "publisher:other" {
+			t.Fatalf("fit, the follow offering a build prod serves: %+v %v", s, err)
 		}
 		skips := strings.Join(pr.skipsIn(t, "prod"), ", ")
-		for _, s := range []string{"arr publisher:ci publisher:other", "adm publisher:ci publisher:other", "both publisher:other publisher:ci",
-			"fit publisher:other publisher:ci"} {
+		for _, s := range []string{"arr publisher:ci publisher:other", "adm publisher:ci publisher:other", "both publisher:other publisher:ci"} {
 			if !strings.Contains(skips, s) {
 				t.Errorf("follow.skip %q missing: %q", s, skips)
 			}
 		}
-		if strings.Contains(skips, "kept") || strings.Count(skips, ",")+1 != 4 {
+		if strings.Contains(skips, "kept") || strings.Contains(skips, "fit publisher:other") || strings.Count(skips, ",")+1 > 4 {
 			t.Fatalf("follow.skip: %q", skips)
 		}
 		// ci brings kept (a build prod cannot serve, then one it can): other's rule stays, and serves

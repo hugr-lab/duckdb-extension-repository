@@ -140,7 +140,8 @@ func TestWithdraw(t *testing.T) {
 		if n, _, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 2 {
 			t.Fatalf("the source's usage: %d %v", n, err)
 		}
-		// a purge of held entries leaves a withdrawn one
+		// a publisher's purge (spec 0053: every entry no release holds, held or not) leaves a withdrawn
+		// one, and keeps a released one
 		inTx(t, s, func(tx *store.Tx) error {
 			_, err := tx.SetPublisherHold(ctx, tn.ID, "enterest-ci", time.Hour)
 			return err
@@ -151,8 +152,13 @@ func TestWithdraw(t *testing.T) {
 		}
 		inTx(t, s, func(tx *store.Tx) error {
 			bs, kept, err := tx.PurgeHeld(ctx, tn.ID, src, "")
-			if err == nil && (len(bs) != 0 || len(kept) != 0) {
-				t.Errorf("purged %+v kept %+v", bs, kept)
+			if err == nil && len(bs) != 0 {
+				t.Errorf("purged %+v", bs)
+			}
+			for _, k := range kept {
+				if k.ID == held.ID || k.Withdrawn() {
+					t.Errorf("kept a withdrawn entry: %+v", k)
+				}
 			}
 			return err
 		})

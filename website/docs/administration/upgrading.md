@@ -230,8 +230,8 @@ so the operator declares it:
     (`early`) and a promotion, until spec 0053 phase 4d removes source holds. Give a channel the
     delay its source's hold gave it before.
   - **Revoking a stolen key** with `purge_held` purges every build published with it that no
-    release holds, whatever its hold; a build already placed stays, revoked and still served: block
-    its body.
+    release holds, whatever its hold, and removing a publisher every build of it; a build already
+    placed stays, revoked and still served: block its body.
   - **The tenant's own source arrives in the catalogue only.** `release add` and a tenant
     principal's publication on a channel's route land the build in the catalogue
     (`catalogue.arrival`) and place it by hand: the name's rule is `manual`, no longer one without a

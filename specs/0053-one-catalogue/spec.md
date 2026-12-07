@@ -466,10 +466,11 @@ after the three reviews (the coordinator's, drafting within this spec) are marke
   of its source becomes the follow's; an administrator's `auto` or `manual` rule stays as it is, no
   loss); a follow whose source it does not name loses the name ("a rule of the channel names another
   source"), never switching the served source. "Between two follows the first set wins" applies to a
-  name with no rule only: among the follows offering it (their sources have builds of it, the
-  grants check passing) the first set (by `set_at`, then source) writes the follow rule, even when its
-  builds do not fit the channel, which then serves nothing of the name until they do or an
-  administrator sets a rule. A loss stays a skip row until 4d and is told as `follow.skip` (`source`,
+  name with no rule only: among the follows offering it the first set (by `set_at`, then source)
+  writes the follow rule. *(review)* Offering is having a build of the name the channel can serve
+  (one of its DuckDB versions and platforms, checked, neither withdrawn nor revoked), the grants
+  check passing: a follow offering nothing of it neither takes it nor stands in the way of a later
+  one. A loss stays a skip row until 4d and is told as `follow.skip` (`source`,
   `name`, `reason`, `winner`) once per build of the name the follow's source brought since its last
   look.
 - **Placing by hand**: anyone placing where the name has no rule writes the `manual` rule, with the
@@ -484,8 +485,8 @@ after the three reviews (the coordinator's, drafting within this spec) are marke
   promotion until 4d removes source holds. `waiting` under an automatic rule counts a source-held
   version; under a manual rule it does not. *(review)* Revoking a key with `purge_held` purges every
   build published with it that no release holds, whatever its hold; one already placed stays,
-  revoked and still served, its body to be blocked. Removing a publisher purges its held entries as
-  before.
+  revoked and still served, its body to be blocked. *(review)* Removing a publisher purges every
+  build of it that no release holds, the same way.
 - **The source `tenant` catalogue-only**: `Add` for the tenant's own source (`release add`, a tenant
   principal's publication on a channel's route) lands the build (`catalogue.arrival`, kept landed)
   and places it by hand (the `manual` rule where none); the checks before the upload still refuse

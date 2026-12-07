@@ -334,7 +334,8 @@ func TestDueRulesHolds(t *testing.T) {
 
 // Spec 0033 phase A2, spec 0053 phase 4a: revoking a key purges every entry it published that no
 // release holds, held or not (a stolen key's builds go, whatever their hold); one released stays,
-// revoked, and another key's stays; removing the publisher purges its held entries.
+// revoked, and another key's stays; removing the publisher purges every entry of it no release holds,
+// held or not.
 func TestPurgeHeld(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -352,7 +353,7 @@ func TestPurgeHeld(t *testing.T) {
 			return b
 		}
 		k1, k2 := "k1000000-0000-0000-0000-000000000000", "k2000000-0000-0000-0000-000000000000"
-		available := build("0.9", "a", k1)
+		available, availableK2 := build("0.9", "a", k1), build("0.8", "e", k2)
 		inTx(t, s, func(tx *store.Tx) error { _, err := tx.SetPublisherHold(ctx, tn.ID, "ci", time.Hour); return err })
 		heldK1, heldK2, released := build("1.0", "b", k1), build("1.1", "c", k2), build("1.2", "d", k1)
 		if heldK1.PublisherKeyID != k1 {
@@ -383,8 +384,9 @@ func TestPurgeHeld(t *testing.T) {
 			t.Fatalf("the revoked key's entries: %v %+v", ids, kept)
 		}
 		clock = clock.Add(time.Minute)
-		if ids, kept := purge(""); len(ids) != 1 || ids[0] != heldK2.ID || len(kept) != 1 || !kept[0].RevokedAt.Equal(clock.Add(-time.Minute)) {
-			t.Fatalf("the publisher's held entries: %v %+v", ids, kept)
+		if ids, kept := purge(""); len(ids) != 2 || ids[0] != availableK2.ID || ids[1] != heldK2.ID || len(kept) != 1 ||
+			!kept[0].RevokedAt.Equal(clock.Add(-time.Minute)) {
+			t.Fatalf("the publisher's entries: %v %+v", ids, kept)
 		}
 		read := func(id string) (b store.Build) {
 			inTx(t, s, func(tx *store.Tx) error {

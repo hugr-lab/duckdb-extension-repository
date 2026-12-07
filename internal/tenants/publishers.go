@@ -95,9 +95,9 @@ func purgeLocks(tenantID string) []string {
 	return []string{store.TenantUpstreamLock(tenantID), store.PublisherAuthLock(tenantID)}
 }
 
-// HeldPurge is what revoking a key with purge_held did to the entries published with it (spec 0053:
-// every one no release holds, whatever its hold), or removing a publisher to its entries that were
-// held (spec 0033 phase A2): those purged, and those kept (released, or released once), now revoked.
+// HeldPurge is what revoking a key with purge_held, or removing a publisher, did to the entries
+// published with it (spec 0053: every one no release holds, whatever its hold): those purged, and
+// those kept (released, or released once), now revoked.
 type HeldPurge struct {
 	Purged []store.Build
 	Kept   []store.KeptEntry
@@ -121,10 +121,10 @@ func (hp HeldPurge) event(f map[string]any) map[string]any {
 	return f
 }
 
-// purgeHeld purges a publisher's entries never released: of one of its keys when keyID is set, every
-// one (spec 0053: a stolen key's builds go, whatever their hold), else those held now; each with a
-// catalogue.purge event naming why. It marks those it keeps (released) revoked: their bodies are the
-// tenant's to block. The caller holds the tenant's upstream lock (store.PurgeHeld).
+// purgeHeld purges a publisher's entries no release holds, whatever their hold (spec 0053), of one
+// of its keys when keyID is set, each with a catalogue.purge event naming why. It marks those it keeps
+// (released) revoked: their bodies are the tenant's to block. The caller holds the tenant's upstream
+// lock (store.PurgeHeld).
 func purgeHeld(ctx context.Context, tx *store.Tx, a authz.Actor, tenantID string, p store.Publisher, keyID, reason string) (HeldPurge, error) {
 	bs, kept, err := tx.PurgeHeld(ctx, tenantID, store.PublisherSource(p.ID), keyID)
 	if err != nil {

@@ -97,9 +97,10 @@ the names the publisher may publish in the channel. Which rule wins a name (spec
   first release, another follow): a follow whose source it names leaves it as it is (a first
   release's rule of its source becomes the follow's), and a follow whose source it does not name
   loses the name; the channel keeps serving what the rule names;
-- **between two follows, the one set first wins a name that has no rule**, writing its rule, even
-  when its builds do not fit the channel (the channel then serves nothing of the name until they
-  do, or an administrator sets a rule).
+- **between two follows, the one set first wins a name that has no rule** among those that offer
+  it: whose source has a build of it the channel can serve (one of its DuckDB versions and
+  platforms, neither withdrawn nor revoked). A follow offering nothing of the name the channel can
+  serve neither takes it nor stands in the way of a later follow that does.
 
 A name a follow loses is listed as skipped, with the reason, after the placement pass's next look at
 the source (a new build of it, or hourly), and told once per new build of it as the event
@@ -202,7 +203,8 @@ placement any more: it holds the source's new versions from a placement by hand 
 promotion only, until spec 0053 phase 4d removes it.
 
 **A stolen key.** Removing a publisher's key with `-purge-held` (`?purge_held=true`) purges every
-build published with it that no release holds, whatever its hold. A build already placed (by a
+build published with it that no release holds, whatever its hold; removing the publisher purges
+every build of it that no release holds. A build already placed (by a
 rule, a follow or by hand) stays where it is, revoked: nothing places or promotes it again, but it
 is still served there. **Block its body** (`kista admin block add`) to stop serving it. A channel's
 delay is the time to do so before an automatic placement serves a stolen key's build.

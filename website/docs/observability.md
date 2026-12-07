@@ -80,7 +80,7 @@ are all the kinds in `internal/audit`:
 | | `extension_group.remove` | `extension-group:<name>` | `name`, `description`, `members` |
 | | `extension_group.change` | `extension-group:<name>` | `description` |
 | | `extension_group.members` | `extension-group:<name>` | `added`, `removed` |
-| | `publisher.add`, `publisher.remove` | `publisher:<name>` | `name`, `id` (the publisher's, spec 0037); removed, `purged` and `kept` (the held entries it purged, how many, and those it kept, revoked, each with its `channels`, spec 0033); the channels that followed it each get `follow.clear` (spec 0053) |
+| | `publisher.add`, `publisher.remove` | `publisher:<name>` | `name`, `id` (the publisher's, spec 0037); removed, `purged` and `kept` (the entries it purged, how many: spec 0053, every one no release held, whatever its hold; and those it kept, revoked, each with its `channels`, spec 0033); the channels that followed it each get `follow.clear` (spec 0053) |
 | | `publisher.key.add` | `publisher:<name>/key:<id>` | `publisher`, `key`, `fingerprint`, `type`, `title`, `expires_at` (a public SSH key, spec 0023) |
 | | `publisher.key.remove` | `publisher:<name>/key:<id>` | `publisher`, `key`, `fingerprint`, `type`, `title`, `purge_held`; with it, `purged` and `kept` (as `publisher.remove`; spec 0053: every entry of the key no release holds, whatever its hold, is purged) |
 | Licences | `license.refused` | `license:<name>` | `name`, `license`, `issuer`, `rule` (`older`), `source` (the entry named), `count`: an import refused as older than a licence the tenant holds (spec 0037), rate-limited as a refusal |

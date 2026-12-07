@@ -411,7 +411,7 @@ A principal is `subject:<issuer>|<value>`, `role:<issuer>|<value>`, `group:<issu
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `publisher add <tenant> <name>`, `publisher remove <tenant> <name>` | an identity that only publishes and promotes; its publications record their builds' licence keys (spec 0021) | |
+| `publisher add <tenant> <name>`, `publisher remove <tenant> <name>` | an identity that only publishes and promotes; its publications record their builds' licence keys (spec 0021); removing it purges every build of it that no release holds (spec 0053) | |
 | `publisher list <tenant>` | `PUBLISHER`, `ID`, `KEY`, `FINGERPRINT`, `TITLE`, `HOLD` | |
 | `publisher show <tenant> <name>` | a publisher: `name`, `id` (spec 0037), `created`, `created by`, `hold`, `keys` (how many) | |
 | `publisher hold <tenant> <name> <duration>` | its [hold](../publishing.md#holds-and-early-placement) (`24h`, `2d`; `0` for none): what it publishes is held, and it publishes into the catalogue only | |

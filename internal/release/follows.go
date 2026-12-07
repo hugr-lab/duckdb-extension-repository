@@ -166,6 +166,7 @@ type followLook struct {
 	byName  map[string][]string // name → the live sources with builds of it
 	order   map[string]int      // a followed source → its follow's place in the order
 	follows []store.Follow
+	capis   map[string][]store.CAPI // the channel's DuckDB versions, what it can serve
 }
 
 // FollowLoss is a name a follow does not take because another rule wins it (spec 0053's
@@ -179,8 +180,8 @@ type FollowLoss struct {
 // it writes the name's rule (mode follow) and places as its mode says (spec 0053: auto, or manual);
 // a rule an arrival wrote for the same source becomes the follow's. Precedence (spec 0053): a rule of
 // the name stays, whoever wrote it: a follow whose source it names leaves it as it is, and one whose
-// source it does not name loses the name; between two follows the first set wins only a name with no
-// rule, writing its rule. A follow takes any name; for a publisher, only one it may publish in the
+// source it does not name loses the name; a name with no rule goes to the first set of the follows
+// that offer it (a build of it the channel can serve), writing its rule. A follow takes any name; for a publisher, only one it may publish in the
 // channel (spec 0033's grants check, until spec 0053 phase 5a). It returns how many builds it placed,
 // the names it skipped with the reason, and the first failure's text; a failure on one name does not
 // stop the others. A name lost is told once as follow.skip (FollowLoss), when the source brought a
@@ -220,10 +221,13 @@ func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func
 			}
 		}
 		r, ruled := sel[name]
-		loss, err := s.followWinner(ctx, lk, f, name, r, ruled)
+		loss, take, err := s.followWinner(ctx, lk, f, name, r, ruled)
 		if err != nil {
 			fail(name, err)
 			continue
+		}
+		if !take && loss.Reason == "" {
+			continue // nothing of it the channel can serve yet: taken when there is
 		}
 		if loss.Reason != "" {
 			skips[name] = loss.Reason
@@ -282,28 +286,56 @@ func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func
 	return placed, skips, failure, nil
 }
 
-// followWinner applies spec 0053's precedence to a name a follow offers: the loss (its reason and
-// the winning source) when it does not take it, none when it does. r is the channel's rule for the
-// name (ruled: it has one). A rule stays, whoever wrote it: one naming another source wins the name.
-// A name with no rule goes to the first set of the channel's follows that take it.
-func (s *Service) followWinner(ctx context.Context, lk followLook, f store.DueFollow, name string, r store.ChannelSource, ruled bool) (FollowLoss, error) {
+// followWinner applies spec 0053's precedence to a name a follow's source has builds of: the loss
+// (its reason and the winning source) when another rule or follow wins it, and whether the follow
+// takes it. r is the channel's rule for the name (ruled: it has one). A rule stays, whoever wrote it:
+// one naming another source wins the name. A name with no rule goes to the first set of the
+// channel's follows that offer it: whose source has a build of it the channel can serve (offers);
+// a follow offering nothing of it takes nothing, and loses nothing, until it does.
+func (s *Service) followWinner(ctx context.Context, lk followLook, f store.DueFollow, name string, r store.ChannelSource,
+	ruled bool) (loss FollowLoss, take bool, err error) {
 	if ruled {
 		if r.Source != f.Source {
-			return FollowLoss{Name: name, Reason: "a rule of the channel names another source", Winner: store.Label(lk.labels, r.Source)}, nil
+			return FollowLoss{Name: name, Reason: "a rule of the channel names another source", Winner: store.Label(lk.labels, r.Source)}, false, nil
 		}
-		return FollowLoss{}, nil
+		return FollowLoss{}, true, nil
+	}
+	if ok, err := s.offers(ctx, lk, f.Source, name); err != nil || !ok {
+		return FollowLoss{}, false, err
 	}
 	for _, g := range lk.follows[:lk.order[f.Source]] {
 		if !slices.Contains(lk.byName[name], g.Source) {
 			continue
 		}
+		if ok, err := s.offers(ctx, lk, g.Source, name); err != nil {
+			return FollowLoss{}, false, err
+		} else if !ok {
+			continue
+		}
 		if reason, err := s.followLimit(ctx, lk, g.Source, name); err != nil {
-			return FollowLoss{}, err
+			return FollowLoss{}, false, err
 		} else if reason == "" {
-			return FollowLoss{Name: name, Reason: "a follow of the channel set before this one takes it", Winner: store.Label(lk.labels, g.Source)}, nil
+			return FollowLoss{Name: name, Reason: "a follow of the channel set before this one takes it", Winner: store.Label(lk.labels, g.Source)},
+				false, nil
 		}
 	}
-	return FollowLoss{}, nil
+	return FollowLoss{}, true, nil
+}
+
+// offers reports whether a source offers a name to a follow's channel (spec 0053): it has a build
+// of it the channel can serve (one of its DuckDB versions, or a C API it accepts), checked, neither
+// withdrawn nor revoked.
+func (s *Service) offers(ctx context.Context, lk followLook, source, name string) (bool, error) {
+	builds, err := s.Store.SourceBuilds(ctx, lk.tenant.ID, lk.channel.PackageType, source, name)
+	if err != nil {
+		return false, err
+	}
+	for _, b := range builds {
+		if b.Checked && !b.Withdrawn() && !b.Revoked() && servable(lk.capis, b) == nil {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // followLook reads what a follow's look needs; ok is false when the source is gone or the channel
@@ -350,6 +382,9 @@ func (s *Service) followLook(ctx context.Context, f store.DueFollow) (followLook
 	lk.order = map[string]int{}
 	for i, g := range lk.follows {
 		lk.order[g.Source] = i
+	}
+	if lk.capis, err = s.Store.ChannelCAPIs(ctx, f.ChannelID); err != nil {
+		return lk, false, err
 	}
 	if _, ok := lk.order[f.Source]; !ok {
 		return lk, false, nil // unfollowed meanwhile

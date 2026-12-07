@@ -377,7 +377,8 @@ and spec 0053 phase 4d removes publishers' holds.
   hand) is kept, revoked: it stays where it was placed and **is still served there; block its body**
   (`block add`) to stop serving it. No rule, follow or promotion takes a revoked build again, only
   another placement with `early`. A channel's delay is the time to revoke a stolen key before its
-  builds reach the channel automatically. Removing the publisher purges its builds still held. The
+  builds reach the channel automatically. Removing the publisher purges every build of it that no
+  release holds, whatever its hold, and keeps those placed, revoked. The
   answer (`200`), the command and the removal's event list what was purged and what was kept, with
   how many channels hold it. A revoked build stays
   revoked for its bytes: publishing the same file again, even signed with a new key, is refused on a

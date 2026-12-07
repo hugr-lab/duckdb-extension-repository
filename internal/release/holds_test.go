@@ -15,6 +15,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
 // noAdmin allows every verb but admin: a holder of promote who administers no channel.
@@ -305,7 +306,7 @@ func TestRevokedEntry(t *testing.T) {
 // Spec 0053 phase 4a: revoking a stolen key with purge_held, the publisher holding no hold (a
 // source's hold delays no automatic placement): a build published with it that no release holds is
 // purged, whatever its hold; one an auto rule placed is kept, revoked, and still served, until its
-// body is blocked.
+// body is blocked. Removing the publisher purges every build of it no release holds, held or not.
 func TestRevokeKeyWithoutHold(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
@@ -351,6 +352,15 @@ func TestRevokeKeyWithoutHold(t *testing.T) {
 		}
 		if serves() {
 			t.Fatal("the kept build served once its body is blocked")
+		}
+		// removing the publisher: its build of no key, placed nowhere and not held, goes too
+		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, cpp("1.0"), "tiles_duckdb_cpp_init")),
+			publish("tiles", "1.0", "linux_amd64")); err != nil {
+			t.Fatal(err)
+		}
+		hp, err := (&tenants.AuthAdmin{Store: p.st, Authz: authz.ServerAdmin{}}).RemovePublisher(ctx, admin, "acme", "ci")
+		if err != nil || len(hp.Purged) != 1 || hp.Purged[0].Name != "tiles" || len(hp.Kept) != 1 || hp.Kept[0].ID != placed.ID {
+			t.Fatalf("the publisher removed: %+v %v", hp, err)
 		}
 	})
 }
