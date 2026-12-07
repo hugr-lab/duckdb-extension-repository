@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: draft (the owner's decisions of 2026-12-07 applied; open questions at the end)
+- **Status**: draft (the owner's decisions of 2026-12-07 applied)
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -50,9 +50,24 @@ The owner's:
   every tenant."
 - The per-tenant limit on catalogue bytes goes: "excellent".
 
-Proposed here, for the owner to confirm (Open questions): statistics, usage forwarding and the
-expected holder, what a tenant's administrator may still do with a version, statements, the
-storage domain, an upload by hand.
+- Usage forwarding and the expected holder (spec 0028): "remove both".
+- A tenant's administrator blocks a body, yanks a release and sets a manual rule in the tenant's
+  own channels. A source's take-back is server-wide, and only a server administrator lifts it.
+- Document statements and attestation keys go entirely: "remove, we trust the source." A
+  document is trusted on its source's word.
+- Report visibility is per (tenant, source, name), set by a server administrator only.
+
+Taken in drafting, following the owner's decisions:
+
+- **Statistics.** Downloads stay per tenant, per source and name. Enterest sums them on the
+  hosted server. An own kista's downloads do not reach Enterest, as today.
+- **One storage domain** for bodies, icons and documents: a body is stored once.
+- **An administrator's upload by hand** is a publication by a publisher the server
+  administrator keeps. There is no upload in a tenant.
+- **Credentials in the configuration file** stay beside the rows, in one name space, with
+  `allow_public` per credential.
+- **Spec 0050's index stays**: the root's signature, parts, infos, artifacts. Its per-document
+  issuer statements, document issuers and push route are superseded here.
 
 ## Problem
 
@@ -204,11 +219,11 @@ into a tenant but licences and report visibility.
 | Distributor's publisher, distribution admins, `distribute`, `publisher-id:` labels, `removed_distributor_publishers`, `distributor-hold`, `distributors-entry`, `publisher-taken` | `internal/store/distributors.go`, `internal/release/distributors.go`, `internal/tenants/publishers.go:43-85`, `:239-287`, `:333-421`; `api.go:563-600`, `:888-892`; `auth.server_distribution_admins` | a publisher |
 | Distributor statistics, `statistics.public_tenants`, `distributor_min_tenants` | `internal/store/distributorstats.go`, `internal/stats/distributor.go`, `api.go:873` | per-tenant statistics, which name the source |
 | Licence managers, `auth.server_license_admins` | `api.go:563`, `internal/authz/authz.go:29-30` | a server administrator |
-| Expected holder | `api.go:686`, `internal/tenants/holder.go`, `internal/store/licenses.go:136-208` | nothing (Open question (b)) |
+| Expected holder | `api.go:686`, `internal/tenants/holder.go`, `internal/store/licenses.go:136-208` | nothing |
 | Licence-key mark | `api.go:882`, `internal/release/licensekeys.go:25-58` | every build's keys recorded |
 | The distributor's-entry lock; `older` across entries | `internal/licenses/licenses.go:39-58`, `:452-589` | `older` within an entry |
 | Public-serving warnings | `internal/store/publicwarnings.go` and its hooks | nothing |
-| Feeds, the relay, the `feed` verb, attestation keys, statements, document issuers and the push route | spec 0050's "What is removed"; `internal/statement`; `api.go:722-745` | a source's documents, per-tenant visibility (Open question (d)) |
+| Feeds, the relay, the `feed` verb, attestation keys, statements, document issuers and the push route | spec 0050's "What is removed"; `internal/statement`; `api.go:722-745` | a source's documents, per-tenant visibility; a document is trusted on its source's word |
 | `-/names`, `-/revocations`, blocks and yanks per upstream | spec 0050 phase 4; `internal/release/upstreamrevocations.go`, `upstream_blocks`, `upstream_yanks` | the index; a source's take-back |
 | An upstream's home channel; the rule without a mode | `upstreams.channel_id`; `internal/store/rules.go:36-37`, `:60-65` | rules |
 | Publication and an administrator's add into a channel; the source `tenant` | `api.go:834-837`, `internal/release/release.go:244`; console `AddBuild.tsx` | publication into the catalogue |
@@ -216,7 +231,7 @@ into a tenant but licences and report visibility.
 | Holds on publishers and upstreams | `api.go:886`, `:918`; `internal/store/holds.go:38-62` | the channel's delay |
 | Upstreams, publishers and credentials per tenant; `tenant:<name>`; `upstreams.tenant_credentials_public` | `api.go:729-738`, `:876-926` | the server's |
 | Tenant limits `bytes`, `upstreams`, `publishers`; a tenant's storage domain | `internal/store/limits.go`; `tenants.storage_domain` | `catalogue.max_bytes`; one domain |
-| Usage forwarding | `internal/usage/forward.go`, `api.go:919`, `usage_received`, `usage_forwards` | nothing (Open question (b)) |
+| Usage forwarding | `internal/usage/forward.go`, `api.go:919`, `usage_received`, `usage_forwards` | nothing |
 | A tenant's auditor reading publishers and upstreams | `api.go:876-909` | the server's routes |
 
 ### What stays
@@ -371,7 +386,7 @@ Each phase is one or a few pull requests with their reviews, docs pages and end-
 | 0043 | Promote is a placement |
 | 0045 | Superseded but the `report` kind and its page |
 | 0049 | Credentials and client keys are the server's; `tenant:<name>` and PR 3 go |
-| 0050 | Phase 3 is "remove feeds"; no document issuers, no push, no statements in an info |
+| 0050 | The index stays (the root's signature, parts, infos, artifacts). Phase 3 is "remove feeds"; "Issuers, and whose word a key is" and "Documents pushed by an issuer" are superseded: no document issuers, no push route, no issuer statement in an info |
 | 0052 | Absorbed as phase 1 |
 
 ## Alternatives considered
@@ -390,28 +405,7 @@ Each phase is one or a few pull requests with their reviews, docs pages and end-
 
 ## Open questions for the owner
 
-Each with a recommendation.
-
-- **(a) Statistics.** Downloads stay per tenant, per source and name; Enterest sums them on the
-  hosted server. An own kista's downloads do not reach Enterest, as today. *Recommend: accept.*
-- **(b) Usage forwarding and the expected holder.** No reader of forwarded usage was found in
-  Enterest's client. The holder guards Enterest against its own mistake. *Recommend: remove
-  both*; SDK usage stays per tenant.
-- **(c) A version in a tenant.** A tenant's administrator blocks a body, yanks a release, or
-  sets a manual rule, in their tenant only. A source's take-back is server-wide and only a
-  server administrator lifts it. *Recommend: yes.*
-- **(d) Statements go entirely.** A document is trusted on its source's word: a publisher's
-  signed request, or the remote's signed root. Spec 0050 kept the issuer's statement in each
-  info. *Recommend: remove*; it is the second trust chain.
-- **(e) One storage domain.** *Recommend: yes*, or the shared catalogue stores a body per
-  domain.
-- **(f) An administrator's upload by hand** (the console's Add build) becomes a publication by
-  a publisher the server administrator keeps. *Recommend: yes*; no upload in a tenant.
-- **(g) Who sets report visibility.** A server administrator only (Enterest, by entitlement),
-  or a tenant's administrators too. *Recommend: a server administrator*; in an own kista the
-  index decides.
-- **(h) Credentials in the file.** They stay beside the rows, one name space; `allow_public` is
-  per credential. *Recommend: yes.*
+None.
 
 ## Follow-ups
 
