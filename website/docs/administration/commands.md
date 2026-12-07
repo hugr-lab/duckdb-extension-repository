@@ -11,7 +11,7 @@ title: Command reference
 | `kista serve -config <file\|env:NAME>` | runs the repository server |
 | `kista ext inspect` and `kista ext verify` | read an extension file on disk; no config, no database |
 | `kista bundle keygen\|keys\|sign\|inspect` | bundle keys and bundles ([Bundles](#kista-bundle)); no config, no database |
-| `kista repo index` | writes a static repository's index ([kista repo](#kista-repo)); no config, no database |
+| `kista repo index` | writes a static repository's index ([kista repo](#kista-repo)); no database, a config only for a key source |
 | `kista admin -config <file\|env:NAME> <command> ...` | the server administrator's CLI |
 | `kista version` | prints kista's own version |
 
@@ -229,16 +229,20 @@ kista bundle inspect <bundle> [-plan <plan.json>] [-max-body <bytes>]
 ## kista repo
 
 The index of a static repository (spec 0050): a tree of signed extension files served without a
-kista. No configuration, no database, no previous output.
+kista. No database, no previous output.
 
 ```text
 kista repo index -dir <tree> -key <key file> [-meta <file>] [-revoked <file>]
+kista repo index -config <file|env:NAME> -dir <tree> -key <signer reference> [-meta <file>] [-revoked <file>]
 ```
 
 - `-dir` is the tree in DuckDB's layouts; `-key` the one private key (RSA-2048 PEM, mode `0600`)
   whose signature every extension in it already carries and which signs the index. The command
   signs no extension, and refuses a tree with a file that does not verify, or whose `.well-known`
   file does not list the key (it writes that file when there is none).
+- With `-config`, `-key` is a signer reference (`file:<name>`, `<source>:<key>`) resolved by the
+  configuration's `signers` block, as `key add -signer` resolves one; nothing else of the
+  configuration is used and no database is opened.
 - `-meta` is YAML by name (`summary`, `docs`, `homepage`, `repository`, `license`, `icon`: a path to
   a PNG), checked with the defaults of the `metadata.*` settings; `-revoked` a YAML list of the
   builds taken back (`name`, `version`, `platform`, `body_hash`, `state`, `reason`). Both are parsed

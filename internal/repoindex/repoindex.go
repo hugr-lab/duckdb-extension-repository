@@ -45,10 +45,6 @@ const (
 
 	extSuffix = ".duckdb_extension"
 	gzSuffix  = ".gz"
-
-	// maxInput bounds a -meta or -revoked file: the operator's own file, bounded against a wrong path
-	// only. What the format bounds is each part (info.MaxSize), and that is refused by name.
-	maxInput = 64 << 20
 )
 
 // Options are one run's inputs.
@@ -372,8 +368,8 @@ func open(p string, gz bool, maxBody int64) (*extfile.File, func(), error) {
 	return ext, done, nil
 }
 
-// readBounded reads a regular file of at most max bytes.
-func readBounded(p string, max int64) ([]byte, error) {
+// readRegular reads a regular file: a wrong path (a directory, a device) is refused, not read.
+func readRegular(p string) ([]byte, error) {
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, err
@@ -386,14 +382,16 @@ func readBounded(p string, max int64) ([]byte, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", p)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, max+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > max {
+	return io.ReadAll(f)
+}
+
+// readBounded reads a regular file of at most max bytes.
+func readBounded(p string, max int64) ([]byte, error) {
+	data, err := readRegular(p)
+	if err == nil && int64(len(data)) > max {
 		return nil, fmt.Errorf("%s is larger than %d bytes", p, max)
 	}
-	return data, nil
+	return data, err
 }
 
 // writeFile writes a file of the tree through a temporary one beside it, so a web server reading
@@ -556,7 +554,7 @@ var errYAML = errors.New("not in the file's format")
 // decodeYAML reads one of the command's YAML files into its fixed type, strictly: one document, no
 // unknown key, no key twice, no anchor, alias or merge key.
 func decodeYAML(p string, into any) error {
-	data, err := readBounded(p, maxInput)
+	data, err := readRegular(p)
 	if err != nil {
 		return err
 	}

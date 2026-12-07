@@ -617,11 +617,12 @@ metadata route's answer (`limits`).
 **Phase 2 (static repository) as built.** `internal/repoindex` computes the index and
 `cmd/kista/repo.go` is the command; serving is the phase's other half. Choices made, each tested:
 
-- **`-key` is a key file** (`signer.OpenFile`: RSA-2048 PEM, mode `0600`). **A key source's
-  reference is not taken yet**: a channel key's registration resolves one through the server's
-  `signers` configuration (`app.KeySources`), which a command with no server does not read. It
-  needs a decision (a `-config` with the `signers` block alone, or flags per source); the code
-  takes any `signer.Signer`.
+- **`-key` is a key file** (`signer.OpenFile`: RSA-2048 PEM, mode `0600`) or, with
+  **`-config <file|env:NAME>`** (the owner's decision of 2026-12-07), **a signer reference**. A
+  reference names a key inside a configured source, so it needs the configuration that defines the
+  source: the command loads it as `kista admin` does and uses its `signers` block alone, through
+  the server's own code (`app.KeySources`, the registry's `Open`, `keys.Probe`). No database is
+  opened. The metadata limits stay the defaults with `-config` too.
 - **A build with no document has no `artifacts` member**: phase 1's writer leaves out a list that
   is not required (`Info.Encode`), so any writer of the format gives the same bytes for the same build.
 - **The path a part names** for a build at several: the versioned one when there is one, then the
@@ -636,8 +637,8 @@ metadata route's answer (`limits`).
   a build or a `-revoked` row. **`-revoked`** is a list of rows with `name`; `state` is `withdrawn`,
   `blocked` or `yanked`, `reason` printable text of at most 400 bytes (`store.CleanReason`
   unchanged), a build once. A row whose build is still in the tree refuses the run; a name with
-  rows and no build has a part. Either file is at most 64 MiB, a bound against a wrong path: the
-  format's bound is each part's 4 MiB, refused by name.
+  rows and no build has a part. Neither file has a size bound of its own (a path that is not a
+  regular file is refused): the format's bound is each part's 4 MiB, refused by name.
 - **Nothing is written before everything is checked**, and each file is written through a
   temporary one beside it. Files of an earlier run that nothing names any more are left. Standard
   output lists the files written, in upload order, `.well-known` (when written) first.

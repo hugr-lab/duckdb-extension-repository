@@ -17,11 +17,12 @@ Reading an upstream's index (descriptions, icons and revocations arriving at a m
 in a later phase of spec 0050. Until then a kista mirrors the binaries of a static tree, as before.
 :::
 
-The command needs no server, no configuration and no database, and it reads no previous output:
-every run computes everything from the tree.
+The command needs no server and no database, and it reads no previous output: every run computes
+everything from the tree.
 
 ```bash
 kista repo index -dir <tree> -key <key file> [-meta <file>] [-revoked <file>]
+kista repo index -config <file|env:NAME> -dir <tree> -key <signer reference> [-meta <file>] [-revoked <file>]
 ```
 
 ## The tree
@@ -50,9 +51,15 @@ Other files are left alone. The directories `-/` and `.well-known/` are not read
 
 One key signs a tree: its extensions and its index.
 
-- `-key` is the private key file: an unencrypted RSA-2048 key in PEM (PKCS#8 or PKCS#1), readable by
-  its owner only (mode `0600`), the form a `file:` channel key has
+- Without `-config`, `-key` is the private key file: an unencrypted RSA-2048 key in PEM (PKCS#8 or
+  PKCS#1), readable by its owner only (mode `0600`), the form a `file:` channel key has
   ([Signing keys](signing-keys.md)).
+- With `-config <file|env:NAME>`, `-key` is a **signer reference**, `file:<name>` or
+  `<source>:<key>`, so a vault or a KMS signs the index and the key never leaves it. The
+  configuration is a kista configuration, given as `kista admin` takes it and read for its
+  [`signers`](configuration.md) block alone: the reference is resolved as a channel key's
+  registration resolves one (the source's allow list, the key's checks, a probe signature). No
+  database is opened and no server is contacted but the key source.
 - **The command signs no extension.** Each must already carry that key's signature: built with
   [hugr-lab/extension-ci-tools](https://github.com/hugr-lab/extension-ci-tools), or downloaded from
   a kista channel whose key it is. A tree of DuckDB-signed builds cannot be indexed.
@@ -128,8 +135,8 @@ otel:
 ```
 
 Each value passes the checks a kista applies to an administrator's write
-([An entry's icon and summary](publishing.md#an-entrys-icon-and-summary)). The command reads no
-configuration, so the limits are the **defaults** of a server's `metadata.*` settings:
+([An entry's icon and summary](publishing.md#an-entrys-icon-and-summary)). The limits are the
+**defaults** of a server's `metadata.*` settings, with `-config` too (only its signers are read):
 
 | Member | Rule |
 | --- | --- |
@@ -166,7 +173,7 @@ A YAML list of the builds the repository took back, each once:
 Both files are part of kista's [compatibility promise](compatibility.md): a later release reads
 what this one reads. They are parsed strictly, so a typing error is never silently ignored: one
 YAML document; an unknown key, a key or a name twice, an anchor, an alias or a merge key refuses
-the run. Quote a version that YAML would read as a number with a different spelling (`"1.10"`).
+the run. Neither file has a size limit of its own; a path that is not a regular file is refused. Quote a version that YAML would read as a number with a different spelling (`"1.10"`).
 
 ## Exit codes
 

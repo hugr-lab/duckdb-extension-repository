@@ -79,7 +79,7 @@ func TestRepoIndex(t *testing.T) {
 		{[]string{"repo", "index", "-dir", tree, "-key", key, "extra"}, 2, "usage: kista repo index"},
 		{[]string{"repo", "index", "-dir", tree, "-key", key, "-sign"}, 2, "usage: kista repo index"},
 		{[]string{"repo", "sign"}, 2, "usage: kista repo index"},
-		{[]string{"repo", "index", "-dir", tree, "-key", "vault:acme/prod"}, 1, "a key source's reference is resolved by a server's signers configuration"},
+		{[]string{"repo", "index", "-dir", tree, "-key", "vault:acme/prod"}, 1, "give -config <file|env:NAME>"},
 		{[]string{"repo", "index", "-dir", tree, "-key", filepath.Join(tree, "none.pem")}, 1, "kista repo index: signer:"},
 		{[]string{"repo", "index", "-dir", filepath.Join(tree, "none"), "-key", key}, 1, "kista repo index:"},
 		{[]string{"repo", "index", "-dir", tree, "-key", key, "-meta", filepath.Join(tree, "none.yaml")}, 1, "none.yaml"},
@@ -87,6 +87,70 @@ func TestRepoIndex(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		if code := run(c.args, &stdout, &stderr); code != c.code || !strings.Contains(stderr.String(), c.out) || stdout.Len() != 0 {
 			t.Errorf("%v: exit %d, want %d; stderr %q lacks %q; stdout %q", c.args, code, c.code, stderr.String(), c.out, stdout.String())
+		}
+	}
+}
+
+// With -config, -key is a signer reference resolved by the configuration's key sources, as a
+// channel key's registration resolves one; no database is opened.
+func TestRepoIndexSignerReference(t *testing.T) {
+	ext, _ := writeExtension(t)
+	keyDir := filepath.Dir(ext) // holds key.pem, the key that signed the extension
+	tree := t.TempDir()
+	data, err := os.ReadFile(ext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := filepath.Join(tree, "v2.0.0", "linux_amd64")
+	if err := os.MkdirAll(at, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(at, "x.duckdb_extension"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	db := filepath.Join(dir, "none", "k.db") // never opened: its directory does not exist
+	yaml := "profile: dev\nstore: { kind: sqlite, sqlite: { path: " + db + " } }\nsigners: { file_dir: " + keyDir + " }\n"
+	cfg := filepath.Join(dir, "kista.yaml")
+	if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, config := range []string{cfg, "env:REPO_INDEX_CONFIG"} {
+		var stdout, stderr bytes.Buffer
+		code := repoCmd([]string{"index", "-config", config, "-dir", tree, "-key", "file:key.pem"}, []string{"REPO_INDEX_CONFIG=" + yaml}, &stdout, &stderr)
+		if code != 0 || !strings.HasSuffix(stdout.String(), "-/index.info.json\n") {
+			t.Fatalf("%s: exit %d: %s%s", config, code, stdout.String(), stderr.String())
+		}
+	}
+	s, err := signer.OpenFile(filepath.Join(keyDir, "key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile(filepath.Join(tree, "-", "index.info.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := info.VerifyRoot(file, map[string]*rsa.PublicKey{extfile.Fingerprint(s.Public()): s.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Dir(db)); !os.IsNotExist(err) {
+		t.Fatal("the configuration's database was touched")
+	}
+
+	for _, c := range []struct {
+		args []string
+		out  string
+	}{
+		{[]string{"-config", cfg, "-key", "vault:acme/prod"}, `no source named "vault"`},
+		{[]string{"-config", cfg, "-key", "file:none.pem"}, "none.pem"},
+		{[]string{"-config", cfg, "-key", filepath.Join(keyDir, "key.pem")}, "keysource: reference not allowed"},
+		{[]string{"-config", filepath.Join(dir, "none.yaml"), "-key", "file:key.pem"}, "config:"},
+		{[]string{"-config", "env:REPO_INDEX_NONE", "-key", "file:key.pem"}, "REPO_INDEX_NONE is not set"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := repoCmd(append([]string{"index", "-dir", tree}, c.args...), nil, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), c.out) {
+			t.Errorf("%v: exit %d, stderr %q lacks %q", c.args, code, stderr.String(), c.out)
 		}
 	}
 }

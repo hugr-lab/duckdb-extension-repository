@@ -41,7 +41,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return bundleCmd(args[1:], stdout, stderr)
 	}
 	if len(args) >= 1 && args[0] == "repo" {
-		return repoCmd(args[1:], stdout, stderr)
+		return repoCmd(args[1:], os.Environ(), stdout, stderr)
 	}
 	if len(args) >= 1 && args[0] == "duckdb" {
 		return duckdbCmd(args[1:], stdout, stderr)

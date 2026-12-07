@@ -462,6 +462,26 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+// A -meta or -revoked path that is not a regular file is refused, not read: no size bounds either
+// file, so this is what stands against a wrong path.
+func TestInputsAreRegularFiles(t *testing.T) {
+	s := newSigner(t)
+	dir := t.TempDir()
+	tree(t, dir, s)
+	for _, p := range []string{t.TempDir(), os.DevNull} {
+		for _, set := range []func(*Options){func(o *Options) { o.Meta = p }, func(o *Options) { o.Revoked = p }} {
+			o := opts(dir, s)
+			set(&o)
+			if _, err := Run(context.Background(), o); err == nil || !strings.Contains(err.Error(), p+" is not a regular file") {
+				t.Fatalf("%s: got %v", p, err)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "-")); !os.IsNotExist(err) {
+		t.Fatal("a refused run wrote the index")
+	}
+}
+
 // A .well-known that lists the key, among others, is left as it is.
 func TestWellKnownKept(t *testing.T) {
 	s, other := newSigner(t), newSigner(t)
