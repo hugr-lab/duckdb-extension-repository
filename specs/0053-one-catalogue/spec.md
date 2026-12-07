@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3 and 4a implemented
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a and 4b implemented
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -520,6 +520,57 @@ after the three reviews (the coordinator's, drafting within this spec) are marke
 - *(review)* Accepted as built: `set_at` from the replica's clock, a follow's mode read outside the
   channel lock, a build told twice in `follow.skip` within the look's skew, and the migration tests
   of earlier levels pinned at level 63 (to be deleted with 5a's check).
+
+### As built (phase 4b)
+
+On today's per-tenant model, additive: the home channel (`upstreams.channel_id`) and the routes stay
+until 4d; the API, CLI and console for what is new are 4c's.
+
+- **Sources fill the catalogue.** An upstream's run, its lazy and pull-through fetches and a bundle
+  import land a cell's build in the tenant's catalogue as the upstream's (`release.Ingest`, without a
+  channel): the checks of the file, the tenant's block and the upstream's, the source's slot (another
+  body of a version is a `conflict`) and room, then `catalogue.arrival` with the upstream's facts
+  (`upstream`, `url`, `key`, `trigger`, `bundle`; `upstream.release` is no longer written). A cell's
+  outcome is the catalogue's: `landed`, `unchanged`, `conflict`, `missing`, `rejected`, `blocked`,
+  `failed`; a dry run's `would_land`. `released`, `yanked`, `retired`, `held`, `shadowed` and
+  `other_source` are no longer recorded (the names another source holds are fetched; a channel's rule
+  decides).
+- **Placed at arrival, by the rules.** What lands is placed at once by the channels that take the
+  source (`release.PlaceArrivals`): a channel's rule of the name naming it places by that rule, a
+  channel following it takes a name with no rule by the follow, as the pass's look would (the same
+  code), under each channel's lock and without the pass's lease, the pass keeping its records at its
+  next look. A run and an import place what they landed when they end; a lazy or pull-through fetch
+  places its cell at once (landed or `unchanged`), so the caller's retry after `503` is served. The
+  pass places into passthrough channels too.
+- **The home channel is sugar**: an upstream made in a channel (the API's route, the CLI, the
+  bootstrap's `channel:`) is an upstream and that channel's `auto` follow (`follow.set`); migration
+  `0065_upstream_matrix` (`min_reader` 65) makes the home channel of an upstream made before follow
+  it. The rule without a mode is no longer written for an upstream, and the pass's home path goes
+  (`homeOf`, `HeldAtArrival`, the mirror's rule without a mode in `DueRules`); the delay is a follow's,
+  and an upstream paused, narrowed or made lazy no longer keeps what landed from its channels.
+- **The matrix**: the DuckDB versions registered on the server (`duckdb_versions`; a `dev` version
+  only for a `repository` upstream, as the bundle plan had it), or the upstream's own list
+  (`upstream_duckdb_versions`, each registered), set when the upstream is made (`Spec.DuckDBVersions`;
+  its routes and the bootstrap's field are 4c's). Runs, lazy fetches, imports, the cells API's
+  `not_asked`, bundle plans and the cells caps (`TenantCells`, `DiscoveryRoom`, the bootstrap's
+  static count from the versions the section names) read it. Registering a version makes the mirrors
+  without a list of their own due; adding one to a channel does not.
+- **Lazy and pull-through, per asking channel**: a channel's snapshot offers a miss to the
+  lazy or pull-through upstream its rule of the name names, or, without a rule, to the first it
+  follows (the follows' order) that takes the name (`"*"`: none another followed upstream lists);
+  `release.Miss` names the asking channel, which the worker checks again. Admission stays per asking
+  tenant (the tenant is the upstream's until 5a); the shares stay constants until 5a's settings.
+- **Succession** (spec 0031): an upstream added in a channel takes, at its creation, the channel's
+  rules of the names it lists that name a removed upstream, their mode kept, with the removed one's
+  releases (`TakeReleases`); its run then finds the body `unchanged`, or another body a `conflict`.
+- **Passthrough**: a passthrough channel may be created following an existing `duckdb-core` upstream
+  (`tenants.CreatePassthrough`: an eager mirror or a bundle-mode one, public; the new channel has no
+  delay), its routes 4c's; an upstream made in a passthrough channel is its follow as in 4a. A
+  tenant-side change of an upstream a passthrough channel follows (private, lazy, a hold) is refused,
+  whichever channel it was made in.
+- **Left for later**: an upstream's yank (spec 0039, decision C) is applied in its home channel only,
+  and a bundle export from upstreams reads their home channels' releases (6b, 6c rework both); the
+  collision check of names listed by two upstreams of one home channel stays until 4d.
 
 ## Security
 
