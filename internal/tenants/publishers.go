@@ -140,9 +140,8 @@ func (s *AuthAdmin) RemovePublisher(ctx context.Context, a authz.Actor, tenant, 
 
 // purgeLocks are the locks of a removal that purges held entries (spec 0033 phase A2): the tenant's
 // upstream lock, which every release into its signed channels takes (store.PurgeHeld), then its auth
-// lock. Upstream first: a release's insert holds the upstream lock and may wait, on another
-// connection, for the auth lock (its grant re-checked, GetTenantAuth's locked read), so a removal
-// holding the auth lock must never wait for the upstream lock.
+// lock. Upstream first, the order of every transaction that takes both (a withdrawal:
+// release.Service.Withdraw), so two of them never wait for each other.
 func purgeLocks(tenantID string) []string {
 	return []string{store.TenantUpstreamLock(tenantID), store.PublisherAuthLock(tenantID)}
 }

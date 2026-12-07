@@ -762,14 +762,13 @@ type Candidate struct {
 	Release
 	ABI, DuckDBVersion, BodyHash string
 	CAPI                         *CAPI
-	BuildOrigin                  string // the Build's origin (spec 0009: a mirrored build promoted is no replacement)
 	// Withdrawn says its build was withdrawn (spec 0033 phase B): the release is served nowhere, and
 	// shown as withdrawn, with the distributor's reason.
 	Withdrawn       bool
 	WithdrawnReason string
 }
 
-const candidateCols = releaseCols + ", b.abi, b.duckdb_version, b.c_api_major, b.c_api_minor, b.c_api_patch, b.body_hash, b.origin, b.withdrawn_at, b.withdrawn_reason"
+const candidateCols = releaseCols + ", b.abi, b.duckdb_version, b.c_api_major, b.c_api_minor, b.c_api_patch, b.body_hash, b.withdrawn_at, b.withdrawn_reason"
 
 func scanCandidate(r interface{ Scan(...any) error }) (Candidate, error) {
 	var c Candidate
@@ -777,7 +776,7 @@ func scanCandidate(r interface{ Scan(...any) error }) (Candidate, error) {
 	var ma, mi, pa sql.NullInt64
 	var withdrawn time.Time
 	var reason sql.NullString
-	rel, err := scanRelease(r, &c.ABI, &dv, &ma, &mi, &pa, &c.BodyHash, &c.BuildOrigin, scanTime{&withdrawn}, &reason)
+	rel, err := scanRelease(r, &c.ABI, &dv, &ma, &mi, &pa, &c.BodyHash, scanTime{&withdrawn}, &reason)
 	c.Release, c.DuckDBVersion, c.Withdrawn, c.WithdrawnReason = rel, dv.String, !withdrawn.IsZero(), reason.String
 	if ma.Valid {
 		c.CAPI = &CAPI{int(ma.Int64), int(mi.Int64), int(pa.Int64)}

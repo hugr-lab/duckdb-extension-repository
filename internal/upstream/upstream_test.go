@@ -553,7 +553,7 @@ func TestIntakeRejects(t *testing.T) {
 	})
 }
 
-func TestShadowsAndBlocks(t *testing.T) {
+func TestOtherSourceAndBlocks(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		// spec 0031: the tenant's release of tresor sets its source; an upstream listing it is added,
 		// and its cell is other_source, decided before the download
@@ -623,9 +623,6 @@ func TestAddChecks(t *testing.T) {
 			"any name in a mirror": func(s *upstream.Spec) { s.Entries = []store.UpstreamEntry{{Name: "*"}} },
 			"any name with versions": func(s *upstream.Spec) {
 				s.Mode, s.Entries = store.ModePullThrough, []store.UpstreamEntry{{Name: "*", Versions: []string{"1.0"}}}
-			},
-			"any core name": func(s *upstream.Spec) {
-				s.Kind, s.Prefix, s.Keys, s.Mode, s.Entries = store.UpstreamCore, "", nil, store.ModePullThrough, []store.UpstreamEntry{{Name: "*"}}
 			},
 			"over the matrix cap": func(s *upstream.Spec) {
 				s.Entries = nil

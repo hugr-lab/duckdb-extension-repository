@@ -139,9 +139,6 @@ type followLook struct {
 	rules   []store.Rule
 	offered map[string]bool
 	consent *authz.Actor // a followed publisher, whose grants a name must reach (spec 0033)
-	// distributor is a followed distributor's publisher's distributor (spec 0033 phase B): it has no
-	// grants, so every name it publishes into the catalogue is consented to instead
-	distributor string
 }
 
 // PlaceFollow takes, for a follow, every name of its source the channel has no rule for (spec 0033):
@@ -287,10 +284,13 @@ func (s *Service) followLook(ctx context.Context, f store.DueFollow) (followLook
 			}
 		}
 	}
-	if lk.distributor, err = s.Store.SourceDistributor(ctx, f.TenantID, f.Source); err != nil {
+	// a distributor's publisher has no grants (spec 0033 phase B): every name it publishes into the
+	// catalogue is consented to instead
+	distributor, err := s.Store.SourceDistributor(ctx, f.TenantID, f.Source)
+	if err != nil {
 		return lk, false, err
 	}
-	if id, ok := strings.CutPrefix(f.Source, store.SourcePublisherPrefix); ok && lk.distributor == "" {
+	if id, ok := strings.CutPrefix(f.Source, store.SourcePublisherPrefix); ok && distributor == "" {
 		a := authz.Actor{Kind: authz.ActorPublisher, ID: lk.tenant.Name + "/" + strings.TrimPrefix(lk.label, store.SourcePublisherPrefix),
 			Tenant: lk.tenant.Name, Principals: auth.Principals{auth.PublisherKey(id): true}}
 		lk.consent = &a

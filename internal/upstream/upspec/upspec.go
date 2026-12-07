@@ -97,9 +97,6 @@ func Entry(kind, mode string, e *store.UpstreamEntry) error {
 			return fmt.Errorf("%w: \"*\" is a pull-through upstream's entry, or a repository mirror's of a kista channel, without versions",
 				store.ErrInvalid)
 		}
-		if kind == store.UpstreamCore { // DuckDB's core names are listed
-			return fmt.Errorf("%w: \"*\" takes no core name; list them", store.ErrInvalid)
-		}
 		return nil
 	}
 	// an upstream's names are of its home channel's type, a DuckDB extension's (spec 0034: every upstream is one's)

@@ -355,8 +355,9 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	e, ok := u.Entry(m.Name)
 	if !ok {
 		if _, any := u.Entry("*"); any && release.AnyTakes(pkgtype.DuckDBExtension, m.Name) { // an upstream's names are DuckDB's
-			// "*" takes no name another upstream of the channel lists (it may have been added since
-			// the snapshot)
+			// "*" skips a name another upstream of the channel lists by now (it may have been added
+			// since the snapshot). A name listed after this read is not held for its upstream: the
+			// channel's rule settles the race, and the first build to land writes it (spec 0052)
 			var owner string
 			if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
 				var err error

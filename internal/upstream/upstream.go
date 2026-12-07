@@ -302,7 +302,9 @@ var errPassthroughLazy = fmt.Errorf("%w: a passthrough channel takes no lazy mir
 var ErrSourceFetch = errors.New("upstream: the source cannot be read for now")
 
 // Add creates an upstream (spec 0009). A repository's .well-known file must list a pinned key; a
-// name with a live replacement in the channel, or on another upstream of the channel, is refused.
+// name another upstream of the channel lists is refused. A name another source holds in the
+// channel is taken as an entry: its cells are other_source until the channel's rule names the
+// upstream.
 func (s *Service) Add(ctx context.Context, a authz.Actor, tenant string, sp Spec) (store.Upstream, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {

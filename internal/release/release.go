@@ -27,8 +27,9 @@ var (
 	ErrSlot  = errors.New("release: the slot holds another body; a fix is a new version")
 	// ErrBlocked is a body banned in the tenant (spec 0008).
 	ErrBlocked = errors.New("release: the body is blocked in this tenant")
-	// ErrShadowed is an upstream build of a name a replacement holds in the channel (spec 0009).
-	ErrShadowed = errors.New("release: a replacement holds the name in this channel")
+	// ErrShadowed is an upstream build of a name its mirror's "*" discovered, which a source of the
+	// tenant other than an upstream holds since (spec 0039).
+	ErrShadowed = errors.New("release: another source of the tenant holds the name")
 	// ErrConflict is an upstream build for a slot that holds another body (spec 0009).
 	ErrConflict = errors.New("release: the slot holds another body")
 	// ErrOtherSource is a release of a name another source holds in the channel (spec 0031); the

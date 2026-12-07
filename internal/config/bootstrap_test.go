@@ -217,6 +217,10 @@ func TestBootstrapUpstreamsLimits(t *testing.T) {
 	}
 	many := "    - { name: big, kind: repository, prefix: 'https://repo.example/x', keys: [" + fp + "], channel: prod, platforms: [" +
 		strings.Join(plats, ", ") + "], extensions: [" + strings.Join(names, ", ") + "] }\n"
+	// spec 0052: "*" on a pull-through upstream of DuckDB's core repository takes any name, as on any other
+	if _, err := Load(write(t, sec("v1.4.1", "    - { name: c, kind: duckdb-core, mode: pull-through, channel: prod, platforms: [linux_amd64], extensions: [{ name: '*' }] }\n")), nil); err != nil {
+		t.Fatalf("a star on core: %v", err)
+	}
 	for name, c := range map[string]struct{ file, want string }{
 		"a bad visibility": {sec("v1.4.1", "    - { name: c, kind: duckdb-core, visibility: open, channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "visibility"},
 		"a bad kind":       {sec("v1.4.1", "    - { name: c, kind: duckdb, channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), ".kind must be"},
@@ -226,7 +230,6 @@ func TestBootstrapUpstreamsLimits(t *testing.T) {
 		"too many keys":               {sec("v1.4.1", "    - { name: r, kind: repository, prefix: 'https://repo.example/x', keys: ["+keys+"], channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "keys: at most"},
 		"two stars in a channel":      {sec("v1.4.1", pull("a")+pull("b")), `"*" is listed twice`},
 		"a star with versions":        {sec("v1.4.1", "    - { name: r, kind: repository, prefix: 'https://repo.example/x', keys: ["+fp+"], channel: prod, mode: pull-through, platforms: [linux_amd64], extensions: [{ name: '*', versions: [1.0.0] }] }\n"), "pull-through upstream's entry"},
-		"a star on core":              {sec("v1.4.1", "    - { name: c, kind: duckdb-core, mode: pull-through, channel: prod, platforms: [linux_amd64], extensions: [{ name: '*' }] }\n"), "takes no core name"},
 		"too many cells":              {sec(strings.Join(vs, ", "), many), "cells"},
 	} {
 		t.Run(name, func(t *testing.T) {

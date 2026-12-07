@@ -119,9 +119,8 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 		}
 	}
 	if dist != "" {
-		if err := distributorMay(o.Name); err != nil {
-			return store.Build{}, false, err
-		}
+		// a distributor's publisher needs no grant, for any name: what it publishes reaches no channel
+		// by itself (spec 0033 phase B, spec 0052)
 	} else if err := s.Authz.Allow(ctx, a, verb, res); err != nil {
 		return store.Build{}, false, err
 	}
@@ -215,8 +214,10 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 		// spec 0033 phase B: a distributor's publication checked again in the landing transaction (the
 		// tenant suspended during the upload)
 		if dist != "" {
-			if err := distributorMayNow(ctx, tx, t.ID); err != nil {
+			if active, err := tx.TenantActive(ctx, t.ID); err != nil {
 				return err
+			} else if !active {
+				return authz.ErrDenied // nothing said, as for a missing grant
 			}
 		}
 		if created = inserted; !inserted {

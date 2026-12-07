@@ -839,11 +839,6 @@ func grantOf(g store.Grant, c caller) grantJSON {
 		CreatedBy: createdBy(g.CreatedBy, c)}
 }
 
-// reaching is how a grant reaches a package (type, name) and the verbs it gives there (spec 0017).
-func reaching(g store.Grant, tenant, packageType, ext string) (string, []string) {
-	return authz.Reaching(g, tenant, packageType, ext)
-}
-
 // grantKey orders grants as the store lists them: (created_at, id).
 func grantKey(g store.Grant) string {
 	return g.CreatedAt.UTC().Format("20060102T150405.000000000") + "|" + g.ID
@@ -888,7 +883,7 @@ func (h *Handler) listGrants(w http.ResponseWriter, r *http.Request, c caller, p
 			continue
 		}
 		if ext != "" {
-			if _, verbs := reaching(g, c.tenant.Name, typ, ext); len(verbs) == 0 {
+			if _, verbs := authz.Reaching(g, c.tenant.Name, typ, ext); len(verbs) == 0 {
 				continue
 			}
 		}
@@ -899,7 +894,7 @@ func (h *Handler) listGrants(w http.ResponseWriter, r *http.Request, c caller, p
 	for _, g := range kept {
 		o := grantOf(g, c)
 		if ext != "" {
-			o.Via, o.VerbsOnExtension = reaching(g, c.tenant.Name, typ, ext)
+			o.Via, o.VerbsOnExtension = authz.Reaching(g, c.tenant.Name, typ, ext)
 		}
 		out = append(out, o)
 	}

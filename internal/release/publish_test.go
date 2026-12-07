@@ -319,10 +319,11 @@ func TestBlockRace(t *testing.T) {
 	})
 }
 
-// Spec 0052: no name narrows a grant. A wide-grant publication under httpfs lands in a channel
-// without a rule and writes the rule, and a promotion of it likewise; with a rule for another source
-// a publication is refused, whatever the grant (a distributor's publisher: its catalogue only,
-// TestDistributorFollowAndWithdraw; a name a lazy mirror lists: upstream's
+// Spec 0052: the channel's rule alone holds a name. With every call allowed (the authorizer's reach
+// of httpfs is authz's TestCovers and the API's TestPublication), a publication under httpfs lands in
+// a channel without a rule and writes the rule, and a promotion of it likewise; with a rule for
+// another source a publication is refused, whatever the grant (a distributor's publisher: its
+// catalogue only, TestDistributorFollowAndWithdraw; a name a lazy mirror lists: upstream's
 // TestListedNameAndPublication).
 func TestPublishAnyName(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {

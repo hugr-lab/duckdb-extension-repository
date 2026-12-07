@@ -10,6 +10,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
 // Spec 0052: "*" on a pull-through upstream takes any name, DuckDB's too, that is not an alias,
@@ -28,6 +29,15 @@ func TestPullThroughAnyName(t *testing.T) {
 		if _, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(signed(t, nil, cpp("1.0", "v2.0.0"), 9, "own_duckdb_cpp_init")),
 			release.AddOptions{Name: "own"}); err != nil {
 			t.Fatal(err)
+		}
+		// "*" on a pull-through upstream of DuckDB's core repository, in a signed channel, as any other
+		core, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core-pull", Kind: store.UpstreamCore, Channel: "other",
+			Mode: store.ModePullThrough, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "*"}}})
+		if err != nil {
+			t.Fatalf("a pull-through * on a core upstream: %v", err)
+		}
+		if got := ptID(en.snapshot(t, "other").PullThroughFor("v2.0.0", "linux_amd64", "httpfs")); got != core.ID {
+			t.Errorf("httpfs through the core upstream's *: %q", got)
 		}
 		snap := en.snapshot(t, "prod")
 		for name, want := range map[string]string{

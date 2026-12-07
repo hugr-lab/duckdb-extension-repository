@@ -30,23 +30,6 @@ func (s *Service) distributorOf(ctx context.Context, a authz.Actor) (string, err
 	return s.Store.SourceDistributor(ctx, t.ID, src)
 }
 
-// distributorMay says whether a distributor's publisher may publish a name into a tenant's catalogue
-// (spec 0033 phase B): any name of the grammar (spec 0052: no name is reserved). It needs no grant:
-// what it publishes reaches no channel by itself.
-func distributorMay(name string) error { return ValidName(name) }
-
-// distributorMayNow is checked inside the build's landing transaction (spec 0033 phase B): the tenant
-// still active (not suspended or deleting meanwhile). A refusal is authz.ErrDenied (nothing said, as
-// for a missing grant).
-func distributorMayNow(ctx context.Context, tx *store.Tx, tenantID string) error {
-	if active, err := tx.TenantActive(ctx, tenantID); err != nil {
-		return err
-	} else if !active {
-		return authz.ErrDenied
-	}
-	return nil
-}
-
 // mayDistribute admits a distribution admin (distribute on the tenant) or a server administrator
 // (spec 0033 phase B: a distributor's withdrawals are theirs, never the tenant's).
 func (s *Service) mayDistribute(ctx context.Context, a authz.Actor, tenant string) (store.Tenant, error) {

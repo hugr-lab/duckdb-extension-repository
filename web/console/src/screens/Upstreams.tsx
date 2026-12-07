@@ -245,7 +245,7 @@ function NewUpstream() {
           <span className="text-[13px] font-semibold text-ink">Platforms</span>
           <Checks label="platforms" options={platforms} value={plats} onChange={setPlats} />
         </div>
-        <Field label="Extensions" hint="names separated by commas or spaces; * takes every name: in pull-through mode, or a repository mirror of a kista channel (the names it serves), never for DuckDB core. A reserved name is allowed from the upstream's page.">
+        <Field label="Extensions" hint="names separated by commas or spaces; * takes every name: in pull-through mode, or a repository mirror of a kista channel (the names it serves).">
           <input className="field font-mono" value={f.names} onChange={set('names')} />
         </Field>
         {takesRevocations(f) && (
@@ -589,7 +589,7 @@ function Allowlist({ path, mirror, lazy, onChanged }: { path: string; mirror: bo
         )}
         <Pager page={list.page} size={list.size} count={list.items.length} hasNext={list.hasNext} onPrev={list.prev} onNext={list.next} onSize={list.setSize} />
         <form className="flex flex-wrap items-end gap-3 border-t border-line pt-4" onSubmit={add}>
-          <Field label="Name" hint="* for every name: pull-through, or a repository mirror of a kista channel; never for DuckDB core"><input className="field font-mono" required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+          <Field label="Name" hint="* for every name: pull-through, or a repository mirror of a kista channel"><input className="field font-mono" required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
           <Field label="Versions" hint="empty: every version; an existing entry's versions and eager mark are replaced"><input className="field font-mono" value={f.versions} onChange={(e) => setF({ ...f, versions: e.target.value })} /></Field>
           {mirror && <label className="flex items-center gap-2 pb-2 text-[13px]"><input type="checkbox" checked={f.eager} onChange={(e) => setF({ ...f, eager: e.target.checked })} /> eager (a lazy mirror fetches it before anyone asks)</label>}
           <Button type="submit" tone="brand" disabled={busy}>Add</Button>
