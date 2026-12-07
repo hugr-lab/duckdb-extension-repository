@@ -65,9 +65,6 @@ are all the kinds in `internal/audit`:
 | | `tenant.purge` | `tenant:<name>` | `rows`, `passes`, `late`, `error` |
 | | `version.add` | `version:<name>` | `version`, `kind`, `c_apis` |
 | | `version.c_apis` | `version:<name>` | `version`, `c_api` |
-| | `reserved.add` | `version:<name>` (a version's core extensions), `reserved:<name>` (an administrator's) or `sync:community` (the community sync) | `kind`, `names`, `source`; a version's: `version`; forced over tenants' releases: `forced`, `tenants` |
-| | `reserved.remove` | `reserved:<name>` | `name`, `sources` |
-| | `reserved.sync` | `sync:community` | `error` (a failed community sync pass: `fetch`, `error`) |
 | | `server.start` | `server` | `version`, `schema`, `digests`, `changed` |
 | | `signer.source.weak` | `source:<name>` | `source`, `kind`, `protection` |
 | Channels and keys | `channel.create` | `channel:<channel>` | `name`, `kind` |
@@ -95,9 +92,9 @@ are all the kinds in `internal/audit`:
 | | `license.remove` | `license:<name>` | `name`, `license`, `reason` (`admin`, `revoked`, `expired`, `upstream removed`), `source` |
 | | `license.sync` | `upstream:<name>` | `upstream`, `counts`, `error`, `refused` (the system's relay run into its upstream's own entry) |
 | | `license.public_warning` | `channel:<channel>/ext:<name>` | `name`, `source` (the entry), `channel`, `act` (the kind of the act's event: `release.public`, `release.place`, `release.promote`, `source.set`, `upstream.release`, `license.import`, `license.change`, `license.sync`, `bundle.import`, …): an entry holding a licence served publicly (its build not withdrawn, its body not blocked), advisory and not complete, once per act, entry, name and channel; written right after the act commits, best effort (a failure is logged, the act stands), by the act's actor; it names the channel for auditors, whatever the caller was answered ([Licensing](licensing.md#public-serving-of-licensed-entries), spec 0035 phase 2) |
-| Releases | `release.add` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `name`, `version`, `platform`, `slot`, `body_hash`, `visibility`, `current`, `shadows` |
+| Releases | `release.add` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `name`, `version`, `platform`, `slot`, `body_hash`, `visibility`, `current` |
 | | `release.publish` | the release | as `release.add`, and `provenance` |
-| | `release.promote` | `channel:<channel>/ext:<name>` | `releases`, `name`, `from_channel`, `version`, `shadows`, `provenance` |
+| | `release.promote` | `channel:<channel>/ext:<name>` | `releases`, `name`, `from_channel`, `version`, `provenance` |
 | | `catalogue.arrival` | `ext:<name>` | `build`, `name`, `version`, `platform`, `slot`, `body_hash`, `source`, `visibility`, `available_at` (held until then), `provenance`: a build published into the catalogue only (spec 0033) |
 | | `catalogue.purge` | `ext:<name>` | `build`, `name`, `version`, `platform`, `slot`, `body_hash`, `reason` and `key` (a held entry purged with its key, `publisher.key.remove`, or its publisher, `publisher.remove`): an entry purged from the catalogue |
 | | `catalogue.hold` | `upstream:<name>`, `publisher:<name>`, `channel:<channel>` or `tenant:<name>` | `source` or `channel`, `hold`, `before`, `held` (the held entries a raise held longer): a hold set (spec 0033); with `tenant:<name>` and `source` `distributors`, the tenant's minimum hold for distributors' publishers (spec 0037), `held` counting every distributor's publisher's entries a raise held longer. A distributor alerts on a publisher's hold a distribution admin set, and on `publisher.key.add` by one |
@@ -122,7 +119,7 @@ are all the kinds in `internal/audit`:
 | | `upstream.revocations` | `upstream:<name>` | `upstream`, `upstream_id`, `revocations` (the switch), `pending` (stored revocations waiting) |
 | | `upstream.revocation` | `upstream:<name>` | `upstream`, `upstream_id`, `name`, `version`, `platform`, `body_hash`, `action` (`blocked` or `yanked`), `state`, `reason` (the source's), `yanked` (releases yanked) |
 | | `upstream.revocation.lift` | `upstream:<name>` | `upstream`, `upstream_id`, `build`, `body_hash`, `state` (lifted), `restored` (releases restored) |
-| | `upstream.change` | `upstream:<name>` | `name`, `change`, `value`, `versions`, `allow_reserved`, `eager`, `visibility`, `state` |
+| | `upstream.change` | `upstream:<name>` | `name`, `change`, `value`, `versions`, `eager`, `visibility`, `state` |
 | | `upstream.release` | `channel:<channel>/ext:<name>/release:<id>` | `upstream`, `release`, `name`, `version`, `platform`, `slot`, `body_hash`, `url`, `key`, `bundle` (an import's manifest), `trigger` (`run`; `sync`, a bundle export's `-sync` too; or `ask`: a caller's miss, pull-through or a lazy mirror's first request; none on a bundle import) |
 | | `upstream.rejected` | `upstream:<name>` | `upstream`, `duckdb_version`, `platform`, `name`, `outcome` |
 | | `upstream.run` | `upstream:<name>` | `upstream`, `dry_run`, `counts`, `error` (a class: `paused`, `egress-host`, `keys`, `credential`, `failed`, `interrupted`, `error`), `bundle` (an import's manifest) |
@@ -131,7 +128,6 @@ are all the kinds in `internal/audit`:
 | | `bundle.reset` | `upstream:<name>` or `feed:<name>` | `upstream` or `feed`, `manifest`, `created_at` (the mark it cleared; a feed's cursors are reset too) |
 | | `bundle.export` | `tenant:<name>` | `plan` (its SHA-256), `manifest`, `manifest_sha256`, `bundle_key` (none when unsigned), `counts` (per outcome, `licenses` carried, and `failed_sources`; per feed `feed_bodies`, `feed_statements`, `feed_withdrawals`, `feed_without_content`, `feed_documents`, and `failed_feeds`) |
 | | `bootstrap.apply`, `bootstrap.accept`, `bootstrap.rearm` | `tenant:<name>` | `tenant`, `digest`; apply: `source` (the configuration's file, `env:NAME`, or empty), `version`, `host`, `created` (what was made, by kind; last, so a long list is cut first); accept: `previous`. `serve`'s apply has the actor `system:bootstrap`, and so do the events of the objects it makes |
-| | `shadow.add`, `shadow.remove` | `shadow:<name>` | `name` |
 | | `source.set` | `channel:<channel>/ext:<name>` | `name`, `source`, `before` (`""`: none), `arrival` (`true`: the first release of the name, or an upstream succeeding a removed one; `false`: an administrator's switch), `mode` (the rule's after an administrator's switch, spec 0033; `follow` when a follow took the name, actor `system:placement`, `arrival` true for a name without a rule); sources as `tenant`, `upstream:<name>`, `publisher:<name>` (spec 0031) |
 | | `source.clear` | `channel:<channel>/ext:<name>` | `name`, `before` |
 | | `release.source` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `name`, `before`, `source`: written before slots had a source (spec 0033): the name's source brought a body the slot held from another source, and took its release |
@@ -192,7 +188,6 @@ Notes on some kinds:
 - **`package_type`** (spec 0034): the events that name a package without a channel, and a channel's
   creation, carry the package type when it is not the default (`duckdb_extension`; for a grant
   without a name, `*`): `channel.create`, `channel.order`, `grant.add`, `grant.remove`, `extension_group.members`,
-  `reserved.add`, `reserved.remove`,
   `catalogue.arrival`, `catalogue.purge`, `license.import`, `license.change`, `license.remove` and
   `license.public_warning`.
   Subjects are unchanged. A group's removal lists its members in one `extension_group.members`
@@ -202,9 +197,7 @@ Notes on some kinds:
   [retention pass](administration/tenants-and-channels.md#retention): `release.retire`,
   `release.purge`, `retention.run`), `system:serve`, `system:sinks`, `system:audit` and
   `system:gc` (every garbage collection pass, scheduled or `kista admin blob gc`),
-  `system:tenant-delete` (the reaper of a deleted tenant), and `system:community-sync` (the
-  community sync: `reserved.add` when it reserves names, `reserved.sync` with outcome `failed` and
-  `error` `fetch` or `error` when a pass fails).
+  and `system:tenant-delete` (the reaper of a deleted tenant).
 - `tenant.delete` and `tenant.purge` are the tenant's events, like `tenant.suspend`. `tenant.delete`
   is the server administrator's delete: its `keys` are fingerprints, never signer references.
   `tenant.purge` is written when the reaper writes the tombstone (`rows` deleted over `passes`);

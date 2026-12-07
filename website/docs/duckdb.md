@@ -289,9 +289,9 @@ before httpfs is available; the channel answers the same bytes over `https`.
   for the channel's DuckDB versions. Community extensions would fail DuckDB's core-key check.
 - It has no keys and no `.well-known` file, and it never looks at a token: its releases are public
   to anyone who can reach it. Its guarantee is the allowlist of the upstream that feeds it.
-- If the tenant releases its own build of a core name in any signed channel, the passthrough
-  channels stop serving DuckDB's build of that name, so autoloading cannot silently pick it over
-  the replacement. `kista admin shadow list` and `shadow remove` manage this.
+- It serves every name its upstreams brought, whatever the tenant's signed channels hold. A client
+  names the repository it installs from: `INSTALL httpfs FROM <signed channel>` takes the tenant's
+  own build, autoloading takes DuckDB's from the passthrough channel.
 
 The server side:
 

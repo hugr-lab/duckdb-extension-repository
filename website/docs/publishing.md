@@ -81,36 +81,31 @@ A release is `public` (served to anyone) or `private` (served only to a token ho
 `visibility=public`**, so a forgotten parameter never publishes to everyone. The CLI's
 `release add` is public unless you pass `-private`.
 
-## Reserved names
+## Names and the channel's rule
 
-Names DuckDB owns are **reserved**. The server keeps the list as data, and it only grows:
+No name is reserved, and kista keeps no list of names. `publish` and `promote` on a tenant, a
+channel or an extension group reach every name in their scope, the names DuckDB's core and
+community repositories have among them (`httpfs`, `h3`).
 
-- the core extensions of every registered DuckDB version, given when the version is registered
-  ([DuckDB versions](administration/tenants-and-channels.md#duckdb-versions));
-- the names a `duckdb-core` or `duckdb-community` upstream mirrors, learned as it mirrors them
-  ([Upstreams](upstreams.md));
-- duckdb/community-extensions' names, read every `interval` (a day by default) when
-  `reserved.community_sync` is on
-  ([Configuration](configuration.md#reserved));
-- the names a server administrator adds (`kista admin reserved add`, below);
-- the core and community names kista knew before the list was data (its seed).
+What holds a name in a channel is the channel's **rule** for it
+([A name's source in a channel](upstreams.md#a-names-source-in-a-channel)):
 
-A name core in any version is core; a community name may become core, never the other way. Names
-an upstream of the tenant provides are reserved in that tenant too (see [Upstreams](upstreams.md)).
+- a channel serves each name from one source. The first build to land under a name writes the
+  rule, naming its source: the publisher, the tenant, an upstream;
+- a release under a name whose rule names another source is refused (`409`, problem type
+  `…/source`), whatever the caller's grants. An administrator of the channel switches the source to
+  let it in;
+- a channel that must take a name from one source gets a rule for it beforehand: a channel
+  administrator writes a rule for any name and any source of the tenant before a build exists.
 
-For `publish` and `promote`, a reserved name is reached only by a grant that **names the
-extension**. A tenant-wide or channel-wide grant, or a grant on an extension group, never reaches
-`httpfs`. Other verbs are not affected: a tenant administrator still manages `httpfs`'s releases.
-A release under a reserved name shows `shadows: core`, `community` or `upstream` in the index.
+A client gets a signed channel's `httpfs` only by `INSTALL httpfs FROM <repo>`: DuckDB autoloads
+core extensions under its own keys only ([DuckDB](duckdb.md#autoloading-and-the-passthrough-channel)).
+See [Who can take a name in a channel](security.md#who-can-take-a-name-in-a-channel).
 
 DuckDB's alias names (`http`, `https`, `s3`, `postgres`, `sqlite`, ...) and Windows device names are
 refused by the name grammar: DuckDB rewrites an alias before it builds the URL, so nothing could ever
-install them.
-
-Reservations are per [package type](concepts.md#packages-and-package-types) (spec 0034): DuckDB's
-names, its aliases, and every reservation made so far are `duckdb_extension`'s, and a name reserved
-for one type neither reserves nor frees the same name of another. The reserved-name commands and
-routes take `-type` / `?type=` (`duckdb_extension` by default).
+install them. Aliases are `duckdb_extension`'s: a package of another
+[type](concepts.md#packages-and-package-types) has none.
 
 ## Who may publish
 
@@ -174,7 +169,7 @@ same body was already released in that slot with the same choices):
 | --- | --- |
 | `400` | a footer, prefix, format or entry-point mismatch; an unknown query parameter; a DuckDB version the channel does not serve; an upload that ended before its length |
 | `401` | no valid token, or a stale one; for a publisher's signed request, see [Signed requests](#signed-requests) |
-| `404` | the token may not publish this name in this channel (also for a reserved name without a grant naming it) |
+| `404` | the token may not publish this name in this channel |
 | `408` | the upload was slower than `serve.min_rate` |
 | `409` | the slot holds another body or other choices; the body is blocked; the channel has no active key; another source holds the name in the channel (problem type `…/source`, which names it: [A name's source in a channel](upstreams.md#a-names-source-in-a-channel)) |
 | `411` | no `Content-Length` (chunked uploads are refused) |
@@ -228,7 +223,7 @@ kista admin -config /etc/kista/kista.yaml \
 | `-unchecked` | skip the prefix, format and entry-point checks, for a body the operator vouches for (a test fixture, a platform kista cannot parse). An unchecked release cannot be promoted (`409` over the API); adding or publishing the same body with the checks marks it checked |
 
 `-` reads the file from standard input. The command prints the release id. The CLI is not limited by
-grants or reserved names. See [commands](administration/commands.md) for the rest of `release`.
+grants. See [commands](administration/commands.md) for the rest of `release`.
 
 ## Promotion
 
@@ -288,7 +283,7 @@ POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/builds?version=&platform=[&v
 The request is a channel's publication's, without `current`: the body is the file, a publisher
 signs it as any request (the signed statement is checked, not recorded on the build: a later
 placement carries the build's provenance only). It takes `publish` on the extension tenant-wide (a
-grant on a channel does not reach it; a reserved name only through a grant naming it), or a
+grant on a channel does not reach it), or a
 [distributor's publisher](#distributors-publishers), which needs no grant. The build's
 DuckDB version must be registered on the server (a C API build's is not checked). The same body
 again answers the build as it is, whatever `visibility` asks. The answer is the build (`201`, or
@@ -402,8 +397,7 @@ publisher by it after a publisher of the same name was removed and created again
 opaque and grant nothing.
 
 - **The catalogue only, without grants.** It publishes with `POST
-  …/catalogue/extensions/{ext}/builds` (above) any name kista does not reserve server-wide (DuckDB's
-  core and community names; `404` otherwise, as a missing grant), a name an upstream of the tenant
+  …/catalogue/extensions/{ext}/builds` (above) any name, DuckDB's core and community names and a name an upstream of the tenant
   lists included (each is its
   own source in the catalogue). The channel's publication route refuses it (`404`), and it holds no
   grant (`400` to a server administrator; `404` to a distribution admin, whom the grant routes do not
@@ -641,10 +635,9 @@ ssh-keygen -t ed25519 -N '' -C acl-ci -f publisher_key
 kista admin -config /etc/kista/kista.yaml publisher add acme ci
 kista admin -config /etc/kista/kista.yaml publisher key add acme ci publisher_key.pub -expires 365d
 kista admin -config /etc/kista/kista.yaml grant add acme -principal publisher:ci -verb publish -channel staging
-kista admin -config /etc/kista/kista.yaml grant add acme -principal publisher:ci -verb publish -channel staging -extension httpfs
 ```
 
-The last grant is needed only for a reserved name. One publisher per family of extensions keeps
+One publisher per family of extensions keeps
 grants readable; a grant may also name an extension group (see [Access](access.md)).
 
 Over the API (tenant administrators):

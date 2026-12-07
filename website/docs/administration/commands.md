@@ -12,7 +12,6 @@ title: Command reference
 | `kista ext inspect` and `kista ext verify` | read an extension file on disk; no config, no database |
 | `kista bundle keygen\|keys\|sign\|inspect` | bundle keys and bundles ([Bundles](#kista-bundle)); no config, no database |
 | `kista repo index` | writes a static repository's index ([kista repo](#kista-repo)); no database, a config only for a key source |
-| `kista duckdb core-extensions\|community-extensions` | prints the extension names DuckDB owns ([kista duckdb](#kista-duckdb)); no config, no database |
 | `kista admin -config <file\|env:NAME> <command> ...` | the server administrator's CLI |
 | `kista version` | prints kista's own version |
 
@@ -165,31 +164,6 @@ signature and exits `0`, or exits `1` with
 The body hash is the value the API and `kista admin release list` show, and the one `block` and
 `attachment` commands take.
 
-## kista duckdb
-
-The names DuckDB owns, read from its sources (spec 0030). No configuration, no database.
-
-```text
-kista duckdb core-extensions <tag> | <source id> -trust-commit | -dir <checkout> [-commit <sha>]
-kista duckdb community-extensions [ref] | -dir <checkout>
-```
-
-- `core-extensions` prints a DuckDB version's core extensions, the list `version add
-  -core-extensions` takes: the extensions in its `extension/` directory, the ones it builds in
-  (`internal_extensions[]`), knows functions, settings and types of, or autoloads
-  (`extension_entries.hpp`), and the out-of-tree ones its `.github/config` loads. It streams the
-  source tarball at the ref from `codeload.github.com` (a release tag, or a dev build's source id),
-  keeps the few files it reads in memory and never runs anything it fetched. The first line, `#
-  commit <sha> (...)`, names the commit read; `version add` records it. With `-dir` it reads a
-  checkout instead (`-commit` names its commit). A source id or other commit needs
-  `-trust-commit`: GitHub serves any fork's commit under `duckdb/duckdb`, so the operator vouches
-  for it; a release tag is DuckDB's own. It fails when a source it reads comes out empty, or the
-  list lacks `icu`, `json` or `parquet`: DuckDB's sources changed layout. `version add` refuses
-  the community list as a version's core extensions.
-- `community-extensions` prints duckdb/community-extensions' extension names (each
-  `extensions/<dir>` and the name its `description.yml` gives), at a ref (default: its default branch), for
-  `reserved add -kind community`.
-
 ## kista bundle
 
 Bundle keys and bundles for air-gapped sites (spec 0014). No configuration, no database.
@@ -290,29 +264,15 @@ DuckDB versions are server-wide. A channel serves a subset of them.
 
 | Command | What it does |
 | --- | --- |
-| `version add <name> -kind release` or `-kind dev` `[-c-api v1.5.6]... -core-extensions <file or -> [-force]` | registers a version: a release tag (`v2.0.0`) or a 10-character source id (`eb0d9df48e`); one `-c-api` per C API major, the highest version of that major the engine accepts; its core extensions as [`kista duckdb core-extensions`](#kista-duckdb) prints them (required), each reserved as core; a name tenants have releases under needs `-force`, as for `reserved add`; logs the names that were not reserved before |
+| `version add <name> -kind release` or `-kind dev` `[-c-api v1.5.6]...` | registers a version: a release tag (`v2.0.0`) or a 10-character source id (`eb0d9df48e`); one `-c-api` per C API major, the highest version of that major the engine accepts |
 | `version c-api <name> -c-api <v>` | adds the maximum for a major the version does not have yet; an existing major is never changed |
-| `version core-extensions <name> -core-extensions <file or -> [-force]` | reserves more core extensions of a registered version |
 | `version list` | `NAME`, `KIND`, `C API` |
 
 Without C API data a version serves no `c_struct` build. Example:
 
 ```bash
-kista duckdb core-extensions v2.0.0 >core.txt
-kista admin -config kista.yaml version add v2.0.0 -kind release -c-api v1.5.6 -c-api v2.0.0 -core-extensions core.txt
+kista admin -config kista.yaml version add v2.0.0 -kind release -c-api v1.5.6 -c-api v2.0.0
 ```
-
-## Reserved names
-
-The server's reserved extension names (spec 0030; [Reserved names](../publishing.md#reserved-names)).
-Server administrators only. Every command takes
-`-type <package type>` (spec 0034): names are reserved per type, `duckdb_extension` by default.
-
-| Command | What it does |
-| --- | --- |
-| `reserved add <name>... -kind core` or `-kind community` `[-force]` | reserves names, with the source `admin:<actor>`; a name that becomes reserved (or community that becomes core) with releases that are not yanked or purged in some tenant is refused, naming the tenants, unless `-force` (the releases stay, and only grants naming the extension reach the name from then on) |
-| `reserved list [-name <name>]` | `NAME`, `KIND`, `ADDED`, `SOURCES` |
-| `reserved remove <name>` | removes a name only administrators reserved; a name a version, an upstream or the seed brought stays |
 
 ## Tenants
 
@@ -480,7 +440,7 @@ A principal is `subject:<issuer>|<value>`, `role:<issuer>|<value>`, `group:<issu
 
 See [Publishing](../publishing.md).
 
-## Upstreams and shadows
+## Upstreams
 
 | Command | What it does |
 | --- | --- |
@@ -499,12 +459,10 @@ See [Publishing](../publishing.md).
 | `upstream revocations <tenant> <name> [on\|off]` | whether the source is a kista, the revocations switch, and the stored revocations (`BUILD`, `NAME`, `VERSION`, `PLATFORM`, `STATE`, `APPLIED`, `LIFTED`, `REASON`); `on` or `off` sets it ([Revocations from a kista](../upstreams.md#revocations-from-a-kista)) |
 | `upstream revocation lift <tenant> <name> <build>` | lifts the upstream's revocation of a build and restores what it yanked |
 | `upstream names <tenant> <name>` | the names a mirror's `*` took from its kista remote, one a line ([`*` on a mirror of a kista](../upstreams.md#on-a-mirror-of-a-kista)) |
-| `upstream extension add <tenant> <name> <extension> [-versions <v,...>] [-allow-reserved] [-eager]` | adds or replaces an allowlist entry; `-eager`: a lazy mirror fetches it unasked |
+| `upstream extension add <tenant> <name> <extension> [-versions <v,...>] [-eager]` | adds or replaces an allowlist entry; `-eager`: a lazy mirror fetches it unasked |
 | `upstream extension remove <tenant> <name> <extension>` | |
 | `upstream platform add` or `remove` `<tenant> <name> <platform>` | |
 | `upstream key add` or `remove` `<tenant> <name> <fingerprint>` | a `repository` upstream's pinned keys |
-| `shadow list <tenant>` | core names the tenant replaced: its passthrough channels do not serve them |
-| `shadow remove <tenant> <name>` | serves DuckDB's build of that name from passthrough channels again |
 | `bundle plan <tenant> [-upstream <name,...>] [-feed <name,...>] [-licenses [-license-holder <sub>]] [-o <plan.json>]` | the plan of the tenant's active bundle-mode upstreams and feeds (all, or the named ones; with only one of `-upstream` and `-feed`, the other kind is left out), with the bundle keys pinned for the tenant (`upstreams.bundle_keys`); to standard output without `-o`. `-licenses` asks for the licences of the names whose files come, of the holder `-license-holder` names (a licence's `sub`) when given |
 | `bundle export <tenant> -plan <plan.json> (-key <key.pem> \| -unsigned) -o <out> [-sync] [-private <prefix>]... [-licenses]` | exports a bundle answering a site's plan from this tenant's mirrors and own channels; prints `KIND`, `PREFIX`, `FROM`, `COUNTS`, `BYTES`, `ERROR` per source and `FEED`, `FROM`, `STATUS`, `LAST SUCCESS`, `COUNTS`, `BYTES`, `ERROR` per feed, the listed key fingerprints, the first 20 cells not exported, each licence carried (name, holder, expiry) and the bundle's SHA-256, and exits `1` when a source or a feed failed as a whole. `-licenses` carries the licences the plan asks for; without it none go, and it says so ([Exporting a bundle](../upstreams.md#exporting-a-bundle)) |
 | `bundle import <tenant> <file\|-\|blob:<domain>/imports/<name>> [-upstream <name,...>] [-feed <name,...>] [-dry-run] [-any-tenant]` | imports a signed bundle into the tenant's bundle-mode upstreams and feeds (with only one of `-upstream` and `-feed`, the other kind takes no target); prints `TARGET`, `STATUS`, `COUNTS`, `DETAIL` (feeds as `feed:<name>`), the licences' counts and refusals, and exits `1` unless every target was imported, the bundle read whole, no feed body was a gap and the licences could be stored ([Importing a bundle](../upstreams.md#importing-a-bundle)) |

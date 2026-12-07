@@ -199,8 +199,10 @@ so the operator declares it:
     among them. What holds a name in a channel is the channel's rule for it: a release from another
     source than the rule's is refused (`409`), whatever the caller's grants. A channel that must
     never take a name from a publisher gets a rule for it beforehand.
-  - A follow and `*` take any name of their source the channel has no rule for; an alias is never
-    taken. An entry `httpfs` on a `repository` upstream is an entry like any other.
+  - A follow and `*` take any name of their source the channel has no rule for, a name a lazy or
+    pull-through upstream lists but has not fetched yet among them; an alias is never taken. An
+    entry `httpfs` on a `repository` upstream is an entry like any other, and `*` is accepted on a
+    pull-through `duckdb-core` upstream.
   - A passthrough channel serves every name its upstreams brought, whatever the tenant's signed
     channels hold: a client names the repository it installs from.
   - A DuckDB version is registered with its name, kind and C APIs only.
@@ -208,7 +210,9 @@ so the operator declares it:
   - the configuration's `reserved.community_sync` block: it is refused as an unknown key, and
     kista does not start;
   - `core_extensions` and `core_extensions_commit` on the bootstrap's versions, and
-    `allow_reserved` on its upstreams' entries: refused as unknown keys;
+    `allow_reserved` on its upstreams' entries: refused as unknown keys. Removing them changes
+    the section's digest: `kista serve` logs the change once, and `kista admin bootstrap` exits
+    `1` until `-accept` ([bootstrap](../configuration.md#bootstrap));
   - `core_extensions`, `core_extensions_commit` and `force` in `POST /api/v1/duckdb-versions`, and
     `allow_reserved` in an upstream's entries: refused as unknown members (`400`);
   - `-core-extensions` and `-force` on `kista admin version add`, and `-allow-reserved` on

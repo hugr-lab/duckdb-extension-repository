@@ -409,7 +409,7 @@ serve:
 ## egress
 
 The outbound client for requests kista makes on a tenant's behalf: issuers' JWKS, upstreams,
-feeds, OTLP sinks, and the community sync (`reserved.community_sync`). The whole block is file-only. See [Upstreams](upstreams.md) and
+feeds and OTLP sinks. The whole block is file-only. See [Upstreams](upstreams.md) and
 [Security](security.md).
 
 | Setting | Type | Default | Meaning |
@@ -430,8 +430,8 @@ The deployment's own `public_url` host is always refused.
 lazy and pull-through fetches, a bundle export's `.well-known` reads, the licence relay, usage
 forwarding), tenants' issuers (discovery and JWKS) and feeds. It is checked on the URL's host name
 before any DNS resolution, connection or proxy request; a listed host then meets the address rules
-above on every address, as without the list. Server issuers, credential token endpoints, OTLP sinks
-and the community sync are not narrowed: their URLs are already in this file.
+above on every address, as without the list. Server issuers, credential token endpoints and OTLP sinks
+are not narrowed: their URLs are already in this file.
 
 ```yaml
 egress:
@@ -885,38 +885,6 @@ process that takes the delete applies its own value (`kista admin tenant delete`
 that answers `DELETE /api/v1/tenants/{t}`), so `kista admin` and `kista serve` should share the
 configuration.
 
-## reserved
-
-The server's reserved extension names (spec 0030). File-only. See
-[Reserved names](publishing.md#reserved-names).
-
-| Setting | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `reserved.community_sync.enabled` | boolean | `false` | Follow duckdb/community-extensions: reserve its new extension names as community. |
-| `reserved.community_sync.interval` | duration | `24h` | Between reads; `1h..168h`. |
-| `reserved.community_sync.url` | URL | `https://codeload.github.com/duckdb/community-extensions/tar.gz/HEAD` | A gzip tarball of the repository's default branch, as `git archive` writes it (its commit in the pax header): GitHub's, or a mirror's. `https` (http on loopback only with profile `dev` and `egress.allow_loopback_http`); a redirect is not followed. |
-
-When enabled, one replica per interval reads the tarball through egress (a public host needs no
-`egress.allow` entry; a mirror on a private network does), reads each
-`extensions/<dir>/description.yml`'s name, and reserves the names the server does not hold yet as
-community, with the source `community-sync@<commit>`: one `reserved.add` event (`sync:community`,
-actor `system:community-sync`) with the names. A failed read is logged and tried again at the next
-interval (a `reserved.sync` event with outcome `failed`); it never removes a name, and a name
-already reserved (core, or community from another source) is left as it is. A name a tenant has
-releases under is left to an administrator instead (logged, and in the event's `skipped`):
-reserving it would take from the tenant's wide grants on a third party's say. A pass reserves every
-other new name, however many: a new server's first pass adds whatever the source gained since the
-names kista ships with. The sync trusts what the URL serves
-(TLS, and DuckDB's review of what is merged); what it changes only narrows who may publish a name. A server that does not sync can add the names by hand: `kista duckdb
-community-extensions | ...` then `kista admin reserved add <name>... -kind community`.
-
-```yaml title="kista.yaml"
-reserved:
-  community_sync:
-    enabled: true        # off by default
-    interval: 24h
-```
-
 ## bootstrap
 
 What a first start creates, so an install made from a template (the Azure recipe, the Marketplace
@@ -929,8 +897,6 @@ bootstrap:
     - version: v1.4.1
       kind: release
       c_apis: [v1.2.0]
-      core_extensions: [autocomplete, core_functions, icu, json, parquet]   # abridged: list all that kista duckdb core-extensions v1.4.1 prints
-      core_extensions_commit: b390a7c3760bd95926fe8aefde20d04b349b472e       # optional: the commit it read
   tenant:
     name: acme
     display_name: Acme
@@ -959,7 +925,7 @@ bootstrap:
       kind: duckdb-core                  # duckdb-core, duckdb-community or repository
       channel: prod                      # one of the section's channels
       platforms: [linux_amd64, linux_arm64]
-      extensions: [ { name: httpfs } ]   # also versions, allow_reserved, eager (spec 0032)
+      extensions: [ { name: httpfs } ]   # also versions, eager (spec 0032)
       visibility: public                 # default: private (public on a passthrough channel)
     - name: vendor
       kind: repository
@@ -989,11 +955,9 @@ bootstrap:
   - an issuer with any field different;
   - another console client;
   - another C API for a major a version already has;
-  - a new version without `core_extensions` (spec 0030);
   - a suspended or deleted tenant.
 
-  A version's C APIs and core extensions the server does not have yet are added (`add`), and the
-  core extensions reserved.
+  A version's C APIs the server does not have yet are added (`add`).
 
   The check opens and probes the signers (an attestation key and a client key each for its own
   purpose) and fetches a new
@@ -1004,7 +968,7 @@ bootstrap:
 
   An upstream that exists is the same when its kind, prefix, channel, mode, fetch mode, visibility
   and credential are, its keys and platforms include the section's, and each of the section's names
-  is on its allowlist with the same versions, `allow_reserved` and `eager`. More than the section lists is the
+  is on its allowlist with the same versions and `eager`. More than the section lists is the
   administrator's.
 - **The client key.** `client_key` registers the tenant's [client key](signing-keys.md#client-keys)
   where the section makes its channel key: make the key in the same key source at install, for the
@@ -1057,8 +1021,7 @@ bootstrap:
   - an upstream passes `upstream add`'s checks of its fields:
     - name, kind, mode (mirror or pull-through), visibility, platforms, a prefix that is https on a
       port egress reaches, and pinned fingerprints;
-    - the allowlist: at least one name for a mirror, canonical names, reserved names only from
-      their own repository unless `allow_reserved`, and `"*"` only on a pull-through upstream or a
+    - the allowlist: at least one name for a mirror, canonical names (no alias), and `"*"` only on a pull-through upstream or a
       `repository` mirror whose source answers as a kista;
     - its channel is one of the section's. A passthrough channel takes `duckdb-core` mirrors only,
       with public releases, never lazy;
