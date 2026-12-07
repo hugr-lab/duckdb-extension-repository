@@ -96,7 +96,7 @@ func TestEgressHostsRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the first run: %+v", r)
 		}
 		before := en.cell(t, "tresor")
@@ -122,7 +122,7 @@ func TestEgressHostsRun(t *testing.T) {
 			t.Fatalf("the next run (not an interrupted one's): %v %v", cur.NextRunAt, err)
 		}
 		en.up.Hosts = hostsClient(t, "127.0.0.1")
-		if r := en.sync(t, false); r.Error != "" || r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Error != "" || r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the run once listed: %+v", r)
 		}
 	})
@@ -140,7 +140,7 @@ func TestEgressHostsLazyAndPullThrough(t *testing.T) {
 		}
 		en.up.Hosts = hostsClient(t, "other.example")
 		asked := en.repo.total()
-		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
+		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true}
 		p := en.puller()
 		if coming, err := p.Ask(ctx, true, miss); err != nil || !coming {
@@ -155,7 +155,7 @@ func TestEgressHostsLazyAndPullThrough(t *testing.T) {
 			t.Fatalf("an ask after the refusal is answered as any (404): %v %v", coming, err)
 		}
 
-		pm := release.Miss{TenantID: pt.TenantID, UpstreamID: pt.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor",
+		pm := release.Miss{TenantID: pt.TenantID, UpstreamID: pt.ID, ChannelID: pt.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor",
 			Principal: "user:alice"}
 		p.Offer(pm)
 		p.Drain(ctx)

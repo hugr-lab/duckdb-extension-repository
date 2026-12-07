@@ -82,8 +82,10 @@ func TestMigration20KeepsUpstreamChildren(t *testing.T) {
 	var u Upstream
 	if err := s.InTx(ctx, "", func(tx *Tx) error {
 		var err error
-		u, err = tx.GetUpstreamByID(ctx, "u1")
-		return err
+		if u, err = scanUpstream(tx.queryRow(ctx, "SELECT "+upstreamCols+" FROM upstreams WHERE id = ?", "u1")); err != nil {
+			return err
+		}
+		return tx.upstreamLists(ctx, &u) // the schema pinned below spec 0053 phase 4b's own DuckDB versions
 	}); err != nil {
 		t.Fatal(err)
 	}

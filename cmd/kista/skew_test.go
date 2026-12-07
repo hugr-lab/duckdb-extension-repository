@@ -239,7 +239,7 @@ func TestSkew(t *testing.T) {
 	}
 	got := admin(0, "bundle", "import", "acme", signed)
 	has("the import", got,
-		"released 1", // x, whatever else the bundle held
+		"landed 1", // x, whatever else the bundle held
 		"source adbc-registry https://drivers.example.org/adbc was left out: package type adbc_driver is not known here",
 		"the exporting kista's outcome quarantined is not known here", // y: that cell's problem
 		"revoked 1",                            // the unknown state, taken as a yank and applied

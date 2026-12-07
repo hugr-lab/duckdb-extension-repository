@@ -127,12 +127,8 @@ func TestOtherSourcesByType(t *testing.T) {
 		for typ, want := range map[string]bool{pkgtype.DuckDBExtension: false, testType: true} {
 			inTx(t, s, func(tx *store.Tx) error {
 				names, err := tx.TenantNamesOfOtherSources(ctx, tn.ID, typ)
-				if err != nil {
-					return err
-				}
-				held, err := tx.OtherSourceHolds(ctx, tn.ID, typ, "geo")
-				if err == nil && (names["geo"] != want || held != want) {
-					t.Errorf("%s: names %v, holds %v", typ, names, held)
+				if err == nil && names["geo"] != want {
+					t.Errorf("%s: names %v", typ, names)
 				}
 				return err
 			})

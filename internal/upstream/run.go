@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -116,8 +117,9 @@ type CellNote struct {
 
 const maxProblems = 20
 
-// would is a dry run's outcome for a cell that would be released.
-const would = "would_release"
+// would is a dry run's outcome for a cell whose build would land in the catalogue (spec 0053 phase
+// 4b).
+const would = "would_land"
 
 // A lazy upstream's run counts (spec 0032): cells of its matrix nobody asked for, which it does not
 // fetch, and cells whose lease another fetch holds, which it skips.
@@ -199,8 +201,8 @@ func (s *Service) runUpstream(ctx context.Context, id string, renew func(context
 		who := res.actor
 		if who == "" { // the run failed before naming itself
 			who = "system:upstream:" + u.Name
-			if sc, err := s.Store.ServeChannelByID(fctx, u.ChannelID); err == nil {
-				who = "system:upstream:" + sc.Tenant.Name + "/" + u.Name
+			if t, err := s.Store.GetTenantAnyByID(fctx, u.TenantID); err == nil {
+				who = "system:upstream:" + t.Name + "/" + u.Name
 			}
 		}
 		return tx.Event(fctx, u.TenantID, who, "upstream.run", "upstream:"+u.Name,
@@ -289,12 +291,12 @@ type cell struct{ version, platform, name string }
 
 func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew func(context.Context) error, full bool, only map[[3]string]bool,
 	trigger string) error {
-	sc, err := s.Store.ServeChannelByID(ctx, u.ChannelID)
+	t, err := s.Store.GetTenantAnyByID(ctx, u.TenantID)
 	if err != nil {
 		return err
 	}
 	// spec 0044: a host off egress.hosts fails the run before anything is fetched or recorded
-	if err := egress.CheckHost(s.Hosts, s.prefix(u), s.Log, "tenant", sc.Tenant.Name, "upstream", u.Name); err != nil {
+	if err := egress.CheckHost(s.Hosts, s.prefix(u), s.Log, "tenant", t.Name, "upstream", u.Name); err != nil {
 		return fmt.Errorf("%w: %w", errFailed, err)
 	}
 	// the lease is renewed, and a pause noticed, from the revocation pass on and while cells download
@@ -320,22 +322,22 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 			}
 		}
 	}()
-	actor := authz.Actor{Kind: authz.ActorSystem, ID: "upstream:" + sc.Tenant.Name + "/" + u.Name}
+	actor := authz.Actor{Kind: authz.ActorSystem, ID: "upstream:" + t.Name + "/" + u.Name}
 	res.actor = actor.String()
 	// spec 0039: the revocation pass first, whatever follows (the tenant's room, the matrix's caps)
-	if err := s.revocationPass(rctx, sc, u, actor, res); err != nil {
+	if err := s.revocationPass(rctx, t.Name, u, actor, res); err != nil {
 		return err
 	}
 	if u.AnyMirror() { // spec 0039: "*" on a mirror takes the names its kista remote lists
-		if u, err = s.discover(rctx, sc, u, res); err != nil {
+		if u, err = s.discover(rctx, t.Name, u, res); err != nil {
 			return err
 		}
 	}
-	versions, err := s.Store.ChannelVersions(ctx, u.ChannelID)
+	// spec 0053 phase 4b: the matrix is the server's DuckDB versions, or the upstream's own list
+	versions, err := s.Store.MatrixVersions(ctx, u)
 	if err != nil {
 		return err
 	}
-	slices.SortFunc(versions, release.CompareVersions)
 	var others int // the tenant's other upstreams' cells
 	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
 		var err error
@@ -431,12 +433,15 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 	}
 
 	var mu sync.Mutex
+	arrived := map[string]bool{} // the names a cell landed a new build of: placed by the channels' rules when the run ends
 	note := func(c cell, outcome, detail string) {
 		mu.Lock()
 		defer mu.Unlock()
 		res.Counts[outcome]++
-		if outcome != store.CellReleased && outcome != store.CellUnchanged && outcome != store.CellLanded && outcome != store.CellHeld && outcome != would &&
-			len(res.Problems) < maxProblems {
+		if outcome == store.CellLanded {
+			arrived[c.name] = true
+		}
+		if !taken[outcome] && len(res.Problems) < maxProblems {
 			res.Problems = append(res.Problems, CellNote{c.version, c.platform, c.name, outcome, detail})
 		}
 	}
@@ -494,7 +499,7 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 						continue
 					}
 				}
-				outcome := s.cell(cctx, actor, sc, cur, e, ks, base, hostGate, c, prev, res.DryRun, trigger, room, rc)
+				outcome := s.cell(cctx, actor, t, cur, e, ks, base, hostGate, c, prev, res.DryRun, trigger, room, rc)
 				lost := cctx.Err() != nil
 				done()
 				if outcome.Outcome == "" { // the identity provider refuses the client: the run fails
@@ -545,6 +550,13 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 		}(grp)
 	}
 	wg.Wait()
+	// spec 0053 phase 4b: what the run brought is placed by the channels' rules and follows of the
+	// upstream now (a stopped run's too: it landed), as the placement pass would at its next look
+	if len(arrived) > 0 {
+		if err := s.Releases.PlaceArrivals(context.WithoutCancel(ctx), u.TenantID, store.UpstreamSource(u.ID), slices.Collect(maps.Keys(arrived))); err != nil {
+			s.Log.Warn("upstream: placing what a run brought", "tenant", t.Name, "upstream", u.Name, "error", err)
+		}
+	}
 	if err := context.Cause(rctx); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
@@ -592,9 +604,14 @@ func (s *Service) paused(ctx context.Context, id string) (bool, error) {
 var refusal = map[string]bool{store.CellRejected: true, store.CellConflict: true, store.CellBlocked: true, store.CellShadowed: true,
 	store.CellOtherSource: true}
 
-// conditional outcomes: the same answer changes nothing, so the last ETag is sent.
-var conditional = map[string]bool{store.CellReleased: true, store.CellUnchanged: true, store.CellYanked: true, store.CellRetired: true, store.CellConflict: true,
-	store.CellLanded: true, store.CellHeld: true}
+// conditional outcomes: the same answer changes nothing, so the last ETag is sent. A record made
+// before spec 0053 phase 4b (released, yanked, retired, held) held its body too.
+var conditional = map[string]bool{store.CellLanded: true, store.CellUnchanged: true, store.CellConflict: true,
+	store.CellReleased: true, store.CellYanked: true, store.CellRetired: true, store.CellHeld: true}
+
+// taken outcomes: the cell's build is in the catalogue (or would be, in a dry run); a run lists the
+// others among its problems.
+var taken = map[string]bool{store.CellLanded: true, store.CellUnchanged: true, would: true}
 
 // What made a cell's fetch, for its upstream.release event (spec 0032): a scheduled run, an
 // administrator's sync (a bundle export's too), or a caller's miss (pull-through, a lazy ask).
@@ -611,9 +628,10 @@ const (
 	maxRetryAfter = 30 * time.Second
 )
 
-// cell fetches and takes in one cell, and returns its record. room is the run's room for new bodies
-// (spec 0038): a cell meeting the tenant's limit or the source's full catalogue refuses it.
-func (s *Service) cell(ctx context.Context, a authz.Actor, sc store.ServeChannel, u store.Upstream, e store.UpstreamEntry,
+// cell fetches and takes in one cell into the tenant's catalogue (spec 0053 phase 4b: channels take
+// it by their rules), and returns its record. room is the run's room for new bodies (spec 0038): a
+// cell meeting the tenant's limit or the source's full catalogue refuses it.
+func (s *Service) cell(ctx context.Context, a authz.Actor, t store.Tenant, u store.Upstream, e store.UpstreamEntry,
 	keys []*rsa.PublicKey, base string, hostGate chan struct{}, c cell, prev store.UpstreamCell, dryRun bool, trigger string,
 	room *bodyRoom, rc *runCredential) store.UpstreamCell {
 	rec := store.UpstreamCell{UpstreamID: u.ID, DuckDBVersion: c.version, Platform: c.platform, Name: c.name, FetchedAt: time.Now().UTC()}
@@ -631,26 +649,14 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, sc store.ServeChannel
 		if err != nil {
 			rec.Detail = err.Error()
 			if outcome != store.CellMissing {
-				s.Log.Info("upstream: a cell was not released", "tenant", sc.Tenant.Name, "upstream", u.Name,
+				s.Log.Info("upstream: a cell was not taken", "tenant", t.Name, "upstream", u.Name,
 					"duckdb_version", c.version, "platform", c.platform, "name", c.name, "outcome", outcome, "reason", rec.Detail)
 			}
 		}
 		return rec
 	}
-	// spec 0031: a name another source holds in the channel is not fetched
-	sel, takes, err := s.Store.SourceTakes(ctx, sc.Channel.ID, c.name, store.UpstreamSource(u.ID))
-	if err != nil {
-		return fail(store.CellFailed, err)
-	} else if !takes {
-		label, err := s.Store.SourceLabel(ctx, sel.Source)
-		if err != nil {
-			return fail(store.CellFailed, err)
-		}
-		return fail(store.CellOtherSource, &release.SourceError{Name: c.name, Source: label})
-	}
 	etag := ""
-	// a name without a source (cleared) fetches the body again, so the same body sets it
-	if !dryRun && conditional[prev.Outcome] && sel.Source != "" {
+	if !dryRun && conditional[prev.Outcome] {
 		etag = prev.ETag
 	}
 	// spec 0038: without room, a cell whose record holds no body (a dry run's too; a refusal's names
@@ -683,7 +689,7 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, sc store.ServeChannel
 	}
 	// a private upstream's token, before the host's slot (a slow identity provider holds none);
 	// its failures are classes in the cell, the details in the log (spec 0009 phase 3)
-	cred, tok, err := s.tokenOf(ctx, rc, sc.Tenant.Name, u)
+	cred, tok, err := s.tokenOf(ctx, rc, t.Name, u)
 	if errors.Is(err, credential.ErrClient) {
 		// the client is refused (the operator's configuration, or a tenant's credential): the run
 		// stops, the cell is not recorded
@@ -729,11 +735,11 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, sc store.ServeChannel
 		return fail(store.CellFailed, fmt.Errorf("upstream.auth: the upstream answered %d", ae.Status))
 	case failureDetail(err) != "": // a tenant's credential, after a 401: its own words (spec 0049)
 		if rc.warnOnce(u.Credential + " " + failureDetail(err)) {
-			s.Log.Warn("upstream: a tenant's credential brought no token", "tenant", sc.Tenant.Name, "upstream", u.Name, "error", err)
+			s.Log.Warn("upstream: a tenant's credential brought no token", "tenant", t.Name, "upstream", u.Name, "error", err)
 		}
 		return fail(store.CellFailed, err)
 	case errors.Is(err, credential.ErrToken):
-		s.Log.Warn("upstream: no token for a private upstream", "tenant", sc.Tenant.Name, "upstream", u.Name, "error", err)
+		s.Log.Warn("upstream: no token for a private upstream", "tenant", t.Name, "upstream", u.Name, "error", err)
 		return fail(store.CellFailed, errors.New("upstream.auth: no token"))
 	case errors.Is(err, egress.ErrNotFound):
 		return fail(store.CellMissing, nil)
@@ -757,7 +763,7 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, sc store.ServeChannel
 		return fail(store.CellFailed, err)
 	}
 	defer func() { <-g.ingest }()
-	sp, err := s.Blob.Spool(ctx, sc.Tenant.StorageDomain, body)
+	sp, err := s.Blob.Spool(ctx, t.StorageDomain, body)
 	if err != nil {
 		if isIOError(err) && !errors.Is(err, blob.ErrRead) || ctx.Err() != nil {
 			return fail(store.CellFailed, err) // the spool's disk, or the run stopping
@@ -766,7 +772,7 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, sc store.ServeChannel
 	}
 	defer sp.Close()
 	vis := u.Visibility
-	if u.Credential != "" && (cred == nil || !s.Credentials.MayPublish(sc.Tenant.Name, u.Credential)) {
+	if u.Credential != "" && (cred == nil || !s.Credentials.MayPublish(t.Name, u.Credential)) {
 		vis = store.Private // whatever the upstream's visibility says (spec 0009 phase 3; the one rule, spec 0049)
 	}
 	in := release.Ingest{Name: c.name, DuckDBVersion: c.version, Platform: c.platform, Upstream: u.Name, UpstreamID: u.ID, URL: url, Versions: e.Versions, Keys: keys,
@@ -783,16 +789,11 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, sc store.ServeChannel
 	if u.Kind == store.UpstreamRepo {
 		in.KeySource = u.ID // spec 0021: a repository upstream is a trusted source of licence keys
 	}
-	in.Discovered = u.Discovers(c.name) // spec 0039: another source's hold since is checked under the insert's locks
-	got, err := s.Releases.Ingest(ctx, a, sc, sp, in)
+	got, err := s.Releases.Ingest(ctx, a, t, sp, in)
 	rec.BodyHash = got.Hash
 	switch {
 	case errors.Is(err, release.ErrBlocked):
 		return fail(store.CellBlocked, err)
-	case errors.Is(err, release.ErrShadowed):
-		return fail(store.CellShadowed, err)
-	case errors.Is(err, release.ErrOtherSource):
-		return fail(store.CellOtherSource, err)
 	case errors.Is(err, release.ErrConflict):
 		return fail(store.CellConflict, err)
 	case isRoomRefusal(err): // spec 0038: never the file's fault; new downloads stop
@@ -806,20 +807,12 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, sc store.ServeChannel
 		return fail(store.CellFailed, err) // tried again by the next run: never the file's fault
 	case err != nil:
 		return fail(store.CellRejected, err)
-	case got.Held:
-		rec.Outcome = store.CellHeld
-	case got.Landed:
-		rec.Outcome = store.CellLanded
-	case got.Existed && got.Release.State == store.ReleaseYanked:
-		rec.Outcome = store.CellYanked
-	case got.Existed && got.Release.State == store.ReleaseRetired: // spec 0042: left as it is
-		rec.Outcome = store.CellRetired
 	case got.Existed:
 		rec.Outcome = store.CellUnchanged
 	case dryRun:
 		rec.Outcome = would
 	default:
-		rec.Outcome = store.CellReleased
+		rec.Outcome = store.CellLanded
 	}
 	return rec
 }

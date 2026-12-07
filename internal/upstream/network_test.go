@@ -101,7 +101,7 @@ func TestNetworkIntake(t *testing.T) {
 		t.Logf("%s: %s", name, u.LastRun)
 		var r upstream.Result
 		mustJSON(t, u.LastRun, &r)
-		if r.Counts[store.CellReleased] != 1 {
+		if r.Counts[store.CellLanded] != 1 {
 			t.Errorf("%s: %+v", name, r)
 		}
 	}

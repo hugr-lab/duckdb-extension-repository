@@ -60,7 +60,7 @@ func TestUpstreamMirror(t *testing.T) {
 	}
 	(&upstream.Runner{Service: up, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
 	cells, err := up.Cells(ctx, serveAdmin, "acme", "src", "", [3]string{}, 10)
-	if err != nil || len(cells) != 1 || cells[0].Outcome != store.CellReleased {
+	if err != nil || len(cells) != 1 || cells[0].Outcome != store.CellLanded {
 		t.Fatalf("the cell: %+v %v", cells, err)
 	}
 	rels, err := dst.rel.List(ctx, serveAdmin, "acme", "prod", "loadable_extension_demo")
@@ -115,7 +115,7 @@ func TestUpstreamBootstrap(t *testing.T) {
 	}
 	(&upstream.Runner{Service: up, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
 	cells, err := up.Cells(ctx, serveAdmin, "acme", "src", "", [3]string{}, 10)
-	if err != nil || len(cells) != 1 || cells[0].Outcome != store.CellReleased {
+	if err != nil || len(cells) != 1 || cells[0].Outcome != store.CellLanded {
 		t.Fatalf("the first run: %+v %v", cells, err)
 	}
 	mustOK(t, newSession(t, b, nil).exec(
@@ -196,7 +196,7 @@ func TestUpstreamPrivate(t *testing.T) {
 		}
 		return cells[0]
 	}
-	if c := run(); c.Outcome != store.CellReleased {
+	if c := run(); c.Outcome != store.CellLanded {
 		t.Fatalf("the cell: %+v", c)
 	}
 	rels, err := dst.rel.List(ctx, serveAdmin, "acme", "prod", "loadable_extension_demo")
@@ -233,7 +233,8 @@ func TestUpstreamPrivate(t *testing.T) {
 
 // Spec 0031: a channel serves a name from one source. A kista mirrors the demo; the tenant's own
 // build of it is refused while the mirror holds the name; switched to the tenant, DuckDB at the pin
-// installs the tenant's build; switched back, the mirror's, and the mirror's next run takes it again.
+// installs the tenant's build, whatever the mirror's runs bring into the catalogue (spec 0053 phase
+// 4b); switched back, the mirror's.
 func TestUpstreamSources(t *testing.T) {
 	b := needBuild(t)
 	ctx := context.Background()
@@ -265,7 +266,7 @@ func TestUpstreamSources(t *testing.T) {
 		}
 		return cells[0].Outcome
 	}
-	if got := run(); got != store.CellReleased {
+	if got := run(); got != store.CellLanded {
 		t.Fatalf("the first run: %s", got)
 	}
 	pem := dst.pem(t, dst.activeKey(t))
@@ -305,8 +306,13 @@ func TestUpstreamSources(t *testing.T) {
 	if got := installed(); got != "e2e-own" {
 		t.Fatalf("installed after the switch: %v", got)
 	}
-	if got := run(); got != store.CellOtherSource {
+	// spec 0053 phase 4b: the mirror's run keeps its build in the catalogue (the source's 304 keeps the
+	// cell's record); the channel's rule serves the tenant's
+	if got := run(); got != store.CellLanded {
 		t.Fatalf("the mirror's run under the tenant's source: %s", got)
+	}
+	if got := installed(); got != "e2e-own" {
+		t.Fatalf("installed after the mirror's run: %v", got)
 	}
 	// switched back: the mirror's build again, and its run takes the cell
 	if _, err := dst.rel.SetSource(ctx, serveAdmin, "acme", "prod", name, "upstream:src", ""); err != nil {
@@ -315,7 +321,7 @@ func TestUpstreamSources(t *testing.T) {
 	if got := installed(); got != mirrored {
 		t.Fatalf("installed after switching back: %v, want %v", got, mirrored)
 	}
-	if got := run(); got != store.CellUnchanged {
+	if got := run(); got != store.CellLanded {
 		t.Fatalf("the mirror's run after switching back: %s", got)
 	}
 }

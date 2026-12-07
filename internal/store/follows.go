@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,6 +117,39 @@ func (t *Tx) Followers(ctx context.Context, source string) ([]Channel, error) {
 	return out, nil
 }
 
+// SourceChannels lists, by id, the channels of an active tenant that take a source's names (spec 0053
+// phase 4b: what arrives from it is placed at once): those that follow the source, and those with a
+// rule of one of names that names it.
+func (t *Tx) SourceChannels(ctx context.Context, tenantID, source string, names []string) ([]string, error) {
+	want := map[string]bool{}
+	for _, n := range names {
+		want[n] = true
+	}
+	seen := map[string]bool{}
+	var out []string
+	rows, err := t.query(ctx, `SELECT f.channel_id, '' FROM channel_follows f JOIN channels c ON c.id = f.channel_id
+JOIN tenants tn ON tn.id = c.tenant_id WHERE c.tenant_id = ? AND f.source = ? AND tn.state = 'active' AND tn.deleting_at IS NULL
+UNION ALL SELECT cs.channel_id, cs.name FROM channel_sources cs JOIN channels c ON c.id = cs.channel_id
+JOIN tenants tn ON tn.id = c.tenant_id WHERE c.tenant_id = ? AND cs.source = ? AND tn.state = 'active' AND tn.deleting_at IS NULL`,
+		tenantID, source, tenantID, source)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		if (name == "" || want[name]) && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out, rows.Err()
+}
+
 // FollowModeTx is, in a transaction, the mode of a channel's follow of a source ("": it does not
 // follow it).
 func (t *Tx) FollowModeTx(ctx context.Context, channelID, source string) (string, error) {
@@ -196,13 +230,14 @@ type DueFollow struct {
 	CheckedAt                   time.Time
 }
 
-// DueFollows lists the follows of signed channels of active tenants the placement pass should look
-// at: every one (sweep), or those whose source has a build made since the pass last looked, or made
+// DueFollows lists the follows of signed and passthrough channels (spec 0053 phase 4b: a
+// passthrough channel's one follow places its upstream's builds) of active tenants the placement
+// pass should look at: every one (sweep), or those whose source has a build made since the pass last looked, or made
 // due (spec 0053: due_at, a DuckDB version or a C API maximum added to the channel, the mode
 // changed).
 func (s *Store) DueFollows(ctx context.Context, sweep bool) ([]DueFollow, error) {
 	q := `SELECT c.tenant_id, f.channel_id, f.source, c.package_type, f.checked_at FROM channel_follows f JOIN channels c ON c.id = f.channel_id
-JOIN tenants t ON t.id = c.tenant_id WHERE c.kind = 'signed' AND t.state = 'active' AND t.deleting_at IS NULL`
+JOIN tenants t ON t.id = c.tenant_id WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL`
 	var args []any
 	if !sweep {
 		q += ` AND (f.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = c.tenant_id AND b.package_type = c.package_type

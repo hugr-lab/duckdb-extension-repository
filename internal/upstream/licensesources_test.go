@@ -53,7 +53,7 @@ func TestLicenseSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+	if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 		t.Fatalf("a run: %+v", r)
 	}
 	// a pull-through upstream of every name, in channel other
@@ -362,8 +362,10 @@ func TestLicenseSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// (spec 0053 phase 4b: the successor takes the removed one's releases, and their builds, when it is
+	// added; none declares a licence key for it until its run brings the body)
 	if res, err := svc.RunUpstream(ctx, u3.ID); err != nil || res.Counts["stored"] != 0 || len(res.Refused) != 1 ||
-		res.Refused[0].Rule != "not_supplied" || served(store.UpstreamSource(u3.ID)) != "" || served(us2) != "" {
+		res.Refused[0].Rule != "kid_untrusted" || served(store.UpstreamSource(u3.ID)) != "" || served(us2) != "" {
 		t.Fatalf("the successor's relay: %+v %v", res, err)
 	}
 	if n, err := store.CountRaw(ctx, en.st, "licenses", "entry_source = ?", store.UpstreamSource(u3.ID)); err != nil || n != 0 {

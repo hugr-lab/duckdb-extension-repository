@@ -418,9 +418,30 @@ func issuerNameOr(is *BootstrapIssuer) string {
 // (spec 0024); what depends on what exists (collisions, a source's keys) is the bootstrap's check.
 func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(what, v string)) {
 	b, ceil := c.Bootstrap, c.Limits.Ceilings.Settings()
-	kinds, versions := map[string]string{}, map[string]int{}
+	kinds := map[string]string{}
 	for _, ch := range b.Channels {
-		kinds[ch.Name], versions[ch.Name] = ch.Kind, len(ch.Versions)
+		kinds[ch.Name] = ch.Kind
+	}
+	// spec 0053 phase 4b: a matrix is the server's DuckDB versions (a development build's for a
+	// repository upstream only), counted here from those the section names: its versions and its
+	// channels' (each registered on the server); the store counts them all at the apply
+	dev := map[string]bool{}
+	for _, v := range b.Versions {
+		dev[v.Version] = v.Kind == "dev"
+	}
+	for _, ch := range b.Channels {
+		for _, v := range ch.Versions {
+			if _, ok := dev[v]; !ok {
+				dev[v] = false
+			}
+		}
+	}
+	matrix := map[bool]int{} // a repository upstream's, any other's
+	for _, d := range dev {
+		matrix[true]++
+		if !d {
+			matrix[false]++
+		}
 	}
 	if len(b.Upstreams) > ceil.Upstreams {
 		bad("bootstrap.upstreams: at most %d", ceil.Upstreams)
@@ -560,8 +581,8 @@ func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(wh
 				bad("%s.credential %q does not allow public releases (allow_public)", where, u.Credential)
 			}
 		}
-		// the matrix: the channel's DuckDB versions × platforms × entries, as the store counts them
-		cells := versions[u.Channel] * len(u.Platforms) * len(names)
+		// the matrix: the server's DuckDB versions × platforms × entries, as the store counts them
+		cells := matrix[u.Kind == store.UpstreamRepo] * len(u.Platforms) * len(names)
 		if cells > ceil.UpstreamCells {
 			bad("%s: its matrix would be %d cells (at most %d)", where, cells, ceil.UpstreamCells)
 		}

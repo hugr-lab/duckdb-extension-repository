@@ -78,7 +78,7 @@ func TestPassthrough(t *testing.T) {
 		stranger, _ := rsa.GenerateKey(rand.Reader, 2048)
 		en.repo.put("v2.0.0", "linux_amd64", "parquet", signed(t, stranger, cpp("1.0", "v2.0.0"), 2, "parquet_duckdb_cpp_init"))
 		h := en.passthrough(t, "json", "parquet")
-		if r := en.syncCore(t); r.Counts[store.CellReleased] != 1 || r.Counts[store.CellRejected] != 1 {
+		if r := en.syncCore(t); r.Counts[store.CellLanded] != 1 || r.Counts[store.CellRejected] != 1 {
 			t.Fatalf("the run: %+v", r)
 		}
 		if code, _, _ := fetch(t, h, "GET", "/acme/mirror/v2.0.0/linux_amd64/parquet.duckdb_extension.gz"); code != 404 {
@@ -164,7 +164,7 @@ func TestPassthroughBesideSigned(t *testing.T) {
 		duck := signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "httpfs_duckdb_cpp_init")
 		en.repo.put("v2.0.0", "linux_amd64", "httpfs", duck)
 		h := en.passthrough(t, "httpfs")
-		if r := en.syncCore(t); r.Counts[store.CellReleased] != 1 {
+		if r := en.syncCore(t); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the run: %+v", r)
 		}
 		// another repository's httpfs in a second signed channel
@@ -231,7 +231,9 @@ func TestSchedule(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.up.Config.Interval = time.Hour
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
+		sp := en.spec(store.UpstreamEntry{Name: "tresor"})
+		sp.DuckDBVersions = nil // the server's matrix
+		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
 			t.Fatal(err)
 		}
 		p := cellPath("v2.0.0", "linux_amd64", "tresor")
@@ -247,7 +249,8 @@ func TestSchedule(t *testing.T) {
 		if g, _ := en.repo.count(p); g != 1 {
 			t.Fatal("a run before it was due")
 		}
-		// a new entry, and a new DuckDB version of the channel, make it due
+		// a new entry, and a new DuckDB version registered on the server, make it due (spec 0053 phase
+		// 4b: a version added to a channel does not: the matrix is the server's)
 		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "other"}); err != nil {
 			t.Fatal(err)
 		}
@@ -257,6 +260,14 @@ func TestSchedule(t *testing.T) {
 		}
 		must(t, func() error {
 			_, err := en.ten.SetChannelVersions(ctx, admin, "acme", "prod", []string{"v2.1.0"}, nil)
+			return err
+		})
+		en.run.Once(ctx)
+		if g, _ := en.repo.count(p); g != 2 {
+			t.Fatal("a DuckDB version added to a channel made it due")
+		}
+		must(t, func() error {
+			_, err := en.ten.AddVersion(ctx, admin, "v2.2.0", "release", []string{"v1.6.0"})
 			return err
 		})
 		en.run.Once(ctx)

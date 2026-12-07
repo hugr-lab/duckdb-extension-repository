@@ -58,7 +58,7 @@ func TestDiscovery(t *testing.T) {
 			t.Fatalf("add: %+v %v", u, err)
 		}
 		r := en.sync(t, false)
-		if r.Counts["discovered"] != 4 || r.Counts[store.CellReleased] != 3 || r.Counts[store.CellMissing] != 1 {
+		if r.Counts["discovered"] != 4 || r.Counts[store.CellLanded] != 3 || r.Counts[store.CellMissing] != 1 {
 			t.Fatalf("run: %+v", r)
 		}
 		if got := en.discovered(t); !slices.Equal(got, []string{"geo", "httpfs", "tresor", "zzz"}) {

@@ -74,7 +74,7 @@ func TestPullThrough(t *testing.T) {
 		}
 		p := en.puller()
 		miss := func(name string) release.Miss {
-			return release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name}
+			return release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name}
 		}
 		p.Offer(miss("tresor"))
 		p.Offer(miss("tresor")) // queued once
@@ -170,7 +170,7 @@ func TestPullThroughOnce(t *testing.T) {
 		en.repo.mu.Lock()
 		en.repo.gate[p0] = gate
 		en.repo.mu.Unlock()
-		m := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor"}
+		m := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor"}
 		a, b := en.puller(), en.puller()
 		b.Holder = "other"
 		a.Offer(m)

@@ -66,7 +66,7 @@ func TestMigrationRemoveDistributors(t *testing.T) {
 		}
 		// the publisher and the upstream from before, the publisher's hold kept; a publisher written since
 		inTx(t, s, func(tx *store.Tx) error {
-			if u, err := tx.GetUpstream(ctx, tid, "repo"); err != nil || u.ID != uid {
+			if u, err := tx.GetUpstreamAt63(ctx, tid, "repo"); err != nil || u.ID != uid {
 				t.Errorf("the upstream from before: %+v %v", u, err)
 			}
 			p, err := tx.GetPublisher(ctx, tid, "enterest-ci")

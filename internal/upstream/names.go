@@ -94,13 +94,13 @@ func (s *Service) readNames(ctx context.Context, tenant string, u store.Upstream
 // holds in a channel; at most MaxDiscoveredNames, by name. Only a
 // complete listing within the cap removes names absent from it. A change renews the tenant's
 // snapshots. It answers the upstream as it is then.
-func (s *Service) discover(ctx context.Context, sc store.ServeChannel, u store.Upstream, res *Result) (store.Upstream, error) {
+func (s *Service) discover(ctx context.Context, tenant string, u store.Upstream, res *Result) (store.Upstream, error) {
 	problem := func(detail string) {
 		if len(res.Problems) < maxProblems {
 			res.Problems = append(res.Problems, CellNote{Outcome: outcomeNames, Detail: detail})
 		}
 	}
-	got, rerr := s.readNames(ctx, sc.Tenant.Name, u)
+	got, rerr := s.readNames(ctx, tenant, u)
 	if errors.Is(rerr, errNewerAPI) { // spec 0046: the run fails; no name is read or removed
 		return u, fmt.Errorf("%w: %w", errFailed, rerr)
 	}

@@ -113,7 +113,11 @@ func (s *Service) SetFollow(ctx context.Context, a authz.Actor, tenant, channel,
 		if !created {
 			f["before"] = before
 		}
-		return tx.Event(ctx, ch.TenantID, a.String(), "follow.set", "channel:"+ch.Name, f)
+		if err := tx.Event(ctx, ch.TenantID, a.String(), "follow.set", "channel:"+ch.Name, f); err != nil {
+			return err
+		}
+		// spec 0053 phase 4b: serving asks the lazy and pull-through upstreams the channel follows
+		return tx.BumpReleaseVersion(ctx, ch.ID)
 	}); err != nil {
 		return FollowView{}, err
 	}
@@ -151,7 +155,10 @@ func (s *Service) RemoveFollow(ctx context.Context, a authz.Actor, tenant, chann
 			}
 			return err
 		}
-		return tx.Event(ctx, ch.TenantID, a.String(), "follow.clear", "channel:"+ch.Name, map[string]any{"source": label})
+		if err := tx.Event(ctx, ch.TenantID, a.String(), "follow.clear", "channel:"+ch.Name, map[string]any{"source": label}); err != nil {
+			return err
+		}
+		return tx.BumpReleaseVersion(ctx, ch.ID) // serving asks the upstreams the channel follows (spec 0053 phase 4b)
 	})
 }
 
@@ -221,13 +228,14 @@ func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func
 			}
 		}
 		r, ruled := sel[name]
-		loss, take, err := s.followWinner(ctx, lk, f, name, r, ruled)
+		start := s.Store.Now()
+		res, taken, loss, skip, err := s.followName(ctx, lk, f, name, r, ruled, renew)
+		if errors.Is(err, errLeaseLost) {
+			return placed, skips, failure, err
+		}
 		if err != nil {
 			fail(name, err)
 			continue
-		}
-		if !take && loss.Reason == "" {
-			continue // nothing of it the channel can serve yet: taken when there is
 		}
 		if loss.Reason != "" {
 			skips[name] = loss.Reason
@@ -236,41 +244,19 @@ func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func
 			}
 			continue
 		}
-		if ruled && r.Source == f.Source && r.Mode != store.RuleNone {
-			continue // its rule places it (the follow's, or one an administrator set)
-		}
-		reason, err := s.followLimit(ctx, lk, f.Source, name)
-		if err != nil {
-			fail(name, err)
+		if skip != "" {
+			skips[name] = skip
 			continue
 		}
-		if reason != "" {
-			skips[name] = reason
-			continue
-		}
-		start := s.Store.Now()
-		wrote, err := s.takeName(ctx, lk, f, name)
-		if err != nil {
-			fail(name, err)
-			continue
-		}
-		if !wrote {
-			continue
-		}
-		rule := store.DueRule{TenantID: f.TenantID, ChannelID: f.ChannelID, Name: name, Source: f.Source, Mode: store.RuleFollow,
-			PackageType: lk.channel.PackageType}
-		res, err := s.placeRule(ctx, rule, renew)
-		if errors.Is(err, errLeaseLost) {
-			return placed, skips, failure, err
-		}
-		if err != nil {
-			fail(name, err)
+		if !taken {
 			continue
 		}
 		placed += res.placed
 		if res.failure != "" {
 			fail(name, errors.New(res.failure))
 		}
+		rule := store.DueRule{TenantID: f.TenantID, ChannelID: f.ChannelID, Name: name, Source: f.Source, Mode: store.RuleFollow,
+			PackageType: lk.channel.PackageType}
 		if err := s.Store.SetRuleChecked(ctx, rule, start, start.Add(-placeSkew), res.failure, res.due); err != nil {
 			fail(name, err)
 		}
@@ -284,6 +270,33 @@ func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func
 		}
 	}
 	return placed, skips, failure, nil
+}
+
+// followName is a follow's look at one name its source has builds of (PlaceFollow's, and an
+// arrival's, PlaceArrivals): the precedence (followWinner: loss, when another rule or follow wins
+// it), a publisher's grants check (skip, its reason), then the name's follow rule written (takeName)
+// and its builds placed by it (placeRule; taken, with that look's result). r is the channel's rule
+// for the name (ruled: it has one); a rule of the follow's source places by itself, untaken.
+func (s *Service) followName(ctx context.Context, lk followLook, f store.DueFollow, name string, r store.ChannelSource, ruled bool,
+	renew func(context.Context) error) (res lookResult, taken bool, loss FollowLoss, skip string, err error) {
+	loss, take, err := s.followWinner(ctx, lk, f, name, r, ruled)
+	if err != nil || loss.Reason != "" || !take {
+		return lookResult{}, false, loss, "", err // !take: nothing of it the channel can serve yet, taken when there is
+	}
+	if ruled && r.Source == f.Source && r.Mode != store.RuleNone {
+		return lookResult{}, false, FollowLoss{}, "", nil // its rule places it (the follow's, or one an administrator set)
+	}
+	if skip, err = s.followLimit(ctx, lk, f.Source, name); err != nil || skip != "" {
+		return lookResult{}, false, FollowLoss{}, skip, err
+	}
+	wrote, err := s.takeName(ctx, lk, f, name)
+	if err != nil || !wrote {
+		return lookResult{}, false, FollowLoss{}, "", err
+	}
+	rule := store.DueRule{TenantID: f.TenantID, ChannelID: f.ChannelID, Name: name, Source: f.Source, Mode: store.RuleFollow,
+		PackageType: lk.channel.PackageType}
+	res, err = s.placeRule(ctx, rule, renew)
+	return res, true, FollowLoss{}, "", err
 }
 
 // followWinner applies spec 0053's precedence to a name a follow's source has builds of: the loss

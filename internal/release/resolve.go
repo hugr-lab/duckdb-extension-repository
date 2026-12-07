@@ -385,30 +385,35 @@ func SelectedOnly(rels []store.Candidate, selected map[string]string) []store.Ca
 }
 
 // PullThroughFor returns the pull-through upstream or lazy mirror a miss of the cell may be offered
-// to (spec 0009 phase 2, 0032), or nil: a DuckDB version the channel serves, a platform the upstream
-// fetches, and a name it lists, or for "*" any name no other upstream of the channel lists that is
-// not an alias.
+// to (spec 0009 phase 2, 0032), or nil: a DuckDB version the channel serves (and the upstream's own
+// list holds, when it has one), a platform the upstream fetches, and a name it lists, or for "*" any
+// name no other upstream the channel follows lists that is not an alias. Spec 0053 phase 4b: the
+// upstream is the source the channel's rule of the name names; a name with no rule goes to the first
+// upstream the channel follows that takes it (the follows' order).
 func (s *Snapshot) PullThroughFor(version, platform, name string) *store.PullThrough {
 	if _, ok := s.CAPIs[version]; !ok {
 		return nil
 	}
+	src, ruled := s.Selected[name]
 	for i, p := range s.PullThrough {
-		if !p.Platforms[platform] {
+		if !p.Platforms[platform] || p.Versions != nil && !p.Versions[version] {
 			continue
 		}
-		if src, ok := s.Selected[name]; ok && src != store.UpstreamSource(p.UpstreamID) {
-			continue // spec 0031: another source holds the name in the channel
+		if ruled && src != store.UpstreamSource(p.UpstreamID) || !ruled && !p.Followed {
+			continue // spec 0031: another source holds the name in the channel; spec 0053: a source no rule or follow takes
 		}
-		if p.Names[name] || p.Any && !s.Listed[name] && AnyTakes(s.Channel.PackageType, name) {
+		if p.Names[name] || p.Any && (ruled || !s.Listed[name]) && AnyTakes(s.Channel.PackageType, name) {
 			return &s.PullThrough[i]
 		}
 	}
 	return nil
 }
 
-// Miss is a cell a pull-through upstream or a lazy mirror may fetch (spec 0009 phase 2, 0032).
+// Miss is a cell a pull-through upstream or a lazy mirror may fetch (spec 0009 phase 2, 0032), asked
+// in a channel (spec 0053 phase 4b: what it brings is placed there by the channel's rules).
 type Miss struct {
 	TenantID, UpstreamID, DuckDBVersion, Platform, Name string
+	ChannelID                                           string // the asking channel
 	Principal                                           string // the caller (spec 0032: its share of the queue)
 	Lazy                                                bool   // a lazy mirror's cell: an ask
 }

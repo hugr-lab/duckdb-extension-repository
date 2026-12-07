@@ -57,7 +57,7 @@ func TestRunAtTenantLimit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 3 || r.Counts[store.CellMissing] != 2 || r.Counts[store.CellRejected] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 3 || r.Counts[store.CellMissing] != 2 || r.Counts[store.CellRejected] != 1 {
 			t.Fatalf("the first run: %+v", r)
 		}
 		if c := en.cell(t, "bad"); c.ETag == "" {
@@ -87,11 +87,11 @@ func TestRunAtTenantLimit(t *testing.T) {
 		before := map[string]int{"acl": en.gets("acl"), "geo": en.gets("geo"), "bad": en.gets("bad"), "cf": en.gets("cf")}
 		want := map[string]string{"acl": store.CellMissing, "geo": store.CellMissing, "bad": store.CellRejected, "cf": store.CellConflict}
 
-		if r := en.sync(t, true); r.Counts["skipped_at_limit"] != 4 || r.Counts["would_release"] != 0 || r.Error != "" {
+		if r := en.sync(t, true); r.Counts["skipped_at_limit"] != 4 || r.Counts["would_land"] != 0 || r.Error != "" {
 			t.Fatalf("a dry run at the limit: %+v", r)
 		}
 		r := en.sync(t, false)
-		if r.Counts["skipped_at_limit"] != 4 || r.Counts[store.CellYanked] != 1 || r.Counts[store.CellUnchanged] != 1 ||
+		if r.Counts["skipped_at_limit"] != 4 || r.Counts[store.CellUnchanged] != 2 || // tresor yanked in prod: the catalogue's body unchanged
 			r.Counts[store.CellFailed] != 0 || r.Error != "" {
 			t.Fatalf("the run at the limit: %+v", r)
 		}
@@ -110,7 +110,7 @@ func TestRunAtTenantLimit(t *testing.T) {
 			t.Fatalf("events: %d rejected, %d failed runs", rejected, failed)
 		}
 		en.setBytes(t, store.LimitUnlimited)
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 2 || r.Error != "" {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 2 || r.Error != "" {
 			t.Fatalf("with room: %+v", r)
 		}
 	})
@@ -145,7 +145,7 @@ func TestRunMeetsTenantLimit(t *testing.T) {
 		pgBefore := en.gets("pg")
 		start := time.Now()
 		r := en.sync(t, false)
-		if r.Counts[store.CellReleased] != 1 || r.Counts[store.CellFailed] != 2 || r.Counts["skipped_at_limit"] != 1 ||
+		if r.Counts[store.CellLanded] != 1 || r.Counts[store.CellFailed] != 2 || r.Counts["skipped_at_limit"] != 1 ||
 			!strings.Contains(r.Error, "the run failed") || !strings.Contains(r.Error, "bytes limit") {
 			t.Fatalf("the run: %+v", r)
 		}
@@ -266,7 +266,7 @@ func TestLazyAskAtTenantLimit(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		u := lazySetup(t, en)
 		en.setBytes(t, 0)
-		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
+		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true}
 		p := en.puller()
 		if coming, err := p.Ask(ctx, true, miss); err != nil || !coming {
@@ -313,7 +313,7 @@ func TestPullAtTenantLimit(t *testing.T) {
 		en.setBytes(t, 0)
 		p := en.puller()
 		p.NegativeTTL = time.Nanosecond
-		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor"}
+		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor"}
 		p.Offer(miss)
 		p.Drain(ctx)
 		if g := en.gets("tresor"); g != 0 || len(en.releases(t, "tresor")) != 0 {

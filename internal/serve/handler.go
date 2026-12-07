@@ -452,7 +452,7 @@ func (h *Handler) binary(w http.ResponseWriter, r *http.Request, rt route) {
 		coming := false
 		if pt != nil {
 			m = release.Miss{TenantID: sc.Tenant.ID, UpstreamID: pt.UpstreamID, DuckDBVersion: rt.duckdbVersion, Platform: rt.platform,
-				Name: rt.name, Principal: actor, Lazy: pt.Lazy}
+				Name: rt.name, ChannelID: sc.Channel.ID, Principal: actor, Lazy: pt.Lazy}
 			if pt.Lazy {
 				c, err := h.o.Puller.Ask(ctx, rt.kind == routeFlat, m)
 				// answered as without the ask; the next request asks again (logged at most once a minute)

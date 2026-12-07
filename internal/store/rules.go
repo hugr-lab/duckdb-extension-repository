@@ -23,19 +23,18 @@ type DueRule struct {
 	Told string
 }
 
-// DueRules lists the rules with a mode, of signed channels of active tenants, that the placement
-// pass should look at: every one (sweep), or those whose source has a build of the name made since
-// the pass last looked (or never looked), or whose hold the pass waits for has ended (spec 0033
-// phase A2). A rule of the tenant's own source is never the pass's: it is everyone who may publish
-// in the tenant. A mirror's rule without a mode in its home channel is the pass's while the mirror
-// has entries of the name held at their arrival (available_at set: its hold, or its home channel's),
-// which its runs left to the pass (Home).
+// DueRules lists the rules with a mode, of signed and passthrough channels of active tenants (spec
+// 0053 phase 4b: a passthrough channel's one follow places too), that the placement pass should look
+// at: every one (sweep), or those whose source has a build of the name made since the pass last
+// looked (or never looked), or whose hold the pass waits for has ended (spec 0033 phase A2). A rule
+// of the tenant's own source is never the pass's: it is everyone who may publish in the tenant. A
+// rule without a mode is never the pass's (an arrival's on a channel's route: the channel serves
+// what lands in it).
 func (s *Store) DueRules(ctx context.Context, sweep bool) ([]DueRule, error) {
 	q := `SELECT c.tenant_id, cs.channel_id, cs.name, cs.source, cs.mode, c.package_type, cs.told_version FROM channel_sources cs
 JOIN channels c ON c.id = cs.channel_id JOIN tenants t ON t.id = c.tenant_id
-WHERE c.kind = 'signed' AND t.state = 'active' AND t.deleting_at IS NULL AND cs.source <> 'tenant' AND (cs.mode IN ('auto', 'manual', 'follow')
-	OR cs.mode = '' AND cs.source LIKE 'upstream:%' AND EXISTS (SELECT 1 FROM builds l WHERE l.tenant_id = c.tenant_id
-	AND l.package_type = c.package_type AND l.source = cs.source AND l.name = cs.name AND l.available_at IS NOT NULL))`
+WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL AND cs.source <> 'tenant'
+	AND cs.mode IN ('auto', 'manual', 'follow')`
 	var args []any
 	if !sweep {
 		q += ` AND (cs.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = c.tenant_id AND b.package_type = c.package_type
@@ -43,7 +42,7 @@ WHERE c.kind = 'signed' AND t.state = 'active' AND t.deleting_at IS NULL AND cs.
 		args = append(args, s.d.timeArg(s.Now()))
 	}
 	var rules []DueRule
-	if err := s.eachRow(ctx, q+" ORDER BY c.tenant_id, cs.channel_id, cs.name", args, func(sc func(...any) error) error {
+	err := s.eachRow(ctx, q+" ORDER BY c.tenant_id, cs.channel_id, cs.name", args, func(sc func(...any) error) error {
 		var r DueRule
 		var told sql.NullString
 		if err := sc(&r.TenantID, &r.ChannelID, &r.Name, &r.Source, &r.Mode, &r.PackageType, &told); err != nil {
@@ -54,31 +53,8 @@ WHERE c.kind = 'signed' AND t.state = 'active' AND t.deleting_at IS NULL AND cs.
 			rules = append(rules, r)
 		}
 		return nil
-	}); err != nil {
-		return nil, err
-	}
-	// a rule without a mode is the pass's in its upstream's home channel only (elsewhere an arrival
-	// wrote it: the channel serves what lands in it); the homes read are those of these rules' upstreams
-	homes := map[string]string{} // upstream source → its home channel ("": gone)
-	out := rules[:0]
-	for _, r := range rules {
-		if r.Mode == RuleNone {
-			home, ok := homes[r.Source]
-			if !ok {
-				err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT channel_id FROM upstreams WHERE id = ?"),
-					strings.TrimPrefix(r.Source, SourceUpstreamPrefix)).Scan(&home)
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
-					return nil, err
-				}
-				homes[r.Source] = home
-			}
-			if home != r.ChannelID {
-				continue
-			}
-		}
-		out = append(out, r)
-	}
-	return out, nil
+	})
+	return rules, err
 }
 
 // SourceBuilds lists a tenant's builds of a package (type, name) from a source: its catalogue
@@ -516,44 +492,41 @@ SELECT 1 FROM builds o WHERE o.landed = ? AND o.withdrawn_at IS NULL AND o.tenan
 
 // StaleMirrorLanded lists a mirror's landed builds whose cell holds another body now (the cell moved
 // on), or whose upstream is gone; of the registered types only. A build still held is kept, whatever
-// its cell holds now: within its home channel's delay, for the placement pass to place when it ends
-// (spec 0033 phase A2), or held by its upstream's hold, which no longer delays the pass (spec 0053),
-// kept the longer conservatively until source holds go in its phase 4d; and one held at its arrival
-// while its upstream is paused, to be placed once it is resumed.
+// its cell holds now: within the delay of a channel that takes its upstream's builds (spec 0053 phase
+// 4b: one following the upstream, or with a rule naming it), for the placement pass to place when it
+// ends, or held by its upstream's hold, which no longer delays the pass (spec 0053), kept the longer
+// conservatively until source holds go in its phase 4d.
 func (s *Store) StaleMirrorLanded(ctx context.Context) ([]LandedBuild, error) {
 	var out []LandedBuild
 	err := s.eachRow(ctx, "SELECT "+landedCols+" FROM builds b WHERE landed = ? AND source LIKE 'upstream:%'", []any{true}, scanLanded(&out))
 	if err != nil {
 		return nil, err
 	}
-	type home struct {
-		hold   time.Duration
-		paused bool
-	}
-	homes := map[string]*home{} // upstream id → its home channel's hold and its state (nil: the upstream is gone)
+	holds := map[string]*time.Duration{} // upstream source → the longest delay of the channels taking it (nil: the upstream is gone)
 	now := s.Now()
 	var stale []LandedBuild
 	for _, b := range knownLanded(out) {
 		id := strings.TrimPrefix(b.Source, SourceUpstreamPrefix)
-		h, ok := homes[id]
+		h, ok := holds[b.Source]
 		if !ok {
-			var sec int64
-			var state string
-			err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT c.hold_seconds, u.state FROM upstreams u JOIN channels c ON c.id = u.channel_id WHERE u.id = ?"),
-				id).Scan(&sec, &state)
-			switch {
-			case err == nil:
-				h = &home{hold: time.Duration(sec) * time.Second, paused: state != UpstreamActive}
-			case !errors.Is(err, sql.ErrNoRows):
+			var n int
+			if err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT COUNT(*) FROM upstreams WHERE id = ?"), id).Scan(&n); err != nil {
 				return nil, err
 			}
-			homes[id] = h
+			if n > 0 {
+				var sec sql.NullInt64
+				if err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT MAX(c.hold_seconds) FROM channels c
+WHERE c.id IN (SELECT f.channel_id FROM channel_follows f WHERE f.source = ?) OR c.id IN (SELECT cs.channel_id FROM channel_sources cs WHERE cs.source = ?)`),
+					b.Source, b.Source).Scan(&sec); err != nil {
+					return nil, err
+				}
+				d := time.Duration(sec.Int64) * time.Second
+				h = &d
+			}
+			holds[b.Source] = h
 		}
-		if h != nil && (Build{CreatedAt: b.CreatedAt, AvailableAt: b.AvailableAt}).AvailableIn(h.hold).After(now) {
-			continue // held: the pass places it in the mirror's home channel when the hold ends
-		}
-		if h != nil && h.paused && !b.AvailableAt.IsZero() {
-			continue // held at its arrival, its upstream paused: the pass places it once it is resumed
+		if h != nil && (Build{CreatedAt: b.CreatedAt, AvailableAt: b.AvailableAt}).AvailableIn(*h).After(now) {
+			continue // held: the pass places it in the channels taking it when the delay ends
 		}
 		var n int
 		if err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT COUNT(*) FROM upstream_cells WHERE upstream_id = ? AND name = ? AND body_hash = ?"),

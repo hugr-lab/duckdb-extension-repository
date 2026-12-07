@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -304,8 +305,9 @@ func (p *Puller) work(ctx context.Context, m release.Miss) {
 	if err != nil && !isRoomRefusal(err) && !errors.Is(err, egress.ErrHostNotAllowed) { // a refused host is logged where refused
 		p.Log.Warn("upstream: a pull-through fetch failed", "upstream", m.UpstreamID, "name", m.Name, "error", err)
 	}
-	// a released cell is served from now on; any other outcome is not fetched again for a while (a
-	// yanked or unchanged release still misses: fetching again would change nothing)
+	// a landed cell is placed and served from now on; any other outcome is not fetched again for a
+	// while (an unchanged cell still missing, its channel's rule taking it by hand, say: fetching
+	// again would change nothing)
 	switch {
 	case errors.Is(err, credential.ErrClient): // the operator's configuration: not asked again for a while
 		p.mu.Lock()
@@ -319,7 +321,7 @@ func (p *Puller) work(ctx context.Context, m release.Miss) {
 		return
 	}
 	switch outcome {
-	case store.CellReleased:
+	case store.CellLanded:
 		if m.Lazy {
 			p.mu.Lock()
 			p.asks[AskFetched]++
@@ -338,7 +340,10 @@ func (p *Puller) work(ctx context.Context, m release.Miss) {
 }
 
 // fetch runs the intake for one missed cell under its lease and returns its outcome ("" when it was
-// not fetched: another replica holds the cell, or the upstream no longer takes it).
+// not fetched: another replica holds the cell, or the upstream or the asking channel no longer takes
+// it). Spec 0053 phase 4b: the build lands in the catalogue as the upstream's, and the channels that
+// take the upstream's name (the asking one among them) place it at once, so the caller's next request
+// is served.
 func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	s := p.Service
 	var u store.Upstream
@@ -353,34 +358,26 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 		return "", err
 	}
 	e, ok := u.Entry(m.Name)
-	if !ok {
-		if _, any := u.Entry("*"); any && release.AnyTakes(pkgtype.DuckDBExtension, m.Name) { // an upstream's names are DuckDB's
-			// "*" skips a name another upstream of the channel lists by now (it may have been added
-			// since the snapshot). A name listed after this read is not held for its upstream: the
-			// channel's rule settles the race, and the first build to land writes it (spec 0052)
-			var owner string
-			if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
-				var err error
-				owner, err = tx.ChannelEntryOwner(ctx, u.ChannelID, m.Name, u.ID)
-				return err
-			}); err != nil {
-				return "", err
-			}
-			if owner == "" {
-				e, ok = store.UpstreamEntry{Name: m.Name}, true
-			}
-		}
+	listed := ok
+	if _, any := u.Entry("*"); !ok && any && release.AnyTakes(pkgtype.DuckDBExtension, m.Name) { // an upstream's names are DuckDB's
+		e, ok = store.UpstreamEntry{Name: m.Name}, true
 	}
 	lazy := u.Mode == store.ModeMirror && u.FetchMode == store.FetchLazy
 	if u.Mode != store.ModePullThrough && !lazy || u.State != store.UpstreamActive || !ok || !slices.Contains(u.Platforms, m.Platform) ||
 		u.TenantID != m.TenantID {
 		return "", nil
 	}
-	sc, err := s.Store.ServeChannelByID(ctx, u.ChannelID)
+	// spec 0053 phase 4b: the asking channel still takes the name from the upstream (its rule of the
+	// name names it, or it has none and the channel follows the upstream: the snapshot's choice, made
+	// again, "*" taking no name another upstream the channel follows lists by now)
+	if takes, err := p.channelTakes(ctx, m, listed); err != nil || !takes {
+		return "", err
+	}
+	t, err := s.Store.GetTenantAnyByID(ctx, u.TenantID)
 	if err != nil {
 		return "", err
 	}
-	versions, err := s.Store.ChannelVersions(ctx, u.ChannelID)
+	versions, err := s.Store.MatrixVersions(ctx, u) // the matrix: the server's DuckDB versions, or the upstream's own list
 	if err != nil {
 		return "", err
 	}
@@ -396,7 +393,7 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	ctx = lctx
 	// spec 0044: a host off egress.hosts is a fetch that cannot start (a pull-through miss records
 	// nothing; either is not tried again for a while)
-	if err := egress.CheckHost(s.Hosts, s.prefix(u), s.Log, "tenant", sc.Tenant.Name, "upstream", u.Name); err != nil {
+	if err := egress.CheckHost(s.Hosts, s.prefix(u), s.Log, "tenant", t.Name, "upstream", u.Name); err != nil {
 		if lazy {
 			p.putFailed(ctx, u, m, err.Error())
 		}
@@ -426,7 +423,7 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	if perHost <= 0 {
 		perHost = 2
 	}
-	actor := authz.Actor{Kind: authz.ActorSystem, ID: "upstream:" + sc.Tenant.Name + "/" + u.Name}
+	actor := authz.Actor{Kind: authz.ActorSystem, ID: "upstream:" + t.Name + "/" + u.Name}
 	gate := s.gates().host(pu.Host, perHost)
 	if lazy { // spec 0032: first requests have a gate of their own, one fetch a host and tenant, so a run does not hold them back
 		gate = s.gates().host("ask "+u.TenantID+" "+pu.Host, 1)
@@ -438,7 +435,7 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 		}
 		return store.CellFailed, err
 	}
-	rec := s.cell(ctx, actor, sc, u, e, keys, base, gate, cell{m.DuckDBVersion, m.Platform, m.Name}, prev, false, triggerAsk, room, nil)
+	rec := s.cell(ctx, actor, t, u, e, keys, base, gate, cell{m.DuckDBVersion, m.Platform, m.Name}, prev, false, triggerAsk, room, nil)
 	if ctx.Err() != nil {
 		return "", nil // stopping, or the lease was lost: nothing is recorded
 	}
@@ -456,11 +453,16 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 		return "", refused(rec.Detail)
 	}
 	if rec.FetchedAt.Equal(prev.FetchedAt) && prev.Outcome != "" {
-		return store.CellUnchanged, nil // a 304: the cell keeps its record
+		// a 304: the cell keeps its record, and the catalogue the build, which the asking channel may
+		// not have taken yet (it took the upstream since, say)
+		p.place(ctx, u, m)
+		return store.CellUnchanged, nil
 	}
-	// a "*" upstream records released cells only: names probed by callers do not pile up
-	_, listed := u.Entry(m.Name)
-	if listed || rec.Outcome == store.CellReleased {
+	if taken[rec.Outcome] {
+		defer p.place(ctx, u, m) // after the cell's record: a request the placement answers finds the cell recorded
+	}
+	// a "*" upstream records taken cells only: names probed by callers do not pile up
+	if listed || taken[rec.Outcome] {
 		wctx := context.WithoutCancel(ctx)
 		if err := s.Store.InTenantTx(wctx, u.TenantID, nil, func(tx *store.Tx) error {
 			if err := tx.PutCell(wctx, rec); err != nil {
@@ -483,6 +485,53 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 		return rec.Outcome, refused
 	}
 	return rec.Outcome, nil
+}
+
+// channelTakes reports whether a miss's channel still takes its name from its upstream (spec 0053
+// phase 4b): its rule of the name names the upstream, or it has no rule of the name and follows the
+// upstream, which lists the name (listed) or takes it by "*" while no other upstream the channel
+// follows lists it.
+func (p *Puller) channelTakes(ctx context.Context, m release.Miss, listed bool) (bool, error) {
+	takes := false
+	err := p.Service.Store.InTx(ctx, "", func(tx *store.Tx) error {
+		src := store.UpstreamSource(m.UpstreamID)
+		r, ruled, err := tx.ChannelSourceOf(ctx, m.ChannelID, m.Name)
+		if err != nil || ruled {
+			takes = ruled && r.Source == src
+			return err
+		}
+		fs, err := tx.FollowsTx(ctx, m.ChannelID)
+		if err != nil {
+			return err
+		}
+		takes = slices.ContainsFunc(fs, func(f store.Follow) bool { return f.Source == src })
+		for _, f := range fs {
+			id, ok := strings.CutPrefix(f.Source, store.SourceUpstreamPrefix)
+			if !takes || listed || !ok || id == m.UpstreamID {
+				continue
+			}
+			o, err := tx.GetUpstreamByID(ctx, id)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if _, lists := o.Entry(m.Name); lists {
+				takes = false // another upstream the channel follows lists it: "*" leaves it
+			}
+		}
+		return nil
+	})
+	return takes, err
+}
+
+// place places what a miss's fetch brought into the channels that take the upstream's name (spec
+// 0053 phase 4b), the asking one among them; a failure is logged (the placement pass tries again).
+func (p *Puller) place(ctx context.Context, u store.Upstream, m release.Miss) {
+	if err := p.Service.Releases.PlaceArrivals(context.WithoutCancel(ctx), u.TenantID, store.UpstreamSource(u.ID), []string{m.Name}); err != nil {
+		p.Log.Warn("upstream: placing what a fetch brought", "upstream", u.Name, "name", m.Name, "error", err)
+	}
 }
 
 // putFailed records a lazy mirror's cell failed when its fetch cannot start (spec 0032): the cell

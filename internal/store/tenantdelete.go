@@ -278,6 +278,7 @@ var reapSteps = []reapStep{
 	{"license_syncs", ofTenant, false}, {"licenses", ofTenant, false},
 	{"upstream_revocations", ofTenant, false}, {"upstream_blocks", ofTenant, false}, {"upstream_yanks", ofTenant, false}, // spec 0039
 	{"upstream_names", ofUpstreams, false}, {"upstream_asks", ofUpstreams, false}, {"upstream_cells", ofUpstreams, false}, {"upstream_versions", ofUpstreams, false}, {"upstream_entries", ofUpstreams, false},
+	{"upstream_duckdb_versions", ofUpstreams, false}, // spec 0053 phase 4b: an upstream's own matrix
 	{"upstream_platforms", ofUpstreams, false}, {"upstream_keys", ofUpstreams, false}, {"upstreams", ofTenant, false},
 	{"bundle_upload_chunks", "upload_id IN (SELECT id FROM bundle_uploads WHERE tenant_id = ?)", false}, {"bundle_uploads", ofTenant, false},
 	{"bundle_imports", ofTenant, false}, {"blocks", ofTenant, false},

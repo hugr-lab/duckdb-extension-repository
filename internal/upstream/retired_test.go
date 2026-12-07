@@ -29,24 +29,24 @@ func (en *env) retire(t *testing.T, id string) {
 	}
 }
 
-// Spec 0042: a mirror's run finding its cell's release retired records the outcome retired and
-// leaves it, as a yanked one.
+// Spec 0042: a mirror's run finding its cell's release retired leaves it, as a yanked one (spec 0053
+// phase 4b: the cell's outcome is the catalogue's, unchanged).
 func TestMirrorRetired(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
 		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the first run: %+v", r)
 		}
 		rels := en.releases(t, "tresor")
 		en.retire(t, rels[0].ID)
 		en.repo.touch("v2.0.0", "linux_amd64", "tresor")
-		if r := en.sync(t, false); r.Counts[store.CellRetired] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellUnchanged] != 1 {
 			t.Fatalf("a retired release: %+v", r)
 		}
-		if c := en.cell(t, "tresor"); c.Outcome != store.CellRetired {
+		if c := en.cell(t, "tresor"); c.Outcome != store.CellUnchanged {
 			t.Fatalf("the cell: %+v", c)
 		}
 		if rs := en.releases(t, "tresor"); len(rs) != 1 || rs[0].State != store.ReleaseRetired {
@@ -64,7 +64,7 @@ func TestRevocationRetired(t *testing.T) {
 		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the first run: %+v", r)
 		}
 		rel := en.releases(t, "tresor")[0]
@@ -91,23 +91,23 @@ func TestRevocationRetired(t *testing.T) {
 	})
 }
 
-// Spec 0042: a bundle's cell whose release is retired records the outcome retired and leaves it.
+// Spec 0042: a bundle's cell whose release is retired leaves it (the cell unchanged: spec 0053 phase 4b).
 func TestImportRetired(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		bu := en.bundler(t)
 		en.bundleUpstream(t, "air", "x")
 		x1 := signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "x_duckdb_cpp_init")
 		data, _ := bu.make([]bcell{{v: "v2.0.0", name: "x", file: x1}}, nil)
-		if tr := target(t, en.importB(t, bu, data, upstream.ImportOptions{}), "air"); tr.Result.Counts[store.CellReleased] != 1 {
+		if tr := target(t, en.importB(t, bu, data, upstream.ImportOptions{}), "air"); tr.Result.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the first import: %+v", tr)
 		}
 		rs := en.releases(t, "x")
 		en.retire(t, rs[0].ID)
 		again, _ := bu.make([]bcell{{v: "v2.0.0", name: "x", file: x1}}, nil)
-		if tr := target(t, en.importB(t, bu, again, upstream.ImportOptions{}), "air"); tr.Result.Counts[store.CellRetired] != 1 {
+		if tr := target(t, en.importB(t, bu, again, upstream.ImportOptions{}), "air"); tr.Result.Counts[store.CellUnchanged] != 1 {
 			t.Fatalf("a retired release: %+v", tr)
 		}
-		if c := en.cellOf(t, "air", "x", "v2.0.0"); c.Outcome != store.CellRetired {
+		if c := en.cellOf(t, "air", "x", "v2.0.0"); c.Outcome != store.CellUnchanged {
 			t.Fatalf("the cell: %+v", c)
 		}
 		if rs := en.releases(t, "x"); len(rs) != 1 || rs[0].State != store.ReleaseRetired {
@@ -116,12 +116,12 @@ func TestImportRetired(t *testing.T) {
 	})
 }
 
-// Spec 0042: a lazy mirror's fetch of an asked cell whose release is retired records the outcome
-// retired and leaves it, as a run does.
+// Spec 0042: a lazy mirror's fetch of an asked cell whose release is retired leaves it, as a run does
+// (the cell unchanged: spec 0053 phase 4b).
 func TestLazyFetchRetired(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		u := lazySetup(t, en)
-		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
+		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true}
 		p := en.puller()
 		p.Offer(miss)
@@ -135,7 +135,7 @@ func TestLazyFetchRetired(t *testing.T) {
 		p = en.puller()
 		p.Offer(miss)
 		p.Drain(ctx)
-		if c := en.cellOf(t, "acme-repo", "b", "v2.0.0"); c.Outcome != store.CellRetired {
+		if c := en.cellOf(t, "acme-repo", "b", "v2.0.0"); c.Outcome != store.CellUnchanged {
 			t.Fatalf("the cell: %+v", c)
 		}
 		if rs := en.releases(t, "b"); len(rs) != 1 || rs[0].State != store.ReleaseRetired {

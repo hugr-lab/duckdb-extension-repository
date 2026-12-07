@@ -61,7 +61,7 @@ func TestPullThroughAnyName(t *testing.T) {
 		en.up.Log = slog.New(slog.NewTextHandler(&logs, nil))
 		p := en.puller()
 		for _, n := range []string{"httpfs", "parquet"} {
-			p.Offer(release.Miss{TenantID: core.TenantID, UpstreamID: core.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: n})
+			p.Offer(release.Miss{TenantID: core.TenantID, UpstreamID: core.ID, ChannelID: core.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: n})
 		}
 		p.Drain(ctx)
 		rs := en.releasesIn(t, "other", "httpfs")
@@ -146,7 +146,7 @@ func TestListedNameAndPublication(t *testing.T) {
 		}
 		ask := func(name string) {
 			p := en.puller()
-			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
+			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
 				Principal: "user:alice", Lazy: true})
 			p.Drain(ctx)
 		}

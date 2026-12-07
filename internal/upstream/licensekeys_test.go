@@ -49,7 +49,7 @@ func TestUpstreamLicenseKeys(t *testing.T) {
 		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 2 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 2 {
 			t.Fatalf("the run: %+v", r)
 		}
 		if got := fmt.Sprint(en.keysOf(t)); got != "[tresor [{upstream acme-repo}]]" {
@@ -62,7 +62,7 @@ func TestUpstreamLicenseKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := en.puller()
-		p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "pulled"})
+		p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "pulled"})
 		p.Drain(ctx)
 		if got := fmt.Sprint(en.keysOf(t)); got != "[pulled [{upstream pull}] tresor [{upstream acme-repo}]]" {
 			t.Fatalf("after the pull-through: %s", got)

@@ -56,7 +56,7 @@ func TestMigrationHolds(t *testing.T) {
 			if p, err := tx.GetPublisher(ctx, tid, "ci"); err != nil || p.Hold != 0 {
 				t.Errorf("the publisher: %+v %v", p, err)
 			}
-			if u, err := tx.GetUpstream(ctx, tid, "core"); err != nil || u.Hold != 0 {
+			if u, err := tx.GetUpstreamAt63(ctx, tid, "core"); err != nil || u.Hold != 0 {
 				t.Errorf("the upstream: %+v %v", u, err)
 			}
 			b, err := tx.GetBuild(ctx, id("b"))
@@ -200,7 +200,11 @@ func TestHolds(t *testing.T) {
 		if at := read(later.ID).AvailableIn(time.Hour); !at.Equal(later.CreatedAt.Add(3 * time.Hour)) {
 			t.Fatalf("in a channel with a shorter hold: %s", at)
 		}
-		// a channel with a hold asks no lazy mirror
+		// a channel with a hold asks no lazy mirror (spec 0053 phase 4b: one it follows)
+		inTx(t, s, func(tx *store.Tx) error {
+			_, _, err := tx.SetFollow(ctx, ch.ID, store.UpstreamSource(lazy.ID), store.RuleAuto, "os:1:t")
+			return err
+		})
 		if pt, _, err := s.ChannelPullThrough(ctx, ch.ID); err != nil || len(pt) != 0 {
 			t.Fatalf("pull-through with a channel hold: %+v %v", pt, err)
 		}
@@ -216,11 +220,10 @@ func TestHolds(t *testing.T) {
 	})
 }
 
-// Spec 0033 phase A2: the placement pass looks at a rule again when the hold it waits for ends;
-// a mirror's rule without a mode in its home channel is the pass's while the mirror has entries of
-// the name held at their arrival (landed or not: another channel may have released one), and no
-// other rule without a mode is; a look begun before a recheck does not record itself over it, and
-// a look that failed leaves the rule due.
+// Spec 0033 phase A2: the placement pass looks at a rule again when the hold it waits for ends; a
+// rule without a mode is never the pass's (spec 0053 phase 4b: a mirror's home rule goes, its runs
+// fill the catalogue); a look begun before a recheck does not record itself over it, and a look that
+// failed leaves the rule due.
 func TestDueRulesHolds(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -250,27 +253,18 @@ func TestDueRulesHolds(t *testing.T) {
 		b := cppBuild(tn, "geo", "1.0", "a")
 		b.Source = src
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
-		if rs := due(); len(rs) != 0 {
-			t.Fatalf("rules without a mode, nothing held at its arrival: %+v", rs)
-		}
 		inTx(t, s, func(tx *store.Tx) error { return tx.SetLanded(ctx, b.ID) })
 		if rs := due(); len(rs) != 0 {
-			t.Fatalf("rules without a mode, an entry landed but not held at its arrival: %+v", rs)
+			t.Fatalf("rules without a mode, an entry landed: %+v", rs)
 		}
-		inTx(t, s, func(tx *store.Tx) error { return tx.HeldAtArrival(ctx, b.ID) })
-		// another channel releases it (no longer landed): the home rule stays the pass's
+		// the home channel's rule placing automatically: the pass's
 		inTx(t, s, func(tx *store.Tx) error {
-			r := store.Release{TenantID: tn.ID, ChannelID: other.ID, BuildID: b.ID, Name: "geo", Source: src, PackageVersion: "1.0",
-				Platform: "linux_amd64", Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public, Origin: store.OriginPlacement}
-			return tx.InsertRelease(ctx, &r, "os:1:t")
+			_, err := tx.SetChannelRule(ctx, ch.ID, "geo", src, store.RuleAuto, "os:1:t")
+			return err
 		})
 		rs := due()
-		if len(rs) != 1 || rs[0].ChannelID != ch.ID || rs[0].Mode != store.RuleNone {
-			t.Fatalf("the home rule with an entry held at its arrival: %+v", rs)
-		}
-		if got, err := s.SourceBuilds(ctx, tn.ID, "duckdb_extension", src, "geo"); err != nil || len(got) != 1 || got[0].Landed ||
-			!got[0].AvailableAt.Equal(got[0].CreatedAt) || got[0].Held(clock) {
-			t.Fatalf("marked held at its arrival: %+v %v", got, err)
+		if len(rs) != 1 || rs[0].ChannelID != ch.ID || rs[0].Mode != store.RuleAuto {
+			t.Fatalf("an auto rule with a new build: %+v", rs)
 		}
 		// looked at, waiting for a hold an hour away: not due until then
 		clock = clock.Add(time.Minute)

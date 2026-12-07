@@ -173,25 +173,6 @@ func (t *Tx) UpstreamRemoved(ctx context.Context, source string) (bool, error) {
 	return n == 0, err
 }
 
-// SourceTakes reports whether a channel takes a name from a source (spec 0031): it has no source
-// for the name, the source is it, or the name's source is a removed upstream's and the source is
-// an upstream (its successor).
-func (s *Store) SourceTakes(ctx context.Context, channelID, name, source string) (sel ChannelSource, takes bool, err error) {
-	err = s.InTx(ctx, "", func(tx *Tx) error {
-		var had bool
-		if sel, had, err = tx.ChannelSourceOf(ctx, channelID, name); err != nil || !had || sel.Source == source {
-			takes = err == nil
-			return err
-		}
-		if !strings.HasPrefix(source, SourceUpstreamPrefix) {
-			return nil
-		}
-		takes, err = tx.UpstreamRemoved(ctx, sel.Source)
-		return err
-	})
-	return sel, takes, err
-}
-
 // ChannelSources are a channel's sources, by name.
 func (s *Store) ChannelSources(ctx context.Context, channelID string) (map[string]ChannelSource, error) {
 	rows, err := s.db.QueryContext(ctx, s.d.rebind(`SELECT `+channelSourceCols+` FROM channel_sources WHERE channel_id = ?`), channelID)

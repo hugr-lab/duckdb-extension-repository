@@ -365,9 +365,11 @@ func signedWith(t *testing.T, key *rsa.PrivateKey, m extfile.Metadata, extra []b
 	return append(b, sig...)
 }
 
+// spec is the tests' repository upstream, made in prod (spec 0053 phase 4b: an upstream and prod's
+// follow of it), its matrix v2.0.0 (its own list: the server registers v2.1.0 too).
 func (en *env) spec(entries ...store.UpstreamEntry) upstream.Spec {
 	return upstream.Spec{Name: "acme-repo", Kind: store.UpstreamRepo, Prefix: en.repo.srv.URL, Channel: "prod",
-		Keys: []string{en.fp}, Platforms: []string{"linux_amd64"}, Entries: entries}
+		Keys: []string{en.fp}, Platforms: []string{"linux_amd64"}, Entries: entries, DuckDBVersions: []string{"v2.0.0"}}
 }
 
 // sync requests a run and runs it on this replica.
@@ -422,14 +424,14 @@ func TestMirror(t *testing.T) {
 			t.Fatalf("add: %+v %v", u, err)
 		}
 		// a dry run checks without releasing or recording cells
-		if r := en.sync(t, true); !r.DryRun || r.Counts["would_release"] != 1 || r.Counts["missing"] != 1 || len(en.releases(t, "tresor")) != 0 {
+		if r := en.sync(t, true); !r.DryRun || r.Counts["would_land"] != 1 || r.Counts["missing"] != 1 || len(en.releases(t, "tresor")) != 0 {
 			t.Fatalf("a dry run: %+v", r)
 		}
 		if c := en.cell(t, "tresor"); c.Outcome != "" {
 			t.Fatalf("a dry run recorded a cell: %+v", c)
 		}
 		r := en.sync(t, false)
-		if r.Counts[store.CellReleased] != 1 || r.Counts[store.CellMissing] != 1 || r.Error != "" {
+		if r.Counts[store.CellLanded] != 1 || r.Counts[store.CellMissing] != 1 || r.Error != "" {
 			t.Fatalf("the first run: %+v", r)
 		}
 		rels := en.releases(t, "tresor")
@@ -438,7 +440,7 @@ func TestMirror(t *testing.T) {
 			t.Fatalf("the release: %+v", rels)
 		}
 		// unchanged: a conditional request
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 0 || en.cell(t, "tresor").Outcome != store.CellReleased {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 0 || en.cell(t, "tresor").Outcome != store.CellLanded {
 			t.Fatalf("an unchanged run: %+v", r)
 		}
 		// a yank survives a run whose ETag changed
@@ -447,7 +449,7 @@ func TestMirror(t *testing.T) {
 			t.Fatal(err)
 		}
 		en.repo.touch("v2.0.0", "linux_amd64", "tresor")
-		if r := en.sync(t, false); r.Counts[store.CellYanked] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellUnchanged] != 1 {
 			t.Fatalf("a yanked release: %+v", r)
 		}
 		if rs := en.releases(t, "tresor"); len(rs) != 1 || rs[0].State != store.ReleaseYanked {
@@ -460,23 +462,24 @@ func TestMirror(t *testing.T) {
 		}
 		// a new version: released and current
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.1", "v2.0.0"), 3, "tresor_duckdb_cpp_init"))
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("a new version: %+v", r)
 		}
 		rs := en.releases(t, "tresor")
 		if len(rs) != 2 || rs[0].PackageVersion != "1.1" || rs[0].Seq <= rel.Seq {
 			t.Fatalf("the new version: %+v", rs)
 		}
-		// events (spec 0010): each release made, each run summarised, a cell turning into a refusal
+		// events (spec 0010): each build landed (spec 0053 phase 4b) and placed, each run summarised, a
+		// cell turning into a refusal
 		kinds := map[string]int{}
 		evs, _ := en.st.ListEvents(ctx, rs[0].TenantID, store.EventFilter{Limit: 1000})
 		for _, e := range evs {
 			kinds[e.Kind]++
-			if e.Kind == "upstream.release" && e.Actor != "system:upstream:acme/acme-repo" {
-				t.Errorf("an upstream release's actor: %s", e.Actor)
+			if e.Kind == "catalogue.arrival" && e.Actor != "system:upstream:acme/acme-repo" {
+				t.Errorf("an upstream arrival's actor: %s", e.Actor)
 			}
 		}
-		if kinds["upstream.release"] != 2 || kinds["upstream.run"] < 5 || kinds["upstream.rejected"] != 1 {
+		if kinds["catalogue.arrival"] != 2 || kinds["release.place"] != 2 || kinds["upstream.run"] < 5 || kinds["upstream.rejected"] != 1 {
 			t.Fatalf("events: %v", kinds)
 		}
 		// cells page by (DuckDB version, platform, name)
@@ -539,7 +542,7 @@ func TestIntakeRejects(t *testing.T) {
 		en.repo.mu.Lock()
 		en.repo.etags["/v2.0.0/linux_amd64/unsigned.duckdb_extension.gz"] = `"same"`
 		en.repo.mu.Unlock()
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the fixed cell: %+v", r)
 		}
 	})
@@ -547,8 +550,8 @@ func TestIntakeRejects(t *testing.T) {
 
 func TestOtherSourceAndBlocks(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		// spec 0031: the tenant's release of tresor sets its source; an upstream listing it is added,
-		// and its cell is other_source, decided before the download
+		// spec 0031: the tenant's release of tresor sets its source; an upstream listing it is added: it
+		// fetches tresor into the catalogue (spec 0053 phase 4b), and the channel's follow loses the name
 		repl := signed(t, en.key, cpp("1.0", "v2.0.0"), 9, "tresor_duckdb_cpp_init")
 		if _, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(repl), release.AddOptions{Name: "tresor"}); err != nil {
 			t.Fatal(err)
@@ -563,8 +566,11 @@ func TestOtherSourceAndBlocks(t *testing.T) {
 		if _, err := en.up.Add(ctx, admin, "acme", sp); !errors.Is(err, upstream.ErrCollision) {
 			t.Fatalf("a name on two upstreams of a channel: %v", err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellOtherSource] != 1 || r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 || r.Counts[store.CellMissing] != 1 {
 			t.Fatalf("the first run: %+v", r)
+		}
+		if rs := en.releases(t, "tresor"); len(rs) != 1 || rs[0].Source != store.SourceTenant {
+			t.Fatalf("tresor, the tenant's in prod: %+v", rs)
 		}
 		// the upstream's acl holds the name: the tenant's release of it is refused, naming the source
 		later := signed(t, en.key, cpp("0.9", "v2.0.0"), 8, "acl_duckdb_cpp_init")
@@ -572,21 +578,21 @@ func TestOtherSourceAndBlocks(t *testing.T) {
 		if !errors.Is(err, release.ErrOtherSource) || !strings.Contains(err.Error(), "upstream:acme-repo") {
 			t.Fatalf("a release under the upstream's name: %v", err)
 		}
-		// switched to the tenant: its release lands, and the upstream's cell is other_source
+		// switched to the tenant: its release lands; the upstream's cells are unchanged in the catalogue
 		if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "acl", "tenant", ""); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(later), release.AddOptions{Name: "acl"}); err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellOtherSource] != 2 {
-			t.Fatalf("other_source: %+v", r)
+		if r := en.sync(t, false); r.Counts[store.CellUnchanged] != 1 || r.Counts[store.CellMissing] != 1 {
+			t.Fatalf("the catalogue's cells: %+v", r)
 		}
 		// switched back: the upstream's release is served again, and its cell unchanged
 		if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "acl", "upstream:acme-repo", ""); err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellOtherSource] != 1 || r.Counts[store.CellUnchanged] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellUnchanged] != 1 || r.Counts[store.CellMissing] != 1 {
 			t.Fatalf("switched back: %+v", r)
 		}
 		// a blocked body is not released
@@ -746,7 +752,7 @@ func TestConditionalRequests(t *testing.T) {
 		en.repo.mu.Lock()
 		en.repo.etags[fp] = etag
 		en.repo.mu.Unlock()
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the fixed cell: %+v", r)
 		}
 		if _, c := en.repo.count(fp); c != 0 {
@@ -762,7 +768,7 @@ func TestConditionalRequests(t *testing.T) {
 			t.Fatal(err)
 		}
 		en.repo.touch("v2.0.0", "linux_amd64", "tresor")
-		if r := en.sync(t, false); r.Counts[store.CellUnchanged] != 2 || r.Counts[store.CellReleased] != 0 { // tresor and fixme
+		if r := en.sync(t, false); r.Counts[store.CellUnchanged] != 2 || r.Counts[store.CellLanded] != 0 { // tresor and fixme
 			t.Fatalf("a changed ETag, the same body: %+v", r)
 		}
 		if rs := en.releases(t, "tresor"); len(rs) != 1 || rs[0].State != store.ReleaseDeprecated {
@@ -805,7 +811,8 @@ func TestFooterRules(t *testing.T) {
 	})
 }
 
-// A C_STRUCT build from a newer DuckDB version's cell is current for every version it serves.
+// A C_STRUCT build from a newer DuckDB version's cell is current for every version it serves (spec 0053
+// phase 4b: an auto follow places the newest version of a slot).
 func TestCStructOrder(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		must(t, func() error {
@@ -817,7 +824,9 @@ func TestCStructOrder(t *testing.T) {
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "capx", signed(t, en.key, capiMeta("1.0"), 1, "capx_init_c_api"))
 		en.repo.put("v2.1.0", "linux_amd64", "capx", signed(t, en.key, capiMeta("1.1"), 2, "capx_init_c_api"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "capx"})); err != nil {
+		sp := en.spec(store.UpstreamEntry{Name: "capx"})
+		sp.DuckDBVersions = nil // the server's: v2.0.0 and v2.1.0
+		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
 			t.Fatal(err)
 		}
 		for range 3 { // the order holds whatever the timing
@@ -825,8 +834,9 @@ func TestCStructOrder(t *testing.T) {
 				t.Fatal(r.Error)
 			}
 		}
+		// spec 0053 phase 4b: both land; prod's follow places the newest of the slot only
 		rs := en.releases(t, "capx")
-		if len(rs) != 2 {
+		if len(rs) != 1 {
 			t.Fatalf("releases: %+v", rs)
 		}
 		var cur store.Candidate
@@ -861,7 +871,9 @@ func TestRunControl(t *testing.T) {
 		p0 := cellPath("v2.0.0", "linux_amd64", "slow")
 		en.repo.put("v2.0.0", "linux_amd64", "slow", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "slow_duckdb_cpp_init"))
 		en.repo.put("v2.1.0", "linux_amd64", "slow", signed(t, en.key, cpp("1.0", "v2.1.0"), 1, "slow_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "slow"})); err != nil {
+		sp := en.spec(store.UpstreamEntry{Name: "slow"})
+		sp.DuckDBVersions = nil // the server's: v2.0.0 and v2.1.0
+		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
 			t.Fatal(err)
 		}
 		// a paused upstream with a pending request does not run
@@ -1036,13 +1048,15 @@ func TestPlan(t *testing.T) {
 			}
 			return u
 		}
-		coreA := add(upstream.Spec{Name: "core-a", Kind: store.UpstreamCore, Channel: "mirror", Entries: []store.UpstreamEntry{{Name: "json"}}})
+		// spec 0053 phase 4b: a plan's DuckDB versions are each upstream's matrix (here their own lists)
+		coreA := add(upstream.Spec{Name: "core-a", Kind: store.UpstreamCore, Channel: "mirror", Entries: []store.UpstreamEntry{{Name: "json"}},
+			DuckDBVersions: []string{"v2.0.0"}})
 		coreB := add(upstream.Spec{Name: "core-b", Kind: store.UpstreamCore, Channel: "prod",
-			Entries: []store.UpstreamEntry{{Name: "json", Versions: []string{"1.0.0"}}}})
+			Entries: []store.UpstreamEntry{{Name: "json", Versions: []string{"1.0.0"}}}, DuckDBVersions: []string{"v2.0.0", "eb0d9df1a2"}})
 		repoA := add(upstream.Spec{Name: "repo-a", Kind: store.UpstreamRepo, Prefix: prefix, Channel: "prod", Keys: []string{fp("1")},
-			Entries: []store.UpstreamEntry{{Name: "x", Versions: []string{"1.0"}}}})
+			Entries: []store.UpstreamEntry{{Name: "x", Versions: []string{"1.0"}}}, DuckDBVersions: []string{"v2.0.0", "eb0d9df1a2"}})
 		repoB := add(upstream.Spec{Name: "repo-b", Kind: store.UpstreamRepo, Prefix: prefix + "/", Channel: "other", Keys: []string{fp("2")},
-			Entries: []store.UpstreamEntry{{Name: "x"}}})
+			Entries: []store.UpstreamEntry{{Name: "x"}}, DuckDBVersions: []string{"v2.0.0"}})
 		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil { // a mirror: not planned
 			t.Fatal(err)
 		}
@@ -1050,10 +1064,10 @@ func TestPlan(t *testing.T) {
 		must(t, func() error {
 			return en.st.InTx(ctx, "", func(tx *store.Tx) error {
 				for _, c := range []store.UpstreamCell{
-					{UpstreamID: coreA.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "json", ETag: `"e"`, BodyHash: h("a"), Outcome: store.CellReleased},
+					{UpstreamID: coreA.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "json", ETag: `"e"`, BodyHash: h("a"), Outcome: store.CellLanded},
 					{UpstreamID: coreB.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "json", ETag: `"e"`, BodyHash: h("a"), Outcome: store.CellUnchanged},
-					{UpstreamID: repoA.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "x", ETag: `"1"`, BodyHash: h("b"), Outcome: store.CellReleased},
-					{UpstreamID: repoB.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "x", ETag: `"2"`, BodyHash: h("c"), Outcome: store.CellReleased},
+					{UpstreamID: repoA.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "x", ETag: `"1"`, BodyHash: h("b"), Outcome: store.CellLanded},
+					{UpstreamID: repoB.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "x", ETag: `"2"`, BodyHash: h("c"), Outcome: store.CellLanded},
 					{UpstreamID: repoA.ID, DuckDBVersion: "eb0d9df1a2", Platform: "linux_amd64", Name: "x", Outcome: store.CellMissing},
 				} {
 					c.FetchedAt = time.Now()
@@ -1178,7 +1192,7 @@ func TestUpstreamSuccession(t *testing.T) {
 		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the first run: %+v", r)
 		}
 		ch, err := en.st.GetChannel(ctx, "acme", "prod")
@@ -1199,7 +1213,7 @@ func TestUpstreamSuccession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellYanked] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellUnchanged] != 1 {
 			t.Fatalf("the run of the new upstream: %+v", r)
 		}
 		if sel, err := en.st.ChannelSources(ctx, ch.ID); err != nil || sel["acl"].Source != store.UpstreamSource(u.ID) {
@@ -1220,12 +1234,12 @@ func TestUpstreamManualLands(t *testing.T) {
 		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the first run: %+v", r)
 		}
 		v, err := en.rel.Source(ctx, admin, "acme", "prod", "acl")
-		if err != nil || v.Mode != store.RuleNone {
-			t.Fatalf("the rule the mirror's arrival wrote: %+v %v", v, err)
+		if err != nil || v.Mode != store.RuleFollow { // spec 0053 phase 4b: prod's follow of the upstream wrote it
+			t.Fatalf("the rule the follow wrote: %+v %v", v, err)
 		}
 		if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "acl", v.Source, store.RuleManual); err != nil {
 			t.Fatal(err)
@@ -1276,7 +1290,7 @@ func TestUpstreamSuccessionOtherBody(t *testing.T) {
 		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the first run: %+v", r)
 		}
 		if err := en.up.Remove(ctx, admin, "acme", "acme-repo", 0); err != nil {
@@ -1290,7 +1304,7 @@ func TestUpstreamSuccessionOtherBody(t *testing.T) {
 			t.Fatalf("the new upstream's run: %+v", r)
 		}
 		// the next run asks conditionally, as for any conflict: nothing is rejected or released
-		if r := en.sync(t, false); r.Counts[store.CellRejected] != 0 || r.Counts[store.CellReleased] != 0 {
+		if r := en.sync(t, false); r.Counts[store.CellRejected] != 0 || r.Counts[store.CellLanded] != 0 {
 			t.Fatalf("the run again: %+v", r)
 		}
 	})

@@ -145,7 +145,7 @@ func TestRevocationPass(t *testing.T) {
 					t.Fatalf("add: %+v %v", u, err)
 				}
 			}
-			if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+			if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 				t.Fatalf("run %d: %+v", i, r)
 			}
 		}

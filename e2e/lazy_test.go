@@ -131,7 +131,7 @@ func TestUpstreamLazy(t *testing.T) {
 	}
 	(&upstream.Runner{Service: dup, Holder: "down", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
 	cells, err := dup.Cells(ctx, serveAdmin, "acme", "dst", "", [3]string{}, 10)
-	if err != nil || len(cells) != 1 || cells[0].Name != kdemo || cells[0].Outcome != store.CellReleased {
+	if err != nil || len(cells) != 1 || cells[0].Name != kdemo || cells[0].Outcome != store.CellLanded {
 		t.Fatalf("down's first run: %+v %v", cells, err)
 	}
 	if got := asks(func(a map[string]int64) bool { return a[upstream.AskFetched] == 1 }); got[upstream.Ask503] < 1 || got[upstream.AskFetched] != 1 {
@@ -179,7 +179,7 @@ func TestUpstreamLazy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := dst.st.InTenantTx(ctx, u.TenantID, nil, func(tx *store.Tx) error { return tx.MakeDue(ctx, u.ID, "") }); err != nil {
+	if err := dst.st.InTenantTx(ctx, u.TenantID, nil, func(tx *store.Tx) error { return tx.MakeDue(ctx, u.ID) }); err != nil {
 		t.Fatal(err)
 	}
 	dstRun.Once(ctx)

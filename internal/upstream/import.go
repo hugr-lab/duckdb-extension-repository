@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -86,7 +87,6 @@ var (
 type target struct {
 	u       store.Upstream
 	src     *bundle.Source
-	sc      store.ServeChannel
 	lease   string
 	held    bool
 	status  string
@@ -101,6 +101,9 @@ type target struct {
 	done    map[[3]string]bool
 	fresh   func(context.Context) (store.Upstream, error)
 	stopped bool
+	// arrived are the names a cell landed a new build of (spec 0053 phase 4b): placed by the channels'
+	// rules and follows once the files are in
+	arrived map[string]bool
 }
 
 func (tg *target) active() bool { return tg.status == TargetImported && !tg.stopped }
@@ -255,6 +258,15 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 			}
 		}
 	}
+	// spec 0053 phase 4b: what the import brought is placed by the channels' rules and follows of each
+	// target now (a stopped import's too: it landed)
+	for _, tg := range targets {
+		if len(tg.arrived) > 0 && !o.DryRun {
+			if err := s.Releases.PlaceArrivals(context.WithoutCancel(ctx), t.ID, store.UpstreamSource(tg.u.ID), slices.Collect(maps.Keys(tg.arrived))); err != nil {
+				s.Log.Warn("upstream: placing what a bundle import brought", "tenant", t.Name, "upstream", tg.u.Name, "error", err)
+			}
+		}
+	}
 	s.finishImport(ctx, a, t, &rec, b, &out, targets, streamErr)
 	return out, nil
 }
@@ -357,7 +369,7 @@ func (s *Service) importTargets(ctx context.Context, t store.Tenant, m *bundle.M
 			continue // an upstream without a source in the bundle is not touched
 		}
 		tg := &target{u: u, src: &m.Sources[i], lease: "kista/upstream/" + u.ID, status: TargetImported,
-			done: map[[3]string]bool{}, fresh: freshness(s.Store, u.ID)}
+			done: map[[3]string]bool{}, fresh: freshness(s.Store, u.ID), arrived: map[string]bool{}}
 		var err error
 		if tg.matrix, err = s.matrix(ctx, u); err != nil {
 			return nil, err
@@ -367,10 +379,11 @@ func (s *Service) importTargets(ctx context.Context, t store.Tenant, m *bundle.M
 	return out, nil // none is the caller's to refuse
 }
 
-// matrix is an upstream's cells as a run computes them; nil when it is over a cap (the target
-// then fails, as a run fails).
+// matrix is an upstream's cells as a run computes them (spec 0053 phase 4b: the server's DuckDB
+// versions, or the upstream's own list); nil when it is over a cap (the target then fails, as a run
+// fails).
 func (s *Service) matrix(ctx context.Context, u store.Upstream) (map[[3]string]bool, error) {
-	versions, err := s.Store.ChannelVersions(ctx, u.ChannelID)
+	versions, err := s.Store.MatrixVersions(ctx, u)
 	if err != nil {
 		return nil, err
 	}
@@ -395,17 +408,12 @@ func (s *Service) prepare(ctx context.Context, tg *target, m *bundle.Manifest, m
 	fail := func(status string, err error) {
 		tg.status, tg.detail, tg.runErr = status, err.Error(), err
 	}
-	var err error
-	if tg.sc, err = s.Store.ServeChannelByID(ctx, tg.u.ChannelID); err != nil {
-		fail(TargetFailed, err)
-		return
-	}
 	if tg.matrix == nil {
 		fail(TargetFailed, fmt.Errorf("%w: the matrix is over %d cells", errFailed, store.MaxUpstreamCells))
 		return
 	}
 	var tenantCells int
-	err = s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+	err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
 		var err error
 		if tenantCells, err = tx.TenantCells(ctx, tg.u.TenantID, ""); err != nil {
 			return err
@@ -699,17 +707,13 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 	}
 	// spec 0038: a bundle import (a server administrator's, for an air-gapped site) is counted, but
 	// never refused by the tenant's limits
-	got, err := s.Releases.Ingest(store.WithoutLimits(ctx), a, tg.sc, sp, in)
+	got, err := s.Releases.Ingest(store.WithoutLimits(ctx), a, t, sp, in)
 	rec := store.UpstreamCell{BodyHash: got.Hash}
 	switch {
 	case errors.Is(err, store.ErrDeleting):
 		return err
 	case errors.Is(err, release.ErrBlocked):
 		rec.Outcome, rec.Detail = store.CellBlocked, err.Error()
-	case errors.Is(err, release.ErrShadowed):
-		rec.Outcome, rec.Detail = store.CellShadowed, err.Error()
-	case errors.Is(err, release.ErrOtherSource):
-		rec.Outcome, rec.Detail = store.CellOtherSource, err.Error()
 	case errors.Is(err, release.ErrConflict):
 		rec.Outcome, rec.Detail = store.CellConflict, err.Error()
 	case errors.Is(err, store.ErrBusy), errors.Is(err, store.ErrBuildGone), errors.Is(err, store.ErrStreamBusy),
@@ -718,25 +722,15 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 		rec.Outcome, rec.Detail = store.CellFailed, err.Error() // never the file's fault
 	case err != nil:
 		rec.Outcome, rec.Detail = store.CellRejected, err.Error()
-	case got.Held:
-		rec.Outcome = store.CellHeld
-	case got.Landed:
-		rec.Outcome = store.CellLanded
-	case got.Existed && got.Release.State == store.ReleaseYanked:
-		rec.Outcome = store.CellYanked
-	case got.Existed && got.Release.State == store.ReleaseRetired: // spec 0042: left as it is
-		rec.Outcome = store.CellRetired
 	case got.Existed:
 		rec.Outcome = store.CellUnchanged
 	case dryRun:
 		rec.Outcome = would
 	default:
-		rec.Outcome = store.CellReleased
+		rec.Outcome = store.CellLanded
 	}
-	if rec.Outcome != store.CellReleased && rec.Outcome != store.CellUnchanged && rec.Outcome != would && rec.Outcome != store.CellYanked &&
-		rec.Outcome != store.CellRetired &&
-		rec.Outcome != store.CellLanded && rec.Outcome != store.CellHeld {
-		s.Log.Info("upstream: a bundle cell was not released", "tenant", t.Name, "upstream", u.Name, "duckdb_version", c.DuckDBVersion,
+	if !taken[rec.Outcome] {
+		s.Log.Info("upstream: a bundle cell was not taken", "tenant", t.Name, "upstream", u.Name, "duckdb_version", c.DuckDBVersion,
 			"platform", c.Platform, "name", c.Name, "outcome", rec.Outcome, "reason", rec.Detail)
 	}
 	return s.record(ctx, t, tg, c, rec, dryRun)
@@ -745,8 +739,10 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 // note counts a cell's outcome in its target's run.
 func (tg *target) note(c bundle.Cell, outcome, detail string) {
 	tg.res.Counts[outcome]++
-	if outcome != store.CellReleased && outcome != store.CellUnchanged && outcome != store.CellLanded && outcome != store.CellHeld && outcome != would &&
-		len(tg.res.Problems) < maxProblems {
+	if outcome == store.CellLanded {
+		tg.arrived[c.Name] = true
+	}
+	if !taken[outcome] && len(tg.res.Problems) < maxProblems {
 		tg.res.Problems = append(tg.res.Problems, CellNote{c.DuckDBVersion, c.Platform, c.Name, outcome, detail})
 	}
 }

@@ -544,49 +544,6 @@ func (s *Service) PlaceRule(ctx context.Context, r store.DueRule, renew func(con
 	return res.placed, res.failure, err
 }
 
-// homeCheck is what a mirror's run checks of a build it releases into its home channel, made again
-// by the placement pass for the builds the run left to it (spec 0033 phase A2): the upstream active
-// and the channel still its home, the name in its allowlist (listed, or discovered by its "*": spec
-// 0039: discovered, another source's hold of the name since checked under the insert's locks), the
-// build's platform and version too.
-type homeCheck struct {
-	entry      store.UpstreamEntry
-	platforms  []string
-	discovered bool
-}
-
-// takes reports whether the run would take the build now.
-func (h homeCheck) takes(b store.Build) bool {
-	return slices.Contains(h.platforms, b.Platform) && (len(h.entry.Versions) == 0 || slices.Contains(h.entry.Versions, b.PackageVersion))
-}
-
-// homeOf reads a mirror's home rule's checks; ok is false when the run would take nothing now (the
-// upstream gone, paused, homed elsewhere, lazy or pull-through, or the name out of its allowlist).
-func (s *Service) homeOf(ctx context.Context, r store.DueRule) (homeCheck, bool, error) {
-	var u store.Upstream
-	err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
-		var err error
-		u, err = tx.GetUpstreamByID(ctx, strings.TrimPrefix(r.Source, store.SourceUpstreamPrefix))
-		return err
-	})
-	if errors.Is(err, store.ErrNotFound) {
-		return homeCheck{}, false, nil
-	}
-	// an eager mirror's (or a bundle's): a lazy one's entries are its askers' (or placed by hand)
-	if err != nil || u.State != store.UpstreamActive || u.ChannelID != r.ChannelID || u.FetchMode == store.FetchLazy ||
-		u.Mode == store.ModePullThrough {
-		return homeCheck{}, false, err
-	}
-	h := homeCheck{platforms: u.Platforms}
-	// listed, or discovered by the mirror's "*" (spec 0039: as a listed name)
-	e, found := u.Entry(r.Name)
-	if !found {
-		return homeCheck{}, false, nil
-	}
-	h.entry, h.discovered = e, u.Discovers(r.Name)
-	return h, true, nil
-}
-
 // lookResult is a look at a rule: how many builds it placed, the first failure's text ("" for none),
 // when the first hold it waits for ends (zero for none: the pass looks at the rule again then), and,
 // under a manual rule (or a follow's rule acting as manual), the version waiting for an administrator
@@ -598,13 +555,13 @@ type lookResult struct {
 	waiting, current string
 }
 
-// placeRule is PlaceRule, with the rest of its look (lookResult). A mirror's rule without a mode in
-// its home channel (store.DueRules) places, as an auto rule, the entries its runs left to the pass,
-// held at their arrival (available_at set), once they are available, with the run's checks (homeOf).
+// placeRule is PlaceRule, with the rest of its look (lookResult). A rule without a mode (an
+// arrival's on a channel's route, until spec 0053 phase 4d) places nothing: the channel serves what
+// lands in it.
 func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(context.Context) error) (lookResult, error) {
-	how, home := r.Mode, r.Mode == store.RuleNone
-	if home {
-		r.Mode, how = store.RuleAuto, "home"
+	how := r.Mode
+	if r.Mode == store.RuleNone {
+		return lookResult{}, nil
 	}
 	if r.Mode == store.RuleFollow { // a follow's rule: as the follow's mode (spec 0053), manual once the channel no longer follows
 		mode, err := s.Store.FollowMode(ctx, r.ChannelID, r.Source)
@@ -636,13 +593,6 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 	if err != nil {
 		return lookResult{}, err
 	}
-	var hc homeCheck
-	if home {
-		var ok bool
-		if hc, ok, err = s.homeOf(ctx, r); err != nil || !ok {
-			return lookResult{}, err
-		}
-	}
 	label, err := s.Store.SourceLabel(ctx, r.Source)
 	if err != nil {
 		return lookResult{}, err
@@ -658,11 +608,6 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 	best := map[[2]string]store.Build{} // (platform, slot) → the newest new version
 	for _, c := range lk.cands {
 		b := c.b
-		// a mirror's runs released what was not held at its arrival; the rest is the pass's, as the run
-		// would take it now
-		if home && (b.AvailableAt.IsZero() || !hc.takes(b)) {
-			continue
-		}
 		// spec 0041: under a manual rule a newer version starts waiting for an administrator when its
 		// source's hold ends (a placement by hand takes early before), and the pass looks again then to
 		// tell of it
@@ -683,7 +628,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 				return lookResult{}, err
 			}
 			it := s.placement(tn.Name, b, r.Source, bv, placer, how, false)
-			it.auto, it.discovered = true, hc.discovered
+			it.auto = true
 			sv.complete(&it)
 			items = append(items, it)
 			continue
@@ -713,7 +658,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 				return lookResult{}, err
 			}
 			it := s.placement(tn.Name, b, r.Source, bv, placer, how, false)
-			it.auto, it.discovered = true, hc.discovered
+			it.auto = true
 			items = append(items, it)
 		}
 	}
@@ -725,7 +670,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 		return strings.Compare(x.b.Platform+"/"+x.b.Slot(), y.b.Platform+"/"+y.b.Slot())
 	})
 	res := lookResult{current: lk.current}
-	if r.Mode == store.RuleManual && !home {
+	if r.Mode == store.RuleManual {
 		if res.waiting, err = waitingOf(ctx, r.Source, lk, now, false, s.blockedNow(r.TenantID)); err != nil {
 			return lookResult{}, err
 		}
