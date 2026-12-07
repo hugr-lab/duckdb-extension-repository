@@ -4,6 +4,7 @@
 - **Changed by** [0037](../0037-distributor-in-a-tenant/spec.md) (PR 2): the reaper no longer removes tenant reservations: `tenant_reserved_names` is dropped (migration 0046).
 - **Changed by** [0036](../0036-entry-meta/spec.md) (phase 1): the reaper deletes `entry_meta`; a deleted tenant's icons go with the collector's next pass.
 - **Amended** 2026-10-31: the `24h` floor under `tenants.min_suspended` outside `profile: dev` is the setting `tenants.min_suspended_floor` (see "Amendment: a configured floor").
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: the tables a deletion leaves; the reaper's `shadows` step.
 - **Date**: 2026-10-12
 - **Author**: vgsml, Claude
 

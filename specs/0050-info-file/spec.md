@@ -1,6 +1,7 @@
 # Spec 0050: The info file: what a repository says about a build beyond its binary
 
 - **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews and a re-review applied); phase 1 implemented
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: phase 6's community pass reads `metadata.community.url` at `metadata.community.interval`, and restores its tarball reader (`internal/duckdbsrc`, removed) from git history; "reserving names stays the sync's own switch" and "names are still reserved" go. Core descriptions (`core_descriptions`, `kista duckdb core-extensions`): decided at phase 6.
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 

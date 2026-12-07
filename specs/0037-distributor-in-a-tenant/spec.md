@@ -2,6 +2,7 @@
 
 - **Status**: implemented
 - **Changed by** [0036](../0036-entry-meta/spec.md) (phase 1): the metadata routes use the `catalogue-full` type PR 1 added, and an access rule of their own admitting any publisher of the tenant by a signed request, beside PR 1's signed branch, which admits only distributors' publishers.
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: "not reserved server-wide" goes from the distributor's rules; the distribution admin's read of `reserved-names` and the follow's skip of an upstream-listed name go.
 - **Date**: 2026-10-29
 - **Author**: vgsml, Claude
 

@@ -1,6 +1,7 @@
 # Spec 0024: The bootstrap's upstreams, and the chart in another namespace
 
 - **Status**: implemented; released in v0.1.0 (2026-10-20)
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: the bootstrap's versions have no `core_extensions`, its entries no `allow_reserved`.
 - **Date**: 2026-10-20
 - **Author**: vgsml, Claude
 

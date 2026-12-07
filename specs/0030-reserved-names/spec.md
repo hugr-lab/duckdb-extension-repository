@@ -1,9 +1,10 @@
 # Spec 0030: Reserved names as data, and a distributor's names in a tenant
 
-- **Status**: implemented (parts 1, 2 and 3)
+- **Status**: superseded by [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): parts 1 and 3 are removed whole (part 2 went with spec 0037). It was implemented (parts 1, 2 and 3)
 - **Changed by** [0037](../0037-distributor-in-a-tenant/spec.md) (PR 2): tenant reservations (part 2) are removed: `tenant_reserved_names` is dropped (migration 0046), with its routes, `kista admin tenant-reserved`, the `reserved.tenant.*` events and the lookup's `tenant` step; the distribution admins' calls are spec 0037's list (distributors' publishers and their entries only, no reservations, ordinary publishers or grants). Part 1 (the server's names) and part 3 (the community sync) stand.
 - **Changed by** [0036](../0036-entry-meta/spec.md) (phase 1): distribution admins write a distributor's entries' icon and summary.
 - **Changed by** [0036](../0036-entry-meta/spec.md) (phase 2): distribution admins read a distributor's download statistics across tenants (`GET /api/v1/distributor-stats/downloads`), and never rename a used publisher's distributor.
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names are removed: the server's list, its tables, routes, CLI and events, a version's core extensions, the community sync and `allow_reserved`. The distribution admins are spec 0037's.
 - **Date**: 2026-10-22
 - **Author**: vgsml, Claude
 

@@ -2,6 +2,7 @@
 
 - **Status**: implemented (phases 1 and 2)
 - **Changed by** [0037](../0037-distributor-in-a-tenant/spec.md) (PR 2): tenant reservations are removed: `distributorMay` (and `distributorMayNow`) is "not reserved server-wide" only, and a distributor's publisher's catalogue list reads the server-wide reservations of its names (`Store.ReservedAmong`, which replaces `Store.ReservedAgainst`); a distributor's publisher is only created marked, and its distributor still renamed only while unused.
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: `distributorMay` is the name's grammar only; no metadata is blanked for a reserved name.
 - **Date**: 2026-10-29
 - **Author**: vgsml, Claude
 
