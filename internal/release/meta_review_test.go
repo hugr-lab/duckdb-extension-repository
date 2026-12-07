@@ -17,7 +17,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -161,7 +160,7 @@ func TestEntryMetaChecksBeforeUpload(t *testing.T) {
 }
 
 // Spec 0036 (review): the write's transaction checks again, under the tenant's auth lock, what
-// changed since its checks: a name reserved server-wide, a tenant suspended, a key revoked.
+// changed since its checks: a tenant suspended, a key revoked.
 // An icon uploaded for a write that fails is released to the collector. A claim lost is claimed and
 // uploaded again.
 func TestEntryMetaChecksAgain(t *testing.T) {
@@ -183,21 +182,26 @@ func TestEntryMetaChecksAgain(t *testing.T) {
 			}
 			return ok
 		}
-		// a name reserved server-wide meanwhile
-		t.Cleanup(reserved.SetForTest(reserved.Seed(), 0))
-		release.SetBeforeMetaCommit(rel, func() { reserveServerWide(t, en.st, "geo") })
-		onReserved := signed()
-		_, err := rel.SetEntryMeta(ctx, distPub, "acme", "", "publisher:enterest-ci", "geo", onReserved)
-		var up *release.UploadedError
-		if !errors.Is(err, authz.ErrDenied) || !errors.As(err, &up) || c.puts.Load() != 1 || !released(onReserved) {
-			t.Fatalf("a name reserved meanwhile: %v, %d puts", err, c.puts.Load())
-		}
-		must(t, func() error {
-			return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-				_, err := tx.RemoveReservedName(ctx, "duckdb_extension", "geo")
-				return err
+		setState := func(state string) {
+			must(t, func() error {
+				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+					cur, err := tx.GetTenantByID(ctx, tn.ID)
+					if err != nil {
+						return err
+					}
+					return tx.SetTenantState(ctx, &cur, state)
+				})
 			})
-		})
+		}
+		// the tenant suspended meanwhile: a distributor's publisher's write is refused, its icon released
+		release.SetBeforeMetaCommit(rel, func() { setState(store.TenantSuspended) })
+		onSuspended := signed()
+		_, err := rel.SetEntryMeta(ctx, distPub, "acme", "", "publisher:enterest-ci", "geo", onSuspended)
+		var up *release.UploadedError
+		if !errors.Is(err, authz.ErrDenied) || !errors.As(err, &up) || c.puts.Load() != 1 || !released(onSuspended) {
+			t.Fatalf("a tenant suspended meanwhile: %v, %d puts", err, c.puts.Load())
+		}
+		setState(store.TenantActive)
 		// a key revoked meanwhile
 		k := store.PublisherKey{TenantID: tn.ID, PublisherID: dist.ID, Type: "ssh-ed25519", PublicKey: "ssh-ed25519 AAAA",
 			Fingerprint: "SHA256:" + strings.Repeat("k", 43), CreatedBy: "os:1:t"}
@@ -215,17 +219,7 @@ func TestEntryMetaChecksAgain(t *testing.T) {
 			t.Fatalf("a key revoked meanwhile: %v", err)
 		}
 		// the tenant suspended meanwhile: a distribution admin's write is refused
-		release.SetBeforeMetaCommit(rel, func() {
-			must(t, func() error {
-				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-					cur, err := tx.GetTenantByID(ctx, tn.ID)
-					if err != nil {
-						return err
-					}
-					return tx.SetTenantState(ctx, &cur, store.TenantSuspended)
-				})
-			})
-		})
+		release.SetBeforeMetaCommit(rel, func() { setState(store.TenantSuspended) })
 		if _, err := rel.SetEntryMeta(ctx, distAdmin, "acme", "", "publisher:enterest-ci", "geo", release.MetaWrite{Summary: str("x")}); !errors.Is(err, authz.ErrDenied) {
 			t.Fatalf("a tenant suspended meanwhile: %v", err)
 		}

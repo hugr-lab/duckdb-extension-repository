@@ -70,8 +70,6 @@ type Config struct {
 	Tenants Tenants `yaml:"tenants" kista:"fileonly"`
 	// Bootstrap names what a first start creates (spec 0020 phase 4a).
 	Bootstrap Bootstrap `yaml:"bootstrap" kista:"fileonly"`
-	// Reserved configures the server's reserved names (spec 0030): the community sync.
-	Reserved Reserved `yaml:"reserved" kista:"fileonly"`
 	// Catalogue bounds what a source holds in a tenant's catalogue (spec 0033).
 	Catalogue Catalogue `yaml:"catalogue" kista:"fileonly"`
 	// Metadata bounds a catalogue entry's metadata (spec 0050).
@@ -740,7 +738,6 @@ func (c Config) Validate() error {
 	validateMetadata(bad, c)
 	validateInfo(bad, c)
 	validateLimits(bad, c)
-	validateReserved(bad, c)
 	validateAttachments(bad, c)
 	validateBundles(bad, c)
 	validateLicenses(bad, c)

@@ -1,2 +1,0 @@
-# Core names the pin did not show, curated before spec 0030: part of the seed migration 0030 loads. Frozen.
-jemalloc

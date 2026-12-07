@@ -6,7 +6,6 @@ import (
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -67,7 +66,7 @@ func TestSnapshotResolution(t *testing.T) {
 		}
 	}
 	// a signed channel without a serving key serves nothing; a passthrough channel needs no key
-	// (spec 0009) and does not serve a name the tenant replaced
+	// (spec 0009)
 	noKey := release.NewSnapshot(store.Channel{ID: "c", Kind: store.ChannelSigned}, rels, capis, nil)
 	if noKey.Flat("v2.0.0", "linux_amd64", "t", release.Everything) != nil ||
 		noKey.Versioned("v2.0.0", "linux_amd64", "t", "1.0", release.Everything) != nil {
@@ -76,11 +75,6 @@ func TestSnapshotResolution(t *testing.T) {
 	pt := release.NewSnapshot(store.Channel{ID: "c", Kind: store.ChannelPassthrough}, rels, capis, nil)
 	if pt.Flat("v2.0.0", "linux_amd64", "t", release.Everything) == nil {
 		t.Error("a passthrough channel does not serve")
-	}
-	pt.Shadowed = map[string]bool{"t": true}
-	if pt.Flat("v2.0.0", "linux_amd64", "t", release.Everything) != nil ||
-		pt.Versioned("v2.0.0", "linux_amd64", "t", "1.0", release.Everything) != nil {
-		t.Error("a passthrough channel serves a shadowed name")
 	}
 	if got := s.Platforms("t"); len(got) != 1 || got[0] != "linux_amd64" {
 		t.Errorf("platforms: %v", got)
@@ -160,22 +154,15 @@ func TestSnapshotsCache(t *testing.T) {
 	})
 }
 
+// Spec 0052: "*" takes any name but an alias, DuckDB's core and community names among them; a
+// package of another type has no aliases.
 func TestAnyTakes(t *testing.T) {
-	t.Cleanup(reserved.SetForTest(map[string]string{"json": reserved.Core, "h3": reserved.Community}, 1))
-	for _, c := range []struct {
-		kind, name string
-		want       bool
-	}{
-		{store.UpstreamRepo, "tresor", true},
-		{store.UpstreamRepo, "h3", false},
-		{store.UpstreamRepo, "json", false},
-		{store.UpstreamCommunity, "h3", true}, // DuckDB's community repository takes community names
-		{store.UpstreamCommunity, "json", false},
-		{store.UpstreamCore, "json", false},
-		{store.UpstreamCommunity, "http", false}, // an alias
-	} {
-		if got := release.AnyTakes(pkgtype.DuckDBExtension, c.kind, c.name); got != c.want {
-			t.Errorf("%+v: %v", c, got)
+	for name, want := range map[string]bool{"tresor": true, "h3": true, "json": true, "httpfs": true, "http": false, "postgres": false} {
+		if got := release.AnyTakes(pkgtype.DuckDBExtension, name); got != want {
+			t.Errorf("%s: %v", name, got)
 		}
+	}
+	if !release.AnyTakes("other_type", "http") {
+		t.Error("an alias of DuckDB's in another type")
 	}
 }

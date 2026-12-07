@@ -30,8 +30,9 @@ func ServerEgress(cfg config.Config) (*egress.Client, error) {
 	return egressWith(cfg, cfg.Auth.ServerEgressAllow, 0, nil)
 }
 
-// CommunityEgress builds the community sync's client (spec 0030 part 3): egress.allow, no host list,
-// so its host need not be on a list every tenant reaches (spec 0044).
+// CommunityEgress builds the client that reads duckdb/community-extensions (spec 0050 phase 6's
+// community metadata pass, which nothing runs yet: spec 0052): egress.allow, no host list, so its
+// host need not be on a list every tenant reaches (spec 0044).
 func CommunityEgress(cfg config.Config) (*egress.Client, error) { return egressWith(cfg, nil, 0, nil) }
 
 // warnEgressHosts says at start, once per host (its normalised form), which stored records name a

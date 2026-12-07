@@ -218,7 +218,7 @@ func TestSkew(t *testing.T) {
 	}
 	admin(0, "migrate")
 	admin(0, "tenant", "create", "acme")
-	admin(0, "version", "add", "v2.0.0", "-kind", "release", "-c-api", "v1.5.6", "-core-extensions", coreFile(t, "json"))
+	admin(0, "version", "add", "v2.0.0", "-kind", "release", "-c-api", "v1.5.6")
 	admin(0, "channel", "create", "acme/prod", "-kind", "signed")
 	admin(0, "channel", "versions", "acme/prod", "-add", "v2.0.0")
 	admin(0, "key", "add", "acme/prod", "-signer", "file:a.pem", "-active")

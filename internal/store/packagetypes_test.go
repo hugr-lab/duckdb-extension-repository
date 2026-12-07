@@ -55,7 +55,7 @@ func TestMigrationPackageTypes(t *testing.T) {
 			[]any{"INSERT INTO package_groups (id, tenant_id, name, description, version, created_at, created_by) " +
 				"VALUES (?, ?, 'platform', '', 1, ?, 'os:1:t')", id("g"), tid, now},
 			[]any{"INSERT INTO package_group_members (group_id, tenant_id, package, added_at, added_by) VALUES (?, ?, 'acl', ?, 'os:1:t')", id("g"), tid, now},
-			// a server reservation, a tenant's, a licence, a build
+			// a server reservation and a tenant's (dropped since: migrations 0046 and 0061), a licence, a build
 			[]any{"INSERT INTO reserved_names (name, kind, added_at) VALUES ('kista_x', 'core', ?)", now},
 			[]any{"INSERT INTO reserved_name_sources (name, source, added_at) VALUES ('kista_x', 'admin:os:1:t', ?)", now},
 			[]any{"INSERT INTO tenant_reserved_names (tenant_id, name, holder, added_at, added_by) VALUES (?, 'held', 'enterest', ?, 'os:1:t')", tid, now},
@@ -106,10 +106,6 @@ func TestMigrationPackageTypes(t *testing.T) {
 		if ms, err := s.GroupMembers(ctx, id("g")); err != nil || len(ms) != 1 || ms[0].PackageType != pkgtype.DuckDBExtension || ms[0].Name != "acl" {
 			t.Fatalf("members: %+v %v", ms, err)
 		}
-		if rs, err := s.ListReservedNames(ctx, pkgtype.DuckDBExtension, "kista_x"); err != nil || len(rs) != 1 || rs[0].Kind != store.ReservedCore ||
-			!slices.Equal(rs[0].Sources, []string{"admin:os:1:t"}) {
-			t.Fatalf("the reservation: %+v %v", rs, err)
-		}
 		if l, err := nameLicense(ctx, s, tid, pkgtype.DuckDBExtension, "tresor"); err != nil || l.LicenseID != "l1" || l.PackageType != pkgtype.DuckDBExtension {
 			t.Fatalf("the licence: %+v %v", l, err)
 		}
@@ -134,13 +130,11 @@ func TestMigrationPackageTypes(t *testing.T) {
 			t.Fatal(`a named grant of "*" was stored`)
 		}
 		// the new keys take the same name in another type: a build of the same source, name and body,
-		// its slot, a reservation of each kind, a licence, a member
+		// its slot, a licence, a member
 		exec(
 			[]any{"INSERT INTO builds (id, tenant_id, package_type, source, name, package_version, platform, abi, duckdb_version, slot, " +
 				"body_hash, origin, created_at, created_by, checked) VALUES (?, ?, 'other_type', 'publisher:p', 'acl', '1.2.3', 'linux_amd64', " +
 				"'cpp', 'v2.0.0', 'v2.0.0', ?, 'publication', ?, 'os:1:t', ?)", id("d"), tid, hash("1"), now, true},
-			[]any{"INSERT INTO reserved_names (package_type, name, kind, added_at) VALUES ('other_type', 'kista_x', 'core', ?)", now},
-			[]any{"INSERT INTO reserved_name_sources (package_type, name, source, added_at) VALUES ('other_type', 'kista_x', 'admin:os:1:t', ?)", now},
 			[]any{"INSERT INTO licenses (tenant_id, package_type, name, license_id, issuer, holder_id, holder, plan_name, token, key_fp, issued_at, " +
 				"expires_at, grace_until, source, visibility, actor, updated_at, version, entry_source) VALUES (?, 'other_type', 'tresor', 'l2', " +
 				"'https://issuer.example', 'acme', 'Acme', 'pro', 't.x', 'kid', 1, 4102444800, 4103049600, 'import', 'private', 'os:1:t', ?, 1, 'publisher:p')", tid, now},
@@ -152,24 +146,6 @@ func TestMigrationPackageTypes(t *testing.T) {
 			"duckdb_version, slot, body_hash, origin, created_at, created_by, checked) VALUES (?, ?, 'other_type', 'publisher:p', 'acl', "+
 			"'1.2.3', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, 'publication', ?, 'os:1:t', ?)", id("e"), tid, hash("2"), now, true); err == nil {
 			t.Fatal("a second body in a type's slot was stored")
-		}
-		// a reservation's source is of its own type's name
-		if err := store.ExecRaw(ctx, s, "INSERT INTO reserved_name_sources (package_type, name, source, added_at) VALUES ('third_type', 'kista_x', 'builtin', ?)",
-			now); err == nil && e.Name != "sqlite" { // SQLite checks foreign keys only where they are on
-			t.Fatal("a source of a name not reserved in its type was stored")
-		}
-		// the longest key a source takes: a name of 64 characters and an administrator's source of 386
-		// (SQL Server's clustered keys stop at 900 bytes; this one is nonclustered)
-		long := strings.Repeat("n", 64)
-		inTx(t, s, func(tx *store.Tx) error {
-			if _, err := tx.ReserveName(ctx, pkgtype.DuckDBExtension, long, store.ReservedCore, "admin:"+strings.Repeat("a", 380)); err != nil {
-				return err
-			}
-			return tx.BumpReservedVersion(ctx)
-		})
-		if rs, err := s.ListReservedNames(ctx, pkgtype.DuckDBExtension, long); err != nil || len(rs) != 1 || len(rs[0].Sources) != 1 ||
-			len(rs[0].Sources[0]) != 386 {
-			t.Fatalf("the longest source: %+v %v", rs, err)
 		}
 		// a type this binary does not know is read as nothing: the rows above stay unseen
 		if ms, err := s.GroupMembers(ctx, id("g")); err != nil || len(ms) != 1 {
@@ -185,13 +161,13 @@ func TestMigrationPackageTypes(t *testing.T) {
 }
 
 // A second package type (spec 0034): the same name in two types never collides in the catalogue,
-// its slots, the reservations, the licences or the groups, and grants and channels keep to their
+// its slots, the licences or the groups, and grants and channels keep to their
 // type. Once the type is not registered any more (a downgrade), its rows are read as nothing.
 func TestPackageTypes(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		unregister := pkgtype.RegisterForTest(testType)
 		defer func() { unregister() }()
-		s := e.Fresh(t, 1)[0] // its own database: the server's reserved names are shared by every test's
+		s := e.Fresh(t, 1)[0]
 		if err := s.Migrate(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -251,27 +227,6 @@ func TestPackageTypes(t *testing.T) {
 			}
 		}
 
-		// the reservations: the server's per (type, name), the tenant's too
-		inTx(t, s, func(tx *store.Tx) error {
-			changed, err := tx.ReserveName(ctx, testType, "httpfs", store.ReservedCommunity, "admin:os:1:t")
-			if err != nil || !changed {
-				t.Errorf("httpfs in another type: %v %v", changed, err)
-			}
-			if k, err := tx.ReservedKind(ctx, testType, "httpfs"); err != nil || k != store.ReservedCommunity {
-				t.Errorf("its kind: %q %v", k, err)
-			}
-			if k, err := tx.ReservedKind(ctx, pkgtype.DuckDBExtension, "httpfs"); err != nil || k != store.ReservedCore {
-				t.Errorf("DuckDB's httpfs: %q %v", k, err)
-			}
-			if _, err := tx.ReserveName(ctx, "nope", "x", store.ReservedCore, "admin:os:1:t"); !errors.Is(err, store.ErrInvalid) {
-				t.Errorf("an unknown type: %v", err)
-			}
-			return tx.BumpReservedVersion(ctx)
-		})
-		if ns, _, err := s.ReservedNames(ctx); err != nil || ns[pkgtype.Key{Type: testType, Name: "httpfs"}] != store.ReservedCommunity ||
-			ns[pkgtype.Of("httpfs")] != store.ReservedCore {
-			t.Fatalf("the list: %v", err)
-		}
 		// the licences: one per (type, name)
 		for _, typ := range []string{pkgtype.DuckDBExtension, testType} {
 			l := testLicense(tn.ID, "snowflake", "acme")

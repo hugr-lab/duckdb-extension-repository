@@ -51,10 +51,10 @@ func TestUpstreams(t *testing.T) {
 	if r := m.call(t, "POST", U, ta, `{"name":"x","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`); !strings.Contains(string(r.body), "tresor") {
 		t.Errorf("a collision's message: %s", r.body)
 	}
-	// the reservation shows in the index: tresor's own releases in prod shadow the upstream's name
+	// spec 0052: an index row carries no shadows label
 	ix := m.call(t, "GET", "/api/v1/tenants/acme/channels/prod/extensions/tresor", ta, "")
-	if !strings.Contains(string(ix.body), `"shadows":"upstream"`) {
-		t.Errorf("the index's shadows: %s", ix.body)
+	if ix.status != 200 || strings.Contains(string(ix.body), `"shadows"`) {
+		t.Errorf("the index's rows: %d %s", ix.status, ix.body)
 	}
 	// the extension's administrator does not manage upstream entries
 	if r := m.call(t, "DELETE", U+"/core/extensions/tresor", m.toks["ext admin"], ""); r.status != 404 {
@@ -105,6 +105,10 @@ func TestUpstreams(t *testing.T) {
 	if r := m.call(t, "POST", U+"/core/extensions", ta, `{"name":"json","versions":["abc"]}`); r.status != 200 {
 		t.Errorf("replace an entry: %d %s", r.status, r.body)
 	}
+	// spec 0052: an entry has no override
+	if r := m.call(t, "POST", U+"/core/extensions", ta, `{"name":"icu","allow_reserved":true}`); r.status != 400 {
+		t.Errorf("an entry with allow_reserved: %d %s", r.status, r.body)
+	}
 	// the allowlist by name, paged, with a prefix (spec 0015 phase 2b)
 	for _, n := range []string{"json_a", "json_b", "parquet"} {
 		if r := m.call(t, "POST", U+"/core/extensions", ta, `{"name":"`+n+`"}`); r.status != 201 {
@@ -147,16 +151,6 @@ func TestUpstreams(t *testing.T) {
 	}
 	if l := m.call(t, "GET", U, ta, "").json(t)["upstreams"].([]any); len(l) != 1 {
 		t.Errorf("list: %v", l)
-	}
-	// shadows (phase 1b): tenant administrators only
-	if r := m.call(t, "GET", "/api/v1/tenants/acme/shadows", ta, ""); r.status != 200 || !strings.Contains(string(r.body), `"shadows":[]`) {
-		t.Errorf("shadows: %d %s", r.status, r.body)
-	}
-	if r := m.call(t, "GET", "/api/v1/tenants/acme/shadows", m.toks["channel adm"], ""); r.status != 404 {
-		t.Errorf("shadows for a channel admin: %d", r.status)
-	}
-	if r := m.call(t, "DELETE", "/api/v1/tenants/acme/shadows/httpfs", ta, ""); r.status != 404 {
-		t.Errorf("remove a missing shadow: %d", r.status)
 	}
 	// removal needs If-Match
 	if r := m.call(t, "DELETE", U+"/core", ta, ""); r.status != 428 {
@@ -358,9 +352,13 @@ func TestPullThroughOffers(t *testing.T) {
 		`"platforms":["linux_amd64"],"extensions":[{"name":"x"}],"credential":"any"}`); r.status != 400 {
 		t.Errorf("a bundle-mode upstream created with a credential: %d %s", r.status, r.body)
 	}
-	// a core name, an alias, the versioned path, an existing release, a platform it does not fetch: no offer
-	for _, path := range []string{"/acme/prod/v2.0.0/linux_amd64/json.duckdb_extension.gz",
-		"/acme/prod/v2.0.0/linux_amd64/postgres.duckdb_extension.gz",
+	// spec 0052: "*" offers a name DuckDB has as any other
+	m.call(t, "GET", "/acme/prod/v2.0.0/linux_amd64/json.duckdb_extension.gz", m.toks["install"], "")
+	if offers := m.pulls.take(); len(offers) != 1 || offers[0].Name != "json" {
+		t.Errorf("a core name offered %v", offers)
+	}
+	// an alias, the versioned path, an existing release, a platform it does not fetch: no offer
+	for _, path := range []string{"/acme/prod/v2.0.0/linux_amd64/postgres.duckdb_extension.gz",
 		"/acme/prod/newext/1.0/v2.0.0/linux_amd64/newext.duckdb_extension.gz",
 		"/acme/prod/v2.0.0/linux_amd64/tresor.duckdb_extension.gz",
 		"/acme/prod/v2.0.0/osx_arm64/newext.duckdb_extension.gz"} {

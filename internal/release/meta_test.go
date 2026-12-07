@@ -14,7 +14,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -291,19 +290,17 @@ func TestEntryMetaAccess(t *testing.T) {
 		if es, err := rel.Catalogue(ctx, distPub, "acme", pkgtype.Default, "", ""); err != nil || len(es) != 1 || es[0].Meta.Summary != "x" {
 			t.Errorf("a distributor's publisher's list with its metadata: %+v %v", es, err)
 		}
-		// a name reserved server-wide since: the distributor's publisher no longer reaches it; the
-		// distribution admin still does
-		t.Cleanup(reserved.SetForTest(reserved.Seed(), 0))
-		reserveServerWide(t, en.st, "geo")
-		refused("a distributor's publisher, a reserved name", write(distPub, "publisher:enterest-ci", "geo"))
-		refused("a distributor's publisher reads a reserved name", read(distPub, "publisher:enterest-ci", "geo"))
-		if es, err := rel.Catalogue(ctx, distPub, "acme", pkgtype.Default, "", ""); err != nil || len(es) != 1 || es[0].Meta.Summary != "" {
-			t.Errorf("a distributor's publisher's list, a reserved name's metadata: %+v %v", es, err)
+		// spec 0052: an entry under a name DuckDB has is an entry like any other: its distributor's
+		// publisher writes and reads its metadata, and the list carries it
+		if _, _, err := rel.AddToCatalogue(ctx, distPub, "acme", bytes.NewReader(built(t, cpp("1.0"), "httpfs_duckdb_cpp_init")),
+			publish("httpfs", "1.0", "linux_amd64")); err != nil {
+			t.Fatalf("a distributor's publisher's httpfs: %v", err)
 		}
-		if es, _ := rel.Catalogue(ctx, admin, "acme", pkgtype.Default, "publisher:enterest-ci", "geo"); len(es) != 1 || es[0].Meta.Summary != "x" {
-			t.Errorf("a server administrator's list: %+v", es)
+		allowed("a distributor's publisher, httpfs", write(distPub, "publisher:enterest-ci", "httpfs"))
+		allowed("a distributor's publisher reads httpfs", read(distPub, "publisher:enterest-ci", "httpfs"))
+		if es, err := rel.Catalogue(ctx, distPub, "acme", pkgtype.Default, "", ""); err != nil || len(es) != 2 || es[0].Meta.Summary != "x" || es[1].Meta.Summary != "x" {
+			t.Errorf("a distributor's publisher's list with httpfs: %+v %v", es, err)
 		}
-		allowed("a distribution admin, a reserved name", write(distAdmin, "publisher:enterest-ci", "geo"))
 	})
 }
 

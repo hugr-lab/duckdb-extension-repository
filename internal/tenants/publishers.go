@@ -334,7 +334,7 @@ func (s *AuthAdmin) SetPublisherLicenseKeys(ctx context.Context, a authz.Actor, 
 // distribution admin's or a server administrator's act. An existing publisher is never marked a
 // distributor's (spec 0037): a publisher without the mark answers as a missing one, and a
 // distributor's publisher is created marked (AddDistributorPublisher). A distributor's publisher
-// publishes into the catalogue only, without grants (any name kista does not reserve server-wide),
+// publishes into the catalogue only, without grants (any name),
 // and reaches no channel by itself; its keys, its hold, its withdrawals and the purges of its entries
 // are the distributor's. A used publisher's distributor is never renamed (spec 0036 phase 2: its
 // history would move to another). A mark is never removed: the publisher is removed instead (its

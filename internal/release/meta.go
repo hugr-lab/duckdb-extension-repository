@@ -324,7 +324,7 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 		return x, err
 	}
 	if a.Kind == authz.ActorPublisher && x.dt != "" {
-		if err := s.distributorMay(ctx, typ, name); err != nil {
+		if err := distributorMay(name); err != nil {
 			return x, err
 		}
 	}
@@ -560,8 +560,8 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 				return err // the publisher or its key removed meanwhile: nothing is written
 			}
 			if x.dt != "" {
-				if err := distributorMayNow(ctx, tx, x.t.ID, x.typ, x.name); err != nil {
-					return err // the name reserved server-wide meanwhile
+				if err := distributorMayNow(ctx, tx, x.t.ID); err != nil {
+					return err // the tenant suspended meanwhile
 				}
 			}
 		case authz.ActorPrincipal:

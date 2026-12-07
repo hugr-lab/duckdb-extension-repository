@@ -13,7 +13,6 @@ import (
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -62,15 +61,7 @@ func (s *Service) placeSource(ctx context.Context, a authz.Actor, tenantID, labe
 // channel where it may publish the name (what a promotion takes), and learns nothing else (404). A
 // held entry is placed only early, by a channel administrator (spec 0033 phase A2).
 func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, name string, o PlaceOptions) ([]store.Release, bool, error) {
-	typ, err := s.channelType(ctx, tenant, channel)
-	if err != nil {
-		return nil, false, err
-	}
-	kind, err := s.Store.ReservedFor(ctx, tenant, typ, name) // spec 0030: DuckDB's, its upstreams'
-	if err != nil {
-		return nil, false, err
-	}
-	res := authz.Resource{Tenant: tenant, Channel: channel, Package: name, Reserved: kind != ""}
+	res := authz.Resource{Tenant: tenant, Channel: channel, Package: name}
 	if err := s.Authz.Allow(ctx, a, authz.VerbPromote, res); err != nil {
 		return nil, false, err
 	}
@@ -142,7 +133,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		if b.PackageVersion != o.Version || servable(capis, b) != nil || purged[b.ID] {
 			continue
 		}
-		if !admin && !s.mayTake(ctx, a, tenant, name, kind != "", placed[b.ID]) {
+		if !admin && !s.mayTake(ctx, a, tenant, name, placed[b.ID]) {
 			continue
 		}
 		if !b.Checked {
@@ -164,9 +155,6 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		}
 		it := s.placement(tenant, b, src, a, "hand", o.Private)
 		it.notCurrent, it.early = o.NotCurrent, o.Early
-		if !res.Reserved {
-			it.recheck = s.reservedCheck(a, authz.VerbPromote, res)
-		}
 		items = append(items, it)
 	}
 	if len(items) == 0 {
@@ -195,12 +183,12 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 
 // mayTake reports whether a caller may take a build by hand without administering the channel: it
 // is active or deprecated in a channel where the caller may publish the name.
-func (s *Service) mayTake(ctx context.Context, a authz.Actor, tenant, name string, reserved bool, placed []store.Placed) bool {
+func (s *Service) mayTake(ctx context.Context, a authz.Actor, tenant, name string, placed []store.Placed) bool {
 	for _, p := range placed {
 		if p.State != store.ReleaseActive && p.State != store.ReleaseDeprecated {
 			continue
 		}
-		if s.Authz.Allow(ctx, a, authz.VerbPublish, authz.Resource{Tenant: tenant, Channel: p.Channel, Package: name, Reserved: reserved}) == nil {
+		if s.Authz.Allow(ctx, a, authz.VerbPublish, authz.Resource{Tenant: tenant, Channel: p.Channel, Package: name}) == nil {
 			return true
 		}
 	}
@@ -556,14 +544,12 @@ func (s *Service) PlaceRule(ctx context.Context, r store.DueRule, renew func(con
 // homeCheck is what a mirror's run checks of a build it releases into its home channel, made again
 // by the placement pass for the builds the run left to it (spec 0033 phase A2): the upstream active
 // and the channel still its home, the name in its allowlist (listed, or discovered by its "*": spec
-// 0039: discoveredKind, a reservation since checked again under the insert's locks), the build's
-// platform and version too; and the name reserved as the run reserves it (spec 0030: DuckDB's
-// repositories bring their names).
+// 0039: discovered, another source's hold of the name since checked under the insert's locks), the
+// build's platform and version too.
 type homeCheck struct {
-	entry                      store.UpstreamEntry
-	platforms                  []string
-	discoveredKind             string
-	reserveKind, reserveSource string
+	entry      store.UpstreamEntry
+	platforms  []string
+	discovered bool
 }
 
 // takes reports whether the run would take the build now.
@@ -573,7 +559,7 @@ func (h homeCheck) takes(b store.Build) bool {
 
 // homeOf reads a mirror's home rule's checks; ok is false when the run would take nothing now (the
 // upstream gone, paused, homed elsewhere, lazy or pull-through, or the name out of its allowlist).
-func (s *Service) homeOf(ctx context.Context, r store.DueRule, tenant string) (homeCheck, bool, error) {
+func (s *Service) homeOf(ctx context.Context, r store.DueRule) (homeCheck, bool, error) {
 	var u store.Upstream
 	err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
 		var err error
@@ -588,22 +574,13 @@ func (s *Service) homeOf(ctx context.Context, r store.DueRule, tenant string) (h
 		u.Mode == store.ModePullThrough {
 		return homeCheck{}, false, err
 	}
-	h := homeCheck{platforms: u.Platforms, reserveSource: "upstream:" + tenant + "/" + u.Name}
+	h := homeCheck{platforms: u.Platforms}
 	// listed, or discovered by the mirror's "*" (spec 0039: as a listed name)
 	e, found := u.Entry(r.Name)
 	if !found {
 		return homeCheck{}, false, nil
 	}
-	h.entry = e
-	if u.Discovers(r.Name) {
-		h.discoveredKind = u.Kind
-	}
-	switch u.Kind {
-	case store.UpstreamCore:
-		h.reserveKind = reserved.Core
-	case store.UpstreamCommunity:
-		h.reserveKind = reserved.Community
-	}
+	h.entry, h.discovered = e, u.Discovers(r.Name)
 	return h, true, nil
 }
 
@@ -662,7 +639,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 	var hc homeCheck
 	if home {
 		var ok bool
-		if hc, ok, err = s.homeOf(ctx, r, tn.Name); err != nil || !ok {
+		if hc, ok, err = s.homeOf(ctx, r); err != nil || !ok {
 			return lookResult{}, err
 		}
 	}
@@ -695,7 +672,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 		}
 		if sv.held[b.PackageVersion] {
 			it := s.placement(tn.Name, b, r.Source, placer, how, false)
-			it.auto, it.reserveKind, it.reserveSource, it.discoveredKind = true, hc.reserveKind, hc.reserveSource, hc.discoveredKind
+			it.auto, it.discovered = true, hc.discovered
 			sv.complete(&it)
 			items = append(items, it)
 			continue
@@ -721,7 +698,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 		}
 		if !shadowed {
 			it := s.placement(tn.Name, b, r.Source, placer, how, false)
-			it.auto, it.reserveKind, it.reserveSource, it.discoveredKind = true, hc.reserveKind, hc.reserveSource, hc.discoveredKind
+			it.auto, it.discovered = true, hc.discovered
 			items = append(items, it)
 		}
 	}

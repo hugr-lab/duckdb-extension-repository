@@ -5,18 +5,17 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/duckdbsrc"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 )
 
 const commit = "d54cbbe0123456789abcdef0123456789abcdef0"
@@ -53,75 +52,12 @@ func tarball(t *testing.T, files map[string]string) []byte {
 	return buf.Bytes()
 }
 
-var duckdbFiles = map[string]string{
-	"duckdb-2.0.0/": "",
-	"duckdb-2.0.0/src/main/extension/extension_helper.cpp": `internal_extensions[] = {{"icu", "a"}, {"json", "b"}, {nullptr, nullptr}};`,
-	"duckdb-2.0.0/src/main/extension/other.cpp":            "not read",
-	"duckdb-2.0.0/src/include/duckdb/main/extension_entries.hpp": `{"read_parquet", "parquet", X},
-static constexpr const char *AUTOLOADABLE_EXTENSIONS[] = {"httpfs", "legacy_parser"};`,
-	"duckdb-2.0.0/extension/":                              "",
-	"duckdb-2.0.0/extension/tpch/":                         "",
-	"duckdb-2.0.0/extension/tpch/tpch.cpp":                 "not read",
-	"duckdb-2.0.0/.github/config/in_tree_extensions.cmake": "duckdb_extension_load(autocomplete)",
-	"duckdb-2.0.0/.github/config/extensions/spatial.cmake": "duckdb_extension_load( spatial\n",
-	"duckdb-2.0.0/.github/config/README.md":                "duckdb_extension_load(not_a_cmake)",
-	"duckdb-2.0.0/../escape.cmake":                         "duckdb_extension_load(escaped)",
-}
-
-func TestFetchCore(t *testing.T) {
-	body := tarball(t, duckdbFiles)
-	var asked string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked = r.URL.Path
-		w.Write(body)
-	}))
-	defer srv.Close()
-	src, got, err := duckdbsrc.Fetch(context.Background(), srv.Client(), srv.URL+"/duckdb/duckdb/tar.gz/", "v2.0.0", duckdbsrc.CoreFiles)
-	if err != nil || got != commit || asked != "/duckdb/duckdb/tar.gz/v2.0.0" {
-		t.Fatalf("%q %q %v", got, asked, err)
-	}
-	if _, err := fs.Stat(src, "extension/tpch/tpch.cpp"); err == nil {
-		t.Fatal("a file not read was kept")
-	}
-	names, err := duckdbsrc.CoreNames(src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"autocomplete", "httpfs", "icu", "json", "legacy_parser", "parquet", "spatial", "tpch"}; !slices.Equal(names, want) {
-		t.Fatalf("%v, want %v", names, want)
-	}
-	for _, ref := range []string{"", "../x", "a/b", "-x", "v1..2"} {
-		if _, _, err := duckdbsrc.Fetch(context.Background(), srv.Client(), srv.URL+"/", ref, duckdbsrc.CoreFiles); err == nil {
-			t.Fatalf("ref %q was fetched", ref)
-		}
-	}
-	srv404 := httptest.NewServer(http.NotFoundHandler())
-	defer srv404.Close()
-	if _, _, err := duckdbsrc.Fetch(context.Background(), srv404.Client(), srv404.URL+"/", "v9.9.9", duckdbsrc.CoreFiles); err == nil {
-		t.Fatal("a 404 was read")
-	}
-}
-
-func TestCoreNamesRefusesShortList(t *testing.T) {
-	files := map[string]string{}
-	for k, v := range duckdbFiles {
-		files[k] = strings.ReplaceAll(v, `{"json", "b"}, `, "")
-	}
-	src, _, err := duckdbsrc.Read(bytes.NewReader(tarball(t, files)), duckdbsrc.CoreFiles)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := duckdbsrc.CoreNames(src); err == nil || !strings.Contains(err.Error(), "json") {
-		t.Fatalf("a list without json: %v", err)
-	}
-}
-
 func TestReadBounds(t *testing.T) {
 	files := map[string]string{}
 	for i := 0; i < 20001; i++ { // directories kept count, though they hold nothing
-		files[fmt.Sprintf("duckdb-x/extension/e%d/", i)] = ""
+		files[fmt.Sprintf("community-extensions-x/extensions/e%d/", i)] = ""
 	}
-	if _, _, err := duckdbsrc.Read(bytes.NewReader(tarball(t, files)), duckdbsrc.CoreFiles); err == nil {
+	if _, _, err := duckdbsrc.Read(bytes.NewReader(tarball(t, files)), duckdbsrc.CommunityFiles); err == nil {
 		t.Fatal("twenty thousand directories were kept")
 	}
 }
@@ -144,24 +80,59 @@ func TestCommunityNames(t *testing.T) {
 	}
 }
 
-// TestPinCoreNames reads the DuckDB checkout make e2e-build makes at the pin: what it names core is
-// in the seed migration 0030 loads (the seed was generated from the pin).
-func TestPinCoreNames(t *testing.T) {
-	root := filepath.Join("..", "..", "e2e", ".build", "src")
-	if _, err := os.Stat(filepath.Join(root, "src", "main", "extension", "extension_helper.cpp")); err != nil {
-		t.Skip("no DuckDB checkout (make e2e-build)")
-	}
-	names, err := duckdbsrc.CoreNames(os.DirFS(root))
+// TestCommunity streams the tarball through egress: the names and the commit; a failed download and a
+// tarball without its commit are ErrFetch.
+func TestCommunity(t *testing.T) {
+	ctx := context.Background()
+	body := tarball(t, map[string]string{
+		"community-extensions-HEAD/extensions/h3/description.yml":   "extension:\n  name: h3\n",
+		"community-extensions-HEAD/extensions/midi/description.yml": "extension:\n  name: duckdb_midi\n",
+	})
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		w.Write(body)
+	}))
+	defer srv.Close()
+	eg, err := egress.New(egress.Config{AllowLoopbackHTTP: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed := reserved.Seed()
-	for _, n := range names {
-		if seed[n] != reserved.Core {
-			t.Errorf("%s is core at the pin, not in the seed", n)
-		}
+	names, got, err := duckdbsrc.Community(ctx, eg, srv.URL+"/tar.gz/HEAD")
+	if want := []string{"duckdb_midi", "h3", "midi"}; err != nil || got != commit || !slices.Equal(names, want) {
+		t.Fatalf("%v at %q: %v, want %v", names, got, err, want)
 	}
-	if !slices.Contains(names, "legacy_parser") {
-		t.Errorf("legacy_parser is not core at the pin: %v", names)
+	status = http.StatusBadGateway
+	if _, _, err := duckdbsrc.Community(ctx, eg, srv.URL+"/tar.gz/HEAD"); !errors.Is(err, duckdbsrc.ErrFetch) {
+		t.Fatalf("a 502: %v", err)
+	}
+	status = http.StatusOK
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(zw)
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	body = buf.Bytes()
+	if _, _, err := duckdbsrc.Community(ctx, eg, srv.URL+"/tar.gz/HEAD"); !errors.Is(err, duckdbsrc.ErrFetch) {
+		t.Fatalf("a tarball without its commit: %v", err)
+	}
+}
+
+// TestCommunityNetwork reads the real duckdb/community-extensions (KISTA_TEST_NETWORK=1).
+func TestCommunityNetwork(t *testing.T) {
+	if os.Getenv("KISTA_TEST_NETWORK") != "1" {
+		t.Skip("KISTA_TEST_NETWORK is not set")
+	}
+	eg, err := egress.New(egress.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, commit, err := duckdbsrc.Community(context.Background(), eg, duckdbsrc.CommunityTarball+"HEAD")
+	if err != nil || len(commit) != 40 || len(names) < 300 || !slices.Contains(names, "h3") {
+		t.Fatalf("read: %d names at %q: %v", len(names), commit, err)
 	}
 }

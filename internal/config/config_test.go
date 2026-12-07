@@ -117,6 +117,7 @@ func TestRefused(t *testing.T) {
 		want       string
 	}{
 		{"unknown key", base + "stor: {}\n", nil, "stor"},
+		{"the removed community sync (spec 0052)", base + "reserved: { community_sync: { enabled: true } }\n", nil, "field reserved not found"},
 		{"unknown variable", base, []string{"KISTA_STORE__DNS=x"}, "KISTA_STORE__DNS is not a kista setting"},
 		{"profile from env", base, []string{"KISTA_PROFILE=dev"}, "can only be set in the config file"},
 		{"allow_file from env", base, []string{"KISTA_SIGNERS__ALLOW_FILE=true"}, "can only be set in the config file"},

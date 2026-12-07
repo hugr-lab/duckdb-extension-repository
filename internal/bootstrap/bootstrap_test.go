@@ -108,7 +108,7 @@ func (p purposeFiles) OpenPurpose(ctx context.Context, ref, purpose string) (sig
 
 func section() config.Bootstrap {
 	return config.Bootstrap{
-		Versions:       []config.BootstrapVersion{{Version: "v1.4.1", Kind: "release", CAPIs: []string{"v1.2.0"}, CoreExtensions: []string{"json", "parquet"}}},
+		Versions:       []config.BootstrapVersion{{Version: "v1.4.1", Kind: "release", CAPIs: []string{"v1.2.0"}}},
 		Tenant:         config.BootstrapTenant{Name: "acme", DisplayName: "Acme", Audiences: []string{"api://kista-acme"}},
 		Channels:       []config.BootstrapChannel{{Name: "prod", Kind: store.ChannelSigned, Versions: []string{"v1.4.1"}, Key: "file:a.pem"}},
 		AttestationKey: "file:att.pem",
@@ -299,7 +299,7 @@ func TestBootstrapDigestPackageTypes(t *testing.T) {
 	b.ClientKey = "" // spec 0049: a section without a client key keeps the digest it had before the member
 	b.Grants = append(b.Grants, config.BootstrapGrant{Principal: "role:entra|ops", Verbs: []string{"install"}, Channel: "prod"},
 		config.BootstrapGrant{Principal: "role:entra|dev", Verbs: []string{"publish", "promote"}, Extension: "tresor"})
-	const before = "2a62a40c48d65d821ea3e1a652de415c4474a9d7fb05f229b6b7a54c07020d68" // origin/main's Digest of this section
+	const before = "e0ab0ecb70d77711146e77a84363c6dd3b3f28e6d07693cfdd9a372c04c392ad" // origin/main's Digest of this section (its versions without core_extensions: spec 0052)
 	d, js, err := bootstrap.Digest(b)
 	if err != nil || d != before || strings.Contains(js, "package_type") {
 		t.Fatalf("the digest moved: %s %v\n%s", d, err, js)
@@ -374,7 +374,7 @@ func TestBootstrapRefuses(t *testing.T) {
 				}},
 				{"a version of another kind", func(t *testing.T, en *env, b *config.Bootstrap) {
 					must(t, func() error {
-						_, _, err := en.d.Tenants.AddVersion(ctx, cli, "v1.4.1", "dev", nil, tenants.CoreExtensions{Names: []string{"json"}})
+						_, err := en.d.Tenants.AddVersion(ctx, cli, "v1.4.1", "dev", nil)
 						return err
 					})
 				}},
@@ -613,7 +613,7 @@ func TestBootstrapDetails(t *testing.T) {
 			// re-armed with a version more for prod: only that one is added
 			cli := bootstrap.Options{Actor: authz.OSActor(), Holder: "cli", Adopt: true, Retry: 1}
 			must(t, func() error { return bootstrap.Rearm(ctx, en.d, authz.OSActor()) })
-			b.Versions = append(b.Versions, config.BootstrapVersion{Version: "v1.4.2", Kind: "release", CoreExtensions: []string{"json"}})
+			b.Versions = append(b.Versions, config.BootstrapVersion{Version: "v1.4.2", Kind: "release"})
 			b.Channels[0].Versions = append(b.Channels[0].Versions, "v1.4.2")
 			if res, err := bootstrap.Run(ctx, en.d, b, cli); err != nil || !res.Applied {
 				t.Fatalf("a version added: %+v %v", res, err)
@@ -622,29 +622,20 @@ func TestBootstrapDetails(t *testing.T) {
 			if vs, _ := en.st.ChannelVersions(ctx, ch.ID); len(vs) != 2 {
 				t.Fatalf("channel versions: %v", vs)
 			}
-			// a version's core extensions it did not name (spec 0030): added and reserved
-			must(t, func() error { return bootstrap.Rearm(ctx, en.d, authz.OSActor()) })
-			b.Versions[1].CoreExtensions = []string{"json", "kista_boot_core"}
-			b.Versions[1].CoreExtensionsCommit = "abcdef0"
-			res, err := bootstrap.Run(ctx, en.d, b, cli)
-			if err != nil || !res.Applied || !strings.Contains(fmt.Sprint(res.Plan.Items), "core extensions kista_boot_core") {
-				t.Fatalf("core extensions added: %+v %v", res, err)
-			}
-			if l, _ := en.st.ListReservedNames(ctx, pkgtype.DuckDBExtension, "kista_boot_core"); len(l) != 1 || l[0].Kind != store.ReservedCore ||
-				!slices.Equal(l[0].Sources, []string{"version:v1.4.2@abcdef0"}) {
-				t.Fatalf("reserved: %+v", l)
-			}
 			// another C API of a major the version has: refused
 			must(t, func() error { return bootstrap.Rearm(ctx, en.d, authz.OSActor()) })
 			b.Versions[0].CAPIs = []string{"v1.3.0"}
 			if _, err := bootstrap.Run(ctx, en.d, b, cli); !errors.Is(err, bootstrap.ErrRefused) || !strings.Contains(err.Error(), "C API v1.3.0") {
 				t.Fatalf("another C API: %v", err)
 			}
-			// a new version without its core extensions: refused
+			// spec 0052: a new version takes no list of names
 			b.Versions[0].CAPIs = []string{"v1.2.0"}
 			b.Versions = append(b.Versions, config.BootstrapVersion{Version: "v1.4.3", Kind: "release"})
-			if _, err := bootstrap.Run(ctx, en.d, b, cli); !errors.Is(err, bootstrap.ErrRefused) || !strings.Contains(err.Error(), "core_extensions") {
-				t.Fatalf("a version without core extensions: %v", err)
+			if res, err := bootstrap.Run(ctx, en.d, b, cli); err != nil || !res.Applied {
+				t.Fatalf("a version without names: %+v %v", res, err)
+			}
+			if vs, _ := en.st.ListDuckDBVersions(ctx); !slices.ContainsFunc(vs, func(v store.DuckDBVersion) bool { return v.Name == "v1.4.3" }) {
+				t.Fatalf("the version: %+v", vs)
 			}
 		})
 	}

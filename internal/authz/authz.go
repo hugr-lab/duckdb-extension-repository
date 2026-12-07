@@ -67,8 +67,8 @@ const (
 	VerbLicense Verb = "license"
 	// VerbDistribute is a distributor's set of calls on a tenant (spec 0030): distributors'
 	// publishers and their catalogue entries (spec 0037: never the tenant's own publishers, nor
-	// grants); on the server, reading the reserved names (each name and its kind) and a tenant's
-	// state, which is not the tenant's own resource since a suspended tenant is read too.
+	// grants); on the server, reading a tenant's state, which is not the tenant's own resource since
+	// a suspended tenant is read too.
 	// Distribution admins hold it on every active tenant and the server, and nothing else; server
 	// administrators hold everything. No grant gives it.
 	VerbDistribute Verb = "distribute"
@@ -76,8 +76,7 @@ const (
 
 // Resource is what an action is on: the server (no tenant), a tenant, a channel, a package (an
 // extension) in a channel (or in every channel), or a package group (spec 0017's extension group:
-// reading it). Reserved marks an extension name DuckDB owns (spec 0008): for publish and promote, only grants that name it reach
-// it.
+// reading it).
 type Resource struct {
 	Tenant, Channel, Package string
 	// PackageType is the type of the channel's or the package's packages (spec 0034): the channel's
@@ -86,7 +85,6 @@ type Resource struct {
 	// channel or a package.
 	PackageType  string
 	PackageGroup string
-	Reserved     bool
 }
 
 // Server is the server-wide resource: tenants, DuckDB versions, audiences, signer references, force.
@@ -134,7 +132,7 @@ func (g Grants) Allow(ctx context.Context, a Actor, verb Verb, r Resource) error
 			return ErrDenied
 		}
 		if r.Tenant == "" {
-			return nil // the server's reserved names
+			return nil // a tenant's state (a suspended tenant's too)
 		}
 		return activeTenant(ctx, g.Store, r.Tenant)
 	case ActorLicenseManager:
@@ -232,8 +230,7 @@ func activeTenant(ctx context.Context, st *store.Store, name string) error {
 // an extension that extension's releases, in its channel or every channel (channels are compared
 // by name: a tenant's are unique and never renamed), one on an extension group its members' as a
 // grant on each would, and reading the group. admin implies every verb but publish and promote
-// (spec 0008), except on an issuer-wide grant, which never carries admin's rights. For publish and
-// promote, a reserved name is reached only by a grant naming it, never through a group.
+// (spec 0008), except on an issuer-wide grant, which never carries admin's rights.
 func Covers(h auth.Held, verb string, r Resource) bool {
 	for _, g := range h.Grants {
 		if GrantCovers(g, verb, r) {
@@ -274,8 +271,8 @@ var ExtensionVerbs = []string{store.VerbInstall, store.VerbAdmin, store.VerbPubl
 // Reaching is how a grant reaches a package (tenant, channel, extension or extension_group) and the
 // verbs it gives there, in the grant's own channel scope (spec 0017); no verbs: it does not. The
 // package is of packageType; a channel-scoped grant's channel is of the type it serves.
-func Reaching(g store.Grant, tenant, packageType, ext string, reserved bool) (via string, verbs []string) {
-	res := Resource{Tenant: tenant, Channel: g.ChannelName, Package: ext, PackageType: packageType, Reserved: reserved}
+func Reaching(g store.Grant, tenant, packageType, ext string) (via string, verbs []string) {
+	res := Resource{Tenant: tenant, Channel: g.ChannelName, Package: ext, PackageType: packageType}
 	for _, v := range ExtensionVerbs {
 		if GrantCovers(g, v, res) {
 			verbs = append(verbs, v)
@@ -315,15 +312,10 @@ func GrantCovers(g store.Grant, verb string, r Resource) bool {
 			return false // the tenant's log: a tenant-wide grant only
 		case r.PackageGroup != "":
 			return verb == store.VerbAdmin && g.PackageGroupName == r.PackageGroup
-		case r.Reserved && explicit:
-			return false
 		}
 		// spec 0034: members are (type, name); a resource without a type is no member's
 		return r.Package != "" && r.PackageType != "" && g.Members[pkgtype.Key{Type: r.PackageType, Name: r.Package}] &&
 			(g.ChannelID == "" || r.Channel != "" && g.ChannelName == r.Channel && inChannelType)
-	}
-	if r.Reserved && explicit && g.Package == "" {
-		return false
 	}
 	// spec 0034: a grant of a type reaches that type's channels and packages only, nothing
 	// tenant-level; a grant that names a package, that (type, name) only; one of a type this binary

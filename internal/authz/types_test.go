@@ -83,22 +83,22 @@ func TestCoversTypes(t *testing.T) {
 		authz.Covers(h, "install", res("", "prod", "snowflake")) {
 		t.Error("a group's members by type")
 	}
-	if via, verbs := authz.Reaching(g(drv, "", "", "install"), "acme", ext, "snowflake", false); len(verbs) != 0 {
+	if via, verbs := authz.Reaching(g(drv, "", "", "install"), "acme", ext, "snowflake"); len(verbs) != 0 {
 		t.Errorf("a typed grant reaches another type's package: %s %v", via, verbs)
 	}
-	if via, verbs := authz.Reaching(g(drv, "", "", "install"), "acme", drv, "snowflake", false); via != "tenant" || len(verbs) != 1 {
+	if via, verbs := authz.Reaching(g(drv, "", "", "install"), "acme", drv, "snowflake"); via != "tenant" || len(verbs) != 1 {
 		t.Errorf("a typed grant on its type's package: %s %v", via, verbs)
 	}
 	// a channel's grant of every type reaches only packages of its channel's type
-	if via, verbs := authz.Reaching(g(pkgtype.Any, "prod", "", "install"), "acme", drv, "snowflake", false); len(verbs) != 0 {
+	if via, verbs := authz.Reaching(g(pkgtype.Any, "prod", "", "install"), "acme", drv, "snowflake"); len(verbs) != 0 {
 		t.Errorf("a channel's grant reaches another type's package: %s %v", via, verbs)
 	}
-	if via, verbs := authz.Reaching(g(pkgtype.Any, "prod", "", "install"), "acme", ext, "snowflake", false); via != "channel" || len(verbs) != 1 {
+	if via, verbs := authz.Reaching(g(pkgtype.Any, "prod", "", "install"), "acme", ext, "snowflake"); via != "channel" || len(verbs) != 1 {
 		t.Errorf("a channel's grant on its type's package: %s %v", via, verbs)
 	}
 	cg := gg
 	cg.ChannelID, cg.ChannelName, cg.ChannelType = "id-prod", "prod", ext
-	if via, verbs := authz.Reaching(cg, "acme", drv, "snowflake", false); len(verbs) != 0 {
+	if via, verbs := authz.Reaching(cg, "acme", drv, "snowflake"); len(verbs) != 0 {
 		t.Errorf("a channel's group grant reaches another type's member: %s %v", via, verbs)
 	}
 }

@@ -303,11 +303,11 @@ func newEnvWith(t *testing.T, e storetest.Engine, maxBody int64, ec egress.Confi
 	en.run = &upstream.Runner{Service: en.up, Holder: "test", Log: slog.New(slog.DiscardHandler)}
 	must(t, func() error { _, err := en.ten.CreateTenant(ctx, admin, "acme", "", "", ""); return err })
 	must(t, func() error {
-		_, _, err := en.ten.AddVersion(ctx, admin, "v2.0.0", "release", []string{"v1.5.6", "v2.0.0"}, tenants.CoreExtensions{Names: []string{"json"}})
+		_, err := en.ten.AddVersion(ctx, admin, "v2.0.0", "release", []string{"v1.5.6", "v2.0.0"})
 		return err
 	})
 	must(t, func() error {
-		_, _, err := en.ten.AddVersion(ctx, admin, "v2.1.0", "release", []string{"v1.6.0", "v2.1.0"}, tenants.CoreExtensions{Names: []string{"json"}})
+		_, err := en.ten.AddVersion(ctx, admin, "v2.1.0", "release", []string{"v1.6.0", "v2.1.0"})
 		return err
 	})
 	for name, kind := range map[string]string{"prod": store.ChannelSigned, "other": store.ChannelSigned, "mirror": store.ChannelPassthrough} {
@@ -616,37 +616,6 @@ func TestShadowsAndBlocks(t *testing.T) {
 	})
 }
 
-// denyReserved allows everything but a reserved name's publication or promotion.
-type denyReserved struct{}
-
-func (denyReserved) Allow(_ context.Context, _ authz.Actor, v authz.Verb, r authz.Resource) error {
-	if r.Reserved && v != authz.VerbAdmin {
-		return authz.ErrDenied
-	}
-	return nil
-}
-
-func TestReservation(t *testing.T) {
-	each(t, func(t *testing.T, en *env) {
-		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
-			t.Fatal(err)
-		}
-		// a name an upstream of the tenant provides needs a grant naming it, in every channel
-		rel := *en.rel
-		rel.Authz = denyReserved{}
-		file := signed(t, en.key, cpp("2.0", "v2.0.0"), 5, "tresor_duckdb_cpp_init")
-		o := release.AddOptions{Name: "tresor", Publish: &release.Publication{Version: "2.0", Platform: "linux_amd64"}}
-		if _, _, err := rel.Add(ctx, admin, "acme", "other", bytes.NewReader(file), o); !errors.Is(err, authz.ErrDenied) {
-			t.Fatalf("publishing an upstream's name: %v", err)
-		}
-		if _, _, err := rel.Add(ctx, admin, "acme", "other", bytes.NewReader(signed(t, en.key, cpp("2.0", "v2.0.0"), 5, "free_duckdb_cpp_init")),
-			release.AddOptions{Name: "free", Publish: &release.Publication{Version: "2.0", Platform: "linux_amd64"}}); err != nil {
-			t.Fatalf("publishing another name: %v", err)
-		}
-	})
-}
-
 func TestAddChecks(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		for name, f := range map[string]func(*upstream.Spec){
@@ -654,9 +623,6 @@ func TestAddChecks(t *testing.T) {
 			"any name in a mirror": func(s *upstream.Spec) { s.Entries = []store.UpstreamEntry{{Name: "*"}} },
 			"any name with versions": func(s *upstream.Spec) {
 				s.Mode, s.Entries = store.ModePullThrough, []store.UpstreamEntry{{Name: "*", Versions: []string{"1.0"}}}
-			},
-			"any name, reserved too": func(s *upstream.Spec) {
-				s.Mode, s.Entries = store.ModePullThrough, []store.UpstreamEntry{{Name: "*", AllowReserved: true}}
 			},
 			"any core name": func(s *upstream.Spec) {
 				s.Kind, s.Prefix, s.Keys, s.Mode, s.Entries = store.UpstreamCore, "", nil, store.ModePullThrough, []store.UpstreamEntry{{Name: "*"}}
@@ -670,19 +636,18 @@ func TestAddChecks(t *testing.T) {
 					s.Platforms = append(s.Platforms, fmt.Sprintf("p%02d_amd64", i))
 				}
 			},
-			"a core name from elsewhere": func(s *upstream.Spec) { s.Entries = []store.UpstreamEntry{{Name: "httpfs"}} },
-			"a bad name":                 func(s *upstream.Spec) { s.Entries = []store.UpstreamEntry{{Name: "Bad!"}} },
-			"a bad version":              func(s *upstream.Spec) { s.Entries = []store.UpstreamEntry{{Name: "x", Versions: []string{".."}}} },
-			"no keys":                    func(s *upstream.Spec) { s.Keys = nil },
-			"a bad fingerprint":          func(s *upstream.Spec) { s.Keys = []string{"sha256:XYZ"} },
-			"an unlisted key":            func(s *upstream.Spec) { s.Keys = []string{"sha256:" + strings.Repeat("0", 64)} },
-			"a query":                    func(s *upstream.Spec) { s.Prefix += "?x=1" },
-			"user info":                  func(s *upstream.Spec) { s.Prefix = strings.Replace(s.Prefix, "://", "://u:p@", 1) },
-			"dot segments":               func(s *upstream.Spec) { s.Prefix += "/a/../b" },
-			"no platforms":               func(s *upstream.Spec) { s.Platforms = nil },
-			"wasm":                       func(s *upstream.Spec) { s.Platforms = []string{"wasm_eh"} },
-			"a kind":                     func(s *upstream.Spec) { s.Kind = "enterest" },
-			"a mode":                     func(s *upstream.Spec) { s.Mode = "push" },
+			"a bad name":        func(s *upstream.Spec) { s.Entries = []store.UpstreamEntry{{Name: "Bad!"}} },
+			"a bad version":     func(s *upstream.Spec) { s.Entries = []store.UpstreamEntry{{Name: "x", Versions: []string{".."}}} },
+			"no keys":           func(s *upstream.Spec) { s.Keys = nil },
+			"a bad fingerprint": func(s *upstream.Spec) { s.Keys = []string{"sha256:XYZ"} },
+			"an unlisted key":   func(s *upstream.Spec) { s.Keys = []string{"sha256:" + strings.Repeat("0", 64)} },
+			"a query":           func(s *upstream.Spec) { s.Prefix += "?x=1" },
+			"user info":         func(s *upstream.Spec) { s.Prefix = strings.Replace(s.Prefix, "://", "://u:p@", 1) },
+			"dot segments":      func(s *upstream.Spec) { s.Prefix += "/a/../b" },
+			"no platforms":      func(s *upstream.Spec) { s.Platforms = nil },
+			"wasm":              func(s *upstream.Spec) { s.Platforms = []string{"wasm_eh"} },
+			"a kind":            func(s *upstream.Spec) { s.Kind = "enterest" },
+			"a mode":            func(s *upstream.Spec) { s.Mode = "push" },
 			"pull-through into passthrough": func(s *upstream.Spec) {
 				s.Kind, s.Prefix, s.Keys, s.Channel, s.Mode = store.UpstreamCore, "", nil, "mirror", store.ModePullThrough
 			},
@@ -696,10 +661,11 @@ func TestAddChecks(t *testing.T) {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
-		// a core name with allow_reserved, and from duckdb-core
-		sp := en.spec(store.UpstreamEntry{Name: "httpfs", AllowReserved: true})
+		// spec 0052: a name DuckDB has is an entry like any other, on a repository upstream and on
+		// duckdb-core
+		sp := en.spec(store.UpstreamEntry{Name: "httpfs"}, store.UpstreamEntry{Name: "h3"})
 		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
-			t.Fatalf("allow_reserved: %v", err)
+			t.Fatalf("httpfs and h3 on a repository upstream: %v", err)
 		}
 		core := upstream.Spec{Name: "core", Kind: store.UpstreamCore, Channel: "other", Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "json"}}}
@@ -1052,7 +1018,7 @@ func TestBundleMode(t *testing.T) {
 func TestPlan(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		must(t, func() error {
-			_, _, err := en.ten.AddVersion(ctx, admin, "eb0d9df1a2", "dev", nil, tenants.CoreExtensions{Names: []string{"json"}})
+			_, err := en.ten.AddVersion(ctx, admin, "eb0d9df1a2", "dev", nil)
 			return err
 		})
 		must(t, func() error {

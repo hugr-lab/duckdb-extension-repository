@@ -6,8 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/aliases"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -25,14 +24,6 @@ type Snapshot struct {
 	// Blocked are the tenant's blocked body hashes (spec 0008); a block or unblock bumps
 	// release_version on every signed channel of the tenant.
 	Blocked map[string]bool
-	// Provided holds the names the tenant's upstreams provide (spec 0009); allowlist changes bump
-	// release_version on every channel of the tenant. A name a "*" mirror discovered counts once it
-	// has a release (spec 0039), which renews no other channel: until one renews, its pull-through
-	// "*" may still fetch the name, a wasted fetch the insert's recheck refuses.
-	Provided map[string]bool
-	// Shadowed holds, for a passthrough channel, the core names the tenant replaced (spec 0009): the
-	// channel does not serve them. Shadow changes bump the tenant's passthrough channels.
-	Shadowed map[string]bool
 	// PullThrough is a signed channel's pull-through upstreams (spec 0009 phase 2) and Listed every
 	// name an upstream of the channel lists; upstream changes bump the tenant's channels.
 	PullThrough []store.PullThrough
@@ -135,13 +126,10 @@ func Serves(c *store.Candidate, version string, capis map[string][]store.CAPI) b
 	return false
 }
 
-// serving reports whether the channel serves name at all: a signed channel with a serving key, or
-// a passthrough channel (no keys) for a name the tenant has not replaced.
-func (s *Snapshot) serving(name string) bool {
-	if s.Channel.Kind == store.ChannelPassthrough {
-		return !s.Shadowed[name]
-	}
-	return s.Channel.ServingKeyID != ""
+// serving reports whether the channel serves at all: a signed channel with a serving key, or a
+// passthrough channel (no keys).
+func (s *Snapshot) serving() bool {
+	return s.Channel.Kind == store.ChannelPassthrough || s.Channel.ServingKeyID != ""
 }
 
 // Live reports whether the channel serves a release of name that the view sees: active or
@@ -161,7 +149,7 @@ func (s *Snapshot) LiveKey(name, kid string, vis Visible) bool {
 }
 
 func (s *Snapshot) live(name, extVersion, kid string, vis Visible) bool {
-	if !s.serving(name) {
+	if !s.serving() {
 		return false
 	}
 	for _, p := range s.platforms[name] {
@@ -184,7 +172,7 @@ func (s *Snapshot) live(name, extVersion, kid string, vis Visible) bool {
 // releases with a seq that serve the version, the highest seq. A signed channel without a serving
 // key serves nothing.
 func (s *Snapshot) Flat(version, platform, name string, vis Visible) *store.Candidate {
-	if !s.serving(name) {
+	if !s.serving() {
 		return nil
 	}
 	var best *store.Candidate
@@ -204,7 +192,7 @@ func (s *Snapshot) Flat(version, platform, name string, vis Visible) *store.Cand
 // c_struct, the highest C API major the DuckDB version accepts. A signed channel without a serving
 // key serves nothing.
 func (s *Snapshot) Versioned(version, platform, name, extVersion string, vis Visible, states ...string) *store.Candidate {
-	if !s.serving(name) {
+	if !s.serving() {
 		return nil
 	}
 	if len(states) == 0 {
@@ -360,11 +348,6 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 			return nil, err
 		}
 	}
-	// spec 0034: the names of the channel's type, so that one type's reservations never reserve or
-	// block a name of another
-	if snap.Provided, err = s.Store.ProvidedNames(ctx, c.TenantID, c.PackageType); err != nil {
-		return nil, err
-	}
 	if c.Kind == store.ChannelSigned {
 		if snap.PullThrough, snap.Listed, err = s.Store.ChannelPullThrough(ctx, c.ID); err != nil {
 			return nil, err
@@ -373,34 +356,7 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 			return nil, err
 		}
 	}
-	if c.Kind == store.ChannelPassthrough && c.PackageType == pkgtype.DuckDBExtension { // shadows are DuckDB's (spec 0034)
-		shadows, err := s.Store.ListShadows(ctx, c.TenantID)
-		if err != nil {
-			return nil, err
-		}
-		snap.Shadowed = map[string]bool{}
-		for _, x := range shadows {
-			snap.Shadowed[x.Name] = true
-		}
-	}
 	return snap, nil
-}
-
-// Shadows is what a release in a channel of packageType shadows (spec 0008, 0009): a reserved name's
-// owner, or "upstream" for a replacement of a name the tenant's upstreams provide; nothing for an
-// upstream's build (mirrored or promoted), nor in a channel of another type than DuckDB extensions
-// (spec 0034: shadows are DuckDB's).
-func Shadows(packageType string, c store.Candidate, provided map[string]bool) string {
-	if !c.Replacement() || packageType != pkgtype.DuckDBExtension {
-		return ""
-	}
-	if k := reserved.Kind(packageType, c.Name); k != "" {
-		return k
-	}
-	if provided[c.Name] && c.Replacement() {
-		return "upstream"
-	}
-	return ""
 }
 
 // SelectedOnly keeps the releases of each name's selected source (spec 0031): a name without one
@@ -418,7 +374,7 @@ func SelectedOnly(rels []store.Candidate, selected map[string]string) []store.Ca
 // PullThroughFor returns the pull-through upstream or lazy mirror a miss of the cell may be offered
 // to (spec 0009 phase 2, 0032), or nil: a DuckDB version the channel serves, a platform the upstream
 // fetches, and a name it lists, or for "*" any name no other upstream of the channel lists that is
-// not reserved.
+// not an alias.
 func (s *Snapshot) PullThroughFor(version, platform, name string) *store.PullThrough {
 	if _, ok := s.CAPIs[version]; !ok {
 		return nil
@@ -430,7 +386,7 @@ func (s *Snapshot) PullThroughFor(version, platform, name string) *store.PullThr
 		if src, ok := s.Selected[name]; ok && src != store.UpstreamSource(p.UpstreamID) {
 			continue // spec 0031: another source holds the name in the channel
 		}
-		if p.Names[name] || p.Any && !s.Listed[name] && !s.Provided[name] && AnyTakes(s.Channel.PackageType, p.Kind, name) {
+		if p.Names[name] || p.Any && !s.Listed[name] && AnyTakes(s.Channel.PackageType, name) {
 			return &s.PullThrough[i]
 		}
 	}
@@ -444,18 +400,8 @@ type Miss struct {
 	Lazy                                                bool   // a lazy mirror's cell: an ask
 }
 
-// AnyTakes reports whether an upstream's "*" entry of kind may take a name of packageType (its home
-// channel's): never an alias, and no reserved name, except that "*" on DuckDB's community repository
-// takes community names, which its own fetches reserve (spec 0030).
-func AnyTakes(packageType, kind, name string) bool {
-	if reserved.Canonical(packageType, name) != "" {
-		return false
-	}
-	switch reserved.Kind(packageType, name) {
-	case "":
-		return true
-	case reserved.Community:
-		return kind == store.UpstreamCommunity
-	}
-	return false
+// AnyTakes reports whether an upstream's "*" entry may take a name of packageType (its home
+// channel's): any name but an alias.
+func AnyTakes(packageType, name string) bool {
+	return aliases.Canonical(packageType, name) == ""
 }

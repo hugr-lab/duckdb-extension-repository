@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 )
 
 // Build ABIs, release states and visibilities (spec 0006).
@@ -738,9 +737,6 @@ func (s *Store) Signature(ctx context.Context, releaseID, keyID string) ([]byte,
 type ServeChannel struct {
 	Tenant  Tenant
 	Channel Channel
-	// ReservedVersion is the reserved names' version (spec 0030), read with the channel's row: a
-	// change of it means the names changed.
-	ReservedVersion int64
 }
 
 // GetServeChannel reads a tenant and channel by name.
@@ -750,18 +746,13 @@ func (s *Store) GetServeChannel(ctx context.Context, tenant, channel string) (Se
 	var hold int64
 	t, c := &sc.Tenant, &sc.Channel
 	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT t.id, t.name, t.state, t.storage_domain, t.auth_version, c.id, c.tenant_id,
-c.name, c.kind, c.version, c.serving_key_id, c.release_version, c.package_type, c.hold_seconds, c.info_version, (SELECT version FROM reserved_version WHERE id = 1)
+c.name, c.kind, c.version, c.serving_key_id, c.release_version, c.package_type, c.hold_seconds, c.info_version
 FROM channels c JOIN tenants t ON t.id = c.tenant_id
 WHERE t.name = ? AND c.name = ? AND t.deleting_at IS NULL`), tenant, channel).Scan(&t.ID, &t.Name, &t.State, &t.StorageDomain, &t.AuthVersion, &c.ID, &c.TenantID,
-		&c.Name, &c.Kind, &c.Version, &serving, &c.ReleaseVersion, &c.PackageType, &hold, &c.InfoVersion, &sc.ReservedVersion)
+		&c.Name, &c.Kind, &c.Version, &serving, &c.ReleaseVersion, &c.PackageType, &hold, &c.InfoVersion)
 	c.ServingKeyID, c.Hold = serving.String, time.Duration(hold)*time.Second
 	if err == nil && !pkgtype.Known(c.PackageType) {
 		err = sql.ErrNoRows // spec 0034: a channel of a type this binary does not know serves nothing
-	}
-	if err == nil {
-		// spec 0030: the process's view of the reserved names follows the server's list, so what is
-		// decided on this channel (shadows, pull-through) sees a name reserved since
-		err = reserved.Ensure(ctx, s, sc.ReservedVersion)
 	}
 	return sc, s.closedOr(ctx, tenant, notFound(err, "channel "+tenant+"/"+channel))
 }
@@ -1162,51 +1153,6 @@ JOIN builds b ON b.tenant_id = bl.tenant_id AND b.body_hash = bl.body_hash WHERE
 		return nil
 	})
 	return out, err
-}
-
-// ProvidedNames lists the names of a type a tenant's upstreams provide (spec 0009): an upstream's
-// names are of its home channel's type (spec 0034).
-func (s *Store) ProvidedNames(ctx context.Context, tenantID, packageType string) (map[string]bool, error) {
-	out := map[string]bool{}
-	err := s.InTx(ctx, "", func(tx *Tx) error {
-		names, err := tx.strings(ctx, `SELECT DISTINCT e.name FROM upstream_entries e JOIN upstreams u ON u.id = e.upstream_id
-JOIN channels c ON c.id = u.channel_id WHERE u.tenant_id = ? AND c.package_type = ?`, tenantID, packageType)
-		if err != nil {
-			return err
-		}
-		for _, n := range names {
-			if n != "*" { // "*" reserves no name
-				out[n] = true
-			}
-		}
-		// spec 0039: a name a "*" mirror discovered, once that upstream holds a release of it (as
-		// UpstreamProvides counts it)
-		rows, err := tx.query(ctx, `SELECT DISTINCT d.upstream_id, d.name, r.source FROM upstream_names d
-JOIN upstreams u ON u.id = d.upstream_id JOIN channels c ON c.id = u.channel_id
-JOIN releases r ON r.tenant_id = u.tenant_id AND r.name = d.name AND r.source LIKE ?
-WHERE u.tenant_id = ? AND c.package_type = ?`, SourceUpstreamPrefix+"%", tenantID, packageType)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id, n, src string
-			if err := rows.Scan(&id, &n, &src); err != nil {
-				return err
-			}
-			if src == UpstreamSource(id) {
-				out[n] = true
-			}
-		}
-		return rows.Err()
-	})
-	return out, err
-}
-
-// Replacement reports whether a release replaces an upstream's build (spec 0009): neither it nor
-// its Build came from an upstream.
-func (c Candidate) Replacement() bool {
-	return c.Origin != OriginUpstream && c.BuildOrigin != OriginUpstream
 }
 
 // BlockedHashes lists a tenant's banned body hashes (the index marks yanked rows with them).

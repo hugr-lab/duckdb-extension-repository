@@ -13,7 +13,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
 // clock moves the store's time by hand from now on.
@@ -335,7 +334,7 @@ func TestRetireLine(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		clk := en.clock()
 		must(t, func() error {
-			_, _, err := en.ten.AddVersion(ctx, admin, "v1.5.2", "release", []string{"v0.9.0", "v1.2.0"}, tenants.CoreExtensions{Names: []string{"json"}})
+			_, err := en.ten.AddVersion(ctx, admin, "v1.5.2", "release", []string{"v0.9.0", "v1.2.0"})
 			return err
 		})
 		must(t, func() error {
@@ -497,7 +496,7 @@ func TestRetentionPinsAndLease(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.clock()
 		must(t, func() error {
-			_, _, err := en.ten.AddVersion(ctx, admin, "v1.5.2", "release", []string{"v1.2.0"}, tenants.CoreExtensions{Names: []string{"json"}})
+			_, err := en.ten.AddVersion(ctx, admin, "v1.5.2", "release", []string{"v1.2.0"})
 			return err
 		})
 		must(t, func() error {

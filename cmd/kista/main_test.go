@@ -148,3 +148,14 @@ func TestMakeTmpdir(t *testing.T) {
 	}
 	makeTmpdir("")
 }
+
+// Spec 0052: kista duckdb is gone: an unknown command, the usage without it.
+func TestDuckDBCommandRemoved(t *testing.T) {
+	for _, args := range [][]string{{"duckdb"}, {"duckdb", "core-extensions", "v2.0.0"}, {"duckdb", "community-extensions"}} {
+		var out, errw bytes.Buffer
+		if code := run(args, &out, &errw); code != 2 || out.Len() != 0 || !strings.Contains(errw.String(), "usage: kista") ||
+			strings.Contains(errw.String(), "duckdb") {
+			t.Errorf("%v: exit %d\n%s%s", args, code, out.String(), errw.String())
+		}
+	}
+}

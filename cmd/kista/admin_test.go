@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -99,7 +98,6 @@ func withdrawable(t *testing.T, db, tenant, publisher, name, version string) {
 }
 
 func TestAdminCLI(t *testing.T) {
-	t.Cleanup(reserved.SetForTest(reserved.Seed(), 0)) // the process's view follows this test's store
 	dir := t.TempDir()
 	keys := filepath.Join(dir, "keys")
 	if err := os.Mkdir(keys, 0o700); err != nil {
@@ -144,24 +142,21 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "tenant", "list"); !strings.Contains(got, "acme") || !strings.Contains(got, "default") || strings.Contains(got, "acme-cn") {
 		t.Fatalf("tenant list: %q", got)
 	}
-	core := coreFile(t, "json", "parquet")
-	run(1, "version", "add", "eb0d9df48e", "-kind", "dev") // without its core extensions (spec 0030)
-	run(0, "version", "add", "eb0d9df48e", "-kind", "dev", "-core-extensions", core)
-	run(0, "version", "add", "v2.0.0", "-kind", "release", "-c-api", "v1.5.6", "-core-extensions", core)
-	run(0, "version", "core-extensions", "v2.0.0", "-core-extensions", coreFile(t, "json", "kista_test_core"))
-	run(1, "version", "core-extensions", "v9.9.9", "-core-extensions", core) // not registered
-	if got := run(0, "reserved", "list", "-name", "kista_test_core"); !strings.Contains(got, "kista_test_core") || !strings.Contains(got, "core") ||
-		!strings.Contains(got, "version:v2.0.0@d54cbbe0123456789abcdef0123456789abcdef") {
-		t.Fatalf("reserved list: %q", got)
+	// spec 0052: a version is registered with its kind and its C APIs; the commands and flags of
+	// reserved names, a version's core extensions and tenant shadows are unknown
+	run(0, "version", "add", "eb0d9df48e", "-kind", "dev")
+	run(0, "version", "add", "v2.0.0", "-kind", "release", "-c-api", "v1.5.6")
+	run(2, "version", "add", "v2.1.0", "-kind", "release", "-core-extensions", "-")
+	run(2, "version", "add", "v2.1.0", "-kind", "release", "-force")
+	run(2, "version", "core-extensions", "v2.0.0")
+	run(2, "reserved", "list")
+	run(2, "reserved", "add", "kista_cli_a", "-kind", "community")
+	run(2, "reserved", "remove", "kista_cli_a")
+	run(2, "shadow", "list", "acme")
+	run(2, "shadow", "remove", "acme", "httpfs")
+	if got := run(0, "version", "list"); strings.Contains(got, "v2.1.0") {
+		t.Fatalf("a refused version was registered: %q", got)
 	}
-	run(0, "reserved", "add", "kista_cli_a", "kista_cli_b", "-kind", "community")
-	run(1, "reserved", "add", "kista_cli_c", "-kind", "tenant")
-	if got := run(0, "reserved", "list"); !strings.Contains(got, "kista_cli_b") || !strings.Contains(got, "legacy_parser") {
-		t.Fatalf("reserved list: %q", got)
-	}
-	run(0, "reserved", "remove", "kista_cli_a")
-	run(1, "reserved", "remove", "kista_test_core") // a version's name stays
-	run(2, "reserved", "remove")
 	// spec 0037: tenant reservations are gone; the tenant's minimum hold for distributors' publishers
 	run(2, "tenant-reserved", "list", "acme")
 	if got := run(0, "tenant", "distributor-hold", "acme"); got != "24h0m0s\n" {
@@ -556,6 +551,7 @@ func TestAdminCLI(t *testing.T) {
 	run(1, "upstream", "hold", "acme", "core", "1h") // a lazy mirror takes none
 	run(1, "upstream", "fetch", "acme", "core", "sometimes")
 	run(0, "upstream", "extension", "add", "acme", "core", "json", "-eager")
+	run(2, "upstream", "extension", "add", "acme", "core", "icu", "-allow-reserved") // spec 0052: an unknown flag
 	if got := run(0, "upstream", "show", "acme", "core"); !strings.Contains(got, "fetch: lazy") || !strings.Contains(got, "extension: json  (eager)") {
 		t.Fatalf("a lazy upstream: %q", got)
 	}
@@ -567,7 +563,6 @@ func TestAdminCLI(t *testing.T) {
 	}
 	run(1, "upstream", "add", "acme", "lazypt", "-kind", "duckdb-community", "-channel", "staging", "-platforms", "linux_amd64",
 		"-extensions", "h3", "-mode", "pull-through", "-fetch", "lazy")
-	run(0, "shadow", "list", "acme")
 	// events (spec 0010)
 	if got := run(0, "events", "list", "acme", "-subject", "upstream:co"); !strings.Contains(got, "upstream.add") || strings.Contains(got, "block.add") {
 		t.Fatalf("events list: %q", got)
@@ -581,7 +576,6 @@ func TestAdminCLI(t *testing.T) {
 	run(0, "upstream", "add", "acme", "pull", "-kind", "duckdb-community", "-channel", "staging", "-platforms", "linux_amd64",
 		"-extensions", "*", "-mode", "pull-through")
 	run(1, "upstream", "sync", "acme", "pull")
-	run(1, "shadow", "remove", "acme", "httpfs")
 	run(0, "upstream", "remove", "acme", "core")
 	run(1, "upstream", "show", "acme", "core")
 	run(1, "block", "remove", "acme", f.Hash.String())

@@ -46,16 +46,8 @@ func (s *Service) Promote(ctx context.Context, a authz.Actor, tenant, channel, n
 }
 
 func (s *Service) promote(ctx context.Context, a authz.Actor, tenant, channel, name string, o PromoteOptions) ([]store.Release, bool, error) {
-	typ, err := s.channelType(ctx, tenant, channel)
-	if err != nil {
-		return nil, false, err
-	}
-	kind, err := s.Store.ReservedFor(ctx, tenant, typ, name) // spec 0030: DuckDB's, its upstreams'
-	if err != nil {
-		return nil, false, err
-	}
 	res := func(ch string) authz.Resource {
-		return authz.Resource{Tenant: tenant, Channel: ch, Package: name, Reserved: kind != ""}
+		return authz.Resource{Tenant: tenant, Channel: ch, Package: name}
 	}
 	if err := s.Authz.Allow(ctx, a, authz.VerbPromote, res(channel)); err != nil {
 		return nil, false, err
@@ -162,9 +154,6 @@ func (s *Service) promote(ctx context.Context, a authz.Actor, tenant, channel, n
 		// spec 0031: a promotion keeps the source of the release it promotes
 		it := item{b: b, visibility: vis, notCurrent: o.NotCurrent, origin: store.OriginPromotion, provenance: string(prov),
 			statement: o.Statement, signature: o.Signature, source: r.Source}
-		if t := res(channel); !t.Reserved {
-			it.recheck = s.reservedCheck(a, authz.VerbPromote, t)
-		}
 		items = append(items, it)
 	}
 	if len(items) == 0 {
@@ -175,14 +164,7 @@ func (s *Service) promote(ctx context.Context, a authz.Actor, tenant, channel, n
 		for i, r := range made {
 			ids[i] = r.ID
 		}
-		origin := ""
-		for _, it := range items {
-			if it.b.ID == made[0].BuildID {
-				origin = it.b.Origin
-			}
-		}
-		f := map[string]any{"releases": ids, "name": name, "from_channel": o.From, "version": made[0].PackageVersion,
-			"shadows": Shadows(c.PackageType, store.Candidate{Release: made[0], BuildOrigin: origin}, nil)}
+		f := map[string]any{"releases": ids, "name": name, "from_channel": o.From, "version": made[0].PackageVersion}
 		if o.Provenance != "" {
 			f["provenance"] = o.Provenance
 		}

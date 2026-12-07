@@ -51,32 +51,27 @@ type BootstrapUpstream struct {
 	Credential string                   `yaml:"credential" json:"credential,omitempty"`
 }
 
-// BootstrapUpstreamEntry is an allowlist entry: a name, the versions taken (none: any), and whether
-// a reserved name comes from a repository that is not its own.
+// BootstrapUpstreamEntry is an allowlist entry: a name and the versions taken (none: any).
 type BootstrapUpstreamEntry struct {
-	Name          string   `yaml:"name" json:"name,omitempty"`
-	Versions      []string `yaml:"versions" json:"versions,omitempty"`
-	AllowReserved bool     `yaml:"allow_reserved" json:"allow_reserved,omitempty"`
-	Eager         bool     `yaml:"eager" json:"eager,omitempty"` // a lazy mirror fetches it unasked (spec 0032)
+	Name     string   `yaml:"name" json:"name,omitempty"`
+	Versions []string `yaml:"versions" json:"versions,omitempty"`
+	Eager    bool     `yaml:"eager" json:"eager,omitempty"` // a lazy mirror fetches it unasked (spec 0032)
 }
 
 // StoreEntries are the allowlist as the store holds it.
 func (u BootstrapUpstream) StoreEntries() []store.UpstreamEntry {
 	out := make([]store.UpstreamEntry, len(u.Extensions))
 	for i, e := range u.Extensions {
-		out[i] = store.UpstreamEntry{Name: e.Name, Versions: e.Versions, AllowReserved: e.AllowReserved, Eager: e.Eager}
+		out[i] = store.UpstreamEntry{Name: e.Name, Versions: e.Versions, Eager: e.Eager}
 	}
 	return out
 }
 
-// BootstrapVersion is a server-wide DuckDB version (version add) with its core extensions (spec
-// 0030; kista duckdb core-extensions), required for a version the server does not have.
+// BootstrapVersion is a server-wide DuckDB version (version add).
 type BootstrapVersion struct {
-	Version              string   `yaml:"version" json:"version,omitempty"`
-	Kind                 string   `yaml:"kind" json:"kind,omitempty"`
-	CAPIs                []string `yaml:"c_apis" json:"c_apis,omitempty"`
-	CoreExtensions       []string `yaml:"core_extensions" json:"core_extensions,omitempty"`
-	CoreExtensionsCommit string   `yaml:"core_extensions_commit" json:"core_extensions_commit,omitempty"`
+	Version string   `yaml:"version" json:"version,omitempty"`
+	Kind    string   `yaml:"kind" json:"kind,omitempty"`
+	CAPIs   []string `yaml:"c_apis" json:"c_apis,omitempty"`
 }
 
 // BootstrapTenant is the tenant (tenant create) and its audiences (tenant audience add).
@@ -241,10 +236,8 @@ func (b BootstrapIssuer) IssuerRecord() (store.Issuer, error) {
 }
 
 var (
-	signerRef   = regexp.MustCompile(`^[a-z][a-z0-9-]*:\S+$`)
-	capiRule    = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
-	coreExtRule = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
-	commitRule  = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+	signerRef = regexp.MustCompile(`^[a-z][a-z0-9-]*:\S+$`)
+	capiRule  = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 )
 
 func validateBootstrap(bad func(string, ...any), c Config) {
@@ -267,14 +260,6 @@ func validateBootstrap(bad func(string, ...any), c Config) {
 			if !capiRule.MatchString(ca) {
 				bad("%s.c_apis: %q is not a version", where, ca)
 			}
-		}
-		for _, n := range v.CoreExtensions {
-			if !coreExtRule.MatchString(n) {
-				bad("%s.core_extensions: %q is not an extension name", where, n)
-			}
-		}
-		if c := v.CoreExtensionsCommit; c != "" && !commitRule.MatchString(c) {
-			bad("%s.core_extensions_commit: %q is not a commit", where, c)
 		}
 	}
 	t := b.Tenant

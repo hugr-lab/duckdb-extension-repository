@@ -16,10 +16,9 @@ import (
 // Spec 0009: upstreams (tenant administrators).
 
 type entryJSON struct {
-	Name          string   `json:"name"`
-	Versions      []string `json:"versions"`
-	AllowReserved bool     `json:"allow_reserved,omitempty"`
-	Eager         bool     `json:"eager,omitempty"` // a lazy upstream's runs fetch it unasked (spec 0032)
+	Name     string   `json:"name"`
+	Versions []string `json:"versions"`
+	Eager    bool     `json:"eager,omitempty"` // a lazy upstream's runs fetch it unasked (spec 0032)
 }
 
 type upstreamJSON struct {
@@ -94,7 +93,7 @@ func (h *Handler) upstreamOf(u store.Upstream, channels map[string]string, c cal
 		o.LastRun = json.RawMessage(u.LastRun)
 	}
 	for _, e := range u.Entries {
-		o.Extensions = append(o.Extensions, entryJSON{Name: e.Name, Versions: nonNil(e.Versions), AllowReserved: e.AllowReserved, Eager: e.Eager})
+		o.Extensions = append(o.Extensions, entryJSON{Name: e.Name, Versions: nonNil(e.Versions), Eager: e.Eager})
 	}
 	return o
 }
@@ -197,7 +196,7 @@ func (h *Handler) addUpstream(w http.ResponseWriter, r *http.Request, c caller, 
 		Visibility: in.Visibility, Keys: in.Keys, Platforms: in.Platforms, Credential: in.Credential, FetchMode: in.Fetch,
 		Revocations: in.Revocations}
 	for _, e := range in.Extensions {
-		sp.Entries = append(sp.Entries, store.UpstreamEntry{Name: e.Name, Versions: e.Versions, AllowReserved: e.AllowReserved, Eager: e.Eager})
+		sp.Entries = append(sp.Entries, store.UpstreamEntry{Name: e.Name, Versions: e.Versions, Eager: e.Eager})
 	}
 	a, _ := c.actor()
 	u, err := h.o.Upstreams.Add(r.Context(), a, p["t"], sp)
@@ -314,7 +313,7 @@ func (h *Handler) upstreamNames(w http.ResponseWriter, r *http.Request, c caller
 	reply(w, r, http.StatusOK, list("names", nonNil(ns), next), "", noStore)
 }
 
-// putEntry adds an allowlist entry (201), or replaces an existing one's versions and allow_reserved
+// putEntry adds an allowlist entry (201), or replaces an existing one's versions and eager
 // (200).
 func (h *Handler) putEntry(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	var in entryJSON
@@ -323,7 +322,7 @@ func (h *Handler) putEntry(w http.ResponseWriter, r *http.Request, c caller, p p
 	}
 	a, _ := c.actor()
 	isNew, err := h.o.Upstreams.PutEntry(r.Context(), a, p["t"], p["name"],
-		store.UpstreamEntry{Name: in.Name, Versions: in.Versions, AllowReserved: in.AllowReserved, Eager: in.Eager})
+		store.UpstreamEntry{Name: in.Name, Versions: in.Versions, Eager: in.Eager})
 	if err != nil {
 		h.upstreamErr(w, err)
 		return
@@ -334,7 +333,7 @@ func (h *Handler) putEntry(w http.ResponseWriter, r *http.Request, c caller, p p
 	}
 	vs := slices.Clone(in.Versions)
 	slices.Sort(vs)
-	reply(w, r, status, entryJSON{Name: in.Name, Versions: nonNil(slices.Compact(vs)), AllowReserved: in.AllowReserved, Eager: in.Eager}, "", noStore)
+	reply(w, r, status, entryJSON{Name: in.Name, Versions: nonNil(slices.Compact(vs)), Eager: in.Eager}, "", noStore)
 }
 
 func (h *Handler) removeEntry(w http.ResponseWriter, r *http.Request, c caller, p params) {
@@ -456,42 +455,6 @@ func (h *Handler) listCells(w http.ResponseWriter, r *http.Request, c caller, p 
 			Detail: x.Detail, BodyHash: x.BodyHash, FetchedAt: timeOf(x.FetchedAt)})
 	}
 	reply(w, r, http.StatusOK, list("cells", out, next), "", noStore)
-}
-
-type shadowJSON struct {
-	Name      string `json:"name"`
-	CreatedAt string `json:"created_at"`
-	CreatedBy string `json:"created_by"`
-}
-
-// listShadows lists the core names the tenant replaced: its passthrough channels do not serve them.
-func (h *Handler) listShadows(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	limit, after, ok := page(w, r)
-	if !ok {
-		return
-	}
-	a, _ := c.actor()
-	xs, err := h.o.Upstreams.Shadows(r.Context(), a, p["t"])
-	if err != nil {
-		h.upstreamErr(w, err)
-		return
-	}
-	xs, next := paged(xs, func(x store.Shadow) string { return x.Name }, limit, after)
-	out := []shadowJSON{}
-	for _, x := range xs {
-		out = append(out, shadowJSON{Name: x.Name, CreatedAt: timeOf(x.CreatedAt), CreatedBy: createdBy(x.CreatedBy, c)})
-	}
-	reply(w, r, http.StatusOK, list("shadows", out, next), "", noStore)
-}
-
-// removeShadow lifts a shadow: passthrough channels serve DuckDB's build again.
-func (h *Handler) removeShadow(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	a, _ := c.actor()
-	if err := h.o.Upstreams.RemoveShadow(r.Context(), a, p["t"], p["name"]); err != nil {
-		h.upstreamErr(w, err)
-		return
-	}
-	noContent(w)
 }
 
 // setCredential answers POST …/upstreams/{name}/credential {"credential": name or ""} (If-Match).

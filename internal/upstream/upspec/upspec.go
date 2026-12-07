@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/aliases"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -83,36 +83,31 @@ func Fingerprint(fp string) error {
 	return nil
 }
 
-// Entry validates an allowlist entry for an upstream of kind (spec 0009): a canonical name,
-// reserved names only from their own repository unless allow_reserved, valid versions.
+// Entry validates an allowlist entry for an upstream of kind (spec 0009): a canonical name, valid
+// versions.
 func Entry(kind, mode string, e *store.UpstreamEntry) error {
 	if e.Eager && mode != store.ModeMirror { // spec 0032: fetched at every run unasked
 		return fmt.Errorf("%w: only a mirror's entry is eager", store.ErrInvalid)
 	}
-	if e.Name == "*" { // any name: never a reserved name, no versions
+	if e.Name == "*" { // any name, no versions
 		// a pull-through upstream's, or a mirror's of a kista channel, which takes the names the
 		// remote lists (spec 0039: the caller checks the remote is a kista)
 		takes := mode == store.ModePullThrough || mode == store.ModeMirror && kind == store.UpstreamRepo
-		if !takes || len(e.Versions) > 0 || e.AllowReserved {
-			return fmt.Errorf("%w: \"*\" is a pull-through upstream's entry, or a repository mirror's of a kista channel, without versions or allow_reserved",
+		if !takes || len(e.Versions) > 0 {
+			return fmt.Errorf("%w: \"*\" is a pull-through upstream's entry, or a repository mirror's of a kista channel, without versions",
 				store.ErrInvalid)
 		}
-		if kind == store.UpstreamCore { // every core name is reserved: "*" would take none
+		if kind == store.UpstreamCore { // DuckDB's core names are listed
 			return fmt.Errorf("%w: \"*\" takes no core name; list them", store.ErrInvalid)
 		}
 		return nil
 	}
 	// an upstream's names are of its home channel's type, a DuckDB extension's (spec 0034: every upstream is one's)
-	if c := reserved.Canonical(pkgtype.DuckDBExtension, e.Name); c != "" {
+	if c := aliases.Canonical(pkgtype.DuckDBExtension, e.Name); c != "" {
 		return fmt.Errorf("%w: %q is an alias; DuckDB installs it as %q", store.ErrInvalid, e.Name, c)
 	}
 	if err := release.ValidName(e.Name); err != nil {
 		return err
-	}
-	switch k := reserved.Kind(pkgtype.DuckDBExtension, e.Name); {
-	case k == reserved.Core && kind != store.UpstreamCore && !e.AllowReserved,
-		k == reserved.Community && kind != store.UpstreamCommunity && !e.AllowReserved:
-		return fmt.Errorf("%w: %q is a DuckDB %s name; a %s upstream provides it only with allow_reserved", store.ErrInvalid, e.Name, k, kind)
 	}
 	for _, v := range e.Versions {
 		if err := release.ValidExtVersion(v); err != nil {

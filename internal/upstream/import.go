@@ -753,8 +753,6 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 	if u.Kind == store.UpstreamRepo {
 		in.KeySource = u.ID // spec 0021: a repository upstream is a trusted source of licence keys
 	}
-	in.ReserveKind = reserveKind(u.Kind) // spec 0030: a bundle's builds from DuckDB's repositories bring their names
-	in.ReserveSource = "bundle:" + tg.res.Bundle
 	// spec 0038: a bundle import (a server administrator's, for an air-gapped site) is counted, but
 	// never refused by the tenant's limits
 	got, err := s.Releases.Ingest(store.WithoutLimits(ctx), a, tg.sc, sp, in)

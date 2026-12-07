@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
@@ -24,19 +23,10 @@ func (en *env) discovered(t *testing.T) []string {
 	return u.Discovered
 }
 
-func (en *env) provides(t *testing.T, name string) bool {
-	t.Helper()
-	ok, err := en.st.UpstreamProvides(ctx, en.tenantID(t), pkgtype.DuckDBExtension, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ok
-}
-
 // Spec 0039 PR 2: "*" on a mirror of a kista channel takes the names the remote's -/names lists,
-// except what a pull-through "*" never takes (a reserved name, a bad name), names another upstream
-// of the channel lists, and names a source of the tenant other than an upstream holds; they join
-// the matrix as listed names and are fetched. A name reserves the tenant's name only once fetched.
+// DuckDB's among them (spec 0052), except what a pull-through "*" never takes (an alias, a bad
+// name), names another upstream of the channel lists, and names a source of the tenant other than
+// an upstream holds; they join the matrix as listed names and are fetched.
 // A failed or cut listing deletes nothing; a complete one removes a name that left, its releases
 // kept. "*" is refused on a mirror whose remote is not a kista, and its removal forgets the names.
 func TestDiscovery(t *testing.T) {
@@ -47,7 +37,7 @@ func TestDiscovery(t *testing.T) {
 			t.Fatalf("a mirror of no kista with *: %v", err)
 		}
 		en.kista()
-		for _, n := range []string{"tresor", "geo"} {
+		for _, n := range []string{"tresor", "geo", "httpfs"} {
 			en.repo.put("v2.0.0", "linux_amd64", n, signed(t, en.key, cpp("1.0", "v2.0.0"), len(n), n+"_duckdb_cpp_init"))
 		}
 		// the tenant's own build of "own"; another upstream of the channel lists "other"
@@ -61,29 +51,21 @@ func TestDiscovery(t *testing.T) {
 			t.Fatal(err)
 		}
 		en.repo.mu.Lock()
-		en.repo.names, en.repo.namesPage = []string{"tresor", "geo", "zzz", "json", "own", "other", "Bad"}, 2
+		en.repo.names, en.repo.namesPage = []string{"tresor", "geo", "zzz", "http", "httpfs", "own", "other", "Bad"}, 2
 		en.repo.mu.Unlock()
 		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "*"}))
 		if err != nil || !u.RemoteKista || !u.AnyMirror() {
 			t.Fatalf("add: %+v %v", u, err)
 		}
 		r := en.sync(t, false)
-		if r.Counts["discovered"] != 3 || r.Counts[store.CellReleased] != 2 || r.Counts[store.CellMissing] != 1 {
+		if r.Counts["discovered"] != 4 || r.Counts[store.CellReleased] != 3 || r.Counts[store.CellMissing] != 1 {
 			t.Fatalf("run: %+v", r)
 		}
-		if got := en.discovered(t); !slices.Equal(got, []string{"geo", "tresor", "zzz"}) {
+		if got := en.discovered(t); !slices.Equal(got, []string{"geo", "httpfs", "tresor", "zzz"}) {
 			t.Fatalf("discovered: %v", got)
 		}
-		if len(en.releases(t, "geo")) != 1 || len(en.releases(t, "tresor")) != 1 {
-			t.Fatalf("releases: %v %v", en.releases(t, "geo"), en.releases(t, "tresor"))
-		}
-		// a name reserves the tenant's only once fetched
-		if !en.provides(t, "geo") || en.provides(t, "zzz") {
-			t.Fatalf("provides: geo %v zzz %v", en.provides(t, "geo"), en.provides(t, "zzz"))
-		}
-		// the snapshot's set counts it alike: a pull-through "*" of the tenant takes no geo
-		if ps, err := en.st.ProvidedNames(ctx, en.tenantID(t), pkgtype.DuckDBExtension); err != nil || !ps["geo"] || ps["zzz"] {
-			t.Fatalf("provided names: %v %v", ps, err)
+		if len(en.releases(t, "geo")) != 1 || len(en.releases(t, "tresor")) != 1 || len(en.releases(t, "httpfs")) != 1 {
+			t.Fatalf("releases: %v %v %v", en.releases(t, "geo"), en.releases(t, "tresor"), en.releases(t, "httpfs"))
 		}
 		// the matrix's cells count the discovered names
 		var cells int
@@ -91,7 +73,7 @@ func TestDiscovery(t *testing.T) {
 			var err error
 			cells, err = tx.TenantCells(ctx, en.tenantID(t), "")
 			return err
-		}); err != nil || cells != 3+1 {
+		}); err != nil || cells != 4+1 {
 			t.Fatalf("tenant cells: %d %v", cells, err)
 		}
 		// another upstream of the channel listing a discovered name is a collision
@@ -103,18 +85,18 @@ func TestDiscovery(t *testing.T) {
 		en.repo.mu.Lock()
 		en.repo.namesStatus = http.StatusBadGateway
 		en.repo.mu.Unlock()
-		if r := en.sync(t, false); !hasProblem(r, "names") || !slices.Equal(en.discovered(t), []string{"geo", "tresor", "zzz"}) {
+		if r := en.sync(t, false); !hasProblem(r, "names") || !slices.Equal(en.discovered(t), []string{"geo", "httpfs", "tresor", "zzz"}) {
 			t.Fatalf("a failed listing: %+v %v", r, en.discovered(t))
 		}
 		// a complete listing without geo removes it; its release stays
 		en.repo.mu.Lock()
-		en.repo.namesStatus, en.repo.names = 0, []string{"tresor", "zzz"}
+		en.repo.namesStatus, en.repo.names = 0, []string{"tresor", "zzz", "httpfs"}
 		en.repo.mu.Unlock()
-		if r := en.sync(t, false); r.Counts["discovered"] != 2 || !slices.Equal(en.discovered(t), []string{"tresor", "zzz"}) {
+		if r := en.sync(t, false); r.Counts["discovered"] != 3 || !slices.Equal(en.discovered(t), []string{"httpfs", "tresor", "zzz"}) {
 			t.Fatalf("geo left: %+v %v", r, en.discovered(t))
 		}
-		if len(en.releases(t, "geo")) != 1 || en.provides(t, "geo") {
-			t.Fatalf("geo's release kept, not provided: %v %v", en.releases(t, "geo"), en.provides(t, "geo"))
+		if len(en.releases(t, "geo")) != 1 {
+			t.Fatalf("geo's release kept: %v", en.releases(t, "geo"))
 		}
 		// the API names them; "*" removed forgets them
 		if _, err := en.up.Get(ctx, admin, "acme", "acme-repo"); err != nil {
@@ -129,13 +111,13 @@ func TestDiscovery(t *testing.T) {
 	})
 }
 
-// Spec 0039 PR 2: "*" keeps at most 1,000 names, counted after the checks: a reserved name past the
+// Spec 0039 PR 2: "*" keeps at most 1,000 names, counted after the checks: an alias past the
 // thousandth costs nothing. A complete listing over the cap keeps the names kept, removes those that
 // left and fills the room by name; a cut one adds within the room and removes nothing.
 func TestDiscoveryCap(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.kista()
-		names := []string{"json"} // reserved: skipped before the count
+		names := []string{"http"} // an alias: skipped before the count
 		for i := range store.MaxDiscoveredNames {
 			names = append(names, fmt.Sprintf("x%04d", i))
 		}

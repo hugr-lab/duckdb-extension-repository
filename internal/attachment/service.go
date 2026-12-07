@@ -107,11 +107,7 @@ func (s *Service) Attach(ctx context.Context, a authz.Actor, tenant string, pkg 
 		return store.Attachment{}, err
 	}
 	if !admin {
-		kind, err := s.Store.ReservedFor(ctx, tenant, pkg.Type, pkg.Name) // spec 0030: DuckDB's, its upstreams'
-		if err != nil {
-			return store.Attachment{}, err
-		}
-		ok, err := s.allowed(ctx, a, authz.VerbPublish, authz.Resource{Tenant: tenant, Package: pkg.Name, PackageType: pkg.Type, Reserved: kind != ""})
+		ok, err := s.allowed(ctx, a, authz.VerbPublish, authz.Resource{Tenant: tenant, Package: pkg.Name, PackageType: pkg.Type})
 		if err != nil {
 			return store.Attachment{}, err
 		}

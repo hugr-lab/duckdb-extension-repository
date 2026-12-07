@@ -73,7 +73,7 @@ func newEnv(t *testing.T, e storetest.Engine) *env {
 		ten: &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, HasDomain: func(d string) bool { return d == "default" }}}
 	must(t, func() error { _, err := en.ten.CreateTenant(ctx, admin, "acme", "", "", ""); return err })
 	must(t, func() error {
-		_, _, err := en.ten.AddVersion(ctx, admin, "v2.0.0", "release", []string{"v1.5.6", "v2.0.0"}, tenants.CoreExtensions{Names: []string{"json"}})
+		_, err := en.ten.AddVersion(ctx, admin, "v2.0.0", "release", []string{"v1.5.6", "v2.0.0"})
 		return err
 	})
 	for name, kind := range map[string]string{"prod": store.ChannelSigned, "mirror": store.ChannelPassthrough, "empty": store.ChannelSigned} {
@@ -92,27 +92,6 @@ func must(t *testing.T, f func() error) {
 	if err := f(); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// reserveServerWide reserves a DuckDB extension name server-wide (community, an administrator's)
-// until the test ends: the server's list outlives a test on a shared database (storetest.Reset
-// keeps it).
-func reserveServerWide(t *testing.T, st *store.Store, name string) {
-	t.Helper()
-	must(t, func() error {
-		return st.InTx(ctx, "", func(tx *store.Tx) error {
-			if _, err := tx.ReserveName(ctx, "duckdb_extension", name, store.ReservedCommunity, "admin:os:1:t"); err != nil {
-				return err
-			}
-			return tx.BumpReservedVersion(ctx)
-		})
-	})
-	t.Cleanup(func() {
-		_ = st.InTx(ctx, "", func(tx *store.Tx) error {
-			_, err := tx.RemoveReservedName(ctx, "duckdb_extension", name) // gone already: nothing to do
-			return err
-		})
-	})
 }
 
 func (en *env) addKey(t *testing.T, channel, file string, active bool) store.Key {

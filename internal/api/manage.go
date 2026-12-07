@@ -281,13 +281,6 @@ type versionOut struct {
 	CAPIs []string `json:"c_api_maxima"`
 }
 
-// versionAdded is a registration's answer: the version, and the core extensions it reserved that
-// were not reserved before (spec 0030).
-type versionAdded struct {
-	versionOut
-	CoreAdded []string `json:"core_extensions_added"`
-}
-
 func versionOf(v store.DuckDBVersion) versionOut {
 	o := versionOut{Name: v.Name, Kind: v.Kind, CAPIs: []string{}}
 	for _, c := range v.CAPIs {
@@ -326,49 +319,20 @@ func (h *Handler) duckdbVersion(w http.ResponseWriter, r *http.Request, c caller
 
 func (h *Handler) addDuckDBVersion(w http.ResponseWriter, r *http.Request, c caller, _ params) {
 	var in struct {
-		Name       string   `json:"name"`
-		Kind       string   `json:"kind"`
-		CAPIs      []string `json:"c_api_maxima"`
-		Core       []string `json:"core_extensions"`
-		CoreCommit string   `json:"core_extensions_commit"`
-		Force      bool     `json:"force"`
+		Name  string   `json:"name"`
+		Kind  string   `json:"kind"`
+		CAPIs []string `json:"c_api_maxima"`
 	}
 	if !body(w, r, &in, maxBody) {
 		return
 	}
 	a, _ := c.actor()
-	v, added, err := h.o.Tenants.AddVersion(r.Context(), a, in.Name, in.Kind, in.CAPIs,
-		tenants.CoreExtensions{Names: in.Core, Commit: in.CoreCommit, Force: in.Force})
+	v, err := h.o.Tenants.AddVersion(r.Context(), a, in.Name, in.Kind, in.CAPIs)
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
 	}
-	if added == nil {
-		added = []string{}
-	}
-	created(w, r, "/api/v1/duckdb-versions/"+esc(v.Name), versionAdded{versionOf(v), added}, "-")
-}
-
-// addCoreExtensions reserves more core extensions of a registered version (spec 0030).
-func (h *Handler) addCoreExtensions(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	var in struct {
-		Core       []string `json:"core_extensions"`
-		CoreCommit string   `json:"core_extensions_commit"`
-		Force      bool     `json:"force"`
-	}
-	if !body(w, r, &in, maxBody) {
-		return
-	}
-	a, _ := c.actor()
-	added, err := h.o.Tenants.AddVersionCore(r.Context(), a, p["v"], tenants.CoreExtensions{Names: in.Core, Commit: in.CoreCommit, Force: in.Force})
-	if err != nil {
-		h.serviceErr(w, err, false)
-		return
-	}
-	if added == nil {
-		added = []string{}
-	}
-	reply(w, r, http.StatusOK, map[string]any{"name": p["v"], "core_extensions_added": added}, "", noStore)
+	created(w, r, "/api/v1/duckdb-versions/"+esc(v.Name), versionOf(v), "-")
 }
 
 func (h *Handler) addCAPI(w http.ResponseWriter, r *http.Request, c caller, p params) {
@@ -876,8 +840,8 @@ func grantOf(g store.Grant, c caller) grantJSON {
 }
 
 // reaching is how a grant reaches a package (type, name) and the verbs it gives there (spec 0017).
-func reaching(g store.Grant, tenant, packageType, ext string, isReserved bool) (string, []string) {
-	return authz.Reaching(g, tenant, packageType, ext, isReserved)
+func reaching(g store.Grant, tenant, packageType, ext string) (string, []string) {
+	return authz.Reaching(g, tenant, packageType, ext)
 }
 
 // grantKey orders grants as the store lists them: (created_at, id).
@@ -917,22 +881,14 @@ func (h *Handler) listGrants(w http.ResponseWriter, r *http.Request, c caller, p
 		problem(w, http.StatusBadRequest, typeInvalid, "extension_group or extension is not a valid name")
 		return
 	}
-	isReserved, typ := false, reqType(r)
-	if ext != "" {
-		kind, err := h.o.Store.ReservedFor(r.Context(), c.tenant.Name, typ, ext) // spec 0030: DuckDB's, its upstreams'
-		if err != nil {
-			h.fail(w, err)
-			return
-		}
-		isReserved = kind != ""
-	}
+	typ := reqType(r)
 	var kept []store.Grant
 	for _, g := range gs {
 		if pr != "" && g.Principal() != pr || group != "" && g.PackageGroupName != group {
 			continue
 		}
 		if ext != "" {
-			if _, verbs := reaching(g, c.tenant.Name, typ, ext, isReserved); len(verbs) == 0 {
+			if _, verbs := reaching(g, c.tenant.Name, typ, ext); len(verbs) == 0 {
 				continue
 			}
 		}
@@ -943,7 +899,7 @@ func (h *Handler) listGrants(w http.ResponseWriter, r *http.Request, c caller, p
 	for _, g := range kept {
 		o := grantOf(g, c)
 		if ext != "" {
-			o.Via, o.VerbsOnExtension = reaching(g, c.tenant.Name, typ, ext, isReserved)
+			o.Via, o.VerbsOnExtension = reaching(g, c.tenant.Name, typ, ext)
 		}
 		out = append(out, o)
 	}
@@ -1025,66 +981,6 @@ func (h *Handler) getGrant(w http.ResponseWriter, r *http.Request, c caller, p p
 func (h *Handler) removeGrant(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
 	if err := h.o.Auth.RemoveGrant(r.Context(), a, p["t"], p["id"]); err != nil {
-		h.serviceErr(w, err, false)
-		return
-	}
-	noContent(w)
-}
-
-// --- reserved names (spec 0030) ---
-
-type reservedOut struct {
-	PackageType string `json:"package_type,omitempty"` // spec 0034: omitted when it is the default
-	Name        string `json:"name"`
-	Kind        string `json:"kind"`
-	AddedAt     string `json:"added_at,omitempty"`
-	// Sources are left out for a distribution admin (spec 0037): they name other tenants' upstreams
-	// and administrators; so is AddedAt, which says nothing it needs
-	Sources *[]string `json:"sources,omitempty"`
-}
-
-func (h *Handler) listReserved(w http.ResponseWriter, r *http.Request, c caller, _ params) {
-	a, _ := c.actor()
-	ns, err := h.o.Tenants.ListReserved(r.Context(), a, reqType(r), r.URL.Query().Get("name"))
-	if err != nil {
-		h.serviceErr(w, err, false)
-		return
-	}
-	out := []reservedOut{}
-	for _, n := range ns {
-		o := reservedOut{PackageType: shownType(n.PackageType), Name: n.Name, Kind: n.Kind}
-		if !c.distribution || c.admin {
-			o.AddedAt, o.Sources = n.AddedAt.UTC().Format(time.RFC3339), &n.Sources
-		}
-		out = append(out, o)
-	}
-	reply(w, r, http.StatusOK, map[string]any{"names": out}, "", noStore)
-}
-
-func (h *Handler) addReserved(w http.ResponseWriter, r *http.Request, c caller, _ params) {
-	var in struct {
-		Names []string `json:"names"`
-		Kind  string   `json:"kind"`
-		Force bool     `json:"force"`
-	}
-	if !body(w, r, &in, maxBody) {
-		return
-	}
-	a, _ := c.actor()
-	res, err := h.o.Tenants.Reserve(r.Context(), a, reqType(r), in.Names, in.Kind, in.Force)
-	if err != nil {
-		h.serviceErr(w, err, false)
-		return
-	}
-	if res.Added == nil {
-		res.Added = []string{}
-	}
-	reply(w, r, http.StatusOK, map[string]any{"added": res.Added, "tenants": res.Tenants}, "", noStore)
-}
-
-func (h *Handler) removeReserved(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	a, _ := c.actor()
-	if err := h.o.Tenants.Unreserve(r.Context(), a, reqType(r), p["name"]); err != nil {
 		h.serviceErr(w, err, false)
 		return
 	}

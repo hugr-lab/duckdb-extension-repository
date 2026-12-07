@@ -18,7 +18,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/infoindex"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -303,7 +302,6 @@ type releaseOut struct {
 	WouldServe     []string    `json:"would_serve,omitempty"` // yanked rows: the DuckDB versions it would serve
 	Origin         string      `json:"origin"`
 	Upstream       string      `json:"upstream,omitempty"` // an upstream release's upstream (spec 0009)
-	Shadows        string      `json:"shadows,omitempty"`  // a reserved name's owner (spec 0008)
 	Blocked        bool        `json:"blocked,omitempty"`  // a yanked row whose body is blocked
 	// spec 0039: a release of a withdrawn build (spec 0033 phase B), served nowhere, with the
 	// distributor's reason; its state kept, would_serve as a yanked row has it
@@ -336,9 +334,7 @@ type resolver struct {
 func (h *Handler) indexResolver(w http.ResponseWriter, r *http.Request, c caller, snap *release.Snapshot, name string) (*resolver, bool) {
 	rs := newResolver(snap, c.view(snap.Channel.ID, snap.Channel.PackageType))
 	rs.blocked = snap.Blocked
-	// spec 0030: DuckDB's names, the tenant's upstreams' (the snapshot holds the last)
-	res := authz.Resource{Tenant: c.tenant.Name, Channel: snap.Channel.Name, Package: name, PackageType: snap.Channel.PackageType,
-		Reserved: reserved.Kind(snap.Channel.PackageType, name) != "" || snap.Provided[name]}
+	res := authz.Resource{Tenant: c.tenant.Name, Channel: snap.Channel.Name, Package: name, PackageType: snap.Channel.PackageType}
 	held := c.held()
 	rs.c, rs.admin = c, c.admin || c.principals != nil && authz.Covers(held, store.VerbAdmin, res)
 	rs.provenance = rs.admin
@@ -389,7 +385,7 @@ func (rs *resolver) row(rel *store.Candidate) releaseOut {
 		ABI: rel.ABI, DuckDBVersion: rel.DuckDBVersion, State: rel.State, Visibility: rel.Visibility, BodyHash: rel.BodyHash,
 		ServingKey: rs.snap.ServingKey, CreatedAt: rel.CreatedAt.UTC().Format(time.RFC3339),
 		Serves: []servesOut{}, CurrentFor: []string{}}
-	o.Origin, o.Shadows = rel.Origin, release.Shadows(rs.snap.Channel.PackageType, *rel, rs.snap.Provided)
+	o.Origin = rel.Origin
 	if rel.Origin == store.OriginUpstream {
 		var p struct {
 			Upstream string `json:"upstream"`

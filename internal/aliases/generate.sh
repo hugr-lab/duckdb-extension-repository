@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Regenerates DuckDB's extension aliases and signing keys (spec 0009) from DuckDB at e2e/DUCKDB_PIN.
 # With a DuckDB checkout given as $1 (at the pin) it is used; otherwise the needed paths are fetched.
-# The reserved names are the server's data (spec 0030): kista duckdb core-extensions.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
@@ -28,4 +27,4 @@ if [[ "$(git -C "$duckdb" rev-parse HEAD 2>/dev/null || true)" != "$duckdb_commi
 	echo "generate.sh: $duckdb is not at $duckdb_commit" >&2
 	exit 1
 fi
-GOWORK=off go run ./internal/reserved/gen -duckdb "$duckdb"
+GOWORK=off go run ./internal/aliases/gen -duckdb "$duckdb"

@@ -116,18 +116,9 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   extension-group remove <tenant> <group>        refused while a grant names it
   extension-group members <tenant> <group> [-add a,b,…] [-remove c,…] [-type t]   lists them without -add/-remove;
                                                   members are (type, name): -type names the names' type
-  version add <name> -kind release|dev [-c-api v1.5.6]... -core-extensions <file|-> [-force]
-                                                           one maximum C API per major; the version's
-                                                           core extensions (kista duckdb core-extensions);
-                                                           -force when tenants have releases under them
+  version add <name> -kind release|dev [-c-api v1.5.6]...  one maximum C API per major
   version c-api <name> -c-api v2.0.0                       add a major's maximum C API
-  version core-extensions <name> -core-extensions <file|-> [-force]
-                                                           reserve more of the version's core extensions
   version list
-  reserved add <name>... -kind core|community [-force] [-type t]   reserve extension names server-wide (spec 0030);
-                                                           -force when tenants have releases under them
-  reserved list [-name <name>] [-type t]                   the reserved names and their sources
-  reserved remove <name> [-type t]                         a name administrators alone reserved
   channel create <tenant>/<channel> -kind signed|passthrough [-type t]
                                                   -type: the package type it serves, never changed (spec 0034;
                                                   default duckdb_extension, a passthrough channel's)
@@ -244,7 +235,7 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   upstream cells <tenant> <name> [-outcome <outcome>]   a lazy upstream's -outcome not_asked: offered, not fetched
   upstream licenses <tenant> <name> [-sync]        the upstream's last licence relay (spec 0012); -sync asks for one now
   upstream usage <tenant> <name> [forward|off]     the upstream's last usage forwarding (spec 0012); forward or off sets it
-  upstream extension add <tenant> <name> <extension> [-versions <v,...>] [-allow-reserved] [-eager]
+  upstream extension add <tenant> <name> <extension> [-versions <v,...>] [-eager]
   upstream extension remove <tenant> <name> <extension>
   upstream platform|key add|remove <tenant> <name> <platform|fingerprint>
   license keys <tenant> [<name>] [-source s] [-type t]   the live licence keys of the tenant's builds, by name, each
@@ -265,8 +256,6 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   license verify <file|-> -key <pem>              check a licence offline against a public key
   events list [-server] [-kind <k>] [-subject <prefix>] [-actor <a>] [-since <RFC 3339>] [-limit <n>]
               [-follow] [-format table|jsonl] [<tenant>]          the event buffer (spec 0010), newest first
-  shadow list <tenant>                            core names the tenant replaced: passthrough channels do not serve them
-  shadow remove <tenant> <name>                   serve DuckDB's build again from passthrough channels
   bundle plan <tenant> [-upstream <name,...>] [-feed <name,...>] [-licenses [-license-holder <sub>]] [-o <plan.json>]
            what the tenant's bundle-mode upstreams and feeds ask for (spec 0014); with only one of -upstream and
            -feed, the other kind is left out; -licenses asks for the licences of the names whose files come
@@ -453,8 +442,6 @@ func (a *adminCmd) dispatch(ctx context.Context, args []string) error {
 		return a.tenant(ctx, sub, args[min(2, len(args)):])
 	case "version":
 		return a.version(ctx, sub, args[min(2, len(args)):])
-	case "reserved":
-		return a.reserved(ctx, sub, args[min(2, len(args)):])
 	case "channel":
 		switch sub { // spec 0042
 		case "retention", "retention-plan", "pin", "unpin", "retire-line":
@@ -492,8 +479,6 @@ func (a *adminCmd) dispatch(ctx context.Context, args []string) error {
 		return a.publisher(ctx, sub, args[min(2, len(args)):])
 	case "upstream":
 		return a.upstream(ctx, sub, args[min(2, len(args)):])
-	case "shadow":
-		return a.shadow(ctx, sub, args[min(2, len(args)):])
 	case "license":
 		return a.license(ctx, sub, args[min(2, len(args)):])
 	case "bundle":
@@ -724,31 +709,17 @@ func (a *adminCmd) version(ctx context.Context, sub string, args []string) error
 	kind := fs.String("kind", "", "")
 	var capis multi
 	fs.Var(&capis, "c-api", "")
-	coreFile := fs.String("core-extensions", "", "")
-	force := fs.Bool("force", false, "")
 	pos, err := flags(fs, args)
 	if err != nil {
 		return err
 	}
-	core := tenants.CoreExtensions{Force: *force}
-	if *coreFile != "" {
-		if core.Names, core.Commit, err = readCoreExtensions(*coreFile, a.in); err != nil {
-			return err
-		}
-	}
 	switch {
 	case sub == "add" && len(pos) == 1:
-		v, added, err := a.svc.Tenants.AddVersion(ctx, a.actor, pos[0], *kind, capis, core)
+		v, err := a.svc.Tenants.AddVersion(ctx, a.actor, pos[0], *kind, capis)
 		if err != nil {
 			return err
 		}
-		a.logf("version add %s (core extensions newly reserved: %s)", v.Name, joinOrNone(added))
-	case sub == "core-extensions" && len(pos) == 1 && *coreFile != "":
-		added, err := a.svc.Tenants.AddVersionCore(ctx, a.actor, pos[0], core)
-		if err != nil {
-			return err
-		}
-		a.logf("version core-extensions %s (newly reserved: %s)", pos[0], joinOrNone(added))
+		a.logf("version add %s", v.Name)
 	case sub == "c-api" && len(pos) == 1 && len(capis) == 1:
 		v, err := a.svc.Tenants.AddVersionCAPI(ctx, a.actor, pos[0], capis[0])
 		if err != nil {
@@ -1328,15 +1299,7 @@ func (a *adminCmd) grant(ctx context.Context, sub string, args []string) error {
 		if err != nil {
 			return err
 		}
-		isReserved := false
-		if *extension != "" {
-			kind, err := a.svc.Store.ReservedFor(ctx, pos[0], typ, *extension) // spec 0030: DuckDB's, its upstreams'
-			if err != nil {
-				return err
-			}
-			isReserved = kind != ""
-		}
-		a.grantTable(gs, *group, typ, *extension, isReserved)
+		a.grantTable(gs, *group, typ, *extension)
 	case sub == "remove" && len(pos) == 2:
 		if err := a.svc.Auth.RemoveGrant(ctx, a.actor, pos[0], pos[1]); err != nil {
 			return err
@@ -1351,13 +1314,13 @@ func (a *adminCmd) grant(ctx context.Context, sub string, args []string) error {
 // grantTable prints grants; with group, those on it; with extension, those reaching it (of
 // packageType: spec 0034) (spec 0017). A grant's package type shows before its extension when it is
 // not the default for its shape (type:name, type:*).
-func (a *adminCmd) grantTable(gs []store.Grant, group, packageType, extension string, isReserved bool) {
+func (a *adminCmd) grantTable(gs []store.Grant, group, packageType, extension string) {
 	a.table("ID\tPRINCIPAL\tVERBS\tCHANNEL\tEXTENSION", func(w io.Writer) {
 		for _, g := range gs {
 			if group != "" && g.PackageGroupName != group {
 				continue
 			}
-			if extension != "" && !reaches(g, packageType, extension, isReserved) {
+			if extension != "" && !reaches(g, packageType, extension) {
 				continue
 			}
 			ch, ext := g.ChannelName, g.Package
@@ -1379,8 +1342,8 @@ func (a *adminCmd) grantTable(gs []store.Grant, group, packageType, extension st
 }
 
 // reaches reports whether a grant gives some verb on a package, in its own channel scope.
-func reaches(g store.Grant, packageType, extension string, isReserved bool) bool {
-	_, verbs := authz.Reaching(g, "", packageType, extension, isReserved)
+func reaches(g store.Grant, packageType, extension string) bool {
+	_, verbs := authz.Reaching(g, "", packageType, extension)
 	return len(verbs) > 0
 }
 
@@ -1546,7 +1509,7 @@ func (a *adminCmd) extensionGroup(ctx context.Context, sub string, args []string
 			fmt.Fprintf(a.out, "  %s\n", memberName(m))
 		}
 		fmt.Fprintln(a.out, "\ngrants:")
-		a.grantTable(gs, g.Name, "", "", false)
+		a.grantTable(gs, g.Name, "", "")
 	case sub == "description" && len(pos) == 3:
 		if _, err := a.svc.Auth.SetPackageGroupDescription(ctx, a.actor, pos[0], pos[1], pos[2], 0); err != nil {
 			return err
@@ -1921,8 +1884,7 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 			fmt.Fprintf(a.out, "last bundle: %s (made %s)\n", u.BundleID, ts(u.BundleCreatedAt))
 		}
 		for _, e := range u.Entries {
-			fmt.Fprintf(a.out, "extension: %s %s%s%s\n", e.Name, strings.Join(e.Versions, ","), map[bool]string{true: " (allow reserved)"}[e.AllowReserved],
-				map[bool]string{true: " (eager)"}[e.Eager])
+			fmt.Fprintf(a.out, "extension: %s %s%s\n", e.Name, strings.Join(e.Versions, ","), map[bool]string{true: " (eager)"}[e.Eager])
 		}
 		if u.AnyMirror() { // spec 0039: the names its "*" took
 			fmt.Fprintf(a.out, "discovered: %d names (upstream names)\n", len(u.Discovered))
@@ -2193,21 +2155,19 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 func (a *adminCmd) upstreamItem(ctx context.Context, what, sub string, args []string) error {
 	fs := flag.NewFlagSet("upstream "+what, flag.ContinueOnError)
 	versions := fs.String("versions", "", "")
-	allowReserved := fs.Bool("allow-reserved", false, "")
 	eager := fs.Bool("eager", false, "")
 	pos, err := flags(fs, args)
 	if err != nil || len(pos) != 3 || (sub != "add" && sub != "remove") {
 		return errUsage
 	}
-	if what != "extension" && (*versions != "" || *allowReserved || *eager) {
+	if what != "extension" && (*versions != "" || *eager) {
 		return errUsage
 	}
 	t, name, item := pos[0], pos[1], pos[2]
 	up := a.svc.Upstreams
 	switch what + " " + sub {
 	case "extension add":
-		_, err = up.PutEntry(ctx, a.actor, t, name, store.UpstreamEntry{Name: item, Versions: commaList(*versions), AllowReserved: *allowReserved,
-			Eager: *eager})
+		_, err = up.PutEntry(ctx, a.actor, t, name, store.UpstreamEntry{Name: item, Versions: commaList(*versions), Eager: *eager})
 	case "extension remove":
 		err = up.RemoveEntry(ctx, a.actor, t, name, item)
 	case "platform add":
@@ -2223,33 +2183,6 @@ func (a *adminCmd) upstreamItem(ctx context.Context, what, sub string, args []st
 		return err
 	}
 	a.logf("upstream %s %s %s %s %s", what, sub, t, name, item)
-	return nil
-}
-
-func (a *adminCmd) shadow(ctx context.Context, sub string, args []string) error {
-	pos, err := flags(flag.NewFlagSet("shadow", flag.ContinueOnError), args)
-	if err != nil {
-		return err
-	}
-	switch {
-	case sub == "list" && len(pos) == 1:
-		xs, err := a.svc.Upstreams.Shadows(ctx, a.actor, pos[0])
-		if err != nil {
-			return err
-		}
-		a.table("NAME\tCREATED\tBY", func(w io.Writer) {
-			for _, x := range xs {
-				fmt.Fprintf(w, "%s\t%s\t%s\n", x.Name, ts(x.CreatedAt), x.CreatedBy)
-			}
-		})
-	case sub == "remove" && len(pos) == 2:
-		if err := a.svc.Upstreams.RemoveShadow(ctx, a.actor, pos[0], pos[1]); err != nil {
-			return err
-		}
-		a.logf("shadow remove %s %s", pos[0], pos[1])
-	default:
-		return errUsage
-	}
 	return nil
 }
 
@@ -3130,54 +3063,6 @@ func (a *adminCmd) bootstrap(ctx context.Context, args []string) error {
 		a.logf("bootstrap %s", a.cfg.Bootstrap.Tenant.Name)
 	}
 	return nil
-}
-
-func (a *adminCmd) reserved(ctx context.Context, sub string, args []string) error {
-	fs := flag.NewFlagSet("reserved", flag.ContinueOnError)
-	kind := fs.String("kind", "", "")
-	force := fs.Bool("force", false, "")
-	name := fs.String("name", "", "")
-	ptype := fs.String("type", "", "") // spec 0034: the names' package type
-	pos, err := flags(fs, args)
-	if err != nil {
-		return err
-	}
-	switch {
-	case sub == "add" && len(pos) > 0 && *name == "":
-		res, err := a.svc.Tenants.Reserve(ctx, a.actor, *ptype, pos, *kind, *force)
-		for n, ts := range res.Tenants {
-			fmt.Fprintf(a.errw, "kista admin: %s has releases in %s\n", n, strings.Join(ts, ", "))
-		}
-		if err != nil {
-			return err
-		}
-		a.logf("reserved add %s (newly reserved: %s)", *kind, joinOrNone(res.Added))
-	case sub == "list" && len(pos) == 0:
-		ns, err := a.svc.Tenants.ListReserved(ctx, a.actor, *ptype, *name)
-		if err != nil {
-			return err
-		}
-		a.table("NAME\tKIND\tADDED\tSOURCES", func(w io.Writer) {
-			for _, n := range ns {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", n.Name, n.Kind, n.AddedAt.UTC().Format(time.RFC3339), strings.Join(n.Sources, " "))
-			}
-		})
-	case sub == "remove" && len(pos) == 1:
-		if err := a.svc.Tenants.Unreserve(ctx, a.actor, *ptype, pos[0]); err != nil {
-			return err
-		}
-		a.logf("reserved remove %s", pos[0])
-	default:
-		return errUsage
-	}
-	return nil
-}
-
-func joinOrNone(names []string) string {
-	if len(names) == 0 {
-		return "none"
-	}
-	return strings.Join(names, " ")
 }
 
 // dash is s, or "-" when it is empty: a table cell.

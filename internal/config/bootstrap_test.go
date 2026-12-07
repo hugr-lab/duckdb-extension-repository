@@ -127,19 +127,24 @@ func TestBootstrapUpstreamsConfig(t *testing.T) {
 		return "    - { name: r, kind: repository, prefix: 'https://repo.example/acme/x', keys: [" + fp + "], channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }]" + extra + " }\n"
 	}
 	for name, c := range map[string]struct{ file, want string }{
-		"no tenant":                    {base + "bootstrap: { upstreams: [ { name: c, kind: duckdb-core } ] }\n", "needs a tenant"},
-		"a name twice":                 {sec(core + core), `upstream "core" is listed twice`},
-		"an unknown channel":           {sec("    - { name: c, kind: duckdb-core, channel: nope, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "none of bootstrap.channels"},
-		"bundle mode":                  {sec(repo(", mode: bundle")), "bundle mode is an operator's"},
-		"a core with a prefix":         {sec("    - { name: c, kind: duckdb-core, prefix: 'https://x.example', channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "takes no prefix or keys"},
-		"a repository, no keys":        {sec("    - { name: r, kind: repository, prefix: 'https://repo.example/x', channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "pins at least one key"},
-		"an http prefix":               {sec("    - { name: r, kind: repository, prefix: 'http://repo.example/x', keys: [" + fp + "], channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "prefix"},
-		"a port egress denies":         {sec("    - { name: r, kind: repository, prefix: 'https://repo.example:8443/x', keys: [" + fp + "], channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "egress does not reach"},
-		"a bad fingerprint":            {sec("    - { name: r, kind: repository, prefix: 'https://repo.example/x', keys: [md5:x], channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "fingerprint"},
-		"no platforms":                 {sec("    - { name: c, kind: duckdb-core, channel: prod, extensions: [{ name: httpfs }] }\n"), "platforms: at least one"},
-		"a bad platform":               {sec("    - { name: c, kind: duckdb-core, channel: prod, platforms: [wasm_eh], extensions: [{ name: httpfs }] }\n"), "platform"},
-		"a mirror of nothing":          {sec("    - { name: c, kind: duckdb-core, channel: prod, platforms: [linux_amd64] }\n"), "names at least one"},
-		"a core name elsewhere":        {sec("    - { name: c, kind: duckdb-community, channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "allow_reserved"},
+		"no tenant":             {base + "bootstrap: { upstreams: [ { name: c, kind: duckdb-core } ] }\n", "needs a tenant"},
+		"a name twice":          {sec(core + core), `upstream "core" is listed twice`},
+		"an unknown channel":    {sec("    - { name: c, kind: duckdb-core, channel: nope, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "none of bootstrap.channels"},
+		"bundle mode":           {sec(repo(", mode: bundle")), "bundle mode is an operator's"},
+		"a core with a prefix":  {sec("    - { name: c, kind: duckdb-core, prefix: 'https://x.example', channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "takes no prefix or keys"},
+		"a repository, no keys": {sec("    - { name: r, kind: repository, prefix: 'https://repo.example/x', channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "pins at least one key"},
+		"an http prefix":        {sec("    - { name: r, kind: repository, prefix: 'http://repo.example/x', keys: [" + fp + "], channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "prefix"},
+		"a port egress denies":  {sec("    - { name: r, kind: repository, prefix: 'https://repo.example:8443/x', keys: [" + fp + "], channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "egress does not reach"},
+		"a bad fingerprint":     {sec("    - { name: r, kind: repository, prefix: 'https://repo.example/x', keys: [md5:x], channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "fingerprint"},
+		"no platforms":          {sec("    - { name: c, kind: duckdb-core, channel: prod, extensions: [{ name: httpfs }] }\n"), "platforms: at least one"},
+		"a bad platform":        {sec("    - { name: c, kind: duckdb-core, channel: prod, platforms: [wasm_eh], extensions: [{ name: httpfs }] }\n"), "platform"},
+		"a mirror of nothing":   {sec("    - { name: c, kind: duckdb-core, channel: prod, platforms: [linux_amd64] }\n"), "names at least one"},
+		// spec 0052: an entry has no override, and a version no list of names
+		"the removed allow_reserved": {sec("    - { name: c, kind: duckdb-community, channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs, allow_reserved: true }] }\n"), "field allow_reserved not found"},
+		"the removed core_extensions": {strings.Replace(sec(core), "bootstrap:\n", "bootstrap:\n  versions: [ { version: v1.4.1, kind: release, core_extensions: [json] } ]\n", 1),
+			"field core_extensions not found"},
+		"the removed core_extensions_commit": {strings.Replace(sec(core), "bootstrap:\n", "bootstrap:\n  versions: [ { version: v1.4.1, kind: release, core_extensions_commit: abcdef0 } ]\n", 1),
+			"field core_extensions_commit not found"},
 		"an alias":                     {sec("    - { name: c, kind: duckdb-core, channel: prod, platforms: [linux_amd64], extensions: [{ name: postgres }] }\n"), "alias"},
 		"a star in a community mirror": {sec("    - { name: s, kind: duckdb-community, channel: prod, platforms: [linux_amd64], extensions: [{ name: '*' }] }\n"), "a repository mirror's of a kista channel"},
 		"a name on two upstreams": {sec(core + "    - { name: c2, kind: duckdb-core, channel: prod, platforms: [linux_arm64], extensions: [{ name: httpfs }] }\n"),
@@ -163,6 +168,12 @@ func TestBootstrapUpstreamsConfig(t *testing.T) {
 				t.Fatalf("want %q, got %v", c.want, err)
 			}
 		})
+	}
+	// spec 0052: a name DuckDB has is an entry like any other, on any upstream
+	for _, kind := range []string{"kind: duckdb-community", "kind: repository, prefix: 'https://repo.example/acme/x', keys: [" + fp + "]"} {
+		if _, err := Load(write(t, sec("    - { name: c, "+kind+", channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n")), nil); err != nil {
+			t.Fatalf("httpfs on %s: %v", kind, err)
+		}
 	}
 	// a credential for another tenant
 	other := strings.Replace(sec(repo(", credential: hosted")), "tenants: [acme]", "tenants: [beta]", 1)

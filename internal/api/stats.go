@@ -11,7 +11,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -37,16 +36,8 @@ type statsScope struct {
 	held          auth.Held
 	plain, groups []store.Grant // the grants giving statistics
 	cache         map[[2]string]bool
-	// the names the tenant's upstreams provide (spec 0030), beside DuckDB's
-	provided map[string]bool
 	// typ is the package type asked about (spec 0034: the extension dimension is (type, name))
 	typ string
-}
-
-// reservedName reports whether a name is reserved for the tenant (spec 0030): DuckDB's, or an
-// upstream's.
-func (s *statsScope) reservedName(ext string) bool {
-	return reserved.Kind(s.typ, ext) != "" || s.provided[ext]
 }
 
 func (s *statsScope) allow(channel, ext string) bool {
@@ -57,7 +48,7 @@ func (s *statsScope) allow(channel, ext string) bool {
 	if v, ok := s.cache[k]; ok {
 		return v
 	}
-	res := authz.Resource{Tenant: s.c.tenant.Name, Channel: channel, Package: ext, PackageType: s.typ, Reserved: s.reservedName(ext)}
+	res := authz.Resource{Tenant: s.c.tenant.Name, Channel: channel, Package: ext, PackageType: s.typ}
 	v := slices.ContainsFunc(statsVerbs, func(verb string) bool { return authz.Covers(s.held, verb, res) })
 	s.cache[k] = v
 	return v
@@ -79,20 +70,11 @@ func (s *statsScope) mayAsk(channel, ext string) bool {
 	if s.all {
 		return true
 	}
-	reservedExt := ext != "" && s.reservedName(ext)
 	inChannel := func(g store.Grant) bool { return channel == "" || g.ChannelID == "" || g.ChannelName == channel }
 	plain, groups := s.grants()
 	return slices.ContainsFunc(plain, func(g store.Grant) bool {
-		// a reserved name is reached by publish or promote only through a grant naming it (authz.Covers)
-		if reservedExt && g.Package == "" && !slices.Contains(g.Verbs, store.VerbAdmin) {
-			return false
-		}
 		return inChannel(g) && (ext == "" || g.Package == "" || g.Package == ext)
 	}) || slices.ContainsFunc(groups, func(g store.Grant) bool {
-		// never through a group (spec 0017)
-		if reservedExt && !slices.Contains(g.Verbs, store.VerbAdmin) {
-			return false
-		}
 		return inChannel(g) && (ext == "" && s.hasMembers(g) || g.Members[pkgtype.Key{Type: s.typ, Name: ext}])
 	})
 }
@@ -174,19 +156,8 @@ type statsRequest struct {
 // statsRequestOf reads a query's channel and extension (a channel unknown, or beyond the caller's
 // scope, is 404), and from and to when ranged (days; default the 30 days to `to`, or to today).
 func (h *Handler) statsRequestOf(w http.ResponseWriter, r *http.Request, c caller, ranged bool) (statsRequest, bool) {
-	if err := reserved.Sync(r.Context(), h.o.Store); err != nil { // spec 0030: the scope reads the server's list
-		h.fail(w, err)
-		return statsRequest{}, false
-	}
 	typ := reqType(r)
 	scope, ok := statsScopeOf(c, typ)
-	if ok && !scope.all {
-		var err error
-		if scope.provided, err = h.o.Store.ProvidedNames(r.Context(), c.tenant.ID, typ); err != nil {
-			h.fail(w, err)
-			return statsRequest{}, false
-		}
-	}
 	if !ok {
 		h.refused(w, r, c)
 		return statsRequest{}, false

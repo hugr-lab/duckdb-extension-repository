@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"strings"
 	"time"
 
@@ -175,18 +173,4 @@ func (s *Store) SourceNames(ctx context.Context, tenantID, packageType, source s
 			return nil
 		})
 	return out, err
-}
-
-// UpstreamKindOf is an upstream source's kind ("" for any other source, or a removed upstream's).
-func (s *Store) UpstreamKindOf(ctx context.Context, source string) (string, error) {
-	id, ok := strings.CutPrefix(source, SourceUpstreamPrefix)
-	if !ok {
-		return "", nil
-	}
-	var kind string
-	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT kind FROM upstreams WHERE id = ?"), id).Scan(&kind)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return kind, err
 }

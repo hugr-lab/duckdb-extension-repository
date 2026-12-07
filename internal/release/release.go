@@ -17,10 +17,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream/duckdbkeys"
 )
 
 // Errors.
@@ -50,17 +48,6 @@ var (
 	// it instead.
 	ErrRetired = errors.New("release: retired")
 )
-
-// channelType is a channel's package type for the lookups that come before authorization (spec
-// 0034): the default for a channel that is not there, which the authorization or the read after it
-// refuses.
-func (s *Service) channelType(ctx context.Context, tenant, channel string) (string, error) {
-	c, err := s.Store.GetChannel(ctx, tenant, channel)
-	if errors.Is(err, store.ErrNotFound) {
-		return pkgtype.Default, nil
-	}
-	return c.PackageType, err
-}
 
 // sameType refuses a build of one type into a channel of another (spec 0034: 409).
 func sameType(c store.Channel, b store.Build) error {
@@ -135,8 +122,6 @@ type Service struct {
 	Blob    *blob.Service
 	Signers SignerOpener
 	Authz   authz.Authorizer
-	// CoreKeys replaces DuckDB's core keys (tests); nil is the pin's (spec 0009: shadows).
-	CoreKeys []*rsa.PublicKey
 	// MayPublish reports whether a private upstream's credential (spec 0009 phase 3), or a bundle
 	// import's "bundle:<prefix>" pseudo-credential (spec 0014), allows the releases it brought into
 	// the tenant to be public; nil allows none.
@@ -178,24 +163,6 @@ func CredentialOf(r store.Release) string {
 	}
 	_ = json.Unmarshal([]byte(r.Provenance), &p)
 	return p.Credential
-}
-
-// DuckDBCore reports whether a Build is DuckDB's own core build: its original signature verifies
-// with DuckDB's core keys over its body (spec 0009). Anything else under a core name replaces it.
-func (s *Service) DuckDBCore(b store.Build) bool {
-	if len(b.OriginSignature) != extfile.SignatureSize {
-		return false
-	}
-	h, err := parseHash(b.BodyHash)
-	if err != nil {
-		return false
-	}
-	keys := s.CoreKeys
-	if keys == nil {
-		keys = duckdbkeys.Core()
-	}
-	_, ok := extfile.Verify(h, b.OriginSignature, keys)
-	return ok
 }
 
 func lockKey(channelID string) string { return "kista/channel/" + channelID }
@@ -245,17 +212,9 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant, channel string
 	res := authz.Resource{Tenant: tenant, Channel: channel}
 	verb := authz.VerbAdmin
 	if o.Publish != nil {
-		typ, err := s.channelType(ctx, tenant, channel)
-		if err != nil {
-			return store.Release{}, false, err
-		}
-		kind, err := s.Store.ReservedFor(ctx, tenant, typ, o.Name) // spec 0030: DuckDB's, its upstreams'
-		if err != nil {
-			return store.Release{}, false, err
-		}
 		o.Unchecked = false
 		verb = authz.VerbPublish
-		res = authz.Resource{Tenant: tenant, Channel: channel, Package: o.Name, Reserved: kind != ""}
+		res = authz.Resource{Tenant: tenant, Channel: channel, Package: o.Name}
 	}
 	if err := s.Authz.Allow(ctx, a, verb, res); err != nil {
 		return store.Release{}, false, err
@@ -313,9 +272,6 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant, channel string
 		it.origin, it.provenance, it.statement, it.signature = store.OriginPublication, p.Provenance, p.Statement, p.Signature
 		it.b.Origin, it.b.PublisherKeyID = store.OriginPublication, p.KeyID
 		it.publication, it.keyID = true, p.KeyID
-		if !res.Reserved {
-			it.recheck = s.reservedCheck(a, authz.VerbPublish, res)
-		}
 		if err := s.publisherKeys(ctx, a, res, p.KeySources, sp.File(), &it); err != nil {
 			return store.Release{}, false, err
 		}
@@ -408,7 +364,6 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant, channel string
 		return s.insert(ctx, a, ch.ID, []item{it}, func(tx *store.Tx, c store.Channel, made []store.Release) error {
 			r := made[0]
 			f := releaseFields(r, it.b, kind == "release.publish")
-			f["shadows"] = Shadows(c.PackageType, store.Candidate{Release: r, BuildOrigin: it.b.Origin}, nil)
 			tx.SetWarningAct(kind) // spec 0035 phase 2
 			return tx.Event(ctx, c.TenantID, a.String(), kind, releaseSubject(c, r), f)
 		})
@@ -434,19 +389,9 @@ type item struct {
 	keys       []store.LicenseKey
 	keyKind    string
 	keySources []string
-	// recheck authorizes again as for a reserved name; insert calls it under the locks when an
-	// upstream of the tenant provides the name (spec 0009), or the server reserved it since (spec
-	// 0030). Nil: no check.
-	recheck func(context.Context) error
-	// reserveKind reserves the name with reserveSource when the release is inserted (spec 0030: a
-	// build mirrored from DuckDB's repositories). "": none.
-	reserveKind, reserveSource string
-	// anyKind is the upstream's kind when its "*" took the name: insert refuses the name under the
-	// locks if it is reserved since (as AnyTakes, and the tenant's upstreams). "": none.
-	anyKind string
-	// discoveredKind is the upstream's kind when its mirror's "*" discovered the name (spec 0039):
-	// insert refuses the name under the locks if the server reserved it since. "": none.
-	discoveredKind string
+	// discovered says the upstream's mirror's "*" discovered the name (spec 0039): insert refuses it
+	// under the locks if a source of the tenant other than an upstream holds the name since.
+	discovered bool
 	// publication is a publisher's publication on a channel's route, signed with keyID ("": none):
 	// insert checks under its locks that the publisher and the key still exist (spec 0033 phase A2:
 	// a key revoked, or a publisher removed, while the request was in flight releases nothing).
@@ -456,37 +401,6 @@ type item struct {
 	// the channel's hold too. early places a held entry (a channel administrator's, audited); insert
 	// refuses a held entry under the channel lock otherwise.
 	auto, early bool
-}
-
-// recheckReserved runs an item's recheck under insert's locks: a name an upstream of the tenant
-// provides, or one the server reserved since the caller was authorized (spec 0030), takes a grant
-// that names it.
-func recheckReserved(ctx context.Context, tx *store.Tx, it item) error {
-	if it.recheck == nil {
-		return nil
-	}
-	b := it.b
-	provided, err := tx.UpstreamProvides(ctx, b.TenantID, b.PackageType, b.Name)
-	if err != nil {
-		return err
-	}
-	if !provided {
-		k, err := tx.ReservedKind(ctx, b.PackageType, b.Name)
-		if err != nil {
-			return err
-		}
-		provided = k != ""
-	}
-	if provided {
-		return it.recheck(ctx)
-	}
-	return nil
-}
-
-// reservedCheck is an item's recheck: the verb on the resource as a reserved name.
-func (s *Service) reservedCheck(a authz.Actor, verb authz.Verb, res authz.Resource) func(context.Context) error {
-	res.Reserved = true
-	return func(ctx context.Context) error { return s.Authz.Allow(ctx, a, verb, res) }
 }
 
 // checkUpstreamSlot finds an upstream item's slot (spec 0009): the release of the same body in any
@@ -680,31 +594,22 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 		var out, made []store.Release
 		existing := 0
 		need = nil
-		// a signed channel's inserts take the tenant's upstream lock first (spec 0009): the reservation
-		// is read again, and a tenant shadow recorded, under it
+		// a signed channel's inserts take the tenant's upstream lock first (spec 0009): spec 0039's
+		// check of a discovered name is made under it
 		locks := []string{lockKey(channelID)}
 		if !passthrough {
 			locks = []string{store.TenantUpstreamLock(ch.TenantID), lockKey(channelID)}
 		}
-		// spec 0038: the tenant's bytes lock is taken by the first release that keeps a build, after
-		// every item's recheck (which may take the tenant's auth lock on another connection: one held
-		// by an intake waiting for the bytes lock)
+		// spec 0038: the tenant's bytes lock is taken by the first release that keeps a build
 		err := s.Store.InTxLocks(ctx, locks, func(tx *store.Tx) error {
 			out, made, existing, need = nil, nil, 0, nil
-			bump := false    // a cleared source set again by its release (spec 0031)
-			learned := false // a name reserved by this intake (spec 0030)
+			bump := false // a cleared source set again by its release (spec 0031)
 			c, err := tx.ChannelByID(ctx, channelID)
 			if err != nil {
 				return err
 			}
 			for _, it := range items { // spec 0034: a channel takes builds of its type only
 				if err := sameType(c, it.b); err != nil {
-					return err
-				}
-			}
-			// every item's recheck first, before any release takes the tenant's bytes lock (spec 0038)
-			for _, it := range items {
-				if err := recheckReserved(ctx, tx, it); err != nil {
 					return err
 				}
 			}
@@ -756,31 +661,8 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 						return err
 					}
 				}
-				if it.reserveKind != "" {
-					changed, err := tx.ReserveName(ctx, b.PackageType, b.Name, it.reserveKind, it.reserveSource)
-					if err != nil {
-						return err
-					}
-					learned = learned || changed
-				}
-				if it.anyKind != "" {
-					taken, err := anyTakesNow(ctx, tx, b.TenantID, b.PackageType, b.Name, it.anyKind)
-					if err != nil {
-						return err
-					}
-					if !taken {
-						return ErrShadowed
-					}
-				}
-				if it.discoveredKind != "" {
-					k, err := tx.ReservedKind(ctx, b.PackageType, b.Name)
-					if err != nil {
-						return err
-					}
-					if k == store.ReservedCore || k == store.ReservedCommunity && it.discoveredKind != store.UpstreamCommunity {
-						return ErrShadowed
-					}
-					// nor a name a source of the tenant other than an upstream holds since: every signed
+				if it.discovered {
+					// never a name a source of the tenant other than an upstream holds since: every signed
 					// channel's insert takes the tenant's upstream lock, so the two never race
 					if held, err := tx.OtherSourceHolds(ctx, b.TenantID, b.PackageType, b.Name); err != nil || held {
 						if err == nil {
@@ -791,8 +673,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				}
 				upstream := it.origin == store.OriginUpstream
 				// spec 0033 phase A2: a publication's publisher and key, read with shared row locks a removal
-				// waits for; after the recheck, which may read the tenant's auth on another connection
-				// (GetTenantAuth's locked read), so no removal waits on a row this transaction holds then
+				// waits for
 				if it.publication {
 					if err := tx.PublicationLive(ctx, it.source, it.keyID); err != nil {
 						return err
@@ -879,44 +760,12 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 						return err
 					}
 				}
-				// any body other than DuckDB's own core build, under a core name or a name the tenant's
-				// passthrough channels serve, released in a signed channel of DuckDB extensions, shadows
-				// DuckDB's build in those channels until an administrator removes the shadow (spec 0009,
-				// spec 0034)
-				if c.Kind == store.ChannelSigned && c.PackageType == pkgtype.DuckDBExtension && !s.DuckDBCore(b) {
-					k, err := tx.ReservedKind(ctx, b.PackageType, b.Name) // the server's list as it is now (spec 0030)
-					if err != nil {
-						return err
-					}
-					core := k == reserved.Core
-					if !core {
-						if core, err = tx.PassthroughProvides(ctx, b.TenantID, b.Name); err != nil {
-							return err
-						}
-					}
-					if core {
-						added, err := tx.AddShadow(ctx, b.TenantID, b.Name, a.String())
-						if err != nil {
-							return err
-						}
-						if added {
-							if err := tx.Event(ctx, b.TenantID, a.String(), "shadow.add", "shadow:"+b.Name, map[string]any{"name": b.Name}); err != nil {
-								return err
-							}
-						}
-					}
-				}
 				out = append(out, r)
 				made = append(made, r)
 			}
 			// spec 0021: the keys a trusted intake carried, with its release, in one transaction
 			for _, it := range items {
 				if err := recordKeys(ctx, tx, it.b, it); err != nil {
-					return err
-				}
-			}
-			if learned { // spec 0030: after the names, so they are locked before the version
-				if err := tx.BumpReservedVersion(ctx); err != nil {
 					return err
 				}
 			}
@@ -1058,15 +907,6 @@ func (s *Service) mayRead(ctx context.Context, a authz.Actor, tenant, channel, n
 	if name == "" || !errors.Is(err, authz.ErrDenied) {
 		return err
 	}
-	typ, err := s.channelType(ctx, tenant, channel)
-	if err != nil {
-		return err
-	}
-	kind, err := s.Store.ReservedFor(ctx, tenant, typ, name) // spec 0030
-	if err != nil {
-		return err
-	}
-	res.Reserved = kind != ""
 	for _, v := range []authz.Verb{authz.VerbPublish, authz.VerbPromote} {
 		if err = s.Authz.Allow(ctx, a, v, res); !errors.Is(err, authz.ErrDenied) {
 			return err
@@ -1369,15 +1209,4 @@ func (s *Service) Purge(ctx context.Context, a authz.Actor, tenant, channel, nam
 		return tx.BumpReleaseVersion(ctx, ch.ID)
 	})
 	return out, err
-}
-
-// anyTakesNow is AnyTakes inside a release's transaction, under its locks: the server's list as it is
-// now, and no name an upstream of the tenant lists (spec 0030).
-func anyTakesNow(ctx context.Context, tx *store.Tx, tenantID, packageType, name, kind string) (bool, error) {
-	k, err := tx.ReservedKind(ctx, packageType, name)
-	if err != nil || k == store.ReservedCore || k == store.ReservedCommunity && kind != store.UpstreamCommunity {
-		return false, err
-	}
-	listed, err := tx.UpstreamProvides(ctx, tenantID, packageType, name)
-	return !listed, err
 }

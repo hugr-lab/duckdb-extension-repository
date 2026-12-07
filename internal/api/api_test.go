@@ -144,7 +144,7 @@ func newEnv(t *testing.T) *env {
 	}
 	must(ten.CreateTenant(ctx, admin, "acme", "", "", ""))
 	for _, v := range [][]string{{"v2.0.0", "v1.5.6", "v2.0.0"}, {"v1.9.0", "v1.4.0"}} {
-		_, _, err := ten.AddVersion(ctx, admin, v[0], "release", v[1:], tenants.CoreExtensions{Names: []string{"json"}})
+		_, err := ten.AddVersion(ctx, admin, v[0], "release", v[1:])
 		must(nil, err)
 	}
 	for _, ch := range []string{"prod", "staging"} {

@@ -25,7 +25,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/licenses"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream/duckdbkeys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream/upspec"
@@ -146,15 +145,6 @@ func (s *Service) readTenant(ctx context.Context, a authz.Actor, name string) (s
 		return store.Tenant{}, err
 	}
 	return s.Store.GetTenant(ctx, name)
-}
-
-// Add creates an upstream (spec 0009). A repository's .well-known file must list a pinned key; a
-// name with a live replacement in the channel, or on another upstream of the channel, is refused.
-func (s *Service) Add(ctx context.Context, a authz.Actor, tenant string, sp Spec) (store.Upstream, error) {
-	if err := reserved.Sync(ctx, s.Store); err != nil { // spec 0030: the entries are checked against the server's list
-		return store.Upstream{}, err
-	}
-	return s.add(ctx, a, tenant, sp)
 }
 
 // CheckSource makes Add's checks of the upstream itself, for a channel of channelKind in tenant:
@@ -311,17 +301,19 @@ var errPassthroughLazy = fmt.Errorf("%w: a passthrough channel takes no lazy mir
 // 5xx or 429 (a bootstrap tries again; spec 0024).
 var ErrSourceFetch = errors.New("upstream: the source cannot be read for now")
 
-func (s *Service) add(ctx context.Context, a authz.Actor, tenant string, sp Spec) (store.Upstream, error) {
+// Add creates an upstream (spec 0009). A repository's .well-known file must list a pinned key; a
+// name with a live replacement in the channel, or on another upstream of the channel, is refused.
+func (s *Service) Add(ctx context.Context, a authz.Actor, tenant string, sp Spec) (store.Upstream, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
 		return store.Upstream{}, err
 	}
-	u, passthrough, err := s.prepareAdd(ctx, a, t, sp)
+	u, err := s.prepareAdd(ctx, a, t, sp)
 	if err != nil {
 		return u, err
 	}
 	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
-		if err := s.insert(ctx, tx, a, t, &u, sp.Channel, passthrough); err != nil {
+		if err := s.insert(ctx, tx, a, t, &u, sp.Channel); err != nil {
 			return err
 		}
 		return bumpTenant(ctx, tx, t.ID)
@@ -330,20 +322,20 @@ func (s *Service) add(ctx context.Context, a authz.Actor, tenant string, sp Spec
 }
 
 // prepareAdd makes the checks of the upstream itself (CheckSource) for its channel in tenant t.
-func (s *Service) prepareAdd(ctx context.Context, a authz.Actor, t store.Tenant, sp Spec) (store.Upstream, bool, error) {
+func (s *Service) prepareAdd(ctx context.Context, a authz.Actor, t store.Tenant, sp Spec) (store.Upstream, error) {
 	sc, err := s.Store.GetServeChannel(ctx, t.Name, sp.Channel)
 	if err != nil {
-		return store.Upstream{}, false, err
+		return store.Upstream{}, err
 	}
 	// spec 0034: an upstream's names are of its home channel's type, and every source kista fetches
 	// from (DuckDB's repositories, a remote channel) serves DuckDB extensions today
 	if sc.Channel.PackageType != pkgtype.DuckDBExtension {
-		return store.Upstream{}, false, fmt.Errorf("%w: the channel serves %s; an upstream fetches DuckDB extensions", store.ErrInvalid,
+		return store.Upstream{}, fmt.Errorf("%w: the channel serves %s; an upstream fetches DuckDB extensions", store.ErrInvalid,
 			sc.Channel.PackageType)
 	}
 	u, err := s.CheckSource(ctx, t.Name, sp, sc.Channel.Kind)
 	u.TenantID, u.CreatedBy, u.ChannelID = t.ID, a.String(), sc.Channel.ID
-	return u, sc.Channel.Kind == store.ChannelPassthrough, err
+	return u, err
 }
 
 // CheckAddAll makes every check Add would make for each upstream, in order, as if each before it had
@@ -356,16 +348,15 @@ func (s *Service) CheckAddAll(ctx context.Context, a authz.Actor, tenant string,
 		return 0, err
 	}
 	us := make([]store.Upstream, len(sps))
-	pass := make([]bool, len(sps))
 	for i, sp := range sps {
-		if us[i], pass[i], err = s.prepareAdd(ctx, a, t, sp); err != nil {
+		if us[i], err = s.prepareAdd(ctx, a, t, sp); err != nil {
 			return i, err
 		}
 	}
 	failed := -1
 	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
 		for i := range us {
-			if err := s.insert(ctx, tx, a, t, &us[i], sps[i].Channel, pass[i]); err != nil {
+			if err := s.insert(ctx, tx, a, t, &us[i], sps[i].Channel); err != nil {
 				failed = i
 				return err
 			}
@@ -382,8 +373,8 @@ func (s *Service) CheckAddAll(ctx context.Context, a authz.Actor, tenant string,
 var errPlanned = errors.New("upstream: planned, not added")
 
 // insert records an upstream under the tenant's upstream lock: a name not taken, no collision in its
-// channel, the shadows of a first passthrough upstream, its event, and the limits.
-func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t store.Tenant, u *store.Upstream, channel string, passthrough bool) error {
+// channel, its event, and the limits.
+func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t store.Tenant, u *store.Upstream, channel string) error {
 	if _, err := tx.GetUpstream(ctx, t.ID, u.Name); err == nil {
 		return fmt.Errorf("%w: upstream %s", store.ErrExists, u.Name)
 	} else if !errors.Is(err, store.ErrNotFound) {
@@ -395,31 +386,6 @@ func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t sto
 	}
 	if err := s.collisions(ctx, tx, *u, names); err != nil {
 		return err
-	}
-	if passthrough { // once per tenant: replacements made before 1b become shadows
-		first, err := tx.TakeShadowBackfill(ctx, t.ID)
-		if err != nil {
-			return err
-		}
-		if first {
-			builds, err := tx.LiveSignedBuilds(ctx, t.ID)
-			if err != nil {
-				return err
-			}
-			for _, b := range builds {
-				if reserved.Kind(pkgtype.DuckDBExtension, b.Name) == reserved.Core && !s.Releases.DuckDBCore(b) {
-					added, err := tx.AddShadow(ctx, t.ID, b.Name, a.String())
-					if err != nil {
-						return err
-					}
-					if added {
-						if err := tx.Event(ctx, t.ID, a.String(), "shadow.add", "shadow:"+b.Name, map[string]any{"name": b.Name}); err != nil {
-							return err
-						}
-					}
-				}
-			}
-		}
 	}
 	// spec 0049: a tenant's credential is a row, so CheckSource's check, made before this transaction,
 	// is made again in it, under the lock a credential's removal takes: no removal passes between the
@@ -621,7 +587,7 @@ func (s *Service) checkCells(ctx context.Context, tx *store.Tx, u store.Upstream
 	return nil
 }
 
-// bumpTenant renews every channel's snapshot of a tenant: the index's shadows follow allowlists.
+// bumpTenant renews every channel's snapshot of a tenant: serving's pull-through follows allowlists.
 func bumpTenant(ctx context.Context, tx *store.Tx, tenantID string) error {
 	ids, err := tx.TenantChannelIDs(ctx, tenantID)
 	if err != nil {
@@ -713,8 +679,8 @@ func (s *Service) change(ctx context.Context, a authz.Actor, tenant, name string
 		if err := tx.Event(ctx, t.ID, a.String(), "upstream.change", "upstream:"+u.Name, f); err != nil {
 			return err
 		}
-		// every change renews the tenant's snapshots: the index's shadows follow allowlists, and
-		// serving's pull-through follows platforms and states (spec 0009 phase 2)
+		// every change renews the tenant's snapshots: serving's pull-through follows allowlists,
+		// platforms and states (spec 0009 phase 2)
 		return bumpTenant(ctx, tx, t.ID)
 	})
 	if err != nil {
@@ -723,8 +689,7 @@ func (s *Service) change(ctx context.Context, a authz.Actor, tenant, name string
 	return s.Get(ctx, a, tenant, name)
 }
 
-// Remove deletes an upstream (expected: its version, 0 from the CLI). Its releases stay; the names
-// it provided are no longer reserved.
+// Remove deletes an upstream (expected: its version, 0 from the CLI). Its releases stay.
 func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, name string, expected int64) error {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
@@ -806,14 +771,11 @@ func (s *Service) Set(ctx context.Context, a authz.Actor, tenant, name, visibili
 	})
 }
 
-// PutEntry adds an allowlist entry, or replaces an existing one's versions, allow_reserved and
-// eager; it reports whether the entry is new. "*" on a mirror takes a kista remote (spec 0039), read
-// now when the upstream does not know it as one.
+// PutEntry adds an allowlist entry, or replaces an existing one's versions and eager; it reports
+// whether the entry is new. "*" on a mirror takes a kista remote (spec 0039), read now when the
+// upstream does not know it as one.
 func (s *Service) PutEntry(ctx context.Context, a authz.Actor, tenant, name string, e store.UpstreamEntry) (bool, error) {
 	if _, err := s.tenant(ctx, a, tenant); err != nil { // before anything is read or fetched (probeKista's request)
-		return false, err
-	}
-	if err := reserved.Sync(ctx, s.Store); err != nil { // spec 0030
 		return false, err
 	}
 	kista := false
@@ -829,8 +791,7 @@ func (s *Service) PutEntry(ctx context.Context, a authz.Actor, tenant, name stri
 		}
 	}
 	created := false
-	_, err := s.change(ctx, a, tenant, name, "extension.put", map[string]any{"value": e.Name, "versions": e.Versions,
-		"allow_reserved": e.AllowReserved, "eager": e.Eager}, func(tx *store.Tx, u *store.Upstream) error {
+	_, err := s.change(ctx, a, tenant, name, "extension.put", map[string]any{"value": e.Name, "versions": e.Versions, "eager": e.Eager}, func(tx *store.Tx, u *store.Upstream) error {
 		if err := upspec.Entry(u.Kind, u.Mode, &e); err != nil {
 			return err
 		}
@@ -1113,29 +1074,4 @@ func (s *Service) WithAuthz(az authz.Authorizer) *Service {
 	wake := s.WakeUploads() // one channel: an upload the API completes wakes this replica's runner
 	c.wakeOnce.Do(func() { c.wakeUploads = wake })
 	return c
-}
-
-// Shadows lists a tenant's shadows (spec 0009): core names it replaced, which its passthrough
-// channels do not serve.
-func (s *Service) Shadows(ctx context.Context, a authz.Actor, tenant string) ([]store.Shadow, error) {
-	t, err := s.tenant(ctx, a, tenant)
-	if err != nil {
-		return nil, err
-	}
-	return s.Store.ListShadows(ctx, t.ID)
-}
-
-// RemoveShadow lifts a shadow: the tenant's passthrough channels serve DuckDB's build of the name
-// again (until the next replacement is released).
-func (s *Service) RemoveShadow(ctx context.Context, a authz.Actor, tenant, name string) error {
-	t, err := s.tenant(ctx, a, tenant)
-	if err != nil {
-		return err
-	}
-	return s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
-		if err := tx.DeleteShadow(ctx, t.ID, name); err != nil {
-			return err
-		}
-		return tx.Event(ctx, t.ID, a.String(), "shadow.remove", "shadow:"+name, map[string]any{"name": name})
-	})
 }

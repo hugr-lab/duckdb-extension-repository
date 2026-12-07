@@ -21,7 +21,7 @@ func ServedHeld(cands []store.Candidate, capis map[string][]store.CAPI) map[stri
 	return newServed(cands, capis).held
 }
 
-// DistributorMayNow is a distributor's name check in a landing transaction.
+// DistributorMayNow is a distributor's publication's check in a landing transaction.
 var DistributorMayNow = distributorMayNow
 
 // SetBeforeMetaCommit sets a hook run between a metadata write's checks (and its upload) and its

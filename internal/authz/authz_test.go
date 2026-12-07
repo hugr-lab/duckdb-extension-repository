@@ -38,6 +38,7 @@ func TestCovers(t *testing.T) {
 	tenant := authz.Resource{Tenant: "acme"}
 	prod := authz.Resource{Tenant: "acme", Channel: "prod", PackageType: pkgtype.DuckDBExtension}
 	tresor := authz.Resource{Tenant: "acme", Channel: "prod", PackageType: pkgtype.DuckDBExtension, Package: "tresor"}
+	httpfs := authz.Resource{Tenant: "acme", Channel: "prod", PackageType: pkgtype.DuckDBExtension, Package: "httpfs"}
 	for _, tc := range []struct {
 		name  string
 		grant store.Grant
@@ -45,6 +46,13 @@ func TestCovers(t *testing.T) {
 		r     authz.Resource
 		want  bool
 	}{
+		// spec 0052: no name narrows a grant: a wide publish or promote reaches DuckDB's names
+		{"tenant publish on httpfs", g("subject", "me", "", "", "publish"), "publish", httpfs, true},
+		{"channel publish on httpfs", g("subject", "me", "prod", "", "publish"), "publish", httpfs, true},
+		{"tenant promote on httpfs", g("subject", "me", "", "", "promote"), "promote", httpfs, true},
+		{"channel promote on httpfs", g("subject", "me", "prod", "", "promote"), "promote", httpfs, true},
+		{"another channel's publish on httpfs", g("subject", "me", "staging", "", "publish"), "publish", httpfs, false},
+		{"admin does not imply publish on httpfs", g("subject", "me", "", "", "admin"), "publish", httpfs, false},
 		{"tenant admin on the tenant", g("subject", "me", "", "", "admin"), "admin", tenant, true},
 		{"tenant admin on an extension", g("subject", "me", "", "", "admin"), "admin", tresor, true},
 		{"channel admin on the tenant", g("subject", "me", "prod", "", "admin"), "admin", tenant, false},
@@ -133,7 +141,7 @@ func TestCovers(t *testing.T) {
 }
 
 // A grant on an extension group (spec 0017) covers its members as grants on each would, never the
-// tenant or a channel; never a reserved name for publish or promote; never audit; and reads the
+// tenant or a channel; publish and promote reach every member, DuckDB's names too (spec 0052); never audit; and reads the
 // group with admin.
 func TestCoversGroups(t *testing.T) {
 	me := auth.Principals{{IssuerID: "i1", Kind: store.PrincipalSubject, Value: "me"}: true, {IssuerID: "i1", Kind: store.PrincipalIssuer}: true}
@@ -155,7 +163,7 @@ func TestCoversGroups(t *testing.T) {
 	tresor := authz.Resource{Tenant: "acme", Channel: "prod", PackageType: pkgtype.DuckDBExtension, Package: "tresor"}
 	tresorStaging := authz.Resource{Tenant: "acme", Channel: "staging", PackageType: pkgtype.DuckDBExtension, Package: "tresor"}
 	acl := authz.Resource{Tenant: "acme", Channel: "prod", PackageType: pkgtype.DuckDBExtension, Package: "acl"}
-	httpfs := authz.Resource{Tenant: "acme", Channel: "prod", PackageType: pkgtype.DuckDBExtension, Package: "httpfs", Reserved: true}
+	httpfs := authz.Resource{Tenant: "acme", Channel: "prod", PackageType: pkgtype.DuckDBExtension, Package: "httpfs"}
 	group := authz.Resource{Tenant: "acme", PackageGroup: "platform"}
 	for _, tc := range []struct {
 		name  string
@@ -172,9 +180,9 @@ func TestCoversGroups(t *testing.T) {
 		{"in its channel", g("subject", "prod", "install"), "install", tresor, true},
 		{"not in another channel", g("subject", "prod", "install"), "install", tresorStaging, false},
 		{"publish on a member", g("subject", "", "publish"), "publish", tresor, true},
-		{"publish never reaches a reserved member", g("subject", "", "publish"), "publish", httpfs, false},
-		{"promote never reaches a reserved member", g("subject", "", "promote"), "promote", httpfs, false},
-		{"admin on a reserved member", g("subject", "", "admin"), "admin", httpfs, true},
+		{"publish reaches a member DuckDB has too", g("subject", "", "publish"), "publish", httpfs, true},
+		{"promote reaches a member DuckDB has too", g("subject", "", "promote"), "promote", httpfs, true},
+		{"admin on a member DuckDB has too", g("subject", "", "admin"), "admin", httpfs, true},
 		{"admin does not imply publish", g("subject", "", "admin"), "publish", tresor, false},
 		{"audit never", g("subject", "", "audit"), "audit", tenant, false},
 		{"reads the group with admin", g("subject", "prod", "admin"), "admin", group, true},

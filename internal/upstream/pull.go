@@ -354,7 +354,7 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	}
 	e, ok := u.Entry(m.Name)
 	if !ok {
-		if _, any := u.Entry("*"); any && release.AnyTakes(pkgtype.DuckDBExtension, u.Kind, m.Name) { // an upstream's names are DuckDB's
+		if _, any := u.Entry("*"); any && release.AnyTakes(pkgtype.DuckDBExtension, m.Name) { // an upstream's names are DuckDB's
 			// "*" takes no name another upstream of the channel lists (it may have been added since
 			// the snapshot)
 			var owner string

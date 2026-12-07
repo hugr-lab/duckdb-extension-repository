@@ -200,28 +200,22 @@ func TestWithdrawnPromotion(t *testing.T) {
 	})
 }
 
-// Spec 0033 phase B (review): a distributor's publication checks its name again in the landing
-// transaction: reserved server-wide meanwhile, or the tenant suspended (spec 0037: tenant
-// reservations are gone).
+// Spec 0033 phase B (review): a distributor's publication is checked again in the landing
+// transaction: the tenant suspended meanwhile (spec 0052: no name is reserved).
 func TestDistributorMayNow(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p, _ := distributorPlacing(t, en)
 		tid := p.ci.TenantID
-		check := func(name string) error {
-			return p.st.InTx(ctx, "", func(tx *store.Tx) error {
-				return release.DistributorMayNow(ctx, tx, tid, "duckdb_extension", name)
-			})
+		check := func() error {
+			return p.st.InTx(ctx, "", func(tx *store.Tx) error { return release.DistributorMayNow(ctx, tx, tid) })
 		}
-		reserveServerWide(t, p.st, "kista_theirs")
-		for name, denied := range map[string]bool{"geo": false, "kista_theirs": true, "json": true} {
-			if err := check(name); denied && !errors.Is(err, authz.ErrDenied) || !denied && err != nil {
-				t.Errorf("%s: %v", name, err)
-			}
+		if err := check(); err != nil {
+			t.Fatalf("an active tenant: %v", err)
 		}
 		if _, err := p.ten.SetTenantState(ctx, admin, "acme", store.TenantSuspended, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := check("geo"); !errors.Is(err, authz.ErrDenied) {
+		if err := check(); !errors.Is(err, authz.ErrDenied) {
 			t.Fatalf("a suspended tenant: %v", err)
 		}
 	})
