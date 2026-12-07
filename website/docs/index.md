@@ -10,6 +10,7 @@ kista is a trusted repository for [DuckDB](https://duckdb.org) extensions. DuckD
 no plugin: a client names a channel of kista as an extension repository and installs from it.
 
 ```sql
+SET allow_extension_repositories = 'allowed';   -- DuckDB adds a repository by its prefix only when allowed
 CREATE EXTENSION REPOSITORY corp WITH PREFIX 'https://extensions.example.com/acme/prod';
 INSTALL my_ext FROM corp;
 LOAD my_ext FROM corp;

@@ -14,6 +14,7 @@ A trusted repository for [DuckDB](https://duckdb.org) extensions. *Kista* is Old
 DuckDB 2.0 uses it as a trusted extension repository with no plugin:
 
 ```sql
+SET allow_extension_repositories = 'allowed';  -- DuckDB adds a repository by its prefix only when allowed
 CREATE EXTENSION REPOSITORY corp WITH PREFIX 'https://extensions.example.com/acme/prod';  -- keys from .well-known
 INSTALL httpfs FROM corp;
 LOAD httpfs FROM corp;

@@ -37,6 +37,7 @@ and answers `404` for every miss (see [Upstreams](upstreams.md#passthrough-chann
 DuckDB sends the token of an `http` secret whose `SCOPE` covers the repository's URL:
 
 ```sql
+SET allow_extension_repositories = 'allowed';   -- to add a repository by its prefix
 CREATE EXTENSION REPOSITORY acme WITH PREFIX 'https://kista.example.com/acme/prod';
 CREATE SECRET acme_token (
     TYPE http,

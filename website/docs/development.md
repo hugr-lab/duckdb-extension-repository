@@ -346,9 +346,9 @@ checks, private extensions behind a token, the stores and the upstream intake. D
 `e2e/DUCKDB_PIN`:
 
 ```bash title="e2e/DUCKDB_PIN"
-DUCKDB_COMMIT=d54cbbe3df17e8e5ce68312f483b4155836112aa
-DUCKDB_TAG=v2.0.0
-HTTPFS_COMMIT=77392a72077a85897db2519fae11e2c0da972b8a
+DUCKDB_COMMIT=8d78114e90a53823803660bf821f6073ac87da8c
+DUCKDB_TAG=v2.0.1
+HTTPFS_COMMIT=f71cfdb4bff85b9e15b1f3b842d9aa395aff0167
 ```
 
 ```bash
@@ -367,6 +367,15 @@ make e2e
   pin rebuilds `kista_demo` with the rest (ccache keeps it short).
 - The checkout is verified against `DUCKDB_COMMIT` and must have no local changes.
 - `make e2e` sets `KISTA_E2E_DUCKDB` to the build directory; without it the e2e cases skip.
+- The by-host cases (`e2e/byhost_test.go`) register a repository by its host, as DuckDB v2.0.1 does
+  (`CREATE EXTENSION REPOSITORY repo.kista.test;`). DuckDB takes no IP, port or `localhost` as such
+  a name, so the test process runs a CONNECT proxy (`SET GLOBAL http_proxy`) that maps
+  `repo.kista.test:443` to a TLS front with the test CA's certificate (`SET GLOBAL ca_cert_file`),
+  which hands the requests to the kista the test started. Nothing privileged is needed: no DNS, no
+  `/etc/hosts`, no port 443. Each client has its own `extension_directory` and
+  `extension_repository_directory`, and two processes: one with `allow_extension_repositories =
+  'allowed'` that installs httpfs from a prefix, and one at the default that runs the by-host
+  statements. `go test -v -run TestByHost ./e2e/` prints every statement with DuckDB's exact answer.
 - The build also fills `e2e/.build/sdk` with what the C++ SDK builds against: DuckDB's headers,
   its bundled mbedtls and the library. `make sdk-test` runs
   every licence vector (`internal/license/testdata/vectors.json`) through the C++ verifier, which
@@ -413,8 +422,9 @@ There are two kinds of extension:
 ### Starting an extension: the template
 
 [hugr-lab/extension-template](https://github.com/hugr-lab/extension-template) is DuckDB's C++
-extension template with the kit, built against the DuckDB commit kista is tested against
-(`e2e/DUCKDB_PIN`, `v2.0.0`). Make a repository from it, clone it with its submodules, and
+extension template with the kit. It builds against DuckDB v2.0.0 (its `duckdb` submodule), which
+kista was tested against until its pin moved to v2.0.1; the template has not moved yet. Make a
+repository from it, clone it with its submodules, and
 run once:
 
 ```bash
