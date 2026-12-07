@@ -2,6 +2,7 @@
 
 - **Status**: implemented; phases 1a (part 1 the format, the reference verifier and the vectors; part 2 licences in kista, the relay, the routes, the API and the CLI), 1b (usage reports), 1c (forwarding), 1d (the console) and 2 (the C++ SDK: part 1 the verifier, part 2 the DuckDB side) implemented
 - **Changed by** [0037](../0037-distributor-in-a-tenant/spec.md) (PR 1): the relay's replacement rules gain the rule `older`: a licence older (by `iat`) than one the tenant holds from the same issuer for the same holder (in a distributor's entry whatever its key, elsewhere verified by the same key) is refused whatever its expiry (an import and bundles too), so a licence that lasts longer no longer replaces a later one.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: usage forwarding goes whole (the forwarder, an upstream's `usage` switch and `…/upstreams/{name}/usage`, `POST <prefix>/-/usage`, `usage_received` and `usage_forwards`, the `received` status in `/stats/usage`, `forwards_usage`); licence managers (spec 0029), the expected holder (spec 0028) and the public-serving warnings (spec 0035 phase 2) go; `older` compares within a licence's entry only. The SDK's usage reports stay.
 - **Date**: 2026-10-17
 - **Author**: vgsml, Claude
 

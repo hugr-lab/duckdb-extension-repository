@@ -1,6 +1,6 @@
 # Spec 0028: An expected holder per tenant
 
-- **Status**: implemented (2026-10-21)
+- **Status**: superseded by [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the expected holder is removed whole (`tenants.holder_id`, dropped by migration 0062; `PUT`, `DELETE tenants/{t}/holder`, `holder_id` on tenants, `kista admin tenant holder` and `-holder-id`, the `tenant.holder` event, the console's holder, and the `holder_mismatch` refusal for it; a bundle plan's holder stays). It was implemented (2026-10-21)
 - **Date**: 2026-10-21
 - **Author**: vgsml, Claude
 

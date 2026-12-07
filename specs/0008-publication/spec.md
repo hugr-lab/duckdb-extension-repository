@@ -3,6 +3,7 @@
 - **Status**: implemented (phase 1a: publication, promotion, reserved names, blocks; 1b: publishers, trusted publishing; 2: API keys). Trusted publishing, API keys and the publisher's Bearer token are superseded by [0023](../0023-publisher-keys/spec.md): publishers sign their requests with keys
 - **Changed by** [0037](../0037-distributor-in-a-tenant/spec.md) (PR 1): the upload slots' `429` is typed `upload-slots`, a publication without an ingest slot `ingest-busy`, and a full catalogue's `catalogue-full`, without `Retry-After`.
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: "Reserved names" goes: `publish` and `promote` reach every name; the label `shadows`; `make reserved` is `make aliases`.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: every publisher publishes into the catalogue with `publish` on the name (no distributor's publisher without grants), and every publication records its build's licence keys, a malformed key block refused (no mark).
 - **Date**: 2026-10-08
 - **Author**: vgsml, Claude
 

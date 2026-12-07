@@ -1,6 +1,7 @@
 # Spec 0041: The catalogue as the console's home, and the decision queue
 
 - **Status**: implemented (phase 1: the API; phase 2: the console)
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: the catalogue's reads are the tenant administrators' (no distribution admin's or distributor's publisher's view); `usage.receive` leaves the serving kinds; no `warnings`.
 - **Date**: 2026-11-01
 - **Author**: vgsml, Claude
 

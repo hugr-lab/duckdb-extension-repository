@@ -4,6 +4,7 @@
 - **Changed by** [0037](../0037-distributor-in-a-tenant/spec.md) (PR 1): a distribution admin manages a distributor's publisher's keys only; a distributor's publisher also signs its reads of its own catalogue entries.
 - **Changed by** [0036](../0036-entry-meta/spec.md) (phase 1): one more route open to any publisher's signed requests, its own source only (`PUT`, `GET …/meta`, `GET …/icon`); the replay list gains a metadata write older than the entry's last, or of its second with another body, refused `409 stale`, the same one again changing nothing.
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: a publication into a channel: the grant, then the channel's rule.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: no publisher is a distributor's or marked: every publisher's keys are its tenant administrators', and no publisher signs catalogue reads.
 - **Date**: 2026-10-19
 - **Author**: vgsml, Claude
 

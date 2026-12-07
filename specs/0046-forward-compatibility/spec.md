@@ -1,6 +1,7 @@
 # Spec 0046: Forward compatibility: what a kista does with what a newer peer sends, and the compatibility rules
 
 - **Status**: implemented
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: forwarded usage (`POST <prefix>/-/usage`, the daily aggregate) is gone from the surfaces; an SDK's usage report (`-/usage/<name>`) stays.
 - **Date**: 2026-11-16
 - **Author**: vgsml, Claude
 

@@ -1,6 +1,6 @@
 # Spec 0037: The distributor in a tenant
 
-- **Status**: implemented
+- **Status**: superseded by [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor's licences and their entry's lock (`distributors-entry`), the distribution admin (`auth.server_distribution_admins`, its tenant read and `tenant.read`, `publisher-taken`, `key-taken`), the minimum hold for distributors' publishers (`tenants.distributor_hold_seconds`, `…/distributor-hold`, `effective_hold`) and the signed catalogue reads are removed. What stands: `older`, narrowed to a licence's entry; a publisher's `id` in its answers and `publisher_id` in a catalogue-only publication's; the `429`s' own problem types. It was implemented
 - **Changed by** [0036](../0036-entry-meta/spec.md) (phase 1): the metadata routes use the `catalogue-full` type PR 1 added, and an access rule of their own admitting any publisher of the tenant by a signed request, beside PR 1's signed branch, which admits only distributors' publishers.
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: "not reserved server-wide" goes from the distributor's rules; the distribution admin's read of `reserved-names` and the follow's skip of an upstream-listed name go.
 - **Date**: 2026-10-29
