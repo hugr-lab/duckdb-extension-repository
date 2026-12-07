@@ -2,7 +2,9 @@ package store_test
 
 import (
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -97,9 +99,13 @@ func TestInfoVersion(t *testing.T) {
 				t.Fatalf("%s: info_version %d -> %d", what, before, after)
 			}
 			for _, name := range []string{"prod", "beta"} {
+				// the names marked at the channel's last count: one statement marks them all at one
 				if got := since(name, at(name).InfoVersion-1); len(want) > 0 && !slices.Equal(got, want) {
 					t.Fatalf("%s: %s marks %v, want %v", what, name, got, want)
 				}
+			}
+			if a, b := at("prod").InfoVersion, at("beta").InfoVersion; a != b {
+				t.Fatalf("%s: prod counts %d, beta %d", what, a, b)
 			}
 			if c := at("mirror"); c.InfoVersion != 0 { // a passthrough channel serves no index
 				t.Fatalf("%s: the passthrough channel: %+v", what, c)
@@ -112,8 +118,28 @@ func TestInfoVersion(t *testing.T) {
 		step("a name marked alone", []string{"acl"}, func(tx *store.Tx) error {
 			return tx.TouchInfoName(ctx, tn.ID, pkgtype.DuckDBExtension, "acl")
 		})
-		if got := since("prod", 0); !slices.Equal(got, []string{"acl", "tresor"}) {
-			t.Fatalf("every name marked: %v", got)
+		for _, name := range []string{"prod", "beta"} {
+			if got := since(name, 0); !slices.Equal(got, []string{"acl", "tresor"}) {
+				t.Fatalf("every name marked in %s: %v", name, got)
+			}
+		}
+		// more names than one statement lists, in one change: each marked once, at one count
+		var many []string
+		for i := range 2*store.InfoNamesChunk + 3 {
+			many = append(many, "n"+strconv.Itoa(i))
+		}
+		inTx(t, s, func(tx *store.Tx) error { return store.TouchInfo(ctx, tx, tn.ID, pkgtype.DuckDBExtension, many) })
+		slices.Sort(many)
+		for _, name := range []string{"prod", "beta"} {
+			if got := since(name, at(name).InfoVersion-1); !slices.Equal(got, many) {
+				t.Fatalf("%d names marked in %s: %d", len(many), name, len(got))
+			}
+		}
+		// a channel made after a change has no mark, and counts from the next one
+		late := store.Channel{TenantID: tn.ID, Name: "late", Kind: store.ChannelSigned}
+		inTx(t, s, func(tx *store.Tx) error { return tx.CreateChannel(ctx, &late) })
+		if got := since("late", -1); len(got) != 0 || at("late").InfoVersion != 0 {
+			t.Fatalf("a new channel: %v", got)
 		}
 		step("a name of a type no channel serves", nil, func(tx *store.Tx) error {
 			return tx.TouchInfoName(ctx, tn.ID, "other_type", "tresor")
@@ -134,22 +160,23 @@ func TestInfoVersion(t *testing.T) {
 			}
 		}
 		step("its statement", both, state(1, false))
-		docs, err := s.InfoDocuments(ctx, tn.ID, pkgtype.DuckDBExtension, nil)
+		docs, err := s.InfoDocuments(ctx, tn.ID, pkgtype.DuckDBExtension)
 		if err != nil || len(docs) != 2 || len(docs["tresor"].Shared) != 1 || docs["tresor"].Shared[0].ID != doc.ID ||
 			len(docs["vault"].Latest) != 1 || docs["vault"].Latest[0].Seq != 1 || docs["acl"] != nil {
 			t.Fatalf("the documents of every name: %+v %v", docs, err)
 		}
 		step("a statement again", both, state(2, false))
-		step("an attestation key", both, func(tx *store.Tx) error {
-			k := store.Key{TenantID: tn.ID, Fingerprint: "sha256:" + strings.Repeat("e", 64), SignerRef: "file:e", PublicKey: []byte{1},
-				State: store.KeyActive}
-			return tx.InsertAttestationKey(ctx, &k, "os:1:t")
+		key := store.Key{TenantID: tn.ID, Fingerprint: "sha256:" + strings.Repeat("e", 64), SignerRef: "file:e", PublicKey: []byte{1},
+			State: store.KeyActive}
+		step("an attestation key", both, func(tx *store.Tx) error { return tx.InsertAttestationKey(ctx, &key, "os:1:t") })
+		step("an attestation key's state", both, func(tx *store.Tx) error {
+			return tx.SetAttestationKeyState(ctx, &key, store.KeyTrusted, "os:1:t")
 		})
 		step("un-shared", both, func(tx *store.Tx) error {
 			return tx.SetAttachmentFlags(ctx, &doc, store.VisibleAdministrators, false, 0)
 		})
 		step("its withdrawal", both, state(3, true))
-		docs, err = s.InfoDocuments(ctx, tn.ID, pkgtype.DuckDBExtension, []string{"tresor", "acl"})
+		docs, err = s.InfoDocumentsOf(ctx, tn.ID, pkgtype.DuckDBExtension, []string{"tresor", "acl"})
 		if err != nil || len(docs) != 1 || len(docs["tresor"].Shared) != 0 || len(docs["tresor"].Latest) != 1 ||
 			docs["tresor"].Latest[0].Seq != 3 || !docs["tresor"].Latest[0].Withdrawn {
 			t.Fatalf("the documents of the names asked: %+v %v", docs, err)
@@ -162,9 +189,105 @@ func TestInfoVersion(t *testing.T) {
 			return err
 		})
 		step("its statements collected", both, func(tx *store.Tx) error { return tx.DeleteStatements(ctx, tn.ID, doc.IssuerID) })
-		if docs, err := s.InfoDocuments(ctx, tn.ID, pkgtype.DuckDBExtension, nil); err != nil || len(docs) != 0 {
+		if docs, err := s.InfoDocuments(ctx, tn.ID, pkgtype.DuckDBExtension); err != nil || len(docs) != 0 {
 			t.Fatalf("after the collector: %+v %v", docs, err)
 		}
+		// no name asked reads nothing, not every name
+		if docs, err := s.InfoDocumentsOf(ctx, tn.ID, pkgtype.DuckDBExtension, nil); err != nil || len(docs) != 0 {
+			t.Fatalf("the documents of no name: %+v %v", docs, err)
+		}
+		// a chain re-linked by a removal marks the name, though the document removed was not shared:
+		// which documents an info leaves out first depends on the links
+		chain := make([]store.Attachment, 3)
+		for i := range chain {
+			chain[i] = doc
+			chain[i].ID, chain[i].IssuerID, chain[i].Feedable, chain[i].Supersedes = "", "", false, ""
+			if i > 0 {
+				chain[i].Supersedes = chain[i-1].ID
+			}
+			step("a link of a chain attached", nil, func(tx *store.Tx) error { return tx.InsertAttachment(ctx, &chain[i]) })
+		}
+		step("the middle of the chain removed", both, func(tx *store.Tx) error {
+			_, err := tx.RemoveAttachment(ctx, chain[1])
+			return err
+		})
+		step("a document nothing supersedes removed, not shared", nil, func(tx *store.Tx) error {
+			_, err := tx.RemoveAttachment(ctx, chain[2])
+			return err
+		})
 		step("the statements of a document that has none", nil, func(tx *store.Tx) error { return tx.DeleteStatements(ctx, tn.ID, doc.IssuerID) })
+	})
+}
+
+// Spec 0050: two replicas marking at once lose no mark. Each change counts every signed channel of
+// the type once, under the channels' row locks, so the counts are strictly increasing and a name's
+// mark is the count of the last change that touched it.
+func TestInfoVersionConcurrent(t *testing.T) {
+	each(t, func(t *testing.T, e storetest.Engine) {
+		stores := e.Fresh(t, 2)
+		if err := stores[0].Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		tn, ch := fixture(t, stores[0])
+		const rounds = 20
+		type seen struct {
+			version int64
+			names   []string
+		}
+		var mu sync.Mutex
+		var all []seen
+		var wg sync.WaitGroup
+		for w, s := range stores {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range rounds {
+					// one name both replicas mark, one of the replica's own, one of this change alone
+					names := []string{"shared", "own" + strconv.Itoa(w), "n" + strconv.Itoa(w) + "x" + strconv.Itoa(i)}
+					var at int64
+					err := s.InTx(ctx, "", func(tx *store.Tx) error {
+						if err := store.TouchInfo(ctx, tx, tn.ID, pkgtype.DuckDBExtension, names); err != nil {
+							return err
+						}
+						c, err := tx.GetChannel(ctx, "acme", "prod")
+						at = c.InfoVersion
+						return err
+					})
+					if err != nil {
+						t.Errorf("replica %d, change %d: %v", w, i, err)
+						return
+					}
+					mu.Lock()
+					all = append(all, seen{at, names})
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		if t.Failed() {
+			return
+		}
+		want := map[string]int64{}
+		counts := map[int64]bool{}
+		for _, x := range all {
+			if counts[x.version] || x.version < 1 || x.version > 2*rounds {
+				t.Fatalf("two changes at the count %d, or one outside 1..%d", x.version, 2*rounds)
+			}
+			counts[x.version] = true
+			for _, n := range x.names {
+				want[n] = max(want[n], x.version)
+			}
+		}
+		c, err := stores[0].GetChannel(ctx, "acme", "prod")
+		if err != nil || c.InfoVersion != 2*rounds {
+			t.Fatalf("the channel after %d changes: %+v %v", 2*rounds, c, err)
+		}
+		for name, v := range want {
+			at, err := stores[1].InfoNamesSince(ctx, ch.ID, v-1)
+			before, err2 := stores[1].InfoNamesSince(ctx, ch.ID, v)
+			if err != nil || err2 != nil || !slices.Contains(at, name) || slices.Contains(before, name) {
+				t.Fatalf("%s is not marked at %d: %v %v", name, v, err, err2)
+			}
+		}
 	})
 }

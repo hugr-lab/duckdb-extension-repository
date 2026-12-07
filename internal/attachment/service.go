@@ -48,6 +48,10 @@ func (s *Service) feedAnswerMax() int {
 // DefaultMaxSize is a document's largest size unless configured (spec 0011: up to 16 MiB).
 const DefaultMaxSize = 4 << 20
 
+// DownloadDeadline bounds sending a document's content to a caller (16 MiB at least 140 KB/s): the
+// API's download, and a channel's artifact route (spec 0050).
+const DownloadDeadline = 2 * time.Minute
+
 // MaxConfigurableSize is the largest attachments.max_size.
 const MaxConfigurableSize = 16 << 20
 
@@ -331,21 +335,17 @@ func (s *Service) SetFlags(ctx context.Context, a authz.Actor, tenant string, pk
 		if v == cur.Visibility && f == cur.Feedable {
 			return nil
 		}
-		// spec 0011 phase 1b: marking a document feedable issues its statement, a change of what it
-		// says while offered (its audience) a new one, un-marking its withdrawal. Each is signed; only
-		// un-marking goes ahead unsigned, and only when the tenant cannot sign at all (no active
-		// attestation key, no public URL): the feed then leaves the document out. A signer that
-		// fails now fails the change, to be tried again.
+		// spec 0011 phase 1b: marking a document feedable issues its statement, and a change of what
+		// it says while offered (its audience) a new one; a signer that fails now fails the change, to
+		// be tried again. Un-marking issues nothing (spec 0050): it only stops listing the document,
+		// and what a mirror took stays; a document is withdrawn by removing it.
 		var seq int64
-		if f || cur.Feedable {
+		if f {
 			next := cur
 			next.Visibility = v
 			var err error
-			if seq, err = s.issue(ctx, tx, t, next, !f); err != nil {
-				if f || !errors.Is(err, store.ErrInvalid) {
-					return err
-				}
-				seq = 0
+			if seq, err = s.issue(ctx, tx, t, next, false); err != nil {
+				return err
 			}
 		}
 		change := map[string]any{}

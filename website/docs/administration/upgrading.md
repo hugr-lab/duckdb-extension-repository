@@ -198,8 +198,13 @@ so the operator declares it:
     that must not show a document does not offer it, or keeps the build private.
   - An entry's summary, links, licence text and icon are public for a name with a public build or
     a public revoked row, in the name's part.
-  - New settings: [`info.max_size`, `info.root_age`, `info.root_cache`](../configuration.md#info).
-    A new event, `index.refused`.
+  - **Marking a document unfeedable issues no withdrawal any more**: it stops offering and listing
+    the document, and subscribers that hold it keep it. Removing the document withdraws it, as
+    before.
+  - New settings: [`info.max_size`, `info.root_age`, `info.root_cache`,
+    `info.index_cache`](../configuration.md#info). A new event, `index.refused`.
+  - A metadata write and a change to a document now lock, for their transaction, the rows of the
+    tenant's signed channels of the package's type (they count the change there).
   - The index answer of an extension (`GET …/channels/{c}/extensions/{name}`) gains `meta` and
     `icon`.
   - During a rolling upgrade an older replica answers the new paths as missing, and its writes

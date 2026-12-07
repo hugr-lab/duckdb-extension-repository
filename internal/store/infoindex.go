@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"maps"
+	"slices"
+	"strings"
 )
 
 // Spec 0050: what moves a channel's index without touching a release. A release, a yank, a block or
@@ -15,27 +18,40 @@ import (
 // every signed channel of the tenant of the package's type, so a change marks the name in each. The
 // counters' rows are updated first, which orders two changes of one channel.
 
-// touchInfo marks names of a package type in the tenant's signed channels of that type.
+// touchInfo marks names of a package type in the tenant's signed channels of that type. The
+// channels' rows are updated first and stay locked until the transaction ends, which orders two
+// changes of one channel; the marks are written for the channels that update counted (a count above
+// zero), so a channel created meanwhile, which it did not count, gets no mark at zero.
 func (t *Tx) touchInfo(ctx context.Context, tenantID, packageType string, names []string) error {
 	if len(names) == 0 {
 		return nil
 	}
-	const ofType = "tenant_id = ? AND package_type = ? AND kind = ?"
-	res, err := t.exec(ctx, "UPDATE channels SET info_version = info_version + 1 WHERE "+ofType, tenantID, packageType, ChannelSigned)
+	const ofType = "tenant_id = ? AND package_type = ? AND kind = ? AND info_version > 0"
+	res, err := t.exec(ctx, "UPDATE channels SET info_version = info_version + 1 WHERE tenant_id = ? AND package_type = ? AND kind = ?",
+		tenantID, packageType, ChannelSigned)
 	if err != nil {
 		return err
 	}
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return err // no channel serves the type: nothing shows the change
 	}
-	for _, name := range names {
+	for start := 0; start < len(names); start += infoNamesChunk {
+		chunk := names[start:min(start+infoNamesChunk, len(names))]
+		args := make([]any, 0, 2*len(chunk)+6)
+		for _, n := range chunk {
+			args = append(args, n)
+		}
 		if _, err := t.exec(ctx, `UPDATE channel_info_names SET version = (SELECT c.info_version FROM channels c WHERE c.id = channel_info_names.channel_id)
-WHERE name = ? AND channel_id IN (SELECT id FROM channels WHERE `+ofType+`)`, name, tenantID, packageType, ChannelSigned); err != nil {
+WHERE name IN (`+marks(len(chunk))+`) AND channel_id IN (SELECT id FROM channels WHERE `+ofType+`)`,
+			append(args, tenantID, packageType, ChannelSigned)...); err != nil {
 			return err
 		}
-		if _, err := t.exec(ctx, `INSERT INTO channel_info_names (channel_id, name, version) SELECT c.id, ?, c.info_version FROM channels c
-WHERE c.tenant_id = ? AND c.package_type = ? AND c.kind = ? AND NOT EXISTS (SELECT 1 FROM channel_info_names n WHERE n.channel_id = c.id AND n.name = ?)`,
-			name, tenantID, packageType, ChannelSigned, name); err != nil {
+		// the names as rows: a select per name, which every dialect takes
+		rows := strings.TrimSuffix(strings.Repeat("SELECT CAST(? AS varchar(64)) AS name UNION ALL ", len(chunk)), " UNION ALL ")
+		if _, err := t.exec(ctx, `INSERT INTO channel_info_names (channel_id, name, version) SELECT c.id, x.name, c.info_version
+FROM channels c CROSS JOIN (`+rows+`) x WHERE c.tenant_id = ? AND c.package_type = ? AND c.kind = ? AND c.info_version > 0
+AND NOT EXISTS (SELECT 1 FROM channel_info_names n WHERE n.channel_id = c.id AND n.name = x.name)`,
+			append(args[:len(chunk):len(chunk)], tenantID, packageType, ChannelSigned)...); err != nil {
 			return t.s.mapErr(err, "channel info name")
 		}
 	}
@@ -60,8 +76,9 @@ func (t *Tx) touchInfoOf(ctx context.Context, tenantID, q string, args ...any) e
 	}); err != nil {
 		return err
 	}
-	for typ, names := range byType {
-		if err := t.touchInfo(ctx, tenantID, typ, names); err != nil {
+	// type by type in one order, so two transactions lock the channels' rows in the same one
+	for _, typ := range slices.Sorted(maps.Keys(byType)) {
+		if err := t.touchInfo(ctx, tenantID, typ, byType[typ]); err != nil {
 			return err
 		}
 	}
@@ -109,10 +126,26 @@ type InfoDocuments struct {
 // infoNamesChunk bounds the names one statement lists (SQL Server takes 2,100 parameters).
 const infoNamesChunk = 500
 
-// InfoDocuments reads the documents and statements of a tenant's packages of a type, by name: of
-// the names given, or of every name when names is nil.
-func (s *Store) InfoDocuments(ctx context.Context, tenantID, packageType string, names []string) (map[string]*InfoDocuments, error) {
+// InfoDocuments reads the documents and statements of every package of a type a tenant holds, by
+// name.
+func (s *Store) InfoDocuments(ctx context.Context, tenantID, packageType string) (map[string]*InfoDocuments, error) {
 	out := map[string]*InfoDocuments{}
+	return out, s.infoDocuments(ctx, tenantID, packageType, nil, out)
+}
+
+// InfoDocumentsOf is InfoDocuments for the names given: none reads nothing.
+func (s *Store) InfoDocumentsOf(ctx context.Context, tenantID, packageType string, names []string) (map[string]*InfoDocuments, error) {
+	out := map[string]*InfoDocuments{}
+	for start := 0; start < len(names); start += infoNamesChunk {
+		if err := s.infoDocuments(ctx, tenantID, packageType, names[start:min(start+infoNamesChunk, len(names))], out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// infoDocuments reads into out: of the names given, or of every name when names is nil.
+func (s *Store) infoDocuments(ctx context.Context, tenantID, packageType string, names []string, out map[string]*InfoDocuments) error {
 	of := func(name string) *InfoDocuments {
 		d := out[name]
 		if d == nil {
@@ -121,51 +154,40 @@ func (s *Store) InfoDocuments(ctx context.Context, tenantID, packageType string,
 		}
 		return d
 	}
-	read := func(names []string) error {
-		// the bodies of each name's builds, once each: a body under two names is each name's
-		bodies, args := "(SELECT DISTINCT name, body_hash FROM builds WHERE tenant_id = ? AND package_type = ?", []any{tenantID, packageType}
-		if names != nil {
-			bodies += " AND name IN (" + marks(len(names)) + ")"
-			for _, n := range names {
-				args = append(args, n)
-			}
+	// the bodies of each name's builds, once each: a body under two names is each name's
+	bodies, args := "(SELECT DISTINCT name, body_hash FROM builds WHERE tenant_id = ? AND package_type = ?", []any{tenantID, packageType}
+	if names != nil {
+		bodies += " AND name IN (" + marks(len(names)) + ")"
+		for _, n := range names {
+			args = append(args, n)
 		}
-		bodies += ") b"
-		err := s.eachRow(ctx, `SELECT b.name, `+prefixed("a.", attachmentCols)+` FROM attachments a JOIN `+bodies+` ON b.body_hash = a.body_hash
+	}
+	bodies += ") b"
+	err := s.eachRow(ctx, `SELECT b.name, `+prefixed("a.", attachmentCols)+` FROM attachments a JOIN `+bodies+` ON b.body_hash = a.body_hash
 WHERE a.tenant_id = ? AND a.issuer = '' AND a.feedable = ? AND a.removed_at IS NULL ORDER BY a.created_at, a.id`,
-			append(append([]any{}, args...), tenantID, true), func(sc func(...any) error) error {
-				var name string
-				a, err := scanAttachment(func(dest ...any) error { return sc(append([]any{&name}, dest...)...) })
-				if err != nil {
-					return err
-				}
-				d := of(name)
-				d.Shared = append(d.Shared, a)
-				return nil
-			})
-		if err != nil {
-			return err
-		}
-		return s.eachRow(ctx, `SELECT b.name, `+prefixed("s.", statementCols)+` FROM statements s JOIN `+bodies+` ON b.body_hash = s.body_hash
-WHERE s.tenant_id = ? AND NOT EXISTS (SELECT 1 FROM statements n WHERE n.tenant_id = s.tenant_id AND n.issuer_id = s.issuer_id AND n.seq > s.seq)
-ORDER BY s.seq`, append(append([]any{}, args...), tenantID), func(sc func(...any) error) error {
+		append(append([]any{}, args...), tenantID, true), func(sc func(...any) error) error {
 			var name string
-			st, err := scanStatement(func(dest ...any) error { return sc(append([]any{&name}, dest...)...) })
+			a, err := scanAttachment(func(dest ...any) error { return sc(append([]any{&name}, dest...)...) })
 			if err != nil {
 				return err
 			}
 			d := of(name)
-			d.Latest = append(d.Latest, st)
+			d.Shared = append(d.Shared, a)
 			return nil
 		})
+	if err != nil {
+		return err
 	}
-	if names == nil {
-		return out, read(nil)
-	}
-	for start := 0; start < len(names); start += infoNamesChunk {
-		if err := read(names[start:min(start+infoNamesChunk, len(names))]); err != nil {
-			return nil, err
+	return s.eachRow(ctx, `SELECT b.name, `+prefixed("s.", statementCols)+` FROM statements s JOIN `+bodies+` ON b.body_hash = s.body_hash
+WHERE s.tenant_id = ? AND NOT EXISTS (SELECT 1 FROM statements n WHERE n.tenant_id = s.tenant_id AND n.issuer_id = s.issuer_id AND n.seq > s.seq)
+ORDER BY s.seq`, append(append([]any{}, args...), tenantID), func(sc func(...any) error) error {
+		var name string
+		st, err := scanStatement(func(dest ...any) error { return sc(append([]any{&name}, dest...)...) })
+		if err != nil {
+			return err
 		}
-	}
-	return out, nil
+		d := of(name)
+		d.Latest = append(d.Latest, st)
+		return nil
+	})
 }

@@ -624,10 +624,17 @@ in the code, each within the design:
   rows.
 - **What marks a name.** A document is a tenant's and an entry's metadata its source's, so a change
   marks the name in every signed channel of the tenant of that type. The store's writes mark
-  (`PutEntryMeta`, `InsertStatement`, `SetAttachmentFlags`, `RemoveAttachment`, `DeleteStatements`,
-  the attestation key writes), so no caller can forget. A snapshot that moves computes every part
-  again, from memory; the database is read again only for marked names, for a name new to the
-  channel and for one whose selected source changed.
+  (`PutEntryMeta`, `InsertStatement`, `SetAttachmentFlags`, `RemoveAttachment` and the chain it
+  re-links, `DeleteStatements`, the attestation key writes), so no caller can forget. **Such a
+  write locks the rows of the tenant's signed channels of the type for its transaction**: the
+  count is taken there, package types in one order, and the marks are written by set for the
+  channels that were counted.
+- **What is read again.** A snapshot that moves reads everything of the channel again and computes
+  every part: a release may bring a build whose body has documents already, and a write no replica
+  marked (an older replica's during a rolling upgrade) is served from then on. Marks decide only
+  between two snapshots: the marked names are read and computed again, the others kept.
+- **Un-sharing issues no withdrawal**, already in this phase (the flag is still named `feedable`):
+  it stops listing; removing the document withdraws it.
 - **An info lists** every shared document of the build's body whose last statement does not
   withdraw it, superseded ones too, and the last statement of each document that does. The cut
   takes superseded documents first, then the oldest heads; a part's cut takes the builds of the
@@ -635,35 +642,52 @@ in the code, each within the design:
 - **A file that is not served.** A part or an info whose `revoked` rows or withdrawals do not fit
   is not written: the root says `partial: true` and does not list the name (a reader removes
   nothing on a partial root), the part answers `503`, a build whose info is not served has no
-  `info`. Administrators see why in a new event, `index.refused`, under a subject of its own
-  (`index:<channel>[/ext:<name>]`), once per file and reason by each replica: the events are the
-  one place administrators already see a channel's advisory problems (`source.waiting`,
-  `license.public_warning`). It is read by the tenant's administrators and auditors, not by a
-  channel's administrators, whose reads are of `channel:<c>` subjects.
-- **The root.** Its `ETag` is of the payload with a fixed `issued_at`, and does not name the key:
-  after a rotation a mirror that holds the root is answered `304`. A request with a matching
-  `If-None-Match` signs nothing, so while the signer is down a mirror that holds the root is still
-  answered. A root that cannot be signed is `503`.
+  `info`. A root that does not fit, as a payload or as its file, is refused before any key is
+  opened and answers `503`. Administrators see why in a new event, `index.refused`, under a subject
+  of its own (`index:<channel>[/ext:<name>]`), once per file and reason by each replica (a root:
+  once per content and `info.root_age`): the events are the one place administrators already see a
+  channel's advisory problems (`source.waiting`, `license.public_warning`). It is read by the
+  tenant's administrators and auditors, not by a channel's administrators, whose reads are of
+  `channel:<c>` subjects.
+- **The root's `ETag`** is of the payload with a fixed `issued_at` **and of the serving key's
+  fingerprint**: replicas agree on it and signing again moves nothing, and a key rotation moves it,
+  so a mirror that has not followed the rotation reads the new root and shows the key it does not
+  pin, as "Connecting an own kista" wants, instead of being answered `304` for ever. A request
+  with a matching `If-None-Match` signs nothing, so while the signer is down a mirror that holds
+  the root is still answered; a root that cannot be signed is `503`.
+- **Signing.** One signature however many requests ask at once; it does not end with the request
+  that started it and has the time a snapshot's reads have. The public view's content and `ETag`
+  are computed once with the channel's index and its signed root kept with it, standing while that
+  content does; `info.root_cache` holds the roots of tokens' views. A token that holds nothing of
+  the channel reads the public root's signature.
+- **Tokens.** On the root and the parts any `Authorization` header that does not give an accepted
+  token is `401`: a refused token, two headers, another scheme, an empty token, a token over plain
+  http, a server that verifies none; a server token and a retired API key stay no token. A
+  suspended tenant answers `404` to everyone who is not a token holding `install`, whatever else
+  is wrong. On the info and artifact routes a header that gives no token is no token, as on the
+  binary; unread grants are `503` on the artifact too.
 - **A missing path** is `404` on the root, part and artifact routes, as on the other dash routes;
-  an info's miss is the binary's (`401` without a token). A token that is not accepted is no token
-  on the info and artifact routes, as on the binary.
+  an info's miss is the binary's (`401` without a token), for a channel without a serving key too.
+- **An artifact is a download**: the content is read whole and the store's read slot given back
+  before anything is sent, and a `GET` takes a download slot of the replica and of the client and
+  the deadline the API's download has.
 - **Headers.** Every answer has `Vary: Authorization`; a private one is `private, no-cache` (a
   private binary is `no-store`: these files are read conditionally by mirrors).
-- **Ranges** of the settings: `info.max_size` 64 KiB to 4 MiB, `info.root_age` 1 minute to 720
-  hours, `info.root_cache` 4 MiB to 4 GiB.
+- **Settings and ranges**: `info.max_size` 64 KiB to 4 MiB, `info.root_age` 1 minute to 720 hours,
+  `info.root_cache` 4 MiB to 4 GiB, and one the spec's table does not have, `info.index_cache`
+  (256 MiB, 16 MiB to 64 GiB): the parts and infos a replica keeps, by channel, the least recently
+  used dropped.
 - **The index API** is `GET …/channels/{c}/extensions/{name}`: it gains `meta` and `icon` as the
   part carries them, beside rows only.
 - **The effective metadata** is the entry's own (`infoindex.Effective`); received and derived
   metadata join there in phases 4 and 6.
-- **Fixtures**: `index.info.json`, `part.info.json`, `build.info.json`, `icon.png`, and
-  `index-well-known.json`, the `.well-known` file whose key signed that root (the earlier
+- **Fixtures**: `index.info.json`, `part.info.json`, `build.info.json`, `icon.png`; a suspended
+  source's `partial.info.json` and `suspended-part.info.json` (a revoked row with a reason); and
+  `index-well-known.json`, the `.well-known` file whose key signed those roots (the earlier
   fixtures' keys were thrown away).
 
-Left: the frozen members in `website/docs/compatibility.md` and `kista repo index` with its
-end-to-end case are the other half of this phase. An older replica running through a rolling
-upgrade marks no name, so a replica at the new level shows its metadata or document change only at
-the channel's next release or after a restart. The number of channels whose parts a replica keeps
-is bounded as its snapshots are (4,096, a constant of the cache, not a setting).
+Left: `kista repo index` with its end-to-end case is the other half of this phase, and the frozen
+members in `website/docs/compatibility.md` come with it (#203); both halves land before any tag.
 
 About 13,200 lines written and 14,300 removed, tests included. `internal/api/compat_test.go` and
 `internal/attachment/compat_more_test.go` are rewritten, not removed.

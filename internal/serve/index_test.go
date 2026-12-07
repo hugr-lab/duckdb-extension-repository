@@ -410,7 +410,7 @@ func TestIndex(t *testing.T) {
 
 // Spec 0050: what moves the index. A document moves channels.info_version and not the snapshot; a
 // revocation is a row of the name's part, in the view that saw the build; an un-shared document
-// leaves the info, and its withdrawal is listed.
+// leaves the info without a withdrawal; a removed one's withdrawal is listed.
 func TestIndexMoves(t *testing.T) {
 	x, _, _ := newIndexEnv(t)
 	r10 := x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
@@ -457,17 +457,33 @@ func TestIndexMoves(t *testing.T) {
 	if _, p := x.part(withMeta, "tresor", nil); p.Meta == nil || p.Meta.Summary != summary || c.header.Get("ETag") == b.header.Get("ETag") {
 		t.Fatalf("the metadata: %+v", p)
 	}
-	// un-shared: the document's withdrawal is what the info lists, and its content is served no more
+	// un-shared: the info lists it no more, with no withdrawal (what a mirror took stays), and its
+	// content is served no more
 	href := "/acme/prod/" + info.ArtifactPath("tresor", notes.ContentHash)
 	if g := x.do(t, "GET", href, nil); g.status != 200 {
 		t.Fatalf("the document: %d", g.status)
 	}
 	x.flag(notes, false)
+	_, unshared := x.root(nil)
+	_, part = x.part(unshared, "tresor", nil)
+	if len(unshared.Issuers) != 0 || part.Builds[0].Info != "" || part.Builds[0].Href != "" {
+		t.Fatalf("after un-sharing: %+v %+v", unshared.Issuers, part.Builds)
+	}
+	for _, p := range []string{href, "/acme/prod/tresor/1.0/v2.0.0/linux_amd64/tresor.info.json"} {
+		if g := x.do(t, "GET", p, nil); g.status == 200 {
+			t.Fatalf("%s after un-sharing: %d", p, g.status)
+		}
+	}
+	// shared again and removed: the removal is the withdrawal, listed while its statement is held
+	notes = x.flag(notes, true)
+	if err := x.att.Remove(ctx, admin, "acme", pkgtype.Of("tresor"), notes.ID); err != nil {
+		t.Fatal(err)
+	}
 	_, withdrawn := x.root(nil)
 	_, part = x.part(withdrawn, "tresor", nil)
 	_, in := x.buildInfo(part, "1.0", nil)
 	if len(in.Artifacts) != 1 || in.Artifacts[0].Kind != info.KindWithdrawal || in.Artifacts[0].Href != "" {
-		t.Fatalf("the info after the withdrawal: %+v", in)
+		t.Fatalf("the info after the removal: %+v", in)
 	}
 	keys, _ := withdrawn.Issuers[0].PublicKeys()
 	stmt, sig, _ := in.Artifacts[0].Signed()
@@ -591,7 +607,8 @@ func TestIndexRootSigning(t *testing.T) {
 		t.Fatalf("after the signer came back: %s", r.IssuedAt)
 	}
 
-	// a serving key rotated: the root is signed by the new key, and its content stands
+	// a serving key rotated: the root is signed by the new key under a new ETag, so that a mirror
+	// that holds the old root reads this one and sees the key it does not pin
 	if err := signer.GenerateKeyFile(filepath.Join(x.dir, "b.pem")); err != nil {
 		t.Fatal(err)
 	}
@@ -615,25 +632,42 @@ func TestIndexRootSigning(t *testing.T) {
 	}
 	var unpinned *info.UnpinnedError
 	if _, err := info.VerifyRoot(g.body, x.pinned()); !errors.As(err, &unpinned) || unpinned.Key != k2.Fingerprint ||
-		g.header.Get("ETag") != first.header.Get("ETag") {
+		g.header.Get("ETag") == first.header.Get("ETag") {
 		t.Fatalf("the root after a rotation: %v, ETag %s", err, g.header.Get("ETag"))
 	}
+	if c := x.do(t, "GET", rootPath, map[string]string{"If-None-Match": first.header.Get("ETag")}); c.status != 200 {
+		t.Fatalf("a mirror that holds the root of the old key: %d", c.status)
+	}
 
-	// info.root_cache full: the least recently used view goes, and is signed again when asked
-	if _, err := adm.AddGrant(ctx, admin, "acme", "subject:corp|alice", []string{"install"}, tenants.GrantOn{Package: "acl"}); err != nil {
-		t.Fatal(err)
+	// info.root_cache full: of two tokens' views the least recently used goes, and is signed again
+	// when asked; the public view's root is kept with the channel's index, outside that cache
+	x.add(t, ext(t, 2000, 3, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "hidden", Private: true})
+	for who, name := range map[string]string{"alice": "acl", "bob": "hidden"} {
+		if _, err := adm.AddGrant(ctx, admin, "acme", "subject:corp|"+who, []string{"install"}, tenants.GrantOn{Package: name}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	tok := bearerHdr(idp.token(t, nil))
-	token := x.do(t, "GET", rootPath, tok)
-	x.h.roots = newRootCache(int64(len(token.body)) + 300) // either root, not both
+	alice, bob := bearerHdr(idp.token(t, nil)), bearerHdr(idp.token(t, map[string]any{"sub": "bob"}))
 	public := x.do(t, "GET", rootPath, nil)
+	first = x.do(t, "GET", rootPath, alice)
+	x.h.roots = newRootCache(int64(len(first.body)) + 300) // either token's root, not both
+	first = x.do(t, "GET", rootPath, alice)
 	now = now.Add(time.Hour)
-	if token = x.do(t, "GET", rootPath, tok); token.status != 200 || x.h.roots.order.Len() != 1 || x.h.roots.size > x.h.roots.max {
-		t.Fatalf("the cache after a second view: %d, %d roots, %d bytes of %d", token.status, x.h.roots.order.Len(), x.h.roots.size, x.h.roots.max)
+	if b := x.do(t, "GET", rootPath, bob); b.status != 200 || b.header.Get("ETag") == first.header.Get("ETag") || x.h.roots.order.Len() != 1 ||
+		x.h.roots.size > x.h.roots.max {
+		t.Fatalf("the cache after a second view: %d, %d roots, %d bytes of %d", b.status, x.h.roots.order.Len(), x.h.roots.size, x.h.roots.max)
 	}
-	if again := x.do(t, "GET", rootPath, nil); again.status != 200 || bytes.Equal(again.body, public.body) ||
-		again.header.Get("ETag") != public.header.Get("ETag") {
+	if again := x.do(t, "GET", rootPath, alice); again.status != 200 || bytes.Equal(again.body, first.body) ||
+		again.header.Get("ETag") != first.header.Get("ETag") {
 		t.Fatalf("a view dropped from the cache: %d", again.status)
+	}
+	if again := x.do(t, "GET", rootPath, nil); !bytes.Equal(again.body, public.body) {
+		t.Fatal("the public root was signed again: it is kept with the index, not in info.root_cache")
+	}
+	// a token that holds nothing of the channel reads the public root's signature
+	if carol := x.do(t, "GET", rootPath, bearerHdr(idp.token(t, map[string]any{"sub": "carol"}))); !bytes.Equal(carol.body, public.body) ||
+		carol.header.Get("Cache-Control") != "private, no-cache" {
+		t.Fatalf("a token without a grant: %d %v", carol.status, carol.header)
 	}
 }
 
@@ -684,22 +718,15 @@ func TestIndexCut(t *testing.T) {
 		t.Fatalf("a cut is no refusal: %+v", ev.events)
 	}
 
-	// revoked rows that cannot fit. Reasons of a megabyte are not something this kista writes, so the
-	// rows are given to the next snapshot before the index reads it
-	x.add(t, ext(t, 2000, 4, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	ch, err := x.st.GetChannel(ctx, "acme", "prod")
-	if err != nil {
-		t.Fatal(err)
-	}
-	snap, err := x.h.o.Snapshots.Get(ctx, ch)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// revoked rows that cannot fit. Reasons of a megabyte are not something this kista writes, so
+	// the index is given a copy of the snapshot with such rows
+	var huge []store.Candidate
 	for i := range 5 {
-		snap.Revoked = append(snap.Revoked, store.Candidate{Release: store.Release{ID: "w" + itoa(i), Name: "tresor", PackageVersion: "0." + itoa(i),
+		huge = append(huge, store.Candidate{Release: store.Release{ID: "w" + itoa(i), Name: "tresor", PackageVersion: "0." + itoa(i),
 			Platform: "linux_amd64", State: store.ReleaseYanked, Visibility: store.Public}, BodyHash: strings.Repeat("a", 64),
 			Withdrawn: true, WithdrawnReason: strings.Repeat("r", 1<<20)})
 	}
+	x.h.idx.Snapshots = &snapshotsWith{real: x.h.o.Snapshots, revoked: huge}
 	_, root = x.root(nil)
 	if !root.Partial || root.Complete() || !slices.Equal(names(root), []string{"acl"}) {
 		t.Fatalf("the root beside a part that is not served: %+v", root)
@@ -708,8 +735,8 @@ func TestIndexCut(t *testing.T) {
 		t.Fatalf("a part that is not served: %d", g.status)
 	}
 	// the info beside it is still served: it is bound by nothing now, and takes nothing away
-	if g := x.do(t, "GET", flat+"tresor.info.json", nil); g.status != 401 { // 1.1 is current, and has no document
-		t.Fatalf("the info of a build without documents: %d", g.status)
+	if g := x.do(t, "GET", flat+"tresor.info.json", nil); g.status != 200 {
+		t.Fatalf("the info beside a part that is not served: %d", g.status)
 	}
 	x.root(nil)
 	x.share(r10, store.KindNotes, attachment.Markdown, "# One more\n") // the name is computed again: told no second time

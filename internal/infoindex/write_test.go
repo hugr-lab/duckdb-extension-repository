@@ -259,19 +259,19 @@ func TestCompute(t *testing.T) {
 	key := func(s string) info.IssuerKey {
 		return info.IssuerKey{PublicKey: base64.StdEncoding.EncodeToString([]byte(s))}
 	}
-	names, issuers, partial := x.View(func(string) bool { return false }, false)
+	names, issuers, partial := x.content(func(string) bool { return false }, false)
 	if partial || len(names) != 1 || names[0].SHA256 != public.Sum || len(issuers) != 1 || !slices.Equal(issuers[0].Keys, []info.IssuerKey{key("one")}) {
 		t.Fatalf("the public view: %+v %+v", names, issuers)
 	}
-	names, issuers, partial = x.View(func(string) bool { return true }, false)
+	names, issuers, partial = x.content(func(string) bool { return true }, false)
 	if partial || names[0].SHA256 != whole.Sum || len(issuers) != 1 || !slices.Equal(issuers[0].Keys, []info.IssuerKey{key("one"), key("two")}) {
 		t.Fatalf("the view of a caller holding install: %+v %+v", names, issuers)
 	}
-	names, issuers, partial = x.View(func(string) bool { return true }, true)
+	names, issuers, partial = x.content(func(string) bool { return true }, true)
 	if !partial || names[0].SHA256 != suspended.Sum || len(issuers) != 0 {
 		t.Fatalf("a suspended tenant's view: %+v %+v", names, issuers)
 	}
-	if names, _, partial = x.View(func(string) bool { return false }, true); !partial || len(names) != 0 {
+	if names, _, partial = x.content(func(string) bool { return false }, true); !partial || len(names) != 0 {
 		t.Fatalf("a suspended tenant's view without install: %+v", names)
 	}
 	// every replica writes the same bytes
@@ -308,5 +308,51 @@ func TestEffective(t *testing.T) {
 	if m, icon := Effective("acl", store.EntryMeta{IconSHA256: hashOf(1), IconBytes: 7}); m != nil || icon == nil ||
 		*icon != (info.Ref{Href: "-/artifacts/acl/" + hashOf(1), SHA256: hashOf(1), Size: 7}) {
 		t.Fatalf("an icon alone: %+v %+v", m, icon)
+	}
+}
+
+// A root is refused before it is signed when its names do not fit the format's size: as a payload,
+// or as the file the payload is wrapped in (base64 takes a third more). Its ETag names the content
+// and the serving key, without issued_at.
+func TestViewSize(t *testing.T) {
+	index := func(n int, key string) *Index {
+		x := &Index{Snap: &release.Snapshot{Channel: store.Channel{PackageType: "duckdb_extension"}, ServingKey: key}, names: map[string]*Name{}}
+		for i := range n {
+			name := fmt.Sprintf("n%063d", i)
+			x.sorted = append(x.sorted, name)
+			x.names[name] = &Name{public: &File{Sum: hashOf(i)}}
+		}
+		return x
+	}
+	nobody := func(string) bool { return false }
+	small := index(10, "sha256:a").View(nobody, false)
+	if small.Err != nil || len(small.Root.Names) != 10 || small.Root.IssuedAt != RootEpoch || small.Root.Partial {
+		t.Fatalf("a small root: %+v", small)
+	}
+	if again := index(10, "sha256:a").View(nobody, false); again.ETag != small.ETag {
+		t.Fatal("two replicas name one content differently")
+	}
+	if rotated := index(10, "sha256:b").View(nobody, false); rotated.ETag == small.ETag {
+		t.Fatal("a rotated serving key keeps the ETag")
+	}
+	if other := index(11, "sha256:a").View(nobody, false); other.ETag == small.ETag {
+		t.Fatal("another content keeps the ETag")
+	}
+	// about 150 bytes a name: 22,000 are a payload of 3.3 MiB, whose file is 4.4 MiB; 28,000 are a
+	// payload over 4 MiB
+	for what, n := range map[string]int{"a payload that fits, in a file that does not": 22000, "a payload that does not fit": 28000} {
+		v := index(n, "sha256:a").View(nobody, false)
+		if !errors.Is(v.Err, info.ErrSize) || v.ETag == "" || v.ETag == small.ETag {
+			t.Errorf("%s: %v", what, v.Err)
+		}
+		if payload, err := v.Root.Payload(); (err == nil) != (n == 22000) || err == nil && info.RootFits(payload) {
+			t.Errorf("%s: its payload %v", what, err)
+		}
+		if again := index(n, "sha256:a").View(nobody, false); again.ETag != v.ETag {
+			t.Errorf("%s: its refusal is not named by its content", what)
+		}
+	}
+	if payload, _ := small.Root.Payload(); !info.RootFits(payload) {
+		t.Fatal("a small root does not fit")
 	}
 }

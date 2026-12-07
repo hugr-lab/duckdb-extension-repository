@@ -3,8 +3,6 @@ package serve
 import (
 	"container/list"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"strconv"
@@ -12,8 +10,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/info"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/infoindex"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/statement"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -58,7 +59,7 @@ func (h *Handler) indexRefused(_ context.Context, c store.Channel, name, file, r
 // errTokenRefused is a token presented and not accepted.
 var errTokenRefused = errors.New("serve: the token is not accepted")
 
-// indexCaller is the caller of an index route: the channel, the names it holds install on, and
+// indexCaller is the caller of the root or a part: the channel, the names it holds install on, and
 // whether it presented a token that was accepted.
 type indexCaller struct {
 	sc        store.ServeChannel
@@ -69,11 +70,17 @@ type indexCaller struct {
 }
 
 // indexCaller answers who asks for the root or a part, or answers the request itself (ok false):
-// a missing or deleting tenant, a missing or passthrough channel and a channel without a serving
-// key as a missing path; a token presented and not accepted 401, never the public view (DuckDB
-// does not call these routes: whoever does, sent the token on purpose); a failed read of the
-// tenant's grants 503. A suspended tenant answers only a token holding install on a name of the
-// channel.
+//
+//   - a missing or deleting tenant, a missing or passthrough channel and a channel without a serving
+//     key: a missing path;
+//   - a suspended tenant: a missing path to anyone but a token holding install on a name of the
+//     channel, whatever else is wrong with the request (as -/revocations);
+//   - an Authorization header that does not give an accepted token: 401, never the public view.
+//     DuckDB does not call these routes: whoever sends a credential here means it, and must not
+//     read the public view as its own. That is two headers, another scheme, an empty token, a token
+//     over plain http (never read), a server that verifies none, and a token the tenant refuses. A
+//     server token and a retired API key are no token, as on the binaries;
+//   - a failed read of the tenant's grants: 503.
 func (h *Handler) indexCaller(w http.ResponseWriter, r *http.Request, rt route) (indexCaller, *http.Request, bool) {
 	ctx := r.Context()
 	var c indexCaller
@@ -87,20 +94,36 @@ func (h *Handler) indexCaller(w http.ResponseWriter, r *http.Request, rt route) 
 		notFound(w)
 		return c, r, false
 	}
-	var actor string
-	c.installs, actor, r, err = h.identity(r, c.sc, rt.kind.String())
+	c.suspended = c.sc.Tenant.State == store.TenantSuspended
+	c.installs = func(string) bool { return false }
 	switch {
-	case errors.Is(err, errTokenRefused):
-		h.missing(w)
-		return c, r, false
-	case err != nil:
-		plain(w, http.StatusServiceUnavailable, body503) // logged where it failed
-		return c, r, false
-	}
-	c.token, c.suspended = actor != "", c.sc.Tenant.State == store.TenantSuspended
-	if c.suspended && !c.token {
-		notFound(w)
-		return c, r, false
+	case c.suspended:
+		var actor string
+		if c.installs, actor, r = h.identify(r, c.sc, rt.kind.String()); actor == "" {
+			notFound(w)
+			return c, r, false
+		}
+		c.token = true
+	case len(r.Header.Values("Authorization")) > 0:
+		tok := bearer(r)
+		if tok != "" && (h.o.Server.IsServerToken(tok) || auth.IsRetiredAPIKey(tok)) {
+			break // no token
+		}
+		if tok == "" || h.o.Verifier == nil {
+			h.missing(w)
+			return c, r, false
+		}
+		var actor string
+		c.installs, actor, r, err = h.identity(r, c.sc, rt.kind.String())
+		switch {
+		case errors.Is(err, errTokenRefused):
+			h.missing(w)
+			return c, r, false
+		case err != nil:
+			plain(w, http.StatusServiceUnavailable, body503) // logged where it failed
+			return c, r, false
+		}
+		c.token = actor != ""
 	}
 	if c.idx, err = h.idx.Get(ctx, c.sc.Channel); err != nil {
 		h.fail(w, err)
@@ -147,72 +170,113 @@ func viewCache(token bool) string {
 	return cachePublic
 }
 
-// rootEpoch stands for issued_at where a root's content is hashed without it.
-const rootEpoch = "1970-01-01T00:00:00Z"
-
 // indexRoot answers GET <prefix>/-/index.info.json: the root in the caller's view, signed by the
 // channel's serving key. This replica signs a view's content on the first request for it and again
-// once its copy is older than info.root_age; the ETag is of the payload without issued_at, so
-// replicas agree on it and signing again moves nothing a mirror reads.
+// once its copy is older than info.root_age. The ETag is of the payload without issued_at and of
+// the serving key, so replicas agree on it, signing again moves nothing a mirror reads, and a key
+// rotation makes a mirror read the root its new key signed. The public view's content is computed
+// with the index and its signed root kept with it; a token's view is computed for the request and
+// its signed root kept in info.root_cache bytes.
 func (h *Handler) indexRoot(w http.ResponseWriter, r *http.Request, rt route) {
 	c, r, ok := h.indexCaller(w, r, rt)
 	if !ok {
 		return
 	}
-	ctx, ch := r.Context(), c.sc.Channel
-	root := info.Root{V: info.Major, PackageType: ch.PackageType, IssuedAt: rootEpoch}
-	root.Names, root.Issuers, root.Partial = c.idx.View(c.installs, c.suspended)
-	content, err := root.Payload()
-	if err != nil {
-		h.fail(w, err)
-		return
+	v, slot, id := c.idx.Public(), c.idx.PublicRoot, ""
+	if c.token {
+		// a token that holds nothing of the channel sees the public content: one signature for both
+		if tv := c.idx.View(c.installs, c.suspended); tv.ETag != v.ETag {
+			id = c.sc.Channel.ID + "|" + tv.ETag
+			v, slot = tv, h.roots.get(id)
+		}
 	}
-	sum := sha256.Sum256(content)
-	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
-	indexAnswer(w, r, etag, viewCache(c.token), func() ([]byte, bool) {
-		var key store.Key
-		for _, k := range c.idx.Snap.Keys {
-			if k.ID == ch.ServingKeyID {
-				key = k
-			}
+	indexAnswer(w, r, v.ETag, viewCache(c.token), func() ([]byte, bool) {
+		file := h.signedRoot(r.Context(), c.sc, c.idx, v, slot)
+		if id != "" {
+			h.roots.account(id, len(file))
 		}
-		// one signed root per view and serving key: a rotated key signs its own
-		id := ch.ID + "|" + key.Fingerprint + "|" + etag
-		now := h.st.Now()
-		if e, ok := h.roots.get(id); ok && now.Sub(e.at) < h.rootAge {
-			if e.file == nil { // refused, and told
-				return nil, false
-			}
-			return e.file, true
-		}
-		root.IssuedAt = statement.Timestamp(now)
-		payload, err := root.Payload()
-		if err != nil {
-			h.log.Error("serve: writing a root", "tenant", c.sc.Tenant.Name, "channel", ch.Name, "error", err)
-			return nil, false
-		}
-		sg, err := h.keys.OpenSigner(ctx, key)
-		if err != nil {
-			// a signer that is down delays new roots: nothing is kept, the next request tries again
-			h.log.Error("serve: opening the serving key to sign a root", "tenant", c.sc.Tenant.Name, "channel", ch.Name, "error", err)
-			return nil, false
-		}
-		file, err := info.SignRoot(ctx, sg, payload)
-		if errors.Is(err, info.ErrSize) {
-			// the names do not fit the format's size: the root is not served, and its administrators
-			// are told once per content and info.root_age
-			h.log.Error("serve: a root is not served", "tenant", c.sc.Tenant.Name, "channel", ch.Name, "error", err)
-			h.indexRefused(ctx, ch, "", info.RootPath, err.Error())
-			h.roots.put(id, signedRoot{at: now})
-			return nil, false
-		}
-		if err != nil {
-			h.log.Error("serve: signing a root", "tenant", c.sc.Tenant.Name, "channel", ch.Name, "error", err)
-			return nil, false
-		}
-		h.roots.put(id, signedRoot{file: file, at: now})
-		return file, true
+		return file, file != nil
 	})
+}
+
+// signedRoot answers a view's signed root, or nil when it cannot be served: this replica's copy
+// while it is younger than info.root_age, else a new signature, made once however many requests
+// ask at the same time. The signing does not end with the request that started it (the others wait
+// for it), so it has a time of its own.
+func (h *Handler) signedRoot(ctx context.Context, sc store.ServeChannel, idx *infoindex.Index, v *infoindex.View, slot *infoindex.Signed) []byte {
+	slot.Mu.Lock()
+	now := h.st.Now()
+	if !slot.At.IsZero() && now.Sub(slot.At) < h.rootAge {
+		defer slot.Mu.Unlock()
+		return slot.File // nil: refused then, and told
+	}
+	if f := slot.Flight; f != nil {
+		slot.Mu.Unlock()
+		select {
+		case <-f.Done:
+			return f.File
+		case <-ctx.Done():
+			return nil
+		}
+	}
+	f := &infoindex.Flight{Done: make(chan struct{})}
+	slot.Flight = f
+	slot.Mu.Unlock()
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), release.BuildTimeout)
+	file, refused := h.signRoot(sctx, sc, idx, v, now)
+	cancel()
+	slot.Mu.Lock()
+	slot.Flight = nil
+	if file != nil || refused {
+		// a signer that is down changes nothing: the next request tries again
+		slot.File, slot.At, slot.Refused = file, now, refused
+	}
+	slot.Mu.Unlock()
+	f.File = file
+	close(f.Done)
+	return file
+}
+
+// signRoot signs a view's root. A root that does not fit the format's size is refused before any
+// key is opened: it is not served, and the tenant's administrators are told (the caller keeps the
+// refusal, so once per content and info.root_age).
+func (h *Handler) signRoot(ctx context.Context, sc store.ServeChannel, idx *infoindex.Index, v *infoindex.View, now time.Time) (file []byte, refused bool) {
+	ch := sc.Channel
+	refuse := func(err error) ([]byte, bool) {
+		h.log.Error("serve: a root is not served", "tenant", sc.Tenant.Name, "channel", ch.Name, "error", err)
+		h.indexRefused(ctx, ch, "", info.RootPath, err.Error())
+		return nil, true
+	}
+	if v.Err != nil {
+		return refuse(v.Err)
+	}
+	root := v.Root
+	root.IssuedAt = statement.Timestamp(now)
+	payload, err := root.Payload()
+	if err != nil {
+		h.log.Error("serve: writing a root", "tenant", sc.Tenant.Name, "channel", ch.Name, "error", err)
+		return nil, false
+	}
+	var key store.Key
+	for _, k := range idx.Snap.Keys {
+		if k.ID == ch.ServingKeyID {
+			key = k
+		}
+	}
+	sg, err := h.keys.OpenSigner(ctx, key)
+	if err != nil {
+		h.log.Error("serve: opening the serving key to sign a root", "tenant", sc.Tenant.Name, "channel", ch.Name, "error", err)
+		return nil, false
+	}
+	file, err = info.SignRoot(ctx, sg, payload)
+	if errors.Is(err, info.ErrSize) {
+		return refuse(err)
+	}
+	if err != nil {
+		h.log.Error("serve: signing a root", "tenant", sc.Tenant.Name, "channel", ch.Name, "error", err)
+		return nil, false
+	}
+	return file, false
 }
 
 // indexPart answers GET <prefix>/-/index/<name>.info.json: the public part, or the whole part to a
@@ -227,8 +291,7 @@ func (h *Handler) indexPart(w http.ResponseWriter, r *http.Request, rt route) {
 		notFound(w)
 		return
 	}
-	held := c.installs(rt.name)
-	f, refused := n.Part(held, c.suspended)
+	f, refused := n.Part(c.installs(rt.name), c.suspended)
 	switch {
 	case refused:
 		plain(w, http.StatusServiceUnavailable, body503) // the writer told its administrators why
@@ -266,6 +329,10 @@ func (h *Handler) buildInfo(w http.ResponseWriter, r *http.Request, rt route) {
 			h.missing(w)
 		}
 	}
+	if sc.Channel.ServingKeyID == "" {
+		miss() // a channel without a serving key serves no binary, and no index
+		return
+	}
 	file := rt
 	file.kind = routeFlat
 	if rt.kind == routeInfoVersioned {
@@ -302,7 +369,8 @@ func (h *Handler) buildInfo(w http.ResponseWriter, r *http.Request, rt route) {
 
 // artifact answers GET <prefix>/-/artifacts/<name>/<sha256>: an entry's icon or a document's
 // content, to whoever is served a part or an info of the name that lists it. It is sent as a file,
-// never to be rendered, as the API sends a document.
+// never to be rendered, as the API sends a document, and as a download: within the replica's and
+// the client's download slots, and the time the API gives a document.
 func (h *Handler) artifact(w http.ResponseWriter, r *http.Request, rt route) {
 	ctx := r.Context()
 	sc, err := h.st.GetServeChannel(ctx, rt.tenant, rt.channel)
@@ -314,7 +382,13 @@ func (h *Handler) artifact(w http.ResponseWriter, r *http.Request, rt route) {
 		notFound(w)
 		return
 	}
-	installs, _, r := h.identify(r, sc, rt.kind.String())
+	// a token that is not accepted is no token, as on the binary; grants that cannot be read are
+	// 503, as on the root and the parts (a private artifact would answer as missing)
+	installs, _, r, err := h.identity(r, sc, rt.kind.String())
+	if err != nil && !errors.Is(err, errTokenRefused) {
+		plain(w, http.StatusServiceUnavailable, body503)
+		return
+	}
 	idx, err := h.idx.Get(ctx, sc.Channel)
 	if err != nil {
 		h.fail(w, err)
@@ -346,47 +420,46 @@ func (h *Handler) artifact(w http.ResponseWriter, r *http.Request, rt route) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	send := func(b []byte) error {
-		mt := a.MediaType
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(mt)), "text/html") {
-			mt = "application/octet-stream" // never a page
+	var body []byte
+	if r.Method == http.MethodGet {
+		release, ok := h.acquire(h.clientAddr(r))
+		if !ok {
+			hd.Del("ETag")
+			hd.Set("Retry-After", "5")
+			plain(w, http.StatusServiceUnavailable, body503)
+			return
 		}
-		hd.Set("Content-Type", mt)
-		hd.Set("Content-Disposition", `attachment; filename="`+a.SHA256+`"`)
-		hd.Set("Content-Security-Policy", "sandbox")
-		hd.Set("Content-Length", strconv.Itoa(len(b)))
-		w.WriteHeader(http.StatusOK)
-		if r.Method == http.MethodGet {
-			_, _ = h.rateWriter(w).Write(b) // at least the binaries' rate, or the write ends
-		}
-		return nil
-	}
-	if a.AttachmentID == "" {
-		b, err := h.blob.ReadIcon(ctx, domain, a.SHA256, a.Size)
-		if err == nil {
-			err = send(b)
+		defer release()
+		// the content is taken out of the store whole (it is at most attachments.max_size, an icon
+		// metadata.icon_max_size) and the store's read slot given back before anything is sent: a
+		// slow reader holds a download slot, never a read of the documents
+		if a.AttachmentID == "" {
+			body, err = h.blob.ReadIcon(ctx, domain, a.SHA256, a.Size)
+		} else {
+			err = h.blob.ReadAttachment(ctx, domain, a.AttachmentID, a.SHA256, a.Size, func(b []byte) error { body = b; return nil })
 		}
 		if err != nil {
 			hd.Del("ETag")
 			h.fail(w, err)
+			return
 		}
-		return
 	}
-	sent := false
-	if err := h.blob.ReadAttachment(ctx, domain, a.AttachmentID, a.SHA256, a.Size, func(b []byte) error { sent = true; return send(b) }); err != nil && !sent {
-		hd.Del("ETag")
-		h.fail(w, err)
+	mt := a.MediaType
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(mt)), "text/html") {
+		mt = "application/octet-stream" // never a page
 	}
+	hd.Set("Content-Type", mt)
+	hd.Set("Content-Disposition", `attachment; filename="`+a.SHA256+`"`)
+	hd.Set("Content-Security-Policy", "sandbox")
+	hd.Set("Content-Length", strconv.FormatInt(a.Size, 10))
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(attachment.DownloadDeadline))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
 }
 
-// signedRoot is a root this replica signed, and when. A nil file is a root that was refused.
-type signedRoot struct {
-	file []byte
-	at   time.Time
-}
-
-// rootCache keeps the roots this replica signed, one per view, in at most max bytes: the least
-// recently used go first (info.root_cache).
+// rootCache keeps the roots this replica signed for tokens' views, one per view, in at most max
+// bytes: the least recently used go first (info.root_cache). The public view's root is kept with
+// the channel's index.
 type rootCache struct {
 	mu    sync.Mutex
 	max   int64
@@ -396,42 +469,52 @@ type rootCache struct {
 }
 
 type rootEntry struct {
-	id string
-	signedRoot
+	id   string
+	slot *infoindex.Signed
+	cost int64 // its key, and its file once signed
 }
 
 func newRootCache(max int64) *rootCache {
 	return &rootCache{max: max, order: list.New(), byID: map[string]*list.Element{}}
 }
 
-func (c *rootCache) get(id string) (signedRoot, bool) {
+// get answers a view's place in the cache, the most recently used now, making it when it has none.
+func (c *rootCache) get(id string) *infoindex.Signed {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el := c.byID[id]; el != nil {
+		c.order.MoveToFront(el)
+		return el.Value.(*rootEntry).slot
+	}
+	e := &rootEntry{id: id, slot: &infoindex.Signed{}, cost: int64(len(id))}
+	c.byID[id] = c.order.PushFront(e)
+	c.size += e.cost
+	c.evict()
+	return e.slot
+}
+
+// account counts a view's file, as it is now, and drops the least recently used others over the
+// bound. A view dropped meanwhile is not put back: its requests in flight hold what they need.
+func (c *rootCache) account(id string, file int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	el := c.byID[id]
 	if el == nil {
-		return signedRoot{}, false
+		return
 	}
-	c.order.MoveToFront(el)
-	return el.Value.(*rootEntry).signedRoot, true
+	e := el.Value.(*rootEntry)
+	c.size -= e.cost
+	e.cost = int64(len(id) + file)
+	c.size += e.cost
+	c.evict()
 }
 
-// cost is what an entry takes of the cache: its file and its key.
-func (e *rootEntry) cost() int64 { return int64(len(e.file) + len(e.id)) }
-
-func (c *rootCache) put(id string, r signedRoot) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if el := c.byID[id]; el != nil {
-		c.size -= el.Value.(*rootEntry).cost()
-		c.order.Remove(el)
-	}
-	e := &rootEntry{id, r}
-	c.byID[id] = c.order.PushFront(e)
-	c.size += e.cost()
-	for c.size > c.max && c.order.Len() > 1 { // the one just signed stays
+// evict drops the least recently used views while the cache is over its bound, but for the last.
+func (c *rootCache) evict() {
+	for c.size > c.max && c.order.Len() > 1 {
 		last := c.order.Back()
 		old := last.Value.(*rootEntry)
-		c.size -= old.cost()
+		c.size -= old.cost
 		delete(c.byID, old.id)
 		c.order.Remove(last)
 	}

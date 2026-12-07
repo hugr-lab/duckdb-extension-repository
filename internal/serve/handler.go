@@ -81,6 +81,8 @@ type Options struct {
 	InfoMaxSize int
 	RootAge     time.Duration
 	RootCache   int64
+	// IndexCache is the bytes of channels' parts and infos kept (info.index_cache); 0: its default.
+	IndexCache int64
 }
 
 // Received stores a downstream kista's daily aggregate (spec 0012 phase 1c).
@@ -186,7 +188,11 @@ func NewHandler(st *store.Store, ks *keys.Service, bs *blob.Service, o Options) 
 	h := &Handler{st: st, keys: ks, blob: bs, rv: newResolver(st, o.Snapshots), o: o, log: o.Log,
 		slots: make(chan struct{}, o.MaxDownloads), perClient: map[string]int{}, failures: &auth.FailureLog{Log: o.Log},
 		roots: newRootCache(o.RootCache), rootAge: o.RootAge}
-	h.idx = &infoindex.Builder{Store: st, Snapshots: o.Snapshots, MaxInfo: o.InfoMaxSize, Log: o.Log, Refused: h.indexRefused}
+	if o.IndexCache == 0 {
+		o.IndexCache = int64(config.DefaultInfoIndexCache)
+	}
+	h.idx = &infoindex.Builder{Store: st, Snapshots: o.Snapshots, MaxInfo: o.InfoMaxSize, MaxBytes: o.IndexCache, Log: o.Log,
+		Refused: h.indexRefused}
 	empty := map[string]bool{}
 	h.publicDomains.Store(&empty)
 	return h

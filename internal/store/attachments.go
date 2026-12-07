@@ -287,20 +287,25 @@ func (t *Tx) SetAttachmentFlags(ctx context.Context, a *Attachment, visibility s
 // not bring it back; the tenant's own and a publisher's go. It answers whether the object is to be
 // deleted.
 func (t *Tx) RemoveAttachment(ctx context.Context, a Attachment) (deleteObject bool, err error) {
-	if a.Feedable { // spec 0050: no index lists it any more, with or without a withdrawal
-		if err := t.TouchInfoBody(ctx, a.TenantID, a.BodyHash); err != nil {
-			return false, err
-		}
-	}
 	if a.Origin == AttachedByFeed {
 		return true, t.cas(ctx, "UPDATE attachments SET removed_at = ? WHERE id = ? AND removed_at IS NULL",
 			[]any{t.s.d.timeArg(t.Now()), a.ID}, func() {})
 	}
 	// its successor takes over what it superseded: the chain stays one chain, and an older version
 	// never becomes a head again (spec 0011)
-	if _, err := t.exec(ctx, "UPDATE attachments SET supersedes = ? WHERE tenant_id = ? AND issuer = ? AND supersedes = ?",
-		nullable(a.Supersedes), a.TenantID, a.Issuer, a.IssuerID); err != nil {
+	res, err := t.exec(ctx, "UPDATE attachments SET supersedes = ? WHERE tenant_id = ? AND issuer = ? AND supersedes = ?",
+		nullable(a.Supersedes), a.TenantID, a.Issuer, a.IssuerID)
+	if err != nil {
 		return false, err
+	}
+	// spec 0050: no index lists it any more, with or without a withdrawal; and a chain re-linked
+	// changes which of its documents an info leaves out first
+	if relinked, err := res.RowsAffected(); err != nil {
+		return false, err
+	} else if a.Feedable || relinked > 0 {
+		if err := t.TouchInfoBody(ctx, a.TenantID, a.BodyHash); err != nil {
+			return false, err
+		}
 	}
 	return true, t.cas(ctx, "DELETE FROM attachments WHERE id = ?", []any{a.ID}, func() {})
 }

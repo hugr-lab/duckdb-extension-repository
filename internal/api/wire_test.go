@@ -57,7 +57,8 @@ import (
 //   - reads the fixtures with this binary's readers: a mirror's run over the dash routes and the
 //     .well-known file, a feed's run over the feed's answers, an import of the bundle with its
 //     licence, its revocation and its statements, and the index's files (spec 0050: a root, a part,
-//     an info and an icon, written by a later run with keys of its own) with internal/info.
+//     an info and an icon, and a suspended source's partial root and part, written by a later run
+//     with keys of its own) with internal/info.
 //
 // KISTA_WRITE_WIRE=1 writes the files that are missing, once, with their lines of the checksums:
 // when the directory is first made, and when a format gains a fixture.
@@ -80,7 +81,7 @@ var wireFiles = []string{"well-known.json", "names.json", "revocations.json", "a
 	"feed-answer.json", "feed-document.json", "plan.json", "bundle.kbundle",
 	// the index (spec 0050), written by a later run than the files above, so with keys of its own:
 	// the .well-known file of that run stands beside them
-	wireIndexKeys, wireRoot, wirePart, wireInfo, wireIcon}
+	wireIndexKeys, wireRoot, wirePart, wireInfo, wireIcon, wirePartialRoot, wireSuspendedPart}
 
 // The index's fixtures (spec 0050 phase 2): the source's root, the part of its extension, the info
 // of the build it serves, and the entry's icon, with the .well-known file whose key signed the root.
@@ -90,6 +91,10 @@ const (
 	wirePart      = "part.info.json"
 	wireInfo      = "build.info.json"
 	wireIcon      = "icon.png"
+	// the same source suspended, as a token holding install reads it: a root that says partial, and
+	// the part of a name it holds, whose one row is a withdrawal with its reason
+	wirePartialRoot   = "partial.info.json"
+	wireSuspendedPart = "suspended-part.info.json"
 )
 
 // wireNet is the network between two kistas, without one: live, it calls the source kista's own
@@ -356,7 +361,7 @@ func wireProduce(t *testing.T) wireWorld {
 		t.Fatalf("no wire %s at the source", version)
 		return ""
 	}
-	readers, yes, no := store.VisibleReaders, true, false
+	readers, yes := store.VisibleReaders, true
 	offer := func(body, kind, mt, title, content string, to *string) store.Attachment {
 		t.Helper()
 		a, err := src.att.Attach(ctx, admin, "acme", pkgtype.Of("wire"), attachment.AttachInput{BodyHash: body, Kind: kind, MediaType: mt,
@@ -422,8 +427,8 @@ func wireProduce(t *testing.T) wireWorld {
 	// the source's documents about 1.1: a review offered to readers, and notes offered and withdrawn
 	offer(bodyOf("1.1"), store.KindReview, attachment.Review, "Review of wire 1.1", review, &readers)
 	notes := offer(bodyOf("1.1"), store.KindNotes, attachment.Markdown, "Notes", "# Notes\n", nil)
-	_, err = src.att.SetFlags(ctx, admin, "acme", pkgtype.Of("wire"), notes.ID, nil, &no, 0)
-	fail("withdrawing the notes", err)
+	// removed: the removal is the withdrawal (un-offering issues none, spec 0050)
+	fail("withdrawing the notes", src.att.Remove(ctx, admin, "acme", pkgtype.Of("wire"), notes.ID))
 	clear(net.sent)          // the fixtures are this run's request and answer: a body with a cursor, a new one
 	for k := range net.got { // and this run's one document: the first run's are forgotten
 		if strings.HasPrefix(k, "GET "+wireAPI+"/feed/documents/") {
@@ -480,8 +485,40 @@ func wireProduce(t *testing.T) wireWorld {
 	if len(part.Builds) != 1 || part.Builds[0].Href == "" || part.Icon == nil {
 		t.Fatalf("the source's part: %s", partFile)
 	}
+	infoFile, iconFile := index(part.Builds[0].Href), index(part.Icon.Href)
+	// a distributor's version placed and withdrawn with a reason, then the tenant suspended: what it
+	// still says to a token holding install on that name
+	da, sa := src.toks["server dist admin"], src.toks["server admin"]
+	must := func(what string, want int, r resp) {
+		t.Helper()
+		if r.status != want {
+			t.Fatalf("%s: %d %s", what, r.status, r.body)
+		}
+	}
+	must("the distributor's publisher", 201, src.call(t, "POST", wireAPI+"/publishers", da, `{"name":"enterest-ci","distributor":"enterest"}`))
+	must("its build", 201, src.upload(t, wireAPI+"/catalogue/extensions/geo_tools/builds?version=1.0&platform=linux_amd64",
+		src.addKey(t, da, "acme", "enterest-ci"), built(t, "1.0", "geo_tools_duckdb_cpp_init")))
+	must("its placement", 201, src.call(t, "POST", wireAPI+"/channels/prod/extensions/geo_tools/releases/place", sa,
+		`{"source":"publisher:enterest-ci","version":"1.0","early":true}`))
+	must("its withdrawal", 200, src.call(t, "POST", wireAPI+"/catalogue/publisher:enterest-ci/extensions/geo_tools/versions/1.0/withdraw", da,
+		`{"reason":"CVE-2026-0001"}`))
+	_, err = src.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|feeder", []string{"install"}, tenants.GrantOn{Package: "geo_tools"})
+	fail("the install grant", err)
+	_, err = src.ten.SetTenantState(ctx, admin, "acme", store.TenantSuspended, 0)
+	fail("suspending the source", err)
+	held := func(rest string) []byte {
+		t.Helper()
+		status, _, b := net.do(http.MethodGet, wireSource+"/"+rest, http.Header{"Authorization": {"Bearer " + token}}, nil)
+		if status != http.StatusOK {
+			t.Fatalf("the suspended source's %s: %d", rest, status)
+		}
+		return b
+	}
+	partialFile, suspendedFile := held(info.RootPath), held(info.PartPath("geo_tools"))
+	_, err = src.ten.SetTenantState(ctx, admin, "acme", store.TenantActive, 0)
+	fail("resuming the source", err)
 	return wireWorld{src: src, gw: gw, token: token, files: map[string][]byte{
-		wireIndexKeys: wk, wireRoot: rootFile, wirePart: partFile, wireInfo: index(part.Builds[0].Href), wireIcon: index(part.Icon.Href),
+		wireIndexKeys: wk, wirePartialRoot: partialFile, wireSuspendedPart: suspendedFile, wireRoot: rootFile, wirePart: partFile, wireInfo: infoFile, wireIcon: iconFile,
 		"well-known.json":       wk,
 		"names.json":            net.got["GET "+wirePath+"/-/names"],
 		"revocations.json":      net.got["GET "+wirePath+"/-/revocations"],
@@ -567,6 +604,18 @@ func wireIndex(t *testing.T, fix map[string][]byte) {
 	}
 	if withdrawals != 1 || documents != 1 {
 		t.Fatalf("%s: %d withdrawals, %d documents", wireInfo, withdrawals, documents)
+	}
+	// a suspended source: a root that lists not all of its names, and removes none at its reader;
+	// a part that only takes away, its row with the distributor's reason
+	partial, err := info.VerifyRoot(fix[wirePartialRoot], pinned)
+	if err != nil || !partial.Partial || partial.Complete() || partial.Skipped.Total() != 0 || len(partial.Names) != 1 ||
+		partial.Names[0].Name != "geo_tools" || len(partial.Issuers) != 0 {
+		t.Fatalf("%s: %v %+v", wirePartialRoot, err, partial)
+	}
+	sp, err := info.DecodePart(fix[wireSuspendedPart], partial.Names[0])
+	if err != nil || sp.Skipped.Total() != 0 || len(sp.Builds) != 0 || sp.Meta != nil || sp.Icon != nil || len(sp.Revoked) != 1 ||
+		sp.Revoked[0].Version != "1.0" || sp.Revoked[0].State != store.RevokeWithdrawn || sp.Revoked[0].Reason != "CVE-2026-0001" {
+		t.Fatalf("%s: %v %+v", wireSuspendedPart, err, sp)
 	}
 }
 

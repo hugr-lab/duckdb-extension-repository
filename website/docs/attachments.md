@@ -377,10 +377,11 @@ from a feed are handed on another way, with their issuer's statements unchanged
 - Marking a document feedable issues a statement (numbered and signed when the change commits). It
   fails while the tenant cannot sign.
 - Changing the visibility of an offered document issues a new statement with the new `audience`.
-- Marking it unfeedable, or removing it, issues a withdrawal. If the tenant cannot sign at all (no
-  active key, no `serve.public_url`), the change goes ahead unsigned: the document is no longer
-  offered, and subscribers that hold it keep it. A signer that fails makes the change fail, to be
-  tried again.
+- Marking it unfeedable issues nothing (spec 0050): the document is no longer offered or listed,
+  and subscribers and mirrors that hold it keep it. It is not a retraction.
+- Removing it issues a withdrawal. If the tenant cannot sign at all (no active key, no
+  `serve.public_url`), the removal goes ahead unsigned, and those that hold the document keep it.
+  A signer that fails makes the removal fail, to be tried again.
 
 ```bash
 kista admin -config kista.yaml attachment feedable acme httpfs <id>
@@ -393,8 +394,9 @@ every signed channel that serves a build with its body (spec 0050): in the info 
 its content under `-/artifacts/`. **Whoever may install the build reads it there**: anyone, for a
 public build, whatever the document's visibility in the API and whatever `feed` grants exist; the
 holders of `install` on the name, for a private one. Its statement's title and summary are in the
-info itself. Mark feedable only what those callers may read, or keep the build private. A
-withdrawal is listed the same way for as long as kista holds the statement.
+info itself. Mark feedable only what those callers may read, or keep the build private. Marking
+it unfeedable takes it out of the info and takes nothing back from a mirror that has it; removing
+it does, and its withdrawal is listed in the info for as long as kista holds the statement.
 
 ### Granting the feed
 

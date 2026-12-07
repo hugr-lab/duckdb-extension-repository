@@ -14,14 +14,19 @@ package infoindex
 
 import (
 	"cmp"
+	"container/list"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/info"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -96,17 +101,85 @@ type Index struct {
 	sorted []string
 	names  map[string]*Name
 	keys   map[string][]byte // the tenant's attestation keys by fingerprint: SPKI DER
+	// public is the root's content for a caller without a token, computed once: most requests ask
+	// for it. PublicRoot is where its signer keeps it, with the index and for as long as the content
+	// stands (an index computed again with the same public content takes it over).
+	public     *View
+	PublicRoot *Signed
+	cost       int64
 }
 
 // Name is a name's part and infos, or nil for a name the channel has nothing of.
 func (x *Index) Name(name string) *Name { return x.names[name] }
 
-// View is a root's content for a caller: the names it sees, each with the hash of its part in its
-// view, and the issuers of the statements those parts' infos carry, with their keys. installs says
-// whether the caller holds install on a name. partial: the names are not all of them, for a
-// suspended tenant, or because a part of the view could not be written (a reader then removes no
-// name it knows).
-func (x *Index) View(installs func(name string) bool, suspended bool) (names []info.RootName, issuers []info.RootIssuer, partial bool) {
+// Names are the channel's names, in order: those it has a release of, live or revoked.
+func (x *Index) Names() []string { return x.sorted }
+
+// Signed is a view's root as its signer keeps it: the file and when it was signed, or that it was
+// refused then; and the signing in flight, which the requests that find it wait for. The signer
+// (internal/serve) owns its fields, under Mu.
+type Signed struct {
+	Mu      sync.Mutex
+	File    []byte
+	At      time.Time
+	Refused bool
+	Flight  *Flight // nil for none
+}
+
+// Flight is one signing of a root, shared by the requests that arrived while it ran: Done is closed
+// when it ends, and File is then what it signed, or nil.
+type Flight struct {
+	Done chan struct{}
+	File []byte
+}
+
+// RootEpoch stands for issued_at in a root's content before it is signed.
+const RootEpoch = "1970-01-01T00:00:00Z"
+
+// View is a root's content in a caller's view, before it is signed: the names the caller sees, each
+// with the hash of its part in its view, and the issuers of the statements those parts' infos
+// carry, with their keys.
+type View struct {
+	// Root is the root to sign, its issued_at at RootEpoch. Partial: the names are not all of them,
+	// for a suspended tenant, or because a part of the view could not be written (a reader then
+	// removes no name it knows).
+	Root info.Root
+	// ETag names the content and the serving key that signs it, without issued_at: every replica
+	// computes the same one, signing again does not move it, and a key rotation does, so that a
+	// mirror reads the root its new key signed.
+	ETag string
+	// Err is why the root is not served: it does not fit the format's size (info.ErrSize).
+	Err error
+}
+
+// Public is the root's content for a caller without a token.
+func (x *Index) Public() *View { return x.public }
+
+// View is the root's content for a caller: installs says whether it holds install on a name.
+func (x *Index) View(installs func(name string) bool, suspended bool) *View {
+	v := &View{Root: info.Root{V: info.Major, PackageType: x.Snap.Channel.PackageType, IssuedAt: RootEpoch}}
+	v.Root.Names, v.Root.Issuers, v.Root.Partial = x.content(installs, suspended)
+	sum := sha256.New()
+	sum.Write([]byte(x.Snap.ServingKey + "\x00"))
+	payload, err := v.Root.Payload()
+	if err == nil && !info.RootFits(payload) {
+		err = fmt.Errorf("%w: the root's file would be over %d bytes", info.ErrSize, info.MaxSize)
+	}
+	if err != nil {
+		// no payload to name the content by: the names and their hashes do
+		v.Err = err
+		for _, n := range v.Root.Names {
+			sum.Write([]byte(n.Name + "\x00" + n.SHA256 + "\x00"))
+		}
+	} else {
+		sum.Write(payload)
+	}
+	v.ETag = `"` + hex.EncodeToString(sum.Sum(nil)[:16]) + `"`
+	return v
+}
+
+// content is a view's names, issuers and whether the names are not all of them.
+func (x *Index) content(installs func(name string) bool, suspended bool) (names []info.RootName, issuers []info.RootIssuer, partial bool) {
 	partial = suspended
 	fps := map[string]map[string]bool{}
 	for _, name := range x.sorted {
@@ -367,33 +440,51 @@ func compute(snap *release.Snapshot, name string, in *input, revoked, publicRevo
 
 func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 
-// Builder computes and keeps the indexes of the channels asked for.
+// Snapshots gives a channel's snapshot for the counters read with its row (release.Snapshots).
+type Snapshots interface {
+	Get(ctx context.Context, c store.Channel) (*release.Snapshot, error)
+}
+
+// Builder computes and keeps the indexes of the channels asked for, in at most MaxBytes of memory:
+// the least recently used channels' go first, and are computed again when asked for.
 type Builder struct {
 	Store     *store.Store
-	Snapshots *release.Snapshots
+	Snapshots Snapshots
 	// MaxInfo is the size an info is filled to before documents are left out (info.max_size).
 	MaxInfo int
+	// MaxBytes bounds the indexes kept (info.index_cache): their files and what they were computed
+	// from, counted approximately. The index just computed is kept whatever its size.
+	MaxBytes int64
 	// Refused tells the channel's administrators that a file is not served, and why; nil: only the
 	// log says so. It is told once per file and reason, and again after the file was served.
 	Refused func(ctx context.Context, c store.Channel, name, file, reason string)
 	Log     *slog.Logger
 
 	mu    sync.Mutex
-	chans map[string]*state // by channel id
+	chans map[string]*entry            // by channel id: the newest index, built or being built
+	order *list.List                   // of *entry: the built ones, the most recently used first
+	size  int64                        // of the built ones
+	told  map[string]map[string]string // by channel id, by name and file: the refusal told
 }
 
-// state is a channel's index and what it was computed from.
-type state struct {
-	mu          sync.Mutex
+// entry is a channel's index for one snapshot and count, and what it was computed from. As
+// release.Snapshots' entry: built once however many requests ask at the same time, each waiting no
+// longer than its own context.
+type entry struct {
+	channel     string
+	snap        *release.Snapshot
+	infoVersion int64
+	done        chan struct{}
 	idx         *Index
 	in          map[string]*input
-	infoVersion int64
-	refused     map[string]string // by file: the reason told
+	err         error
+	el          *list.Element // in Builder.order, once built and while kept
 }
 
-// maxChannels bounds the channels a Builder keeps, as release.Snapshots bounds its snapshots: the
-// cache is a speed-up, not a record.
-const maxChannels = 4096
+// covers reports whether the entry is for the snapshot and for a count at least the caller's.
+func (e *entry) covers(snap *release.Snapshot, c store.Channel) bool {
+	return e.snap == snap && e.infoVersion >= c.InfoVersion
+}
 
 // Get answers a signed channel's index for the counters the caller read with the channel row.
 func (b *Builder) Get(ctx context.Context, c store.Channel) (*Index, error) {
@@ -401,34 +492,77 @@ func (b *Builder) Get(ctx context.Context, c store.Channel) (*Index, error) {
 	if err != nil {
 		return nil, err
 	}
-	b.mu.Lock()
-	if b.chans == nil {
-		b.chans = map[string]*state{}
-	}
-	st := b.chans[c.ID]
-	if st == nil {
-		if len(b.chans) >= maxChannels {
-			for id := range b.chans {
-				delete(b.chans, id)
-				break
+	for {
+		b.mu.Lock()
+		if b.chans == nil {
+			b.chans, b.order, b.told = map[string]*entry{}, list.New(), map[string]map[string]string{}
+		}
+		prev := b.chans[c.ID]
+		if prev != nil {
+			select {
+			case <-prev.done:
+			default:
+				// being built: for these counters it is the answer, for newer ones the base of the next
+				covers := prev.covers(snap, c)
+				b.mu.Unlock()
+				select {
+				case <-prev.done:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				if covers {
+					return prev.idx, prev.err
+				}
+				continue
+			}
+			if prev.covers(snap, c) {
+				if prev.el != nil {
+					b.order.MoveToFront(prev.el)
+				}
+				b.mu.Unlock()
+				return prev.idx, nil
 			}
 		}
-		st = &state{refused: map[string]string{}}
-		b.chans[c.ID] = st
+		e := &entry{channel: c.ID, snap: snap, infoVersion: c.InfoVersion, done: make(chan struct{})}
+		b.chans[c.ID] = e
+		b.mu.Unlock()
+		// one caller's cancellation must not fail the others waiting for the same index, and a read
+		// that hangs must not keep them for ever
+		bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), release.BuildTimeout)
+		e.idx, e.in, e.err = b.build(bctx, prev, c, snap)
+		cancel()
+		b.mu.Lock()
+		switch {
+		case e.err == nil:
+			if prev != nil && prev.el != nil {
+				b.drop(prev)
+			}
+			e.el = b.order.PushFront(e)
+			b.size += e.idx.cost
+			for b.size > b.MaxBytes && b.order.Len() > 1 { // the one just built stays
+				old := b.order.Back().Value.(*entry)
+				b.drop(old)
+				if b.chans[old.channel] == old {
+					delete(b.chans, old.channel)
+				}
+			}
+		case b.chans[c.ID] != e:
+		case prev != nil && prev.el != nil:
+			b.chans[c.ID] = prev // what was served stands until a build succeeds
+		default:
+			delete(b.chans, c.ID)
+		}
+		b.mu.Unlock()
+		close(e.done)
+		return e.idx, e.err
 	}
-	b.mu.Unlock()
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.idx != nil && st.idx.Snap == snap && st.infoVersion >= c.InfoVersion {
-		return st.idx, nil
-	}
-	// one caller's cancellation must not fail the others waiting for the same index
-	idx, in, err := b.build(context.WithoutCancel(ctx), st, c, snap)
-	if err != nil {
-		return nil, err
-	}
-	st.idx, st.in, st.infoVersion = idx, in, max(st.infoVersion, c.InfoVersion)
-	return idx, nil
+}
+
+// drop takes a built entry out of what is kept.
+func (b *Builder) drop(e *entry) {
+	b.order.Remove(e.el)
+	e.el = nil
+	b.size -= e.idx.cost
 }
 
 func (b *Builder) log() *slog.Logger {
@@ -438,9 +572,46 @@ func (b *Builder) log() *slog.Logger {
 	return slog.Default()
 }
 
-// build computes a channel's index: every name's when the snapshot moved or nothing is held, else
-// only the names marked since the count held.
-func (b *Builder) build(ctx context.Context, st *state, c store.Channel, snap *release.Snapshot) (*Index, map[string]*input, error) {
+// tell says which files of a name are not served, once per file and reason: a file served again is
+// told anew the next time. The two variants of a part are one file.
+func (b *Builder) tell(ctx context.Context, c store.Channel, name string, refused []refusal) {
+	b.mu.Lock()
+	told := b.told[c.ID]
+	now := map[string]string{}
+	var news []refusal
+	for _, r := range refused {
+		key := name + "\x00" + r.file
+		if _, again := now[key]; !again && told[key] != r.reason {
+			news = append(news, r)
+		}
+		now[key] = r.reason
+	}
+	for key := range told {
+		if strings.HasPrefix(key, name+"\x00") {
+			delete(told, key)
+		}
+	}
+	if len(now) > 0 {
+		if told == nil {
+			told = map[string]string{}
+			b.told[c.ID] = told
+		}
+		maps.Copy(told, now)
+	}
+	b.mu.Unlock()
+	for _, r := range news {
+		b.log().Error("index: a file is not served", "channel", c.ID, "name", name, "file", r.file, "reason", r.reason)
+		if b.Refused != nil {
+			b.Refused(ctx, c, name, r.file, r.reason)
+		}
+	}
+}
+
+// build computes a channel's index. When the snapshot moved, or nothing is held, everything is read
+// again and every name computed: a release may bring a build whose body has documents already, and
+// a change no replica marked (an older one's, during a rolling upgrade) is seen then. Between two
+// snapshots only the names marked since the count held are read and computed again.
+func (b *Builder) build(ctx context.Context, prev *entry, c store.Channel, snap *release.Snapshot) (*Index, map[string]*input, error) {
 	// the channel's names: those it has a release of, live or revoked
 	var names []string
 	seen := map[string]bool{}
@@ -466,14 +637,14 @@ func (b *Builder) build(ctx context.Context, st *state, c store.Channel, snap *r
 
 	idx := &Index{Snap: snap, sorted: names, names: make(map[string]*Name, len(names))}
 	in := make(map[string]*input, len(names))
-	var stale []string // the names to read again
-	if st.idx == nil {
+	again := names // the names to compute
+	if prev == nil || prev.err != nil || prev.snap != snap {
 		// everything, in three reads
 		metas, err := b.Store.EntryMetas(ctx, c.TenantID, c.PackageType)
 		if err != nil {
 			return nil, nil, err
 		}
-		docs, err := b.Store.InfoDocuments(ctx, c.TenantID, c.PackageType, nil)
+		docs, err := b.Store.InfoDocuments(ctx, c.TenantID, c.PackageType)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -482,79 +653,94 @@ func (b *Builder) build(ctx context.Context, st *state, c store.Channel, snap *r
 			in[n] = &input{source: src, meta: metas[[2]string{src, n}], docs: docs[n]}
 		}
 	} else {
-		marked := map[string]bool{}
-		if st.infoVersion < c.InfoVersion {
-			list, err := b.Store.InfoNamesSince(ctx, c.ID, st.infoVersion)
+		marked, err := b.Store.InfoNamesSince(ctx, c.ID, prev.infoVersion)
+		if err != nil {
+			return nil, nil, err
+		}
+		again = nil
+		for _, n := range names {
+			if slices.Contains(marked, n) {
+				again = append(again, n)
+			} else {
+				in[n], idx.names[n] = prev.in[n], prev.idx.names[n]
+			}
+		}
+		if len(again) > 0 {
+			docs, err := b.Store.InfoDocumentsOf(ctx, c.TenantID, c.PackageType, again)
 			if err != nil {
 				return nil, nil, err
 			}
-			for _, n := range list {
-				marked[n] = true
-			}
-		}
-		for _, n := range names {
-			// a name new to the channel, or held by another source now, is read too
-			if old := st.in[n]; old != nil && !marked[n] && old.source == snap.Selected[n] {
-				in[n] = old
-			} else {
-				stale = append(stale, n)
-			}
-		}
-		docs, err := b.Store.InfoDocuments(ctx, c.TenantID, c.PackageType, stale)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, n := range stale {
-			x := &input{source: snap.Selected[n], docs: docs[n]}
-			if x.source != "" {
-				if x.meta, _, err = b.Store.EntryMeta(ctx, c.TenantID, c.PackageType, x.source, n); err != nil {
+			// one name is one row; more are read with the type's, in one statement
+			var metas map[[2]string]store.EntryMeta
+			if len(again) > 1 {
+				if metas, err = b.Store.EntryMetas(ctx, c.TenantID, c.PackageType); err != nil {
 					return nil, nil, err
 				}
 			}
-			in[n] = x
+			for _, n := range again {
+				x := &input{source: snap.Selected[n], docs: docs[n], meta: metas[[2]string{snap.Selected[n], n}]}
+				if metas == nil && x.source != "" {
+					if x.meta, _, err = b.Store.EntryMeta(ctx, c.TenantID, c.PackageType, x.source, n); err != nil {
+						return nil, nil, err
+					}
+				}
+				in[n] = x
+			}
 		}
 	}
-	if st.idx == nil || st.infoVersion < c.InfoVersion {
-		keys, err := b.Store.AttestationKeys(ctx, c.TenantID)
-		if err != nil {
-			return nil, nil, err
-		}
-		idx.keys = make(map[string][]byte, len(keys))
-		for _, k := range keys {
-			idx.keys[k.Fingerprint] = k.PublicKey
-		}
-	} else {
-		idx.keys = st.idx.keys
+	// the keys are few, and a statement names one only after a change that brings the build here
+	keys, err := b.Store.AttestationKeys(ctx, c.TenantID)
+	if err != nil {
+		return nil, nil, err
 	}
-
-	again := st.idx == nil || st.idx.Snap != snap // every part, from memory
-	for _, n := range names {
-		if !again && !slices.Contains(stale, n) {
-			idx.names[n] = st.idx.names[n]
-			continue
-		}
+	idx.keys = make(map[string][]byte, len(keys))
+	for _, k := range keys {
+		idx.keys[k.Fingerprint] = k.PublicKey
+	}
+	for _, n := range again {
 		nm, refused := compute(snap, n, in[n], revoked[n], publicRevoked[n], b.MaxInfo, b.log())
 		idx.names[n] = nm
-		// told once per file and reason; a file served again is told anew the next time
-		now := map[string]string{}
-		for _, r := range refused {
-			key := n + "\x00" + r.file
-			if told, again := now[key]; again && told == r.reason || st.refused[key] == r.reason {
-				now[key] = r.reason
-				continue // the part's other variant, or told before
-			}
-			now[key] = r.reason
-			b.log().Error("index: a file is not served", "channel", c.ID, "name", n, "file", r.file, "reason", r.reason)
-			if b.Refused != nil {
-				b.Refused(ctx, c, n, r.file, r.reason)
-			}
-		}
-		for key := range st.refused {
-			if strings.HasPrefix(key, n+"\x00") {
-				delete(st.refused, key)
-			}
-		}
-		maps.Copy(st.refused, now)
+		b.tell(ctx, c, n, refused)
+	}
+	for _, n := range names {
+		idx.cost += idx.names[n].cost() + in[n].cost()
+	}
+	idx.public, idx.PublicRoot = idx.View(func(string) bool { return false }, false), &Signed{}
+	if prev != nil && prev.err == nil && prev.idx.public.ETag == idx.public.ETag {
+		idx.PublicRoot = prev.idx.PublicRoot // the same content under the same key: its signature stands
 	}
 	return idx, in, nil
+}
+
+// nameOverhead is what a name takes of memory beside its files' bytes, roughly: its maps, its
+// structures and their hashes.
+const nameOverhead = 1 << 10
+
+// cost is what a name's files take of memory, approximately.
+func (n *Name) cost() int64 {
+	size := int64(nameOverhead)
+	for _, f := range []*File{n.public, n.whole, n.suspended} {
+		if f != nil {
+			size += int64(len(f.Data))
+		}
+	}
+	for _, f := range n.infos {
+		size += int64(len(f.Data)) + nameOverhead/4
+	}
+	return size + int64(len(n.artifacts))*nameOverhead/4
+}
+
+// cost is what a name's rows take of memory, approximately.
+func (in *input) cost() int64 {
+	m := in.meta
+	size := int64(len(m.Summary) + len(m.Docs) + len(m.Homepage) + len(m.Repository) + len(m.License))
+	if in.docs != nil {
+		for _, a := range in.docs.Shared {
+			size += int64(len(a.Title)+len(a.Summary)+len(a.Statement)) + nameOverhead
+		}
+		for _, st := range in.docs.Latest {
+			size += int64(len(st.Statement)+len(st.Signature)) + nameOverhead/4
+		}
+	}
+	return size
 }

@@ -50,12 +50,17 @@ All four take `GET` and `HEAD`.
 - **Whoever may install a build may read its documents.** There is no separate grant. For a public
   build that is anyone, whatever audience a document has in the API: a tenant chooses what it
   lists, document by document.
-- **A token that is presented and not accepted is `401`** on the root and the parts, never the
-  public view. A server token and a retired API key are no token, as on the binaries. A failed
-  read of the tenant's grants is `503`.
+- **An `Authorization` header that does not give an accepted token is `401`** on the root and the
+  parts, never the public view: a token the tenant refuses, two headers, another scheme than
+  `Bearer`, an empty token, a token over plain http (kista never reads one), a server that verifies
+  none. Whoever sends a credential here means it, and must not take the public view for its own. A
+  server token and a retired API key are no token, as on the binaries. A failed read of the
+  tenant's grants is `503`, on an artifact too. On an info and an artifact a header that gives no
+  token is no token, as on the binary.
 - **A suspended tenant** answers the root and the parts only to a token holding `install` on a name
-  of the channel (anyone else: `404`): a root with `partial: true` and, for the names the token
-  holds, parts with their `revoked` rows and nothing else. It still takes builds back.
+  of the channel (anyone else: `404`, whatever else is wrong with the request): a root with
+  `partial: true` and, for the names the token holds, parts with their `revoked` rows and nothing
+  else. It still takes builds back.
 
 ## What the files hold
 
@@ -108,8 +113,10 @@ An info:
 
 It lists the tenant's own and its publishers' documents about the build's body that are offered
 (`feedable`), each with the statement the tenant's attestation key signed, unchanged, and the
-withdrawals: the last statement about a document that withdraws it, for as long as kista holds it.
-What a newer file no longer lists says nothing: a document goes only by its issuer's withdrawal.
+withdrawals: the last statement about a document that withdraws it (a document removed), for as
+long as kista holds it. What a newer file no longer lists says nothing: a document that is no
+longer offered leaves the info without a withdrawal, and a reader that has it keeps it. A document
+goes only by its issuer's withdrawal.
 
 ## Headers and caching
 
@@ -120,11 +127,18 @@ What a newer file no longer lists says nothing: a document goes only by its issu
 | all | `Vary: Authorization`, `X-Content-Type-Options: nosniff`, an `ETag`, `304` on `If-None-Match` |
 | an artifact | its kind's media type (an icon: `image/png`), never `text/html`; `Content-Disposition: attachment`; `Content-Security-Policy: sandbox` |
 
-A replica signs a view's root on the first request for it and keeps it in memory, one per view,
+An artifact is a download: a `GET` takes one of the replica's and of the client's download slots
+(`serve.max_downloads`, `serve.max_downloads_per_client`; `503` with `Retry-After` when none is
+free) and is sent within the time the API gives a document.
+
+A replica signs a view's root on the first request for it, once however many ask at the same time,
+and keeps it in memory: the public view's with the channel's parts, a token's view's one per view,
 [`info.root_cache`](configuration.md#info) bytes in all. Once its copy is older than
 [`info.root_age`](configuration.md#info) it signs again, so `issued_at` shows a live source. The
-root's `ETag` is of the payload without `issued_at`: replicas agree on it, and signing again moves
-nothing a reader holds. While the key source is down, a root this replica has not signed, or whose
+root's `ETag` is of the payload without `issued_at`, and of the serving key: replicas agree on it,
+signing again moves nothing a reader holds, and a rotated serving key moves it, so that a mirror
+reads the root the new key signed and sees a key it does not pin. The parts and infos a replica
+computed are kept by channel, in [`info.index_cache`](configuration.md#info) bytes. While the key source is down, a root this replica has not signed, or whose
 copy is older than `info.root_age`, answers `503` (`304` to a reader that holds it); a younger
 copy, the parts, the infos and the artifacts are answered as before.
 
@@ -138,7 +152,8 @@ and writer, and no setting. A writer leaves out only what a reader loses nothing
 2. then a part's `builds`, those of the oldest versions first, when the part does not fit 4 MiB.
 
 Both are logged. What only takes away is never left out: when a part's `revoked` rows, an info's
-withdrawals or a root's names do not fit 4 MiB, kista **does not serve that file**. The root then
+withdrawals or a root's names do not fit 4 MiB, kista **does not serve that file** (a root is
+refused before anything signs it, and answers `503`). Beside a part that is not served the root
 says `partial: true` and lists the name no more (a reader removes nothing on a partial root), the
 part answers `503`, a build whose info is not served has no `info` in its part, and the tenant's
 administrators see why in the event

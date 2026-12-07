@@ -230,6 +230,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		MaxDownloads: lim.MaxDownloads, MaxDownloadsPerClient: lim.MaxDownloadsPerClient, MinRate: int64(lim.MinRate),
 		WriteIdleTimeout: lim.WriteIdleTimeout, TrustedProxies: cfg.TrustedProxyPrefixes(), Log: log,
 		InfoMaxSize: int(cfg.InfoSettings().MaxSize), RootAge: cfg.InfoSettings().RootAge, RootCache: int64(cfg.InfoSettings().RootCache),
+		IndexCache: int64(cfg.InfoSettings().IndexCache),
 	})
 	served.Store(h)
 	var ls []serve.Listener
