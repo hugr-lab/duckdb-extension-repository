@@ -302,6 +302,59 @@ func TestRevokedEntry(t *testing.T) {
 	})
 }
 
+// Spec 0053 phase 4a: revoking a stolen key with purge_held, the publisher holding no hold (a
+// source's hold delays no automatic placement): a build published with it that no release holds is
+// purged, whatever its hold; one an auto rule placed is kept, revoked, and still served, until its
+// body is blocked.
+func TestRevokeKeyWithoutHold(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		p := newPlacing(t, en)
+		k := p.key(t, 1)
+		land := func(name, version string) store.Build {
+			o := publish(name, version, "linux_amd64")
+			o.Publish.KeyID = k
+			b, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, cpp(version), name+"_duckdb_cpp_init")), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
+			t.Fatal(err)
+		}
+		placed := land("tresor", "1.0")
+		p.pass(t, false)
+		if got := p.prod(t); got != "1.0@v2.0.0:active" {
+			t.Fatalf("placed by the auto rule: %q", got)
+		}
+		land("geo", "1.0")
+		kept := p.revoke(t, k)
+		if len(kept) != 1 || kept[0].ID != placed.ID || kept[0].Channels != 1 || !kept[0].Revoked() {
+			t.Fatalf("kept: %+v", kept)
+		}
+		if vs, err := p.rel.CatalogueVersions(ctx, admin, "acme", "duckdb_extension", "publisher:ci", "geo"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("the build placed nowhere, after the revocation: %+v %v", vs, err)
+		}
+		ch, _ := p.st.GetChannel(ctx, "acme", "prod")
+		serves := func() bool {
+			snap, err := (&release.Snapshots{Store: p.st}).Get(ctx, ch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return snap.Flat("v2.0.0", "linux_amd64", "tresor", release.Everything) != nil && !snap.Blocked[placed.BodyHash]
+		}
+		if !serves() {
+			t.Fatal("the kept build is no longer served")
+		}
+		if _, _, err := p.rel.Block(ctx, admin, "acme", placed.BodyHash, "stolen key"); err != nil {
+			t.Fatal(err)
+		}
+		if serves() {
+			t.Fatal("the kept build served once its body is blocked")
+		}
+	})
+}
+
 // Spec 0033 phase A2: on a channel's route a publication's release is written after its build, its
 // signatures made between them: a key revoked, or a publisher removed, in between releases nothing
 // (insert checks both under its locks), and a publication finding its release already made is

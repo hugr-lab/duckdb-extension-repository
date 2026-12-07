@@ -375,3 +375,47 @@ func TestUpstreamHoldHomeLazyPaused(t *testing.T) {
 		}
 	})
 }
+
+// Spec 0053 phase 4a: a mirror's run into a channel that follows it in manual mode treats the
+// follow's rule as manual: a new version lands in the catalogue (cell landed) and is not released;
+// with the follow made auto, the run releases the next one.
+func TestUpstreamManualFollow(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		versions := func() string {
+			var vs []string
+			for _, r := range en.releases(t, "acl") {
+				vs = append(vs, r.PackageVersion)
+			}
+			return strings.Join(vs, " ")
+		}
+		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
+		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
+			t.Fatal(err)
+		}
+		en.sync(t, false)
+		if _, err := en.rel.SetFollow(ctx, admin, "acme", "prod", "upstream:acme-repo", store.RuleManual); err != nil {
+			t.Fatal(err)
+		}
+		(&release.Placer{Service: en.rel, Holder: "test", Log: slog.New(slog.DiscardHandler)}).Once(ctx, true)
+		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "acl"); err != nil || v.Mode != store.RuleFollow {
+			t.Fatalf("the arrival's rule, the follow's: %+v %v", v, err)
+		}
+		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("2.0", "v2.0.0"), 2, "acl_duckdb_cpp_init"))
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
+			t.Fatalf("a run under a manual follow's rule: %+v", r)
+		}
+		if got := versions(); got != "1.0" {
+			t.Fatalf("released under a manual follow's rule: %q", got)
+		}
+		if _, err := en.rel.SetFollow(ctx, admin, "acme", "prod", "upstream:acme-repo", store.RuleAuto); err != nil {
+			t.Fatal(err)
+		}
+		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("3.0", "v2.0.0"), 3, "acl_duckdb_cpp_init"))
+		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+			t.Fatalf("a run under an auto follow's rule: %+v", r)
+		}
+		if got := versions(); !strings.HasPrefix(got, "3.0") {
+			t.Fatalf("not released under an auto follow's rule: %q", got)
+		}
+	})
+}

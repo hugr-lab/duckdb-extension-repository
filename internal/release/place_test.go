@@ -245,17 +245,20 @@ func (promoter) Allow(_ context.Context, _ authz.Actor, v authz.Verb, _ authz.Re
 }
 
 // Spec 0033, spec 0053 phase 4a: a placement by hand takes promote and is the manual rule (it needs
-// none set before); a channel administrator places any build of the catalogue; a promote holder only
-// a version live (active or deprecated) in the channel's previous channel of the order, and learns
-// nothing else (404); never another source's name.
+// none set before; the insert writes it with the release); a channel administrator places any build
+// of the catalogue; a promote holder only a version live (active or deprecated) in the channel's
+// previous channel of the order, which serves the name from the source, private where it is private
+// there; anything else (no previous channel, another channel, no such source or version, a previous
+// channel serving the name from another source) it learns nothing of (404), a withdrawn version is
+// refused; never another source's name.
 func TestPlaceByHand(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
-		p.publish(t, cpp("1.0")) // ci's 1.0, active in staging
+		p.publish(t, cpp("1.0")) // ci's 1.0, active and public in staging
 		promoting := *p.rel
 		promoting.Authz = promoter{}
 		place := func(s *release.Service, v string) ([]store.Release, bool, error) {
-			return s.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: v, Private: true})
+			return s.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: v})
 		}
 		if _, _, err := place(&promoting, "1.0"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a promote holder where prod has no previous channel: %v", err)
@@ -277,7 +280,31 @@ func TestPlaceByHand(t *testing.T) {
 		if v, err := p.rel.Source(ctx, admin, "acme", "prod", "tresor"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a refused placement wrote a rule: %+v %v", v, err)
 		}
-		// what staging serves, where prod has no rule: placed, and the placement is the manual rule
+		// nor once live in another channel than the previous one
+		must(t, func() error {
+			_, err := en.ten.CreateChannel(ctx, admin, "acme", "beta", store.ChannelSigned, "")
+			return err
+		})
+		must(t, func() error {
+			_, err := en.ten.SetChannelVersions(ctx, admin, "acme", "beta", []string{"v2.0.0"}, nil)
+			return err
+		})
+		en.addKey(t, "beta", "b.pem", true)
+		if _, _, err := p.rel.Place(ctx, admin, "acme", "beta", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.1"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := place(&promoting, "1.1"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("a promote holder placing a version live in another channel: %v", err)
+		}
+		// what staging serves, where prod has no rule: placed, private as it is private in staging, and
+		// the placement is the manual rule
+		rels, err := p.rel.List(ctx, admin, "acme", "staging", "tresor")
+		if err != nil || len(rels) != 1 {
+			t.Fatalf("staging's release: %+v %v", rels, err)
+		}
+		if _, err := p.rel.Apply(ctx, admin, "acme", "staging", "tresor", rels[0].ID, release.SetPrivate, 0); err != nil {
+			t.Fatal(err)
+		}
 		rs, existed, err := place(&promoting, "1.0")
 		if err != nil || existed || len(rs) != 1 || rs[0].Origin != store.OriginPlacement || rs[0].Visibility != store.Private {
 			t.Fatalf("placed by a promote holder: %+v %v %v", rs, existed, err)
@@ -286,12 +313,25 @@ func TestPlaceByHand(t *testing.T) {
 		if err != nil || v.Mode != "manual" || v.Source != "publisher:ci" {
 			t.Fatalf("the rule the placement wrote: %+v %v", v, err)
 		}
+		tn, _ := p.st.GetTenant(ctx, "acme")
+		if evs, err := p.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "source.set"}); err != nil || len(evs) == 0 ||
+			evs[0].Subject != "channel:prod/ext:tresor" || !strings.Contains(evs[0].Data, `"arrival":false`) || !strings.Contains(evs[0].Data, `"mode":"manual"`) {
+			t.Fatalf("the manual rule's event: %+v %v", evs, err)
+		}
 		if _, existed, err := place(&promoting, "1.0"); err != nil || !existed {
 			t.Fatalf("placed again: %v %v", existed, err)
 		}
 		// a channel administrator places any build of the catalogue
 		if rs, _, err := place(p.rel, "1.1"); err != nil || len(rs) != 1 {
 			t.Fatalf("an administrator placing 1.1: %+v %v", rs, err)
+		}
+		// a version live in staging, withdrawn since: refused
+		p.publish(t, cpp("1.3"))
+		if _, err := p.rel.Withdraw(ctx, admin, "acme", "", "publisher:ci", "tresor", "1.3", "CVE"); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := place(&promoting, "1.3"); !errors.Is(err, store.ErrWithdrawn) {
+			t.Fatalf("a promote holder placing a withdrawn version: %v", err)
 		}
 		// the tenant's own upload into staging, which serves the name from ci: refused before its body is
 		// stored, so nothing lands
@@ -300,6 +340,14 @@ func TestPlaceByHand(t *testing.T) {
 		}
 		if vs, err := p.rel.CatalogueVersions(ctx, admin, "acme", pkgtype.DuckDBExtension, "tenant", "tresor"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("the tenant's refused upload, in the catalogue: %+v %v", vs, err)
+		}
+		// staging switched to the tenant: ci's 1.4, live there, is no longer what staging serves
+		p.publish(t, cpp("1.4"))
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "staging", "tresor", "tenant", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := place(&promoting, "1.4"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("a promote holder placing what staging no longer serves: %v", err)
 		}
 		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant", Version: "1.0"}); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("the tenant's source has no build: %v", err)
@@ -310,12 +358,12 @@ func TestPlaceByHand(t *testing.T) {
 		}
 		// the catalogue: the entry, its versions, its builds and where they are released
 		es, err := p.rel.Catalogue(ctx, admin, "acme", pkgtype.DuckDBExtension, "publisher:ci", "tresor")
-		if err != nil || len(es) != 1 || es[0].Source != "publisher:ci" || strings.Join(es[0].Versions, " ") != "1.1 1.0" ||
+		if err != nil || len(es) != 1 || es[0].Source != "publisher:ci" || strings.Join(es[0].Versions, " ") != "1.4 1.3 1.1 1.0" ||
 			es[0].Rules["prod"] != "manual" || es[0].Rules["staging"] != "" {
 			t.Fatalf("the catalogue: %+v %v", es, err)
 		}
 		vs, err := p.rel.CatalogueVersions(ctx, admin, "acme", pkgtype.DuckDBExtension, "publisher:ci", "tresor")
-		if err != nil || len(vs) != 2 || len(vs[1].Builds) != 1 || len(vs[1].Builds[0].Placed) != 2 {
+		if err != nil || len(vs) != 4 || vs[3].Version != "1.0" || len(vs[3].Builds) != 1 || len(vs[3].Builds[0].Placed) != 2 {
 			t.Fatalf("the entry: %+v %v", vs, err)
 		}
 	})

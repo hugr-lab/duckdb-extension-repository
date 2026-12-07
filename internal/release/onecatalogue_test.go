@@ -28,7 +28,9 @@ func (p placing) buildVisibility(t *testing.T, source, name, version string) str
 }
 
 // Spec 0053 phase 4a: a release is public only if its build is, unless the tenant is the build's
-// source (its own source, its publishers); a release made private no longer narrows its build.
+// source (its own source, its publishers); a mirror's build is as its upstream is now (made public
+// later, its releases may be; removed, none); a credential's allow_public is a ceiling, never a way
+// past the rule; a release made private no longer narrows its build.
 func TestPublicRule(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
@@ -42,7 +44,7 @@ func TestPublicRule(t *testing.T) {
 			CreatedBy: "os:1:t"}
 		b := store.Build{TenantID: prod.TenantID, Source: store.UpstreamSource(u.ID), Name: "json", PackageVersion: "1.0", Platform: "linux_amd64",
 			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("c", 64), Origin: store.OriginUpstream, Visibility: store.Private,
-			Checked: true, CreatedBy: "system:upstream:acme/theirs"}
+			Checked: true, CreatedBy: "system:upstream:acme/theirs", Provenance: `{"credential":"open"}`}
 		must(t, func() error {
 			return en.st.InTx(ctx, "", func(tx *store.Tx) error {
 				if err := tx.InsertUpstream(ctx, &u); err != nil {
@@ -56,9 +58,39 @@ func TestPublicRule(t *testing.T) {
 		if err != nil || len(rs) != 1 || rs[0].Visibility != store.Private {
 			t.Fatalf("an upstream's private build placed: %+v %v", rs, err)
 		}
+		// its credential allows public releases: a ceiling only, the upstream is private
+		p.rel.MayPublish = func(_, c string) bool { return c == "open" }
 		if _, err := p.rel.Apply(ctx, admin, "acme", "prod", "json", rs[0].ID, release.SetPublic, 0); !errors.Is(err, release.ErrState) ||
 			!strings.Contains(err.Error(), "private") {
-			t.Fatalf("an upstream's private build released public: %v", err)
+			t.Fatalf("a private upstream's build released public: %v", err)
+		}
+		// the upstream made public: its builds are public now, its credential still the ceiling
+		must(t, func() error {
+			return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.SetUpstream(ctx, &u, store.Public, "", 0) })
+		})
+		p.rel.MayPublish = nil
+		if _, err := p.rel.Apply(ctx, admin, "acme", "prod", "json", rs[0].ID, release.SetPublic, 0); !errors.Is(err, release.ErrState) {
+			t.Fatalf("a public upstream's release past its credential: %v", err)
+		}
+		p.rel.MayPublish = func(_, c string) bool { return c == "open" }
+		if r, err := p.rel.Apply(ctx, admin, "acme", "prod", "json", rs[0].ID, release.SetPublic, 0); err != nil || r.Visibility != store.Public {
+			t.Fatalf("the upstream made public later: %+v %v", r, err)
+		}
+		// removed: its builds are private again
+		if _, err := p.rel.Apply(ctx, admin, "acme", "prod", "json", rs[0].ID, release.SetPrivate, 0); err != nil {
+			t.Fatal(err)
+		}
+		must(t, func() error {
+			return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+				cur, err := tx.GetUpstreamByID(ctx, u.ID)
+				if err != nil {
+					return err
+				}
+				return tx.DeleteUpstream(ctx, cur, 0)
+			})
+		})
+		if _, err := p.rel.Apply(ctx, admin, "acme", "prod", "json", rs[0].ID, release.SetPublic, 0); !errors.Is(err, release.ErrState) {
+			t.Fatalf("a removed upstream's release made public: %v", err)
 		}
 		// the tenant's own private build (its publisher's): released public all the same
 		o := publish("tresor", "1.0", "linux_amd64")

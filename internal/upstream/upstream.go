@@ -520,10 +520,12 @@ func (s *Service) SetFetchMode(ctx context.Context, a authz.Actor, tenant, name,
 }
 
 // SetHold sets an eager mirror's hold (spec 0033 phase A2; expected: its version, 0 for any): an
-// entry its runs bring is held until its arrival plus the hold, and reaches no channel before. Raising
-// it applies to the entries held now; lowering it, to those arriving from then on. A lazy or
-// pull-through upstream takes none (it fetches because someone is installing now), nor one feeding
-// a passthrough channel. A tenant administrator's.
+// entry its runs bring is held until its arrival plus the hold from a placement by hand (early) and a
+// promotion; automatic placements, its runs into its channel included, wait for each channel's delay
+// instead (spec 0053: the one delay; source holds go in its phase 4d). Raising it applies to the
+// entries held now; lowering it, to those arriving from then on. A lazy or pull-through upstream
+// takes none (it fetches because someone is installing now), nor one feeding a passthrough channel.
+// A tenant administrator's.
 func (s *Service) SetHold(ctx context.Context, a authz.Actor, tenant, name string, d time.Duration, expected int64) (store.Upstream, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {

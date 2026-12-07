@@ -34,13 +34,12 @@ WHERE c.tenant_id = ? AND c.package_type = ?`, []any{tenantID, packageType}, fun
 	return out, err
 }
 
-// PreviousChannel is the name of the channel whose next is a channel ("": none; spec 0053: what a
-// promote holder places from).
-func (s *Store) PreviousChannel(ctx context.Context, channelID string) (string, error) {
-	var name string
-	err := s.eachRow(ctx, "SELECT c.name FROM channel_next o JOIN channels c ON c.id = o.channel_id WHERE o.next_channel_id = ?",
-		[]any{channelID}, func(sc func(...any) error) error { return sc(&name) })
-	return name, err
+// PreviousChannel is the id and name of the channel whose next is a channel ("": none; spec 0053:
+// what a promote holder places from).
+func (s *Store) PreviousChannel(ctx context.Context, channelID string) (id, name string, err error) {
+	err = s.eachRow(ctx, "SELECT c.id, c.name FROM channel_next o JOIN channels c ON c.id = o.channel_id WHERE o.next_channel_id = ?",
+		[]any{channelID}, func(sc func(...any) error) error { return sc(&id, &name) })
+	return id, name, err
 }
 
 // SetChannelOrder replaces the order of a tenant's channels of a package type with edges (none

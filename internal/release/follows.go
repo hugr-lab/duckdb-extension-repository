@@ -177,14 +177,14 @@ type FollowLoss struct {
 
 // PlaceFollow takes, for a follow, every name of its source the channel has no rule for (spec 0033):
 // it writes the name's rule (mode follow) and places as its mode says (spec 0053: auto, or manual);
-// a rule an arrival wrote for the same source becomes the follow's. Precedence (spec 0053): a named
-// rule (an administrator's, an arrival's, a placement by hand, a follow's left behind) wins over a
-// follow, and between two follows of the channel the first set wins: it takes over a name a later
-// follow took. A follow takes any name; for a publisher, only one it may publish in the channel (spec
-// 0033's grants check, until spec 0053 phase 5a). It returns how many builds it placed, the names it
-// skipped with the reason, and the first failure's text; a failure on one name does not stop the
-// others. A name another rule wins is told once as follow.skip (FollowLoss), when the source brought
-// a build of it since the follow's last look.
+// a rule an arrival wrote for the same source becomes the follow's. Precedence (spec 0053): a rule of
+// the name stays, whoever wrote it: a follow whose source it names leaves it as it is, and one whose
+// source it does not name loses the name; between two follows the first set wins only a name with no
+// rule, writing its rule. A follow takes any name; for a publisher, only one it may publish in the
+// channel (spec 0033's grants check, until spec 0053 phase 5a). It returns how many builds it placed,
+// the names it skipped with the reason, and the first failure's text; a failure on one name does not
+// stop the others. A name lost is told once as follow.skip (FollowLoss), when the source brought a
+// build of it since the follow's last look.
 func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func(context.Context) error) (int, map[string]string, string, error) {
 	lk, ok, err := s.followLook(ctx, f)
 	if err != nil || !ok {
@@ -283,20 +283,17 @@ func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func
 }
 
 // followWinner applies spec 0053's precedence to a name a follow offers: the loss (its reason and
-// the winning source) when another rule wins it, none when the follow takes it. r is the channel's
-// rule for the name (ruled: it has one).
+// the winning source) when it does not take it, none when it does. r is the channel's rule for the
+// name (ruled: it has one). A rule stays, whoever wrote it: one naming another source wins the name.
+// A name with no rule goes to the first set of the channel's follows that take it.
 func (s *Service) followWinner(ctx context.Context, lk followLook, f store.DueFollow, name string, r store.ChannelSource, ruled bool) (FollowLoss, error) {
-	at := lk.order[f.Source]
-	if ruled && r.Source != f.Source {
-		if o, followed := lk.order[r.Source]; !followed || r.Mode != store.RuleFollow {
+	if ruled {
+		if r.Source != f.Source {
 			return FollowLoss{Name: name, Reason: "a rule of the channel names another source", Winner: store.Label(lk.labels, r.Source)}, nil
-		} else if o < at {
-			return FollowLoss{Name: name, Reason: "a follow of the channel set before this one takes it", Winner: store.Label(lk.labels, r.Source)}, nil
 		}
-		// a later follow's rule: this follow takes the name over
+		return FollowLoss{}, nil
 	}
-	// a follow set before this one that takes the name wins it, whether its look wrote the rule yet or not
-	for _, g := range lk.follows[:at] {
+	for _, g := range lk.follows[:lk.order[f.Source]] {
 		if !slices.Contains(lk.byName[name], g.Source) {
 			continue
 		}
@@ -381,57 +378,24 @@ func (s *Service) followLimit(ctx context.Context, lk followLook, source, name s
 }
 
 // takeName writes a name's follow rule under the channel lock, checking again that the channel
-// still follows the source and the name is still the follow's to take: no rule, one an arrival
-// wrote for the same source (which becomes the follow's), or a rule of a follow set after this one
-// (spec 0053: the first set wins; the channel then serves this follow's source for the name).
+// still follows the source and the name is still free: no rule, or one an arrival wrote for the same
+// source, which becomes the follow's (spec 0053: a rule stays; nothing else is taken over).
 func (s *Service) takeName(ctx context.Context, lk followLook, f store.DueFollow, name string) (bool, error) {
 	wrote := false
 	err := s.Store.InTx(ctx, lockKey(f.ChannelID), func(tx *store.Tx) error {
-		follows, err := tx.FollowsTx(ctx, f.ChannelID)
-		if err != nil {
+		if mode, err := tx.FollowModeTx(ctx, f.ChannelID, f.Source); err != nil || mode == store.RuleNone {
 			return err
-		}
-		order := map[string]int{}
-		for i, g := range follows {
-			order[g.Source] = i
-		}
-		at, following := order[f.Source]
-		if !following {
-			return nil
 		}
 		cur, had, err := tx.ChannelSourceOf(ctx, f.ChannelID, name)
-		if err != nil {
+		if err != nil || had && (cur.Source != f.Source || cur.Mode != store.RuleNone) {
 			return err
-		}
-		takeover := false
-		if had {
-			o, followed := order[cur.Source]
-			switch {
-			case cur.Source == f.Source && cur.Mode == store.RuleNone:
-			case cur.Source != f.Source && cur.Mode == store.RuleFollow && followed && o > at:
-				takeover = true
-			default:
-				return nil
-			}
 		}
 		if _, err := tx.SetChannelRule(ctx, f.ChannelID, name, f.Source, store.RuleFollow, placer.String()); err != nil {
 			return err
 		}
 		wrote = true
-		before := ""
-		if takeover {
-			if before, err = tx.SourceLabel(ctx, cur.Source); err != nil {
-				return err
-			}
-		}
-		if err := tx.Event(ctx, f.TenantID, placer.String(), "source.set", "channel:"+lk.channel.Name+"/ext:"+name,
-			map[string]any{"name": name, "source": lk.label, "before": before, "arrival": !had, "mode": store.RuleFollow}); err != nil {
-			return err
-		}
-		if takeover { // the channel serves another source's releases of the name from now on
-			return tx.BumpReleaseVersion(ctx, f.ChannelID)
-		}
-		return nil
+		return tx.Event(ctx, f.TenantID, placer.String(), "source.set", "channel:"+lk.channel.Name+"/ext:"+name,
+			map[string]any{"name": name, "source": lk.label, "before": "", "arrival": !had, "mode": store.RuleFollow})
 	})
 	return wrote, err
 }

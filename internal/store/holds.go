@@ -213,21 +213,24 @@ type KeptEntry struct {
 	Channels int
 }
 
-// PurgeHeld deletes a tenant's entries of a publisher that are held now and were never released
-// (spec 0033: revoking a key, or removing the publisher, before its builds reach a channel), those
-// published with one of its keys when keyID is set, with their licence-key records. An entry placed
-// early (a channel administrator's choice), or released once, stays, marked revoked: no rule, follow
-// or promotion takes it again, only a channel administrator's early placement. It returns the entries
-// it deleted and those it kept. The caller holds the tenant's upstream lock (TenantUpstreamLock),
-// which every release into the tenant's signed channels takes: no placement releases an entry between
-// the check and the deletion.
+// PurgeHeld deletes, with their licence-key records, a tenant's entries of a publisher that were
+// never released: with keyID set (revoking a stolen key), every entry published with that key,
+// whatever its hold (spec 0053: a source's hold delays no automatic placement, so it is no longer
+// what keeps a stolen key's builds out of channels); without (removing the publisher), its entries
+// held now (spec 0033). An entry released (by a rule, a follow or by hand), or released once, stays,
+// marked revoked: no rule, follow or promotion takes it again, only a channel administrator's early
+// placement; its body is to be blocked to stop serving it. It returns the entries it deleted and
+// those it kept. The caller holds the tenant's upstream lock (TenantUpstreamLock), which every
+// release into the tenant's signed channels takes: no placement releases an entry between the check
+// and the deletion.
 func (t *Tx) PurgeHeld(ctx context.Context, tenantID, source, keyID string) ([]Build, []KeptEntry, error) {
 	now := t.Now()
 	// a withdrawn entry is left as it is (spec 0033 phase B: its record stays, and it reaches no channel)
-	q, args := "SELECT "+buildCols+" FROM builds WHERE tenant_id = ? AND source = ? AND available_at > ? AND withdrawn_at IS NULL",
-		[]any{tenantID, source, t.s.d.timeArg(now)}
+	q, args := "SELECT "+buildCols+" FROM builds WHERE tenant_id = ? AND source = ? AND withdrawn_at IS NULL", []any{tenantID, source}
 	if keyID != "" {
 		q, args = q+" AND publisher_key_id = ?", append(args, keyID)
+	} else {
+		q, args = q+" AND available_at > ?", append(args, t.s.d.timeArg(now))
 	}
 	rows, err := t.query(ctx, q+" ORDER BY created_at, id", args...)
 	if err != nil {

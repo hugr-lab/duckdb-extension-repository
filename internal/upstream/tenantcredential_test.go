@@ -207,13 +207,17 @@ func TestTenantCredentialUpstream(t *testing.T) {
 			}
 
 			// the setting on (an own kista): all three allow it, as a configured credential with
-			// allow_public does
+			// allow_public does; the release once the upstream is public (spec 0053: a mirror's build is
+			// as its upstream is now, the credential's leave a ceiling)
 			te.res.TenantPublic = true
-			if _, err := te.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.SetPublic, 0); err != nil {
-				t.Fatalf("the release made public, the setting on: %v", err)
+			if _, err := te.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.SetPublic, 0); !errors.Is(err, release.ErrState) {
+				t.Fatalf("the release made public, the setting on, the upstream private: %v", err)
 			}
 			if _, err := te.up.Set(ctx, admin, "acme", "acme-repo", store.Public, "", 0); err != nil {
 				t.Fatalf("the upstream made public, the setting on: %v", err)
+			}
+			if _, err := te.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.SetPublic, 0); err != nil {
+				t.Fatalf("the release made public, the setting on: %v", err)
 			}
 			te.version(t, 1)
 			if r := te.sync(t, false); r.Counts[store.CellReleased] != 1 {

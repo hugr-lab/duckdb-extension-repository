@@ -289,8 +289,9 @@ func gunzip(t *testing.T, b []byte) []byte {
 // Spec 0053 phase 4a: a passthrough channel is one follow of a duckdb-core upstream: the upstream
 // made in it is its follow (follow.set), a second is refused, and so are the tenant's changes that
 // would break it (removing the follow, another follow, a rule naming another source). Removing the
-// upstream proceeds: the channel then serves nothing (fail closed), and follow.clear says why; a new
-// duckdb-core upstream made there follows it again and serves the names it brings.
+// upstream proceeds: the channel then serves nothing (fail closed), and follow.clear says why, for a
+// signed channel that followed it too; a new duckdb-core upstream made there follows it again and
+// serves the names it brings.
 func TestPassthroughFollow(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		file := signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "json_duckdb_cpp_init")
@@ -316,6 +317,10 @@ func TestPassthroughFollow(t *testing.T) {
 		if _, err := en.rel.SetSource(ctx, admin, "acme", "mirror", "json", "upstream:core", ""); err != nil {
 			t.Fatalf("a passthrough channel's rule naming its upstream: %v", err)
 		}
+		// a signed channel follows the upstream too
+		if _, err := en.rel.SetFollow(ctx, admin, "acme", "prod", "upstream:core", ""); err != nil {
+			t.Fatal(err)
+		}
 		en.syncCore(t)
 		const P = "/acme/mirror/v2.0.0/linux_amd64/json.duckdb_extension"
 		if code, body, _ := fetch(t, h, "GET", P); code != 200 || !bytes.Equal(body, file) {
@@ -329,8 +334,19 @@ func TestPassthroughFollow(t *testing.T) {
 		}
 		tn, _ := en.st.GetTenant(ctx, "acme")
 		evs, err := en.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "follow.clear"})
-		if err != nil || len(evs) != 1 || evs[0].Subject != "channel:mirror" || !strings.Contains(evs[0].Data, "serves nothing") {
+		if err != nil || len(evs) != 2 {
 			t.Fatalf("follow.clear: %+v %v", evs, err)
+		}
+		cleared := map[string]string{}
+		for _, e := range evs {
+			cleared[e.Subject] = e.Data
+		}
+		if !strings.Contains(cleared["channel:mirror"], "serves nothing") || !strings.Contains(cleared["channel:prod"], `"reason":"the source was removed"`) ||
+			!strings.Contains(cleared["channel:prod"], `"source":"upstream:core"`) {
+			t.Fatalf("follow.clear: %v", cleared)
+		}
+		if fs, err := en.rel.Follows(ctx, admin, "acme", "prod"); err != nil || len(fs) != 0 {
+			t.Fatalf("prod's follow of the removed upstream: %+v %v", fs, err)
 		}
 		// a new duckdb-core upstream there is its follow, and serves what it brings (the removed one's
 		// release of the same body, taken over)

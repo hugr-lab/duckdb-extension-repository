@@ -211,8 +211,9 @@ JOIN tenants t ON t.id = c.tenant_id WHERE c.kind = 'signed' AND t.state = 'acti
 }
 
 // FollowLook records the placement pass's look at a follow, begun at start: when (builds made after
-// it are looked at next time) and the names it skipped, with the reason. A follow set again since
-// the look began is left alone.
+// it are looked at next time) and the names it skipped, with the reason (transitional: the skip rows
+// go in spec 0053 phase 4d, a loss being an event, follow.skip). A follow set again since the look
+// began is left alone.
 func (s *Store) FollowLook(ctx context.Context, f DueFollow, start, at time.Time, skips map[string]string) error {
 	return s.InTx(ctx, "", func(tx *Tx) error {
 		res, err := tx.exec(ctx, "UPDATE channel_follows SET checked_at = ? WHERE channel_id = ? AND source = ? AND set_at <= ?",

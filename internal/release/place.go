@@ -37,11 +37,12 @@ type PlaceOptions struct {
 
 // Place releases a source's builds of a version of name, those the channel serves, into a signed
 // channel, all or none (spec 0033). The caller needs promote on (channel, name). Placing by hand is
-// the manual rule (spec 0053): it needs none set before, and a name without a rule gets one (manual)
-// first. A channel administrator may place any checked build of the catalogue; anyone else (a
-// promote holder) only builds live (active or deprecated) in the channel's previous channel of the
-// order (spec 0043), and learns nothing else (404). A held entry is placed only early, by a channel
-// administrator (spec 0033 phase A2).
+// the manual rule (spec 0053): it needs none set before; the insert writes a name's manual rule,
+// with the release, where it has none. A channel administrator may place any checked build of the
+// catalogue; anyone else (a promote holder) only builds live (active or deprecated) in the channel's
+// previous channel of the order (spec 0043), which must serve the name from the source, private
+// where they are private there, and learns nothing else (404). A held entry is placed only early, by a
+// channel administrator (spec 0033 phase A2).
 func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, name string, o PlaceOptions) ([]store.Release, bool, error) {
 	res := authz.Resource{Tenant: tenant, Channel: channel, Package: name}
 	if err := s.Authz.Allow(ctx, a, authz.VerbPromote, res); err != nil {
@@ -84,22 +85,31 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 	case err != nil:
 		return nil, false, err
 	}
-	rules, err := s.Store.ChannelSources(ctx, ch.ID)
-	if err != nil {
-		return nil, false, err
-	}
 	var placed map[string][]store.Placed
 	prev := "" // the previous channel of the order, whose live releases a promote holder places (spec 0053)
 	if !admin {
-		if prev, err = s.Store.PreviousChannel(ctx, ch.ID); err != nil {
+		prevID := ""
+		if prevID, prev, err = s.Store.PreviousChannel(ctx, ch.ID); err != nil {
 			return nil, false, err
 		}
 		if prev == "" {
 			return nil, false, missing
 		}
+		// what the previous channel serves: its source for the name (as a promotion takes it)
+		sel, err := s.Store.ChannelSources(ctx, prevID)
+		if err != nil {
+			return nil, false, err
+		}
+		if sel[name].Source != src {
+			return nil, false, missing
+		}
 		if placed, err = s.Store.BuildPlacements(ctx, ch.TenantID, ch.PackageType, src, name); err != nil {
 			return nil, false, err
 		}
+	}
+	sourceVis, err := s.sourceVisibility(ctx, src)
+	if err != nil {
+		return nil, false, err
 	}
 	builds, err := s.Store.SourceBuilds(ctx, ch.TenantID, ch.PackageType, src, name)
 	if err != nil {
@@ -119,8 +129,13 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		if b.PackageVersion != o.Version || servable(capis, b) != nil || purged[b.ID] {
 			continue
 		}
-		if !admin && !liveIn(placed[b.ID], prev) {
-			continue
+		private := o.Private
+		if !admin {
+			live, privately := liveIn(placed[b.ID], prev)
+			if !live {
+				continue
+			}
+			private = private || privately // the previous channel's privacy goes with it
 		}
 		if !b.Checked {
 			return nil, false, fmt.Errorf("%w: %s %s %s was added unchecked; publish it to check it", ErrState, b.Name, b.PackageVersion, b.Platform)
@@ -139,7 +154,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 			}
 			early = true
 		}
-		it := s.placement(tenant, b, src, a, "hand", o.Private)
+		it := s.placement(tenant, b, src, sourceVis, a, "hand", private)
 		it.notCurrent, it.early, it.hand = o.NotCurrent, o.Early, true
 		items = append(items, it)
 	}
@@ -149,39 +164,29 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		}
 		return nil, false, fmt.Errorf("%w: no build of %s %s from %s that the channel serves", store.ErrNotFound, name, o.Version, o.Source)
 	}
-	if _, ok := rules[name]; !ok { // a placement by hand chooses the source: the manual rule (spec 0053)
-		if err := s.Store.InTx(ctx, lockKey(ch.ID), func(tx *store.Tx) error {
-			if _, had, err := tx.ChannelSourceOf(ctx, ch.ID, name); err != nil || had {
-				return err
-			}
-			if _, err := tx.SetChannelRule(ctx, ch.ID, name, src, store.RuleManual, a.String()); err != nil {
-				return err
-			}
-			return tx.Event(ctx, ch.TenantID, a.String(), "source.set", "channel:"+ch.Name+"/ext:"+name,
-				map[string]any{"name": name, "source": o.Source, "before": "", "arrival": false, "mode": store.RuleManual})
-		}); err != nil {
-			return nil, false, err
-		}
-	}
 	return s.insert(ctx, a, ch.ID, items, placeEvent(ctx, name, o.Source, "hand", early))
 }
 
 // liveIn reports whether a build is live (an active or deprecated release) in a channel (spec 0053:
-// what a promote holder places from the previous channel of the order).
-func liveIn(placed []store.Placed, channel string) bool {
+// what a promote holder places from the previous channel of the order), and whether it is private
+// there.
+func liveIn(placed []store.Placed, channel string) (live, private bool) {
 	for _, p := range placed {
 		if p.Channel == channel && (p.State == store.ReleaseActive || p.State == store.ReleaseDeprecated) {
-			return true
+			live = true
+			private = private || p.Visibility == store.Private
 		}
 	}
-	return false
+	return live, private
 }
 
 // placement is the item that places a catalogue build of a tenant (by name): as its arrival made its
 // release (its origin and original signature for a mirrored build, its visibility narrowed as a
-// private upstream's credential allows now, its provenance), with who placed it and how.
-func (s *Service) placement(tenant string, b store.Build, source string, a authz.Actor, how string, private bool) item {
-	vis := b.Visibility
+// private upstream's credential allows now, its provenance), with who placed it and how. sourceVis
+// is the source's visibility now (sourceVisibility: a mirror's upstream's current setting, which is
+// its builds' visibility; "" for a build carrying its own).
+func (s *Service) placement(tenant string, b store.Build, source, sourceVis string, a authz.Actor, how string, private bool) item {
+	vis := cmp.Or(sourceVis, b.Visibility)
 	cr := CredentialOf(store.Release{Origin: store.OriginPlacement, Provenance: b.Provenance})
 	if private || cr != "" && (s.MayPublish == nil || !s.MayPublish(tenant, cr)) {
 		vis = store.Private
@@ -517,8 +522,8 @@ func (s *Service) tellWaiting(ctx context.Context, r store.DueRule, start time.T
 // have or had; for both modes, a build of a version the channel holds (an active release of the
 // source) in a slot it lacks, not current where a newer version serves and private where the version
 // is. Never a build whose slot has or had the version (a yanked or purged one stays out), nor one
-// purged for good, nor one held (spec 0033 phase A2: its source's hold, or the channel's), nor one
-// revoked. Each build is placed on its own, renewing the caller's lease first; it returns how many
+// purged for good, nor one within the channel's delay (spec 0053: the one delay; its source's hold
+// delays no automatic placement), nor one revoked. Each build is placed on its own, renewing the caller's lease first; it returns how many
 // were placed and the first failure's text ("" for none).
 func (s *Service) PlaceRule(ctx context.Context, r store.DueRule, renew func(context.Context) error) (int, string, error) {
 	res, err := s.placeRule(ctx, r, renew)
@@ -628,6 +633,10 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 	if err != nil {
 		return lookResult{}, err
 	}
+	sourceVis, err := s.sourceVisibility(ctx, r.Source)
+	if err != nil {
+		return lookResult{}, err
+	}
 	sv := lk.sv
 	var items []item
 	var due time.Time                   // when the first hold this look waits for ends
@@ -654,7 +663,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 			continue
 		}
 		if sv.held[b.PackageVersion] {
-			it := s.placement(tn.Name, b, r.Source, placer, how, false)
+			it := s.placement(tn.Name, b, r.Source, sourceVis, placer, how, false)
 			it.auto, it.discovered = true, hc.discovered
 			sv.complete(&it)
 			items = append(items, it)
@@ -680,7 +689,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 			}
 		}
 		if !shadowed {
-			it := s.placement(tn.Name, b, r.Source, placer, how, false)
+			it := s.placement(tn.Name, b, r.Source, sourceVis, placer, how, false)
 			it.auto, it.discovered = true, hc.discovered
 			items = append(items, it)
 		}

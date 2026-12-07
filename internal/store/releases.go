@@ -121,8 +121,9 @@ func (b Build) Revoked() bool { return !b.RevokedAt.IsZero() }
 // Held reports whether the entry is held at now (spec 0033).
 func (b Build) Held(now time.Time) bool { return b.AvailableAt.After(now) }
 
-// AvailableIn is when an automatic placement into a channel with a hold may take the entry: its
-// own availability, or its arrival plus the channel's hold if that is later (spec 0033).
+// AvailableIn is the later of the entry's own availability (its source's hold) and its arrival plus
+// a channel's hold (spec 0033). Spec 0053: no automatic placement reads it any more (DelayedIn); the
+// trim keeps a landed mirror build by it, conservatively, until source holds go in phase 4d.
 func (b Build) AvailableIn(channelHold time.Duration) time.Time {
 	at := b.AvailableAt
 	if channelHold > 0 && b.CreatedAt.Add(channelHold).After(at) {
@@ -132,9 +133,9 @@ func (b Build) AvailableIn(channelHold time.Duration) time.Time {
 }
 
 // DelayedIn is when an automatic placement into a channel may take the entry (spec 0053: the one
-// delay, the channel's): its arrival plus the channel's delay. A source's hold (AvailableIn) no
-// longer delays an automatic placement; until spec 0053 phase 4d removes it, it still holds the entry
-// from a placement by hand (early) and a promotion.
+// delay, the channel's): its arrival plus the channel's delay. A source's hold no longer delays an
+// automatic placement; until spec 0053 phase 4d removes it, it still holds the entry from a placement
+// by hand (early) and a promotion.
 func (b Build) DelayedIn(channelDelay time.Duration) time.Time { return b.CreatedAt.Add(channelDelay) }
 
 // Release is a Build in a channel.

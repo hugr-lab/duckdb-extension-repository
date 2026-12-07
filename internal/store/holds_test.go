@@ -332,9 +332,9 @@ func TestDueRulesHolds(t *testing.T) {
 	})
 }
 
-// Spec 0033 phase A2: revoking a key purges the entries it published that are still held; one
-// available, one released and another key's stay; removing the publisher's held entries takes the
-// rest.
+// Spec 0033 phase A2, spec 0053 phase 4a: revoking a key purges every entry it published that no
+// release holds, held or not (a stolen key's builds go, whatever their hold); one released stays,
+// revoked, and another key's stays; removing the publisher purges its held entries.
 func TestPurgeHeld(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -376,11 +376,11 @@ func TestPurgeHeld(t *testing.T) {
 			})
 			return ids, kept
 		}
-		// the released one is kept, revoked, with the channels holding it
+		// the released one is kept, revoked, with the channels holding it; the available one goes too
 		ids, kept := purge(k1)
-		if len(ids) != 1 || ids[0] != heldK1.ID || len(kept) != 1 || kept[0].ID != released.ID || kept[0].Channels != 1 ||
-			!kept[0].RevokedAt.Equal(clock) {
-			t.Fatalf("the revoked key's held entries: %v %+v", ids, kept)
+		if len(ids) != 2 || ids[0] != available.ID || ids[1] != heldK1.ID || len(kept) != 1 || kept[0].ID != released.ID ||
+			kept[0].Channels != 1 || !kept[0].RevokedAt.Equal(clock) {
+			t.Fatalf("the revoked key's entries: %v %+v", ids, kept)
 		}
 		clock = clock.Add(time.Minute)
 		if ids, kept := purge(""); len(ids) != 1 || ids[0] != heldK2.ID || len(kept) != 1 || !kept[0].RevokedAt.Equal(clock.Add(-time.Minute)) {
@@ -397,9 +397,12 @@ func TestPurgeHeld(t *testing.T) {
 			})
 			return b
 		}
-		if b := read(available.ID); b.Revoked() {
-			t.Fatalf("an available entry revoked: %+v", b)
-		}
+		inTx(t, s, func(tx *store.Tx) error {
+			if _, err := tx.GetBuild(ctx, available.ID); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("the revoked key's available entry: %v", err)
+			}
+			return nil
+		})
 		if b := read(released.ID); !b.Revoked() {
 			t.Fatalf("the kept entry: %+v", b)
 		}

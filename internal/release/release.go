@@ -38,9 +38,11 @@ var (
 	// ErrPackageType is a build released, placed, promoted or followed into a channel of another
 	// package type (spec 0034), or an intake of a type this server has none for.
 	ErrPackageType = errors.New("release: the channel serves another package type")
-	// ErrHeld is a held entry placed, promoted or published into a channel (spec 0033 phase A2): it
-	// reaches a channel once its hold has passed, or placed early by a channel administrator; and a
-	// publisher with a hold publishing on a channel's route, which publishes into the catalogue.
+	// ErrHeld is a held entry placed by hand or promoted into a channel (spec 0033 phase A2), which a
+	// channel administrator places early, or an automatic placement within the channel's delay (spec
+	// 0053: the one delay); and a publisher with a hold publishing on a channel's route, which
+	// publishes into the catalogue, its builds reaching channels by their rules after each channel's
+	// delay (until spec 0053 phase 4d).
 	ErrHeld = errors.New("release: held")
 	// ErrUsage is a catalogue's use that could not be read for an intake's room (spec 0038): the
 	// intake is refused as an error, never as the file's fault (an upstream's cell is failed).
@@ -225,7 +227,7 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant, channel string
 			return store.Release{}, false, err
 		} else if hold > 0 {
 			return store.Release{}, false, fmt.Errorf("%w: the publisher has a hold (%s): it publishes into the catalogue "+
-				"(POST /api/v1/tenants/%s/catalogue/extensions/%s/builds), and channels take its builds by their rules once the hold has passed",
+				"(POST /api/v1/tenants/%s/catalogue/extensions/%s/builds), and channels take its builds by their rules after each channel's delay",
 				ErrHeld, hold, tenant, o.Name)
 		}
 	}
@@ -362,6 +364,7 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant, channel string
 		}
 	}
 	if it.source == store.SourceTenant {
+		// transitional until spec 0053 phase 4d removes Add into a channel.
 		// spec 0053: the tenant's own source arrives in the catalogue only. An upload by hand lands
 		// there (and stays, should its release be refused under the channel's lock; the checks above
 		// refuse before anything is stored), and its release into the channel is a placement by hand:
@@ -855,10 +858,11 @@ func heldNow(ctx context.Context, tx *store.Tx, c store.Channel, it item) error 
 	return nil
 }
 
-// setSource sets a name's source in a channel on an arrival (spec 0031): the first release of the
-// name (a rule without a mode, spec 0033: the channel serves what lands; a placement by hand's is
-// the manual rule, spec 0053: mode), or an upstream succeeding a removed one (before: its source;
-// the rule's mode kept, mode RuleNone). The event names the sources as answers do.
+// setSource sets a name's source in a channel with its first release (spec 0031): an arrival's (a
+// rule without a mode, spec 0033: the channel serves what lands; its event says arrival), or a
+// placement by hand's (spec 0053: mode manual, the placer's choice, not an arrival), or an upstream
+// succeeding a removed one (before: its source; the rule's mode kept, mode RuleNone). The event names
+// the sources as answers do.
 func setSource(ctx context.Context, tx *store.Tx, a authz.Actor, c store.Channel, name, source, before, mode string) error {
 	if _, err := tx.SetChannelRule(ctx, c.ID, name, source, mode, a.String()); err != nil {
 		return err
@@ -872,7 +876,7 @@ func setSource(ctx context.Context, tx *store.Tx, a authz.Actor, c store.Channel
 			return err
 		}
 	}
-	f := map[string]any{"name": name, "source": label, "before": before, "arrival": true}
+	f := map[string]any{"name": name, "source": label, "before": before, "arrival": mode == store.RuleNone}
 	if mode != store.RuleNone {
 		f["mode"] = mode
 	}
@@ -1032,13 +1036,13 @@ func (s *Service) Apply(ctx context.Context, a authz.Actor, tenant, channel, nam
 				return fmt.Errorf("%w: a passthrough channel's releases are public", ErrState)
 			}
 			if c == SetPublic && r.Visibility != store.Public {
-				if err := s.publicOf(ctx, tx, tenant, r); err != nil {
+				if err := s.publicOf(ctx, tx, r); err != nil {
 					return err
 				}
 			}
 			if c == SetPublic && r.Visibility == store.Public {
 				// public already: nothing changes, nothing is told (spec 0035 phase 2: a replay warns
-				// nothing); making a private one private again still narrows its build, told
+				// nothing); making a private one private again is told
 				out = r
 				return nil
 			}
@@ -1071,19 +1075,51 @@ func (s *Service) Apply(ctx context.Context, a authz.Actor, tenant, channel, nam
 
 // publicOf refuses to make a release public whose build is private, unless the build's source is
 // the tenant itself (spec 0053: a release is public only if its build is; a tenant releases its own
-// private build as public). A mirrored build's visibility is its upstream's setting: one that came
-// through a credential or a bundle that allows public releases now (MayPublish; spec 0049's
-// allow_public) counts as public.
-func (s *Service) publicOf(ctx context.Context, tx *store.Tx, tenant string, r store.Release) error {
+// private build as public). A mirrored build's visibility is its upstream's current setting (a
+// removed upstream's: private). A credential's or a bundle's allow_public is a ceiling the caller
+// checks besides, never a way past this rule.
+func (s *Service) publicOf(ctx context.Context, tx *store.Tx, r store.Release) error {
 	b, err := tx.GetBuild(ctx, r.BuildID)
 	if err != nil {
 		return err
 	}
-	if b.Visibility == store.Public || store.TenantOwnSource(b.Source) || s.credentialAllows(tenant, CredentialOf(r)) {
+	if store.TenantOwnSource(b.Source) {
 		return nil
 	}
-	return fmt.Errorf("%w: the release's build is private, as its source brought it: only the tenant's own private builds "+
-		"are released public", ErrState)
+	vis, err := buildVisibility(ctx, tx, b)
+	if err != nil || vis == store.Public {
+		return err
+	}
+	return fmt.Errorf("%w: the release's build is private (a mirror's: its upstream is private, or removed): only the tenant's own "+
+		"private builds are released public", ErrState)
+}
+
+// buildVisibility is a build's visibility now (spec 0053): a mirror's is its live upstream's current
+// setting (private for a removed upstream); any other build's is its own, as its arrival gave it.
+func buildVisibility(ctx context.Context, tx *store.Tx, b store.Build) (string, error) {
+	id, ok := strings.CutPrefix(b.Source, store.SourceUpstreamPrefix)
+	if !ok {
+		return b.Visibility, nil
+	}
+	u, err := tx.GetUpstreamByID(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Private, nil
+	}
+	return u.Visibility, err
+}
+
+// sourceVisibility is the visibility a source gives its builds now (spec 0053): a mirror's live
+// upstream's current setting (private for a removed upstream); "" for another source, whose builds
+// carry their own.
+func (s *Service) sourceVisibility(ctx context.Context, source string) (vis string, err error) {
+	if !strings.HasPrefix(source, store.SourceUpstreamPrefix) {
+		return "", nil
+	}
+	err = s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+		vis, err = buildVisibility(ctx, tx, store.Build{Source: source})
+		return err
+	})
+	return vis, err
 }
 
 // credentialAllows reports whether a private upstream's credential, or a bundle import's
