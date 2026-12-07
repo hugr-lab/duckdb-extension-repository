@@ -848,12 +848,12 @@ alike:
 | The cell | Answer on the plain path |
 | --- | --- |
 | a fetch holds its lease, or it was never fetched | `503` with `Retry-After: 5`: the build is coming |
-| fetched, and answered something else (the upstream has no such cell, it was rejected or blocked, another source holds the name, the fetch failed or could not start) | `404`, as without the mirror |
+| fetched, and answered something else (the upstream has no such cell, it was rejected or blocked, the fetch failed or could not start, or it landed but the channel did not place it: its rule of the name `manual`) | `404`, as without the mirror |
 
 The cell is then offered to the same worker pull-through uses, which fetches it in the background
 under the cell's lease into the catalogue; the channels that take the mirror's name, the asking one
-among them, place it at once, so the retry is served (a channel whose rule is `manual`, or within
-its delay, does not: the retry misses). DuckDB 2.0 retries a `503` by itself after its `Retry-After` (eight times at
+among them, place it at once, so the retry is served (a channel whose rule of the name is `manual`
+does not: the retry misses; a channel with a delay asks nothing). DuckDB 2.0 retries a `503` by itself after its `Retry-After` (eight times at
 most, each answer awaited 30 seconds), so the first `INSTALL` usually succeeds within about 40
 seconds ([Using kista from DuckDB](duckdb.md#install-and-load)). A failed fetch is tried again by
 the next run, or by an ask after a minute; a refused or missing one, or one a
