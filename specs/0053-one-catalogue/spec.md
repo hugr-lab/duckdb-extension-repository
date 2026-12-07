@@ -410,6 +410,11 @@ About 31,500 written and 55,000 removed.
   its review. An organisation adds no key of its own. No Enterest publisher, no publisher hold,
   no fan-out per customer tenant (`internal/worker/distribution.go`,
   `internal/kista/publishers.go`, `catalogue.go`, `meta.go`).
+- The organisation console gets "add an extension from a repository" (Enterest's spec 0003,
+  "Registering an extension": repository and read access, name, description, terms, licence key,
+  release tags; an operator approves before the first build), today an operator's command only,
+  with the extension's builds, review state and reports. It is the one way into the shared
+  catalogue in the hosted service (the owner, 2026-12-07).
 - Reports: `POST /api/v1/catalogue/{source}/extensions/{ext}/attachments` once, with the
   server token; visibility per entitled tenant and entry.
 - A customer's choice is its tenant's rule: "add to my organisation" writes the rule.
