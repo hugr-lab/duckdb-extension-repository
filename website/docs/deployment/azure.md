@@ -18,7 +18,7 @@ The design is in
 | | |
 | --- | --- |
 | **The identity** | a user-assigned managed identity, the only credential: no key, no password |
-| **Key Vault** | Premium, RBAC authorization, purge protection (a parameter, on by default); a channel key `<prefix>-channel`, `RSA-HSM` 2048, `sign` and `verify` only, not exportable, tagged `kista-purpose=channel-signing`; with `attestationKey`, an attestation key `<prefix>-attestation` tagged `kista-purpose=attestation-signing`; the signer's role assigned to the identity on each key, not the vault (`signerRole`: a custom role that may only read keys and sign, or the built-in Key Vault Crypto User) |
+| **Key Vault** | Premium, RBAC authorization, purge protection (a parameter, on by default); a channel key `<prefix>-channel`, `RSA-HSM` 2048, `sign` and `verify` only, not exportable, tagged `kista-purpose=channel-signing`; the signer's role assigned to the identity on each key, not the vault (`signerRole`: a custom role that may only read keys and sign, or the built-in Key Vault Crypto User) |
 | **The database** | PostgreSQL Flexible Server in a delegated subnet with a private DNS zone, or Azure SQL behind a private endpoint (`database: 'sqlserver'`); Entra authentication only, the identity its Entra administrator |
 | **Blob Storage** | shared keys disabled, no public access, TLS 1.2, a private container; `Storage Blob Data Contributor` on that container only |
 | **Container Apps** | an environment in the recipe's VNet (Consumption); the app with external ingress serving http and https without a redirect, probes on `:8081`, the spool on an `EmptyDir` |
@@ -67,12 +67,11 @@ az deployment group show -g kista -n main --query properties.outputs.address.val
 - **`bootstrap`** makes the first tenant at the first start (see
   [bootstrap](../configuration.md#bootstrap)), as
   `{ versions, tenant, channel: { name, versions }, issuer, grants }`. The template registers its
-  channel key for the channel and, with `attestationKey`, its attestation key for the tenant, so no
-  key version is ever typed.
+  channel key for the channel, so no key version is ever typed.
 - **A client key** for a tenant ([Client keys](../signing-keys.md#client-keys)) is not made by
   the template. Create it in the recipe's vault with the tag `kista-purpose=client-assertion`
-  (the tag names the key's one role: `channel-signing`, `attestation-signing` or
-  `client-assertion`, and kista opens a key for no other), assign the identity the signer's role
+  (the tag names the key's one role: `channel-signing` or `client-assertion`, and kista opens a key
+  for no other), assign the identity the signer's role
   on that key, as the template does for its own keys, and register it as a server administrator.
   Creating a key needs a data-plane role of your own on the vault (Key Vault Crypto Officer):
 

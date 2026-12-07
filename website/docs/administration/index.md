@@ -11,7 +11,7 @@ the order of the first day's setup. The pages below go into each task:
 | --- | --- |
 | [Command reference](commands.md) | every `kista` command, its flags, output and exit status |
 | [Tenants and channels](tenants-and-channels.md) | tenants, storage domains, channels and their kinds, keys, issuers, tenant administrators |
-| [Key rotation](key-rotation.md) | key states, re-signing, what DuckDB clients see, emergency revocation, attestation keys |
+| [Key rotation](key-rotation.md) | key states, re-signing, what DuckDB clients see, emergency revocation, client keys |
 | [Upgrading](upgrading.md) | migrations, `store.migrate`, `min_reader`, rolling upgrades with several replicas |
 | [Backup and restore](backup-restore.md) | the state kista keeps, backup order, restoring and verifying bodies |
 
@@ -20,7 +20,7 @@ the order of the first day's setup. The pages below go into each task:
 | Role | Who | Acts through | May do |
 | --- | --- | --- | --- |
 | **Server administrator** | whoever runs `kista admin` as the service's OS user; or a principal listed in `auth.server_admins`, with a token from a server issuer (`auth.server_issuers`) carrying a server audience | the CLI; the API and the console with a server token | everything, in every tenant |
-| **Tenant administrator** | a principal of one of the tenant's issuers holding a tenant-wide `admin` grant | the API and the console with a tenant token | the tenant's issuers, grants, extension groups, publishers, upstreams, feeds, channels and releases |
+| **Tenant administrator** | a principal of one of the tenant's issuers holding a tenant-wide `admin` grant | the API and the console with a tenant token | the tenant's issuers, grants, extension groups, publishers, upstreams, channels and releases |
 | **Channel administrator** | `admin` granted on one channel | the API and the console | that channel's DuckDB versions, key activation and retirement, releases |
 | **Extension administrator** | `admin` granted on one extension or extension group (in a channel or all) | the API and the console | that extension's releases; its attachments with a grant in every channel |
 | **Auditor** | the `audit` verb on the tenant | the API and the console | reading the tenant's events, statistics and attachments |
@@ -30,7 +30,7 @@ Some operations are **server-only**, whatever the grant, in the CLI and the API 
 - creating, suspending and resuming tenants; choosing a tenant's storage domain;
 - adding DuckDB versions and their C API maxima;
 - assigning token audiences to tenants;
-- registering a key by signer reference (channel keys, attestation keys and client keys);
+- registering a key by signer reference (channel keys and client keys);
 - `force` on key activation and retirement;
 - storage operations: `blob check`, `blob verify`, `blob gc` (CLI only).
 
@@ -70,9 +70,7 @@ its own.
 | Upstreams | `upstream` | tenant admin | yes |
 | A name's source in a channel | `channel source` | channel admin | yes |
 | Follow a whole source | `channel follow`, `channel unfollow` | channel admin | no |
-| Attachments | `attachment` | extension admin, publishers (SBOM and provenance); `readers` and feedable: tenant admin | yes |
-| Attestation keys | `attestation-key` | add: server; activate and retire: tenant admin | no |
-| Feeds | `feed` | tenant admin | yes |
+| Attachments | `attachment` | extension admin, publishers (SBOM and provenance); `readers`: tenant admin | yes |
 | Events | `events list` | tenant admins and auditors; server events for server admins | yes |
 
 ## Day-one setup

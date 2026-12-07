@@ -278,7 +278,6 @@ shutdown's wait for it ends (`serve.shutdown_timeout`). Leases in use:
 | `kista/upstream/<id>` | One upstream's run (mirror or sync). |
 | `kista/upstream/<id>/<duckdb version>/<platform>/<name>` | One fetch of a cell: pull-through, a lazy mirror's first request, or a lazy mirror's run (spec 0032); deleted when done. |
 | `resign/<channel id>` | The re-signer on a channel (replicas with `serve.resign: true`). |
-| `kista/feed/<id>` | One feed's run. |
 | `kista/events/retention` | Event buffer retention. |
 | `kista/events/sink/<name>` | Delivery to one event sink. |
 | `kista/statistics/daily` | The daily statistics pass. |
@@ -301,9 +300,9 @@ they must share and what stays per replica:
 | The key sources (`signers`) every replica signs through | `serve.resign`: turn it on only on replicas allowed to sign; leases keep each channel's re-signing on one of them |
 | The same configuration otherwise (issuers, egress, sinks, ...) | Download and API limits (`serve.max_downloads` and the others count per replica) |
 
-Scheduled work (upstream runs, feeds, event retention and sinks, statistics, garbage collection) is
+Scheduled work (upstream runs, event retention and sinks, statistics, garbage collection) is
 polled by every replica and run by the lease holder. Requests made with `kista admin upstream sync`
-or `kista admin feed sync` are recorded in the database and taken by a running replica.
+are recorded in the database and taken by a running replica.
 
 SQLite cannot be shared: with SQLite, run exactly one `kista serve`.
 

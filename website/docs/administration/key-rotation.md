@@ -176,31 +176,6 @@ Then:
 Until a client recreates its repository, it still trusts the compromised key; kista cannot change
 that.
 
-## Attestation keys
-
-A tenant that serves a feed of signed statements (see [Attachments](../attachments.md)) has
-**attestation keys**: RSA-2048 keys in a key source, separate from channel keys (a fingerprint
-belongs to one role on the server). They follow the same states and the same `min_trusted` and
-`min_demoted` rules, with one active key per tenant.
-
-```bash
-ka attestation-key add acme prod:att-acme-2/5e4f...        # trusted
-ka attestation-key list acme
-ka attestation-key activate acme <id or fingerprint>        # after min_trusted, or -force
-ka attestation-key retire acme <old id or fingerprint>      # after min_demoted, or -force
-```
-
-- A server administrator registers a key (CLI or `POST /api/v1/tenants/{t}/attestation-keys`);
-  tenant administrators activate and retire over the API.
-- The public keys and their states are published at
-  `GET /api/v1/tenants/{t}/attestation-keys`, retired ones included, so statements signed earlier
-  still verify.
-- Only a trusted key can be retired; the active one cannot.
-- Subscribers verify statements against the fingerprints they **pinned**. Rotation is a new key that
-  subscribers pin before it signs: once the new key is added, each subscriber adds its fingerprint
-  to the feed's pinned keys (`ka feed set <tenant> <feed> -key <old fp>,<new fp>` replaces the
-  list), then the source activates it. A subscriber stops trusting a key by unpinning it.
-
 ## Client keys
 
 A tenant's **client key** identifies it to the source of a private upstream (see

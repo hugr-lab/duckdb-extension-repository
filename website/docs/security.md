@@ -115,10 +115,10 @@ is held.
   imported; version pinned; HSM-backed on Azure and Google Cloud by default; tagged or labelled with
   their purpose on Azure, AWS and Google Cloud; properties re-read while in use; every signature
   verified against the registered public key and the key identity the backend reports.
-- **One key, one role.** A key is a channel key, a tenant's attestation key or a tenant's client
-  key, and never two of them, nor two tenants': a fingerprint is registered once on the server and
-  never again, and a cloud key is opened only for the role its `kista-purpose` tag or label names
-  (`channel-signing`, `attestation-signing`, `client-assertion`). A signer signs the 32-byte digest
+- **One key, one role.** A key is a channel key or a tenant's client key, and never both, nor two
+  tenants': a fingerprint is registered once on the server and never again, and a cloud key is
+  opened only for the role its `kista-purpose` tag or label names (`channel-signing`,
+  `client-assertion`). A signer signs the 32-byte digest
   it is given, so it is this separation, not the signing call, that keeps a channel key from signing
   anything but extensions.
 - **References come from the server administrator only.** A reference names a configured source and
@@ -140,7 +140,7 @@ is held.
   acknowledge it, kista checks the files come from a read-only Secret volume, and every start logs
   a warning and records `signer.source.weak`
   ([Kubernetes Secrets](signing-keys.md#kubernetes-secrets)). Such a source holds channel keys and
-  client keys, never an attestation key; a client key there is held at this weakest tier, which
+  client keys; a client key there is held at this weakest tier, which
   server administrators see beside the key and its `client_key.add` event records.
 - Signing happens when a release is made, never on a download, so a KMS outage stops publishing,
   not serving.
@@ -269,14 +269,14 @@ Details: [Access](access.md).
   `Cache-Control: private, no-store` and `Vary: Authorization`.
 - **What is always public**: tenant and channel names, a signed channel's
   `/.well-known/duckdb-extension-repo.json` (the public keys DuckDB needs before it can send a
-  token), a tenant's attestation public keys, and passthrough channels.
+  token), and passthrough channels.
 - **Blobs are never reachable by hash.** A body is resolved only through a release the caller may
   see, and whether another tenant stores the same body is not observable: every commit uploads.
 
 ## Outbound requests
 
 Every request kista makes on a tenant's behalf (issuer discovery, JWKS, upstream fetches, private
-upstream token endpoints, feeds, event sinks) goes through one egress client:
+upstream token endpoints, event sinks) goes through one egress client:
 
 - `https` only; plain `http` only to loopback with `egress.allow_loopback_http`, which needs
   `profile: dev`;
@@ -399,41 +399,14 @@ never makes it markup or a link. A publisher writes only its own entries; a tena
 the tenant's sources. A captured signed write never undoes a newer one (`409 stale`). Every write
 is a `catalogue.meta` event naming the actor kind and the signing key, to alert on.
 
-## Attachments and signed statements
+## Attachments
 
 [Attachments](attachments.md) are documents about a body (SBOM, vulnerability scan, review,
-provenance). They are shown only through a release the reader may see, are served as data with
-`nosniff` and a sandboxing content security policy, and record who stands behind them: a
-publisher's self-assessment is labelled as such.
-
-Between repositories, documents travel as **signed statements**: a JSON object canonicalised by
-RFC 8785, signed RSA PKCS#1 v1.5 over SHA-256 of `kista-statement-v1\0` followed by it, with a
-tenant's attestation key. The domain separator keeps a statement signature apart from an extension
-signature, and the fingerprint registry (and on Azure, AWS and Google Cloud the
-`attestation-signing` tag or label) keeps an attestation key apart from a channel key and from a
-tenant's [client key](signing-keys.md#client-keys). A subscriber
-accepts statements only under keys it pinned, only for bodies it holds, and verifies every field it
-shows; content is fetched only from the fixed path under the configured feed URL, through egress.
-
-**Documents handed on** ([spec 0045](https://github.com/hugr-lab/duckdb-extension-repository/blob/main/specs/0045-received-reports/spec.md)).
-A tenant whose feed has `export` set hands that source's documents on, online and in bundles, with
-the issuer's statements unchanged: it signs nothing.
-
-- **Integrity.** The downstream verifies each statement against keys its administrator pinned, the
-  content against the statement, and a report against its own list of bodies. A relay, a gateway
-  or a bundle cannot alter, retitle or re-bind a document.
-- **Keys.** Pins come from the issuer, out of band. kista shows no fingerprint a relay sent, so a
-  relay cannot talk an administrator into pinning its key. A rotation at the issuer stops documents
-  until the new key is pinned.
-- **A relay can withhold**, and what it omits is omitted for good: the downstream's cursor passes
-  it, and moves no further than the body's own verified statements. A lower issue of a report can
-  show as current when the highest was withdrawn before the downstream first received the body's
-  documents: a source retracts with a higher issue.
-- **Leaving a tenant** takes `export` on the source's feed and a `feed` grant; setting `export`
-  widens what every existing holder of `feed` receives. A feed with `via` contacts only `via`: its
-  issuer's URL is an identity.
-- **What a source learns** from the default offer: the hashes of every build the tenant received
-  from outside, undecided ones and other upstreams' included; never the tenant's own builds.
+provenance, report). They are shown only through a release the reader may see, are served as data
+with `nosniff` and a sandboxing content security policy, and record who stands behind them: a
+publisher's self-assessment is labelled as such. kista takes a document on its source's word: it
+carries no signed statement, and none travels between kistas or in a bundle (spec 0053 removed the
+feed, its statements and attestation keys).
 
 **A report's page.** A report carries its issuer's HTML, which is hostile input. kista never parses
 it and never serves it as `text/html`. The console shows it in a frame with an empty `sandbox`
@@ -486,14 +459,8 @@ The trust comes from the site:
   egress, and no credential reaches a bundle.
   A plan discloses the site's sources, allowlists, platforms, DuckDB versions and held bodies to
   whoever exports it.
-- **Statements** (spec 0014 phase 1b). They stay signed by their issuer and are judged at the site
-  under its own pins; the bundle's keys file is unsigned and used only by fingerprint. Neither a
-  carrier nor the bundle key's holder can forge, change or reorder a statement. The holder can leave
-  statements out of a range, a withdrawal among them, and withhold documents: a source's numbering
-  has gaps, so a range cannot prove it is whole. The site applies every withdrawal it receives and
-  moves a cursor no further than a statement it verified; `bundle reset -feed` takes the history
-  again from another bundle. A gateway's export feeds keep what they refused and statements about
-  documents they do not hold within a cap of their own, apart from the documents quota.
+- **No documents.** A bundle carries none; the statements a bundle written before spec 0053
+  carries are read through, and nothing of them is taken.
 
 ## Tenant deletion
 
@@ -501,7 +468,7 @@ The trust comes from the site:
   after `tenants.min_suspended`; the delete needs the tenant's exact ETag over the API and the name
   typed again in the CLI and the console. A tenant administrator cannot delete its own tenant.
 - **Fail closed.** From the delete, the tenant answers `404` on every DuckDB and API route exactly
-  as a name that never existed, no write for it commits, its upstreams, feeds and re-signing stop,
+  as a name that never existed, no write for it commits, its upstreams and re-signing stop,
   and nothing is served or signed from a half-deleted tenant.
 - **No reuse.** The tenant's row stays as a tombstone, so its name, and the `.well-known` keys
   DuckDB clients pinned under its prefix, never pass to another tenant. Its key fingerprints never
@@ -535,8 +502,7 @@ send events to a store the database administrators do not control. See
 | Upstream repositories | signatures against pinned keys, footers, entry points, size limits |
 | Publishers' uploads | footers, entry points, grants, the channel's rule for the name |
 | The object store | chunk digests and content hashes in the database |
-| Tenants' issuer records, upstream prefixes and feed URLs | the egress guard; with `egress.hosts_enforce`, the host list too |
-| Feed sources | pinned keys, signed fields, content hashes |
+| Tenants' issuer records and upstream prefixes | the egress guard; with `egress.hosts_enforce`, the host list too |
 | Bundles and their media | pinned bundle keys, then every file against the pinned source keys, freshness per upstream and cell |
 | Clients | grants, constant `401` / `404`, download and rate limits |
 

@@ -262,7 +262,7 @@ ka key add acme/prod -signer k8s:ext-prod -active
 the same Secret (or a key of your KMS or Vault, tagged or labelled `kista-purpose=client-assertion`
 where the backend has tags). It identifies the tenant to the source of a private upstream
 ([Client keys](../signing-keys.md#client-keys)). A `kubesecret` source holds channel keys and
-client keys, never an attestation key. Add it to the Secret made above under a new name, the way
+client keys. Add it to the Secret made above under a new name, the way
 a rotation adds a key ([Rotation](../signing-keys.md#rotation)):
 
 ```bash
@@ -509,7 +509,7 @@ Each `dns.ipBlocks` entry takes `ports` (default `dns.ports`), UDP and TCP each.
 - **Host names.** A NetworkPolicy has no host names, and kista asks its proxy to `CONNECT` to the
   address it checked, so neither the policy nor a filtering proxy can narrow kista to named hosts.
   `egress.hosts` with `egress.hosts_enforce: true` does it in kista
-  ([Upstreams](../upstreams.md#the-host-list)): the hosts tenants' upstreams, issuers and feeds may
+  ([Upstreams](../upstreams.md#the-host-list)): the hosts tenants' upstreams and issuers may
   reach, checked by name before any connection, beside this policy's address rules.
 - **Egress addresses are not an identity.** A host that trusts requests by their source address (an
   operations realm, an admin console) must not allow the cluster's egress IPs or NAT gateway that

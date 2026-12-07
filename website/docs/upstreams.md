@@ -498,7 +498,7 @@ POST /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdr
   problem type `…/withdrawn`), and its builds are never purged nor collected.
 - **Immediate.** In one transaction every build of the version becomes `withdrawn`, and every
   channel of the tenant holding a release of one gets its release version bumped: the next request
-  serves it nowhere (DuckDB's `INSTALL` of it fails); bundles and feeds leave its body out, and the
+  serves it nowhere (DuckDB's `INSTALL` of it fails); bundles leave its body out, and the
   index lists its releases as `"withdrawn": true` rows with the `withdrawn_reason` (spec 0039). A
   kista mirroring the channel reads the withdrawal from its `-/revocations` route
   ([Revocations from a kista](#revocations-from-a-kista)).
@@ -664,54 +664,8 @@ mirrors **everything the source channel serves to it**. A customer's own kista m
 Enterest channel this way gets every extension its organisation chooses with no change of its own.
 `*` on a mirror of anything else is refused (`400`, naming why).
 
-### Reports for an own kista {#reports-for-an-own-kista}
-
-An organisation's own kista usually cannot reach the analyser that reports on the builds it
-mirrors: it reaches only its organisation's tenant on another kista. That tenant hands the
-analyser's documents on, and the own kista takes them from it
-([Handing received documents on](attachments.md#handing-received-documents-on), spec 0045):
-
-1. **On the tenant it mirrors**: the tenant's feed of the analyser has `export` set ("Hand on" in
-   the console), and the own kista's credential holds `feed` on the mirrored channel **beside**
-   `install`. `install` never implies `feed`. A tenant hands an analyser on from one feed: `export`
-   on a second feed of the same analyser is refused, so set it on the feed that takes the kinds the
-   own kista needs (name no `-kinds` on it).
-
-   ```bash
-   kista admin -config kista.yaml feed set acme reports -export=true
-   kista admin -config kista.yaml grant add acme -principal 'client:corp-idp|own-kista' -verb feed -channel stable
-   ```
-
-2. **On the own kista**: a feed whose URL is the analyser's (the issuer's identity, never
-   contacted) and whose `via` is the tenant it mirrors, with the mirror's credential and the
-   analyser's key fingerprint taken from the analyser itself:
-
-   ```bash
-   kista admin -config kista.yaml feed add main reports \
-     -url https://analyser.example.com/api/v1/tenants/acme \
-     -via https://kista.example.com/api/v1/tenants/acme \
-     -credential org-kista -key sha256:<the analyser's fingerprint>
-   ```
-
-   The credential's `prefixes` cover the `via` URL, and `egress.hosts`, when enforced, lists its
-   host; the analyser's host need not be reachable. Name no `-kinds`: a filter refuses a later kind
-   for good.
-
-3. **Sizes**: a report holds its issuer's page, so both kistas usually raise
-   `attachments.max_size` above its 4 MiB default (at most 16 MiB). A run buffers each document
-   whole: memory is about `max_size` × (`max_reads` + the feeds running at once).
-
-The default offer names every build the own kista received from outside, released or not, so a
-version that waits under a manual rule has its report on its row in **Needs a decision** before
-anyone places it. The tenant it mirrors answers only for bodies released in the channels the `feed`
-grant covers, which is what a mirror holds. With `export` set on its own feed, the own kista hands
-the documents on in turn, online and to a [bundle](#bundle-mode) for an air-gapped site.
-
-One limit to know: while the tenant it mirrors is at its document quota, its feed of the analyser
-holds (`limits`) and it hands a body on only up to where that feed stopped. A withdrawal the tenant
-applied behind the hold does not reach the own kista until the tenant has room again, so the own
-kista keeps showing the withdrawn document meanwhile
-([the document quota](attachments.md#how-a-subscriber-verifies)).
+A mirror of a kista brings no documents (reports, SBOMs) with the builds: feeds and issuers'
+statements were removed (spec 0053).
 
 **Discovery.** Each run, after the [revocation pass](#revocations-from-a-kista), reads `-/names`,
 every page, with the upstream's credential, and keeps a name when:
@@ -875,9 +829,8 @@ pinned keys, channel, platforms, allowlist, visibility, state), but kista never 
 - it takes no credential (`400`, at creation and on the credential route);
 - a passthrough channel takes a `duckdb-core` one.
 
-The site writes a plan (`kista admin bundle plan`): its bundle-mode upstreams' cells and, from spec
-0014 phase 1b, its bundle-mode feeds with the bodies they offer and the last statement received
-([Feeds for air-gapped sites](attachments.md#feeds-for-air-gapped-sites); exports carry statements and imports take them). A connected kista exports a bundle answering it
+The site writes a plan (`kista admin bundle plan`): its bundle-mode upstreams' cells. A bundle
+carries no documents (spec 0053). A connected kista exports a bundle answering it
 ([Exporting a bundle](#exporting-a-bundle)), and the site imports it with
 `kista admin bundle import`. [Air-gapped sites](deployment/air-gapped.md) walks through the whole
 cycle, with bringing kista itself in. The upstream's record shows its mode and the last bundle
@@ -956,43 +909,9 @@ sensitive as the plan; the directory's file system must support hard links), so 
 and once to write, and needs no other disk. The command prints each source's counts, bytes, the
 fingerprints its `.well-known` file lists (compare them with the site's pins to notice a rotation),
 the first 20 cells not exported, and the bundle's SHA-256 as the import computes it. It exits `1`
-when a source or a feed failed as a whole, after writing the bundle of the others. Exporting is a server
+when a source failed as a whole, after writing the bundle of the others. Exporting is a server
 administrator's act, recorded as `bundle.export`. A plan discloses the site's configuration to the
 gateway: its sources, allowlists, platforms, DuckDB versions and the bodies it holds.
-
-**Statements** (spec 0014 phase 1b). For each of the plan's feeds, the export carries what the
-tenant's export feed of the same URL holds ([Feeds for air-gapped sites](attachments.md#feeds-for-air-gapped-sites)).
-It contacts no feed. The same setting hands a feed's documents on online, to the kistas that take
-the tenant's feed ([Handing received documents on](attachments.md#handing-received-documents-on)):
-`export` is not only for air-gapped sites. A plan's feeds take their bodies from the feed's offer:
-by default the catalogue builds that came from outside, released or not.
-
-On the gateway, subscribe to the source with `export` set
-(`kista admin feed add <tenant> <name> -url … -credential … -key … -export`, or
-`feed set … -export=true` on an existing feed), and let it run once: setting `export` resets its
-cursors, and a feed that never ran has no keys file. The gateway receives statements only for the
-bodies it holds itself, under its own grant at the source: a body it does not mirror, or a narrower
-grant, gives the site nothing for it. The server administrator who runs the export decides what
-leaves: a statement's signed `audience` travels with it, and the site applies its own `readers`.
-
-- **Which feed**: the tenant's online feed of the URL with `export` set (a tenant hands on at most
-  one feed per issuer), which must take every kind the site's feed accepts and have kept a keys
-  file. Otherwise the feed fails as a whole ("not subscribed here", "not kept for export", "accepts
-  fewer kinds", "never ran"), the bundle carries the others, and the command exits `1`.
-- **Which bodies**: those the plan offers, and from the start those of the files the bundle brings
-  for the feed's sources. Each body's range runs from the plan's cursor to what the gateway read.
-- **What**: each statement as its issuer signed it. A stored document's content goes with it,
-  unless its kind is one the site's feed does not take. A withdrawal goes as signed, without
-  content. A refusal, a statement about a document removed here, one about a document never held,
-  or one of a kind the site does not take goes without content, with a note saying why. The range
-  ends just below a statement that does not verify with the plan's keys or names another issuer,
-  or whose stored document cannot be read or does not match it: the site moves no further.
-- **Limits**: past 100,000 statements or documents, a 16 MiB part of the manifest, or what is left
-  of the manifest's 64 MiB, a feed fails as a whole ("over the bundle's limits for a feed"). A feed
-  whose export setting or cursors changed while it was read fails too ("changed during the export"):
-  export again. A document removed between reading and writing fails the whole export.
-- The command prints per feed the export feeds it came from, the most recently successful one's
-  status and last success (so a stale gateway shows), its counts and bytes.
 
 **Licences** (spec 0021). A bundle carries licences only when the site's plan asks
 (`bundle plan -licenses`, optionally `-license-holder <sub>`) and the exporter agrees
@@ -1027,7 +946,7 @@ not know is left out by itself, with a problem: nothing of it is read and the re
 ### Importing a bundle
 
 ```bash
-kista admin -config /etc/kista/kista.yaml bundle import acme acme.kbundle [-upstream core] [-feed reviews] [-dry-run]
+kista admin -config /etc/kista/kista.yaml bundle import acme acme.kbundle [-upstream core] [-dry-run]
 # from standard input, in a pod without a shell:
 kubectl exec -i deploy/kista -- /kista admin -config /etc/kista/kista.yaml bundle import acme - < acme.kbundle
 # from the object store, after uploading with the store's own tools (they resume a broken upload):
@@ -1043,8 +962,8 @@ A bundle is read once, front to back, and never extracted. The import:
 2. **Selects the targets**: the tenant's active bundle-mode upstreams, or the `-upstream` ones,
    each matched to a source of the bundle by kind or by prefix. Naming an upstream that is paused,
    not in bundle mode or without a source in the bundle refuses the import, and so does a bundle
-   that serves none of the tenant's upstreams or feeds (its bundle-mode feeds are targets too:
-   Statements, below). A target another import or run is
+   that serves none of the tenant's upstreams. A bundle written before spec 0053 may carry
+   statements: they are read through, and nothing of them is taken. A target another import or run is
    holding is `busy`. A target refuses as `stale` a bundle ordered (by `created_at`, then id)
    before the last one it imported, the same id with another manifest, and a bundle whose plan is
    older than the upstream. The last bundle is recorded on the target before its first release.
@@ -1085,7 +1004,7 @@ records the targets' last run (counted `would_release`) and the import record.
 SHA-256 (of every byte through the tar's end) and counts per target; a `running` record whose lease
 expired shows as `failed (interrupted)`. Each target's run is recorded as a run's, with `bundle`
 naming the manifest; the command prints a line per target and exits `1` when a target failed, was
-busy or stale, a feed body was a gap, or the import stopped early (the bundle truncated, malformed or stalled; a lost
+busy or stale, or the import stopped early (the bundle truncated, malformed or stalled; a lost
 lease; the tenant's deletion). Importing and `bundle reset` are a server administrator's acts.
 
 ```bash
@@ -1097,50 +1016,9 @@ kista admin -config /etc/kista/kista.yaml bundle reset acme core   # clears the 
 `bundle reset` lets a target take bundles older than the last one it imported again: the recovery
 when a bundle carried a wrong `created_at`. It is audited (`bundle.reset`).
 
-**Statements** (spec 0014 phase 1b). The import reads a bundle's feeds after its files, so a body
-the bundle brings is held when its statements arrive. Its feed targets are the tenant's active
-bundle-mode feeds whose URL is a feed of the bundle, or the `-feed` ones (with only one of
-`-upstream` and `-feed`, the other kind takes no target). Each is taken under its feed's lease
-(another import holding it makes it `busy`), and is `stale` as an upstream target is.
-
-- **Each statement is judged here**, as an online run judges it: the signature with a key the feed
-  pins (the bundle's keys file gives the public keys, used only by fingerprint), the issuer, the
-  kinds, media type, title and size, the quotas, `supersedes`, withdrawals and the audience rule,
-  and the body offered by the feed now. The exporting side's note is only recorded.
-- **Content** comes from the bundle, checked against the statement. A statement whose content the
-  bundle does not carry is refused, `bundle: no content (<note>)`.
-- **A statement that does not verify** holds its body: nothing after it is applied.
-- **Cursors** move only once the feed's entries were read whole: to the end of the body's range,
-  but no further than a statement verified in this bundle or before. A damaged feed entry fails
-  that target only, and its cursors stay.
-- **A gap.** A body whose range does not start at the feed's cursor takes nothing (a plan written
-  before a reset, or a cursor the collector removed): the target stays `imported`, and the
-  command exits `1`. Write a new plan.
-- A dry run checks each statement's signature, issuer, kind, title, size, media type and content,
-  the bodies the bundle brings counted as held, and stores nothing (`would_store`,
-  `would_withdraw`, `would_wait` for a statement the import would leave waiting, refusals). Quotas
-  and `supersedes` are judged by a real import only.
-- **A plan written during the import** may take a feed's cursor back to a statement that waits
-  ([Compatibility](compatibility.md#waiting-and-taking-again)); the import then fails that feed's
-  target and moves nothing. Import a bundle of the new plan.
-- **A statement out of seq order** within its body holds the body too.
-- `bundle reset <tenant> -feed <name>` clears a feed's last-bundle mark and resets its cursors.
-  Write a new plan after it: the bundle answering it takes the feed's history again (statements
-  already stored are no-ops). Use it after a bundle that left statements out or lacked their
-  content.
-- **Setting up the site's feed.** Add it with the source's tenant URL, exactly as the gateway's
-  export feed has it: statements name it as their issuer, and the import matches feeds by it. Pin
-  the source's attestation keys (`-key`), not the bundle key, after comparing them out of band: the
-  bundle's keys file is unsigned. Its offer must include the bodies the bundle brings: the default
-  `upstreams` offer does; with `-channels`, name the bundle-mode upstreams' channels. A body it does
-  not offer takes nothing (`not offered`).
-  `kista admin feed add acme reviews -mode bundle -url https://<source>/api/v1/tenants/<t> -key sha256:<fp>`
-
-The command prints a line per target, feeds as `feed:<name>`, and each feed's refusals.
-
 **Licences** (spec 0021). After the files, when the bundle was read whole, the import takes each
 licence the bundle carries, reading it once (one carried by two sources is one licence, for the
-targets of both). A source the import takes no target of (`-upstream`, `-feed`) is passed over. For
+targets of both). A source the import takes no target of (`-upstream`) is passed over. For
 each licence:
 
 - **The targets** (spec 0035): every bundle-mode upstream the licence's sources fill in this import
@@ -1313,8 +1191,7 @@ kista admin -config /etc/kista/kista.yaml upstream add acme hugr -kind repositor
   (`invalid_client`) is logged as an error and fails the run.
 
 `GET /api/v1/credentials` lists, to server administrators, each credential's name, kind, tenants,
-prefixes and `allow_public`, never its settings. The same credentials serve feed subscriptions (see
-[Attachments](attachments.md)); a feed takes no tenant credential.
+prefixes and `allow_public`, never its settings.
 
 ### A tenant's credentials {#a-tenants-credentials}
 

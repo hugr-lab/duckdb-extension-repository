@@ -137,7 +137,7 @@ the first step of deleting a tenant.
 ### Deleting a tenant
 
 Deleting a tenant removes its channels, keys, releases, grants, issuers, publishers, upstreams,
-documents, feeds and download statistics, and cannot be undone. It takes two steps:
+documents and download statistics, and cannot be undone. It takes two steps:
 
 1. **Suspend** the tenant (above). This can be undone.
 2. **Delete** it, once it has been suspended for at least `tenants.min_suspended` (default `168h`,
@@ -157,14 +157,14 @@ ka tenant delete acme -confirm acme    # the name twice, so a pasted command can
 - The delete is refused for an active tenant, for one suspended for less than the minimum (the
   answer says when it may be deleted), for one already being deleted, and for one suspended by a
   kista older than this feature: resume it and suspend it again.
-- `tenant delete` prints the **keys to retire**: the tenant's channel keys, attestation keys and
+- `tenant delete` prints the **keys to retire**: the tenant's channel keys and
   [client keys](../signing-keys.md#client-keys), with their fingerprints and signer references. kista only signed with them; disable or destroy
   them in their key sources (Vault, Key Vault, a key file). It also warns when `gc.interval` is `0`,
   since the tenant's bodies then stay in storage until `ka blob gc -apply` runs.
 
 From the moment of the delete the tenant is **closed**: DuckDB routes and every API route answer
-`404` exactly as for a tenant that never existed, every change is refused, and its upstreams, feeds
-and re-signing stop. Only server administrators still read its record
+`404` exactly as for a tenant that never existed, every change is refused, and its upstreams and
+re-signing stop. Only server administrators still read its record
 (`GET /api/v1/tenants/{t}`, `ka tenant show`) and its events (`ka events list acme`). Its state
 shows as `deleting`.
 
@@ -202,7 +202,6 @@ removed its bodies: the collector only runs over configured domains.
 | Attachment contents | blob storage, `attachments/` | collected as orphans by the same passes |
 | Objects in versioned or object-locked buckets | the bucket | as the bucket's own policy says |
 | Key material | the key sources (Vault, Key Vault, a key file) | until the operator retires it; kista only signs with it |
-| Statements given to subscribers | other kista servers | their choice: their feed shows `unauthorized`, and their documents stay |
 | Backups | the operator's database and blob backups | their own retention |
 | Logs and traces naming `kista.tenant.name` | the telemetry backend | its own retention |
 

@@ -35,8 +35,7 @@ trailing dot, as the certificate does, and `store.ca_pem` holds the instance's C
 that name's record to the customer: the recipe's private zone serves it.
 
 A key's label `kista-purpose` names its one role, and kista opens a key for no other:
-`channel-signing` for a channel key, `attestation-signing` for a tenant's
-[attestation key](../attachments.md#attestation-keys), `client-assertion` for a tenant's
+`channel-signing` for a channel key, `client-assertion` for a tenant's
 [client key](../signing-keys.md#client-keys). The recipe makes the channel key only. The service
 account's roles are on the key ring, so a key you add to the ring needs no new grant, only its
 label. The ring's name ends in a random suffix; `terraform output -raw key_ring` prints its full

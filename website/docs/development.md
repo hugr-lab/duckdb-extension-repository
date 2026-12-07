@@ -205,7 +205,7 @@ deploy/gcp/down.sh kista-dev
 Storage, IAM, IAM Credentials and STS. It makes:
 
 - a key ring `kista` with two keys, `ext-channel` (labelled `kista-purpose=channel-signing`) and
-  `ext-attestation` (`attestation-signing`);
+  `ext-client` (`client-assertion`);
 - the service account `kista-signer` and a custom role `kistaSigner` with the four Cloud KMS
   permissions, bound on each key; the account running `up.sh` gets
   `roles/iam.serviceAccountTokenCreator` on it, so `live.sh` acts as it without a key;
@@ -219,8 +219,8 @@ service account and bucket in `deploy/gcp/.state-<project>` (git-ignored). The p
 start with `kista-`.
 
 `live.sh` gets an access token of `kista-signer` by impersonation and runs `go test -tags live`
-on `gcpkms` and `gcs`, with extra `go test` flags passed on (`-v`). The tests sign with both keys
-and verify as DuckDB does, refuse the attestation key as a channel key, run the blob contract suite
+on `gcpkms` and `gcs`, with extra `go test` flags passed on (`-v`). The tests sign with the channel
+key and verify as DuckDB does, refuse the client key as a channel key, run the blob contract suite
 on the bucket, upload 20 MiB in two resumable chunks and read across the boundary, check that the
 bucket is private, and check that GCS refuses bytes whose CRC32C differs from the one sent. They
 cover the metadata server only through fakes.
@@ -312,8 +312,7 @@ service-catalog managed application: it builds the package, makes a definition (
 for a principal other than the runner) and an application from it with the answers the UI gives
 (the parameters equivalent to the UI's answers, administrators by Entra app role). Its resources are
 tagged `purpose=kista-live` (and `run=kista-ma`). `check` proves:
-- the bootstrap made tenant `main`: its channel serves the channel key, and its attestation key was
-  added;
+- the bootstrap made tenant `main`: its channel serves the channel key;
 - a server and a tenant administrator act by their roles;
 - the managed group has no deny assignment;
 - the runner can start a job.
