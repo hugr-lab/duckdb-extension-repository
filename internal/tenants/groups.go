@@ -246,28 +246,10 @@ func (s *AuthAdmin) ChangePackageGroupMembers(ctx context.Context, a authz.Actor
 			return nil, nil, fmt.Errorf("%w: %s is both added and removed", store.ErrInvalid, n)
 		}
 	}
-	ta, err := s.Store.GetTenantAuth(ctx, t.ID) // the group's publisher grants (grants never change)
-	if err != nil {
-		return nil, nil, err
-	}
 	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{"kista/tenant-auth/" + t.ID}, func(tx *store.Tx) error {
 		g, err := tx.GetPackageGroup(ctx, t.ID, name)
 		if err != nil {
 			return err
-		}
-		// spec 0021: the members widen or narrow a marked publisher's grants on the group, which
-		// are the server administrator's
-		for _, gr := range ta.GroupGrants {
-			if gr.PackageGroupID != g.ID || gr.PublisherName == "" {
-				continue
-			}
-			p, err := tx.GetPublisher(ctx, t.ID, gr.PublisherName)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return err
-			}
-			if err := s.marked(ctx, a, p); err != nil {
-				return err
-			}
 		}
 		keys := func(ns []string) []pkgtype.Key {
 			out := make([]pkgtype.Key, len(ns))

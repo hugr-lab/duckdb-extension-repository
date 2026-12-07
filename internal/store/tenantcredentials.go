@@ -153,10 +153,9 @@ func (s *Store) CredentialUses(ctx context.Context, tenantID string) (map[string
 // it.
 type CredentialUpstream struct {
 	Name string
-	// ForwardsUsage: the upstream sends this tenant's usage to its source with the credential's token
-	// (spec 0012). Relays: it is one whose licences are relayed, when the server relays licences at
-	// all. Both need an active repository upstream that is online.
-	ForwardsUsage, Relays bool
+	// Relays: it is one whose licences are relayed, when the server relays licences at all: an
+	// active repository upstream that is online.
+	Relays bool
 }
 
 // OperatorCredential is a tenant's credential as the server's operator sees it: where it posts and
@@ -203,15 +202,15 @@ WHERE t.deleting_at IS NULL`
 			j++
 		}
 		by := map[string][]CredentialUpstream{}
-		err := s.eachRow(ctx, `SELECT credential, name, usage, kind, mode, state FROM upstreams
+		err := s.eachRow(ctx, `SELECT credential, name, kind, mode, state FROM upstreams
 WHERE tenant_id = ? AND credential LIKE 'tenant:%' ORDER BY name`, []any{ids[i]}, func(sc func(...any) error) error {
-			var ref, name, usage, kind, mode, state string
-			if err := sc(&ref, &name, &usage, &kind, &mode, &state); err != nil {
+			var ref, name, kind, mode, state string
+			if err := sc(&ref, &name, &kind, &mode, &state); err != nil {
 				return err
 			}
 			online := kind == UpstreamRepo && mode != ModeBundle && state == UpstreamActive
 			n := ref[len(TenantCredentialPrefix):]
-			by[n] = append(by[n], CredentialUpstream{Name: name, ForwardsUsage: online && usage == UsageForward, Relays: online})
+			by[n] = append(by[n], CredentialUpstream{Name: name, Relays: online})
 			return nil
 		})
 		if err != nil {

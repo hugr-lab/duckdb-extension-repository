@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
@@ -23,13 +24,12 @@ import (
 )
 
 // Spec 0033 phase C: the spec's end to end with the pinned DuckDB. A tenant's repository upstream
-// (another kista) and a distributor's publisher both bring geo_tools (played by
-// loadable_extension_demo: the pin builds no geo_tools, and kista's file checks need the name's
-// entry point), each its own body. prod serves the upstream's by its home rule, nightly the
-// distributor's by an auto rule once its hold has passed; prod's follow of the distributor takes its
-// other name (kista_demo) and lists geo_tools as skipped; a withdrawal stops nightly's install at
-// once, and a held version placed early is installed there. The licence part is
-// TestLicenseFromDistributor.
+// (another kista) and a publisher both bring geo_tools (played by loadable_extension_demo: the pin
+// builds no geo_tools, and kista's file checks need the name's entry point), each its own body.
+// prod serves the upstream's by its home rule, nightly the publisher's by an auto rule once its hold
+// has passed; prod's follow of the publisher takes its other name (kista_demo, the grants letting
+// it publish every name) and lists geo_tools as skipped; a withdrawal (a server administrator's,
+// spec 0053) stops nightly's install at once, and a held version placed early is installed there.
 func TestCatalogueSources(t *testing.T) {
 	b := needBuild(t)
 	ctx := context.Background()
@@ -72,12 +72,12 @@ func TestCatalogueSources(t *testing.T) {
 		t.Fatalf("the mirror run: %+v %v", cells, err)
 	}
 
-	// the distributor's publisher, with a hold of the server's smallest unit
+	// a publisher publishing every name, with a hold of the server's smallest unit
 	adm := &tenants.AuthAdmin{Store: k.st, Authz: authz.ServerAdmin{}}
-	if _, err := adm.AddDistributorPublisher(ctx, serveAdmin, "acme", "enterest-ci", "enterest"); err != nil {
+	if _, err := adm.AddPublisher(ctx, serveAdmin, "acme", "enterest-ci"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adm.SetDistributorHold(ctx, serveAdmin, "acme", 0); err != nil { // spec 0037: its publisher's hold alone
+	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:enterest-ci", []string{"publish"}, tenants.GrantOn{}); err != nil {
 		t.Fatal(err)
 	}
 	key := publisherSigner(t)
@@ -87,21 +87,25 @@ func TestCatalogueSources(t *testing.T) {
 	if _, err := adm.SetPublisherHold(ctx, serveAdmin, "acme", "enterest-ci", time.Second); err != nil {
 		t.Fatal(err)
 	}
-	const dist = "publisher:enterest-ci"
-	if _, err := k.rel.SetSource(ctx, serveAdmin, "acme", "nightly", geo, dist, store.RuleAuto); err != nil {
+	const pubSrc = "publisher:enterest-ci"
+	if _, err := k.rel.SetSource(ctx, serveAdmin, "acme", "nightly", geo, pubSrc, store.RuleAuto); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "prod", dist); err != nil {
+	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "prod", pubSrc); err != nil {
 		t.Fatal(err)
 	}
 	public := url.Values{"visibility": {"public"}}
 	if st := k.publishTo(t, "catalogue/extensions/kista_demo/builds", "kista_demo", key, public); st != 201 {
 		t.Fatalf("kista_demo into the catalogue: %d", st)
 	}
-	if st := k.publishFile(t, "catalogue/extensions/"+geo+"/builds", withVersion(t, b.extensions[geo], "e2e-dist"), key, public); st != 201 {
+	if st := k.publishFile(t, "catalogue/extensions/"+geo+"/builds", withVersion(t, b.extensions[geo], "e2e-pubSrc"), key, public); st != 201 {
 		t.Fatalf("geo_tools into the catalogue: %d", st)
 	}
-	placer := &release.Placer{Service: k.rel, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}
+	// the pass reads the tenant's grants, as kista serve's does: a follow takes a name its publisher
+	// may publish
+	pass := *k.rel
+	pass.Authz = authz.Grants{Store: k.st, Auths: &auth.TenantAuths{Store: k.st}}
+	placer := &release.Placer{Service: &pass, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}
 	placed := func(channel, name string) bool {
 		t.Helper()
 		rs, err := k.rel.List(ctx, serveAdmin, "acme", channel, name)
@@ -122,7 +126,7 @@ func TestCatalogueSources(t *testing.T) {
 		placer.Once(ctx, false)
 	}
 
-	// the right body each: the upstream's in prod, the distributor's in nightly
+	// the right body each: the upstream's in prod, the publisher's in nightly
 	installed := func(channel string) any {
 		t.Helper()
 		res := newSession(t, b, nil).exec(
@@ -146,18 +150,18 @@ func TestCatalogueSources(t *testing.T) {
 	if got := installed("prod"); got != upstreams {
 		t.Fatalf("prod serves %v, not the upstream's %s", got, upstreams)
 	}
-	if got := installed("nightly"); got != "e2e-dist" {
-		t.Fatalf("nightly serves %v, not the distributor's", got)
+	if got := installed("nightly"); got != "e2e-pubSrc" {
+		t.Fatalf("nightly serves %v, not the publisher's", got)
 	}
 	// prod's follow took kista_demo, and skips the name prod serves from its upstream
-	f, err := k.rel.Follow(ctx, serveAdmin, "acme", "prod", dist)
+	f, err := k.rel.Follow(ctx, serveAdmin, "acme", "prod", pubSrc)
 	if err != nil || f.Skips[geo] != "the channel serves it from another source" || len(f.Skips) != 1 {
 		t.Fatalf("prod's follow: %+v %v", f, err)
 	}
 	mustOK(t, newSession(t, b, nil).exec(createRepo("r", k.httpURL(), k.pem(t, k.activeKey(t))), "INSTALL kista_demo FROM r"))
 
-	// withdrawn by the distributor: nightly's install fails at once
-	if w, err := k.rel.Withdraw(ctx, serveAdmin, "acme", "", dist, geo, "e2e-dist", "CVE-2026-0001"); err != nil || len(w.Builds) != 1 {
+	// withdrawn by a server administrator: nightly's install fails at once
+	if w, err := k.rel.Withdraw(ctx, serveAdmin, "acme", "", pubSrc, geo, "e2e-pubSrc", "CVE-2026-0001"); err != nil || len(w.Builds) != 1 {
 		t.Fatalf("withdrawn: %+v %v", w, err)
 	}
 	res := newSession(t, b, nil).exec(createRepo("r", "http://"+k.addr+"/acme/nightly", k.pem(t, activeKeyOf(t, k, "nightly"))),
@@ -172,10 +176,10 @@ func TestCatalogueSources(t *testing.T) {
 	if _, err := adm.SetPublisherHold(ctx, serveAdmin, "acme", "enterest-ci", time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if st := k.publishFile(t, "catalogue/extensions/"+geo+"/builds", withVersion(t, b.extensions[geo], "e2e-dist-2"), key, public); st != 201 {
+	if st := k.publishFile(t, "catalogue/extensions/"+geo+"/builds", withVersion(t, b.extensions[geo], "e2e-pubSrc-2"), key, public); st != 201 {
 		t.Fatalf("the next geo_tools into the catalogue: %d", st)
 	}
-	o := release.PlaceOptions{Source: dist, Version: "e2e-dist-2"}
+	o := release.PlaceOptions{Source: pubSrc, Version: "e2e-pubSrc-2"}
 	if _, _, err := k.rel.Place(ctx, serveAdmin, "acme", "nightly", geo, o); !errors.Is(err, release.ErrHeld) {
 		t.Fatalf("a held build placed without early: %v", err)
 	}
@@ -183,7 +187,23 @@ func TestCatalogueSources(t *testing.T) {
 	if _, _, err := k.rel.Place(ctx, serveAdmin, "acme", "nightly", geo, o); err != nil {
 		t.Fatalf("placed early: %v", err)
 	}
-	if got := installed("nightly"); got != "e2e-dist-2" {
+	if got := installed("nightly"); got != "e2e-pubSrc-2" {
 		t.Fatalf("nightly serves %v after the early placement", got)
 	}
+}
+
+// activeKeyOf is a channel's active key.
+func activeKeyOf(t *testing.T, k *kista, channel string) store.Key {
+	t.Helper()
+	ks, err := k.keys.List(context.Background(), serveAdmin, "acme", channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range ks {
+		if key.State == store.KeyActive {
+			return key
+		}
+	}
+	t.Fatalf("no active key in %s", channel)
+	return store.Key{}
 }

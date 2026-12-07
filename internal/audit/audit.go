@@ -125,14 +125,12 @@ const Version = 1
 // (Data refuses it), so secrets cannot by construction.
 var catalogue = map[Kind][]string{
 	// tenants and server
-	"tenant.create": {"name", "display_name", "storage_domain", "holder_id"},
-	"tenant.holder": {"old", "new"}, // the holder its licences must name (spec 0028)
+	"tenant.create": {"name", "display_name", "storage_domain"},
 	// a change of its limits (spec 0038): for each changed, its stored value before and after and the
 	// value in force after
 	"tenant.limits":  {"bytes", "channels", "upstreams", "publishers"},
 	"tenant.suspend": {},
 	"tenant.resume":  {},
-	"tenant.read":    {"state"}, // a distribution admin's read of the tenant (spec 0037)
 	"tenant.delete":  {"channels", "suspended_at", "keys", "min_suspended"},
 	"tenant.purge":   {"rows", "passes", "late", "error"},
 	"version.add":    {"version", "kind", "c_apis"},
@@ -179,9 +177,8 @@ var catalogue = map[Kind][]string{
 	"extension_group.remove":  {"name", "description", "members"},
 	"extension_group.change":  {"description"},
 	"extension_group.members": {"added", "removed", "package_type"},
-	"publisher.add":           {"name", "id", "distributor"},                     // spec 0033 phase B: a distributor's publisher made marked; spec 0037: its id
-	"publisher.remove":        {"name", "id", "purged", "kept"},                  // spec 0033 phase A2: the held entries purged (how many) and kept, revoked
-	"publisher.change":        {"name", "license_keys", "distributor", "before"}, // spec 0033 phase B: a distributor's mark
+	"publisher.add":           {"name", "id"},                   // spec 0037: its id
+	"publisher.remove":        {"name", "id", "purged", "kept"}, // spec 0033 phase A2: the held entries purged (how many) and kept, revoked
 	"publisher.key.add":       {"publisher", "key", "fingerprint", "type", "title", "expires_at"},
 	"publisher.key.remove":    {"publisher", "key", "fingerprint", "type", "title", "purge_held", "purged", "kept"},
 	// releases
@@ -193,8 +190,8 @@ var catalogue = map[Kind][]string{
 	"catalogue.purge":   {"build", "name", "version", "platform", "slot", "body_hash", "package_type", "reason", "key"},
 	// spec 0033 phase A2: a source's hold (with how many held entries a raise held longer), or a channel's
 	"catalogue.hold": {"source", "channel", "hold", "before", "held"},
-	// spec 0033 phase B: a version withdrawn from a distributor's publisher (how many of the tenant's
-	// channels it bumped)
+	// spec 0033 phase B: a version withdrawn from a publisher (how many of the tenant's channels it
+	// bumped)
 	"catalogue.withdrawn": {"source", "name", "version", "reason", "builds", "channels", "package_type"},
 	// spec 0036: an entry's metadata written (the new summary, "" cleared; the icons' hashes, "" for
 	// none; spec 0050: the new links and licence text, "" for none; a signed write's key
@@ -245,8 +242,6 @@ var catalogue = map[Kind][]string{
 	"license.sync":   {"upstream", "counts", "error", "refused"},
 	// spec 0037: an import refused by the rule older
 	"license.refused": {"name", "license", "issuer", "rule", "source", "count"},
-	// spec 0035 phase 2: an entry holding a licence served publicly in a channel, once per act (advisory)
-	"license.public_warning": {"name", "source", "package_type", "channel", "act"},
 	// bundles (spec 0014): targets last, since a truncated event keeps its first fields; a bundle's
 	// licences (spec 0021) before them
 	"bundle.import":          {"import", "manifest", "created_at", "exporter", "bundle_key", "input_sha256", "dry_run", "state", "licenses", "targets"},
@@ -265,11 +260,9 @@ var catalogue = map[Kind][]string{
 	"release.source":   {"release", "name", "before", "source"}, // written before spec 0033 (slots per source); kept for old events
 	"source.clear":     {"name", "before"},
 	"auth.failure":     {"reason", "route", "count"},
-	"authz.refused":    {"route", "verb", "status", "count", "name", "source", "entry", "operation", "name_unverified", "reason", "host"}, // spec 0037: a licence write refused, what it was; a taken name or key; spec 0044: a host off egress.hosts
+	"authz.refused":    {"route", "verb", "status", "count", "reason", "host"}, // spec 0044: a host off egress.hosts
 	"install":          {"release", "source", "name", "version", "platform", "duckdb_version", "body_hash", "user_agent"},
 	"extension.use":    {"version", "platform", "duckdb_version", "license", "status", "events"},
-	"usage.forward":    {"upstream", "sent", "skipped", "failed"},
-	"usage.receive":    {"day", "part", "parts", "sender", "reports", "dropped"},
 	"audit.dropped":    {"counts", "sink"},
 	"storage.gc":       {"domain", "builds", "bodies", "marked", "streams", "icons", "tmp", "attachments", "uploads", "chunks", "bytes", "claims", "resolved", "dry_run", "error"},
 	"storage.verify": {"domain", "full", "mark", "unmark", "checked", "ok", "skipped", "marked_ok", "missing", "short", "long",
@@ -310,7 +303,7 @@ type KindInfo struct {
 func SubjectForm(k Kind) string {
 	const release = "channel:<channel>/ext:<name>/release:<id>"
 	switch k {
-	case "release.promote", "release.place", "extension.use", "source.set", "source.clear", "license.public_warning", "source.waiting",
+	case "release.promote", "release.place", "extension.use", "source.set", "source.clear", "source.waiting",
 		"release.retire", "retention.pin", "retention.unpin":
 		return "channel:<channel>/ext:<name>"
 	case "retention.set": // spec 0042: the tenant's default, or a channel's own
@@ -340,10 +333,10 @@ func SubjectForm(k Kind) string {
 		return "tenant:<name>"
 	case "bundle.reset":
 		return "upstream:<name> or feed:<name>"
-	case "license.sync", "usage.forward":
+	case "license.sync":
 		return "upstream:<name>"
 	case "catalogue.hold":
-		return "upstream:<name>, publisher:<name>, channel:<channel> or tenant:<name>"
+		return "upstream:<name>, publisher:<name> or channel:<channel>"
 	}
 	if strings.HasPrefix(string(k), "publisher.key.") {
 		return "publisher:<name>/key:<id>"
@@ -351,7 +344,7 @@ func SubjectForm(k Kind) string {
 	prefix, _, _ := strings.Cut(string(k), ".")
 	return map[string]string{"tenant": "tenant:<name>", "audience": "tenant:<name>", "version": "version:<name>",
 		"channel": "channel:<channel>", "key": "channel:<channel>/key:<id>", "issuer": "issuer:<name>", "grant": "grant:<id>",
-		"publisher": "publisher:<name>", "release": release, "usage": "channel:<channel>", "block": "block:<body hash>", "upstream": "upstream:<name>",
+		"publisher": "publisher:<name>", "release": release, "block": "block:<body hash>", "upstream": "upstream:<name>",
 		"extension_group": "extension-group:<name>", "attachment": "ext:<name>/attachment:<id>",
 		"attestation_key": "attestation-key:<id>", "client_key": "client-key:<id>", "credential": "credential:<name>", "feed": "feed:<name>", "license": "license:<name>", "catalogue": "ext:<name>",
 		"follow": "channel:<channel>"}[prefix]
@@ -360,7 +353,7 @@ func SubjectForm(k Kind) string {
 // ServingKinds are the kinds the serving plane writes under a channel's subject, their actor the
 // serving caller (an installing principal, with its name and address): a channel's administrators
 // never read them (spec 0041). internal/serve's events are checked against it by a test.
-var ServingKinds = []Kind{"install", "extension.use", "usage.receive"}
+var ServingKinds = []Kind{"install", "extension.use"}
 
 // Known reports whether a kind is in the catalogue.
 func Known(k Kind) bool { _, ok := catalogue[k]; return ok }

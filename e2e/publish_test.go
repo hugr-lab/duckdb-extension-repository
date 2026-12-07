@@ -26,8 +26,9 @@ import (
 )
 
 // publisherKey adds the publisher name to acme with publish on prod and returns a key of it (spec
-// 0023); marked makes it a source of licence keys (spec 0021), as a server administrator does.
-func (k *kista) publisherKey(t *testing.T, name string, marked bool) ssh.Signer {
+// 0023); its publications record their builds' licence keys (spec 0021; spec 0053: every
+// publisher's).
+func (k *kista) publisherKey(t *testing.T, name string) ssh.Signer {
 	t.Helper()
 	ctx := context.Background()
 	adm := &tenants.AuthAdmin{Store: k.st, Authz: authz.ServerAdmin{}}
@@ -37,7 +38,6 @@ func (k *kista) publisherKey(t *testing.T, name string, marked bool) ssh.Signer 
 	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:"+name, []string{"publish"}, tenants.GrantOn{Channel: "prod"}); err != nil {
 		t.Fatal(err)
 	}
-	k.markPublisher(t, name, marked) // before its credentials: a publisher holding any is not marked
 	key := publisherSigner(t)
 	if _, err := adm.AddPublisherKey(ctx, serveAdmin, "acme", name, authorizedKey(key), time.Now().Add(24*time.Hour)); err != nil {
 		t.Fatal(err)
@@ -75,15 +75,6 @@ func signRequest(t *testing.T, req *http.Request, s ssh.Signer, body []byte) {
 	}
 	req.Header.Set(auth.StatementHeader, base64.StdEncoding.EncodeToString(st))
 	req.Header.Set(auth.SignatureHeader, base64.StdEncoding.EncodeToString(sig))
-}
-
-// markPublisher marks a publisher a source of licence keys, or unmarks it.
-func (k *kista) markPublisher(t *testing.T, name string, on bool) {
-	t.Helper()
-	adm := &tenants.AuthAdmin{Store: k.st, Authz: authz.ServerAdmin{}}
-	if _, err := adm.SetPublisherLicenseKeys(context.Background(), serveAdmin, "acme", name, on); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // publish posts a built extension to acme/prod's publication route (spec 0008), signed with a

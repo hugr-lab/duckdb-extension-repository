@@ -104,7 +104,7 @@ func TestCredentialRoutes(t *testing.T) {
 
 	// writing: the tenant's administrators and server administrators; a management route
 	for who, tok := range map[string]string{"a channel administrator": carl, "an auditor": aud, "an installer": m.toks["install"],
-		"a licence manager": m.toks["server licence mgr"], "a server token without a role": m.toks["server user"]} {
+		"a server token without a role": m.toks["server user"]} {
 		if r := m.call(t, "POST", T+"/credentials", tok, body); r.status != 404 {
 			t.Errorf("%s adds a credential: %d %s", who, r.status, r.body)
 		}
@@ -160,7 +160,7 @@ func TestCredentialRoutes(t *testing.T) {
 		}
 	}
 	for who, tok := range map[string]string{"a channel administrator": carl, "an installer": m.toks["install"], "a principal without grants": m.toks["no grants"],
-		"a licence manager": m.toks["server licence mgr"]} {
+		"a server token without a role": m.toks["server user"]} {
 		for _, path := range []string{one, T + "/credentials"} {
 			if r := m.call(t, "GET", path, tok, ""); r.status != 404 {
 				t.Errorf("%s reads %s: %d", who, path, r.status)
@@ -277,9 +277,9 @@ func TestCredentialRoutes(t *testing.T) {
 	acme, _ := m.st.GetTenant(ctx, "acme")
 	chn, _ := m.st.GetChannel(ctx, "acme", "staging")
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		for name, usage := range map[string]string{"mirror": store.UsageForward, "quiet": store.UsageOff} {
+		for _, name := range []string{"mirror", "quiet"} {
 			u := store.Upstream{TenantID: acme.ID, Name: name, Kind: store.UpstreamRepo, Prefix: "https://source.example/acme/" + name, ChannelID: chn.ID,
-				Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: "tenant:enterest", Usage: usage}
+				Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: "tenant:enterest"}
 			if err := tx.InsertUpstream(ctx, &u); err != nil {
 				return err
 			}
@@ -300,9 +300,9 @@ func TestCredentialRoutes(t *testing.T) {
 	}
 
 	// what the operator sees: every credential of the tenants, on a route of its own, in pages, with the
-	// token endpoint's host and whether an upstream, usage forwarding or the licence relay uses it
+	// token endpoint's host and whether an upstream or the licence relay uses it
 	const OP = "/api/v1/tenant-credentials"
-	for who, tok := range map[string]string{"a tenant administrator": tom, "an auditor": aud, "a licence manager": m.toks["server licence mgr"]} {
+	for who, tok := range map[string]string{"a tenant administrator": tom, "an auditor": aud, "a server token without a role": m.toks["server user"]} {
 		if r := m.call(t, "GET", OP, tok, ""); r.status != 404 && r.status != 401 {
 			t.Errorf("%s reads the server's list: %d", who, r.status)
 		}
@@ -315,11 +315,9 @@ func TestCredentialRoutes(t *testing.T) {
 		Tenant, Name, Credential, Prefix string
 		TokenHost                        string `json:"token_host"`
 		Used                             bool
-		ForwardsUsage                    bool `json:"forwards_usage"`
 		RelaysLicenses                   bool `json:"relays_licenses"`
 		Upstreams                        []struct {
 			Name           string
-			ForwardsUsage  bool `json:"forwards_usage"`
 			RelaysLicenses bool `json:"relays_licenses"`
 		}
 	}
@@ -344,13 +342,13 @@ func TestCredentialRoutes(t *testing.T) {
 		t.Fatalf("the operator's list: %+v", listed)
 	}
 	if got := listed.Rows[0]; got.Tenant != "acme" || got.Name != "enterest" || got.Credential != "tenant:enterest" ||
-		got.Prefix != "https://source.example/acme" || got.TokenHost != "idp.example" || !got.Used || !got.ForwardsUsage || !got.RelaysLicenses ||
-		len(got.Upstreams) != 2 || got.Upstreams[0].Name != "mirror" || !got.Upstreams[0].ForwardsUsage || !got.Upstreams[0].RelaysLicenses ||
-		got.Upstreams[1].Name != "quiet" || got.Upstreams[1].ForwardsUsage || !got.Upstreams[1].RelaysLicenses {
+		got.Prefix != "https://source.example/acme" || got.TokenHost != "idp.example" || !got.Used || !got.RelaysLicenses ||
+		len(got.Upstreams) != 2 || got.Upstreams[0].Name != "mirror" || !got.Upstreams[0].RelaysLicenses ||
+		got.Upstreams[1].Name != "quiet" || !got.Upstreams[1].RelaysLicenses || strings.Contains(string(call(200, "GET", OP, root, "").body), "forwards_usage") {
 		t.Fatalf("a credential upstreams name: %+v", got)
 	}
 	// a credential no upstream names is listed too: a check still makes its requests
-	if got := listed.Rows[1]; got.Name != "second" || got.Used || got.ForwardsUsage || got.RelaysLicenses || got.Upstreams == nil || len(got.Upstreams) != 0 {
+	if got := listed.Rows[1]; got.Name != "second" || got.Used || got.RelaysLicenses || got.Upstreams == nil || len(got.Upstreams) != 0 {
 		t.Fatalf("a credential no upstream names: %+v", got)
 	}
 	// in pages, as every list; one tenant's; a tenant that is none
@@ -370,11 +368,11 @@ func TestCredentialRoutes(t *testing.T) {
 	call(400, "GET", OP+"?tenant=No+Such", root, "")
 	call(400, "GET", OP+"?cursor=bm90LWEtcGFpcg", root, "") // not a pair
 	call(400, "GET", OP+"?limit=0", root, "")
-	// a paused upstream forwards and relays nothing
+	// a paused upstream relays nothing
 	if err := store.ExecRaw(ctx, m.st, "UPDATE upstreams SET state = 'paused' WHERE name = 'mirror'"); err != nil {
 		t.Fatal(err)
 	}
-	if got := read("").Rows[0]; got.ForwardsUsage || !got.RelaysLicenses || got.Upstreams[0].ForwardsUsage || got.Upstreams[0].RelaysLicenses {
+	if got := read("").Rows[0]; !got.RelaysLicenses || got.Upstreams[0].RelaysLicenses {
 		t.Fatalf("with a paused upstream: %+v", got)
 	}
 

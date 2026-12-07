@@ -10,112 +10,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 )
 
-// Migration 0041 (spec 0033 phase B part 1): on a populated database at level 40, every publisher is
-// the tenant's own and every build is not withdrawn, so every channel serves what it served; a
-// publisher marked a distributor's afterwards (by the column: spec 0037 marks none) is remembered once
-// removed.
-func TestMigrationDistributors(t *testing.T) {
-	each(t, func(t *testing.T, e storetest.Engine) {
-		s := e.Fresh(t, 1)[0]
-		if err := store.MigrateTo(ctx, s, 40); err != nil {
-			t.Fatal(err)
-		}
-		now := store.TimeArg(s, time.Date(2026, 10, 24, 10, 0, 0, 0, time.UTC))
-		id := func(k string) string { return k + "0000000-0000-0000-0000-000000000000" }
-		const tid = "t0000000-0000-0000-0000-000000000000"
-		cid, src := id("c"), "publisher:"+id("p")
-		for _, q := range [][]any{
-			{"INSERT INTO tenants (id, name, display_name, state, created_at, version) VALUES (?, 'acme', '', 'active', ?, 1)", tid, now},
-			{"INSERT INTO channels (id, tenant_id, name, kind, created_at, version, release_version) VALUES (?, ?, 'prod', 'signed', ?, 1, 1)", cid, tid, now},
-			{"INSERT INTO publishers (id, tenant_id, name, created_at, created_by, hold_seconds) VALUES (?, ?, 'ci', ?, 'os:1:t', 0)", id("p"), tid, now},
-			{"INSERT INTO builds (id, tenant_id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, origin, " +
-				"created_at, created_by, checked) VALUES (?, ?, ?, 'acl', '1.0', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, 'publication', ?, 'os:1:t', ?)",
-				id("b"), tid, src, strings.Repeat("1", 64), now, true},
-			{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, created_at, " +
-				"created_by, state_changed_at, state_changed_by, version, origin, source) VALUES (?, ?, ?, ?, 'acl', '1.0', 'linux_amd64', 'v2.0.0', " +
-				"'active', 'public', 1, ?, 'os:1:t', ?, 'os:1:t', 1, 'publication', ?)", id("r"), tid, cid, id("b"), now, now, src},
-		} {
-			if err := store.ExecRaw(ctx, s, q[0].(string), q[1:]...); err != nil {
-				t.Fatalf("%s: %v", q[0], err)
-			}
-		}
-		if err := s.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-		inTx(t, s, func(tx *store.Tx) error {
-			if p, err := tx.GetPublisher(ctx, tid, "ci"); err != nil || p.Distributor != "" {
-				t.Errorf("the publisher: %+v %v", p, err)
-			}
-			if b, err := tx.GetBuild(ctx, id("b")); err != nil || b.Withdrawn() || b.WithdrawnReason != "" {
-				t.Errorf("the build: %+v %v", b, err)
-			}
-			return nil
-		})
-		if rs, err := s.ChannelReleases(ctx, cid); err != nil || len(rs) != 1 || rs[0].Withdrawn {
-			t.Fatalf("the channel serves what it served: %+v %v", rs, err)
-		}
-		if d, err := s.SourceDistributor(ctx, tid, src); err != nil || d != "" {
-			t.Fatalf("the source's distributor: %q %v", d, err)
-		}
-		// marked afterwards, then removed: remembered
-		inTx(t, s, func(tx *store.Tx) error {
-			if _, err := tx.SetPublisherDistributor(ctx, tid, "ci", "line\nbreak"); !errors.Is(err, store.ErrInvalid) {
-				t.Errorf("a distributor's name with a line break: %v", err)
-			}
-			// spec 0037: an existing publisher is never marked; the store renames a marked one only
-			if _, err := tx.SetPublisherDistributor(ctx, tid, "ci", "enterest"); !errors.Is(err, store.ErrNotFound) {
-				t.Errorf("an unmarked publisher marked: %v", err)
-			}
-			return nil
-		})
-		if err := store.ExecRaw(ctx, s, "UPDATE publishers SET distributor = 'enterest-old' WHERE id = ?", id("p")); err != nil {
-			t.Fatal(err)
-		}
-		inTx(t, s, func(tx *store.Tx) error {
-			before, err := tx.SetPublisherDistributor(ctx, tid, "ci", "enterest")
-			if err == nil && before.Distributor != "enterest-old" {
-				t.Errorf("before: %+v", before)
-			}
-			return err
-		})
-		if srcs, err := s.DistributorSources(ctx, tid); err != nil || srcs[src].Label != "publisher:ci" || srcs[src].PublisherID != id("p") {
-			t.Fatalf("the distributors' sources: %v %v", srcs, err)
-		}
-		inTx(t, s, func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tid, "ci", "os:1:t") })
-		if d, err := s.SourceDistributor(ctx, tid, src); err != nil || d != "enterest" {
-			t.Fatalf("a removed distributor's publisher: %q %v", d, err)
-		}
-		if d, err := s.SourceDistributor(ctx, id("x"), src); err != nil || d != "" {
-			t.Fatalf("another tenant's: %q %v", d, err)
-		}
-		if got, err := s.ResolveDistributorSource(ctx, tid, "publisher:ci"); err != nil || got != src {
-			t.Fatalf("resolved after its removal: %q %v", got, err)
-		}
-		if _, err := s.ResolveDistributorSource(ctx, tid, "publisher:nope"); !errors.Is(err, store.ErrNoSource) {
-			t.Fatalf("an unknown one: %v", err)
-		}
-		// another distributor's publisher of the same name: the name is ambiguous, each is named by its id
-		again := store.Publisher{TenantID: tid, Name: "ci", CreatedBy: "os:1:t", Distributor: "enterest"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &again) })
-		if _, err := s.ResolveDistributorSource(ctx, tid, "publisher:ci"); !errors.Is(err, store.ErrAmbiguousSource) {
-			t.Fatalf("an ambiguous name: %v", err)
-		}
-		for _, pid := range []string{id("p"), again.ID} {
-			if got, err := s.ResolveDistributorSource(ctx, tid, "publisher-id:"+pid); err != nil || got != "publisher:"+pid {
-				t.Fatalf("by its id: %q %v", got, err)
-			}
-		}
-		srcs, err := s.DistributorSources(ctx, tid)
-		if err != nil || len(srcs) != 2 || srcs[src].Label != "publisher-id:"+id("p") || !srcs[src].Removed ||
-			srcs["publisher:"+again.ID].Label != "publisher-id:"+again.ID {
-			t.Fatalf("the labels of two of one name: %+v %v", srcs, err)
-		}
-		if _, err := s.ResolveDistributorSource(ctx, tid, "publisher-id:"+id("x")); !errors.Is(err, store.ErrNoSource) {
-			t.Fatalf("an unknown id: %v", err)
-		}
-	})
-}
-
 // Spec 0033 phase B: withdrawing a version marks its entries withdrawn and bumps every channel
 // holding a release of them; serving leaves those releases out, listings show them withdrawn; the
 // body never arrives again in the source, the entry is never purged nor collected, its key records
@@ -128,12 +22,8 @@ func TestWithdraw(t *testing.T) {
 		tn, ch := fixture(t, s)
 		other := store.Channel{TenantID: tn.ID, Name: "dev", Kind: store.ChannelSigned}
 		inTx(t, s, func(tx *store.Tx) error { return tx.CreateChannel(ctx, &other) })
-		p := store.Publisher{TenantID: tn.ID, Name: "enterest-ci", Distributor: "enterest"}
+		p := store.Publisher{TenantID: tn.ID, Name: "enterest-ci"}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p) })
-		inTx(t, s, func(tx *store.Tx) error {
-			_, err := tx.SetDistributorHold(ctx, tn.ID, 0) // spec 0037: its entries not held by the tenant's minimum
-			return err
-		})
 		src := store.PublisherSource(p.ID)
 		build := func(ver, hash, platform string) store.Build {
 			b := cppBuild(tn, "geo", ver, hash)

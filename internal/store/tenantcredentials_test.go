@@ -130,17 +130,17 @@ func TestTenantCredentials(t *testing.T) {
 		if _, err := add(tn.ID, long, k1.ID); err != nil {
 			t.Fatal(err)
 		}
-		up := func(tenantID, channelID, name, cred, usage, mode string) {
+		up := func(tenantID, channelID, name, cred, mode string) {
 			u := store.Upstream{TenantID: tenantID, Name: name, Kind: store.UpstreamRepo, Prefix: "https://source.example/" + name, ChannelID: channelID,
-				Mode: mode, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: cred, Usage: usage,
+				Mode: mode, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: cred,
 				Keys: []string{"sha256:" + strings.Repeat("a", 64)}, Platforms: []string{"linux_amd64"}}
 			inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })
 		}
-		up(tn.ID, ch.ID, "wide", store.TenantCredentialRef(long), store.UsageOff, store.ModeMirror)
-		up(tn.ID, ch.ID, "b-up", "tenant:enterest", store.UsageForward, store.ModeMirror)
-		up(tn.ID, ch.ID, "a-up", "tenant:enterest", store.UsageOff, store.ModePullThrough)
-		up(tn.ID, ch.ID, "server", "enterest", store.UsageForward, store.ModeMirror) // a configured credential of the same name
-		up(tn.ID, ch.ID, "open", "", store.UsageOff, store.ModeMirror)
+		up(tn.ID, ch.ID, "wide", store.TenantCredentialRef(long), store.ModeMirror)
+		up(tn.ID, ch.ID, "b-up", "tenant:enterest", store.ModeMirror)
+		up(tn.ID, ch.ID, "a-up", "tenant:enterest", store.ModePullThrough)
+		up(tn.ID, ch.ID, "server", "enterest", store.ModeMirror) // a configured credential of the same name
+		up(tn.ID, ch.ID, "open", "", store.ModeMirror)
 		inTx(t, s, func(tx *store.Tx) error {
 			u, err := tx.GetUpstream(ctx, tn.ID, "wide")
 			if err != nil || u.Credential != "tenant:"+long || len(u.Credential) != 39 {
@@ -164,8 +164,8 @@ func TestTenantCredentials(t *testing.T) {
 		}
 
 		// the operator's view: every credential of a live tenant, by tenant and name, each with the
-		// upstreams that name it; an upstream forwards usage and relays only while it is active
-		up(tn.ID, ch.ID, "paused", "tenant:second", store.UsageForward, store.ModeMirror)
+		// upstreams that name it; an upstream relays only while it is active
+		up(tn.ID, ch.ID, "paused", "tenant:second", store.ModeMirror)
 		if err := store.ExecRaw(ctx, s, "UPDATE upstreams SET state = 'paused' WHERE name = 'paused'"); err != nil {
 			t.Fatal(err)
 		}
@@ -175,15 +175,15 @@ func TestTenantCredentials(t *testing.T) {
 			for _, c := range cs {
 				r := row{tenant: c.Tenant, name: c.Name}
 				for _, u := range c.Upstreams {
-					r.ups += fmt.Sprintf("%s:%v:%v ", u.Name, u.ForwardsUsage, u.Relays)
+					r.ups += fmt.Sprintf("%s:%v ", u.Name, u.Relays)
 				}
 				out = append(out, r)
 			}
 			return out
 		}
 		all, err := s.OperatorCredentials(ctx, "", [2]string{}, 100)
-		want := []row{{"acme", long, "wide:false:true "}, {"acme", "enterest", "a-up:false:true b-up:true:true "},
-			{"acme", "second", "paused:false:false "}, {"other", "enterest", ""}}
+		want := []row{{"acme", long, "wide:true "}, {"acme", "enterest", "a-up:true b-up:true "},
+			{"acme", "second", "paused:false "}, {"other", "enterest", ""}}
 		if err != nil || !slices.Equal(flat(all), want) {
 			t.Fatalf("the operator's view: %+v %v, want %+v", flat(all), err, want)
 		}

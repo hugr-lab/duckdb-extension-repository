@@ -22,7 +22,7 @@ func TestUpstreamReaders(t *testing.T) {
 		t.Run(e.Name, func(t *testing.T) {
 			st := e.Open(t)
 			ten := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, HasDomain: func(d string) bool { return d == "default" }}
-			tn, err := ten.CreateTenant(ctx, osAdmin, "acme", "", "", "")
+			tn, err := ten.CreateTenant(ctx, osAdmin, "acme", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -48,16 +48,14 @@ func TestUpstreamReaders(t *testing.T) {
 					Principals: auth.Principals{{IssuerID: is.ID, Kind: store.PrincipalSubject, Value: sub}: true}}
 			}
 			svc := &upstream.Service{Store: st, Authz: authz.Grants{Store: st, Auths: &auth.TenantAuths{Store: st}}}
-			dist := authz.Actor{Kind: authz.ActorDistributionAdmin, ID: "ops|distributor"}
 			for who, c := range map[string]struct {
 				a    authz.Actor
 				want error
 			}{
-				"auditor":            {principal("aud"), nil},
-				"tenant admin":       {principal("tom"), nil},
-				"server":             {authz.Actor{Kind: authz.ActorServer, ID: "ops|root"}, nil},
-				"nobody":             {principal("nobody"), authz.ErrDenied},
-				"distribution admin": {dist, authz.ErrDenied},
+				"auditor":      {principal("aud"), nil},
+				"tenant admin": {principal("tom"), nil},
+				"server":       {authz.Actor{Kind: authz.ActorServer, ID: "ops|root"}, nil},
+				"nobody":       {principal("nobody"), authz.ErrDenied},
 			} {
 				if _, err := svc.ReadAll(ctx, c.a, "acme"); !errors.Is(err, c.want) {
 					t.Errorf("%s lists: %v", who, err)

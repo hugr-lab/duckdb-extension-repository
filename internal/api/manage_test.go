@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"log/slog"
 	"maps"
 	"math/big"
@@ -20,6 +19,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/api"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit/writer"
@@ -139,8 +140,8 @@ func (f *fakePuller) take() []release.Miss {
 }
 
 // newMgmt builds the API with server identity and management: server issuer ops (role
-// kista.admin is a server administrator, role kista.licenses a licence manager), tenant acme
-// (issuer corp) and tenant other (issuer corp, at another IdP). opts change the API's options.
+// kista.admin is a server administrator), tenant acme (issuer corp) and tenant other (issuer corp,
+// at another IdP). opts change the API's options.
 func newMgmt(t *testing.T, opts ...func(*api.Options)) *mgmt {
 	t.Helper()
 	en := newEnv(t)
@@ -148,11 +149,9 @@ func newMgmt(t *testing.T, opts ...func(*api.Options)) *mgmt {
 	server := &auth.Server{
 		Issuers: []store.Issuer{{ID: auth.ServerIssuerID("ops"), Name: "ops", URL: opsURL, Algorithms: auth.Algorithms,
 			RequiredClaims: map[string]string{"tid": "t1"}, RolesClaim: []string{"roles"}, MaxTokenLifetime: 24 * time.Hour}},
-		Audiences:          []string{serverAud},
-		Admins:             auth.Principals{{IssuerID: auth.ServerIssuerID("ops"), Kind: store.PrincipalRole, Value: "kista.admin"}: true},
-		LicenseAdmins:      auth.Principals{{IssuerID: auth.ServerIssuerID("ops"), Kind: store.PrincipalRole, Value: "kista.licenses"}: true},
-		DistributionAdmins: auth.Principals{{IssuerID: auth.ServerIssuerID("ops"), Kind: store.PrincipalRole, Value: "kista.distribution"}: true},
-		Verifier:           &auth.Verifier{Fetch: ks},
+		Audiences: []string{serverAud},
+		Admins:    auth.Principals{{IssuerID: auth.ServerIssuerID("ops"), Kind: store.PrincipalRole, Value: "kista.admin"}: true},
+		Verifier:  &auth.Verifier{Fetch: ks},
 	}
 	auths := &auth.TenantAuths{Store: en.st}
 	grants := authz.Grants{Store: en.st, Auths: auths}
@@ -200,7 +199,7 @@ func newMgmt(t *testing.T, opts ...func(*api.Options)) *mgmt {
 	// the CLI sets up: tenant other, grants in acme
 	cli := en.adm
 	cli.Fetch = ks
-	if _, err := en.ten.CreateTenant(ctx, admin, "other", "", "", ""); err != nil {
+	if _, err := en.ten.CreateTenant(ctx, admin, "other", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cli.AddIssuer(ctx, admin, "other", store.Issuer{Name: "corp", URL: otherIdPURL}); err != nil {
@@ -231,10 +230,6 @@ func newMgmt(t *testing.T, opts ...func(*api.Options)) *mgmt {
 		"other admin":  ks.sign(t, otherIdPURL, map[string]any{"sub": "olga", "aud": publicURL + "/other"}),
 		"server admin": ks.sign(t, opsURL, map[string]any{"sub": "root", "aud": serverAud, "tid": "t1", "roles": []any{"kista.admin"}}),
 		"server user":  ks.sign(t, opsURL, map[string]any{"sub": "joe", "aud": serverAud, "tid": "t1"}),
-		// spec 0029: a licence manager
-		"server licence mgr": ks.sign(t, opsURL, map[string]any{"sub": "reconciler", "aud": serverAud, "tid": "t1", "roles": []any{"kista.licenses"}}),
-		// spec 0030: a distribution admin
-		"server dist admin": ks.sign(t, opsURL, map[string]any{"sub": "distributor", "aud": serverAud, "tid": "t1", "roles": []any{"kista.distribution"}}),
 		"stale admin": ks.sign(t, idpURL, map[string]any{"sub": "tom", "aud": publicURL + "/acme",
 			"iat": time.Now().Add(-2 * time.Hour).Unix()}),
 		"stale server": ks.sign(t, opsURL, map[string]any{"sub": "root", "aud": serverAud, "tid": "t1", "roles": []any{"kista.admin"},
@@ -294,20 +289,18 @@ func TestManagementAccess(t *testing.T) {
 	}
 	grantID := gs[0].ID
 	everyone := []string{"anonymous", "no grants", "install", "ext admin", "channel adm", "tenant admin", "server admin",
-		"server user", "stale admin", "stale server", "server licence mgr", "server dist admin"}
-	distributors := append(slices.Clone(tenantAdmins), "server dist admin")
+		"server user", "stale admin", "stale server"}
 	cases := []struct {
 		method, path, body string
 		want               want
 		hdr                []string
 	}{
 		{"GET", "/api/v1/tenants", "", ok(200, "server admin"), nil},
-		{"GET", T, "", ok(200, distributors...), nil}, // spec 0037: a distribution admin reads its state
+		{"GET", T, "", ok(200, tenantAdmins...), nil},
 		{"GET", T + "/audiences", "", ok(200, tenantAdmins...), nil},
 		{"GET", T + "/issuers", "", ok(200, tenantAdmins...), nil},
 		{"GET", T + "/issuers/corp", "", ok(200, tenantAdmins...), nil},
-		{"GET", T + "/grants", "", ok(200, tenantAdmins...), nil}, // spec 0037 PR 2: no longer a distribution admin's
-		{"GET", T + "/distributor-hold", "", ok(200, tenantAdmins...), nil},
+		{"GET", T + "/grants", "", ok(200, tenantAdmins...), nil},
 		{"POST", T + "/audiences", `{"audience":"api://acme"}`, ok(200, "server admin"), nil},
 		{"POST", "/api/v1/duckdb-versions", `{"name":"v2.1.0","kind":"release","c_api_maxima":["v1.5.6"]}`, ok(201, "server admin"), nil},
 		{"POST", T + "/grants", `{"principal":"subject:corp|zed","verbs":["install"]}`, ok(201, tenantAdmins...), nil},
@@ -318,8 +311,6 @@ func TestManagementAccess(t *testing.T) {
 		{"POST", "/api/v1/duckdb-versions/v2.0.0/c-apis", `{"c_api":"v3.0.0"}`, ok(200, "server admin"), nil},
 		{"POST", T + "/audiences/remove", `{"audience":"api://acme"}`, ok(200, "server admin"), nil},
 		{"POST", "/api/v1/tenants/other/suspend", "", ok(200, "server admin"), []string{"If-Match", `"v1"`}},
-		{"PUT", T + "/holder", `{"holder_id":"org-1"}`, ok(200, "server admin"), []string{"If-Match", "*"}},
-		{"DELETE", T + "/holder", "", ok(200, "server admin"), []string{"If-Match", "*"}},
 	}
 	var ref401, ref404 *resp
 	// the server administrator goes last: its writes (a suspension) do not change what the others get
@@ -722,7 +713,7 @@ func TestReservedNamesRemoved(t *testing.T) {
 		{"GET", T + "/shadows", ""},
 		{"DELETE", T + "/shadows/httpfs", ""},
 	} {
-		for _, who := range []string{"server admin", "server dist admin", "tenant admin"} {
+		for _, who := range []string{"server admin", "server user", "tenant admin"} {
 			if r := m.call(t, c[0], c[1], m.toks[who], c[2]); r.status != 404 {
 				t.Errorf("%s %s as %s: %d %s", c[0], c[1], who, r.status, r.body)
 			}
@@ -744,5 +735,58 @@ func TestReservedNamesRemoved(t *testing.T) {
 	}
 	if r = m.call(t, "GET", "/api/v1/duckdb-versions/v2.3.0", tok, ""); r.status != 404 {
 		t.Errorf("a refused version was registered: %d", r.status)
+	}
+}
+
+// Spec 0053 phase 2: the distributor layer, distributor statistics, the expected holder, the
+// licence-key mark and usage forwarding are removed: their routes answer 404 to everyone, their
+// members are refused as any unknown one, and no answer names them.
+func TestDistributorLayerRemoved(t *testing.T) {
+	m := newMgmt(t)
+	sa, ta := m.toks["server admin"], m.toks["tenant admin"]
+	const T = "/api/v1/tenants/acme"
+	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"ci"}`); r.status != 201 {
+		t.Fatalf("a publisher: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "POST", T+"/upstreams", ta, `{"name":"core","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"]}`); r.status != 201 {
+		t.Fatalf("an upstream: %d %s", r.status, r.body)
+	}
+	for _, c := range [][3]string{
+		{"GET", "/api/v1/distributor-stats/downloads?distributor=enterest", ""},
+		{"PUT", T + "/holder", `{"holder_id":"org-1"}`},
+		{"DELETE", T + "/holder", ""},
+		{"GET", T + "/distributor-hold", ""},
+		{"PUT", T + "/distributor-hold", `{"hold":"1h"}`},
+		{"POST", T + "/publishers/ci/license-keys", ""},
+		{"DELETE", T + "/publishers/ci/license-keys", ""},
+		{"PUT", T + "/publishers/ci/distributor", `{"distributor":"enterest"}`},
+		{"GET", T + "/upstreams/core/usage", ""},
+		{"POST", T + "/upstreams/core/usage", `{"usage":"off"}`},
+	} {
+		for _, who := range []string{"server admin", "tenant admin"} {
+			if r := m.call(t, c[0], c[1], m.toks[who], c[2], "If-Match", "*"); r.status != 404 {
+				t.Errorf("%s %s as %s: %d %s", c[0], c[1], who, r.status, r.body)
+			}
+		}
+	}
+	for path, body := range map[string]string{
+		"/api/v1/tenants": `{"name":"beta","holder_id":"org-1"}`,
+		T + "/publishers": `{"name":"enterest-ci","distributor":"enterest"}`,
+	} {
+		if r := m.call(t, "POST", path, sa, body); r.status != 400 {
+			t.Errorf("POST %s %s: %d %s", path, body, r.status, r.body)
+		}
+	}
+	for _, c := range []struct{ path, tok string }{
+		{"/api/v1/whoami", sa}, {T, sa}, {T, ta}, {T + "/publishers/ci", ta}, {T + "/upstreams/core", ta}, {"/api/v1/credentials", sa},
+		{"/api/v1/tenant-credentials", sa},
+	} {
+		r := m.call(t, "GET", c.path, c.tok, "")
+		for _, member := range []string{"license_manager", "distribution_admin", "holder_id", "distributor", "license_keys", "effective_hold",
+			`"usage"`, "forwards_usage"} {
+			if r.status != 200 || strings.Contains(string(r.body), member) {
+				t.Errorf("GET %s: %d, names %s: %s", c.path, r.status, member, r.body)
+			}
+		}
 	}
 }

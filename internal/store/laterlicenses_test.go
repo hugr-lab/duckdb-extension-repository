@@ -8,12 +8,24 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 )
 
-// Spec 0037: the licences that may make a licence older. A later iat from the same issuer for the
-// same holder, in any entry of the tenant, whatever its key; an equal iat does not, nor another
-// issuer, a holder that differs only by a trailing space (compared byte for byte: SQL Server ignores
-// trailing spaces), another package type, name or tenant. Whether a later licence counts (its key
-// outside a distributor's entry, its grace, a refused key) is the service's: the licences' API test
-// covers it (TestDistributorsLicences).
+// testLicense is a licence row of a holder, as a verified import would store it.
+func testLicense(tenantID, name, holder string) store.License {
+	return store.License{TenantID: tenantID, Name: name, Entry: store.PublisherSource("ci"), LicenseID: "lic-" + name, Issuer: "https://issuer.example", HolderID: holder,
+		Holder: "Holder", Plan: "pro", Token: "t." + name, Key: "kid", IssuedAt: 1, ExpiresAt: 4102444800, GraceUntil: 4103049600,
+		Source: store.LicenseImport, Visibility: store.Private, Actor: "os:1:test"}
+}
+
+func putLicense(s *store.Store, l store.License) error {
+	return s.InTenantTx(ctx, l.TenantID, []string{store.LicenseLock(l.TenantID)}, func(tx *store.Tx) error {
+		return tx.PutLicense(ctx, &l, 0)
+	})
+}
+
+// Spec 0037, narrowed by spec 0053: the licence that may make a licence older is in its own entry. A
+// later iat from the same issuer for the same holder, whatever its key; an equal iat does not, nor
+// another entry, another issuer, a holder that differs only by a trailing space (compared byte for
+// byte: SQL Server ignores trailing spaces), another package type, name or tenant. Whether a later
+// licence counts (its grace, a refused key) is the service's.
 func TestLaterLicenses(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		unregister := pkgtype.RegisterForTest(testType)
@@ -43,13 +55,13 @@ func TestLaterLicenses(t *testing.T) {
 		put(acme.ID, pkgtype.Default, "spaced", "tresor", iss, holder+" ", key, 40)
 		put(acme.ID, pkgtype.Default, "other-key", "tresor", iss, holder, "other-kid", 45)
 		put(acme.ID, pkgtype.Default, "ci", "acl", iss, holder, key, 50)
-		put(acme.ID, testType, "typed", "tresor", iss, holder, key, 55)
+		put(acme.ID, testType, "ci", "tresor", iss, holder, key, 55)
 		put(other.ID, pkgtype.Default, "ci", "tresor", iss, holder, key, 60)
-		later := func(iat int64) []string {
+		later := func(entry, issuer, holderID string, iat int64) []string {
 			t.Helper()
 			var out []string
 			if err := s.InTx(ctx, "", func(tx *store.Tx) error {
-				ls, err := tx.LaterLicenses(ctx, acme.ID, pkgtype.Default, "tresor", iss, holder, iat)
+				ls, err := tx.LaterLicenses(ctx, acme.ID, pkgtype.Default, "tresor", store.PublisherSource(entry), issuer, holderID, iat)
 				for _, l := range ls {
 					out = append(out, l.LicenseID)
 				}
@@ -59,14 +71,26 @@ func TestLaterLicenses(t *testing.T) {
 			}
 			return out
 		}
-		if got := later(10); len(got) != 2 || got[0] != "enterest" || got[1] != "other-key" {
-			t.Fatalf("later than 10: %v", got)
-		}
-		if got := later(45); len(got) != 0 {
-			t.Fatalf("an equal iat: %v", got)
-		}
-		if got := later(5); len(got) != 3 || got[0] != "ci" || got[1] != "enterest" || got[2] != "other-key" {
-			t.Fatalf("later than 5, by entry: %v", got)
+		for _, c := range []struct {
+			entry, issuer, holder string
+			iat                   int64
+			want                  string
+		}{
+			{"ci", iss, holder, 5, "ci"}, // the entry's own, later
+			{"ci", iss, holder, 10, ""},  // an equal iat
+			{"enterest", iss, holder, 15, "enterest"},
+			{"enterest", iss, holder, 1, "enterest"},
+			{"other-key", iss, holder, 40, "other-key"},    // whatever its key
+			{"other-issuer", iss, holder, 1, ""},           // another issuer
+			{"spaced", iss, holder, 1, ""},                 // another holder, by a trailing space
+			{"nobody", iss, holder, 1, ""},                 // an entry holding nothing: the later ones elsewhere do not count
+			{"ci", "https://other.example", holder, 1, ""}, // the entry's, another issuer
+			{"ci", iss, "org-2", 1, ""},                    // the entry's, another holder
+		} {
+			got := later(c.entry, c.issuer, c.holder, c.iat)
+			if c.want == "" && len(got) != 0 || c.want != "" && (len(got) != 1 || got[0] != c.want) {
+				t.Errorf("%s from %s for %q after %d: %v, want %q", c.entry, c.issuer, c.holder, c.iat, got, c.want)
+			}
 		}
 	})
 }

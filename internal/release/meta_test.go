@@ -17,24 +17,20 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// metaRoles allows a tenant's administrator (acme/admin) admin, a distribution admin distribute,
-// publishers publish, and the OS everything.
+// metaRoles allows a tenant's administrator (acme/admin) admin, publishers publish, and the OS
+// everything.
 type metaRoles struct{}
 
 func (metaRoles) Allow(ctx context.Context, a authz.Actor, v authz.Verb, r authz.Resource) error {
 	switch {
 	case a.Kind == authz.ActorPrincipal && a.ID == "acme/admin" && v == authz.VerbAdmin && r.Tenant == "acme",
-		a.Kind == authz.ActorDistributionAdmin && v == authz.VerbDistribute,
 		a.Kind == authz.ActorPublisher && v == authz.VerbPublish:
 		return nil
 	}
 	return authz.ServerAdmin{}.Allow(ctx, a, v, r)
 }
 
-var (
-	tenantAdmin = authz.Actor{Kind: authz.ActorPrincipal, ID: "acme/admin", Tenant: "acme", Principals: auth.Principals{}}
-	distAdmin   = authz.Actor{Kind: authz.ActorDistributionAdmin, ID: "kc|dist"}
-)
+var tenantAdmin = authz.Actor{Kind: authz.ActorPrincipal, ID: "acme/admin", Tenant: "acme", Principals: auth.Principals{}}
 
 func pngOf(t *testing.T, side int) []byte {
 	t.Helper()
@@ -56,10 +52,10 @@ func newIcon(t *testing.T, side int) *release.IconInput {
 }
 
 // metaEnv is a tenant with entries from three sources: the tenant's own (acl, an administrator's
-// add), its own publisher ci (tile), and a distributor's publisher enterest-ci (geo).
+// add), its publisher ci (tile), and another publisher enterest-ci (geo).
 func metaEnv(t *testing.T, en *env) (placing, store.Publisher, authz.Actor) {
 	t.Helper()
-	p, land := distributorPlacing(t, en)
+	p, land := publisherPlacing(t, en)
 	en.rel.Authz = metaRoles{}
 	must(t, func() error { return land("geo", "1.0", "linux_amd64") })
 	if _, _, err := en.rel.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(built(t, cpp("1.0"), "acl_duckdb_cpp_init")),
@@ -70,15 +66,15 @@ func metaEnv(t *testing.T, en *env) (placing, store.Publisher, authz.Actor) {
 		publish("tile", "1.0", "linux_amd64")); err != nil {
 		t.Fatal(err)
 	}
-	var dist store.Publisher
+	var pb store.Publisher
 	must(t, func() error {
 		return en.st.InTx(ctx, "", func(tx *store.Tx) error {
 			var err error
-			dist, err = tx.GetPublisher(ctx, p.ci.TenantID, "enterest-ci")
+			pb, err = tx.GetPublisher(ctx, p.ci.TenantID, "enterest-ci")
 			return err
 		})
 	})
-	return p, dist, authzOf(dist)
+	return p, pb, authzOf(pb)
 }
 
 func TestCheckSummary(t *testing.T) {
@@ -175,12 +171,8 @@ func TestEntryMetaWrites(t *testing.T) {
 		}
 		// the catalogue answers it
 		es, err := rel.Catalogue(ctx, admin, "acme", pkgtype.Default, "tenant", "acl")
-		if err != nil || len(es) != 1 || es[0].Meta.Summary != "ACLs" || es[0].Meta.IconSHA256 != v.IconSHA256 || es[0].Distributor != "" {
+		if err != nil || len(es) != 1 || es[0].Meta.Summary != "ACLs" || es[0].Meta.IconSHA256 != v.IconSHA256 {
 			t.Fatalf("the catalogue: %+v %v", es, err)
-		}
-		es, _ = rel.Catalogue(ctx, admin, "acme", pkgtype.Default, "publisher:enterest-ci", "geo")
-		if len(es) != 1 || es[0].Distributor != "enterest" {
-			t.Fatalf("a distributor's entry: %+v", es)
 		}
 		// cleared: null and ""
 		v3, err := rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "acl", release.MetaWrite{Summary: str("  ")})
@@ -227,13 +219,12 @@ func TestEntryMetaWrites(t *testing.T) {
 	})
 }
 
-// Spec 0036: who reaches an entry's metadata. A tenant's administrators the tenant's own sources,
-// and a distributor's entries to read only; a distribution admin a distributor's entries only; a
-// publisher its own source only, by either name, and a distributor's publisher a name it may
-// publish; an entry must exist. Every refusal is a not-found.
+// Spec 0036: who reaches an entry's metadata. A tenant's administrators and a server administrator
+// every source's (spec 0053: no entry is a distributor's); a publisher its own source only, by its
+// name (spec 0053: no publisher-id: form); an entry must exist. Every refusal is a not-found.
 func TestEntryMetaAccess(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		p, dist, distPub := metaEnv(t, en)
+		p, pb, pub2 := metaEnv(t, en)
 		rel := en.rel
 		w := release.MetaWrite{Summary: str("x")}
 		refused := func(name string, err error) {
@@ -257,22 +248,19 @@ func TestEntryMetaAccess(t *testing.T) {
 			return err
 		}
 		allowed("a tenant administrator, the tenant's", write(tenantAdmin, "tenant", "acl"))
-		allowed("a tenant administrator, its own publisher's", write(tenantAdmin, "publisher:ci", "tile"))
-		refused("a tenant administrator, a distributor's", write(tenantAdmin, "publisher:enterest-ci", "geo"))
-		allowed("a tenant administrator reads a distributor's", read(tenantAdmin, "publisher:enterest-ci", "geo"))
+		allowed("a tenant administrator, a publisher's", write(tenantAdmin, "publisher:ci", "tile"))
+		allowed("a tenant administrator, another publisher's", write(tenantAdmin, "publisher:enterest-ci", "geo"))
+		allowed("a tenant administrator reads it", read(tenantAdmin, "publisher:enterest-ci", "geo"))
 		refused("another principal", write(authz.Actor{Kind: authz.ActorPrincipal, ID: "acme/dev", Tenant: "acme"}, "tenant", "acl"))
-		allowed("a distribution admin, a distributor's", write(distAdmin, "publisher:enterest-ci", "geo"))
-		allowed("a distribution admin, by id", write(distAdmin, "publisher-id:"+dist.ID, "geo"))
-		refused("a distribution admin, the tenant's", write(distAdmin, "tenant", "acl"))
-		refused("a distribution admin reads the tenant's", read(distAdmin, "publisher:ci", "tile"))
-		allowed("a server administrator, a distributor's", write(admin, "publisher:enterest-ci", "geo"))
+		allowed("a server administrator, a publisher's", write(admin, "publisher:enterest-ci", "geo"))
 		allowed("a server administrator, the tenant's", write(admin, "publisher:ci", "tile"))
-		allowed("a distributor's publisher, its own", write(distPub, "publisher:enterest-ci", "geo"))
-		allowed("a distributor's publisher, by id", write(distPub, "publisher-id:"+dist.ID, "geo"))
-		refused("a distributor's publisher, another source", write(distPub, "publisher:ci", "tile"))
-		refused("a distributor's publisher, the tenant's", write(distPub, "tenant", "acl"))
+		refused("a server administrator, by id", write(admin, "publisher-id:"+pb.ID, "geo"))
+		allowed("a publisher, its own", write(pub2, "publisher:enterest-ci", "geo"))
+		refused("a publisher, by id", write(pub2, "publisher-id:"+pb.ID, "geo"))
+		refused("a publisher, another source", write(pub2, "publisher:ci", "tile"))
+		refused("a publisher, the tenant's", write(pub2, "tenant", "acl"))
 		allowed("the tenant's publisher, its own", write(p.pub, "publisher:ci", "tile"))
-		refused("the tenant's publisher, a distributor's", write(p.pub, "publisher:enterest-ci", "geo"))
+		refused("the tenant's publisher, another publisher's", write(p.pub, "publisher:enterest-ci", "geo"))
 		refused("another tenant's publisher", func() error {
 			a := p.pub
 			a.Tenant = "other"
@@ -286,20 +274,21 @@ func TestEntryMetaAccess(t *testing.T) {
 			return err
 		}())
 		refused("no source", write(admin, "upstream:nope", "acl"))
-		refused("a licence manager", write(authz.Actor{Kind: authz.ActorLicenseManager, ID: "kc|lm"}, "tenant", "acl"))
-		if es, err := rel.Catalogue(ctx, distPub, "acme", pkgtype.Default, "", ""); err != nil || len(es) != 1 || es[0].Meta.Summary != "x" {
-			t.Errorf("a distributor's publisher's list with its metadata: %+v %v", es, err)
+		refused("a removed role's actor", write(authz.Actor{Kind: "license-manager", ID: "kc|lm"}, "tenant", "acl"))
+		if _, err := rel.Catalogue(ctx, pub2, "acme", pkgtype.Default, "", ""); !errors.Is(err, authz.ErrDenied) {
+			t.Errorf("a publisher reads the catalogue (spec 0053: no signed reads): %v", err)
 		}
-		// spec 0052: an entry under a name DuckDB has is an entry like any other: its distributor's
-		// publisher writes and reads its metadata, and the list carries it
-		if _, _, err := rel.AddToCatalogue(ctx, distPub, "acme", bytes.NewReader(built(t, cpp("1.0"), "httpfs_duckdb_cpp_init")),
+		// spec 0052: an entry under a name DuckDB has is an entry like any other: its publisher writes
+		// and reads its metadata, and the list carries it
+		if _, _, err := rel.AddToCatalogue(ctx, pub2, "acme", bytes.NewReader(built(t, cpp("1.0"), "httpfs_duckdb_cpp_init")),
 			publish("httpfs", "1.0", "linux_amd64")); err != nil {
-			t.Fatalf("a distributor's publisher's httpfs: %v", err)
+			t.Fatalf("a publisher's httpfs: %v", err)
 		}
-		allowed("a distributor's publisher, httpfs", write(distPub, "publisher:enterest-ci", "httpfs"))
-		allowed("a distributor's publisher reads httpfs", read(distPub, "publisher:enterest-ci", "httpfs"))
-		if es, err := rel.Catalogue(ctx, distPub, "acme", pkgtype.Default, "", ""); err != nil || len(es) != 2 || es[0].Meta.Summary != "x" || es[1].Meta.Summary != "x" {
-			t.Errorf("a distributor's publisher's list with httpfs: %+v %v", es, err)
+		allowed("a publisher, httpfs", write(pub2, "publisher:enterest-ci", "httpfs"))
+		allowed("a publisher reads httpfs", read(pub2, "publisher:enterest-ci", "httpfs"))
+		if es, err := rel.Catalogue(ctx, admin, "acme", pkgtype.Default, "publisher:enterest-ci", ""); err != nil || len(es) != 2 ||
+			es[0].Meta.Summary != "x" || es[1].Meta.Summary != "x" {
+			t.Errorf("the publisher's entries with httpfs: %+v %v", es, err)
 		}
 	})
 }
@@ -309,12 +298,12 @@ func TestEntryMetaAccess(t *testing.T) {
 // mark, and a token's write moves it to the server's clock. A revoked key's write writes nothing.
 func TestEntryMetaStale(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		_, _, distPub := metaEnv(t, en)
+		_, _, pub2 := metaEnv(t, en)
 		rel := en.rel
 		t0 := time.Now().UTC().Truncate(time.Second)
 		body := func(c string) string { return strings.Repeat(c, 64) }
 		signed := func(at time.Time, b, summary string) error {
-			_, err := rel.SetEntryMeta(ctx, distPub, "acme", "", "publisher:enterest-ci", "geo",
+			_, err := rel.SetEntryMeta(ctx, pub2, "acme", "", "publisher:enterest-ci", "geo",
 				release.MetaWrite{Summary: str(summary), SignedAt: at, BodySHA256: b, KeyFingerprint: "SHA256:k"})
 			return err
 		}
@@ -336,14 +325,14 @@ func TestEntryMetaStale(t *testing.T) {
 		}
 		// a token's write: the mark is the server's clock, so no request signed before it undoes it
 		en.st.Now = func() time.Time { return t0.Add(time.Minute) }
-		if _, err := rel.SetEntryMeta(ctx, distAdmin, "acme", "", "publisher:enterest-ci", "geo", release.MetaWrite{Summary: str("two")}); err != nil {
+		if _, err := rel.SetEntryMeta(ctx, tenantAdmin, "acme", "", "publisher:enterest-ci", "geo", release.MetaWrite{Summary: str("two")}); err != nil {
 			t.Fatal(err)
 		}
 		if err := signed(t0.Add(30*time.Second), body("d"), "one"); !errors.Is(err, release.ErrStale) {
 			t.Fatalf("a request signed before a token's write: %v", err)
 		}
 		m, _ = rel.EntryMeta(ctx, admin, "acme", "", "publisher:enterest-ci", "geo")
-		if !m.SignedAt.Equal(t0.Add(time.Minute)) || m.SignedBody != "" || m.Summary != "two" || m.SetBy != distAdmin.String() {
+		if !m.SignedAt.Equal(t0.Add(time.Minute)) || m.SignedBody != "" || m.Summary != "two" || m.SetBy != tenantAdmin.String() {
 			t.Fatalf("after a token's write: %+v", m)
 		}
 		// the event names the signing key
@@ -353,7 +342,7 @@ func TestEntryMetaStale(t *testing.T) {
 			t.Fatalf("the events: %+v", evs)
 		}
 		// a revoked key: nothing is written
-		_, err = rel.SetEntryMeta(ctx, distPub, "acme", "", "publisher:enterest-ci", "geo",
+		_, err = rel.SetEntryMeta(ctx, pub2, "acme", "", "publisher:enterest-ci", "geo",
 			release.MetaWrite{Summary: str("three"), SignedAt: t0.Add(2 * time.Minute), BodySHA256: body("e"), KeyID: store.NewID()})
 		if !errors.Is(err, store.ErrSourceGone) {
 			t.Fatalf("a revoked key's write: %v", err)
@@ -361,40 +350,38 @@ func TestEntryMetaStale(t *testing.T) {
 	})
 }
 
-// Spec 0036: an icon counts toward its source's byte cap; a publisher's or a distribution admin's
-// write beyond it is refused, an administrator's is not bounded.
+// Spec 0036: an icon counts toward its source's byte cap; a publisher's write beyond it is refused,
+// an administrator's is not bounded.
 func TestEntryMetaCatalogueFull(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		_, _, distPub := metaEnv(t, en)
+		_, _, pub2 := metaEnv(t, en)
 		rel := en.rel
 		tn, _ := en.st.GetTenant(ctx, "acme")
-		dist, _ := en.st.ResolveSource(ctx, tn.ID, "publisher:enterest-ci")
-		_, used, err := en.st.SourceUsage(ctx, tn.ID, dist)
+		src, _ := en.st.ResolveSource(ctx, tn.ID, "publisher:enterest-ci")
+		_, used, err := en.st.SourceUsage(ctx, tn.ID, src)
 		if err != nil {
 			t.Fatal(err)
 		}
 		ic := newIcon(t, 64)
 		rel.MaxBytes = used + int64(len(ic.Data)) - 1
-		for _, a := range []authz.Actor{distPub, distAdmin} {
-			if _, err := rel.SetEntryMeta(ctx, a, "acme", "", "publisher:enterest-ci", "geo", release.MetaWrite{Icon: ic}); !errors.Is(err, store.ErrCatalogueFull) {
-				t.Fatalf("%s beyond the cap: %v", a.Kind, err)
-			}
+		if _, err := rel.SetEntryMeta(ctx, pub2, "acme", "", "publisher:enterest-ci", "geo", release.MetaWrite{Icon: ic}); !errors.Is(err, store.ErrCatalogueFull) {
+			t.Fatalf("a publisher beyond the cap: %v", err)
 		}
 		v, err := rel.SetEntryMeta(ctx, admin, "acme", "", "publisher:enterest-ci", "geo", release.MetaWrite{Icon: ic})
 		if err != nil {
 			t.Fatalf("a server administrator is not bounded: %v", err)
 		}
-		if _, n, _ := en.st.SourceUsage(ctx, tn.ID, dist); n != used+int64(len(ic.Data)) {
+		if _, n, _ := en.st.SourceUsage(ctx, tn.ID, src); n != used+int64(len(ic.Data)) {
 			t.Fatalf("the usage counts the icon: %d", n)
 		}
 		// the same icon again, by its bytes: no growth, so within the cap
 		rel.MaxBytes = used + int64(len(ic.Data))
 		later := time.Now().UTC().Truncate(time.Second).Add(time.Minute) // past the token write's mark
-		if _, err := rel.SetEntryMeta(ctx, distPub, "acme", "", "publisher:enterest-ci", "geo", release.MetaWrite{Icon: ic,
+		if _, err := rel.SetEntryMeta(ctx, pub2, "acme", "", "publisher:enterest-ci", "geo", release.MetaWrite{Icon: ic,
 			SignedAt: later, BodySHA256: strings.Repeat("f", 64)}); err != nil {
 			t.Fatalf("the same icon again: %v", err)
 		}
-		if _, err := rel.SetEntryMeta(ctx, distPub, "acme", "", "publisher:enterest-ci", "geo", release.MetaWrite{
+		if _, err := rel.SetEntryMeta(ctx, pub2, "acme", "", "publisher:enterest-ci", "geo", release.MetaWrite{
 			Icon: &release.IconInput{Keep: v.IconSHA256}, SignedAt: later.Add(time.Second),
 			BodySHA256: strings.Repeat("e", 64)}); err != nil {
 			t.Fatalf("kept by its hash: %v", err)

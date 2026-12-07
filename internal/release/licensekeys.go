@@ -10,8 +10,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// ErrLicenseKeys is a marked publisher's publication whose body has a malformed key block (spec
-// 0021): refused, so a source of licence keys never publishes a build whose keys kista cannot read.
+// ErrLicenseKeys is a publication whose body has a malformed key block (spec 0021): refused, so a
+// source of licence keys never publishes a build whose keys kista cannot read.
 var ErrLicenseKeys = errors.New("release: the file's licence key block is malformed (license_keys)")
 
 func licenseKeys(f *extfile.File) []store.LicenseKey {
@@ -22,8 +22,9 @@ func licenseKeys(f *extfile.File) []store.LicenseKey {
 	return out
 }
 
-// publisherKeys makes a publication record the build's licence keys for each marked publisher that
-// matched the caller and holds publish on the name itself (spec 0021).
+// publisherKeys makes a publication record the build's licence keys for each publisher that matched
+// the caller and holds publish on the name itself (spec 0021; spec 0053: every publisher's build's
+// key block is recorded).
 func (s *Service) publisherKeys(ctx context.Context, a authz.Actor, res authz.Resource, sources []string, f *extfile.File, it *item) error {
 	var trusted []string
 	for _, id := range sources {
@@ -40,22 +41,6 @@ func (s *Service) publisherKeys(ctx context.Context, a authz.Actor, res authz.Re
 	}
 	if len(f.LicenseKeys.Keys) > 0 {
 		it.keys, it.keyKind, it.keySources = licenseKeys(f), store.KeySourcePublisher, trusted
-	}
-	return nil
-}
-
-// distributorKeys is publisherKeys for a distributor's publisher's publication into the catalogue
-// (spec 0033 phase B): it publishes the name without a grant, so each
-// marked publisher that matched the caller records the build's keys.
-func (s *Service) distributorKeys(_ context.Context, _ authz.Actor, _ authz.Resource, sources []string, f *extfile.File, it *item) error {
-	if len(sources) == 0 {
-		return nil
-	}
-	if f.LicenseKeys.Err != nil {
-		return ErrLicenseKeys
-	}
-	if len(f.LicenseKeys.Keys) > 0 {
-		it.keys, it.keyKind, it.keySources = licenseKeys(f), store.KeySourcePublisher, sources
 	}
 	return nil
 }

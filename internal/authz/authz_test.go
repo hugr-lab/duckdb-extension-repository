@@ -9,8 +9,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
 // chType is a test channel's package type, as reads fill a channel-scoped grant's (spec 0034):
@@ -102,41 +100,11 @@ func TestCovers(t *testing.T) {
 	if err := gz.Allow(ctx, authz.Actor{Kind: authz.ActorSystem}, authz.VerbAdmin, tenant); !errors.Is(err, authz.ErrDenied) {
 		t.Errorf("a system actor: %v", err)
 	}
-	// spec 0029: a licence manager holds license on a tenant and nothing else (refused before any
-	// lookup; the API's tests show it allowed on a tenant)
-	lm := authz.Actor{Kind: authz.ActorLicenseManager, ID: "ops|reconciler"}
-	for _, c := range []struct {
-		verb authz.Verb
-		r    authz.Resource
-	}{
-		{authz.VerbAdmin, tenant}, {authz.VerbAudit, tenant}, {authz.VerbFeed, prod}, {authz.VerbPublish, tresor},
-		{authz.VerbLicense, authz.Server}, {authz.VerbLicense, prod}, {authz.VerbLicense, tresor},
-		{authz.VerbLicense, authz.Resource{Tenant: "acme", PackageGroup: "g"}},
-	} {
-		if err := gz.Allow(ctx, lm, c.verb, c.r); !errors.Is(err, authz.ErrDenied) {
-			t.Errorf("a licence manager, %s on %+v: %v", c.verb, c.r, err)
+	// spec 0053 phase 2: an actor of any other kind (a removed role's) is allowed nothing
+	for _, kind := range []authz.ActorKind{"license-manager", "distribution-admin"} {
+		if err := gz.Allow(ctx, authz.Actor{Kind: kind, ID: "ops|x"}, authz.VerbAdmin, tenant); !errors.Is(err, authz.ErrDenied) {
+			t.Errorf("a %s: %v", kind, err)
 		}
-	}
-	// spec 0030: a distribution admin holds distribute on the server and a tenant, nothing else; no
-	// grant gives distribute, admin included
-	da := authz.Actor{Kind: authz.ActorDistributionAdmin, ID: "ops|enterest"}
-	if err := gz.Allow(ctx, da, authz.VerbDistribute, authz.Server); err != nil {
-		t.Errorf("a distribution admin reading the server's names: %v", err)
-	}
-	for _, c := range []struct {
-		verb authz.Verb
-		r    authz.Resource
-	}{
-		{authz.VerbAdmin, tenant}, {authz.VerbAdmin, authz.Server}, {authz.VerbPublish, tresor}, {authz.VerbLicense, tenant},
-		{authz.VerbDistribute, prod}, {authz.VerbDistribute, tresor}, {authz.VerbDistribute, authz.Resource{Tenant: "acme", PackageGroup: "g"}},
-	} {
-		if err := gz.Allow(ctx, da, c.verb, c.r); !errors.Is(err, authz.ErrDenied) {
-			t.Errorf("a distribution admin, %s on %+v: %v", c.verb, c.r, err)
-		}
-	}
-	admin := store.Grant{Kind: store.PrincipalSubject, Value: "me", Verbs: []string{store.VerbAdmin}}
-	if authz.GrantCovers(admin, string(authz.VerbDistribute), tenant) {
-		t.Error("a tenant-wide admin grant gives distribute")
 	}
 }
 
@@ -240,40 +208,6 @@ func TestServerAdmin(t *testing.T) {
 	} {
 		if err := (authz.ServerAdmin{}).Allow(ctx, c.a, authz.VerbAdmin, authz.Server); (err == nil) != c.want {
 			t.Errorf("%s: %v", c.a, err)
-		}
-	}
-}
-
-// Spec 0029: the API's authorizer allows a licence manager license on an active tenant, and
-// nothing else: not an unknown or a suspended tenant, not another verb.
-func TestLicenseManagerAllow(t *testing.T) {
-	ctx := context.Background()
-	cli := authz.Actor{Kind: authz.ActorOS, ID: "1:t"}
-	st := storetest.Engines(t)[0].Open(t)
-	ten := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, HasDomain: func(d string) bool { return d == "default" }}
-	for _, n := range []string{"acme", "idle"} {
-		if _, err := ten.CreateTenant(ctx, cli, n, "", "", ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := ten.SetTenantState(ctx, cli, "idle", store.TenantSuspended, 0); err != nil {
-		t.Fatal(err)
-	}
-	gz := authz.Grants{Store: st, Auths: &auth.TenantAuths{Store: st}}
-	lm := authz.Actor{Kind: authz.ActorLicenseManager, ID: "ops|reconciler"}
-	if err := gz.Allow(ctx, lm, authz.VerbLicense, authz.Resource{Tenant: "acme"}); err != nil {
-		t.Errorf("license on an active tenant: %v", err)
-	}
-	for _, c := range []struct {
-		verb   authz.Verb
-		tenant string
-	}{
-		{authz.VerbLicense, "nope"}, {authz.VerbLicense, "idle"},
-		{authz.VerbAdmin, "acme"}, {authz.VerbAudit, "acme"}, {authz.VerbFeed, "acme"}, {authz.Verb(store.VerbInstall), "acme"},
-		{authz.VerbPublish, "acme"}, {authz.VerbPromote, "acme"},
-	} {
-		if err := gz.Allow(ctx, lm, c.verb, authz.Resource{Tenant: c.tenant}); !errors.Is(err, authz.ErrDenied) {
-			t.Errorf("%s on %s: %v", c.verb, c.tenant, err)
 		}
 	}
 }

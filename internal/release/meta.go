@@ -23,9 +23,8 @@ import (
 )
 
 // Spec 0036 phase 1: a catalogue entry's metadata, an icon and a summary. A tenant's administrators
-// write the tenant's own sources' entries; a distribution admin or a server administrator a
-// distributor's publisher's; a publisher, by a signed request, its own. Every refusal is the same
-// not-found.
+// and server administrators write the tenant's sources' entries; a publisher, by a signed request,
+// its own. Every refusal is the same not-found.
 
 // MetaLimits bound an entry's metadata (spec 0050: the metadata block's settings, which replace
 // spec 0036's constants).
@@ -229,26 +228,27 @@ type MetaWrite struct {
 }
 
 // EntryMetaView is an entry's metadata as answers show it: the row (its fields zero for an entry
-// without metadata), the source's label, and the distributor of a distributor's publisher's entry.
+// without metadata) and the source's label.
 type EntryMetaView struct {
 	store.EntryMeta
-	Label, Distributor string
+	Label string
 }
+
+// serverActor reports whether an actor is a server administrator (a server token, the CLI).
+func serverActor(a authz.Actor) bool { return a.Kind == authz.ActorServer || a.Kind == authz.ActorOS }
 
 // metaTarget is an entry whose metadata a caller reaches.
 type metaTarget struct {
-	t                         store.Tenant
-	typ, src, label, name, dt string // dt: the source's distributor, "" for the tenant's own
+	t                     store.Tenant
+	typ, src, label, name string
 }
 
 // metaTarget decides whether a caller reaches an entry's metadata (spec 0036), to write or to read,
-// and resolves it: a tenant's own source needs a tenant-wide administrator; a distributor's
-// publisher's source (live or removed) a distribution admin or a server administrator to write, and
-// a catalogue reader (the tenant's administrators too) to read; a publisher, by a signed request,
-// its own source only (publisher:<its name> or publisher-id:<its id>), a distributor's publisher as
-// a tenant's own. The entry must exist: a build of the name and type from the source. Every
-// refusal is authz.ErrDenied or store.ErrNotFound, both the same 404.
-func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, label, name string, write bool) (metaTarget, error) {
+// and resolves it: a tenant-wide administrator or a server administrator any source's; a publisher,
+// by a signed request, its own source only (publisher:<its name>). The entry must exist: a build of
+// the name and type from the source. Every refusal is authz.ErrDenied or store.ErrNotFound, both the
+// same 404.
+func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, label, name string) (metaTarget, error) {
 	if typ == "" {
 		typ = pkgtype.Default
 	}
@@ -270,34 +270,16 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 			return x, authz.ErrDenied
 		}
 		x.src = sourceOf(a)
-		id, ok := strings.CutPrefix(x.src, store.SourcePublisherPrefix)
-		if !ok {
+		if !strings.HasPrefix(x.src, store.SourcePublisherPrefix) {
 			return x, authz.ErrDenied
 		}
 		if labels, err = s.Store.SourceLabels(ctx, x.t.ID); err != nil {
 			return x, err
 		}
-		if own, live := labels[x.src]; !live || label != own && label != store.SourcePublisherIDPrefix+id {
+		if own, live := labels[x.src]; !live || label != own {
 			return x, authz.ErrDenied // another source: refused (the same 404), and audited
 		}
-	case a.Kind == authz.ActorDistributionAdmin:
-		mayIn := s.mayDistribute
-		if !write {
-			mayIn = s.distributorsTenant // read in a suspended tenant too, as the catalogue (spec 0037)
-		}
-		if x.t, err = mayIn(ctx, a, tenant); err != nil {
-			return x, err
-		}
-		x.src, err = s.Store.ResolveDistributorSource(ctx, x.t.ID, label)
-	case serverActor(a):
-		if x.t, err = s.mayAdminTenant(ctx, a, tenant); err != nil {
-			return x, err
-		}
-		// a distributor's publisher (removed or not) as a distribution admin names it, else any source
-		if x.src, err = s.Store.ResolveDistributorSource(ctx, x.t.ID, label); errors.Is(err, store.ErrNoSource) {
-			x.src, err = s.Store.ResolveSource(ctx, x.t.ID, label)
-		}
-	case a.Kind == authz.ActorPrincipal:
+	case serverActor(a) || a.Kind == authz.ActorPrincipal:
 		if x.t, err = s.mayAdminTenant(ctx, a, tenant); err != nil {
 			return x, err
 		}
@@ -311,12 +293,6 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 	if err != nil {
 		return x, err
 	}
-	if x.dt, err = s.Store.SourceDistributor(ctx, x.t.ID, x.src); err != nil {
-		return x, err
-	}
-	if write && x.dt != "" && a.Kind == authz.ActorPrincipal {
-		return x, authz.ErrDenied // a tenant's administrators never write a distributor's entry
-	}
 	if ok, err := s.Store.EntryExists(ctx, x.t.ID, typ, x.src, name); err != nil || !ok {
 		if err == nil {
 			err = fmt.Errorf("%w: no build of %s from %s", store.ErrNotFound, name, label)
@@ -324,20 +300,12 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 		return x, err
 	}
 	// the source as answers name it
-	if x.dt != "" {
-		srcs, err := s.Store.DistributorSources(ctx, x.t.ID)
-		if err != nil {
+	if labels == nil {
+		if labels, err = s.Store.SourceLabels(ctx, x.t.ID); err != nil {
 			return x, err
 		}
-		x.label = srcs[x.src].Label
-	} else {
-		if labels == nil {
-			if labels, err = s.Store.SourceLabels(ctx, x.t.ID); err != nil {
-				return x, err
-			}
-		}
-		x.label = store.Label(labels, x.src)
 	}
+	x.label = store.Label(labels, x.src)
 	return x, nil
 }
 
@@ -345,13 +313,13 @@ func (x metaTarget) view(m store.EntryMeta, ok bool) EntryMetaView {
 	if !ok {
 		m = store.EntryMeta{TenantID: x.t.ID, PackageType: x.typ, Source: x.src, Name: x.name}
 	}
-	return EntryMetaView{EntryMeta: m, Label: x.label, Distributor: x.dt}
+	return EntryMetaView{EntryMeta: m, Label: x.label}
 }
 
 // EntryMeta reads an entry's metadata (spec 0036): the callers who may write it, and the catalogue's
 // readers.
 func (s *Service) EntryMeta(ctx context.Context, a authz.Actor, tenant, packageType, source, name string) (EntryMetaView, error) {
-	x, err := s.metaTarget(ctx, a, tenant, packageType, source, name, false)
+	x, err := s.metaTarget(ctx, a, tenant, packageType, source, name)
 	if err != nil {
 		return EntryMetaView{}, err
 	}
@@ -363,7 +331,7 @@ func (s *Service) EntryMeta(ctx context.Context, a authz.Actor, tenant, packageT
 // or not matching): the metadata's readers. Nothing is read from the storage domain before the
 // caller is authorized and the entry found.
 func (s *Service) EntryIcon(ctx context.Context, a authz.Actor, tenant, packageType, source, name string) ([]byte, error) {
-	x, err := s.metaTarget(ctx, a, tenant, packageType, source, name, false)
+	x, err := s.metaTarget(ctx, a, tenant, packageType, source, name)
 	if err != nil {
 		return nil, err
 	}
@@ -380,7 +348,7 @@ func (s *Service) EntryIcon(ctx context.Context, a authz.Actor, tenant, packageT
 // MayWriteEntryMeta reports whether a caller may write an entry's metadata (the checks
 // SetEntryMeta makes first): the API asks before it reads the body.
 func (s *Service) MayWriteEntryMeta(ctx context.Context, a authz.Actor, tenant, packageType, source, name string) error {
-	_, err := s.metaTarget(ctx, a, tenant, packageType, source, name, true)
+	_, err := s.metaTarget(ctx, a, tenant, packageType, source, name)
 	return err
 }
 
@@ -411,7 +379,7 @@ func checkWrite(cur store.EntryMeta, had bool, w MetaWrite, keep string) error {
 // write always advances the entry's mark, a token's that changes something moves it to the later of
 // the server's clock and the mark, and a token's no-op writes nothing.
 func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packageType, source, name string, w MetaWrite) (EntryMetaView, error) {
-	x, err := s.metaTarget(ctx, a, tenant, packageType, source, name, true)
+	x, err := s.metaTarget(ctx, a, tenant, packageType, source, name)
 	if err != nil {
 		return EntryMetaView{}, err
 	}
@@ -484,7 +452,7 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 			return EntryMetaView{}, err
 		}
 	}
-	if (a.Kind == authz.ActorPublisher || a.Kind == authz.ActorDistributionAdmin) && s.MaxBytes > 0 {
+	if a.Kind == authz.ActorPublisher && s.MaxBytes > 0 {
 		// read outside any lock, as room's: writes at once may pass it together
 		_, used, err := s.Store.SourceUsage(ctx, x.t.ID, x.src)
 		if err != nil {
@@ -495,9 +463,9 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 				"hold as many bytes as it may", store.ErrCatalogueFull)
 		}
 	}
-	// spec 0038: the tenant's bytes limit, for every writer of its own source's entry (a
-	// distributor's is outside it), before anything is uploaded; checked again in the row's transaction
-	if err := s.Store.BytesRoom(ctx, x.t.ID, x.src, "", int64(len(data))-cur.IconBytes); err != nil {
+	// spec 0038: the tenant's bytes limit, for every writer, before anything is uploaded; checked again
+	// in the row's transaction
+	if err := s.Store.BytesRoom(ctx, x.t.ID, "", int64(len(data))-cur.IconBytes); err != nil {
 		return EntryMetaView{}, err
 	}
 	for attempt := 0; ; attempt++ {
@@ -549,16 +517,9 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 				return authz.ErrDenied // suspended meanwhile
 			}
 		}
-		switch a.Kind {
-		case authz.ActorPublisher:
+		if a.Kind == authz.ActorPublisher {
 			if err := tx.PublicationLive(ctx, x.src, w.KeyID); err != nil {
 				return err // the publisher or its key removed meanwhile: nothing is written
-			}
-		case authz.ActorPrincipal:
-			if dt, err := tx.SourceDistributor(ctx, x.t.ID, x.src); err != nil {
-				return err
-			} else if dt != "" {
-				return authz.ErrDenied // a tenant's administrators never write a distributor's entry
 			}
 		}
 		cur, had, err := tx.EntryMeta(ctx, x.t.ID, x.typ, x.src, x.name)
@@ -574,7 +535,7 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 		case keep != "":
 			next.IconSHA256, next.IconWidth, next.IconHeight, next.IconBytes = cur.IconSHA256, cur.IconWidth, cur.IconHeight, cur.IconBytes
 		case sha != "":
-			if err := tx.BytesRoom(ctx, x.t.ID, x.src, "", size-cur.IconBytes); err != nil { // spec 0038
+			if err := tx.BytesRoom(ctx, x.t.ID, "", size-cur.IconBytes); err != nil { // spec 0038
 				return err
 			}
 			if err := tx.CommitIcon(ctx, x.t.StorageDomain, sha, claim); err != nil {

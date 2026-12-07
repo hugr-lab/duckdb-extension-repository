@@ -36,7 +36,7 @@ func TestSDKLicenseBundle(t *testing.T) {
 
 	// the exporting kista: kista_demo from a marked publisher in its own channel, and its licence
 	src := startKistaLicensed(t, b, &auth.Verifier{Fetch: idp}, true)
-	if st := src.publish(t, "kista_demo", src.publisherKey(t, "issuer-ci", true)); st != 201 {
+	if st := src.publish(t, "kista_demo", src.publisherKey(t, "issuer-ci")); st != 201 {
 		t.Fatalf("publish: %d", st)
 	}
 	signKey, err := vectors.LoadKey("../internal/license/testdata", vectors.TrustedKey)

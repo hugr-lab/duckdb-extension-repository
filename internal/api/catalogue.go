@@ -31,15 +31,9 @@ type catalogueEntryJSON struct {
 	// Withdrawn are the versions with a withdrawn build (spec 0033 phase B: served nowhere), newest
 	// first; omitted for none
 	Withdrawn []string `json:"withdrawn,omitempty"`
-	// PublisherID is a distributor's publisher's id, to a distribution admin, a server administrator
-	// and the publisher itself (spec 0033 phase B: a name two of them had is publisher-id:<id> as a
-	// source; spec 0037: its signed read); omitted otherwise
-	PublisherID string `json:"publisher_id,omitempty"`
-	// Distributor names a distributor's publisher's entry's distributor, as the publishers' answers
-	// do; Summary and Icon are the entry's metadata (spec 0036), omitted for none
-	Distributor string    `json:"distributor,omitempty"`
-	Summary     string    `json:"summary,omitempty"`
-	Icon        *iconJSON `json:"icon,omitempty"`
+	// Summary and Icon are the entry's metadata (spec 0036), omitted for none
+	Summary string    `json:"summary,omitempty"`
+	Icon    *iconJSON `json:"icon,omitempty"`
 	// Docs, Homepage and Repository are the entry's links, License its licence text (spec 0050),
 	// omitted for none
 	Docs       string `json:"docs,omitempty"`
@@ -59,7 +53,7 @@ func (h *Handler) catalogue(w http.ResponseWriter, r *http.Request, c caller, p 
 	out := []catalogueEntryJSON{}
 	for _, e := range es {
 		ej := catalogueEntryJSON{PackageType: shownType(reqType(r)), Source: e.Source, Name: e.Name, Versions: e.Versions, Rules: e.Rules,
-			Held: e.Held, Revoked: e.Revoked, Withdrawn: e.Withdrawn, PublisherID: e.PublisherID, Distributor: e.Distributor,
+			Held: e.Held, Revoked: e.Revoked, Withdrawn: e.Withdrawn,
 			Summary: e.Meta.Summary, Icon: iconOf(e.Meta), Docs: e.Meta.Docs, Homepage: e.Meta.Homepage, Repository: e.Meta.Repository,
 			License: e.Meta.License}
 		for v, at := range e.HeldUntil {
@@ -97,14 +91,11 @@ type catalogueBuildJSON struct {
 	// none
 	WithdrawnAt     string `json:"withdrawn_at,omitempty"`
 	WithdrawnReason string `json:"withdrawn_reason,omitempty"`
-	// Placed is where it is released; omitted for a distribution admin, who reads no channel (spec
-	// 0033 phase B)
-	Placed *[]store.Placed `json:"placed,omitempty"`
-	// PublisherID and Distributor name the publisher that published, in a catalogue-only
-	// publication's answer (spec 0037); Distributor is omitted for the tenant's own publisher, both
-	// for a tenant principal's publication
+	// Placed is where it is released
+	Placed []store.Placed `json:"placed"`
+	// PublisherID names the publisher that published, in a catalogue-only publication's answer (spec
+	// 0037); omitted for a tenant principal's publication
 	PublisherID string `json:"publisher_id,omitempty"`
-	Distributor string `json:"distributor,omitempty"`
 }
 
 func (h *Handler) catalogueEntry(w http.ResponseWriter, r *http.Request, c caller, p params) {
@@ -122,11 +113,7 @@ func (h *Handler) catalogueEntry(w http.ResponseWriter, r *http.Request, c calle
 	for _, v := range vs {
 		vj := versionJSON{Version: v.Version, Builds: []catalogueBuildJSON{}}
 		for _, b := range v.Builds {
-			bj := catalogueBuildOf(b.Build, b.Placed, h.o.Store.Now())
-			if c.distribution && !c.admin || c.pub != nil { // spec 0037: a distributor's publisher reads no channel either
-				bj.Placed = nil
-			}
-			vj.Builds = append(vj.Builds, bj)
+			vj.Builds = append(vj.Builds, catalogueBuildOf(b.Build, b.Placed, h.o.Store.Now()))
 		}
 		out = append(out, vj)
 	}
@@ -134,8 +121,7 @@ func (h *Handler) catalogueEntry(w http.ResponseWriter, r *http.Request, c calle
 	if t := shownType(reqType(r)); t != "" {
 		ans["package_type"] = t
 	}
-	// spec 0036: the entry's metadata and distributor, when the caller reads its metadata (every
-	// catalogue reader does)
+	// spec 0036: the entry's metadata, when the caller reads it (every catalogue reader does)
 	switch m, err := h.o.Releases.EntryMeta(r.Context(), a, p["t"], reqType(r), p["source"], p["ext"]); {
 	case err == nil:
 		for k, v := range map[string]string{"summary": m.Summary, "docs": m.Docs, "homepage": m.Homepage, "repository": m.Repository,
@@ -146,9 +132,6 @@ func (h *Handler) catalogueEntry(w http.ResponseWriter, r *http.Request, c calle
 		}
 		if ic := iconOf(m.EntryMeta); ic != nil {
 			ans["icon"] = ic
-		}
-		if m.Distributor != "" {
-			ans["distributor"] = m.Distributor
 		}
 	case !errors.Is(err, authz.ErrDenied) && !errors.Is(err, store.ErrNotFound):
 		h.fail(w, err)
@@ -218,20 +201,15 @@ func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c c
 		code = http.StatusOK
 	}
 	bj := catalogueBuildOf(b, nil, h.o.Store.Now())
-	dist, err := h.o.Store.SourceDistributor(r.Context(), b.TenantID, b.Source)
-	if err != nil || dist != "" {
-		bj.Placed = nil // a distributor's publisher reaches no channel, and learns nothing of them (spec 0033 phase B)
-	}
-	if id, ok := strings.CutPrefix(b.Source, store.SourcePublisherPrefix); ok && err == nil {
-		bj.PublisherID, bj.Distributor = id, dist // spec 0037: the publisher that published
+	if id, ok := strings.CutPrefix(b.Source, store.SourcePublisherPrefix); ok {
+		bj.PublisherID = id // spec 0037: the publisher that published
 	}
 	reply(w, r, code, bj, "", noStore)
 }
 
-// withdraw withdraws a version of a name from a distributor's publisher's source in the tenant (spec
-// 0033 phase B): POST …/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw {"reason": …}, a
-// distribution admin's or a server administrator's. The answer names the tenant, the version and the
-// entries withdrawn, never the tenant's channels.
+// withdraw withdraws a version of a name from a publisher's source in the tenant (spec 0033 phase
+// B): POST …/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw {"reason": …}, a server
+// administrator's. The answer names the tenant, the version and the entries withdrawn.
 func (h *Handler) withdraw(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	var in struct {
 		Reason string `json:"reason"`
@@ -278,7 +256,7 @@ func (h *Handler) purgeEntry(w http.ResponseWriter, r *http.Request, c caller, p
 
 func catalogueBuildOf(b store.Build, placed []store.Placed, now time.Time) catalogueBuildJSON {
 	bj := catalogueBuildJSON{PackageType: shownType(b.PackageType), ID: b.ID, Platform: b.Platform, Slot: b.Slot(), ABI: b.ABI, DuckDBVersion: b.DuckDBVersion,
-		BodyHash: b.BodyHash, Visibility: b.Visibility, Origin: b.Origin, Checked: b.Checked, CreatedAt: timeOf(b.CreatedAt), Placed: &placed,
+		BodyHash: b.BodyHash, Visibility: b.Visibility, Origin: b.Origin, Checked: b.Checked, CreatedAt: timeOf(b.CreatedAt), Placed: placed,
 		State: "available"}
 	if b.Held(now) {
 		bj.State, bj.AvailableAt = "held", timeOf(b.AvailableAt)
@@ -292,8 +270,8 @@ func catalogueBuildOf(b store.Build, placed []store.Placed, now time.Time) catal
 	if b.CAPI != nil {
 		bj.CAPI = b.CAPI.String()
 	}
-	if placed == nil {
-		placed = []store.Placed{}
+	if bj.Placed == nil {
+		bj.Placed = []store.Placed{}
 	}
 	return bj
 }

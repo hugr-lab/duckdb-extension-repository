@@ -25,10 +25,8 @@ func TestReceivedReports(t *testing.T) {
 		// --- the offer ---
 		own := store.Publisher{TenantID: tn.ID, Name: "ci"}
 		ownGone := store.Publisher{TenantID: tn.ID, Name: "old-ci"}
-		dist := store.Publisher{TenantID: tn.ID, Name: "enterest-ci", Distributor: "enterest"}
-		distGone := store.Publisher{TenantID: tn.ID, Name: "enterest-old", Distributor: "enterest"}
 		inTx(t, s, func(tx *store.Tx) error {
-			for _, p := range []*store.Publisher{&own, &ownGone, &dist, &distGone} {
+			for _, p := range []*store.Publisher{&own, &ownGone} {
 				if err := tx.InsertPublisher(ctx, p); err != nil {
 					return err
 				}
@@ -62,13 +60,11 @@ func TestReceivedReports(t *testing.T) {
 		h := func(c string) string { return strings.Repeat(c, 64) }
 		build("up-released", "1", up, true)
 		build("up-unreleased", "2", up, false)
-		build("dist-live", "3", store.PublisherSource(dist.ID), false)
-		build("dist-removed", "4", store.PublisherSource(distGone.ID), true)
 		build("own-tenant", "5", store.SourceTenant, true)
 		build("own-publisher", "6", store.PublisherSource(own.ID), true)
 		build("own-removed", "7", store.PublisherSource(ownGone.ID), true)
-		withdrawn := build("up-withdrawn", "8", store.PublisherSource(dist.ID), false)
-		revoked := build("up-revoked", "9", store.PublisherSource(dist.ID), true)
+		withdrawn := build("up-withdrawn", "8", up, false)
+		revoked := build("up-revoked", "9", up, true)
 		// a body from outside that a build of the tenant's own has too: never offered
 		build("both", "a", up, true)
 		build("both", "a", store.SourceTenant, false)
@@ -76,8 +72,7 @@ func TestReceivedReports(t *testing.T) {
 		stray := cppBuild(tn, "stray", "1.0", "b")
 		stray.Source = up
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &stray) })
-		inTx(t, s, func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, ownGone.Name, "os:1:t") })
-		inTx(t, s, func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, distGone.Name, "os:1:t") })
+		inTx(t, s, func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, ownGone.Name) })
 		inTx(t, s, func(tx *store.Tx) error {
 			_, _, err := tx.Withdraw(ctx, tn.ID, withdrawn.PackageType, withdrawn.Source, withdrawn.Name, withdrawn.PackageVersion, "bad", "os:1:t")
 			return err
@@ -90,15 +85,15 @@ func TestReceivedReports(t *testing.T) {
 			Keys: []string{"sha256:" + strings.Repeat("9", 64)}, CreatedBy: "os:1:t", Export: true, Via: "https://relay.example/api/v1/tenants/acme"}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertFeed(ctx, &f) })
 		bodies, err := s.OfferedBodies(ctx, f)
-		if want := []string{h("1"), h("2"), h("3"), h("4"), h("9")}; err != nil || !slices.Equal(bodies, want) {
+		// spec 0053: a publisher's build is the tenant's own, whichever publisher
+		if want := []string{h("1"), h("2"), h("9")}; err != nil || !slices.Equal(bodies, want) {
 			t.Fatalf("the offer:\n got %v\nwant %v (%v)", bodies, want, err)
 		}
-		// another tenant's build that names this tenant's distributor's publisher is that tenant's
-		// own: a publisher is a distributor's only in its own tenant
+		// another tenant's build that names this tenant's publisher is that tenant's own
 		beta := store.Tenant{Name: "beta"}
 		inTx(t, s, func(tx *store.Tx) error { return tx.CreateTenant(ctx, &beta) })
 		foreign := cppBuild(beta, "geo", "1.0", "e")
-		foreign.Source = store.PublisherSource(dist.ID)
+		foreign.Source = store.PublisherSource(own.ID)
 		inTx(t, s, func(tx *store.Tx) error {
 			if err := tx.FindOrInsertBuild(ctx, &foreign); err != nil {
 				return err
@@ -108,7 +103,7 @@ func TestReceivedReports(t *testing.T) {
 		bf := store.Feed{TenantID: beta.ID, Name: "src", URL: f.URL, Credential: "c", Offer: store.OfferUpstreams, Keys: f.Keys, CreatedBy: "os:1:t"}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertFeed(ctx, &bf) })
 		if bodies, err := s.OfferedBodies(ctx, bf); err != nil || len(bodies) != 0 {
-			t.Fatalf("another tenant offers a body by this tenant's distributor's publisher: %v %v", bodies, err)
+			t.Fatalf("another tenant offers a body by this tenant's publisher: %v %v", bodies, err)
 		}
 		// the cursors of the bodies asked about, and no others
 		inTx(t, s, func(tx *store.Tx) error {
@@ -268,7 +263,7 @@ func TestReceivedReports(t *testing.T) {
 			return tx.SetLanded(ctx, two.ID)
 		})
 		other := cppBuild(tn, "up-released", "1.0", "d") // the same name and version from another source
-		other.Source = store.PublisherSource(dist.ID)
+		other.Source = store.PublisherSource(own.ID)
 		inTx(t, s, func(tx *store.Tx) error {
 			if err := tx.FindOrInsertBuild(ctx, &other); err != nil {
 				return err
@@ -284,7 +279,7 @@ func TestReceivedReports(t *testing.T) {
 		}
 		doc(h("1"), "r-1.0")
 		doc(h("c"), "r-2.0")
-		doc(h("d"), "r-dist")
+		doc(h("d"), "r-own")
 		titles := func(source, version string) []string {
 			t.Helper()
 			as, err := s.ExtensionAttachmentsOf(ctx, tn.ID, two.PackageType, "up-released", source, version)
@@ -302,11 +297,11 @@ func TestReceivedReports(t *testing.T) {
 			source, version string
 			want            []string
 		}{
-			{"", "", []string{"r-1.0", "r-2.0", "r-dist"}},
+			{"", "", []string{"r-1.0", "r-2.0", "r-own"}},
 			{up, "", []string{"r-1.0", "r-2.0"}},
-			{"", "1.0", []string{"r-1.0", "r-dist"}},
+			{"", "1.0", []string{"r-1.0", "r-own"}},
 			{up, "2.0", []string{"r-2.0"}},
-			{store.PublisherSource(dist.ID), "1.0", []string{"r-dist"}},
+			{store.PublisherSource(own.ID), "1.0", []string{"r-own"}},
 			{up, "3.0", nil},
 			{store.SourceTenant, "", nil},
 		} {

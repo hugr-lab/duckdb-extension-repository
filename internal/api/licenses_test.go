@@ -92,9 +92,6 @@ func TestLicenseRoutes(t *testing.T) {
 		if err := tx.InsertPublisher(ctx, &twin); err != nil {
 			return err
 		}
-		if _, err := tx.SetPublisherLicenseKeys(ctx, twin.TenantID, "twin", true); err != nil {
-			return err
-		}
 		b := store.Build{TenantID: twin.TenantID, Source: store.PublisherSource(twin.ID), Name: "tresor", PackageVersion: "9.0", Platform: "linux_amd64",
 			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("9", 64), Origin: store.OriginPublication, CreatedBy: "os:1:t", Checked: true}
 		if err := tx.FindOrInsertBuild(ctx, &b); err != nil {
@@ -236,14 +233,10 @@ func TestLicenseRoutes(t *testing.T) {
 	if r.status != 200 || r.json(t)["visibility"] != "public" {
 		t.Fatalf("public: %d %s", r.status, r.body)
 	}
-	// spec 0035 phase 2: tresor of publisher:nobody has a public release in prod: the answer warns,
-	// advisory, in one generic array; a read does not
-	if ws := fmt.Sprint(r.json(t)["warnings"]); !strings.Contains(ws, "name:tresor") || !strings.Contains(ws, "source:publisher:nobody") ||
-		!strings.Contains(ws, "channel:prod") || !strings.Contains(ws, "advisory") || r.header.Get("ETag") != `"v3"` {
-		t.Fatalf("the public licence's warning: %s %s", r.header.Get("ETag"), r.body)
-	}
-	if g := m.call(t, "GET", T+"/tresor?source=publisher:nobody", tom, ""); g.status != 200 || strings.Contains(string(g.body), "warnings") {
-		t.Fatalf("a read warns: %d %s", g.status, g.body)
+	// spec 0053 phase 2: tresor of publisher:nobody has a public release in prod, and the answer warns
+	// of nothing (spec 0035 phase 2's warnings are removed)
+	if strings.Contains(string(r.body), "warnings") || r.header.Get("ETag") != `"v3"` {
+		t.Fatalf("the public licence's answer: %s %s", r.header.Get("ETag"), r.body)
 	}
 	if r := m.call(t, "DELETE", T+"/tresor?source=publisher:nobody", tom, "", "If-Match", etag); r.status != 412 {
 		t.Fatalf("a stale delete: %d", r.status)

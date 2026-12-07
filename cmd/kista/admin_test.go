@@ -157,19 +157,11 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "version", "list"); strings.Contains(got, "v2.1.0") {
 		t.Fatalf("a refused version was registered: %q", got)
 	}
-	// spec 0037: tenant reservations are gone; the tenant's minimum hold for distributors' publishers
+	// spec 0037: tenant reservations are gone; spec 0053: so is the tenant's minimum hold for
+	// distributors' publishers
 	run(2, "tenant-reserved", "list", "acme")
-	if got := run(0, "tenant", "distributor-hold", "acme"); got != "24h0m0s\n" {
-		t.Fatalf("the default minimum: %q", got)
-	}
-	run(0, "tenant", "distributor-hold", "acme", "2d")
-	if got := run(0, "tenant", "distributor-hold", "acme"); got != "48h0m0s\n" {
-		t.Fatalf("the minimum: %q", got)
-	}
-	run(2, "tenant", "distributor-hold", "acme", "forever")
-	run(1, "tenant", "distributor-hold", "acme", "100d") // past the longest hold
-	run(1, "tenant", "distributor-hold", "nope", "0")
-	run(0, "tenant", "distributor-hold", "acme", "0")
+	run(2, "tenant", "distributor-hold", "acme")
+	run(2, "tenant", "distributor-hold", "acme", "2d")
 	// spec 0038: the tenant's limits, read and set; a flag left out unchanged, an empty one refused
 	if got := run(0, "tenant", "limits", "acme"); !strings.Contains(got, "bytes       default  unlimited") ||
 		!strings.Contains(got, "channels    default  1000") {
@@ -529,7 +521,7 @@ func TestAdminCLI(t *testing.T) {
 	run(1, "upstream", "fetch", "acme", "core", "lazy")
 	run(0, "upstream", "hold", "acme", "core", "0")
 	// the operator's list (spec 0049): the configured credentials, then the tenants' own credentials
-	// that upstreams name, each upstream with its usage forwarding and licence relay
+	// that upstreams name, each upstream with its licence relay
 	if got := run(0, "upstream", "credentials"); !strings.Contains(got, "NAME") || strings.Contains(got, "TOKEN HOST") {
 		t.Fatalf("upstream credentials without a tenant credential in use: %q", got)
 	}
@@ -542,7 +534,8 @@ func TestAdminCLI(t *testing.T) {
 		}
 	}
 	if !strings.Contains(listed, "TENANT") || !strings.Contains(listed, "TOKEN HOST") || !strings.Contains(listed, "RELAYS LICENCES") ||
-		strings.Join(line, " ") != "acme tenant:enterest https://source.example/acme idp.example:8443 private-mirror true true" ||
+		strings.Join(line, " ") != "acme tenant:enterest https://source.example/acme idp.example:8443 private-mirror true" ||
+		strings.Contains(listed, "FORWARDS USAGE") ||
 		strings.Contains(listed, "client-1") || strings.Contains(listed, "/oauth2/token") {
 		t.Fatalf("upstream credentials: %q", listed)
 	}
@@ -655,56 +648,29 @@ func TestAdminCLI(t *testing.T) {
 		t.Fatalf("a removed key: %q", got)
 	}
 	run(0, "publisher", "remove", "acme", "acl-ci")
-	// a distributor's publisher (spec 0033 phase B): marked, listed, holds no grant; a version withdrawn
+	// spec 0053: no distributor's publisher: the commands and the flag are gone; a publisher holds
+	// grants, and a server administrator withdraws a version of it
 	run(0, "publisher", "add", "acme", "plain-ci")
-	run(1, "publisher", "distributor", "acme", "plain-ci", "enterest") // spec 0037: an existing publisher is never marked
-	run(2, "publisher", "list", "acme", "-distributor", "enterest")    // -distributor is add's
-	run(1, "publisher", "add", "acme", "enterest-ci", "-distributor", "line\nbreak")
-	run(0, "publisher", "add", "acme", "enterest-ci", "-distributor", "enterest-eu")
-	run(1, "publisher", "distributor", "acme", "enterest-ci", "")
-	run(2, "publisher", "distributor", "acme", "enterest-ci")
-	run(0, "publisher", "distributor", "acme", "enterest-ci", "enterest") // renamed
-	if got := run(0, "publisher", "list", "acme"); !strings.Contains(got, "DISTRIBUTOR") || !strings.Contains(got, "enterest\n") {
-		t.Fatalf("publisher list with a distributor: %q", got)
+	run(2, "publisher", "distributor", "acme", "plain-ci", "enterest")
+	run(2, "publisher", "add", "acme", "enterest-ci", "-distributor", "enterest-eu")
+	run(0, "publisher", "add", "acme", "enterest-ci")
+	if got := run(0, "publisher", "list", "acme"); strings.Contains(got, "DISTRIBUTOR") || strings.Contains(got, "HELD FOR") {
+		t.Fatalf("publisher list: %q", got)
 	}
-	// spec 0037: its entries held for the larger of its hold and the tenant's minimum
-	run(0, "tenant", "distributor-hold", "acme", "36h")
-	if got := run(0, "publisher", "list", "acme"); !strings.Contains(got, "HELD FOR") || !strings.Contains(got, "36h0m0s") {
-		t.Fatalf("publisher list with its effective hold: %q", got)
+	if got := run(0, "publisher", "show", "acme", "enterest-ci"); strings.Contains(got, "distributor") || strings.Contains(got, "held for") {
+		t.Fatalf("publisher show: %q", got)
 	}
-	if got := run(0, "publisher", "show", "acme", "enterest-ci"); !strings.Contains(got, "held for:") || !strings.Contains(got, "36h0m0s") {
-		t.Fatalf("publisher show with its effective hold: %q", got)
+	if got := run(0, "tenant", "show", "acme"); strings.Contains(got, "distributor hold") {
+		t.Fatalf("tenant show: %q", got)
 	}
-	// the tenant's own publisher's entries are held for its own hold, whatever the minimum
-	run(0, "publisher", "hold", "acme", "plain-ci", "2h")
-	seen := false
-	for _, l := range strings.Split(run(0, "publisher", "list", "acme"), "\n") {
-		if f := strings.Fields(l); len(f) > 0 && f[0] == "plain-ci" {
-			seen = true
-			if strings.Count(l, "2h0m0s") != 2 || strings.Contains(l, "36h") {
-				t.Fatalf("an own publisher's HELD FOR: %q", l)
-			}
-		}
-	}
-	if !seen {
-		t.Fatal("publisher list without plain-ci")
-	}
-	if got := run(0, "publisher", "show", "acme", "plain-ci"); strings.Contains(got, "held for:") || !strings.Contains(got, "2h0m0s") {
-		t.Fatalf("publisher show of an own publisher: %q", got)
-	}
-	run(0, "publisher", "hold", "acme", "plain-ci", "0")
-	if got := run(0, "tenant", "show", "acme"); !strings.Contains(got, "distributor hold: 36h0m0s") {
-		t.Fatalf("tenant show with the minimum: %q", got)
-	}
-	run(0, "tenant", "distributor-hold", "acme", "0")
-	run(1, "grant", "add", "acme", "-principal", "publisher:enterest-ci", "-verb", "publish", "-extension", "geo")
+	run(0, "grant", "add", "acme", "-principal", "publisher:enterest-ci", "-verb", "publish", "-extension", "geo")
 	withdrawable(t, filepath.Join(dir, "k.db"), "acme", "enterest-ci", "geo", "1.0")
 	run(2, "catalogue", "withdraw", "acme", "publisher:enterest-ci", "geo", "1.0")                                   // no -reason
 	run(2, "catalogue", "list", "acme", "-reason", "x")                                                              // -reason is withdraw's
 	run(2, "catalogue", "withdraw", "acme", "publisher:enterest-ci", "geo", "1.0", "-reason", "CVE", "-name", "geo") // list's flag
 	run(2, "catalogue", "withdraw", "acme", "publisher:enterest-ci", "geo", "1.0", "-reason", "CVE", "-private")
 	run(0, "catalogue", "withdraw", "acme", "publisher:enterest-ci", "geo", "9.9", "-reason", "CVE") // not arrived: withdrawn all the same
-	run(1, "catalogue", "withdraw", "acme", "tenant", "geo", "1.0", "-reason", "CVE")                // not a distributor's
+	run(1, "catalogue", "withdraw", "acme", "tenant", "geo", "1.0", "-reason", "CVE")                // not a publisher
 	run(0, "catalogue", "withdraw", "acme", "publisher:enterest-ci", "geo", "1.0", "-reason", "CVE-2026-0001")
 	run(0, "catalogue", "withdraw", "acme", "publisher:enterest-ci", "geo", "1.0", "-reason", "again") // withdrawn already
 	if got := run(0, "catalogue", "list", "acme", "-name", "geo"); !strings.Contains(got, "WITHDRAWN") || !strings.Contains(got, "publisher:enterest-ci") {

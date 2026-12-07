@@ -142,7 +142,7 @@ func newEnv(t *testing.T) *env {
 			t.Fatal(err)
 		}
 	}
-	must(ten.CreateTenant(ctx, admin, "acme", "", "", ""))
+	must(ten.CreateTenant(ctx, admin, "acme", "", ""))
 	for _, v := range [][]string{{"v2.0.0", "v1.5.6", "v2.0.0"}, {"v1.9.0", "v1.4.0"}} {
 		_, err := ten.AddVersion(ctx, admin, v[0], "release", v[1:])
 		must(nil, err)

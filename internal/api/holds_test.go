@@ -25,7 +25,7 @@ func TestHoldRoutes(t *testing.T) {
 			t.Fatalf("an upstream: %d %s", r.status, r.body)
 		}
 	}
-	for who, want := range map[string]int{"anonymous": 401, "install": 404, "channel adm": 404, "ext admin": 404, "server dist admin": 404} {
+	for who, want := range map[string]int{"anonymous": 401, "install": 404, "channel adm": 404, "ext admin": 404, "server user": 404} {
 		if r := m.call(t, "PUT", T+"/upstreams/core/hold", m.toks[who], `{"hold":"1h"}`); r.status != want {
 			t.Errorf("%s sets an upstream's hold: %d", who, r.status)
 		}
@@ -72,7 +72,7 @@ func TestHoldRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for who, want := range map[string]int{"channel adm": 404, "server dist admin": 404} {
+	for who, want := range map[string]int{"channel adm": 404, "server user": 404} {
 		if r := m.call(t, "PUT", T+"/publishers/ci/hold", m.toks[who], `{"hold":"1h"}`); r.status != want {
 			t.Errorf("%s sets a publisher's hold: %d", who, r.status)
 		}

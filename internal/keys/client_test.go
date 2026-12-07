@@ -56,7 +56,7 @@ func TestClientKeys(t *testing.T) {
 		en.svc.Authz = roles{}
 		en.svc.Signers = keysource.NewRegistry(signer.Resolver{FileDir: en.dir, AllowFile: true}) // opens for a purpose
 		st := en.svc.Store
-		if _, err := en.ten.CreateTenant(ctx, admin, "other", "Other", "", ""); err != nil {
+		if _, err := en.ten.CreateTenant(ctx, admin, "other", "Other", ""); err != nil {
 			t.Fatal(err)
 		}
 		ref := en.keyFile(t, "client.pem")
@@ -449,7 +449,7 @@ func TestClientKeyCeilingConcurrent(t *testing.T) {
 func TestSignAssertion(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.svc.Signers = keysource.NewRegistry(signer.Resolver{FileDir: en.dir, AllowFile: true})
-		if _, err := en.ten.CreateTenant(ctx, admin, "other", "Other", "", ""); err != nil {
+		if _, err := en.ten.CreateTenant(ctx, admin, "other", "Other", ""); err != nil {
 			t.Fatal(err)
 		}
 		k, err := en.svc.AddClient(ctx, admin, "acme", en.keyFile(t, "client.pem"))

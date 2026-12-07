@@ -46,7 +46,7 @@ func slotErr(origin string, err error) error {
 // limit comes first, for an administrator's add too (spec 0038): an early refusal before the body is
 // stored, which the build's insert makes again under the tenant's bytes lock.
 func (s *Service) room(ctx context.Context, b store.Build, size int64, admin bool) error {
-	if err := s.Store.BytesRoom(ctx, b.TenantID, b.Source, b.BodyHash, size); err != nil {
+	if err := s.Store.BytesRoom(ctx, b.TenantID, b.BodyHash, size); err != nil {
 		return usageErr(err)
 	}
 	if admin || s.MaxEntries <= 0 && s.MaxBytes <= 0 {
@@ -85,7 +85,7 @@ func usageErr(err error) error {
 // It cannot tell a body the tenant has already, which room passes after the download: a caller
 // asks it only for a cell that would bring a new body.
 func (s *Service) NewBodyRoom(ctx context.Context, tenantID, source string) error {
-	if err := s.Store.BytesRoom(ctx, tenantID, source, "", 1); err != nil {
+	if err := s.Store.BytesRoom(ctx, tenantID, "", 1); err != nil {
 		return usageErr(err)
 	}
 	if s.MaxEntries <= 0 && s.MaxBytes <= 0 {
@@ -108,22 +108,13 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 	}
 	res := authz.Resource{Tenant: tenant}
 	verb := authz.VerbAdmin
-	dist := "" // spec 0033 phase B: a distributor's publisher's, which publishes without grants
 	if o.Publish != nil {
 		o.Unchecked = false
 		verb = authz.VerbPublish
 		res = authz.Resource{Tenant: tenant, Package: o.Name, PackageType: typ}
-		var err error
-		if dist, err = s.distributorOf(ctx, a); err != nil {
-			return store.Build{}, false, err
-		}
 	}
-	// a distributor's publisher needs no grant, for any name: what it publishes reaches no channel by
-	// itself (spec 0033 phase B, spec 0052)
-	if dist == "" {
-		if err := s.Authz.Allow(ctx, a, verb, res); err != nil {
-			return store.Build{}, false, err
-		}
+	if err := s.Authz.Allow(ctx, a, verb, res); err != nil {
+		return store.Build{}, false, err
 	}
 	if typ != pkgtype.DuckDBExtension { // the intake reads DuckDB extensions (spec 0008); another type's is its spec's
 		return store.Build{}, false, fmt.Errorf("%w: this server takes DuckDB extensions only, not %s", ErrPackageType, typ)
@@ -156,11 +147,7 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 		}
 		it.origin, it.provenance = store.OriginPublication, p.Provenance
 		it.b.Origin, it.b.PublisherKeyID = store.OriginPublication, p.KeyID
-		trust := s.publisherKeys
-		if dist != "" { // a distributor's publisher marked for licence keys may publish the name without a grant
-			trust = s.distributorKeys
-		}
-		if err := trust(ctx, a, res, p.KeySources, f, &it); err != nil {
+		if err := s.publisherKeys(ctx, a, res, p.KeySources, f, &it); err != nil {
 			return store.Build{}, false, err
 		}
 	}
@@ -201,7 +188,7 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 		if err := s.room(ctx, it.b, f.BodySize, o.Publish == nil); err != nil {
 			return store.Build{}, false, err
 		}
-	} else if err := s.Store.BytesRoom(ctx, t.ID, it.source, b.BodyHash, f.BodySize); err != nil {
+	} else if err := s.Store.BytesRoom(ctx, t.ID, b.BodyHash, f.BodySize); err != nil {
 		// spec 0038: a build the source has, that the tenant no longer counts (unlanded, waiting for
 		// the collector), is new bytes again; its landing decides
 		return store.Build{}, false, err
@@ -212,15 +199,6 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 	}
 	created := false
 	if err := s.land(ctx, sp, &it, func(tx *store.Tx, bb store.Build, inserted bool) error {
-		// spec 0033 phase B: a distributor's publication checked again in the landing transaction (the
-		// tenant suspended during the upload)
-		if dist != "" {
-			if active, err := tx.TenantActive(ctx, t.ID); err != nil {
-				return err
-			} else if !active {
-				return authz.ErrDenied // nothing said, as for a missing grant
-			}
-		}
 		if created = inserted; !inserted {
 			return nil
 		}
@@ -241,19 +219,9 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 }
 
 // PurgeEntry deletes a tenant's build that no release holds (spec 0033): its slot is free again, and
-// the collector removes its body. A tenant administrator's; a distribution admin's for a
-// distributor's publisher's entry (spec 0033 phase B: removed or not). A withdrawn entry is never
-// purged.
+// the collector removes its body. A tenant administrator's. A withdrawn entry is never purged.
 func (s *Service) PurgeEntry(ctx context.Context, a authz.Actor, tenant, id string) (store.Build, error) {
-	mayIn := s.mayAdminTenant
-	if a.Kind == authz.ActorDistributionAdmin {
-		mayIn = s.mayDistribute // an active tenant only, unlike reading and withdrawing
-	}
-	t, err := mayIn(ctx, a, tenant)
-	if err != nil {
-		return store.Build{}, err
-	}
-	only, err := s.distributorSources(ctx, a, t)
+	t, err := s.mayAdminTenant(ctx, a, tenant)
 	if err != nil {
 		return store.Build{}, err
 	}
@@ -261,15 +229,6 @@ func (s *Service) PurgeEntry(ctx context.Context, a authz.Actor, tenant, id stri
 	// the tenant's upstream lock, which every release into its signed channels takes: no placement
 	// releases the entry between the check and the deletion
 	err = s.Store.InTenantTx(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
-		if only != nil {
-			cur, err := tx.GetBuild(ctx, id)
-			if err != nil {
-				return err
-			}
-			if _, ok := only[cur.Source]; !ok || cur.TenantID != t.ID {
-				return fmt.Errorf("%w: build %s", store.ErrNotFound, id) // a distribution admin's are its distributors' entries
-			}
-		}
 		var err error
 		if b, err = tx.DeleteEntry(ctx, t.ID, id); err != nil {
 			return err

@@ -367,7 +367,7 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 	if err != nil {
 		return nil, err
 	}
-	// the one resolver (spec 0049), shared by upstreams, the licence relay and usage forwarding: the
+	// the one resolver (spec 0049), shared by upstreams and the licence relay: the
 	// configured credentials and the tenants' own, whose token endpoints are untrusted and go through
 	// the tenants' egress client (eg), never the configured credentials' own
 	tc := &credential.Tenants{Store: s, Post: eg, Hosts: eg, Keys: ks, MaxSize: int(ul.TenantTokenMaxSize), MaxLife: ul.TenantTokenMaxLife,

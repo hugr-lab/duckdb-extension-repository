@@ -166,11 +166,7 @@ func TestLiveKeysPerEntry(t *testing.T) {
 		tn, prod := fixture(t, s)
 		p := store.Publisher{TenantID: tn.ID, Name: "p", CreatedBy: "os:1:t"}
 		inTx(t, s, func(tx *store.Tx) error {
-			if err := tx.InsertPublisher(ctx, &p); err != nil {
-				return err
-			}
-			_, err := tx.SetPublisherLicenseKeys(ctx, tn.ID, "p", true)
-			return err
+			return tx.InsertPublisher(ctx, &p)
 		})
 		uid := store.NewID()
 		if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, tenant_id, name, kind, channel_id, mode, visibility, state, version, "+

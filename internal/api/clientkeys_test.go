@@ -48,7 +48,7 @@ func TestClientKeyRoutes(t *testing.T) {
 
 	// registering: a server administrator's, with a body of the one member
 	for who, tok := range map[string]string{"a tenant administrator": tom, "a channel administrator": carl, "an auditor": aud,
-		"a licence manager": m.toks["server licence mgr"], "a server token without a role": m.toks["server user"]} {
+		"a server token without a role": m.toks["server user"]} {
 		if r := m.call(t, "POST", T+"/client-keys", tok, add); r.status != 404 {
 			t.Errorf("%s registers a signer: %d %s", who, r.status, r.body)
 		}
@@ -111,7 +111,7 @@ func TestClientKeyRoutes(t *testing.T) {
 		t.Errorf("a server administrator's view: %v", got)
 	}
 	for who, tok := range map[string]string{"a channel administrator": carl, "an installer": m.toks["install"], "a principal without grants": m.toks["no grants"],
-		"a licence manager": m.toks["server licence mgr"], "a server token without a role": m.toks["server user"]} {
+		"a server token without a role": m.toks["server user"]} {
 		if r := m.call(t, "GET", T+"/client-keys", tok, ""); r.status != 404 {
 			t.Errorf("%s reads the keys: %d", who, r.status)
 		}

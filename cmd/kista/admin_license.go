@@ -78,11 +78,7 @@ func (a *adminCmd) license(ctx context.Context, sub string, args []string) error
 				for _, k := range nk.Keys {
 					srcs := make([]string, 0, len(k.Sources))
 					for _, s := range k.Sources {
-						d := ""
-						if s.Distributor != "" {
-							d = ", distributor " + s.Distributor
-						}
-						srcs = append(srcs, fmt.Sprintf("%s:%s (builds %d%s)", s.Kind, s.Name, s.Builds, d))
+						srcs = append(srcs, fmt.Sprintf("%s:%s (builds %d)", s.Kind, s.Name, s.Builds))
 					}
 					fmt.Fprintf(w, "%s\t%s\t%s\n", nk.Name, k.Kid, strings.Join(srcs, ", "))
 				}

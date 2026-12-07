@@ -63,7 +63,7 @@ func (r *Result) refuse(name, id, rule, reason string) {
 
 // Sync asks for an upstream's relay run now (POST …/upstreams/{u}/licenses/sync).
 func (s *Service) Sync(ctx context.Context, a authz.Actor, tenant, name string) error {
-	t, err := s.tenant(ctx, a, authz.VerbAdmin, tenant)
+	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func (s *Service) Sync(ctx context.Context, a authz.Actor, tenant, name string) 
 
 // LastSync is an upstream's last relay run (zero when it never ran).
 func (s *Service) LastSync(ctx context.Context, a authz.Actor, tenant, name string) (time.Time, *Result, error) {
-	t, err := s.tenant(ctx, a, authz.VerbAdmin, tenant)
+	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
 		return time.Time{}, nil, err
 	}
@@ -269,7 +269,6 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 	var counts map[string]int
 	var refused []Refusal
 	err = s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseLock(t.ID)}, func(tx *store.Tx) error {
-		tx.SetWarningAct("license.sync") // spec 0035 phase 2: a licence stored into an entry served publicly
 		// removing the upstream takes the licence lock too: one removed meanwhile is gone here;
 		// one paused or pointed elsewhere meanwhile does not take this answer
 		cur, err := tx.GetUpstreamByID(ctx, u.ID)
@@ -311,15 +310,6 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 				}
 				return err
 			}
-			// spec 0028: a licence of another holder than the tenant expects is refused; one stored
-			// for the name from this upstream, of the holder expected, stays until its grace ends
-			if r, err := holderRefusal(ctx, tx, t.ID, it.tok); err != nil {
-				return err
-			} else if r != nil {
-				refused = append(refused, *r)
-				continue
-			}
-			keep[name] = true
 			l := record(it.tok, t.ID, typ, it.token, actor)
 			l.Entry, l.Source, l.UpstreamID = src, store.LicenseUpstream, u.ID
 			old, err := tx.GetLicense(ctx, t.ID, typ, name, src)
@@ -332,7 +322,7 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 				counts["unchanged"]++
 				continue
 			}
-			// spec 0037: never older than a licence the tenant holds (a remote restored from a backup,
+			// spec 0037: never older than the licence its entry holds (a remote restored from a backup,
 			// a stale token): refused, the stored licence stays
 			if err := s.older(ctx, tx, lb, l); err != nil {
 				if r := refusal(err, it.tok); r != nil {
@@ -416,7 +406,7 @@ func refusal(err error, tok *license.Token) *Refusal {
 // rules, with spec 0021's condition): once the stored one's grace has ended or its key counts
 // nowhere (dead); otherwise when l is a later licence from the same upstream or lasts longer, and,
 // over an import, is signed with the same key. The caller has refused l first when it is older than
-// a licence the tenant holds from its issuer for its holder (spec 0037: rule older), so a licence
+// the licence its entry holds from its issuer for its holder (spec 0037: rule older), so a licence
 // that lasts longer no longer replaces a later one of the same issuer and holder.
 func replaces(old, l store.License, now int64, dead bool) bool {
 	if old.GraceUntil <= now || dead {

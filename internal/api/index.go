@@ -304,7 +304,7 @@ type releaseOut struct {
 	Upstream       string      `json:"upstream,omitempty"` // an upstream release's upstream (spec 0009)
 	Blocked        bool        `json:"blocked,omitempty"`  // a yanked row whose body is blocked
 	// spec 0039: a release of a withdrawn build (spec 0033 phase B), served nowhere, with the
-	// distributor's reason; its state kept, would_serve as a yanked row has it
+	// withdrawal's reason; its state kept, would_serve as a yanked row has it
 	Withdrawn       bool   `json:"withdrawn,omitempty"`
 	WithdrawnReason string `json:"withdrawn_reason,omitempty"`
 	Provenance      any    `json:"provenance,omitempty"` // for the extension's administrators and publishers

@@ -16,7 +16,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/usage"
 )
 
 // hostsClient is an egress client narrowed by egress.hosts, as app builds the tenants' one.
@@ -192,9 +191,9 @@ func TestEgressHostsExport(t *testing.T) {
 	}
 }
 
-// Spec 0044: the licence relay and the usage forwarder check the host before a token: no token is
-// asked for, the relay's result is the refusal, the forwarder's reason egress-host.
-func TestEgressHostsRelayAndUsage(t *testing.T) {
+// Spec 0044: the licence relay checks the host before a token: no token is asked for, the relay's
+// result is the refusal.
+func TestEgressHostsRelay(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
 			en, _ := privateEnv(t, e)
@@ -221,25 +220,8 @@ func TestEgressHostsRelayAndUsage(t *testing.T) {
 			if err != nil || res.Error != hostMsg {
 				t.Fatalf("the relay: %+v %v", res, err)
 			}
-			fw := &usage.Forwarder{Store: en.st, Post: en.up.Fetch.(usage.Poster), Hosts: refusing, Credentials: credential.Configured(creds), Holder: "test",
-				Log: slog.New(slog.DiscardHandler)}
-			fr, err := fw.Forward(ctx, u.ID)
-			if err != nil || len(fr.Failed) != usage.ForwardDays || len(fr.Sent) != 0 {
-				t.Fatalf("the forwarder: %+v %v", fr, err)
-			}
-			for _, f := range fr.Failed {
-				if f.Reason != "egress-host: 127.0.0.1" {
-					t.Fatalf("a day's reason: %+v", f)
-				}
-			}
 			if idp.n != added || len(en.repo.posts) != 0 {
 				t.Fatalf("%d token requests, %d posts for a refused host", idp.n-added, len(en.repo.posts))
-			}
-			// egress refusing on its own (no pre-check): the same reason, not unreachable
-			fw.Hosts, fw.Post = nil, refusing
-			fr, err = fw.Forward(ctx, u.ID)
-			if err != nil || len(fr.Failed) != usage.ForwardDays || fr.Failed[0].Reason != "egress-host: 127.0.0.1" {
-				t.Fatalf("the forwarder through a refusing client: %+v %v", fr, err)
 			}
 		})
 	}

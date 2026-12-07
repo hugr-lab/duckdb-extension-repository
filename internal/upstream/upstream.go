@@ -96,8 +96,7 @@ type Service struct {
 	// DuckDB replaces DuckDB's repositories and keys (tests); the zero value is the real ones.
 	DuckDB DuckDB
 	// Credentials resolves the credential a private upstream names (phase 3): a configured one, or
-	// the tenant's own, tenant:<name> (spec 0049). One instance, shared with the licence relay and
-	// usage forwarding.
+	// the tenant's own, tenant:<name> (spec 0049). One instance, shared with the licence relay.
 	Credentials *credential.Resolver
 	// Licenses are the tenant's licences a bundle carries out and in (spec 0021); nil: none.
 	Licenses *licenses.Service
@@ -455,14 +454,6 @@ func (s *Service) SetCredential(ctx context.Context, a authz.Actor, tenant, name
 			}
 		}
 		return tx.SetUpstreamCredential(ctx, u, cred, expected)
-	})
-}
-
-// SetUsage sets whether the upstream gets this tenant's usage daily (spec 0012 phase 1c): forward
-// or off. A bundle-mode upstream contacts nothing, so it forwards nothing.
-func (s *Service) SetUsage(ctx context.Context, a authz.Actor, tenant, name, value string, expected int64) (store.Upstream, error) {
-	return s.change(ctx, a, tenant, name, "usage", map[string]any{"value": value}, func(tx *store.Tx, u *store.Upstream) error {
-		return tx.SetUpstreamUsage(ctx, u, value, expected)
 	})
 }
 

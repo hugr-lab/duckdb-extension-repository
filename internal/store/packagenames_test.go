@@ -191,7 +191,8 @@ UNION ALL SELECT name FROM sqlite_master WHERE name LIKE '%extension%' OR name L
 		for _, x := range us {
 			got[x.Name+"@"+x.PackageVersion+" "+x.Event] += x.Value + x.Users
 		}
-		if len(got) != 3 || got["acl@1.2.3 load"] != 5 || got["acl@1.2.3 "] != 4 || got["tresor@0.4 load"] != 6 {
+		// what was received from downstream went with usage_received (migration 0062, spec 0053)
+		if len(got) != 2 || got["acl@1.2.3 load"] != 5 || got["acl@1.2.3 "] != 4 {
 			t.Fatalf("usage: %+v", us)
 		}
 

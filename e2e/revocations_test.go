@@ -23,7 +23,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
-// Spec 0039 PR 1: kista A's distributor's publisher publishes into A's prod; kista B mirrors it with
+// Spec 0039 PR 1: kista A's publisher publishes into A's prod; kista B mirrors it with
 // an explicit entry, the switch off. A yanks it: B shows the revocation and still serves. Switched
 // on, B's next run yanks it in its home channel; lifted, it is served again. B promotes it to
 // nightly, and kista C mirrors B's prod with the switch on. A withdraws the version: B's next run
@@ -35,13 +35,13 @@ func TestUpstreamRevocations(t *testing.T) {
 	ctx := context.Background()
 	const demo = "loadable_extension_demo"
 
-	// A: a distributor's version, placed into prod, public
+	// A: a publisher's version, placed into prod, public
 	a := startKista(t, b)
 	adm := &tenants.AuthAdmin{Store: a.st, Authz: authz.ServerAdmin{}}
-	if _, err := adm.AddDistributorPublisher(ctx, serveAdmin, "acme", "enterest-ci", "enterest"); err != nil {
+	if _, err := adm.AddPublisher(ctx, serveAdmin, "acme", "enterest-ci"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adm.SetDistributorHold(ctx, serveAdmin, "acme", 0); err != nil {
+	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:enterest-ci", []string{"publish"}, tenants.GrantOn{}); err != nil {
 		t.Fatal(err)
 	}
 	key := publisherSigner(t)

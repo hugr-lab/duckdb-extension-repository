@@ -62,23 +62,22 @@ func TestMigrationTenantLimits(t *testing.T) {
 
 // Spec 0038: a tenant's own bytes are each distinct body of its kept own builds once (placed,
 // landed, withdrawn; not one waiting for the collector), and the icons of its own entries that still
-// have a kept build; a distributor's sources, live or removed, are left out, and so is another
-// tenant's. The figure against a hand count; FillBodyLen; the icons' sum past 2 GiB.
+// have a kept build, of every source (spec 0053: a removed publisher's withdrawn build too); another
+// tenant's are left out. The figure against a hand count; FillBodyLen; the icons' sum past 2 GiB.
 func TestTenantBytes(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		tn, ch := fixture(t, s)
 		own := store.Publisher{TenantID: tn.ID, Name: "ci"}
-		dist := store.Publisher{TenantID: tn.ID, Name: "enterest-ci", Distributor: "enterest"}
-		gone := store.Publisher{TenantID: tn.ID, Name: "enterest-old", Distributor: "enterest"}
+		second := store.Publisher{TenantID: tn.ID, Name: "second-ci"}
+		gone := store.Publisher{TenantID: tn.ID, Name: "old-ci"}
 		inTx(t, s, func(tx *store.Tx) error {
-			for _, p := range []*store.Publisher{&own, &dist, &gone} {
+			for _, p := range []*store.Publisher{&own, &second, &gone} {
 				if err := tx.InsertPublisher(ctx, p); err != nil {
 					return err
 				}
 			}
-			_, err := tx.SetDistributorHold(ctx, tn.ID, 0)
-			return err
+			return nil
 		})
 		add := func(tenant store.Tenant, source, name, hash string, size int64) store.Build {
 			t.Helper()
@@ -101,16 +100,16 @@ func TestTenantBytes(t *testing.T) {
 		landed(add(tn, store.SourceTenant, "lib", "b", 200))
 		add(tn, store.SourceTenant, "dead", "c", 400)                   // waiting for the collector
 		landed(add(tn, store.PublisherSource(own.ID), "geo", "a", 100)) // a body counted once
-		landed(add(tn, store.PublisherSource(dist.ID), "geo", "d", 800))
+		landed(add(tn, store.PublisherSource(second.ID), "geo", "d", 800))
 		w := add(tn, store.PublisherSource(gone.ID), "geo", "e", 1600)
 		inTx(t, s, func(tx *store.Tx) error {
 			_, _, err := tx.Withdraw(ctx, tn.ID, "duckdb_extension", store.PublisherSource(gone.ID), "geo", "1.0", "CVE", "os:1:t")
 			return err
 		})
-		inTx(t, s, func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, gone.Name, "os:1:t") })
+		inTx(t, s, func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, gone.Name) })
 		inTx(t, s, func(tx *store.Tx) error {
 			if b, err := tx.GetBuild(ctx, w.ID); err != nil || !b.Withdrawn() {
-				t.Errorf("a removed distributor's withdrawn build is kept: %+v %v", b, err)
+				t.Errorf("a removed publisher's withdrawn build is kept: %+v %v", b, err)
 			}
 			return nil
 		})
@@ -125,18 +124,19 @@ func TestTenantBytes(t *testing.T) {
 			})
 		}
 		icon(store.SourceTenant, "geo", 10)
-		icon(store.SourceTenant, "dead", 20)             // its entry has no kept build
-		icon(store.SourceTenant, "none", 40)             // no build at all
-		icon(store.PublisherSource(dist.ID), "geo", 80)  // a distributor's
-		icon(store.PublisherSource(gone.ID), "geo", 160) // a removed distributor's
-		if got, err := s.TenantBytes(ctx, tn.ID); err != nil || got != 100+200+10 {
+		icon(store.SourceTenant, "dead", 20) // its entry has no kept build
+		icon(store.SourceTenant, "none", 40) // no build at all
+		icon(store.PublisherSource(second.ID), "geo", 80)
+		icon(store.PublisherSource(gone.ID), "geo", 160) // a removed publisher's, its build withdrawn and kept
+		const want = 100 + 200 + 800 + 1600 + 10 + 80 + 160
+		if got, err := s.TenantBytes(ctx, tn.ID); err != nil || got != want {
 			t.Fatalf("the tenant's bytes: %d %v", got, err)
 		}
 		if got, err := s.TenantBytes(ctx, other.ID); err != nil || got != 200 {
 			t.Fatalf("the other tenant's: %d %v", got, err)
 		}
 		u, err := s.TenantUsage(ctx, tn.ID)
-		if err != nil || u != (store.Limits{Bytes: 310, Channels: 1, Upstreams: 0, Publishers: 1}) {
+		if err != nil || u != (store.Limits{Bytes: want, Channels: 1, Upstreams: 0, Publishers: 2}) {
 			t.Fatalf("the usage: %+v %v", u, err)
 		}
 
@@ -146,13 +146,13 @@ func TestTenantBytes(t *testing.T) {
 			t.Fatal(err)
 		}
 		landed(add(tn, store.SourceTenant, "old", "9", 0))
-		if got, _ := s.TenantBytes(ctx, tn.ID); got != 310 {
+		if got, _ := s.TenantBytes(ctx, tn.ID); got != want {
 			t.Fatalf("before the fill: %d", got)
 		}
 		if n, err := s.FillBodyLen(ctx, "default"); err != nil || n != 1 {
 			t.Fatalf("filled: %d %v", n, err)
 		}
-		if got, _ := s.TenantBytes(ctx, tn.ID); got != 310+3<<20 {
+		if got, _ := s.TenantBytes(ctx, tn.ID); got != want+3<<20 {
 			t.Fatalf("after the fill: %d", got)
 		}
 
@@ -245,20 +245,17 @@ func TestTenantLimits(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// publishers: the tenant's own, not a distributor's
+		// publishers: every one of the tenant's (spec 0053: none is counted apart)
 		set(map[string]int64{store.LimitPublishers: 1})
-		pub := func(name, dist string) error {
-			p := store.Publisher{TenantID: tn.ID, Name: name, Distributor: dist}
+		pub := func(name string) error {
+			p := store.Publisher{TenantID: tn.ID, Name: name}
 			return s.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p) })
 		}
-		if err := pub("ci", ""); err != nil {
+		if err := pub("ci"); err != nil {
 			t.Fatal(err)
 		}
-		if err := pub("ci2", ""); !errors.Is(err, store.ErrTenantLimit) {
+		if err := pub("ci2"); !errors.Is(err, store.ErrTenantLimit) {
 			t.Fatalf("a publisher past 1: %v", err)
-		}
-		if err := pub("enterest-ci", "enterest"); err != nil {
-			t.Fatalf("a distributor's publisher: %v", err)
 		}
 
 		// bytes: the room left, a body counted already, an unknown length
@@ -283,24 +280,20 @@ func TestTenantLimits(t *testing.T) {
 		if err := intake(store.SourceTenant, "lib", "b", 51); !errors.As(err, &le) || le.Limit != store.LimitBytes {
 			t.Fatalf("a body past the limit: %v", err)
 		}
-		if err := s.BytesRoom(ctx, tn.ID, store.SourceTenant, strings.Repeat("b", 64), 51); !errors.Is(err, store.ErrTenantLimit) {
+		if err := s.BytesRoom(ctx, tn.ID, strings.Repeat("b", 64), 51); !errors.Is(err, store.ErrTenantLimit) {
 			t.Fatalf("the early check: %v", err)
 		}
-		var p, d store.Publisher
+		var p store.Publisher
 		inTx(t, s, func(tx *store.Tx) error {
 			var err error
-			if p, err = tx.GetPublisher(ctx, tn.ID, "ci"); err != nil {
-				return err
-			}
-			d, err = tx.GetPublisher(ctx, tn.ID, "enterest-ci")
+			p, err = tx.GetPublisher(ctx, tn.ID, "ci")
 			return err
 		})
 		if err := intake(store.PublisherSource(p.ID), "geo", "a", 100); err != nil {
 			t.Fatalf("a body the tenant counts, in another source: %v", err)
 		}
-		inTx(t, s, func(tx *store.Tx) error { _, err := tx.SetDistributorHold(ctx, tn.ID, 0); return err })
-		if err := intake(store.PublisherSource(d.ID), "geo", "z", 1<<20); err != nil {
-			t.Fatalf("a distributor's body past the limit: %v", err)
+		if err := intake(store.PublisherSource(p.ID), "pub", "z", 1<<20); !errors.Is(err, store.ErrTenantLimit) {
+			t.Fatalf("a publisher's body past the limit: %v", err)
 		}
 		if err := intake(store.SourceTenant, "lib", "b", 50); err != nil {
 			t.Fatal(err)
@@ -308,7 +301,7 @@ func TestTenantLimits(t *testing.T) {
 		if err := intake(store.SourceTenant, "len", "c", 0); !errors.Is(err, store.ErrTenantLimit) {
 			t.Fatalf("an unknown length at a full tenant: %v", err)
 		}
-		if err := s.BytesRoom(store.WithoutLimits(ctx), tn.ID, store.SourceTenant, strings.Repeat("c", 64), 1); err != nil {
+		if err := s.BytesRoom(store.WithoutLimits(ctx), tn.ID, strings.Repeat("c", 64), 1); err != nil {
 			t.Fatalf("a bundle import: %v", err)
 		}
 		if n := store.LimitRefusals()[store.LimitBytes]; n < 3 {

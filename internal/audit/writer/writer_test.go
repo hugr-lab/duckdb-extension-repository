@@ -131,14 +131,14 @@ func TestTotalIsFair(t *testing.T) {
 	}
 }
 
-// Spec 0037: refusals of one actor for different reasons (a taken publisher name, a taken key) are
-// told apart at once; spec 0044: so are auth.failure's (an issuer host off egress.hosts is not an
-// invalid token), while one reason's repeats still share its limit.
+// Spec 0044: refusals of one actor for different reasons (a host off egress.hosts, none) are told
+// apart at once; so are auth.failure's (an issuer host off egress.hosts is not an invalid token),
+// while one reason's repeats still share its limit.
 func TestRefusalReasons(t *testing.T) {
 	st, w, a, _ := setup(t)
 	rctx := audit.WithRequest(ctx, audit.Request{Client: "203.0.113.9"})
-	for _, reason := range []string{"publisher-taken", "key-taken"} {
-		w.Refusal(rctx, a.ID, "distribution-admin:ops|x", "authz.refused", audit.Refused, "route:r", map[string]any{"route": "r", "reason": reason})
+	for _, reason := range []string{"egress-host", ""} {
+		w.Refusal(rctx, a.ID, "principal:acme/corp|x", "authz.refused", audit.Refused, "route:r", map[string]any{"route": "r", "reason": reason})
 	}
 	for _, reason := range []string{"invalid", "issuer_host_not_allowed", "invalid"} {
 		w.Refusal(rctx, a.ID, "anonymous", "auth.failure", audit.Refused, "route:r", map[string]any{"route": "r", "reason": reason})

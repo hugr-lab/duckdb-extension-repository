@@ -26,12 +26,6 @@ type CatalogueEntry struct {
 	Withdrawn    []string          // the versions with a withdrawn build (spec 0033 phase B), newest first
 	// HeldUntil is each held version's end of hold: the latest of its builds held now (spec 0041)
 	HeldUntil map[string]time.Time
-	// PublisherID is a distributor's publisher's id, for a distribution admin (spec 0033 phase B: a
-	// name two of them had is publisher-id:<id> as a source)
-	PublisherID string
-	// Distributor is a distributor's publisher's entry's distributor (spec 0036); "" for the tenant's
-	// own sources
-	Distributor string
 	// Meta is the entry's metadata (spec 0036): its summary and icon; zero for none
 	Meta store.EntryMeta
 }
@@ -48,10 +42,6 @@ type CatalogueVersion struct {
 	Builds  []CatalogueBuild
 }
 
-// serverActor reports whether an actor is a server administrator (a server token, the CLI): it names a
-// tenant's distributors' publishers as a distribution admin does (spec 0033 phase B).
-func serverActor(a authz.Actor) bool { return a.Kind == authz.ActorServer || a.Kind == authz.ActorOS }
-
 func (s *Service) mayAdminTenant(ctx context.Context, a authz.Actor, tenant string) (store.Tenant, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: tenant}); err != nil {
 		return store.Tenant{}, err
@@ -60,59 +50,23 @@ func (s *Service) mayAdminTenant(ctx context.Context, a authz.Actor, tenant stri
 }
 
 // Catalogue lists a tenant's catalogue of a package type (spec 0034): every (source, name), or those
-// of one source or name (as answers name them), by source and name. A distribution admin reads its
-// distributors' publishers' entries only (removed ones too), without rules: it reads no channel
-// (spec 0033 phase B). A distributor's publisher reads its own entries only, in the distribution
-// admin's view (spec 0037: a signed request; source, when named, is its own).
+// of one source or name (as answers name them), by source and name: its administrators'.
 func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageType, source, name string) ([]CatalogueEntry, error) {
-	var t store.Tenant
-	var only map[string]store.DistributorSource
-	if a.Kind == authz.ActorPublisher {
-		var d store.DistributorSource
-		var err error
-		if t, d, err = s.publisherSource(ctx, a, tenant); err != nil {
-			return nil, err
-		}
-		if source != "" && !ownSource(d, source) {
-			return nil, authz.ErrDenied // another source: refused (the same 404), and audited
-		}
-		source, only = "", map[string]store.DistributorSource{d.Source: d}
-	} else {
-		var err error
-		if t, err = s.mayReadCatalogue(ctx, a, tenant); err != nil {
-			return nil, err
-		}
-		if only, err = s.distributorSources(ctx, a, t); err != nil {
-			return nil, err
-		}
+	t, err := s.mayAdminTenant(ctx, a, tenant)
+	if err != nil {
+		return nil, err
 	}
 	vers, err := s.Store.SourceVersions(ctx, t.ID, packageType)
 	if err != nil {
 		return nil, err
 	}
-	var labels map[string]string
-	var rules []store.Rule
-	ids := only // the distributors' publishers' ids an answer shows (spec 0033 phase B)
-	if only != nil {
-		labels = map[string]string{}
-		for src, d := range only {
-			labels[src] = d.Label
-		}
-	} else {
-		if labels, err = s.Store.SourceLabels(ctx, t.ID); err != nil {
-			return nil, err
-		}
-		if rules, err = s.Store.TenantRules(ctx, t.ID, packageType); err != nil {
-			return nil, err
-		}
-		if serverActor(a) { // a server administrator names the distributors' publishers as a distribution admin does
-			if ids, err = s.Store.DistributorSources(ctx, t.ID); err != nil {
-				return nil, err
-			}
-			for src, d := range ids {
-				labels[src] = d.Label
-			}
-		}
+	labels, err := s.Store.SourceLabels(ctx, t.ID)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := s.Store.TenantRules(ctx, t.ID, packageType)
+	if err != nil {
+		return nil, err
 	}
 	held, err := s.Store.HeldVersions(ctx, t.ID, packageType)
 	if err != nil {
@@ -130,19 +84,10 @@ func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageT
 	if err != nil {
 		return nil, err
 	}
-	dists := only // the sources that are a distributor's publisher's
-	if dists == nil {
-		if dists, err = s.Store.DistributorSources(ctx, t.ID); err != nil {
-			return nil, err
-		}
-	}
 	newestFirst := func(x, y string) int { return CompareVersions(y, x) }
 	byKey := map[[2]string]*CatalogueEntry{}
 	var out []*CatalogueEntry
 	for k, vs := range vers {
-		if _, ok := only[k[0]]; only != nil && !ok {
-			continue // a distribution admin's are the distributors' publishers
-		}
 		label := store.Label(labels, k[0])
 		if source != "" && label != source || name != "" && k[1] != name {
 			continue
@@ -152,7 +97,7 @@ func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageT
 			slices.SortFunc(l, newestFirst)
 		}
 		e := &CatalogueEntry{Source: label, Name: k[1], Versions: vs, Rules: map[string]string{}, Held: hv, HeldUntil: held[k], Revoked: rv, Withdrawn: wv,
-			PublisherID: ids[k[0]].PublisherID, Distributor: dists[k[0]].Distributor, Meta: metas[k]}
+			Meta: metas[k]}
 		byKey[k] = e
 		out = append(out, e)
 	}
@@ -175,39 +120,13 @@ func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageT
 }
 
 // CatalogueVersions are an entry's versions (newest first) with their builds and where each is
-// released; an entry the tenant has no build of (of the type) is not found. A distribution admin
-// reads its distributors' publishers' entries only (removed ones too), without where they are
-// released (spec 0033 phase B: it reads no channel); a distributor's publisher its own entries only,
-// so too (spec 0037: a signed request; source is its own).
+// released; an entry the tenant has no build of (of the type) is not found. Its administrators'.
 func (s *Service) CatalogueVersions(ctx context.Context, a authz.Actor, tenant, packageType, source, name string) ([]CatalogueVersion, error) {
-	var t store.Tenant
-	var err error
-	resolve := s.Store.ResolveSource
-	if a.Kind == authz.ActorPublisher {
-		var d store.DistributorSource
-		if t, d, err = s.publisherSource(ctx, a, tenant); err != nil {
-			return nil, err
-		}
-		if !ownSource(d, source) {
-			return nil, authz.ErrDenied // another source: refused (the same 404), and audited
-		}
-		resolve = func(context.Context, string, string) (string, error) { return d.Source, nil }
-	} else if t, err = s.mayReadCatalogue(ctx, a, tenant); err != nil {
+	t, err := s.mayAdminTenant(ctx, a, tenant)
+	if err != nil {
 		return nil, err
 	}
-	switch {
-	case a.Kind == authz.ActorDistributionAdmin:
-		resolve = s.Store.ResolveDistributorSource
-	case serverActor(a): // a distributor's publisher (removed or not) as a distribution admin names it, else any source
-		resolve = func(ctx context.Context, tenantID, label string) (string, error) {
-			src, err := s.Store.ResolveDistributorSource(ctx, tenantID, label)
-			if errors.Is(err, store.ErrNoSource) {
-				return s.Store.ResolveSource(ctx, tenantID, label)
-			}
-			return src, err
-		}
-	}
-	src, err := resolve(ctx, t.ID, source)
+	src, err := s.Store.ResolveSource(ctx, t.ID, source)
 	if errors.Is(err, store.ErrNoSource) {
 		// a removed source's entries are not reached by name
 		return nil, fmt.Errorf("%w: no source %q in the tenant", store.ErrNotFound, source)
@@ -222,11 +141,9 @@ func (s *Service) CatalogueVersions(ctx context.Context, a authz.Actor, tenant, 
 	if len(builds) == 0 {
 		return nil, fmt.Errorf("%w: no build of %s from %s", store.ErrNotFound, name, source)
 	}
-	var placed map[string][]store.Placed
-	if a.Kind != authz.ActorDistributionAdmin && a.Kind != authz.ActorPublisher {
-		if placed, err = s.Store.BuildPlacements(ctx, t.ID, packageType, src, name); err != nil {
-			return nil, err
-		}
+	placed, err := s.Store.BuildPlacements(ctx, t.ID, packageType, src, name)
+	if err != nil {
+		return nil, err
 	}
 	byVer := map[string]*CatalogueVersion{}
 	var out []*CatalogueVersion

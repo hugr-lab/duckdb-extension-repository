@@ -799,7 +799,7 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 	}
 	if p.action("tenant", tb.Name) == Create {
 		// spec 0038: with its limits, in the creating transaction
-		if _, err := d.Tenants.CreateTenantWithLimits(ctx, a, tb.Name, tb.DisplayName, tb.Domain, "", limits); err != nil {
+		if _, err := d.Tenants.CreateTenantWithLimits(ctx, a, tb.Name, tb.DisplayName, tb.Domain, limits); err != nil {
 			return res, err
 		}
 		made("tenant", tb.Name)

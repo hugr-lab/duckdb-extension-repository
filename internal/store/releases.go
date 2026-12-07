@@ -105,7 +105,7 @@ type Build struct {
 	// the purge kept it, and it is never placed automatically nor promoted again, only placed early by
 	// a channel administrator. Zero: not revoked.
 	RevokedAt time.Time
-	// WithdrawnAt is when a distribution admin or a server administrator withdrew it, with the reason
+	// WithdrawnAt is when a server administrator withdrew it, with the reason
 	// (spec 0033 phase B): served nowhere, never placed again, its body never arriving again in its
 	// source. Zero: not withdrawn.
 	WithdrawnAt     time.Time
@@ -312,7 +312,7 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
 		}
 	}
 	// spec 0038: a new body of the tenant's own source within its bytes limit
-	if err := t.BytesRoom(ctx, b.TenantID, b.Source, b.BodyHash, max(b.BodyLen, 1)); err != nil {
+	if err := t.BytesRoom(ctx, b.TenantID, b.BodyHash, max(b.BodyLen, 1)); err != nil {
 		return err
 	}
 	b.Landed = false
@@ -525,9 +525,6 @@ publisher_statement, publisher_signature, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?
 	if err != nil {
 		return t.s.mapErr(err, "release")
 	}
-	if r.Visibility == Public { // spec 0035 phase 2: a public release of an entry holding a licence warns
-		t.warnRelease(r.ID, "release.add", actor)
-	}
 	// a landed build is the release's now (spec 0033): the release keeps it from the collector
 	_, err = t.exec(ctx, "UPDATE builds SET landed = ? WHERE id = ? AND landed = ?", false, r.BuildID, true)
 	return err
@@ -592,22 +589,17 @@ func (t *Tx) SetReleaseSeq(ctx context.Context, r *Release, seq int64, actor str
 }
 
 // SetReleaseVisibility changes a release's visibility (compare-and-set). Making it private makes its
-// build private too (spec 0033): no placement serves it publicly again. Making a private one public
-// warns when its entry holds a licence (spec 0035 phase 2).
+// build private too (spec 0033): no placement serves it publicly again.
 func (t *Tx) SetReleaseVisibility(ctx context.Context, r *Release, visibility, actor string) error {
 	if visibility == Private {
 		if err := t.NarrowBuild(ctx, r.BuildID); err != nil {
 			return err
 		}
 	}
-	now, changed := t.Now(), r.Visibility != visibility
-	err := t.cas(ctx, "UPDATE releases SET visibility = ?, state_changed_at = ?, state_changed_by = ?, version = version + 1 WHERE id = ? AND version = ?",
+	now := t.Now()
+	return t.cas(ctx, "UPDATE releases SET visibility = ?, state_changed_at = ?, state_changed_by = ?, version = version + 1 WHERE id = ? AND version = ?",
 		[]any{visibility, t.s.d.timeArg(now), actor, r.ID, r.Version},
 		func() { r.Visibility, r.StateChangedAt, r.StateChangedBy = visibility, now, actor; r.Version++ })
-	if err == nil && changed && visibility == Public {
-		t.warnRelease(r.ID, "release.public", actor)
-	}
-	return err
 }
 
 // BumpReleaseVersion increments a channel's release_version: caches of resolutions see the change.
@@ -763,7 +755,7 @@ type Candidate struct {
 	ABI, DuckDBVersion, BodyHash string
 	CAPI                         *CAPI
 	// Withdrawn says its build was withdrawn (spec 0033 phase B): the release is served nowhere, and
-	// shown as withdrawn, with the distributor's reason.
+	// shown as withdrawn, with the withdrawal's reason.
 	Withdrawn       bool
 	WithdrawnReason string
 }

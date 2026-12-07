@@ -50,7 +50,7 @@ func TestByHost(t *testing.T) {
 	capi := k.release("demo_capi", release.AddOptions{Private: true})
 	// kista_demo, the SDK's licensed test extension, from a publisher marked as a source of licence
 	// keys, and a licence for it (as TestSDKLicense)
-	if st := k.publish(t, "kista_demo", k.publisherKey(t, "ci", true)); st != 201 {
+	if st := k.publish(t, "kista_demo", k.publisherKey(t, "ci")); st != 201 {
 		t.Fatalf("publishing kista_demo: %d", st)
 	}
 	signKey, err := vectors.LoadKey("../internal/license/testdata", vectors.TrustedKey)

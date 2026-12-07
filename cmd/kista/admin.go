@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -20,6 +19,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/app"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
@@ -37,7 +38,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/usage"
 )
 
 const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
@@ -49,19 +49,14 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   -dry-run prints the plan (reading signers, issuers and upstreams);
                                                   -adopt creates in an existing tenant;
                                                   -accept takes a changed section as applied; -rearm forgets it was applied
-  tenant create <name> [-display-name …] [-domain <storage domain>] [-holder-id <id>]
-                                                  -holder-id: the holder its licences must name (spec 0028)
+  tenant create <name> [-display-name …] [-domain <storage domain>]
   tenant list [-state active,suspended,deleting,deleted]   every state but deleted by default
   tenant show <name>                              its record; a deleting one's progress and keys to retire
   tenant suspend|resume <name>
-  tenant holder <name> <id>|-clear                set or clear the holder its licences must name (the licences' sub)
   tenant limits <name> [-bytes …] [-channels …] [-upstreams …] [-publishers …]
                                                   the tenant's limits (spec 0038): what is set, in force and used;
                                                   each flag given sets one: a number (bytes: 50GiB), 0 (none),
                                                   unlimited, or default (the configuration's limits:)
-  tenant distributor-hold <name> [<duration>]     the minimum hold for distributors' publishers (spec 0037): their
-                                                  entries are held at least this long (24h, 2d; 0 for none;
-                                                  one day by default); without a duration, printed
   tenant retention <name> [-keep N|none] [-grace d|none]
                                                   the tenant's default retention (spec 0042) for its signed channels
                                                   without their own; none clears the field (no retention by default)
@@ -178,10 +173,10 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   catalogue add <tenant> <file|-> -name <name> [-private] [-type t]
                                                   put a build into the catalogue only, placed nowhere
   catalogue purge <tenant> <build-id>             delete a build no release holds; its slot is free again
-  catalogue withdraw <tenant> publisher:<name>|publisher-id:<id> <name> <version> -reason <text> [-type t]
-                                                  withdraw a version of a distributor's publisher (spec 0033):
-                                                  served nowhere in the tenant from then on, for good, and no
-                                                  build of it arrives again from that source
+  catalogue withdraw <tenant> publisher:<name> <name> <version> -reason <text> [-type t]
+                                                  withdraw a version of a publisher (spec 0033): served nowhere
+                                                  in the tenant from then on, for good, and no build of it
+                                                  arrives again from that source
   catalogue meta <tenant> <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>]
                  [-repository <url>] [-license <text>] [-clear-summary] [-clear-icon] [-clear-docs] [-clear-homepage]
                  [-clear-repository] [-clear-license] [-type t]
@@ -191,15 +186,10 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   writes the whole metadata: a text member someone
                                                   else changed between the two is overwritten (only
                                                   the icon is guarded, by its hash)
-  publisher add|remove <tenant> <name>          an identity that only publishes and promotes
-  publisher add <tenant> <name> -distributor <distributor>   a distributor's publisher (spec 0033), marked at
-                                                  its creation: it publishes into the catalogue only, without
-                                                  grants; its keys, hold, purges and withdrawals are the
-                                                  distributor's
+  publisher add|remove <tenant> <name>          an identity that only publishes and promotes; its
+                                                  publications record their builds' licence keys (spec 0021)
   publisher list <tenant>
   publisher show <tenant> <name>                a publisher, with its id (spec 0037)
-  publisher license-keys <tenant> <name> on|off  mark it a source of licence keys (spec 0021): its publications
-                   record the builds' keys; its credentials and grants are then a server administrator's
   publisher key add <tenant> <name> <file.pub|-> [-expires <365d|RFC 3339>]
                    register a public SSH key (ssh-ed25519 or ecdsa-sha2-nistp256): the publisher signs its
                    requests with it (spec 0023)
@@ -208,11 +198,7 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   -purge-held: purge the entries it published that are
                                                   still held (a revoked key; spec 0033)
   publisher hold <tenant> <name> <duration>       the publisher's hold (spec 0033): its entries are held this
-                                                  long and it publishes into the catalogue only (24h, 2d; 0 for none);
-                                                  a distributor's publisher's is the distributor's, and holds
-                                                  only above the tenant's distributor-hold
-  publisher distributor <tenant> <name> <distributor>   rename a distributor's publisher's distributor (an
-                                                  unused one's; an existing publisher is never marked one)
+                                                  long and it publishes into the catalogue only (24h, 2d; 0 for none)
   upstream add <tenant> <name> -kind duckdb-core|duckdb-community|repository -channel <channel>
                -platforms <p,...> [-extensions <name,...|*>] [-prefix <https://...> -keys <sha256:...,...>] [-public]
                [-mode mirror|pull-through|bundle] [-fetch eager|lazy] [-credential <name>] [-revocations]
@@ -227,14 +213,13 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   before a channel takes them (24h, 2d; 0 for none)
   upstream credential <tenant> <name> <credential|->   a private upstream's credential: a configured name, or
                                                   tenant:<name> for one of the tenant's own (- clears it)
-  upstream credentials                            the configured credentials (names, tenants, prefixes, who forwards
-                                                  usage), then the tenants' own with the upstreams that name each
+  upstream credentials                            the configured credentials (names, tenants, prefixes), then the
+                                                  tenants' own with the upstreams that name each
   upstream list <tenant>
   upstream show|remove|pause|resume|public|private <tenant> <name>
   upstream sync <tenant> <name> [-dry-run]        a running kista serve takes the run
   upstream cells <tenant> <name> [-outcome <outcome>]   a lazy upstream's -outcome not_asked: offered, not fetched
   upstream licenses <tenant> <name> [-sync]        the upstream's last licence relay (spec 0012); -sync asks for one now
-  upstream usage <tenant> <name> [forward|off]     the upstream's last usage forwarding (spec 0012); forward or off sets it
   upstream extension add <tenant> <name> <extension> [-versions <v,...>] [-eager]
   upstream extension remove <tenant> <name> <extension>
   upstream platform|key add|remove <tenant> <name> <platform|fingerprint>
@@ -341,13 +326,7 @@ func admin(args, env []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	a := &adminCmd{in: stdin, cfg: cfg, svc: svc, actor: authz.OSActor(), out: stdout, errw: stderr}
-	// spec 0035 phase 2: the command is one act; its licence warnings go to stderr, and change no exit code
-	ctx = store.WithLicenseWarnings(ctx)
-	err = a.dispatch(ctx, rest)
-	for _, w := range store.LicenseWarnings(ctx) {
-		fmt.Fprintf(stderr, "kista admin: warning: %s: %s\n", w.TenantName, w.Message)
-	}
-	if err != nil {
+	if err := a.dispatch(ctx, rest); err != nil {
 		if errors.Is(err, errUsage) {
 			if err != errUsage { // a usage error with its words: they first
 				fmt.Fprintln(stderr, "kista admin:", err)
@@ -540,8 +519,6 @@ func (a *adminCmd) tenant(ctx context.Context, sub string, args []string) error 
 	confirm := fs.String("confirm", "", "")
 	force := fs.Bool("force", false, "")
 	states := fs.String("state", "", "")
-	holder := fs.String("holder-id", "", "")
-	clearHolder := fs.Bool("clear", false, "")
 	limits := map[string]*string{} // spec 0038
 	for _, n := range store.LimitNames {
 		limits[n] = fs.String(n, "", "")
@@ -552,48 +529,14 @@ func (a *adminCmd) tenant(ctx context.Context, sub string, args []string) error 
 	}
 	switch {
 	case sub == "create" && len(pos) == 1:
-		t, err := a.svc.Tenants.CreateTenant(ctx, a.actor, pos[0], *display, *domain, *holder)
+		t, err := a.svc.Tenants.CreateTenant(ctx, a.actor, pos[0], *display, *domain)
 		if err != nil {
 			return err
 		}
 		a.logf("tenant create %s", t.Name)
 		fmt.Fprintln(a.out, t.ID)
-	case sub == "holder" && (len(pos) == 2 && !*clearHolder || len(pos) == 1 && *clearHolder):
-		id := ""
-		if !*clearHolder {
-			// an empty id (an unset variable) never clears it: -clear does
-			if id = pos[1]; id == "" {
-				return errors.New("tenant holder: the holder id is empty; -clear clears it")
-			}
-		}
-		t, err := a.svc.Tenants.SetTenantHolder(ctx, a.actor, pos[0], id, 0)
-		if err != nil {
-			return err
-		}
-		if id == "" {
-			a.logf("tenant holder %s cleared", t.Name)
-		} else {
-			a.logf("tenant holder %s %q", t.Name, id)
-		}
 	case sub == "limits" && len(pos) == 1:
 		return a.tenantLimits(ctx, fs, pos[0], limits)
-	case sub == "distributor-hold" && (len(pos) == 1 || len(pos) == 2):
-		if len(pos) == 1 {
-			d, err := a.svc.Auth.DistributorHold(ctx, a.actor, pos[0])
-			if err != nil {
-				return err
-			}
-			fmt.Fprintln(a.out, d)
-			return nil
-		}
-		d, err := parseHold(pos[1])
-		if err != nil {
-			return err
-		}
-		if _, err := a.svc.Auth.SetDistributorHold(ctx, a.actor, pos[0], d); err != nil {
-			return err
-		}
-		a.logf("tenant distributor-hold %s %s", pos[0], d)
 	case sub == "list" && len(pos) == 0:
 		var phases []string
 		if *states != "" {
@@ -651,8 +594,6 @@ func (a *adminCmd) tenant(ctx context.Context, sub string, args []string) error 
 		line("state", t.Phase())
 		line("display name", t.DisplayName)
 		line("storage domain", t.StorageDomain)
-		line("holder id", t.HolderID)
-		line("distributor hold", holdText(t.DistributorHold)) // spec 0037: the minimum for distributors' publishers
 		line("created", ts(t.CreatedAt))
 		line("suspended", tsOpt(t.SuspendedAt))
 		line("deletable from", tsOpt(tenants.DeletableAt(t, a.cfg.Tenants.MinSuspended)))
@@ -845,15 +786,6 @@ func parseHold(s string) (time.Duration, error) {
 		return 0, fmt.Errorf("%w: a hold is a duration such as 24h or 2d, 0 for none", errUsage)
 	}
 	return d, nil
-}
-
-// effectiveHold is how long a publisher's entries are held: a distributor's publisher's, the larger
-// of its hold and the tenant's minimum for distributors' publishers (spec 0037).
-func effectiveHold(p store.Publisher, t store.Tenant) time.Duration {
-	if p.Distributor == "" {
-		return p.Hold
-	}
-	return max(p.Hold, t.DistributorHold)
 }
 
 // holdText shows a hold in a table or a show: "-" for none.
@@ -1637,17 +1569,11 @@ func (a *adminCmd) publisher(ctx context.Context, sub string, args []string) err
 		return a.publisherKey(ctx, args[0], args[1:])
 	}
 	fs := flag.NewFlagSet("publisher", flag.ContinueOnError)
-	dist := fs.String("distributor", "", "") // spec 0033 phase B: a distributor's publisher, marked at its creation
 	pos, err := flags(fs, args)
-	if err != nil || *dist != "" && sub != "add" {
+	if err != nil {
 		return errUsage
 	}
 	switch {
-	case sub == "add" && len(pos) == 2 && *dist != "":
-		if _, err := a.svc.Auth.AddDistributorPublisher(ctx, a.actor, pos[0], pos[1], *dist); err != nil {
-			return err
-		}
-		a.logf("publisher add %s %s -distributor %s", pos[0], pos[1], *dist)
 	case sub == "add" && len(pos) == 2:
 		if _, err := a.svc.Auth.AddPublisher(ctx, a.actor, pos[0], pos[1]); err != nil {
 			return err
@@ -1667,16 +1593,6 @@ func (a *adminCmd) publisher(ctx context.Context, sub string, args []string) err
 			return err
 		}
 		a.logf("publisher hold %s %s %s", pos[0], pos[1], d)
-	case sub == "license-keys" && len(pos) == 3 && (pos[2] == "on" || pos[2] == "off"):
-		if _, err := a.svc.Auth.SetPublisherLicenseKeys(ctx, a.actor, pos[0], pos[1], pos[2] == "on"); err != nil {
-			return err
-		}
-		a.logf("publisher license-keys %s %s %s", pos[0], pos[1], pos[2])
-	case sub == "distributor" && len(pos) == 3: // spec 0033 phase B: a distributor's publisher
-		if _, err := a.svc.Auth.SetPublisherDistributor(ctx, a.actor, pos[0], pos[1], pos[2]); err != nil {
-			return err
-		}
-		a.logf("publisher distributor %s %s %s", pos[0], pos[1], pos[2])
 	case sub == "list" && len(pos) == 1:
 		ps, err := a.svc.Auth.ListPublishers(ctx, a.actor, pos[0])
 		if err != nil {
@@ -1686,25 +1602,13 @@ func (a *adminCmd) publisher(ctx context.Context, sub string, args []string) err
 		if err != nil {
 			return err
 		}
-		t, err := a.svc.Store.GetTenant(ctx, pos[0])
-		if err != nil {
-			return err
-		}
-		// HOLD is the publisher's own; a distributor's publisher's entries are held for the larger of
-		// it and the tenant's minimum (spec 0037: HELD FOR)
-		a.table("PUBLISHER\tID\tLICENSE KEYS\tKEY\tFINGERPRINT\tTITLE\tHOLD\tHELD FOR\tDISTRIBUTOR", func(w io.Writer) {
+		a.table("PUBLISHER\tID\tKEY\tFINGERPRINT\tTITLE\tHOLD", func(w io.Writer) {
 			for _, p := range ps {
-				mark := "-"
-				if p.LicenseKeys {
-					mark = "yes"
-				}
-				held := holdText(effectiveHold(p, t))
 				if len(keys[p.ID]) == 0 {
-					fmt.Fprintf(w, "%s\t%s\t%s\t-\t\t\t%s\t%s\t%s\n", p.Name, p.ID, mark, holdText(p.Hold), held, dash(p.Distributor))
+					fmt.Fprintf(w, "%s\t%s\t-\t\t\t%s\n", p.Name, p.ID, holdText(p.Hold))
 				}
 				for _, k := range keys[p.ID] {
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.ID, mark, k.ID, k.Fingerprint, k.Title, holdText(p.Hold),
-						held, dash(p.Distributor))
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.ID, k.ID, k.Fingerprint, k.Title, holdText(p.Hold))
 				}
 			}
 		})
@@ -1727,16 +1631,7 @@ func (a *adminCmd) publisher(ctx context.Context, sub string, args []string) err
 		line("id", p.ID)
 		line("created", ts(p.CreatedAt))
 		line("created by", p.CreatedBy)
-		line("license keys", map[bool]string{true: "yes", false: "-"}[p.LicenseKeys])
 		line("hold", holdText(p.Hold))
-		if p.Distributor != "" { // spec 0037: its entries are held for the larger of its hold and the tenant's minimum
-			t, err := a.svc.Store.GetTenant(ctx, pos[0])
-			if err != nil {
-				return err
-			}
-			line("held for", holdText(effectiveHold(p, t)))
-		}
-		line("distributor", dash(p.Distributor))
 		line("keys", strconv.Itoa(len(keys)))
 	default:
 		return errUsage
@@ -2014,20 +1909,9 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		}
 		a.logf("upstream hold %s %s %s", pos[0], pos[1], d)
 	case sub == "credentials" && len(pos) == 0:
-		fws, err := a.svc.Upstreams.Store.UsageForwarders(ctx)
-		if err != nil {
-			return err
-		}
-		a.table("NAME\tKIND\tTENANTS\tPREFIXES\tPUBLIC\tFORWARDS USAGE", func(w io.Writer) {
+		a.table("NAME\tKIND\tTENANTS\tPREFIXES\tPUBLIC", func(w io.Writer) {
 			for _, i := range a.svc.Upstreams.Credentials.Infos() {
-				var by []string
-				for _, f := range fws {
-					if f.Credential == i.Name {
-						by = append(by, f.Tenant+"/"+f.Upstream)
-					}
-				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%v\t%s\n", i.Name, i.Kind, strings.Join(i.Tenants, ","), strings.Join(i.Prefixes, ","), i.AllowPublic,
-					strings.Join(by, ","))
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%v\n", i.Name, i.Kind, strings.Join(i.Tenants, ","), strings.Join(i.Prefixes, ","), i.AllowPublic)
 			}
 		})
 		// spec 0049: the tenants' own credentials: which tenant talks to which source is its
@@ -2048,7 +1932,7 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		if len(rows) > 0 {
 			relay := a.svc.Licenses != nil && a.svc.Licenses.Enabled
 			fmt.Fprintln(a.out)
-			a.table("TENANT\tCREDENTIAL\tPREFIX\tTOKEN HOST\tUPSTREAM\tFORWARDS USAGE\tRELAYS LICENCES", func(w io.Writer) {
+			a.table("TENANT\tCREDENTIAL\tPREFIX\tTOKEN HOST\tUPSTREAM\tRELAYS LICENCES", func(w io.Writer) {
 				for _, c := range rows {
 					host := ""
 					if tu, err := url.Parse(c.TokenURL); err == nil {
@@ -2059,8 +1943,8 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 						ups = []store.CredentialUpstream{{Name: "-"}}
 					}
 					for _, u := range ups {
-						fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%v\t%v\n", c.Tenant, store.TenantCredentialRef(c.Name), c.Prefix, host, u.Name,
-							u.ForwardsUsage, u.Relays && relay)
+						fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%v\n", c.Tenant, store.TenantCredentialRef(c.Name), c.Prefix, host, u.Name,
+							u.Relays && relay)
 					}
 				}
 			})
@@ -2098,34 +1982,6 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		}
 		for _, r := range res.Refused {
 			fmt.Fprintf(a.out, "refused: %s %s (%s): %s\n", r.Name, r.ID, r.Rule, r.Reason)
-		}
-	case sub == "usage" && (len(pos) == 2 || len(pos) == 3):
-		if len(pos) == 3 {
-			if _, err := a.svc.Upstreams.SetUsage(ctx, a.actor, pos[0], pos[1], pos[2], 0); err != nil {
-				return err
-			}
-		}
-		u, err := a.svc.Upstreams.Get(ctx, a.actor, pos[0], pos[1])
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(a.out, "usage: %s\n", u.Usage)
-		at, res, err := a.svc.Upstreams.Store.GetUsageForward(ctx, u.ID)
-		if err != nil {
-			return err
-		}
-		if res == "" {
-			fmt.Fprintln(a.out, "last forwarding: never")
-			return nil
-		}
-		var r usage.ForwardResult
-		if err := json.Unmarshal([]byte(res), &r); err != nil {
-			return err
-		}
-		fmt.Fprintf(a.out, "last forwarding: %s\nsent: %s\nskipped (the upstream takes no usage): %s\n", ts(at),
-			strings.Join(r.Sent, " "), strings.Join(r.Skipped, " "))
-		for _, f := range r.Failed {
-			fmt.Fprintf(a.out, "failed: %s: %s\n", f.Day, f.Reason)
 		}
 	case sub == "cells" && len(pos) == 2:
 		var after [3]string

@@ -335,15 +335,11 @@ func TestLicenseImport(t *testing.T) {
 				t.Fatalf("licensing off: %v", err)
 			}
 			// spec 0021: a name with no live build declaring a key takes no licence (spec 0035: in the
-			// entry the import names, a marked publisher's here)
+			// entry the import names, a publisher's here)
 			must(t, func() error {
 				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
 					p := store.Publisher{TenantID: en.tenantID(t), Name: "p", CreatedBy: "os:1:t"}
-					if err := tx.InsertPublisher(ctx, &p); err != nil {
-						return err
-					}
-					_, err := tx.SetPublisherLicenseKeys(ctx, p.TenantID, "p", true)
-					return err
+					return tx.InsertPublisher(ctx, &p)
 				})
 			})
 			if _, err := svc.Import(ctx, admin, "acme", "", "publisher:p", ok, licenses.Create); !errors.Is(err, license.ErrUntrustedKey) ||
