@@ -1,0 +1,138 @@
+package release_test
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+)
+
+// buildVisibility is the visibility of a source's build of a name's version in the catalogue.
+func (p placing) buildVisibility(t *testing.T, source, name, version string) string {
+	t.Helper()
+	vs, err := p.rel.CatalogueVersions(ctx, admin, "acme", pkgtype.DuckDBExtension, source, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range vs {
+		if v.Version == version && len(v.Builds) == 1 {
+			return v.Builds[0].Visibility
+		}
+	}
+	t.Fatalf("no build of %s %s from %s: %+v", name, version, source, vs)
+	return ""
+}
+
+// Spec 0053 phase 4a: a release is public only if its build is, unless the tenant is the build's
+// source (its own source, its publishers); a release made private no longer narrows its build.
+func TestPublicRule(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		p := newPlacing(t, en)
+		prod, err := en.st.GetChannel(ctx, "acme", "prod")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// an upstream's private build (a private mirror's), placed into prod: private, as its build
+		u := store.Upstream{TenantID: prod.TenantID, Name: "theirs", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/stable",
+			ChannelID: prod.ID, Mode: store.ModeMirror, FetchMode: store.FetchEager, Visibility: store.Private, State: store.UpstreamActive,
+			CreatedBy: "os:1:t"}
+		b := store.Build{TenantID: prod.TenantID, Source: store.UpstreamSource(u.ID), Name: "json", PackageVersion: "1.0", Platform: "linux_amd64",
+			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("c", 64), Origin: store.OriginUpstream, Visibility: store.Private,
+			Checked: true, CreatedBy: "system:upstream:acme/theirs"}
+		must(t, func() error {
+			return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+				if err := tx.InsertUpstream(ctx, &u); err != nil {
+					return err
+				}
+				b.Source = store.UpstreamSource(u.ID)
+				return tx.FindOrInsertBuild(ctx, &b)
+			})
+		})
+		rs, _, err := p.rel.Place(ctx, admin, "acme", "prod", "json", release.PlaceOptions{Source: "upstream:theirs", Version: "1.0"})
+		if err != nil || len(rs) != 1 || rs[0].Visibility != store.Private {
+			t.Fatalf("an upstream's private build placed: %+v %v", rs, err)
+		}
+		if _, err := p.rel.Apply(ctx, admin, "acme", "prod", "json", rs[0].ID, release.SetPublic, 0); !errors.Is(err, release.ErrState) ||
+			!strings.Contains(err.Error(), "private") {
+			t.Fatalf("an upstream's private build released public: %v", err)
+		}
+		// the tenant's own private build (its publisher's): released public all the same
+		o := publish("tresor", "1.0", "linux_amd64")
+		o.Private = true
+		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, cpp("1.0"), "tresor_duckdb_cpp_init")), o); err != nil {
+			t.Fatal(err)
+		}
+		rs, _, err = p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.0"})
+		if err != nil || len(rs) != 1 || rs[0].Visibility != store.Private {
+			t.Fatalf("the tenant's private build placed: %+v %v", rs, err)
+		}
+		if r, err := p.rel.Apply(ctx, admin, "acme", "prod", "tresor", rs[0].ID, release.SetPublic, 0); err != nil || r.Visibility != store.Public {
+			t.Fatalf("the tenant's own private build released public: %+v %v", r, err)
+		}
+		// a release made private no longer narrows its build: placed elsewhere, it is public again
+		p.land(t, "geo", "1.0")
+		rs, _, err = p.rel.Place(ctx, admin, "acme", "prod", "geo", release.PlaceOptions{Source: "publisher:ci", Version: "1.0"})
+		if err != nil || len(rs) != 1 || rs[0].Visibility != store.Public {
+			t.Fatalf("a public build placed: %+v %v", rs, err)
+		}
+		if _, err := p.rel.Apply(ctx, admin, "acme", "prod", "geo", rs[0].ID, release.SetPrivate, 0); err != nil {
+			t.Fatal(err)
+		}
+		if v := p.buildVisibility(t, "publisher:ci", "geo", "1.0"); v != store.Public {
+			t.Fatalf("a release made private narrowed its build: %s", v)
+		}
+		rs, _, err = p.rel.Place(ctx, admin, "acme", "staging", "geo", release.PlaceOptions{Source: "publisher:ci", Version: "1.0"})
+		if err != nil || len(rs) != 1 || rs[0].Visibility != store.Public {
+			t.Fatalf("placed into staging after prod's release was made private: %+v %v", rs, err)
+		}
+	})
+}
+
+// Spec 0053 phase 4a: the tenant's own source arrives in the catalogue only. An administrator's
+// upload by hand into a channel lands in the catalogue (catalogue.arrival) and its release is a
+// placement by hand: the manual rule where the name has none, never a rule without a mode; the same
+// body again is the release it has.
+func TestTenantUploadByHand(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		file := built(t, cpp("1.0"), "tresor_duckdb_cpp_init")
+		r, existed, err := en.add(t, file, release.AddOptions{Name: "tresor"})
+		if err != nil || existed || r.Source != store.SourceTenant {
+			t.Fatalf("an upload by hand: %+v %v %v", r, existed, err)
+		}
+		v, err := en.rel.Source(ctx, admin, "acme", "prod", "tresor")
+		if err != nil || v.Source != store.SourceTenant || v.Mode != store.RuleManual {
+			t.Fatalf("the rule an upload by hand wrote: %+v %v", v, err)
+		}
+		vs, err := en.rel.CatalogueVersions(ctx, admin, "acme", pkgtype.DuckDBExtension, "tenant", "tresor")
+		if err != nil || len(vs) != 1 || len(vs[0].Builds) != 1 || len(vs[0].Builds[0].Placed) != 1 {
+			t.Fatalf("the upload in the catalogue: %+v %v", vs, err)
+		}
+		tn, _ := en.st.GetTenant(ctx, "acme")
+		for kind, want := range map[string]int{"catalogue.arrival": 1, "release.add": 1} {
+			evs, err := en.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: kind})
+			if err != nil || len(evs) != want {
+				t.Fatalf("%s: %+v %v", kind, evs, err)
+			}
+		}
+		if again, existed, err := en.add(t, file, release.AddOptions{Name: "tresor"}); err != nil || !existed || again.ID != r.ID {
+			t.Fatalf("the same body again: %+v %v %v", again, existed, err)
+		}
+		if evs, err := en.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "catalogue.arrival"}); err != nil || len(evs) != 1 {
+			t.Fatalf("an arrival told again: %+v %v", evs, err)
+		}
+		// a name whose rule an administrator set keeps it
+		if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "acl", "tenant", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := en.add(t, built(t, cpp("1.0"), "acl_duckdb_cpp_init"), release.AddOptions{Name: "acl"}); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "acl"); err != nil || v.Mode != store.RuleNone {
+			t.Fatalf("a rule set before: %+v %v", v, err)
+		}
+	})
+}

@@ -321,7 +321,8 @@ func TestCatalogueHomeReads(t *testing.T) {
 	if s := call(200, "GET", T+"/channels/prod/sources/tiles", "").json(t); s["waiting"] != "1.0" || s["waits_until"] != nil {
 		t.Fatalf("a manual rule's waiting: %v", s)
 	}
-	// an auto rule whose candidate is held: waits_until, nothing waiting
+	// an auto rule whose candidate is within the channel's delay: waits_until, and it waits (spec 0053:
+	// the one delay; its source's hold delays no automatic placement)
 	call(201, "POST", T+"/publishers", `{"name":"ci"}`)
 	pid, err := m.st.ResolveSource(ctx, m.tenantID(t), "publisher:ci")
 	if err != nil {
@@ -336,11 +337,12 @@ func TestCatalogueHomeReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	call(200, "PUT", T+"/channels/prod/sources/geo", `{"source":"publisher:ci","mode":"auto"}`)
+	call(200, "PUT", T+"/channels/prod/hold", `{"hold":"3h"}`)
 	found := false
 	for _, x := range call(200, "GET", T+"/channels/prod/sources", "").json(t)["sources"].([]any) {
 		if s := x.(map[string]any); s["name"] == "geo" {
-			if found = true; s["waits_until"] != until.Format(time.RFC3339) || s["waits_for"] != "1.0" || s["waiting"] != nil {
-				t.Fatalf("an auto rule waiting for a hold: %v", s)
+			if found = true; s["waits_until"] == nil || s["waits_until"] == until.Format(time.RFC3339) || s["waits_for"] != "1.0" || s["waiting"] != "1.0" {
+				t.Fatalf("an auto rule waiting for the channel's delay: %v", s)
 			}
 		}
 	}

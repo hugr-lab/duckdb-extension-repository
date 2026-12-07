@@ -131,6 +131,12 @@ func (b Build) AvailableIn(channelHold time.Duration) time.Time {
 	return at
 }
 
+// DelayedIn is when an automatic placement into a channel may take the entry (spec 0053: the one
+// delay, the channel's): its arrival plus the channel's delay. A source's hold (AvailableIn) no
+// longer delays an automatic placement; until spec 0053 phase 4d removes it, it still holds the entry
+// from a placement by hand (early) and a promotion.
+func (b Build) DelayedIn(channelDelay time.Duration) time.Time { return b.CreatedAt.Add(channelDelay) }
+
 // Release is a Build in a channel.
 type Release struct {
 	ID, TenantID, ChannelID, BuildID     string
@@ -591,14 +597,9 @@ func (t *Tx) SetReleaseSeq(ctx context.Context, r *Release, seq int64, actor str
 		func() { r.Seq, r.StateChangedAt, r.StateChangedBy = seq, now, actor; r.Version++ })
 }
 
-// SetReleaseVisibility changes a release's visibility (compare-and-set). Making it private makes its
-// build private too (spec 0033): no placement serves it publicly again.
+// SetReleaseVisibility changes a release's visibility (compare-and-set). The build's stays as its
+// arrival made it (spec 0053: a release made private no longer narrows its build).
 func (t *Tx) SetReleaseVisibility(ctx context.Context, r *Release, visibility, actor string) error {
-	if visibility == Private {
-		if err := t.NarrowBuild(ctx, r.BuildID); err != nil {
-			return err
-		}
-	}
 	now := t.Now()
 	return t.cas(ctx, "UPDATE releases SET visibility = ?, state_changed_at = ?, state_changed_by = ?, version = version + 1 WHERE id = ? AND version = ?",
 		[]any{visibility, t.s.d.timeArg(now), actor, r.ID, r.Version},

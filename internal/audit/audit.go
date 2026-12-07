@@ -193,8 +193,12 @@ var catalogue = map[Kind][]string{
 	// and must not lose key or package_type to long text
 	"catalogue.meta": {"source", "name", "key", "package_type", "reason", "count", "icon", "icon_before", "summary", "license",
 		"docs", "homepage", "repository"},
-	"follow.set":        {"source"},
-	"follow.clear":      {"source"},
+	// spec 0053: a follow's mode (and the one it had); a follow ended, and why when its source was
+	// removed (a passthrough channel then serves nothing); a name a follow loses to another rule (the
+	// winning source), told once per new build
+	"follow.set":        {"source", "mode", "before"},
+	"follow.clear":      {"source", "reason"},
+	"follow.skip":       {"source", "name", "reason", "winner", "package_type"},
 	"release.yank":      {"release", "name", "version", "platform"},
 	"release.deprecate": {"release", "name", "version", "platform"},
 	"release.activate":  {"release", "name", "version", "platform"},
@@ -296,7 +300,7 @@ func SubjectForm(k Kind) string {
 	const release = "channel:<channel>/ext:<name>/release:<id>"
 	switch k {
 	case "release.promote", "release.place", "extension.use", "source.set", "source.clear", "source.waiting",
-		"release.retire", "retention.pin", "retention.unpin":
+		"release.retire", "retention.pin", "retention.unpin", "follow.skip":
 		return "channel:<channel>/ext:<name>"
 	case "retention.set": // spec 0042: the tenant's default, or a channel's own
 		return "tenant:<name> or channel:<channel>"

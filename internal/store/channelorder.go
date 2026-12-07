@@ -7,9 +7,10 @@ import (
 	"strings"
 )
 
-// Spec 0043: the channels' order, for display only. A signed channel may name its next channel, of
-// the same tenant and package type: a strict chain (a channel is the next of at most one channel,
-// and following next never comes back), which nothing on the server's paths reads.
+// Spec 0043: the channels' order. A signed channel may name its next channel, of the same tenant and
+// package type: a strict chain (a channel is the next of at most one channel, and following next
+// never comes back). Spec 0053: a promote holder places into a channel what its previous channel
+// serves (PreviousChannel); nothing else on the server's paths reads it.
 
 // OrderEdge is one edge of a tenant's order: a channel and its next, by name.
 type OrderEdge struct {
@@ -31,6 +32,15 @@ WHERE c.tenant_id = ? AND c.package_type = ?`, []any{tenantID, packageType}, fun
 	})
 	SortOrder(out)
 	return out, err
+}
+
+// PreviousChannel is the name of the channel whose next is a channel ("": none; spec 0053: what a
+// promote holder places from).
+func (s *Store) PreviousChannel(ctx context.Context, channelID string) (string, error) {
+	var name string
+	err := s.eachRow(ctx, "SELECT c.name FROM channel_next o JOIN channels c ON c.id = o.channel_id WHERE o.next_channel_id = ?",
+		[]any{channelID}, func(sc func(...any) error) error { return sc(&name) })
+	return name, err
 }
 
 // SetChannelOrder replaces the order of a tenant's channels of a package type with edges (none

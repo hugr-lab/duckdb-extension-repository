@@ -44,6 +44,31 @@ var ErrSchemaTooNew = errors.New("store: the database needs a newer kista binary
 // ErrSchemaBehind is returned by Check when migrations are pending.
 var ErrSchemaBehind = errors.New("store: the database has migrations to apply")
 
+// ErrNotClean is a migration that changes meaning refused on a store holding what it would have to
+// convert (spec 0053: clean stores only, no conversion). It is always wrapped, naming the migration.
+var ErrNotClean = errors.New("start from a fresh store")
+
+// prechecks are Go checks a migration makes, in its transaction, before its statements: a migration
+// that changes meaning refuses a store it cannot convert (spec 0053).
+var prechecks = map[int]func(ctx context.Context, tx *Tx) error{
+	64: cleanStore, // spec 0053 phase 4a
+}
+
+// cleanStore refuses a store that holds any upstream, publisher or build (spec 0053: a freshly
+// bootstrapped store, its tenants and channels, passes).
+func cleanStore(ctx context.Context, tx *Tx) error {
+	for _, t := range [][2]string{{"upstreams", "an upstream"}, {"publishers", "a publisher"}, {"builds", "a build"}} {
+		var n int
+		if err := tx.queryRow(ctx, "SELECT COUNT(*) FROM "+t[0]).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("the store holds %s, which this migration does not convert (spec 0053: clean stores only): %w", t[1], ErrNotClean)
+		}
+	}
+	return nil
+}
+
 func loadMigrations(dialect string) ([]migration, error) {
 	return parseMigrations(migrationFiles, path.Join("migrations", dialect))
 }
@@ -199,6 +224,11 @@ func (s *Store) applyNext(ctx context.Context, tx *Tx, ms []migration, checkKeys
 	m := ms[current]
 	if s.d.Name == "sqlite" && m.foreignKeysOff != checkKeys {
 		return false, errMigratePath
+	}
+	if check := prechecks[m.version]; check != nil {
+		if err := check(ctx, tx); err != nil {
+			return false, fmt.Errorf("store: migration %04d_%s: %w", m.version, m.name, err)
+		}
 	}
 	for i, stmt := range m.statements {
 		if _, err := tx.tx.ExecContext(ctx, stmt); err != nil {

@@ -37,6 +37,13 @@ func ValidSource(s string) bool {
 	return false
 }
 
+// TenantOwnSource reports whether a source is the tenant itself (spec 0053: a tenant publishes as
+// itself): its own source and its publishers, which become its signing keys in spec 0053 phase 5a;
+// an upstream is not.
+func TenantOwnSource(source string) bool {
+	return source == SourceTenant || strings.HasPrefix(source, SourcePublisherPrefix)
+}
+
 // UpstreamSource is an upstream's source.
 func UpstreamSource(upstreamID string) string { return SourceUpstreamPrefix + upstreamID }
 

@@ -752,17 +752,21 @@ func TestConditionalRequests(t *testing.T) {
 		if _, c := en.repo.count(fp); c != 0 {
 			t.Fatalf("a rejected cell was fetched conditionally %d times", c)
 		}
-		// administrators' choices survive a run whose ETag changed
+		// administrators' choices survive a run whose ETag changed (spec 0053: a private mirror's release
+		// stays private, as its build; deprecated, here)
 		rel := en.releases(t, "tresor")[0].Release
-		if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.SetPublic, 0); err != nil {
+		if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.SetPublic, 0); !errors.Is(err, release.ErrState) {
+			t.Fatalf("a private mirror's release made public: %v", err)
+		}
+		if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.Deprecate, 0); err != nil {
 			t.Fatal(err)
 		}
 		en.repo.touch("v2.0.0", "linux_amd64", "tresor")
 		if r := en.sync(t, false); r.Counts[store.CellUnchanged] != 2 || r.Counts[store.CellReleased] != 0 { // tresor and fixme
 			t.Fatalf("a changed ETag, the same body: %+v", r)
 		}
-		if rs := en.releases(t, "tresor"); len(rs) != 1 || rs[0].Visibility != store.Public {
-			t.Fatalf("the visibility did not survive: %+v", rs)
+		if rs := en.releases(t, "tresor"); len(rs) != 1 || rs[0].State != store.ReleaseDeprecated {
+			t.Fatalf("the state did not survive: %+v", rs)
 		}
 		// the release carries the original signature and the provenance
 		var n int

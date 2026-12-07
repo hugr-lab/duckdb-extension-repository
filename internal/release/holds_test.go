@@ -50,9 +50,11 @@ func (p placing) toCatalogue(t *testing.T, m extfile.Metadata) store.Build {
 	return b
 }
 
-// Spec 0033 phase A2: a publisher with a hold is refused on a channel's route and publishes into the
-// catalogue; an auto rule places its entry only when the hold ends (the pass wakes then), and an
-// older version whose hold ends later does not overtake a newer one; a channel's hold adds to it.
+// Spec 0033 phase A2, spec 0053 phase 4a (the one delay): a publisher with a hold is refused on a
+// channel's route and publishes into the catalogue, its entry held; an auto rule places it all the
+// same (a source's hold delays no automatic placement); the channel's delay is what automatic
+// placements wait for (the pass wakes when it ends), and an older version whose delay ends later
+// does not overtake a newer one.
 func TestPlaceHolds(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		clock := pastClock()
@@ -71,41 +73,32 @@ func TestPlaceHolds(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.pass(t, false)
-		if got := p.prod(t); got != "" {
-			t.Fatalf("placed while held: %q", got)
-		}
-		clock = clock.Add(61 * time.Minute)
-		p.pass(t, false) // due: the hold it waited for ended
 		if got := p.prod(t); got != "1.0@v2.0.0:active" {
-			t.Fatalf("after the hold: %q", got)
+			t.Fatalf("a held entry under an auto rule: %q", got)
 		}
-		// 1.1 held for an hour, then 1.2 with no hold: 1.2 is placed, and 1.1 never
-		p.toCatalogue(t, cpp("1.1"))
-		p.hold(t, 0)
-		p.toCatalogue(t, cpp("1.2"))
-		clock = clock.Add(time.Minute)
-		p.pass(t, false)
-		clock = clock.Add(2 * time.Hour)
-		p.pass(t, true)
-		if got := p.prod(t); got != "1.0@v2.0.0:active 1.2@v2.0.0:active" {
-			t.Fatalf("an older version whose hold ended later: %q", got)
-		}
-		// the channel's hold: an automatic placement waits for it
+		// the channel's delay: an automatic placement waits for it
 		if _, err := p.rel.SetChannelHold(ctx, admin, "acme", "prod", 3*time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		if d, err := p.rel.ChannelHold(ctx, admin, "acme", "prod"); err != nil || d != 3*time.Hour {
 			t.Fatalf("the channel's hold: %s %v", d, err)
 		}
-		p.toCatalogue(t, cpp("1.3"))
+		p.toCatalogue(t, cpp("1.2"))
+		clock = clock.Add(time.Hour)
+		p.toCatalogue(t, cpp("1.1")) // an older version, arrived later: its delay ends later
 		p.pass(t, false)
-		if got := p.prod(t); got != "1.0@v2.0.0:active 1.2@v2.0.0:active" {
-			t.Fatalf("placed within the channel's hold: %q", got)
+		if got := p.prod(t); got != "1.0@v2.0.0:active" {
+			t.Fatalf("placed within the channel's delay: %q", got)
 		}
-		clock = clock.Add(3*time.Hour + time.Minute)
-		p.pass(t, false)
-		if got := p.prod(t); got != "1.0@v2.0.0:active 1.2@v2.0.0:active 1.3@v2.0.0:active" {
-			t.Fatalf("after the channel's hold: %q", got)
+		clock = clock.Add(2*time.Hour + time.Minute)
+		p.pass(t, false) // due: the delay it waited for ended
+		if got := p.prod(t); got != "1.0@v2.0.0:active 1.2@v2.0.0:active" {
+			t.Fatalf("after the channel's delay: %q", got)
+		}
+		clock = clock.Add(2 * time.Hour)
+		p.pass(t, true)
+		if got := p.prod(t); got != "1.0@v2.0.0:active 1.2@v2.0.0:active" {
+			t.Fatalf("an older version whose delay ended later: %q", got)
 		}
 		if _, err := p.rel.SetChannelHold(ctx, admin, "acme", "mirror", time.Hour); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("a passthrough channel's hold: %v", err)

@@ -317,6 +317,19 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 	for n, x := range sel {
 		selected[n] = x.Source
 	}
+	if c.Kind == store.ChannelPassthrough {
+		// spec 0053: a passthrough channel is one follow of a duckdb-core upstream, and serves that
+		// upstream's names only; without its follow (the upstream removed), nothing: it fails closed
+		fs, err := s.Store.Follows(ctx, c.ID)
+		if err != nil {
+			return nil, err
+		}
+		for n, src := range selected {
+			if len(fs) != 1 || src != fs[0].Source {
+				delete(selected, n)
+			}
+		}
+	}
 	rels = SelectedOnly(rels, selected)
 	capis, err := s.Store.ChannelCAPIs(ctx, c.ID)
 	if err != nil {

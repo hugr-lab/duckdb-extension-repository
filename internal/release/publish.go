@@ -135,8 +135,12 @@ func (s *Service) promote(ctx context.Context, a authz.Actor, tenant, channel, n
 			return nil, false, fmt.Errorf("%w: %s %s %s was added unchecked; publish it to check it", ErrState, r.Name, r.PackageVersion, r.Platform)
 		}
 		vis := r.Visibility
-		if cr := CredentialOf(r.Release); o.Private || cr != "" && (s.MayPublish == nil || !s.MayPublish(tenant, cr)) {
+		cr := CredentialOf(r.Release)
+		if o.Private || cr != "" && !s.credentialAllows(tenant, cr) {
 			vis = store.Private // a private upstream's release is public only as its credential allows now
+		}
+		if cr == "" && b.Visibility != store.Public && !store.TenantOwnSource(b.Source) {
+			vis = store.Private // spec 0053: public only if its build is, unless the tenant is the build's source
 		}
 		pm := map[string]any{}
 		if o.Provenance != "" {

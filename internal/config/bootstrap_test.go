@@ -150,8 +150,11 @@ func TestBootstrapUpstreamsConfig(t *testing.T) {
 			`extension of channel prod "httpfs" is listed twice`},
 		"a passthrough repository": {sec("    - { name: r, kind: repository, prefix: 'https://repo.example/x', keys: [" + fp + "], channel: core, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "duckdb-core upstreams only"},
 		"a private passthrough":    {sec("    - { name: c, kind: duckdb-core, channel: core, visibility: private, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "releases are public"},
-		"a credential on core":     {sec("    - { name: c, kind: duckdb-core, credential: hosted, channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "only a repository upstream"},
-		"an unknown credential":    {sec(repo(", credential: nope")), "none of upstreams.credentials"},
+		// spec 0053: a passthrough channel is exactly one follow, of a duckdb-core upstream
+		"two passthrough upstreams": {sec("    - { name: c1, kind: duckdb-core, channel: core, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n" +
+			"    - { name: c2, kind: duckdb-core, channel: core, platforms: [linux_arm64], extensions: [{ name: json }] }\n"), "exactly one upstream"},
+		"a credential on core":  {sec("    - { name: c, kind: duckdb-core, credential: hosted, channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "only a repository upstream"},
+		"an unknown credential": {sec(repo(", credential: nope")), "none of upstreams.credentials"},
 		// spec 0049: a bootstrap upstream names configured credentials only
 		"a tenant's credential": {sec(repo(", credential: 'tenant:hosted'")), "none of upstreams.credentials"},
 		"another prefix":        {sec("    - { name: r, kind: repository, prefix: 'https://repo.example/other/x', keys: [" + fp + "], credential: hosted, channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "its prefixes"},

@@ -64,7 +64,8 @@ func TestMigration20KeepsUpstreamChildren(t *testing.T) {
 			t.Fatalf("seed %d: %v", i, err)
 		}
 	}
-	if err := s.Migrate(ctx); err != nil {
+	// up to the level before migration 0064, which refuses a store holding an upstream (spec 0053)
+	if err := MigrateTo(ctx, s, LastBeforeClean); err != nil {
 		t.Fatal(err)
 	}
 	for table, want := range map[string]int{"upstreams": 1, "upstream_keys": 2, "upstream_platforms": 1, "upstream_entries": 2,

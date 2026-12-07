@@ -326,13 +326,6 @@ func (t *Tx) SetLanded(ctx context.Context, buildID string) error {
 	return err
 }
 
-// NarrowBuild makes a build private (spec 0033): a release of it an administrator made private, so
-// no placement serves it publicly again.
-func (t *Tx) NarrowBuild(ctx context.Context, buildID string) error {
-	_, err := t.exec(ctx, "UPDATE builds SET visibility = ? WHERE id = ?", Private, buildID)
-	return err
-}
-
 // ValidRuleMode says whether m is a mode an administrator sets.
 func ValidRuleMode(m string) error {
 	if m != RuleAuto && m != RuleManual {

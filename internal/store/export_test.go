@@ -42,3 +42,7 @@ func SetAfterDecisionRead(f func(t *Tx, exec func(q string, args ...any) error))
 	}
 	return func() { afterDecisionRead = nil }
 }
+
+// LastBeforeClean is the last schema level a store holding upstreams, publishers or builds reaches:
+// migration 0064 refuses it (spec 0053: clean stores only); for migration tests of earlier levels.
+const LastBeforeClean = 63

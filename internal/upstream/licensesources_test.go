@@ -253,9 +253,9 @@ func TestLicenseSources(t *testing.T) {
 		t.Fatalf("after the relay: the mirror's %q, the publisher's %q, the copy's %q", served(us), served(ps), served(cs))
 	}
 
-	// a second upstream of the remote, held, mirroring into its own channel: its relay is refused
-	// (not_supplied: a held build supplies nothing, and no key of its entry is live), then stores its
-	// own copy once the hold ends
+	// a second upstream of the remote, mirroring into its own channel: its relay stores its own copy
+	// (spec 0053 phase 4a: its hold delays nothing, the one delay being the channel's, so its build is
+	// released, its key live, at its first run)
 	if err := signer.GenerateKeyFile(filepath.Join(en.dir, "nightly.pem")); err != nil {
 		t.Fatal(err)
 	}
@@ -286,13 +286,8 @@ func TestLicenseSources(t *testing.T) {
 		en.run.Once(ctx)
 	}
 	syncNightly()
-	if res, err := svc.RunUpstream(ctx, u2.ID); err != nil || res.Counts["stored"] != 0 || len(res.Refused) != 1 ||
-		res.Refused[0].Rule != "not_supplied" || served(us2) != "" {
-		t.Fatalf("the held upstream's relay: %+v %v", res, err)
-	}
-	clock = clock.Add(61 * time.Minute)
 	if res, err := svc.RunUpstream(ctx, u2.ID); err != nil || res.Counts["stored"] != 1 || served(us2) != relayed || served(us) != relayed {
-		t.Fatalf("after its hold: %+v %v", res, err)
+		t.Fatalf("the held upstream's relay: %+v %v", res, err)
 	}
 	// a renewal reaching either first: each entry takes it at its own run
 	renewed := lic.sign("tresor", "pro", now, now+60*day)

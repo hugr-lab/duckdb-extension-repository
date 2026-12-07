@@ -17,10 +17,12 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
-// Spec 0033 phase A2: a publisher with a hold is refused on a channel's route and publishes into the
-// catalogue; DuckDB at the pin installs its build from prod only once the hold has passed and the
-// placement pass, woken by the hold's end, placed it by prod's auto rule; a build held for an hour
-// is installed once a channel administrator placed it early.
+// Spec 0033 phase A2, spec 0053 phase 4a (the one delay): a publisher with a hold is refused on a
+// channel's route and publishes into the catalogue; its hold delays no automatic placement, prod's
+// delay does: DuckDB at the pin installs its build from prod only once prod's delay has passed and
+// the placement pass, woken by the delay's end, placed it by prod's auto rule, the build still held
+// by its publisher's hour; a build held for an hour is installed once a channel administrator placed
+// it early.
 func TestHeldPublisher(t *testing.T) {
 	b := needBuild(t)
 	k := startKista(t, b)
@@ -31,7 +33,10 @@ func TestHeldPublisher(t *testing.T) {
 	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:held-ci", []string{"publish"}, tenants.GrantOn{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adm.SetPublisherHold(ctx, serveAdmin, "acme", "held-ci", 5*time.Second); err != nil {
+	if _, err := adm.SetPublisherHold(ctx, serveAdmin, "acme", "held-ci", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.rel.SetChannelHold(ctx, serveAdmin, "acme", "prod", 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	const demo = "loadable_extension_demo"
@@ -56,25 +61,22 @@ func TestHeldPublisher(t *testing.T) {
 	}
 	placer.Once(ctx, false)
 	if placed(demo) {
-		t.Fatal("the pass placed a held build before its hold ended")
+		t.Fatal("the pass placed a build within prod's delay")
 	}
 	if res := newSession(t, b, nil).exec(createRepo("r", k.httpURL(), pem), "INSTALL "+demo+" FROM r"); res[1].OK {
-		t.Fatal("installed a held build")
+		t.Fatal("installed a build within prod's delay")
 	}
 	for deadline := time.Now().Add(15 * time.Second); !placed(demo); {
 		if time.Now().After(deadline) {
-			t.Fatal("the pass did not place the build when its hold ended")
+			t.Fatal("the pass did not place the build when prod's delay ended")
 		}
 		time.Sleep(250 * time.Millisecond)
-		placer.Once(ctx, false) // the due work only: the rule waits for the hold's end
+		placer.Once(ctx, false) // the due work only: the rule waits for the delay's end
 	}
 	mustOK(t, newSession(t, b, nil).exec(createRepo("r", k.httpURL(), pem),
 		"INSTALL "+demo+" FROM r", "LOAD "+demo+" FROM r", "SELECT test_alias_hello()"))
 
-	// held for an hour: placed early by a channel administrator, audited
-	if _, err := adm.SetPublisherHold(ctx, serveAdmin, "acme", "held-ci", time.Hour); err != nil {
-		t.Fatal(err)
-	}
+	// held for an hour: placed by hand early by a channel administrator, audited
 	if st := k.publishTo(t, "catalogue/extensions/kista_demo/builds", "kista_demo", key, public); st != 201 {
 		t.Fatalf("kista_demo into the catalogue: %d", st)
 	}

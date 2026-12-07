@@ -26,10 +26,12 @@ import (
 // Spec 0033 phase C: the spec's end to end with the pinned DuckDB. A tenant's repository upstream
 // (another kista) and a publisher both bring geo_tools (played by loadable_extension_demo: the pin
 // builds no geo_tools, and kista's file checks need the name's entry point), each its own body.
-// prod serves the upstream's by its home rule, nightly the publisher's by an auto rule once its hold
-// has passed; prod's follow of the publisher takes its other name (kista_demo, the grants letting
-// it publish every name) and lists geo_tools as skipped; a withdrawal (a server administrator's,
-// spec 0053) stops nightly's install at once, and a held version placed early is installed there.
+// prod serves the upstream's by its home rule, nightly the publisher's by an auto rule once nightly's
+// delay has passed (spec 0053: the one delay); prod's follow of the publisher takes its other name
+// (kista_demo, the grants letting it publish every name) and lists geo_tools as skipped, prod's rule
+// for it winning (spec 0053: a named rule wins over a follow); a withdrawal (a server
+// administrator's, spec 0053) stops nightly's install at once, and a held version placed early is
+// installed there.
 func TestCatalogueSources(t *testing.T) {
 	b := needBuild(t)
 	ctx := context.Background()
@@ -72,7 +74,7 @@ func TestCatalogueSources(t *testing.T) {
 		t.Fatalf("the mirror run: %+v %v", cells, err)
 	}
 
-	// a publisher publishing every name, with a hold of the server's smallest unit
+	// a publisher publishing every name; nightly with a delay of the server's smallest unit
 	adm := &tenants.AuthAdmin{Store: k.st, Authz: authz.ServerAdmin{}}
 	if _, err := adm.AddPublisher(ctx, serveAdmin, "acme", "enterest-ci"); err != nil {
 		t.Fatal(err)
@@ -84,14 +86,14 @@ func TestCatalogueSources(t *testing.T) {
 	if _, err := adm.AddPublisherKey(ctx, serveAdmin, "acme", "enterest-ci", authorizedKey(key), time.Now().Add(24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adm.SetPublisherHold(ctx, serveAdmin, "acme", "enterest-ci", time.Second); err != nil {
+	if _, err := k.rel.SetChannelHold(ctx, serveAdmin, "acme", "nightly", time.Second); err != nil {
 		t.Fatal(err)
 	}
 	const pubSrc = "publisher:enterest-ci"
 	if _, err := k.rel.SetSource(ctx, serveAdmin, "acme", "nightly", geo, pubSrc, store.RuleAuto); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "prod", pubSrc); err != nil {
+	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "prod", pubSrc, ""); err != nil {
 		t.Fatal(err)
 	}
 	public := url.Values{"visibility": {"public"}}
@@ -115,12 +117,12 @@ func TestCatalogueSources(t *testing.T) {
 		return len(rs) > 0
 	}
 	placer.Once(ctx, false)
-	if placed("nightly", geo) { // published last: within its hold still
-		t.Fatal("the pass placed a held build before its hold ended")
+	if placed("nightly", geo) { // published last: within nightly's delay still
+		t.Fatal("the pass placed a build within nightly's delay")
 	}
 	for deadline := time.Now().Add(15 * time.Second); !placed("nightly", geo) || !placed("prod", "kista_demo"); {
 		if time.Now().After(deadline) {
-			t.Fatal("the pass did not place the builds when their hold ended")
+			t.Fatal("the pass did not place the builds when their delay ended")
 		}
 		time.Sleep(250 * time.Millisecond)
 		placer.Once(ctx, false)
@@ -153,9 +155,9 @@ func TestCatalogueSources(t *testing.T) {
 	if got := installed("nightly"); got != "e2e-pub" {
 		t.Fatalf("nightly serves %v, not the publisher's", got)
 	}
-	// prod's follow took kista_demo, and skips the name prod serves from its upstream
+	// prod's follow took kista_demo, and skips the name prod's rule serves from its upstream
 	f, err := k.rel.Follow(ctx, serveAdmin, "acme", "prod", pubSrc)
-	if err != nil || f.Skips[geo] != "the channel serves it from another source" || len(f.Skips) != 1 {
+	if err != nil || f.Skips[geo] != "a rule of the channel names another source" || len(f.Skips) != 1 {
 		t.Fatalf("prod's follow: %+v %v", f, err)
 	}
 	mustOK(t, newSession(t, b, nil).exec(createRepo("r", k.httpURL(), k.pem(t, k.activeKey(t))), "INSTALL kista_demo FROM r"))

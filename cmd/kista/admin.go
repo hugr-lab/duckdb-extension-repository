@@ -2959,7 +2959,7 @@ func (a *adminCmd) channelFollow(ctx context.Context, sub string, pos []string) 
 		a.logf("channel unfollow %s/%s %s", t, c, pos[1])
 		return nil
 	case len(pos) == 2:
-		v, err := a.svc.Releases.SetFollow(ctx, a.actor, t, c, pos[1])
+		v, err := a.svc.Releases.SetFollow(ctx, a.actor, t, c, pos[1], "")
 		if err != nil {
 			return err
 		}

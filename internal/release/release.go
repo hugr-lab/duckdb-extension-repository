@@ -354,12 +354,35 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant, channel string
 	if it.origin == store.OriginPublication {
 		kind = "release.publish"
 	}
-	rs, existed, err := s.commitAndRelease(ctx, sp, &it, func(ctx context.Context, it item) ([]store.Release, bool, error) {
-		return s.insert(ctx, a, ch.ID, []item{it}, func(tx *store.Tx, c store.Channel, made []store.Release) error {
+	event := func(it item) eventFn {
+		return func(tx *store.Tx, c store.Channel, made []store.Release) error {
 			r := made[0]
 			f := releaseFields(r, it.b, kind == "release.publish")
 			return tx.Event(ctx, c.TenantID, a.String(), kind, releaseSubject(c, r), f)
-		})
+		}
+	}
+	if it.source == store.SourceTenant {
+		// spec 0053: the tenant's own source arrives in the catalogue only. An upload by hand lands
+		// there (and stays, should its release be refused under the channel's lock; the checks above
+		// refuse before anything is stored), and its release into the channel is a placement by hand:
+		// the manual rule, where the name has none.
+		if err := s.land(ctx, sp, &it, func(tx *store.Tx, bb store.Build, inserted bool) error {
+			if !inserted {
+				return nil
+			}
+			return arrivalEvent(ctx, tx, a, store.SourceTenant, it, bb)
+		}); err != nil {
+			return store.Release{}, false, slotErr(it.origin, err)
+		}
+		it.hand = true
+		rs, existed, err := s.insert(ctx, a, ch.ID, []item{it}, event(it))
+		if err != nil {
+			return store.Release{}, false, slotErr(it.origin, err)
+		}
+		return rs[0], existed, nil
+	}
+	rs, existed, err := s.commitAndRelease(ctx, sp, &it, func(ctx context.Context, it item) ([]store.Release, bool, error) {
+		return s.insert(ctx, a, ch.ID, []item{it}, event(it))
 	})
 	if err != nil {
 		return store.Release{}, false, err
@@ -391,9 +414,21 @@ type item struct {
 	publication bool
 	keyID       string
 	// auto is an automatic placement (spec 0033: a rule's, a follow's, a mirror's run): it waits for
-	// the channel's hold too. early places a held entry (a channel administrator's, audited); insert
-	// refuses a held entry under the channel lock otherwise.
+	// the channel's delay (spec 0053: the one delay). early places a held entry (a channel
+	// administrator's, audited); insert refuses a held entry under the channel lock otherwise.
 	auto, early bool
+	// hand is a placement by hand (spec 0053): the first arrival of its name writes the manual rule,
+	// not a rule without a mode.
+	hand bool
+}
+
+// arrivalMode is the mode of the rule an item's release writes when its name has none (spec 0053:
+// a placement by hand is the manual rule).
+func (it item) arrivalMode() string {
+	if it.hand {
+		return store.RuleManual
+	}
+	return store.RuleNone
 }
 
 // checkUpstreamSlot finds an upstream item's slot (spec 0009): the release of the same body in any
@@ -679,7 +714,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					return err
 				}
 				if succeeds != "" {
-					if err := setSource(ctx, tx, a, c, b.Name, it.source, succeeds); err != nil {
+					if err := setSource(ctx, tx, a, c, b.Name, it.source, succeeds, store.RuleNone); err != nil {
 						return err
 					}
 					// the removed upstream's releases, yanks and purges are the successor's (spec 0033)
@@ -712,7 +747,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				}
 				if ex != nil {
 					if !selected { // spec 0031: the same body arriving again sets a cleared source
-						if err := setSource(ctx, tx, a, c, b.Name, it.source, ""); err != nil {
+						if err := setSource(ctx, tx, a, c, b.Name, it.source, "", it.arrivalMode()); err != nil {
 							return err
 						}
 						bump = true
@@ -749,7 +784,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					}
 				}
 				if !selected {
-					if err := setSource(ctx, tx, a, c, b.Name, it.source, ""); err != nil {
+					if err := setSource(ctx, tx, a, c, b.Name, it.source, "", it.arrivalMode()); err != nil {
 						return err
 					}
 				}
@@ -797,8 +832,9 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 
 // heldNow refuses an item's entry when it is held now, or revoked (spec 0033 phase A2: its key was
 // revoked with purge_held, or its publisher removed, while it was placed early), read under the
-// channel lock (a hold raised meanwhile counts); an automatic placement waits for the channel's hold
-// too.
+// channel lock (a hold raised meanwhile counts). An automatic placement waits for the channel's
+// delay only (spec 0053: the one delay); anything else for the entry's source's hold, until spec
+// 0053 phase 4d removes it.
 func heldNow(ctx context.Context, tx *store.Tx, c store.Channel, it item) error {
 	created, available, revoked, err := tx.BuildAvailability(ctx, it.b.ID)
 	if err != nil {
@@ -808,22 +844,23 @@ func heldNow(ctx context.Context, tx *store.Tx, c store.Channel, it item) error 
 		return fmt.Errorf("%w: %s %s %s was revoked (its publisher key or publisher was removed while it was held); "+
 			"only a channel administrator places it (early)", ErrHeld, it.b.Name, it.b.PackageVersion, it.b.Platform)
 	}
-	var hold time.Duration
+	b := store.Build{CreatedAt: created, AvailableAt: available}
+	at := b.AvailableAt
 	if it.auto {
-		hold = c.Hold
+		at = b.DelayedIn(c.Hold)
 	}
-	if at := (store.Build{CreatedAt: created, AvailableAt: available}).AvailableIn(hold); at.After(tx.Now()) {
+	if at.After(tx.Now()) {
 		return fmt.Errorf("%w: %s %s %s is held until %s", ErrHeld, it.b.Name, it.b.PackageVersion, it.b.Platform, at.UTC().Format(time.RFC3339))
 	}
 	return nil
 }
 
 // setSource sets a name's source in a channel on an arrival (spec 0031): the first release of the
-// name (a rule without a mode, spec 0033: the channel serves what lands), or an upstream succeeding
-// a removed one (before: its source; the rule's mode kept). The event names the sources as answers
-// do.
-func setSource(ctx context.Context, tx *store.Tx, a authz.Actor, c store.Channel, name, source, before string) error {
-	if _, err := tx.SetChannelRule(ctx, c.ID, name, source, store.RuleNone, a.String()); err != nil {
+// name (a rule without a mode, spec 0033: the channel serves what lands; a placement by hand's is
+// the manual rule, spec 0053: mode), or an upstream succeeding a removed one (before: its source;
+// the rule's mode kept, mode RuleNone). The event names the sources as answers do.
+func setSource(ctx context.Context, tx *store.Tx, a authz.Actor, c store.Channel, name, source, before, mode string) error {
+	if _, err := tx.SetChannelRule(ctx, c.ID, name, source, mode, a.String()); err != nil {
 		return err
 	}
 	label, err := tx.SourceLabel(ctx, source)
@@ -835,8 +872,11 @@ func setSource(ctx context.Context, tx *store.Tx, a authz.Actor, c store.Channel
 			return err
 		}
 	}
-	return tx.Event(ctx, c.TenantID, a.String(), "source.set", "channel:"+c.Name+"/ext:"+name,
-		map[string]any{"name": name, "source": label, "before": before, "arrival": true})
+	f := map[string]any{"name": name, "source": label, "before": before, "arrival": true}
+	if mode != store.RuleNone {
+		f["mode"] = mode
+	}
+	return tx.Event(ctx, c.TenantID, a.String(), "source.set", "channel:"+c.Name+"/ext:"+name, f)
 }
 
 // servable checks that a channel serves a build: its exact DuckDB version (cpp, c_struct_unstable),
@@ -991,6 +1031,11 @@ func (s *Service) Apply(ctx context.Context, a authz.Actor, tenant, channel, nam
 			if c == SetPrivate && ch.Kind == store.ChannelPassthrough {
 				return fmt.Errorf("%w: a passthrough channel's releases are public", ErrState)
 			}
+			if c == SetPublic && r.Visibility != store.Public {
+				if err := s.publicOf(ctx, tx, tenant, r); err != nil {
+					return err
+				}
+			}
 			if c == SetPublic && r.Visibility == store.Public {
 				// public already: nothing changes, nothing is told (spec 0035 phase 2: a replay warns
 				// nothing); making a private one private again still narrows its build, told
@@ -1022,6 +1067,29 @@ func (s *Service) Apply(ctx context.Context, a authz.Actor, tenant, channel, nam
 		return tx.BumpReleaseVersion(ctx, ch.ID)
 	})
 	return out, err
+}
+
+// publicOf refuses to make a release public whose build is private, unless the build's source is
+// the tenant itself (spec 0053: a release is public only if its build is; a tenant releases its own
+// private build as public). A mirrored build's visibility is its upstream's setting: one that came
+// through a credential or a bundle that allows public releases now (MayPublish; spec 0049's
+// allow_public) counts as public.
+func (s *Service) publicOf(ctx context.Context, tx *store.Tx, tenant string, r store.Release) error {
+	b, err := tx.GetBuild(ctx, r.BuildID)
+	if err != nil {
+		return err
+	}
+	if b.Visibility == store.Public || store.TenantOwnSource(b.Source) || s.credentialAllows(tenant, CredentialOf(r)) {
+		return nil
+	}
+	return fmt.Errorf("%w: the release's build is private, as its source brought it: only the tenant's own private builds "+
+		"are released public", ErrState)
+}
+
+// credentialAllows reports whether a private upstream's credential, or a bundle import's
+// pseudo-credential, allows the releases it brought to be public now ("": none came so).
+func (s *Service) credentialAllows(tenant, credential string) bool {
+	return credential != "" && s.MayPublish != nil && s.MayPublish(tenant, credential)
 }
 
 func releaseSubject(c store.Channel, r store.Release) string {

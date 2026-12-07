@@ -46,7 +46,7 @@ func TestMigrationHolds(t *testing.T) {
 				t.Fatalf("%s: %v", q[0], err)
 			}
 		}
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
 			t.Fatal(err)
 		}
 		if ch, err := s.GetChannel(ctx, "acme", "prod"); err != nil || ch.Hold != 0 {

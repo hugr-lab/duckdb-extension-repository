@@ -106,7 +106,7 @@ func TestWithdrawNoDowngrade(t *testing.T) {
 		p, land := publisherPlacing(t, en)
 		must(t, func() error { return land("geo", "1.0", "linux_amd64") })
 		must(t, func() error { return land("geo", "2.0", "linux_amd64") })
-		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:enterest-ci"); err != nil {
+		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:enterest-ci", ""); err != nil {
 			t.Fatal(err)
 		}
 		p.pass(t, true)

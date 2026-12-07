@@ -43,7 +43,7 @@ func TestMigrationRemoveReserved(t *testing.T) {
 		if n, err := store.CountRaw(ctx, s, "reserved_names", "kind = 'core'"); err != nil || n < 2 {
 			t.Fatalf("the seed of migration 0030 and the name added: %d %v", n, err)
 		}
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
 			t.Fatal(err)
 		}
 		if n, err := store.CountRaw(ctx, s, "schema_migrations", "version = 61 AND min_reader = 61"); err != nil || n != 1 {

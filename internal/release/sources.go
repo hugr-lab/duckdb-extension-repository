@@ -163,7 +163,7 @@ type waits struct {
 	now       time.Time
 	capis     map[string][]store.CAPI
 	reads     store.RuleReads
-	following map[string]bool // a follow's rules place automatically while the channel follows the source
+	following map[string]bool // a follow's rules place automatically while the channel follows the source in auto (spec 0053)
 	blocked   map[string]bool // the tenant's blocked bodies
 	upstream  map[string]map[string]bool
 	store     *store.Store
@@ -177,7 +177,7 @@ func (s *Service) waitsOf(ctx context.Context, ch store.Channel, name string) (*
 		return nil, err
 	}
 	for _, f := range fs {
-		w.following[f.Source] = true
+		w.following[f.Source] = f.Mode == store.RuleAuto
 	}
 	if w.capis, err = s.Store.ChannelCAPIs(ctx, ch.ID); err != nil {
 		return nil, err
@@ -192,8 +192,8 @@ func (s *Service) waitsOf(ctx context.Context, ch store.Channel, name string) (*
 }
 
 // of fills a rule's Waiting and WaitsUntil: WaitsUntil only for a rule placing automatically (auto,
-// or a follow's while the channel follows its source), since a channel's hold applies to automatic
-// placements only.
+// or a follow's while the channel follows its source in auto), since a channel's hold applies to
+// automatic placements only.
 func (w *waits) of(ctx context.Context, rule store.ChannelSource, v *SourceView) error {
 	builds, rels := w.reads.Of(rule.Source, rule.Name)
 	if len(builds) == 0 {
@@ -289,6 +289,15 @@ func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel,
 			return err
 		} else if strings.HasSuffix(label, "(removed)") {
 			return fmt.Errorf("%w: %q was removed", store.ErrInvalid, label)
+		}
+		if ch.Kind == store.ChannelPassthrough { // spec 0053: it serves its one follow's source, never another
+			fs, err := tx.FollowsTx(ctx, ch.ID)
+			if err != nil {
+				return err
+			}
+			if len(fs) != 1 || fs[0].Source != src {
+				return fmt.Errorf("%w: a passthrough channel serves its duckdb-core upstream's names only", store.ErrInvalid)
+			}
 		}
 		if mode == store.RuleNone {
 			cur, _, err := tx.ChannelSourceOf(ctx, ch.ID, name)
