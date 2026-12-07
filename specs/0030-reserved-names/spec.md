@@ -209,7 +209,8 @@ suite checks the migration holds them.
   repository the server already verifies. The community sync, off by default, is the exception: it
   trusts what its URL serves (TLS, GitHub, DuckDB's review of what is merged into
   community-extensions). What it changes only narrows who may publish a name, and it leaves a name a
-  tenant has releases under, or a jump of more than 100 names, to an administrator (as built, part 3).
+  tenant has releases under to an administrator (as built, part 3). *(Amended 2026-12-07: the
+  ceiling of 100 new names a pass is removed; see below.)*
 - **Tenant isolation.** *(Superseded in part by [spec 0037](../0037-distributor-in-a-tenant/spec.md) (PR 2): no names are reserved in a tenant
   any more.)* A tenant's reserved names reach only that tenant. Only server and
   distribution admins reserve and release them: a tenant administrator cannot lift a distributor's
@@ -365,8 +366,11 @@ Three parts, each a pull request:
   `system:community-sync`) per pass that added names; the version is bumped once.
 - A name a tenant has releases under is not reserved by the sync (logged, and `skipped` in the
   event): reserving it would narrow that tenant's wide grants on a third party's say, so an
-  administrator decides (`reserved add -force`). More than 100 new names in one pass is refused as a
-  changed or tampered source. A name reserved between the read and the transaction is left without
+  administrator decides (`reserved add -force`). *(Amended 2026-12-07, the owner's decision: a pass
+  reserves every new name. It refused more than 100 as a changed or tampered source, but the seed
+  migration 0030 loads is frozen while the source grows, so a new server's first pass fell further
+  behind each week and was refused for good once the gap passed 100; an administrator removes a name
+  reserved by mistake with `kista admin reserved`.)* A name reserved between the read and the transaction is left without
   the sync's source. A failed pass is a `reserved.sync` event with outcome `failed` and an error
   class, as other background jobs record theirs.
 - After a restart, or an interval made shorter, the lease taken before runs out first. Names the
