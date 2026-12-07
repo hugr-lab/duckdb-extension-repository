@@ -165,10 +165,7 @@ func TestAdminLicense(t *testing.T) {
 	if got := stderrOf(0, "", "license", "public", "acme", "tresor", "-source", "publisher:ci"); strings.Contains(got, "warning") {
 		t.Fatalf("made public: %q", got)
 	}
-	// spec 0053 phase 2: no expected holder: the commands are gone, and another holder's licence
-	// replaces the stored one
-	run(2, "", "tenant", "holder", "acme", "org-1")
-	run(2, "", "tenant", "create", "beta", "-holder-id", "org-b")
+	// spec 0053 phase 2: no expected holder: another holder's licence replaces the stored one
 	other := vectors.Sign(k, vectors.Header(k), fmt.Sprintf(
 		`{"v":1,"iss":"https://issuer.example","jti":"lic-other","sub":"org-2","ext":"tresor","plan":"other","iat":%d,"exp":%d}`, now-60, now+86400))
 	run(0, other, "license", "import", "acme", "-", "-replace", "-source", "publisher:ci")

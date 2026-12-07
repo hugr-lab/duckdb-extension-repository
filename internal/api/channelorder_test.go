@@ -77,9 +77,9 @@ func TestIndexPurged(t *testing.T) {
 
 // Spec 0043: the channels' order. A tenant administrator sets it (If-Match optional, 412 when stale)
 // and its auditors and channels' administrators read it; a channel's administrator gets 404 on PUT;
-// install holders, extension administrators, distribution admins and other tenants' callers get 404;
-// a refused order is 400; a PUT that changes nothing writes no event; channel.order carries before and
-// after. The public index is unchanged.
+// install holders, extension administrators and other tenants' callers get 404; a refused order is
+// 400; a PUT that changes nothing writes no event; channel.order carries before and after. The public
+// index is unchanged.
 func TestChannelOrderRoutes(t *testing.T) {
 	m := newMgmt(t)
 	const T = "/api/v1/tenants/acme"

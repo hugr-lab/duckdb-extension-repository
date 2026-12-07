@@ -155,6 +155,17 @@ func (s *Store) GetTenantAny(ctx context.Context, name string) (Tenant, error) {
 	return t, notFound(err, "tenant "+name)
 }
 
+// TenantActive reports, inside a transaction, whether a tenant is active (not suspended, its deletion
+// not started), reading its row with a shared lock held until commit (as WritableTenant).
+func (t *Tx) TenantActive(ctx context.Context, id string) (bool, error) {
+	var state string
+	var at time.Time
+	if err := t.queryRow(ctx, t.lockedTenantQuery("SELECT state, deleting_at FROM tenants", "id = ?", false), id).Scan(&state, scanTime{&at}); err != nil {
+		return false, notFound(err, "tenant")
+	}
+	return state == TenantActive && at.IsZero(), nil
+}
+
 // ListTenants returns all tenants by name, in every phase: callers filter by Phase.
 func (s *Store) ListTenants(ctx context.Context) ([]Tenant, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+tenantCols+" FROM tenants ORDER BY name")

@@ -76,6 +76,14 @@ func TestLicenseKeySources(t *testing.T) {
 		!strings.Contains(string(r.body), "license_keys") {
 		t.Fatalf("a malformed block: %d %s", r.status, r.body)
 	}
+	// on the catalogue's route too
+	if r := m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:issuer-ci","verbs":["publish"],"extension":"newext"}`); r.status != 201 {
+		t.Fatalf("grant on the name: %d %s", r.status, r.body)
+	}
+	if r := m.upload(t, T+"/catalogue/extensions/newext/builds?version=1.1&platform=linux_amd64", issuer,
+		keyed(t, "1.1", twoBlocks, "newext_duckdb_cpp_init")); r.status != 400 || !strings.Contains(string(r.body), "license_keys") {
+		t.Fatalf("a malformed block into the catalogue: %d %s", r.status, r.body)
+	}
 	// a keyed body that is not the signed one records nothing, and releases nothing
 	if r := m.uploadSignedFor(t, P+"newext/releases?version=1.2&platform=linux_amd64", issuer, keyed(t, "1.2", nil, "newext_duckdb_cpp_init"),
 		keyed(t, "1.2", block, "newext_duckdb_cpp_init")); r.status != 400 || !strings.Contains(string(r.body), "not the signed one") {

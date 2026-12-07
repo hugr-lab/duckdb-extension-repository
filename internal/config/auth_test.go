@@ -64,10 +64,7 @@ auth:
 		"issuer admin":       {base + iss + "server_audiences: [a], server_admins: [ 'issuer:ops' ] }\n", nil, "issuer: is refused"},
 		"unknown issuer":     {base + iss + "server_audiences: [a], server_admins: [ 'role:corp|x' ] }\n", nil, "not a server issuer"},
 		"bad admin":          {base + iss + "server_audiences: [a], server_admins: [ 'whatever' ] }\n", nil, "kind:issuer|value"},
-		// spec 0053 phase 2: licence managers and distribution admins are no more; their keys are unknown
-		"licence managers":    {base + iss + "server_audiences: [a], server_license_admins: [ 'role:ops|x' ] }\n", nil, "server_license_admins"},
-		"distribution admins": {base + iss + "server_audiences: [a], server_distribution_admins: [ 'role:ops|x' ] }\n", nil, "server_distribution_admins"},
-		"publisher admin":     {base + iss + "server_audiences: [a], server_admins: [ 'publisher:ci' ] }\n", nil, "server_admins[0]: publisher: is refused"},
+		"publisher admin":    {base + iss + "server_audiences: [a], server_admins: [ 'publisher:ci' ] }\n", nil, "server_admins[0]: publisher: is refused"},
 		// a role, group or client principal of an issuer without the claim never matches
 		"role without roles_claim":    {base + iss + "server_audiences: [a], server_admins: [ 'role:ops|x' ] }\n", nil, "server_admins[0]: role:ops|x never matches: the server issuer ops has no roles_claim"},
 		"group without groups_claim":  {base + iss + "server_audiences: [a], server_admins: [ 'group:ops|x' ] }\n", nil, "server_admins[0]: group:ops|x never matches: the server issuer ops has no groups_claim"},

@@ -30,8 +30,8 @@ type eventJSON struct {
 	Request   string          `json:"request"`
 }
 
-// eventOf is an event for its reader: a server administrator's or the server host's own identity
-// shows as "server" to a tenant's readers, without name or address (as createdBy).
+// eventOf is an event for its reader: to a tenant's readers its actor is masked as createdBy masks
+// it, and a masked one shows without name or address.
 func eventOf(e store.Event, c caller) eventJSON {
 	data := json.RawMessage(e.Data)
 	if !json.Valid(data) {
@@ -100,7 +100,7 @@ func eventFilter(w http.ResponseWriter, r *http.Request) (store.EventFilter, boo
 }
 
 // kindList reads kind (spec 0040): comma-separated kinds of the catalogue or families of them
-// (grant.*), none twice, or each after a ! the kinds left out (!install,!usage.*). It answers the
+// (grant.*), none twice, or each after a ! the kinds left out (!install,!grant.*). It answers the
 // catalogue's kinds they name (a family's, expanded: an exact match never depends on the
 // database's collation), or why the list is refused.
 func kindList(v string) (kinds []string, not bool, msg string) {

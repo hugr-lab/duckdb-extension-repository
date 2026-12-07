@@ -175,8 +175,7 @@ func TestTenantBytes(t *testing.T) {
 
 // Spec 0038: a tenant's own values of its limits round-trip (default, unlimited, 0, a value), apply
 // over the server's defaults, and refuse growth past them with a LimitError (the limit before the
-// ceiling); a distributor's publishers and a call WithoutLimits are never refused; a body the
-// tenant counts already always passes.
+// ceiling); a call WithoutLimits is never refused; a body the tenant counts already always passes.
 func TestTenantLimits(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)

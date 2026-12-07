@@ -436,12 +436,12 @@ func (h *Handler) identifyServer(ctx context.Context, tok string) (caller, bool,
 	if tok == "" || !h.o.Server.IsServerToken(tok) {
 		return caller{}, false, nil
 	}
-	id, roles, err := h.o.Server.Verify(ctx, tok)
+	id, admin, err := h.o.Server.Verify(ctx, tok)
 	if err != nil {
 		h.failures.Record(store.Tenant{Name: "(server)"}, "api", err)
 		return caller{}, true, errToken
 	}
-	return caller{id: id, verified: true, server: true, admin: roles.Admin}, true, nil
+	return caller{id: id, verified: true, server: true, admin: admin}, true, nil
 }
 
 // identifyTenant verifies a tenant token against the tenant (spec 0006).

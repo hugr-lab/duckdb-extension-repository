@@ -229,8 +229,8 @@ sources                          the catalogue (the server's)      a tenant
     administrators.
   - Licences an upstream or a bundle brings are **server rows that every tenant serves**.
   - A tenant's licence of the same entry wins in that tenant.
-  - Every build's key block is recorded. An earlier `iat` never replaces a later one in the
-    same entry and level.
+  - Every build's key block is recorded. An earlier `iat` from the same issuer for the same
+    holder never replaces a later one in the same entry and level.
 - **Grants**: `install`, `admin`, `promote`, `audit`. `publish`, `feed`, `license`,
   `distribute` go.
 - **Limits**: `channels`.
@@ -344,7 +344,8 @@ change is tagged with its phase.
   - phase 1: the reserved-name tables, `shadows`;
   - phase 2: `removed_distributor_publishers`, `distributor_weeks`, `distributor_weeks_done`,
     `usage_received`, `usage_forwards`, `tenants.holder_id`,
-    `tenants.distributor_hold_seconds`, `publishers.distributor`, `publishers.license_keys`;
+    `tenants.distributor_hold_seconds`, `publishers.distributor`, `publishers.license_keys`,
+    `upstreams.usage`;
   - phase 3: the feed and statement tables, `attestation_keys`;
   - phase 4, last PR: `upstreams.channel_id`, `upstreams.hold_seconds`,
     `publishers.hold_seconds`, `follow_skips`;
@@ -379,8 +380,8 @@ tests (11,700 lines) are built on a tenant's upstream with a home channel.
 | 4b | Additive: upstream runs, lazy and pull-through fetches and bundle imports fill the catalogue; the matrix; the bootstrap's upstream `channel:` kept as sugar for "an upstream and a follow in that channel"; upstream tests moved onto rules | 5,000 | 4,500 |
 | 4c | Additive: API, CLI, console for the above; the developer kit's route | 2,000 | 500 |
 | 4d | The removal, last: the home channel, the rule without a mode, `Add` and `Promote` with their routes, CLI and screens, source holds, `follow_skips` | 300 | 6,500 |
-| 5a | The lift, store: `sources`, the migrations and the clean-store check, `tenant_id` dropped, one domain, the collector, the reaper, the trim's settings | 3,000 | 3,000 |
-| 5b | Services: upstreams and credentials at the server, a tenant as a source, `taken_back`, documents and visibility, server licence rows, the build's lifetime, events. The relay and the revocations read are reworked onto server rows and `taken_back` | 4,500 | 4,000 |
+| 5a | The lift, store: `sources`, the migrations and the clean-store check, `tenant_id` dropped, one domain, the collector, the reaper, the trim's settings; `followLimit`'s grants check (spec 0033's: a follow of a publisher takes only the names it holds `publish` on) | 3,000 | 3,000 |
+| 5b | Services: upstreams and credentials at the server, a tenant as a source, `taken_back`, documents and visibility, server licence rows, the build's lifetime, events; the `publishers.tenant_keys` setting. The relay and the revocations read are reworked onto server rows and `taken_back` | 4,500 | 4,000 |
 | 5c | API, CLI, console, docs; the read by source; bootstrap, Helm, Bicep, the Marketplace form, Terraform, the recipes and every deploy directory rewritten once | 3,500 | 3,500 |
 | 6a | The index per view: licences in parts, documents in infos (token views) | 1,500 | 0 |
 | 6b | The index pass in every mode: names, take-backs, metadata, icons, documents, licences. `-/names`, `-/revocations`, the licence relay and their tables go. E2E: a kista mirroring a kista | 3,500 | 3,000 |
@@ -435,6 +436,8 @@ About 31,500 written and 55,000 removed.
 - Install counts: the read by source in place of `DistributorDownloads`.
 - Deleting an organisation: its tenant's versions stay, as the owner decided.
 - The tenant watch reads issuers, audiences, grants, groups and publisher keys.
+- The event watcher drops `usage.*` and `tenant.read` from its exclusions: since phase 2 a `kind`
+  filter naming a removed kind or family is `400`.
 - Egress terms for customers' hosts are moot: a tenant adds no upstream.
 - "Connect your own kista": a server credential and one upstream.
 

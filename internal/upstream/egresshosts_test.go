@@ -220,8 +220,8 @@ func TestEgressHostsRelay(t *testing.T) {
 			if err != nil || res.Error != hostMsg {
 				t.Fatalf("the relay: %+v %v", res, err)
 			}
-			if idp.n != added || len(en.repo.posts) != 0 {
-				t.Fatalf("%d token requests, %d posts for a refused host", idp.n-added, len(en.repo.posts))
+			if idp.n != added {
+				t.Fatalf("%d token requests for a refused host", idp.n-added)
 			}
 		})
 	}

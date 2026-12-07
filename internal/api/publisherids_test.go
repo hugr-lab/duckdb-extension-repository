@@ -13,7 +13,7 @@ import (
 // a distributor.
 func TestPublisherIDs(t *testing.T) {
 	m := newMgmt(t)
-	ta, sa := m.toks["tenant admin"], m.toks["server admin"]
+	ta := m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"
 	call := func(want int, method, path, tok, body string) resp {
 		t.Helper()
@@ -44,11 +44,6 @@ func TestPublisherIDs(t *testing.T) {
 	if r := call(200, "GET", T+"/publishers", ta, ""); !strings.Contains(string(r.body), `"id":"`+own+`"`) {
 		t.Fatalf("the list: %s", r.body)
 	}
-	// a distributor's publisher is no more: the member is not read, the routes are gone
-	call(400, "POST", T+"/publishers", sa, `{"name":"enterest-ci","distributor":"enterest"}`)
-	call(404, "PUT", T+"/publishers/own-ci/distributor", sa, `{"distributor":"enterest"}`)
-	call(404, "POST", T+"/publishers/own-ci/license-keys", sa, "")
-
 	// a signed whoami: the publisher with its id
 	ownKey := m.addKey(t, ta, "acme", "own-ci")
 	ps := call(200, "GET", T+"/whoami", ownKey, "").json(t)["publishers"].([]any)

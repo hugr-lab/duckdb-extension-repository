@@ -2,8 +2,8 @@
 -- spec 0053 phase 2: the distributor layer, its statistics, the expected holder, the licence-key mark
 -- and usage forwarding are removed. A publisher is the tenant's, every publisher's publication records
 -- its build's licence keys, and no licence is refused for its holder. An older replica reads the
--- dropped columns with every tenant and publisher, and writes the dropped tables, so it no longer
--- runs here.
+-- dropped columns with every tenant, publisher and upstream, and writes the dropped tables, so it no
+-- longer runs here.
 DROP TABLE removed_distributor_publishers
 -- +statement
 DROP TABLE distributor_weeks
@@ -21,3 +21,5 @@ ALTER TABLE tenants DROP COLUMN distributor_hold_seconds
 ALTER TABLE publishers DROP COLUMN distributor
 -- +statement
 ALTER TABLE publishers DROP COLUMN license_keys
+-- +statement
+ALTER TABLE upstreams DROP COLUMN usage

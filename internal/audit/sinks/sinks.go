@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -169,9 +168,9 @@ type Record struct {
 	at         time.Time
 }
 
-// recordOf is an event as a sink sends it. A server administrator's or the CLI's identity on a
-// tenant's event shows as "server", without name or address, as to the tenant's readers (spec
-// 0010), unless the sink is unmasked.
+// recordOf is an event as a sink sends it. On a tenant's event its actor is masked as to the
+// tenant's readers (audit.MaskActor, spec 0010): a server administrator's or the CLI's identity
+// shows as "server", without name or address, unless the sink is unmasked.
 func recordOf(e store.Event, tenantName string, unmasked bool) Record {
 	data := json.RawMessage(e.Data)
 	if !json.Valid(data) {
@@ -183,8 +182,8 @@ func recordOf(e store.Event, tenantName string, unmasked bool) Record {
 	if unmasked || e.TenantID == audit.ServerTenant {
 		return r
 	}
-	if strings.HasPrefix(e.Actor, "server:") || strings.HasPrefix(e.Actor, "os:") {
-		r.Actor, r.ActorName, r.Client = "server", "", ""
+	if shown, masked := audit.MaskActor(e.Actor); masked {
+		r.Actor, r.ActorName, r.Client = shown, "", ""
 	}
 	return r
 }
@@ -199,7 +198,7 @@ type Sender interface {
 type Sink struct {
 	Name      string
 	Selection Selection
-	Unmasked  bool // server identities on tenants' events as they are
+	Unmasked  bool // actors on tenants' events as they are, not masked
 	Sender    Sender
 }
 

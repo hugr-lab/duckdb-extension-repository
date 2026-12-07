@@ -14,7 +14,7 @@ import (
 )
 
 // Spec 0040: the structure's reads take audit on the tenant (a tenant-wide admin implies it, a
-// server administrator has it), never a distribution admin's distribute; the writes keep admin.
+// server administrator has it); the writes keep admin.
 func TestStructureReaders(t *testing.T) {
 	ctx := context.Background()
 	osAdmin := authz.Actor{Kind: authz.ActorOS, ID: "1:t"}

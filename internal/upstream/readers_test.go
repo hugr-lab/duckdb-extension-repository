@@ -13,9 +13,9 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
-// Spec 0040: Read and ReadAll take audit on the tenant (a tenant-wide admin implies it), never a
-// distribution admin's distribute; Get and List, which the closed routes (an upstream's sub-routes)
-// and the writes use, and the writes keep admin.
+// Spec 0040: Read and ReadAll take audit on the tenant (a tenant-wide admin implies it); Get and
+// List, which the closed routes (an upstream's sub-routes) and the writes use, and the writes keep
+// admin.
 func TestUpstreamReaders(t *testing.T) {
 	osAdmin := authz.Actor{Kind: authz.ActorOS, ID: "1:t"}
 	for _, e := range storetest.Engines(t) {

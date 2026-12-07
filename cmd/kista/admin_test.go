@@ -157,11 +157,8 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "version", "list"); strings.Contains(got, "v2.1.0") {
 		t.Fatalf("a refused version was registered: %q", got)
 	}
-	// spec 0037: tenant reservations are gone; spec 0053: so is the tenant's minimum hold for
-	// distributors' publishers
+	// spec 0037: tenant reservations are gone
 	run(2, "tenant-reserved", "list", "acme")
-	run(2, "tenant", "distributor-hold", "acme")
-	run(2, "tenant", "distributor-hold", "acme", "2d")
 	// spec 0038: the tenant's limits, read and set; a flag left out unchanged, an empty one refused
 	if got := run(0, "tenant", "limits", "acme"); !strings.Contains(got, "bytes       default  unlimited") ||
 		!strings.Contains(got, "channels    default  1000") {
@@ -648,21 +645,10 @@ func TestAdminCLI(t *testing.T) {
 		t.Fatalf("a removed key: %q", got)
 	}
 	run(0, "publisher", "remove", "acme", "acl-ci")
-	// spec 0053: no distributor's publisher: the commands and the flag are gone; a publisher holds
-	// grants, and a server administrator withdraws a version of it
+	// spec 0033 phase B, as spec 0053 leaves it: a server administrator withdraws a version of a
+	// publisher's
 	run(0, "publisher", "add", "acme", "plain-ci")
-	run(2, "publisher", "distributor", "acme", "plain-ci", "enterest")
-	run(2, "publisher", "add", "acme", "enterest-ci", "-distributor", "enterest-eu")
 	run(0, "publisher", "add", "acme", "enterest-ci")
-	if got := run(0, "publisher", "list", "acme"); strings.Contains(got, "DISTRIBUTOR") || strings.Contains(got, "HELD FOR") {
-		t.Fatalf("publisher list: %q", got)
-	}
-	if got := run(0, "publisher", "show", "acme", "enterest-ci"); strings.Contains(got, "distributor") || strings.Contains(got, "held for") {
-		t.Fatalf("publisher show: %q", got)
-	}
-	if got := run(0, "tenant", "show", "acme"); strings.Contains(got, "distributor hold") {
-		t.Fatalf("tenant show: %q", got)
-	}
 	run(0, "grant", "add", "acme", "-principal", "publisher:enterest-ci", "-verb", "publish", "-extension", "geo")
 	withdrawable(t, filepath.Join(dir, "k.db"), "acme", "enterest-ci", "geo", "1.0")
 	run(2, "catalogue", "withdraw", "acme", "publisher:enterest-ci", "geo", "1.0")                                   // no -reason

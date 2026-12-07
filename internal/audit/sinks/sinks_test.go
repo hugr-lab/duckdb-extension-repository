@@ -428,8 +428,9 @@ func (f *fakeSender) records() []sinks.Record {
 }
 
 // A collector that refuses large batches gets smaller ones; an event it refuses alone is dropped
-// and counted, never blocking the sink. Server identities on tenants' events are masked, a licence
-// manager's too (spec 0029).
+// and counted, never blocking the sink. Actors on tenants' events are masked by default: a server
+// identity, and one of a role no longer written (a licence manager's, a distribution admin's,
+// recorded before spec 0053), show as "server"; a principal's and a publisher's as recorded.
 func TestRefusedBatchesAndMasking(t *testing.T) {
 	st := openStore(t)
 	acme := tenant(t, st, "acme")
@@ -448,21 +449,38 @@ func TestRefusedBatchesAndMasking(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	for _, e := range []struct {
+		actor   string
+		kind    audit.Kind
+		subject string
+	}{
+		{"license-manager:ops|reconciler", "license.import", "license:tresor"},
+		{"distribution-admin:ops|enterest", "publisher.key.add", "publisher:enterest-ci/key:k1"},
+		{"principal:acme/i1|ann", "grant.remove", "grant:ann"},
+		{"publisher:acme/ci", "publisher.key.remove", "publisher:ci/key:k2"},
+	} {
+		if err := st.InTx(ctx, "", func(tx *store.Tx) error {
+			return tx.Event(audit.WithRequest(ctx, audit.Request{Client: "198.51.100.8", ActorName: "Someone"}), acme.ID,
+				e.actor, e.kind, e.subject, map[string]any{})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f := &fakeSender{max: 3, refuse: ids[7]}
 	m := &sinks.Manager{Store: st, Resolver: resolver, Holder: "test", Log: slog.New(slog.DiscardHandler), Every: time.Millisecond,
 		MaxBackoff: time.Millisecond, Sinks: []sinks.Sink{{Name: "s", Selection: sinks.SelectionOf(cfg[0]), Sender: f}}}
 	c, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { m.Run(c); close(done) }()
-	// 20 events; the refused one's audit.dropped is never sent to the sink that refused it
-	waitFor(t, "delivery", func() bool { return len(f.records()) == 20 })
+	// every event but the refused one; its audit.dropped is never sent to the sink that refused it
+	waitFor(t, "delivery", func() bool { return len(f.records()) == 24 })
 	cancel()
 	<-done
 	got := map[string]sinks.Record{}
 	for _, r := range f.records() {
 		got[r.ID] = r
 	}
-	if _, ok := got[ids[7]]; ok || len(got) != 20 {
+	if _, ok := got[ids[7]]; ok || len(got) != 24 {
 		t.Fatalf("the refused event: %d records", len(got))
 	}
 	drops, _ := st.ListEvents(ctx, acme.ID, store.EventFilter{Kind: "audit.dropped"})
@@ -470,8 +488,15 @@ func TestRefusedBatchesAndMasking(t *testing.T) {
 		t.Fatalf("audit.dropped: %+v", drops)
 	}
 	for _, r := range got {
-		if r.Subject == "grant:admin" && (r.Actor != "server" || r.ActorName != "" || r.Client != "") {
-			t.Fatalf("a server identity reached a tenant's sink: %+v", r)
+		switch r.Subject {
+		case "grant:admin", "license:tresor", "publisher:enterest-ci/key:k1":
+			if r.Actor != "server" || r.ActorName != "" || r.Client != "" {
+				t.Fatalf("an identity other than a principal's or a publisher's reached a tenant's sink: %+v", r)
+			}
+		case "grant:ann", "publisher:ci/key:k2":
+			if !strings.HasPrefix(r.Actor, "principal:") && !strings.HasPrefix(r.Actor, "publisher:") || r.ActorName != "Someone" {
+				t.Fatalf("a principal's or a publisher's identity, masked: %+v", r)
+			}
 		}
 	}
 }

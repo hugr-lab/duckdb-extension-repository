@@ -131,7 +131,6 @@ export interface UsageUsers {
   day?: string
   extension?: string
   version?: string
-  status?: string
   users: number
 }
 

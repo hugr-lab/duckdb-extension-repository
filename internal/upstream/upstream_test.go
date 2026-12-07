@@ -72,9 +72,6 @@ type fakeRepo struct {
 	auths     []string          // the Authorization headers of file requests
 	wellAuth  []string          // the Authorization headers of .well-known requests
 	redirects map[string]string // path → where it redirects
-	// usage, when set, takes POST <prefix>/-/usage (spec 0012 phase 1c); posts are their bodies
-	usage bool
-	posts [][]byte
 	// busy answers a path 503 that many times first, with Retry-After retryAfter (spec 0032)
 	busy       map[string]int
 	retryAfter string
@@ -178,14 +175,8 @@ func newRepoTLS(t *testing.T, tls bool) *fakeRepo {
 				return
 			}
 		}
-		if q.Method == http.MethodPost {
-			if !r.usage || q.URL.Path != "/-/usage" {
-				http.NotFound(w, q)
-				return
-			}
-			b, _ := io.ReadAll(q.Body)
-			r.posts = append(r.posts, b)
-			w.WriteHeader(http.StatusNoContent)
+		if q.Method == http.MethodPost { // a repository takes no POST
+			http.NotFound(w, q)
 			return
 		}
 		if revocations && r.kista != nil { // spec 0039: a kista's revoked rows, a page at a time

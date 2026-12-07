@@ -20,9 +20,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
-
 	"github.com/hugr-lab/duckdb-extension-repository/internal/app"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
@@ -319,7 +318,6 @@ func admin(args, env []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer s.Close()
-	s.Log = slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	svc, err := app.NewServices(cfg, s, authz.ServerAdmin{})
 	if err != nil {
 		fmt.Fprintln(stderr, "kista admin:", err)

@@ -100,12 +100,6 @@ func TestCovers(t *testing.T) {
 	if err := gz.Allow(ctx, authz.Actor{Kind: authz.ActorSystem}, authz.VerbAdmin, tenant); !errors.Is(err, authz.ErrDenied) {
 		t.Errorf("a system actor: %v", err)
 	}
-	// spec 0053 phase 2: an actor of any other kind (a removed role's) is allowed nothing
-	for _, kind := range []authz.ActorKind{"license-manager", "distribution-admin"} {
-		if err := gz.Allow(ctx, authz.Actor{Kind: kind, ID: "ops|x"}, authz.VerbAdmin, tenant); !errors.Is(err, authz.ErrDenied) {
-			t.Errorf("a %s: %v", kind, err)
-		}
-	}
 }
 
 // A grant on an extension group (spec 0017) covers its members as grants on each would, never the

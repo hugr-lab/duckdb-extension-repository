@@ -518,11 +518,11 @@ func (t *Tx) FinishFeedRun(ctx context.Context, id, result, status, lastError st
 }
 
 // OfferedBodies lists the bodies a feed offers its source, in order. By default (spec 0045) those
-// of the tenant's catalogue builds that came from outside, of an upstream, not withdrawn, released or
-// not (a build the catalogue keeps: landed, or released); and never a body that a build of the
-// tenant's own has (the tenant's, or a publisher's, a removed one included). A revoked entry that remains is one a
-// channel still serves: it is offered. With the channels offer: the bodies released in its channels.
-// A bundle's plan takes its feeds' bodies from here too (spec 0014).
+// of the tenant's catalogue builds that came from outside, of an upstream, not withdrawn, released
+// or not (a build the catalogue keeps: landed, or released); and never a body that a build of the
+// tenant's own has (the tenant's, or a publisher's, a removed one included). A revoked entry that
+// remains is one a channel still serves: it is offered. With the channels offer: the bodies
+// released in its channels. A bundle's plan takes its feeds' bodies from here too (spec 0014).
 func (s *Store) OfferedBodies(ctx context.Context, f Feed) ([]string, error) {
 	var q string
 	args := []any{f.TenantID}

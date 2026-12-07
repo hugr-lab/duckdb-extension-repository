@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
 // Spec 0033 phase B part 1: withdrawals.
@@ -20,22 +18,6 @@ var ErrWithdrawn = errors.New("store: the entry was withdrawn")
 
 // MaxWithdrawReason bounds a withdrawal's reason.
 const MaxWithdrawReason = 400
-
-// validText says whether s is 1 to max bytes of printable text (a reason).
-func validText(s string, max int) bool {
-	return s != "" && len(s) <= max && utf8.ValidString(s) && strings.IndexFunc(s, func(c rune) bool { return !unicode.IsPrint(c) }) < 0
-}
-
-// TenantActive reports, inside a transaction, whether a tenant is active (not suspended, its deletion
-// not started), reading its row with a shared lock held until commit (as WritableTenant).
-func (t *Tx) TenantActive(ctx context.Context, id string) (bool, error) {
-	var state string
-	var at time.Time
-	if err := t.queryRow(ctx, t.lockedTenantQuery("SELECT state, deleting_at FROM tenants", "id = ?", false), id).Scan(&state, scanTime{&at}); err != nil {
-		return false, notFound(err, "tenant")
-	}
-	return state == TenantActive && at.IsZero(), nil
-}
 
 // Withdrawn is a withdrawal's result: the entries it withdrew (those withdrawn already are left as
 // they were), and the ids of the tenant's channels holding a release of them, whose release version

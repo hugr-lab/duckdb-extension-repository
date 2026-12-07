@@ -91,12 +91,9 @@ func TestEventsConfig(t *testing.T) {
 		"one day":          {base + "events: { retention: 24h }\n", "events.retention"},
 		"statistics short": {base + "statistics: { retention: 240h }\n", "statistics.retention"},
 		"statistics long":  {base + "statistics: { retention: 100000h }\n", "limits.ceilings.statistics_retention"},
-		// spec 0053 phase 2: the distributors' statistics are no more; their settings are unknown
-		"min tenants":   {base + "statistics: { distributor_min_tenants: 3 }\n", "distributor_min_tenants"},
-		"public tenant": {base + "statistics: { public_tenants: [free] }\n", "public_tenants"},
-		"metric label":  {base + "telemetry: { metrics: { labels: [principal] } }\n", "telemetry.metrics.labels"},
-		"metric tenant": {base + "telemetry: { metrics: { tenants: ['Acme!'] } }\n", "telemetry.metrics.tenants"},
-		"metric series": {base + "telemetry: { metrics: { max_series: 5 } }\n", "telemetry.metrics.max_series"},
+		"metric label":     {base + "telemetry: { metrics: { labels: [principal] } }\n", "telemetry.metrics.labels"},
+		"metric tenant":    {base + "telemetry: { metrics: { tenants: ['Acme!'] } }\n", "telemetry.metrics.tenants"},
+		"metric series":    {base + "telemetry: { metrics: { max_series: 5 } }\n", "telemetry.metrics.max_series"},
 	} {
 		if _, err := Load(write(t, c.file), nil); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)

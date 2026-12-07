@@ -49,7 +49,7 @@ type Writer struct {
 
 // limitKey is what a refusal is coalesced by: its tenant, who (or a client prefix, or nobody) and
 // kind, and the reason a refusal names (told apart).
-type limitKey struct{ tenant, who, kind, op string }
+type limitKey struct{ tenant, who, kind, reason string }
 
 // limit is a key's last emission and what it suppressed since, with the facts of the last
 // suppressed refusal to emit their count later.
@@ -141,13 +141,13 @@ func (w *Writer) Refusal(ctx context.Context, tenantID, actor string, kind audit
 	case w.minute[tenantID] > refusalBurst:
 		who = "client:" + audit.ReduceClient(req.Client, audit.ClientTruncated)
 	}
-	op := ""
+	reason := ""
 	if kind == "authz.refused" || kind == "auth.failure" {
 		// spec 0044: an issuer whose host is off egress.hosts (issuer_host_not_allowed) is not counted
 		// into invalid (a fixed set each)
-		op, _ = fields["reason"].(string)
+		reason, _ = fields["reason"].(string)
 	}
-	k := limitKey{tenantID, who, string(kind), op}
+	k := limitKey{tenantID, who, string(kind), reason}
 	l := w.limits[k]
 	if l == nil {
 		if len(w.limits) >= limiterKeys {

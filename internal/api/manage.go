@@ -608,15 +608,15 @@ type issuerConsoleJSON struct {
 
 func issuerTag(is store.Issuer) string { return `"` + is.ID + `"` }
 
-// createdBy shows who made a record: a server administrator's identity (over the API, or the CLI's
-// OS user) only to server administrators (on Enterest it is the operator's staff).
+// createdBy shows who made a record: to server administrators as recorded; to anyone else masked
+// (audit.MaskActor), so a server administrator's identity (over the API, or the CLI's OS user) reads
+// as "server" (on Enterest it is the operator's staff).
 func createdBy(by string, c caller) string {
-	switch {
-	case c.admin: // sees who
-	case strings.HasPrefix(by, string(authz.ActorServer)+":") || strings.HasPrefix(by, string(authz.ActorOS)+":"):
-		return string(authz.ActorServer)
+	if c.admin {
+		return by
 	}
-	return by
+	shown, _ := audit.MaskActor(by)
+	return shown
 }
 
 // issuerOf is an issuer record's answer; cc is its console client, if it has one.

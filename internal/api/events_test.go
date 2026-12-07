@@ -126,6 +126,31 @@ func TestEvents(t *testing.T) {
 	if ev := m.call(t, "GET", T+"/events?kind=audience.add", m.toks["server admin"], "").json(t)["events"].([]any); ev[0].(map[string]any)["actor"] == "server" {
 		t.Errorf("a server administrator sees the actor: %v", ev)
 	}
+	// an actor of a role no longer written (a licence manager's, a distribution admin's, recorded
+	// before spec 0053) is masked by default: "server" to the tenant's readers, without name or
+	// address; as recorded to a server administrator
+	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
+		rq := audit.WithRequest(ctx, audit.Request{Client: "198.51.100.8", ActorName: "Reconciler"})
+		if err := tx.Event(rq, m.tenantID(t), "license-manager:ops|reconciler", "license.import", "license:tresor",
+			map[string]any{"name": "tresor"}); err != nil {
+			return err
+		}
+		return tx.Event(rq, m.tenantID(t), "distribution-admin:ops|enterest", "publisher.key.add", "publisher:enterest-ci/key:k1",
+			map[string]any{"publisher": "enterest-ci"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"license.import", "publisher.key.add"} {
+		ev := m.call(t, "GET", T+"/events?kind="+kind, aud, "").json(t)["events"].([]any)
+		if len(ev) != 1 || ev[0].(map[string]any)["actor"] != "server" || ev[0].(map[string]any)["actor_name"] != nil ||
+			ev[0].(map[string]any)["client"] != nil {
+			t.Errorf("%s by a removed role, for a tenant reader: %v", kind, ev)
+		}
+		ev = m.call(t, "GET", T+"/events?kind="+kind, m.toks["server admin"], "").json(t)["events"].([]any)
+		if len(ev) != 1 || !strings.Contains(ev[0].(map[string]any)["actor"].(string), "|") {
+			t.Errorf("%s by a removed role, for a server administrator: %v", kind, ev)
+		}
+	}
 	if g := m.call(t, "GET", "/api/v1/event-kinds", "", ""); g.status != 200 || !strings.Contains(string(g.body), `"release.promote"`) {
 		t.Errorf("the catalogue: %d", g.status)
 	}

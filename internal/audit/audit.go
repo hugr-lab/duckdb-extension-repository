@@ -355,6 +355,22 @@ func SubjectForm(k Kind) string {
 // never read them (spec 0041). internal/serve's events are checked against it by a test.
 var ServingKinds = []Kind{"install", "extension.use"}
 
+// MaskActor is an actor as a tenant's readers and a masked sink see it (spec 0010): a principal's,
+// a publisher's, kista's own (system:), anonymous and none as recorded; any other (a server
+// administrator's, the CLI's, or a role's no longer written, such as a licence manager's before
+// spec 0053) shows as "server", masked: its name and address are not shown either.
+func MaskActor(actor string) (shown string, masked bool) {
+	if actor == "" || actor == "anonymous" {
+		return actor, false
+	}
+	for _, kind := range []string{"principal:", "publisher:", "system:"} {
+		if strings.HasPrefix(actor, kind) {
+			return actor, false
+		}
+	}
+	return "server", true
+}
+
 // Known reports whether a kind is in the catalogue.
 func Known(k Kind) bool { _, ok := catalogue[k]; return ok }
 

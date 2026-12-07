@@ -184,10 +184,10 @@ so the operator declares it:
 
 - **Migration `0062_remove_distributor_layer`** drops the tables `removed_distributor_publishers`,
   `distributor_weeks`, `distributor_weeks_done`, `usage_received` and `usage_forwards`, and the
-  columns `tenants.holder_id`, `tenants.distributor_hold_seconds`, `publishers.distributor` and
-  `publishers.license_keys`. It **raises `min_reader` to 62**: stop every older replica first. An
-  older replica reads the dropped columns with every tenant and publisher, and writes the dropped
-  tables: it would fail on each.
+  columns `tenants.holder_id`, `tenants.distributor_hold_seconds`, `publishers.distributor`,
+  `publishers.license_keys` and `upstreams.usage`. It **raises `min_reader` to 62**: stop every
+  older replica first. An older replica reads the dropped columns with every tenant, publisher and
+  upstream, and writes the dropped tables: it would fail on each.
 - **What changes.**
   - A distributor's publisher is an ordinary publisher: it publishes into the catalogue with
     `publish` on the name, as any publisher does, and its keys, hold and builds are the tenant
@@ -195,7 +195,9 @@ so the operator declares it:
     own [hold](../upstreams.md#holds) and a channel's hold remain.
   - Every publisher's publication records its build's licence keys (the publisher holding
     `publish` on the name), and a malformed key block refuses every publication (`400`,
-    `license_keys`). A publisher's keys count for its own entry only.
+    `license_keys`). A publisher's keys count for its own entry only. A build an unmarked
+    publisher published before the upgrade has no keys recorded: a licence signed with a key only
+    it carries is refused (`kid_untrusted`) until the publisher publishes again.
   - The licence routes are the tenant administrators' and the server administrators'; no entry is
     read-only to a tenant administrator. No licence is refused for its holder (a bundle plan's
     `-license-holder` stays). A licence older (by `iat`) than the one its entry holds from the same
@@ -232,7 +234,15 @@ so the operator declares it:
   `publisher.change`, `license.public_warning`, `usage.forward` and `usage.receive` are no longer
   written, `tenant.create` carries no `holder_id`, `publisher.add` no `distributor`, and
   `authz.refused` no `name`, `source`, `entry` or `operation`; those already recorded stay until
-  retention removes them.
+  retention removes them. A `kind` filter naming one of them, or the family `usage.*`, is `400`
+  (not an event kind): a reader that leaves them out, such as `kind=!install,!tenant.read,!usage.*`,
+  drops them from its list. Their actors recorded by licence managers and distribution admins show
+  as `server` to the tenant's readers and to masked sinks, as a server administrator's do.
+- **After the upgrade**, for each former distributor's publisher:
+  - grant it `publish` on the names it publishes: without the grant it publishes none, and a
+    channel's follow of it takes none (a follow takes the names its publisher holds `publish` on);
+  - its publisher and its builds now count toward the tenant's `limits.publishers` and
+    `limits.bytes`: raise them first where a tenant is near them.
 
 ### Reserved names and tenant shadows are removed (spec 0052)
 

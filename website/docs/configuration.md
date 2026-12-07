@@ -574,7 +574,7 @@ Each sink:
 | `kind` | `otlp`, `jsonl` | required | |
 | `tenants` | list | none | Tenant names, or `"*"`. |
 | `server` | boolean | `false` | The server's own events too. |
-| `unmasked` | boolean | `false` | Send server administrators' and the CLI's identities on tenants' events as they are (by default they show as `server`). |
+| `unmasked` | boolean | `false` | Send actors on tenants' events as they are (by default any but a principal's, a publisher's, kista's own and `anonymous` shows as `server`: a server administrator's, the CLI's). |
 | `url` | URL | | `otlp`: an OTLP/HTTP logs endpoint, https. |
 | `allow` | list | none | `otlp`: private addresses of the endpoint (`cidr`, `ports`). |
 | `headers_file` | absolute path | none | `otlp`: `Name: value` lines. A secret file ([Files kista reads](security.md#files-kista-reads)). |

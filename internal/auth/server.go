@@ -71,11 +71,6 @@ type Server struct {
 	Verifier  *Verifier
 }
 
-// ServerRoles are the server roles a server token's principals hold.
-type ServerRoles struct {
-	Admin bool // a server administrator (spec 0007)
-}
-
 // IsServerToken reports whether a token carries a server audience.
 func (s *Server) IsServerToken(token string) bool {
 	if s == nil {
@@ -89,17 +84,17 @@ func (s *Server) IsServerToken(token string) bool {
 	return false
 }
 
-// Verify verifies a server token and reports the server roles its principals hold.
-func (s *Server) Verify(ctx context.Context, token string) (Identity, ServerRoles, error) {
-	id, err := s.Verifier.VerifyIdentity(ctx, store.TenantAuth{Issuers: s.Issuers, Audiences: s.Audiences}, "", token)
+// Verify verifies a server token and reports whether its principals hold the server administrator's
+// role (spec 0007).
+func (s *Server) Verify(ctx context.Context, token string) (id Identity, admin bool, err error) {
+	id, err = s.Verifier.VerifyIdentity(ctx, store.TenantAuth{Issuers: s.Issuers, Audiences: s.Audiences}, "", token)
 	if err != nil {
-		return id, ServerRoles{}, err
+		return id, false, err
 	}
-	var r ServerRoles
 	for k := range id.Principals {
-		r.Admin = r.Admin || s.Admins[k]
+		admin = admin || s.Admins[k]
 	}
-	return id, r, nil
+	return id, admin, nil
 }
 
 // ParsePrincipalKey parses a principal ("subject:<issuer>|<value>", role, group, client alike; or

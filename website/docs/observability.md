@@ -45,8 +45,9 @@ material. A failure carries an error class, never an error's text: for `storage.
 is in the server's log or the command's stderr. Validation errors and stale `If-Match` (`400`, `409`, `412`, `428`) are not events:
 nothing happened.
 
-To a tenant's readers, and to sinks unless `unmasked: true`, a server administrator's or the CLI's
-actor on a tenant's event shows as `server`, without name or address.
+To a tenant's readers, and to sinks unless `unmasked: true`, an actor on a tenant's event shows as
+recorded only when it is a principal's, a publisher's, kista's own (`system:`) or `anonymous`; any
+other (a server administrator's, the CLI's) shows as `server`, without name or address.
 
 ### Event kinds
 
@@ -321,7 +322,7 @@ events:                       # file-only
 | `kind` | `otlp` or `jsonl` |
 | `tenants` | tenant names, or `*` |
 | `server` | also the server's events |
-| `unmasked` | send server administrators' and the CLI's identities on tenants' events as they are |
+| `unmasked` | send actors on tenants' events as they are (masked by default, as to the tenant's readers: a server administrator's and the CLI's show as `server`) |
 | `url` (otlp) | the collector's OTLP/HTTP logs URL; `https` (plain `http` to loopback only with profile `dev` and `egress.allow_loopback_http`) |
 | `allow` (otlp) | addresses the sink may reach besides `egress.allow` (`cidr` and `ports`) |
 | `headers_file` (otlp) | an absolute path to `Name: value` lines (`#` comments), for authentication headers. A secret file ([Files kista reads](security.md#files-kista-reads)) |

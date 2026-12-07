@@ -11,9 +11,9 @@ import (
 
 // Migration 0062 (spec 0053 phase 2) on a level-61 database that holds a tenant with an expected
 // holder and a minimum hold, a marked distributor's publisher and a removed one, distributor
-// weeks, usage received and a forwarding run: the five tables and the four columns are gone, the
-// tenant and the publisher are read and written without them, and a level-61 binary no longer runs
-// here (min_reader 62).
+// weeks, usage received, an upstream that forwards no usage and its forwarding run: the five tables
+// and the five columns are gone, the tenant, the publisher and the upstream are read and written
+// without them, and a level-61 binary no longer runs here (min_reader 62).
 func TestMigrationRemoveDistributors(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Fresh(t, 1)[0]
@@ -34,8 +34,8 @@ func TestMigrationRemoveDistributors(t *testing.T) {
 			{"INSERT INTO distributor_weeks (distributor, package_type, week, name, downloads, public_downloads, withheld) " +
 				"VALUES ('enterest', 'duckdb_extension', '2026-11-30', 'geo', 9, 2, ?)", false},
 			{"INSERT INTO distributor_weeks_done (week, min_tenants, done_at) VALUES ('2026-11-30', 3, ?)", now},
-			{"INSERT INTO upstreams (id, tenant_id, name, kind, prefix, channel_id, mode, visibility, state, version, request_dry_run, created_at, created_by) " +
-				"VALUES (?, ?, 'repo', 'repository', 'https://r.example', ?, 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", uid, tid, cid, false, now},
+			{"INSERT INTO upstreams (id, tenant_id, name, kind, prefix, channel_id, mode, visibility, state, version, request_dry_run, created_at, created_by, usage) " +
+				"VALUES (?, ?, 'repo', 'repository', 'https://r.example', ?, 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t', 'off')", uid, tid, cid, false, now},
 			{"INSERT INTO usage_forwards (upstream_id, tenant_id, last_run_at, last_result) VALUES (?, ?, ?, '{}')", uid, tid, now},
 			{"INSERT INTO usage_received (tenant_id, channel_id, sender, day, name, package_version, event, counter, users, value) " +
 				"VALUES (?, ?, 'x', '2026-12-06', 'geo', '1.0', 'load', '', 0, 4)", tid, cid},
@@ -56,7 +56,7 @@ func TestMigrationRemoveDistributors(t *testing.T) {
 			}
 		}
 		for _, c := range [][2]string{{"tenants", "holder_id"}, {"tenants", "distributor_hold_seconds"}, {"publishers", "distributor"},
-			{"publishers", "license_keys"}} {
+			{"publishers", "license_keys"}, {"upstreams", "usage"}} {
 			if _, err := store.CountRaw(ctx, s, c[0], c[1]+" IS NOT NULL"); err == nil {
 				t.Errorf("%s.%s is still there", c[0], c[1])
 			}
@@ -64,8 +64,11 @@ func TestMigrationRemoveDistributors(t *testing.T) {
 		if tn, err := s.GetTenant(ctx, "acme"); err != nil || tn.ID != tid {
 			t.Fatalf("the tenant: %+v %v", tn, err)
 		}
-		// the publisher from before, its hold kept; one written since
+		// the publisher and the upstream from before, the publisher's hold kept; a publisher written since
 		inTx(t, s, func(tx *store.Tx) error {
+			if u, err := tx.GetUpstream(ctx, tid, "repo"); err != nil || u.ID != uid {
+				t.Errorf("the upstream from before: %+v %v", u, err)
+			}
 			p, err := tx.GetPublisher(ctx, tid, "enterest-ci")
 			if err == nil && (p.ID != pid || p.Hold != time.Minute) {
 				t.Errorf("the publisher from before: %+v", p)

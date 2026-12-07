@@ -8,6 +8,8 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Spec 0042: version retention in channels. A tenant's default rule and a channel's own keep the
@@ -36,6 +38,11 @@ var MaxRetentionGrace = 90 * 24 * time.Hour
 
 // MaxPinReason is the most bytes of a pin's reason.
 const MaxPinReason = 400
+
+// validText says whether s is 1 to max bytes of printable text (a reason: a pin's, a withdrawal's).
+func validText(s string, max int) bool {
+	return s != "" && len(s) <= max && utf8.ValidString(s) && strings.IndexFunc(s, func(c rune) bool { return !unicode.IsPrint(c) }) < 0
+}
 
 // ValidRetention checks a rule's fields: keep from 1 (0 too at a channel: none there) to
 // MaxRetentionKeep, a grace of whole seconds, at least 0. The grace's ceiling is checked by the caller

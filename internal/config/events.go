@@ -35,8 +35,8 @@ type Sink struct {
 	Kind    string   `yaml:"kind"`    // otlp | jsonl
 	Tenants []string `yaml:"tenants"` // tenant names, or "*" for every tenant; none by default
 	Server  bool     `yaml:"server"`  // the server's own events too
-	// Unmasked sends server administrators' and the CLI's identities on tenants' events as they
-	// are; by default they show as "server", as to the tenants' readers.
+	// Unmasked sends actors on tenants' events as they are; by default they are masked as to the
+	// tenants' readers (audit.MaskActor: a server administrator's and the CLI's show as "server").
 	Unmasked bool `yaml:"unmasked"`
 	// otlp
 	URL         string        `yaml:"url"`

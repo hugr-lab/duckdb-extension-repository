@@ -44,7 +44,6 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer st.Close()
-	st.Log = log
 	// spec 0038: the lengths of builds an older replica inserted during the rollout of migration
 	// 0047, for a server whose collector does not run (the collector fills them too)
 	if n, err := st.FillBodyLen(ctx, ""); err != nil {
@@ -322,10 +321,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if !svc.Licenses.Enabled {
 		log.Info("serve: licensing off (licenses.enabled: false)")
 	}
-	// the placement pass (spec 0033): what the channels' rules take from the catalogue; a follow of a
-	// publisher asks the tenant's grants whether it may publish a name (spec 0053: every publisher's
-	// follow is consent-checked), so the pass reads the grants as the API does
-	placer := &release.Placer{Service: mgmt.Releases, Holder: host + "/" + store.NewID(), Log: log}
+	placer := placementPass(svc, grants, host+"/"+store.NewID(), log)
 	wg.Add(1)
 	go func() { defer wg.Done(); placer.Run(bg) }()
 	// the retention pass (spec 0042): the channels' rules retire old versions and purge them after a grace
@@ -481,4 +477,13 @@ func withStoreLogin(l store.Login, g telemetry.Gauges) telemetry.Gauges {
 		g.StoreLoginExpiry = func() int64 { return int64(vl.Expiry() / time.Second) }
 	}
 	return g
+}
+
+// placementPass is the placement pass (spec 0033): what the channels' rules take from the catalogue.
+// It reads the tenants' grants as the API does: a follow of a publisher takes only the names the
+// publisher holds publish on in the channel (spec 0033's grants check, which stays until the publish
+// grants go, spec 0053 phase 5a). Under the server administrator's authorizer, which allows no
+// publisher, a follow of a publisher would take no name.
+func placementPass(svc *Services, grants authz.Grants, holder string, log *slog.Logger) *release.Placer {
+	return &release.Placer{Service: svc.WithAuthz(grants).Releases, Holder: holder, Log: log}
 }

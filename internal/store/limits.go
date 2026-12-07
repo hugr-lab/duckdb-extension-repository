@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 )
 
-// Spec 0038: a tenant's limits on what its own administrators, publishers and upstreams make it grow
-// by: its own catalogue bytes, and its channels, upstreams and own publishers.
+// Spec 0038: a tenant's limits on what its administrators, publishers and upstreams make it grow by:
+// its catalogue bytes, and its channels, upstreams and publishers.
 
 // The limits' names, as the API, the configuration and the refusals name them.
 const (
@@ -228,7 +228,7 @@ func LimitRefusals() map[string]int64 {
 }
 
 // TenantBytesLock orders a limited tenant's intakes of new bodies (spec 0038): a transaction that
-// inserts or keeps a build of one of its own sources, or commits an icon, holds it; no advisory
+// inserts or keeps a build of one of its sources, or commits an icon, holds it; no advisory
 // lock is taken after it (a build's insert and an icon's commit take it as their last key, a
 // release's transaction where it first keeps a build).
 func TenantBytesLock(tenantID string) string { return "kista/tenant-bytes/" + tenantID }
@@ -307,22 +307,22 @@ func (t *Tx) underLimit(ctx context.Context, tenantID, name string, n int) error
 	return nil
 }
 
-// keptOwn is the condition of a build a tenant's bytes count (spec 0038): one the collector keeps
-// (landed, withdrawn, or released). b is the build, its tenant's own.
-const keptOwn = `(b.landed = ? OR b.withdrawn_at IS NOT NULL OR EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id))`
+// kept is the condition of a build a tenant's bytes count (spec 0038): one the collector keeps
+// (landed, withdrawn, or released), of any of its sources. b is the build.
+const kept = `(b.landed = ? OR b.withdrawn_at IS NOT NULL OR EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id))`
 
-// tenantBytes is a tenant's own catalogue bytes (spec 0038): each distinct body of its kept own
-// builds once, and the icons of its own sources' entries that still have a kept build.
+// tenantBytes is a tenant's catalogue bytes (spec 0038): each distinct body of its kept builds once,
+// and the icons of its sources' entries that still have a kept build.
 func (s *Store) tenantBytes(ctx context.Context, q queryFn, tenantID string) (int64, error) {
 	icons := "SUM(m.icon_bytes)"
 	if s.d.Name == "sqlserver" {
 		icons = "SUM(CAST(m.icon_bytes AS bigint))" // an int sum overflows at 2 GiB
 	}
 	query := `SELECT (SELECT COALESCE(SUM(d.len), 0) FROM (SELECT b.body_hash, MAX(COALESCE(b.body_len, 0)) AS len FROM builds b
-	WHERE b.tenant_id = ? AND ` + keptOwn + ` GROUP BY b.body_hash) d),
+	WHERE b.tenant_id = ? AND ` + kept + ` GROUP BY b.body_hash) d),
 (SELECT COALESCE(` + icons + `, 0) FROM entry_meta m WHERE m.tenant_id = ? AND m.icon_bytes IS NOT NULL
 	AND EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = m.tenant_id AND b.package_type = m.package_type AND b.source = m.source
-		AND b.name = m.name AND ` + keptOwn + `))`
+		AND b.name = m.name AND ` + kept + `))`
 	rows, err := q(ctx, query, tenantID, true, tenantID, true)
 	if err != nil {
 		return 0, err
@@ -341,13 +341,13 @@ func (s *Store) tenantBytes(ctx context.Context, q queryFn, tenantID string) (in
 	return bodies + iconBytes, rows.Err()
 }
 
-// TenantBytes is a tenant's own catalogue bytes (spec 0038), read outside a transaction.
+// TenantBytes is a tenant's catalogue bytes (spec 0038), read outside a transaction.
 func (s *Store) TenantBytes(ctx context.Context, tenantID string) (int64, error) {
 	return s.tenantBytes(ctx, s.query, tenantID)
 }
 
-// TenantUsage is what each of a tenant's limits counts: its own bytes, its channels, its upstreams
-// and its publishers.
+// TenantUsage is what each of a tenant's limits counts: its bytes, its channels, its upstreams and
+// its publishers.
 func (s *Store) TenantUsage(ctx context.Context, tenantID string) (Limits, error) {
 	var u Limits
 	var err error
@@ -365,7 +365,7 @@ func (s *Store) TenantUsage(ctx context.Context, tenantID string) (Limits, error
 	return u, nil
 }
 
-// BytesLocks are the lock keys a transaction that inserts a build of a tenant's own source adds last
+// BytesLocks are the lock keys a transaction that inserts a build of a tenant's source adds last
 // (spec 0038): TenantBytesLock while the tenant has a bytes limit, none otherwise.
 func (s *Store) BytesLocks(ctx context.Context, tenantID string) ([]string, error) {
 	tn, err := s.GetTenantAnyByID(ctx, tenantID)
@@ -428,7 +428,7 @@ func (s *Store) bytesRoom(ctx context.Context, t *Tx, tenantID, bodyHash string,
 		return nil
 	}
 	if bodyHash != "" {
-		if n, err := count(ctx, q, "SELECT COUNT(*) FROM builds b WHERE b.tenant_id = ? AND b.body_hash = ? AND "+keptOwn,
+		if n, err := count(ctx, q, "SELECT COUNT(*) FROM builds b WHERE b.tenant_id = ? AND b.body_hash = ? AND "+kept,
 			tenantID, bodyHash, true); err != nil || n > 0 {
 			return err
 		}
@@ -448,19 +448,20 @@ func (s *Store) bytesRoom(ctx context.Context, t *Tx, tenantID, bodyHash string,
 	return nil
 }
 
-// BytesRoom refuses a new body of size bytes (bodyHash; "" for an icon's growth) of a tenant when its bytes limit has no room for it (spec 0038), read outside any lock: an early,
-// cheap refusal before the body is stored; the transaction that keeps it decides (keepRoom: a
-// landing, a build's first release).
+// BytesRoom refuses a new body of size bytes (bodyHash; "" for an icon's growth) of a tenant when
+// its bytes limit has no room for it (spec 0038), read outside any lock: an early, cheap refusal
+// before the body is stored; the transaction that keeps it decides (keepRoom: a landing, a build's
+// first release).
 func (s *Store) BytesRoom(ctx context.Context, tenantID, bodyHash string, size int64) error {
 	return s.bytesRoom(ctx, nil, tenantID, bodyHash, size)
 }
 
-// keepRoom refuses keeping a build (spec 0038: landing it, or releasing it
-// when it has no release yet) when its tenant's bytes limit has no room for it. Only kept builds
-// count, so this is the decisive check, under the tenant's bytes lock: a build is kept only here,
-// whatever transaction inserted it, so two intakes in flight at once never both take the last
-// room. A build kept already, or whose body the tenant counts, adds nothing; its entry's icon counts
-// with the entry's first kept build.
+// keepRoom refuses keeping a build (spec 0038: landing it, or releasing it when it has no release
+// yet) when its tenant's bytes limit has no room for it. Only kept builds count, so this is the
+// decisive check, under the tenant's bytes lock: a build is kept only here, whatever transaction
+// inserted it, so two intakes in flight at once never both take the last room. A build kept
+// already, or whose body the tenant counts, adds nothing; its entry's icon counts with the entry's
+// first kept build.
 func (t *Tx) keepRoom(ctx context.Context, buildID string) error {
 	if LimitsLifted(ctx) {
 		return nil
@@ -481,7 +482,7 @@ func (t *Tx) keepRoom(ctx context.Context, buildID string) error {
 		return err
 	}
 	kept := func(where string, args ...any) (bool, error) {
-		n, err := count(ctx, t.query, "SELECT COUNT(*) FROM builds b WHERE "+where+" AND "+keptOwn, append(args, true)...)
+		n, err := count(ctx, t.query, "SELECT COUNT(*) FROM builds b WHERE "+where+" AND "+kept, append(args, true)...)
 		return n > 0, err
 	}
 	if k, err := kept("b.id = ?", b.ID); err != nil || k {

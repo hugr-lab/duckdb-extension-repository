@@ -274,7 +274,6 @@ func TestEntryMetaAccess(t *testing.T) {
 			return err
 		}())
 		refused("no source", write(admin, "upstream:nope", "acl"))
-		refused("a removed role's actor", write(authz.Actor{Kind: "license-manager", ID: "kc|lm"}, "tenant", "acl"))
 		if _, err := rel.Catalogue(ctx, pub2, "acme", pkgtype.Default, "", ""); !errors.Is(err, authz.ErrDenied) {
 			t.Errorf("a publisher reads the catalogue (spec 0053: no signed reads): %v", err)
 		}

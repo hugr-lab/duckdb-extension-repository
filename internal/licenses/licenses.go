@@ -111,17 +111,14 @@ func seconds(n int64) string { return time.Unix(n, 0).UTC().Format(time.RFC3339)
 // labels names entries by their sources as the licence routes do (spec 0033 phase B; spec 0035): a
 // live upstream's or publisher's as spec 0031 does (upstream:<name>, publisher:<name>), a removed
 // one's by its id (upstream-id:<id>, publisher-id:<id>).
-type labels struct {
-	names map[string]string
-}
+type labels map[string]string
 
 func (s *Service) labels(ctx context.Context, tenantID string) (labels, error) {
-	m, err := s.Store.SourceLabels(ctx, tenantID)
-	return labels{names: m}, err
+	return s.Store.SourceLabels(ctx, tenantID)
 }
 
 func (lb labels) of(src string) string {
-	if l, ok := lb.names[src]; ok {
+	if l, ok := lb[src]; ok {
 		return l
 	}
 	return idLabel(src)
@@ -356,10 +353,10 @@ func (s *Service) verifyIn(ctx context.Context, tx *store.Tx, tenantID, packageT
 	return s.verify(tok, keys, " from "+label)
 }
 
-// entry reads the catalogue entry a caller names by its source (spec 0035): for an administrator, a
-// live upstream or publisher of the tenant whose builds can declare licence keys (upstream:<name>,
-// publisher:<name>, upstream-id:<id>, publisher-id:<id>). With removed set (a removal), the id
-// form of a removed source names its entry too, live false. Anything else is invalid, naming why.
+// entry reads the catalogue entry a caller names by its source (spec 0035): a live upstream or
+// publisher of the tenant whose builds can declare licence keys (upstream:<name>, publisher:<name>,
+// upstream-id:<id>, publisher-id:<id>). With removed set (a removal), the id form of a removed
+// source names its entry too, live false. Anything else is invalid, naming why.
 func (s *Service) entry(ctx context.Context, tenantID, label string, removed bool) (src string, live bool, err error) {
 	invalid := func(why string) (string, bool, error) {
 		return "", false, fmt.Errorf("%w: ?source= %s", store.ErrInvalid, why)

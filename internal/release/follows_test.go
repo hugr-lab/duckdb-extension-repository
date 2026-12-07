@@ -7,8 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
-
+	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -146,6 +147,35 @@ func TestFollow(t *testing.T) {
 		})
 		if fs, err := p.rel.Follows(ctx, admin, "acme", "staging"); err != nil || len(fs) != 0 {
 			t.Fatalf("a removed source's follow: %+v %v", fs, err)
+		}
+	})
+}
+
+// Spec 0033's grants check under the API's authorizer, the tenant's grants (as the placement pass
+// runs in kista serve): a follow of a publisher takes the name the publisher holds publish on, and
+// skips one it does not.
+func TestFollowUnderGrants(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		p := newPlacing(t, en)
+		en.rel.Authz = authz.Grants{Store: en.st, Auths: &auth.TenantAuths{Store: en.st}}
+		must(t, func() error {
+			return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+				return tx.InsertGrant(ctx, &store.Grant{TenantID: p.ci.TenantID, Kind: store.PrincipalPublisher, PublisherID: p.ci.ID,
+					Package: "geo", PackageType: pkgtype.Default, Verbs: []string{store.VerbPublish}, CreatedBy: "os:1:t"})
+			})
+		})
+		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:ci"); err != nil {
+			t.Fatal(err)
+		}
+		p.land(t, "geo", "1.0")
+		p.land(t, "secret", "1.0")
+		p.pass(t, false)
+		if got := p.names(t); got != "geo@1.0" {
+			t.Fatalf("the follow took %q", got)
+		}
+		v, err := p.rel.Follow(ctx, admin, "acme", "prod", "publisher:ci")
+		if err != nil || len(v.Skips) != 1 || !strings.HasPrefix(v.Skips["secret"], "the publisher may not publish it") {
+			t.Fatalf("the follow's skips: %+v %v", v, err)
 		}
 	})
 }
