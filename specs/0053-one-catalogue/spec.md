@@ -319,8 +319,8 @@ change is tagged with its phase.
 
 - **New**:
   - `sources (id, kind, name, removed_at)` (5a);
-  - `taken_back (source_id, package_type, name, version, platform, body_hash, by, reason, at)`
-    (5b);
+  - `taken_back (id, source_id, package_type, name, version, platform, body_hash, by, reason,
+    at)`, unique on the six members after `id` (5b);
   - `tenant_documents (tenant_id, package_type, source_id, name)` (5b).
 - **Become the server's**, losing `tenant_id` (5a; `TestReapCompleteness` lists them as not a
   tenant's): `builds`, `build_license_keys`, `entry_meta`, `upstreams`, `upstream_entries`,
@@ -349,8 +349,8 @@ change is tagged with its phase.
   issuers, audiences, grants, extension groups, statistics, events.
 
 **Clean stores only.** Phases 1 to 3 only drop. The first migration that changes meaning (4a)
-refuses a store that holds any tenant row; the lift's (5a) refuses one that holds any upstream,
-publisher key or build. Both say "start from a fresh store". No conversion. One test each.
+and the lift's (5a) each refuse a store that holds any upstream, publisher or build; a freshly
+bootstrapped store with its tenants passes. Both say "start from a fresh store". No conversion. One test each.
 
 ### Delivery
 
