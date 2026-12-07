@@ -750,10 +750,10 @@ func (s *Store) GetServeChannel(ctx context.Context, tenant, channel string) (Se
 	var hold int64
 	t, c := &sc.Tenant, &sc.Channel
 	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT t.id, t.name, t.state, t.storage_domain, t.auth_version, c.id, c.tenant_id,
-c.name, c.kind, c.version, c.serving_key_id, c.release_version, c.package_type, c.hold_seconds, (SELECT version FROM reserved_version WHERE id = 1)
+c.name, c.kind, c.version, c.serving_key_id, c.release_version, c.package_type, c.hold_seconds, c.info_version, (SELECT version FROM reserved_version WHERE id = 1)
 FROM channels c JOIN tenants t ON t.id = c.tenant_id
 WHERE t.name = ? AND c.name = ? AND t.deleting_at IS NULL`), tenant, channel).Scan(&t.ID, &t.Name, &t.State, &t.StorageDomain, &t.AuthVersion, &c.ID, &c.TenantID,
-		&c.Name, &c.Kind, &c.Version, &serving, &c.ReleaseVersion, &c.PackageType, &hold, &sc.ReservedVersion)
+		&c.Name, &c.Kind, &c.Version, &serving, &c.ReleaseVersion, &c.PackageType, &hold, &c.InfoVersion, &sc.ReservedVersion)
 	c.ServingKeyID, c.Hold = serving.String, time.Duration(hold)*time.Second
 	if err == nil && !pkgtype.Known(c.PackageType) {
 		err = sql.ErrNoRows // spec 0034: a channel of a type this binary does not know serves nothing

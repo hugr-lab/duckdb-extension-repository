@@ -201,6 +201,14 @@ func SignRoot(ctx context.Context, sg signer.Signer, payload []byte) ([]byte, er
 		Signature: base64.StdEncoding.EncodeToString(sig)})
 }
 
+// RootFits reports whether the root file of a payload is within the format's size, before anything
+// signs it: a signature is as long as a channel key (RSA-2048), whatever it signs.
+func RootFits(payload []byte) bool {
+	_, err := encode(rootFile{Payload: base64.StdEncoding.EncodeToString(payload), Key: "sha256:" + hex.EncodeToString(make([]byte, sha256.Size)),
+		Signature: base64.StdEncoding.EncodeToString(make([]byte, extfile.SignatureSize))})
+	return err == nil
+}
+
 // VerifyRoot checks a root file against the pinned keys (by fingerprint) and reads it, in spec
 // 0046's order: the file's size; its wrapper (three strings; other members are ignored); the key it
 // names is pinned (else an *UnpinnedError); the signature over the payload's received bytes; the

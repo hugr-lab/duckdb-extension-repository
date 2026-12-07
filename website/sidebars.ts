@@ -6,6 +6,7 @@ const sidebars: SidebarsConfig = {
     'getting-started',
     'concepts',
     'duckdb',
+    'index-files',
     'configuration',
     {
       type: 'category',

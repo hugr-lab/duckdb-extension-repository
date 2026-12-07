@@ -192,9 +192,10 @@ func Run(ctx context.Context, o Options) (Result, error) {
 				infos = append(infos, file{hrefs[len(hrefs)-1], body})
 			}
 			part.Builds = append(part.Builds, info.Build{Version: k.version, Platform: k.platform, BodyHash: k.body,
-				Info: info.Sum(body), Href: slices.MinFunc(hrefs, compareHref)})
+				Info: info.Sum(body), Href: info.ChooseHref(hrefs)})
 			res.Builds++
 		}
+		info.SortBuilds(part.Builds)
 		rel := info.PartPath(name)
 		data, err := part.Encode()
 		if err != nil {
@@ -239,12 +240,6 @@ func Run(ctx context.Context, o Options) (Result, error) {
 
 	res.Files, err = write(root, append(out, file{info.RootPath, signed}))
 	return res, err
-}
-
-// compareHref orders the paths one build's info sits at, to choose the one its part names: a
-// versioned path before a flat one (a flat path is the next version's tomorrow), then byte order.
-func compareHref(a, b string) int {
-	return cmp.Or(cmp.Compare(strings.Count(b, "/"), strings.Count(a, "/")), cmp.Compare(a, b))
 }
 
 // checkWellKnown checks the tree's .well-known file and answers the file to write when the tree has

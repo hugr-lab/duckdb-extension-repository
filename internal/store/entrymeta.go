@@ -83,7 +83,8 @@ func (s *Store) EntryMetas(ctx context.Context, tenantID, packageType string) (m
 	return out, err
 }
 
-// PutEntryMeta writes an entry's metadata, replacing what it had. The caller holds the tenant's
+// PutEntryMeta writes an entry's metadata, replacing what it had, and marks the name for the
+// tenant's channels' indexes (spec 0050). The caller holds the tenant's
 // auth lock (PublisherAuthLock), which orders an entry's writes, and the icon's lock with its claim
 // committed (CommitIcon) when the icon is new.
 func (t *Tx) PutEntryMeta(ctx context.Context, m EntryMeta) error {
@@ -106,13 +107,17 @@ func (t *Tx) PutEntryMeta(ctx context.Context, m EntryMeta) error {
 	if err != nil {
 		return err
 	}
-	if k, err := res.RowsAffected(); err != nil || k == 1 {
+	if k, err := res.RowsAffected(); err != nil {
 		return err
+	} else if k == 0 {
+		if _, err := t.exec(ctx, "INSERT INTO entry_meta ("+entryMetaCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			m.TenantID, m.PackageType, m.Source, m.Name, null(m.Summary), null(m.IconSHA256), w, h, n, m.SetBy, d.timeArg(m.SetAt),
+			d.nullTimeArg(m.SignedAt), null(m.SignedBody), null(m.Docs), null(m.Homepage), null(m.Repository), null(m.License)); err != nil {
+			return err
+		}
 	}
-	_, err = t.exec(ctx, "INSERT INTO entry_meta ("+entryMetaCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		m.TenantID, m.PackageType, m.Source, m.Name, null(m.Summary), null(m.IconSHA256), w, h, n, m.SetBy, d.timeArg(m.SetAt),
-		d.nullTimeArg(m.SignedAt), null(m.SignedBody), null(m.Docs), null(m.Homepage), null(m.Repository), null(m.License))
-	return err
+	// spec 0050: the name's part carries the metadata in every channel that selects the source
+	return t.TouchInfoName(ctx, m.TenantID, m.PackageType, m.Name)
 }
 
 // EntryExists reports whether a source has a build of a name and type in a tenant's catalogue

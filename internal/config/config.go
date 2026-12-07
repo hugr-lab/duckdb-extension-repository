@@ -76,6 +76,8 @@ type Config struct {
 	Catalogue Catalogue `yaml:"catalogue" kista:"fileonly"`
 	// Metadata bounds a catalogue entry's metadata (spec 0050).
 	Metadata Metadata `yaml:"metadata" kista:"fileonly"`
+	// Info bounds what a channel's index serves (spec 0050).
+	Info Info `yaml:"info" kista:"fileonly"`
 	// Retention schedules the channels' version retention pass (spec 0042).
 	Retention Retention `yaml:"retention" kista:"fileonly"`
 	// Limits are a tenant's default limits (spec 0038), a backstop: a tenant's own values replace them.
@@ -736,6 +738,7 @@ func (c Config) Validate() error {
 	validateRetention(bad, c)
 	validateCatalogue(bad, c)
 	validateMetadata(bad, c)
+	validateInfo(bad, c)
 	validateLimits(bad, c)
 	validateReserved(bad, c)
 	validateAttachments(bad, c)

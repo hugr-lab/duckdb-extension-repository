@@ -309,8 +309,13 @@ func (s *Snapshots) Get(ctx context.Context, c store.Channel) (*Snapshot, error)
 	return e.snap, nil
 }
 
+// BuildTimeout bounds the reads that build what every request of a channel then shares: a
+// snapshot, and what is computed from one (the channel's index, a root's signature). The work is
+// detached from the caller that started it, so it needs an end of its own.
+const BuildTimeout = time.Minute
+
 func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, BuildTimeout)
 	defer cancel()
 	rels, err := s.Store.ChannelReleases(ctx, c.ID)
 	if err != nil {

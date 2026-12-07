@@ -876,17 +876,3 @@ func TestLeftoverTemporaryFiles(t *testing.T) {
 	}
 	verify(t, dir, s.Public())
 }
-
-// The path a part names for a build at several: a versioned one before a flat one, then byte order.
-func TestCompareHref(t *testing.T) {
-	hrefs := []string{"v2.0.1/p/x.info.json", "x/1.0/v2.0.1/p/x.info.json", "v2.0.0/p/x.info.json", "x/1.0/v2.0.0/p/x.info.json"}
-	if got := slices.MinFunc(hrefs, compareHref); got != "x/1.0/v2.0.0/p/x.info.json" {
-		t.Fatal(got)
-	}
-	if got := slices.MinFunc(hrefs[:1:1], compareHref); got != hrefs[0] {
-		t.Fatal(got)
-	}
-	if got := slices.MinFunc([]string{hrefs[0], hrefs[2]}, compareHref); got != hrefs[2] {
-		t.Fatal(got)
-	}
-}

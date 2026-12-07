@@ -14,7 +14,10 @@ and plans its next:
 | `feed-answer.json`, `feed-document.json` | the source's feed route and `…/feed/documents/<id>`: an offer and a withdrawal, signed by the tenant's attestation key |
 | `plan.json` | the site's plan, encoded as `kista admin bundle plan` writes it: a cell it holds (its etag and body hash, its entry's versions) and a feed body with the last statement received |
 | `bundle.kbundle` | the gateway's export for that plan, signed: a file, the source's `.well-known` file, a licence, a revocation, the statements with their document |
-| `SHA256SUMS` | the SHA-256 of each file above, as written |
+| `index.info.json`, `part.info.json`, `build.info.json`, `icon.png` | the source's index (spec 0050): `GET <prefix>/-/index.info.json` (the signed root, public view), `-/index/wire.info.json` (the part: metadata, an icon, the build served, the build yanked), the info beside the build served (it names the build and lists nothing: documents are not served yet), and the icon at the path the part gives |
+| `partial.info.json`, `suspended-part.info.json` | the same source suspended, as a token holding `install` on one name reads it: a root with `partial: true`, and that name's part, which only takes away: one `revoked` row, a distributor's withdrawal with its `reason` |
+| `index-well-known.json` | the `.well-known` file of the source that wrote the index's files: they were added by a later run than the files above, whose keys were thrown away, so the root is signed by this file's key |
+| `SHA256SUMS` | the SHA-256 of each file above, as written (a line is written once, with its file) |
 
 Not from a kista producer: the licence inside the bundle is signed as an issuer signs one, with
 the repository's test licence key (kista issues no licence; the bundle carries the token as the
@@ -30,7 +33,10 @@ run:
   member a fixture has;
 - reads them with the release's readers: a mirror's run over `well-known.json`, `names.json` and
   `revocations.json`; a feed's run over the keys file, the feed's answer and the document; an
-  import of `bundle.kbundle` with its licence, its revocation and its statements;
+  import of `bundle.kbundle` with its licence, its revocation and its statements; the index's
+  readers (`internal/info`) over the root (verified with `index-well-known.json`'s key), the part
+  and the info by their hashes, and the icon by its hash; the partial root (not complete: it
+  removes no name) and the suspended part by its hash;
 - posts `feed-request.json`'s bytes to a source's feed route, which answers them;
 - gives `plan.json` to an exporter, which takes its request. The plan pins the keys of the source
   the fixtures were made with, so a later run's source does not match them and the export carries
