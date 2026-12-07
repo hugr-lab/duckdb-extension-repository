@@ -4,7 +4,7 @@ title: Command reference
 
 # Command reference
 
-`kista` is one binary with four command groups and a version command:
+`kista` is one binary with six command groups and a version command:
 
 | Command | What it does |
 | --- | --- |
@@ -12,6 +12,7 @@ title: Command reference
 | `kista ext inspect` and `kista ext verify` | read an extension file on disk; no config, no database |
 | `kista bundle keygen\|keys\|sign\|inspect` | bundle keys and bundles ([Bundles](#kista-bundle)); no config, no database |
 | `kista repo index` | writes a static repository's index ([kista repo](#kista-repo)); no database, a config only for a key source |
+| `kista duckdb core-extensions\|community-extensions` | prints the extension names DuckDB owns ([kista duckdb](#kista-duckdb)); no config, no database |
 | `kista admin -config <file\|env:NAME> <command> ...` | the server administrator's CLI |
 | `kista version` | prints kista's own version |
 
@@ -238,20 +239,23 @@ kista repo index -config <file|env:NAME> -dir <tree> -key <signer reference> [-m
 
 - `-dir` is the tree in DuckDB's layouts; `-key` the one private key (RSA-2048 PEM, mode `0600`)
   whose signature every extension in it already carries and which signs the index. The command
-  signs no extension, and refuses a tree with a file that does not verify, or whose `.well-known`
-  file does not list the key (it writes that file when there is none).
-- With `-config`, `-key` is a signer reference (`file:<name>`, `<source>:<key>`) resolved by the
-  configuration's `signers` block, as `key add -signer` resolves one; nothing else of the
-  configuration is used and no database is opened.
-- `-meta` is YAML by name (`summary`, `docs`, `homepage`, `repository`, `license`, `icon`: a path to
-  a PNG), checked with the defaults of the `metadata.*` settings; `-revoked` a YAML list of the
-  builds taken back (`name`, `version`, `platform`, `body_hash`, `state`, `reason`). Both are parsed
-  strictly: an unknown key refuses the run.
+  signs no extension. It refuses a tree with a file that does not verify, with a link anywhere in
+  it, or whose `.well-known` file lists anything but the key (it writes that file when there is
+  none).
+- With `-config`, `-key` is a signer reference (`file:<name>`, `<source>:<key>`), resolved as
+  `key add -signer` resolves one. The configuration is a complete, valid kista configuration, as
+  `kista admin -config` takes it (the server's own file; `KISTA_*` variables apply and are checked
+  the same way). Only its signers are used, and no database is opened.
+- `-meta` is YAML: `extensions:`, a mapping by name of `summary`, `docs`, `homepage`, `repository`,
+  `license`, `icon` (a path to a PNG), checked with the defaults of the `metadata.*` settings.
+  `-revoked` is YAML: `revoked:`, a list of the builds taken back (`name`, `version`, `platform`,
+  `body_hash`, `state`, `reason`). Both are read strictly: an unknown key, or a value YAML does not
+  read as text (an unquoted `1.10`), refuses the run.
 - It writes `<name>.info.json` beside each build, `-/index/<name>.info.json` per name, an icon as
   `-/artifacts/<name>/<sha256>` and the signed root `-/index.info.json`, and prints the files
   written in the order to upload them: artifacts and infos, then parts, the root last.
-- It exits `0` when the index was written, `1` when the run was refused (nothing was written), `2`
-  on a usage error.
+- It exits `0` when the index was written, `1` when the run was refused (the tree is left as it
+  was) or failed while writing (run again), `2` on a usage error.
 
 See [A static repository](../static-repository.md) for the formats and the upload.
 

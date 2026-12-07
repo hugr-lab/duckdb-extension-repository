@@ -1,15 +1,19 @@
 package e2e
 
 import (
+	"bufio"
 	"crypto/rsa"
+	"crypto/tls"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/info"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
@@ -42,11 +46,11 @@ func TestStaticRepositoryIndex(t *testing.T) {
 	r.add(capi, k, "")
 
 	metaFile, revokedFile := filepath.Join(tmp, "meta.yaml"), filepath.Join(tmp, "revoked.yaml")
-	if err := os.WriteFile(metaFile, []byte(demo+":\n  summary: DuckDB's demo extension\n  homepage: https://duckdb.org\n"), 0o644); err != nil {
+	if err := os.WriteFile(metaFile, []byte("extensions:\n  "+demo+":\n    summary: DuckDB's demo extension\n    homepage: https://duckdb.org\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gone := strings.Repeat("0a", 32)
-	if err := os.WriteFile(revokedFile, fmt.Appendf(nil, "- {name: %s, version: 0.0.1, platform: %s, body_hash: %s, state: yanked, reason: broken}\n",
+	if err := os.WriteFile(revokedFile, fmt.Appendf(nil, "revoked:\n- {name: %s, version: 0.0.1, platform: %s, body_hash: %q, state: yanked, reason: broken}\n",
 		capi, b.platform, gone), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -62,11 +66,13 @@ func TestStaticRepositoryIndex(t *testing.T) {
 	}
 	t.Logf("kista repo index:\n%s", out)
 
-	srv := newFileServer(t, r.dir, serverOpts{})
+	// one address for the tree, as a real host has: plain HTTP and TLS on one port, because DuckDB
+	// with httpfs reads .well-known at the prefix as written and downloads extensions over https
+	prefix := serveBoth(t, r.dir)
 
 	// DuckDB's built-in client, the key given: the flat layout, a C API build, the versioned layout
 	res := newSession(t, b, nil).exec(
-		createRepo("r", srv.URL(), k.pem),
+		createRepo("r", prefix, k.pem),
 		"INSTALL "+demo+" FROM r",
 		"LOAD "+demo+" FROM r",
 		"SELECT test_alias_hello()",
@@ -79,16 +85,19 @@ func TestStaticRepositoryIndex(t *testing.T) {
 		t.Fatalf("add_numbers_together: %v", got)
 	}
 	mustOK(t, newSession(t, b, nil).exec(
-		createRepo("r", srv.URL(), k.pem),
+		createRepo("r", prefix, k.pem),
 		"INSTALL "+demo+" FROM r VERSION "+sqlString(version),
 		"LOAD "+demo+" FROM r",
 		"SELECT test_alias_hello()",
 	))
 	// with httpfs, the repository is registered by its prefix alone: the key is the one the command
-	// wrote into .well-known
+	// wrote into .well-known, and an install from it verifies by that key
 	stmts := append(bootstrapHTTPFS(t, b, k),
-		createRepo("r", srv.URL()),
+		createRepo("r", prefix),
 		"SELECT unnest(key_fingerprints) FROM duckdb_extension_repositories() WHERE repository_name = 'r'",
+		"INSTALL "+demo+" FROM r",
+		"LOAD "+demo+" FROM r",
+		"SELECT test_alias_hello()",
 	)
 	res = newSession(t, b, nil).exec(stmts...)
 	mustOK(t, res)
@@ -96,10 +105,11 @@ func TestStaticRepositoryIndex(t *testing.T) {
 		t.Fatalf("the repository's key is %v, want %s", got, k.fp)
 	}
 
-	// the index, read over HTTP as a mirror reads it
+	// the index, fetched over HTTP and read with the format's own readers: the root by the pinned key,
+	// each part by its hash in the root, each info by its hash in its part
 	fetch := func(rel string) []byte {
 		t.Helper()
-		resp, err := http.Get(srv.URL() + "/" + rel)
+		resp, err := http.Get(prefix + "/" + rel)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,3 +174,48 @@ func TestStaticRepositoryIndex(t *testing.T) {
 		t.Fatalf("%d builds", builds)
 	}
 }
+
+// serveBoth serves a directory with the harness's plain file server on one port that answers both
+// plain HTTP and TLS (by the test CA), and returns its http:// address.
+func serveBoth(t *testing.T, dir string) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := &fileServer{root: dir}
+	srv := &http.Server{Handler: http.HandlerFunc(fs.serve)}
+	both := eitherListener{l, &tls.Config{Certificates: []tls.Certificate{testCA(t).leaf}}}
+	go func() { _ = srv.Serve(both) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return "http://" + l.Addr().String()
+}
+
+// eitherListener hands a connection that opens with a TLS handshake to TLS, and any other on as it
+// is.
+type eitherListener struct {
+	net.Listener
+	cfg *tls.Config
+}
+
+func (l eitherListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	p := peeked{c, bufio.NewReader(c)}
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	first, err := p.r.Peek(1)
+	_ = c.SetReadDeadline(time.Time{})
+	if err == nil && first[0] == 0x16 { // a TLS handshake record
+		return tls.Server(p, l.cfg), nil
+	}
+	return p, nil
+}
+
+type peeked struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (p peeked) Read(b []byte) (int, error) { return p.r.Read(b) }

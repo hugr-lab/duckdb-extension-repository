@@ -19,6 +19,7 @@ import (
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/app"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/regfile"
 )
 
 // maxExtensionSize bounds the files the tools read. DuckDB extensions are tens to a few hundred MB.
@@ -114,7 +115,7 @@ func parse(name string, args []string, stderr io.Writer) (string, []string, bool
 func loadKeys(paths []string) ([]*extfileKey, error) {
 	var out []*extfileKey
 	for _, p := range paths {
-		data, err := readSmallFile(p)
+		data, err := regfile.Read(p, maxKeyFile)
 		if err != nil {
 			return nil, err
 		}
@@ -129,30 +130,6 @@ func loadKeys(paths []string) ([]*extfileKey, error) {
 
 // maxKeyFile bounds a public key file: DuckDB itself caps .well-known at 64 KiB.
 const maxKeyFile = 64 << 10
-
-// readSmallFile reads a regular file of at most maxKeyFile bytes.
-func readSmallFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxKeyFile+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxKeyFile {
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxKeyFile)
-	}
-	return data, nil
-}
 
 type extfileKey struct {
 	path, fingerprint string

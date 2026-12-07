@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/app"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/info"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
@@ -31,7 +33,7 @@ func TestRepoIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta := filepath.Join(t.TempDir(), "meta.yaml")
-	if err := os.WriteFile(meta, []byte("x: {summary: An extension, license: MIT}\n"), 0o644); err != nil {
+	if err := os.WriteFile(meta, []byte("extensions:\n  x: {summary: An extension, license: MIT}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -43,7 +45,7 @@ func TestRepoIndex(t *testing.T) {
 	if stdout.String() != want {
 		t.Fatalf("files:\n%s", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "1 builds of 1 names, signed by sha256:") {
+	if !strings.Contains(stderr.String(), "kista repo index: 1 build of 1 name, signed by sha256:") {
 		t.Fatalf("summary: %s", stderr.String())
 	}
 	s, err := signer.OpenFile(key)
@@ -74,10 +76,11 @@ func TestRepoIndex(t *testing.T) {
 		out  string
 	}{
 		{[]string{"repo"}, 2, "artifacts and infos, then parts, the root last"},
-		{[]string{"repo", "index"}, 2, "usage: kista repo index"},
-		{[]string{"repo", "index", "-dir", tree}, 2, "usage: kista repo index"},
-		{[]string{"repo", "index", "-dir", tree, "-key", key, "extra"}, 2, "usage: kista repo index"},
-		{[]string{"repo", "index", "-dir", tree, "-key", key, "-sign"}, 2, "usage: kista repo index"},
+		{[]string{"repo", "index"}, 2, "kista repo index: -dir and -key are required\n\nusage: kista repo index"},
+		{[]string{"repo", "index", "-dir", tree}, 2, "kista repo index: -dir and -key are required\n\nusage: kista repo index"},
+		{[]string{"repo", "index", "-dir", tree, "-key", key, "extra"}, 2, "kista repo index: unexpected argument \"extra\"\n\nusage: kista repo index"},
+		{[]string{"repo", "index", "-dir", tree, "-key", key, "-sign"}, 2, "kista repo index: flag provided but not defined: -sign\n\nusage: kista repo index"},
+		{[]string{"repo", "index", "-h"}, 2, "usage: kista repo index"},
 		{[]string{"repo", "sign"}, 2, "usage: kista repo index"},
 		{[]string{"repo", "index", "-dir", tree, "-key", "vault:acme/prod"}, 1, "give -config <file|env:NAME>"},
 		{[]string{"repo", "index", "-dir", tree, "-key", filepath.Join(tree, "none.pem")}, 1, "kista repo index: signer:"},
@@ -152,5 +155,36 @@ func TestRepoIndexSignerReference(t *testing.T) {
 		if code := repoCmd(append([]string{"index", "-dir", tree}, c.args...), nil, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), c.out) {
 			t.Errorf("%v: exit %d, stderr %q lacks %q", c.args, code, stderr.String(), c.out)
 		}
+	}
+}
+
+// The configuration the docs show for -config (website/docs/static-repository.md) is a valid one,
+// and its source takes the reference shown: only the vault itself is missing here.
+func TestRepoIndexDocsConfig(t *testing.T) {
+	yaml := `store: { kind: sqlite, sqlite: { path: /var/lib/kista/unused.db } }
+signers:
+  sources:
+    - name: transit
+      kind: vault
+      allow: ["ext-"]
+      vault:
+        address: https://vault.example.org
+        mount: transit
+        software_keys: true
+        auth: { kind: token_file, token_file: /run/secrets/vault-token }
+`
+	cfg, err := config.Load("env:REPO_INDEX_CONFIG", []string{"REPO_INDEX_CONFIG=" + yaml})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := app.KeySources(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := reg.Parse("transit:ext-prod:v1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := reg.Parse("transit:other:v1"); err == nil {
+		t.Fatal("a key outside the allow list was taken")
 	}
 }
