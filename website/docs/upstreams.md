@@ -378,7 +378,7 @@ an administrator gives it.
 | --- | --- |
 | `auto` | each new version of the source, per DuckDB version and platform it serves: the newest the cell has not had (a version yanked or purged there is not placed again, nor one older than what the cell had) |
 | `manual` | no new version by itself; the versions it holds are completed: a build of one for another DuckDB version or platform the channel serves, made later, is placed too |
-| `follow` | a rule a follow wrote (below): as `auto` while the channel follows the source, as `manual` once it no longer does |
+| `follow` | a rule a follow wrote (below): as the follow's mode (`auto` or `manual`) while the channel follows the source, as `manual` once it no longer does |
 | none | a rule an arrival wrote (a mirror's first release in its channel, a publication, a promotion): the channel serves what lands in it, as before; the placement pass leaves it alone, but for a mirror's version held in its own channel (below), which it places there when the hold ends |
 
 - **Choosing**: `kista admin channel source <tenant>/<channel> <name> -set <source> -mode auto`
@@ -386,8 +386,11 @@ an administrator gives it.
   "auto"}`. The tenant's own source (`tenant`) is never `auto`, and the placement pass never places
   from it: it is everyone who may publish in the tenant. A passthrough channel's rules take no mode.
 - **Visibility**: a placement serves a build as it arrived (a mirror's, a publication's), never
-  wider; making a release private makes its build private for every later placement, and a version
-  private in a channel stays private in the slots a `manual` rule completes.
+  wider, and a version private in a channel stays private in the slots a `manual` rule completes. A
+  release is public only if its build is, unless the build's source is the tenant itself (its own
+  source, its publishers; spec 0053): a private mirror's release is made public only as its
+  credential or bundle allows (`allow_public`). Making a release private no longer makes its build
+  private.
 - **The placement pass** runs every minute on one replica per channel, for the rules whose source
   has builds it has not looked at, and every hour for all of them; adding a DuckDB version to a
   channel makes it look again. A failure (a slot holding another body, a block) is the rule's
@@ -397,21 +400,27 @@ an administrator gives it.
   pull-through fetch under such a rule lands too, and the request misses.
 - **Placing by hand**: `kista admin release place <tenant>/<channel> -name <name> -source <source>
   -version <v>`, or `POST …/channels/{c}/extensions/{ext}/releases/place` with `{"source": "…",
-  "version": "…"}` (see [Publishing](publishing.md#placing-from-the-catalogue)).
+  "version": "…"}` (see [Publishing](publishing.md#placing-from-the-catalogue)). A placement by hand
+  is the manual rule (spec 0053): where the name has none, it writes it. A holder of `promote` who
+  does not administer the channel places only a version live in the channel's previous channel of
+  the [order](administration/tenants-and-channels.md#the-channels-order).
 - **Following a whole source**: `kista admin channel follow <tenant>/<channel> <source>`, or `PUT
   …/channels/{c}/follows/{source}` (a channel administrator; an upstream or a publisher, never
-  `tenant`; not a passthrough channel). Every name of the source the channel has no rule for is
-  taken as an `auto` rule would, its rule written with mode `follow` (a rule an arrival wrote for
-  the source, with no mode, becomes the follow's). Skipped, each listed with the reason (`kista
-  admin channel follow <tenant>/<channel>`, `GET …/follows[/{source}]`), refreshed at each look (a
-  new build of the source, or hourly): a name the tenant uses from another source (another source
-  has builds of it, or a channel serves it from another source); one
-  two of the channel's follows offer; and, for a publisher, a name it may not publish in the channel
-  (a follow follows a source, not every grant anyone gives it). A rule naming
-  one takes it. A name
-  whose rule is cleared is taken again at the follow's next look: a rule naming another source
-  keeps it out. `channel unfollow` (`DELETE`) places nothing more; what it placed stays, its rules
-  completing the versions they hold. Removing the source removes its follows.
+  `tenant`; a passthrough channel's one follow is its upstream's). A follow has a mode as a rule has
+  (spec 0053): `auto` (the default, and what the API and the CLI set until spec 0053 phase 4c) or
+  `manual`. Every name of the source the channel has no rule for is taken, its rule written with
+  mode `follow` (a rule an arrival wrote for the source, with no mode, becomes the follow's), and
+  placed as the follow's mode says. A follow takes any name; which rule wins a name: a **named rule**
+  (an administrator's, a placement by hand, an arrival's, a follow's left behind) wins over a follow,
+  and between two follows the one **set first** wins, taking over a name a later follow took first.
+  Skipped, each listed with the reason (`kista admin channel follow <tenant>/<channel>`, `GET
+  …/follows[/{source}]`), refreshed at each look (a new build of the source, or hourly): a name
+  another rule wins (told once per new build as `follow.skip`); and, for a publisher, a name it may
+  not publish in the channel (a follow follows a source, not every grant anyone gives it). A rule
+  naming one takes it. A name whose rule is cleared is taken again at the follow's next look: a rule
+  naming another source keeps it out. `channel unfollow` (`DELETE`) places nothing more; what it
+  placed stays, its rules completing the versions they hold. Removing the source removes its
+  follows, each told as `follow.clear` with the reason.
 - **Reading the catalogue**: `kista admin catalogue list <tenant>` and `catalogue show <tenant>
   <source> <name>`, or `GET /api/v1/tenants/{t}/catalogue` and `…/catalogue/{source}/extensions/{ext}`
   (tenant administrators).
@@ -424,11 +433,14 @@ an administrator gives it.
 
 ### Holds
 
-A **hold** keeps a source's new versions out of every channel for a while (spec 0033): time to look
-at a build, or to revoke a stolen key, before an automatic placement serves it.
+A channel's **hold** is its delay, the one delay an automatic placement waits for (spec 0053): time
+to look at a build, or to revoke a stolen key, before an automatic placement serves it. A source's
+hold delays no automatic placement any more; until spec 0053 phase 4d removes it, it holds the
+source's new versions from a placement by hand and a promotion, and lets revoking a key purge them.
 
 - **A source's hold**, on a publisher or an eager mirror, `0` (none) by default: an entry arriving
-  from it is **held** until its arrival plus the hold. A lazy mirror and a pull-through upstream take
+  from it is **held** until its arrival plus the hold, which a placement by hand and a promotion
+  wait for (an automatic placement does not). A lazy mirror and a pull-through upstream take
   none (they fetch because someone is installing now), and neither does a bundle-mode upstream nor
   a passthrough channel's upstream (`400`); a mirror with a hold is not made lazy. Raising a hold
   holds the entries held now longer; lowering it shortens only the hold of what arrives from then on.
@@ -439,22 +451,22 @@ at a build, or to revoke a stolen key, before an automatic placement serves it.
 - **A channel's hold**, set by its administrators (`kista admin channel hold <tenant>/<channel>
   <duration>`, `GET|PUT …/channels/{c}/hold`): an automatic placement into the channel (a rule's,
   a follow's, a mirror's run into its own channel) waits until an entry's arrival plus the channel's
-  hold, if that is later than the entry's own. Changing it applies at once, to the entries waiting
+  hold, whatever the entry's own. Changing it applies at once, to the entries waiting
   too: lowering it lets them in sooner (the channel's own choice). A channel with a hold asks no lazy
   mirror or pull-through upstream (what they fetch would wait). A passthrough channel takes none.
-- **What waits**: the placement pass places nothing held, and looks at a rule again when the first
-  hold it waits for ends; then only a version newer than what the channel had, so an older version
-  whose hold ends later does not overtake a newer one. A mirror's run lands a held version in the
-  catalogue (cell `held`) and writes the name's rule in its channel as a release would; the pass
-  places it there when the hold ends, whether or not another channel took it meanwhile and whatever
-  the cell holds by then (each version after its own hold, older first), as the run would take it
+- **What waits**: the placement pass places nothing within the channel's delay, and looks at a rule
+  again when the first delay it waits for ends; then only a version newer than what the channel
+  had, so an older version whose delay ends later does not overtake a newer one. A mirror's run into
+  a channel with a delay lands a new version in the catalogue (cell `held`) and writes the name's
+  rule in its channel as a release would; the pass places it there when the delay ends, whether or not another channel took it meanwhile and whatever
+  the cell holds by then (each version after its own delay, older first), as the run would take it
   then: not while the upstream is paused (once it is resumed), nor once the name or the version has
   left its allowlist, nor once the mirror is made lazy (its askers fetch then, or an administrator
   places it by hand).
   Placing by hand and promoting refuse a held entry (`409`, problem type `…/held`), except a channel
   administrator's placement with `early` (below).
 - **A publisher with a hold** publishes into the catalogue only: the channel's route refuses it
-  (`409`, `…/held`), and channels take its builds by their rules once the hold has passed (see
+  (`409`, `…/held`), and channels take its builds by their rules, after their own delays (see
   [Publishing](publishing.md#holds-and-early-placement)).
 - **Placing early**: `kista admin release place … -early`, or `"early": true` in `…/releases/place`,
   places a held version: a channel administrator's choice to take it sooner, recorded in its
@@ -636,8 +648,13 @@ kista admin -config /etc/kista/kista.yaml upstream add acme duckdb \
 SET autoinstall_extension_repository = 'http://kista.example.com/acme/core';
 ```
 
-- It is fed by `duckdb-core` mirror or bundle-mode upstreams only. Community and repository binaries
-  would never load from it; pull-through is refused (its callers carry no token).
+- It is exactly one follow, of a `duckdb-core` upstream (spec 0053): the mirror or bundle-mode
+  upstream made in it is its follow (`follow.set`). Community and repository binaries would never
+  load from it; pull-through and a lazy mirror are refused (its callers carry no token), and so is
+  a second upstream in it, another follow, removing its follow, or a rule naming another source.
+  Removing its upstream proceeds: the channel then serves nothing (fail closed) until a
+  `duckdb-core` upstream is made in it again, which takes over the removed one's releases; the
+  event `follow.clear` in the tenant says so.
 - Its releases are public and served without tokens, over `http` and `https`, `GET` and `HEAD`. A
   token is never looked at, and a miss is `404`. It has no keys and no `.well-known` file. Setting an
   upstream or a release of it private is refused.
@@ -646,7 +663,7 @@ SET autoinstall_extension_repository = 'http://kista.example.com/acme/core';
   starts from an `http://` repository; the listener must accept plain http (see
   [Configuration](configuration.md)).
 
-A passthrough channel serves every name its upstreams brought, whatever the tenant's signed
+A passthrough channel serves every name its upstream brought, whatever the tenant's signed
 channels hold. A client names the repository it installs from: the tenant's own `httpfs` in a
 signed channel is installed by `INSTALL httpfs FROM <that channel>`, and autoloading takes DuckDB's
 from the passthrough channel.

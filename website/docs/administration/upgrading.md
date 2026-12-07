@@ -24,7 +24,7 @@ itself, and what a later release may change, is in [Compatibility](../compatibil
   replicas starting together never apply one twice.
 - Applied migrations are recorded in the table `schema_migrations` (`version`, `name`,
   `min_reader`, `applied_at`).
-- A binary's **schema level** is the number of migrations it carries. The next release carries 63; v0.1.0 to v0.1.3 carry 28.
+- A binary's **schema level** is the number of migrations it carries. The next release carries 64; v0.1.0 to v0.1.3 carry 28.
 
 ### Who migrates: `store.migrate`
 
@@ -115,6 +115,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0061_remove_reserved_names` | 61 | reserved names and tenant shadows are dropped: an older replica reads `reserved_version` with every channel row and `shadows` for every passthrough snapshot, and writes `allow_reserved` with every entry |
 | `0062_remove_distributor_layer` | 62 | the distributor layer, the expected holder, the licence-key mark and usage forwarding are dropped: an older replica reads the dropped columns with every tenant and publisher, and writes the dropped tables |
 | `0063_remove_feeds` | 63 | feeds, issuers' statements and attestation keys are dropped: an older replica runs feeds and offers statements against the dropped tables |
+| `0064_rules_and_follows` | 64 | a follow has a mode, and rules a new precedence: an older replica would place under a manual follow, by the old precedence, and with a source's hold; it refuses a store holding any upstream, publisher or build (start from a fresh store) |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -179,7 +180,50 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 63)
+## Upgrading to the next release (schema 64)
+
+### Rules and follows on the catalogue (spec 0053, phase 4a): a fresh store
+
+- **Migration `0064_rules_and_follows`** is the first of spec 0053's migrations that changes what
+  the store means, and kista converts nothing: it **refuses a store that holds any upstream,
+  publisher or build**, with `store: migration 0064_rules_and_follows: the store holds an upstream,
+  which this migration does not convert (spec 0053: clean stores only): start from a fresh store`,
+  and applies nothing (the store stays at level 63). A freshly bootstrapped store passes: its
+  tenants, channels, keys, issuers and grants. Start from a fresh store (an empty database, the
+  bootstrap applied again) and bring the builds back from their sources. It adds a follow's mode
+  (`channel_follows.mode`, `auto` by default) and **raises `min_reader` to 64**: stop every older
+  replica first. An older replica would place under a manual follow, by the old precedence, and
+  with a source's hold.
+- **What changes.**
+  - **A follow has a mode** as a rule has: `auto` (the default) or `manual`, which takes the
+    source's names and leaves their versions to an administrator. The API, the CLI and the console
+    set it from spec 0053 phase 4c on; until then a follow is `auto`.
+  - **Precedence.** A follow takes any name of its source: the skips "the tenant uses it from
+    another source" and "contested" go. A named rule (an administrator's, a placement by hand, an
+    arrival's, a follow's left behind) wins over a follow, and between two follows of a channel the
+    one set first wins, taking over a name a later follow took first. A name a follow loses is a
+    skip, and the event `follow.skip` once per new build. A follow of a publisher still takes only
+    the names the publisher may publish in the channel.
+  - **Placing by hand is the manual rule**: a placement where the name has no rule writes its
+    `manual` rule, whoever places. A holder of `promote` who does not administer the channel places
+    a version live in the channel's previous channel of the [order](tenants-and-channels.md#the-channels-order)
+    (no longer one live where it may publish), and nothing without a previous channel.
+  - **The one delay is the channel's.** An automatic placement (a rule's, a follow's, a mirror's run
+    into its channel) waits for the channel's hold only: a publisher's or an upstream's hold delays
+    none of them any more. A source's hold still holds its versions from a placement by hand
+    (`early`) and a promotion, and `purge_held` still purges them, until spec 0053 phase 4d removes
+    source holds. Give a channel the delay its source's hold gave it before.
+  - **The tenant's own source arrives in the catalogue only.** `release add` and a tenant
+    principal's publication on a channel's route land the build in the catalogue
+    (`catalogue.arrival`) and place it by hand: the name's rule is `manual`, no longer one without a
+    mode.
+  - **A passthrough channel is one follow of its `duckdb-core` upstream**: the upstream made in it
+    is its follow; a second upstream, another follow, removing the follow or a rule naming another
+    source are refused. Removing the upstream makes the channel serve nothing until a `duckdb-core`
+    upstream is made in it again (`follow.clear` says so).
+  - **A release is public only if its build is**, unless the build's source is the tenant itself
+    (its own source, its publishers). A private mirror's release is made public only as its
+    credential or bundle allows; making a release private no longer makes its build private.
 
 ### Feeds, statements and attestation keys are removed (spec 0053, phase 3)
 

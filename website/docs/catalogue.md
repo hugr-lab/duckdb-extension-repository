@@ -24,8 +24,8 @@ This page walks through what a tenant's administrators do with it. The reference
 | **Source** | where a build came from: `upstream:<name>` (a mirror of DuckDB's core or community repository, another repository, a bundle's), `publisher:<name>` (the tenant's CI), or `tenant` (its administrators' adds and its principals' publications). |
 | **Entry** | a build of a source: name, version, platform, DuckDB version or C API, verified once, at arrival, against its source's signature. A version is immutable within its source in the whole tenant (the tenant's own source: within each channel). |
 | **Rule** | a channel's choice for a name: the source it serves it from, and a mode (below). |
-| **Follow** | a channel taking a whole source automatically: every name of it the channel has no rule for. |
-| **Hold** | a time a source's new versions (a publisher's, an eager mirror's), or a channel's automatic placements, wait before any channel takes them automatically. |
+| **Follow** | a channel taking a whole source: every name of it the channel has no rule for, in a mode as a rule's (`auto` by default, or `manual`). |
+| **Delay** | the channel's hold: how long its automatic placements wait after a build's arrival. The one delay an automatic placement waits for (spec 0053); a source's hold no longer delays one. |
 | **Withdrawal** | a server administrator taking back a version a publisher published: served nowhere in the tenant from then on. |
 | **Metadata** | an entry's icon (a small square PNG) and summary (one line of plain text), the same for every version: [below](#give-an-entry-an-icon-and-a-summary). |
 
@@ -33,17 +33,27 @@ A rule's mode says what the channel takes:
 
 | Mode | The channel takes |
 | --- | --- |
-| `auto` | each new version of the source, once its holds have passed |
+| `auto` | each new version of the source, once the channel's delay has passed |
 | `manual` | the versions an administrator places, and the later builds of those versions (another DuckDB version or platform) |
-| `follow` | a rule a follow wrote: `auto` while the channel follows the source, `manual` once it no longer does |
-| none | a rule the name's first release wrote: the channel serves what lands in it (a mirror's runs into its own channel, publications into it) |
+| `follow` | a rule a follow wrote: as the follow's mode while the channel follows the source, `manual` once it no longer does |
+| none | a rule the name's first release wrote: the channel serves what lands in it (a mirror's runs into its own channel, a publisher's publications into it) |
+
+A placement by hand is the manual rule: placing a version where the name has no rule writes its
+`manual` rule, and so does the tenant's own upload by hand into a channel (below).
 
 The tenant's own source, `tenant`, is never `auto` and never followed: it is everyone who may
 publish in the tenant, so taking it automatically would let a grant on `dev` reach `prod`.
 
-A version in the catalogue is **available**, **held** (until its hold ends), **revoked** (held when
-its publisher key was revoked, and placed early before: it stays where it is, but nothing places it
-automatically again) or **withdrawn** (by a server administrator, with a reason: served nowhere).
+A version in the catalogue is **available**, **held** (until its source's hold ends: placed by hand
+only early; spec 0053 phase 4d removes source holds), **revoked** (held when its publisher key was
+revoked, and placed early before: it stays where it is, but nothing places it automatically again)
+or **withdrawn** (by a server administrator, with a reason: served nowhere).
+
+The tenant's own source arrives in the catalogue only: an administrator's upload by hand into a
+channel (`release add`, or a tenant principal's publication on the channel's route) lands the build
+in the catalogue as source `tenant` and places it by hand into the channel, writing the name's
+`manual` rule where it has none. A check that refuses the release (another source's name in the
+channel, the slot) refuses the upload before anything is stored.
 
 ## Common tasks
 
@@ -68,8 +78,8 @@ its home channel only. An upstream without a home channel is a follow-up.
 
 ### Take a publisher's builds
 
-A publisher with a [hold](#hold) publishes into the catalogue only, and reaches no channel by
-itself. A channel takes its builds by a rule per name, or by following it:
+A publisher with a hold publishes into the catalogue only, and reaches no channel by itself. A
+channel takes its builds by a rule per name, or by following it:
 
 ```bash
 kista admin channel source acme/prod geo_tools -set publisher:geo-ci -mode auto
@@ -77,12 +87,20 @@ kista admin channel follow acme/nightly publisher:geo-ci
 kista admin channel follow acme/nightly          # the follows, and the names each skips
 ```
 
-A follow does not take a name the tenant uses from another source (another source has builds of it,
-or a channel serves it from another source), or a name two of the channel's follows offer: each is
-listed as skipped, with the reason, after the placement pass's next look at the source (a new build
-of it, or hourly). A rule naming the source takes such a name. No name is reserved: a follow takes
-the names DuckDB's repositories have too, and a name a lazy or pull-through upstream of the channel
-lists but has not fetched yet; a channel that must take a name from one source gets a
+A follow takes any name of its source, the names DuckDB's repositories have too, in its mode: `auto`
+places each new version, `manual` takes the names (their rules, mode `follow`) and leaves each
+version to an administrator, who places it by hand. A follow made through the API, the CLI or the
+console is `auto`; they set the mode from spec 0053 phase 4c on. A follow of a publisher takes only
+the names the publisher may publish in the channel. Which rule wins a name (spec 0053):
+
+- **a named rule wins over a follow**: a rule an administrator set, a placement by hand, a name's
+  first release, or a rule a follow wrote that the channel no longer follows;
+- **between two follows, the one set first wins**, and takes over a name a later follow took
+  first.
+
+A name a follow loses is listed as skipped, with the reason, after the placement pass's next look at
+the source (a new build of it, or hourly), and told once per new build of it as the event
+`follow.skip` (with the winning source). A channel that must take a name from one source gets a
 [rule](#switch-a-names-source) for it beforehand.
 
 ### Choose versions by hand
@@ -95,9 +113,14 @@ kista admin channel source acme/prod              # each name's current and newe
 kista admin release place acme/prod -name geo_tools -source publisher:geo-ci -version 1.4.0
 ```
 
-Placing needs `promote` on the name in the channel, which `admin` does not imply. Its builds for
-DuckDB versions or platforms that arrive later follow it. A held version is placed only with `-early`,
-by a channel administrator; the choice is recorded in the `release.place` event.
+Placing needs `promote` on the name in the channel, which `admin` does not imply. A placement by hand
+is the manual rule (spec 0053): where the name has no rule, it writes the `manual` rule naming the
+source, so none is needed beforehand. A channel's administrator places any available version; a
+holder of `promote` who does not administer the channel places a version live (active or
+deprecated) in the channel's previous channel of the [order](administration/tenants-and-channels.md#the-channels-order),
+and learns of nothing else (`404`). Its builds for DuckDB versions or platforms that arrive later
+follow it. A held version is placed only with `-early`, by a channel administrator; the choice is
+recorded in the `release.place` event.
 
 ### Know what waits
 
@@ -106,14 +129,15 @@ kista says what waits for an administrator, and when what waits for a hold arriv
 - **A held version's end.** `GET …/catalogue` lists, beside each entry's `held` versions,
   `held_until`: each held version with the moment it leaves held (the latest end of hold of its
   builds held now). `kista admin catalogue list` shows it in its `HELD` column. That is the source's
-  hold; a channel's own hold is per rule, below.
+  hold, which holds a version from a placement by hand; a channel's delay is per rule, below.
 - **What a rule waits for.** A channel's `GET …/sources` answers, per rule with a mode, `waiting`:
   the newest version the rule could take that the channel has not had, as the placement pass reads
   its candidates (an available entry, its body not blocked, for a DuckDB version the channel serves,
   newer than everything its cells have or had from the source, yanked and purged releases included).
-  Under an `auto` rule it is what the next look places; under a `manual` one, what you may place. A
-  rule that places automatically also answers `waits_until` while its next placement waits for a
-  hold: the earliest end of the source's and the channel's holds among its candidates.
+  Under an `auto` rule it is what the next look places, once the channel's delay has passed; under a
+  `manual` one, what you may place (a version its source holds is not). A rule that places
+  automatically also answers `waits_until` while its next placement waits for the channel's delay:
+  the earliest end of the delay among its candidates.
 - **A tell.** When the placement pass finds a version waiting under a `manual` rule (or a follow's
   rule once the channel no longer follows the source), it writes the event `source.waiting`, once
   per version: subject `channel:<c>/ext:<name>`, data the source, the version, the channel's current
@@ -159,15 +183,26 @@ available version is placed by the next pass. The other source's releases stay s
 
 ### Hold
 
-A source's hold (`kista admin publisher hold`, `kista admin upstream hold`) keeps its new versions
-out of every channel for a while: time to look at a build, or to revoke a stolen key before an
-automatic placement serves it. A tenant that wants longer for one channel holds that channel:
+A channel's hold is its **delay**, the one delay (spec 0053): its automatic placements (rules,
+follows, a mirror's runs into it) wait that long after a build's arrival. Time to look at a build,
+or to revoke a stolen key before an automatic placement serves it:
 
 ```bash
 kista admin channel hold acme/prod 2d
 ```
 
-A channel's hold applies to its automatic placements only, and changing it applies at once.
+A channel's delay applies to its automatic placements only, and changing it applies at once. A
+source's hold (`kista admin publisher hold`, `kista admin upstream hold`) delays no automatic
+placement any more: it holds the source's new versions from a placement by hand (`-early`) and a
+promotion, and lets revoking a key purge them (`purge_held`), until spec 0053 phase 4d removes it.
+
+### Visibility
+
+A release is public only if its build is, unless the build's source is the tenant itself (its own
+source and its publishers): the tenant may release its own private build as public. A mirror's build
+is as its upstream brought it: private from a private upstream, unless the credential or the bundle
+it came through allows public releases (`allow_public`). Making a release private no longer makes
+its build private (spec 0053): another channel may still take the build publicly.
 
 ### Purge a build placed nowhere
 

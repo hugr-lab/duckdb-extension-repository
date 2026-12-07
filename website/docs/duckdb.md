@@ -316,7 +316,8 @@ before httpfs is available; the channel answers the same bytes over `https`.
   for the channel's DuckDB versions. Community extensions would fail DuckDB's core-key check.
 - It has no keys and no `.well-known` file, and it never looks at a token: its releases are public
   to anyone who can reach it. Its guarantee is the allowlist of the upstream that feeds it.
-- It serves every name its upstreams brought, whatever the tenant's signed channels hold. A client
+- It is one follow of a `duckdb-core` upstream (spec 0053), and serves every name its upstream
+  brought, whatever the tenant's signed channels hold; with its upstream removed, it serves nothing. A client
   names the repository it installs from: `INSTALL httpfs FROM <signed channel>` takes the tenant's
   own build, autoloading installs DuckDB's from the passthrough channel.
 
