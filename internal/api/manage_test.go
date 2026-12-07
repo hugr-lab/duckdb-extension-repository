@@ -792,8 +792,9 @@ func TestDistributorLayerRemoved(t *testing.T) {
 
 // Spec 0053 phase 3: feeds, the relay of documents, issuers' statements and attestation keys are
 // removed: their routes answer 404 to everyone, the verb feed and an upload's feeds are refused as
-// any unknown one, their event kinds are no filter, and no document's answer names a statement's
-// member.
+// any unknown one, their event kinds are no filter, and no answer that carries a document (its
+// record, the administrators' list, the readers' list, the per-kind summary on the channel's rows)
+// names a statement's member.
 func TestFeedsRemoved(t *testing.T) {
 	m := newMgmt(t)
 	sa, ta := m.toks["server admin"], m.toks["tenant admin"]
@@ -804,7 +805,10 @@ func TestFeedsRemoved(t *testing.T) {
 	if r.status != 201 {
 		t.Fatalf("a document: %d %s", r.status, r.body)
 	}
-	doc := r.json(t)["id"].(string)
+	doc, etag := r.json(t)["id"].(string), r.header.Get("ETag")
+	if r := m.call(t, "POST", T+"/extensions/tresor/attachments/"+doc+"/readers", ta, "", "If-Match", etag); r.status != 200 {
+		t.Fatalf("readers: %d %s", r.status, r.body)
+	}
 	for _, c := range [][3]string{
 		{"GET", T + "/attestation-keys", ""},
 		{"POST", T + "/attestation-keys", `{"signer":"file:att.pem","active":true}`},
@@ -841,10 +845,44 @@ func TestFeedsRemoved(t *testing.T) {
 			t.Errorf("events of kind %s: %d %s", kind, r.status, r.body)
 		}
 	}
-	got := m.call(t, "GET", T+"/extensions/tresor/attachments/"+doc, ta, "")
-	for _, member := range []string{"feedable", "issuer", "valid_until", "expired", "withdrawn", "source_origin", `"key"`, "audience"} {
-		if got.status != 200 || strings.Contains(string(got.body), member) {
-			t.Errorf("a document names %s: %d %s", member, got.status, got.body)
+	statementMembers := []string{"feedable", "issuer", "valid_until", "expired", "withdrawn", "source_origin", `"key"`, "audience"}
+	for path, tok := range map[string]string{
+		T + "/extensions/tresor/attachments/" + doc:        ta,
+		T + "/extensions/tresor/attachments":               ta,
+		T + "/channels/prod/extensions/tresor/attachments": "",
+	} {
+		got := m.call(t, "GET", path, tok, "")
+		if got.status != 200 || !strings.Contains(string(got.body), doc) {
+			t.Fatalf("%s: %d %s", path, got.status, got.body)
 		}
+		for _, member := range statementMembers {
+			if strings.Contains(string(got.body), member) {
+				t.Errorf("%s names %s: %s", path, member, got.body)
+			}
+		}
+	}
+	// the per-kind summary on the channel's rows, of the extension and of the version
+	rows := m.call(t, "GET", T+"/channels/prod/extensions/tresor", "", "").json(t)["releases"].([]any)
+	rows = append(rows, m.call(t, "GET", T+"/channels/prod/extensions/tresor/versions/1.0?duckdb_version=v2.0.0&platform=linux_amd64", "", "").
+		json(t)["release"])
+	summaries := 0
+	for _, x := range rows {
+		row := x.(map[string]any)
+		if row["body_hash"] != body {
+			continue
+		}
+		summaries++
+		raw, err := json.Marshal(row["attachments"])
+		if err != nil || !strings.Contains(string(raw), `"notes":{"count":1`) {
+			t.Fatalf("the row's summary: %s %v", raw, err)
+		}
+		for _, member := range statementMembers {
+			if strings.Contains(string(raw), member) {
+				t.Errorf("the row's summary names %s: %s", member, raw)
+			}
+		}
+	}
+	if item, _ := rows[len(rows)-1].(map[string]any); summaries < 2 || item["body_hash"] != body {
+		t.Fatalf("the rows of the extension and of the version: %d %v", summaries, item)
 	}
 }

@@ -38,7 +38,7 @@ func TestAttachments(t *testing.T) {
 		})
 
 		first := doc(store.KindNotes, store.AttachedByTenant, "")
-		if err := insert(&first); err != nil || first.IssuerID != first.ID || first.Version != 1 {
+		if err := insert(&first); err != nil || first.ID == "" || first.Version != 1 {
 			t.Fatalf("insert: %+v %v", first, err)
 		}
 		second := doc(store.KindNotes, store.AttachedByTenant, first.ID)

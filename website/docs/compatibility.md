@@ -44,8 +44,8 @@ list, to administrators.
 | `-/names` or `-/revocations` answering an `api` above 1 | the upstream's run fails with its reason; nothing is read, stored or forgotten. Switching the upstream's revocations on, or giving it `*`, is refused with the same reason |
 | A [licence](licensing.md) of a higher `v` | refused (`v`). In the relay, the licence stored for its name stays until its own expiry and grace; a name left out is still removed |
 | An SDK usage report with a `status` it does not know | counted under `other` |
-| A [bundle](upstreams.md#bundle-mode)'s plan or manifest with a member it does not know | reads it as before; the member is ignored (a plan's and a manifest's `feeds`, written before spec 0053, among them) |
-| A bundle's entries that its manifest does not name (the statements a bundle written before spec 0053 carries) | read through, counted toward the cap on entries read through; nothing of them is taken |
+| A [bundle](upstreams.md#bundle-mode)'s plan or manifest with a member it does not know | reads it as before; the member is ignored |
+| A bundle's entries that its manifest does not name | read through, counted toward the cap on entries read through; nothing of them is taken |
 | A plan or a manifest of a higher `format` | refused whole, saying that the kista reading it is the one to upgrade ("this kista is older than the bundle's writer"): the manifest binds every file |
 | A bundle's source of a package type it does not know | left out with a problem, at an import and (a plan's) at an export; nothing of it is read, its entries are read through without counting toward the cap on entries read through (the bundle's whole size is bounded by `bundles.max_size`, for an upload and for what `bundle import` reads), and the rest is taken |
 | A bundle's cell with an outcome it does not know | that cell's problem; what the cell holds stays. Of the cell only its file's name is read, to read that entry through |
@@ -125,7 +125,7 @@ half read: the command runs where its operator chose the release.
   would be over-applied by an older reader, and no reader can detect it.
 - Each row is held by a test: the wire fixtures (`testdata/wire/1/`: what `v0.2.0`'s own producers
   wrote on the dash routes, the index and a bundle, which every later release reads and must still
-  write every member of, but for the feed's, removed by spec 0053), the strict config loader,
+  write every member of, but for a plan's and a manifest's `feeds`, removed by spec 0053), the strict config loader,
   `min_reader`, the console's `contract` constant.
 
 The trial tags `v0.1.0` to `v0.1.4` are outside these rules.

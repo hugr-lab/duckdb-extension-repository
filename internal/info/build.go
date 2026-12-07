@@ -6,10 +6,8 @@ import (
 
 // Info is a build's info: what the repository says about that build. One build serves several
 // DuckDB versions, so an info names none and is the same at each path. It is plain JSON, bound by
-// its hash in its name's part. Frozen in every major: v, name, version, platform, body_hash. The
-// documents about a build it once carried with their issuers' signed statements went with the
-// statements (spec 0053); unknown members are ignored, so a later release adds them back as members
-// of its own.
+// its hash in its name's part. Frozen in every major: v, name, version, platform, body_hash; any
+// other member is ignored.
 type Info struct {
 	V        int64  `json:"v"`
 	Name     string `json:"name"`

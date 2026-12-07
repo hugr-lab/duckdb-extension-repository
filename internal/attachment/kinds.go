@@ -92,10 +92,6 @@ func printable(t string) bool {
 	})
 }
 
-// ErrDocumentVersion is a document of its kind and media type in a version this binary does not
-// read (spec 0046): it wraps ErrDocument, and is refused.
-var ErrDocumentVersion = fmt.Errorf("%w: a version this kista does not read", ErrDocument)
-
 // Summarize checks a document attached here to the body bodyHash against its kind and media type
 // and computes its summary (spec 0011: once, at intake). A document it cannot summarise is refused.
 func Summarize(kind, mediaType, bodyHash string, content []byte) (string, error) {
@@ -223,7 +219,7 @@ func cyclonedxSBOM(b []byte) (map[string]any, error) {
 		return nil, fmt.Errorf("%w: not a CycloneDX BOM", ErrDocument)
 	}
 	if !strings.HasPrefix(d.SpecVersion, "1.") {
-		return nil, fmt.Errorf("%w: CycloneDX %q", ErrDocumentVersion, clipWord(d.SpecVersion))
+		return nil, fmt.Errorf("%w: a version this kista does not read: CycloneDX %q", ErrDocument, clipWord(d.SpecVersion))
 	}
 	licences := map[string]bool{}
 	components, crypto := 0, 0
@@ -266,13 +262,13 @@ func spdx(b []byte) (map[string]any, error) {
 	}
 	// SPDX 3 is JSON-LD: no spdxVersion at its top, its @context one of spdx.org's
 	if d.SPDXVersion == "" && bytes.Contains(d.Context, []byte("spdx.org")) {
-		return nil, fmt.Errorf("%w: SPDX 3 (JSON-LD)", ErrDocumentVersion)
+		return nil, fmt.Errorf("%w: a version this kista does not read: SPDX 3 (JSON-LD)", ErrDocument)
 	}
 	if !strings.HasPrefix(d.SPDXVersion, "SPDX-") {
 		return nil, fmt.Errorf("%w: not an SPDX document", ErrDocument)
 	}
 	if !strings.HasPrefix(d.SPDXVersion, "SPDX-2.") {
-		return nil, fmt.Errorf("%w: %q", ErrDocumentVersion, clipWord(d.SPDXVersion))
+		return nil, fmt.Errorf("%w: a version this kista does not read: %q", ErrDocument, clipWord(d.SPDXVersion))
 	}
 	licences := map[string]bool{}
 	for _, p := range d.Packages {
@@ -354,7 +350,7 @@ func cyclonedxVulns(b []byte) (map[string]any, error) {
 	}
 	// a VDR without a specVersion was always read; one that names another major is not
 	if d.SpecVersion != "" && !strings.HasPrefix(d.SpecVersion, "1.") {
-		return nil, fmt.Errorf("%w: CycloneDX %q", ErrDocumentVersion, clipWord(d.SpecVersion))
+		return nil, fmt.Errorf("%w: a version this kista does not read: CycloneDX %q", ErrDocument, clipWord(d.SpecVersion))
 	}
 	counts, notAffected := map[string]int{}, 0
 	for i, v := range d.Vulnerabilities {
@@ -504,7 +500,7 @@ func sarif(b []byte) (map[string]any, error) {
 		return nil, fmt.Errorf("%w: not SARIF", ErrDocument)
 	}
 	if d.Version != "2.1.0" {
-		return nil, fmt.Errorf("%w: SARIF %q", ErrDocumentVersion, clipWord(d.Version))
+		return nil, fmt.Errorf("%w: a version this kista does not read: SARIF %q", ErrDocument, clipWord(d.Version))
 	}
 	counts, n, scanned := map[string]int{}, 0, ""
 	for _, r := range d.Runs {

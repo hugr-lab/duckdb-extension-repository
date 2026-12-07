@@ -53,7 +53,7 @@ const (
 
 // TargetResult is one upstream's part of an import.
 type TargetResult struct {
-	Upstream string `json:"upstream,omitempty"`
+	Upstream string `json:"upstream"`
 	Status   string `json:"status"`
 	Detail   string `json:"detail,omitempty"`
 	Result   Result `json:"run"`

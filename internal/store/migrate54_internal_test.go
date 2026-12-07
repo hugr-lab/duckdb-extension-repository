@@ -68,9 +68,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, '2026-11-01T00:00:00.000000Z',
 	}
 	upTo(len(ms)) // the rest, for this binary's reads and writes below
 	after, err := s.GetAttachment(ctx, tn.ID, doc.ID)
-	if err != nil || after.Kind != doc.Kind || after.Title != "R" || after.Size != 7 || after.Summary != doc.Summary || after.IssuerID != doc.ID ||
+	if err != nil || after.Kind != doc.Kind || after.Title != "R" || after.Size != 7 || after.Summary != doc.Summary ||
 		after.Visibility != VisibleReaders || after.Version != 1 || after.CreatedAt.IsZero() || after.Origin != AttachedByTenant {
 		t.Fatalf("the row after the rebuild: %+v %v", after, err)
+	}
+	var own int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attachments WHERE id = ? AND issuer_id = id", doc.ID).Scan(&own); err != nil || own != 1 {
+		t.Fatalf("the rebuild keeps the document's issuer id its own: %d %v", own, err)
 	}
 	// the kind is the code's to validate now; the issuer's uniqueness and the index are kept
 	if err := s.InTx(ctx, "", func(tx *Tx) error { return tx.InsertAttachment(ctx, &report) }); err != nil {

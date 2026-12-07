@@ -40,7 +40,7 @@ type attachmentJSON struct {
 
 func (h *Handler) attachmentOf(a store.Attachment, manage bool, head bool, c caller) attachmentJSON {
 	o := attachmentJSON{ID: a.ID, BodyHash: a.BodyHash, Kind: a.Kind, MediaType: a.MediaType, Title: a.Title, Size: a.Size,
-		Summary: json.RawMessage(a.Summary), Origin: a.Origin, IssuedAt: timeOf(a.IssuedAt)}
+		Summary: json.RawMessage(a.Summary), Origin: a.Origin, IssuedAt: timeOf(a.CreatedAt)}
 	if manage {
 		o.AttachedBy, o.Supersedes, o.Visibility, o.ETag = createdBy(a.AttachedBy, c), a.Supersedes, a.Visibility, versionTag(a.Version)
 		o.Head = &head
@@ -400,12 +400,12 @@ func (h *Handler) withAttachments(r *http.Request, c caller, packageType, name s
 				o.Attachments[a.Kind] = k
 			}
 			k.Count++
-			if k.Latest == nil || a.IssuedAt.After(o.latestAt[a.Kind]) {
+			if k.Latest == nil || a.CreatedAt.After(o.latestAt[a.Kind]) {
 				k.Latest = json.RawMessage(a.Summary)
 				if o.latestAt == nil {
 					o.latestAt = map[string]time.Time{}
 				}
-				o.latestAt[a.Kind] = a.IssuedAt
+				o.latestAt[a.Kind] = a.CreatedAt
 			}
 		}
 	}

@@ -10,9 +10,9 @@ import (
 )
 
 // Attachments (spec 0011): documents about a body in a tenant, the tenant's own or a publisher's.
-// A document's issuer id is its own id, which a later version's supersedes names. The columns the
-// feed's statements filled (issuer, key_fp, statement, signature, seq, ...) stay until spec 0053's
-// phase 5b reworks the table: a document is written with their empty values and none is read.
+// A later version's supersedes names the id of the version it supersedes. Until spec 0053's phase 5b
+// reworks the table, a document is also written with issuer_id its id, issued_at its creation,
+// feedable false and issuer empty (NOT NULL columns without a default); none of them is read.
 
 // Attachment kinds, origins and visibilities.
 const (
@@ -36,10 +36,6 @@ var (
 	MaxTenantAttachments = 100000
 )
 
-// ErrAttachmentQuota is the tenant's document quota reached (limits.ceilings.attachments): it wraps
-// into ErrInvalid.
-var ErrAttachmentQuota = errors.New("store: the tenant's document quota is reached")
-
 // Attachment is a document's record. Its content is the object attachments/<ID> in the tenant's
 // storage domain, checked against ContentHash on every read.
 type Attachment struct {
@@ -49,19 +45,18 @@ type Attachment struct {
 	Summary                                        string // json, computed at intake
 	Origin, AttachedBy, Visibility                 string
 	Version                                        int64
-	CreatedAt, IssuedAt                            time.Time
-	IssuerID                                       string // the document's own id
-	Supersedes                                     string // the issuer id of the version it supersedes
+	CreatedAt                                      time.Time
+	Supersedes                                     string // the id of the version it supersedes
 }
 
 const attachmentCols = `id, tenant_id, body_hash, kind, media_type, title, size, content_hash, summary, origin, attached_by,
-visibility, version, created_at, issued_at, issuer_id, supersedes`
+visibility, version, created_at, supersedes`
 
 func scanAttachment(scan func(...any) error) (Attachment, error) {
 	var a Attachment
 	var sup sql.NullString
 	err := scan(&a.ID, &a.TenantID, &a.BodyHash, &a.Kind, &a.MediaType, &a.Title, &a.Size, &a.ContentHash, &a.Summary, &a.Origin,
-		&a.AttachedBy, &a.Visibility, &a.Version, scanTime{&a.CreatedAt}, scanTime{&a.IssuedAt}, &a.IssuerID, &sup)
+		&a.AttachedBy, &a.Visibility, &a.Version, scanTime{&a.CreatedAt}, &sup)
 	a.Supersedes = sup.String
 	return a, err
 }
@@ -91,38 +86,9 @@ AND b.name = ? AND b.body_hash = ? AND r.origin = ? AND r.created_by = ?`, tenan
 // InsertAttachment adds a document's record (its object is already stored). The caller holds the
 // tenant's attachment lock: the limits are counted here.
 func (t *Tx) InsertAttachment(ctx context.Context, a *Attachment) error {
-	// what refuses it whatever the room (its chain, the heads limit) is judged first
-	if err := t.judgeAttachment(ctx, a); err != nil {
-		return err
-	}
-	var total int
-	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM attachments WHERE tenant_id = ?", a.TenantID).Scan(&total); err != nil {
-		return err
-	}
-	if total >= MaxTenantAttachments {
-		return fmt.Errorf("%w: %w: a tenant holds at most %d attachments", ErrInvalid, ErrAttachmentQuota, MaxTenantAttachments)
-	}
-	if a.ID == "" {
-		a.ID = NewID()
-	}
-	a.IssuerID = a.ID
-	a.CreatedAt, a.Version = t.Now(), 1
-	a.IssuedAt = a.CreatedAt
-	_, err := t.exec(ctx, `INSERT INTO attachments (`+attachmentCols+`, feedable, issuer)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
-		a.ID, a.TenantID, a.BodyHash, a.Kind, a.MediaType, a.Title, a.Size, a.ContentHash, a.Summary, a.Origin, a.AttachedBy,
-		a.Visibility, a.Version, t.s.d.timeArg(a.CreatedAt), t.s.d.timeArg(a.IssuedAt), a.IssuerID, nullable(a.Supersedes), false)
-	return t.s.mapErr(err, "attachment")
-}
-
-// judgeAttachment checks a document against what refuses it whatever room the tenant's quota has:
-// the document it supersedes, and the heads limit of its (body, kind, origin). The quota itself is
-// InsertAttachment's.
-func (t *Tx) judgeAttachment(ctx context.Context, a *Attachment) error {
 	if a.Supersedes != "" {
-		prev, err := scanAttachment(t.queryRow(ctx, "SELECT "+attachmentCols+" FROM attachments WHERE tenant_id = ? AND issuer_id = ?",
-			a.TenantID, a.Supersedes).Scan)
-		switch err = notFound(err, "attachment"); {
+		prev, err := t.GetAttachment(ctx, a.TenantID, a.Supersedes)
+		switch {
 		case err != nil:
 			return fmt.Errorf("%w: the document it supersedes: %w", ErrInvalid, err)
 		case prev.BodyHash != a.BodyHash || prev.Kind != a.Kind || prev.Origin != a.Origin:
@@ -135,19 +101,34 @@ func (t *Tx) judgeAttachment(ctx context.Context, a *Attachment) error {
 		if later > 0 {
 			return fmt.Errorf("%w: the document it supersedes is superseded already", ErrInvalid)
 		}
-		return nil
+	} else {
+		// a new chain: count the heads of (body, kind, origin)
+		var heads int
+		if err := t.queryRow(ctx, `SELECT COUNT(*) FROM attachments a WHERE a.tenant_id = ? AND a.body_hash = ? AND a.kind = ? AND a.origin = ?
+AND NOT EXISTS (SELECT 1 FROM attachments n WHERE n.tenant_id = a.tenant_id AND n.supersedes = a.id)`,
+			a.TenantID, a.BodyHash, a.Kind, a.Origin).Scan(&heads); err != nil {
+			return err
+		}
+		if heads >= MaxAttachmentHeads {
+			return fmt.Errorf("%w: at most %d documents of a kind per body and origin: supersede one", ErrInvalid, MaxAttachmentHeads)
+		}
 	}
-	// a new chain: count the heads of (body, kind, origin)
-	var heads int
-	if err := t.queryRow(ctx, `SELECT COUNT(*) FROM attachments a WHERE a.tenant_id = ? AND a.body_hash = ? AND a.kind = ? AND a.origin = ?
-AND NOT EXISTS (SELECT 1 FROM attachments n WHERE n.tenant_id = a.tenant_id AND n.supersedes = a.issuer_id)`,
-		a.TenantID, a.BodyHash, a.Kind, a.Origin).Scan(&heads); err != nil {
+	var total int
+	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM attachments WHERE tenant_id = ?", a.TenantID).Scan(&total); err != nil {
 		return err
 	}
-	if heads >= MaxAttachmentHeads {
-		return fmt.Errorf("%w: at most %d documents of a kind per body and origin: supersede one", ErrInvalid, MaxAttachmentHeads)
+	if total >= MaxTenantAttachments {
+		return fmt.Errorf("%w: a tenant holds at most %d attachments", ErrInvalid, MaxTenantAttachments)
 	}
-	return nil
+	if a.ID == "" {
+		a.ID = NewID()
+	}
+	a.CreatedAt, a.Version = t.Now(), 1
+	_, err := t.exec(ctx, `INSERT INTO attachments (`+attachmentCols+`, issued_at, issuer_id, feedable, issuer)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
+		a.ID, a.TenantID, a.BodyHash, a.Kind, a.MediaType, a.Title, a.Size, a.ContentHash, a.Summary, a.Origin, a.AttachedBy,
+		a.Visibility, a.Version, t.s.d.timeArg(a.CreatedAt), nullable(a.Supersedes), t.s.d.timeArg(a.CreatedAt), a.ID, false)
+	return t.s.mapErr(err, "attachment")
 }
 
 // GetAttachment reads a tenant's document.
@@ -232,7 +213,7 @@ func (t *Tx) RemoveAttachment(ctx context.Context, a Attachment) error {
 	// its successor takes over what it superseded: the chain stays one chain, and an older version
 	// never becomes a head again (spec 0011)
 	if _, err := t.exec(ctx, "UPDATE attachments SET supersedes = ? WHERE tenant_id = ? AND supersedes = ?",
-		nullable(a.Supersedes), a.TenantID, a.IssuerID); err != nil {
+		nullable(a.Supersedes), a.TenantID, a.ID); err != nil {
 		return err
 	}
 	return t.cas(ctx, "DELETE FROM attachments WHERE id = ?", []any{a.ID}, func() {})
@@ -243,7 +224,7 @@ func (t *Tx) RemoveAttachment(ctx context.Context, a Attachment) error {
 func (s *Store) SupersededBefore(ctx context.Context, domain string, before time.Time, limit int) ([]Attachment, error) {
 	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a JOIN tenants t ON t.id = a.tenant_id
 WHERE t.storage_domain = ? AND EXISTS (SELECT 1 FROM attachments n WHERE n.tenant_id = a.tenant_id
-AND n.supersedes = a.issuer_id AND n.created_at < ?) ORDER BY a.id`+s.limit(limit),
+AND n.supersedes = a.id AND n.created_at < ?) ORDER BY a.id`+s.limit(limit),
 		domain, s.d.timeArg(before))
 }
 
@@ -254,7 +235,7 @@ func (s *Store) RemoveSuperseded(ctx context.Context, a Attachment, before time.
 		ok = false
 		var n int
 		if err := t.queryRow(ctx, `SELECT COUNT(*) FROM attachments WHERE tenant_id = ? AND supersedes = ? AND created_at < ?`,
-			a.TenantID, a.IssuerID, t.s.d.timeArg(before)).Scan(&n); err != nil || n == 0 {
+			a.TenantID, a.ID, t.s.d.timeArg(before)).Scan(&n); err != nil || n == 0 {
 			return err
 		}
 		cur, err := t.GetAttachment(ctx, a.TenantID, a.ID)

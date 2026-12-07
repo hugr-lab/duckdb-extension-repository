@@ -32,6 +32,12 @@ import (
 // reference's fault and not the key's, so worth another try (the API's 503).
 var ErrSource = errors.New("keys: the key source failed")
 
+// PurposeOpener opens a signer for a role (keysource.Registry); an Opener without it (the file
+// resolver, in tests) opens every key alike.
+type PurposeOpener interface {
+	OpenPurpose(ctx context.Context, ref, purpose string) (signer.Signer, error)
+}
+
 // ErrPurpose is an opener that cannot open a key for a purpose. A client key is never opened
 // without its purpose: a purpose-less open is a channel key's.
 var ErrPurpose = errors.New("keys: the signers cannot open a key for a purpose")
@@ -126,7 +132,10 @@ func (s *Service) AddClient(ctx context.Context, a authz.Actor, tenant, ref stri
 // listed; its fingerprint is never registered again. A key a credential names is not retired
 // (ErrState, naming the credentials).
 func (s *Service) RetireClient(ctx context.Context, a authz.Actor, tenant, keyRef string, expected int64) (store.ClientKey, error) {
-	t, err := s.tenantAdmin(ctx, a, tenant)
+	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: tenant}); err != nil {
+		return store.ClientKey{}, err
+	}
+	t, err := s.Store.GetTenant(ctx, tenant)
 	if err != nil {
 		return store.ClientKey{}, err
 	}

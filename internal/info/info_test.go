@@ -351,8 +351,8 @@ func TestVerifyRootMembers(t *testing.T) {
 		t.Fatalf("unknown members: %+v %v", r, err)
 	}
 	// one name outside the grammar is left out and counted, the rest is read, and the root does not
-	// list all of its names; the issuers an earlier writer listed are a member this reader ignores
-	r, err = verify(head+`"issuers":[{"issuer":"https://e.example","keys":[{"public_key":"AAAA"}]}],`+
+	// list all of its names
+	r, err = verify(head+
 		`"names":[{"name":"../etc","sha256":"`+hashA+`"},{"name":"acl","sha256":"`+hashA+`"},{"name":"bad_hash","sha256":"00"}],`+
 		`"package_type":"duckdb_extension","v":1}`, nil)
 	if err != nil || len(r.Names) != 1 || r.Names[0].Name != "acl" || r.Skipped != (Skipped{Names: 2}) || r.Complete() {
@@ -717,11 +717,10 @@ func TestDecodeInfoMembers(t *testing.T) {
 		return DecodeInfo([]byte(raw), "acl", b)
 	}
 	head := `{"v":1,"name":"acl","version":"1.4.2","platform":"linux_amd64","body_hash":"` + hashA + `"`
-	// unknown members are ignored, the artifacts an earlier writer listed among them
+	// unknown members are ignored
 	for name, raw := range map[string]string{
 		"bare":            head + `}`,
 		"unknown members": head + `,"built":{"at":"2026","by":null}}`,
-		"artifacts":       head + `,"artifacts":[{"kind":"withdrawal","statement":"e30=","signature":"AA=="},"report",null]}`,
 	} {
 		if i, err := decode(raw); err != nil || i != testInfo() {
 			t.Errorf("%s: %+v %v", name, i, err)

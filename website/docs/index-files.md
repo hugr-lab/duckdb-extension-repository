@@ -24,9 +24,7 @@ that serves its build.
 :::note Documents are not served yet
 An info names its build and lists nothing. The documents about a build (reports, SBOMs, notes) are
 left to the model that follows (spec 0053): this release serves no document through the index.
-Documents are read through the [API](attachments.md), as before. The info's `artifacts` and the
-root's `issuers`, which carried issuers' signed statements and their keys and which no kista wrote,
-went with the statements: a reader ignores them as it ignores any member it does not know.
+Documents are read through the [API](attachments.md), as before.
 :::
 
 **Only the root is signed**, with the key that signs the channel's binaries (the one in

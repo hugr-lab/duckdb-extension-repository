@@ -9,10 +9,12 @@ import (
 // string escapes, integers only.
 func TestCanonicalize(t *testing.T) {
 	for in, want := range map[string]string{
-		`{"b":1, "a":[true,null,"x"]}`:             `{"a":[true,null,"x"],"b":1}`,
-		`{"€":1,"😀":2,"a":3}`:                      `{"a":3,"€":1,"😀":2}`, // U+20AC < U+D83D (a surrogate) in UTF-16
-		`{"s":"\u0001\n\"\\ </>&é"}`:               `{"s":"\u0001\n\"\\` + " " + `</>&é"}`,
-		`{"n":-9007199254740992,"m":0}`:            `{"m":0,"n":-9007199254740992}`,
+		`{"b":1, "a":[true,null,"x"]}`:  `{"a":[true,null,"x"],"b":1}`,
+		`{"€":1,"😀":2,"a":3}`:           `{"a":3,"€":1,"😀":2}`, // U+20AC < U+D83D (a surrogate) in UTF-16
+		`{"s":"\u0001\n\"\\ </>&é"}`:    `{"s":"\u0001\n\"\\` + " " + `</>&é"}`,
+		`{"n":-9007199254740992,"m":0}`: `{"m":0,"n":-9007199254740992}`,
+		// U+FF61 sorts before U+1F600 by code point, after it by UTF-16 code units (0xFF61 > 0xD83D)
+		"{\"\uff61\":1,\"\U0001f600\":2}":          "{\"\U0001f600\":2,\"\uff61\":1}",
 		`{"nested":{"z":{"y":1,"x":2},"a":"b"}}  `: `{"nested":{"a":"b","z":{"x":2,"y":1}}}`,
 	} {
 		got, err := Canonicalize([]byte(in))

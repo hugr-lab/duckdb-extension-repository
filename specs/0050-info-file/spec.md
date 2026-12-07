@@ -554,8 +554,8 @@ Three dialects; every per-tenant table joins spec 0019's deletion
 | `channels` | + `info_version`; `channel_info_names` (channel, name, version) |
 | `upstreams` | − `remote_kista` (SQL Server: its default `df_upstreams_remote_kista` first), `revocations_etag`; + the index's state, `ETag`, `issued_at`, last read, problem; `revocations` on for new rows; `next_run_at` used by pull-through |
 | `upstream_parts`, `upstream_infos` | per name the part's hash applied; per build the info's hash and `href` wanted, the hash applied, the outcome, the stamp |
-| `statement_counters` | unchanged; the next value is at least the time |
-| removed | `feeds`, `feed_keys`, `feed_channels`, `feed_cursors`, `feed_refusals`, `feed_kept`. Migration 0018's `attestation_keys`, `statements`, `statement_counters` stay |
+| `statement_counters` | unchanged; the next value is at least the time (superseded by [0053](../0053-one-catalogue/spec.md): dropped by its migration 0063) |
+| removed | `feeds`, `feed_keys`, `feed_channels`, `feed_cursors`, `feed_refusals`, `feed_kept`. Migration 0018's `attestation_keys`, `statements`, `statement_counters` stay (superseded by [0053](../0053-one-catalogue/spec.md): its migration 0063 drops all nine tables) |
 
 - **Migrations** are new files; applied ones are not edited or squashed. Two raise `min_reader`
   (`internal/store/migrate.go:35`): phase 3's (the feed tables, the verb and the origin: an

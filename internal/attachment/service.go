@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
@@ -393,7 +392,7 @@ func Heads(all []store.Attachment) []store.Attachment {
 	}
 	var out []store.Attachment
 	for _, a := range all {
-		if !superseded[a.IssuerID] {
+		if !superseded[a.ID] {
 			out = append(out, a)
 		}
 	}
@@ -407,17 +406,6 @@ func Readable(all []store.Attachment, bodies map[string]bool) []store.Attachment
 	for _, a := range Heads(all) {
 		if a.Visibility == store.VisibleReaders && bodies[a.BodyHash] {
 			out = append(out, a)
-		}
-	}
-	return out
-}
-
-// KindsOf are the kinds of documents, in the catalogue's order.
-func KindsOf(as []store.Attachment) []string {
-	var out []string
-	for _, k := range Kinds {
-		if slices.ContainsFunc(as, func(a store.Attachment) bool { return a.Kind == k }) {
-			out = append(out, k)
 		}
 	}
 	return out

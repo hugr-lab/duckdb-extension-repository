@@ -204,10 +204,9 @@ deploy/gcp/down.sh kista-dev
 `up.sh` creates the project with the label `purpose=kista-test` and enables Cloud KMS, Cloud
 Storage, IAM, IAM Credentials and STS. It makes:
 
-- a key ring `kista` with two keys, `ext-channel` (labelled `kista-purpose=channel-signing`) and
-  `ext-client` (`client-assertion`);
+- a key ring `kista` with one key, `ext-channel` (labelled `kista-purpose=channel-signing`);
 - the service account `kista-signer` and a custom role `kistaSigner` with the four Cloud KMS
-  permissions, bound on each key; the account running `up.sh` gets
+  permissions, bound on the key; the account running `up.sh` gets
   `roles/iam.serviceAccountTokenCreator` on it, so `live.sh` acts as it without a key;
 - a private bucket `<project>-bodies` (uniform bucket-level access, public access prevention), with
   `roles/storage.objectUser` for the service account;
@@ -220,7 +219,7 @@ start with `kista-`.
 
 `live.sh` gets an access token of `kista-signer` by impersonation and runs `go test -tags live`
 on `gcpkms` and `gcs`, with extra `go test` flags passed on (`-v`). The tests sign with the channel
-key and verify as DuckDB does, refuse the client key as a channel key, run the blob contract suite
+key and verify as DuckDB does, refuse the channel key as a client key, run the blob contract suite
 on the bucket, upload 20 MiB in two resumable chunks and read across the boundary, check that the
 bucket is private, and check that GCS refuses bytes whose CRC32C differs from the one sent. They
 cover the metadata server only through fakes.

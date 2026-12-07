@@ -14,8 +14,7 @@ import (
 )
 
 // The rules kista's signed and bundled JSON is read and written under (spec 0046): the canonical
-// form (RFC 8785 with integers only), the member-name rule and the time format. They lived with
-// the documents' signed statements, which spec 0053 removed.
+// form (RFC 8785 with integers only), the member-name rule and the time format.
 
 // Timestamp is the formats' time: RFC 3339 in UTC, to the second, so two replicas write one form.
 func Timestamp(t time.Time) string { return t.UTC().Truncate(time.Second).Format(time.RFC3339) }

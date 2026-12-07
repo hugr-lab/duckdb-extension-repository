@@ -2,8 +2,10 @@
 -- spec 0053 phase 3: feeds, the relay of documents, issuers' statements and attestation keys are
 -- removed. A document is the tenant's own or a publisher's; the documents feeds brought go (their
 -- objects are collected, spec 0016), and so does the grant verb feed: a grant left with no verb is
--- deleted, and so is one that became the same as another (the older stays). An older replica runs
--- feeds against the dropped tables and offers statements, so it no longer runs here.
+-- deleted, and so is one that became the same as another (the older stays). A feed run's lease goes,
+-- and a bundle upload not yet imported that names feeds is failed: without them it would import into
+-- every bundle-mode upstream. An older replica runs feeds against the dropped tables and offers
+-- statements, so it no longer runs here.
 DROP TABLE feed_refusals
 -- +statement
 DROP TABLE feed_cursors
@@ -23,6 +25,11 @@ DROP TABLE statement_counters
 DROP TABLE attestation_keys
 -- +statement
 DELETE FROM attachments WHERE origin = 'feed'
+-- +statement
+DELETE FROM leases WHERE name LIKE 'kista/feed/%'
+-- +statement
+UPDATE bundle_uploads SET state = 'failed', error = 'feeds are removed (spec 0053): upload again'
+WHERE state IN ('uploading', 'queued', 'importing') AND options LIKE '%"feeds":[%'
 -- +statement
 UPDATE grants SET verbs = TRIM(REPLACE(' ' || verbs || ' ', ' feed ', ' ')) WHERE ' ' || verbs || ' ' LIKE '% feed %'
 -- +statement

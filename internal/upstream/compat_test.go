@@ -316,8 +316,8 @@ func TestLicenseNewerFormat(t *testing.T) {
 }
 
 // Spec 0046 at the exporter: an older gateway reads a newer site's plan. A member it does not know
-// is ignored (the feeds of a plan before spec 0053 among them), and a source of a package type it
-// does not know is left out by itself, with its problem; the rest is exported.
+// is ignored, and a source of a package type it does not know is left out by itself, with its
+// problem; the rest is exported.
 func TestExportNewerPlan(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -335,8 +335,6 @@ func TestExportNewerPlan(t *testing.T) {
 				t.Fatal(err)
 			}
 			m["accepts_reports"] = map[string]any{"envelope": 2}
-			m["feeds"] = []any{map[string]any{"url": "https://src.example/api/v1/tenants/x", "keys": []any{"sha256:" + strings.Repeat("9", 64)},
-				"kinds": []any{"audit", "review"}, "sources": []any{}, "bodies": []any{}, "via": "relay"}}
 			// before the repository source, in canonical order; its members in a shape of its own
 			m["sources"] = append([]any{map[string]any{"kind": "adbc-registry", "package_type": "adbc_driver",
 				"prefix": "https://drivers.example.org/adbc", "keys": map[string]any{"cosign": true}, "cells": []any{map[string]any{"driver": "postgresql"}}}},

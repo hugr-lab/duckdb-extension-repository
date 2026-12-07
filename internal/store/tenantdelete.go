@@ -86,7 +86,7 @@ func (s *Store) InTenantTxForUpdate(ctx context.Context, tenantID string, lockKe
 
 // DeletionKey is a key a deleted tenant leaves in its key source, for the operator to retire.
 type DeletionKey struct {
-	Kind        string `json:"kind"` // channel | client
+	Kind        string `json:"kind"` // channel | client; attestation in a deletion started before schema 63
 	ID          string `json:"id"`
 	Fingerprint string `json:"fingerprint"`
 	SignerRef   string `json:"signer_ref"`

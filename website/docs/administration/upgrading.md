@@ -187,26 +187,35 @@ so the operator declares it:
   `feed_cursors`, `feed_refusals`, `feed_kept`, `statements`, `statement_counters` and
   `attestation_keys`, and deletes the documents feeds brought (their objects go with the
   collector's next pass). It strips the verb `feed` from every grant: a grant left with no verb is
-  deleted, and so is one that became the same as an older grant. An attestation key's fingerprint
-  stays registered, so the key never becomes a channel or client key. It **raises `min_reader` to
-  63**: stop every older replica first. An older replica runs feeds and offers statements against
-  the dropped tables.
+  deleted, and so is one that became the same as an older grant. A feed run's lease goes, and a
+  bundle upload not yet imported (uploading, queued or importing) that names `feeds` is failed
+  with `feeds are removed (spec 0053): upload again`: upload the bundle again, without `feeds`.
+  An attestation key's fingerprint stays registered, so the key never becomes a channel or client
+  key. It **raises `min_reader` to 63**: stop every older replica first. An older replica runs
+  feeds and offers statements against the dropped tables.
 - **What changes.**
   - A document is the tenant's own or a publisher's, taken on its source's word: kista issues and
     verifies no signed statement, serves no feed and subscribes to none. A mirror of a kista brings
-    no documents, and a bundle carries none; a bundle written before carries statements that an
-    import reads through.
+    no documents, and a bundle carries none.
   - A document is no longer offered (`feedable`); removing one removes its record (no tombstone).
-  - The info file's `artifacts` and the root's `issuers` ([Index files](../index-files.md)), which
-    no kista wrote, are no longer part of the formats: a reader ignores them as unknown members.
+- **Before the upgrade, list the attestation keys** with the old binary,
+  `kista admin attestation-key list <tenant>` for each tenant: the new one no longer lists them.
+  Retire them in their key sources after the upgrade.
 - **Before the upgrade, remove from what you run:**
   - the configuration's `attachments.feed_interval`, `attachments.feed_answer_max`,
     `limits.ceilings.feeds`, `limits.ceilings.feed_keys`, `limits.ceilings.feed_kept` and
-    `bootstrap.attestation_key`: refused as unknown keys, and kista does not start; the Azure
-    template's and the Marketplace form's `attestationKey` is gone too, and a cloud key tagged
-    `kista-purpose=attestation-signing` opens for no role;
+    `bootstrap.attestation_key`: refused as unknown keys, and kista does not start. Removing
+    `bootstrap.attestation_key` changes the section's digest: `kista serve` logs the change once,
+    and `kista admin bootstrap` exits `1` until `-accept` ([bootstrap](../configuration.md#bootstrap));
+  - the verb `feed` in a bootstrap grant: refused, and kista does not start;
+  - the Azure template's and the Marketplace form's `attestationKey`, which are gone; a cloud key
+    tagged `kista-purpose=attestation-signing` opens for no role;
   - `feeds` in `POST …/bundle-uploads`: refused as an unknown member (`400`);
   - `-feed` on `kista admin bundle plan`, `bundle import` and `bundle reset`: unknown flags.
+- **After the upgrade, delete in the cloud** what an earlier recipe made for the attestation key: on
+  Azure the Key Vault key `<prefix>-attestation` and its role assignment (an incremental redeploy of
+  the template keeps both), on Google Cloud the development stack's key `ext-attestation`
+  (`deploy/gcp/up.sh`) and its `kistaSigner` binding.
 - **Gone** (`404`, or an unknown command): `GET`, `POST /api/v1/tenants/{t}/attestation-keys`,
   `GET …/attestation-keys/{id}`, `POST …/{id}/activate`, `/retire`; `POST …/tenants/{t}/feed`,
   `GET …/feed/documents/{id}`; `…/tenants/{t}/feeds` and below; `POST …/attachments/{id}/feedable`,
@@ -363,8 +372,7 @@ so the operator declares it:
     task role allows the value (`deploy/aws-ecs/main.tf`): apply the recipe again before
     registering such a key. On Azure the identity needs the signer's role on the new key; on
     Google Cloud the recipe's grant on the key ring covers it.
-  - A `kubesecret` source opens client keys as well as channel keys; an attestation key through it
-    is still refused.
+  - A `kubesecret` source opens client keys as well as channel keys.
   - Three routes, `GET` and `POST tenants/{t}/client-keys` and `POST …/client-keys/{id}/retire`;
     `kista admin client-key add|list|retire`; `bootstrap.client_key`; the events `client_key.add`
     and `client_key.retire`; the console's **Client keys** card on the Upstreams screen.

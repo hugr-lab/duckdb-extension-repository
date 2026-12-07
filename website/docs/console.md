@@ -230,9 +230,9 @@ A `report` document holds its issuer's page. **View page**, in the Reports block
   to a policy; kista's stylesheet states the colours and backgrounds of the body, tables
   (rows, cells, columns, column groups, captions), `font`, `hr` and `marquee` so that none of them
   hides or recolours text.
-- The border around the frame names who the page is from, from the record ("`<issuer host>`'s
-  page"; a publisher's or the tenant's own report says so). What the
-  page says is the issuer's word, not kista's.
+- The border around the frame names who attached the page, from the record ("The page of a
+  publisher's own report (`<who attached it>`)", or "The tenant's own report's page"). What the
+  page says is its author's word, not kista's.
 - **Download the page** is the print path (a framed page cannot print itself): a file with the same
   prefix, kista's stylesheet inlined and `style-src 'unsafe-inline'`, then the `html`. Opened, it
   loads nothing, runs no script and submits no form. It is a document of its own, outside any

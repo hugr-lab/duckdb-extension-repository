@@ -3,7 +3,7 @@
 - **Status**: accepted; phases 0-3 implemented; phase 4 designed (2026-10-17), 4a implemented, 4b implemented with its live run to come
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: the recipes and the Marketplace form register a version without a list.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: the recipes lose `server_license_admins` and `server_distribution_admins` (Azure: `serverLicenseAdmins`, `serverDistributionAdmins`), and the Marketplace form its licence managers' app role.
-- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: the Azure template's and the Marketplace form's `attestationKey` (and the bootstrap's `attestation_key`) go, and the AWS recipe's task role and live script allow `channel-signing` and `client-assertion` only; the GCP stack makes a client key beside the channel key.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: the Azure template's and the Marketplace form's `attestationKey` (and the bootstrap's `attestation_key`) go, and the AWS recipe's task role and live script allow `channel-signing` and `client-assertion` only; the GCP development stack (`deploy/gcp/up.sh`) makes the channel key only.
 - **Date**: 2026-10-14
 - **Author**: vgsml, Claude
 

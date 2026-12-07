@@ -11,7 +11,7 @@ import (
 )
 
 // Spec 0045 on every dialect: the attachments list narrowed to a source and a version (the documents
-// about a version that waits for a decision), and the document quota as an error of its own.
+// about a version that waits for a decision); the document quota and the heads limit refuse.
 func TestAttachmentsOfAVersion(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -72,13 +72,13 @@ func TestAttachmentsOfAVersion(t *testing.T) {
 			}
 		}
 
-		// --- the document quota is an error of its own; the heads limit is not ---
+		// --- the document quota and the heads limit refuse a document ---
 		wasMax := store.MaxTenantAttachments
 		store.MaxTenantAttachments = 3
 		defer func() { store.MaxTenantAttachments = wasMax }()
 		over := doc(h("2"), "over")
 		err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertAttachment(ctx, &over) })
-		if !errors.Is(err, store.ErrAttachmentQuota) || !errors.Is(err, store.ErrInvalid) {
+		if !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "at most 3 attachments") {
 			t.Fatalf("a document over the quota: %v", err)
 		}
 		store.MaxTenantAttachments = wasMax
@@ -87,7 +87,7 @@ func TestAttachmentsOfAVersion(t *testing.T) {
 		defer func() { store.MaxAttachmentHeads = wasHeads }()
 		second := doc(h("1"), "second-head")
 		err = s.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertAttachment(ctx, &second) })
-		if !errors.Is(err, store.ErrInvalid) || errors.Is(err, store.ErrAttachmentQuota) {
+		if !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "supersede one") {
 			t.Fatalf("a head over the limit: %v", err)
 		}
 	})

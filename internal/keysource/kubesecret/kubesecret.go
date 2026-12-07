@@ -110,11 +110,8 @@ type handle struct {
 
 // Open implements keysource.Backend: every check, then the key. A kubesecret source holds channel
 // keys and client keys (spec 0049: a client key lets kista read what one client may install, less
-// than a channel key allows), and no key of another role (spec 0026, open question 4).
+// than a channel key allows), the only roles kista opens keys for.
 func (s *Source) Open(ctx context.Context, k keysource.Key) (keysource.Handle, error) {
-	if k.Purpose != "" && k.Purpose != keysource.PurposeChannel && k.Purpose != keysource.PurposeClientAssertion {
-		return nil, fmt.Errorf("%w: a kubesecret source holds channel and client keys, not %s keys", keysource.ErrKey, k.Purpose)
-	}
 	key, err := s.load(ctx, k.Name)
 	if err != nil {
 		return nil, err

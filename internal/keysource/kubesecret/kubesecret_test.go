@@ -491,14 +491,6 @@ func TestClientKeyOpened(t *testing.T) {
 	}
 }
 
-func TestOtherRoleRefused(t *testing.T) {
-	v := newVolume(t, map[string][]byte{"ext-prod": pemOf(t, key2048)})
-	_, err := registry(t, v.secretSource(t), keysource.Options{}).OpenPurpose(ctx, "k8s:ext-prod", "another-role")
-	if !errors.Is(err, keysource.ErrKey) || !strings.Contains(err.Error(), "holds channel and client keys, not another-role keys") {
-		t.Fatalf("got %v", err)
-	}
-}
-
 // While in use: every re-check reads the file again with every check.
 func TestRecheck(t *testing.T) {
 	h := extfile.BodyHash(sha256.Sum256([]byte("body")))

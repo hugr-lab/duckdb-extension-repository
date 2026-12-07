@@ -181,7 +181,7 @@ func TestReport(t *testing.T) {
 		"a scalar after it":              append(reportDoc(nil, ""), []byte(" 1")...),
 		"nested too deep":                reportDoc(map[string]any{"x": json.RawMessage(strings.Repeat("[", 40) + strings.Repeat("]", 40))}, ""),
 	} {
-		if _, err := Summarize(store.KindReport, Report, reportBody, doc); !errors.Is(err, ErrDocument) || errors.Is(err, ErrDocumentVersion) {
+		if _, err := Summarize(store.KindReport, Report, reportBody, doc); !errors.Is(err, ErrDocument) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
