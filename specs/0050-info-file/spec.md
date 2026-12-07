@@ -388,7 +388,7 @@ POST /api/v1/tenants/{t}/documents     {statement, signature, content}     (base
 | `409` `stale` | a `seq` below the one held for the document | is behind |
 | `409` `not-held` | the tenant holds no build with the body (a withdrawal too) | pushes again when it does |
 | `409` `content` | no content sent and none held | sends it |
-| `409` `limits` | the heads limit or the quota (`ErrAttachmentQuota`, `internal/store/attachments.go:134`) | pushes again later |
+| `409` `limits` | the heads limit or the quota | pushes again later |
 | `413` | over `attachments.max_size` | sends less |
 | `422` `unreadable`, with spec 0046's word | a kind, media type, document version or statement `v` this kista does not read | pushes again later |
 

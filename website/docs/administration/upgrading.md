@@ -187,10 +187,11 @@ so the operator declares it:
   `feed_cursors`, `feed_refusals`, `feed_kept`, `statements`, `statement_counters` and
   `attestation_keys`, and deletes the documents feeds brought (their objects go with the
   collector's next pass). It strips the verb `feed` from every grant: a grant left with no verb is
-  deleted, and so is one that became the same as an older grant. A feed run's lease goes, and a
-  bundle upload not yet imported (uploading, queued or importing) that names `feeds` is aborted,
-  its `error` `feeds are removed (spec 0053): upload again`: it cannot be completed again, so
-  upload the bundle again, without `feeds`.
+  deleted, and so is one that became the same as an older grant. A feed run's lease goes. Every
+  bundle upload not yet imported (uploading, queued, importing or failed) that names `feeds` is
+  aborted, its `error` `feeds are removed (spec 0053): upload again`: feeds are gone, and one that
+  names only `feeds` would import into every bundle-mode upstream. An aborted upload cannot be
+  completed or imported again: upload the bundle again, without `feeds`.
   An attestation key's fingerprint stays registered, so the key never becomes a channel or client
   key. It **raises `min_reader` to 63**: stop every older replica first. An older replica runs
   feeds and offers statements against the dropped tables.
@@ -205,10 +206,11 @@ so the operator declares it:
 - **Before the upgrade, remove from what you run:**
   - the configuration's `attachments.feed_interval`, `attachments.feed_answer_max`,
     `limits.ceilings.feeds`, `limits.ceilings.feed_keys`, `limits.ceilings.feed_kept` and
-    `bootstrap.attestation_key`: refused as unknown keys, and kista does not start. Removing
-    `bootstrap.attestation_key` changes the section's digest: `kista serve` logs the change once,
-    and `kista admin bootstrap` exits `1` until `-accept` ([bootstrap](../configuration.md#bootstrap));
-  - the verb `feed` in a bootstrap grant: refused, and kista does not start;
+    `bootstrap.attestation_key`: refused as unknown keys, and kista does not start;
+  - the verb `feed` in a bootstrap grant: refused, and kista does not start. Removing
+    `bootstrap.attestation_key`, or `feed` from a grant, changes the section's digest: `kista serve`
+    logs the change once, and `kista admin bootstrap` exits `1` until `-accept`
+    ([bootstrap](../configuration.md#bootstrap));
   - the Azure template's and the Marketplace form's `attestationKey`, which are gone; a cloud key
     tagged `kista-purpose=attestation-signing` opens for no role;
   - `feeds` in `POST …/bundle-uploads`: refused as an unknown member (`400`);
