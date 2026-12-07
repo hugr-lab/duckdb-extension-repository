@@ -4,7 +4,7 @@
 
 # The console: files, not a binary, so built once on the build's platform. The same gates as CI:
 # the licence check and the audit, then the build.
-FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:6f08a523443ddedf52941874c203475b0ad503e859ad70cb26ab8be9a517dbd5 AS console
+FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS console
 # its packages end up in the binary: the SBOM scans this stage too
 ARG BUILDKIT_SBOM_SCAN_STAGE=true
 WORKDIR /web
@@ -15,7 +15,7 @@ COPY web/console ./
 # then only what the binary embeds stays, so the SBOM lists the shipped packages, not the tooling
 RUN npm run licenses && npm audit --omit=dev --audit-level=high && npm run build && npm prune --omit=dev
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf AS build
 ARG TARGETOS TARGETARCH VERSION=dev
 ENV GOWORK=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly
 WORKDIR /src
