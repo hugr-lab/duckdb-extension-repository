@@ -188,42 +188,63 @@ so the operator declares it:
   the store means, and kista converts nothing: it **refuses a store that holds any upstream,
   publisher or build**, with `store: migration 0064_rules_and_follows: the store holds an upstream,
   which this migration does not convert (spec 0053: clean stores only): start from a fresh store`,
-  and applies nothing (the store stays at level 63). A freshly bootstrapped store passes: its
-  tenants, channels, keys, issuers and grants. Start from a fresh store (an empty database, the
-  bootstrap applied again) and bring the builds back from their sources. It adds a follow's mode
-  (`channel_follows.mode`, `auto` by default) and **raises `min_reader` to 64**: stop every older
-  replica first. An older replica would place under a manual follow, by the old precedence, and
-  with a source's hold.
+  and applies nothing. A store below level 63 is migrated to 63 first, then refused: restore the
+  backup taken before the upgrade to go back to the old binary. A store holding only tenants,
+  channels, keys, issuers and grants passes. It adds a follow's mode (`channel_follows.mode`, `auto`
+  by default) and **raises `min_reader` to 64**: stop every older replica first. An older replica
+  would place under a manual follow, by the old precedence, and with a source's hold. Spec 0053's
+  phase 5a will refuse a store that is not clean again.
+- **Starting from a fresh store**, when the migration refuses yours:
+  1. Stop every replica.
+  2. Take a backup of the database and of each blob domain's store
+     ([Backup and restore](backup-restore.md)).
+  3. Empty each blob domain's store, or point the domain at a new prefix: the store's marker,
+     `kista-domain.json`, names the old deployment, and a new database refuses it.
+  4. Create a new, empty database and point `store` at it.
+  5. Register each signed channel's key again by the same signer reference (`key add … -signer
+     <the same reference> -active`): the key pair is the same, so the keys DuckDB clients pinned
+     stay valid.
+  6. Make the upstreams, the publishers with their keys and grants, the rules, follows and channel
+     delays again, by the bootstrap (apply it again) or the CLI and the API; the builds come back
+     from their sources (the mirrors' runs, the publishers' CI).
 - **What changes.**
   - **A follow has a mode** as a rule has: `auto` (the default) or `manual`, which takes the
     source's names and leaves their versions to an administrator. The API, the CLI and the console
     set it from spec 0053 phase 4c on; until then a follow is `auto`.
   - **Precedence.** A follow takes any name of its source: the skips "the tenant uses it from
-    another source" and "contested" go. A named rule (an administrator's, a placement by hand, an
-    arrival's, a follow's left behind) wins over a follow, and between two follows of a channel the
-    one set first wins, taking over a name a later follow took first. A name a follow loses is a
-    skip, and the event `follow.skip` once per new build. A follow of a publisher still takes only
-    the names the publisher may publish in the channel.
+    another source" and "contested" go. A rule of the name stays, whoever wrote it (an
+    administrator, a placement by hand, an arrival, another follow): a follow whose source it does
+    not name loses the name, and between two follows of a channel the one set first wins only a
+    name with no rule. A name a follow loses is a skip, and the event `follow.skip` once per new
+    build. A follow of a publisher still takes only the names the publisher may publish in the
+    channel.
   - **Placing by hand is the manual rule**: a placement where the name has no rule writes its
-    `manual` rule, whoever places. A holder of `promote` who does not administer the channel places
-    a version live in the channel's previous channel of the [order](tenants-and-channels.md#the-channels-order)
-    (no longer one live where it may publish), and nothing without a previous channel.
+    `manual` rule, whoever places (`source.set` with `arrival` false). A holder of `promote` who does
+    not administer the channel places a version live in the channel's previous channel of the
+    [order](tenants-and-channels.md#the-channels-order), which must serve the name from that source,
+    private where it is private there (no longer one live where it may publish), and nothing without
+    a previous channel.
   - **The one delay is the channel's.** An automatic placement (a rule's, a follow's, a mirror's run
     into its channel) waits for the channel's hold only: a publisher's or an upstream's hold delays
     none of them any more. A source's hold still holds its versions from a placement by hand
-    (`early`) and a promotion, and `purge_held` still purges them, until spec 0053 phase 4d removes
-    source holds. Give a channel the delay its source's hold gave it before.
+    (`early`) and a promotion, until spec 0053 phase 4d removes source holds. Give a channel the
+    delay its source's hold gave it before.
+  - **Revoking a stolen key** with `purge_held` purges every build published with it that no
+    release holds, whatever its hold; a build already placed stays, revoked and still served: block
+    its body.
   - **The tenant's own source arrives in the catalogue only.** `release add` and a tenant
     principal's publication on a channel's route land the build in the catalogue
     (`catalogue.arrival`) and place it by hand: the name's rule is `manual`, no longer one without a
     mode.
-  - **A passthrough channel is one follow of its `duckdb-core` upstream**: the upstream made in it
-    is its follow; a second upstream, another follow, removing the follow or a rule naming another
-    source are refused. Removing the upstream makes the channel serve nothing until a `duckdb-core`
-    upstream is made in it again (`follow.clear` says so).
+  - **A passthrough channel is one follow of its `duckdb-core` upstream** (a mirror, or a
+    bundle-mode upstream): the upstream made in it is its follow; a second upstream, another follow,
+    removing the follow or a rule naming another source are refused. Removing the upstream makes
+    the channel serve nothing until a `duckdb-core` upstream is made in it again (`follow.clear`
+    says so, as it does for every channel that followed a removed upstream or publisher).
   - **A release is public only if its build is**, unless the build's source is the tenant itself
-    (its own source, its publishers). A private mirror's release is made public only as its
-    credential or bundle allows; making a release private no longer makes its build private.
+    (its own source, its publishers). A mirror's build is as its upstream is now (private while the
+    upstream is private or removed), the credential or bundle it came through a ceiling besides
+    (`allow_public`); making a release private no longer makes its build private.
 
 ### Feeds, statements and attestation keys are removed (spec 0053, phase 3)
 

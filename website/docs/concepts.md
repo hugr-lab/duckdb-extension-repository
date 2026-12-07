@@ -117,8 +117,8 @@ a build of its **source** (an upstream, a publisher, or the tenant itself), so t
 the same name side by side. A channel serves each name from one source, and takes that source's
 versions from the catalogue by a **rule**: automatically, each new version (`auto`), or the versions
 an administrator places (`manual`; a placement by hand is the manual rule); a channel may also
-**follow** a whole source, in either mode. A named rule wins over a follow, and the follow set first
-over a later one. A channel may set a **hold**, its delay, so new versions reach it automatically
+**follow** a whole source, in either mode. A rule of a name stays, whoever wrote it, and between two
+follows the one set first wins a name that has no rule. A channel may set a **hold**, its delay, so new versions reach it automatically
 only once it has passed (the one delay, spec 0053), and a server administrator may **withdraw** a
 version a publisher published. See [The catalogue](catalogue.md).
 

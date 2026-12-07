@@ -379,18 +379,18 @@ an administrator gives it.
 | `auto` | each new version of the source, per DuckDB version and platform it serves: the newest the cell has not had (a version yanked or purged there is not placed again, nor one older than what the cell had) |
 | `manual` | no new version by itself; the versions it holds are completed: a build of one for another DuckDB version or platform the channel serves, made later, is placed too |
 | `follow` | a rule a follow wrote (below): as the follow's mode (`auto` or `manual`) while the channel follows the source, as `manual` once it no longer does |
-| none | a rule an arrival wrote (a mirror's first release in its channel, a publication, a promotion): the channel serves what lands in it, as before; the placement pass leaves it alone, but for a mirror's version held in its own channel (below), which it places there when the hold ends |
+| none | a rule an arrival wrote (a mirror's first release in its channel, a publisher's publication, a promotion): the channel serves what lands in it, as before; the placement pass leaves it alone, but for a mirror's version held in its own channel (below), which it places there when the hold ends |
 
 - **Choosing**: `kista admin channel source <tenant>/<channel> <name> -set <source> -mode auto`
   (or `-mode` alone to change the mode), or `PUT …/sources/{name}` with `{"source": "…", "mode":
   "auto"}`. The tenant's own source (`tenant`) is never `auto`, and the placement pass never places
   from it: it is everyone who may publish in the tenant. A passthrough channel's rules take no mode.
-- **Visibility**: a placement serves a build as it arrived (a mirror's, a publication's), never
-  wider, and a version private in a channel stays private in the slots a `manual` rule completes. A
+- **Visibility**: a placement serves a build as its source gives it now, never wider: a mirror's as
+  its upstream is now (private while the upstream is private or removed), a publication's as it
+  arrived; and a version private in a channel stays private in the slots a `manual` rule completes. A
   release is public only if its build is, unless the build's source is the tenant itself (its own
-  source, its publishers; spec 0053): a private mirror's release is made public only as its
-  credential or bundle allows (`allow_public`). Making a release private no longer makes its build
-  private.
+  source, its publishers; spec 0053); the credential or bundle a mirror's build came through is a
+  ceiling besides (`allow_public`). Making a release private no longer makes its build private.
 - **The placement pass** runs every minute on one replica per channel, for the rules whose source
   has builds it has not looked at, and every hour for all of them; adding a DuckDB version to a
   channel makes it look again. A failure (a slot holding another body, a block) is the rule's
@@ -401,9 +401,10 @@ an administrator gives it.
 - **Placing by hand**: `kista admin release place <tenant>/<channel> -name <name> -source <source>
   -version <v>`, or `POST …/channels/{c}/extensions/{ext}/releases/place` with `{"source": "…",
   "version": "…"}` (see [Publishing](publishing.md#placing-from-the-catalogue)). A placement by hand
-  is the manual rule (spec 0053): where the name has none, it writes it. A holder of `promote` who
-  does not administer the channel places only a version live in the channel's previous channel of
-  the [order](administration/tenants-and-channels.md#the-channels-order).
+  is the manual rule (spec 0053): where the name has none, its release writes it. A holder of
+  `promote` who does not administer the channel places only a version live in the channel's previous
+  channel of the [order](administration/tenants-and-channels.md#the-channels-order), which must serve
+  the name from that source, private where it is private there.
 - **Following a whole source**: `kista admin channel follow <tenant>/<channel> <source>`, or `PUT
   …/channels/{c}/follows/{source}` (a channel administrator; an upstream or a publisher, never
   `tenant`; a passthrough channel's one follow is its upstream's). A follow has a mode as a rule has
@@ -412,7 +413,8 @@ an administrator gives it.
   mode `follow` (a rule an arrival wrote for the source, with no mode, becomes the follow's), and
   placed as the follow's mode says. A follow takes any name; which rule wins a name: a **named rule**
   (an administrator's, a placement by hand, an arrival's, a follow's left behind) wins over a follow,
-  and between two follows the one **set first** wins, taking over a name a later follow took first.
+  and between two follows the one **set first** wins a name that has no rule (a rule, once written,
+  stays: no follow takes it over).
   Skipped, each listed with the reason (`kista admin channel follow <tenant>/<channel>`, `GET
   …/follows[/{source}]`), refreshed at each look (a new build of the source, or hourly): a name
   another rule wins (told once per new build as `follow.skip`); and, for a publisher, a name it may
@@ -472,11 +474,12 @@ source's new versions from a placement by hand and a promotion, and lets revokin
   places a held version: a channel administrator's choice to take it sooner, recorded in its
   `release.place` event (`early`). Anyone else is refused.
 - **Revoking a key** with `kista admin publisher key remove … -purge-held` (`DELETE
-  …/publishers/{name}/keys/{id}?purge_held=true`, a tenant administrator's) purges the entries
-  published with it that are still held and placed nowhere, each with a `catalogue.purge` event;
-  removing the publisher purges all of its held entries. A held entry a channel administrator placed
-  early is kept, **revoked**: it stays where it is placed, but no rule, follow or promotion takes it
-  again, and a placement by hand only with `early`. The answer (`200`, `{"purged": […], "kept":
+  …/publishers/{name}/keys/{id}?purge_held=true`, a tenant administrator's) purges every entry
+  published with it that no release holds, whatever its hold (spec 0053), each with a
+  `catalogue.purge` event; removing the publisher purges its entries still held. An entry already
+  placed (by a rule, a follow or by hand) is kept, **revoked**: it stays where it is placed and is
+  still served there (block its body to stop that), but no rule, follow or promotion takes it again,
+  and a placement by hand only with `early`. The answer (`200`, `{"purged": […], "kept":
   […]}`, each kept entry with how many of the tenant's channels hold it), the command's output and
   the removal's event (`purged`, `kept`) say what was purged and what was kept. A revoked entry is
   its bytes' for good: publishing the same file again, even with a new key, finds it revoked (`409`

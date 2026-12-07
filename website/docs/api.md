@@ -347,12 +347,12 @@ See [Tenants and channels](administration/tenants-and-channels.md) and
 | `GET tenants/{t}/channels/{c}/extensions/{ext}/releases[/{id}]` | extension admin, its publishers |
 | `POST …/extensions/{ext}/releases?version=&platform=[&visibility=&current=]` | `publish` on the extension (raw file body) |
 | `POST …/extensions/{ext}/releases/promote` | `promote` on the extension |
-| `POST …/extensions/{ext}/releases/place` | `promote` on the extension; a placement by hand is the manual rule: where the name has no rule it writes it (spec 0053); a channel admin places any available version, anyone else a version live in the channel's previous channel of the order; `"early": true` (a held version), channel admin ([placing from the catalogue](publishing.md#placing-from-the-catalogue)); `source` as answers name it |
+| `POST …/extensions/{ext}/releases/place` | `promote` on the extension; a placement by hand is the manual rule: where the name has no rule it writes it (spec 0053); a channel admin places any available version, anyone else a version live in the channel's previous channel of the order, which must serve the name from the source (private where private there); `"early": true` (a held version), channel admin ([placing from the catalogue](publishing.md#placing-from-the-catalogue)); `source` as answers name it |
 | `POST …/extensions/{ext}/releases/{id}/yank`, `/deprecate`, `/activate`, `/current`, `/public`, `/private`, `/restore` | extension admin; `restore` returns a retired release to its state before (spec 0042), until the next retention pass unless the rule or a pin keeps it: pin what must stay (channel admin) |
 | `DELETE …/extensions/{ext}/releases/{id}` | extension admin: purge a yanked or retired release |
 | `GET, POST tenants/{t}/blocks`; `GET, DELETE tenants/{t}/blocks/{hash}` | tenant admin; the reads answer each block with `builds` (spec 0041), what the body is in the tenant's catalogue: `[{"source", "name", "version", "platform", "slot", "package_type" (omitted for the default)}]`, any state, `[]` when the tenant holds nothing of it |
 | `GET, POST tenants/{t}/publishers`; `GET, DELETE …/publishers/{name}` | tenant admin, an auditor (`GET`, spec 0040: every publisher). A tenant holds at most 200 publishers by default (`limits.ceilings`). Every publisher answer carries its `id` (spec 0037) |
-| `GET, POST …/publishers/{name}/keys`; `GET, DELETE …/keys/{id}` | tenant admin, an auditor (`GET`); a key is unique in the tenant: one another publisher holds is `409`; `DELETE …?purge_held=true` purges the builds the key published that are still held, and answers what it purged and kept, revoked ([holds](publishing.md#holds-and-early-placement)) |
+| `GET, POST …/publishers/{name}/keys`; `GET, DELETE …/keys/{id}` | tenant admin, an auditor (`GET`); a key is unique in the tenant: one another publisher holds is `409`; `DELETE …?purge_held=true` purges the builds the key published that no release holds, whatever their hold (spec 0053), and answers what it purged and kept: released, revoked, still served until their bodies are blocked ([holds](publishing.md#holds-and-early-placement)) |
 | `PUT …/publishers/{name}/hold {"hold": "24h"}` | tenant admin: the publisher's [hold](publishing.md#holds-and-early-placement); a publisher answers `hold` (omitted for none) |
 
 A publisher answers with its `id` and its `keys`. A publication of a body whose key block is
@@ -403,7 +403,8 @@ line act `retention.line` and a `release.retire` per (name, version).
 ### The channels' order
 
 Spec 0043: [the channels' order](administration/tenants-and-channels.md#the-channels-order), a
-strict chain per package type, for the console's display only.
+strict chain per package type, for the console's display; kista reads it in one place: what a
+promote holder may place by hand (spec 0053).
 
 | Route | Who |
 | --- | --- |

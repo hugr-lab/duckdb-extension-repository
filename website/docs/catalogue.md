@@ -93,10 +93,13 @@ version to an administrator, who places it by hand. A follow made through the AP
 console is `auto`; they set the mode from spec 0053 phase 4c on. A follow of a publisher takes only
 the names the publisher may publish in the channel. Which rule wins a name (spec 0053):
 
-- **a named rule wins over a follow**: a rule an administrator set, a placement by hand, a name's
-  first release, or a rule a follow wrote that the channel no longer follows;
-- **between two follows, the one set first wins**, and takes over a name a later follow took
-  first.
+- **a rule of the name stays**, whoever wrote it (an administrator, a placement by hand, a name's
+  first release, another follow): a follow whose source it names leaves it as it is (a first
+  release's rule of its source becomes the follow's), and a follow whose source it does not name
+  loses the name; the channel keeps serving what the rule names;
+- **between two follows, the one set first wins a name that has no rule**, writing its rule, even
+  when its builds do not fit the channel (the channel then serves nothing of the name until they
+  do, or an administrator sets a rule).
 
 A name a follow loses is listed as skipped, with the reason, after the placement pass's next look at
 the source (a new build of it, or hourly), and told once per new build of it as the event
@@ -118,7 +121,8 @@ is the manual rule (spec 0053): where the name has no rule, it writes the `manua
 source, so none is needed beforehand. A channel's administrator places any available version; a
 holder of `promote` who does not administer the channel places a version live (active or
 deprecated) in the channel's previous channel of the [order](administration/tenants-and-channels.md#the-channels-order),
-and learns of nothing else (`404`). Its builds for DuckDB versions or platforms that arrive later
+which must serve the name from that source, private where it is private there, and learns of
+nothing else (`404`). Its builds for DuckDB versions or platforms that arrive later
 follow it. A held version is placed only with `-early`, by a channel administrator; the choice is
 recorded in the `release.place` event.
 
@@ -132,8 +136,9 @@ kista says what waits for an administrator, and when what waits for a hold arriv
   hold, which holds a version from a placement by hand; a channel's delay is per rule, below.
 - **What a rule waits for.** A channel's `GET …/sources` answers, per rule with a mode, `waiting`:
   the newest version the rule could take that the channel has not had, as the placement pass reads
-  its candidates (an available entry, its body not blocked, for a DuckDB version the channel serves,
-  newer than everything its cells have or had from the source, yanked and purged releases included).
+  its candidates (an entry neither withdrawn nor revoked, under a `manual` rule nor held by its
+  source, its body not blocked, for a DuckDB version the channel serves, newer than everything its
+  cells have or had from the source, yanked and purged releases included).
   Under an `auto` rule it is what the next look places, once the channel's delay has passed; under a
   `manual` one, what you may place (a version its source holds is not). A rule that places
   automatically also answers `waits_until` while its next placement waits for the channel's delay:
@@ -194,15 +199,22 @@ kista admin channel hold acme/prod 2d
 A channel's delay applies to its automatic placements only, and changing it applies at once. A
 source's hold (`kista admin publisher hold`, `kista admin upstream hold`) delays no automatic
 placement any more: it holds the source's new versions from a placement by hand (`-early`) and a
-promotion, and lets revoking a key purge them (`purge_held`), until spec 0053 phase 4d removes it.
+promotion only, until spec 0053 phase 4d removes it.
+
+**A stolen key.** Removing a publisher's key with `-purge-held` (`?purge_held=true`) purges every
+build published with it that no release holds, whatever its hold. A build already placed (by a
+rule, a follow or by hand) stays where it is, revoked: nothing places or promotes it again, but it
+is still served there. **Block its body** (`kista admin block add`) to stop serving it. A channel's
+delay is the time to do so before an automatic placement serves a stolen key's build.
 
 ### Visibility
 
 A release is public only if its build is, unless the build's source is the tenant itself (its own
 source and its publishers): the tenant may release its own private build as public. A mirror's build
-is as its upstream brought it: private from a private upstream, unless the credential or the bundle
-it came through allows public releases (`allow_public`). Making a release private no longer makes
-its build private (spec 0053): another channel may still take the build publicly.
+is as its upstream is now: private while the upstream is private (or removed), public once it is
+made public. The credential or the bundle it came through is a ceiling besides: without
+`allow_public`, its releases stay private whatever the upstream says. Making a release private no
+longer makes its build private (spec 0053): another channel may still take the build publicly.
 
 ### Purge a build placed nowhere
 

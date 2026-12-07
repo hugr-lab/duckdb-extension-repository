@@ -84,8 +84,8 @@ is held.
     administrators gave that grant and can give a narrow one; the publisher could already publish
     any other name the channel's clients install;
   - a **follow** takes every name of its source the channel has no rule for (spec 0053: any name;
-    a named rule wins over it, and the follow set first over a later one), each version once the
-    channel's delay has passed. A follow is the tenant's consent to a source, not to a name: a
+    a rule of the name stays, and between two follows the one set first wins a name with no rule),
+    each version once the channel's delay has passed. A follow is the tenant's consent to a source, not to a name: a
     tenant that follows a publisher gets that publisher's `httpfs` wherever the channel has no rule
     for `httpfs`;
   - `*` on a pull-through upstream, or on a mirror of a kista channel, takes any name no other

@@ -82,9 +82,10 @@ A release is `public` (served to anyone) or `private` (served only to a token ho
 `release add` is public unless you pass `-private`.
 
 A release is public only if its build is, unless the build's source is the tenant itself: its own
-source and its publishers (spec 0053). The tenant may release its own private build as public; a
-mirror's private build is released public only as its credential or bundle allows (`allow_public`),
-and making it public otherwise is `409`. Making a release private no longer makes its build private.
+source and its publishers (spec 0053). The tenant may release its own private build as public. A
+mirror's build is as its upstream is now (private while the upstream is private or removed), and
+the credential or bundle it came through is a ceiling besides (`allow_public`): making such a
+release public otherwise is `409`. Making a release private no longer makes its build private.
 
 ## Names and the channel's rule
 
@@ -333,9 +334,11 @@ kista admin -config /etc/kista/kista.yaml \
   placement by hand is the manual rule (spec 0053): where the name has no rule yet, the placement
   writes it, mode `manual`, whoever places. A channel administrator places any checked build of the
   catalogue. Anyone else places only a version live (active or deprecated) in the channel's
-  previous channel of the [order](administration/tenants-and-channels.md#the-channels-order): the
-  builds of the version released there; for anything else (no previous channel, no such source or
-  build, a version the previous channel does not serve) it gets `404`. A placement under a name
+  previous channel of the [order](administration/tenants-and-channels.md#the-channels-order), which
+  must serve the name from that source: the builds of the version released there, private where they
+  are private there; for anything else (no previous channel, a previous channel serving the name from
+  another source, no such source or build, a version the previous channel does not serve) it gets
+  `404`. A placement under a name
   whose rule names another source is `409` (problem type `…/source`). A build whose body a purge
   took is never placed again.
 - The version's builds that arrive later for another DuckDB version or platform the channel serves
@@ -368,14 +371,15 @@ and spec 0053 phase 4d removes publishers' holds.
   … -early`), by a channel administrator holding `promote` on the name: the tenant's own choice to
   take a version sooner, recorded in `release.place` (`"early": true`). Anyone else is refused; a
   placement or a promotion of a held entry without it is `409` (`…/held`).
-- **Revoking a key.** Removing a publisher's key with `?purge_held=true` (`publisher key remove …
-  -purge-held`, a tenant administrator's)
-  purges the builds published with it that are still held and placed nowhere (a channel's delay is
-  what lets a stolen key be revoked before its builds reach the channel automatically).
-  Removing the publisher purges all of its held builds. A held build a channel administrator placed
-  early is kept, revoked: it stays where it was placed, but no rule, follow or promotion takes it
-  again, only another placement with `early`; the answer (`200`), the command and the removal's event
-  list what was purged and what was kept, with how many channels hold it. A revoked build stays
+- **Revoking a stolen key.** Removing a publisher's key with `?purge_held=true` (`publisher key
+  remove … -purge-held`, a tenant administrator's) purges every build published with it that no
+  release holds, whatever its hold (spec 0053). A build already placed (by a rule, a follow or by
+  hand) is kept, revoked: it stays where it was placed and **is still served there; block its body**
+  (`block add`) to stop serving it. No rule, follow or promotion takes a revoked build again, only
+  another placement with `early`. A channel's delay is the time to revoke a stolen key before its
+  builds reach the channel automatically. Removing the publisher purges its builds still held. The
+  answer (`200`), the command and the removal's event list what was purged and what was kept, with
+  how many channels hold it. A revoked build stays
   revoked for its bytes: publishing the same file again, even signed with a new key, is refused on a
   channel's route (`409`) and placed nowhere from the catalogue's; publish a new version. An upload
   in flight when its key or its publisher is removed is refused (`401`). A rotation without
@@ -585,7 +589,7 @@ Over the API (tenant administrators):
 | `GET /publishers`, `POST /publishers {"name": …}` | list, add; a publisher's answer has its `id` (spec 0037) and lists its keys |
 | `GET /publishers/{name}`, `DELETE /publishers/{name}` | read, remove |
 | `GET /publishers/{name}/keys`, `POST /publishers/{name}/keys {"public_key": …, "expires_at": …}` | list, register a key |
-| `GET /publishers/{name}/keys/{id}`, `DELETE /publishers/{name}/keys/{id}[?purge_held=true]` | read, remove one; `purge_held` purges what it published that is still held, and answers what it purged and kept (revoked) |
+| `GET /publishers/{name}/keys/{id}`, `DELETE /publishers/{name}/keys/{id}[?purge_held=true]` | read, remove one; `purge_held` purges what it published that no release holds (spec 0053: whatever its hold), and answers what it purged and kept (released, revoked: block their bodies to stop serving them) |
 | `PUT /publishers/{name}/hold {"hold": "24h"}` | its [hold](#holds-and-early-placement) (`0s` for none); answers the publisher, with `hold` |
 
 Removing a publisher removes its keys and grants; caches drop it at the next request.
