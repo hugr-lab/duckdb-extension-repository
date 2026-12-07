@@ -7,7 +7,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
-// Spec 0043: the channels' order, a strict chain per package type, for the console's display only.
+// Spec 0043: the channels' order, a strict chain per package type, for the console's display; the
+// server reads it in one place: what a promote holder may place by hand (spec 0053).
 
 // orderReply answers an order with its ETag, a PUT's If-Match.
 func orderReply(w http.ResponseWriter, r *http.Request, edges []store.OrderEdge) {

@@ -1,9 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
-// The catalogue as the tenant's home and the decision queue (spec 0041). e2e/run.sh set up nightly
-// following the publisher enterest-ci with a day's hold (which skips hello_acme, the tenant having it
-// from its own source), and the tenant's atlas 1.0 and 1.1 under a manual rule in prod: 1.1 waits
-// there.
+// The catalogue as the tenant's home and the decision queue (spec 0041). e2e/run.sh set up nightly,
+// with a day's delay, following the publisher enterest-ci (which skips hello_acme, nightly's rule
+// naming the tenant for it: spec 0053), and the tenant's atlas 1.0 and 1.1 under a manual rule in
+// prod: 1.1 waits there.
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
@@ -36,8 +36,8 @@ test("the home: the catalogue against the channels, a follow's skip in its colum
   await expect(atlas.getByRole('button', { name: 'Add a rule for atlas in nightly' })).toHaveCount(1)
   await expect(atlas.getByRole('button', { name: 'Set the rule for atlas in prod' })).toHaveCount(1)
   await expect(page.getByRole('link', { name: /decisions? waits?/ })).toBeVisible()
-  // tiles, enterest-ci's: nightly's follow takes it, its next placement when the publisher's day's
-  // hold ends
+  // tiles, enterest-ci's: nightly's follow takes it, its next placement when nightly's day's delay
+  // ends (spec 0053: the one delay)
   // (the follow takes it at the placement pass's look: every minute)
   const tiles = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'tiles', exact: true }) })
   const nightly = tiles.getByRole('cell').nth(2)

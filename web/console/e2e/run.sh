@@ -188,14 +188,18 @@ k tenant create scratch -display-name Scratch   # deleted from the console (spec
 k channel create scratch/prod -kind signed
 k key add scratch/prod -signer file:s.pem -active
 # spec 0033 phase C: a publisher with a day's hold publishes geo_tools 0.9 and 1.0 and its own
-# hello_acme into the catalogue (below); nightly follows it, which takes geo_tools and skips
-# hello_acme (the tenant has it from its own source); maps 1.0 and 1.1 are the tenant's, placed
-# nowhere
+# hello_acme into the catalogue (below); nightly, with a day's delay, follows it, which takes
+# geo_tools and skips hello_acme (spec 0053: nightly's rule for it names the tenant, and a named rule
+# wins over a follow); maps 1.0 and 1.1 are the tenant's, placed nowhere
 k channel create acme/nightly -kind signed
 k channel versions acme/nightly -add v2.0.0
 k key add acme/nightly -signer file:n.pem -active
-# each publisher's own hold holds its builds (enterest-ci's day; vault-dist's none: its vault 1.1 is
-# live at once); each publishes into the catalogue by a publish grant on its names
+# spec 0053: the one delay, the channel's: nightly's follow places a day after a build's arrival
+k channel hold acme/nightly 24h
+k channel source acme/nightly hello_acme -set tenant
+# each publisher's own hold holds its builds from a placement by hand (enterest-ci's day; vault-dist's
+# none: its vault 1.1 is live at once); each publishes into the catalogue by a publish grant on its
+# names
 k publisher add acme enterest-ci
 k grant add acme -principal publisher:enterest-ci -verb publish
 ssh-keygen -q -t ed25519 -N '' -C enterest-ci -f "$work/enterest-ci"

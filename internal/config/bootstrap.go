@@ -441,6 +441,7 @@ func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(wh
 		creds[cr.Name] = cr
 	}
 	tenantCells := 0
+	passthrough := map[string]bool{} // spec 0053: a passthrough channel's one upstream
 	for i, u := range b.Defaulted().Upstreams {
 		where := fmt.Sprintf("bootstrap.upstreams[%d]", i)
 		if err := store.ValidName(u.Name); err != nil {
@@ -530,6 +531,11 @@ func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(wh
 			once("extension of channel "+u.Channel, e.Name)
 		}
 		if kind == store.ChannelPassthrough {
+			// spec 0053: a passthrough channel is exactly one follow, of a duckdb-core upstream
+			if passthrough[u.Channel] {
+				bad("%s: a passthrough channel has exactly one upstream (its one follow); %s has two", where, u.Channel)
+			}
+			passthrough[u.Channel] = true
 			switch {
 			case u.Kind != store.UpstreamCore:
 				bad("%s: a passthrough channel takes duckdb-core upstreams only", where)

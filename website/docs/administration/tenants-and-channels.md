@@ -232,9 +232,10 @@ followed into a channel of their own type only (another is `409`), and on a chan
 `?type=` other than the channel's is `400`. The channel lists show a channel's type only when it is
 not the default. See [Concepts](../concepts.md#packages-and-package-types).
 
-A signed channel may have a **hold** (`ka channel hold acme/prod 1d`, its administrators'; `0` for
-none): an automatic placement into it waits until an entry's arrival plus the hold, and it asks no
-lazy mirror. See [Holds](../upstreams.md#holds).
+A signed channel may have a **hold**, its delay (`ka channel hold acme/prod 1d`, its
+administrators'; `0` for none): an automatic placement into it waits until an entry's arrival plus
+the delay, and it asks no lazy mirror. It is the one delay an automatic placement waits for (spec
+0053): a source's hold no longer delays one. See [Holds](../upstreams.md#holds).
 
 ### The channels' order
 
@@ -258,13 +259,17 @@ ka channel order acme -clear                   # clears it
 /api/v1/tenants/{t}/channel-order[?type=]` reads it and `PUT` replaces it whole (see the
 [API](../api.md#the-channels-order)).
 
-The order is **for display only**. The [console](../console.md#screens) draws it as a pipeline,
-puts the catalogue's columns in its sequence, and offers a promotion from the previous stage.
-kista reads it nowhere else: placement, promotion, holds and serving keep their meaning, and a
-promotion still names its source channel each time, with its rights (`publish` there, `promote` in
-the target), so a promotion out of order is allowed. Only the tenant's administrators set it (it
-spans channels); its auditors and the administrators of its channels of that type read it. The
-public channel lists do not show it.
+The [console](../console.md#screens) draws the order as a pipeline, puts the catalogue's columns in
+its sequence, and offers a promotion from the previous stage. kista reads it in one place (spec
+0053): a holder of `promote` on a name who does not administer the channel places by hand
+(`release place`) only a version live (active or deprecated) in the channel's previous channel;
+without a previous channel it places nothing (`404`). A channel's administrator places any
+available version, and a promotion (`release promote`) still names its source channel each time,
+with its rights (`publish` there, `promote` in the target), so a promotion out of order is allowed
+(promotion goes with spec 0053 phase 4d: placing by hand from the previous channel replaces it).
+Holds and serving read no order. Only the tenant's administrators set it (it spans channels); its
+auditors and the administrators of its channels of that type read it. The public channel lists do
+not show it.
 
 ### Channel kinds
 
@@ -272,7 +277,7 @@ public channel lists do not show it.
 | --- | --- | --- |
 | Serves | `body ‖ channel signature` | `body ‖ DuckDB's core signature`, byte-identical to `extensions.duckdb.org` |
 | Keys and `.well-known` | yes; DuckDB pins the keys at `CREATE EXTENSION REPOSITORY` | none; `.well-known` answers `404` |
-| Fed by | `release add`, publication, promotion, upstreams of any kind | `duckdb-core` upstreams only |
+| Fed by | rules, follows and placements from the catalogue, `release add`, publication, promotion, upstreams of any kind | its one follow: one `duckdb-core` upstream |
 | Private releases and grants | yes | no: every release is public, tokens are never looked at |
 | DuckDB clients | `INSTALL x FROM <repo>`, `LOAD x FROM <repo>` | `custom_extension_repository` and `autoinstall_extension_repository`, so DuckDB can autoload core extensions |
 
@@ -282,9 +287,15 @@ where `prod` is.
 
 **Passthrough channels** exist for autoloading. DuckDB treats those URLs as core-typed and checks
 them against its built-in core keys only, so only core extensions work there. A passthrough channel
-serves every name its upstreams brought, whatever the tenant's signed channels hold: the tenant's
-own `httpfs` in a signed channel is installed by `INSTALL httpfs FROM <that channel>`, and
-autoloading takes DuckDB's from the passthrough channel. See [Upstreams](../upstreams.md).
+is exactly one follow, of a `duckdb-core` upstream (spec 0053): the public upstream made in it, an
+eager mirror or a bundle-mode upstream (`upstream add … -channel <it>`), is its follow, and it has
+no delay. A second upstream there,
+another follow, removing its follow, or a rule naming another source are refused. Removing the
+upstream proceeds, and the channel then serves nothing until a `duckdb-core` upstream is made in it
+again; the event `follow.clear` in the tenant says so. It serves every name its upstream brought,
+whatever the tenant's signed channels hold: the tenant's own `httpfs` in a signed channel is
+installed by `INSTALL httpfs FROM <that channel>`, and autoloading takes DuckDB's from the
+passthrough channel. See [Upstreams](../upstreams.md).
 
 ### Retention
 

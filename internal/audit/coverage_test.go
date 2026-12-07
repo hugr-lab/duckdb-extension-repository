@@ -84,7 +84,7 @@ var writes = map[string]map[string][]audit.Kind{
 	"tenants.AuthAdmin": {
 		"AddIssuer": {"issuer.add"}, "RemoveIssuer": {"issuer.remove"}, "AddAudience": {"audience.add"},
 		"RemoveAudience": {"audience.remove"}, "AddGrant": {"grant.add"}, "RemoveGrant": {"grant.remove"},
-		"AddPublisher": {"publisher.add"}, "RemovePublisher": {"publisher.remove", "catalogue.purge"},
+		"AddPublisher": {"publisher.add"}, "RemovePublisher": {"publisher.remove", "catalogue.purge", "follow.clear"},
 		"AddPublisherKey": {"publisher.key.add"}, "RemovePublisherKey": {"publisher.key.remove", "catalogue.purge"},
 		"SetPublisherHold": {"catalogue.hold"},
 		"SetConsoleClient": {"issuer.console.set"}, "RemoveConsoleClient": {"issuer.console.remove"}, "ConsoleIssuers": nil, "IssuerConsoleClients": nil,
@@ -110,7 +110,7 @@ var writes = map[string]map[string][]audit.Kind{
 	},
 	"release.Service": {
 		// spec 0035 phase 2: a public release, or a rule, of an entry holding a licence warns
-		"Add":       {"release.add", "release.publish", "source.set"},
+		"Add":       {"release.add", "release.publish", "source.set", "catalogue.arrival"},
 		"Promote":   {"release.promote", "source.set"},
 		"SetSource": {"source.set"}, "ClearSource": {"source.clear"}, "Sources": nil, "Source": nil, "Apply": {"release.yank",
 			"release.deprecate", "release.activate", "release.current", "release.public", "release.private", "release.restore"},
@@ -122,7 +122,7 @@ var writes = map[string]map[string][]audit.Kind{
 		"PlaceRule": {"release.place"}, "Catalogue": nil,
 		"CatalogueVersions": nil, "NewBodyRoom": nil, "AddToCatalogue": {"catalogue.arrival"}, "PurgeEntry": {"catalogue.purge"}, "TrimLanded": nil,
 		"SetFollow": {"follow.set"}, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
-		"PlaceFollow":    {"source.set", "release.place"},
+		"PlaceFollow":    {"source.set", "release.place", "follow.skip"},
 		"SetChannelHold": {"catalogue.hold"}, "ChannelHold": nil,
 		"Withdraw":     {"catalogue.withdrawn"},
 		"SetEntryMeta": {"catalogue.meta"}, "EntryMeta": nil, "EntryIcon": nil, "MayWriteEntryMeta": nil, // spec 0036
@@ -134,7 +134,7 @@ var writes = map[string]map[string][]audit.Kind{
 		"RetireLine": {"retention.line", "release.retire"}, "RetainChannel": {"release.retire", "release.purge", "retention.run"},
 	},
 	"upstream.Service": {
-		"Add": {"upstream.add"}, "Remove": {"upstream.remove", "license.remove"}, "Set": {"upstream.change"}, "PutEntry": {"upstream.change"},
+		"Add": {"upstream.add", "follow.set"}, "Remove": {"upstream.remove", "license.remove", "follow.clear"}, "Set": {"upstream.change"}, "PutEntry": {"upstream.change"},
 		"RemoveEntry": {"upstream.change"}, "AddPlatform": {"upstream.change"}, "RemovePlatform": {"upstream.change"},
 		"AddKey": {"upstream.change"}, "RemoveKey": {"upstream.change"},
 		"SetCredential": {"upstream.change"},
@@ -445,12 +445,12 @@ func TestCoverage(t *testing.T) {
 		r, _, err := en.rel.Add(rctx, admin, "acme", "staging", bytes.NewReader(ext(t, nil, "tresor", "1.0")), release.AddOptions{Name: "tresor"})
 		relID = r.ID
 		return err
-	}), "source.set", "release.add") // spec 0031: the first release of a name sets its source
+	}), "catalogue.arrival", "source.set", "release.add") // spec 0031: the first release of a name sets its source; spec 0053: the tenant's upload lands in the catalogue
 	en.expect("release.Service.Add", do(func() error {
 		_, _, err := en.rel.Add(rctx, admin, "acme", "staging", bytes.NewReader(ext(t, nil, "acl", "1.0")),
 			release.AddOptions{Name: "acl", Publish: &release.Publication{Version: "1.0", Platform: "linux_amd64", Provenance: `{"run":"7"}`}})
 		return err
-	}), "source.set", "release.publish")
+	}), "catalogue.arrival", "source.set", "release.publish")
 	en.expect("release.Service.Promote", do(func() error {
 		_, _, err := en.rel.Promote(rctx, admin, "acme", "prod", "tresor", release.PromoteOptions{From: "staging", Version: "1.0"})
 		return err
@@ -474,7 +474,7 @@ func TestCoverage(t *testing.T) {
 	en.expect("release.Service.Add", do(func() error {
 		_, _, err := en.rel.Add(rctx, admin, "acme", "staging", bytes.NewReader(ext(t, nil, "acl", "2.0")), release.AddOptions{Name: "acl"})
 		return err
-	}), "release.add")
+	}), "catalogue.arrival", "release.add")
 	en.expect("release.Service.PlaceRule", do(func() error {
 		prod, err := st.GetChannel(ctx, "acme", "prod")
 		if err != nil {
@@ -500,7 +500,10 @@ func TestCoverage(t *testing.T) {
 	en.expect("release.Service.PurgeEntry", do(func() error { _, err := en.rel.PurgeEntry(rctx, admin, "acme", entry); return err }), "catalogue.purge")
 	// spec 0033: a channel follows a publisher; the pass takes its name; the follow is removed
 	en.expect("tenants.AuthAdmin.AddPublisher", do(func() error { _, err := en.adm.AddPublisher(rctx, admin, "acme", "dist"); return err }), "publisher.add")
-	en.expect("release.Service.SetFollow", do(func() error { _, err := en.rel.SetFollow(rctx, admin, "acme", "prod", "publisher:dist"); return err }),
+	en.expect("release.Service.SetFollow", do(func() error {
+		_, err := en.rel.SetFollow(rctx, admin, "acme", "prod", "publisher:dist", "")
+		return err
+	}),
 		"follow.set")
 	en.expect("release.Service.PlaceFollow", do(func() error {
 		prod, err := st.GetChannel(ctx, "acme", "prod")
@@ -604,7 +607,7 @@ func TestCoverage(t *testing.T) {
 	// spec 0042: retention: the tenant's default and a channel's own, a pin and its removal, the pass
 	// (retiring, then purging past a grace of 0), the line act, and the reads
 	for i, v := range []string{"1.0", "2.0", "3.0"} {
-		kinds := []audit.Kind{"release.add"}
+		kinds := []audit.Kind{"catalogue.arrival", "release.add"}
 		if i == 0 {
 			kinds = append(kinds, "source.set")
 		}
@@ -656,7 +659,7 @@ func TestCoverage(t *testing.T) {
 	en.expect("release.Service.Add", do(func() error {
 		_, _, err := en.rel.Add(rctx, admin, "acme", "prod", bytes.NewReader(ext(t, nil, "json", "9.0")), release.AddOptions{Name: "json"})
 		return err
-	}), "source.set", "release.add")
+	}), "catalogue.arrival", "source.set", "release.add")
 	// upstreams
 	en.expect("upstream.Service.Add", do(func() error {
 		_, err := en.up.Add(rctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, Channel: "staging",

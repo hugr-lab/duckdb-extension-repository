@@ -326,13 +326,6 @@ func (t *Tx) SetLanded(ctx context.Context, buildID string) error {
 	return err
 }
 
-// NarrowBuild makes a build private (spec 0033): a release of it an administrator made private, so
-// no placement serves it publicly again.
-func (t *Tx) NarrowBuild(ctx context.Context, buildID string) error {
-	_, err := t.exec(ctx, "UPDATE builds SET visibility = ? WHERE id = ?", Private, buildID)
-	return err
-}
-
 // ValidRuleMode says whether m is a mode an administrator sets.
 func ValidRuleMode(m string) error {
 	if m != RuleAuto && m != RuleManual {
@@ -425,22 +418,25 @@ WHERE c.tenant_id = ? AND c.package_type = ? ORDER BY c.name, cs.name`, []any{te
 	return out, err
 }
 
-// Placed is a release of a build, by its channel's name and its state (BuildPlacements).
+// Placed is a release of a build, by its channel's name and its state (BuildPlacements), and its
+// visibility (spec 0053: a promote holder's placement keeps the previous channel's privacy; not in
+// answers).
 type Placed struct {
-	Channel string `json:"channel"`
-	State   string `json:"state"`
+	Channel    string `json:"channel"`
+	State      string `json:"state"`
+	Visibility string `json:"-"`
 }
 
 // BuildPlacements lists where a tenant's builds of a package (type, name) from a source are
 // released, by build id.
 func (s *Store) BuildPlacements(ctx context.Context, tenantID, packageType, source, name string) (map[string][]Placed, error) {
 	out := map[string][]Placed{}
-	err := s.eachRow(ctx, `SELECT r.build_id, c.name, r.state FROM releases r JOIN channels c ON c.id = r.channel_id
+	err := s.eachRow(ctx, `SELECT r.build_id, c.name, r.state, r.visibility FROM releases r JOIN channels c ON c.id = r.channel_id
 WHERE r.tenant_id = ? AND c.package_type = ? AND r.source = ? AND r.name = ? ORDER BY c.name`, []any{tenantID, packageType, source, name},
 		func(sc func(...any) error) error {
 			var id string
 			var p Placed
-			if err := sc(&id, &p.Channel, &p.State); err != nil {
+			if err := sc(&id, &p.Channel, &p.State, &p.Visibility); err != nil {
 				return err
 			}
 			out[id] = append(out[id], p)
@@ -519,10 +515,11 @@ SELECT 1 FROM builds o WHERE o.landed = ? AND o.withdrawn_at IS NULL AND o.tenan
 }
 
 // StaleMirrorLanded lists a mirror's landed builds whose cell holds another body now (the cell moved
-// on), or whose upstream is gone; of the registered types only. A build still held (its source's
-// hold, or its home channel's) is kept for the placement pass to place when the hold ends (spec 0033
-// phase A2), whatever its cell holds now, and one held at its arrival while its upstream is paused,
-// to be placed once it is resumed.
+// on), or whose upstream is gone; of the registered types only. A build still held is kept, whatever
+// its cell holds now: within its home channel's delay, for the placement pass to place when it ends
+// (spec 0033 phase A2), or held by its upstream's hold, which no longer delays the pass (spec 0053),
+// kept the longer conservatively until source holds go in its phase 4d; and one held at its arrival
+// while its upstream is paused, to be placed once it is resumed.
 func (s *Store) StaleMirrorLanded(ctx context.Context) ([]LandedBuild, error) {
 	var out []LandedBuild
 	err := s.eachRow(ctx, "SELECT "+landedCols+" FROM builds b WHERE landed = ? AND source LIKE 'upstream:%'", []any{true}, scanLanded(&out))

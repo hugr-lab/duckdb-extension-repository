@@ -121,12 +121,15 @@ function PublisherView({ name }: { name: string }) {
       {failure != null && <ErrorBox error={failure} />}
       <Keys publisher={p} onChanged={pub.reload} />
       <HoldForm card="Hold" path={`${path}/hold`} label="publisher hold" current={p.hold} onChanged={pub.reload}
-        note={<>What it publishes waits this long in the <Link to={`${base}/catalogue`}>catalogue</Link> before a channel's automatic
-          placement takes it; a channel administrator may place it earlier by hand. Within it, removing a stolen key with its held
-          entries purged keeps them from every channel. 0 clears it.</>} />
+        note={<>What it publishes is held this long in the <Link to={`${base}/catalogue`}>catalogue</Link> from a placement by hand
+          (early, a channel administrator's) and a promotion only: automatic placements wait for each channel's delay instead (spec
+          0053), and this hold goes in its phase 4d. Removing a stolen key with purge_held purges what it published that no release
+          holds. 0 clears it.</>} />
       <PublisherGrants publisher={p.name} />
       <Confirm open={removing} title={`Remove the publisher ${p.name}?`} confirm="Remove" danger onConfirm={remove} onClose={() => setRemoving(false)}>
-        <p>Its keys and grants go with it: CI signing with them can no longer publish.</p>
+        <p>Its keys and grants go with it: CI signing with them can no longer publish. Every build it published that no release holds
+          is purged from the catalogue; those placed in channels stay there, revoked (still served: block their bodies to stop
+          that).</p>
       </Confirm>
     </>
   )

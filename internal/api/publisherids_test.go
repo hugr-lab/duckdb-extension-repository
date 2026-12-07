@@ -67,7 +67,7 @@ func TestPublisherIDs(t *testing.T) {
 	}
 
 	// the events carry the id
-	call(204, "DELETE", T+"/publishers/own-ci", ta, "")
+	call(200, "DELETE", T+"/publishers/own-ci", ta, "")
 	for _, kind := range []string{"publisher.add", "publisher.remove"} {
 		if r := call(200, "GET", T+"/events?kind="+kind, ta, ""); !strings.Contains(string(r.body), `"id":"`+own+`"`) {
 			t.Fatalf("%s: %s", kind, r.body)

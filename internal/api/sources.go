@@ -134,7 +134,7 @@ func (h *Handler) channelFollow(w http.ResponseWriter, r *http.Request, c caller
 
 func (h *Handler) setChannelFollow(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	v, err := h.o.Releases.SetFollow(r.Context(), a, p["t"], p["c"], p["source"])
+	v, err := h.o.Releases.SetFollow(r.Context(), a, p["t"], p["c"], p["source"], "")
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return

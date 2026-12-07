@@ -48,9 +48,9 @@ func (s *AuthAdmin) publishers(ctx context.Context, check tenantCheck, a authz.A
 	return ta.Publishers, err
 }
 
-// RemovePublisher removes a publisher, its keys and its grants, and purges the entries it published
-// that are still held (spec 0033 phase A2); those placed early are kept, revoked. It returns what
-// the purge did.
+// RemovePublisher removes a publisher, its keys and its grants, and purges every entry it published
+// that no release holds, whatever its hold (spec 0053); those released are kept, revoked, still served
+// until their bodies are blocked. It returns what the purge did.
 func (s *AuthAdmin) RemovePublisher(ctx context.Context, a authz.Actor, tenant, name string) (HeldPurge, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
@@ -65,10 +65,24 @@ func (s *AuthAdmin) RemovePublisher(ctx context.Context, a authz.Actor, tenant, 
 		if hp, err = purgeHeld(ctx, tx, a, t.ID, p, "", "publisher.remove"); err != nil {
 			return err
 		}
+		// spec 0053: the channels that follow it stop following it, each told (as an upstream's removal)
+		followers, err := tx.Followers(ctx, store.PublisherSource(p.ID))
+		if err != nil {
+			return err
+		}
 		if err := tx.DeletePublisher(ctx, t.ID, name); err != nil {
 			return err
 		}
-		return tx.Event(ctx, t.ID, a.String(), "publisher.remove", "publisher:"+name, hp.event(map[string]any{"name": name, "id": p.ID}))
+		if err := tx.Event(ctx, t.ID, a.String(), "publisher.remove", "publisher:"+name, hp.event(map[string]any{"name": name, "id": p.ID})); err != nil {
+			return err
+		}
+		for _, ch := range followers {
+			if err := tx.Event(ctx, t.ID, a.String(), "follow.clear", "channel:"+ch.Name,
+				map[string]any{"source": store.SourcePublisherPrefix + name, "reason": "the source was removed"}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return hp, err
 }
@@ -81,9 +95,9 @@ func purgeLocks(tenantID string) []string {
 	return []string{store.TenantUpstreamLock(tenantID), store.PublisherAuthLock(tenantID)}
 }
 
-// HeldPurge is what revoking a key with purge_held, or removing a publisher, did to the entries it
-// published that were held (spec 0033 phase A2): those purged, and those kept (placed early, or
-// released once), now revoked.
+// HeldPurge is what revoking a key with purge_held, or removing a publisher, did to the entries
+// published with it (spec 0053: every one no release holds, whatever its hold): those purged, and
+// those kept (released, or released once), now revoked.
 type HeldPurge struct {
 	Purged []store.Build
 	Kept   []store.KeptEntry
@@ -107,10 +121,10 @@ func (hp HeldPurge) event(f map[string]any) map[string]any {
 	return f
 }
 
-// purgeHeld purges a publisher's entries that are still held (of one of its keys when keyID is set),
-// each with a catalogue.purge event naming why (spec 0033 phase A2: a hold is what lets a stolen key
-// be revoked before its builds reach a channel), and marks those it keeps revoked. The caller holds
-// the tenant's upstream lock (store.PurgeHeld).
+// purgeHeld purges a publisher's entries no release holds, whatever their hold (spec 0053), of one
+// of its keys when keyID is set, each with a catalogue.purge event naming why. It marks those it keeps
+// (released) revoked: their bodies are the tenant's to block. The caller holds the tenant's upstream
+// lock (store.PurgeHeld).
 func purgeHeld(ctx context.Context, tx *store.Tx, a authz.Actor, tenantID string, p store.Publisher, keyID, reason string) (HeldPurge, error) {
 	bs, kept, err := tx.PurgeHeld(ctx, tenantID, store.PublisherSource(p.ID), keyID)
 	if err != nil {
@@ -246,10 +260,10 @@ func (s *AuthAdmin) tenantPublisherKeys(ctx context.Context, check tenantCheck, 
 	return out, nil
 }
 
-// RemovePublisherKey removes a key: it stops working at once. With purge, the entries published
-// with it that are still held are purged, and those placed early kept, revoked (spec 0033 phase A2:
-// purge_held; a revoked key's builds reach no channel by themselves); a routine rotation, without
-// it, keeps them. It returns what the purge did.
+// RemovePublisherKey removes a key: it stops working at once. With purge (purge_held), every entry
+// published with it that no release holds is purged, whatever its hold, and those released are kept,
+// revoked, still served until their bodies are blocked (spec 0053: a stolen key); a routine rotation,
+// without it, keeps them. It returns what the purge did.
 func (s *AuthAdmin) RemovePublisherKey(ctx context.Context, a authz.Actor, tenant, publisher, id string, purge bool) (HeldPurge, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {

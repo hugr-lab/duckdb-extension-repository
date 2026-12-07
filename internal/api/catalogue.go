@@ -84,8 +84,8 @@ type catalogueBuildJSON struct {
 	// end of hold
 	State       string `json:"state"`
 	AvailableAt string `json:"available_at,omitempty"`
-	// RevokedAt: when a purge kept it, revoked (spec 0033 phase A2: its publisher key revoked with
-	// purge_held, or its publisher removed, while it was held and placed early); omitted for none
+	// RevokedAt: when a purge kept it, revoked (spec 0053: its publisher key revoked with purge_held,
+	// or its publisher removed, after it was released); omitted for none
 	RevokedAt string `json:"revoked_at,omitempty"`
 	// WithdrawnAt and WithdrawnReason: when and why it was withdrawn (spec 0033 phase B); omitted for
 	// none
@@ -254,6 +254,9 @@ func (h *Handler) purgeEntry(w http.ResponseWriter, r *http.Request, c caller, p
 	noContent(w)
 }
 
+// catalogueBuildOf is a build as the catalogue answers it. Its visibility is the stored one, as its
+// arrival gave it (spec 0053: a mirror's build is placed and released as its upstream is now, which
+// its upstream's answer says; the catalogue does not compute it).
 func catalogueBuildOf(b store.Build, placed []store.Placed, now time.Time) catalogueBuildJSON {
 	bj := catalogueBuildJSON{PackageType: shownType(b.PackageType), ID: b.ID, Platform: b.Platform, Slot: b.Slot(), ABI: b.ABI, DuckDBVersion: b.DuckDBVersion,
 		BodyHash: b.BodyHash, Visibility: b.Visibility, Origin: b.Origin, Checked: b.Checked, CreatedAt: timeOf(b.CreatedAt), Placed: placed,

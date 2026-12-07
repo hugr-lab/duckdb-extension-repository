@@ -104,7 +104,7 @@ UNION ALL SELECT name FROM sqlite_master WHERE name LIKE '%extension%' OR name L
 			!slices.Contains(left, "ix_extension_group_members_tenant") || e.Name != "sqlite" && !slices.Contains(left, "uq_extension_groups_name") {
 			t.Fatalf("the old names before: %v", left)
 		}
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
 			t.Fatal(err)
 		}
 

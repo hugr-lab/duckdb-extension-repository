@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -283,4 +284,83 @@ func gunzip(t *testing.T, b []byte) []byte {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// Spec 0053 phase 4a: a passthrough channel is one follow of a duckdb-core upstream: the upstream
+// made in it is its follow (follow.set), a second is refused, and so are the tenant's changes that
+// would break it (removing the follow, another follow, a rule naming another source). Removing the
+// upstream proceeds: the channel then serves nothing (fail closed), and follow.clear says why, for a
+// signed channel that followed it too; a new duckdb-core upstream made there follows it again and
+// serves the names it brings.
+func TestPassthroughFollow(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		file := signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "json_duckdb_cpp_init")
+		en.repo.put("v2.0.0", "linux_amd64", "json", file)
+		h := en.passthrough(t, "json")
+		fs, err := en.rel.Follows(ctx, admin, "acme", "mirror")
+		if err != nil || len(fs) != 1 || fs[0].Source != "upstream:core" || fs[0].Mode != store.RuleAuto {
+			t.Fatalf("the passthrough channel's follow: %+v %v", fs, err)
+		}
+		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core2", Kind: store.UpstreamCore, Channel: "mirror",
+			Platforms: []string{"linux_amd64"}}); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "exactly one follow") {
+			t.Fatalf("a second upstream in a passthrough channel: %v", err)
+		}
+		if err := en.rel.RemoveFollow(ctx, admin, "acme", "mirror", "upstream:core"); !errors.Is(err, store.ErrInvalid) {
+			t.Fatalf("removing a passthrough channel's follow: %v", err)
+		}
+		if _, err := en.rel.SetFollow(ctx, admin, "acme", "mirror", "upstream:core", store.RuleManual); !errors.Is(err, store.ErrInvalid) {
+			t.Fatalf("changing a passthrough channel's follow: %v", err)
+		}
+		if _, err := en.rel.SetSource(ctx, admin, "acme", "mirror", "json", "tenant", ""); !errors.Is(err, store.ErrInvalid) {
+			t.Fatalf("a passthrough channel's rule naming the tenant: %v", err)
+		}
+		if _, err := en.rel.SetSource(ctx, admin, "acme", "mirror", "json", "upstream:core", ""); err != nil {
+			t.Fatalf("a passthrough channel's rule naming its upstream: %v", err)
+		}
+		// a signed channel follows the upstream too
+		if _, err := en.rel.SetFollow(ctx, admin, "acme", "prod", "upstream:core", ""); err != nil {
+			t.Fatal(err)
+		}
+		en.syncCore(t)
+		const P = "/acme/mirror/v2.0.0/linux_amd64/json.duckdb_extension"
+		if code, body, _ := fetch(t, h, "GET", P); code != 200 || !bytes.Equal(body, file) {
+			t.Fatalf("served by its follow: %d", code)
+		}
+		if err := en.up.Remove(ctx, admin, "acme", "core", 0); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, _ := fetch(t, h, "GET", P); code != 404 {
+			t.Fatalf("its upstream removed: %d", code)
+		}
+		tn, _ := en.st.GetTenant(ctx, "acme")
+		evs, err := en.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "follow.clear"})
+		if err != nil || len(evs) != 2 {
+			t.Fatalf("follow.clear: %+v %v", evs, err)
+		}
+		cleared := map[string]string{}
+		for _, e := range evs {
+			cleared[e.Subject] = e.Data
+		}
+		if !strings.Contains(cleared["channel:mirror"], "serves nothing") || !strings.Contains(cleared["channel:prod"], `"reason":"the source was removed"`) ||
+			!strings.Contains(cleared["channel:prod"], `"source":"upstream:core"`) {
+			t.Fatalf("follow.clear: %v", cleared)
+		}
+		if fs, err := en.rel.Follows(ctx, admin, "acme", "prod"); err != nil || len(fs) != 0 {
+			t.Fatalf("prod's follow of the removed upstream: %+v %v", fs, err)
+		}
+		// a new duckdb-core upstream there is its follow, and serves what it brings (the removed one's
+		// release of the same body, taken over)
+		u, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core2", Kind: store.UpstreamCore, Channel: "mirror",
+			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "json"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := en.up.Sync(ctx, admin, "acme", u.Name, false); err != nil {
+			t.Fatal(err)
+		}
+		en.run.Once(ctx)
+		if code, body, _ := fetch(t, h, "GET", P); code != 200 || !bytes.Equal(body, file) {
+			t.Fatalf("served by the new follow: %d", code)
+		}
+	})
 }

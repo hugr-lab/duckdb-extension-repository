@@ -113,6 +113,7 @@ func (s *Service) promote(ctx context.Context, a authz.Actor, tenant, channel, n
 		return nil, false, fmt.Errorf("%w: release", store.ErrNotFound)
 	}
 	var items []item
+	visOf := s.visibilities()
 	for _, r := range picked {
 		if r.State != store.ReleaseActive {
 			if o.Version != "" {
@@ -135,8 +136,19 @@ func (s *Service) promote(ctx context.Context, a authz.Actor, tenant, channel, n
 			return nil, false, fmt.Errorf("%w: %s %s %s was added unchecked; publish it to check it", ErrState, r.Name, r.PackageVersion, r.Platform)
 		}
 		vis := r.Visibility
-		if cr := CredentialOf(r.Release); o.Private || cr != "" && (s.MayPublish == nil || !s.MayPublish(tenant, cr)) {
+		if cr := CredentialOf(r.Release); o.Private || cr != "" && !s.credentialAllows(tenant, cr) {
 			vis = store.Private // a private upstream's release is public only as its credential allows now
+		}
+		if !store.TenantOwnSource(b.Source) {
+			// spec 0053: public only if its build is (a mirror's: its upstream's current setting), unless
+			// the tenant is the build's source
+			bv, err := visOf.of(ctx, b.Source)
+			if err != nil {
+				return nil, false, err
+			}
+			if cmp.Or(bv, b.Visibility) != store.Public {
+				vis = store.Private
+			}
 		}
 		pm := map[string]any{}
 		if o.Provenance != "" {

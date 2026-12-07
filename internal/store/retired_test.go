@@ -41,7 +41,7 @@ func TestMigrationRetired(t *testing.T) {
 		if err := store.ExecRaw(ctx, s, "UPDATE releases SET state = 'retired' WHERE id = ?", rels[1].ID); err == nil {
 			t.Fatal("retired before the migration")
 		}
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
 			t.Fatal(err)
 		}
 		if n, err := store.CountRaw(ctx, s, "schema_migrations", "version = 53 AND min_reader = 53"); err != nil || n != 1 {

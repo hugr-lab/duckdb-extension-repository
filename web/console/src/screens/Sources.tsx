@@ -8,10 +8,11 @@ import { HoldForm } from './Holds'
 
 // A channel's rules (specs 0031, 0033): the channel serves each extension name from one source (an
 // upstream, a publisher, the tenant), and takes that source's versions from the tenant's catalogue
-// by the rule's mode: auto, each new version once its holds have passed; manual, the versions placed
-// by hand; follow, a rule a follow of the whole source wrote. A rule an arrival wrote has no mode:
-// the channel serves what lands in it. A signed channel may follow whole sources and hold its
-// automatic placements; a passthrough channel's rules take no mode.
+// by the rule's mode: auto, each new version once the channel's hold (its delay) has passed; manual,
+// the versions placed by hand (a placement by hand writes it); follow, a rule a follow of the whole
+// source wrote, as the follow's mode. A rule an arrival wrote has no mode: the channel serves what
+// lands in it. A signed channel may follow whole sources and delay its automatic placements; a
+// passthrough channel's rules take no mode.
 
 export interface SourceRow {
   name: string
@@ -109,8 +110,8 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
     <>
       <Note>
         The channel serves each extension from one source: an upstream, a publisher, or the tenant. Its rule takes that source's versions
-        from the catalogue: <b>auto</b> each new version once its holds have passed, <b>manual</b> the versions placed by hand (and their later
-        builds), <b>follow</b> as auto while the channel follows the source. A rule without a mode was written by the name's first release: the
+        from the catalogue: <b>auto</b> each new version once the channel's hold (its delay) has passed, <b>manual</b> the versions placed by hand
+        (and their later builds; a placement by hand writes it), <b>follow</b> as its follow's mode while the channel follows the source. A rule without a mode was written by the name's first release: the
         channel serves what lands in it. Other sources' releases stay stored and unserved; switching serves the new source's at once.
       </Note>
       {signed && <ChannelHold channel={channel} />}
@@ -215,7 +216,7 @@ function ChannelHold({ channel }: { channel: string }) {
   return (
     <div className="flex flex-col gap-2">
       <HoldForm path={path} label="channel hold" caption="Channel hold" current={hold.data ? hold.data.data.hold : null} onChanged={hold.reload}
-        inline="(automatic placements wait this long after a build arrives, besides its source's hold)" />
+        inline="(automatic placements wait this long after a build arrives: the one delay, a source's hold delays none)" />
       {hold.error != null && <ErrorBox error={hold.error} />}
     </div>
   )
@@ -238,8 +239,10 @@ function Follows({ channel, known, onChanged }: { channel: string; known: string
   return (
     <Card title="Follows">
       <div className="flex flex-col gap-4">
-        <Note>A follow takes every name of a source the channel has no rule for, each new version once its holds have passed. It skips a name
-          the tenant uses from another source, and one two follows offer; a rule naming the source takes such a name.</Note>
+        <Note>A follow takes a name of its source the channel has no rule for once the source has a build of it the channel can serve
+          (fitting its DuckDB versions or C API, not withdrawn, revoked or blocked), each new version once the channel's hold (its
+          delay) has passed. It skips a name a rule of the channel names another source for, and one with no rule that a follow set
+          before it takes; a rule naming the source takes such a name.</Note>
         {failure != null && <ErrorBox error={failure} />}
         {list.error ? <ErrorBox error={list.error} /> : !list.data ? <Loading /> : follows.length === 0 ? <Empty>Follows no source.</Empty> : (
           <Table rows={follows} rowKey={(f) => f.source} columns={[

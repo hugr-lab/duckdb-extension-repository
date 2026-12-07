@@ -79,7 +79,7 @@ func TestMigrationPackageTypes(t *testing.T) {
 			t.Fatal(err)
 		}
 		exec([]any{"UPDATE licenses SET owner_source = 'publisher:p'"})
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
 			t.Fatal(err)
 		}
 

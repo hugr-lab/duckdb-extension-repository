@@ -1100,3 +1100,22 @@ func (s *Store) CellOutcomes(ctx context.Context) (map[string]int64, error) {
 	})
 	return out, err
 }
+
+// UpstreamVisibility is an upstream's visibility now; ok is false for a removed one (spec 0053: a
+// mirror's build is as its upstream is now).
+func (s *Store) UpstreamVisibility(ctx context.Context, id string) (vis string, ok bool, err error) {
+	err = s.db.QueryRowContext(ctx, s.d.rebind("SELECT visibility FROM upstreams WHERE id = ?"), id).Scan(&vis)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return vis, err == nil, err
+}
+
+// UpstreamVisibility is the transactional form.
+func (t *Tx) UpstreamVisibility(ctx context.Context, id string) (vis string, ok bool, err error) {
+	err = t.queryRow(ctx, "SELECT visibility FROM upstreams WHERE id = ?", id).Scan(&vis)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return vis, err == nil, err
+}

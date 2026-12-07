@@ -116,9 +116,11 @@ Every build that arrives in a tenant, published or mirrored, lands in the tenant
 a build of its **source** (an upstream, a publisher, or the tenant itself), so two sources may bring
 the same name side by side. A channel serves each name from one source, and takes that source's
 versions from the catalogue by a **rule**: automatically, each new version (`auto`), or the versions
-an administrator places (`manual`); a channel may also **follow** a whole source. A source, or a
-channel, may set a **hold**, so new versions reach no channel automatically before it has passed,
-and a server administrator may **withdraw** a version a publisher published. See [The catalogue](catalogue.md).
+an administrator places (`manual`; a placement by hand is the manual rule); a channel may also
+**follow** a whole source, in either mode. A rule of a name stays, whoever wrote it, and between two
+follows the one set first wins a name that has no rule. A channel may set a **hold**, its delay, so new versions reach it automatically
+only once it has passed (the one delay, spec 0053), and a server administrator may **withdraw** a
+version a publisher published. See [The catalogue](catalogue.md).
 
 ## Upstreams
 

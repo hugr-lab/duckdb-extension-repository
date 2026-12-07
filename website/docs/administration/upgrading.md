@@ -24,7 +24,7 @@ itself, and what a later release may change, is in [Compatibility](../compatibil
   replicas starting together never apply one twice.
 - Applied migrations are recorded in the table `schema_migrations` (`version`, `name`,
   `min_reader`, `applied_at`).
-- A binary's **schema level** is the number of migrations it carries. The next release carries 63; v0.1.0 to v0.1.3 carry 28.
+- A binary's **schema level** is the number of migrations it carries. The next release carries 64; v0.1.0 to v0.1.3 carry 28.
 
 ### Who migrates: `store.migrate`
 
@@ -115,6 +115,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0061_remove_reserved_names` | 61 | reserved names and tenant shadows are dropped: an older replica reads `reserved_version` with every channel row and `shadows` for every passthrough snapshot, and writes `allow_reserved` with every entry |
 | `0062_remove_distributor_layer` | 62 | the distributor layer, the expected holder, the licence-key mark and usage forwarding are dropped: an older replica reads the dropped columns with every tenant and publisher, and writes the dropped tables |
 | `0063_remove_feeds` | 63 | feeds, issuers' statements and attestation keys are dropped: an older replica runs feeds and offers statements against the dropped tables |
+| `0064_rules_and_follows` | 64 | a follow has a mode, and rules a new precedence: an older replica would place under a manual follow, by the old precedence, and with a source's hold; it refuses a store holding any upstream, publisher or build (start from a fresh store) |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -179,7 +180,91 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 63)
+## Upgrading to the next release (schema 64)
+
+### Rules and follows on the catalogue (spec 0053, phase 4a): a fresh store
+
+- **Migration `0064_rules_and_follows`** is the first of spec 0053's migrations that changes what
+  the store means, and kista converts nothing: it **refuses a store that holds any upstream,
+  publisher or build**, with `store: migration 0064_rules_and_follows: the store holds an upstream,
+  which this migration does not convert (spec 0053: clean stores only): start from a fresh store`,
+  and applies nothing. A store below level 63 is migrated to 63 first, then refused: restore the
+  backup taken before the upgrade to go back to the old binary. A store holding only tenants,
+  channels, keys, issuers and grants passes. It adds a follow's mode (`channel_follows.mode`, `auto`
+  by default) and **raises `min_reader` to 64**: stop every older replica first. An older replica
+  would place under a manual follow, by the old precedence, and with a source's hold. Spec 0053's
+  phase 5a will refuse a store that is not clean again.
+- **Starting from a fresh store**, when the migration refuses yours. Nothing is converted: what the
+  old store held is made again, in this order.
+  1. Stop every replica, and take a backup of the database and of each blob domain's store
+     ([Backup and restore](backup-restore.md)).
+  2. With the old binary, against the old database (restore the backup taken before the upgrade
+     first if the new binary migrated it past the old binary's level), write down what the new one
+     needs and the bootstrap does not carry: each tenant's blocks (`block list`) and withdrawn versions
+     (`catalogue list`, `WITHDRAWN`), its licences (`license list`, `license show`, or the licence
+     files you imported), its tenant credentials (`GET …/credentials`) and client keys
+     (`client-key list`: their signer references), the server's DuckDB versions with their C API
+     maxima (`version list`) and each channel's (`channel versions`), the channels' order
+     (`channel order`), retention rules and pins (`tenant retention`, `channel retention`), each
+     channel's hold, rules and follows (`channel hold`, `channel source`, `channel follow`), the
+     upstreams (`upstream list`, `upstream show`), the publishers with their keys and grants
+     (`publisher list`, `publisher key list`, `grant list`), and every channel's signing keys
+     (`key list`: their signer references).
+  3. Empty each blob domain's store, or point the domain at a new prefix: the store's marker,
+     `kista-domain.json`, names the old deployment, and a new database refuses it.
+  4. Create a new, empty database, point `store` at it, and start the new binary: the bootstrap
+     makes its tenants, channels, keys, issuers and grants again.
+  5. Register the server's DuckDB versions and C API maxima (`version add`, `version c-api`), then
+     each channel's (`channel versions`), the channels' order and the retention settings.
+  6. Register every channel key the bootstrap does not carry by the same signer reference (`key add
+     … -signer <the same reference> -active`): the key pair is the same, so the keys DuckDB clients
+     pinned stay valid. Register the client keys by their references and the tenant credentials
+     again.
+  7. Make the upstreams, the publishers with their keys, the grants the bootstrap does not carry, the
+     rules, follows and channel delays again.
+  8. Apply the blocks and the withdrawals again (`block add`, `catalogue withdraw`: a version is
+     withdrawn whether its builds have come back or not), before any build returns.
+  9. Bring the builds back: the mirrors' runs fetch theirs; the publishers' CI publishes again; the
+     tenant's own uploads (`release add`, `catalogue add`) and bundle imports are uploaded again.
+  10. Import the licences again (`license import`).
+- **What changes.**
+  - **A follow has a mode** as a rule has: `auto` (the default) or `manual`, which takes the
+    source's names and leaves their versions to an administrator. The API, the CLI and the console
+    set it from spec 0053 phase 4c on; until then a follow is `auto`.
+  - **Precedence.** A follow takes any name of its source: the skips "the tenant uses it from
+    another source" and "contested" go. A rule of the name stays, whoever wrote it (an
+    administrator, a placement by hand, an arrival, another follow): a follow whose source it does
+    not name loses the name, and between two follows of a channel the one set first wins only a
+    name with no rule. A name a follow loses is a skip, and the event `follow.skip` once per new
+    build. A follow of a publisher still takes only the names the publisher may publish in the
+    channel.
+  - **Placing by hand is the manual rule**: a placement where the name has no rule writes its
+    `manual` rule, whoever places (`source.set` with `arrival` false). A holder of `promote` who does
+    not administer the channel places a version live in the channel's previous channel of the
+    [order](tenants-and-channels.md#the-channels-order), which must serve the name from that source,
+    private where it is private there (no longer one live where it may publish), and nothing without
+    a previous channel.
+  - **The one delay is the channel's.** An automatic placement (a rule's, a follow's, a mirror's run
+    into its channel) waits for the channel's hold only: a publisher's or an upstream's hold delays
+    none of them any more. A source's hold still holds its versions from a placement by hand
+    (`early`) and a promotion, until spec 0053 phase 4d removes source holds. Give a channel the
+    delay its source's hold gave it before.
+  - **Revoking a stolen key** with `purge_held` purges every build published with it that no
+    release holds, whatever its hold, and removing a publisher every build of it; a build already
+    placed stays, revoked and still served: block its body.
+  - **The tenant's own source arrives in the catalogue only.** `release add` and a tenant
+    principal's publication on a channel's route land the build in the catalogue
+    (`catalogue.arrival`) and place it by hand: the name's rule is `manual`, no longer one without a
+    mode.
+  - **A passthrough channel is one follow of its `duckdb-core` upstream** (a mirror, or a
+    bundle-mode upstream): the upstream made in it is its follow; a second upstream, another follow,
+    removing the follow or a rule naming another source are refused. Removing the upstream makes
+    the channel serve nothing until a `duckdb-core` upstream is made in it again (`follow.clear`
+    says so, as it does for every channel that followed a removed upstream or publisher).
+  - **A release is public only if its build is**, unless the build's source is the tenant itself
+    (its own source, its publishers). A mirror's build is as its upstream is now (private while the
+    upstream is private or removed), the credential or bundle it came through a ceiling besides
+    (`allow_public`); making a release private no longer makes its build private.
 
 ### Feeds, statements and attestation keys are removed (spec 0053, phase 3)
 

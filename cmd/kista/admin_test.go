@@ -590,19 +590,23 @@ func TestAdminCLI(t *testing.T) {
 	}
 	run(1, "publisher", "show", "acme", "nobody")
 	run(2, "publisher", "show", "acme")
-	// a publisher's hold (spec 0033 phase A2); revoking a key purges its held entries
+	// a publisher's hold (spec 0033 phase A2); revoking a key purges its unreleased builds (spec 0053)
 	run(0, "publisher", "hold", "acme", "acl-ci", "36h")
 	if got := run(0, "publisher", "list", "acme"); !strings.Contains(got, "36h0m0s") {
 		t.Fatalf("publisher list with a hold: %q", got)
 	}
 	run(2, "publisher", "hold", "acme", "acl-ci")
 	run(2, "publisher", "key", "list", "acme", "acl-ci", "-purge-held")
-	run(0, "publisher", "key", "remove", "acme", "acl-ci", keyID, "-purge-held")
+	if got := run(0, "publisher", "key", "remove", "acme", "acl-ci", keyID, "-purge-held"); !strings.Contains(got, "purged 0 builds no release held") {
+		t.Fatalf("a key removed with -purge-held: %q", got)
+	}
 	run(1, "publisher", "key", "remove", "acme", "acl-ci", keyID)
 	if got := run(0, "publisher", "key", "list", "acme", "acl-ci"); strings.Contains(got, keyID) {
 		t.Fatalf("a removed key: %q", got)
 	}
-	run(0, "publisher", "remove", "acme", "acl-ci")
+	if got := run(0, "publisher", "remove", "acme", "acl-ci"); !strings.Contains(got, "purged 0 builds no release held") {
+		t.Fatalf("a publisher removed: %q", got)
+	}
 	// spec 0033 phase B, as spec 0053 leaves it: a server administrator withdraws a version of a
 	// publisher's
 	run(0, "publisher", "add", "acme", "plain-ci")

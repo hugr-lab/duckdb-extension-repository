@@ -159,7 +159,7 @@ per claim. An Entra groups overage is not resolved.
 | `install` | private releases on the DuckDB routes, and their rows in the index | yes |
 | `admin` | management of its resource: the tenant, a channel, an extension or an extension group | - |
 | `publish` | upload a build into a channel ([Publishing](publishing.md)) | **no** |
-| `promote` | release in a channel a build from another channel of the tenant | **no** |
+| `promote` | release in a channel a build from another channel of the tenant; place by hand a version its previous channel in the order serves (spec 0053) | **no** |
 | `audit` | read the tenant's events and statistics, and its structure read-only ([below](#who-sees-what)); tenant-wide grants of every package type only; `whoami` answers it as `holds_audit` | yes, on a tenant-wide grant of every type |
 
 `publish` and `promote` are never implied by `admin`, so an administrator's install token cannot

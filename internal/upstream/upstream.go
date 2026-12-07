@@ -392,8 +392,37 @@ func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t sto
 			return err
 		}
 	}
+	// spec 0053: a passthrough channel is one follow of a duckdb-core upstream (CheckSource: eager,
+	// public; the channel takes no delay): the upstream made there is it, and a second is refused
+	ch, err := tx.ChannelByID(ctx, u.ChannelID)
+	if err != nil {
+		return err
+	}
+	var follows []store.Follow
+	if ch.Kind == store.ChannelPassthrough {
+		if follows, err = tx.FollowsTx(ctx, ch.ID); err != nil {
+			return err
+		}
+		if len(follows) > 0 {
+			label, err := tx.SourceLabel(ctx, follows[0].Source)
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("%w: a passthrough channel has exactly one follow, of a duckdb-core upstream: %s follows %s", store.ErrInvalid,
+				ch.Name, label)
+		}
+	}
 	if err := tx.InsertUpstream(ctx, u); err != nil {
 		return err
+	}
+	if ch.Kind == store.ChannelPassthrough {
+		if _, _, err := tx.SetFollow(ctx, ch.ID, store.UpstreamSource(u.ID), store.RuleAuto, a.String()); err != nil {
+			return err
+		}
+		if err := tx.Event(ctx, t.ID, a.String(), "follow.set", "channel:"+ch.Name,
+			map[string]any{"source": store.SourceUpstreamPrefix + u.Name, "mode": store.RuleAuto}); err != nil {
+			return err
+		}
 	}
 	f := map[string]any{"name": u.Name, "kind": u.Kind, "prefix": u.Prefix, "channel": channel, "mode": u.Mode, "visibility": u.Visibility,
 		"keys": u.Keys, "platforms": u.Platforms, "extensions": names, "credential": u.Credential}
@@ -491,10 +520,12 @@ func (s *Service) SetFetchMode(ctx context.Context, a authz.Actor, tenant, name,
 }
 
 // SetHold sets an eager mirror's hold (spec 0033 phase A2; expected: its version, 0 for any): an
-// entry its runs bring is held until its arrival plus the hold, and reaches no channel before. Raising
-// it applies to the entries held now; lowering it, to those arriving from then on. A lazy or
-// pull-through upstream takes none (it fetches because someone is installing now), nor one feeding
-// a passthrough channel. A tenant administrator's.
+// entry its runs bring is held until its arrival plus the hold from a placement by hand (early) and a
+// promotion; automatic placements, its runs into its channel included, wait for each channel's delay
+// instead (spec 0053: the one delay; source holds go in its phase 4d). Raising it applies to the
+// entries held now; lowering it, to those arriving from then on. A lazy or pull-through upstream
+// takes none (it fetches because someone is installing now), nor one feeding a passthrough channel.
+// A tenant administrator's.
 func (s *Service) SetHold(ctx context.Context, a authz.Actor, tenant, name string, d time.Duration, expected int64) (store.Upstream, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
@@ -714,11 +745,30 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, name string
 				return err
 			}
 		}
+		// spec 0053: the channels that follow it stop following it, each told; a passthrough channel,
+		// whose one follow it was, then serves nothing (fail closed)
+		followers, err := tx.Followers(ctx, store.UpstreamSource(u.ID))
+		if err != nil {
+			return err
+		}
 		if err := tx.DeleteUpstream(ctx, u, expected); err != nil {
 			return err
 		}
 		if err := tx.Event(ctx, t.ID, a.String(), "upstream.remove", "upstream:"+u.Name, map[string]any{"name": u.Name}); err != nil {
 			return err
+		}
+		for _, ch := range followers {
+			reason := "the source was removed"
+			if ch.Kind == store.ChannelPassthrough {
+				reason = "its upstream was removed: the passthrough channel serves nothing until a duckdb-core upstream is made in it"
+				if err := tx.BumpReleaseVersion(ctx, ch.ID); err != nil {
+					return err
+				}
+			}
+			if err := tx.Event(ctx, t.ID, a.String(), "follow.clear", "channel:"+ch.Name,
+				map[string]any{"source": store.SourceUpstreamPrefix + u.Name, "reason": reason}); err != nil {
+				return err
+			}
 		}
 		return bumpTenant(ctx, tx, t.ID)
 	})

@@ -116,7 +116,8 @@ func TestWaiting(t *testing.T) {
 		if v := p.view(t, "tresor"); v.Waiting != "" {
 			t.Fatalf("a purged version: %+v", v)
 		}
-		// an auto rule, its source's hold an hour, the channel's three: held, then waiting, then placed
+		// an auto rule, its source's hold an hour, the channel's three: waiting for the channel's delay
+		// only (spec 0053: the one delay), then placed
 		p.hold(t, time.Hour)
 		if _, err := p.rel.SetChannelHold(ctx, admin, "acme", "prod", 3*time.Hour); err != nil {
 			t.Fatal(err)
@@ -125,7 +126,7 @@ func TestWaiting(t *testing.T) {
 		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
 			t.Fatal(err)
 		}
-		if v := p.view(t, "tresor"); v.Waiting != "" || !v.WaitsUntil.Equal(b.CreatedAt.Add(3*time.Hour)) || v.WaitsFor != "1.3" {
+		if v := p.view(t, "tresor"); v.Waiting != "1.3" || !v.WaitsUntil.Equal(b.CreatedAt.Add(3*time.Hour)) || v.WaitsFor != "1.3" {
 			t.Fatalf("held by its source: %+v", v)
 		}
 		clock = clock.Add(61 * time.Minute)
@@ -229,7 +230,7 @@ func TestSourceWaiting(t *testing.T) {
 
 		// a follow's rule: auto while the channel follows (no tell), manual once it does not
 		p.toCat(t, "tiles", cpp("1.0"))
-		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:ci"); err != nil {
+		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:ci", ""); err != nil {
 			t.Fatal(err)
 		}
 		p.pass(t, false)

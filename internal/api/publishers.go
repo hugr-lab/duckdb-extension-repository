@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
 // Spec 0008: publishers and their credentials (tenant administrators).
@@ -117,13 +118,17 @@ func (h *Handler) getPublisher(w http.ResponseWriter, r *http.Request, c caller,
 	notFound(w)
 }
 
+// removePublisher removes a publisher with its keys and grants (spec 0053: it purges every build of it
+// that no release holds, whatever its hold, and keeps those released, revoked), and answers what it
+// purged and kept (200), as a key's removal with purge_held does.
 func (h *Handler) removePublisher(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	if _, err := h.o.Auth.RemovePublisher(r.Context(), a, p["t"], p["name"]); err != nil {
+	hp, err := h.o.Auth.RemovePublisher(r.Context(), a, p["t"], p["name"])
+	if err != nil {
 		h.serviceErr(w, err, false)
 		return
 	}
-	noContent(w)
+	reply(w, r, http.StatusOK, purgeJSON(hp), "", noStore)
 }
 
 // publisherWhoami is what a publisher's credential is: its publishers (each with its id), the matched
@@ -204,9 +209,9 @@ func (h *Handler) addPublisherKey(w http.ResponseWriter, r *http.Request, c call
 }
 
 // removePublisherKey removes a publisher's key; it stops working at once (204). ?purge_held=true
-// purges the entries published with it that are still held, and answers what it purged and the
-// entries it kept, revoked: placed early, with how many of the tenant's channels hold them (spec 0033
-// phase A2); a tenant administrator's.
+// purges the entries published with it that no release holds, whatever their hold (spec 0053), and
+// answers what it purged and the entries it kept, revoked: released, with how many of the tenant's
+// channels hold them, still served there until their bodies are blocked; a tenant administrator's.
 func (h *Handler) removePublisherKey(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	purge, ok := purgeHeldParam(w, r)
 	if !ok {
@@ -222,24 +227,31 @@ func (h *Handler) removePublisherKey(w http.ResponseWriter, r *http.Request, c c
 		noContent(w)
 		return
 	}
-	type entryJSON struct {
-		Build    string `json:"build"`
-		Name     string `json:"name"`
-		Version  string `json:"version"`
-		Platform string `json:"platform"`
-		Slot     string `json:"slot"`
-		Channels *int   `json:"channels,omitempty"` // a kept entry's: the tenant's channels holding a release of it
-	}
+	reply(w, r, http.StatusOK, purgeJSON(hp), "", noStore)
+}
+
+// purgeEntryJSON is an entry a purge removed or kept.
+type purgeEntryJSON struct {
+	Build    string `json:"build"`
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	Platform string `json:"platform"`
+	Slot     string `json:"slot"`
+	Channels *int   `json:"channels,omitempty"` // a kept entry's: the tenant's channels holding a release of it
+}
+
+// purgeJSON is what a key's removal with purge_held, or a publisher's removal, purged and kept.
+func purgeJSON(hp tenants.HeldPurge) any {
 	out := struct {
-		Purged []entryJSON `json:"purged"`
-		Kept   []entryJSON `json:"kept"`
-	}{Purged: []entryJSON{}, Kept: []entryJSON{}}
+		Purged []purgeEntryJSON `json:"purged"`
+		Kept   []purgeEntryJSON `json:"kept"`
+	}{Purged: []purgeEntryJSON{}, Kept: []purgeEntryJSON{}}
 	for _, b := range hp.Purged {
-		out.Purged = append(out.Purged, entryJSON{Build: b.ID, Name: b.Name, Version: b.PackageVersion, Platform: b.Platform, Slot: b.Slot()})
+		out.Purged = append(out.Purged, purgeEntryJSON{Build: b.ID, Name: b.Name, Version: b.PackageVersion, Platform: b.Platform, Slot: b.Slot()})
 	}
 	for _, k := range hp.Kept {
 		n := k.Channels
-		out.Kept = append(out.Kept, entryJSON{Build: k.ID, Name: k.Name, Version: k.PackageVersion, Platform: k.Platform, Slot: k.Slot(), Channels: &n})
+		out.Kept = append(out.Kept, purgeEntryJSON{Build: k.ID, Name: k.Name, Version: k.PackageVersion, Platform: k.Platform, Slot: k.Slot(), Channels: &n})
 	}
-	reply(w, r, http.StatusOK, out, "", noStore)
+	return out
 }

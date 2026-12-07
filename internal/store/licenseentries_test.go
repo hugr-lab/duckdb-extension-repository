@@ -111,7 +111,7 @@ func TestMigrationLicenseEntries(t *testing.T) {
 			lic("imp", "lb", "unknown", "import", nil, "private"),
 			lic("imp2", "lc", pub, "import", nil, "public"),
 		)
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
 			t.Fatal(err)
 		}
 		ls, err := s.ListLicenses(ctx, tid, pkgtype.DuckDBExtension)

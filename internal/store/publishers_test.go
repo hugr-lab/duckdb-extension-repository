@@ -187,7 +187,7 @@ func TestMigrationPublisherKeys(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
 			t.Fatal(err)
 		}
 		ta, err := s.GetTenantAuth(ctx, tid)

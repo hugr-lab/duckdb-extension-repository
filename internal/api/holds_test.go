@@ -120,7 +120,7 @@ func TestHoldRoutes(t *testing.T) {
 		!strings.Contains(string(r.body), `"early":true`) {
 		t.Fatalf("the early placement's event: %s", r.body)
 	}
-	// revoking the key with purge_held purges what it published still held and placed nowhere
+	// revoking the key with purge_held purges what it published that no release holds (spec 0053)
 	if r := m.upload(t, T+"/catalogue/extensions/newext/builds?version=1.1&platform=linux_amd64", ci, built(t, "1.1", "newext_duckdb_cpp_init")); r.status != 201 {
 		t.Fatalf("1.1: %d %s", r.status, r.body)
 	}

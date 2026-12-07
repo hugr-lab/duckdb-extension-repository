@@ -124,12 +124,12 @@ func (s *Service) Ingest(ctx context.Context, a authz.Actor, sc store.ServeChann
 			return err
 		}
 		manual := ok && rule.Mode == store.RuleManual
-		if ok && rule.Mode == store.RuleFollow { // a follow's rule: manual once the channel no longer follows
-			following, err := tx.FollowingTx(ctx, ch.ID, rule.Source)
+		if ok && rule.Mode == store.RuleFollow { // a follow's rule: as the follow's mode, manual once the channel no longer follows
+			mode, err := tx.FollowModeTx(ctx, ch.ID, rule.Source)
 			if err != nil {
 				return err
 			}
-			manual = !following
+			manual = mode != store.RuleAuto
 		}
 		// a successor answers to the rule the removed upstream had (its releases become the successor's)
 		if manual && ch.Kind == store.ChannelSigned && (rule.Source == it.source || rule.Source == succeeds && succeeds != "") {
@@ -241,8 +241,9 @@ func (s *Service) Ingest(ctx context.Context, a authz.Actor, sc store.ServeChann
 	return res, nil
 }
 
-// heldArrival says whether an arriving entry is held in a channel now (spec 0033 phase A2): one the
-// catalogue has as it is, a new one by its source's hold; the channel's hold after its arrival too.
+// heldArrival says whether an arriving entry waits in the catalogue before a mirror's run releases it
+// into its channel (an automatic placement): within the channel's delay after its arrival (spec 0053:
+// the one delay; the upstream's hold no longer delays it), one the catalogue has by its arrival.
 func (s *Service) heldArrival(ctx context.Context, b store.Build, channelHold time.Duration) (bool, error) {
 	now := s.Store.Now()
 	cur, ok, err := s.Store.BuildOf(ctx, b.TenantID, b.PackageType, b.Source, b.Name, b.BodyHash)
@@ -250,16 +251,9 @@ func (s *Service) heldArrival(ctx context.Context, b store.Build, channelHold ti
 		return false, err
 	}
 	if !ok {
-		hold, err := s.Store.SourceHold(ctx, b.Source)
-		if err != nil {
-			return false, err
-		}
 		cur = store.Build{CreatedAt: now}
-		if hold > 0 {
-			cur.AvailableAt = now.Add(hold)
-		}
 	}
-	return cur.AvailableIn(channelHold).After(now), nil
+	return cur.DelayedIn(channelHold).After(now), nil
 }
 
 // landHeld keeps a held mirror entry in the catalogue (spec 0033 phase A2), marked held at its
@@ -290,7 +284,7 @@ func (s *Service) landHeld(ctx context.Context, a authz.Actor, sp *blob.Spool, i
 			// pass's look for new builds would not count
 			return tx.RecheckRule(ctx, c.ID, it.b.Name)
 		}
-		if err := setSource(ctx, tx, a, c, it.b.Name, it.source, succeeds); err != nil {
+		if err := setSource(ctx, tx, a, c, it.b.Name, it.source, succeeds, store.RuleNone); err != nil {
 			return err
 		}
 		if succeeds == "" {

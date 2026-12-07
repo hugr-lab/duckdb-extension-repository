@@ -202,20 +202,26 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 		if created = inserted; !inserted {
 			return nil
 		}
-		f := map[string]any{"build": bb.ID, "name": bb.Name, "version": bb.PackageVersion, "platform": bb.Platform,
-			"slot": bb.Slot(), "body_hash": bb.BodyHash, "source": label, "visibility": bb.Visibility}
-		if it.provenance != "" {
-			f["provenance"] = it.provenance
-		}
-		if !bb.AvailableAt.IsZero() { // spec 0033 phase A2: held until then
-			f["available_at"] = bb.AvailableAt
-		}
-		typedEvent(f, bb.PackageType)
-		return tx.Event(ctx, t.ID, a.String(), "catalogue.arrival", "ext:"+bb.Name, f)
+		return arrivalEvent(ctx, tx, a, label, it, bb)
 	}); err != nil {
 		return store.Build{}, false, slotErr(it.origin, err)
 	}
 	return it.b, !created, nil
+}
+
+// arrivalEvent writes catalogue.arrival for a build that landed in the catalogue, by its source's
+// label.
+func arrivalEvent(ctx context.Context, tx *store.Tx, a authz.Actor, label string, it item, bb store.Build) error {
+	f := map[string]any{"build": bb.ID, "name": bb.Name, "version": bb.PackageVersion, "platform": bb.Platform,
+		"slot": bb.Slot(), "body_hash": bb.BodyHash, "source": label, "visibility": bb.Visibility}
+	if it.provenance != "" {
+		f["provenance"] = it.provenance
+	}
+	if !bb.AvailableAt.IsZero() { // spec 0033 phase A2: held until then
+		f["available_at"] = bb.AvailableAt
+	}
+	typedEvent(f, bb.PackageType)
+	return tx.Event(ctx, bb.TenantID, a.String(), "catalogue.arrival", "ext:"+bb.Name, f)
 }
 
 // PurgeEntry deletes a tenant's build that no release holds (spec 0033): its slot is free again, and

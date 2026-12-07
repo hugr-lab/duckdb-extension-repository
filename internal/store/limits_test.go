@@ -39,7 +39,7 @@ func TestMigrationTenantLimits(t *testing.T) {
 				t.Fatalf("%s: %v", q[0], err)
 			}
 		}
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
 			t.Fatal(err)
 		}
 		if n, err := store.CountRaw(ctx, s, "schema_migrations", "version = 47 AND min_reader = 47"); err != nil || n != 1 {

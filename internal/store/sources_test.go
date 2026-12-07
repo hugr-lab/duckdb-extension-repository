@@ -56,7 +56,7 @@ func TestMigrationChannelSources(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
 			t.Fatal(err)
 		}
 		for r, want := range map[string]string{"1": "upstream:" + id("u"), "2": "tenant", "3": "publisher:" + id("p"), "4": "tenant",
@@ -186,7 +186,7 @@ func TestMigrationBuildSources(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
 			t.Fatal(err)
 		}
 		var prod, staging store.Release
@@ -267,7 +267,7 @@ func TestMigrationRuleModes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
 			t.Fatal(err)
 		}
 		prod, err := s.ChannelSources(ctx, id("c"))
@@ -318,7 +318,7 @@ func TestMigrationCatalogueSlots(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
 			t.Fatal(err)
 		}
 		var slots, legacy []string
