@@ -33,7 +33,12 @@ The owner's:
 - "The catalogue can be shared in a kista across all tenants, and licences and reports are per
   tenant."
 - **A tenant is exactly**: its channels and their rules; one publisher, the tenant itself as a
-  source, its signing keys (spec 0023) managed by its administrators; its grants. There is no
+  source, its signing keys (spec 0023) managed by its administrators; its grants. *(The owner,
+  2026-12-07: "на уровне тенанта… сама организация делает и добавляет", but in Enterest the
+  publication is its own pipeline's, after its review, so there the keys come another way.)* One
+  server setting, `publishers.tenant_keys` (on by default), lets a tenant's administrators add
+  and remove its signing keys; with it off (Enterest) only a server administrator does, so
+  nothing reaches the shared catalogue but what the operator's pipeline signs. There is no
   server-level publisher. An administrator's upload by hand is a publication by that tenant. A
   server administrator posting a build names an existing source.
 - Upstreams and their credentials are the server administrator's. Spec 0049 is simplified.
@@ -399,8 +404,11 @@ About 31,500 written and 55,000 removed.
 
 **For Enterest** (its repository; a list, not a design):
 
-- A developer organisation publishes through its own tenant. No Enterest publisher, no
-  publisher hold, no fan-out per customer tenant (`internal/worker/distribution.go`,
+- A developer organisation publishes through its own tenant, but only by Enterest's pipeline:
+  Enterest runs kista with `publishers.tenant_keys` off, makes each developer organisation's
+  signing key in its own key store and registers it in that tenant, and publishes a build after
+  its review. An organisation adds no key of its own. No Enterest publisher, no publisher hold,
+  no fan-out per customer tenant (`internal/worker/distribution.go`,
   `internal/kista/publishers.go`, `catalogue.go`, `meta.go`).
 - Reports: `POST /api/v1/catalogue/{source}/extensions/{ext}/attachments` once, with the
   server token; visibility per entitled tenant and entry.
