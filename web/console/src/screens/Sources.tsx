@@ -215,7 +215,7 @@ function ChannelHold({ channel }: { channel: string }) {
   return (
     <div className="flex flex-col gap-2">
       <HoldForm path={path} label="channel hold" caption="Channel hold" current={hold.data ? hold.data.data.hold : null} onChanged={hold.reload}
-        inline="(automatic placements wait this long after a build arrives, besides its source's hold)" />
+        inline="(automatic placements wait this long after a build arrives: the one delay, a source's hold delays none)" />
       {hold.error != null && <ErrorBox error={hold.error} />}
     </div>
   )

@@ -2,8 +2,8 @@ import { expect, test, type Page } from '@playwright/test'
 
 // The catalogue and a channel's rules (spec 0033 phase C). e2e/run.sh set up a publisher,
 // enterest-ci, with a day's hold, which published geo_tools 0.9 and 1.0 and a hello_acme of its own
-// into the catalogue; the channel nightly following it; the tenant's maps 1.0 and 1.1 in the
-// catalogue only.
+// into the catalogue; the channel nightly, with a day's delay, following it, and naming hello_acme
+// from the tenant; the tenant's maps 1.0 and 1.1 in the catalogue only.
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
@@ -79,10 +79,10 @@ test("a channel's rules: a mode changed, a follow and what it skips, the hold", 
   await confirm(page, 'Save')
   await expect(row.getByText('manual', { exact: true })).toBeVisible()
 
-  // the follow skips the name the tenant has from its own source
+  // the follow skips the name nightly's rule names from the tenant (spec 0053: a named rule wins)
   const follows = page.locator('section', { has: page.getByRole('heading', { name: 'Follows' }) })
   const followed = follows.getByRole('row').filter({ hasText: 'publisher:enterest-ci' })
-  await expect(followed.getByText('the tenant uses it from another source')).toBeVisible()
+  await expect(followed.getByText('a rule of the channel names another source')).toBeVisible()
   await expect(followed.getByText('hello_acme', { exact: true })).toBeVisible()
   await followed.getByRole('button', { name: 'Unfollow…' }).click()
   await confirm(page, 'Unfollow')
@@ -91,15 +91,16 @@ test("a channel's rules: a mode changed, a follow and what it skips, the hold", 
   await follows.getByRole('button', { name: 'Follow', exact: true }).click()
   await expect(followed).toBeVisible()
 
-  // the channel's hold, in days as the CLI takes them
+  // the channel's hold (spec 0053: its delay, the one delay), in days as the CLI takes them; back to
+  // run.sh's day, which the decision queue's test reads
   const hold = page.getByRole('group', { name: 'channel hold' })
-  await expect(hold.getByText('none', { exact: true })).toBeVisible()
+  await expect(hold.getByText('24h', { exact: true })).toBeVisible()
   await hold.getByLabel('new hold').fill('2d')
   await hold.getByRole('button', { name: 'Set hold' }).click()
   await expect(hold.getByText('48h', { exact: true })).toBeVisible()
-  await hold.getByLabel('new hold').fill('0')
+  await hold.getByLabel('new hold').fill('1d')
   await hold.getByRole('button', { name: 'Set hold' }).click()
-  await expect(hold.getByText('none', { exact: true })).toBeVisible()
+  await expect(hold.getByText('24h', { exact: true })).toBeVisible()
 })
 
 test("an entry's icon and summary: a publisher's shown, the tenant's own edited", async ({ page }) => {

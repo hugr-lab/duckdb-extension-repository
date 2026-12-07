@@ -702,23 +702,20 @@ export function RuleDialog(props: {
 
 /** What a rule does next (spec 0041, the queue's rule dialog): under manual, nothing is placed by
  * itself; under auto, the newest version the channel does not have yet is placed at the placement
- * pass's look once the later of its holds has passed: its source's (held_until) and the channel's
- * (from each build's arrival), or when the rule says it places next (waits_until). */
-export function whatHappens(mode: string, e: Pick<CatalogueEntry, 'versions' | 'held_until'> | undefined, current: string | undefined, hold: string | undefined,
+ * pass's look once the channel's hold has passed (from each build's arrival: spec 0053, the one
+ * delay; a source's hold delays no automatic placement), or when the rule says it places next
+ * (waits_until). */
+export function whatHappens(mode: string, e: Pick<CatalogueEntry, 'versions'> | undefined, current: string | undefined, hold: string | undefined,
   waitsUntil?: string): string {
   const newest = e?.versions[0]
   const next = newest && (!current || compareVersions(newest, current) > 0) ? newest : ''
   if (mode !== 'auto') {
     return next ? `nothing is placed by itself: ${next} waits for a placement by hand.` : 'nothing is placed by itself; a newer version waits for a placement by hand.'
   }
-  if (!next) return `nothing newer than ${current} yet: each new version is placed once its holds have passed.`
+  if (!next) return `nothing newer than ${current} yet: each new version is placed once the channel's hold has passed.`
   if (waitsUntil) return `${next} is placed at the placement pass's first look after ${when(waitsUntil)}.`
-  const holds = []
-  const until = e?.held_until?.[next]
-  if (until) holds.push(`its source's hold ends ${when(until)}`)
-  if (holdWords(hold) !== 'none') holds.push(`the channel's hold, ${holdWords(hold)} after each build's arrival, has passed`)
-  if (holds.length === 0) return `${next} is placed at the placement pass's next look (within a minute).`
-  return `${next} is placed at the placement pass's look once ${holds.join(' and ')}${holds.length > 1 ? ' (the later of the two)' : ''}.`
+  if (holdWords(hold) === 'none') return `${next} is placed at the placement pass's next look (within a minute).`
+  return `${next} is placed at the placement pass's look once the channel's hold, ${holdWords(hold)} after each build's arrival, has passed.`
 }
 
 interface ChannelRow {

@@ -150,13 +150,14 @@ describe('the queue', () => {
     expect(decisionBody(items.find((i) => i.group === 'failed')!)).toBeNull()
   })
 
-  it("says what a rule does next: nothing by itself under manual, the newest version once the later of its holds passed", () => {
+  it("says what a rule does next: nothing by itself under manual, the newest version once the channel's hold passed", () => {
     const e = { versions: ['1.2', '1.1'], held_until: { '1.2': '2026-11-06T09:00:00Z' } }
     expect(whatHappens('manual', e, '1.1', '0s')).toBe('nothing is placed by itself: 1.2 waits for a placement by hand.')
     expect(whatHappens('auto', e, '1.2', '0s')).toMatch(/^nothing newer than 1.2 yet/)
     expect(whatHappens('auto', { versions: ['1.2'] }, undefined, '0s')).toBe("1.2 is placed at the placement pass's next look (within a minute).")
-    const both = whatHappens('auto', e, '1.1', '24h0m0s')
-    expect(both).toMatch(/its source's hold ends .* and the channel's hold, 24h after each build's arrival, has passed \(the later of the two\)/)
+    // spec 0053: the one delay, the channel's; the source's hold (held_until) delays no automatic placement
+    expect(whatHappens('auto', e, '1.1', '24h0m0s')).toBe("1.2 is placed at the placement pass's look once the channel's hold, 24h after each build's arrival, has passed.")
+    expect(whatHappens('auto', e, '1.1', '0s')).toBe("1.2 is placed at the placement pass's next look (within a minute).")
     expect(whatHappens('auto', e, '1.1', '24h0m0s', '2026-11-06T10:00:00Z')).toMatch(/^1.2 is placed at the placement pass's first look after /)
   })
 
