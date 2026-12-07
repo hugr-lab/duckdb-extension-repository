@@ -50,8 +50,7 @@ export function Limits() {
             ['Set', (r) => <Mono>{limitText(r.n, r.set)}</Mono>],
           ]} />
           <Note>A limit reached refuses growth of its kind (a new channel, upstream or publisher; a new body); a lowered limit removes
-            nothing. Bytes count each body the tenant's own sources keep once, and their icons; a distributor's builds are not
-            counted.</Note>
+            nothing. Bytes count each body the tenant's own sources keep once, and their icons.</Note>
         </>
       )}
     </>

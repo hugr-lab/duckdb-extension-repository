@@ -1,9 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
-// The catalogue and a channel's rules (spec 0033 phase C). e2e/run.sh set up a distributor's
-// publisher, enterest-ci, with a day's hold, which published geo_tools 0.9 and 1.0 and a hello_acme
-// of its own into the catalogue; the channel nightly following it; the tenant's maps 1.0 and 1.1 in
-// the catalogue only.
+// The catalogue and a channel's rules (spec 0033 phase C). e2e/run.sh set up a publisher,
+// enterest-ci, with a day's hold, which published geo_tools 0.9 and 1.0 and a hello_acme of its own
+// into the catalogue; the channel nightly following it; the tenant's maps 1.0 and 1.1 in the
+// catalogue only.
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
@@ -19,8 +19,8 @@ const nav = (page: Page, name: string) => page.getByRole('navigation').getByRole
 const confirm = (page: Page, name: string) => page.getByRole('dialog').getByRole('button', { name, exact: true }).click()
 const version = (page: Page, v: string) => page.locator('section').filter({ has: page.getByRole('heading', { name: new RegExp(`^${v.replace('.', '\\.')} `) }) })
 
-test("the catalogue: a distributor's version withdrawn, a held one placed early, a build purged", async ({ page }) => {
-  // a server administrator: it withdraws a distributor's version, and places (promote)
+test("the catalogue: a publisher's version withdrawn, a held one placed early, a build purged", async ({ page }) => {
+  // a server administrator: it withdraws a publisher's version, and places (promote)
   await signIn(page, '/ui/server/', 'root')
   await page.getByRole('link', { name: 'acme', exact: true }).click()
   await nav(page, 'Catalogue').click()
@@ -102,7 +102,7 @@ test("a channel's rules: a mode changed, a follow and what it skips, the hold", 
   await expect(hold.getByText('none', { exact: true })).toBeVisible()
 })
 
-test("an entry's icon and summary: the distributor's shown, the tenant's own edited", async ({ page }) => {
+test("an entry's icon and summary: a publisher's shown, the tenant's own edited", async ({ page }) => {
   // e2e/run.sh: enterest-ci set geo_tools' icon and summary with a signed request (spec 0036)
   await signIn(page, '/ui/t/acme/', 'tom')
   await nav(page, 'Catalogue').click()
@@ -115,8 +115,6 @@ test("an entry's icon and summary: the distributor's shown, the tenant's own edi
   await expect(page.getByText('Geometry tools for maps')).toBeVisible()
   await expect(geoTitle.locator('img')).toHaveAttribute('width', '64')
   await expect(geoTitle.locator('img')).toHaveAttribute('src', /^blob:/)
-  // a distributor's entry: no Edit for the tenant's administrators
-  await expect(page.getByRole('button', { name: 'Edit…' })).toHaveCount(0)
 
   // the tenant's own maps: a summary and an icon
   await nav(page, 'Catalogue').click()

@@ -89,7 +89,7 @@ openssl pkey -in "$root/internal/license/testdata/test-only-2048.pem" -pubout -o
 "$work/fixture" "$work/tresor.duckdb_extension" 1.0 a
 "$work/fixture" "$work/hello.duckdb_extension" 1.0 b
 "$work/fixture" "$work/vault.duckdb_extension" 1.0 c vault "$work/lic.pub.pem"
-# spec 0035: vault 1.1 with the same key, a distributor's publisher's in the catalogue: another entry
+# spec 0035: vault 1.1 with the same key, another publisher's in the catalogue: another entry
 "$work/fixture" "$work/vault11.duckdb_extension" 1.1 i vault "$work/lic.pub.pem"
 # spec 0033 phase C: the catalogue's builds (below)
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/n.pem" 2>/dev/null  # nightly's
@@ -116,7 +116,7 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/st
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/vi.pem" 2>/dev/null  # vintage's
 # K4: a build a server administrator adds to the catalogue from the console, its footer read there
 "$work/fixture" "$work/k4_tool.duckdb_extension" 0.4 j k4_tool
-# spec 0036: geo_tools' icon (its distributor's publisher's), and one tom gives maps in the console
+# spec 0036: geo_tools' icon (its publisher's), and one tom gives maps in the console
 "$work/fixture" -icon "$work/geo.png" 64
 "$work/fixture" -icon "$work/maps.png" 96
 lic_key="$(openssl pkey -in "$root/internal/license/testdata/test-only-2048.pem" -pubout -outform DER 2>/dev/null | base64 | tr -d '\n')"
@@ -178,37 +178,34 @@ k extension-group add acme platform -description "What every hugr node installs"
 k extension-group members acme platform -add tresor
 k grant add acme -principal "role:kc|platform-team" -verb admin -extension-group platform
 k release add acme/prod "$work/tresor.duckdb_extension" -name tresor -unchecked
-# spec 0021: a publisher a server administrator marked publishes vault (below), which records its
-# licence key
+# spec 0021: a publisher publishes vault (below), which records its licence key
 k publisher add acme vault-ci
 k grant add acme -principal publisher:vault-ci -verb publish -channel prod -extension vault
-k publisher license-keys acme vault-ci on
 # its key (spec 0023): the publication below is signed with it
 ssh-keygen -q -t ed25519 -N '' -C vault-ci -f "$work/vault-ci"
 k publisher key add acme vault-ci "$work/vault-ci.pub" -expires 1d
-k publisher add acme plain-ci # spec 0037: the tenant's own publisher, its builds declaring no licence key
+k publisher add acme plain-ci # a publisher whose builds declare no licence key
 k release add acme/prod "$work/hello.duckdb_extension" -name hello_acme -unchecked
 k tenant create scratch -display-name Scratch   # deleted from the console (spec 0019)
 k channel create scratch/prod -kind signed
 k key add scratch/prod -signer file:s.pem -active
-# spec 0033 phase C: a distributor's publisher with a day's hold publishes geo_tools 0.9 and 1.0 and
-# its own hello_acme into the catalogue (below); nightly follows it, which takes geo_tools and skips
+# spec 0033 phase C: a publisher with a day's hold publishes geo_tools 0.9 and 1.0 and its own
+# hello_acme into the catalogue (below); nightly follows it, which takes geo_tools and skips
 # hello_acme (the tenant has it from its own source); maps 1.0 and 1.1 are the tenant's, placed
 # nowhere
 k channel create acme/nightly -kind signed
 k channel versions acme/nightly -add v2.0.0
 k key add acme/nightly -signer file:n.pem -active
-# spec 0037: no minimum hold for distributors' publishers, so each one's own hold alone holds its
-# builds (enterest-ci's day; vault-dist's none: its vault 1.1 is live at once)
-k tenant distributor-hold acme 0
-k publisher add acme enterest-ci -distributor enterest
+# each publisher's own hold holds its builds (enterest-ci's day; vault-dist's none: its vault 1.1 is
+# live at once); each publishes into the catalogue by a publish grant on its names
+k publisher add acme enterest-ci
+k grant add acme -principal publisher:enterest-ci -verb publish
 ssh-keygen -q -t ed25519 -N '' -C enterest-ci -f "$work/enterest-ci"
 k publisher key add acme enterest-ci "$work/enterest-ci.pub" -expires 1d
 k publisher hold acme enterest-ci 24h
-# spec 0035: a second distributor's publisher, without a hold, whose vault 1.1 (below) declares
-# vault's key too
-k publisher add acme vault-dist -distributor enterest
-k publisher license-keys acme vault-dist on
+# spec 0035: a second publisher, without a hold, whose vault 1.1 (below) declares vault's key too
+k publisher add acme vault-dist
+k grant add acme -principal publisher:vault-dist -verb publish -extension vault
 ssh-keygen -q -t ed25519 -N '' -C vault-dist -f "$work/vault-dist"
 k publisher key add acme vault-dist "$work/vault-dist.pub" -expires 1d
 k channel follow acme/nightly publisher:enterest-ci
@@ -260,23 +257,21 @@ signed() {
 # publish <publisher> <path> <file>: a publication
 publish() { signed POST application/octet-stream "$@"; }
 serve
-# spec 0035 phase 2: vault-ci's vault public in prod, so a licence into its entry warns
-publish vault-ci "/api/v1/tenants/acme/channels/prod/extensions/vault/releases?version=1.0&platform=linux_amd64&visibility=public" "$work/vault.duckdb_extension"
+publish vault-ci "/api/v1/tenants/acme/channels/prod/extensions/vault/releases?version=1.0&platform=linux_amd64" "$work/vault.duckdb_extension"
 cat_path="/api/v1/tenants/acme/catalogue/extensions"
 publish enterest-ci "$cat_path/geo_tools/builds?version=0.9&platform=linux_amd64" "$work/geo09.duckdb_extension"
 publish enterest-ci "$cat_path/geo_tools/builds?version=1.0&platform=linux_amd64" "$work/geo10.duckdb_extension"
 publish enterest-ci "$cat_path/hello_acme/builds?version=2.0&platform=linux_amd64" "$work/hello2.duckdb_extension"
 publish enterest-ci "$cat_path/tiles/builds?version=1.0&platform=linux_amd64" "$work/tiles10.duckdb_extension"
 publish vault-dist "$cat_path/vault/builds?version=1.1&platform=linux_amd64" "$work/vault11.duckdb_extension"
-# spec 0036: the distributor's publisher sets geo_tools' icon and summary, signing the request
+# spec 0036: the publisher sets geo_tools' icon and summary, signing the request
 printf '{"summary":"Geometry tools for maps","icon":{"content_type":"image/png","data":"%s"}}' \
 	"$(base64 <"$work/geo.png" | tr -d '\r\n')" >"$work/geo-meta.json"
 signed PUT application/json enterest-ci "/api/v1/tenants/acme/catalogue/publisher:enterest-ci/extensions/geo_tools/meta" "$work/geo-meta.json"
 # started again: the placement pass looks at every follow at its start (the skips), then every minute
 kill "$serve_pid"
 wait "$serve_pid" 2>/dev/null || true
-# spec 0037: the distributor's licence in vault-dist's entry, a server administrator's import (the
-# CLI): tom reads it, and writes it not
+# a licence in vault-dist's entry, a server administrator's import (the CLI)
 k license import acme "$work/vault.kista-license" -source publisher:vault-dist
 serve
 

@@ -11,7 +11,6 @@ export interface Credential {
   tenants: string[]
   prefixes: string[]
   allow_public: boolean
-  forwards_usage: { tenant: string; upstream: string }[]
 }
 
 export function Credentials({ client }: { client: Client }) {
@@ -32,7 +31,6 @@ export function Credentials({ client }: { client: Client }) {
             ['Tenants', (c) => (c.tenants.includes('*') ? <span className="text-ink-muted">every tenant</span> : c.tenants.join(', '))],
             ['Prefixes', (c) => <span className="flex flex-col">{c.prefixes.map((p) => <Mono key={p}>{p}</Mono>)}</span>],
             ['Public releases', (c) => (c.allow_public ? 'allowed' : 'no')],
-            ['Forwards usage', (c) => (c.forwards_usage.length === 0 ? '' : c.forwards_usage.map((f) => `${f.tenant}/${f.upstream}`).join(', '))],
           ]}
         />
       )}

@@ -11,12 +11,11 @@ const b64 = (s: string) => btoa(s).replace(/\+/g, '-').replace(/\//g, '_').repla
 const token = `${b64('{"alg":"RS256","kid":"sha256:aa"}')}.${b64('{"ext":"tresor","plan":"pro"}')}.sig`
 const keys = (...names: string[]): NameKeys[] => [{ name: 'tresor', keys: [{ kid: 'sha256:aa', sources: names.map((n) => {
   const [kind, name] = n.split(':')
-  return { kind: kind as 'publisher' | 'upstream', name, builds: 1, distributor: name === 'enterest-ci' ? 'enterest' : undefined }
+  return { kind: kind as 'publisher' | 'upstream', name, builds: 1 }
 }) }] }]
 
 describe('importEntry', () => {
-  // a tenant administrator's console (spec 0037: no entry listed here is a distributor's)
-  const tenantEntry = (listed: KeySource[], choice: string, typed: string) => importEntry(listed, choice, typed, false)
+  const tenantEntry = (listed: KeySource[], choice: string, typed: string) => importEntry(listed, choice, typed)
   const listed = (...names: string[]) => keys(...names)[0].keys[0].sources
   it('preselects only the one entry listed, never one among several', () => {
     expect(tenantEntry(listed('publisher:ci'), '', '')).toEqual({ entry: 'publisher:ci', bad: '' })
@@ -78,7 +77,6 @@ describe('Import', () => {
     const radios = screen.getAllByRole('radio') as HTMLInputElement[]
     expect(radios.map((r) => [r.value, r.checked])).toEqual([['publisher:enterest-ci', false], ['upstream:org', false], ['other', false]])
     expect(screen.getByRole('radiogroup', { name: /several declare its key/ })).toBeTruthy()
-    expect(screen.getByText("enterest's publisher (a distributor)")).toBeTruthy()
     expect(importButton().disabled).toBe(true)
     fireEvent.click(screen.getByRole('radio', { name: /upstream:org/ }))
     fireEvent.click(importButton())

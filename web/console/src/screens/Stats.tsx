@@ -114,8 +114,8 @@ function Downloads({ span, setSpan }: { span: number; setSpan: (n: number) => vo
   )
 }
 
-// Usage (spec 0012 phases 1b, 1c): what the extensions' SDK reports, per event and counter, with the
-// days' users; use without a valid licence and what downstream kistas forwarded shown apart.
+// Usage (spec 0012 phase 1b): what the extensions' SDK reports, per event and counter, with the
+// days' users; use without a valid licence shown apart.
 
 export interface UsageRow {
   day?: string
@@ -146,7 +146,6 @@ export interface UsageLine {
   counter?: string
   licensed: number
   unlicensed: number
-  received: number
 }
 
 export interface UsersLine {
@@ -155,14 +154,13 @@ export interface UsersLine {
   extension?: string
   version?: string
   users: number
-  received: number
 }
 
 const usageGroups: Record<UsageBy, string> = { day: 'day,status', extension: 'extension,status', version: 'extension,version,status' }
 
 /** The usage answer's rows as lines per (day | extension | extension and version) and event and
- * counter: a valid licence or its grace counts as licensed, received counts apart, any other status
- * (missing, expired, invalid, …) as without a licence. Users likewise, this kista's and received. */
+ * counter: a valid licence or its grace counts as licensed, any other status (missing, expired,
+ * invalid, …) as without a licence. Users summed over the statuses. */
 export function usageLines(rows: UsageRow[], users: UsageUsers[]): { events: UsageLine[]; users: UsersLine[] } {
   const dims = (r: { day?: string; extension?: string; version?: string }) => ({ day: r.day, extension: r.extension, version: r.version })
   const id = (r: { day?: string; extension?: string; version?: string }) => [r.day ?? '', r.extension ?? '', r.version ?? ''].join('|')
@@ -170,18 +168,16 @@ export function usageLines(rows: UsageRow[], users: UsageUsers[]): { events: Usa
   for (const r of rows) {
     const key = `${id(r)}|${r.event}|${r.counter ?? ''}`
     let l = ev.get(key)
-    if (!l) ev.set(key, (l = { key, ...dims(r), event: r.event, counter: r.counter, licensed: 0, unlicensed: 0, received: 0 }))
-    if (r.status === 'received') l.received += r.value
-    else if (r.status === 'valid' || r.status === 'grace') l.licensed += r.value
+    if (!l) ev.set(key, (l = { key, ...dims(r), event: r.event, counter: r.counter, licensed: 0, unlicensed: 0 }))
+    if (r.status === 'valid' || r.status === 'grace') l.licensed += r.value
     else l.unlicensed += r.value
   }
   const us = new Map<string, UsersLine>()
   for (const u of users) {
     const key = id(u)
     let l = us.get(key)
-    if (!l) us.set(key, (l = { key, ...dims(u), users: 0, received: 0 }))
-    if (u.status === 'received') l.received += u.users
-    else l.users += u.users
+    if (!l) us.set(key, (l = { key, ...dims(u), users: 0 }))
+    l.users += u.users
   }
   const order = (a: { day?: string; extension?: string; version?: string }, b: typeof a) =>
     (a.day ?? '').localeCompare(b.day ?? '') || (a.extension ?? '').localeCompare(b.extension ?? '') || (a.version ?? '').localeCompare(b.version ?? '')
@@ -199,7 +195,7 @@ function Usage({ span, setSpan }: { span: number; setSpan: (n: number) => void }
     const q = (group: string) => client.get<{ rows: UsageRow[]; users: UsageUsers[] }>(`${api}/stats/usage?${new URLSearchParams({ from, to, group })}`)
     const [byDay, rows] = await Promise.all([q('day,status'), q(usageGroups[by])])
     const perDay = usageLines(byDay.data.rows, byDay.data.users).users
-    const users = new Map(perDay.map((u) => [u.day, u.users + u.received]))
+    const users = new Map(perDay.map((u) => [u.day, u.users]))
     return { byDay: days(from, to).map((day) => ({ day, users: users.get(day) ?? 0 })), lines: usageLines(rows.data.rows, rows.data.users) }
   }, [api, span, by])
   if (loading && !data) return <Loading />
@@ -230,7 +226,7 @@ function Usage({ span, setSpan }: { span: number; setSpan: (n: number) => void }
         }
       >
         <div className="flex flex-col gap-4">
-          <Table rows={data!.lines.users} rowKey={(r) => r.key} columns={[...dimCols, ['Users', (r) => (r as UsersLine).users], ['Received', (r) => (r as UsersLine).received || '']]} />
+          <Table rows={data!.lines.users} rowKey={(r) => r.key} columns={[...dimCols, ['Users', (r) => (r as UsersLine).users]]} />
           {data!.lines.events.length === 0 ? <Empty>No events reported.</Empty> : (
             <Table rows={data!.lines.events} rowKey={(r) => r.key} columns={[
               ...dimCols,
@@ -238,10 +234,9 @@ function Usage({ span, setSpan }: { span: number; setSpan: (n: number) => void }
               ['Counter', (r) => <Mono>{(r as UsageLine).counter ?? ''}</Mono>],
               ['Licensed', (r) => (r as UsageLine).licensed],
               ['Without a licence', (r) => (r as UsageLine).unlicensed ? <span className="text-warning">{(r as UsageLine).unlicensed}</span> : ''],
-              ['Received', (r) => (r as UsageLine).received || ''],
             ]} />
           )}
-          <Note>Users are the distinct principals whose extension reported use of a version on a day, summed over the days, versions and channels not grouped by. Without a licence: reported with any status but valid or grace. Received: forwarded by downstream kistas, statuses not told apart.</Note>
+          <Note>Users are the distinct principals whose extension reported use of a version on a day, summed over the days, versions and channels not grouped by. Without a licence: reported with any status but valid or grace.</Note>
         </div>
       </Card>
     </>

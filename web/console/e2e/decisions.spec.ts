@@ -1,9 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
 // The catalogue as the tenant's home and the decision queue (spec 0041). e2e/run.sh set up nightly
-// following the distributor's publisher enterest-ci with a day's hold (which skips hello_acme, the
-// tenant having it from its own source), and the tenant's atlas 1.0 and 1.1 under a manual rule in
-// prod: 1.1 waits there.
+// following the publisher enterest-ci with a day's hold (which skips hello_acme, the tenant having it
+// from its own source), and the tenant's atlas 1.0 and 1.1 under a manual rule in prod: 1.1 waits
+// there.
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 

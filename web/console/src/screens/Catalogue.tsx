@@ -28,10 +28,6 @@ export interface CatalogueEntry {
   held_until?: Record<string, string>
   revoked?: string[]
   withdrawn?: string[]
-  /** a distributor's publisher's id: answered to a server administrator (spec 0033 phase B) */
-  publisher_id?: string
-  /** a distributor's publisher's entry's distributor (spec 0036): its metadata is the distributor's */
-  distributor?: string
   /** the entry's metadata (spec 0036): a line of plain text, and an icon by its hash */
   summary?: string
   icon?: EntryIconRef
@@ -133,11 +129,10 @@ export function linkOf(value: string | undefined): { href: string; host: string 
   return { href: u.href, host: u.host }
 }
 
-/** Whether the console offers to edit an entry's metadata: the tenant's administrators, on the
- * tenant's own sources only (a distributor's entry's metadata is the distributor's; the API decides
- * anyway). */
-export function mayEditMeta(e: Pick<CatalogueEntry, 'distributor' | 'source'> | undefined, tenantAdmin: boolean) {
-  return !!e && tenantAdmin && !e.distributor && !removedSource(e.source)
+/** Whether the console offers to edit an entry's metadata: the tenant's administrators, on a live
+ * source's entry (the API decides anyway). */
+export function mayEditMeta(e: Pick<CatalogueEntry, 'source'> | undefined, tenantAdmin: boolean) {
+  return !!e && tenantAdmin && !removedSource(e.source)
 }
 
 /** An entry's summary as the server counts it: code points. */
@@ -886,7 +881,7 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
 }
 
 /** A source's builds of a name: its versions with their builds and where each is placed; placing a
- * version, withdrawing a distributor's version (a server administrator), purging a build placed
+ * version, withdrawing a publisher's version (a server administrator), purging a build placed
  * nowhere; its licence. */
 function SourceSection({ entry: e, many, targets, onChanged }: { entry: CatalogueEntry; many: boolean; targets: string[]; onChanged: () => void }) {
   const { client, api, perms } = useTenant()
@@ -912,7 +907,6 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="m-0 text-[18px] font-bold leading-[26px]"><Mono>{source}</Mono></h2>
-        {e.distributor && <span className="text-[13px] text-ink-muted">{e.distributor}'s</span>}
         <span className="flex items-center gap-2 text-ink-muted">Taken by <Rules rules={e.rules} /></span>
         {mayEditMeta(e, perms.tenantAdmin) && <span className="ml-auto"><Button disabled={busy} onClick={() => setEditing(true)}>Edit…</Button></span>}
       </div>
@@ -929,7 +923,7 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
               actions={(
                 <span role="group" aria-label={actions(v.version)} className="flex gap-1.5">
                   {st !== 'withdrawn' && targets.length > 0 && <Button disabled={busy} onClick={() => setPlacing({ version: v.version, held })}>Place…</Button>}
-                  {st !== 'withdrawn' && perms.server && e.publisher_id && (
+                  {st !== 'withdrawn' && perms.server && source.startsWith('publisher:') && !removedSource(source) && (
                     <Button tone="danger-outline" disabled={busy} onClick={() => { setReason(''); setWithdrawing(v.version) }}>Withdraw…</Button>
                   )}
                 </span>

@@ -23,7 +23,7 @@ export const releaseStates: ['' | 'active' | 'deprecated' | 'yanked' | 'retired'
 type Tab = 'extensions' | 'releases' | 'sources' | 'retention' | 'keys' | 'events'
 
 /** The serving plane's kinds (audit.ServingKinds): a channel's administrators never read them (spec 0041). */
-export const servingKinds = ['install', 'extension.use', 'usage.receive']
+export const servingKinds = ['install', 'extension.use']
 
 /** A channel: its extensions (the index, by name, page by page), all its releases, its keys. Its
  * administrators see all of them; an extension's administrators, their extensions. */

@@ -311,7 +311,7 @@ describe('the pages', () => {
     vi.stubGlobal('fetch', vi.fn(async (input: string) => {
       const u = new URL(input)
       asked.push(u.pathname + u.search)
-      if (u.pathname.endsWith('/event-kinds')) return json({ kinds: [{ kind: 'install' }, { kind: 'extension.use' }, { kind: 'usage.receive' }, { kind: 'release.add' }] })
+      if (u.pathname.endsWith('/event-kinds')) return json({ kinds: [{ kind: 'install' }, { kind: 'extension.use' }, { kind: 'release.add' }] })
       return json({ events: [] })
     }))
     const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })

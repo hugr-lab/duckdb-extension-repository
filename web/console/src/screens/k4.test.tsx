@@ -335,12 +335,10 @@ describe("a channel's first key", () => {
 
 describe('credentials', () => {
   it('lists the credentials without their settings', async () => {
-    api(() => json({ credentials: [{ name: 'gh', kind: 'token_file', tenants: ['*'], prefixes: ['https://ext.example/acme/prod'], allow_public: false,
-      forwards_usage: [{ tenant: 'acme', upstream: 'up' }] }] }))
+    api(() => json({ credentials: [{ name: 'gh', kind: 'token_file', tenants: ['*'], prefixes: ['https://ext.example/acme/prod'], allow_public: false }] }))
     render(<Credentials client={server()} />)
     expect(await screen.findByText('gh')).toBeTruthy()
     expect(screen.getByText('every tenant')).toBeTruthy()
-    expect(screen.getByText('acme/up')).toBeTruthy()
   })
 })
 
