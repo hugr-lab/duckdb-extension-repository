@@ -1,10 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
 // Console gaps (K4): a publisher's and an eager mirror's holds set in place; a build added to the
-// catalogue, its footer read in the browser; the server's reserved names (forced over a tenant's
-// releases) and credentials (run.sh configures one); a new channel's first key, active at once; a
-// tenant's navigation in sections and the scope switch. The promotion dialog is distribution.spec.ts's
-// (it needs beta's key).
+// catalogue, its footer read in the browser; the server's credentials (run.sh configures one); a
+// new channel's first key, active at once; a tenant's navigation in sections and the scope switch.
+// The promotion dialog is distribution.spec.ts's (it needs beta's key).
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
@@ -54,31 +53,9 @@ test("a publisher's hold set in place; the tenant's sections and the switch", as
   await expect(page.getByRole('heading', { name: 'Upstreams' })).toBeVisible()
 })
 
-test("a server administrator: reserved names, credentials, a build added to the catalogue", async ({ page }) => {
+test("a server administrator: credentials, a build added to the catalogue", async ({ page }) => {
   await signIn(page, '/ui/server/', 'root')
-  await nav(page, 'Reserved names').click()
-  await page.getByLabel('Names').fill('k4_reserved')
-  await page.getByRole('button', { name: 'Reserve', exact: true }).click()
-  await expect(page.getByRole('status').getByText('Reserved: k4_reserved')).toBeVisible()
-  await page.getByLabel('Find a reserved name').fill('k4_')
-  await expect(page.getByRole('cell', { name: 'k4_reserved' })).toBeVisible()
-  await page.getByRole('button', { name: 'Remove…' }).click()
-  await confirm(page, 'Remove')
-  await expect(page.getByText('Nothing matches.')).toBeVisible()
-
-  // hello_acme has acme's releases: refused, then forced (the releases stay), then removed again
-  await page.getByLabel('Names').fill('hello_acme')
-  await page.getByRole('button', { name: 'Reserve', exact: true }).click()
-  const force = page.getByRole('checkbox', { name: /force/ })
-  await force.check()
-  await page.getByRole('button', { name: 'Reserve', exact: true }).click()
-  await expect(page.getByRole('status').getByText(/tenants keeping releases: hello_acme: acme/)).toBeVisible()
-  await expect(force).toHaveCount(0)
-  await page.getByLabel('Find a reserved name').fill('hello_')
-  await page.getByRole('button', { name: 'Remove…' }).click()
-  await confirm(page, 'Remove')
-  await expect(page.getByText('Nothing matches.')).toBeVisible()
-
+  await expect(nav(page, 'Reserved names')).toHaveCount(0) // spec 0052
   await nav(page, 'Credentials').click()
   await expect(page.getByRole('heading', { name: 'Upstream credentials' })).toBeVisible()
   const cred = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'k4-cred', exact: true }) })
