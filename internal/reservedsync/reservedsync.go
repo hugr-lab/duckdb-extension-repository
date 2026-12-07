@@ -26,10 +26,6 @@ const lease = "kista/reserved/community-sync"
 // Actor is who the sync's changes are recorded as.
 const Actor = "system:community-sync"
 
-// MaxNew bounds the names one pass reserves: duckdb/community-extensions grows by a few a week, so
-// more is a changed or tampered source, left to an administrator.
-const MaxNew = 100
-
 // Sync reserves duckdb/community-extensions' names.
 type Sync struct {
 	Store  *store.Store
@@ -63,8 +59,7 @@ func (s *Sync) Run(ctx context.Context) {
 
 // Errors a pass may end with, as its failed event names them (never the error's text).
 var (
-	errFetch   = errors.New("reservedsync: the tarball could not be read")
-	errTooMany = errors.New("reservedsync: too many new names")
+	errFetch = errors.New("reservedsync: the tarball could not be read")
 )
 
 // failed records a failed pass (spec 0010: a background job's failure is an event, with a class).
@@ -73,8 +68,6 @@ func (s *Sync) failed(ctx context.Context, err error) {
 	switch {
 	case errors.Is(err, errFetch):
 		class = "fetch"
-	case errors.Is(err, errTooMany):
-		class = "too_many"
 	}
 	e, eerr := s.Store.NewEvent(ctx, audit.ServerTenant, Actor, "reserved.sync", "failed", "sync:community", map[string]any{"error": class})
 	if eerr == nil {
@@ -121,10 +114,6 @@ func (s *Sync) Once(ctx context.Context) ([]string, error) {
 			continue
 		}
 		fresh = append(fresh, n)
-	}
-	if len(fresh) > MaxNew {
-		return nil, fmt.Errorf("%w: %d in one pass, more than %d; a source that changed this much is left to an administrator "+
-			"(kista duckdb community-extensions, kista admin reserved add)", errTooMany, len(fresh), MaxNew)
 	}
 	s.Log.Info("reserved: community sync read", "commit", commit, "new", len(fresh), "skipped", len(held))
 	if len(fresh) == 0 {
