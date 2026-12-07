@@ -3,6 +3,7 @@
 //	kista ext inspect <file> [--key <pub>]...   metadata, body hash, size, signature fingerprint
 //	kista ext verify  <file> --key <pub>...     exit 0 if any key verifies the signature
 //	kista bundle keygen|keys|sign|inspect ...   bundle keys and bundles, offline (spec 0014)
+//	kista repo index -dir <tree> -key <key>     a static repository's index (spec 0050)
 //	kista duckdb core-extensions <ref>          a DuckDB version's core extensions (spec 0030)
 //	kista admin -config <file|env:NAME> <command> ... the server administrator's CLI (kista admin help)
 //	kista serve -config <file|env:NAME>         the repository server (spec 0006)
@@ -39,6 +40,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) >= 1 && args[0] == "bundle" {
 		return bundleCmd(args[1:], stdout, stderr)
 	}
+	if len(args) >= 1 && args[0] == "repo" {
+		return repoCmd(args[1:], stdout, stderr)
+	}
 	if len(args) >= 1 && args[0] == "duckdb" {
 		return duckdbCmd(args[1:], stdout, stderr)
 	}
@@ -49,6 +53,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) < 2 || args[0] != "ext" {
 		fmt.Fprintln(stderr, "usage: kista ext inspect|verify <file> [--key <public key file>]...")
 		fmt.Fprintln(stderr, "       kista bundle keygen|keys|sign|inspect ...           (kista bundle)")
+		fmt.Fprintln(stderr, "       kista repo index -dir <tree> -key <key file> ...    (kista repo)")
 		fmt.Fprintln(stderr, "       kista duckdb core-extensions|community-extensions   (kista duckdb)")
 		fmt.Fprintln(stderr, "       kista admin -config <file|env:NAME> <command> ...   (kista admin help)")
 		fmt.Fprintln(stderr, "       kista serve -config <file|env:NAME>")
