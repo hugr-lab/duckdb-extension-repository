@@ -137,6 +137,49 @@ Within major 1, two more bounds are frozen: `kind` is `[a-z][a-z0-9-]{0,15}` and
 to 200 bytes. A `v0.2.0` reader refuses a statement outside them for good, so a later kind or media
 type stays within them.
 
+### The frozen members of the index
+
+A repository's index (a [static repository's](static-repository.md), and the one
+[a kista serves](index-files.md)) is three formats, each with its own major `v`: the
+signed **root** (`-/index.info.json`), a name's **part** (`-/index/<name>.info.json`) and a build's
+**info** (`<name>.info.json` beside the build). These keep their name, type and meaning in every
+major:
+
+| File | Frozen |
+| --- | --- |
+| The root's wrapper | `payload`, `key`, `signature`: the payload's exact bytes in base64, the signing key's fingerprint, and the signature (RSA PKCS#1 v1.5 over SHA-256 of `kista-index-v1`, a zero byte and the payload) |
+| The root's payload | `v`; `names`, each with `name` and `sha256` (of the part's bytes); RFC 8785's canonical form with integers only |
+| A part | `v`, `name`, `revoked`; in a `revoked` row `version`, `platform`, `body_hash`, `state` |
+| An info | `v`, `name`, `version`, `platform`, `body_hash` |
+
+In every major, the member-name rule above holds for the three files at every depth, also inside
+members a reader does not know, and a writer writes no `null`: a list that is required is `[]`,
+anything else without a value is left out. A reader refuses a whole file only for its size (4 MiB),
+its signature or its hash, a payload that is not its own canonical form, or a frozen member that is
+missing, of the wrong type or another file's; everything else degrades item by item, so a `revoked`
+row is never lost to an unrelated defect in the same file. A `revoked` row in a state a reader does
+not know is a yank. The root's `v` is not expected to rise while a `v0.2.x` reader runs: the format
+grows by members.
+
+### The files of `kista repo index`
+
+The command's two input files are an interface too: a later release reads every file this one
+reads, with the same meaning.
+
+| File | Format |
+| --- | --- |
+| `-meta` | a YAML mapping with the one key `extensions`: a mapping by extension name of `summary`, `docs`, `homepage`, `repository`, `license`, `icon` (a path), each optional text |
+| `-revoked` | a YAML mapping with the one key `revoked`: a list of rows of `name`, `version`, `platform`, `body_hash`, `state` (`withdrawn`, `blocked`, `yanked`), each required text, and an optional `reason` |
+
+A later release may add a top-level key beside `extensions` or `revoked`, and a member to an entry
+or a row. It never renames or removes one, and never changes what a value means. The files are read
+strictly, and stay so: an unknown key, a key twice, an entry, a row or a value that is null (a key
+or a `-` without a value, or `~`), an anchor, an alias, a merge key, an explicit tag, and a value
+YAML reads as anything but text (an unquoted `1.10`) refuse the run. What is empty but not null is
+accepted and says nothing: `summary: ""`, an entry `{}`, `extensions: {}`, `revoked: []`, and a file
+with no document at all. So a file written for a later release is refused by this one, not
+half read: the command runs where its operator chose the release.
+
 ## What a later release may change
 
 | Interface | A later release may | Never, within the major |

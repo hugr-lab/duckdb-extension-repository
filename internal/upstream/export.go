@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -22,6 +21,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/layout"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/licenses"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -266,7 +266,7 @@ func (s *Service) Export(ctx context.Context, a authz.Actor, tenant string, w io
 	now := s.Store.Now().UTC()
 	snaps := &release.Snapshots{Store: s.Store}
 	x := &exporter{s: s, t: t, now: now, snaps: snaps, ups: map[string]*xupstream{}, files: map[string]*xfile{}}
-	own := ownPrefix(o.PublicURL, t.Name)
+	own := layout.New(o.PublicURL)
 	var srcs []*xsource
 	for i := range plan.Sources {
 		ps := &plan.Sources[i]
@@ -522,14 +522,13 @@ func carry(cells []bundle.Cell, held []store.License, entries func(name string) 
 	return out, shown, left
 }
 
-// ownPrefix is where the tenant's own channels are, in a plan's normalised form: <public url>/<tenant>.
-func ownPrefix(publicURL, tenant string) string {
-	u, err := url.Parse(strings.TrimSuffix(publicURL, "/"))
-	if publicURL == "" || err != nil || u.Scheme != "https" {
-		return ""
-	}
-	u.Host = strings.ToLower(strings.TrimSuffix(u.Host, ":443"))
-	return u.String() + "/" + tenant
+// ownPrefix reports the tenant's own channel a repository source's prefix names on this server, by
+// the layout's exact parser (spec 0051): the server's own address, this tenant, one channel's name
+// and nothing after it. A source of another kind carries no prefix (a plan's validation), so the
+// caller's check of the kind is a second guard, not the one that decides.
+func ownPrefix(own layout.Server, tenant, prefix string) (channel string, ok bool) {
+	t, channel, ok := own.ParsePrefix(prefix)
+	return channel, ok && t == tenant
 }
 
 type exporter struct {
@@ -543,7 +542,7 @@ type exporter struct {
 
 // source finds where a plan source's files come from and its keys: the tenant's active mirror or
 // pull-through upstreams of the source, or its own signed channel. An error fails the source.
-func (x *exporter) source(ctx context.Context, src *xsource, ups []store.Upstream, channels []store.Channel, own string) error {
+func (x *exporter) source(ctx context.Context, src *xsource, ups []store.Upstream, channels []store.Channel, own layout.Server) error {
 	ps := src.plan
 	same := func(u store.Upstream) bool {
 		return u.Kind == ps.Kind && (ps.Kind != store.UpstreamRepo || u.Prefix == ps.Prefix)
@@ -568,8 +567,7 @@ func (x *exporter) source(ctx context.Context, src *xsource, ups []store.Upstrea
 	slices.Sort(names)
 	if len(src.ups) > 0 {
 		src.out.From = "upstreams " + strings.Join(names, ",")
-	} else if own != "" && ps.Kind == store.UpstreamRepo && strings.HasPrefix(ps.Prefix, own+"/") {
-		name := strings.TrimPrefix(ps.Prefix, own+"/")
+	} else if name, ok := ownPrefix(own, x.t.Name, ps.Prefix); ok && ps.Kind == store.UpstreamRepo {
 		i := slices.IndexFunc(channels, func(c store.Channel) bool { return c.Name == name })
 		if i >= 0 && channels[i].Kind == store.ChannelPassthrough {
 			return errors.New("a passthrough channel has no key of its own and is never a source")

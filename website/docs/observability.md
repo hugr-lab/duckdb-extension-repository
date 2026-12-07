@@ -67,7 +67,7 @@ are all the kinds in `internal/audit`:
 | | `version.c_apis` | `version:<name>` | `version`, `c_api` |
 | | `reserved.add` | `version:<name>` (a version's core extensions), `reserved:<name>` (an administrator's) or `sync:community` (the community sync) | `kind`, `names`, `source`; a version's: `version`; forced over tenants' releases: `forced`, `tenants` |
 | | `reserved.remove` | `reserved:<name>` | `name`, `sources` |
-| | `reserved.sync` | `sync:community` | `error` (a failed community sync pass: `fetch`, `too_many`, `error`) |
+| | `reserved.sync` | `sync:community` | `error` (a failed community sync pass: `fetch`, `error`) |
 | | `server.start` | `server` | `version`, `schema`, `digests`, `changed` |
 | | `signer.source.weak` | `source:<name>` | `source`, `kind`, `protection` |
 | Channels and keys | `channel.create` | `channel:<channel>` | `name`, `kind` |
@@ -106,6 +106,7 @@ are all the kinds in `internal/audit`:
 | | `follow.set`, `follow.clear` | `channel:<channel>` | `source`: a channel follows a whole source, or no longer does (spec 0033) |
 | | `release.place` | `channel:<channel>/ext:<name>` | `releases`, `name`, `version`, `source`, `placed` (`hand`, or the rule's mode `auto` or `manual`, or `home`, a mirror's held version in its own channel: the placement pass, actor `system:placement`), `early` (a held version placed early by hand) (spec 0033) |
 | | `source.waiting` | `channel:<channel>/ext:<name>` | `source`, `version`, `current` (the newest version the channel holds from the source), `mode` (`manual`, or `follow` once the channel no longer follows the source), `package_type` (omitted for the default): a version waiting under a manual rule, told once per version by the placement pass (actor `system:placement`; spec 0041). kista delivers it to no one itself: alert on it through a sink |
+| | `index.refused` | `index:<channel>/ext:<name>` (a name's part) or `index:<channel>` (the root) | `file` (its path under the channel's prefix), `reason`: a file of the channel's [index](index-files.md) that is not served, because what its writer never leaves out (a part's revoked rows, a root's names) does not fit the format's 4 MiB; the root then says `partial` and lists the name no more. Told once per file and reason by each replica (actor `system:index`), and again after the file was served; read by the tenant's administrators and auditors. kista delivers it to no one itself: alert on it through a sink (spec 0050) |
 | | `decision.set`, `decision.clear` | `channel:<channel>/ext:<name>` (a channel's decision) or `ext:<name>` (the tenant's) | `id`, `kind` (`skip`, `dismiss`), `source`, `version` (a skip's) or `situation` (a dismissal's), `package_type` (omitted for the default); `decision.set` with `before` when it replaced one: an administrator's [decision](catalogue.md#know-what-waits) on the console's queue written or removed (spec 0041) |
 | | `release.yank`, `release.deprecate`, `release.activate`, `release.current`, `release.public`, `release.private`, `release.restore` | the release | `release`, `name`, `version`, `platform`; `release.restore`: a retired release back to its state before (spec 0042) |
 | | `release.purge` | the release | `release`, `name`, `version`, `platform`, `slot`, `body_hash`, `reason` (`retention`: the retention pass's, actor `system:release-retention`; none for an administrator's), `pins_removed` (the ids of the pins the purge removed, when any: a pinned line's last release, spec 0042) |
@@ -203,7 +204,7 @@ Notes on some kinds:
   `system:gc` (every garbage collection pass, scheduled or `kista admin blob gc`),
   `system:tenant-delete` (the reaper of a deleted tenant), and `system:community-sync` (the
   community sync: `reserved.add` when it reserves names, `reserved.sync` with outcome `failed` and
-  `error` `fetch`, `too_many` or `error` when a pass fails).
+  `error` `fetch` or `error` when a pass fails).
 - `tenant.delete` and `tenant.purge` are the tenant's events, like `tenant.suspend`. `tenant.delete`
   is the server administrator's delete: its `keys` are fingerprints, never signer references.
   `tenant.purge` is written when the reaper writes the tombstone (`rows` deleted over `passes`);

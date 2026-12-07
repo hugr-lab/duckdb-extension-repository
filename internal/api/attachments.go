@@ -158,9 +158,6 @@ func fileExt(mt string) string {
 	return "json"
 }
 
-// downloadDeadline bounds sending a document (16 MiB at least 140 KB/s).
-const downloadDeadline = 2 * time.Minute
-
 // download sends a document as a file, never to be rendered (spec 0011): the stored canonical media
 // type, a fixed file name, nosniff, a sandbox, and no caching (its visibility can change).
 func download(w http.ResponseWriter, a store.Attachment, b []byte) {
@@ -172,7 +169,7 @@ func download(w http.ResponseWriter, a store.Attachment, b []byte) {
 	hd.Set("Cache-Control", "private, no-store")
 	hd.Set("Content-Length", strconv.Itoa(len(b)))
 	// the content holds one of the read slots while it is sent: a slow reader does not keep it long
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(downloadDeadline))
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(attachment.DownloadDeadline))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(b)
 }
