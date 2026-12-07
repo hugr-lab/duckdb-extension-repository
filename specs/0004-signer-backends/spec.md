@@ -1,6 +1,7 @@
 # Spec 0004: Signer backends: key sources for vaults and KMSs
 
 - **Status**: implemented (phases 1-4: registry, contract, `file`, `vault`, `azurekv`, `awskms`, `gcpkms`)
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: the purpose `attestation-signing` goes: a cloud key tagged or labelled with it opens for no role; `channel-signing` and `client-assertion` remain.
 - **Date**: 2026-10-07
 - **Author**: vgsml, Claude
 

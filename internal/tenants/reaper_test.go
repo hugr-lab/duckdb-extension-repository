@@ -50,13 +50,13 @@ func TestDeleteAndReap(t *testing.T) {
 			if _, err := r.Reap(ctx, "gone", false); !errors.Is(err, tenants.ErrSettling) {
 				t.Fatalf("before the settle period: %v", err)
 			}
-			// a feed run of the tenant holding its lease: the pass waits
-			if err := store.ExecRaw(ctx, st, "INSERT INTO feeds (id, tenant_id, name, url, kinds, readers, offer, state, version, status, "+
-				"created_at, created_by) VALUES ('f1', ?, 'f', 'https://src.example/api/v1/tenants/x', '[]', ?, 'upstreams', 'active', 1, 'new', ?, 'os')",
-				tn.ID, false, store.TimeArg(st, st.Now())); err != nil {
+			// an upstream run of the tenant holding its lease: the pass waits
+			if err := store.ExecRaw(ctx, st, "INSERT INTO upstreams (id, tenant_id, name, kind, prefix, channel_id, mode, visibility, state, version, "+
+				"request_dry_run, created_at, created_by) VALUES ('u1', ?, 'u', 'repository', 'https://src.example', ?, 'mirror', 'public', 'active', 1, ?, ?, 'os')",
+				tn.ID, d.ChannelIDs[0], false, store.TimeArg(st, st.Now())); err != nil {
 				t.Fatal(err)
 			}
-			if held, err := st.AcquireLease(ctx, "kista/feed/f1", "a run", time.Minute); err != nil || !held {
+			if held, err := st.AcquireLease(ctx, "kista/upstream/u1", "a run", time.Minute); err != nil || !held {
 				t.Fatal(held, err)
 			}
 			r.Settle = time.Nanosecond
@@ -64,10 +64,10 @@ func TestDeleteAndReap(t *testing.T) {
 			if cur, _ := st.GetTenantAny(ctx, "gone"); cur.Phase() != store.TenantDeleting {
 				t.Fatalf("reaped under a held run lease: %s", cur.Phase())
 			}
-			if err := st.ReleaseLease(ctx, "kista/feed/f1", "a run"); err != nil {
+			if err := st.ReleaseLease(ctx, "kista/upstream/u1", "a run"); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.ExecRaw(ctx, st, "UPDATE leases SET expires_at = ? WHERE name = 'kista/feed/f1'", store.TimeArg(st, st.Now().Add(-time.Minute))); err != nil {
+			if err := store.ExecRaw(ctx, st, "UPDATE leases SET expires_at = ? WHERE name = 'kista/upstream/u1'", store.TimeArg(st, st.Now().Add(-time.Minute))); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.ExecRaw(ctx, st, "UPDATE tenant_deletions SET next_attempt_at = ?", store.TimeArg(st, st.Now().Add(-time.Minute))); err != nil {
@@ -78,7 +78,7 @@ func TestDeleteAndReap(t *testing.T) {
 			if err != nil || cur.Phase() != store.TenantDeleted {
 				t.Fatalf("after the poll: %+v %v", cur, err)
 			}
-			if n, _ := store.CountRaw(ctx, st, "leases", "name = 'kista/feed/f1' OR name LIKE 'kista/tenant-delete/%'"); n != 0 {
+			if n, _ := store.CountRaw(ctx, st, "leases", "name = 'kista/upstream/u1' OR name LIKE 'kista/tenant-delete/%'"); n != 0 {
 				t.Errorf("%d lease rows left", n)
 			}
 			if got, err := r.Reap(ctx, "gone", false); err != nil || got.Phase() != store.TenantDeleted {

@@ -128,7 +128,7 @@ func reportList(raw json.RawMessage, max int, count string, read ...string) ([]m
 	return out, true
 }
 
-// report reads a report attached to, or received for, the body bodyHash and computes its summary:
+// report reads a report attached to the body bodyHash and computes its summary:
 // the read members without html, with bodies (their number) and read (this body's) in place of
 // subject. envelope, report, issue, issued_at, depth, subject.bodies and html are strict: a
 // document that breaks one is refused, and so is one whose subject.bodies does not list the body. A

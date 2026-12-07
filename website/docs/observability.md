@@ -119,30 +119,24 @@ are all the kinds in `internal/audit`:
 | | `upstream.release` | `channel:<channel>/ext:<name>/release:<id>` | `upstream`, `release`, `name`, `version`, `platform`, `slot`, `body_hash`, `url`, `key`, `bundle` (an import's manifest), `trigger` (`run`; `sync`, a bundle export's `-sync` too; or `ask`: a caller's miss, pull-through or a lazy mirror's first request; none on a bundle import) |
 | | `upstream.rejected` | `upstream:<name>` | `upstream`, `duckdb_version`, `platform`, `name`, `outcome` |
 | | `upstream.run` | `upstream:<name>` | `upstream`, `dry_run`, `counts`, `error` (a class: `paused`, `egress-host`, `keys`, `credential`, `failed`, `interrupted`, `error`), `bundle` (an import's manifest) |
-| | `bundle.import` | `tenant:<name>` | `import`, `manifest`, `created_at`, `exporter`, `bundle_key`, `input_sha256`, `dry_run`, `state`, `targets` (counts per upstream, and per feed as `feed:<name>`), `licenses` (when the bundle carried licences: `counts` received, stored, replaced, unchanged, refused; `refused`, the first 20 with `name`, `id`, `rule`, `reason`; `error`) |
-| | `bundle.upload`, `bundle.upload_complete`, `bundle.upload_abort`, `bundle.upload_fail`, `bundle.upload_expire` | `tenant:<name>` | `upload`; created: `size`, `sha256`, `chunk_size`, `dry_run`, `upstreams`, `feeds`, `any_tenant`; complete: `retry`; fail (the system's): `import`, `error` (a class: `sha256`, `storage`, `interrupted`, `busy`, `another tenant`, `bundle key not pinned`, `refused`, `not found`, `malformed`, `failed`); expire (the collector's): `state` (the one it left) |
-| | `bundle.reset` | `upstream:<name>` or `feed:<name>` | `upstream` or `feed`, `manifest`, `created_at` (the mark it cleared; a feed's cursors are reset too) |
-| | `bundle.export` | `tenant:<name>` | `plan` (its SHA-256), `manifest`, `manifest_sha256`, `bundle_key` (none when unsigned), `counts` (per outcome, `licenses` carried, and `failed_sources`; per feed `feed_bodies`, `feed_statements`, `feed_withdrawals`, `feed_without_content`, `feed_documents`, and `failed_feeds`) |
+| | `bundle.import` | `tenant:<name>` | `import`, `manifest`, `created_at`, `exporter`, `bundle_key`, `input_sha256`, `dry_run`, `state`, `targets` (counts per upstream), `licenses` (when the bundle carried licences: `counts` received, stored, replaced, unchanged, refused; `refused`, the first 20 with `name`, `id`, `rule`, `reason`; `error`) |
+| | `bundle.upload`, `bundle.upload_complete`, `bundle.upload_abort`, `bundle.upload_fail`, `bundle.upload_expire` | `tenant:<name>` | `upload`; created: `size`, `sha256`, `chunk_size`, `dry_run`, `upstreams`, `any_tenant`; complete: `retry`; fail (the system's): `import`, `error` (a class: `sha256`, `storage`, `interrupted`, `busy`, `another tenant`, `bundle key not pinned`, `refused`, `not found`, `malformed`, `failed`); expire (the collector's): `state` (the one it left) |
+| | `bundle.reset` | `upstream:<name>` | `upstream`, `manifest`, `created_at` (the mark it cleared) |
+| | `bundle.export` | `tenant:<name>` | `plan` (its SHA-256), `manifest`, `manifest_sha256`, `bundle_key` (none when unsigned), `counts` (per outcome, `licenses` carried, and `failed_sources`) |
 | | `bootstrap.apply`, `bootstrap.accept`, `bootstrap.rearm` | `tenant:<name>` | `tenant`, `digest`; apply: `source` (the configuration's file, `env:NAME`, or empty), `version`, `host`, `created` (what was made, by kind; last, so a long list is cut first); accept: `previous`. `serve`'s apply has the actor `system:bootstrap`, and so do the events of the objects it makes |
 | | `source.set` | `channel:<channel>/ext:<name>` | `name`, `source`, `before` (`""`: none), `arrival` (`true`: the first release of the name, or an upstream succeeding a removed one; `false`: an administrator's switch), `mode` (the rule's after an administrator's switch, spec 0033; `follow` when a follow took the name, actor `system:placement`, `arrival` true for a name without a rule); sources as `tenant`, `upstream:<name>`, `publisher:<name>` (spec 0031) |
 | | `source.clear` | `channel:<channel>/ext:<name>` | `name`, `before` |
 | | `release.source` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `name`, `before`, `source`: written before slots had a source (spec 0033): the name's source brought a body the slot held from another source, and took its release |
-| Attachments and feeds | `attachment.add` | `ext:<name>/attachment:<id>` | `body_hash`, `kind`, `origin`, `size` |
-| | `attachment.change` | `ext:<name>/attachment:<id>` | `body_hash`, `kind`, `origin`, `change`, `statement` |
-| | `attachment.remove` | `ext:<name>/attachment:<id>` | `body_hash`, `kind`, `origin`, `size`, `statement` |
-| | `attestation_key.add` | `attestation-key:<id>` | `key`, `fingerprint`, `scheme`, `state` |
-| | `attestation_key.activate`, `attestation_key.retire` | `attestation-key:<id>` | `key`, `fingerprint`, `from`, `forced` |
+| Attachments and keys | `attachment.add` | `ext:<name>/attachment:<id>` | `body_hash`, `kind`, `origin`, `size` |
+| | `attachment.change` | `ext:<name>/attachment:<id>` | `body_hash`, `kind`, `origin`, `change` |
+| | `attachment.remove` | `ext:<name>/attachment:<id>` | `body_hash`, `kind`, `origin`, `size` |
 | | `client_key.add` | `client-key:<id>` | `key`, `fingerprint`, `scheme`, `protection` (the source's tier); never the signer reference (spec 0049) |
 | | `client_key.retire` | `client-key:<id>` | `key`, `fingerprint` |
 | | `credential.add` | `credential:<name>` | `name`, `token_url`, `client_id`, `scope`, `audience`, `prefix`, `key` (the client key's id), `fingerprint`: a [tenant's credential](upstreams.md#a-tenants-credentials), which holds no secret (spec 0049) |
 | | `credential.change` | `credential:<name>` | the same, and `changed`: the names of the members that moved (`token_url`, `client_id`, `scope`, `audience`, `key`) |
 | | `credential.remove` | `credential:<name>` | `name` |
-| | `feed.add` | `feed:<name>` | `name`, `url`, `credential`, `kinds`, `readers`, `offer`, `channels`, `keys`, `mode`, `export`, and `via` for a feed taken through a relay |
-| | `feed.change` | `feed:<name>` | `name`, `change` (with `export`, `cursors: reset` or `kept: dropped`) |
-| | `feed.remove` | `feed:<name>` | `name`, `documents`, `export` |
-| | `feed.run` | `feed:<name>` | `feed`, `counts`, `refused`, `bundle` and `dry_run` (an import's), `error` (a class: `unauthorized`, `egress-host`, `refused`, `unreachable`, `credential`, `token`, `keys`, `limits`, `failed`) |
 | Access | `auth.failure` | `route:<route>` | `reason`, `route`, `count` |
-| | `authz.refused` | `route:<route>` | `route`, `verb`, `status`, `count`; for an upstream, issuer or feed add on a host off `egress.hosts` (spec 0044), `reason` `egress-host` and `host` (coalesced per reason: the first event names its host, a burst within a second becomes one count naming the last host; every refused host is in the WARN log) |
+| | `authz.refused` | `route:<route>` | `route`, `verb`, `status`, `count`; for an upstream or issuer add on a host off `egress.hosts` (spec 0044), `reason` `egress-host` and `host` (coalesced per reason: the first event names its host, a burst within a second becomes one count naming the last host; every refused host is in the WARN log) |
 | | `install` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `source` (the release's, as builds store it: `upstream:<id>`, `publisher:<id>`, `tenant`; spec 0036), `name`, `version`, `platform`, `duckdb_version`, `body_hash`, `user_agent` |
 | | `extension.use` | `channel:<channel>/ext:<name>` | `version`, `platform`, `duckdb_version`, `license`, `status`, `events` |
 | | `request.failed` | `route:<route>` | `route`, `status`, `count` |
@@ -185,7 +179,7 @@ Notes on some kinds:
   `catalogue.arrival`, `catalogue.purge`, `license.import`, `license.change` and `license.remove`.
   Subjects are unchanged. A group's removal lists its members in one `extension_group.members`
   event per type.
-- The background actors are `system:upstream:<tenant>/<name>`, `system:feed:<tenant>/<name>`,
+- The background actors are `system:upstream:<tenant>/<name>`,
   `system:resign`, `system:retention` (the events pruner), `system:release-retention` (the
   [retention pass](administration/tenants-and-channels.md#retention): `release.retire`,
   `release.purge`, `retention.run`), `system:serve`, `system:sinks`, `system:audit` and
@@ -483,7 +477,7 @@ Metrics never carry a principal or a client address.
   `egress: host list on` (with `entries`) and, once serving, one warning per stored host off the
   list (`host` in its normalised form, `records`, `tenants`). Each refused fetch is logged once at WARN,
   `egress: refused: the host is not on egress.hosts`, with `host` and, where the caller knows them,
-  `tenant` and the record (`upstream`, `issuer`, `feed`). A token of an issuer whose host is off the
+  `tenant` and the record (`upstream`, `issuer`). A token of an issuer whose host is off the
   list fails with the reason `issuer host not allowed` in the token-failure line.
 - A token request of a [tenant's credential](upstreams.md#a-tenants-credentials) that brings no
   token is logged at WARN, once a run, `a tenant's credential brought no token`, with the tenant, the upstream,

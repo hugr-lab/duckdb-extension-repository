@@ -12,8 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/info"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/license"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -72,7 +74,6 @@ type Plan struct {
 	Tenant     string       `json:"tenant"`
 	BundleKeys []string     `json:"bundle_keys"`
 	Sources    []PlanSource `json:"sources"`
-	Feeds      []PlanFeed   `json:"feeds,omitempty"` // phase 1b
 	// Licenses asks for the licences of the names whose files come (spec 0021), of LicenseHolder
 	// only when it is set: a licence's sub.
 	Licenses      bool   `json:"licenses,omitempty"`
@@ -121,7 +122,6 @@ type Manifest struct {
 	Exporter  Exporter  `json:"exporter"`
 	Plan      PlanRef   `json:"plan"`
 	Sources   []Source  `json:"sources"`
-	Feeds     []Feed    `json:"feeds,omitempty"` // phase 1b
 	// LeftOut are the sources Validate took out of Sources (spec 0046): of a package type this
 	// binary does not know. Never written.
 	LeftOut []LeftOut `json:"-"`
@@ -263,7 +263,7 @@ var (
 	tokenRE  = regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`)
 )
 
-// Decode decodes a plan, a manifest or a batch (spec 0046): members this binary does not know are
+// Decode decodes a plan or a manifest (spec 0046): members this binary does not know are
 // ignored, under the member-name rule (every name [a-z0-9_]{1,64}, none twice in its object, so no
 // two names can mean one field); trailing data is refused. A plan or a manifest in a format above
 // the ones this binary reads is ErrNewer, said before anything of it is read.
@@ -271,7 +271,7 @@ func Decode(data []byte, v any) error {
 	if len(data) > MaxManifest {
 		return fmt.Errorf("%w: over %d bytes", ErrInvalid, MaxManifest)
 	}
-	if err := attachment.MemberNames(data); err != nil {
+	if err := info.MemberNames(data); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	switch v.(type) {
@@ -320,7 +320,19 @@ func newerFormat(data []byte, highest, writer string) error {
 
 // Text strips control and format characters and bounds s to n bytes: export reasons and the
 // exporter are shown and stored as data.
-func Text(s string, n int) string { return attachment.Text(s, n) }
+func Text(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == utf8.RuneError {
+			return -1
+		}
+		return r
+	}, s)
+	for len(s) > n {
+		_, size := utf8.DecodeLastRuneInString(s)
+		s = s[:len(s)-size]
+	}
+	return s
+}
 
 // ValidPrefix checks a repository source's prefix is in kista's normalised form: https, lower-case
 // scheme and host, no default port, no user info, query, fragment, dot segments or trailing slash.
@@ -481,7 +493,7 @@ func (p *Plan) Validate() error {
 			}
 		}
 	}
-	return validatePlanFeeds(p.Feeds, len(p.Sources))
+	return nil
 }
 
 // Validate checks a manifest before anything else (spec 0014, The bundle). now is the importing
@@ -602,7 +614,7 @@ func (m *Manifest) Validate(now time.Time) error {
 	if len(files) > MaxFiles {
 		return fmt.Errorf("%w: over %d files", ErrInvalid, MaxFiles)
 	}
-	return validateFeeds(m.Feeds)
+	return nil
 }
 
 // validateRevocations checks a source's revocations (spec 0039): only in a v2 manifest, at most

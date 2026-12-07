@@ -81,10 +81,7 @@ param vaultCreateMode string = 'default'
 @allowed(['custom', 'builtin'])
 param signerRole string = 'custom'
 
-@description('An attestation key beside the channel key: the tenant\'s feed statements are signed with it (spec 0011).')
-param attestationKey bool = false
-
-@description('The bootstrap a first start applies (spec 0020 phase 4a), without keys: { versions, tenant, channel: { name, versions }, issuer, grants }. The channel gets the channel key, the tenant the attestation key; empty: no bootstrap.')
+@description('The bootstrap a first start applies (spec 0020 phase 4a), without keys: { versions, tenant, channel: { name, versions }, issuer, grants }. The channel gets the channel key; empty: no bootstrap.')
 param bootstrap object = {}
 
 param tags object = {}
@@ -185,18 +182,6 @@ resource channelKey 'Microsoft.KeyVault/vaults/keys@2025-05-01' = {
   }
 }
 
-resource attestationKey_ 'Microsoft.KeyVault/vaults/keys@2025-05-01' = if (attestationKey) {
-  parent: vault
-  name: '${name}-attestation'
-  tags: { 'kista-purpose': 'attestation-signing' }
-  properties: {
-    kty: 'RSA-HSM'
-    keySize: 2048
-    keyOps: ['sign', 'verify']
-    attributes: { enabled: true, exportable: false }
-  }
-}
-
 // creating a role definition needs Owner or User Access Administrator on the group
 resource customRole 'Microsoft.Authorization/roleDefinitions@2022-04-01' = if (signerRole == 'custom') {
   name: guid(resourceGroup().id, prefix, 'kista-signer')
@@ -229,15 +214,6 @@ resource signerAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' =
   }
 }
 
-resource attestationAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (attestationKey) {
-  scope: attestationKey_
-  name: guid(attestationKey_.id, identity.id, signerRoleId)
-  properties: {
-    roleDefinitionId: signerRoleId
-    principalId: identity.properties.principalId
-    principalType: 'ServicePrincipal'
-  }
-}
 
 // ---- Blob Storage: no shared keys, no public access; the identity on its container only
 
@@ -362,8 +338,7 @@ resource env 'Microsoft.App/managedEnvironments@2025-07-01' = {
 
 var host = empty(domain) ? '${name}.${env.properties.defaultDomain}' : domain
 var channelSigner = 'azure:${channelKey.name}/${last(split(channelKey.properties.keyUriWithVersion, '/'))}'
-var attestationSigner = attestationKey ? 'azure:${attestationKey_.name}/${last(split(attestationKey_!.properties.keyUriWithVersion, '/'))}' : ''
-// the bootstrap's channel is signed with the channel key; its tenant attests with the attestation key
+// the bootstrap's channel is signed with the channel key
 var bootstrapChannel = contains(bootstrap, 'channel')
   ? [union(bootstrap.channel, { kind: 'signed', key: channelSigner })] // the template's key, never another
   : []
@@ -373,8 +348,7 @@ var bootstrapSection = empty(bootstrap)
       { tenant: bootstrap.tenant, channels: bootstrapChannel },
       contains(bootstrap, 'versions') ? { versions: bootstrap.versions } : {},
       contains(bootstrap, 'issuer') ? { issuer: bootstrap.issuer } : {},
-      contains(bootstrap, 'grants') ? { grants: bootstrap.grants } : {},
-      attestationKey ? { attestation_key: attestationSigner } : {}
+      contains(bootstrap, 'grants') ? { grants: bootstrap.grants } : {}
     )
 var managed = { kind: 'managed', client_id: identity.properties.clientId }
 
@@ -469,7 +443,7 @@ resource app 'Microsoft.App/containerApps@2025-07-01' = {
       scale: { minReplicas: replicas, maxReplicas: replicas }
     }
   }
-  dependsOn: [signerAssignment, attestationAssignment, blobAssignment]
+  dependsOn: [signerAssignment, blobAssignment]
 }
 
 // ---- admin commands: one manual job each (a start with --args would replace the whole template)
@@ -505,7 +479,7 @@ resource jobs 'Microsoft.App/jobs@2025-07-01' = [
         volumes: volumes
       }
     }
-    dependsOn: [signerAssignment, attestationAssignment, blobAssignment]
+    dependsOn: [signerAssignment, blobAssignment]
   }
 ]
 
@@ -515,7 +489,6 @@ output fqdn string = app.properties.configuration.ingress.fqdn
 output identityClientId string = identity.properties.clientId
 output identityPrincipalId string = identity.properties.principalId
 output channelSigner string = channelSigner
-output attestationSigner string = attestationSigner
 output vault string = vault.name
 output storageAccount string = storage.name
 output environment string = env.name

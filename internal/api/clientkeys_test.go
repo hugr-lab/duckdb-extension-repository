@@ -70,7 +70,6 @@ func TestClientKeyRoutes(t *testing.T) {
 	}
 	call(409, "POST", T+"/client-keys", root, add)                              // the same key twice
 	call(409, "POST", "/api/v1/tenants/other/client-keys", root, add)           // nor another tenant's
-	call(409, "POST", T+"/attestation-keys", root, add)                         // one key, one role
 	call(409, "POST", T+"/channels/staging/keys", root, add)                    // one key, one role
 	call(409, "POST", T+"/client-keys", root, `{"signer_ref":"file:prod.pem"}`) // a channel's key is no client key
 
@@ -231,9 +230,9 @@ func TestClientKeySourceFailure(t *testing.T) {
 			t.Errorf("%s: %d %s (Retry-After %q)", name, r.status, r.body, r.header.Get("Retry-After"))
 		}
 	}
-	// the channel and attestation key routes keep their one answer (a follow-up of spec 0049)
+	// the channel key route keeps its one answer (a follow-up of spec 0049)
 	m.keySvc.Signers = sourceOpener{errors.New("awskms: ThrottlingException")}
-	if r := m.call(t, "POST", "/api/v1/tenants/acme/attestation-keys", root, `{"signer_ref":"kms:abc"}`); r.status != 400 {
-		t.Errorf("the attestation key route: %d", r.status)
+	if r := m.call(t, "POST", "/api/v1/tenants/acme/channels/prod/keys", root, `{"signer_ref":"kms:abc"}`); r.status != 400 {
+		t.Errorf("the channel key route: %d %s", r.status, r.body)
 	}
 }

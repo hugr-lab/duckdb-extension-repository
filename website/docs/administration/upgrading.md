@@ -24,7 +24,7 @@ itself, and what a later release may change, is in [Compatibility](../compatibil
   replicas starting together never apply one twice.
 - Applied migrations are recorded in the table `schema_migrations` (`version`, `name`,
   `min_reader`, `applied_at`).
-- A binary's **schema level** is the number of migrations it carries. The next release carries 62; v0.1.0 to v0.1.3 carry 28.
+- A binary's **schema level** is the number of migrations it carries. The next release carries 63; v0.1.0 to v0.1.3 carry 28.
 
 ### Who migrates: `store.migrate`
 
@@ -114,6 +114,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0058_tenant_credentials` | 58 | an older replica retires a client key without reading the tenant's credentials: a credential would be left naming a key that signs nothing |
 | `0061_remove_reserved_names` | 61 | reserved names and tenant shadows are dropped: an older replica reads `reserved_version` with every channel row and `shadows` for every passthrough snapshot, and writes `allow_reserved` with every entry |
 | `0062_remove_distributor_layer` | 62 | the distributor layer, the expected holder, the licence-key mark and usage forwarding are dropped: an older replica reads the dropped columns with every tenant and publisher, and writes the dropped tables |
+| `0063_remove_feeds` | 63 | feeds, issuers' statements and attestation keys are dropped: an older replica runs feeds and offers statements against the dropped tables |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -153,7 +154,7 @@ when upgrading from a binary of level 17 or lower):
   has run, so run the job and then replace the replicas as quickly as the platform allows; or
   upgrade all replicas in one maintenance window;
 - an old replica that is still running is not stopped by kista. Replace it promptly: it still runs
-  background work (re-signing, upstream and feed runs) with the old rules.
+  background work (re-signing, upstream runs) with the old rules.
 
 Several upgrades at once (for example from level 12 to 18) apply every pending migration in order;
 the highest `min_reader` among them decides.
@@ -178,7 +179,56 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 62)
+## Upgrading to the next release (schema 63)
+
+### Feeds, statements and attestation keys are removed (spec 0053, phase 3)
+
+- **Migration `0063_remove_feeds`** drops the tables `feeds`, `feed_keys`, `feed_channels`,
+  `feed_cursors`, `feed_refusals`, `feed_kept`, `statements`, `statement_counters` and
+  `attestation_keys`, and deletes the documents feeds brought (their objects go with the
+  collector's next pass). It strips the verb `feed` from every grant: a grant left with no verb is
+  deleted, and so is one that became the same as an older grant. A feed run's lease goes. Every
+  bundle upload not yet imported (uploading, queued, importing or failed) that names `feeds` is
+  aborted, its `error` `feeds are removed (spec 0053): upload again`: feeds are gone, and one that
+  names only `feeds` would import into every bundle-mode upstream. An aborted upload cannot be
+  completed or imported again: upload the bundle again, without `feeds`.
+  An attestation key's fingerprint stays registered, so the key never becomes a channel or client
+  key. It **raises `min_reader` to 63**: stop every older replica first. An older replica runs
+  feeds and offers statements against the dropped tables.
+- **What changes.**
+  - A document is the tenant's own or a publisher's, taken on its source's word: kista issues and
+    verifies no signed statement, serves no feed and subscribes to none. A mirror of a kista brings
+    no documents, and a bundle carries none.
+  - A document is no longer offered (`feedable`); removing one removes its record (no tombstone).
+- **Before the upgrade, list the attestation keys** with the old binary,
+  `kista admin attestation-key list <tenant>` for each tenant: the new one no longer lists them.
+  Retire them in their key sources after the upgrade.
+- **Before the upgrade, remove from what you run:**
+  - the configuration's `attachments.feed_interval`, `attachments.feed_answer_max`,
+    `limits.ceilings.feeds`, `limits.ceilings.feed_keys`, `limits.ceilings.feed_kept` and
+    `bootstrap.attestation_key`: refused as unknown keys, and kista does not start;
+  - the verb `feed` in a bootstrap grant: refused, and kista does not start. Removing
+    `bootstrap.attestation_key`, or `feed` from a grant, changes the section's digest: `kista serve`
+    logs the change once, and `kista admin bootstrap` exits `1` until `-accept`
+    ([bootstrap](../configuration.md#bootstrap));
+  - the Azure template's and the Marketplace form's `attestationKey`, which are gone; a cloud key
+    tagged `kista-purpose=attestation-signing` opens for no role;
+  - `feeds` in `POST …/bundle-uploads`: refused as an unknown member (`400`);
+  - `-feed` on `kista admin bundle plan`, `bundle import` and `bundle reset`: unknown flags.
+- **After the upgrade, delete in the cloud** what an earlier recipe made for the attestation key: on
+  Azure the Key Vault key `<prefix>-attestation` and its role assignment (an incremental redeploy of
+  the template keeps both), on Google Cloud the development stack's key `ext-attestation`
+  (`deploy/gcp/up.sh`) and its `kistaSigner` binding.
+- **Gone** (`404`, or an unknown command): `GET`, `POST /api/v1/tenants/{t}/attestation-keys`,
+  `GET …/attestation-keys/{id}`, `POST …/{id}/activate`, `/retire`; `POST …/tenants/{t}/feed`,
+  `GET …/feed/documents/{id}`; `…/tenants/{t}/feeds` and below; `POST …/attachments/{id}/feedable`,
+  `/unfeedable`; `kista admin feed`, `attestation-key`, `attachment feedable|unfeedable`. The verb
+  `feed` is refused in a grant (`400`). Answers lose a document's `issuer`, `valid_until`,
+  `expired`, `feedable`, `withdrawn`, `source_origin`, `key` and `audience`, an index row's
+  `expired`, a plan's and a manifest's `feeds`, an export's `feeds`, and an import's `feeds` and
+  `gaps`. The events `feed.*` and `attestation_key.*` are no longer written, and `attachment.change`
+  and `attachment.remove` carry no `statement`; a `kind` filter naming them is `400`. Those already
+  recorded stay until retention removes them.
 
 ### The distributor layer, licence managers, the expected holder and usage forwarding are removed (spec 0053, phase 2)
 
@@ -319,13 +369,13 @@ so the operator declares it:
   keys to retire, while a current replica's reaper deletes their rows. (The reaper itself runs only
   on a binary at the database's schema level, so it is not the reason.)
 - **What changes.**
-  - A third key purpose, `client-assertion`, beside `channel-signing` and `attestation-signing`. A
+  - A third key purpose, `client-assertion`, beside `channel-signing` and `attestation-signing`
+    (the latter removed again by spec 0053). A
     cloud key registered as a client key carries `kista-purpose=client-assertion`. The AWS recipe's
     task role allows the value (`deploy/aws-ecs/main.tf`): apply the recipe again before
     registering such a key. On Azure the identity needs the signer's role on the new key; on
     Google Cloud the recipe's grant on the key ring covers it.
-  - A `kubesecret` source opens client keys as well as channel keys; an attestation key through it
-    is still refused.
+  - A `kubesecret` source opens client keys as well as channel keys.
   - Three routes, `GET` and `POST tenants/{t}/client-keys` and `POST …/client-keys/{id}/retire`;
     `kista admin client-key add|list|retire`; `bootstrap.client_key`; the events `client_key.add`
     and `client_key.retire`; the console's **Client keys** card on the Upstreams screen.

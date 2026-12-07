@@ -134,15 +134,8 @@ func (c *Collector) attachments(ctx context.Context, d Domain, cutoff time.Time,
 		}
 		r.Attachments++
 		r.Bytes += a.Size
-		// a feed's document keeps a tombstone record; its object goes all the same
 		if err := d.Store.Delete(ctx, AttachmentKey(a.ID)); err != nil && !errors.Is(err, ErrNotFound) {
 			return fmt.Errorf("blob: domain %s: deleting an attachment: %w", d.Name, err)
-		}
-	}
-	// a body's feed state goes with its documents: held again, it receives its history again
-	if !r.DryRun {
-		if _, err := st.DeleteGoneFeedCursors(ctx, d.Name); err != nil {
-			return err
 		}
 	}
 	type obj struct {

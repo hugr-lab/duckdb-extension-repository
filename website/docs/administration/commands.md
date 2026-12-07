@@ -33,8 +33,8 @@ service layer the API calls. So:
 - it works with or without a running `kista serve`. A running server sees changes at its next
   request, because every change bumps a version counter that the server's caches check.
 
-Some commands only record a request: `upstream sync` and `feed sync` mark a run as requested, and a
-running `kista serve` takes it. Without a server, nothing runs.
+Some commands only record a request: `upstream sync` marks a run as requested, and a running
+`kista serve` takes it. Without a server, nothing runs.
 
 :::warning Migrations
 `kista admin` opens the store with the configured `store.migrate`. With the default `auto`, **any**
@@ -79,7 +79,7 @@ On `SIGTERM` or `SIGINT`:
    balancers stop sending.
 2. The listeners shut down. Downloads still running after `serve.shutdown_timeout` (30 seconds by
    default) are aborted.
-3. The background runners (re-signer, upstreams and pull-through fetches, feeds, the tenant
+3. The background runners (re-signer, upstreams and pull-through fetches, the tenant
    reaper, event retention and sinks, daily statistics, garbage collection) stop and release their
    leases, within one more `serve.shutdown_timeout`. A runner still busy then is abandoned, and its
    lease in the database expires as it would after a crash; another replica takes the work over
@@ -174,10 +174,9 @@ kista bundle inspect <bundle> [-plan <plan.json>] [-max-body <bytes>]
 - `sign` signs a bundle exported unsigned, on a machine that holds the key: the key must be among
   the plan's bundle keys, the bundle must answer that plan and ask for nothing else (its licence
   request the plan's, each licence of the name it is carried for and of the holder the plan names), and be
-  complete, its files inflating to the manifest's sizes and hashes. A feed's entries must be whole,
-  and each feed body must start at the plan's cursor (or at `0` for a body of a file the bundle
-  brings for the feed's sources). It copies the bundle once, readable by its owner only (`0600`: it
-  may carry licences), and never writes over an existing file.
+  complete, its files inflating to the manifest's sizes and hashes. It copies the bundle once,
+  readable by its owner only (`0600`: it may carry licences), and never writes over an existing
+  file.
 - `inspect` checks a bundle offline: the manifest's signature, every entry's hash and size, every
   file's source signature, footer and the file checks publication runs. With `-plan` it also says
   whether the bundle key is pinned, and each source key pinned, listed only or missing, applies the
@@ -185,13 +184,8 @@ kista bundle inspect <bundle> [-plan <plan.json>] [-max-body <bytes>]
   bundle carries (name, holder, key, expiry), and reports one not of its name or of the plan's holder. `-max-body` (default 1 GiB,
   the site's `blob.max_body`) bounds what it inflates. It prints the cells per outcome, the sizes,
   the spool an import needs and the bundle's SHA-256, and exits `1` on any problem. Without
-  `-plan`, a bundle is reported consistent, not trusted.
-  For a bundle's feeds (spec 0014 phase 1b), `inspect` checks their
-  entries' order, hashes and sizes, each statement's signature against the bundle's keys file (with
-  `-plan`, only the keys the plan's feed pins, printed `pinned` or `listed, not pinned`), its
-  issuer, its body within a covered range, and that a statement with content has its document after
-  the batch that names it. It prints the feeds' statements, withdrawals, statements without content
-  and documents.
+  `-plan`, a bundle is reported consistent, not trusted. The statements a bundle written before
+  spec 0053 carries are read through.
 
 ## kista repo
 
@@ -342,7 +336,7 @@ a private upstream.
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `client-key add <tenant> <signer ref>` | registers a key: opened for the purpose `client-assertion`, checked, probed with a signature, its public key stored; refused for a key that is or was a channel, an attestation or a client key anywhere on the server, and over `limits.ceilings.signing_keys` live client keys | the key id |
+| `client-key add <tenant> <signer ref>` | registers a key: opened for the purpose `client-assertion`, checked, probed with a signature, its public key stored; refused for a key that is or was registered anywhere on the server (a channel or a client key), and over `limits.ceilings.signing_keys` live client keys | the key id |
 | `client-key list <tenant>` | the tenant's keys, the retired ones too: `ID`, `FINGERPRINT`, `STATE` (`live` or `retired`), `SIGNER`, `PROTECTION`, `CREATED`, `RETIRED` | |
 | `client-key retire <tenant> <id or fingerprint>` | retires a live key: it signs nothing from then on and is never registered again | |
 
@@ -398,7 +392,7 @@ Details are in [Publishing](../publishing.md).
 
 A principal is `subject:<issuer>|<value>`, `role:<issuer>|<value>`, `group:<issuer>|<value>`,
 `client:<issuer>|<value>`, `issuer:<issuer>` or `publisher:<name>`. Verbs are `install`, `admin`,
-`publish`, `promote`, `audit` and `feed`. Quote principals in the shell: `|` is a pipe. See
+`publish`, `promote` and `audit`. Quote principals in the shell: `|` is a pipe. See
 [Access](../access.md).
 
 ## Extension groups
@@ -449,38 +443,27 @@ See [Publishing](../publishing.md).
 | `upstream extension remove <tenant> <name> <extension>` | |
 | `upstream platform add` or `remove` `<tenant> <name> <platform>` | |
 | `upstream key add` or `remove` `<tenant> <name> <fingerprint>` | a `repository` upstream's pinned keys |
-| `bundle plan <tenant> [-upstream <name,...>] [-feed <name,...>] [-licenses [-license-holder <sub>]] [-o <plan.json>]` | the plan of the tenant's active bundle-mode upstreams and feeds (all, or the named ones; with only one of `-upstream` and `-feed`, the other kind is left out), with the bundle keys pinned for the tenant (`upstreams.bundle_keys`); to standard output without `-o`. `-licenses` asks for the licences of the names whose files come, of the holder `-license-holder` names (a licence's `sub`) when given |
-| `bundle export <tenant> -plan <plan.json> (-key <key.pem> \| -unsigned) -o <out> [-sync] [-private <prefix>]... [-licenses]` | exports a bundle answering a site's plan from this tenant's mirrors and own channels; prints `KIND`, `PREFIX`, `FROM`, `COUNTS`, `BYTES`, `ERROR` per source and `FEED`, `FROM`, `STATUS`, `LAST SUCCESS`, `COUNTS`, `BYTES`, `ERROR` per feed, the listed key fingerprints, the first 20 cells not exported, each licence carried (name, holder, expiry) and the bundle's SHA-256, and exits `1` when a source or a feed failed as a whole. `-licenses` carries the licences the plan asks for; without it none go, and it says so ([Exporting a bundle](../upstreams.md#exporting-a-bundle)) |
-| `bundle import <tenant> <file\|-\|blob:<domain>/imports/<name>> [-upstream <name,...>] [-feed <name,...>] [-dry-run] [-any-tenant]` | imports a signed bundle into the tenant's bundle-mode upstreams and feeds (with only one of `-upstream` and `-feed`, the other kind takes no target); prints `TARGET`, `STATUS`, `COUNTS`, `DETAIL` (feeds as `feed:<name>`), the licences' counts and refusals, and exits `1` unless every target was imported, the bundle read whole, no feed body was a gap and the licences could be stored ([Importing a bundle](../upstreams.md#importing-a-bundle)) |
+| `bundle plan <tenant> [-upstream <name,...>] [-licenses [-license-holder <sub>]] [-o <plan.json>]` | the plan of the tenant's active bundle-mode upstreams (all, or the named ones), with the bundle keys pinned for the tenant (`upstreams.bundle_keys`); to standard output without `-o`. `-licenses` asks for the licences of the names whose files come, of the holder `-license-holder` names (a licence's `sub`) when given |
+| `bundle export <tenant> -plan <plan.json> (-key <key.pem> \| -unsigned) -o <out> [-sync] [-private <prefix>]... [-licenses]` | exports a bundle answering a site's plan from this tenant's mirrors and own channels; prints `KIND`, `PREFIX`, `FROM`, `COUNTS`, `BYTES`, `ERROR` per source, the listed key fingerprints, the first 20 cells not exported, each licence carried (name, holder, expiry) and the bundle's SHA-256, and exits `1` when a source failed as a whole. `-licenses` carries the licences the plan asks for; without it none go, and it says so ([Exporting a bundle](../upstreams.md#exporting-a-bundle)) |
+| `bundle import <tenant> <file\|-\|blob:<domain>/imports/<name>> [-upstream <name,...>] [-dry-run] [-any-tenant]` | imports a signed bundle into the tenant's bundle-mode upstreams; prints `TARGET`, `STATUS`, `COUNTS`, `DETAIL`, the licences' counts and refusals, and exits `1` unless every target was imported, the bundle read whole and the licences could be stored ([Importing a bundle](../upstreams.md#importing-a-bundle)) |
 | `bundle list <tenant> [-limit <n>]` | the tenant's imports, newest first (`-limit` 50 by default): `ID`, `STARTED`, `STATE`, `DRY RUN`, `MANIFEST`, `CREATED` |
 | `bundle show <tenant> <import id>` | one import: its manifest, exporter, bundle key, input SHA-256, counts per target and the licences it took |
 | `bundle reset <tenant> <upstream>` | clears a bundle-mode upstream's last-bundle mark, so it takes older bundles again |
-| `bundle reset <tenant> -feed <name>` | clears a bundle-mode feed's last-bundle mark and resets its cursors, so the next bundle takes its history again |
 
 `upstream add` flags: `-extensions <name,...>` or `*`, `-prefix <https://...>` and
 `-keys <sha256:...,...>` (for `repository`), `-public`, `-mode mirror`, `-mode pull-through` or
 `-mode bundle`, `-fetch eager` or `-fetch lazy` (a mirror's), `-credential <name>`. See [Upstreams](../upstreams.md).
 
-## Attachments, attestation keys and feeds
+## Attachments
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `attachment add <tenant> <extension> <file or -> -body-hash <h> -kind <k> -media-type <t> -title <t> [-supersedes <id>]` | attaches a document to a body; kinds `sbom`, `vulnerabilities`, `review`, `provenance`, `notes` | the attachment id |
+| `attachment add <tenant> <extension> <file or -> -body-hash <h> -kind <k> -media-type <t> -title <t> [-supersedes <id>]` | attaches a document to a body; kinds `sbom`, `vulnerabilities`, `review`, `provenance`, `notes`, `report` | the attachment id |
 | `attachment list <tenant> <extension> [-body-hash <h>]` | `ID`, `BODY`, `KIND`, `TITLE`, `ORIGIN`, `VISIBILITY`, `HEAD`, `SUMMARY` | |
 | `attachment show <tenant> <extension> <id> [-content]` | its record, or with `-content` its bytes | |
 | `attachment readers` or `administrators` `<tenant> <extension> <id>` | who may read it | |
-| `attachment feedable` or `unfeedable` `<tenant> <extension> <id>` | offered by the tenant's feed, or withdrawn; `feedable` fails while the tenant cannot sign (no active attestation key, or no `serve.public_url`) | |
 | `attachment remove <tenant> <extension> <id>` | | |
 | `attachment … -type <package type>` | every attachment command: the extension's [package type](../concepts.md#packages-and-package-types) (`duckdb_extension` by default) | |
-| `attestation-key add <tenant> <signer ref> [-active]` | registers a key that signs the feed's statements; `-active` only for a tenant that never had one | the key id |
-| `attestation-key list <tenant>` | `ID`, `FINGERPRINT`, `STATE`, `TRUSTED SINCE`, `SIGNER` | |
-| `attestation-key activate` or `retire` `<tenant> <id or fingerprint> [-force]` | as channel keys; only a trusted key can be retired | |
-| `feed add <tenant> <name> -url https://<host>/api/v1/tenants/<t> -credential <c> -key <fp,...> [-kinds <k,...>] [-readers] [-channels <c,...>] [-export] [-via https://<relay>/api/v1/tenants/<t>]` | subscribes to another repository's feed; `-export` hands its documents on, to bundles and to kistas that take this tenant's feed (at most one feed per issuer in a tenant: refused while another feed of the URL has it) ([Handing received documents on](../attachments.md#handing-received-documents-on)); `-via` takes the feed through a relaying tenant ([A feed through a relay](../attachments.md#a-feed-through-a-relay)): `-url` is then the issuer's identity, never contacted, and `-via` is set at creation only | |
-| `feed add <tenant> <name> -mode bundle -url … -key <fp,...> [-kinds …] [-readers] [-channels …]` | a bundle-mode feed: its statements arrive in bundles; no credential, never run | |
-| `feed list <tenant>` | `NAME`, `URL`, `MODE`, `STATE`, `STATUS`, `LAST SUCCESS`, `KINDS`, `READERS`, `EXPORT` | |
-| `feed show`, `sync`, `pause`, `resume` `<tenant> <name>` | `show` gives the mode, export, `via` when the feed has one, a line when its relayed answers end at a statement its pinned keys do not verify, when the keys file was kept and the last bundle, and a line when statements wait because this kista is older than its source ([Compatibility](../compatibility.md)); `sync` requests a run that a running `kista serve` takes, refused for a bundle-mode feed | |
-| `feed set <tenant> <name> [-credential <c>] [-key <fp,...>] [-kinds <k,...> or -] [-readers=true or false] [-export=true or false]` | changes a subscription; `-kinds -` accepts every kind; `-export=true` resets the cursors and reads the history again, `-export=false` deletes what it kept | |
-| `feed remove <tenant> <name> [-documents]` | its documents stay unless `-documents` | |
 
 See [Attachments](../attachments.md).
 

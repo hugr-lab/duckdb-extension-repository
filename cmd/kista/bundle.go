@@ -5,7 +5,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/license"
@@ -227,7 +225,7 @@ func bundleSign(args []string, stdout io.Writer) error {
 	if err := bundle.WriteHead(w, b.ManifestBytes, priv); err != nil {
 		return err
 	}
-	wellKnown, files, feedEntries := 0, 0, 0
+	wellKnown, files := 0, 0
 	for {
 		it, err := b.Next()
 		if err == io.EOF {
@@ -235,16 +233,6 @@ func bundleSign(args []string, stdout io.Writer) error {
 		}
 		if err != nil {
 			return err
-		}
-		if it.Feed != nil { // a feed's entry, its bytes checked against the manifest by the reader
-			if it.Damaged != "" {
-				return fmt.Errorf("feed %s: %s", it.Feed.URL, it.Damaged)
-			}
-			if err := w.Entry(it.Feed.Entries[it.Entry].Path, int64(len(it.Data)), strings.NewReader(string(it.Data))); err != nil {
-				return err
-			}
-			feedEntries++
-			continue
 		}
 		if s := it.WellKnown; s != nil {
 			if err := w.Entry(s.WellKnown.Path, int64(len(it.Data)), strings.NewReader(string(it.Data))); err != nil {
@@ -282,13 +270,8 @@ func bundleSign(args []string, stdout io.Writer) error {
 			wantWK++
 		}
 	}
-	wantFeed := 0
-	for _, f := range m.Feeds {
-		wantFeed += len(f.Entries)
-	}
-	if !b.Ended() || files != len(cells) || wellKnown != wantWK || feedEntries != wantFeed {
-		return fmt.Errorf("the bundle is incomplete: %d of %d files, %d of %d .well-known files, %d of %d feed entries",
-			files, len(cells), wellKnown, wantWK, feedEntries, wantFeed)
+	if !b.Ended() || files != len(cells) || wellKnown != wantWK {
+		return fmt.Errorf("the bundle is incomplete: %d of %d files, %d of %d .well-known files", files, len(cells), wellKnown, wantWK)
 	}
 	if err := w.Close(); err != nil {
 		return err
@@ -310,13 +293,8 @@ func bundleSign(args []string, stdout io.Writer) error {
 	return nil
 }
 
-// withinPlan refuses a manifest with a source or a cell its plan did not ask for, a feed it did not
-// ask for, or a feed body it did not offer with that cursor (or bring, from 0, in a file of one of
-// the feed's sources).
+// withinPlan refuses a manifest with a source or a cell its plan did not ask for.
 func withinPlan(m *bundle.Manifest, p *bundle.Plan) error {
-	if err := feedsWithinPlan(m, p); err != nil {
-		return err
-	}
 	if m.Plan.Licenses != p.Licenses || m.Plan.LicenseHolder != p.LicenseHolder {
 		return errors.New("the bundle's licence request differs from the plan's")
 	}
@@ -369,44 +347,6 @@ func licenceProblems(m *bundle.Manifest) (out, newer []string) {
 		}
 	}
 	return out, newer
-}
-
-func feedsWithinPlan(m *bundle.Manifest, p *bundle.Plan) error {
-	for _, f := range m.Feeds {
-		i := slices.IndexFunc(p.Feeds, func(pf bundle.PlanFeed) bool { return pf.URL == f.URL })
-		if i < 0 {
-			return fmt.Errorf("the plan asks for no feed %s", f.URL)
-		}
-		pf := p.Feeds[i]
-		offered := map[string]int64{}
-		for _, b := range pf.Bodies {
-			offered[b.BodyHash] = b.Seq
-		}
-		brought := map[string]bool{} // bodies of files the bundle brings from the feed's sources
-		for _, si := range pf.Sources {
-			ps := p.Sources[si]
-			for _, s := range m.Sources {
-				if s.Kind != ps.Kind || s.Prefix != ps.Prefix {
-					continue
-				}
-				for _, c := range s.Cells {
-					if c.Outcome == bundle.Fetched {
-						brought[c.BodyHash] = true
-					}
-				}
-			}
-		}
-		for _, b := range f.Bodies {
-			seq, ok := offered[b.BodyHash]
-			switch {
-			case ok && b.AfterSeq != seq:
-				return fmt.Errorf("feed %s: body %s starts after %d, the plan's cursor is %d", f.URL, b.BodyHash, b.AfterSeq, seq)
-			case !ok && (b.AfterSeq != 0 || !brought[b.BodyHash]):
-				return fmt.Errorf("feed %s: body %s is neither offered by the plan nor brought for the feed's sources", f.URL, b.BodyHash)
-			}
-		}
-	}
-	return nil
 }
 
 // defaultMaxBody is blob.max_body's default: inspect has no configuration to read it from.
@@ -557,12 +497,6 @@ func bundleInspect(args []string, stdout io.Writer) (bool, error) {
 	}
 	byFile := m.CellsByFile()
 	var files, size, inflated, largest int64
-	fc := feedCheck{plan: plan, problem: problem, out: stdout, keys: map[int]map[string]*rsa.PublicKey{}, counts: map[string]int{}}
-	if plan != nil {
-		if err := feedsWithinPlan(m, plan); err != nil {
-			problem("%v", err)
-		}
-	}
 	for {
 		it, err := b.Next()
 		if err == io.EOF {
@@ -571,10 +505,6 @@ func bundleInspect(args []string, stdout io.Writer) (bool, error) {
 		if err != nil {
 			problem("%v", err)
 			break
-		}
-		if it.Feed != nil {
-			fc.entry(it)
-			continue
 		}
 		if s := it.WellKnown; s != nil {
 			ks, err := wellKnownKeys(it.Data)
@@ -618,9 +548,6 @@ func bundleInspect(args []string, stdout io.Writer) (bool, error) {
 			problem("%s: %v", it.File, e)
 		}
 	}
-	if b.Ended() {
-		fc.finish()
-	}
 	if missing := b.Missing(); len(missing) > 0 && b.Ended() {
 		problem("the manifest names entries the bundle lacks: %s", strings.Join(missing, ", "))
 	}
@@ -634,13 +561,6 @@ func bundleInspect(args []string, stdout io.Writer) (bool, error) {
 	slices.Sort(outs)
 	fmt.Fprintf(stdout, "cells: %s\nfiles: %d, %d bytes, %d inflated\nthe import needs about %d bytes of spool\n",
 		strings.Join(outs, ", "), files, size, inflated, largest)
-	if len(m.Feeds) > 0 {
-		fmt.Fprintf(stdout, "feeds: %d, statements %d (withdrawals %d, without content %d), documents %d, %d bytes\n", len(m.Feeds),
-			fc.counts["statements"], fc.counts["withdrawals"], fc.counts["without content"], fc.counts["documents"], fc.counts["bytes"])
-		if n := fc.counts["waiting"]; n > 0 { // spec 0046
-			fmt.Fprintf(stdout, "feeds: %d statements are of a newer source than this kista reads: an import leaves them waiting\n", n)
-		}
-	}
 	if b.Ended() {
 		fmt.Fprintf(stdout, "sha256 %s\n", b.SHA256())
 	}
@@ -687,154 +607,4 @@ func inspectFile(it bundle.Item, refs []bundle.Ref, opts bundle.CheckOptions) []
 func sha(b []byte) string {
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:])
-}
-
-// feedCheck checks a bundle's feed entries as they come (spec 0014 phase 1b): each statement's
-// signature against the bundle's keys file (with -plan, only the plan's pinned keys), its issuer, its
-// body within a covered range, and a stored statement's document present.
-type feedCheck struct {
-	plan    *bundle.Plan
-	problem func(string, ...any)
-	out     io.Writer
-	keys    map[int]map[string]*rsa.PublicKey // by feed index
-	counts  map[string]int
-	damaged map[int]bool
-	// the feed being read: its bodies' ranges, and the documents its batches named so far with the
-	// size their statements give
-	cur    int
-	ranges map[string][2]int64
-	named  map[string]int64
-	unread bool // a statement this kista cannot read came: it may name a document the bundle carries
-}
-
-// at starts reading a feed's entries: its ranges built once per feed.
-func (c *feedCheck) at(fi int, f *bundle.Feed) {
-	if c.ranges != nil && c.cur == fi {
-		return
-	}
-	c.finish() // the previous feed's
-	c.cur, c.ranges, c.named, c.unread = fi, map[string][2]int64{}, map[string]int64{}, false
-	for _, b := range f.Bodies {
-		c.ranges[b.BodyHash] = [2]int64{b.AfterSeq, b.Seq}
-	}
-}
-
-func (c *feedCheck) entry(it bundle.Item) {
-	f := it.Feed
-	if it.Damaged != "" {
-		if c.damaged == nil {
-			c.damaged = map[int]bool{}
-		}
-		if !c.damaged[it.FeedIndex] {
-			c.damaged[it.FeedIndex] = true
-			c.problem("feed %s: %s", f.URL, it.Damaged)
-		}
-		return
-	}
-	ref := f.Entries[it.Entry]
-	fe, _ := bundle.ParseFeedEntry(ref.Path)
-	c.at(it.FeedIndex, f)
-	switch {
-	case fe.Keys:
-		ks, err := attachment.ParseKeysFile(it.Data)
-		if err != nil {
-			c.problem("feed %s: %v", f.URL, err)
-			return
-		}
-		var pinned []string
-		if c.plan != nil {
-			if i := slices.IndexFunc(c.plan.Feeds, func(pf bundle.PlanFeed) bool { return pf.URL == f.URL }); i >= 0 {
-				pinned = c.plan.Feeds[i].Keys
-			}
-		}
-		fps := make([]string, 0, len(ks))
-		for fp := range ks {
-			fps = append(fps, fp)
-		}
-		slices.Sort(fps)
-		for _, fp := range fps {
-			state := ""
-			if c.plan != nil {
-				state = map[bool]string{true: " pinned", false: " listed, not pinned"}[slices.Contains(pinned, fp)]
-				if !slices.Contains(pinned, fp) {
-					delete(ks, fp)
-				}
-			}
-			fmt.Fprintf(c.out, "feed %s key %s%s\n", f.URL, fp, state)
-		}
-		c.keys[it.FeedIndex] = ks
-	case fe.Batch > 0:
-		entries, err := bundle.ParseBatch(it.Data)
-		if err != nil {
-			c.problem("feed %s: %s: %v", f.URL, ref.Path, err)
-			return
-		}
-		for _, e := range entries {
-			stmt, _ := base64.StdEncoding.DecodeString(e.Statement)
-			sig, _ := base64.StdEncoding.DecodeString(e.Signature)
-			c.counts["statements"]++
-			st, err := attachment.Verify(stmt, sig, c.keys[it.FeedIndex])
-			if errors.Is(err, attachment.ErrMalformed) {
-				c.counts["refused"]++ // authentic, a member out of its bounds: an import refuses it for good
-				continue
-			}
-			if err != nil {
-				c.problem("feed %s: a statement does not verify with the keys file's keys: %v", f.URL, err)
-				continue
-			}
-			r, ok := c.ranges[st.BodyHash]
-			switch {
-			case st.Issuer != f.URL:
-				c.problem("feed %s: statement %d names another issuer", f.URL, st.Seq)
-			case !ok || st.Seq <= r[0] || st.Seq > r[1]:
-				c.problem("feed %s: statement %d of body %s is outside its covered range", f.URL, st.Seq, st.BodyHash)
-			}
-			switch {
-			case st.Withdrawn:
-				c.counts["withdrawals"]++
-			case st.Major() > 1 || !slices.Contains(attachment.Kinds, st.Kind) || unknownMedia(st):
-				// spec 0046: this kista cannot read it and an import leaves it waiting: it names no
-				// document here, though the bundle may carry one for it
-				c.counts["waiting"]++
-				c.unread = true
-			case e.Note != "":
-				c.counts["without content"]++
-			default:
-				if _, ok := c.named[st.ContentHash]; !ok {
-					c.named[st.ContentHash] = st.Size
-				}
-				c.counts["contents"]++
-			}
-		}
-	default:
-		size, ok := c.named[fe.Document]
-		switch {
-		case !ok && c.unread:
-			// only a statement this kista cannot read could name it
-		case !ok:
-			c.problem("feed %s: document %s comes before a batch names it", f.URL, fe.Document)
-		case size != int64(len(it.Data)):
-			c.problem("feed %s: document %s is %d bytes, its statement says %d", f.URL, fe.Document, len(it.Data), size)
-		}
-		c.named[fe.Document] = -1 // carried
-		c.counts["documents"]++
-		c.counts["bytes"] += len(it.Data)
-	}
-}
-
-// unknownMedia reports a statement whose kind does not take its media type here.
-func unknownMedia(st attachment.Statement) bool {
-	return attachment.MediaTypeVerdict(st.Kind, st.MediaType) == attachment.WaitMedia
-}
-
-// finish reports the last feed's statements whose document never came.
-func (c *feedCheck) finish() {
-	if c.ranges == nil {
-		return
-	}
-	for h, size := range c.named {
-		if size >= 0 {
-			c.problem("a statement's document %s is not in the bundle", h)
-		}
-	}
 }

@@ -63,11 +63,7 @@ its writer (a `sub` or a client claim). Either failure answers `401`.
 
 - **JSON bodies** are `application/json` (optionally `charset=utf-8`; otherwise `415`), one object, at
   most 64 KiB (`413`). Unknown and duplicate keys are refused (`400`), so a newer client fails
-  loudly instead of dropping what it asked. The one exception is the feed route another kista calls
-  (`POST …/tenants/{t}/feed`): it reads `bodies` and `issuer` and ignores other members
-  ([Compatibility](compatibility.md)); a request that names an `issuer` is answered that issuer's
-  statements as the tenant hands them on, never the tenant's own
-  ([Handing received documents on](attachments.md#handing-received-documents-on)). A route that takes no body refuses one.
+  loudly instead of dropping what it asked. A route that takes no body refuses one.
 - **Raw bodies**: the publication route takes the extension file (`application/octet-stream`); the
   attachment route takes the document with its media type; a licence import takes the licence (at
   most 16 KiB). All need `Content-Length`.
@@ -93,7 +89,7 @@ its writer (a `sub` or a client claim). Either failure answers `401`.
 ### ETags and If-Match
 
 Resources that writes change carry a version: their `GET` returns `ETag: "v<version>"` and list rows
-carry it as `etag`. Tenants, keys, attestation keys, client keys, releases, attachments, feeds and other
+carry it as `etag`. Tenants, keys, client keys, releases, attachments and other
 versioned resources work this way.
 
 - A change to a versioned resource needs `If-Match` with its ETag: `428` without one, `412` when it is
@@ -129,7 +125,7 @@ Errors are `application/problem+json`:
 | `withdrawn` | `409`: a [withdrawn](upstreams.md#withdrawals) build placed, its release made active, current, public or restored, its body published again, or the build purged |
 | `retired` | `409`: a publication, promotion or placement into the slot of a [retired](administration/tenants-and-channels.md#retention) release, of its body or another (spec 0042); restore it instead |
 | `stale` | `409`: a signed metadata write older than the entry's last one, or of its second with another body ([spec 0036](publishing.md#an-entrys-icon-and-summary)); read the metadata again |
-| `egress-host` | `400`: an upstream, issuer or feed add naming a host that is off the server's [`egress.hosts`](upstreams.md#the-host-list) (spec 0044): the problem's `host` member names it (a prefix's or a duckdb-core or duckdb-community upstream's built-in host, an issuer's URL or JWKS host, discovered included, a feed URL's), with the detail `<host> is not among the hosts this server may reach (egress.hosts); the server's operator adds it`. It wins over the generic `invalid`, and each is recorded as an audited refusal (`authz.refused`, reason `egress-host`) |
+| `egress-host` | `400`: an upstream or issuer add naming a host that is off the server's [`egress.hosts`](upstreams.md#the-host-list) (spec 0044): the problem's `host` member names it (a prefix's or a duckdb-core or duckdb-community upstream's built-in host, an issuer's URL or JWKS host, discovered included), with the detail `<host> is not among the hosts this server may reach (egress.hosts); the server's operator adds it`. It wins over the generic `invalid`, and each is recorded as an audited refusal (`authz.refused`, reason `egress-host`) |
 | `precondition-failed` | `412` |
 | `precondition-required` | `428` |
 | `too-large` | `413`: a management body over 64 KiB (for an entry's metadata, over the largest icon in base64 and 64 KiB: about 405 KiB by default), the detail saying which |
@@ -237,8 +233,8 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
   kista); and, on `GET tenants/{t}` and `DELETE tenants/{t}` of a deleting or deleted tenant,
   `deletion`: `started_at`, `started_by`, `passes`, `table` (the table the reaper reached),
   `deleted_rows`, `last_error` (a class: `lease`, `interrupted` or `error`), `next_attempt_at`
-  (until it finishes), `finished_at`, and `keys`, the keys to retire (`kind` `channel`,
-  `attestation` or `client`, `id`, `fingerprint`, `signer_ref`).
+  (until it finishes), `finished_at`, and `keys`, the keys to retire (`kind` `channel` or `client`,
+  `id`, `fingerprint`, `signer_ref`).
 - `GET tenants?state=deleting,deleted` lists the tenants in those states (`400` for another value).
   Without `state`, every state but `deleted` is listed.
 - `POST tenants` takes `name`, and optionally `display_name`, `storage_domain` and
@@ -308,7 +304,6 @@ curl -sS -X DELETE -H "Authorization: Bearer $SERVER_TOKEN" -H "If-Match: $ETAG"
 | `GET tenants/{t}/channels/{c}/extensions/{name}[?duckdb_version=&platform=]` | public, in the caller's view; beside its rows, the entry's metadata as the name's part of the channel's [index](index-files.md) carries it (spec 0050): `"meta": {"summary", "docs", "homepage", "repository", "license"}` (each omitted for none) and `"icon": {"href" (under the channel's prefix), "sha256", "size"}`, both omitted for none and for a name without rows in the view; to the name's administrators also `purged`, the releases the channel purged of its selected source, `[{"version", "platform", "slot", "duckdb_version"}]` (the slot as the release had it; `duckdb_version` the DuckDB version the slot is, `""` for a C API build's `capi:<major>`), filtered as the rows are (a C API build's by its platform) (spec 0043) |
 | `GET tenants/{t}/channels/{c}/extensions/{name}/versions/{v}?duckdb_version=&platform=` | public: `available`, `deprecated`, `yanked`, `withdrawn` (only a [withdrawn](upstreams.md#withdrawals) release would serve it: a `withdrawn` list of its rows), `retired` (only a [retired](administration/tenants-and-channels.md#retention) release would serve it: gone from this channel, not "do not run it"; spec 0042) or `missing`. A retired release's row has `state: "retired"` and its DuckDB versions in `would_serve`, as a yanked one's. An index row of a withdrawn build carries `"withdrawn": true` and `withdrawn_reason`, its DuckDB versions in `would_serve` (spec 0039) |
 | `GET tenants/{t}/channels/{c}/extensions/{name}/attachments[/{id}]` | public, in the caller's view |
-| `GET tenants/{t}/attestation-keys` | public |
 
 The caller's view is the public releases plus those of the extensions it holds `install` on in that
 channel. See [Using kista from DuckDB](duckdb.md).
@@ -505,20 +500,16 @@ and a channel serves only its own type's licences. See [Licensing](licensing.md)
 
 See [Access](access.md).
 
-### Attachments and feeds
+### Attachments
 
 | Route | Who |
 | --- | --- |
-| `GET, POST tenants/{t}/extensions/{ext}/attachments` | extension admin, auditor (`GET`); `POST` also publishers. `GET` takes `body_hash`, `kind` (`sbom`, `vulnerabilities`, `review`, `provenance`, `notes`, `report`), `origin`, and `source`, `version`, `head=true` (the chain heads held about a source's version; a withdrawn head is returned too, marked `withdrawn`) |
+| `GET, POST tenants/{t}/extensions/{ext}/attachments` | extension admin, auditor (`GET`); `POST` also publishers. `GET` takes `body_hash`, `kind` (`sbom`, `vulnerabilities`, `review`, `provenance`, `notes`, `report`), `origin`, and `source`, `version`, `head=true` (the chain heads held about a source's version) |
 | `GET, DELETE …/attachments/{id}`; `GET …/attachments/{id}/content` | extension admin, auditor (`GET`) |
-| `POST …/attachments/{id}/readers`, `/administrators`, `/feedable`, `/unfeedable` | tenant admin |
+| `POST …/attachments/{id}/readers`, `/administrators` | tenant admin |
 | `GET tenants/{t}/blocks/{hash}/attachments`; `DELETE …/attachments/{id}` | tenant admin |
-| `POST tenants/{t}/attestation-keys` | server |
-| `GET tenants/{t}/attestation-keys/{id}`; `POST …/{id}/activate`, `/retire` | tenant admin |
-| `POST tenants/{t}/feed`; `GET tenants/{t}/feed/documents/{issuer_id}` | principal holding `feed` (not a management route). With `issuer` in the request (`?issuer=` on the content route): another issuer's documents the tenant hands on, with that issuer's keys file as `keys` in the answer and a `note` on each statement without content |
-| `GET, POST tenants/{t}/feeds`; `GET, POST, DELETE …/feeds/{name}`; `POST …/feeds/{name}/sync` (`409` for a bundle-mode feed) | tenant admin. `POST …/feeds` takes `via`, the relaying tenant's URL, at creation only; a change that names it is `400`. `export` on a feed, at creation or by a change, is `400` while another feed of the tenant with the same `url` has it: a tenant hands on at most one feed per issuer, and the detail names that feed |
 
-See [Attachments and the feed](attachments.md).
+See [Attachments](attachments.md).
 
 ### Bundles
 

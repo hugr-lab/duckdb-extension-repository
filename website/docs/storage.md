@@ -448,7 +448,7 @@ it in removes the pin. See [Publishing](publishing.md).
 
 ## Attachments
 
-[Attachments](attachments.md) (SBOMs, scans, reviews, feed documents) are stored in the tenant's
+[Attachments](attachments.md) (SBOMs, scans, reviews, reports) are stored in the tenant's
 storage domain as `attachments/<id>`, one object per attachment with no deduplication. Every read is
 checked against the content hash in the record. The collector removes the attachments of bodies
 the tenant no longer holds (and has not blocked), superseded versions older than a year, and

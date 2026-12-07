@@ -21,55 +21,31 @@ import (
 // extension.
 
 type attachmentJSON struct {
-	ID         string          `json:"id"`
-	BodyHash   string          `json:"body_hash"`
-	Kind       string          `json:"kind"`
-	MediaType  string          `json:"media_type"`
-	Title      string          `json:"title"`
-	Size       int64           `json:"size"`
-	Summary    json.RawMessage `json:"summary"`
-	Origin     string          `json:"origin"`
-	Issuer     string          `json:"issuer,omitempty"` // a feed's document: its source, whose key signed it
-	IssuedAt   string          `json:"issued_at"`
-	ValidUntil string          `json:"valid_until,omitempty"`
-	Expired    bool            `json:"expired,omitempty"`
+	ID        string          `json:"id"`
+	BodyHash  string          `json:"body_hash"`
+	Kind      string          `json:"kind"`
+	MediaType string          `json:"media_type"`
+	Title     string          `json:"title"`
+	Size      int64           `json:"size"`
+	Summary   json.RawMessage `json:"summary"`
+	Origin    string          `json:"origin"`
+	IssuedAt  string          `json:"issued_at"`
 	// management only: who attached it, what it supersedes, its visibility and version
 	AttachedBy string `json:"attached_by,omitempty"`
 	Supersedes string `json:"supersedes,omitempty"`
 	Head       *bool  `json:"head,omitempty"`
 	Visibility string `json:"visibility,omitempty"`
-	Feedable   *bool  `json:"feedable,omitempty"`
-	Withdrawn  bool   `json:"withdrawn,omitempty"`
-	// a feed's document: who stands behind it at its source, and the key that signed it
-	SourceOrigin string `json:"source_origin,omitempty"`
-	Key          string `json:"key,omitempty"`
-	Audience     string `json:"audience,omitempty"` // who its source lets subscribers show it to
-	ETag         string `json:"etag,omitempty"`
+	ETag       string `json:"etag,omitempty"`
 }
 
 func (h *Handler) attachmentOf(a store.Attachment, manage bool, head bool, c caller) attachmentJSON {
 	o := attachmentJSON{ID: a.ID, BodyHash: a.BodyHash, Kind: a.Kind, MediaType: a.MediaType, Title: a.Title, Size: a.Size,
-		Summary: json.RawMessage(a.Summary), Origin: a.Origin, Issuer: a.Issuer, IssuedAt: timeOf(a.IssuedAt), ValidUntil: timeOf(a.ValidUntil),
-		Expired: attachment.Expired(a, h.now())}
+		Summary: json.RawMessage(a.Summary), Origin: a.Origin, IssuedAt: timeOf(a.CreatedAt)}
 	if manage {
 		o.AttachedBy, o.Supersedes, o.Visibility, o.ETag = createdBy(a.AttachedBy, c), a.Supersedes, a.Visibility, versionTag(a.Version)
-		if a.Origin == store.AttachedByFeed { // the feed's id, not an actor
-			o.AttachedBy = a.AttachedBy
-		}
-		o.Head, o.Feedable, o.Withdrawn = &head, &a.Feedable, !a.WithdrawnAt.IsZero()
-		o.SourceOrigin, o.Key = a.SourceOrigin, a.KeyFP
-		if a.Origin == store.AttachedByFeed {
-			o.Audience = attachment.Audience(a)
-		}
+		o.Head = &head
 	}
 	return o
-}
-
-func (h *Handler) now() time.Time {
-	if h.o.Now != nil {
-		return h.o.Now()
-	}
-	return time.Now()
 }
 
 // pagedAttachments filters by body hash and kind, and pages by (body hash, kind, created, id).
@@ -328,16 +304,7 @@ func (h *Handler) addAttachment(w http.ResponseWriter, r *http.Request, c caller
 }
 
 func (h *Handler) changeAttachment(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	var vis *string
-	var feed *bool
-	switch p["change"] {
-	case store.VisibleReaders, store.VisibleAdministrators:
-		v := p["change"]
-		vis = &v
-	case "feedable", "unfeedable":
-		f := p["change"] == "feedable"
-		feed = &f
-	default:
+	if p["change"] != store.VisibleReaders && p["change"] != store.VisibleAdministrators {
 		notFound(w)
 		return
 	}
@@ -346,7 +313,7 @@ func (h *Handler) changeAttachment(w http.ResponseWriter, r *http.Request, c cal
 		return
 	}
 	a, _ := c.actor()
-	x, err := h.o.Attachments.SetFlags(r.Context(), a, p["t"], extOf(r, p), p["id"], vis, feed, expected)
+	x, err := h.o.Attachments.SetVisibility(r.Context(), a, p["t"], extOf(r, p), p["id"], p["change"], expected)
 	if err != nil {
 		h.attachmentErr(w, err)
 		return
@@ -401,9 +368,8 @@ func (h *Handler) removeBlockAttachment(w http.ResponseWriter, r *http.Request, 
 // kindSummary is, per kind, what a caller may read of a row's body: the count and the latest
 // summary.
 type kindSummary struct {
-	Count   int             `json:"count"`
-	Latest  json.RawMessage `json:"latest"`
-	Expired bool            `json:"expired,omitempty"`
+	Count  int             `json:"count"`
+	Latest json.RawMessage `json:"latest"`
 }
 
 // withAttachments fills rows' attachments: the readers-visible heads of each row's body.
@@ -434,12 +400,12 @@ func (h *Handler) withAttachments(r *http.Request, c caller, packageType, name s
 				o.Attachments[a.Kind] = k
 			}
 			k.Count++
-			if k.Latest == nil || a.IssuedAt.After(o.latestAt[a.Kind]) {
-				k.Latest, k.Expired = json.RawMessage(a.Summary), attachment.Expired(a, h.now())
+			if k.Latest == nil || a.CreatedAt.After(o.latestAt[a.Kind]) {
+				k.Latest = json.RawMessage(a.Summary)
 				if o.latestAt == nil {
 					o.latestAt = map[string]time.Time{}
 				}
-				o.latestAt[a.Kind] = a.IssuedAt
+				o.latestAt[a.Kind] = a.CreatedAt
 			}
 		}
 	}

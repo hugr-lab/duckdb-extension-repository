@@ -265,8 +265,8 @@ func TestGCPChecks(t *testing.T) {
 		"external options": func(f *fakeKMS) {
 			f.ver["externalProtectionLevelOptions"] = map[string]any{"externalKeyUri": "https://x"}
 		},
-		"destroy scheduled":          func(f *fakeKMS) { f.ver["state"] = "DESTROY_SCHEDULED" },
-		"attestation key as channel": func(f *fakeKMS) { f.labels[gcpkms.PurposeLabel] = keysource.PurposeAttestation },
+		"destroy scheduled":     func(f *fakeKMS) { f.ver["state"] = "DESTROY_SCHEDULED" },
+		"client key as channel": func(f *fakeKMS) { f.labels[gcpkms.PurposeLabel] = keysource.PurposeClientAssertion },
 	} {
 		f := newFake(t)
 		mut(f)

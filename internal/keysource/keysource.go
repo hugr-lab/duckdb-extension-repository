@@ -29,8 +29,7 @@ var (
 // requires the key to be marked with it; one without (a file, Vault Transit) relies on the
 // fingerprint registry, which never lets one key hold two roles.
 const (
-	PurposeChannel     = "channel-signing"
-	PurposeAttestation = "attestation-signing"
+	PurposeChannel = "channel-signing"
 	// PurposeClientAssertion is a tenant's client key (spec 0049): it signs the private_key_jwt
 	// assertion a tenant credential sends to its token endpoint, and nothing else.
 	PurposeClientAssertion = "client-assertion"
@@ -176,8 +175,7 @@ func (r *Registry) Open(ctx context.Context, ref string) (signer.Signer, error) 
 	return r.OpenPurpose(ctx, ref, PurposeChannel)
 }
 
-// OpenPurpose resolves a reference to a signer for a role (PurposeChannel, PurposeAttestation,
-// PurposeClientAssertion).
+// OpenPurpose resolves a reference to a signer for a role (PurposeChannel, PurposeClientAssertion).
 func (r *Registry) OpenPurpose(ctx context.Context, ref, purpose string) (signer.Signer, error) {
 	name, k, err := r.Parse(ref)
 	if err != nil {

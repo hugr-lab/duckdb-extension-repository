@@ -46,7 +46,7 @@ func collectClientKeys(rows *sql.Rows, err error) ([]ClientKey, error) {
 }
 
 // InsertClientKey inserts a tenant's client key and registers its fingerprint server-wide (a key is
-// never a channel key, an attestation key and a client key at once, nor two tenants').
+// never a channel key and a client key at once, nor two tenants').
 func (t *Tx) InsertClientKey(ctx context.Context, k *ClientKey, actor string) error {
 	k.ID, k.CreatedAt, k.CreatedBy, k.RetiredAt, k.RetiredBy, k.Version = NewID(), t.Now(), actor, time.Time{}, "", 1
 	if _, err := t.exec(ctx, "INSERT INTO key_fingerprints (fingerprint, key_id) VALUES (?, ?)", k.Fingerprint, k.ID); err != nil {

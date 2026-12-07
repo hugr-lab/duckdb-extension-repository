@@ -2,6 +2,7 @@
 
 - **Status**: implemented; phase 1a implemented (parts 1 bundle mode, 2 the format, keys and plan, 3 the import, 4 the export, 5 the air-gapped page and its CI job); 1b implemented (parts 1 bundle-mode and export feeds, 2 the plan and the format, 3 the export, 4 the import); phase 2 implemented (part 1 the server, part 2 the console)
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: a bundle's intake reserves nothing; a plan's entries carry no `allow_reserved`.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: phase 1b's feeds leave plans and bundles (a plan's and a manifest's `feeds`, the batches, bundle-mode and export feeds, `-feed` on `bundle plan`, `import` and `reset`, the feed lines of `kista bundle inspect`); a bundle carries no documents, and the statements a bundle written before carries are read through.
 - **Date**: 2026-10-14, revised 2026-10-15 (the export from a connected kista replaces the builder)
 - **Author**: vgsml, Claude
 

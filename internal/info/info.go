@@ -18,7 +18,7 @@
 //
 //   - its size, its signature (a root) or its hash (a part, an info);
 //   - bytes that are not one JSON object in UTF-8, or that break the member-name rule
-//     (statement.MemberNames: every member name at every depth is [a-z0-9_]{1,64}, none twice), in
+//     (MemberNames: every member name at every depth is [a-z0-9_]{1,64}, none twice), in
 //     every major: without it two readers could read the same bytes differently;
 //   - a frozen member that is missing or of the wrong type, or that names another file than the one
 //     its parent names.
@@ -26,7 +26,7 @@
 // Everything else degrades item by item, the same in major 1 and above it, and is counted
 // (Skipped): a non-frozen member of the wrong type (a null too) is taken as absent; a list item
 // outside its grammar, or that does not read, is left out; unknown members are ignored. So a
-// revocation or a withdrawal is never lost to an unrelated defect in the same file. A file of a
+// revocation is never lost to an unrelated defect in the same file. A file of a
 // higher major answers its frozen members with ErrNewer, and nothing else of it is read.
 //
 // # Writing
@@ -48,19 +48,15 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/hugr-lab/duckdb-extension-repository/internal/statement"
 )
 
 // The format's bounds, the same for every reader and writer (no setting changes them, so none can
-// stop a revocation or a withdrawal).
+// stop a revocation).
 const (
 	// MaxSize is the largest root, part or info, in bytes: of the file as it is served.
 	MaxSize = 4 << 20
 	// MaxHref is the longest href, in bytes.
 	MaxHref = 512
-	// MaxStatement is the largest statement an info carries (decoded).
-	MaxStatement = statement.MaxSize
 	// Major is the major of the three formats this binary writes and reads whole.
 	Major = 1
 )
@@ -119,8 +115,6 @@ type Skipped struct {
 	Members int
 	// Names: a root's names outside the grammar. A root with one does not list all of its names.
 	Names int
-	// Issuers: a root's issuer rows that do not read, are out of bound or repeat an identity.
-	Issuers int
 	// Revoked: a part's revoked rows that do not read or are outside the grammar.
 	Revoked int
 	// Icons: a part's icon that does not read or is outside the grammar.
@@ -129,14 +123,11 @@ type Skipped struct {
 	Builds int
 	// Infos: builds kept without the reference to their info, which was outside the grammar.
 	Infos int
-	// Artifacts: an info's artifacts left out (no statement that decodes), and documents kept as
-	// their statement alone because where their content is was outside the grammar.
-	Artifacts int
 }
 
 // Total is everything left out.
 func (s Skipped) Total() int {
-	return s.Members + s.Names + s.Issuers + s.Revoked + s.Icons + s.Builds + s.Infos + s.Artifacts
+	return s.Members + s.Names + s.Revoked + s.Icons + s.Builds + s.Infos
 }
 
 // The grammars of what the files name: an extension's name, version and platform as kista's
@@ -203,7 +194,7 @@ func parse(data []byte) (object, int64, error) {
 	if !utf8.Valid(data) {
 		return nil, 0, malformed("it is not UTF-8")
 	}
-	if err := statement.MemberNames(data); err != nil {
+	if err := MemberNames(data); err != nil {
 		return nil, 0, malformed("it does not parse, or %v", err)
 	}
 	o, ok := asObject(data)
@@ -295,7 +286,7 @@ func encode(v any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := statement.Canonicalize(raw)
+	b, err := Canonicalize(raw)
 	if err != nil {
 		return nil, err
 	}

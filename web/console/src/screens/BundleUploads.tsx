@@ -13,7 +13,7 @@ import {
 // administrator's scope: a file sent in chunks, the import a serving replica makes of it, and the
 // tenant's recent uploads.
 
-/** An upload's state in words, with why it failed. */
+/** An upload's state in words, with why it failed or was aborted. */
 export function uploadStatus(u: Pick<BundleUpload, 'state' | 'error' | 'attempts'>): string {
   switch (u.state) {
     case 'uploading':
@@ -22,18 +22,19 @@ export function uploadStatus(u: Pick<BundleUpload, 'state' | 'error' | 'attempts
       return u.attempts > 0 ? `queued again (attempt ${u.attempts + 1})` : 'queued for import'
     case 'failed':
       return `failed: ${u.error ?? 'unknown'}`
+    case 'aborted': // by an administrator, or by a migration that says why (spec 0053: an upload naming feeds)
+      return u.error ? `aborted: ${u.error}` : 'aborted'
     default:
       return u.state
   }
 }
 
-/** An import's outcome, a line per target: "core: imported · released 2", "feed:enterest: busy". */
+/** An import's outcome, a line per target: "core: imported · released 2", "air: busy". */
 export function importLines(i?: Pick<BundleImport, 'counts'>): string[] {
   const out = Object.entries(i?.counts?.targets ?? {}).map(([name, t]) => {
     const c = Object.entries(t?.counts ?? {}).filter(([, n]) => typeof n === 'number' && n > 0).map(([k, n]) => `${k} ${n}`)
     return `${name}: ${t?.status ?? '?'}${c.length ? ` · ${c.join(' · ')}` : ''}`
   })
-  if (i?.counts?.gaps) out.push(`gaps ${i.counts.gaps}`)
   const lic = i?.counts?.licenses
   if (lic) {
     const c = Object.entries(lic.counts ?? {}).filter(([k, n]) => k !== 'received' && n > 0).sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => `${k} ${n}`)
@@ -254,7 +255,7 @@ export function BundleUploads() {
           <Table rows={list.data!.data.uploads} rowKey={(u) => u.id} columns={[
             ['Upload', (u) => <Mono>{u.id}</Mono>],
             ['Size', (u) => sizeText(u.size)],
-            ['State', (u) => <span className="flex flex-col"><Badge>{u.state}</Badge>{['uploading', 'queued', 'failed'].includes(u.state) && <span className="text-[13px] text-ink-muted">{uploadStatus(u)}</span>}</span>],
+            ['State', (u) => <span className="flex flex-col"><Badge>{u.state}</Badge>{(['uploading', 'queued', 'failed'].includes(u.state) || (u.state === 'aborted' && u.error)) && <span className="text-[13px] text-ink-muted">{uploadStatus(u)}</span>}</span>],
             ['Created', (u) => <span className="text-[13px]">{when(u.created_at)}<div className="text-ink-muted">{u.created_by}</div></span>],
             ['Expires', (u) => <span className="text-[13px] text-ink-muted">{u.expires_at ? when(u.expires_at) : ''}</span>],
             ['', (u) => (

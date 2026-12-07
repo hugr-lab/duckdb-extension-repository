@@ -36,7 +36,7 @@ const (
 var ErrSettling = errors.New("tenants: the settle period has not ended")
 
 // errRunsHeld is a pass that waits for the tenant's runs to release their leases.
-var errRunsHeld = errors.New("tenants: the tenant's upstream or feed runs still hold their leases")
+var errRunsHeld = errors.New("tenants: the tenant's upstream runs still hold their leases")
 
 func (r *Reaper) settle() time.Duration {
 	if r.Settle == 0 {

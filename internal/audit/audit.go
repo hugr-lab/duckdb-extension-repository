@@ -146,14 +146,6 @@ var catalogue = map[Kind][]string{
 	"key.activate":     {"key", "fingerprint", "from", "forced"},
 	"key.retire":       {"key", "fingerprint", "from", "forced"},
 	"key.resign":       {"key", "fingerprint", "signatures"},
-	// attestation keys and feeds (spec 0011)
-	"attestation_key.add":      {"key", "fingerprint", "scheme", "state"},
-	"attestation_key.activate": {"key", "fingerprint", "from", "forced"},
-	"attestation_key.retire":   {"key", "fingerprint", "from", "forced"},
-	"feed.add":                 {"name", "url", "credential", "kinds", "readers", "offer", "channels", "keys", "mode", "export", "via"},
-	"feed.remove":              {"name", "documents", "export"},
-	"feed.change":              {"name", "change"},
-	"feed.run":                 {"feed", "counts", "refused", "error", "bundle", "dry_run"},
 	// client keys (spec 0049): never the signer reference
 	"client_key.add":    {"key", "fingerprint", "scheme", "protection"},
 	"client_key.retire": {"key", "fingerprint"},
@@ -171,8 +163,8 @@ var catalogue = map[Kind][]string{
 	"grant.add":               {"principal", "verbs", "channel", "extension", "extension_group", "package_type"},
 	"grant.remove":            {"principal", "verbs", "channel", "extension", "extension_group", "package_type"},
 	"attachment.add":          {"body_hash", "kind", "origin", "size"},
-	"attachment.remove":       {"body_hash", "kind", "origin", "size", "statement"},
-	"attachment.change":       {"body_hash", "kind", "origin", "change", "statement"},
+	"attachment.remove":       {"body_hash", "kind", "origin", "size"},
+	"attachment.change":       {"body_hash", "kind", "origin", "change"},
 	"extension_group.add":     {"name", "description"},
 	"extension_group.remove":  {"name", "description", "members"},
 	"extension_group.change":  {"description"},
@@ -245,8 +237,8 @@ var catalogue = map[Kind][]string{
 	// bundles (spec 0014): targets last, since a truncated event keeps its first fields; a bundle's
 	// licences (spec 0021) before them
 	"bundle.import":          {"import", "manifest", "created_at", "exporter", "bundle_key", "input_sha256", "dry_run", "state", "licenses", "targets"},
-	"bundle.reset":           {"upstream", "feed", "manifest", "created_at"},
-	"bundle.upload":          {"upload", "size", "sha256", "chunk_size", "dry_run", "upstreams", "feeds", "any_tenant"},
+	"bundle.reset":           {"upstream", "manifest", "created_at"},
+	"bundle.upload":          {"upload", "size", "sha256", "chunk_size", "dry_run", "upstreams", "any_tenant"},
 	"bundle.upload_complete": {"upload", "retry"},
 	"bundle.upload_abort":    {"upload"},
 	"bundle.upload_fail":     {"upload", "import", "error"},
@@ -331,9 +323,7 @@ func SubjectForm(k Kind) string {
 	case "bundle.import", "bundle.export", "bundle.upload", "bundle.upload_complete", "bundle.upload_abort", "bundle.upload_fail",
 		"bundle.upload_expire", "bootstrap.apply", "bootstrap.accept", "bootstrap.rearm":
 		return "tenant:<name>"
-	case "bundle.reset":
-		return "upstream:<name> or feed:<name>"
-	case "license.sync":
+	case "bundle.reset", "license.sync":
 		return "upstream:<name>"
 	case "catalogue.hold":
 		return "upstream:<name>, publisher:<name> or channel:<channel>"
@@ -346,7 +336,7 @@ func SubjectForm(k Kind) string {
 		"channel": "channel:<channel>", "key": "channel:<channel>/key:<id>", "issuer": "issuer:<name>", "grant": "grant:<id>",
 		"publisher": "publisher:<name>", "release": release, "block": "block:<body hash>", "upstream": "upstream:<name>",
 		"extension_group": "extension-group:<name>", "attachment": "ext:<name>/attachment:<id>",
-		"attestation_key": "attestation-key:<id>", "client_key": "client-key:<id>", "credential": "credential:<name>", "feed": "feed:<name>", "license": "license:<name>", "catalogue": "ext:<name>",
+		"client_key": "client-key:<id>", "credential": "credential:<name>", "license": "license:<name>", "catalogue": "ext:<name>",
 		"follow": "channel:<channel>"}[prefix]
 }
 

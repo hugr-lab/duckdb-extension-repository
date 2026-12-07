@@ -161,7 +161,6 @@ per claim. An Entra groups overage is not resolved.
 | `publish` | upload a build into a channel ([Publishing](publishing.md)) | **no** |
 | `promote` | release in a channel a build from another channel of the tenant | **no** |
 | `audit` | read the tenant's events and statistics, and its structure read-only ([below](#who-sees-what)); tenant-wide grants of every package type only; `whoami` answers it as `holds_audit` | yes, on a tenant-wide grant of every type |
-| `feed` | take the tenant's feed of signed statements ([Attachments](attachments.md)); on the tenant or a channel | yes, on a tenant-wide grant of every type only; on a channel, or on a grant of one type, it is granted explicitly |
 
 `publish` and `promote` are never implied by `admin`, so an administrator's install token cannot
 publish native code.
@@ -207,8 +206,7 @@ Rules:
 
 - An `issuer:` grant carries `install` only, and needs the record to have required claims.
 - A publisher grant carries `publish` and `promote` only.
-- `audit` is granted on the tenant only, of every package type; `feed` on the tenant or a channel,
-  never on an extension or issuer-wide.
+- `audit` is granted on the tenant only, of every package type.
 - No name narrows a grant: `publish` and `promote` on a tenant, a channel or a group reach every
   name in their scope, DuckDB's core and community names among them. What holds a name in a channel
   is the channel's [rule](catalogue.md#switch-a-names-source): a release from another source is refused, whatever
@@ -230,8 +228,7 @@ A grant has a **package type** (`package_type` in the API, `-type` in the CLI; s
   types existed), or of one type: then it covers that type's channels and packages only, and
   nothing tenant-level, so creating channels, groups and grants, managing issuers and upstreams,
   reading the log and listing or importing licences take a `*` grant. `audit` is never granted on a
-  grant of one type (`400`): the log has no type. A tenant-wide `admin` of one type implies no
-  `feed`.
+  grant of one type (`400`): the log has no type.
 - A grant on a channel covers the channel's type only. Without a name, `package_type` set to the
   channel's type is the same grant as `*` there: it is stored, and answered, as `*`, so adding the
   other is a duplicate (`409`).
@@ -258,7 +255,7 @@ kista admin -config /etc/kista/kista.yaml grant add acme \
 - Limits, by default (`limits.ceilings.package_groups`, `group_members`, `tenant_group_members`): 100 groups a tenant, 1,000 members a group, 10,000 members a tenant.
 - Only a tenant administrator changes members; every change is an event. `admin` on a group lets its
   holders read the group and administer its members' releases, never change its members.
-- A group's grants cannot carry `audit` or `feed`.
+- A group's grants cannot carry `audit`.
 - Removing a group a grant names is `409`: revoke its grants first.
 
 API: `GET, POST /api/v1/tenants/{t}/extension-groups`, `GET, DELETE …/{g}`,
@@ -275,7 +272,7 @@ when it is not the default, and `GET /extension-groups?extension=` takes `?type=
 | Who | a principal of a server issuer listed in `auth.server_admins`, or the OS user running `kista admin` | a principal holding `admin` on the tenant |
 | Token audience | `auth.server_audiences` (default `serve.public_url`) | the tenant's audiences |
 | Scope | every tenant and the server | its tenant |
-| Server-only | creating, suspending and resuming tenants; DuckDB versions and their C APIs; assigned audiences; registering signing, attestation and client keys by signer reference; `-force` on key operations; the configured credentials list; [withdrawing](upstreams.md#withdrawals) a publisher's version | - |
+| Server-only | creating, suspending and resuming tenants; DuckDB versions and their C APIs; assigned audiences; registering signing and client keys by signer reference; `-force` on key operations; the configured credentials list; [withdrawing](upstreams.md#withdrawals) a publisher's version | - |
 
 Administrators of a channel, an extension or an extension group administer that resource only.
 
@@ -334,7 +331,7 @@ gets `404`. See [HTTP API](api.md).
   event of an unauthenticated request), and, masked, `server` (any other actor: a server
   administrator's, the CLI's). Only a server administrator sees who those were: to a tenant's reader
   the events' `actor=server` filter matches every masked actor, and a masked actor's own form is
-  `400`. A feed's document's `attached_by` is its feed's id.
+  `400`.
 - The index lists, to a caller with `install`, the private extensions it may install; to anyone else,
   public ones only.
 

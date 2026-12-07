@@ -27,8 +27,6 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 	})
 	fp := func(c string) string { return "sha256:" + strings.Repeat(n, 63) + c }
 	key := addKey(t, s, ch, fp("a"), store.KeyActive)
-	att := store.Key{TenantID: tn.ID, Fingerprint: fp("b"), SignerRef: "file:att", PublicKey: []byte{1}, State: store.KeyActive}
-	inTx(t, s, func(tx *store.Tx) error { return tx.InsertAttestationKey(ctx, &att, "os:1:t") })
 	client := store.ClientKey{TenantID: tn.ID, Fingerprint: fp("k"), SignerRef: "file:client", PublicKey: []byte{1}} // spec 0049
 	inTx(t, s, func(tx *store.Tx) error { return tx.InsertClientKey(ctx, &client, "os:1:t") })
 	cred := store.TenantCredential{TenantID: tn.ID, Name: "c" + n, TokenURL: "https://idp.example/token", ClientID: "client",
@@ -120,23 +118,10 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 		{"INSERT INTO attachments (id, tenant_id, body_hash, kind, media_type, title, size, content_hash, summary, origin, attached_by, visibility, " +
 			"feedable, version, created_at, issuer, issuer_id, issued_at) VALUES (?, ?, ?, 'notes', 'text/markdown', 'n', 1, ?, '{}', 'tenant', " +
 			"'os:1:t', 'administrators', ?, 1, ?, '', ?, ?)", []any{id("d"), tid, hash, hash, false, now, id("d"), now}},
-		{"INSERT INTO statement_counters (tenant_id, seq) VALUES (?, 1)", []any{tid}},
-		{"INSERT INTO statements (tenant_id, seq, issuer_id, body_hash, withdrawn, statement, signature, issued_at) VALUES (?, 1, ?, ?, ?, '{}', 'x', ?)",
-			[]any{tid, id("d"), hash, false, now}},
-		{"INSERT INTO feeds (id, tenant_id, name, url, kinds, readers, offer, state, version, status, created_at, created_by) " +
-			"VALUES (?, ?, 'reviews', 'https://src.example/api/v1/tenants/x', '[]', ?, 'channels', 'active', 1, 'new', ?, 'os:1:t')",
-			[]any{id("f"), tid, false, now}},
-		{"INSERT INTO feed_keys (feed_id, fingerprint) VALUES (?, ?)", []any{id("f"), fp("d")}},
-		{"INSERT INTO feed_channels (feed_id, channel_id) VALUES (?, ?)", []any{id("f"), cid}},
-		{"INSERT INTO feed_cursors (feed_id, body_hash, seq) VALUES (?, ?, 1)", []any{id("f"), hash}},
-		{"INSERT INTO feed_refusals (feed_id, body_hash, seq, reason, statement, signature, refused_at) VALUES (?, ?, 2, 'kind', '{}', 'x', ?)",
-			[]any{id("f"), hash, now}},
 		{"INSERT INTO bundle_uploads (id, tenant_id, size, chunk_size, options, state, attempts, created_by, created_at, updated_at) " +
 			"VALUES (?, ?, 10, 10, '{}', 'uploading', 0, 'os:1:t', ?, ?)", []any{id("u"), tid, now, now}},
 		{"INSERT INTO bundle_upload_chunks (upload_id, n, object_key, size, sha256, received_at) VALUES (?, 0, 'uploads/x', 10, ?, ?)",
 			[]any{id("u"), hash, now}},
-		{"INSERT INTO feed_kept (tenant_id, issuer, issuer_id, body_hash, seq, statement, signature, kept_at) VALUES (?, 'https://src.example/api/v1/tenants/x', ?, ?, 3, '{}', 'x', ?)",
-			[]any{tid, id("k"), hash, now}},
 		{"INSERT INTO download_counts (tenant_id, channel_id, name, package_version, platform, duckdb_version, day, authenticated, count) " +
 			"VALUES (?, ?, 'acl', '1.0', 'linux_amd64', 'v2.0.0', '2026-10-11', ?, 3)", []any{tid, cid, false}},
 		{"INSERT INTO download_installers (tenant_id, channel_id, name, package_version, platform, day, installers) " +
@@ -159,8 +144,6 @@ func rowsOf(t *testing.T, s *store.Store, tenantID, channelID string) map[string
 	for _, table := range store.ReapTables() {
 		where, arg := "tenant_id = ?", tenantID
 		switch table {
-		case "feed_cursors", "feed_channels", "feed_keys", "feed_refusals":
-			where = "feed_id IN (SELECT id FROM feeds WHERE tenant_id = ?)"
 		case "bundle_upload_chunks":
 			where = "upload_id IN (SELECT id FROM bundle_uploads WHERE tenant_id = ?)"
 		case "upstream_names", "upstream_asks", "upstream_cells", "upstream_versions", "upstream_entries", "upstream_platforms", "upstream_keys":
@@ -226,10 +209,8 @@ func TestReapTenant(t *testing.T) {
 			}
 			return nil
 		})
-		ups, _ := s.DueUpstreams(ctx, s.Now(), true)
-		feeds, _ := s.DueFeeds(ctx, s.Now(), true)
-		if len(ups) != 2 || len(feeds) != 2 {
-			t.Fatalf("due before: %v %v", ups, feeds)
+		if ups, _ := s.DueUpstreams(ctx, s.Now(), true); len(ups) != 2 {
+			t.Fatalf("due before: %v", ups)
 		}
 		d, err := start(&gone)
 		if err != nil {
@@ -238,9 +219,6 @@ func TestReapTenant(t *testing.T) {
 		// the runners skip it; no statistics and no Build are written for it
 		if ups, err := s.DueUpstreams(ctx, s.Now(), true); err != nil || len(ups) != 1 || strings.HasPrefix(ups[0], "1") {
 			t.Fatalf("due upstreams: %v %v", ups, err)
-		}
-		if feeds, err := s.DueFeeds(ctx, s.Now(), true); err != nil || len(feeds) != 1 || strings.HasPrefix(feeds[0], "1") {
-			t.Fatalf("due feeds: %v %v", feeds, err)
 		}
 		dk := store.DownloadKey{TenantID: gone.ID, ChannelID: goneCh.ID, Name: "acl", PackageVersion: "9.9", Platform: "linux_amd64",
 			DuckDBVersion: "v2.0.0", Day: "2026-10-12"}
@@ -276,11 +254,11 @@ func TestReapTenant(t *testing.T) {
 		if !errors.Is(err, store.ErrDeleting) {
 			t.Fatalf("a Build for a deleting tenant: %v", err)
 		}
-		if len(d.Keys) != 3 || d.Keys[0].Kind != "channel" || d.Keys[1].Kind != "attestation" || d.Keys[2].Kind != "client" || d.Keys[0].SignerRef == "" ||
+		if len(d.Keys) != 2 || d.Keys[0].Kind != "channel" || d.Keys[1].Kind != "client" || d.Keys[0].SignerRef == "" ||
 			!slices.Equal(d.ChannelIDs, []string{goneCh.ID}) {
 			t.Fatalf("deletion record: %+v", d)
 		}
-		if got, err := s.GetDeletion(ctx, gone.ID); err != nil || len(got.Keys) != 3 || got.StartedBy != "os:1:t" {
+		if got, err := s.GetDeletion(ctx, gone.ID); err != nil || len(got.Keys) != 2 || got.StartedBy != "os:1:t" {
 			t.Fatalf("stored record: %+v %v", got, err)
 		}
 
@@ -344,12 +322,12 @@ func TestReapTenant(t *testing.T) {
 		if _, err := s.GetTenant(ctx, "gone"); !errors.Is(err, store.ErrDeleted) {
 			t.Fatalf("a tombstone by name: %v", err)
 		}
-		for table, where := range map[string]string{"tenant_audiences": "tenant_id = ?", "key_fingerprints": "key_id IN (?, ?, ?)"} {
+		for table, where := range map[string]string{"tenant_audiences": "tenant_id = ?", "key_fingerprints": "key_id IN (?, ?)"} {
 			args := []any{gone.ID}
 			if table == "key_fingerprints" {
-				args = []any{d.Keys[0].ID, d.Keys[1].ID, d.Keys[2].ID}
+				args = []any{d.Keys[0].ID, d.Keys[1].ID}
 			}
-			if n, err := store.CountRaw(ctx, s, table, where, args...); err != nil || n == 0 || (table == "key_fingerprints" && n != 3) {
+			if n, err := store.CountRaw(ctx, s, table, where, args...); err != nil || n == 0 || (table == "key_fingerprints" && n != 2) {
 				t.Errorf("%s kept: %d %v", table, n, err)
 			}
 		}

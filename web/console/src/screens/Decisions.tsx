@@ -8,7 +8,6 @@ import { ApiError, seg } from '../lib/http'
 import { previousOf } from '../lib/order'
 import { type Decision, type HomeReads, type Item, decisionBody, groups, itemKey, promoteFrom } from '../lib/queue'
 import { type CatalogueBuild, PlaceDialog, RuleDialog, SourceLicence, compareVersions, entryPath, modeWords, placeBody, purgeable } from './Catalogue'
-import { type Feed } from './Feeds'
 import { promoteBody } from './Promote'
 import { ReportLines } from './ReportPage'
 import { Reports } from './Reports'
@@ -56,14 +55,14 @@ export const buildsOf = (v: EntryVersions, version: string) =>
 
 /** The row's report lines, with the number of the version's builds from the entry's read the row's
  * actions make too (one read of it per row, shared). */
-export function RowReports({ item: i, version, feeds, versionsOf }: { item: Item; version: string; feeds?: Feed[]; versionsOf: VersionsOf }) {
+export function RowReports({ item: i, version, versionsOf }: { item: Item; version: string; versionsOf: VersionsOf }) {
   const { api, perms } = useTenant()
   const path = entryPath(api, i.source, i.name)
   // as ReportLines: nothing is read for a caller who may not read the name's documents
   const may = perms.extensionAdmin(i.name) || perms.canAudit
   const versions = useLoad(() => (may ? versionsOf(path) : Promise.resolve(undefined)), [path, versionsOf, may])
   if (!may) return null
-  return <ReportLines name={i.name} source={i.source} version={version} feeds={feeds} builds={versions.data ? buildsOf(versions.data, version) : undefined} />
+  return <ReportLines name={i.name} source={i.source} version={version} builds={versions.data ? buildsOf(versions.data, version) : undefined} />
 }
 
 /** An entry's versions with their builds, read once per page load and entry. */
@@ -87,13 +86,10 @@ export function versionsCache(get: (path: string) => Promise<EntryVersions>): Ve
 }
 
 export function Decisions() {
-  const { client, api, perms } = useTenant()
+  const { client, api } = useTenant()
   const home = useHome()
   // an entry's builds are read once for its row's lines and its actions, and again after a reload
   const versionsOf = useMemo<VersionsOf>(() => versionsCache((path) => client.get<EntryVersions>(path).then((r) => r.data)), [client, home?.reads])
-  // when the feeds last succeeded, for "No report held" (the tenant administrators' read)
-  const feeds = useLoad(() => (home && perms.tenantAdmin ? client.get<{ feeds: Feed[] }>(`${api}/feeds`).then((r) => r.data.feeds) : Promise.resolve(undefined)),
-    [api, perms.tenantAdmin, home != null])
   const [channel, setChannel] = useState('')
   const [written, setWritten] = useState<Written[]>([])
   const [telling, setTelling] = useState(false)
@@ -159,7 +155,7 @@ export function Decisions() {
                 ['What', (i) => (
                   <span className="text-[13px]">
                     {itemWords(i)}
-                    {itemVersion(i) && <RowReports item={i} version={itemVersion(i)} feeds={feeds.data} versionsOf={versionsOf} />}
+                    {itemVersion(i) && <RowReports item={i} version={itemVersion(i)} versionsOf={versionsOf} />}
                   </span>
                 )],
                 ['', (i) => (

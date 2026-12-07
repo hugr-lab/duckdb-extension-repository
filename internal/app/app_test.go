@@ -60,8 +60,7 @@ func TestServicesWithAuthzKeepCredentials(t *testing.T) {
 		t.Error("bundle_sources")
 	}
 	// spec 0049: a tenant's credential by the one setting, off by default; the one resolver and its
-	// token sources are shared by the services and survive WithAuthz; the feed client keeps the
-	// configured registry
+	// token sources are shared by the services and survive WithAuthz
 	if m.Releases.MayPublish("acme", "tenant:c") || svc.Upstreams.Credentials.TenantPublic {
 		t.Error("a tenant's credential may publish by default")
 	}
@@ -72,9 +71,6 @@ func TestServicesWithAuthzKeepCredentials(t *testing.T) {
 	}
 	if tc := svc.Upstreams.Credentials.Tenants; tc.MaxSize != 16<<10 || tc.MaxLife != time.Hour || tc.Post == nil || tc.Keys == nil {
 		t.Errorf("the tenants' token bounds: %d %s", tc.MaxSize, tc.MaxLife)
-	}
-	if m.Feeds.Credentials["c"] == nil {
-		t.Error("the feed client lost the configured credentials")
 	}
 	cfg.Upstreams.TenantCredentialsPublic, cfg.Upstreams.TenantTokenMaxSize, cfg.Upstreams.TenantTokenMaxLife = true, 1<<10, time.Minute
 	on, err := NewServices(cfg, nil, authz.ServerAdmin{})

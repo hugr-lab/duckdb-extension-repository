@@ -72,7 +72,7 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   issuer remove <tenant> <name>                   removes its grants too
   issuer console <tenant> <name> (-client-id <id> [-scopes a,b] [-audience a] [-audience-parameter p] | -remove)
                   the administration console's public client at the issuer (spec 0015)
-  grant add <tenant> -principal kind:issuer|value -verb install|admin|publish|promote|audit|feed... [-channel c]
+  grant add <tenant> -principal kind:issuer|value -verb install|admin|publish|promote|audit... [-channel c]
             [-extension x | -extension-group g] [-type t]   a package type (spec 0034): a name's defaults to
                                                   duckdb_extension, a grant without one to * (every type)
   grant list <tenant> [-extension-group g] [-extension x [-type t]]
@@ -82,27 +82,10 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   attachment list <tenant> <extension> [-body-hash <h>]
   attachment show <tenant> <extension> <id> [-content]
   attachment readers|administrators|remove <tenant> <extension> <id>
-  attachment feedable|unfeedable <tenant> <extension> <id>   offered by the tenant's feed, or withdrawn
                                                   every attachment command takes [-type t]: the name's package type
-  attestation-key add <tenant> <signer-ref> [-active]   a key that signs the feed's statements (spec 0011)
-  attestation-key list <tenant>
-  attestation-key activate|retire <tenant> <id|fingerprint> [-force]
   client-key add <tenant> <signer-ref>          a key that signs the tenant's credentials' assertions (spec 0049)
   client-key list <tenant>
   client-key retire <tenant> <id|fingerprint>
-  feed add <tenant> <name> -url https://<host>/api/v1/tenants/<t> -credential <c> -key <fingerprint,...>
-           [-kinds <k,...>] [-readers] [-channels <c,...>] [-export] [-via https://<relay>/api/v1/tenants/<t>]
-                                                 a subscription to another repository's feed; -via: taken through a
-                                                 relaying tenant (spec 0045): -url is then the issuer's identity, never
-                                                 contacted, and the credential is the relay's; set at creation only
-  feed add <tenant> <name> -mode bundle -url … -key <fingerprint,...> [-kinds …] [-readers] [-channels …]
-           for statements in bundles (spec 0014; not carried yet): no credential, never run
-  feed list <tenant>
-  feed show|sync|pause|resume <tenant> <name>    a running kista serve takes a requested run
-  feed set <tenant> <name> [-credential <c>] [-key <fp,...>] [-kinds <k,...|->] [-readers=true|false]
-           [-export=true|false]                  hand its documents on, to bundles and to kistas that take this tenant's
-                                                 feed: =true reads the history again, =false drops what it kept
-  feed remove <tenant> <name> [-documents]       its documents stay unless -documents
   extension-group add <tenant> <group> [-description …]   a named set of extension names (spec 0017)
   extension-group list <tenant>
   extension-group show <tenant> <group>          the group, its members, its grants
@@ -240,18 +223,17 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   license verify <file|-> -key <pem>              check a licence offline against a public key
   events list [-server] [-kind <k>] [-subject <prefix>] [-actor <a>] [-since <RFC 3339>] [-limit <n>]
               [-follow] [-format table|jsonl] [<tenant>]          the event buffer (spec 0010), newest first
-  bundle plan <tenant> [-upstream <name,...>] [-feed <name,...>] [-licenses [-license-holder <sub>]] [-o <plan.json>]
-           what the tenant's bundle-mode upstreams and feeds ask for (spec 0014); with only one of -upstream and
-           -feed, the other kind is left out; -licenses asks for the licences of the names whose files come
-  bundle import <tenant> <file|-|blob:<domain>/imports/<name>> [-upstream <name,...>] [-feed <name,...>] [-dry-run] [-any-tenant]
-                                                              take a signed bundle into the bundle-mode upstreams and feeds
+  bundle plan <tenant> [-upstream <name,...>] [-licenses [-license-holder <sub>]] [-o <plan.json>]
+           what the tenant's bundle-mode upstreams ask for (spec 0014); -licenses asks for the licences of the
+           names whose files come
+  bundle import <tenant> <file|-|blob:<domain>/imports/<name>> [-upstream <name,...>] [-dry-run] [-any-tenant]
+                                                              take a signed bundle into the bundle-mode upstreams
   bundle export <tenant> -plan <plan.json> (-key <key.pem> | -unsigned) -o <out> [-sync] [-private <prefix>]... [-licenses]
                                                               a bundle answering a site's plan, from this tenant's mirrors;
                                                               -licenses carries the licences the plan asks for
   bundle list <tenant> [-limit <n>]                           the tenant's bundle imports, the newest first
   bundle show <tenant> <import id>                            one import: its manifest, bundle key and counts
   bundle reset <tenant> <upstream>                            clear an upstream's bundle mark (it takes older bundles)
-  bundle reset <tenant> -feed <name>                          clear a feed's bundle mark and reset its cursors
   block add <tenant> <body-hash> -reason <text>   ban a body tenant-wide: its releases are yanked
   block list <tenant>
   block remove <tenant> <body-hash>
@@ -444,12 +426,8 @@ func (a *adminCmd) dispatch(ctx context.Context, args []string) error {
 		return a.extensionGroup(ctx, sub, args[min(2, len(args)):])
 	case "attachment":
 		return a.attachment(ctx, sub, args[min(2, len(args)):])
-	case "attestation-key":
-		return a.attestationKey(ctx, sub, args[min(2, len(args)):])
 	case "client-key":
 		return a.clientKey(ctx, sub, args[min(2, len(args)):])
-	case "feed":
-		return a.feed(ctx, sub, args[min(2, len(args)):])
 	case "block":
 		return a.block(ctx, sub, args[min(2, len(args)):])
 	case "publisher":
@@ -1365,14 +1343,7 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 		fmt.Fprintf(a.out, "%s %s %q\nbody %s\nmedia type %s, %d bytes, sha256 %s\norigin %s (%s), %s\nsummary %s\n",
 			x.ID, x.Kind, x.Title, x.BodyHash, x.MediaType, x.Size, x.ContentHash, x.Origin, x.AttachedBy, x.Visibility, x.Summary)
 	case (sub == "readers" || sub == "administrators") && len(pos) == 3:
-		v := sub
-		if _, err := a.svc.Attachments.SetFlags(ctx, a.actor, t, pkg, pos[2], &v, nil, 0); err != nil {
-			return err
-		}
-		a.logf("attachment %s %s %s %s", sub, t, ext, pos[2])
-	case (sub == "feedable" || sub == "unfeedable") && len(pos) == 3:
-		f := sub == "feedable"
-		if _, err := a.svc.Attachments.SetFlags(ctx, a.actor, t, pkg, pos[2], nil, &f, 0); err != nil {
+		if _, err := a.svc.Attachments.SetVisibility(ctx, a.actor, t, pkg, pos[2], sub, 0); err != nil {
 			return err
 		}
 		a.logf("attachment %s %s %s %s", sub, t, ext, pos[2])
@@ -2261,49 +2232,6 @@ func (a *adminCmd) blobGC(ctx context.Context, args []string) error {
 	return nil
 }
 
-// attestationKey manages a tenant's attestation keys (spec 0011 phase 1b).
-func (a *adminCmd) attestationKey(ctx context.Context, sub string, args []string) error {
-	fs := flag.NewFlagSet("attestation-key", flag.ContinueOnError)
-	active := fs.Bool("active", false, "")
-	force := fs.Bool("force", false, "")
-	pos, err := flags(fs, args)
-	if err != nil || len(pos) < 1 {
-		return errUsage
-	}
-	switch {
-	case sub == "add" && len(pos) == 2:
-		k, err := a.svc.Keys.AddAttestation(ctx, a.actor, pos[0], pos[1], *active)
-		if err != nil {
-			return err
-		}
-		a.logf("attestation-key add %s %s (%s, %s)", pos[0], k.ID, k.Fingerprint, k.State)
-		fmt.Fprintln(a.out, k.ID)
-	case sub == "list" && len(pos) == 1:
-		ks, err := a.svc.Keys.ListAttestation(ctx, a.actor, pos[0])
-		if err != nil {
-			return err
-		}
-		a.table("ID\tFINGERPRINT\tSTATE\tTRUSTED SINCE\tSIGNER", func(w io.Writer) {
-			for _, k := range ks {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", k.ID, k.Fingerprint, k.State, ts(k.TrustedSince), k.SignerRef)
-			}
-		})
-	case (sub == "activate" || sub == "retire") && len(pos) == 2:
-		do := a.svc.Keys.RetireAttestation
-		if sub == "activate" {
-			do = a.svc.Keys.ActivateAttestation
-		}
-		k, err := do(ctx, a.actor, pos[0], pos[1], 0, *force)
-		if err != nil {
-			return err
-		}
-		a.logf("attestation-key %s %s %s (%s)", sub, pos[0], k.ID, k.Fingerprint)
-	default:
-		return errUsage
-	}
-	return nil
-}
-
 // clientKey manages a tenant's client keys (spec 0049): the keys that sign its credentials'
 // assertions.
 func (a *adminCmd) clientKey(ctx context.Context, sub string, args []string) error {
@@ -2349,152 +2277,6 @@ func (a *adminCmd) clientKey(ctx context.Context, sub string, args []string) err
 	return nil
 }
 
-// optBool is a boolean flag that records whether it was given (-readers, -readers=false).
-type optBool struct{ set, v bool }
-
-func (b *optBool) String() string   { return strconv.FormatBool(b.v) }
-func (b *optBool) IsBoolFlag() bool { return true }
-func (b *optBool) Set(s string) error {
-	v, err := strconv.ParseBool(s)
-	b.set, b.v = true, v
-	return err
-}
-
-func csv(s string) []string {
-	var out []string
-	for _, x := range strings.Split(s, ",") {
-		if x = strings.TrimSpace(x); x != "" {
-			out = append(out, x)
-		}
-	}
-	return out
-}
-
-// feed manages a tenant's feeds (spec 0011 phase 1b).
-func (a *adminCmd) feed(ctx context.Context, sub string, args []string) error {
-	fs := flag.NewFlagSet("feed", flag.ContinueOnError)
-	feedURL := fs.String("url", "", "")
-	cred := fs.String("credential", "", "")
-	keys := fs.String("key", "", "")
-	kinds := fs.String("kinds", "", "")
-	var readers, export optBool
-	fs.Var(&readers, "readers", "")
-	fs.Var(&export, "export", "")
-	channels := fs.String("channels", "", "")
-	documents := fs.Bool("documents", false, "")
-	mode := fs.String("mode", "", "")
-	via := fs.String("via", "", "")
-	pos, err := flags(fs, args)
-	if err != nil || len(pos) < 1 || *via != "" && sub != "add" {
-		return errUsage
-	}
-	f := a.svc.Feeds
-	switch {
-	case sub == "add" && len(pos) == 2 && *feedURL != "":
-		sp := attachment.FeedSpec{Name: pos[1], URL: *feedURL, Credential: *cred, Keys: csv(*keys), Kinds: csv(*kinds),
-			Readers: readers.v, Channels: csv(*channels), Mode: *mode, Export: export.v, Via: *via}
-		if len(sp.Channels) > 0 {
-			sp.Offer = store.OfferChannels
-		}
-		fd, err := f.Add(ctx, a.actor, pos[0], sp)
-		if err != nil {
-			return err
-		}
-		if fd.Via != "" {
-			a.logf("feed add %s %s (%s via %s, %s)", pos[0], fd.Name, fd.URL, fd.Via, fd.Mode)
-		} else {
-			a.logf("feed add %s %s (%s, %s)", pos[0], fd.Name, fd.URL, fd.Mode)
-		}
-	case sub == "list" && len(pos) == 1:
-		fds, err := f.List(ctx, a.actor, pos[0])
-		if err != nil {
-			return err
-		}
-		a.table("NAME\tURL\tMODE\tSTATE\tSTATUS\tLAST SUCCESS\tKINDS\tREADERS\tEXPORT", func(w io.Writer) {
-			for _, fd := range fds {
-				last := "-"
-				if !fd.LastSuccessAt.IsZero() {
-					last = ts(fd.LastSuccessAt)
-				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v\t%v\n", fd.Name, fd.URL, fd.Mode, fd.State, fd.Status, last,
-					strings.Join(fd.Kinds, ","), fd.Readers, fd.Export)
-			}
-		})
-	case sub == "show" && len(pos) == 2:
-		fd, err := f.Get(ctx, a.actor, pos[0], pos[1])
-		if err != nil {
-			return err
-		}
-		last := "never"
-		if !fd.LastSuccessAt.IsZero() {
-			last = ts(fd.LastSuccessAt)
-		}
-		fmt.Fprintf(a.out, "%s %s\nmode %s, export %v\nstate %s, status %s %s\nlast success %s\ncredential %s\nkeys %s\nkinds %s, readers %v, offer %s\nlast run %s\n",
-			fd.Name, fd.URL, fd.Mode, fd.Export, fd.State, fd.Status, fd.LastError, last, fd.Credential, strings.Join(fd.Keys, ","),
-			strings.Join(fd.Kinds, ","), fd.Readers, fd.Offer, fd.LastRun)
-		if fd.Via != "" { // spec 0045: the relaying tenant its runs contact; the URL above is the issuer's identity
-			fmt.Fprintf(a.out, "via %s (the issuer's URL is never contacted)\n", fd.Via)
-		}
-		for _, line := range []string{attachment.OlderThanSource(fd.Waiting), attachment.ExporterOlderThanSource(fd.WaitingSource), // spec 0046
-			attachment.RelayStopped(fd)} { // spec 0045
-			if line != "" {
-				fmt.Fprintln(a.out, line)
-			}
-		}
-		if !fd.KeysFileAt.IsZero() {
-			fmt.Fprintf(a.out, "keys file kept %s\n", ts(fd.KeysFileAt))
-		}
-		if fd.BundleID != "" {
-			fmt.Fprintf(a.out, "last bundle %s, created %s\n", fd.BundleID, ts(fd.BundleCreatedAt))
-		}
-	case sub == "sync" && len(pos) == 2:
-		if _, err := f.Sync(ctx, a.actor, pos[0], pos[1]); err != nil {
-			return err
-		}
-		a.logf("feed sync %s %s: a running kista serve takes it", pos[0], pos[1])
-	case (sub == "pause" || sub == "resume") && len(pos) == 2:
-		st := map[string]string{"pause": store.FeedPaused, "resume": store.FeedActive}[sub]
-		if _, err := f.Change(ctx, a.actor, pos[0], pos[1], attachment.FeedChange{State: &st}, 0); err != nil {
-			return err
-		}
-		a.logf("feed %s %s %s", sub, pos[0], pos[1])
-	case sub == "set" && len(pos) == 2:
-		var ch attachment.FeedChange
-		if *cred != "" {
-			ch.Credential = cred
-		}
-		if *keys != "" {
-			k := csv(*keys)
-			ch.Keys = &k
-		}
-		if *kinds != "" {
-			k := csv(*kinds)
-			if *kinds == "-" {
-				k = []string{}
-			}
-			ch.Kinds = &k
-		}
-		if readers.set {
-			ch.Readers = &readers.v
-		}
-		if export.set {
-			ch.Export = &export.v
-		}
-		if _, err := f.Change(ctx, a.actor, pos[0], pos[1], ch, 0); err != nil {
-			return err
-		}
-		a.logf("feed set %s %s", pos[0], pos[1])
-	case sub == "remove" && len(pos) == 2:
-		if err := f.Remove(ctx, a.actor, pos[0], pos[1], *documents, 0); err != nil {
-			return err
-		}
-		a.logf("feed remove %s %s (documents removed: %v)", pos[0], pos[1], *documents)
-	default:
-		return errUsage
-	}
-	return nil
-}
-
 // deletionKeys prints the keys a deleted tenant leaves in its key sources, for the operator to
 // retire there (spec 0019).
 func (a *adminCmd) deletionKeys(d store.Deletion) {
@@ -2521,7 +2303,6 @@ func (a *adminCmd) bundle(ctx context.Context, sub string, args []string) error 
 	fs := flag.NewFlagSet("bundle "+sub, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	names := fs.String("upstream", "", "")
-	feedNames := fs.String("feed", "", "")
 	out := fs.String("o", "", "")
 	dryRun := fs.Bool("dry-run", false, "")
 	anyTenant := fs.Bool("any-tenant", false, "")
@@ -2549,7 +2330,7 @@ func (a *adminCmd) bundle(ctx context.Context, sub string, args []string) error 
 		return a.bundleExport(ctx, pos[0], *planFile, *keyFile, *out, upstream.ExportOptions{Private: private, Sync: *syncFirst,
 			Licenses: *withLicenses})
 	case sub == "import" && len(pos) == 2:
-		return a.bundleImport(ctx, pos[0], pos[1], upstream.ImportOptions{Upstreams: commaList(*names), Feeds: commaList(*feedNames),
+		return a.bundleImport(ctx, pos[0], pos[1], upstream.ImportOptions{Upstreams: commaList(*names),
 			DryRun: *dryRun, AnyTenant: *anyTenant, BundleKeys: a.cfg.BundleKeysFor(pos[0]),
 			// the same managed bound as an upload's: no bundle is read past bundles.max_size
 			MaxBytes: int64(a.cfg.Bundles.Settings().MaxSize)})
@@ -2580,13 +2361,7 @@ func (a *adminCmd) bundle(ctx context.Context, sub string, args []string) error 
 			b, _ := json.MarshalIndent(counts, "", "  ")
 			fmt.Fprintf(a.out, "counts       %s\n", b)
 		}
-	case sub == "reset" && len(pos) == 1 && *feedNames != "" && !strings.Contains(*feedNames, ","):
-		f, err := a.svc.Upstreams.ResetFeedBundle(ctx, a.actor, pos[0], *feedNames)
-		if err != nil {
-			return err
-		}
-		a.logf("bundle reset %s feed %s (it last imported %s; its cursors reset)", pos[0], f.Name, orNone(f.BundleID))
-	case sub == "reset" && len(pos) == 2 && *feedNames == "":
+	case sub == "reset" && len(pos) == 2:
 		u, err := a.svc.Upstreams.ResetBundle(ctx, a.actor, pos[0], pos[1])
 		if err != nil {
 			return err
@@ -2596,7 +2371,7 @@ func (a *adminCmd) bundle(ctx context.Context, sub string, args []string) error 
 		if *holder != "" && !*withLicenses {
 			return fmt.Errorf("%w: -license-holder needs -licenses", errUsage)
 		}
-		plan, err := a.svc.Upstreams.Plan(ctx, a.actor, pos[0], upstream.PlanTargets{Upstreams: commaList(*names), Feeds: commaList(*feedNames),
+		plan, err := a.svc.Upstreams.Plan(ctx, a.actor, pos[0], upstream.PlanTargets{Upstreams: commaList(*names),
 			Licenses: *withLicenses, LicenseHolder: *holder}, a.cfg.BundleKeysFor(pos[0]))
 		if err != nil {
 			return err
@@ -2617,11 +2392,7 @@ func (a *adminCmd) bundle(ctx context.Context, sub string, args []string) error 
 		for _, s := range plan.Sources {
 			cells += len(s.Cells)
 		}
-		bodies := 0
-		for _, f := range plan.Feeds {
-			bodies += len(f.Bodies)
-		}
-		a.logf("bundle plan %s: %d sources, %d cells, %d feeds, %d feed bodies -> %s", pos[0], len(plan.Sources), cells, len(plan.Feeds), bodies, *out)
+		a.logf("bundle plan %s: %d sources, %d cells -> %s", pos[0], len(plan.Sources), cells, *out)
 		return nil
 	default:
 		return errUsage
@@ -2630,7 +2401,7 @@ func (a *adminCmd) bundle(ctx context.Context, sub string, args []string) error 
 }
 
 // errExportFailed ends an export some source of which failed as a whole.
-var errExportFailed = errors.New("a source or a feed of the plan failed as a whole: see above")
+var errExportFailed = errors.New("a source of the plan failed as a whole: see above")
 
 // bundleExport writes a bundle answering a plan: to a temporary file beside the output, linked
 // when complete, so an interrupted export leaves no output.
@@ -2714,17 +2485,6 @@ func (a *adminCmd) bundleExport(ctx context.Context, tenant, planFile, keyFile, 
 	if res.LicenseNote != "" {
 		fmt.Fprintln(a.out, res.LicenseNote)
 	}
-	if len(res.Feeds) > 0 {
-		a.table("FEED\tFROM\tSTATUS\tLAST SUCCESS\tCOUNTS\tBYTES\tERROR", func(w io.Writer) {
-			for _, f := range res.Feeds {
-				last := "-"
-				if !f.LastSuccess.IsZero() {
-					last = ts(f.LastSuccess)
-				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n", f.URL, orNone(f.From), orNone(f.Status), last, countsText(f.Counts), f.Bytes, f.Error)
-			}
-		})
-	}
 	fmt.Fprintf(a.out, "plan sha256 %s\nmanifest sha256 %s\nsha256 %s\n", res.PlanSHA256, res.ManifestSHA256, res.SHA256)
 	if res.Failed() {
 		return errExportFailed
@@ -2781,24 +2541,9 @@ func (a *adminCmd) bundleImport(ctx context.Context, tenant, src string, o upstr
 	a.logf("%s %s: %s, manifest %s, %s", what, tenant, i.ID, i.ManifestID, i.State)
 	a.table("TARGET\tSTATUS\tCOUNTS\tDETAIL", func(w io.Writer) {
 		for _, t := range res.Targets {
-			name, counts := t.Upstream, t.Result.Counts
-			if t.Feed != "" {
-				name, counts = "feed:"+t.Feed, nil
-				if t.FeedRun != nil {
-					counts = t.FeedRun.Counts
-				}
-			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", name, t.Status, countsText(counts), t.Detail)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", t.Upstream, t.Status, countsText(t.Result.Counts), t.Detail)
 		}
 	})
-	for _, t := range res.Targets {
-		if t.FeedRun == nil {
-			continue
-		}
-		for _, r := range t.FeedRun.Refused {
-			fmt.Fprintf(a.out, "  feed:%s %s %s: %s\n", t.Feed, r.BodyHash, r.IssuerID, r.Reason)
-		}
-	}
 	for _, t := range res.Targets {
 		for _, p := range t.Result.Problems {
 			fmt.Fprintf(a.out, "  %s %s %s %s: %s %s\n", t.Upstream, p.DuckDBVersion, p.Platform, p.Name, p.Outcome, p.Detail)
@@ -2822,19 +2567,13 @@ func (a *adminCmd) bundleImport(ctx context.Context, tenant, src string, o upstr
 	if res.Skipped > 0 {
 		fmt.Fprintf(a.out, "%d bytes of entries were read through\n", res.Skipped)
 	}
-	if res.Feeds > 0 {
-		fmt.Fprintf(a.out, "%d feeds of the bundle matched no feed target\n", res.Feeds)
-	}
-	if res.Gaps > 0 {
-		fmt.Fprintf(a.out, "%d feed bodies took nothing: their range does not start where the feed is (write a new plan)\n", res.Gaps)
-	}
 	if res.Problem != "" {
 		fmt.Fprintf(a.out, "the import stopped (%s): %q\n", res.Stop, res.Problem)
 	}
 	if i.InputSHA256 != "" {
 		fmt.Fprintf(a.out, "input sha256 %s\n", i.InputSHA256)
 	}
-	if i.State != store.ImportDone || res.Gaps > 0 || res.Licenses != nil && res.Licenses.Error != "" {
+	if i.State != store.ImportDone || res.Licenses != nil && res.Licenses.Error != "" {
 		return errImportFailed
 	}
 	return nil

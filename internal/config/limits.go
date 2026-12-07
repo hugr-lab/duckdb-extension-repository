@@ -39,9 +39,6 @@ type Ceilings struct {
 	PackageGroups        *int           `yaml:"package_groups"`
 	GroupMembers         *int           `yaml:"group_members"`
 	TenantGroupMembers   *int           `yaml:"tenant_group_members"`
-	Feeds                *int           `yaml:"feeds"`
-	FeedKeys             *int           `yaml:"feed_keys"`
-	FeedKept             *int           `yaml:"feed_kept"`
 	Blocks               *int           `yaml:"blocks"`
 	Attachments          *int           `yaml:"attachments"`
 	AttachmentHeads      *int           `yaml:"attachment_heads"`
@@ -143,8 +140,7 @@ func (c Ceilings) fields(out *store.Ceilings) ([]ceilingCount, []ceilingDuration
 			{"publisher_keys", &out.PublisherKeys, c.PublisherKeys}, {"signing_keys", &out.SigningKeys, c.SigningKeys},
 			{"issuers", &out.Issuers, c.Issuers}, {"grants", &out.Grants, c.Grants},
 			{"package_groups", &out.PackageGroups, c.PackageGroups}, {"group_members", &out.GroupMembers, c.GroupMembers},
-			{"tenant_group_members", &out.TenantGroupMembers, c.TenantGroupMembers}, {"feeds", &out.Feeds, c.Feeds},
-			{"feed_keys", &out.FeedKeys, c.FeedKeys}, {"feed_kept", &out.FeedKept, c.FeedKept}, {"blocks", &out.Blocks, c.Blocks},
+			{"tenant_group_members", &out.TenantGroupMembers, c.TenantGroupMembers}, {"blocks", &out.Blocks, c.Blocks},
 			{"attachments", &out.Attachments, c.Attachments}, {"attachment_heads", &out.AttachmentHeads, c.AttachmentHeads},
 			{"upstream_entries", &out.UpstreamEntries, c.UpstreamEntries}, {"entry_versions", &out.EntryVersions, c.EntryVersions},
 			{"upstream_keys", &out.UpstreamKeys, c.UpstreamKeys}, {"upstream_cells", &out.UpstreamCells, c.UpstreamCells},

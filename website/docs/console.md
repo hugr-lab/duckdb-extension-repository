@@ -169,7 +169,7 @@ the server's administration or another tenant (each scope signs in on its own).
 | Channel: Keys | channel administrators | trusted, active and serving keys, key events, re-sign progress; activate and retire a trusted key; a server administrator adds a key by signer reference: a channel's first key is active at once unless **active at once** is unticked, any later one starts trusted |
 | Extension page | extension administrators | its releases, its **Reports**, and (tenant administrators) who may use it and through which grant. **Promote…** (a caller with `publish` on the name in this channel and `promote` on it in another signed channel of the same package type; shown only while this channel has an active release of it) [promotes](publishing.md#promotion) a version of it there: every active release of the version this channel serves, all or none, privately or not current if asked; a version the target holds already is said so, nothing changed |
 | Release page | extension administrators | build, body hash, provenance, origin, state history (a retired release's retirement and the state it came from); yank, deprecate, activate, make current, public or private, restore (a retired release, until the next pass unless the rule or a pin keeps it: pin what must stay, a channel administrator's act), purge (typing the name to confirm); its Reports |
-| **Upstreams** | tenant administrators | upstreams, each with its home channel and an eager mirror's [hold](upstreams.md#holds) (set on its page: `24h`, `2d`, `0` for none; only a mirror into a signed channel takes one, never a lazy mirror or a passthrough channel's): add, sync and dry run, pause, resume, public, private, remove; platforms, pinned keys, credential, allowlist (sync, dry run and the credential not for bundle mode, which shows its last bundle); a mirror's fetch mode, eager or [lazy](upstreams.md#lazy-mirrors), set when it is added and switched later, its entries' eager mark, and for a lazy mirror **Fetch now** (its whole matrix) and the cells not asked for yet; last run and cells; **Client keys** (spec 0049): the tenant's [client keys](signing-keys.md#client-keys), live or retired, each with its public key to copy for the source of a private upstream (the tenant's auditors read them through the API, not here), **Retire…**, and for a server administrator the signer reference, the protection tier and the form that registers a key by its reference; a tenant without a key reads that a server administrator registers one; **Feeds**; in the server scope, **Upload a bundle** |
+| **Upstreams** | tenant administrators | upstreams, each with its home channel and an eager mirror's [hold](upstreams.md#holds) (set on its page: `24h`, `2d`, `0` for none; only a mirror into a signed channel takes one, never a lazy mirror or a passthrough channel's): add, sync and dry run, pause, resume, public, private, remove; platforms, pinned keys, credential, allowlist (sync, dry run and the credential not for bundle mode, which shows its last bundle); a mirror's fetch mode, eager or [lazy](upstreams.md#lazy-mirrors), set when it is added and switched later, its entries' eager mark, and for a lazy mirror **Fetch now** (its whole matrix) and the cells not asked for yet; last run and cells; **Client keys** (spec 0049): the tenant's [client keys](signing-keys.md#client-keys), live or retired, each with its public key to copy for the source of a private upstream (the tenant's auditors read them through the API, not here), **Retire…**, and for a server administrator the signer reference, the protection tier and the form that registers a key by its reference; a tenant without a key reads that a server administrator registers one; in the server scope, **Upload a bundle** |
 | **Groups** | tenant administrators, group administrators (read only) | extension groups: members, description, grants, recent events, removal |
 | **Access** | tenant administrators | principals with their grant counts; a principal's grants; grant and revoke |
 | **Identity** | tenant administrators | issuer records and their console clients; the tenant's audiences (changed by a server administrator) |
@@ -180,24 +180,13 @@ the server's administration or another tenant (each scope signs in on its own).
 | **Events** | auditors | the tenant's events with the API's filters, the kinds' families as chips (`release.*`, a list of them sent as one `kind`), and an event's detail |
 | **Statistics** | administrators, auditors | **Downloads**: per day over 7, 30 or 90 days, and by extension, version or platform; **Usage**: the users per day, and users and events by day, extension or version, with use without a valid licence apart; within the caller's grants |
 
-**Reports** lists the documents attached to a release's body: kind, title, origin (the tenant, a
-publisher, or a feed and its verified issuer), date, expiry, and summary. Administrators download a
-document (saved as a file, never opened) and remove it, and attach one on a release's page; tenant
-administrators also mark it `readers` or feedable. A vulnerabilities summary never reads "no
-findings" while a component is unchecked or unmarked, but "N of M components checked"; a scan is
-flagged stale after 30 days only when its statement carries no unexpired `valid_until`. **Feeds**,
-on the Upstreams page, lists subscriptions with their status, last run and last
-success; they are added (with `via`, for a feed taken through a relaying tenant), synced, paused,
-resumed and removed there. **Hand on…** sets a feed's `export` ("Hand on: to bundles and to kistas
-that take this tenant's feed"): the confirmation names the source and says that every holder of
-`feed` on a channel will receive its documents; adding a feed with it set asks the same. A tenant
-hands on one feed per source: while another feed of the same source hands it on, the change is
-refused and the page shows the refusal, which names that feed. A feed
-whose relayed answers end at a statement its pinned keys do not verify says so in a line. Changing a feed's credential,
-keys, kinds or readers is done with the API or the CLI. See [Attachments and the feed](attachments.md).
-A feed whose source sends what this kista is too old to read, and an upstream whose last run met a
-revocation state or a route version it does not know, say so in a line ("This kista is older than
-its source: …"); see [Compatibility](compatibility.md).
+**Reports** lists the documents attached to a release's body: kind, title, origin (the tenant or a
+publisher), date and summary. Administrators download a document (saved as a file, never opened)
+and remove it, and attach one on a release's page; tenant administrators also mark it `readers`. A
+vulnerabilities summary never reads "no findings" while a component is unchecked or unmarked, but
+"N of M components checked"; a scan is flagged stale after 30 days. See [Attachments](attachments.md).
+An upstream whose last run met a revocation state or a route version it does not know says so in a
+line ("This kista is older than its source: …"); see [Compatibility](compatibility.md).
 
 ### A waiting version's row {#a-waiting-versions-row}
 
@@ -205,26 +194,21 @@ In **Needs a decision**, the row of a version that waits (under a manual rule, o
 is held about that source's version, from one read
 (`GET …/extensions/{ext}/attachments?source=&version=&head=true`):
 
-- who stands behind each report, from kista's record, never from the document: "Report from
-  `<issuer host>`, signature verified" (with "by `<publisher>` there" when a publisher stands
-  behind it at the source), "A publisher's own report, attached by `<publisher>`", or "The
-  tenant's own report, attached by `<principal>`". A feed's, a publisher's and the tenant's are
-  separate lines;
+- who stands behind each report, from kista's record, never from the document: "A publisher's own
+  report, attached by `<publisher>`", or "The tenant's own report, attached by `<principal>`". A
+  publisher's and the tenant's are separate lines;
 - then its issue, date, depth, the points of attention by kind with their counts, the sections not
-  `analysed`, its coverage of the version's builds as the catalogue holds them ("report held for N
-  of M builds; K read"; for a version of one build, whether it was read), and its `valid_until` or
-  "expired". The issuer's own words are quoted. No point of
+  `analysed`, and its coverage of the version's builds as the catalogue holds them ("report held
+  for N of M builds; K read"; for a version of one build, whether it was read). The issuer's own
+  words are quoted. No point of
   attention with nothing evaluated reads "not evaluated", never "no points of attention"; a summary
   kista could not read whole says "summary incomplete: open the report";
 - the vulnerabilities line, by the rules above;
-- "No report held", only after a successful empty read, with when the feeds last succeeded;
+- "No report held", only after a successful empty read;
 - nothing at all for a caller who may not read the name's documents.
 
 A head its producer did not chain is listed after the higher issue, on the row and in the Reports
-block. kista shows the issue, its
-date, `valid_until` and the feeds' last success, and promises no more: a relay can withhold a
-document, and a lower issue can show as current when the highest was withdrawn before this kista
-first received the body's documents.
+block. kista shows the issue and its date, and promises no more.
 
 ### A report's page {#a-reports-page}
 
@@ -246,9 +230,9 @@ A `report` document holds its issuer's page. **View page**, in the Reports block
   to a policy; kista's stylesheet states the colours and backgrounds of the body, tables
   (rows, cells, columns, column groups, captions), `font`, `hr` and `marquee` so that none of them
   hides or recolours text.
-- The border around the frame names who the page is from, from the record ("`<issuer host>`'s
-  page"; a publisher's or the tenant's own report says so). What the
-  page says is the issuer's word, not kista's.
+- The border around the frame names who attached the page, from the record ("The page of a
+  publisher's own report (`<who attached it>`)", or "The tenant's own report's page"). What the
+  page says is its author's word, not kista's.
 - **Download the page** is the print path (a framed page cannot print itself): a file with the same
   prefix, kista's stylesheet inlined and `style-src 'unsafe-inline'`, then the `html`. Opened, it
   loads nothing, runs no script and submits no form. It is a document of its own, outside any

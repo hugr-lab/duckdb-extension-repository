@@ -73,32 +73,17 @@ const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is Record<strin
 /** An open string of a document, quoted: it is the issuer's word, not kista's. */
 const quoted = (s: string) => `"${s}"`
 
-/** The host of a feed URL; the URL itself when it does not parse. */
-export function issuerHost(issuer: string) {
-  try {
-    return new URL(issuer).host
-  } catch {
-    return issuer
-  }
-}
+type Behind = Pick<Attachment, 'origin' | 'attached_by'>
 
-type Behind = Pick<Attachment, 'origin' | 'issuer' | 'attached_by' | 'source_origin'>
-
-/** Who stands behind a feed's document at its source, when that is not the source's tenant itself
- * (a publisher there): the source's signed word, said as such. */
-const sourceBehind = (a: Behind) => (a.source_origin && a.source_origin !== 'tenant' ? `, by ${a.source_origin} there` : '')
-
-/** Who stands behind a report, from its record, never from the document: a feed's verified
- * source, a publisher of the tenant, or the tenant. */
+/** Who stands behind a report, from its record, never from the document: a publisher of the
+ * tenant, or the tenant. */
 export function reportBehind(a: Behind) {
-  if (a.origin === 'feed' && a.issuer) return `Report from ${issuerHost(a.issuer)}${sourceBehind(a)}, signature verified`
   if (a.origin === 'publisher') return `A publisher's own report${a.attached_by ? `, attached by ${a.attached_by}` : ''}`
   return `The tenant's own report${a.attached_by ? `, attached by ${a.attached_by}` : ''}`
 }
 
 /** The label of the border around a report's page. */
 export function reportPageLabel(a: Behind) {
-  if (a.origin === 'feed' && a.issuer) return `${issuerHost(a.issuer)}'s page${sourceBehind(a)}`
   if (a.origin === 'publisher') return `The page of a publisher's own report${a.attached_by ? ` (${a.attached_by})` : ''}`
   return "The tenant's own report's page"
 }
@@ -172,16 +157,9 @@ export function vulnerabilitiesText(s: Record<string, unknown>) {
   return parts.join('; ')
 }
 
-type Held = Pick<Attachment, 'id' | 'kind' | 'body_hash' | 'origin' | 'issuer' | 'attached_by' | 'source_origin' | 'summary' | 'issued_at' | 'valid_until' | 'expired' |
-  'withdrawn' | 'head'>
+type Held = Pick<Attachment, 'id' | 'kind' | 'body_hash' | 'origin' | 'attached_by' | 'summary' | 'issued_at' | 'head'>
 
-/** A document's validity, from its statement: expired, or until when; '' when it carries none. */
-function validity(a: Pick<Attachment, 'valid_until' | 'expired'>, date: (iso: string) => string) {
-  if (a.expired) return 'expired'
-  return a.valid_until ? `valid until ${date(a.valid_until)}` : ''
-}
-
-const sourceOf = (a: Held) => (a.origin === 'feed' ? `feed ${a.issuer ?? ''} ${a.source_origin ?? ''}` : `${a.origin} ${a.attached_by ?? ''}`)
+const sourceOf = (a: Held) => `${a.origin} ${a.attached_by ?? ''}`
 
 /** The documents of the Reports block with each body's report heads in the row's order: where a
  * producer did not chain its issues, the highest issue first. Nothing else moves. */
@@ -209,19 +187,18 @@ export interface RowLine {
 }
 
 /** The lines on the row of a version that waits for a decision, from the chain heads held about its
- * builds: per source (a feed's, a publisher's and the tenant's are separate lines, never merged)
- * each report once (a report covers the version's builds, one document per body), the highest issue
- * first; then the vulnerabilities. A withdrawn head is hidden. Empty: no report is held. builds is
- * the number of the version's builds, when the catalogue told it: a report held for fewer says so. */
+ * builds: per source (a publisher's and the tenant's are separate lines, never merged) each report
+ * once (a report covers the version's builds, one document per body), the highest issue first; then
+ * the vulnerabilities. Empty: no report is held. builds is the number of the version's builds, when
+ * the catalogue told it: a report held for fewer says so. */
 export function rowLines(heads: Held[], date = (iso: string) => iso, builds?: number): { reports: RowLine[]; vulnerabilities: RowLine[] } {
-  const live = heads.filter((a) => !a.withdrawn && a.head !== false)
+  const live = heads.filter((a) => a.head !== false)
   const bodies = new Set(live.map((a) => a.body_hash)).size
   const source = sourceOf
-  const reports = new Map<string, { a: Held; read: number; builds: Set<string>; validity: Set<string> }>()
+  const reports = new Map<string, { a: Held; read: number; builds: Set<string> }>()
   for (const a of live.filter((x) => x.kind === 'report')) {
     const key = [source(a), str(a.summary?.report), num(a.summary?.issue)].join('|')
-    const g = reports.get(key) ?? { a, read: 0, builds: new Set<string>(), validity: new Set<string>() }
-    if (validity(a, date)) g.validity.add(validity(a, date))
+    const g = reports.get(key) ?? { a, read: 0, builds: new Set<string>() }
     if (!g.builds.has(a.body_hash)) {
       g.builds.add(a.body_hash)
       if (a.summary?.read === true) g.read++
@@ -236,26 +213,22 @@ export function rowLines(heads: Held[], date = (iso: string) => iso, builds?: nu
     reports: ordered.map(([key, g]) => ({
       key,
       behind: reportBehind(g.a),
-      text: [...reportParts(g.a.summary ?? {}, { held: g.builds.size, read: g.read, builds: Math.max(builds ?? 0, bodies, g.builds.size) }, date),
-        ...[...g.validity].sort()].join(' · '),
+      text: reportParts(g.a.summary ?? {}, { held: g.builds.size, read: g.read, builds: Math.max(builds ?? 0, bodies, g.builds.size) }, date).join(' · '),
     })),
     vulnerabilities: vulns.map((a) => ({
       key: a.id,
-      behind: a.origin === 'feed' && a.issuer ? `Vulnerabilities from ${issuerHost(a.issuer)}${sourceBehind(a)}, signature verified`
-        : a.origin === 'publisher' ? "A publisher's own vulnerabilities document" : "The tenant's own vulnerabilities document",
-      text: [vulnerabilitiesText(a.summary ?? {}), validity(a, date)].filter(Boolean).join('; '),
+      behind: a.origin === 'publisher' ? "A publisher's own vulnerabilities document" : "The tenant's own vulnerabilities document",
+      text: vulnerabilitiesText(a.summary ?? {}),
     })),
   }
 }
 
-/** A scan is stale after this long, unless its statement carries a valid_until that has not passed. */
+/** A scan is stale after this long (spec 0045). */
 const staleScan = 30 * 24 * 3600 * 1000
 
-/** Freshness is the statement's valid_until (spec 0045): the 30-day flag shows only when the
- * document has no unexpired one. */
-export function staleScanOf(a: Pick<Attachment, 'kind' | 'summary' | 'issued_at' | 'valid_until' | 'expired'>, now = Date.now()) {
+/** Whether a vulnerabilities scan is older than 30 days, by its scanned_at (else when it was attached). */
+export function staleScanOf(a: Pick<Attachment, 'kind' | 'summary' | 'issued_at'>, now = Date.now()) {
   if (a.kind !== 'vulnerabilities') return false
-  if (a.valid_until && !a.expired && new Date(a.valid_until).getTime() > now) return false
   const dated = str(a.summary?.scanned_at) || a.issued_at
   return now - new Date(dated).getTime() > staleScan
 }

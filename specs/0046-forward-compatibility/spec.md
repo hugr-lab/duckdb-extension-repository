@@ -2,6 +2,7 @@
 
 - **Status**: implemented
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: forwarded usage (`POST <prefix>/-/usage`, the daily aggregate) is gone from the surfaces; an SDK's usage report (`-/usage/<name>`) stays.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: the rules for feeds, statements and the relay go with them (a statement's frozen members and verification, "Waiting and taking again" and the reader level, export feeds' waiting statements, `attachments.narrowed`, received documents' floors and lenient reviews, the feed's wire route); the five rules stand for the dash routes, licences, bundles and the index, and a plan's or a manifest's `feeds` is an unknown member.
 - **Date**: 2026-11-16
 - **Author**: vgsml, Claude
 

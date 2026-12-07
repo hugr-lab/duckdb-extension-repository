@@ -184,8 +184,7 @@ channels and packages. The verbs are:
 | `publish` | publish under a name (never implied by `admin`) |
 | `promote` | promote into a channel |
 | `audit` | read the tenant's events |
-| `feed` | take the tenant's attachment feed in a channel |
-| `admin` | manage the tenant or channel; implies `audit` and `feed` |
+| `admin` | manage the tenant or channel; implies `audit` |
 
 See [Access](access.md).
 
@@ -201,11 +200,9 @@ provider. See [Access](access.md).
 ## Attachments
 
 An **attachment** is a document about one body: an SBOM, a vulnerability report, a review, a
-provenance statement or notes. It is bound to the body hash, so it never applies to another binary,
-and it is read only through a release the caller may see. Attachments come from the tenant itself
-(an administrator, or a publisher's CI) or, through a **feed**, from another repository that signs
-statements about the bodies the tenant holds with its **attestation keys**. See
-[Attachments](attachments.md).
+provenance statement, a report or notes. It is bound to the body hash, so it never applies to
+another binary, and it is read only through a release the caller may see. Attachments come from the
+tenant itself: an administrator, or a publisher's CI. See [Attachments](attachments.md).
 
 
 ## Licences

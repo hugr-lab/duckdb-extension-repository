@@ -3,6 +3,7 @@
 - **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews and a re-review applied); phase 1 implemented
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: phase 6's community pass reads `metadata.community.url` at `metadata.community.interval`, and restores its tarball reader (`internal/duckdbsrc`, removed) from git history; "reserving names stays the sync's own switch" and "names are still reserved" go. Core descriptions (`core_descriptions`, `kista duckdb core-extensions`): decided at phase 6.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: "Usage going back" is superseded (usage forwarding is removed); `license.public_warning` goes.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: "Issuers, and whose word a key is" and "Documents pushed by an issuer" are superseded (no document issuer, key or push route is built), and so is this spec's phase 3, whose removal of feeds spec 0053's phase 3 made (migration 0063 drops the feed tables with `statements`, `statement_counters` and `attestation_keys`). The formats lose what carried statements, which no writer wrote: the root's `issuers` and the info's `artifacts` (`info.Root.Issuers`, `info.Artifact` with `Bind`, `Skipped.Issuers`, `Skipped.Artifacts`); a reader ignores them as unknown members, and the documents an info lists come with spec 0053's phase 6. `internal/statement` goes: its `Timestamp`, `MemberNames` and `Canonicalize` (the index's canonical form) are `internal/info`'s.
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 
@@ -387,7 +388,7 @@ POST /api/v1/tenants/{t}/documents     {statement, signature, content}     (base
 | `409` `stale` | a `seq` below the one held for the document | is behind |
 | `409` `not-held` | the tenant holds no build with the body (a withdrawal too) | pushes again when it does |
 | `409` `content` | no content sent and none held | sends it |
-| `409` `limits` | the heads limit or the quota (`ErrAttachmentQuota`, `internal/store/attachments.go:134`) | pushes again later |
+| `409` `limits` | the heads limit or the quota | pushes again later |
 | `413` | over `attachments.max_size` | sends less |
 | `422` `unreadable`, with spec 0046's word | a kind, media type, document version or statement `v` this kista does not read | pushes again later |
 
@@ -553,8 +554,8 @@ Three dialects; every per-tenant table joins spec 0019's deletion
 | `channels` | + `info_version`; `channel_info_names` (channel, name, version) |
 | `upstreams` | − `remote_kista` (SQL Server: its default `df_upstreams_remote_kista` first), `revocations_etag`; + the index's state, `ETag`, `issued_at`, last read, problem; `revocations` on for new rows; `next_run_at` used by pull-through |
 | `upstream_parts`, `upstream_infos` | per name the part's hash applied; per build the info's hash and `href` wanted, the hash applied, the outcome, the stamp |
-| `statement_counters` | unchanged; the next value is at least the time |
-| removed | `feeds`, `feed_keys`, `feed_channels`, `feed_cursors`, `feed_refusals`, `feed_kept`. Migration 0018's `attestation_keys`, `statements`, `statement_counters` stay |
+| `statement_counters` | unchanged; the next value is at least the time (superseded by [0053](../0053-one-catalogue/spec.md): dropped by its migration 0063) |
+| removed | `feeds`, `feed_keys`, `feed_channels`, `feed_cursors`, `feed_refusals`, `feed_kept`. Migration 0018's `attestation_keys`, `statements`, `statement_counters` stay (superseded by [0053](../0053-one-catalogue/spec.md): its migration 0063 drops all nine tables) |
 
 - **Migrations** are new files; applied ones are not edited or squashed. Two raise `min_reader`
   (`internal/store/migrate.go:35`): phase 3's (the feed tables, the verb and the origin: an

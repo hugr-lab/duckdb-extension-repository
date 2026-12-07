@@ -344,13 +344,6 @@
               ],
               "required": true
             }
-          },
-          {
-            "name": "attestationKey",
-            "type": "Microsoft.Common.CheckBox",
-            "label": "An attestation key for the tenant's signed statements",
-            "defaultValue": false,
-            "toolTip": "A second Key Vault key that signs the tenant's feed statements (spec 0011)."
           }
         ]
       }
@@ -363,7 +356,6 @@
       "replicas": "[steps('sizing').replicas]",
       "maxBodyMib": "[if(equals(steps('sizing').cpu, '1.0'), 512, steps('sizing').maxBodyMib)]",
       "maxIngests": 2,
-      "attestationKey": "[steps('sizing').attestationKey]",
       "serverIssuers": "[parse(concat('[{\"name\":\"entra\",\"url\":\"https://login.microsoftonline.com/', steps('admins').tenantId, '/v2.0\",\"required_claims\":{\"tid\":\"', steps('admins').tenantId, '\"},\"roles_claim\":\"roles\"}]'))]",
       "serverAudiences": "[parse(concat('[\"', steps('admins').apiAppId, '\"]'))]",
       "serverAdmins": "[parse(concat('[\"role:entra|', steps('admins').adminRole, '\"]'))]",

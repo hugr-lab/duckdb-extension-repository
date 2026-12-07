@@ -2,6 +2,7 @@
 
 - **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews applied); PRs 1 and 2 implemented
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: usage forwarding goes: a credential no longer forwards usage, and `forwards_usage` leaves the server's lists.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: attestation keys are removed: a client key is apart from channel keys only.
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 

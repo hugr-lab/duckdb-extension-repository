@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -14,14 +12,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"math/big"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/statement"
 )
 
 // testSigner is a key in memory.
@@ -41,7 +37,7 @@ func newKey(bits int) testSigner {
 	return testSigner{k}
 }
 
-// keys are two channel keys; key3072 is an issuer's larger one.
+// keys are two channel keys; key3072 is a larger key, which is no channel key.
 var (
 	keys    = sync.OnceValue(func() [2]testSigner { return [2]testSigner{newKey(2048), newKey(2048)} })
 	key3072 = sync.OnceValue(func() testSigner { return newKey(3072) })
@@ -66,13 +62,8 @@ var hashA, hashB = strings.Repeat("a", 64), strings.Repeat("b", 64)
 
 func testRoot(t *testing.T) Root {
 	t.Helper()
-	k, err := IssuerKeyOf(keys()[1].Public())
-	if err != nil {
-		t.Fatal(err)
-	}
 	return Root{V: 1, PackageType: "duckdb_extension", IssuedAt: "2026-12-03T10:00:00Z",
-		Names:   []RootName{{Name: "acl", SHA256: hashA}, {Name: "tresor", SHA256: hashB}},
-		Issuers: []RootIssuer{{Issuer: "https://kista.example/api/v1/tenants/acme", Keys: []IssuerKey{k}}}}
+		Names: []RootName{{Name: "acl", SHA256: hashA}, {Name: "tresor", SHA256: hashB}}}
 }
 
 // signed wraps a payload as a root file signed over it with a domain.
@@ -114,10 +105,16 @@ func TestRootKnownAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, fp, err := IssuerKey{PublicKey: strings.TrimSpace(string(pub))}.Parse()
+	der, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(pub)))
 	if err != nil {
 		t.Fatal(err)
 	}
+	parsed, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := parsed.(*rsa.PublicKey)
+	fp := print(key)
 	r, err := VerifyRoot(file, map[string]*rsa.PublicKey{fp: key})
 	if err != nil || len(r.Names) != 1 || r.Names[0] != (RootName{"acl", hashA}) || !r.Complete() {
 		t.Fatalf("the fixture: %+v %v", r, err)
@@ -138,8 +135,7 @@ func TestRootRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	// the payload is RFC 8785: members sorted, no whitespace, and its own canonical form
-	want := `{"issued_at":"2026-12-03T10:00:00Z","issuers":[{"issuer":"https://kista.example/api/v1/tenants/acme","keys":[{"public_key":"` +
-		r.Issuers[0].Keys[0].PublicKey + `"}]}],"names":[{"name":"acl","sha256":"` + hashA + `"},{"name":"tresor","sha256":"` + hashB +
+	want := `{"issued_at":"2026-12-03T10:00:00Z","names":[{"name":"acl","sha256":"` + hashA + `"},{"name":"tresor","sha256":"` + hashB +
 		`"}],"package_type":"duckdb_extension","v":1}`
 	if string(payload) != want {
 		t.Fatalf("payload:\n%s\nwant\n%s", payload, want)
@@ -157,12 +153,8 @@ func TestRootRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.V != 1 || got.PackageType != r.PackageType || got.IssuedAt != r.IssuedAt || got.Partial || len(got.Names) != 2 ||
-		got.Names[1] != r.Names[1] || len(got.Issuers) != 1 || got.Skipped != (Skipped{}) || !got.Complete() {
+		got.Names[1] != r.Names[1] || got.Skipped != (Skipped{}) || !got.Complete() {
 		t.Fatalf("read: %+v", got)
-	}
-	ks, unread := got.Issuers[0].PublicKeys()
-	if unread != 0 || len(ks) != 1 || ks[print(keys()[1].Public())] == nil {
-		t.Fatalf("the reader computes the issuer's key's fingerprint itself: %v %d", ks, unread)
 	}
 	// an empty channel's root, and a partial one
 	empty := Root{V: 1, PackageType: "duckdb_extension", IssuedAt: "2026-12-03T10:00:00Z", Partial: true}
@@ -195,23 +187,17 @@ func TestWriterWritesNoNull(t *testing.T) {
 		return b
 	}
 	for what, r := range map[string]Root{
-		"no names, no issuers": {V: 1, PackageType: "duckdb_extension", IssuedAt: "2026-12-03T10:00:00Z"},
-		"empty lists":          {V: 1, PackageType: "duckdb_extension", IssuedAt: "2026-12-03T10:00:00Z", Names: []RootName{}, Issuers: []RootIssuer{}},
-		// an issuer with no key (rotated out, a race): keys is [], never null
-		"an issuer without keys": {V: 1, PackageType: "duckdb_extension", IssuedAt: "2026-12-03T10:00:00Z",
-			Issuers: []RootIssuer{{Issuer: "https://x.example"}, {Issuer: "https://y.example", Keys: []IssuerKey{}}}},
+		"no names":    {V: 1, PackageType: "duckdb_extension", IssuedAt: "2026-12-03T10:00:00Z"},
+		"empty lists": {V: 1, PackageType: "duckdb_extension", IssuedAt: "2026-12-03T10:00:00Z", Names: []RootName{}},
 	} {
 		payload, err := r.Payload()
 		check(what, payload, err)
 		file, err := SignRoot(context.Background(), s, payload)
 		check(what, file, err)
 		got, err := VerifyRoot(file, pins(s))
-		if err != nil || got.Skipped != (Skipped{}) || len(got.Issuers) != len(r.Issuers) || !got.Complete() {
+		if err != nil || got.Skipped != (Skipped{}) || !got.Complete() {
 			t.Fatalf("%s read back: %+v %v", what, got, err)
 		}
-	}
-	if b, _ := (Root{V: 1, PackageType: "duckdb_extension", IssuedAt: "2026-12-03T10:00:00Z", Issuers: []RootIssuer{{Issuer: "i"}}}).Payload(); !bytes.Contains(b, []byte(`"keys":[]`)) {
-		t.Fatalf("keys: %s", b)
 	}
 	for what, p := range map[string]Part{
 		"bare":        {V: 1, Name: "acl"},
@@ -226,16 +212,11 @@ func TestWriterWritesNoNull(t *testing.T) {
 			t.Fatalf("%s read back: %+v %v", what, got, err)
 		}
 	}
-	for what, i := range map[string]Info{
-		"bare":        {V: 1, Name: "acl", Version: "1", Platform: "p", BodyHash: hashA},
-		"empty lists": {V: 1, Name: "acl", Version: "1", Platform: "p", BodyHash: hashA, Artifacts: []Artifact{}},
-	} {
-		data, err := i.Encode()
-		check(what, data, err)
-		got, err := DecodeInfo(data, "acl", Build{Version: "1", Platform: "p", BodyHash: hashA, Info: Sum(data)})
-		if err != nil || got.Skipped != (Skipped{}) || len(got.Artifacts) != 0 {
-			t.Fatalf("%s read back: %+v %v", what, got, err)
-		}
+	i := Info{V: 1, Name: "acl", Version: "1", Platform: "p", BodyHash: hashA}
+	data, err := i.Encode()
+	check("an info", data, err)
+	if got, err := DecodeInfo(data, "acl", Build{Version: "1", Platform: "p", BodyHash: hashA, Info: Sum(data)}); err != nil || got != i {
+		t.Fatalf("an info read back: %+v %v", got, err)
 	}
 }
 
@@ -251,23 +232,12 @@ func TestRootPayloadRefuses(t *testing.T) {
 		"name grammar":        func(r *Root) { r.Names[0].Name = "../acl" },
 		"hash":                func(r *Root) { r.Names[0].SHA256 = strings.Repeat("A", 64) },
 		"name twice":          func(r *Root) { r.Names[1].Name = "acl" },
-		"issuer empty":        func(r *Root) { r.Issuers[0].Issuer = "" },
-		"issuer long":         func(r *Root) { r.Issuers[0].Issuer = strings.Repeat("x", statement.MaxIssuer+1) },
-		"issuer twice":        func(r *Root) { r.Issuers = append(r.Issuers, r.Issuers[0]) },
-		"issuer key":          func(r *Root) { r.Issuers[0].Keys[0].PublicKey = "AAAA" },
-		"issuer key base64":   func(r *Root) { r.Issuers[0].Keys[0].PublicKey = "not base64" },
-		"issuer key padding":  func(r *Root) { r.Issuers[0].Keys[0].PublicKey += "\n" },
 	} {
 		r := testRoot(t)
 		change(&r)
 		if _, err := r.Payload(); !errors.Is(err, ErrMalformed) {
 			t.Errorf("%s: %v", name, err)
 		}
-	}
-	r := testRoot(t)
-	r.Issuers[0].Issuer = strings.Repeat("x", statement.MaxIssuer)
-	if _, err := r.Payload(); err != nil {
-		t.Errorf("an issuer of the statement's bound: %v", err)
 	}
 }
 
@@ -330,8 +300,8 @@ func TestVerifyRootRefuses(t *testing.T) {
 		"no pins":                   {good, nil, ErrSignature},
 		"a nil pin":                 {good, map[string]*rsa.PublicKey{print(s.Public()): nil}, ErrSignature},
 		"an empty pin":              {good, map[string]*rsa.PublicKey{print(s.Public()): {}}, ErrSignature},
-		// the statement's scheme under the statement's domain, or under none, is not a root
-		"the statement's domain": {signed(t, s, statement.Domain, payload, nil), pins(s), ErrSignature},
+		// the scheme under another domain, or under none, is not a root
+		"another domain":         {signed(t, s, "kista-statement-v1\x00", payload, nil), pins(s), ErrSignature},
 		"no domain":              {signed(t, s, "", payload, nil), pins(s), ErrSignature},
 		"the domain without NUL": {signed(t, s, "kista-index-v1", payload, nil), pins(s), ErrSignature},
 		"not canonical":          {signed(t, s, Domain, spaced, nil), pins(s), ErrSignature},
@@ -381,25 +351,12 @@ func TestVerifyRootMembers(t *testing.T) {
 		t.Fatalf("unknown members: %+v %v", r, err)
 	}
 	// one name outside the grammar is left out and counted, the rest is read, and the root does not
-	// list all of its names; an unreadable issuer's key leaves the issuer's others
-	k, _ := IssuerKeyOf(keys()[1].Public())
-	r, err = verify(head+`"issuers":[{"issuer":"https://e.example","keys":[{"public_key":"AAAA"},{"public_key":7},"k",{"public_key":"`+k.PublicKey+
-		`"}]}],"names":[{"name":"../etc","sha256":"`+hashA+`"},{"name":"acl","sha256":"`+hashA+`"},{"name":"bad_hash","sha256":"00"}],`+
+	// list all of its names
+	r, err = verify(head+
+		`"names":[{"name":"../etc","sha256":"`+hashA+`"},{"name":"acl","sha256":"`+hashA+`"},{"name":"bad_hash","sha256":"00"}],`+
 		`"package_type":"duckdb_extension","v":1}`, nil)
 	if err != nil || len(r.Names) != 1 || r.Names[0].Name != "acl" || r.Skipped != (Skipped{Names: 2}) || r.Complete() {
 		t.Fatalf("skipped names: %+v %v", r, err)
-	}
-	if ks, unread := r.Issuers[0].PublicKeys(); len(ks) != 1 || unread != 3 {
-		t.Fatalf("issuer keys: %d %d", len(ks), unread)
-	}
-	// one issuer's row that does not read, is out of bound or repeats an identity is left out and
-	// counted apart: the names and the other issuers stand, and the root still lists all its names
-	r, err = verify(head+`"issuers":[{"issuer":"`+strings.Repeat("x", 401)+`","keys":[]},{"issuer":"","keys":[]},"an issuer",`+
-		`{"issuer":"no keys"},{"issuer":7,"keys":[]},{"issuer":"a","keys":{}},{"issuer":"a","keys":[]},{"issuer":"a","keys":[{"public_key":"second"}]}],`+
-		`"names":[{"name":"acl","sha256":"`+hashA+`"}],"package_type":"duckdb_extension","v":1}`, nil)
-	if err != nil || len(r.Names) != 1 || len(r.Issuers) != 1 || r.Issuers[0].Issuer != "a" || len(r.Issuers[0].Keys) != 0 ||
-		r.Skipped != (Skipped{Issuers: 7}) || !r.Complete() {
-		t.Fatalf("skipped issuers: %+v %v", r, err)
 	}
 	// a non-frozen member of the wrong type is taken as absent and counted; the names stand. The
 	// root is then not known to list all its names: partial may have been the one
@@ -412,7 +369,6 @@ func TestVerifyRootMembers(t *testing.T) {
 		"issued_at":             {`{"issued_at":"3 December","names":[{"name":"acl","sha256":"` + hashA + `"}],"package_type":"duckdb_extension","v":1}`, 1},
 		"partial a string":      {head + `"names":[{"name":"acl","sha256":"` + hashA + `"}],"package_type":"duckdb_extension","partial":"yes","v":1}`, 1},
 		"partial null":          {head + `"names":[{"name":"acl","sha256":"` + hashA + `"}],"package_type":"duckdb_extension","partial":null,"v":1}`, 1},
-		"issuers an object":     {head + `"issuers":{},"names":[{"name":"acl","sha256":"` + hashA + `"}],"package_type":"duckdb_extension","v":1}`, 1},
 		"two of them":           {`{"issued_at":7,"names":[{"name":"acl","sha256":"` + hashA + `"}],"package_type":[],"v":1}`, 2},
 	} {
 		r, err := verify(c.payload, nil)
@@ -465,46 +421,6 @@ func TestVerifyRootMembers(t *testing.T) {
 	}
 }
 
-func TestIssuerKey(t *testing.T) {
-	// RSA of 2,048 to 4,096 bits; nothing else
-	small := newKey(1024)
-	if k, err := IssuerKeyOf(small.Public()); err != nil {
-		t.Fatal(err)
-	} else if _, _, err := k.Parse(); err == nil {
-		t.Fatal("a 1024-bit key is refused")
-	}
-	// a modulus beyond the bound: verifying under it would cost what its writer likes
-	huge := &rsa.PublicKey{N: new(big.Int).SetBit(big.NewInt(1), MaxIssuerKeyBits, 1), E: 65537}
-	if k, err := IssuerKeyOf(huge); err != nil {
-		t.Fatal(err)
-	} else if _, _, err := k.Parse(); err == nil {
-		t.Fatal("a 4097-bit key is refused")
-	}
-	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	der, _ := x509.MarshalPKIXPublicKey(&ec.PublicKey)
-	if _, _, err := (IssuerKey{PublicKey: base64.StdEncoding.EncodeToString(der)}).Parse(); err == nil {
-		t.Fatal("a key that is not RSA is refused")
-	}
-	for _, s := range []testSigner{keys()[0], key3072()} {
-		pub := s.Public()
-		k, _ := IssuerKeyOf(pub)
-		got, fp, err := k.Parse()
-		if err != nil || !got.Equal(pub) || fp != print(pub) {
-			t.Fatalf("parse %d bits: %v %s", pub.N.BitLen(), err, fp)
-		}
-		// strict standard base64, and nothing else
-		for _, spelt := range []string{strings.TrimRight(k.PublicKey, "="), k.PublicKey + "\n", " " + k.PublicKey,
-			strings.NewReplacer("+", "-", "/", "_").Replace(k.PublicKey) + "-", k.PublicKey + k.PublicKey} {
-			if _, _, err := (IssuerKey{PublicKey: spelt}).Parse(); err == nil && spelt != k.PublicKey {
-				t.Fatalf("a key spelt another way is read: %.30q", spelt)
-			}
-		}
-	}
-	if fp := print(keys()[0].Public()); fp != extfile.Fingerprint(keys()[0].Public()) {
-		t.Fatalf("a 2048-bit key's fingerprint is the channel key's: %s", fp)
-	}
-}
-
 func TestBase64IsStrict(t *testing.T) {
 	for _, s := range []string{"AB==", "AA=", "AA", "AA==AA==", "AA==\n", "A A=", "AA\r\n==", "-_8="} {
 		if b, err := unbase64(s); err == nil {
@@ -543,7 +459,7 @@ func TestPartRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again, err := statement.Canonicalize(data); err != nil || !bytes.Equal(again, data) {
+	if again, err := Canonicalize(data); err != nil || !bytes.Equal(again, data) {
 		t.Fatalf("a part is written in canonical form: %v", err)
 	}
 	if !strings.HasPrefix(string(data), `{"builds":[{"body_hash":"`) || strings.Contains(string(data), "Skipped") {
@@ -734,128 +650,24 @@ func TestDecodePartMembers(t *testing.T) {
 	}
 }
 
-// signedStatement is a statement's bytes and signature in base64, as an info carries them.
-func signedStatement(t *testing.T, s testSigner, st statement.Statement) (string, string) {
-	t.Helper()
-	st.Key = print(s.Public())
-	b, err := st.Canonical()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sig, err := statement.Sign(context.Background(), s, b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return base64.StdEncoding.EncodeToString(b), base64.StdEncoding.EncodeToString(sig)
+func testInfo() Info {
+	return Info{V: 1, Name: "acl", Version: "1.4.2", Platform: "linux_amd64", BodyHash: hashA}
 }
 
-func testStatements() (doc, withdrawal statement.Statement) {
-	doc = statement.Statement{Issuer: "https://kista.example/api/v1/tenants/acme", IssuerID: "d1", Seq: 2, BodyHash: hashA,
-		Kind: "report", MediaType: "application/vnd.kista.report+json", ContentHash: hashB, Size: 81234, Title: "Report", Origin: "tenant",
-		IssuedAt: "2026-12-03T10:00:00Z", Audience: "readers"}
-	withdrawal = statement.Statement{Issuer: doc.Issuer, IssuerID: "d0", Seq: 3, BodyHash: hashA,
-		IssuedAt: "2026-12-03T10:00:00Z", Withdrawn: true}
-	return doc, withdrawal
-}
-
-func testInfo(t *testing.T, s testSigner) Info {
-	doc, wd := testStatements()
-	ds, dsig := signedStatement(t, s, doc)
-	ws, wsig := signedStatement(t, s, wd)
-	return Info{V: 1, Name: "acl", Version: "1.4.2", Platform: "linux_amd64", BodyHash: hashA, Artifacts: []Artifact{
-		{Kind: KindWithdrawal, Statement: ws, Signature: wsig},
-		{Kind: "report", MediaType: doc.MediaType, Href: ArtifactPath("acl", hashB), SHA256: hashB, Size: 81234, Statement: ds, Signature: dsig}}}
-}
-
-// verified reads an artifact's statement as a reader does: decoded, verified, then bound.
-func verified(t *testing.T, a Artifact, i Info, s testSigner) (statement.Statement, bool, error) {
-	t.Helper()
-	stmt, sig, err := a.Signed()
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, err := statement.Verify(stmt, sig, pins(s))
-	if err != nil {
-		t.Fatalf("the statement: %v", err)
-	}
-	withdrawal, err := a.Bind(i, st)
-	return st, withdrawal, err
-}
-
-// An info's statements verify by their issuer's key, unchanged, for a key of 2,048 bits and for a
-// larger one: listed in a root, parsed, and through Signed, statement.Verify and Bind.
 func TestInfoRoundTrip(t *testing.T) {
-	for _, s := range []testSigner{keys()[1], key3072()} {
-		bits := s.Public().N.BitLen()
-		ik, _ := IssuerKeyOf(s.Public())
-		if _, fp, err := ik.Parse(); err != nil || fp != print(s.Public()) {
-			t.Fatalf("%d bits: the root lists the key: %v", bits, err)
-		}
-		i := testInfo(t, s)
-		build := Build{Version: "1.4.2", Platform: "linux_amd64", BodyHash: hashA, Href: "acl/1.4.2/v2.0.0/linux_amd64/acl.info.json"}
-		data, err := i.Encode()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if again, err := statement.Canonicalize(data); err != nil || !bytes.Equal(again, data) {
-			t.Fatalf("an info is written in canonical form: %v", err)
-		}
-		build.Info = Sum(data)
-		got, err := DecodeInfo(data, "acl", build)
-		if err != nil || len(got.Artifacts) != 2 || got.Artifacts[0] != i.Artifacts[0] || got.Artifacts[1] != i.Artifacts[1] || got.Skipped != (Skipped{}) {
-			t.Fatalf("%d bits: read: %+v %v", bits, got, err)
-		}
-		for n, a := range got.Artifacts {
-			st, withdrawal, err := verified(t, a, got, s)
-			if err != nil || withdrawal != (n == 0) || st.Withdrawn != (n == 0) {
-				t.Fatalf("%d bits: artifact %d: %v %v", bits, n, withdrawal, err)
-			}
-			other := got
-			other.BodyHash = hashB
-			if _, err := a.Bind(other, st); err == nil {
-				t.Fatalf("artifact %d: a statement about another build", n)
-			}
-		}
+	i := testInfo()
+	data, err := i.Encode()
+	if err != nil {
+		t.Fatal(err)
 	}
-	s := keys()[1]
-	i := testInfo(t, s)
-	doc, wd := testStatements()
-	a := i.Artifacts[1]
-	// a document is the one its statement names: the row cannot relabel it
-	for name, change := range map[string]func(*Artifact){
-		"hash":       func(a *Artifact) { a.SHA256 = hashA },
-		"size":       func(a *Artifact) { a.Size++ },
-		"kind":       func(a *Artifact) { a.Kind = "sbom" },
-		"no kind":    func(a *Artifact) { a.Kind = "" },
-		"media type": func(a *Artifact) { a.MediaType = "text/html" },
-		"no content": func(a *Artifact) { a.MediaType, a.Href, a.SHA256, a.Size = "", "", "", 0 },
-	} {
-		x := a
-		change(&x)
-		if _, err := x.Bind(i, doc); err == nil {
-			t.Errorf("%s: a document that is not its statement's is bound", name)
-		}
+	if again, err := Canonicalize(data); err != nil || !bytes.Equal(again, data) {
+		t.Fatalf("an info is written in canonical form: %v", err)
 	}
-	// a statement that withdraws is a withdrawal whatever the row says; a row of the kind
-	// withdrawal whose statement does not withdraw is refused
-	for name, row := range map[string]Artifact{"a document's row": a, "no kind": {}, "another kind": {Kind: "sbom"}, "a withdrawal's": i.Artifacts[0]} {
-		if w, err := row.Bind(i, wd); err != nil || !w {
-			t.Errorf("a withdrawal under %s: %v %v", name, w, err)
-		}
-	}
-	if _, err := i.Artifacts[0].Bind(i, doc); err == nil {
-		t.Error("a row of the kind withdrawal with a statement that does not withdraw")
-	}
-	// a statement of a higher major answers its frozen members only: bound by its build
-	if w, err := a.Bind(i, statement.Statement{V: 2, BodyHash: hashA}); err != nil || w {
-		t.Fatalf("a v 2 statement: %v", err)
-	}
-	if w, err := a.Bind(i, statement.Statement{V: 2, BodyHash: hashA, Withdrawn: true}); err != nil || !w {
-		t.Fatalf("a v 2 withdrawal: %v", err)
+	build := Build{Version: "1.4.2", Platform: "linux_amd64", BodyHash: hashA, Info: Sum(data)}
+	if got, err := DecodeInfo(data, "acl", build); err != nil || got != i {
+		t.Fatalf("read: %+v %v", got, err)
 	}
 	// the hash and the build bind
-	data, _ := i.Encode()
-	build := Build{Version: "1.4.2", Platform: "linux_amd64", BodyHash: hashA, Info: Sum(data)}
 	if _, err := DecodeInfo(data, "acl", Build{Version: "1.4.2", Platform: "linux_amd64", BodyHash: hashA, Info: hashA}); !errors.Is(err, ErrHash) {
 		t.Fatalf("another hash: %v", err)
 	}
@@ -882,60 +694,22 @@ func TestInfoRoundTrip(t *testing.T) {
 }
 
 func TestInfoEncodeRefuses(t *testing.T) {
-	s := keys()[1]
-	long := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), MaxStatement+1))
 	for name, change := range map[string]func(*Info){
-		"v":                     func(i *Info) { i.V = 0 },
-		"name":                  func(i *Info) { i.Name = "" },
-		"version":               func(i *Info) { i.Version = "." },
-		"platform":              func(i *Info) { i.Platform = "linux-amd64" },
-		"body_hash":             func(i *Info) { i.BodyHash = "0" },
-		"kind":                  func(i *Info) { i.Artifacts[1].Kind = "Report" },
-		"media type":            func(i *Info) { i.Artifacts[1].MediaType = "" },
-		"media type long":       func(i *Info) { i.Artifacts[1].MediaType = strings.Repeat("m", statement.MaxMediaType+1) },
-		"href":                  func(i *Info) { i.Artifacts[1].Href = "acl/report.json" },
-		"href with a query":     func(i *Info) { i.Artifacts[1].Href += "?x=1" },
-		"hash":                  func(i *Info) { i.Artifacts[1].SHA256 = "" },
-		"size":                  func(i *Info) { i.Artifacts[1].Size = -1 },
-		"statement":             func(i *Info) { i.Artifacts[1].Statement = "{}" },
-		"no statement":          func(i *Info) { i.Artifacts[0].Statement = "" },
-		"statement over 16 KiB": func(i *Info) { i.Artifacts[1].Statement = long },
-		"signature":             func(i *Info) { i.Artifacts[1].Signature = "" },
-		"signature on two lines": func(i *Info) {
-			i.Artifacts[1].Signature = i.Artifacts[1].Signature[:8] + "\n" + i.Artifacts[1].Signature[8:]
-		},
-		"signature without padding": func(i *Info) { i.Artifacts[1].Signature = strings.TrimRight(i.Artifacts[1].Signature, "=") + "A" },
-		"a withdrawal's href":       func(i *Info) { i.Artifacts[0].Href = ArtifactPath("acl", hashB) },
-		"a withdrawal's size":       func(i *Info) { i.Artifacts[0].Size = 1 },
-		"a withdrawal's media type": func(i *Info) { i.Artifacts[0].MediaType = "application/json" },
-		"a withdrawal's hash":       func(i *Info) { i.Artifacts[0].SHA256 = hashB },
+		"v":         func(i *Info) { i.V = 0 },
+		"name":      func(i *Info) { i.Name = "" },
+		"version":   func(i *Info) { i.Version = "." },
+		"platform":  func(i *Info) { i.Platform = "linux-amd64" },
+		"body_hash": func(i *Info) { i.BodyHash = "0" },
 	} {
-		i := testInfo(t, s)
+		i := testInfo()
 		change(&i)
 		if _, err := i.Encode(); !errors.Is(err, ErrMalformed) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	// a statement of exactly the format's size is carried; a media type of the statement's bound
-	i := testInfo(t, s)
-	i.Artifacts[1].Statement = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), MaxStatement))
-	i.Artifacts[1].MediaType = strings.Repeat("m", statement.MaxMediaType)
-	if _, err := i.Encode(); err != nil {
-		t.Fatalf("a 16 KiB statement: %v", err)
-	}
-	// an info that cannot fit is not written: its writer cuts documents, never withdrawals
-	i = testInfo(t, s)
-	for len(i.Artifacts) < 200 {
-		i.Artifacts = append(i.Artifacts, i.Artifacts[0])
-		i.Artifacts[len(i.Artifacts)-1].Statement = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), MaxStatement))
-	}
-	if _, err := i.Encode(); !errors.Is(err, ErrSize) {
-		t.Fatalf("over the size: %v", err)
-	}
 }
 
 func TestDecodeInfoMembers(t *testing.T) {
-	s := keys()[1]
 	build := Build{Version: "1.4.2", Platform: "linux_amd64", BodyHash: hashA}
 	decode := func(raw string) (Info, error) {
 		b := build
@@ -943,82 +717,18 @@ func TestDecodeInfoMembers(t *testing.T) {
 		return DecodeInfo([]byte(raw), "acl", b)
 	}
 	head := `{"v":1,"name":"acl","version":"1.4.2","platform":"linux_amd64","body_hash":"` + hashA + `"`
-	doc, wd := testStatements()
-	ds, dsig := signedStatement(t, s, doc)
-	ws, wsig := signedStatement(t, s, wd)
-	signedBy := func(stmt, sig string) string { return `"statement":"` + stmt + `","signature":"` + sig + `"` }
-	content := `"media_type":"` + doc.MediaType + `","href":"-/artifacts/acl/x","sha256":"` + hashB + `","size":81234`
-	// no artifacts; unknown members
-	i, err := decode(head + `,"built":{"at":"2026","by":null}}`)
-	if err != nil || i.Artifacts != nil || i.Skipped != (Skipped{}) {
-		t.Fatalf("bare: %+v %v", i, err)
-	}
-	// an artifact of a kind this reader does not know is answered (its reader passes it over)
-	i, err = decode(head + `,"artifacts":[{"kind":"scorecard",` + content + `,` + signedBy(ds, dsig) + `,"rank":1}]}`)
-	if err != nil || len(i.Artifacts) != 1 || i.Artifacts[0].Kind != "scorecard" || i.Artifacts[0].Size != 81234 || i.Skipped != (Skipped{}) {
-		t.Fatalf("an unknown kind: %+v %v", i, err)
-	}
-	// an authentic withdrawal is never lost to its unsigned wrapper: whatever sits beside it,
-	// whatever kind names it, the row is answered and its statement binds as a withdrawal
-	for name, row := range map[string]string{
-		"as written":                  `{"kind":"withdrawal",` + signedBy(ws, wsig) + `}`,
-		"with a document's members":   `{"kind":"withdrawal",` + content + `,` + signedBy(ws, wsig) + `}`,
-		"with members that are wrong": `{"kind":"withdrawal","href":"https://evil.example/x","size":"1","sha256":7,"media_type":null,` + signedBy(ws, wsig) + `}`,
-		"listed as a report":          `{"kind":"report",` + content + `,` + signedBy(ws, wsig) + `}`,
-		"listed as a report, no href": `{"kind":"report","media_type":"application/json",` + signedBy(ws, wsig) + `}`,
-		"no kind":                     `{` + signedBy(ws, wsig) + `}`,
-		"a kind that is no kind":      `{"kind":["Withdrawal"],` + signedBy(ws, wsig) + `}`,
+	// unknown members are ignored
+	for name, raw := range map[string]string{
+		"bare":            head + `}`,
+		"unknown members": head + `,"built":{"at":"2026","by":null}}`,
 	} {
-		i, err := decode(head + `,"artifacts":[` + row + `]}`)
-		if err != nil || len(i.Artifacts) != 1 {
-			t.Errorf("a withdrawal %s: %+v %v", name, i, err)
-			continue
-		}
-		if _, w, err := verified(t, i.Artifacts[0], i, s); err != nil || !w {
-			t.Errorf("a withdrawal %s: %v %v", name, w, err)
-		}
-		if a := i.Artifacts[0]; a.Kind == KindWithdrawal && (a.Href != "" || a.Size != 0 || a.SHA256 != "" || a.MediaType != "" || i.Skipped != (Skipped{})) {
-			t.Errorf("a withdrawal %s answers a document: %+v %+v", name, a, i.Skipped)
-		}
-	}
-	// a document whose content is outside the grammar is kept as its statement and counted: it does
-	// not bind, and nothing is fetched for it
-	for name, row := range map[string]string{
-		"href outside":  `{"kind":"report","media_type":"application/json","href":"../../secret","sha256":"` + hashB + `","size":5,` + signedBy(ds, dsig) + `}`,
-		"size a string": `{"kind":"report","media_type":"application/json","href":"-/artifacts/acl/x","sha256":"` + hashB + `","size":"5",` + signedBy(ds, dsig) + `}`,
-		"no content":    `{"kind":"report",` + signedBy(ds, dsig) + `}`,
-		"a withdrawal's kind, a document's statement": `{"kind":"withdrawal",` + content + `,` + signedBy(ds, dsig) + `}`,
-	} {
-		i, err := decode(head + `,"artifacts":[` + row + `]}`)
-		if err != nil || len(i.Artifacts) != 1 || i.Artifacts[0].Href != "" || i.Artifacts[0].Size != 0 {
+		if i, err := decode(raw); err != nil || i != testInfo() {
 			t.Errorf("%s: %+v %v", name, i, err)
-			continue
-		}
-		if want := (Skipped{Artifacts: 1}); name != "a withdrawal's kind, a document's statement" && i.Skipped != want {
-			t.Errorf("%s: %+v", name, i.Skipped)
-		}
-		if _, _, err := verified(t, i.Artifacts[0], i, s); err == nil {
-			t.Errorf("%s: binds", name)
-		}
-	}
-	// a row whose statement or signature does not decode is left out and counted; the rest stands
-	i, err = decode(head + `,"artifacts":[
-		{"kind":"report",` + content + `,"statement":"e30","signature":"AA=="},
-		{"kind":"report",` + content + `,"statement":"e30=","signature":7},
-		{"kind":"report",` + content + `,"signature":"AA=="},
-		"report", null,
-		{"kind":"withdrawal",` + signedBy(ws, wsig) + `}]}`)
-	if err != nil || len(i.Artifacts) != 1 || i.Artifacts[0].Kind != KindWithdrawal || i.Skipped != (Skipped{Artifacts: 5}) {
-		t.Fatalf("artifacts: %+v %v", i, err)
-	}
-	for name, raw := range map[string]string{"an object": `{}`, "null": `null`, "a string": `"none"`} {
-		if i, err = decode(head + `,"artifacts":` + raw + `}`); err != nil || i.Artifacts != nil || i.Skipped != (Skipped{Members: 1}) {
-			t.Errorf("artifacts %s: %+v %v", name, i, err)
 		}
 	}
 	// a higher major answers the frozen members
-	i, err = decode(strings.Replace(head, `"v":1`, `"v":2`, 1) + `,"artifacts":"elsewhere","more":null}`)
-	if !errors.Is(err, ErrNewer) || i.V != 2 || i.Name != "acl" || i.BodyHash != hashA || i.Artifacts != nil || i.Skipped != (Skipped{}) {
+	i, err := decode(strings.Replace(head, `"v":1`, `"v":2`, 1) + `,"artifacts":"elsewhere","more":null}`)
+	if !errors.Is(err, ErrNewer) || i.V != 2 || i.Name != "acl" || i.BodyHash != hashA {
 		t.Fatalf("v 2: %+v %v", i, err)
 	}
 	// refused whole: a frozen member that is missing, of the wrong type or another build's
@@ -1047,12 +757,5 @@ func TestPaths(t *testing.T) {
 	}
 	if err := CheckHref(PartPath("acl")); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// The bounds an info shares with a statement are the statement's.
-func TestStatementBounds(t *testing.T) {
-	if statement.MaxSize != 16<<10 || statement.MaxIssuer != 400 || statement.MaxMediaType != 200 {
-		t.Fatal("the statement's bounds moved")
 	}
 }

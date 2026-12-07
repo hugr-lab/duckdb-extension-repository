@@ -33,8 +33,8 @@ func ServerEgress(cfg config.Config) (*egress.Client, error) {
 // warnEgressHosts says at start, once per host (its normalised form), which stored records name a
 // host off egress.hosts (spec 0044), with how many records and tenants: their fetches are refused
 // until the operator lists it. issuers is serve's one read of Store.IssuerURLs (nil when it failed).
-// A discovered jwks_uri is not stored (it shows when it is fetched); bundle-mode upstreams and feeds
-// contact nothing.
+// A discovered jwks_uri is not stored (it shows when it is fetched); bundle-mode upstreams contact
+// nothing.
 func warnEgressHosts(ctx context.Context, st *store.Store, hosts *egress.Hosts, issuers [][4]string, log *slog.Logger) {
 	type use struct{ records, tenants map[string]bool }
 	uses := map[string]*use{}
@@ -61,15 +61,6 @@ func warnEgressHosts(ctx context.Context, st *store.Store, hosts *egress.Hosts, 
 		for _, r := range rs {
 			if r[3] != store.ModeBundle {
 				note(r[0], "upstream:"+r[1], cmp.Or(upspec.BuiltIn(r[2]), r[4]))
-			}
-		}
-	}
-	if rs, err := st.FeedURLs(ctx); err != nil {
-		log.Error("serve: reading feeds", "error", err)
-	} else {
-		for _, r := range rs {
-			if r[2] != store.FeedBundle {
-				note(r[0], "feed:"+r[1], r[3])
 			}
 		}
 	}

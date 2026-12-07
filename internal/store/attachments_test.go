@@ -11,8 +11,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 )
 
-// Attachments (spec 0011): records, chains and heads, limits, the publisher's check, removal and
-// tombstones, and what the collector finds when a body is gone (unless blocked).
+// Attachments (spec 0011): records, chains and heads, limits, the publisher's check, removal, and
+// what the collector finds when a body is gone (unless blocked).
 func TestAttachments(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -38,7 +38,7 @@ func TestAttachments(t *testing.T) {
 		})
 
 		first := doc(store.KindNotes, store.AttachedByTenant, "")
-		if err := insert(&first); err != nil || first.IssuerID != first.ID || first.Version != 1 {
+		if err := insert(&first); err != nil || first.ID == "" || first.Version != 1 {
 			t.Fatalf("insert: %+v %v", first, err)
 		}
 		second := doc(store.KindNotes, store.AttachedByTenant, first.ID)
@@ -76,14 +76,16 @@ func TestAttachments(t *testing.T) {
 			t.Fatal("another name lists them")
 		}
 
-		// flags compare the version
-		inTx(t, s, func(tx *store.Tx) error { return tx.SetAttachmentFlags(ctx, &second, store.VisibleReaders, true, 1) })
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.SetAttachmentFlags(ctx, &second, store.VisibleReaders, false, 1) }); !errors.Is(err, store.ErrConflict) {
+		// the visibility compares the version
+		inTx(t, s, func(tx *store.Tx) error { return tx.SetAttachmentVisibility(ctx, &second, store.VisibleReaders, 1) })
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error {
+			return tx.SetAttachmentVisibility(ctx, &second, store.VisibleAdministrators, 1)
+		}); !errors.Is(err, store.ErrConflict) {
 			t.Fatalf("a stale version: %v", err)
 		}
 		got, _ := s.GetAttachment(ctx, tn.ID, second.ID)
-		if got.Visibility != store.VisibleReaders || !got.Feedable || got.Version != 2 {
-			t.Fatalf("flags: %+v", got)
+		if got.Visibility != store.VisibleReaders || got.Version != 2 {
+			t.Fatalf("visibility: %+v", got)
 		}
 
 		// removing a middle version links its successor to its predecessor; the collector takes a
@@ -100,7 +102,7 @@ func TestAttachments(t *testing.T) {
 		if err := insert(&c3); err != nil {
 			t.Fatal(err)
 		}
-		inTx(t, s, func(tx *store.Tx) error { _, err := tx.RemoveAttachment(ctx, c2); return err })
+		inTx(t, s, func(tx *store.Tx) error { return tx.RemoveAttachment(ctx, c2) })
 		if g, _ := s.GetAttachment(ctx, tn.ID, c3.ID); g.Supersedes != c1.ID {
 			t.Fatalf("the successor was not linked: %+v", g)
 		}
@@ -141,22 +143,10 @@ func TestAttachments(t *testing.T) {
 			return nil
 		})
 
-		// removal: the tenant's go, a feed's leave a tombstone
-		feed := doc(store.KindReview, store.AttachedByFeed, "")
-		feed.Issuer, feed.IssuerID = "https://source.example/api/v1/tenants/x", "r1"
-		if err := insert(&feed); err != nil {
-			t.Fatal(err)
-		}
-		inTx(t, s, func(tx *store.Tx) error { _, err := tx.RemoveAttachment(ctx, feed); return err })
-		inTx(t, s, func(tx *store.Tx) error { _, err := tx.RemoveAttachment(ctx, first); return err })
-		if g, err := s.GetAttachment(ctx, tn.ID, feed.ID); err != nil || g.RemovedAt.IsZero() {
-			t.Fatalf("no tombstone: %+v %v", g, err)
-		}
+		// removal: the record goes
+		inTx(t, s, func(tx *store.Tx) error { return tx.RemoveAttachment(ctx, first) })
 		if _, err := s.GetAttachment(ctx, tn.ID, first.ID); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a tenant's document kept: %v", err)
-		}
-		if again := feed; errors.Is(insert(&again), store.ErrExists) == false {
-			t.Fatal("the feed's document came back over its tombstone")
 		}
 
 		// the collector: nothing while a Build holds the body; everything once it is gone, unless blocked

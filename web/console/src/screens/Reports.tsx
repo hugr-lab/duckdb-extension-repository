@@ -59,19 +59,15 @@ function dated(a: Attachment) {
   return str(a.summary.scanned_at) || str(a.summary.analysed_at) || a.issued_at
 }
 
-/** A scan older than 30 days is flagged, unless its statement's valid_until has not passed (spec 0045). */
+/** A scan older than 30 days is flagged (spec 0045). */
 export function stale(a: Attachment, now = Date.now()) {
   return staleScanOf(a, now)
 }
 
-const origins: Record<string, string> = { tenant: 'the tenant', publisher: 'a publisher', feed: 'a feed' }
+const origins: Record<string, string> = { tenant: 'the tenant', publisher: 'a publisher' }
 
-/** Who stands behind a document: the tenant, a publisher, or a feed's verified source. */
-export function originText(a: Pick<Attachment, 'origin' | 'attached_by' | 'issuer' | 'source_origin'>) {
-  if (a.origin === 'feed' && a.issuer) {
-    const behind = a.source_origin && a.source_origin !== 'tenant' ? `, by ${a.source_origin}` : ''
-    return `the feed of ${a.issuer}${behind} (signature verified)`
-  }
+/** Who stands behind a document: the tenant, or a publisher. */
+export function originText(a: Pick<Attachment, 'origin' | 'attached_by'>) {
   return `${origins[a.origin] ?? a.origin}${a.attached_by ? ` (${a.attached_by})` : ''}`
 }
 
@@ -90,13 +86,11 @@ export function save(b: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-type Pending = { a: Attachment; change: 'readers' | 'administrators' | 'feedable' | 'unfeedable' | 'remove' }
+type Pending = { a: Attachment; change: 'readers' | 'administrators' | 'remove' }
 
 const titles: Record<Pending['change'], [string, string]> = {
   readers: ['Show to readers', 'show to readers'],
   administrators: ['Hide from readers', 'hide'],
-  feedable: ['Offer in the feed', 'offer'],
-  unfeedable: ['Withdraw from the feed', 'withdraw'],
   remove: ['Remove', 'remove'],
 }
 
@@ -214,15 +208,12 @@ function ReportsBlock({ ext, body }: { ext: string; body?: string }) {
               <span>
                 {when(dated(a))}
                 {stale(a) && <> <Badge>stale</Badge></>}
-                {a.expired && <> <Badge>expired</Badge></>}
               </span>
             )],
             ['Visibility', (a) => (
               <span className="flex flex-wrap gap-1">
                 <Badge>{a.visibility ?? ''}</Badge>
                 {a.head === false && <Badge>superseded</Badge>}
-                {a.withdrawn && <Badge>withdrawn</Badge>}
-                {a.feedable && <Badge>offered</Badge>}
               </span>
             )],
             ['', (a) => (
@@ -231,14 +222,9 @@ function ReportsBlock({ ext, body }: { ext: string; body?: string }) {
                   <Button tone="outline" expanded={viewing === a.id} onClick={() => setViewing(viewing === a.id ? '' : a.id)}>View page</Button>
                 )}
                 <Button onClick={() => download(a)}>Download</Button>
-                {perms.tenantAdmin && (a.visibility === 'readers' || a.origin !== 'feed' || a.audience === 'readers') && (
+                {perms.tenantAdmin && (
                   <Button tone="outline" onClick={() => ask({ a, change: a.visibility === 'readers' ? 'administrators' : 'readers' })}>
                     {a.visibility === 'readers' ? 'Hide from readers' : 'Show to readers'}
-                  </Button>
-                )}
-                {perms.tenantAdmin && a.origin !== 'feed' && (
-                  <Button tone="outline" onClick={() => ask({ a, change: a.feedable ? 'unfeedable' : 'feedable' })}>
-                    {a.feedable ? 'Withdraw from feed' : 'Offer in feed'}
                   </Button>
                 )}
                 {manage && <Button tone="danger-outline" onClick={() => ask({ a, change: 'remove' })}>Remove</Button>}
@@ -260,14 +246,7 @@ function ReportsBlock({ ext, body }: { ext: string; body?: string }) {
           setPending(null)
         }}
       >
-        {pending?.change === 'remove' && (
-          <p>The document is deleted for good{pending.a.feedable ? '; the feed withdraws it from subscribers' : ''}.</p>
-        )}
-        {pending?.change === 'feedable' && (
-          <p>Subscribers holding feed in a channel serving this body receive the document, signed with the tenant's attestation key
-            {pending.a.visibility === 'readers' ? ', and may show it to their readers' : ''}. Withdrawing it later tells them so.</p>
-        )}
-        {pending?.change === 'unfeedable' && <p>The feed withdraws the document: subscribers mark it withdrawn.</p>}
+        {pending?.change === 'remove' && <p>The document is deleted for good.</p>}
         {pending?.change === 'administrators' && <p>Readers no longer see the document; administrators still do.</p>}
         {pending?.change === 'readers' && (
           <>

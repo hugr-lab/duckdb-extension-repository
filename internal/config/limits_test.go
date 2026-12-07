@@ -70,7 +70,7 @@ func TestCeilings(t *testing.T) {
 		"limits: { ceilings: { issuer_token_lifetime: 1h } }\n"), nil); err == nil || !strings.Contains(err.Error(), "issuer_token_lifetime") {
 		t.Errorf("the 24h default over a lowered ceiling: %v", err)
 	}
-	for _, bad := range []string{"limits: { ceilings: { grants: -1 } }\n", "limits: { ceilings: { max_hold: -1h } }\n", "limits: { ceilings: { feeds: 0 } }\n",
+	for _, bad := range []string{"limits: { ceilings: { grants: -1 } }\n", "limits: { ceilings: { max_hold: -1h } }\n", "limits: { ceilings: { blocks: 0 } }\n",
 		"limits: { channels: 30, ceilings: { channels: 20 } }\n",
 		"bootstrap: { tenant: { name: acme, limits: { ceilings: { channels: 5 } } } }\n"} {
 		if _, err := Load(write(t, base+bad), nil); err == nil || !strings.Contains(err.Error(), "limits") {

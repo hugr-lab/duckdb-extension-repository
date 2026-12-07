@@ -2,47 +2,23 @@ package attachment
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Service attaches, lists, reads and removes a tenant's documents (spec 0011), and serves the
-// statements its feed offers (phase 1b).
+// Service attaches, lists, reads and removes a tenant's documents (spec 0011).
 type Service struct {
 	Store   *store.Store
 	Blob    *blob.Service
 	Authz   authz.Authorizer
 	MaxSize int64 // a document's largest size; 0: 4 MiB
-	// Keys signs statements with the tenant's attestation key, and PublicURL names the tenant in
-	// them (issuer); without either, no document can be marked feedable.
-	Keys      *keys.Service
-	PublicURL string
-	// FeedAnswerMax is the most bytes a feed's answer holds, a relayed issuer's keys file included
-	// (attachments.feed_answer_max, spec 0045); 0: MaxFeedAnswer
-	FeedAnswerMax int
-	// Log takes what a relayed answer could not say to its caller; nil: none
-	Log *slog.Logger
-	// afterRelayRead runs, in tests, between a relayed answer's reads and its check that nothing
-	// changed under them
-	afterRelayRead func()
-}
-
-func (s *Service) feedAnswerMax() int {
-	if s.FeedAnswerMax > 0 {
-		return s.FeedAnswerMax
-	}
-	return MaxFeedAnswer
 }
 
 // DefaultMaxSize is a document's largest size unless configured (spec 0011: up to 16 MiB).
@@ -150,7 +126,7 @@ func (s *Service) Attach(ctx context.Context, a authz.Actor, tenant string, pkg 
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return store.Attachment{}, err
 		}
-		if err != nil || prev.Issuer != "" || prev.Origin != origin || origin == store.AttachedByPublisher && prev.AttachedBy != a.String() {
+		if err != nil || prev.Origin != origin || origin == store.AttachedByPublisher && prev.AttachedBy != a.String() {
 			return store.Attachment{}, fmt.Errorf("%w: supersedes names none of the documents this caller may supersede", store.ErrInvalid)
 		}
 	}
@@ -293,9 +269,9 @@ func (s *Service) ReadContent(ctx context.Context, t store.Tenant, rec store.Att
 	return s.Blob.ReadAttachment(ctx, t.StorageDomain, rec.ID, rec.ContentHash, rec.Size, use)
 }
 
-// SetFlags changes a document's visibility and, for the feed (1b), whether it is offered: a tenant
-// administrator's (expected: its version, 0 for any).
-func (s *Service) SetFlags(ctx context.Context, a authz.Actor, tenant string, pkg pkgtype.Key, id string, visibility *string, feedable *bool, expected int64) (store.Attachment, error) {
+// SetVisibility changes a document's visibility: a tenant administrator's (expected: its version, 0
+// for any).
+func (s *Service) SetVisibility(ctx context.Context, a authz.Actor, tenant string, pkg pkgtype.Key, id, visibility string, expected int64) (store.Attachment, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: tenant}); err != nil {
 		return store.Attachment{}, err
 	}
@@ -310,60 +286,20 @@ func (s *Service) SetFlags(ctx context.Context, a authz.Actor, tenant string, pk
 	if expected != 0 && expected != rec.Version {
 		return store.Attachment{}, store.ErrConflict
 	}
-	if feedable != nil && *feedable && rec.Origin == store.AttachedByFeed {
-		return store.Attachment{}, fmt.Errorf("%w: a feed's document is not offered onward", store.ErrInvalid)
-	}
-	if visibility != nil && *visibility == store.VisibleReaders && rec.Origin == store.AttachedByFeed && Audience(rec) != store.VisibleReaders {
-		// the source signed who may see it: a document for administrators stays theirs
-		return store.Attachment{}, fmt.Errorf("%w: its source offers it to administrators only", store.ErrInvalid)
-	}
 	var out store.Attachment
 	err = s.Store.InTenantTx(ctx, t.ID, []string{lock(t)}, func(tx *store.Tx) error {
 		cur := rec // a copy: a retried transaction starts again from what was read
 		out = cur
-		v, f := cur.Visibility, cur.Feedable
-		if visibility != nil {
-			v = *visibility
-		}
-		if feedable != nil {
-			f = *feedable
-		}
-		if v == cur.Visibility && f == cur.Feedable {
+		if visibility == cur.Visibility {
 			return nil
 		}
-		// spec 0011 phase 1b: marking a document feedable issues its statement, a change of what it
-		// says while offered (its audience) a new one, un-marking its withdrawal. Each is signed; only
-		// un-marking goes ahead unsigned, and only when the tenant cannot sign at all (no active
-		// attestation key, no public URL): the feed then leaves the document out. A signer that
-		// fails now fails the change, to be tried again.
-		var seq int64
-		if f || cur.Feedable {
-			next := cur
-			next.Visibility = v
-			var err error
-			if seq, err = s.issue(ctx, tx, t, next, !f); err != nil {
-				if f || !errors.Is(err, store.ErrInvalid) {
-					return err
-				}
-				seq = 0
-			}
-		}
-		change := map[string]any{}
-		if v != cur.Visibility {
-			change["visibility"] = map[string]string{"old": cur.Visibility, "new": v}
-		}
-		if f != cur.Feedable {
-			change["feedable"] = map[string]bool{"old": cur.Feedable, "new": f}
-		}
-		if err := tx.SetAttachmentFlags(ctx, &cur, v, f, expected); err != nil {
+		change := map[string]any{"visibility": map[string]string{"old": cur.Visibility, "new": visibility}}
+		if err := tx.SetAttachmentVisibility(ctx, &cur, visibility, expected); err != nil {
 			return err
 		}
 		out = cur
-		data := map[string]any{"body_hash": cur.BodyHash, "kind": cur.Kind, "origin": cur.Origin, "change": change}
-		if seq != 0 {
-			data["statement"] = seq
-		}
-		return tx.Event(ctx, t.ID, a.String(), "attachment.change", subject(pkg.Name, cur.ID), data)
+		return tx.Event(ctx, t.ID, a.String(), "attachment.change", subject(pkg.Name, cur.ID),
+			map[string]any{"body_hash": cur.BodyHash, "kind": cur.Kind, "origin": cur.Origin, "change": change})
 	})
 	if err != nil {
 		return store.Attachment{}, err
@@ -394,28 +330,16 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant string, pkg 
 
 func (s *Service) remove(ctx context.Context, a authz.Actor, t store.Tenant, subj string, rec store.Attachment) error {
 	err := s.Store.InTenantTx(ctx, t.ID, []string{lock(t)}, func(tx *store.Tx) error {
-		// read again under the lock: a document marked feedable meanwhile is withdrawn
+		// read again under the lock: one removed meanwhile is gone
 		rec, err := tx.GetAttachment(ctx, t.ID, rec.ID)
 		if err != nil {
 			return err
 		}
-		if !rec.RemovedAt.IsZero() {
-			return fmt.Errorf("%w: attachment %s", store.ErrNotFound, rec.ID)
-		}
-		if _, err := tx.RemoveAttachment(ctx, rec); err != nil {
+		if err := tx.RemoveAttachment(ctx, rec); err != nil {
 			return err
 		}
-		data := map[string]any{"body_hash": rec.BodyHash, "kind": rec.Kind, "origin": rec.Origin, "size": rec.Size}
-		if rec.Feedable { // an offered document's removal is its withdrawal, when the tenant can sign
-			seq, err := s.issue(ctx, tx, t, rec, true)
-			if err != nil && !errors.Is(err, store.ErrInvalid) {
-				return err
-			}
-			if err == nil {
-				data["statement"] = seq
-			}
-		}
-		return tx.Event(ctx, t.ID, a.String(), "attachment.remove", subj, data)
+		return tx.Event(ctx, t.ID, a.String(), "attachment.remove", subj,
+			map[string]any{"body_hash": rec.BodyHash, "kind": rec.Kind, "origin": rec.Origin, "size": rec.Size})
 	})
 	if err != nil {
 		return err
@@ -458,62 +382,30 @@ func (s *Service) RemoveBlockedDocument(ctx context.Context, a authz.Actor, tena
 	return fmt.Errorf("%w: attachment %s", store.ErrNotFound, id)
 }
 
-// Audience is what a feed's document's signed statement says of who may see it ("" if unreadable).
-// A document a statement in a newer format narrowed (spec 0046) is for administrators, whatever the
-// statement stored with it says.
-func Audience(rec store.Attachment) string {
-	if rec.Narrowed {
-		return store.VisibleAdministrators
-	}
-	var st struct {
-		Audience string `json:"audience"`
-	}
-	if json.Unmarshal([]byte(rec.Statement), &st) != nil {
-		return ""
-	}
-	return st.Audience
-}
-
 // Heads keeps the documents that head their chains: none supersedes them (spec 0011).
 func Heads(all []store.Attachment) []store.Attachment {
-	superseded := map[[2]string]bool{}
+	superseded := map[string]bool{}
 	for _, a := range all {
 		if a.Supersedes != "" {
-			superseded[[2]string{a.Issuer, a.Supersedes}] = true
+			superseded[a.Supersedes] = true
 		}
 	}
 	var out []store.Attachment
 	for _, a := range all {
-		if !superseded[[2]string{a.Issuer, a.IssuerID}] {
+		if !superseded[a.ID] {
 			out = append(out, a)
 		}
 	}
 	return out
 }
 
-// Readable keeps what readers see: chain heads, readers-visible, not withdrawn, of bodies in their
-// view (spec 0011: never an older version in a head's place).
+// Readable keeps what readers see: chain heads, readers-visible, of bodies in their view (spec
+// 0011: never an older version in a head's place).
 func Readable(all []store.Attachment, bodies map[string]bool) []store.Attachment {
 	var out []store.Attachment
 	for _, a := range Heads(all) {
-		if a.Visibility == store.VisibleReaders && a.WithdrawnAt.IsZero() && bodies[a.BodyHash] {
+		if a.Visibility == store.VisibleReaders && bodies[a.BodyHash] {
 			out = append(out, a)
-		}
-	}
-	return out
-}
-
-// Expired reports whether a document is past its valid_until.
-func Expired(a store.Attachment, now time.Time) bool {
-	return !a.ValidUntil.IsZero() && now.After(a.ValidUntil)
-}
-
-// KindsOf are the kinds of documents, in the catalogue's order.
-func KindsOf(as []store.Attachment) []string {
-	var out []string
-	for _, k := range Kinds {
-		if slices.ContainsFunc(as, func(a store.Attachment) bool { return a.Kind == k }) {
-			out = append(out, k)
 		}
 	}
 	return out

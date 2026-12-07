@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 )
@@ -21,25 +20,15 @@ import (
 // wire fixtures every later release must still read are in internal/api/wire_test.go.)
 
 // skew, set by the skew test only, makes the bundle fixtures stand in for a newer exporter: the
-// plan's and the manifest's JSON rewritten beyond what this binary writes, statements a newer
-// source signed, and a bundle key to sign with (kista bundle sign checks what it signs as this
-// release does, and a newer exporter signs with its own).
+// plan's and the manifest's JSON rewritten beyond what this binary writes, and a bundle key to sign
+// with (kista bundle sign checks what it signs as this release does, and a newer exporter signs with
+// its own).
 var skew skewHooks
 
 type skewHooks struct {
 	key            ed25519.PrivateKey
 	plan, manifest func(map[string]any)
 	before, after  func(*bundle.Writer) // entries before the fixture's own, and after them
-	body, doc      string               // the feed's body and document
-	statements     []skewStatement
-}
-
-// skewStatement is a statement of a newer source: mod changes its known members, raw its JSON, note
-// is the exporting kista's.
-type skewStatement struct {
-	mod  func(*attachment.Statement)
-	raw  func(map[string]any)
-	note string
 }
 
 func (skewHooks) rewrite(t *testing.T, data []byte, fn func(map[string]any)) []byte {
@@ -69,12 +58,11 @@ func newerToken(ext string) string {
 		enc.EncodeToString(make([]byte, 256))
 }
 
-// One bundle of files and one of statements from a stand-in newer exporter, through the CLI on
-// SQLite: an extra manifest member is ignored; a higher format is refused whole, saying which side
-// to upgrade; a source of an unknown type is left out; a cell of an unknown outcome is that cell's
-// problem; an unknown revocation state is a yank; a v 2 licence is refused by itself; a statement of
-// an unknown kind and one of v 2 wait, one with an extra member is stored. The online cases (the
-// feed, the dash routes' api, the licence relay) are in their packages' tests.
+// A bundle of files from a stand-in newer exporter, through the CLI on SQLite: an extra manifest
+// member is ignored; a higher format is refused whole, saying which side to upgrade; a source of an
+// unknown type is left out; a cell of an unknown outcome is that cell's problem; an unknown
+// revocation state is a yank; a v 2 licence is refused by itself. The online cases (the dash
+// routes' api, the licence relay) are in their packages' tests.
 func TestSkew(t *testing.T) {
 	t.Cleanup(func() { skew = skewHooks{} })
 	dir := t.TempDir()
@@ -90,7 +78,7 @@ func TestSkew(t *testing.T) {
 		t.Fatal(err)
 	}
 	fp := bundle.Fingerprint(pub)
-	later := func(m map[string]any) { // dated after the site's upstream and feed are created
+	later := func(m map[string]any) { // dated after the site's upstream is created
 		at := time.Now().UTC().Add(time.Minute).Truncate(time.Second).Format(time.RFC3339)
 		m["created_at"] = at
 		m["plan"].(map[string]any)["created_at"] = at
@@ -176,23 +164,6 @@ func TestSkew(t *testing.T) {
 		m["sources"] = map[string]any{"by_name": "another shape altogether"}
 	}
 	_, v3 := bundleFixture(t, d3, fp, nil)
-
-	// the statements: a newer source's, numbered 4 to 6 after the fixture's three
-	fdir := t.TempDir()
-	skew = skewHooks{key: priv, body: body,
-		doc: `{"schema":"kista.review.v1","verdict":"approved","analysed_at":"2026-10-03T12:00:00Z","analyser":"Enterest",` +
-			`"capabilities":[],"network":[],"files":[],"processes":[],"licences":[],"findings":[],"text":"ok","confidence":"high"}`,
-		manifest: func(m map[string]any) {
-			later(m)
-			m["id"] = "0192f0c4-1b2a-7c3d-8e4f-0123456789ac"
-			m["relayed"] = true
-		},
-		statements: []skewStatement{
-			{mod: func(s *attachment.Statement) { s.Kind, s.MediaType = "audit", "application/vnd.kista.audit.v1+json" }}, // 4: an unknown kind
-			{raw: func(m map[string]any) { m["envelope"] = map[string]any{"version": 3, "parts": []any{"summary"}} }},     // 5: an extra member
-			{raw: func(m map[string]any) { m["v"] = 2; m["size"] = map[string]any{"bytes": 10} }},                         // 6: a newer format
-		}}
-	_, fsigned, afp := feedFixture(t, fdir, fp, 0, "")
 	skew = skewHooks{}
 
 	cfg := filepath.Join(dir, "kista.yaml")
@@ -224,7 +195,6 @@ func TestSkew(t *testing.T) {
 	admin(0, "key", "add", "acme/prod", "-signer", "file:a.pem", "-active")
 	admin(0, "upstream", "add", "acme", "air", "-kind", "repository", "-mode", "bundle", "-channel", "prod",
 		"-platforms", "linux_amd64", "-extensions", "x,y", "-prefix", p.Sources[0].Prefix, "-keys", p.Sources[0].Keys[0], "-revocations")
-	admin(0, "feed", "add", "acme", "reviews", "-url", "https://gw.example.org/api/v1/tenants/reviews", "-key", afp, "-mode", "bundle")
 
 	// a bundle over bundles.max_size is not read past it, whatever its entries are; under the
 	// default it is read
@@ -279,34 +249,4 @@ func TestSkew(t *testing.T) {
 	has("upstream show", admin(0, "upstream", "show", "acme", "air"),
 		"This kista is older than its source: 1 revocations in a state it does not know are taken as yanks.")
 
-	// the statements: inspect reads the bundle whole, counts what would wait, and asks for no
-	// document of a statement it cannot read
-	out.Reset()
-	errb.Reset()
-	if code := run([]string{"bundle", "inspect", fsigned}, &out, &errb); code != 0 {
-		t.Errorf("inspect of the statements: exit %d\n%s%s", code, out.String(), errb.String())
-	}
-	has("inspect of the statements", out.String(), "statements 6", "2 statements are of a newer source than this kista reads")
-	got = admin(0, "bundle", "import", "acme", fsigned)
-	// the fixture's two documents and the newer source's with an extra member (content travels by hash);
-	// the unknown kind and the newer format wait
-	has("the feed's import", got, "feed:reviews", "received 3", "waiting 2")
-	if strings.Contains(got, "signature") || strings.Contains(got, "held ") {
-		t.Errorf("a statement of a newer source held its body:\n%s", got)
-	}
-	// one body: its row shows its last reason (the unknown kind came before the newer format)
-	show := admin(0, "feed", "show", "acme", "reviews")
-	has("feed show", show, "This kista is older than its source: documents wait for an upgrade (`newer`).", "status ok")
-	if strings.Contains(show, "The exporting kista is older") {
-		t.Errorf("feed show blames the exporter for what this kista cannot read:\n%s", show)
-	}
-	// the same binary writes its next plan from the cursor: nothing waits at a lower level than its own
-	next := filepath.Join(dir, "next.json")
-	admin(0, "bundle", "plan", "acme", "-o", next)
-	var np bundle.Plan
-	pd, _ := os.ReadFile(next)
-	if err := bundle.Decode(pd, &np); err != nil || len(np.Feeds) != 1 || len(np.Feeds[0].Bodies) != 1 || np.Feeds[0].Bodies[0].BodyHash != body ||
-		np.Feeds[0].Bodies[0].Seq != 6 {
-		t.Errorf("the next plan does not ask the body from 6: %v\n%s", err, pd)
-	}
 }

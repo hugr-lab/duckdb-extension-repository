@@ -11,7 +11,7 @@ import (
 )
 
 // Spec 0049: a tenant's client keys on every dialect: the migration's reader level, one fingerprint
-// registry across channel, attestation and client keys and across tenants, a key live or retired,
+// registry across channel and client keys and across tenants, a key live or retired,
 // retiring compare-and-set.
 func TestClientKeys(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
@@ -34,14 +34,10 @@ func TestClientKeys(t *testing.T) {
 			return k, err
 		}
 
-		// one registry: a channel key and an attestation key are no client key, nor is a key twice
+		// one registry: a channel key is no client key, nor is a key twice
 		addKey(t, s, ch, fp("c"), store.KeyActive)
-		att := store.Key{TenantID: tn.ID, Fingerprint: fp("a"), SignerRef: "file:att", PublicKey: []byte{1}, State: store.KeyActive}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertAttestationKey(ctx, &att, "os:1:t") })
-		for name, f := range map[string]string{"a channel key": fp("c"), "an attestation key": fp("a")} {
-			if _, err := add(tn.ID, f); !errors.Is(err, store.ErrExists) {
-				t.Fatalf("%s as a client key: %v", name, err)
-			}
+		if _, err := add(tn.ID, fp("c")); !errors.Is(err, store.ErrExists) {
+			t.Fatalf("a channel key as a client key: %v", err)
 		}
 		k1, err := add(tn.ID, fp("1"))
 		if err != nil {
@@ -55,14 +51,10 @@ func TestClientKeys(t *testing.T) {
 				t.Fatalf("the same key twice, for %s: %v", name, err)
 			}
 		}
-		// a client key is no channel key and no attestation key either
+		// a client key is no channel key either
 		chKey := store.Key{TenantID: tn.ID, ChannelID: ch.ID, Fingerprint: fp("1"), SignerRef: "file:x", PublicKey: []byte{1}, State: store.KeyTrusted}
 		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertKey(ctx, &chKey, "os:1:t", false) }); !errors.Is(err, store.ErrExists) {
 			t.Fatalf("a client key as a channel key: %v", err)
-		}
-		attKey := store.Key{TenantID: tn.ID, Fingerprint: fp("1"), SignerRef: "file:x", PublicKey: []byte{1}, State: store.KeyTrusted}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertAttestationKey(ctx, &attKey, "os:1:t") }); !errors.Is(err, store.ErrExists) {
-			t.Fatalf("a client key as an attestation key: %v", err)
 		}
 
 		clock = clock.Add(time.Minute)

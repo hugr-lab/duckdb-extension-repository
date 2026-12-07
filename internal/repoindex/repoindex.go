@@ -38,7 +38,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/regfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/statement"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -228,7 +227,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	if o.Now != nil {
 		now = o.Now
 	}
-	rootFile.IssuedAt = statement.Timestamp(now())
+	rootFile.IssuedAt = info.Timestamp(now())
 	payload, err := rootFile.Payload()
 	if err != nil {
 		return res, fmt.Errorf("%s: %w", info.RootPath, err)
@@ -264,7 +263,7 @@ func checkWellKnown(root *os.Root, pub *rsa.PublicKey, fp string) ([]byte, error
 	bad := func(format string, a ...any) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %s", WellKnownPath, fmt.Sprintf(format, a...))
 	}
-	if err := statement.MemberNames(data); err != nil {
+	if err := info.MemberNames(data); err != nil {
 		return bad("it is not one JSON object of members in lowercase, each once: %v", err)
 	}
 	var doc map[string]json.RawMessage

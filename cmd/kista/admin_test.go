@@ -103,7 +103,7 @@ func TestAdminCLI(t *testing.T) {
 	if err := os.Mkdir(keys, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"a.pem", "b.pem", "c.pem", "att.pem", "client.pem", "client2.pem"} {
+	for _, k := range []string{"a.pem", "b.pem", "c.pem", "client.pem", "client2.pem"} {
 		if err := signer.GenerateKeyFile(filepath.Join(keys, k)); err != nil {
 			t.Fatal(err)
 		}
@@ -369,14 +369,11 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "attachment", "show", "acme", "tresor", aid); !strings.Contains(got, "readers") {
 		t.Fatalf("attachment show: %q", got)
 	}
-	// the feed (spec 0011 phase 1b): offering needs an active attestation key
-	run(1, "attachment", "feedable", "acme", "tresor", aid)
-	kid := strings.TrimSpace(run(0, "attestation-key", "add", "acme", "file:att.pem", "-active"))
-	run(1, "attestation-key", "add", "acme", "file:a.pem") // a channel key already
-	if got := run(0, "attestation-key", "list", "acme"); !strings.Contains(got, kid) || !strings.Contains(got, "active") {
-		t.Fatalf("attestation-key list: %q", got)
-	}
-	run(1, "attestation-key", "retire", "acme", kid) // the active one
+	// spec 0053: the feed, its offer and attestation keys are gone
+	run(2, "attachment", "feedable", "acme", "tresor", aid)
+	run(2, "attachment", "unfeedable", "acme", "tresor", aid)
+	run(2, "attestation-key", "list", "acme")
+	run(2, "feed", "list", "acme")
 	// client keys (spec 0049): registered by reference, listed live or retired, retired by id or fingerprint
 	run(2, "client-key", "add", "acme")               // no reference
 	run(1, "client-key", "add", "acme", "file:a.pem") // a channel key already
@@ -407,45 +404,6 @@ func TestAdminCLI(t *testing.T) {
 	}
 	run(0, "client-key", "retire", "acme", fp2)
 	run(1, "client-key", "retire", "acme", fp2) // retired already
-	run(0, "attachment", "feedable", "acme", "tresor", aid)
-	run(0, "attachment", "unfeedable", "acme", "tresor", aid)
-	feedURL := idp.URL + "/api/v1/tenants/upstream"
-	fp := "sha256:" + strings.Repeat("ab", 32)
-	run(1, "feed", "add", "acme", "src", "-url", feedURL, "-key", fp)                                                   // no credential
-	run(1, "feed", "add", "acme", "src", "-url", "http://127.0.0.1/api/v1/tenants/x", "-credential", "src", "-key", fp) // not https
-	run(0, "feed", "add", "acme", "src", "-url", feedURL, "-credential", "src", "-key", fp, "-kinds", "review,vulnerabilities", "-readers")
-	if got := run(0, "feed", "list", "acme"); !strings.Contains(got, "src") || !strings.Contains(got, "review,vulnerabilities") ||
-		!strings.Contains(got, "true") {
-		t.Fatalf("feed list: %q", got)
-	}
-	run(0, "feed", "pause", "acme", "src")
-	run(1, "feed", "sync", "acme", "src") // paused
-	run(0, "feed", "resume", "acme", "src")
-	run(0, "feed", "set", "acme", "src", "-readers=false", "-kinds", "-")
-	if got := run(0, "feed", "show", "acme", "src"); !strings.Contains(got, "readers false") || !strings.Contains(got, "state active") {
-		t.Fatalf("feed show: %q", got)
-	}
-	run(0, "feed", "sync", "acme", "src")
-	run(0, "feed", "remove", "acme", "src", "-documents")
-	run(1, "feed", "show", "acme", "src")
-	// a feed taken through a relay (spec 0045): -via at creation only; the credential is the relay's
-	issuerURL := "https://issuer.example/api/v1/tenants/x"
-	run(1, "feed", "add", "acme", "own", "-url", issuerURL, "-via", issuerURL, "-credential", "src", "-key", fp, "-kinds", "report")
-	run(1, "feed", "add", "acme", "own", "-url", issuerURL, "-via", "https://relay.example/api/v1/tenants/y", "-credential", "src", "-key", fp) // not the credential's host
-	run(0, "feed", "add", "acme", "own", "-url", issuerURL, "-via", feedURL, "-credential", "src", "-key", fp, "-kinds", "report")
-	if got := run(0, "feed", "show", "acme", "own"); !strings.Contains(got, "own "+issuerURL) || !strings.Contains(got, "via "+feedURL) || !strings.Contains(got, "kinds report") {
-		t.Fatalf("feed show of a via feed: %q", got)
-	}
-	run(2, "feed", "set", "acme", "own", "-via", feedURL) // never changed
-	// a tenant hands on at most one feed per issuer: -export on a second feed of the URL is refused
-	run(0, "feed", "set", "acme", "own", "-export=true")
-	run(1, "feed", "add", "acme", "own2", "-url", issuerURL, "-via", feedURL, "-credential", "src", "-key", fp, "-export")
-	run(0, "feed", "add", "acme", "own2", "-url", issuerURL, "-via", feedURL, "-credential", "src", "-key", fp)
-	run(1, "feed", "set", "acme", "own2", "-export=true")
-	run(0, "feed", "set", "acme", "own", "-export=false")
-	run(0, "feed", "set", "acme", "own2", "-export=true") // once the first gave it up
-	run(0, "feed", "remove", "acme", "own2")
-	run(0, "feed", "remove", "acme", "own")
 	run(0, "attachment", "remove", "acme", "tresor", aid)
 	run(1, "attachment", "show", "acme", "tresor", aid)
 	run(1, "release", "promote", "acme/prod", "-name", "tresor", "-from", "prod", "-version", "1.0") // to itself

@@ -122,10 +122,13 @@ describe('bundle uploads', () => {
     expect(sizeText(1.5 * 1024 ** 3)).toBe('1.5 GiB')
     expect(uploadStatus({ state: 'failed', error: 'sha256', attempts: 1 })).toBe('failed: sha256')
     expect(uploadStatus({ state: 'queued', attempts: 1 })).toBe('queued again (attempt 2)')
+    expect(uploadStatus({ state: 'aborted', error: 'feeds are removed (spec 0053): upload again', attempts: 0 }))
+      .toBe('aborted: feeds are removed (spec 0053): upload again')
+    expect(uploadStatus({ state: 'aborted', attempts: 0 })).toBe('aborted')
     // the import record's counts as the server writes them (internal/upstream/import.go)
-    const rec = { counts: { targets: { core: { status: 'imported', counts: { released: 2, unchanged: 0 } }, 'feed:enterest': { status: 'busy', counts: null } },
-      unplanned: [], skipped_bytes: 0, problem: '', gaps: 1 } }
-    expect(importLines(rec)).toEqual(['core: imported · released 2', 'feed:enterest: busy', 'gaps 1'])
+    const rec = { counts: { targets: { core: { status: 'imported', counts: { released: 2, unchanged: 0 } }, air: { status: 'busy', counts: null } },
+      unplanned: [], skipped_bytes: 0, problem: '' } }
+    expect(importLines(rec)).toEqual(['core: imported · released 2', 'air: busy'])
     expect(importProblem(rec)).toBe('')
     expect(importProblem({ counts: { problem: 'bundle: truncated' } })).toBe('bundle: truncated')
     expect(importLines({})).toEqual([])

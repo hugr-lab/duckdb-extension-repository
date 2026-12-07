@@ -84,13 +84,8 @@ func FuzzDecodeInfo(f *testing.F) {
 			}
 			return
 		}
-		for _, a := range i.Artifacts {
-			if _, _, err := a.Signed(); err != nil {
-				t.Fatalf("an artifact whose statement does not decode: %+v", a)
-			}
-			if a.Href != "" && a.document() != nil {
-				t.Fatalf("a document outside the grammar: %+v", a)
-			}
+		if _, err := i.Encode(); err != nil {
+			t.Fatalf("what a reader answers a writer would not write: %v\n%s", err, data)
 		}
 	})
 }

@@ -5,8 +5,8 @@
 // and hashes. The root, which names the parts by their hashes in a caller's view and is the one
 // signed file, is the server's (internal/serve); View gives it its names.
 //
-// An info names its build and lists nothing yet: the documents about a build, and the issuers a
-// root vouches for, are left to the model that follows (spec 0053, a draft), not served here.
+// An info names its build and lists nothing yet: the documents about a build come with spec 0053's
+// phase 6a, and are not served here.
 //
 // A Builder keeps each channel's index in memory. A release, a yank, a block or a selection moves
 // the snapshot, and everything is then read and computed again; an entry's metadata moves
@@ -126,7 +126,7 @@ type Flight struct {
 const RootEpoch = "1970-01-01T00:00:00Z"
 
 // View is a root's content in a caller's view, before it is signed: the names the caller sees, each
-// with the hash of its part in its view. It names no issuer: no info carries a statement.
+// with the hash of its part in its view.
 type View struct {
 	// Root is the root to sign, its issued_at at RootEpoch. Partial: the names are not all of them,
 	// for a suspended tenant, or because a part of the view could not be written (a reader then

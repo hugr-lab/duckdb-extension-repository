@@ -22,10 +22,9 @@ the builds it serves and the builds it took back. DuckDB never asks for these pa
 that serves its build.
 
 :::note Documents are not served yet
-An info names its build and lists nothing. The documents about a build (reports, SBOMs, notes) and
-the issuers a root vouches for are left to the model that follows (spec 0053, a draft): this
-release serves no document through the index, and a root names no issuer. Documents are read
-through the [API](attachments.md), as before.
+An info names its build and lists nothing. The documents about a build (reports, SBOMs, notes) are
+left to the model that follows (spec 0053): this release serves no document through the index.
+Documents are read through the [API](attachments.md), as before.
 :::
 
 **Only the root is signed**, with the key that signs the channel's binaries (the one in

@@ -408,8 +408,8 @@ serve:
 
 ## egress
 
-The outbound client for requests kista makes on a tenant's behalf: issuers' JWKS, upstreams,
-feeds and OTLP sinks. The whole block is file-only. See [Upstreams](upstreams.md) and
+The outbound client for requests kista makes on a tenant's behalf: issuers' JWKS, upstreams and
+OTLP sinks. The whole block is file-only. See [Upstreams](upstreams.md) and
 [Security](security.md).
 
 | Setting | Type | Default | Meaning |
@@ -428,7 +428,7 @@ The deployment's own `public_url` host is always refused.
 
 **The host list** (spec 0044) narrows what kista fetches on a tenant's behalf: upstreams (add, runs,
 lazy and pull-through fetches, a bundle export's `.well-known` reads, the licence relay), tenants'
-issuers (discovery and JWKS) and feeds. It is checked on the URL's host name
+issuers (discovery and JWKS). It is checked on the URL's host name
 before any DNS resolution, connection or proxy request; a listed host then meets the address rules
 above on every address, as without the list. Server issuers, credential token endpoints and OTLP sinks
 are not narrowed: their URLs are already in this file.
@@ -463,7 +463,7 @@ egress:
   runs, without retries.
 - Changes apply at restart. At start kista logs `egress: host list on` (with its entries) or
   `egress: host list off`, and, once serving, one warning per stored host that is off the list,
-  with how many records and tenants name it (bundle-mode upstreams and feeds are skipped; a
+  with how many records and tenants name it (bundle-mode upstreams are skipped; a
   discovered `jwks_uri` shows only when it is fetched).
 - When the operator's own token service is the tenants' issuer, list its host. Server issuers and
   endpoints kista never fetches for a tenant need no entry. kista adds no host to the list
@@ -745,15 +745,12 @@ limits:
     upstreams: 100
     publishers: 200
     publisher_keys: 10         # per publisher, expired ones included
-    signing_keys: 16           # non-retired keys per set: a channel's keys; a tenant's attestation keys; a tenant's client keys
+    signing_keys: 16           # non-retired keys per set: a channel's keys; a tenant's client keys
     issuers: 16
     grants: 1000
     package_groups: 100
     group_members: 1000        # per group
     tenant_group_members: 10000
-    feeds: 50
-    feed_keys: 10              # per feed
-    feed_kept: 100000          # refusals and statements a tenant's export feeds keep
     blocks: 10000
     attachments: 100000
     attachment_heads: 20       # per body, kind and origin
@@ -781,9 +778,7 @@ replica and every `kista admin` run against one store must share `limits.ceiling
 checks against other ceilings. Bounds on one request, one document or one remote
 answer (page and body sizes, the 16 event sinks) stay in
 code: they are part of a format, not a tenant's room; an entry's summary, licence text, links and
-icon are bounded by the [`metadata`](#metadata) settings. A bundle carries at most 50 feed URLs and 500 keys
-a feed (the format's, the same at every site): a site whose `feeds` ceiling is above that names the
-feeds for each plan. A ceiling lowered below a tenant's stored
+icon are bounded by the [`metadata`](#metadata) settings. A ceiling lowered below a tenant's stored
 limit caps it: growth past the ceiling is refused `429 tenant-limit`, and sending the stored value again
 unchanged is not refused. An issuer record's `max_token_lifetime` above a lowered
 `issuer_token_lifetime` is capped the same way when tokens are verified, and so is a tenant's or a
@@ -830,8 +825,6 @@ Documents about bodies. File-only. See [Attachments](attachments.md).
 | --- | --- | --- | --- |
 | `attachments.max_size` | integer (bytes) | `4194304` (4 MiB) | The largest document; 64 KiB to 16 MiB. A plain number of bytes: suffixes are not accepted here. |
 | `attachments.max_reads` | integer | `8` | Documents held in memory at once; `0..256`. |
-| `attachments.feed_interval` | duration | `6h` | Between a feed's scheduled runs; at least `5m`. |
-| `attachments.feed_answer_max` | size | `1MiB` | The most bytes an answer of the feed route holds, a relayed issuer's keys file included, before it says `more`; 128 KiB to 1 MiB (a keys file may be 64 KiB, and a subscriber reads no more than 1 MiB). |
 
 ## licenses
 
@@ -901,7 +894,6 @@ bootstrap:
       kind: signed                       # signed (needs key) or passthrough
       versions: [v1.4.1]                 # added to the channel, never removed
       key: azure:kista-channel/<version> # a signer reference: the channel's first, active key
-  attestation_key: azure:kista-att/<v>   # optional, the tenant's active attestation key
   client_key: azure:kista-client/<v>     # optional, a signer reference: the tenant's client key, as client-key add
   issuer:                                # optional, as issuer add
     name: entra
@@ -942,7 +934,7 @@ bootstrap:
   - another channel kind;
   - a channel whose keys do not include the section's key active;
   - a key that another channel or tenant holds (compared by fingerprint);
-  - a `client_key` that is another key's, the section's channel or attestation key, or a client key
+  - a `client_key` that is another key's, the section's channel key, or a client key
     of the tenant that was retired; or, with `-adopt`, a tenant already at
     `limits.ceilings.signing_keys` live client keys;
   - an issuer with any field different;
@@ -952,8 +944,7 @@ bootstrap:
 
   A version's C APIs the server does not have yet are added (`add`).
 
-  The check opens and probes the signers (an attestation key and a client key each for its own
-  purpose) and fetches a new
+  The check opens and probes the signers (a client key for its own purpose) and fetches a new
   issuer's discovery document and JWKS. For an upstream, it makes the checks `upstream add` makes:
   - a source's `.well-known` is read, and one of the pinned keys must be in it;
   - in a channel that exists, a name another upstream lists is refused;

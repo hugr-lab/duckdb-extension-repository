@@ -5,12 +5,11 @@ import { MemoryRouter } from 'react-router-dom'
 import { Perms, TenantContext } from './context'
 import { Client } from './http'
 import {
-  attentionText, downloadable, issuerHost, orderReports, policyURL, reportBehind, reportFile, reportHTML, reportPageLabel, reportParts, reportPolicy, reportSrcdoc, reportText,
+  attentionText, downloadable, orderReports, policyURL, reportBehind, reportFile, reportHTML, reportPageLabel, reportParts, reportPolicy, reportSrcdoc, reportText,
   rowLines, staleScanOf, vulnerabilitiesText,
 } from './report'
 import { RowReports, buildsOf, versionsCache } from '../screens/Decisions'
-import { Feeds, NewFeed, feedBody, feedRelayStopped, handOn, handOnWarning, feedKinds } from '../screens/Feeds'
-import { ReportFrame, ReportLines, ReportPage, feedsLastSuccess } from '../screens/ReportPage'
+import { ReportFrame, ReportLines, ReportPage } from '../screens/ReportPage'
 import { summaryText } from '../screens/Reports'
 import type { Attachment } from '../screens/types'
 
@@ -74,9 +73,9 @@ describe('the report frame', () => {
     }
     expect(policyURL(sheet)).toBe(true)
   })
-  it('has an empty sandbox and a border that names the issuer from the record', () => {
-    render(<ReportFrame a={{ origin: 'feed', issuer: 'https://enterest.example/api/v1/tenants/acme' }} html={hostile} />)
-    const frame = screen.getByTitle("enterest.example's page") as HTMLIFrameElement
+  it('has an empty sandbox and a border that names who attached it from the record', () => {
+    render(<ReportFrame a={{ origin: 'publisher', attached_by: 'publisher:acme/ci' }} html={hostile} />)
+    const frame = screen.getByTitle("The page of a publisher's own report (publisher:acme/ci)") as HTMLIFrameElement
     expect(frame.tagName).toBe('IFRAME')
     expect(frame.getAttribute('sandbox')).toBe('') // present and empty: no allow-scripts, no allow-same-origin, nothing
     expect(frame.hasAttribute('src')).toBe(false)
@@ -85,7 +84,7 @@ describe('the report frame', () => {
     const doc = frame.getAttribute('srcdoc') ?? ''
     expect(doc.endsWith(hostile)).toBe(true)
     expect(doc.startsWith('<!doctype html><html data-kista-theme="light"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src http')).toBe(true)
-    expect(screen.getByRole('group', { name: "enterest.example's page" })).toBeTruthy()
+    expect(screen.getByRole('group', { name: "The page of a publisher's own report (publisher:acme/ci)" })).toBeTruthy()
     // the page itself is in no element of the console's document
     expect(document.querySelector('script')).toBeNull()
     expect(document.body.textContent).not.toContain('alert(1)')
@@ -129,13 +128,9 @@ describe('the report frame', () => {
     host.remove()
     delete document.documentElement.dataset.kistaTheme
   })
-  it('names the tenant, a publisher, and who stands behind a feed\'s document at its source', () => {
+  it('names the tenant and a publisher', () => {
     expect(reportPageLabel({ origin: 'publisher', attached_by: 'publisher:acme/ci' })).toBe("The page of a publisher's own report (publisher:acme/ci)")
-    expect(reportPageLabel({ origin: 'feed', issuer: 'https://enterest.example/api/v1/tenants/acme', source_origin: 'publisher:lab' }))
-      .toBe("enterest.example's page, by publisher:lab there")
-    expect(reportPageLabel({ origin: 'feed', issuer: 'https://enterest.example/api/v1/tenants/acme', source_origin: 'tenant' })).toBe("enterest.example's page")
     expect(reportPageLabel({ origin: 'tenant' })).toBe("The tenant's own report's page")
-    expect(issuerHost('not a url')).toBe('not a url')
   })
 })
 
@@ -194,13 +189,10 @@ const summary = {
 
 describe("a report's row texts", () => {
   it('begins with who stands behind the report, from the record', () => {
-    expect(reportBehind({ origin: 'feed', issuer: 'https://enterest.example/api/v1/tenants/acme' })).toBe('Report from enterest.example, signature verified')
     expect(reportBehind({ origin: 'tenant', attached_by: 'acme/kc|tom' })).toBe("The tenant's own report, attached by acme/kc|tom")
     expect(reportBehind({ origin: 'tenant' })).toBe("The tenant's own report")
-    // a publisher's is never the tenant's own; a feed's says who stands behind it at the source
+    // a publisher's is never the tenant's own
     expect(reportBehind({ origin: 'publisher', attached_by: 'publisher:acme/ci' })).toBe("A publisher's own report, attached by publisher:acme/ci")
-    expect(reportBehind({ origin: 'feed', issuer: 'https://enterest.example/api/v1/tenants/acme', source_origin: 'publisher:lab' }))
-      .toBe('Report from enterest.example, by publisher:lab there, signature verified')
   })
   it('says issue, date, depth, attention, open sections and whether the build was read, open strings quoted', () => {
     expect(reportText(summary)).toBe('issue 2 · 2026-11-16T09:00:00Z · depth "static_v1" · attention: "network" 3, "process" 1 · ' +
@@ -251,54 +243,49 @@ describe('a vulnerabilities summary', () => {
     expect(vulnerabilitiesText({ findings: 1, high: 1, components: 100000, checked: 100000 })).toBe('1 findings: 1 high; 100000 of at least 100000 components checked')
     expect(summaryText('vulnerabilities', { findings: 0, components: 2, checked: 1 })).toBe('1 of 2 components checked')
   })
-  it('is stale after 30 days only without an unexpired valid_until', () => {
+  it('is stale after 30 days', () => {
     const now = Date.parse('2026-06-01T00:00:00Z')
     const a = { kind: 'vulnerabilities', summary: { scanned_at: '2026-01-01T00:00:00Z' }, issued_at: '2026-01-01T00:00:00Z' }
     expect(staleScanOf(a, now)).toBe(true)
-    expect(staleScanOf({ ...a, valid_until: '2026-07-01T00:00:00Z' }, now)).toBe(false)
-    expect(staleScanOf({ ...a, valid_until: '2026-05-01T00:00:00Z' }, now)).toBe(true)
-    expect(staleScanOf({ ...a, valid_until: '2026-07-01T00:00:00Z', expired: true }, now)).toBe(true)
+    expect(staleScanOf({ ...a, summary: { scanned_at: '2026-05-20T00:00:00Z' } }, now)).toBe(false)
     expect(staleScanOf({ ...a, kind: 'report' }, now)).toBe(false)
   })
 })
 
 const held = (over: Partial<Attachment>): Attachment => ({
   id: 'd1', body_hash: 'a'.repeat(64), kind: 'report', media_type: 'application/vnd.kista.report+json', title: 'Report', size: 1, summary,
-  origin: 'feed', issuer: 'https://enterest.example/api/v1/tenants/acme', issued_at: '2026-11-16T09:00:00Z', head: true, ...over,
+  origin: 'publisher', attached_by: 'publisher:acme/ci', issued_at: '2026-11-16T09:00:00Z', head: true, ...over,
 })
 
 describe('the row of a waiting version', () => {
-  it("keeps a feed's and the tenant's reports on separate lines, each report once, the highest issue first", () => {
+  it("keeps a publisher's and the tenant's reports on separate lines, each report once, the highest issue first", () => {
     const lines = rowLines([
       held({ id: 'd1' }),
       held({ id: 'd2', body_hash: 'b'.repeat(64), summary: { ...summary, read: false } }), // the same report, about the version's other build
       held({ id: 'd3', summary: { ...summary, issue: 1 } }), // a head its producer did not chain
-      held({ id: 'd4', origin: 'tenant', issuer: undefined, attached_by: 'acme/kc|tom', summary: { ...summary, report: 'own', issue: 7 } }),
-      held({ id: 'd5', withdrawn: true, summary: { ...summary, issue: 9 } }),
+      held({ id: 'd4', origin: 'tenant', attached_by: 'acme/kc|tom', summary: { ...summary, report: 'own', issue: 7 } }),
       held({ id: 'd6', head: false, summary: { ...summary, issue: 8 } }),
       held({ id: 'v1', kind: 'vulnerabilities', summary: { findings: 0, components: 10, checked: 4 }, issued_at: '2026-11-15T00:00:00Z' }),
     ])
-    expect(lines.reports.map((l) => l.behind)).toEqual(['Report from enterest.example, signature verified', 'Report from enterest.example, signature verified',
-      "The tenant's own report, attached by acme/kc|tom"])
+    expect(lines.reports.map((l) => l.behind)).toEqual(["A publisher's own report, attached by publisher:acme/ci",
+      "A publisher's own report, attached by publisher:acme/ci", "The tenant's own report, attached by acme/kc|tom"])
     expect(lines.reports[0].text).toContain('issue 2 ·')
     expect(lines.reports[0].text).toContain('report held for 2 of 2 builds; 1 read')
     expect(lines.reports[1].text).toContain('issue 1 ·')
     expect(lines.reports[2].text).toContain('issue 7 ·')
-    expect(lines.vulnerabilities).toEqual([{ key: 'v1', behind: 'Vulnerabilities from enterest.example, signature verified', text: '4 of 10 components checked' }])
+    expect(lines.vulnerabilities).toEqual([{ key: 'v1', behind: "A publisher's own vulnerabilities document", text: '4 of 10 components checked' }])
     expect(rowLines([]).reports).toEqual([])
   })
-  it("counts a report's coverage against the version's builds, and says its validity", () => {
+  it("counts a report's coverage against the version's builds", () => {
     // the version has three builds; the report is held for one of them
-    const one = rowLines([held({ id: 'd1', valid_until: '2027-01-01T00:00:00Z' })], (iso) => iso, 3)
+    const one = rowLines([held({ id: 'd1' })], (iso) => iso, 3)
     expect(one.reports[0].text).toContain('report held for 1 of 3 builds; 1 read')
-    expect(one.reports[0].text).toContain('valid until 2027-01-01T00:00:00Z')
-    expect(rowLines([held({ id: 'd1', expired: true, valid_until: '2026-01-01T00:00:00Z' })]).reports[0].text).toContain(' · expired')
     expect(rowLines([held({ id: 'd1' })], (iso) => iso, 1).reports[0].text).toContain('this build was read')
-    const v = rowLines([held({ id: 'v1', kind: 'vulnerabilities', summary: { findings: 0 }, valid_until: '2027-01-01T00:00:00Z' })])
-    expect(v.vulnerabilities[0].text).toBe('no findings; valid until 2027-01-01T00:00:00Z')
+    const v = rowLines([held({ id: 'v1', kind: 'vulnerabilities', summary: { findings: 0 } })])
+    expect(v.vulnerabilities[0].text).toBe('no findings')
     // a publisher's report is its own line, never the tenant's
-    const p = rowLines([held({ id: 'd1', origin: 'publisher', issuer: undefined, attached_by: 'publisher:acme/ci' }),
-      held({ id: 'd2', origin: 'tenant', issuer: undefined, attached_by: 'acme/kc|tom' })])
+    const p = rowLines([held({ id: 'd1', origin: 'publisher', attached_by: 'publisher:acme/ci' }),
+      held({ id: 'd2', origin: 'tenant', attached_by: 'acme/kc|tom' })])
     expect(p.reports.map((l) => l.behind)).toEqual(["A publisher's own report, attached by publisher:acme/ci", "The tenant's own report, attached by acme/kc|tom"])
   })
   it("orders a body's unchained report heads by issue in the Reports block, and moves nothing else", () => {
@@ -306,13 +293,6 @@ describe('the row of a waiting version', () => {
     const rows = [row('n1', 'notes', 'a', 0), row('p1', 'report', 'a', 1), row('p0', 'report', 'a', 9, false), row('p3', 'report', 'a', 3), row('p2', 'report', 'a', 2),
       row('s1', 'sbom', 'a', 0), row('q1', 'report', 'b', 1), row('q5', 'report', 'b', 5)]
     expect(orderReports(rows).map((r) => r.id)).toEqual(['n1', 'p3', 'p2', 'p1', 'p0', 's1', 'q5', 'q1'])
-  })
-  it('says when the feeds that take reports last succeeded', () => {
-    expect(feedsLastSuccess(undefined)).toBe('')
-    expect(feedsLastSuccess([{ kinds: ['sbom'], last_success_at: '2026-11-16T09:00:00Z' }])).toBe('no feed takes reports')
-    expect(feedsLastSuccess([{ kinds: [] }])).toBe('its feeds have not succeeded yet')
-    expect(feedsLastSuccess([{ kinds: ['report'], last_success_at: '2026-11-15T09:00:00Z' }, { kinds: [], last_success_at: '2026-11-16T09:00:00Z' }]))
-      .toMatch(/^its feeds last succeeded /)
   })
 })
 
@@ -343,16 +323,16 @@ describe('the row, read', () => {
   it('reads the heads of the source\'s version once and shows the lines', async () => {
     const calls = api(() => json({ attachments: [held({})] }))
     tenant(<ReportLines name="geo" source="upstream:core" version="1.2.0" />)
-    await waitFor(() => expect(screen.getByText('Report from enterest.example, signature verified')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText("A publisher's own report, attached by publisher:acme/ci")).toBeTruthy())
     expect(calls).toHaveLength(1)
     expect(calls[0].path).toBe('/api/v1/tenants/acme/extensions/geo/attachments')
     const q = new URLSearchParams(calls[0].search)
     expect([q.get('source'), q.get('version'), q.get('head')]).toEqual(['upstream:core', '1.2.0', 'true'])
   })
-  it('says "No report held" only after a successful empty read, with the feeds\' last success', async () => {
+  it('says "No report held" only after a successful empty read', async () => {
     api(() => json({ attachments: [] }))
-    tenant(<ReportLines name="geo" source="upstream:core" version="1.2.0" feeds={[{ kinds: [], last_success_at: '2026-11-16T09:00:00Z' } as never]} />)
-    await waitFor(() => expect(screen.getByText(/^No report held \(its feeds last succeeded /)).toBeTruthy())
+    tenant(<ReportLines name="geo" source="upstream:core" version="1.2.0" />)
+    await waitFor(() => expect(screen.getByText('No report held.')).toBeTruthy())
     cleanup()
     api(() => json({ title: 'down' }, 500))
     tenant(<ReportLines name="geo" source="upstream:core" version="1.2.0" />)
@@ -373,7 +353,7 @@ describe("a report's page, read", () => {
     const page = hostile.replace(/<meta http-equiv[^>]*>/, '') // everything else an issuer might try
     api(() => new Response(JSON.stringify({ envelope: 'kista.report.v1', html: page }), { status: 200, headers: { 'Content-Type': 'application/vnd.kista.report+json' } }))
     tenant(<ReportPage a={held({})} base="/tenants/acme/extensions/geo/attachments" onClose={() => {}} />)
-    const frame = await waitFor(() => screen.getByTitle("enterest.example's page")) as HTMLIFrameElement
+    const frame = await waitFor(() => screen.getByTitle("The page of a publisher's own report (publisher:acme/ci)")) as HTMLIFrameElement
     expect(frame.getAttribute('sandbox')).toBe('')
     expect((frame.getAttribute('srcdoc') ?? '').endsWith(page)).toBe(true)
     expect(screen.getByText(/To print it, download the page/)).toBeTruthy()
@@ -382,7 +362,7 @@ describe("a report's page, read", () => {
   it('offers no download of a page that carries http-equiv, and still frames it', async () => {
     api(() => new Response(JSON.stringify({ html: '<h1>Report</h1><META HTTP-EQUIV="refresh" content="0;url=https://evil.example/">' }), { status: 200 }))
     tenant(<ReportPage a={held({})} base="/tenants/acme/extensions/geo/attachments" onClose={() => {}} />)
-    const frame = await waitFor(() => screen.getByTitle("enterest.example's page")) as HTMLIFrameElement
+    const frame = await waitFor(() => screen.getByTitle("The page of a publisher's own report (publisher:acme/ci)")) as HTMLIFrameElement
     expect(frame.getAttribute('sandbox')).toBe('')
     expect(screen.queryByRole('button', { name: 'Download the page' })).toBeNull()
     expect(screen.getByText(/This page cannot be downloaded: it carries an/).textContent).toContain('http-equiv or srcdoc instruction')
@@ -396,37 +376,7 @@ describe("a report's page, read", () => {
   })
 })
 
-describe('a feed handed on, and taken through a relay', () => {
-  const form = { name: 'reports', url: 'https://enterest.example/api/v1/tenants/acme', credential: 'relay', keys: 'sha256:a', kinds: [...feedKinds], readers: false,
-    offer: 'upstreams' as const, channels: [], mode: 'online' as const, export: false, via: ' https://kista.example/api/v1/tenants/acme ' }
-  it('sends via at creation, never for a bundle-mode feed, and no kinds filter when every kind is taken', () => {
-    expect(feedBody(form)).toEqual({ name: 'reports', url: form.url, credential: 'relay', keys: ['sha256:a'], readers: false, offer: 'upstreams',
-      via: 'https://kista.example/api/v1/tenants/acme' })
-    expect(feedBody({ ...form, via: '' })).not.toHaveProperty('via')
-    expect(feedBody({ ...form, mode: 'bundle' })).not.toHaveProperty('via')
-    expect(feedKinds).toContain('report')
-  })
-  it('says when its relayed answers end early', () => {
-    expect(feedRelayStopped({})).toBe('')
-    expect(feedRelayStopped({ relay_stopped_at: '2026-11-18T10:00:00Z' })).toMatch(/^Handing on stops early: a relayed answer ended at a statement that does not verify .* \(last at .+\)\.$/)
-  })
-  it('asks before adding a feed with export set, naming the source, and adds nothing until confirmed', async () => {
-    const calls = api((c) => (c.method === 'POST' ? json({ name: 'reports' }, 201) : json({ channels: [] })))
-    let done = false
-    tenant(<NewFeed onDone={() => { done = true }} />)
-    const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label, { exact: false }), { target: { value } })
-    type('Name', 'reports')
-    type('Source URL', 'https://enterest.example/api/v1/tenants/acme')
-    type('Credential', 'src')
-    type('Pinned keys', 'sha256:a')
-    fireEvent.click(screen.getByLabelText(/^Hand on: to bundles/))
-    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
-    await waitFor(() => expect(screen.getByText(/Every holder of feed on a channel of this tenant will receive the documents of https:\/\/enterest\.example\/api\/v1\/tenants\/acme \(the feed reports\)/)).toBeTruthy())
-    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0)
-    fireEvent.click(screen.getByRole('button', { name: 'Add and hand on' }))
-    await waitFor(() => expect(done).toBe(true))
-    expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([expect.objectContaining({ name: 'reports', export: true })])
-  })
+describe("a waiting version's reads", () => {
   it('reads an entry\'s versions once, and again after a read that failed', async () => {
     let n = 0
     const versionsOf = versionsCache(async () => {
@@ -459,30 +409,10 @@ describe('a feed handed on, and taken through a relay', () => {
     expect(screen.getByText('The page cannot be shown here, and it cannot be downloaded either: it carries an http-equiv or srcdoc instruction, which a downloaded file would follow.')).toBeTruthy()
     expect(screen.queryByText(/download it instead/)).toBeNull()
   })
-  it('shows the refusal when another feed hands the issuer on already', async () => {
-    const refusal = 'the feed "first" hands https://enterest.example/api/v1/tenants/acme on already, and a tenant hands on at most one feed per issuer: clear its export first, or remove it'
-    const feed = { name: 'second', url: 'https://enterest.example/api/v1/tenants/acme', credential: 'src', keys: ['sha256:a'], kinds: [], readers: false, offer: 'upstreams',
-      mode: 'online', export: false, state: 'active', status: 'ok', run_requested: false, etag: '"v1"' }
-    const calls = api((c) => (c.method === 'POST'
-      ? new Response(JSON.stringify({ type: 'https://kista.dev/problems/invalid', title: 'invalid', status: 400, detail: refusal }), { status: 400, headers: { 'Content-Type': 'application/problem+json' } })
-      : json({ feeds: [feed] })))
-    tenant(<Feeds />)
-    fireEvent.click(await waitFor(() => screen.getByRole('button', { name: 'Hand on…' })))
-    fireEvent.click(screen.getByRole('button', { name: 'Hand on' }))
-    await waitFor(() => expect(screen.getByText(new RegExp('the feed "first" hands .* on already'))).toBeTruthy())
-    expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ export: true }])
-  })
   it("counts the version's builds the catalogue holds, withdrawn ones aside", () => {
     const b = (state: string) => ({ state }) as never
     const v = { versions: [{ version: '1.2.0', builds: [b('available'), b('held'), b('withdrawn')] }, { version: '1.1.0', builds: [b('available')] }] }
     expect(buildsOf(v, '1.2.0')).toBe(2)
     expect(buildsOf(v, '9.9.9')).toBe(0)
-  })
-  it('names the source and who receives its documents before handing it on', () => {
-    expect(handOn).toBe("Hand on: to bundles and to kistas that take this tenant's feed")
-    const warning = handOnWarning({ name: 'reports', url: form.url })
-    expect(warning).toContain(form.url)
-    expect(warning).toContain('the feed reports')
-    expect(warning).toContain('Every holder of feed on a channel of this tenant will receive')
   })
 })

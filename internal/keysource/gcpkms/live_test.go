@@ -53,24 +53,22 @@ func TestLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	for ref, purpose := range map[string]string{"gcp:ext-channel/1": keysource.PurposeChannel,
-		"gcp:ext-attestation/1": keysource.PurposeAttestation} {
-		sg, err := reg.OpenPurpose(ctx, ref, purpose)
-		if err != nil {
-			t.Fatalf("%s: %v", ref, err)
-		}
-		d := extfile.BodyHash(sha256.Sum256([]byte("kista live test")))
-		sig, err := sg.Sign(ctx, d)
-		if err != nil {
-			t.Fatalf("%s: %v", ref, err)
-		}
-		if _, ok := extfile.Verify(d, sig, []*rsa.PublicKey{sg.Public()}); !ok {
-			t.Fatalf("%s: the signature does not verify as DuckDB verifies", ref)
-		}
+	const ref = "gcp:ext-channel/1"
+	sg, err := reg.OpenPurpose(ctx, ref, keysource.PurposeChannel)
+	if err != nil {
+		t.Fatalf("%s: %v", ref, err)
 	}
-	// the label is read live: an attestation key is not a channel key
-	if _, err := reg.OpenPurpose(ctx, "gcp:ext-attestation/1", keysource.PurposeChannel); !errors.Is(err, keysource.ErrKey) {
-		t.Fatalf("the attestation key opened as a channel key: %v", err)
+	d := extfile.BodyHash(sha256.Sum256([]byte("kista live test")))
+	sig, err := sg.Sign(ctx, d)
+	if err != nil {
+		t.Fatalf("%s: %v", ref, err)
+	}
+	if _, ok := extfile.Verify(d, sig, []*rsa.PublicKey{sg.Public()}); !ok {
+		t.Fatalf("%s: the signature does not verify as DuckDB verifies", ref)
+	}
+	// the label is read live: a channel key is not a client key
+	if _, err := reg.OpenPurpose(ctx, ref, keysource.PurposeClientAssertion); !errors.Is(err, keysource.ErrKey) {
+		t.Fatalf("the channel key opened as a client key: %v", err)
 	}
 	// a version that does not exist
 	if _, err := reg.OpenPurpose(ctx, "gcp:ext-channel/9", keysource.PurposeChannel); err == nil {

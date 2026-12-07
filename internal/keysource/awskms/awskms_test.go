@@ -241,7 +241,7 @@ func TestContract(t *testing.T) {
 }
 
 // The rest of spec 0004 phase 3's checks: another account, multi-Region keys, the reference grammar,
-// the purpose an attestation key must carry, and what goes into the sign request.
+// the purpose a client key must carry, and what goes into the sign request.
 func TestAWSChecks(t *testing.T) {
 	open := func(t *testing.T, f *fakeKMS, multiRegion bool, purpose string) error {
 		t.Helper()
@@ -266,12 +266,12 @@ func TestAWSChecks(t *testing.T) {
 		t.Errorf("a multi-Region key with allow_multi_region: %v", err)
 	}
 	f = newFake(t)
-	if err := open(t, f, false, keysource.PurposeAttestation); err == nil {
-		t.Error("a channel-signing key opened as an attestation key")
+	if err := open(t, f, false, keysource.PurposeClientAssertion); err == nil {
+		t.Error("a channel-signing key opened as a client key")
 	}
-	f.tags[1]["TagValue"] = keysource.PurposeAttestation
-	if err := open(t, f, false, keysource.PurposeAttestation); err != nil {
-		t.Errorf("an attestation key: %v", err)
+	f.tags[1]["TagValue"] = keysource.PurposeClientAssertion
+	if err := open(t, f, false, keysource.PurposeClientAssertion); err != nil {
+		t.Errorf("a client key: %v", err)
 	}
 
 	src := source(t, f, false)

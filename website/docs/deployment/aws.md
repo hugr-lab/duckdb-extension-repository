@@ -20,7 +20,7 @@ The design is in
 
 | | |
 | --- | --- |
-| **The task role** `<prefix>-task` | no key: `kms:DescribeKey`, `ListResourceTags`, `GetPublicKey` and `Sign` on keys tagged `kista-purpose` (`channel-signing`, `attestation-signing` or `client-assertion`) and `kista-deployment=<prefix>`; the bucket's objects and multipart uploads; `rds-db:connect` as the database user `kista` |
+| **The task role** `<prefix>-task` | no key: `kms:DescribeKey`, `ListResourceTags`, `GetPublicKey` and `Sign` on keys tagged `kista-purpose` (`channel-signing` or `client-assertion`) and `kista-deployment=<prefix>`; the bucket's objects and multipart uploads; `rds-db:connect` as the database user `kista` |
 | **KMS** | a channel key `<prefix>-channel`: `RSA_2048`, `SIGN_VERIFY`, tagged as above |
 | **S3** | a private bucket: public access blocked, `BucketOwnerEnforced`, SSE-S3, requests without TLS denied, incomplete uploads aborted after 7 days |
 | **RDS** | PostgreSQL 17 with IAM authentication, in private subnets, not publicly accessible, encrypted, with backups; the master password kept by RDS in Secrets Manager |
@@ -83,11 +83,10 @@ aws kms create-key --key-spec RSA_2048 --key-usage SIGN_VERIFY \
 ```
 
 `kista-purpose` names the key's one role, and kista opens a key only for the role its tag names:
-`channel-signing` for a channel key, `attestation-signing` for a tenant's
-[attestation key](../attachments.md#attestation-keys), `client-assertion` for a tenant's
-[client key](../signing-keys.md#client-keys). The task role's policy allows the three values, so a
-client key needs no policy change; a deployment applied from an earlier revision of the recipe
-allows two, and is applied again first:
+`channel-signing` for a channel key, `client-assertion` for a tenant's
+[client key](../signing-keys.md#client-keys). The task role's policy allows both values, so a client
+key needs no policy change; a deployment applied from a revision of the recipe before client keys
+allows the first only, and is applied again first:
 
 ```sh
 aws kms create-key --key-spec RSA_2048 --key-usage SIGN_VERIFY \

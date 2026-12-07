@@ -4,6 +4,7 @@
 - **Amended** 2026-10-31: the ceilings, and the upper bounds of the server's own retention and token-age settings, are configuration (`limits.ceilings`, see "Amendment: configured ceilings").
 - **Changed by** [0042](../0042-channel-retention/spec.md): the ceiling `retention_grace` (the longest retention grace, 2160h by default) joins the table of product ceilings.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: distributors' publishers are counted with the tenant's (`limits.ceilings.distributor_publishers` goes), and no source is outside the bytes limit.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: the ceilings `feeds`, `feed_keys` and `feed_kept` go (`limits.ceilings.feeds`, `feed_keys`, `feed_kept`).
 - **Date**: 2026-10-29
 - **Author**: vgsml, Claude
 

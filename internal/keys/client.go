@@ -22,15 +22,21 @@ import (
 )
 
 // Client keys (spec 0049): a tenant's keys for signing the private_key_jwt assertion its
-// credentials send to a token endpoint. They live in the same key sources as channel and
-// attestation keys, opened for their own purpose (a key source with metadata requires the marker
-// client-assertion), with registry rows of their own: one key holds one role. A server
+// credentials send to a token endpoint. They live in the same key sources as channel keys, opened
+// for their own purpose (a key source with metadata requires the marker client-assertion), with
+// registry rows of their own: one key holds one role. A server
 // administrator registers one, as for every key; a tenant's administrator retires it. A key is live
 // or retired: there is no trusted and active, a credential names the key it signs with.
 
 // ErrSource is a key source that failed while a client key was opened or probed: not the
 // reference's fault and not the key's, so worth another try (the API's 503).
 var ErrSource = errors.New("keys: the key source failed")
+
+// PurposeOpener opens a signer for a role (keysource.Registry); an Opener without it (the file
+// resolver, in tests) opens every key alike.
+type PurposeOpener interface {
+	OpenPurpose(ctx context.Context, ref, purpose string) (signer.Signer, error)
+}
 
 // ErrPurpose is an opener that cannot open a key for a purpose. A client key is never opened
 // without its purpose: a purpose-less open is a channel key's.
@@ -67,7 +73,7 @@ func clientAddErr(ref string, err error) error {
 func clientSubject(k store.ClientKey) string { return "client-key:" + k.ID }
 
 // AddClient registers a tenant's client key (server-wide, like a channel key's signer reference):
-// opened for its purpose, checked and probed as an attestation key is, its public key stored. The
+// opened for its purpose, checked and probed as a channel key is, its public key stored. The
 // tenant's live client keys are a set under the signing-keys ceiling.
 func (s *Service) AddClient(ctx context.Context, a authz.Actor, tenant, ref string) (store.ClientKey, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
@@ -126,7 +132,10 @@ func (s *Service) AddClient(ctx context.Context, a authz.Actor, tenant, ref stri
 // listed; its fingerprint is never registered again. A key a credential names is not retired
 // (ErrState, naming the credentials).
 func (s *Service) RetireClient(ctx context.Context, a authz.Actor, tenant, keyRef string, expected int64) (store.ClientKey, error) {
-	t, err := s.tenantAdmin(ctx, a, tenant)
+	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: tenant}); err != nil {
+		return store.ClientKey{}, err
+	}
+	t, err := s.Store.GetTenant(ctx, tenant)
 	if err != nil {
 		return store.ClientKey{}, err
 	}

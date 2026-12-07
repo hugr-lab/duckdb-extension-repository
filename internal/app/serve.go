@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/api"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit/buffer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit/sinks"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit/writer"
@@ -139,7 +138,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	apiHandler := api.New(api.Options{Store: st, Snapshots: snaps, Auths: auths, Verifier: verifier,
 		PublicURL: cfg.Serve.PublicURL, Rate: cfg.Serve.APIRate, Burst: cfg.Serve.APIBurst, Log: log, KistaVersion: Version,
 		Server: server, Authz: grants, Tenants: mgmt.Tenants, Auth: mgmt.Auth, Keys: mgmt.Keys,
-		Releases: mgmt.Releases, Upstreams: mgmt.Upstreams, Attachments: mgmt.Attachments, Feeds: mgmt.Feeds, Licenses: mgmt.Licenses, Credentials: mgmt.Credentials,
+		Releases: mgmt.Releases, Upstreams: mgmt.Upstreams, Attachments: mgmt.Attachments, Licenses: mgmt.Licenses, Credentials: mgmt.Credentials,
 		MaxBody: maxBody,
 		MinRate: int64(lim.MinRate), PublishPerActor: perActor,
 		PublishPerTenant: perTenant, PublishMax: max(1, maxIngests-1), AdminTokenMaxAge: cfg.AdminTokenMaxAge(), Events: events,
@@ -283,9 +282,6 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// upstream runs (spec 0009): every replica polls; a run's lease keeps it on one
 	// downloads a crash left behind are swept: the directory is this replica's (blob.spool_dir)
 	_ = os.RemoveAll(svc.Upstreams.TempDir)
-	if svc.Feeds != nil && svc.Feeds.TempDir != "" { // a bundle import's documents a crash left behind
-		_ = os.RemoveAll(svc.Feeds.TempDir)
-	}
 	if err := os.MkdirAll(svc.Upstreams.TempDir, 0o700); err != nil {
 		return fmt.Errorf("app: the upstream download directory: %w", err)
 	}
@@ -310,7 +306,6 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	wg.Add(1)
 	go func() { defer wg.Done(); m.Run(bg) }()
 	ur := &upstream.Runner{Service: svc.Upstreams, Holder: host + "/" + store.NewID(), Log: log}
-	fr := &attachment.Runner{Feeds: svc.Feeds, Holder: host + "/" + store.NewID(), Log: log}
 	// bundles uploaded over the API, imported once complete (spec 0014 phase 2)
 	br := &upstream.UploadRunner{Service: svc.Upstreams, Holder: host + "/" + store.NewID(), BundleKeys: cfg.BundleKeysFor, Log: log}
 	// licences (spec 0012): the relay from credentialed upstreams, and licences past their grace removed
@@ -330,9 +325,8 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	go func() { defer wg.Done(); retainer.Run(bg) }()
 	// deleting tenants (spec 0019): their rows in batches, then their tombstones
 	reaper := &tenantsvc.Reaper{Store: st, Holder: host + "/" + store.NewID(), Log: log}
-	wg.Add(4)
+	wg.Add(3)
 	go func() { defer wg.Done(); ur.Run(bg) }()
-	go func() { defer wg.Done(); fr.Run(bg) }()
 	wg.Add(1)
 	go func() { defer wg.Done(); br.Run(bg) }()
 	go func() { defer wg.Done(); puller.Run(bg) }()

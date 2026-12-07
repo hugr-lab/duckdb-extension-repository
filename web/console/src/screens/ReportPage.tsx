@@ -2,7 +2,6 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button, ErrorBox, Loading, Mono, when } from '../components/ui'
 import { useLoad, useTenant } from '../lib/context'
 import { seg } from '../lib/http'
-import { type Feed } from './Feeds'
 import { type ReportTheme, downloadable, reportFile, reportHTML, reportPageLabel, reportSrcdoc, rowLines } from '../lib/report'
 import reportCss from '../report.css?raw'
 import reportCssURL from '../report.css?url'
@@ -12,7 +11,8 @@ import type { Attachment } from './types'
 // A report's page (spec 0045). The console takes html from the document it downloads and shows it
 // in a frame with an empty sandbox (no script, no form, no navigation of the top, a unique origin),
 // under kista's one report stylesheet: the frame's document is a fixed prefix followed by the html,
-// which is never parsed here. The border names the issuer from the record, not from the document.
+// which is never parsed here. The border names who attached it from the record, not from the
+// document.
 
 /** The absolute URL of kista's report stylesheet: the only thing the frame may load. */
 export const reportStylesheet = () => new URL(reportCssURL, document.baseURI).href
@@ -45,7 +45,7 @@ function useTheme(ref: React.RefObject<HTMLElement | null>): ReportTheme | null 
 /** The frame: an empty sandbox, the prefixed document, a border labelled with who the page is from.
  * A link in the page that navigates the frame is refused by the console's policy and leaves the
  * browser's blocked page in it: "Show the page again" builds the frame anew. */
-export function ReportFrame({ a, html, stylesheet = reportStylesheet() }: { a: Pick<Attachment, 'origin' | 'issuer' | 'attached_by' | 'source_origin'>; html: string;
+export function ReportFrame({ a, html, stylesheet = reportStylesheet() }: { a: Pick<Attachment, 'origin' | 'attached_by'>; html: string;
   /** kista's report stylesheet; given in tests */
   stylesheet?: string }) {
   const label = reportPageLabel(a)
@@ -98,19 +98,10 @@ export function ReportPage({ a, base, onClose }: { a: Attachment; base: string; 
   )
 }
 
-/** When the feeds that take reports last succeeded, for "No report held"; '' when not known. */
-export function feedsLastSuccess(feeds: Pick<Feed, 'kinds' | 'last_success_at'>[] | undefined) {
-  if (!feeds) return ''
-  const taking = feeds.filter((f) => f.kinds.length === 0 || f.kinds.includes('report'))
-  if (taking.length === 0) return 'no feed takes reports'
-  const last = taking.map((f) => f.last_success_at ?? '').sort().pop()
-  return last ? `its feeds last succeeded ${when(last)}` : 'its feeds have not succeeded yet'
-}
-
 /** The lines on the row of a version that waits for a decision (spec 0045), from one read: the
  * chain heads held about that source's version. No line at all for a caller who cannot read
  * documents; "No report held" only after a successful empty read. */
-export function ReportLines({ name, source, version, feeds, builds }: { name: string; source: string; version: string; feeds?: Feed[]; builds?: number }) {
+export function ReportLines({ name, source, version, builds }: { name: string; source: string; version: string; builds?: number }) {
   const { client, api, perms } = useTenant()
   const may = perms.extensionAdmin(name) || perms.canAudit
   const path = `${api}/extensions/${seg(name)}/attachments?${new URLSearchParams({ source, version, head: 'true' })}`
@@ -118,11 +109,10 @@ export function ReportLines({ name, source, version, feeds, builds }: { name: st
   const [open, setOpen] = useState(false)
   if (!may || held.error != null || held.data === undefined) return null
   const lines = rowLines(held.data, when, builds)
-  const last = feedsLastSuccess(feeds)
   return (
     <div className="mt-1 flex flex-col gap-0.5 text-[12px] text-ink-muted" role="group" aria-label={`${name} ${version} reports`}>
       {lines.reports.length === 0
-        ? <span>No report held{last ? ` (${last})` : ''}.</span>
+        ? <span>No report held.</span>
         : lines.reports.slice(0, open ? undefined : 3).map((l) => <span key={l.key}><b className="font-semibold text-ink">{l.behind}</b>: {l.text}</span>)}
       {lines.reports.length > 3 && !open && <Button tone="plain" onClick={() => setOpen(true)}>{`${lines.reports.length - 3} more`}</Button>}
       {lines.vulnerabilities.map((l) => <span key={l.key}><b className="font-semibold text-ink">{l.behind}</b>: {l.text}</span>)}

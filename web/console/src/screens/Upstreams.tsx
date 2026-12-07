@@ -8,7 +8,6 @@ import { entryNames } from '../lib/names'
 import { platforms } from './Channel'
 import { BundleUploads } from './BundleUploads'
 import { ClientKeys } from './ClientKeys'
-import { Feeds } from './Feeds'
 import { HoldForm } from './Holds'
 import { holdWords } from './Sources'
 
@@ -191,7 +190,6 @@ export function Upstreams() {
       <Note>Each upstream feeds one channel. Two upstreams of a channel never supply the same name: one source decides its current release.</Note>
       <ClientKeys />
       {perms.server && <BundleUploads />}
-      <Feeds />
     </>
   )
 }

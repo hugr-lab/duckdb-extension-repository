@@ -142,8 +142,6 @@ type Services struct {
 	Upstreams *upstream.Service
 	// Attachments holds documents about bodies (spec 0011); it needs a blob service (WithBlob).
 	Attachments *attachment.Service
-	// Feeds are the tenants' subscriptions to other repositories' feeds (spec 0011 phase 1b).
-	Feeds *attachment.Feeds
 	// Licenses are the tenants' licences (spec 0012).
 	Licenses *licenses.Service
 	// Credentials are the tenants' own credentials (spec 0049): rows their administrators write.
@@ -380,10 +378,7 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 	// a purge before every replica keeps purged slots could see its slot refilled (spec 0016)
 	rel.PurgeOff = cfg.GCSettings().Interval == 0
 	rel.RetentionInterval = cfg.Retention.IntervalOrDefault() // spec 0042: a channel's next run
-	at := &attachment.Service{Store: s, Authz: az, MaxSize: cfg.Attachments.MaxSize, Keys: ks, PublicURL: cfg.Serve.PublicURL,
-		FeedAnswerMax: int(cfg.Attachments.FeedAnswerMax), Log: slog.Default()}
-	feeds := &attachment.Feeds{Store: s, Authz: az, Attachments: at, Fetch: eg, Hosts: eg, Credentials: creds,
-		Interval: cfg.Attachments.FeedIntervalOrDefault(), Log: slog.Default(), TempDir: filepath.Join(cfg.SpoolDir(), "feeds")}
+	at := &attachment.Service{Store: s, Authz: az, MaxSize: cfg.Attachments.MaxSize}
 	lic := &licenses.Service{Store: s, Authz: az, Enabled: cfg.Licenses.On(), Refuse: cfg.Licenses.Refused(), Fetch: eg, Hosts: eg, Credentials: resolver,
 		Interval: cfg.Licenses.RefreshOrDefault(), Log: slog.Default()}
 	return &Services{
@@ -398,9 +393,8 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 		Upstreams: &upstream.Service{Store: s, Releases: rel, Fetch: eg, Hosts: eg, Authz: az, MaxBody: maxBody, MaxIngests: maxIngests,
 			TempDir: filepath.Join(cfg.SpoolDir(), "upstream"), Log: slog.Default(),
 			Config: upstream.Config{Concurrency: ul.Concurrency, FetchTimeout: ul.FetchTimeout, MinRate: int64(ul.MinRate),
-				Interval: ul.Interval}, Credentials: resolver, Feeds: feeds, Uploads: uploadSettings(cfg), Licenses: lic},
+				Interval: ul.Interval}, Credentials: resolver, Uploads: uploadSettings(cfg), Licenses: lic},
 		Attachments: at,
-		Feeds:       feeds,
 		Licenses:    lic,
 		Credentials: &credential.Service{Store: s, Authz: az, Hosts: eg, Tenants: tc, AllowHTTP: cfg.Egress.AllowLoopbackHTTP,
 			Log: slog.Default()},
@@ -447,17 +441,14 @@ func Credentials(cfg config.Config) (credential.Registry, error) {
 
 // WithAuthz returns the services with another authorizer (the API's), sharing everything else.
 func (s *Services) WithAuthz(az authz.Authorizer) *Services {
-	ten, ks, rel, au, up, at, fd := *s.Tenants, *s.Keys, *s.Releases, *s.Auth, s.Upstreams.WithAuthz(az), *s.Attachments, *s.Feeds
-	ten.Authz, ks.Authz, rel.Authz, au.Authz, at.Authz, fd.Authz = az, az, az, az, az, az
+	ten, ks, rel, au, up, at := *s.Tenants, *s.Keys, *s.Releases, *s.Auth, s.Upstreams.WithAuthz(az), *s.Attachments
+	ten.Authz, ks.Authz, rel.Authz, au.Authz, at.Authz = az, az, az, az, az
 	rel.Signers = &ks
 	up.Releases = &rel
-	at.Keys = &ks
-	fd.Attachments = &at
-	up.Feeds = &fd       // a bundle's feeds, imported under the copy's authorizer too
 	cr := *s.Credentials // the token sources (Tenants) stay the one instance
 	cr.Authz = az
 	return &Services{Store: s.Store, Sources: s.Sources, Tenants: &ten, Keys: &ks, Releases: &rel, Auth: &au, Upstreams: up, Attachments: &at,
-		Feeds: &fd, Licenses: s.Licenses.WithAuthz(az), Credentials: &cr}
+		Licenses: s.Licenses.WithAuthz(az), Credentials: &cr}
 }
 
 func serverIssuerURLs(cfg config.Config) []string {

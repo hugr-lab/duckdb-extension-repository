@@ -21,13 +21,12 @@ import (
 // with its audiences, channels, keys, issuer, console client and grants. Each field is a parameter
 // of the service call the admin command of the same purpose makes. It is applied once.
 type Bootstrap struct {
-	Versions       []BootstrapVersion `yaml:"versions" json:"versions,omitempty"`
-	Tenant         BootstrapTenant    `yaml:"tenant" json:"tenant,omitempty"`
-	Channels       []BootstrapChannel `yaml:"channels" json:"channels,omitempty"`
-	AttestationKey string             `yaml:"attestation_key" json:"attestation_key,omitempty"` // a signer reference, added active
-	ClientKey      string             `yaml:"client_key" json:"client_key,omitempty"`           // a signer reference, the tenant's client key (spec 0049)
-	Issuer         *BootstrapIssuer   `yaml:"issuer" json:"issuer,omitempty"`
-	Grants         []BootstrapGrant   `yaml:"grants" json:"grants,omitempty"`
+	Versions  []BootstrapVersion `yaml:"versions" json:"versions,omitempty"`
+	Tenant    BootstrapTenant    `yaml:"tenant" json:"tenant,omitempty"`
+	Channels  []BootstrapChannel `yaml:"channels" json:"channels,omitempty"`
+	ClientKey string             `yaml:"client_key" json:"client_key,omitempty"` // a signer reference, the tenant's client key (spec 0049)
+	Issuer    *BootstrapIssuer   `yaml:"issuer" json:"issuer,omitempty"`
+	Grants    []BootstrapGrant   `yaml:"grants" json:"grants,omitempty"`
 	// Upstreams are the channels' upstreams (upstream add, spec 0024); omitempty keeps the digest of
 	// a section without them as it was.
 	Upstreams []BootstrapUpstream `yaml:"upstreams" json:"upstreams,omitempty"`
@@ -243,7 +242,7 @@ var (
 func validateBootstrap(bad func(string, ...any), c Config) {
 	b := c.Bootstrap
 	if !b.Set() {
-		if len(b.Channels) > 0 || b.Issuer != nil || len(b.Grants) > 0 || b.AttestationKey != "" || b.ClientKey != "" || len(b.Upstreams) > 0 {
+		if len(b.Channels) > 0 || b.Issuer != nil || len(b.Grants) > 0 || b.ClientKey != "" || len(b.Upstreams) > 0 {
 			bad("bootstrap needs a tenant")
 		}
 		return
@@ -320,12 +319,6 @@ func validateBootstrap(bad func(string, ...any), c Config) {
 		if ch.Key != "" {
 			once("signer reference", ch.Key)
 		}
-	}
-	if b.AttestationKey != "" {
-		if !signerRef.MatchString(b.AttestationKey) {
-			bad("bootstrap.attestation_key must be a signer reference (scheme:…)")
-		}
-		once("signer reference", b.AttestationKey)
 	}
 	if b.ClientKey != "" {
 		if !signerRef.MatchString(b.ClientKey) {

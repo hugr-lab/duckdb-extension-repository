@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
@@ -20,7 +19,7 @@ import (
 // of WithAuthz fails here.
 func TestWithAuthzKeepsEverything(t *testing.T) {
 	s := &Service{Store: &store.Store{}, Releases: &release.Service{}, Blob: &blob.Service{}, Fetch: &egress.Client{}, Hosts: &egress.Client{}, Authz: authz.ServerAdmin{},
-		Config: Config{Concurrency: 3}, MaxBody: 5, MaxIngests: 2, TempDir: "/x", Feeds: &attachment.Feeds{},
+		Config: Config{Concurrency: 3}, MaxBody: 5, MaxIngests: 2, TempDir: "/x",
 		Uploads: UploadSettings{ChunkSize: 1 << 20, MaxUploads: 7}, Log: slog.Default(), DuckDB: DuckDB{CoreURL: "https://core.example"},
 		Credentials: credential.Configured(credential.Registry{"c": nil}), Licenses: &licenses.Service{}}
 	sv := reflect.ValueOf(s).Elem()

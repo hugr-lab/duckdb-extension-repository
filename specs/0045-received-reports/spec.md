@@ -1,6 +1,6 @@
 # Spec 0045: Received reports: the `report` kind, the feed over catalogue builds, and documents handed downstream
 
-- **Status**: implemented
+- **Status**: superseded by [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3) but the `report` kind and its page: the feed's default offer over catalogue builds, received documents handed on (`export` online, the relay, `via`, one export feed per issuer, `relay_stopped_at`), the quota hold, `attachments.feed_answer_max` and migration 0055's columns are removed with the feed. What stands: the kind `report`, its summary, the sandboxed page, the download rule, the vulnerabilities summaries (a scan flagged stale after 30 days, with no `valid_until`), and the console's lines of what is held about a waiting version (the tenant's and its publishers' documents). It was implemented
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: the default offer is the bodies of the tenant's upstreams' builds (no distributor's publisher's, `removed_distributor_publishers` dropped).
 - **Date**: 2026-11-16
 - **Author**: vgsml, Claude

@@ -144,12 +144,8 @@ func TestStaticRepositoryIndex(t *testing.T) {
 			if bd.Platform != b.platform || bd.Info == "" {
 				t.Fatalf("build: %+v", bd)
 			}
-			in, err := info.DecodeInfo(fetch(bd.Href), n.Name, bd)
-			if err != nil {
+			if _, err := info.DecodeInfo(fetch(bd.Href), n.Name, bd); err != nil {
 				t.Fatalf("info %s: %v", bd.Href, err)
-			}
-			if len(in.Artifacts) != 0 || in.Skipped.Total() != 0 {
-				t.Fatalf("info %s: %+v", bd.Href, in)
 			}
 			builds++
 		}

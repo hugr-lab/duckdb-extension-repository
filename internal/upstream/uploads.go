@@ -58,7 +58,6 @@ func (s *Service) UploadExpiresAt(u store.BundleUpload) time.Time {
 type UploadOptions struct {
 	DryRun    bool     `json:"dry_run,omitempty"`
 	Upstreams []string `json:"upstreams,omitempty"`
-	Feeds     []string `json:"feeds,omitempty"`
 	AnyTenant bool     `json:"any_tenant,omitempty"`
 }
 
@@ -146,7 +145,7 @@ func (s *Service) CreateUpload(ctx context.Context, a authz.Actor, tenant string
 			return err
 		}
 		return tx.Event(ctx, t.ID, a.String(), "bundle.upload", "tenant:"+t.Name, map[string]any{"upload": u.ID, "size": size,
-			"sha256": sha, "chunk_size": chunkSize, "dry_run": o.DryRun, "upstreams": o.Upstreams, "feeds": o.Feeds, "any_tenant": o.AnyTenant})
+			"sha256": sha, "chunk_size": chunkSize, "dry_run": o.DryRun, "upstreams": o.Upstreams, "any_tenant": o.AnyTenant})
 	})
 	return u, err
 }
@@ -508,7 +507,7 @@ func (r *UploadRunner) importUpload(ctx context.Context, t store.Tenant, u store
 	if r.BundleKeys != nil {
 		keys = r.BundleKeys(t.Name)
 	}
-	res, err := s.Import(ctx, actor, t.Name, cr, ImportOptions{Upstreams: o.Upstreams, Feeds: o.Feeds, DryRun: o.DryRun,
+	res, err := s.Import(ctx, actor, t.Name, cr, ImportOptions{Upstreams: o.Upstreams, DryRun: o.DryRun,
 		AnyTenant: o.AnyTenant, BundleKeys: keys, Holder: r.Holder, ID: u.ImportID, Trusted: true})
 	switch {
 	case cr.bad:

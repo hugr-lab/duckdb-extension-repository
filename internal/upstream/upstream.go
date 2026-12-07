@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"io"
 	"net/http"
 	"slices"
@@ -85,9 +84,6 @@ type Service struct {
 	MaxBody    int64
 	MaxIngests int
 	TempDir    string // downloads; "" is the system's
-	// Feeds takes a bundle's statements into bundle-mode feeds (spec 0014 phase 1b); nil: a bundle's
-	// feeds are read through
-	Feeds *attachment.Feeds
 	// Uploads are the limits on bundles uploaded over the API (spec 0014 phase 2)
 	Uploads     UploadSettings
 	wakeOnce    sync.Once
@@ -1062,7 +1058,7 @@ func (s *Service) prefix(u store.Upstream) string {
 // are its own).
 func (s *Service) WithAuthz(az authz.Authorizer) *Service {
 	c := &Service{Store: s.Store, Releases: s.Releases, Blob: s.Blob, Fetch: s.Fetch, Hosts: s.Hosts, Authz: az, Config: s.Config,
-		MaxBody: s.MaxBody, MaxIngests: s.MaxIngests, TempDir: s.TempDir, Feeds: s.Feeds, Uploads: s.Uploads, Log: s.Log,
+		MaxBody: s.MaxBody, MaxIngests: s.MaxIngests, TempDir: s.TempDir, Uploads: s.Uploads, Log: s.Log,
 		DuckDB: s.DuckDB, Credentials: s.Credentials, Licenses: s.Licenses}
 	wake := s.WakeUploads() // one channel: an upload the API completes wakes this replica's runner
 	c.wakeOnce.Do(func() { c.wakeUploads = wake })

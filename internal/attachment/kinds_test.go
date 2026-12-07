@@ -106,3 +106,29 @@ func TestMediaTypes(t *testing.T) {
 		}
 	}
 }
+
+// The versions of a document this kista does not read (spec 0046) are refused at the attach route,
+// as what is not a document of its media type at all is.
+func TestDocumentVersions(t *testing.T) {
+	later := []byte(`{"schema":"kista.review.v1","verdict":"deferred","analysed_at":"2026-10-03T12:00:00Z","analyser":"Enterest"}`)
+	for name, c := range map[string]struct {
+		kind, mt, doc string
+	}{
+		"SPDX 3 (JSON-LD)":                      {store.KindSBOM, SPDX, `{"@context":"https://spdx.org/rdf/3.0.1/spdx-context.jsonld","@graph":[]}`},
+		"SPDX 3, a context list":                {store.KindSBOM, SPDX, `{"@context":["https://spdx.org/rdf/3.0.1/spdx-context.jsonld"],"@graph":[]}`},
+		"a CycloneDX 2 VDR":                     {store.KindVulnerabilities, CycloneDX, `{"bomFormat":"CycloneDX","specVersion":"2.0","vulnerabilities":[{}]}`},
+		"a review's unknown verdict":            {store.KindReview, Review, string(later)},
+		"a JSON-LD document of another context": {store.KindSBOM, SPDX, `{"@context":"https://schema.org","@graph":[]}`},
+		"a review without a verdict":            {store.KindReview, Review, `{"schema":"kista.review.v1","analysed_at":"2026-10-03T12:00:00Z","analyser":"x"}`},
+	} {
+		if _, err := Summarize(c.kind, c.mt, "", []byte(c.doc)); !errors.Is(err, ErrDocument) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// a VDR that names no specVersion, or a 1.x one, is read as it always was
+	for _, doc := range []string{`{"bomFormat":"CycloneDX","vulnerabilities":[{}]}`, `{"bomFormat":"CycloneDX","specVersion":"1.6","vulnerabilities":[{}]}`} {
+		if sum, err := Summarize(store.KindVulnerabilities, CycloneDX, "", []byte(doc)); err != nil {
+			t.Errorf("%s: %q %v", doc, sum, err)
+		}
+	}
+}

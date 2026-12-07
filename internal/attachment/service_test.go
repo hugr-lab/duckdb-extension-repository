@@ -183,18 +183,18 @@ func TestAttachRules(t *testing.T) {
 
 	// visibility is a tenant administrator's, with the version
 	readers := store.VisibleReaders
-	if _, err := e.svc.SetFlags(ctx, extAdmin, "acme", pkgtype.Of("tresor"), a.ID, &readers, nil, 0); !errors.Is(err, authz.ErrDenied) {
+	if _, err := e.svc.SetVisibility(ctx, extAdmin, "acme", pkgtype.Of("tresor"), a.ID, readers, 0); !errors.Is(err, authz.ErrDenied) {
 		t.Fatalf("an extension admin's visibility: %v", err)
 	}
-	if _, err := e.svc.SetFlags(ctx, admin, "acme", pkgtype.Of("tresor"), a.ID, &readers, nil, 9); !errors.Is(err, store.ErrConflict) {
+	if _, err := e.svc.SetVisibility(ctx, admin, "acme", pkgtype.Of("tresor"), a.ID, readers, 9); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("a stale version: %v", err)
 	}
-	x, err := e.svc.SetFlags(ctx, admin, "acme", pkgtype.Of("tresor"), a.ID, &readers, nil, 1)
+	x, err := e.svc.SetVisibility(ctx, admin, "acme", pkgtype.Of("tresor"), a.ID, readers, 1)
 	if err != nil || x.Visibility != store.VisibleReaders || x.Version != 2 {
 		t.Fatalf("readers: %+v %v", x, err)
 	}
 	// a change to what it is already: still a stale If-Match is refused
-	if _, err := e.svc.SetFlags(ctx, admin, "acme", pkgtype.Of("tresor"), a.ID, &readers, nil, 1); !errors.Is(err, store.ErrConflict) {
+	if _, err := e.svc.SetVisibility(ctx, admin, "acme", pkgtype.Of("tresor"), a.ID, readers, 1); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("a stale no-op: %v", err)
 	}
 
