@@ -75,9 +75,9 @@ var writes = map[string]map[string][]audit.Kind{
 	"tenants.Service": {
 		"CreateTenant": {"tenant.create"}, "CreateTenantWithLimits": {"tenant.create", "tenant.limits"},
 		"SetTenantLimits": {"tenant.limits"}, "TenantLimits": nil, "SetTenantState": {"tenant.suspend", "tenant.resume"}, "SetTenantHolder": {"tenant.holder"}, "Delete": {"tenant.delete"}, "Show": nil,
-		"AddVersion": {"version.add"}, "AddVersionCAPI": {"version.c_apis"}, "AddVersionCore": {"reserved.add"}, "CreateChannel": {"channel.create"},
-		"SetChannelVersions": {"channel.versions"}, "Reserve": {"reserved.add"}, "Unreserve": {"reserved.remove"}, "ListReserved": nil,
-		"ListTenants": nil, "GetTenant": nil, "ListVersions": nil, "ListChannels": nil, "ChannelVersions": nil, "TenantState": {"tenant.read"},
+		"AddVersion": {"version.add"}, "AddVersionCAPI": {"version.c_apis"}, "CreateChannel": {"channel.create"},
+		"SetChannelVersions": {"channel.versions"},
+		"ListTenants":        nil, "GetTenant": nil, "ListVersions": nil, "ListChannels": nil, "ChannelVersions": nil, "TenantState": {"tenant.read"},
 		"ChannelOrder": nil, "SetChannelOrder": {"channel.order"}, // spec 0043
 	},
 	"tenants.AuthAdmin": {
@@ -112,19 +112,19 @@ var writes = map[string]map[string][]audit.Kind{
 	},
 	"release.Service": {
 		// spec 0035 phase 2: a public release, or a rule, of an entry holding a licence warns
-		"Add":       {"release.add", "release.publish", "shadow.add", "source.set", "license.public_warning"},
-		"Promote":   {"release.promote", "shadow.add", "source.set", "license.public_warning"},
+		"Add":       {"release.add", "release.publish", "source.set", "license.public_warning"},
+		"Promote":   {"release.promote", "source.set", "license.public_warning"},
 		"SetSource": {"source.set", "license.public_warning"}, "ClearSource": {"source.clear"}, "Sources": nil, "Source": nil, "Apply": {"release.yank",
 			"release.deprecate", "release.activate", "release.current", "release.public", "release.private", "release.restore", "license.public_warning"},
 		"Block": {"block.add"}, "Unblock": {"block.remove"}, "Ingest": {"upstream.release", "source.set", "license.public_warning"}, "Resign": {"key.resign"},
-		"Purge": {"release.purge"}, "List": nil, "ListBlocks": nil, "GetBlock": nil, "BlockBuilds": nil, "DuckDBCore": nil,
+		"Purge": {"release.purge"}, "List": nil, "ListBlocks": nil, "GetBlock": nil, "BlockBuilds": nil,
 		// spec 0041: the decisions on the decision queue
 		"SetDecision": {"decision.set"}, "ClearDecision": {"decision.clear"}, "Decisions": nil, "ChannelDecisions": nil,
-		"Place":     {"release.place", "shadow.add", "source.set", "license.public_warning"},
-		"PlaceRule": {"release.place", "shadow.add", "license.public_warning"}, "Catalogue": nil,
+		"Place":     {"release.place", "source.set", "license.public_warning"},
+		"PlaceRule": {"release.place", "license.public_warning"}, "Catalogue": nil,
 		"CatalogueVersions": nil, "NewBodyRoom": nil, "AddToCatalogue": {"catalogue.arrival"}, "PurgeEntry": {"catalogue.purge"}, "TrimLanded": nil,
 		"SetFollow": {"follow.set"}, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
-		"PlaceFollow":    {"source.set", "release.place", "shadow.add", "license.public_warning"},
+		"PlaceFollow":    {"source.set", "release.place", "license.public_warning"},
 		"SetChannelHold": {"catalogue.hold"}, "ChannelHold": nil,
 		"Withdraw":     {"catalogue.withdrawn"},
 		"SetEntryMeta": {"catalogue.meta"}, "EntryMeta": nil, "EntryIcon": nil, "MayWriteEntryMeta": nil, // spec 0036
@@ -138,7 +138,7 @@ var writes = map[string]map[string][]audit.Kind{
 	"upstream.Service": {
 		"Add": {"upstream.add"}, "Remove": {"upstream.remove", "license.remove"}, "Set": {"upstream.change"}, "PutEntry": {"upstream.change"},
 		"RemoveEntry": {"upstream.change"}, "AddPlatform": {"upstream.change"}, "RemovePlatform": {"upstream.change"},
-		"AddKey": {"upstream.change"}, "RemoveKey": {"upstream.change"}, "RemoveShadow": {"shadow.remove"},
+		"AddKey": {"upstream.change"}, "RemoveKey": {"upstream.change"},
 		"SetCredential": {"upstream.change"},
 		"SetUsage":      {"upstream.change"},
 		"SetFetchMode":  {"upstream.change"},
@@ -151,7 +151,7 @@ var writes = map[string]map[string][]audit.Kind{
 		"ResetBundle": {"bundle.reset"}, "ResetFeedBundle": {"bundle.reset"}, "Imports": nil,
 		"CreateUpload": {"bundle.upload"}, "CompleteUpload": {"bundle.upload_complete"}, "AbortUpload": {"bundle.upload_abort"},
 		"PutUploadChunk": nil, "GetUpload": nil, "ListUploads": nil, "UploadExpiresAt": nil, "WakeUploads": nil, "GetImport": nil, "Export": {"bundle.export"},
-		"Sync": nil, "List": nil, "Get": nil, "ReadAll": nil, "Read": nil, "Cells": nil, "WithAuthz": nil, "Shadows": nil, "Plan": nil,
+		"Sync": nil, "List": nil, "Get": nil, "ReadAll": nil, "Read": nil, "Cells": nil, "WithAuthz": nil, "Plan": nil,
 		"CheckAddAll": nil, "CheckSource": nil, // read only (spec 0024): the bootstrap's check
 	},
 	"attachment.Service": {
@@ -338,19 +338,10 @@ func TestCoverage(t *testing.T) {
 		return err
 	}), "tenant.create", "tenant.limits")
 	en.expect("tenants.Service.AddVersion", do(func() error {
-		_, _, err := en.ten.AddVersion(rctx, admin, "v2.0.0", "release", []string{"v1.5.6"}, tenants.CoreExtensions{Names: []string{"json"}})
+		_, err := en.ten.AddVersion(rctx, admin, "v2.0.0", "release", []string{"v1.5.6"})
 		return err
 	}), "version.add")
 	en.expect("tenants.Service.AddVersionCAPI", do(func() error { _, err := en.ten.AddVersionCAPI(rctx, admin, "v2.0.0", "v2.0.0"); return err }), "version.c_apis")
-	en.expect("tenants.Service.Reserve", do(func() error {
-		_, err := en.ten.Reserve(rctx, admin, "", []string{"kista_audit_admin"}, store.ReservedCommunity, false)
-		return err
-	}), "reserved.add")
-	en.expect("tenants.Service.Unreserve", do(func() error { return en.ten.Unreserve(rctx, admin, "", "kista_audit_admin") }), "reserved.remove")
-	en.expect("tenants.Service.AddVersionCore", do(func() error {
-		_, err := en.ten.AddVersionCore(rctx, admin, "v2.0.0", tenants.CoreExtensions{Names: []string{"kista_audit_core"}})
-		return err
-	}), "reserved.add")
 	for _, ch := range []string{"prod", "staging"} {
 		en.expect("tenants.Service.CreateChannel", do(func() error {
 			_, err := en.ten.CreateChannel(rctx, admin, "acme", ch, store.ChannelSigned, "")
@@ -694,12 +685,11 @@ func TestCoverage(t *testing.T) {
 	prod, _ := st.GetChannel(ctx, "acme", "prod")
 	en.expect("release.Service.Resign", do(func() error { _, _, err := en.rel.Resign(rctx, prod.ID, nil); return err }), "key.resign")
 	en.expect("keys.Service.Retire", do(func() error { _, err := en.ks.Retire(rctx, admin, "acme", "prod", keyIDs[0], 0, false); return err }), "key.retire")
-	// a core name replaced records a shadow with the release
+	// spec 0052: a release under a name DuckDB has records nothing more than any other
 	en.expect("release.Service.Add", do(func() error {
 		_, _, err := en.rel.Add(rctx, admin, "acme", "prod", bytes.NewReader(ext(t, nil, "json", "9.0")), release.AddOptions{Name: "json"})
 		return err
-	}), "source.set", "release.add", "shadow.add")
-	en.expect("upstream.Service.RemoveShadow", do(func() error { return en.up.RemoveShadow(rctx, admin, "acme", "json") }), "shadow.remove")
+	}), "source.set", "release.add")
 	// upstreams
 	en.expect("upstream.Service.Add", do(func() error {
 		_, err := en.up.Add(rctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, Channel: "staging",
@@ -895,8 +885,7 @@ func TestCoverage(t *testing.T) {
 	}), "attachment.remove")
 	// spec 0019, the race: a deletion that starts after an operation's checks, before its first
 	// transaction; the operation is refused as a deleting tenant, or writes nothing
-	serverWide := map[string]bool{"tenants.Service.CreateTenant": true, "tenants.Service.CreateTenantWithLimits": true, "tenants.Service.AddVersion": true, "tenants.Service.AddVersionCAPI": true,
-		"tenants.Service.AddVersionCore": true, "tenants.Service.Reserve": true, "tenants.Service.Unreserve": true}
+	serverWide := map[string]bool{"tenants.Service.CreateTenant": true, "tenants.Service.CreateTenantWithLimits": true, "tenants.Service.AddVersion": true, "tenants.Service.AddVersionCAPI": true}
 	tid := en.tenantID()
 	chans, err := st.ListChannels(ctx, "acme")
 	if err != nil {

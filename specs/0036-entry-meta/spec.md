@@ -2,6 +2,7 @@
 
 - **Status**: implemented (phases 1 and 2)
 - **Changed by** [0037](../0037-distributor-in-a-tenant/spec.md) (PR 2): tenant reservations are removed: `distributorMay` (and `distributorMayNow`) is "not reserved server-wide" only, and a distributor's publisher's catalogue list reads the server-wide reservations of its names (`Store.ReservedAmong`, which replaces `Store.ReservedAgainst`); a distributor's publisher is only created marked, and its distributor still renamed only while unused.
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: `distributorMay` and `distributorMayNow` go, so a distributor's publisher's name needs only an existing entry, as a tenant's own publisher's; the row's transaction checks the tenant active as for every caller but a server administrator; no metadata is blanked for a reserved name.
 - **Date**: 2026-10-29
 - **Author**: vgsml, Claude
 
@@ -162,7 +163,8 @@ GET /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/icon[?type=]
     `content_type`), naming the bound.
   - `413` above the body limit.
   - `404` for an entry that does not exist, a source the caller may not write, or a name the
-    distributor's publisher may not publish (reserved). Always the same answer.
+    distributor's publisher may not publish (reserved; spec 0052: no longer). Always the same
+    answer.
   - `409`, type `stale`, for a signed request whose `signed-at` is older than the entry's stored
     `signed_at`, or equal to it with another body hash than `signed_body`. Every accepted signed
     write advances both, no-ops included. A write by a token that changes something sets
@@ -204,7 +206,7 @@ The service runs one of three checks, chosen by the entry's source:
      Any other source is `404`.
    - A distributor's publisher must also pass `distributorMay` for the name (not reserved
      server-wide; spec 0037 PR 2 removed "nor in the tenant for another holder" with tenant
-     reservations).
+     reservations). Spec 0052 removed `distributorMay`: the entry must exist, nothing more.
    - A tenant's own publisher needs nothing more. Its entry exists only because it published the
      name.
 
@@ -632,7 +634,9 @@ fixes followed in the same branch.
     name (`distributorMayNow`), a tenant administrator never on a distributor's entry; then stale
     and a kept icon changed. A distribution admin is not held to `distributorMayNow`: it writes the
     metadata of a name reserved since for another holder (spec 0037 PR 2: reserved server-wide since),
-    as it withdraws its versions. A tenant
+    as it withdraws its versions (spec 0052: `distributorMayNow` is gone; the transaction checks
+    the tenant active, a publisher and its key, and a tenant administrator never on a distributor's
+    entry). A tenant
     administrator's grants and a distribution admin's `distribute` are not checked again in the
     transaction (a grant revoked meanwhile lets one write in flight through, as for every other
     write of theirs); the cap is not either, a race bounded by the writes in flight.
@@ -653,7 +657,7 @@ fixes followed in the same branch.
   0037 PR 2: reserved server-wide since):
   neither the entry's read nor the catalogue's list answers it (the list reads the reservations of
   its names in one query, `Store.ReservedAgainst`; spec 0037 PR 2: a name reserved server-wide since,
-  `Store.ReservedAmong`).
+  `Store.ReservedAmong`). Spec 0052: nothing is blanked; no name is reserved.
 - **The answers** carry `source`, `name`, `distributor` and `package_type` beside the spec's fields;
   `set_by` is shown as other answers show an actor (a server's or a distribution admin's actor by
   its kind to a caller who is not a server administrator). `Allow` now lists `PUT`.

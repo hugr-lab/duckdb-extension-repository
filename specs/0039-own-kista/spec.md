@@ -1,6 +1,7 @@
 # Spec 0039: An own kista mirroring a channel, and revocations downstream
 
 - **Status**: implemented (PR 1, revocations; PR 2, `*` on a mirror); the owner's decisions of 2026-10-30, below
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: a discovered name passes the grammar and the aliases; `UpstreamProvides` as a reservation goes.
 - **Date**: 2026-10-30
 - **Author**: vgsml, Claude
 

@@ -30,41 +30,6 @@ func (s *Service) distributorOf(ctx context.Context, a authz.Actor) (string, err
 	return s.Store.SourceDistributor(ctx, t.ID, src)
 }
 
-// distributorMay says whether a distributor's publisher may publish a name into a tenant's catalogue
-// (spec 0033 phase B): any name kista does not reserve server-wide (spec 0037: tenant reservations
-// are gone). It needs no grant: what it publishes reaches no channel by itself. A refusal is
-// authz.ErrDenied (nothing said, as for a missing grant).
-func (s *Service) distributorMay(ctx context.Context, packageType, name string) error {
-	if err := ValidName(name); err != nil {
-		return err
-	}
-	kind, err := s.Store.ServerReservedKind(ctx, packageType, name)
-	if err != nil {
-		return err
-	}
-	if kind != "" {
-		return authz.ErrDenied
-	}
-	return nil
-}
-
-// distributorMayNow is distributorMay inside the build's landing transaction (spec 0033 phase B): the
-// tenant still active (not suspended or deleting meanwhile), and the name not reserved server-wide
-// since the upload began.
-func distributorMayNow(ctx context.Context, tx *store.Tx, tenantID, packageType, name string) error {
-	if active, err := tx.TenantActive(ctx, tenantID); err != nil {
-		return err
-	} else if !active {
-		return authz.ErrDenied
-	}
-	if k, err := tx.ReservedKind(ctx, packageType, name); err != nil {
-		return err
-	} else if k != "" {
-		return authz.ErrDenied
-	}
-	return nil
-}
-
 // mayDistribute admits a distribution admin (distribute on the tenant) or a server administrator
 // (spec 0033 phase B: a distributor's withdrawals are theirs, never the tenant's).
 func (s *Service) mayDistribute(ctx context.Context, a authz.Actor, tenant string) (store.Tenant, error) {

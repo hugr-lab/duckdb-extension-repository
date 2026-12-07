@@ -1,6 +1,7 @@
 # Spec 0032: Lazy mirrors
 
 - **Status**: implemented (2026-10-24)
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: in "What does not change", a lazy mirror's allowlisted names are not provided in the tenant, and its first fetch reserves nothing server-wide: a listed name is not held before its first build, and the first build to land writes the channel's rule.
 - **Date**: 2026-10-23
 - **Author**: vgsml, Claude
 

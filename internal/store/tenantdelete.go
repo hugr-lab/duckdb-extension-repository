@@ -74,7 +74,7 @@ func (s *Store) InTenantTx(ctx context.Context, tenantID string, lockKeys []stri
 }
 
 // InTenantTxForUpdate is InTenantTx for a transaction that updates the tenant row itself (its auth
-// version, its shadow backfill, its state).
+// version, its state).
 func (s *Store) InTenantTxForUpdate(ctx context.Context, tenantID string, lockKeys []string, fn func(*Tx) error) error {
 	return s.tx(ctx, lockKeys, func(tx *Tx) error {
 		if err := tx.WritableTenant(ctx, tenantID, true); err != nil {
@@ -287,7 +287,7 @@ var reapSteps = []reapStep{
 	{"upstream_names", ofUpstreams, false}, {"upstream_asks", ofUpstreams, false}, {"upstream_cells", ofUpstreams, false}, {"upstream_versions", ofUpstreams, false}, {"upstream_entries", ofUpstreams, false},
 	{"upstream_platforms", ofUpstreams, false}, {"upstream_keys", ofUpstreams, false}, {"upstreams", ofTenant, false},
 	{"bundle_upload_chunks", "upload_id IN (SELECT id FROM bundle_uploads WHERE tenant_id = ?)", false}, {"bundle_uploads", ofTenant, false},
-	{"bundle_imports", ofTenant, false}, {"shadows", ofTenant, false}, {"blocks", ofTenant, false},
+	{"bundle_imports", ofTenant, false}, {"blocks", ofTenant, false},
 	{"decisions", ofTenant, false},        // spec 0041: before the channels it references
 	{"channel_next", ofChannels, false},   // spec 0043: the channels' order, both its columns the tenant's channels
 	{"retention_pins", ofChannels, false}, // spec 0042: a channel's pins, before channels
@@ -310,8 +310,7 @@ var KeptTables = []string{"tenants", "tenant_deletions", "tenant_audiences", "ke
 // GlobalTables are the server's, of no tenant.
 var GlobalTables = []string{"blobs", "blob_claims", "blob_tombstones", "icon_claims", "icon_tombstones", "storage_domains", "duckdb_versions", "duckdb_version_c_apis",
 	"deployment", "leases", "event_sinks", "statistics_days", "schema_migrations",
-	"bootstrap",                                                   // spec 0020: the bootstrap names its tenant, and outlives it
-	"reserved_names", "reserved_name_sources", "reserved_version", // spec 0030
+	"bootstrap", // spec 0020: the bootstrap names its tenant, and outlives it
 	// spec 0036: weekly sums over tenants, naming none; a row may be one public tenant's figure alone,
 	// and a deleted tenant's share stays in them up to 106 weeks
 	"distributor_weeks", "distributor_weeks_done"}

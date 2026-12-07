@@ -181,11 +181,7 @@ check() {
 	json='Content-Type: application/json'
 	ok POST tenants "$srv" -H "$json" -d '{"name":"acme"}'
 	ok POST tenants/acme/channels "$srv" -H "$json" -d '{"name":"prod","kind":"signed"}'
-	# the version's core extensions, read from the build's DuckDB sources (spec 0030)
-	core=$("$work/kista" duckdb core-extensions -dir "$duck/core-src" | grep -v '^#' | jq -Rsc 'split("\n") | map(select(. != ""))')
-	commit=$(cat "$duck/core-src/COMMIT")
-	ok POST duckdb-versions "$srv" -H "$json" -d "$(jq -cn --arg n "$version" --arg k "$vkind" --argjson c "$core" --arg cc "$commit" \
-		'{name: $n, kind: $k, core_extensions: $c, core_extensions_commit: $cc}')"
+	ok POST duckdb-versions "$srv" -H "$json" -d "$(jq -cn --arg n "$version" --arg k "$vkind" '{name: $n, kind: $k}')"
 	ok POST tenants/acme/channels/prod/duckdb-versions "$srv" -H "$json" -d "$(jq -cn --arg v "$version" '{duckdb_version: $v}')"
 	ok POST tenants/acme/channels/prod/keys "$srv" -H "$json" -d "$(jq -cn --arg s "$key" '{signer_ref: $s, active: true}')"
 	ok POST tenants/acme/issuers "$srv" -H "$json" -d "$(jq -cn --arg u "$(get issuer)" '{name: "gke", url: $u}')"
@@ -193,9 +189,6 @@ check() {
 		ok POST tenants/acme/grants "$srv" -H "$json" -d "$(jq -cn --arg p "subject:gke|system:serviceaccount:$ns:${g%%:*}" \
 			--arg v "${g##*:}" '{principal: $p, verbs: [$v], channel: "prod"}')"
 	done
-	# httpfs is DuckDB's (a reserved name): publishing it needs a grant that names it
-	ok POST tenants/acme/grants "$srv" -H "$json" -d "$(jq -cn --arg p "subject:gke|system:serviceaccount:$ns:ops" \
-		'{principal: $p, verbs: ["publish"], channel: "prod", extension: "httpfs"}')"
 
 	step "publication through the load balancer: signed by Cloud KMS, stored in GCS"
 	for ext in httpfs:public loadable_extension_demo:private; do

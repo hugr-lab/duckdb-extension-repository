@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -371,7 +370,6 @@ type releaseJSON struct {
 	// 0023): anyone with its key can check later who asked for this body at this path.
 	PublisherStatement string `json:"publisher_statement,omitempty"`
 	PublisherSignature string `json:"publisher_signature,omitempty"`
-	Shadows            string `json:"shadows,omitempty"`
 	// Source is whose release it is, and Selected whether it is the channel's source of the name
 	// (spec 0031): only the selected source's releases are served.
 	Source   string `json:"source"`
@@ -403,20 +401,6 @@ func (h *Handler) sourcesFor(ctx context.Context, tenantID, channelID string) (*
 	return &sourcesOf{labels: labels, selected: sel}, nil
 }
 
-// channelProvided is the path's channel's package type and the names of that type the tenant's
-// upstreams provide (spec 0034: an upstream's names are of its home channel's type).
-func (h *Handler) channelProvided(ctx context.Context, c caller, p params) (string, map[string]bool, error) {
-	typ, err := h.o.Store.ChannelType(ctx, c.tenant.ID, p["c"])
-	if errors.Is(err, store.ErrNotFound) {
-		typ, err = pkgtype.Default, nil
-	}
-	if err != nil {
-		return "", nil, err
-	}
-	provided, err := h.o.Store.ProvidedNames(ctx, c.tenant.ID, typ)
-	return typ, provided, err
-}
-
 // channelIDOf is the channel of a list of releases ("" when empty).
 func channelIDOf(rs []store.Candidate) string {
 	if len(rs) == 0 {
@@ -427,12 +411,11 @@ func channelIDOf(rs []store.Candidate) string {
 
 // releaseView is a release for its readers: the extension's administrators see who changed it,
 // its publishers (spec 0008) do not.
-// The channel is of packageType (spec 0034: what a release shadows is DuckDB's).
-func releaseView(packageType string, x store.Candidate, c caller, admin bool, provided map[string]bool, src *sourcesOf) releaseJSON {
+func releaseView(x store.Candidate, c caller, admin bool, src *sourcesOf) releaseJSON {
 	o := releaseJSON{ID: x.ID, Name: x.Name, Version: x.PackageVersion, Platform: x.Platform, Slot: x.Slot, ABI: x.ABI,
 		DuckDBVersion: x.DuckDBVersion, State: x.State, Visibility: x.Visibility, Seq: x.Seq, BodyHash: x.BodyHash,
 		CreatedAt: timeOf(x.CreatedAt), StateChangedAt: timeOf(x.StateChangedAt), Origin: x.Origin,
-		Provenance: provenanceView(x.Provenance, c, admin), Shadows: release.Shadows(packageType, x, provided), ETag: versionTag(x.Version),
+		Provenance: provenanceView(x.Provenance, c, admin), ETag: versionTag(x.Version),
 		Withdrawn: x.Withdrawn}
 	if x.State == store.ReleaseRetired {
 		o.RetiredFrom, o.RetiredAt = x.RetiredFrom, timeOf(x.RetiredAt)
@@ -501,11 +484,6 @@ func (h *Handler) listReleases(w http.ResponseWriter, r *http.Request, c caller,
 	}
 	rs, next := paged(rs, releaseKey, limit, after) // oldest first: a cursor survives new releases
 	admin := h.isAdmin(r, c, p)
-	typ, provided, err := h.channelProvided(r.Context(), c, p)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
 	src, err := h.sourcesFor(r.Context(), c.tenant.ID, channelIDOf(rs))
 	if err != nil {
 		h.fail(w, err)
@@ -513,7 +491,7 @@ func (h *Handler) listReleases(w http.ResponseWriter, r *http.Request, c caller,
 	}
 	out := []releaseJSON{}
 	for _, x := range rs {
-		out = append(out, releaseView(typ, x, c, admin, provided, src))
+		out = append(out, releaseView(x, c, admin, src))
 	}
 	reply(w, r, http.StatusOK, list("releases", out, next), "", noStore)
 }
@@ -533,11 +511,6 @@ func (h *Handler) getRelease(w http.ResponseWriter, r *http.Request, c caller, p
 		h.serviceErr(w, err, false)
 		return
 	}
-	typ, provided, err := h.channelProvided(r.Context(), c, p)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
 	src, err := h.sourcesFor(r.Context(), c.tenant.ID, channelIDOf(rs))
 	if err != nil {
 		h.fail(w, err)
@@ -545,7 +518,7 @@ func (h *Handler) getRelease(w http.ResponseWriter, r *http.Request, c caller, p
 	}
 	for _, x := range rs {
 		if x.ID == p["id"] {
-			reply(w, r, http.StatusOK, releaseView(typ, x, c, h.isAdmin(r, c, p), provided, src), versionTag(x.Version), noStore)
+			reply(w, r, http.StatusOK, releaseView(x, c, h.isAdmin(r, c, p), src), versionTag(x.Version), noStore)
 			return
 		}
 	}

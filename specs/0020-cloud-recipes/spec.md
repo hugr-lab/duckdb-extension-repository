@@ -1,6 +1,7 @@
 # Spec 0020: Cloud recipes: AWS and GCP in Terraform, Azure in Bicep
 
 - **Status**: accepted; phases 0-3 implemented; phase 4 designed (2026-10-17), 4a implemented, 4b implemented with its live run to come
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: the recipes and the Marketplace form register a version without a list.
 - **Date**: 2026-10-14
 - **Author**: vgsml, Claude
 

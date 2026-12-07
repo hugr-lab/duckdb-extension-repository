@@ -189,8 +189,10 @@ LOAD my_ext FROM corp;
   same name from two repositories coexist, and `LOAD my_ext FROM r2` refuses one installed from
   `r1`.
 - A bare `LOAD my_ext` checks DuckDB's own core keys, not the channel's. Always load with `FROM`.
-- A replacement of a core extension (your own `httpfs` in a signed channel) is never autoloaded:
-  load it explicitly with `LOAD httpfs FROM corp`.
+- Autoloading never installs a replacement of a core extension (your own `httpfs` in a signed
+  channel): it accepts DuckDB's key only. Install and load it explicitly, `INSTALL httpfs FROM corp`
+  and `LOAD httpfs FROM corp`. Whether a later autoload loads the copy such an install left in the
+  extension directory is not verified at kista's DuckDB pin.
 - A `C_STRUCT` (C API) build is served under every DuckDB version of the channel that accepts it;
   a `CPP` or `C_STRUCT_UNSTABLE` build only under its exact DuckDB version.
 - From a channel a [lazy mirror](upstreams.md#lazy-mirrors) fills, the first `INSTALL` of an
@@ -315,9 +317,9 @@ before httpfs is available; the channel answers the same bytes over `https`.
   for the channel's DuckDB versions. Community extensions would fail DuckDB's core-key check.
 - It has no keys and no `.well-known` file, and it never looks at a token: its releases are public
   to anyone who can reach it. Its guarantee is the allowlist of the upstream that feeds it.
-- If the tenant releases its own build of a core name in any signed channel, the passthrough
-  channels stop serving DuckDB's build of that name, so autoloading cannot silently pick it over
-  the replacement. `kista admin shadow list` and `shadow remove` manage this.
+- It serves every name its upstreams brought, whatever the tenant's signed channels hold. A client
+  names the repository it installs from: `INSTALL httpfs FROM <signed channel>` takes the tenant's
+  own build, autoloading installs DuckDB's from the passthrough channel.
 
 The server side:
 

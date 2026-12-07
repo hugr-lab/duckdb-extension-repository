@@ -55,8 +55,8 @@ A channel's prefix is permanent: DuckDB records it with each install. See
 What kista distributes is a **package**: a name of one **package type**, with versions and builds.
 Today the only type is `duckdb_extension`, so every package is a DuckDB extension and the word
 extension is used throughout. A later release adds other types (ADBC drivers). Every place that
-holds a name holds the pair (type, name): a grant on a name, a group's member, a reservation, a
-licence, a catalogue entry. A channel serves one type, chosen when it is created
+holds a name holds the pair (type, name): a grant on a name, a group's member, a licence, a
+catalogue entry. A channel serves one type, chosen when it is created
 (`duckdb_extension` by default) and never changed; a build is placed or promoted only into a
 channel of its type. The API names a type as `package_type` in bodies and `?type=` on the routes
 keyed by a name, both defaulting to `duckdb_extension` and left out of answers for it, so nothing
@@ -106,8 +106,9 @@ signing its requests with an SSH key registered in kista, from any forge's CI.
 signed with the target channel's key. No body is uploaded again. Promotion needs `promote` on the
 name in the target channel and `publish` on the name in the source channel.
 
-DuckDB's core and community names are reserved: publishing under one of them (a replacement
-`httpfs`, for example) needs a grant that names it. See [Publishing](publishing.md).
+No name is reserved: a grant reaches every name in its scope, the names DuckDB's repositories have
+among them. What holds a name in a channel is the channel's rule: a release from another source is
+refused. See [Publishing](publishing.md).
 
 ## The catalogue
 

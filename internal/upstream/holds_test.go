@@ -1,6 +1,7 @@
 package upstream_test
 
 import (
+	"bytes"
 	"errors"
 	"log/slog"
 	"strings"
@@ -8,7 +9,6 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -202,8 +202,8 @@ func TestUpstreamHoldHome(t *testing.T) {
 
 // Spec 0033 phase A2: the pass places a mirror's held version in its home channel only as the run
 // would take it then: not while the upstream is paused (placed once it is resumed), not once its
-// name or version leaves the allowlist, and a name "*" took is checked again (a name reserved in
-// the tenant meanwhile is refused).
+// name or version leaves the allowlist, and a name "*" took is checked again (a name the tenant's
+// own source holds meanwhile is refused).
 func TestUpstreamHoldHomeChecks(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		clock := time.Now().UTC().Add(-12 * time.Hour).Truncate(time.Second)
@@ -260,8 +260,8 @@ func TestUpstreamHoldHomeChecks(t *testing.T) {
 		if got := versions(); got != "2.0 1.0" {
 			t.Fatalf("placed a version out of the allowlist: %q", got)
 		}
-		// the name discovered by the mirror's "*" (spec 0039), then reserved server-wide: the pass
-		// makes the run's check under the insert's locks, and refuses it
+		// the name discovered by the mirror's "*" (spec 0039), then held by the tenant's own source in
+		// another channel: the pass makes the run's check under the insert's locks, and refuses it
 		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "acl"}); err != nil {
 			t.Fatal(err)
 		}
@@ -282,17 +282,14 @@ func TestUpstreamHoldHomeChecks(t *testing.T) {
 				return err
 			})
 		})
-		if _, err := en.ten.Reserve(ctx, admin, "", []string{"acl"}, store.ReservedCommunity, true); err != nil {
+		if _, _, err := en.rel.Add(ctx, admin, "acme", "other", bytes.NewReader(signed(t, nil, cpp("1.0", "v2.0.0"), 9, "acl_duckdb_cpp_init")),
+			release.AddOptions{Name: "acl"}); err != nil {
 			t.Fatal(err)
 		}
-		// the server's list outlives a test on a shared database (storetest.Reset keeps it), and the
-		// process's view follows this test's store
-		t.Cleanup(reserved.SetForTest(reserved.Seed(), 0))
-		t.Cleanup(func() { _ = en.ten.Unreserve(ctx, admin, "", "acl") })
 		clock = clock.Add(61 * time.Minute)
 		pass(true)
 		if got := versions(); got != "2.0 1.0" {
-			t.Fatalf("placed a name \"*\" took, reserved server-wide since: %q", got)
+			t.Fatalf("placed a name \"*\" took, the tenant's own since: %q", got)
 		}
 		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "acl"); err != nil || !strings.Contains(v.Outcome, "4.0") {
 			t.Fatalf("the refusal, the rule's outcome: %+v %v", v, err)

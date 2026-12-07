@@ -62,7 +62,8 @@ func TestPullThrough(t *testing.T) {
 		}{
 			{"v2.0.0", "linux_amd64", "tresor", true},
 			{"v2.0.0", "linux_amd64", "anyext", true},  // "*"
-			{"v2.0.0", "linux_amd64", "json", false},   // a core name: never "*"
+			{"v2.0.0", "linux_amd64", "json", true},    // spec 0052: a core name as any other
+			{"v2.0.0", "linux_amd64", "http", false},   // an alias: never "*"
 			{"v2.0.0", "linux_amd64", "listed", false}, // another upstream lists it
 			{"v2.0.0", "osx_arm64", "tresor", false},   // a platform it does not fetch
 			{"v9.9.9", "linux_amd64", "tresor", false}, // a version the channel does not serve

@@ -250,10 +250,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go test -run 'TestNetworkIntake|TestCommunitySyncNetwork' -v ./internal/upstream/ ./internal/reservedsync/
+      - run: go test -run TestNetworkIntake -v ./internal/upstream/
 
-  reserved:
-    # DuckDB's extension aliases and keys (spec 0009) are current for the pin (the reserved names are data: spec 0030).
+  aliases:
+    # DuckDB's extension aliases and keys (spec 0009) are current for the pin.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -265,8 +265,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: make reserved
-      - run: git diff --exit-code internal/reserved internal/upstream/duckdbkeys
+      - run: make aliases
+      - run: git diff --exit-code internal/aliases internal/upstream/duckdbkeys
 
   chart:
     # The Helm chart (spec 0013): lint, kubeconform and the refusals (deploy/helm/test.sh), and kista

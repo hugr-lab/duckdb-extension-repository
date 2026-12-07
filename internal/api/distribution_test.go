@@ -8,20 +8,18 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
 // Spec 0037: the distribution admin's matrix. It keeps distributors' publishers (their creation,
 // reads, licence-key marks, holds, keys and their distributor's rename), their catalogue entries
-// (read, purged, withdrawn, their metadata), a distributor's statistics, the tenant's state and the
-// server's reserved names (read); it loses the tenant's own publishers (as missing ones; a name one
+// (read, purged, withdrawn, their metadata), a distributor's statistics and the tenant's state; it
+// loses the tenant's own publishers (as missing ones; a name one
 // holds is only taken, a refusal audited, as is a key one holds), ordinary publishers, the removal
 // of publishers, grants, tenant reservations (removed: the routes are gone for everyone) and the
 // tenant's minimum hold for distributors' publishers, which its administrators set (it reads it
 // only as its publishers' effective_hold).
 func TestDistributionAdmin(t *testing.T) {
-	t.Cleanup(reserved.SetForTest(reserved.Seed(), 0))
 	m := newMgmt(t)
 	da, ta, sa := m.toks["server dist admin"], m.toks["tenant admin"], m.toks["server admin"]
 	const T = "/api/v1/tenants/acme"
@@ -84,9 +82,6 @@ func TestDistributionAdmin(t *testing.T) {
 	call(400, "GET", "/api/v1/distributor-stats/downloads?distributor=enterest-eu", da, "")
 	call(404, "GET", "/api/v1/distributor-stats/downloads?distributor=enterest-eu", ta, "")
 	call(200, "GET", T, da, "")
-	if r := call(200, "GET", "/api/v1/reserved-names?name=json", da, ""); strings.Contains(string(r.body), "sources") {
-		t.Fatalf("the reserved names without their sources: %s", r.body)
-	}
 
 	// loses: the tenant's own publishers, as missing ones, with or without the licence-key mark
 	call(201, "POST", T+"/publishers", ta, `{"name":"own-ci"}`)
@@ -141,11 +136,12 @@ func TestDistributionAdmin(t *testing.T) {
 	call(404, "DELETE", T+"/grants/"+grant, da, "")
 	call(404, "GET", T+"/grants/principals", da, "")
 	call(200, "GET", T+"/grants/"+grant, ta, "")
-	// tenant reservations: removed, for everyone
+	// reservations, the tenant's (spec 0037) and the server's (spec 0052): removed, for everyone
 	for _, tok := range []string{da, ta, sa} {
 		call(404, "GET", T+"/reserved-names", tok, "")
 		call(404, "PUT", T+"/reserved-names/acme_tool", tok, `{"holder":"enterest"}`)
 		call(404, "DELETE", T+"/reserved-names/acme_tool", tok, "")
+		call(404, "GET", "/api/v1/reserved-names?name=json", tok, "")
 	}
 	// the tenant's minimum hold for distributors' publishers: its administrators'
 	call(404, "GET", T+"/distributor-hold", da, "")
@@ -203,7 +199,6 @@ func TestDistributionAdmin(t *testing.T) {
 	// nothing else
 	call(404, "GET", T+"/channels/prod/keys", da, "")
 	call(404, "GET", T+"/issuers", da, "")
-	call(404, "POST", "/api/v1/reserved-names", da, `{"names":["x_y"],"kind":"core"}`)
 	call(404, "PUT", T+"/holder", da, `{"holder_id":"x"}`)
 	if w := call(200, "GET", "/api/v1/whoami", da, "").json(t); w["distribution_admin"] != true || w["administrator"] != false {
 		t.Fatalf("whoami: %v", w)

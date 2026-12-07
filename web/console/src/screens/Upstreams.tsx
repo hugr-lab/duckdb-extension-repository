@@ -18,7 +18,6 @@ import { holdWords } from './Sources'
 interface Entry {
   name: string
   versions: string[]
-  allow_reserved?: boolean
   eager?: boolean // a lazy mirror fetches it unasked (spec 0032)
 }
 
@@ -193,43 +192,8 @@ export function Upstreams() {
       <Note>Each upstream feeds one channel. Two upstreams of a channel never supply the same name: one source decides its current release.</Note>
       <ClientKeys />
       {perms.server && <BundleUploads />}
-      <Shadows />
       <Feeds />
     </>
-  )
-}
-
-/** The core names the tenant released itself (spec 0009): passthrough channels stop serving
- * DuckDB's build of them until the shadow is removed. */
-function Shadows() {
-  const { client, api } = useTenant()
-  const list = usePaged<{ name: string; created_at: string; created_by: string }>(async (cursor, limit) => {
-    const q = new URLSearchParams({ limit: String(limit) })
-    if (cursor) q.set('cursor', cursor)
-    const r = await client.get<{ shadows: { name: string; created_at: string; created_by: string }[]; next?: string }>(`${api}/shadows?${q}`)
-    return { items: r.data.shadows, next: r.data.next }
-  }, [api])
-  const [removing, setRemoving] = useState('')
-  const { busy, failure, act } = useAction()
-  return (
-    <Card title="Shadowed core names">
-      <div className="flex flex-col gap-3">
-        <Note>A core name the tenant released itself: passthrough channels no longer serve DuckDB's build of it. Removing the shadow serves DuckDB's again.</Note>
-        {failure != null && <ErrorBox error={failure} />}
-        {list.error ? <ErrorBox error={list.error} /> : list.loading && !list.data ? <Loading /> : list.items.length === 0 ? <Empty>None.</Empty> : (
-          <Table rows={list.items} rowKey={(x) => x.name} columns={[
-            ['Name', (x) => <Mono>{x.name}</Mono>],
-            ['Since', (x) => when(x.created_at)],
-            ['', (x) => <Button tone="danger-outline" disabled={busy} onClick={() => setRemoving(x.name)}>Remove…</Button>],
-          ]} />
-        )}
-        <Pager page={list.page} size={list.size} count={list.items.length} hasNext={list.hasNext} onPrev={list.prev} onNext={list.next} onSize={list.setSize} />
-      </div>
-      <Confirm open={removing !== ''} title={`Serve DuckDB's ${removing} again?`} confirm="Remove the shadow" danger
-        onConfirm={() => { const n = removing; setRemoving(''); act(() => client.del(`${api}/shadows/${seg(n)}`)).then(list.reload) }} onClose={() => setRemoving('')}>
-        <p>Passthrough channels serve DuckDB's own <Mono>{removing}</Mono> again; the tenant's releases of it stay.</p>
-      </Confirm>
-    </Card>
   )
 }
 
@@ -281,7 +245,7 @@ function NewUpstream() {
           <span className="text-[13px] font-semibold text-ink">Platforms</span>
           <Checks label="platforms" options={platforms} value={plats} onChange={setPlats} />
         </div>
-        <Field label="Extensions" hint="names separated by commas or spaces; * takes every name: in pull-through mode, or a repository mirror of a kista channel (the names it serves), never for DuckDB core. A reserved name is allowed from the upstream's page.">
+        <Field label="Extensions" hint="names separated by commas or spaces; * takes every name: in pull-through mode, or a repository mirror of a kista channel (the names it serves).">
           <input className="field font-mono" value={f.names} onChange={set('names')} />
         </Field>
         {takesRevocations(f) && (
@@ -590,7 +554,7 @@ export function Discovered({ u, path }: { u: Upstream; path: string }) {
 function Allowlist({ path, mirror, lazy, onChanged }: { path: string; mirror: boolean; lazy: boolean; onChanged: () => void }) {
   const { client } = useTenant()
   const [prefix, setPrefix] = useState('')
-  const [f, setF] = useState({ name: '', versions: '', allow_reserved: false, eager: false })
+  const [f, setF] = useState({ name: '', versions: '', eager: false })
   const [removing, setRemoving] = useState('')
   const { busy, failure, act } = useAction()
   const list = usePaged<Entry>(async (cursor, limit) => {
@@ -606,8 +570,8 @@ function Allowlist({ path, mirror, lazy, onChanged }: { path: string; mirror: bo
   }
   const add = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (await act(() => client.post(`${path}/extensions`, { body: { name: f.name, versions: entryNames(f.versions), allow_reserved: f.allow_reserved, eager: mirror && f.eager } }))) {
-      setF({ name: '', versions: '', allow_reserved: false, eager: false })
+    if (await act(() => client.post(`${path}/extensions`, { body: { name: f.name, versions: entryNames(f.versions), eager: mirror && f.eager } }))) {
+      setF({ name: '', versions: '', eager: false })
     }
     changed()
   }
@@ -619,20 +583,17 @@ function Allowlist({ path, mirror, lazy, onChanged }: { path: string; mirror: bo
           <Table rows={list.items} rowKey={(e) => e.name} columns={[
             ['Extension', (e) => <Mono>{e.name}</Mono>],
             ['Versions', (e) => (e.versions.length ? <Mono>{e.versions.join(' ')}</Mono> : <span className="text-ink-muted">every version</span>)],
-            ['Reserved name', (e) => (e.allow_reserved ? 'allowed' : '')],
             ...(lazy ? [['Fetched', (e: Entry) => (e.eager ? 'eagerly' : <span className="text-ink-muted">when asked for</span>)] as [string, (e: Entry) => React.ReactNode]] : []),
             ['', (e) => <Button tone="danger-outline" disabled={busy} onClick={() => setRemoving(e.name)}>Remove…</Button>],
           ]} />
         )}
         <Pager page={list.page} size={list.size} count={list.items.length} hasNext={list.hasNext} onPrev={list.prev} onNext={list.next} onSize={list.setSize} />
         <form className="flex flex-wrap items-end gap-3 border-t border-line pt-4" onSubmit={add}>
-          <Field label="Name" hint="* for every name: pull-through, or a repository mirror of a kista channel; never for DuckDB core"><input className="field font-mono" required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
-          <Field label="Versions" hint="empty: every version; an existing entry's versions, reserved-name and eager marks are replaced"><input className="field font-mono" value={f.versions} onChange={(e) => setF({ ...f, versions: e.target.value })} /></Field>
-          <label className="flex items-center gap-2 pb-2 text-[13px]"><input type="checkbox" checked={f.allow_reserved} onChange={(e) => setF({ ...f, allow_reserved: e.target.checked })} /> allow a reserved name (core or community)</label>
+          <Field label="Name" hint="* for every name: pull-through, or a repository mirror of a kista channel"><input className="field font-mono" required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+          <Field label="Versions" hint="empty: every version; an existing entry's versions and eager mark are replaced"><input className="field font-mono" value={f.versions} onChange={(e) => setF({ ...f, versions: e.target.value })} /></Field>
           {mirror && <label className="flex items-center gap-2 pb-2 text-[13px]"><input type="checkbox" checked={f.eager} onChange={(e) => setF({ ...f, eager: e.target.checked })} /> eager (a lazy mirror fetches it before anyone asks)</label>}
           <Button type="submit" tone="brand" disabled={busy}>Add</Button>
         </form>
-        {f.allow_reserved && <Note>A mirrored build then serves under a name DuckDB itself ships or lists: clients installing it get this upstream's build.</Note>}
         {failure != null && <ErrorBox error={failure} />}
       </div>
       <Confirm open={removing !== ''} title={`Remove ${removing} from the allowlist?`} confirm="Remove" danger

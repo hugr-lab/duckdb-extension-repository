@@ -245,8 +245,8 @@ type metaTarget struct {
 // and resolves it: a tenant's own source needs a tenant-wide administrator; a distributor's
 // publisher's source (live or removed) a distribution admin or a server administrator to write, and
 // a catalogue reader (the tenant's administrators too) to read; a publisher, by a signed request,
-// its own source only (publisher:<its name> or publisher-id:<its id>), a distributor's publisher a
-// name it may publish. The entry must exist: a build of the name and type from the source. Every
+// its own source only (publisher:<its name> or publisher-id:<its id>), a distributor's publisher as
+// a tenant's own. The entry must exist: a build of the name and type from the source. Every
 // refusal is authz.ErrDenied or store.ErrNotFound, both the same 404.
 func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, label, name string, write bool) (metaTarget, error) {
 	if typ == "" {
@@ -322,11 +322,6 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 			err = fmt.Errorf("%w: no build of %s from %s", store.ErrNotFound, name, label)
 		}
 		return x, err
-	}
-	if a.Kind == authz.ActorPublisher && x.dt != "" {
-		if err := s.distributorMay(ctx, typ, name); err != nil {
-			return x, err
-		}
 	}
 	// the source as answers name it
 	if x.dt != "" {
@@ -558,11 +553,6 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 		case authz.ActorPublisher:
 			if err := tx.PublicationLive(ctx, x.src, w.KeyID); err != nil {
 				return err // the publisher or its key removed meanwhile: nothing is written
-			}
-			if x.dt != "" {
-				if err := distributorMayNow(ctx, tx, x.t.ID, x.typ, x.name); err != nil {
-					return err // the name reserved server-wide meanwhile
-				}
 			}
 		case authz.ActorPrincipal:
 			if dt, err := tx.SourceDistributor(ctx, x.t.ID, x.src); err != nil {

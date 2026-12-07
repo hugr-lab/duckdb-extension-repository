@@ -30,10 +30,6 @@ func ServerEgress(cfg config.Config) (*egress.Client, error) {
 	return egressWith(cfg, cfg.Auth.ServerEgressAllow, 0, nil)
 }
 
-// CommunityEgress builds the community sync's client (spec 0030 part 3): egress.allow, no host list,
-// so its host need not be on a list every tenant reaches (spec 0044).
-func CommunityEgress(cfg config.Config) (*egress.Client, error) { return egressWith(cfg, nil, 0, nil) }
-
 // warnEgressHosts says at start, once per host (its normalised form), which stored records name a
 // host off egress.hosts (spec 0044), with how many records and tenants: their fetches are refused
 // until the operator lists it. issuers is serve's one read of Store.IssuerURLs (nil when it failed).

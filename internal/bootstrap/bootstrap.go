@@ -27,7 +27,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
@@ -393,18 +392,10 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 	for _, v := range have {
 		known[v.Name] = v
 	}
-	reservedKinds, _, err := d.Store.ReservedNames(ctx)
-	if err != nil {
-		return p, err
-	}
 	for _, v := range b.Versions {
 		cur, ok := known[v.Version]
 		if !ok {
-			if len(v.CoreExtensions) == 0 {
-				item("version", v.Version, Refused, "a new version needs its core_extensions (kista duckdb core-extensions)")
-			} else {
-				item("version", v.Version, Create, "")
-			}
+			item("version", v.Version, Create, "")
 			continue
 		}
 		if cur.Kind != v.Kind {
@@ -421,18 +412,11 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 				other = append(other, fmt.Sprintf("%s (it has %s)", c, cur.CAPIs[i]))
 			}
 		}
-		var adds []string
-		if len(missing) > 0 {
-			adds = append(adds, "C APIs "+strings.Join(missing, ", "))
-		}
-		if core := missingCore(v.CoreExtensions, reservedKinds); len(core) > 0 {
-			adds = append(adds, "core extensions "+strings.Join(core, ", "))
-		}
 		switch {
 		case len(other) > 0:
 			item("version", v.Version, Refused, "C API %s", strings.Join(other, ", "))
-		case len(adds) > 0:
-			item("version", v.Version, Add, "%s", strings.Join(adds, "; "))
+		case len(missing) > 0:
+			item("version", v.Version, Add, "C APIs %s", strings.Join(missing, ", "))
 		default:
 			item("version", v.Version, Same, "")
 		}
@@ -786,8 +770,7 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 	for _, v := range b.Versions {
 		switch p.action("version", v.Version) {
 		case Create:
-			core := tenants.CoreExtensions{Names: v.CoreExtensions, Commit: v.CoreExtensionsCommit}
-			if _, _, err := d.Tenants.AddVersion(ctx, a, v.Version, v.Kind, v.CAPIs, core); err != nil {
+			if _, err := d.Tenants.AddVersion(ctx, a, v.Version, v.Kind, v.CAPIs); err != nil {
 				return res, err
 			}
 			made("version", v.Version)
@@ -804,15 +787,6 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 						return res, err
 					}
 					made("c_api", v.Version+" "+c)
-				}
-			}
-			if len(v.CoreExtensions) > 0 {
-				added, err := d.Tenants.AddVersionCore(ctx, a, v.Version, tenants.CoreExtensions{Names: v.CoreExtensions, Commit: v.CoreExtensionsCommit})
-				if err != nil {
-					return res, err
-				}
-				for _, n := range added {
-					made("core_extension", v.Version+" "+n)
 				}
 			}
 		}
@@ -1192,23 +1166,11 @@ func upstreamDiff(cur store.Upstream, want config.BootstrapUpstream, channelID s
 		if i < 0 {
 			return "allowlist (" + e.Name + " is not on it)"
 		}
-		if have := cur.Entries[i]; !slices.Equal(upspec.Dedup(have.Versions), e.Versions) || have.AllowReserved != e.AllowReserved ||
-			have.Eager != e.Eager {
+		if have := cur.Entries[i]; !slices.Equal(upspec.Dedup(have.Versions), e.Versions) || have.Eager != e.Eager {
 			return "allowlist entry " + e.Name
 		}
 	}
 	return ""
-}
-
-// missingCore lists the names of a version's core extensions the server does not hold as core.
-func missingCore(names []string, kinds map[pkgtype.Key]string) []string {
-	var out []string
-	for _, n := range names {
-		if kinds[pkgtype.Of(n)] != store.ReservedCore && !slices.Contains(out, n) { // a DuckDB version's core names are DuckDB's
-			out = append(out, n)
-		}
-	}
-	return out
 }
 
 // limitsChanged are the section's tenant limits that differ from the tenant's (all of them for a

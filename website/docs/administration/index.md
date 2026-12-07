@@ -21,7 +21,7 @@ the order of the first day's setup. The pages below go into each task:
 | --- | --- | --- | --- |
 | **Server administrator** | whoever runs `kista admin` as the service's OS user; or a principal listed in `auth.server_admins`, with a token from a server issuer (`auth.server_issuers`) carrying a server audience | the CLI; the API and the console with a server token | everything, in every tenant |
 | **Licence manager** | a principal listed in `auth.server_license_admins`, with a server token | the API with a server token | every tenant's licences and licence keys (list, read); importing, replacing, removing and making private the licences of distributors' publishers' entries, which a tenant administrator only reads; nothing else |
-| **Distribution admin** | a principal listed in `auth.server_distribution_admins`, with a server token | the API with a server token | on every tenant: its distributors' publishers (never the tenant's own) with their keys, licence-key marks, holds (above the tenant's minimum) and catalogue entries, and the tenant's state and expected holder; the server's reserved names, read only; nothing else, no grants ([Access](../access.md)) |
+| **Distribution admin** | a principal listed in `auth.server_distribution_admins`, with a server token | the API with a server token | on every tenant: its distributors' publishers (never the tenant's own) with their keys, licence-key marks, holds (above the tenant's minimum) and catalogue entries, and the tenant's state and expected holder; nothing else, no grants ([Access](../access.md)) |
 | **Tenant administrator** | a principal of one of the tenant's issuers holding a tenant-wide `admin` grant | the API and the console with a tenant token | the tenant's issuers, grants, extension groups, publishers, upstreams, feeds, channels and releases |
 | **Channel administrator** | `admin` granted on one channel | the API and the console | that channel's DuckDB versions, key activation and retirement, releases |
 | **Extension administrator** | `admin` granted on one extension or extension group (in a channel or all) | the API and the console | that extension's releases; its attachments with a grant in every channel |
@@ -70,7 +70,7 @@ its own.
 | Blocks | `block` | tenant admin | yes |
 | Issuers, console clients, grants, extension groups | `issuer`, `grant`, `extension-group` | tenant admin | yes |
 | Publishers and their keys | `publisher` | tenant admin | yes |
-| Upstreams, shadows | `upstream`, `shadow` | tenant admin | yes |
+| Upstreams | `upstream` | tenant admin | yes |
 | A name's source in a channel | `channel source` | channel admin | yes |
 | Follow a whole source | `channel follow`, `channel unfollow` | channel admin | no |
 | Attachments | `attachment` | extension admin, publishers (SBOM and provenance); `readers` and feedable: tenant admin | yes |
@@ -110,8 +110,7 @@ flowchart TD
    and writes its marker ([Storage](../storage.md)).
 5. **Check each signing key**: `kista admin -config kista.yaml key check -signer <ref>`
    ([Signing keys](../signing-keys.md)).
-6. **Register DuckDB versions**: `version add` with their C API maxima and their core extensions
-   (`kista duckdb core-extensions`).
+6. **Register DuckDB versions**: `version add` with their C API maxima.
 7. **Create the tenant**: `tenant create`, with `-domain` if it does not live in `default`.
 8. **Create channels**: `channel create` (`signed` or `passthrough`), then `channel versions -add`.
 9. **Bind keys** to each signed channel: `key add <tenant>/<channel> -signer <ref> -active`.

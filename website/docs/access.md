@@ -209,9 +209,10 @@ Rules:
 - A publisher grant carries `publish` and `promote` only.
 - `audit` is granted on the tenant only, of every package type; `feed` on the tenant or a channel,
   never on an extension or issuer-wide.
-- For `publish` and `promote`, a **reserved name** (DuckDB's core and community names, and names an
-  upstream of the tenant provides) is reached only by a grant naming that extension, never by a
-  tenant-, channel- or group-wide grant.
+- No name narrows a grant: `publish` and `promote` on a tenant, a channel or a group reach every
+  name in their scope, DuckDB's core and community names among them. What holds a name in a channel
+  is the channel's [rule](catalogue.md#switch-a-names-source): a release from another source is refused, whatever
+  the grant.
 - An identical grant is not added twice. A tenant holds at most 1,000 grants by default (`limits.ceilings.grants`), both kinds counted.
 - A tenant administrator cannot remove the last tenant-wide `admin` grant (or an issuer record whose
   removal would remove it); a server administrator or the CLI can.
@@ -257,8 +258,7 @@ kista admin -config /etc/kista/kista.yaml grant add acme \
 - Limits, by default (`limits.ceilings.package_groups`, `group_members`, `tenant_group_members`): 100 groups a tenant, 1,000 members a group, 10,000 members a tenant.
 - Only a tenant administrator changes members; every change is an event. `admin` on a group lets its
   holders read the group and administer its members' releases, never change its members.
-- A group's grants never reach a reserved name for `publish` or `promote`, and cannot carry `audit`
-  or `feed`.
+- A group's grants cannot carry `audit` or `feed`.
 - Removing a group a grant names is `409`: revoke its grants first.
 
 API: `GET, POST /api/v1/tenants/{t}/extension-groups`, `GET, DELETE …/{g}`,
@@ -326,9 +326,6 @@ licence manager's.
 Enterest's: a principal of a server issuer listed in `auth.server_distribution_admins`. On every
 active tenant (and, where said, a suspended one) a distribution admin may:
 
-- read the server's reserved names (`GET /api/v1/reserved-names`: each name and its kind only,
-  without `sources`, which name other tenants' upstreams and administrators: spec 0037), the names a
-  distributor's publisher may not publish;
 - read the tenant's name, state and expected holder (`GET /api/v1/tenants/{t}`, spec 0037), active
   or suspended, so a distributor checks that the tenant is its customer's before it writes there;
   each read is a `tenant.read` event in the tenant;

@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -120,7 +119,7 @@ func TestFollow(t *testing.T) {
 		}
 		// unfollowed: no new version, but the version held is completed (mode follow acts as manual)
 		must(t, func() error {
-			_, _, err := p.ten.AddVersion(ctx, admin, "v2.1.0", "release", []string{"v1.5.6", "v2.0.0"}, tenants.CoreExtensions{Names: []string{"json"}})
+			_, err := p.ten.AddVersion(ctx, admin, "v2.1.0", "release", []string{"v1.5.6", "v2.0.0"})
 			return err
 		})
 		must(t, func() error {

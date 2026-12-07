@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
-
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -114,7 +112,7 @@ func TestCatalogueOnly(t *testing.T) {
 		// the newest KeepLanded landed versions of a (name, platform, slot) stay; older ones are left to
 		// the collector; another slot's are counted apart
 		must(t, func() error {
-			_, _, err := p.ten.AddVersion(ctx, admin, "v2.1.0", "release", []string{"v1.5.6", "v2.0.0"}, tenants.CoreExtensions{Names: []string{"json"}})
+			_, err := p.ten.AddVersion(ctx, admin, "v2.1.0", "release", []string{"v1.5.6", "v2.0.0"})
 			return err
 		})
 		for _, v := range []string{"1.1", "1.2", "1.3"} {

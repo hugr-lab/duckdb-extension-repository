@@ -1,6 +1,7 @@
 # Spec 0001: Architecture
 
 - **Status**: accepted
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: "Shadowing" goes: no name is reserved, a channel's rule holds a name; the passthrough paragraph "If a tenant shadows a core name…" goes.
 - **Date**: 2026-10-07
 - **Author**: vgsml, Claude
 

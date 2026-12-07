@@ -290,11 +290,6 @@ func (h *Handler) answerReleases(w http.ResponseWriter, r *http.Request, c calle
 	for _, x := range all {
 		byID[x.ID] = x
 	}
-	typ, provided, err := h.channelProvided(r.Context(), c, p)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
 	src, err := h.sourcesFor(r.Context(), c.tenant.ID, channelIDOf(all))
 	if err != nil {
 		h.fail(w, err)
@@ -303,7 +298,7 @@ func (h *Handler) answerReleases(w http.ResponseWriter, r *http.Request, c calle
 	out := []releaseJSON{}
 	for _, rel := range rels {
 		if x, ok := byID[rel.ID]; ok {
-			out = append(out, releaseView(typ, x, c, full, provided, src))
+			out = append(out, releaseView(x, c, full, src))
 		}
 	}
 	status := http.StatusCreated

@@ -137,11 +137,7 @@ var catalogue = map[Kind][]string{
 	"tenant.purge":   {"rows", "passes", "late", "error"},
 	"version.add":    {"version", "kind", "c_apis"},
 	"version.c_apis": {"version", "c_api"},
-	// reserved names (spec 0030): a version's core extensions, an administrator's
-	"reserved.add":    {"version", "kind", "source", "package_type", "names", "forced", "tenants", "skipped"}, // source and type before names: a cut keeps them
-	"reserved.sync":   {"error"},                                                                              // a failed community sync pass (spec 0030 part 3)
-	"reserved.remove": {"name", "sources", "package_type"},
-	"server.start":    {"version", "schema", "digests", "changed"},
+	"server.start":   {"version", "schema", "digests", "changed"},
 	// a key source weaker than a vault or a KMS, at every start (spec 0026)
 	"signer.source.weak": {"source", "kind", "protection"},
 	// channels and keys
@@ -189,9 +185,9 @@ var catalogue = map[Kind][]string{
 	"publisher.key.add":       {"publisher", "key", "fingerprint", "type", "title", "expires_at"},
 	"publisher.key.remove":    {"publisher", "key", "fingerprint", "type", "title", "purge_held", "purged", "kept"},
 	// releases
-	"release.add":       {"release", "name", "version", "platform", "slot", "body_hash", "visibility", "current", "shadows"},
-	"release.publish":   {"release", "name", "version", "platform", "slot", "body_hash", "visibility", "current", "shadows", "provenance"},
-	"release.promote":   {"releases", "name", "from_channel", "version", "shadows", "provenance"},
+	"release.add":       {"release", "name", "version", "platform", "slot", "body_hash", "visibility", "current"},
+	"release.publish":   {"release", "name", "version", "platform", "slot", "body_hash", "visibility", "current", "provenance"},
+	"release.promote":   {"releases", "name", "from_channel", "version", "provenance"},
 	"release.place":     {"releases", "name", "version", "source", "placed", "early"}, // spec 0033: by hand, auto or manual; early (A2)
 	"catalogue.arrival": {"build", "name", "version", "platform", "slot", "body_hash", "source", "visibility", "package_type", "available_at", "provenance"},
 	"catalogue.purge":   {"build", "name", "version", "platform", "slot", "body_hash", "package_type", "reason", "key"},
@@ -232,7 +228,7 @@ var catalogue = map[Kind][]string{
 	"block.remove":      {"body_hash"},
 	"upstream.add":      {"name", "kind", "prefix", "channel", "mode", "fetch", "visibility", "keys", "platforms", "extensions", "credential", "revocations"},
 	"upstream.remove":   {"name"},
-	"upstream.change":   {"name", "change", "value", "versions", "allow_reserved", "eager", "visibility", "state"},
+	"upstream.change":   {"name", "change", "value", "versions", "eager", "visibility", "state"},
 	"upstream.release":  {"upstream", "release", "name", "version", "platform", "slot", "body_hash", "url", "key", "bundle", "trigger"},
 	"upstream.rejected": {"upstream", "duckdb_version", "platform", "name", "outcome"},
 	"upstream.run":      {"upstream", "dry_run", "counts", "error", "bundle"},
@@ -265,11 +261,9 @@ var catalogue = map[Kind][]string{
 	"bootstrap.accept": {"tenant", "digest", "previous"},
 	"bootstrap.rearm":  {"tenant", "digest"},
 	"bundle.export":    {"plan", "manifest", "manifest_sha256", "bundle_key", "counts"},
-	"shadow.add":       {"name"},
 	"source.set":       {"name", "source", "before", "arrival", "mode"},
 	"release.source":   {"release", "name", "before", "source"}, // written before spec 0033 (slots per source); kept for old events
 	"source.clear":     {"name", "before"},
-	"shadow.remove":    {"name"},
 	"auth.failure":     {"reason", "route", "count"},
 	"authz.refused":    {"route", "verb", "status", "count", "name", "source", "entry", "operation", "name_unverified", "reason", "host"}, // spec 0037: a licence write refused, what it was; a taken name or key; spec 0044: a host off egress.hosts
 	"install":          {"release", "source", "name", "version", "platform", "duckdb_version", "body_hash", "user_agent"},
@@ -346,12 +340,6 @@ func SubjectForm(k Kind) string {
 		return "tenant:<name>"
 	case "bundle.reset":
 		return "upstream:<name> or feed:<name>"
-	case "reserved.add":
-		return "version:<name>, reserved:<name> or sync:community"
-	case "reserved.sync":
-		return "sync:community"
-	case "reserved.remove":
-		return "reserved:<name>"
 	case "license.sync", "usage.forward":
 		return "upstream:<name>"
 	case "catalogue.hold":
@@ -364,7 +352,7 @@ func SubjectForm(k Kind) string {
 	return map[string]string{"tenant": "tenant:<name>", "audience": "tenant:<name>", "version": "version:<name>",
 		"channel": "channel:<channel>", "key": "channel:<channel>/key:<id>", "issuer": "issuer:<name>", "grant": "grant:<id>",
 		"publisher": "publisher:<name>", "release": release, "usage": "channel:<channel>", "block": "block:<body hash>", "upstream": "upstream:<name>",
-		"shadow": "shadow:<name>", "extension_group": "extension-group:<name>", "attachment": "ext:<name>/attachment:<id>",
+		"extension_group": "extension-group:<name>", "attachment": "ext:<name>/attachment:<id>",
 		"attestation_key": "attestation-key:<id>", "client_key": "client-key:<id>", "credential": "credential:<name>", "feed": "feed:<name>", "license": "license:<name>", "catalogue": "ext:<name>",
 		"follow": "channel:<channel>"}[prefix]
 }

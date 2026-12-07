@@ -3,6 +3,7 @@
 - **Status**: implemented (part 1: the store, intake, serving, switching over the API and the CLI;
   part 2: the console's Sources tab and the DuckDB end to end)
 - **Changed by** [0037](../0037-distributor-in-a-tenant/spec.md) (PR 2): tenant reservations are removed, so "a distributor's tenant reservations remain available" no longer holds; reserved names are the server's (and an upstream's in its tenant) only.
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: in "What changes in spec 0009", "Tenant shadows … stay as they are" goes with the shadows (a passthrough channel serves every name its upstreams brought), and "Reserved names … stay" goes: the source rule alone decides.
 - **Date**: 2026-10-22
 - **Author**: vgsml, Claude
 

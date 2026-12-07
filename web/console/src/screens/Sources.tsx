@@ -239,7 +239,7 @@ function Follows({ channel, known, onChanged }: { channel: string; known: string
     <Card title="Follows">
       <div className="flex flex-col gap-4">
         <Note>A follow takes every name of a source the channel has no rule for, each new version once its holds have passed. It skips a name
-          the tenant uses from another source, a reserved one, and one two follows offer; a rule naming the source takes such a name.</Note>
+          the tenant uses from another source, and one two follows offer; a rule naming the source takes such a name.</Note>
         {failure != null && <ErrorBox error={failure} />}
         {list.error ? <ErrorBox error={list.error} /> : !list.data ? <Loading /> : follows.length === 0 ? <Empty>Follows no source.</Empty> : (
           <Table rows={follows} rowKey={(f) => f.source} columns={[

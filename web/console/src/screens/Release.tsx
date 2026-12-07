@@ -79,7 +79,6 @@ export function Release() {
     ['Created', `${when(r.created_at)}${r.created_by ? ` by ${r.created_by}` : ''}`],
     ['Changed', r.state_changed_at ? `${when(r.state_changed_at)}${r.state_changed_by ? ` by ${r.state_changed_by}` : ''}` : ''],
   ]
-  if (r.shadows) facts.push(['Shadows', r.shadows])
   if (r.state === 'retired' && r.retired_at) {
     // spec 0042: served nowhere; the channel's retention purges it after its grace unless restored
     facts.push(['Retired', `${when(r.retired_at)}, from ${r.retired_from ?? ''}`])

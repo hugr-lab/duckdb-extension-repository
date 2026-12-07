@@ -266,7 +266,8 @@ func TestAPIItemThenInstall(t *testing.T) {
 }
 
 // Spec 0008: CI publishes into staging through the API, a release manager promotes the version to
-// prod, DuckDB installs and loads it; reserved names need grants naming them; a binary under
+// prod, DuckDB installs and loads it; a name another source holds in a channel is refused there
+// whatever the grant (spec 0052); a binary under
 // another name is refused; a block stops installs.
 func TestPublishPromoteInstall(t *testing.T) {
 	b := needBuild(t)
@@ -358,18 +359,20 @@ func TestPublishPromoteInstall(t *testing.T) {
 		!strings.Contains(fmt.Sprint(m["detail"]), "entry point") {
 		t.Fatalf("another name: %d %v", st, m)
 	}
-	// demo_capi is a core name: the channel-wide grant does not reach it, the named one does
+	// spec 0052: demo_capi, a name DuckDB's sources have, is published under a grant like any other
+	// name; the channel-wide grant reaches it too, and is refused by the channel's rule alone (its
+	// principal is another source)
 	capi := file("demo_capi")
 	f, err := extfile.Open(bytes.NewReader(capi), int64(len(capi)), 1<<30)
 	if err != nil {
 		t.Fatal(err)
 	}
 	capiPath := S + "demo_capi/releases?version=" + f.Metadata.ExtensionVersion + "&platform=" + b.platform + "&visibility=public"
-	if st, m := call("POST", capiPath, "cw", "application/octet-stream", capi); st != 404 {
-		t.Fatalf("demo_capi with a channel-wide grant only: %d %v", st, m)
-	}
-	if st, m := call("POST", capiPath, "ci", "application/octet-stream", capi); st != 201 || m["shadows"] != "core" {
+	if st, m := call("POST", capiPath, "ci", "application/octet-stream", capi); st != 201 || m["shadows"] != nil {
 		t.Fatalf("demo_capi with a named grant: %d %v", st, m)
+	}
+	if st, m := call("POST", capiPath, "cw", "application/octet-stream", capi); st != 409 || m["type"] != "urn:kista:problem:source" {
+		t.Fatalf("demo_capi with a channel-wide grant, under another source's name: %d %v", st, m)
 	}
 	// promote the version to prod
 	st, m := call("POST", "/api/v1/tenants/acme/channels/prod/extensions/loadable_extension_demo/releases/promote", "rm",

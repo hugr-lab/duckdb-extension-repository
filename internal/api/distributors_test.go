@@ -6,19 +6,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
 // Spec 0033 phase B part 1: a distribution admin (or a server administrator) creates a distributor's
 // publisher marked, sets its hold, manages its keys, purges and withdraws its versions, and reads its
 // entries without channels; the publisher publishes into the catalogue only, without grants, any
-// name not reserved server-wide (spec 0037: tenant reservations are gone), its entries held for the
+// name (spec 0052: DuckDB's too), its entries held for the
 // tenant's minimum hold at least; a tenant administrator does none of the distributor's acts. A
 // withdrawn version is served nowhere, shown withdrawn, never made current or placed again, never
 // purged, and its body never arrives again.
 func TestDistributorRoutes(t *testing.T) {
-	t.Cleanup(reserved.SetForTest(reserved.Seed(), 0))
 	m := newMgmt(t)
 	da, ta, sa := m.toks["server dist admin"], m.toks["tenant admin"], m.toks["server admin"]
 	const T = "/api/v1/tenants/acme"
@@ -130,7 +128,7 @@ func TestDistributorRoutes(t *testing.T) {
 	}
 	call(200, "PUT", T+"/distributor-hold", ta, `{"hold":"0s"}`)
 
-	// it publishes into the catalogue only: any name not reserved server-wide
+	// it publishes into the catalogue only: any name (spec 0052)
 	geo := built(t, "1.0", "geo_tools_duckdb_cpp_init")
 	if r := m.upload(t, T+"/channels/prod/extensions/geo_tools/releases"+q, key, geo); r.status != 404 {
 		t.Fatalf("a distributor's publisher on a channel's route: %d %s", r.status, r.body)
@@ -140,12 +138,11 @@ func TestDistributorRoutes(t *testing.T) {
 		t.Fatalf("into the catalogue: %d %s", r.status, r.body)
 	}
 	build := r.json(t)["id"].(string)
-	call(200, "POST", "/api/v1/reserved-names", sa, `{"names":["acme_other"],"kind":"community"}`)
-	if r := m.upload(t, T+"/catalogue/extensions/acme_other/builds"+q, key, built(t, "1.0", "acme_other_duckdb_cpp_init")); r.status != 404 {
-		t.Fatalf("a name reserved server-wide: %d %s", r.status, r.body)
+	if r := m.upload(t, T+"/catalogue/extensions/httpfs/builds"+q, key, built(t, "1.0", "httpfs_duckdb_cpp_init")); r.status != 201 {
+		t.Fatalf("a name DuckDB has, into the catalogue: %d %s", r.status, r.body)
 	}
-	if r := m.upload(t, T+"/catalogue/extensions/json/builds"+q, key, built(t, "1.0", "json_duckdb_cpp_init")); r.status != 404 {
-		t.Fatalf("a core name: %d %s", r.status, r.body)
+	if r := m.upload(t, T+"/channels/prod/extensions/httpfs/releases"+q, key, built(t, "1.0", "httpfs_duckdb_cpp_init")); r.status != 404 {
+		t.Fatalf("a name DuckDB has, on a channel's route: %d %s", r.status, r.body)
 	}
 
 	// a distribution admin reads its distributors' entries, without channels; the tenant's own are not its

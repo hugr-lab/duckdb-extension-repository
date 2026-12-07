@@ -95,8 +95,8 @@ func (s *Service) NewBodyRoom(ctx context.Context, tenantID, source string) erro
 }
 
 // AddToCatalogue puts a built extension into a tenant's catalogue only, placed in no channel (spec
-// 0033): a publication (the caller needs publish on the name tenant-wide; a reserved name through a
-// grant naming it) or, without o.Publish, an administrator's add. The build's DuckDB version must be
+// 0033): a publication (the caller needs publish on the name tenant-wide) or, without o.Publish, an
+// administrator's add. The build's DuckDB version must be
 // registered on the server. It returns the build and whether the source had it already.
 func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant string, r io.Reader, o AddOptions) (store.Build, bool, error) {
 	typ := o.PackageType
@@ -110,23 +110,20 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 	verb := authz.VerbAdmin
 	dist := "" // spec 0033 phase B: a distributor's publisher's, which publishes without grants
 	if o.Publish != nil {
-		kind, err := s.Store.ReservedFor(ctx, tenant, typ, o.Name)
-		if err != nil {
-			return store.Build{}, false, err
-		}
 		o.Unchecked = false
 		verb = authz.VerbPublish
-		res = authz.Resource{Tenant: tenant, Package: o.Name, PackageType: typ, Reserved: kind != ""}
+		res = authz.Resource{Tenant: tenant, Package: o.Name, PackageType: typ}
+		var err error
 		if dist, err = s.distributorOf(ctx, a); err != nil {
 			return store.Build{}, false, err
 		}
 	}
-	if dist != "" {
-		if err := s.distributorMay(ctx, typ, o.Name); err != nil {
+	// a distributor's publisher needs no grant, for any name: what it publishes reaches no channel by
+	// itself (spec 0033 phase B, spec 0052)
+	if dist == "" {
+		if err := s.Authz.Allow(ctx, a, verb, res); err != nil {
 			return store.Build{}, false, err
 		}
-	} else if err := s.Authz.Allow(ctx, a, verb, res); err != nil {
-		return store.Build{}, false, err
 	}
 	if typ != pkgtype.DuckDBExtension { // the intake reads DuckDB extensions (spec 0008); another type's is its spec's
 		return store.Build{}, false, fmt.Errorf("%w: this server takes DuckDB extensions only, not %s", ErrPackageType, typ)
@@ -209,28 +206,19 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 		// the collector), is new bytes again; its landing decides
 		return store.Build{}, false, err
 	}
-	if dist == "" && o.Publish != nil { // a name reserved during the upload takes a grant naming it (spec 0030)
-		kind, err := s.Store.ReservedFor(ctx, tenant, typ, o.Name)
-		if err != nil {
-			return store.Build{}, false, err
-		}
-		if kind != "" && !res.Reserved {
-			if err := s.reservedCheck(a, verb, res)(ctx); err != nil {
-				return store.Build{}, false, err
-			}
-		}
-	}
 	label, err := s.Store.SourceLabel(ctx, it.source)
 	if err != nil {
 		return store.Build{}, false, err
 	}
 	created := false
 	if err := s.land(ctx, sp, &it, func(tx *store.Tx, bb store.Build, inserted bool) error {
-		// spec 0033 phase B: a distributor's name checked again in the landing transaction (reserved
-		// server-wide, or the tenant suspended, during the upload)
+		// spec 0033 phase B: a distributor's publication checked again in the landing transaction (the
+		// tenant suspended during the upload)
 		if dist != "" {
-			if err := distributorMayNow(ctx, tx, t.ID, typ, o.Name); err != nil {
+			if active, err := tx.TenantActive(ctx, t.ID); err != nil {
 				return err
+			} else if !active {
+				return authz.ErrDenied // nothing said, as for a missing grant
 			}
 		}
 		if created = inserted; !inserted {

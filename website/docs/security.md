@@ -52,8 +52,8 @@ spooled locally, verified, and the same spool is committed, with no second fetch
   extension's, so it loads as that name. This is a naming check, not a code review.
 - **Both**: the footer's platform, version and ABI must match the path, so an old signed binary
   cannot be served as a newer version; bodies are size-capped and gzip is inflated under a limit.
-- **Reserved names.** Core and community names, and names an upstream of the tenant provides, can
-  be published or promoted only through grants that name them.
+- **Names.** No name is reserved: what holds a name in a channel is the channel's rule
+  ([Who can take a name in a channel](#who-can-take-a-name-in-a-channel)).
 - **Blocks** ban a body hash tenant-wide; every release insert re-checks them.
 - **Fetches on a miss** ([pull-through](upstreams.md#pull-through), [lazy
   mirrors](upstreams.md#the-first-request)) are caused only by a caller holding `install` on the
@@ -63,6 +63,52 @@ spooled locally, verified, and the same spool is committed, with no second fetch
 
 A build that fails any check is rejected: a publisher gets an error answer, and an upstream run
 records the rejection as an `upstream.rejected` event.
+
+## Who can take a name in a channel
+
+kista reserves no name and keeps no list of names. A channel serves each name from one source,
+the one its **rule** names ([The catalogue](catalogue.md)), and that rule is the one place a name
+is held.
+
+- **What refuses.**
+  - A release under a name whose rule names another source: for every caller, under the channel's
+    lock, whatever its grants (`409`).
+  - A placement from the catalogue by a caller who does not administer the channel, into a channel
+    with no rule for the name. A promotion is an arrival: its build writes the rule when it lands.
+  - Two upstreams of one channel listing one name.
+  - An alias (`postgres`, `s3`) as a name.
+- **A name without a rule goes to the first arrival.** The first build to land under a name writes
+  its rule (`source.set` with `arrival: true`), DuckDB's core and community names included. It holds
+  for every way a build arrives:
+  - a publisher with `publish` on the tenant or the channel publishes it. The tenant's own
+    administrators gave that grant and can give a narrow one; the publisher could already publish
+    any other name the channel's clients install;
+  - a **follow** takes every name of its source the channel has no rule for, once the source's
+    holds have passed. A follow is the tenant's consent to a source, not to a name: a tenant that
+    follows a distributor and uses `httpfs` from no other source gets that distributor's `httpfs`;
+  - `*` on a pull-through upstream, or on a mirror of a kista channel, takes any name no other
+    upstream of the channel lists when its fetch starts; a name listed after that is settled by the
+    channel's rule.
+- **Listing a name does not hold it.** A publisher or a follow takes a name a lazy mirror or a
+  pull-through upstream of the channel lists but has not fetched yet, as any name without a rule.
+  `*` never takes a name another upstream of the channel lists.
+- **A distributor cannot place.** Its publisher publishes into the tenant's catalogue only, under
+  any name; a publication on a channel's route is refused, and so is a grant to it. Its build
+  reaches a channel by the tenant's rule naming that source, by an administrator's decision or
+  placement, or by a follow the tenant set up.
+- **What to do.** A channel that must take a name from one source gets a rule for it beforehand: a
+  channel administrator writes a rule for any name and any source of the tenant before a build
+  exists. An administrator who finds a name taken switches the rule back, which lets the other
+  source in again.
+- **Autoload installs DuckDB's builds only.** DuckDB autoloads core extensions from its own
+  repository or a passthrough channel, and accepts DuckDB's key only: pointed at a signed channel it
+  fetches the file and refuses the signature. A client gets a signed channel's `httpfs` only by
+  `INSTALL httpfs FROM <repo>`. Not verified at kista's DuckDB pin: whether a later autoload loads
+  the copy such an install left in the extension directory. A passthrough channel serves DuckDB's
+  own bytes whatever the tenant's signed channels hold.
+- **Reads.** `publish` or `promote` on a tenant or a channel reads the provenance and the download
+  statistics of every name in its scope, mirrored ones included, and attaches documents to their
+  builds.
 
 ## Key custody
 
@@ -228,7 +274,8 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
   the role cannot lower it): time to revoke the key with `purge_held`, which purges what it
   published. Through a follow of that publisher, or an `auto` rule, the token brings new versions
   and, through a follow, new names too: a follow takes every name of its source the channel has no
-  rule for (but for a reserved one and one an upstream of the tenant lists). A distributor alerts on
+  rule for, DuckDB's names and a name an upstream lists but has not fetched yet among them
+  ([Who can take a name in a channel](#who-can-take-a-name-in-a-channel)). A distributor alerts on
   `publisher.key.add` and on a `catalogue.hold` by a distribution admin. Probes are refusals: a
   name one of the tenant's own publishers holds answers `409 publisher-taken`, recorded as
   `authz.refused`; a key is unique in the tenant, so adding to a distributor's publisher a public
@@ -239,8 +286,7 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
   the tenant's own publishers. Distributors' publishers are counted apart (at most 10 a tenant by default, `limits.ceilings.distributor_publishers`), so
   they never use up the tenant's own room. It can still withdraw a distributor's versions. It cannot
   read channels or keys, or change a tenant, a channel or a key set; it reads a tenant's state and
-  expected holder, each read an event. A tenant's own grants reach every name kista does not
-  reserve server-wide and no upstream of the tenant lists. A server has one distributor: a second
+  expected holder, each read an event. A server has one distributor: a second
   one's publishers on the same server would be the first's distribution admin's and licence
   manager's to reach. It reads a distributor's download statistics
   across tenants (spec 0036), for the distributor's entries only: every row is a sum per week and
@@ -374,8 +420,8 @@ client to listed host names, wildcard subdomains and IP literals:
   addresses; a wildcard never matches its apex; TLS still verifies the name.
 - **No new reach.** The list never admits an address, a port, plain `http`, a redirect or the own
   `serve.public_url` host that the address rules refuse: both must pass. It only removes names.
-- **Operator destinations are not narrowed**: server issuers, credential token endpoints, OTLP sinks
-  and the community sync, whose URLs are in the same file-only configuration. No API or variable
+- **Operator destinations are not narrowed**: server issuers, credential token endpoints and OTLP
+  sinks, whose URLs are in the same file-only configuration. No API or variable
   sets the list, and a server administrator's token never widens it.
 - **DNS of listed names.** Whoever controls a listed name's DNS chooses the addresses kista connects
   to (within the address rules). List names whose DNS you trust, and avoid wildcards over domains
@@ -547,7 +593,7 @@ send events to a store the database administrators do not control. See
 | Not trusted | How it is checked |
 | --- | --- |
 | Upstream repositories | signatures against pinned keys, footers, entry points, size limits |
-| Publishers' uploads | footers, entry points, reserved names, grants |
+| Publishers' uploads | footers, entry points, grants, the channel's rule for the name |
 | The object store | chunk digests and content hashes in the database |
 | Tenants' issuer records, upstream prefixes and feed URLs | the egress guard; with `egress.hosts_enforce`, the host list too |
 | Feed sources | pinned keys, signed fields, content hashes |

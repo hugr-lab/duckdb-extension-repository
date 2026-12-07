@@ -118,7 +118,7 @@ export function AddBuildButton({ onAdded }: { onAdded: () => void }) {
             <option value="public">public: anyone may install it</option>
           </select>
         </Field>
-        <Note>It needs publish on the name tenant-wide. A name DuckDB reserves needs a grant naming it.</Note>
+        <Note>It needs publish on the name tenant-wide.</Note>
       </Confirm>
     </>
   )

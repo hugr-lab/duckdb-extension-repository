@@ -89,9 +89,9 @@ func (s *Service) readNames(ctx context.Context, tenant string, u store.Upstream
 }
 
 // discover reads a "*" mirror's names from its kista remote and keeps those its "*" takes (spec
-// 0039): a name that passes a pull-through "*"'s checks (the grammar, not reserved server-wide, not
-// an alias), that no upstream of the channel lists or discovered first, and that no source of the
-// tenant other than an upstream holds in a channel; at most MaxDiscoveredNames, by name. Only a
+// 0039): a name that passes a pull-through "*"'s checks (the grammar, not an alias), that no upstream
+// of the channel lists or discovered first, and that no source of the tenant other than an upstream
+// holds in a channel; at most MaxDiscoveredNames, by name. Only a
 // complete listing within the cap removes names absent from it. A change renews the tenant's
 // snapshots. It answers the upstream as it is then.
 func (s *Service) discover(ctx context.Context, sc store.ServeChannel, u store.Upstream, res *Result) (store.Upstream, error) {
@@ -132,7 +132,7 @@ func (s *Service) discover(ctx context.Context, sc store.ServeChannel, u store.U
 		names, over = nil, 0
 		taken := map[string]bool{}
 		for _, n := range got.names {
-			if taken[n] || release.ValidName(n) != nil || !release.AnyTakes(pkgtype.DuckDBExtension, cur.Kind, n) ||
+			if taken[n] || release.ValidName(n) != nil || !release.AnyTakes(pkgtype.DuckDBExtension, n) ||
 				listed[n] || found[n] || held[n] || slices.ContainsFunc(cur.Entries, func(e store.UpstreamEntry) bool { return e.Name == n }) {
 				continue
 			}

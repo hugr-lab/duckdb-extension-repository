@@ -45,7 +45,7 @@ func (s *Service) publisherKeys(ctx context.Context, a authz.Actor, res authz.Re
 }
 
 // distributorKeys is publisherKeys for a distributor's publisher's publication into the catalogue
-// (spec 0033 phase B): it publishes the name without a grant (distributorMay checked it), so each
+// (spec 0033 phase B): it publishes the name without a grant, so each
 // marked publisher that matched the caller records the build's keys.
 func (s *Service) distributorKeys(_ context.Context, _ authz.Actor, _ authz.Resource, sources []string, f *extfile.File, it *item) error {
 	if len(sources) == 0 {

@@ -39,7 +39,7 @@ func hostsConfig(t *testing.T, hosts []string) config.Config {
 
 // Spec 0044: the tenants' client applies egress.hosts; an empty list refuses every host (it never
 // becomes "no list" on its way); without the switch nothing is narrowed. The operator's clients
-// (server issuers, the community sync, event sinks) are never narrowed.
+// (server issuers, event sinks) are never narrowed.
 func TestEgressHosts(t *testing.T) {
 	cfg := hostsConfig(t, []string{"listed.example"})
 	eg, err := Egress(cfg)
@@ -70,10 +70,6 @@ func TestEgressHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	community, err := CommunityEgress(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ss, err := EventSinks(cfg, "i1")
 	if err != nil || len(ss) != 1 {
 		t.Fatalf("sinks: %v", err)
@@ -82,7 +78,7 @@ func TestEgressHosts(t *testing.T) {
 	if !ok {
 		t.Fatalf("the sink's client: %T", ss[0].Sender.(*sinks.OTLP).Client)
 	}
-	for name, c := range map[string]*egress.Client{"server issuers": server, "community sync": community, "an event sink": sink} {
+	for name, c := range map[string]*egress.Client{"server issuers": server, "an event sink": sink} {
 		if on, _ := c.HostsOn(); on || c.HostAllowed("https://unlisted.example/x") != nil {
 			t.Errorf("%s: narrowed", name)
 		}

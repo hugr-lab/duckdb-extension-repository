@@ -2,18 +2,14 @@ package release_test
 
 import (
 	"bytes"
-	"context"
 	"errors"
-	"io"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/symbols/symtest"
 )
@@ -323,71 +319,57 @@ func TestBlockRace(t *testing.T) {
 	})
 }
 
-// wideGrant allows everything but a reserved name: a publish grant that names no extension.
-type wideGrant struct{}
-
-func (wideGrant) Allow(_ context.Context, _ authz.Actor, _ authz.Verb, r authz.Resource) error {
-	if r.Reserved {
-		return authz.ErrDenied
-	}
-	return nil
-}
-
-// reserveAtEOF reserves a name in the store when its body has been read: after the caller was
-// authorized, before the release is inserted, as another replica's reservation would land.
-type reserveAtEOF struct {
-	r    io.Reader
-	do   func()
-	once sync.Once
-}
-
-func (x *reserveAtEOF) Read(p []byte) (int, error) {
-	n, err := x.r.Read(p)
-	if err == io.EOF {
-		x.once.Do(x.do)
-	}
-	return n, err
-}
-
-// TestPublishRecheckReserved is spec 0030's re-check under the locks: a name the server reserved
-// while a publication's body was read is refused to a grant that does not name it.
-func TestPublishRecheckReserved(t *testing.T) {
+// Spec 0052: the channel's rule alone holds a name. With every call allowed (the authorizer's reach
+// of httpfs is authz's TestCovers and the API's TestPublication), a publication under httpfs lands in
+// a channel without a rule and writes the rule, and a promotion of it likewise; with a rule for
+// another source a publication is refused, whatever the grant (a distributor's publisher: its
+// catalogue only, TestDistributorFollowAndWithdraw; a name a lazy mirror lists: upstream's
+// TestListedNameAndPublication).
+func TestPublishAnyName(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		t.Cleanup(reserved.SetForTest(reserved.Seed(), 0))
-		svc := *en.rel
-		svc.Authz = wideGrant{}
-		pub := func(name string, then func()) error {
-			file := built(t, cpp("1.0"), name+"_duckdb_cpp_init")
-			body := &reserveAtEOF{r: bytes.NewReader(file), do: then}
-			_, _, err := svc.Add(ctx, admin, "acme", "prod", body, publish(name, "1.0", "linux_amd64"))
+		p := newPlacing(t, en) // p.pubs allows every call: publishers holding a wide publish and promote
+		second := store.Publisher{TenantID: p.ci.TenantID, Name: "second"}
+		must(t, func() error {
+			return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &second) })
+		})
+		pub := func(a authz.Actor, channel, version string) error {
+			_, _, err := p.pubs.Add(ctx, a, "acme", channel, bytes.NewReader(built(t, cpp(version), "httpfs_duckdb_cpp_init")),
+				publish("httpfs", version, "linux_amd64"))
 			return err
 		}
-		if err := pub("kista_free", func() {}); err != nil {
-			t.Fatalf("an unreserved name: %v", err)
+		rule := func(channel string) string {
+			t.Helper()
+			v, err := en.rel.Source(ctx, admin, "acme", channel, "httpfs")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v.Source
 		}
-		if err := pub("legacy_parser", func() {}); !errors.Is(err, authz.ErrDenied) {
-			t.Fatalf("a reserved name: %v", err)
+		if err := pub(p.pub, "prod", "1.0"); err != nil {
+			t.Fatalf("a wide-grant publication under httpfs: %v", err)
 		}
-		err := pub("kista_late", func() {
-			must(t, func() error {
-				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-					if _, err := tx.ReserveName(ctx, pkgtype.DuckDBExtension, "kista_late", store.ReservedCommunity, "admin:os:1:t"); err != nil {
-						return err
-					}
-					return tx.BumpReservedVersion(ctx)
-				})
-			})
-		})
-		if !errors.Is(err, authz.ErrDenied) {
-			t.Fatalf("a name reserved while the body was read: %v", err)
+		if got := rule("prod"); got != "publisher:ci" {
+			t.Fatalf("the rule the arrival wrote: %q", got)
 		}
-		if rs, _ := en.rel.List(ctx, admin, "acme", "prod", "kista_late"); len(rs) != 0 {
+		if _, _, err := p.pubs.Promote(ctx, p.pub, "acme", "staging", "httpfs", release.PromoteOptions{From: "prod", Version: "1.0"}); err != nil {
+			t.Fatalf("a wide-grant promotion of httpfs: %v", err)
+		}
+		if got := rule("staging"); got != "publisher:ci" {
+			t.Fatalf("the rule the promotion wrote: %q", got)
+		}
+		// another source under the name: refused by the channel's rule, whatever the grant
+		if err := pub(authzOf(second), "prod", "1.1"); !errors.Is(err, release.ErrOtherSource) || !strings.Contains(err.Error(), "publisher:ci") {
+			t.Fatalf("a second publisher under the name: %v", err)
+		}
+		if _, _, err := en.addTo(t, "prod", built(t, cpp("1.2"), "httpfs_duckdb_cpp_init"), release.AddOptions{Name: "httpfs"}); !errors.Is(err, release.ErrOtherSource) {
+			t.Fatalf("an administrator's add under the name: %v", err)
+		}
+		if rs, _ := en.rel.List(ctx, admin, "acme", "prod", "httpfs"); len(rs) != 1 || rs[0].PackageVersion != "1.0" {
 			t.Fatalf("released: %+v", rs)
 		}
-		// one who may reach a reserved name (a grant naming it; here the CLI) publishes it
-		file := built(t, cpp("1.0"), "kista_late_duckdb_cpp_init")
-		if _, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(file), publish("kista_late", "1.0", "linux_amd64")); err != nil {
-			t.Fatalf("a reserved name under a grant reaching it: %v", err)
+		// its own next version lands
+		if err := pub(p.pub, "prod", "2.0"); err != nil {
+			t.Fatalf("the rule's source, its next version: %v", err)
 		}
 	})
 }

@@ -26,7 +26,6 @@ import (
 func (en *env) passthrough(t *testing.T, names ...string) *serve.Handler {
 	t.Helper()
 	en.up.DuckDB = upstream.DuckDB{CoreURL: en.repo.srv.URL, CoreKeys: []*rsa.PublicKey{&en.key.PublicKey}}
-	en.rel.CoreKeys = en.up.DuckDB.CoreKeys
 	must(t, func() error {
 		_, err := en.ten.SetChannelVersions(ctx, admin, "acme", "mirror", []string{"v2.0.0"}, nil)
 		return err
@@ -74,9 +73,15 @@ func TestPassthrough(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		file := signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "json_duckdb_cpp_init")
 		en.repo.put("v2.0.0", "linux_amd64", "json", file)
-		h := en.passthrough(t, "json")
-		if r := en.syncCore(t); r.Counts[store.CellReleased] != 1 {
+		// a body DuckDB's core keys do not verify is refused at intake
+		stranger, _ := rsa.GenerateKey(rand.Reader, 2048)
+		en.repo.put("v2.0.0", "linux_amd64", "parquet", signed(t, stranger, cpp("1.0", "v2.0.0"), 2, "parquet_duckdb_cpp_init"))
+		h := en.passthrough(t, "json", "parquet")
+		if r := en.syncCore(t); r.Counts[store.CellReleased] != 1 || r.Counts[store.CellRejected] != 1 {
 			t.Fatalf("the run: %+v", r)
+		}
+		if code, _, _ := fetch(t, h, "GET", "/acme/mirror/v2.0.0/linux_amd64/parquet.duckdb_extension.gz"); code != 404 {
+			t.Fatalf("a body DuckDB's keys do not verify: %d", code)
 		}
 		// DuckDB's file, its own signature: identical once inflated, over plain http, GET and HEAD
 		const P = "/acme/mirror/v2.0.0/linux_amd64/json.duckdb_extension"
@@ -121,29 +126,14 @@ func TestPassthrough(t *testing.T) {
 		if code, _, _ := fetch(t, h, "GET", "/acme/mirror/.well-known/duckdb-extension-repo.json"); code != 404 {
 			t.Fatalf(".well-known: %d", code)
 		}
-		// the tenant's own json in a signed channel shadows DuckDB's; a yank does not lift it
+		// spec 0052: the tenant's own json in a signed channel changes nothing here: a client names
+		// the repository it installs from
 		repl := signed(t, en.key, cpp("9.0", "v2.0.0"), 7, "json_duckdb_cpp_init")
-		rel, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(repl), release.AddOptions{Name: "json"})
-		if err != nil {
+		if _, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(repl), release.AddOptions{Name: "json"}); err != nil {
 			t.Fatal(err)
 		}
-		if code, _, _ := fetch(t, h, "GET", P+".gz"); code != 404 {
-			t.Fatalf("a shadowed name: %d", code)
-		}
-		if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "json", rel.ID, release.Yank, 0); err != nil {
-			t.Fatal(err)
-		}
-		if code, _, _ := fetch(t, h, "GET", P+".gz"); code != 404 {
-			t.Fatalf("a yanked replacement lifted the shadow: %d", code)
-		}
-		if xs, err := en.up.Shadows(ctx, admin, "acme"); err != nil || len(xs) != 1 || xs[0].Name != "json" {
-			t.Fatalf("shadows: %+v %v", xs, err)
-		}
-		if err := en.up.RemoveShadow(ctx, admin, "acme", "json"); err != nil {
-			t.Fatal(err)
-		}
-		if code, _, _ := fetch(t, h, "GET", P+".gz"); code != 200 {
-			t.Fatalf("after the shadow's removal: %d", code)
+		if code, body, _ := fetch(t, h, "GET", P); code != 200 || !bytes.Equal(body, file) {
+			t.Fatalf("beside the tenant's own build: %d", code)
 		}
 		// a block reaches passthrough channels
 		hb, _, _ := extfile.HashBody(bytes.NewReader(file[:len(file)-extfile.SignatureSize]), 1<<30)
@@ -160,76 +150,50 @@ func TestPassthrough(t *testing.T) {
 	})
 }
 
-// Replacements released before the first passthrough upstream become shadows when it is added,
-// once per tenant: an administrator's removal stays.
-func TestShadowBackfill(t *testing.T) {
+// Spec 0052: a passthrough channel serves every name its upstreams brought, whatever the tenant's
+// signed channels hold: the tenant's own httpfs, and another repository's (httpfs listed on a
+// repository upstream as any name), each in a signed channel.
+func TestPassthroughBesideSigned(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		repl := signed(t, en.key, cpp("9.0", "v2.0.0"), 7, "json_duckdb_cpp_init")
-		if _, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(repl), release.AddOptions{Name: "json"}); err != nil {
+		// the tenant's own httpfs, released before the passthrough upstream exists
+		own := signed(t, en.key, cpp("9.0", "v2.0.0"), 7, "httpfs_duckdb_cpp_init")
+		if _, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(own), release.AddOptions{Name: "httpfs"}); err != nil {
 			t.Fatal(err)
 		}
-		must(t, func() error { return en.up.RemoveShadow(ctx, admin, "acme", "json") }) // as before 1b
-		en.passthrough(t, "json")
-		if xs, _ := en.up.Shadows(ctx, admin, "acme"); len(xs) != 1 || xs[0].Name != "json" {
-			t.Fatalf("backfilled shadows: %+v", xs)
+		duck := signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "httpfs_duckdb_cpp_init")
+		en.repo.put("v2.0.0", "linux_amd64", "httpfs", duck)
+		h := en.passthrough(t, "httpfs")
+		if r := en.syncCore(t); r.Counts[store.CellReleased] != 1 {
+			t.Fatalf("the run: %+v", r)
 		}
-		must(t, func() error { return en.up.RemoveShadow(ctx, admin, "acme", "json") })
-		must(t, func() error { return en.up.Remove(ctx, admin, "acme", "core", 0) })
-		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, Channel: "mirror",
-			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "json"}}}); err != nil {
-			t.Fatal(err)
-		}
-		if xs, _ := en.up.Shadows(ctx, admin, "acme"); len(xs) != 0 {
-			t.Fatalf("a removed shadow came back: %+v", xs)
-		}
-		// asking for a private passthrough upstream is refused
-		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core2", Kind: store.UpstreamCore, Channel: "mirror",
-			Platforms: []string{"linux_amd64"}, Visibility: store.Private}); !errors.Is(err, store.ErrInvalid) {
-			t.Fatalf("a private passthrough upstream: %v", err)
-		}
-	})
-}
-
-// A body other than DuckDB's core build under a core name shadows it, from whatever source; DuckDB's
-// own build does not.
-func TestShadowSources(t *testing.T) {
-	each(t, func(t *testing.T, en *env) {
-		en.passthrough(t, "json")
-		// DuckDB's json mirrored into a signed channel too: no shadow
-		must(t, func() error {
-			_, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core-signed", Kind: store.UpstreamCore, Channel: "other",
-				Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "json"}}})
-			return err
-		})
-		en.repo.put("v2.0.0", "linux_amd64", "json", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "json_duckdb_cpp_init"))
-		if _, err := en.up.Sync(ctx, admin, "acme", "core-signed", false); err != nil {
-			t.Fatal(err)
-		}
-		en.run.Once(ctx)
-		if rs := en.releasesIn(t, "other", "json"); len(rs) != 1 {
-			t.Fatalf("DuckDB's json in a signed channel: %+v", rs)
-		}
-		if xs, _ := en.up.Shadows(ctx, admin, "acme"); len(xs) != 0 {
-			t.Fatalf("DuckDB's own build shadowed itself: %+v", xs)
-		}
-		// another repository's httpfs (allow_reserved) in a signed channel shadows DuckDB's httpfs
+		// another repository's httpfs in a second signed channel
 		other, _ := rsa.GenerateKey(rand.Reader, 2048)
-		hp := signed(t, other, cpp("1.0", "v2.0.0"), 3, "httpfs_duckdb_cpp_init")
-		other2 := newRepo(t)
+		theirs := newRepo(t)
 		der, _ := x509.MarshalPKIXPublicKey(&other.PublicKey)
-		other2.keys = []string{base64.StdEncoding.EncodeToString(der)}
-		other2.put("v2.0.0", "linux_amd64", "httpfs", hp)
-		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "theirs", Kind: store.UpstreamRepo, Prefix: other2.srv.URL,
-			Keys: []string{extfile.Fingerprint(&other.PublicKey)}, Channel: "prod", Platforms: []string{"linux_amd64"},
-			Entries: []store.UpstreamEntry{{Name: "httpfs", AllowReserved: true}}}); err != nil {
+		theirs.keys = []string{base64.StdEncoding.EncodeToString(der)}
+		theirs.put("v2.0.0", "linux_amd64", "httpfs", signed(t, other, cpp("1.0", "v2.0.0"), 3, "httpfs_duckdb_cpp_init"))
+		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "theirs", Kind: store.UpstreamRepo, Prefix: theirs.srv.URL,
+			Keys: []string{extfile.Fingerprint(&other.PublicKey)}, Channel: "other", Platforms: []string{"linux_amd64"},
+			Entries: []store.UpstreamEntry{{Name: "httpfs"}}}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := en.up.Sync(ctx, admin, "acme", "theirs", false); err != nil {
 			t.Fatal(err)
 		}
 		en.run.Once(ctx)
-		if xs, _ := en.up.Shadows(ctx, admin, "acme"); len(xs) != 1 || xs[0].Name != "httpfs" {
-			t.Fatalf("a foreign httpfs: %+v", xs)
+		if rs := en.releasesIn(t, "other", "httpfs"); len(rs) != 1 {
+			t.Fatalf("another repository's httpfs in a signed channel: %+v", rs)
+		}
+		if rs := en.releasesIn(t, "prod", "httpfs"); len(rs) != 1 {
+			t.Fatalf("the tenant's own httpfs: %+v", rs)
+		}
+		if code, body, _ := fetch(t, h, "GET", "/acme/mirror/v2.0.0/linux_amd64/httpfs.duckdb_extension"); code != 200 || !bytes.Equal(body, duck) {
+			t.Fatalf("DuckDB's httpfs from the passthrough channel: %d", code)
+		}
+		// asking for a private passthrough upstream is refused
+		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core2", Kind: store.UpstreamCore, Channel: "mirror",
+			Platforms: []string{"linux_amd64"}, Visibility: store.Private}); !errors.Is(err, store.ErrInvalid) {
+			t.Fatalf("a private passthrough upstream: %v", err)
 		}
 	})
 }

@@ -10,12 +10,12 @@ import { AddBuildButton, addBuildPath, fromFile, wasmPlatform } from './AddBuild
 import { HoldForm } from './Holds'
 import { Keys, firstActive } from './Keys'
 import { PromoteButton, activeVersions, allActive, mayPromoteFrom, promoteBody, promoteTargets } from './Promote'
-import { Credentials, ReservedNames, keptWords, removable, reserveBody, splitNames } from './ServerLists'
+import { Credentials } from './ServerLists'
 import { tenantSections } from './TenantArea'
 import { MirrorHold, type Upstream } from './Upstreams'
 
 // Console gaps (K4): the promotion dialog, holds set in place, a build added to the catalogue, the
-// server's reserved names and credentials, a channel's first key active at once, and a tenant's
+// server's credentials, a channel's first key active at once, and a tenant's
 // navigation in sections.
 
 beforeAll(() => {
@@ -333,62 +333,7 @@ describe("a channel's first key", () => {
   })
 })
 
-describe('reserved names', () => {
-  it('removes only names administrators alone reserved', () => {
-    expect(removable({ sources: ['admin:principal:ops'] })).toBe(true)
-    expect(removable({ sources: ['admin:principal:ops', 'builtin'] })).toBe(false)
-    expect(removable({ sources: ['version:v2.0.0@abc'] })).toBe(false)
-    expect(removable({})).toBe(false)
-  })
-
-  it('splits the names typed', () => {
-    expect(splitNames('a, b  c,a\nd')).toEqual(['a', 'b', 'c', 'd'])
-  })
-
-  it('sends force only while it is offered', () => {
-    expect(reserveBody('a b', 'core', true, false)).toEqual({ names: ['a', 'b'], kind: 'core', force: false })
-    expect(reserveBody('a', 'core', true, true)).toEqual({ names: ['a'], kind: 'core', force: true })
-  })
-
-  it('names the tenants keeping releases by name', () => {
-    expect(keptWords({ zeta: ['b'], geo: ['acme', 'beta'] })).toBe('geo: acme, beta; zeta: b')
-    expect(keptWords(undefined)).toBe('')
-  })
-
-  it('reserves names and offers force on a conflict', async () => {
-    let n = 0
-    const calls = api((c) => {
-      if (c.method === 'GET') return json({ names: [{ name: 'spatial', kind: 'core', added_at: '2026-10-01T00:00:00Z', sources: ['builtin'] }] })
-      n++
-      return n === 1 ? json({ type: 'urn:kista:problem:conflict', title: 'x', status: 409, detail: 'tenants have releases: acme' }, 409)
-        : json({ added: ['geo'], tenants: { geo: ['acme', 'beta'] } })
-    })
-    render(<ReservedNames client={server()} />)
-    expect(await screen.findByText('spatial')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Remove…' })).toBeNull() // builtin
-    fireEvent.change(screen.getByLabelText('Names'), { target: { value: 'geo' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Reserve' }))
-    const force = await screen.findByRole('checkbox')
-    fireEvent.click(force)
-    fireEvent.click(screen.getByRole('button', { name: 'Reserve' }))
-    expect(await screen.findByText(/tenants keeping releases: geo: acme, beta/)).toBeTruthy()
-    expect(screen.queryByRole('checkbox')).toBeNull() // force is offered again only by the next 409
-    expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([
-      { names: ['geo'], kind: 'community', force: false },
-      { names: ['geo'], kind: 'community', force: true },
-    ])
-  })
-
-  it("keeps a removal's failure apart from the reserve form", async () => {
-    api((c) => (c.method === 'GET' ? json({ names: [{ name: 'mine', kind: 'community', added_at: '2026-10-01T00:00:00Z', sources: ['admin:principal:ops'] }] })
-      : json({ type: 'urn:kista:problem:conflict', title: 'x', status: 409, detail: 'a version brought it' }, 409)))
-    render(<ReservedNames client={server()} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Remove…' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
-    expect(await screen.findByText(/a version brought it/)).toBeTruthy()
-    expect(screen.queryByRole('checkbox')).toBeNull() // no force for a removal
-  })
-
+describe('credentials', () => {
   it('lists the credentials without their settings', async () => {
     api(() => json({ credentials: [{ name: 'gh', kind: 'token_file', tenants: ['*'], prefixes: ['https://ext.example/acme/prod'], allow_public: false,
       forwards_usage: [{ tenant: 'acme', upstream: 'up' }] }] }))

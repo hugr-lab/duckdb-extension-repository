@@ -1,6 +1,7 @@
 # Spec 0017: Extension groups
 
 - **Status**: implemented (accepted 2026-10-11)
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: a group's `publish` and `promote` reach every member.
 - **Date**: 2026-10-10
 - **Author**: vgsml, Claude
 

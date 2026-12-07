@@ -2,6 +2,7 @@
 
 - **Status**: implemented
 - **Amended** 2026-10-31: the `24h` floor under the rotation minimums outside `profile: dev` is the setting `rotation.min_floor` (see "Amendment: a configured rotation floor").
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: `version add` takes a kind and C APIs only.
 - **Date**: 2026-10-07
 - **Author**: vgsml, Claude
 

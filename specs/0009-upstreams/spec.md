@@ -1,6 +1,7 @@
 # Spec 0009: Upstreams
 
 - **Status**: implemented (phases 1a, 1b, 2, 3)
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: "Reservation and shadowing": an upstream's name is not reserved in the tenant; `allow_reserved` goes; `*` takes any name no other upstream of the channel lists, on a `duckdb-core` upstream too; "Tenant shadows" goes whole (the table, `shadows_backfilled`, the routes, the CLI, the passthrough `404`); the cell outcome `shadowed` stands.
 - **Date**: 2026-10-08
 - **Author**: vgsml, Claude
 

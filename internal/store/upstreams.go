@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 )
 
 // Upstream kinds, modes, states and cell outcomes (spec 0009).
@@ -153,10 +151,9 @@ func (u Upstream) Entry(name string) (UpstreamEntry, bool) {
 
 // UpstreamEntry is an allowlist entry: a name and the extension versions accepted (none: any).
 type UpstreamEntry struct {
-	Name          string
-	AllowReserved bool
-	Versions      []string
-	Eager         bool // a lazy upstream's runs fetch its cells unasked (spec 0032)
+	Name     string
+	Versions []string
+	Eager    bool // a lazy upstream's runs fetch its cells unasked (spec 0032)
 }
 
 // UpstreamCell is the last outcome of one cell of an upstream's matrix.
@@ -166,8 +163,8 @@ type UpstreamCell struct {
 	FetchedAt                                 time.Time
 }
 
-// TenantUpstreamLock is the lock that orders reservation changes (allowlists) against releases of
-// other origins in a tenant (spec 0009); it is taken before any channel lock.
+// TenantUpstreamLock is the lock that orders allowlist changes against releases of other origins
+// in a tenant (spec 0009); it is taken before any channel lock.
 func TenantUpstreamLock(tenantID string) string { return "kista/tenant-upstreams/" + tenantID }
 
 const upstreamCols = `id, tenant_id, name, kind, prefix, channel_id, mode, visibility, state, version, requested_at,
@@ -270,14 +267,14 @@ func (t *Tx) upstreamChildren(ctx context.Context, u *Upstream) error {
 	if u.Platforms, err = t.strings(ctx, "SELECT platform FROM upstream_platforms WHERE upstream_id = ? ORDER BY platform", u.ID); err != nil {
 		return err
 	}
-	rows, err := t.query(ctx, "SELECT name, allow_reserved, eager FROM upstream_entries WHERE upstream_id = ? ORDER BY name", u.ID)
+	rows, err := t.query(ctx, "SELECT name, eager FROM upstream_entries WHERE upstream_id = ? ORDER BY name", u.ID)
 	if err != nil {
 		return err
 	}
 	u.Entries = nil
 	for rows.Next() {
 		var e UpstreamEntry
-		if err := rows.Scan(&e.Name, &e.AllowReserved, &e.Eager); err != nil {
+		if err := rows.Scan(&e.Name, &e.Eager); err != nil {
 			rows.Close()
 			return err
 		}
@@ -583,7 +580,7 @@ func (t *Tx) RemoveUpstreamPlatform(ctx context.Context, upstreamID, platform st
 	return err
 }
 
-// PutUpstreamEntry adds an allowlist entry or replaces its versions, allow_reserved and eager. It
+// PutUpstreamEntry adds an allowlist entry or replaces its versions and eager. It
 // reports nothing about whether it existed; callers read first when they need to.
 func (t *Tx) PutUpstreamEntry(ctx context.Context, upstreamID string, e UpstreamEntry) error {
 	if len(e.Versions) > MaxEntryVersions {
@@ -606,8 +603,8 @@ func (t *Tx) PutUpstreamEntry(ctx context.Context, upstreamID string, e Upstream
 	if n >= MaxUpstreamEntries {
 		return fmt.Errorf("%w: an upstream lists at most %d extensions", ErrInvalid, MaxUpstreamEntries)
 	}
-	if _, err := t.exec(ctx, "INSERT INTO upstream_entries (upstream_id, name, allow_reserved, eager) VALUES (?, ?, ?, ?)",
-		upstreamID, e.Name, e.AllowReserved, e.Eager); err != nil {
+	if _, err := t.exec(ctx, "INSERT INTO upstream_entries (upstream_id, name, eager) VALUES (?, ?, ?)",
+		upstreamID, e.Name, e.Eager); err != nil {
 		return t.s.mapErr(err, "extension "+e.Name)
 	}
 	for _, v := range e.Versions {
@@ -643,42 +640,6 @@ func (t *Tx) deleteOne(ctx context.Context, q, what string, args ...any) error {
 		return fmt.Errorf("%w: %s", ErrNotFound, what)
 	}
 	return nil
-}
-
-// UpstreamProvides reports whether an upstream of the tenant lists a package (type, name) (spec
-// 0009: the name is reserved for the tenant; spec 0034: an upstream's names are of its home
-// channel's type). A name a "*" mirror discovered counts only once that upstream holds a release of
-// it (spec 0039: a remote reserves no name by listing it).
-func (t *Tx) UpstreamProvides(ctx context.Context, tenantID, packageType, name string) (bool, error) {
-	var n int
-	err := t.queryRow(ctx, `SELECT COUNT(*) FROM upstream_entries e JOIN upstreams u ON u.id = e.upstream_id
-JOIN channels c ON c.id = u.channel_id WHERE u.tenant_id = ? AND c.package_type = ? AND e.name = ?`, tenantID, packageType, name).Scan(&n)
-	if err != nil || n > 0 {
-		return n > 0, err
-	}
-	ids, err := t.strings(ctx, `SELECT d.upstream_id FROM upstream_names d JOIN upstreams u ON u.id = d.upstream_id
-JOIN channels c ON c.id = u.channel_id WHERE u.tenant_id = ? AND c.package_type = ? AND d.name = ?`, tenantID, packageType, name)
-	if err != nil {
-		return false, err
-	}
-	for _, id := range ids {
-		if err := t.queryRow(ctx, "SELECT COUNT(*) FROM releases WHERE tenant_id = ? AND source = ? AND name = ?", tenantID,
-			UpstreamSource(id), name).Scan(&n); err != nil || n > 0 {
-			return n > 0, err
-		}
-	}
-	return false, nil
-}
-
-// UpstreamProvides is Tx.UpstreamProvides outside a transaction.
-func (s *Store) UpstreamProvides(ctx context.Context, tenantID, packageType, name string) (bool, error) {
-	var ok bool
-	err := s.InTx(ctx, "", func(tx *Tx) error {
-		var err error
-		ok, err = tx.UpstreamProvides(ctx, tenantID, packageType, name)
-		return err
-	})
-	return ok, err
 }
 
 // ChannelEntryOwner returns the name of another upstream of the channel that lists name, or one that
@@ -925,99 +886,6 @@ func (t *Tx) MakeDue(ctx context.Context, upstreamID, channelID string) error {
 	return err
 }
 
-// Shadow is a core name a tenant replaced (spec 0009): its passthrough channels do not serve it.
-type Shadow struct {
-	TenantID, Name string
-	CreatedAt      time.Time
-	CreatedBy      string
-}
-
-// AddShadow records a shadow if it is new, and bumps the tenant's passthrough channels; it reports
-// whether it was new.
-func (t *Tx) AddShadow(ctx context.Context, tenantID, name, actor string) (bool, error) {
-	var n int
-	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM shadows WHERE tenant_id = ? AND name = ?", tenantID, name).Scan(&n); err != nil || n > 0 {
-		return false, err
-	}
-	if _, err := t.exec(ctx, "INSERT INTO shadows (tenant_id, name, created_at, created_by) VALUES (?, ?, ?, ?)",
-		tenantID, name, t.s.d.timeArg(t.Now()), actor); err != nil {
-		return false, t.s.mapErr(err, "shadow "+name)
-	}
-	return true, t.bumpPassthrough(ctx, tenantID)
-}
-
-// DeleteShadow removes a shadow: the tenant's passthrough channels serve DuckDB's build again.
-func (t *Tx) DeleteShadow(ctx context.Context, tenantID, name string) error {
-	if err := t.deleteOne(ctx, "DELETE FROM shadows WHERE tenant_id = ? AND name = ?", "shadow "+name, tenantID, name); err != nil {
-		return err
-	}
-	return t.bumpPassthrough(ctx, tenantID)
-}
-
-func (t *Tx) bumpPassthrough(ctx context.Context, tenantID string) error {
-	_, err := t.exec(ctx, "UPDATE channels SET release_version = release_version + 1 WHERE tenant_id = ? AND kind = ?", tenantID, ChannelPassthrough)
-	return err
-}
-
-// ListShadows lists a tenant's shadows by name.
-func (s *Store) ListShadows(ctx context.Context, tenantID string) ([]Shadow, error) {
-	rows, err := s.db.QueryContext(ctx, s.d.rebind("SELECT tenant_id, name, created_at, created_by FROM shadows WHERE tenant_id = ? ORDER BY name"), tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Shadow
-	for rows.Next() {
-		var x Shadow
-		if err := rows.Scan(&x.TenantID, &x.Name, scanTime{&x.CreatedAt}, &x.CreatedBy); err != nil {
-			return nil, err
-		}
-		out = append(out, x)
-	}
-	return out, rows.Err()
-}
-
-// LiveSignedBuilds lists the Builds of a tenant's live releases in its signed channels (name, body
-// hash and original signature only), for the shadow backfill (spec 0009).
-func (t *Tx) LiveSignedBuilds(ctx context.Context, tenantID string) ([]Build, error) {
-	rows, err := t.query(ctx, `SELECT DISTINCT b.name, b.body_hash, b.origin_signature FROM releases r JOIN builds b ON b.id = r.build_id
-JOIN channels c ON c.id = r.channel_id WHERE r.tenant_id = ? AND c.kind = ? AND c.package_type = ? AND r.state <> ?`,
-		tenantID, ChannelSigned, pkgtype.DuckDBExtension, ReleaseYanked) // shadows are DuckDB's (spec 0034)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Build
-	for rows.Next() {
-		var b Build
-		if err := rows.Scan(&b.Name, &b.BodyHash, &b.OriginSignature); err != nil {
-			return nil, err
-		}
-		out = append(out, b)
-	}
-	return out, rows.Err()
-}
-
-// TakeShadowBackfill marks a tenant's shadow backfill done; it reports whether this call did, so
-// the backfill runs once per tenant (an administrator's removals stay removed).
-func (t *Tx) TakeShadowBackfill(ctx context.Context, tenantID string) (bool, error) {
-	res, err := t.exec(ctx, "UPDATE tenants SET shadows_backfilled = ? WHERE id = ? AND shadows_backfilled = ?", true, tenantID, false)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n == 1, err
-}
-
-// PassthroughProvides reports whether an upstream feeding one of the tenant's passthrough channels
-// lists name.
-func (t *Tx) PassthroughProvides(ctx context.Context, tenantID, name string) (bool, error) {
-	var n int
-	err := t.queryRow(ctx, `SELECT COUNT(*) FROM upstream_entries e JOIN upstreams u ON u.id = e.upstream_id
-JOIN channels c ON c.id = u.channel_id WHERE u.tenant_id = ? AND c.kind = ? AND e.name = ?`, tenantID, ChannelPassthrough, name).Scan(&n)
-	return n > 0, err
-}
-
 // OriginSignature reads an upstream release's original signature (spec 0009: what a passthrough
 // channel serves).
 func (s *Store) OriginSignature(ctx context.Context, releaseID string) ([]byte, error) {
@@ -1162,9 +1030,8 @@ func (t *Tx) TenantChannelIDs(ctx context.Context, tenantID string) ([]string, e
 // part of the channel's snapshot).
 type PullThrough struct {
 	UpstreamID, TenantID string
-	Kind                 string // the upstream's (spec 0030: "*" on community takes community names)
 	Platforms, Names     map[string]bool
-	Any                  bool // "*": any name no other upstream of the channel lists, and no reserved name
+	Any                  bool // "*": any name no other upstream of the channel lists, but an alias
 	Lazy                 bool // a lazy mirror: a miss is an ask
 }
 
@@ -1212,7 +1079,7 @@ UNION SELECT d.name FROM upstream_names d JOIN upstreams u ON u.id = d.upstream_
 			if err := tx.upstreamChildren(ctx, &us[i]); err != nil {
 				return err
 			}
-			p := PullThrough{UpstreamID: us[i].ID, TenantID: us[i].TenantID, Kind: us[i].Kind, Platforms: map[string]bool{}, Names: map[string]bool{},
+			p := PullThrough{UpstreamID: us[i].ID, TenantID: us[i].TenantID, Platforms: map[string]bool{}, Names: map[string]bool{},
 				Lazy: us[i].Mode == ModeMirror}
 			for _, x := range us[i].Platforms {
 				p.Platforms[x] = true

@@ -8,14 +8,12 @@ import (
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 )
 
-// Spec 0034: -type where kista admin chooses a package type (a channel, reservations, group
+// Spec 0034: -type where kista admin chooses a package type (a channel, group
 // members, the catalogue, licences, attachments, a placement); the default as before; a type kista
 // does not know refused.
 func TestAdminPackageTypes(t *testing.T) {
-	t.Cleanup(reserved.SetForTest(reserved.Seed(), 0))
 	unregister := pkgtype.RegisterForTest("test_package")
 	defer func() { unregister() }()
 	dir := t.TempDir()
@@ -52,12 +50,6 @@ func TestAdminPackageTypes(t *testing.T) {
 	}
 	run(1, "channel", "order", "acme", "-type", "nope")
 	run(0, "channel", "order", "acme", "-type", "test_package", "-clear")
-	// the server's reservations per type
-	run(0, "reserved", "add", "httpfs", "-kind", "core", "-type", "test_package")
-	if got := run(0, "reserved", "list", "-type", "test_package"); !strings.Contains(got, "httpfs") || strings.Contains(got, "legacy_parser") {
-		t.Fatalf("the other type's reservations: %q", got)
-	}
-	run(1, "reserved", "list", "-type", "nope")
 	// a group's members of each type
 	run(0, "extension-group", "add", "acme", "warehouse")
 	run(0, "extension-group", "members", "acme", "warehouse", "-add", "snowflake")

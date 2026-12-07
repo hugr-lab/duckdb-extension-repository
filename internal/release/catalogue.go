@@ -156,28 +156,6 @@ func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageT
 		byKey[k] = e
 		out = append(out, e)
 	}
-	if a.Kind == authz.ActorPublisher {
-		// spec 0036: a distributor's publisher reads the metadata of a name it may publish only, as
-		// its entry's read answers it (spec 0037: a name kista does not reserve server-wide); the
-		// reservations read at once
-		var names []string
-		for _, e := range out {
-			if e.Meta.Name != "" {
-				names = append(names, e.Name)
-			}
-		}
-		if len(names) > 0 {
-			blocked, err := s.Store.ReservedAmong(ctx, packageType, names)
-			if err != nil {
-				return nil, err
-			}
-			for _, e := range out {
-				if blocked[e.Name] {
-					e.Meta = store.EntryMeta{}
-				}
-			}
-		}
-	}
 	for _, r := range rules {
 		if e := byKey[[2]string{r.Source, r.Name}]; e != nil {
 			e.Rules[r.Channel] = r.Mode

@@ -60,16 +60,9 @@ exceed them is `400`; a run whose matrix grew past them fails without fetching),
 tenant, 1,000 entries an upstream, 100 versions an entry, 10 pinned keys.
 
 **Names.** An entry is a canonical name: an alias (`postgres`) is refused with its canonical name
-(`postgres_scanner`). A core name is accepted only from a `duckdb-core` upstream and a community name
-only from a `duckdb-community` upstream, unless the entry sets `allow_reserved` (a tenant that mirrors
-its own build of `httpfs` from another kista says so). `allow_reserved` concerns DuckDB's names only.
-An entry added before its name became reserved keeps mirroring it.
-
-A build mirrored from a `duckdb-core` upstream reserves its name server-wide as core, and one from a
-`duckdb-community` upstream as community, with the source `upstream:<tenant>/<upstream>` (a bundle
-import: `bundle:<id>`), in the release's transaction. Those upstreams' bodies are verified with
-DuckDB's own keys, so only DuckDB's names are learned this way ([Reserved
-names](publishing.md#reserved-names)).
+(`postgres_scanner`). No name is reserved: `httpfs` on a `repository` upstream is an entry like any
+other, and listing a name does not hold it for the upstream before its first build lands
+([A name's source in a channel](#a-names-source-in-a-channel)).
 
 ## Intake verification
 
@@ -88,7 +81,7 @@ A cell's binary is released only if every step passes:
    `versions` when given.
 5. **File**: the format matches the platform and the binary exports the name's entry point, as for a
    publication. A signed binary of one extension is never served under another name.
-6. Under the channel lock: a **blocked** body, a name the tenant **shadows** with its own build, and
+6. Under the channel lock: a **blocked** body, a name another source holds in the channel, and
    the upstream's slot. A slot that holds the same body (in any state) is `unchanged`, `yanked` or
    `retired`: an administrator's yank, visibility or current choice, and the channel's
    [retention](administration/tenants-and-channels.md#retention), survive every run. A slot holding another
@@ -175,7 +168,7 @@ wanted later are added here, as above: the bootstrap is not a reconciler.
 | `GET /`, `GET /{name}` | `upstream list <tenant>`, `upstream show <tenant> <name>` |
 | `DELETE /{name}` (`If-Match`) | `upstream remove <tenant> <name>` |
 | `POST /{name}/public`, `/private`, `/pause`, `/resume` (`If-Match`) | `upstream public\|private\|pause\|resume <tenant> <name>` |
-| `GET, POST /{name}/extensions`; `DELETE /{name}/extensions/{ext}` | `upstream extension add <tenant> <name> <ext> [-versions v1,v2] [-allow-reserved] [-eager]`, `upstream extension remove …` |
+| `GET, POST /{name}/extensions`; `DELETE /{name}/extensions/{ext}` | `upstream extension add <tenant> <name> <ext> [-versions v1,v2] [-eager]`, `upstream extension remove …` |
 | `GET, POST /{name}/platforms`; `DELETE /{name}/platforms/{platform}` | `upstream platform add\|remove <tenant> <name> <platform>` |
 | `GET, POST /{name}/keys`; `DELETE /{name}/keys/{fingerprint}` | `upstream key add\|remove <tenant> <name> <fingerprint>` |
 | `POST /{name}/sync[?dry_run=true]` | `upstream sync <tenant> <name> [-dry-run]` |
@@ -186,13 +179,13 @@ wanted later are added here, as above: the bootstrap is not a reconciler.
 | `POST /{name}/revocations {"revocations": true or false}` (`If-Match`); `GET /{name}/revocations` | `upstream revocations <tenant> <name> [on\|off]` ([Revocations from a kista](#revocations-from-a-kista)) |
 | `DELETE /{name}/revocations/{build}` (`If-Match`) | `upstream revocation lift <tenant> <name> <build>` |
 
-`POST /{name}/extensions` on an existing name replaces its `versions`, `allow_reserved` and `eager` (`200`).
+`POST /{name}/extensions` on an existing name replaces its `versions` and `eager` (`200`).
 The upstream's `ETag` moves with every change to it or its lists; a sync does not move it.
 
 **Removing** an upstream keeps the releases it made (they belong to the channel; yank them if you
 want them gone) and removes its cells, the relayed licences of its entry (each a `license.remove`, reason
 `upstream removed`; an import there stays, under the entry's id form; see [Licensing](licensing.md#a-licences-entry))
-and the licence keys it brought; the names it provided stop being reserved. An upstream added again
+and the licence keys it brought. An upstream added again
 is another entry: its relay supplies nothing until it has fetched builds itself.
 
 **Pausing** an upstream stops runs after the cell in progress, and holds the current release:
@@ -307,7 +300,7 @@ skipped). A run without room counts `skipped_at_limit` ([A run at a limit](#a-ru
 | `missing` | the upstream answered `404` (also a private upstream without the grant) |
 | `rejected` | a check failed: signature, footer, format or entry point |
 | `blocked` | the body is blocked in the tenant |
-| `shadowed` | a name `"*"` took is reserved since |
+| `shadowed` | a name a mirror's `"*"` discovered is held by another source of the tenant since |
 | `other_source` | another source holds the name in the channel; decided before the download, asked again at each run |
 | `failed` | the fetch failed (network, size, rate, the upstream's `401`/`403`), the catalogue's use could not be read, or a [limit](#a-run-at-a-limit) refused it (the tenant's bytes, the source's full catalogue); retried by the next run |
 | `not_asked` | a lazy mirror's cell nobody asked for, of no eager entry, never fetched: listed only with `?outcome=not_asked`, never stored |
@@ -315,13 +308,16 @@ skipped). A run without room counts `skipped_at_limit` ([A run at a limit](#a-ru
 Cells that leave the matrix are removed by the next run; removing an entry or a platform removes
 its cells at once.
 
-## Reservation and shadowing
+## Names an upstream lists
 
-A name an upstream of a tenant lists is **reserved in the tenant**, like DuckDB's core and community
-names: publishing or promoting it needs a grant that names the extension (see
-[Publishing](publishing.md#reserved-names)). Which of them a channel serves is the name's source in
-the channel (below). In the index, an upstream release carries `origin: "upstream"` and the
-upstream's name; another release of a name the tenant's upstreams provide shows `shadows: upstream`.
+No name is reserved, in the server or in a tenant: a name an upstream lists is not held for it.
+Which source a channel serves a name from is the name's source in the channel (below): the first
+build to land under the name writes the channel's rule, and a release from another source is
+refused from then on. So a publisher with `publish` on the channel, or a follow, can take a name
+an upstream lists but has not fetched yet (a lazy mirror's or a pull-through upstream's); the
+upstream's cells are then `other_source` until an administrator switches the rule. A channel that
+must take a name from its upstream gets a rule for it beforehand. In the index, an upstream release
+carries `origin: "upstream"` and the upstream's name.
 
 ## A name's source in a channel
 
@@ -361,8 +357,6 @@ A promotion keeps the source of the release it promotes: a build a distributor p
   its source, its rule's mode, the newest version of the source the channel holds and the newest in
   the catalogue, who set it and when, the sources that have releases of it in the channel, and the
   placement pass's last outcome.
-
-Tenant shadows (below) are a passthrough channel's matter and stay as they are.
 
 ## The catalogue and a channel's rules
 
@@ -412,12 +406,10 @@ an administrator gives it.
   the source, with no mode, becomes the follow's). Skipped, each listed with the reason (`kista
   admin channel follow <tenant>/<channel>`, `GET …/follows[/{source}]`), refreshed at each look (a
   new build of the source, or hourly): a name the tenant uses from another source (another source
-  has builds of it, or a channel serves it from another source); a reserved one (DuckDB's names,
-  unless the source is DuckDB's own repository of that kind); one
+  has builds of it, or a channel serves it from another source); one
   two of the channel's follows offer; and, for a publisher, a name it may not publish in the channel
   (a follow follows a source, not every grant anyone gives it; a distributor's publisher holds no
-  grants: the names it may publish into the catalogue are what a follow takes, but for a name an
-  upstream of the tenant lists, which a grant reaches only by naming it, spec 0037). A rule naming
+  grants: the names it publishes into the catalogue are what a follow takes). A rule naming
   one takes it. A name
   whose rule is cleared is taken again at the follow's next look: a rule naming another source
   keeps it out. `channel unfollow` (`DELETE`) places nothing more; what it placed stays, its rules
@@ -665,18 +657,10 @@ SET autoinstall_extension_repository = 'http://kista.example.com/acme/core';
   starts from an `http://` repository; the listener must accept plain http (see
   [Configuration](configuration.md)).
 
-**Tenant shadows.** Releasing into any signed channel of the tenant a build of a core name that is
-not DuckDB's own (its original signature does not verify with DuckDB's core keys) records the name
-in the tenant's **shadows**. The tenant's passthrough channels then answer `404` for that name, so
-autoloading never silently picks DuckDB's build over the tenant's own. Only a tenant administrator
-removes a shadow; yanking or blocking the replacement does not bring DuckDB's build back.
-
-```bash
-kista admin -config /etc/kista/kista.yaml shadow list acme
-kista admin -config /etc/kista/kista.yaml shadow remove acme httpfs
-```
-
-API: `GET /api/v1/tenants/{t}/shadows`, `DELETE …/shadows/{name}`.
+A passthrough channel serves every name its upstreams brought, whatever the tenant's signed
+channels hold. A client names the repository it installs from: the tenant's own `httpfs` in a
+signed channel is installed by `INSTALL httpfs FROM <that channel>`, and autoloading takes DuckDB's
+from the passthrough channel.
 
 ## `*` on a mirror of a kista {#on-a-mirror-of-a-kista}
 
@@ -686,7 +670,7 @@ anonymous callers the names with a public release, a token those it may install 
 ([DuckDB's routes](duckdb.md#url-layout)); a suspended tenant answers nobody.
 
 A `repository` mirror whose source is a [kista remote](#revocations-from-a-kista), eager or lazy,
-takes the entry `*` (without versions or `allow_reserved`), alone or beside explicit entries: it
+takes the entry `*` (without versions), alone or beside explicit entries: it
 mirrors **everything the source channel serves to it**. A customer's own kista mirroring its
 Enterest channel this way gets every extension its organisation chooses with no change of its own.
 `*` on a mirror of anything else is refused (`400`, naming why).
@@ -743,7 +727,7 @@ kista keeps showing the withdrawn document meanwhile
 **Discovery.** Each run, after the [revocation pass](#revocations-from-a-kista), reads `-/names`,
 every page, with the upstream's credential, and keeps a name when:
 
-- it is one a pull-through `*` would take: the name grammar, no alias, no name reserved server-wide;
+- it is one a pull-through `*` would take: the name grammar, no alias;
 - no upstream of the channel lists it, and it is not one of the upstream's own entries;
 - no source of the tenant other than an upstream (its own publications, a publisher's or a
   distributor's) holds a release of it in any channel.
@@ -763,10 +747,8 @@ upstream's record shows their number (`discovered`), and its `last_run` counts t
 
 **A discovered name is a listed name**: its cells join the matrix, a lazy mirror takes asks for it,
 its builds are placed in the home channel by the channel's rules, and its licences are supplied as
-any upstream's are. One difference: the tenant's [reservation](#reservation-and-shadowing) of the name comes only
-once the upstream holds a release of it, so a source cannot reserve the tenant's names by listing
-them. A reservation made server-wide since the discovery, and a release of the name from another
-source of the tenant since, are checked again when a release is made.
+any upstream's are. A release of the name from another source of the tenant since the discovery is
+checked again when a release is made (the cell is `shadowed`).
 Removing `*` forgets the discovered names (their releases stay).
 
 ```bash
@@ -792,10 +774,10 @@ kista offers the cell to an in-memory queue, after the answer is decided, when:
   keep failing for up to `upstreams.negative_ttl` after room is made.
 
 The client's request still misses; a later `INSTALL` finds the release. `*` on a pull-through upstream (a mirror's is [another](#on-a-mirror-of-a-kista)) is allowed
-without versions or `allow_reserved`, and not on `duckdb-core`. It never
-matches an alias, a core name or a name another upstream of the channel lists, and it reserves no name in the tenant. On a `duckdb-community` upstream it matches community names (each fetch reserves
-its name as community, and the name keeps being pulled through); on any other kind it matches no
-reserved name. Limits per replica: 256 queued misses (32 per tenant), 4 fetches at once (and never
+without versions, on an upstream of any kind. It never
+matches an alias, a name another upstream of the channel lists when the fetch starts, or a name
+another source holds in the channel; a name listed meanwhile is settled by the channel's rule, which
+the first build to land writes. Limits per replica: 256 queued misses (32 per tenant), 4 fetches at once (and never
 all of `upstreams.concurrency`) and
 60 a minute per tenant, 8 waiting misses a caller, `upstreams.concurrency` fetches at once, 10,000
 cells in the negative cache.
@@ -844,7 +826,7 @@ kista admin -config /etc/kista/kista.yaml upstream extension add acme core httpf
 - Only a mirror takes a fetch mode, and a passthrough channel takes no lazy mirror (its requests
   carry no token, so no one could ask); a lazy mirror lists its names, or takes those its kista remote serves (`*`, as any mirror of a kista). The
   matrix limits count the whole matrix, lazy or not. Everything else is a mirror's: intake, licence
-  keys, the name's source in the channel, reservations, visibility, credentials, usage and events.
+  keys, the name's source in the channel, visibility, credentials, usage and events.
 
 **Compared with pull-through.** Both fetch on demand. Pull-through answers the first request `404`
 and is never run, so a cell it took is never refreshed, and `*` may take any name. A lazy mirror

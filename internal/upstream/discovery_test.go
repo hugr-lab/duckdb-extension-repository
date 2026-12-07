@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
@@ -209,7 +208,7 @@ func TestDiscoveryPutProbes(t *testing.T) {
 }
 
 // Spec 0039 PR 2: a lazy "*" mirror takes an ask for a discovered name; an intake (an ask's, a
-// run's) refuses a name reserved, or held by the tenant's own source, since it was discovered.
+// run's) refuses a name held by the tenant's own source since it was discovered.
 func TestDiscoveredIntake(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.kista()
@@ -239,15 +238,10 @@ func TestDiscoveredIntake(t *testing.T) {
 		if len(en.releases(t, "geo")) != 1 {
 			t.Fatal("an ask for a discovered name was not fetched")
 		}
-		if _, err := en.ten.Reserve(ctx, admin, "", []string{"tresor"}, store.ReservedCommunity, true); err != nil {
-			t.Fatal(err)
-		}
-		// the server's list outlives a test on a shared database, and the process's view follows it
-		t.Cleanup(reserved.SetForTest(reserved.Seed(), 0))
-		t.Cleanup(func() { _ = en.ten.Unreserve(ctx, admin, "", "tresor") })
+		// spec 0052: DuckDB's names are discovered and asked for as any other
 		offer("tresor")
-		if len(en.releases(t, "tresor")) != 0 {
-			t.Fatal("an ask took a name reserved since")
+		if len(en.releases(t, "tresor")) != 1 {
+			t.Fatal("an ask for a second discovered name was not fetched")
 		}
 		// the tenant's own zed since, in another channel: a run's intake refuses it too (the listing
 		// failing, the run keeps the names it has)
@@ -259,10 +253,8 @@ func TestDiscoveredIntake(t *testing.T) {
 		en.repo.namesStatus = http.StatusBadGateway
 		en.repo.mu.Unlock()
 		en.sync(t, false)
-		for _, n := range []string{"tresor", "zed"} {
-			if c := en.cell(t, n); c.Outcome != store.CellShadowed {
-				t.Fatalf("%s at the run: %+v", n, c)
-			}
+		if c := en.cell(t, "zed"); c.Outcome != store.CellShadowed {
+			t.Fatalf("zed at the run: %+v", c)
 		}
 		if rs := en.releases(t, "zed"); len(rs) != 0 {
 			t.Fatalf("zed: %+v", rs)

@@ -24,7 +24,7 @@ itself, and what a later release may change, is in [Compatibility](../compatibil
   replicas starting together never apply one twice.
 - Applied migrations are recorded in the table `schema_migrations` (`version`, `name`,
   `min_reader`, `applied_at`).
-- A binary's **schema level** is the number of migrations it carries. The next release carries 60; v0.1.0 to v0.1.3 carry 28.
+- A binary's **schema level** is the number of migrations it carries. The next release carries 61; v0.1.0 to v0.1.3 carry 28.
 
 ### Who migrates: `store.migrate`
 
@@ -110,6 +110,9 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0052_channel_next` | 52 | the channels' order references channels: an older replica's tenant reaper does not know it, and would fail deleting a tenant's channels |
 | `0053_retention` | 53 | an older replica does not know the `retired` release state (it would refuse or misread it), and its tenant reaper does not know `retention_pins`, which references channels |
 | `0055_received_reports` | 55 | an older replica does not know a feed's `via`: it would run such a feed against its issuer's URL, which must never be contacted |
+| `0057_client_keys` | 57 | an older replica that starts a tenant's deletion would not list the tenant's client keys in the deletion record, the keys its operator is told to retire in their key source |
+| `0058_tenant_credentials` | 58 | an older replica retires a client key without reading the tenant's credentials: a credential would be left naming a key that signs nothing |
+| `0061_remove_reserved_names` | 61 | reserved names and tenant shadows are dropped: an older replica reads `reserved_version` with every channel row and `shadows` for every passthrough snapshot, and writes `allow_reserved` with every entry |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -180,7 +183,50 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 60)
+## Upgrading to the next release (schema 61)
+
+### Reserved names and tenant shadows are removed (spec 0052)
+
+- **Migration `0061_remove_reserved_names`** drops the tables `reserved_names`,
+  `reserved_name_sources`, `reserved_version` and `shadows`, and the columns
+  `upstream_entries.allow_reserved` and `tenants.shadows_backfilled`. It **raises `min_reader` to
+  61**: stop every older replica first. An older replica reads `reserved_version` with every channel
+  row and `shadows` for every passthrough snapshot, and writes `allow_reserved` with every
+  upstream entry: it would fail on each.
+- **What changes.**
+  - No name is reserved. `publish` and `promote` on a tenant, a channel or an extension group
+    reach every name in their scope, the names DuckDB's core and community repositories have
+    among them. What holds a name in a channel is the channel's rule for it: a release from another
+    source than the rule's is refused (`409`), whatever the caller's grants. A channel that must
+    never take a name from a publisher gets a rule for it beforehand.
+  - A follow takes any name of its source the channel has no rule for. That includes a name a lazy
+    or pull-through upstream of the channel lists but has not fetched yet, which a publisher with
+    `publish` takes too. `*` takes any name no other upstream of the channel lists when its fetch
+    starts; a name listed after that is settled by the channel's rule. An alias is never taken. An
+    entry `httpfs` on a `repository` upstream is an entry like any other, and `*` is accepted on a
+    pull-through `duckdb-core` upstream.
+  - A passthrough channel serves every name its upstreams brought, whatever the tenant's signed
+    channels hold: a client names the repository it installs from.
+  - A DuckDB version is registered with its name, kind and C APIs only.
+- **Before the upgrade, remove from what you run:**
+  - the configuration's `reserved.community_sync` block: it is refused as an unknown key, and
+    kista does not start;
+  - `core_extensions` and `core_extensions_commit` on the bootstrap's versions, and
+    `allow_reserved` on its upstreams' entries: refused as unknown keys. Removing them changes
+    the section's digest: `kista serve` logs the change once, and `kista admin bootstrap` exits
+    `1` until `-accept` ([bootstrap](../configuration.md#bootstrap));
+  - `core_extensions`, `core_extensions_commit` and `force` in `POST /api/v1/duckdb-versions`, and
+    `allow_reserved` in an upstream's entries: refused as unknown members (`400`);
+  - `-core-extensions` and `-force` on `kista admin version add`, and `-allow-reserved` on
+    `kista admin upstream extension add`: unknown flags.
+- **Gone** (`404`, or an unknown command): `GET`, `POST /api/v1/reserved-names` and
+  `DELETE /api/v1/reserved-names/{name}`; `POST /api/v1/duckdb-versions/{v}/core-extensions`;
+  `GET /api/v1/tenants/{t}/shadows` and `DELETE …/shadows/{name}`; `kista duckdb`,
+  `kista admin reserved`, `kista admin shadow` and `kista admin version core-extensions`. A release
+  row and the events `release.add`, `release.publish` and `release.promote` carry no `shadows`;
+  the answer of a version's registration no `core_extensions_added`; `upstream.change` no
+  `allow_reserved`. The events `reserved.add`, `reserved.sync`, `reserved.remove`, `shadow.add` and
+  `shadow.remove` are no longer written; those already recorded stay until retention removes them.
 
 ### The index a channel serves (spec 0050 phase 2)
 

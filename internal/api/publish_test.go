@@ -61,7 +61,7 @@ func TestPublication(t *testing.T) {
 	}
 	grant("pat", "publish", "prod", "newext") // one extension in one channel
 	grant("cora", "publish", "prod", "")      // channel-wide
-	grant("hana", "publish", "", "httpfs")    // a reserved name, named
+	grant("hana", "publish", "", "httpfs")    // a name DuckDB has, named
 	file := built(t, "1.0", "newext_duckdb_cpp_init")
 	q := "/releases?version=1.0&platform=linux_amd64"
 
@@ -127,33 +127,30 @@ func TestPublication(t *testing.T) {
 		t.Errorf("stale: %d", r.status)
 	}
 
-	// reserved: a channel-wide grant does not reach httpfs; a grant naming it does
+	// spec 0052: no name narrows a grant: a channel-wide publish reaches httpfs, as a grant naming it
 	hf := built(t, "1.0", "httpfs_duckdb_cpp_init")
-	if r := m.upload(t, P+"httpfs"+q, tok("cora"), hf); r.status != 404 {
-		t.Errorf("httpfs with a channel-wide grant: %d", r.status)
+	r = m.upload(t, P+"httpfs"+q+"&visibility=public", tok("cora"), hf)
+	if r.status != 201 || strings.Contains(string(r.body), "shadows") {
+		t.Fatalf("httpfs with a channel-wide grant: %d %s", r.status, r.body)
 	}
-	if r := m.upload(t, P+"anyname"+q, tok("cora"), built(t, "1.0", "anyname_duckdb_cpp_init")); r.status != 201 {
-		t.Errorf("a channel-wide grant on another name: %d %s", r.status, r.body)
+	if r := m.upload(t, P+"httpfs"+strings.Replace(q, "1.0", "1.1", 1), tok("hana"), built(t, "1.1", "httpfs_duckdb_cpp_init")); r.status != 201 {
+		t.Errorf("httpfs with a grant naming it: %d %s", r.status, r.body)
 	}
-	r = m.upload(t, P+"httpfs"+q+"&visibility=public", tok("hana"), hf)
-	if r.status != 201 || r.json(t)["shadows"] != "core" {
-		t.Fatalf("httpfs with a grant naming it: %d %s", r.status, r.body)
+	ix := m.call(t, "GET", "/api/v1/tenants/acme/channels/prod/extensions/httpfs", "", "")
+	if row := ix.json(t)["releases"].([]any)[0].(map[string]any); row["origin"] != "publication" || strings.Contains(string(ix.body), "shadows") {
+		t.Errorf("httpfs in the index: %s", ix.body)
 	}
-	if row := m.call(t, "GET", "/api/v1/tenants/acme/channels/prod/extensions/httpfs", "", "").json(t)["releases"].([]any)[0].(map[string]any); row["shadows"] != "core" || row["origin"] != "publication" {
-		t.Errorf("httpfs in the index: %v", row)
-	}
-	// promoting a reserved name needs grants naming it on both sides
-	grant("pro", "promote", "staging", "")       // channel-wide promote
-	grant("pro", "publish", "prod", "httpfs")    // named publish on the source
-	grant("prn", "promote", "staging", "httpfs") // named promote
-	grant("prn", "publish", "prod", "httpfs")
+	// a promotion likewise: channel-wide grants on both sides
+	grant("pro", "promote", "staging", "")
+	grant("pro", "publish", "prod", "")
+	grant("prx", "promote", "staging", "") // promote without publish on the source
 	body := `{"from_channel":"prod","version":"1.0"}`
 	const SP = "/api/v1/tenants/acme/channels/staging/extensions/httpfs/releases/promote"
-	if r := m.call(t, "POST", SP, tok("pro"), body); r.status != 404 {
-		t.Errorf("a channel-wide promote of httpfs: %d", r.status)
+	if r := m.call(t, "POST", SP, tok("prx"), body); r.status != 404 {
+		t.Errorf("a promote of httpfs without publish on its source: %d", r.status)
 	}
-	if r := m.call(t, "POST", SP, tok("prn"), body); r.status != 201 {
-		t.Errorf("a named promote of httpfs: %d %s", r.status, r.body)
+	if r := m.call(t, "POST", SP, tok("pro"), body); r.status != 201 || strings.Contains(string(r.body), "shadows") {
+		t.Errorf("a channel-wide promote of httpfs: %d %s", r.status, r.body)
 	}
 }
 

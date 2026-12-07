@@ -352,13 +352,4 @@ func TestDistributionAdminOwnPublishers(t *testing.T) {
 	if r := call(200, "GET", T+"/publishers", da, ""); !strings.Contains(string(r.body), `"fingerprint"`) {
 		t.Fatalf("its distributor's publisher's keys: %s", r.body)
 	}
-
-	// the server's reserved names, to a distribution admin, are each a name and its kind
-	if r := call(200, "GET", "/api/v1/reserved-names?name=json", da, ""); !strings.Contains(string(r.body), `"name":"json"`) ||
-		strings.Contains(string(r.body), "sources") || strings.Contains(string(r.body), "added_at") {
-		t.Fatalf("a distribution admin's reserved names: %s", r.body)
-	}
-	if r := call(200, "GET", "/api/v1/reserved-names?name=json", sa, ""); !strings.Contains(string(r.body), `"sources"`) {
-		t.Fatalf("a server administrator's reserved names: %s", r.body)
-	}
 }

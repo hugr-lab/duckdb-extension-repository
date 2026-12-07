@@ -80,10 +80,12 @@ kista admin channel follow acme/nightly          # the follows, and the names ea
 ```
 
 A follow does not take a name the tenant uses from another source (another source has builds of it,
-or a channel serves it from another source), a reserved name, a name two of the channel's follows
-offer, or, from a distributor's publisher, a name an upstream of the tenant lists (spec 0037): each is
+or a channel serves it from another source), or a name two of the channel's follows offer: each is
 listed as skipped, with the reason, after the placement pass's next look at the source (a new build
-of it, or hourly). A rule naming the source takes such a name.
+of it, or hourly). A rule naming the source takes such a name. No name is reserved: a follow takes
+the names DuckDB's repositories have too, and a name a lazy or pull-through upstream of the channel
+lists but has not fetched yet; a channel that must take a name from one source gets a
+[rule](#switch-a-names-source) for it beforehand.
 
 What the distributor reads of the tenant's catalogue is its own: a distribution admin reads its
 distributors' publishers' entries, and the publisher itself reads its own entries with a signed

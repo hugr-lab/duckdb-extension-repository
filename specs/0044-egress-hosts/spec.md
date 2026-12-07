@@ -1,6 +1,7 @@
 # Spec 0044: Egress hosts, a server-wide host allowlist for what kista fetches for tenants
 
 - **Status**: implemented
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: the community sync's row goes (with `app.CommunityEgress`); spec 0050 phase 6's pass (`metadata.community.url`) brings its own client under the same rule.
 - **Date**: 2026-11-05
 - **Author**: vgsml, Claude
 

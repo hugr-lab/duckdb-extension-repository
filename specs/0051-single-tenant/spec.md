@@ -1,6 +1,7 @@
 # Spec 0051: A single-tenant server and registration by host
 
 - **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews applied)
+- **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: `reserved …` leaves the `kista admin` table; `make reserved` and the core names lines leave "Moving the pin" and "Before the tag".
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 

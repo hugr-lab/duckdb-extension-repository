@@ -33,16 +33,9 @@ type Ingest struct {
 	KeySource string
 	// Provenance makes the release's provenance from the fingerprint of the key that verified.
 	Provenance func(key string) string
-	// ReserveKind reserves the name (core or community) with ReserveSource when the release is
-	// inserted: a build mirrored from DuckDB's own repositories brings its name (spec 0030). "": none.
-	ReserveKind, ReserveSource string
-	// AnyKind is the upstream's kind when "*" took the name (spec 0009 phase 2, spec 0030): the
-	// release insert checks again, under its locks, that no reservation came since. "": listed.
-	AnyKind string
-	// DiscoveredKind is the upstream's kind when its mirror's "*" discovered the name (spec 0039):
-	// the insert checks again, under its locks, that the server reserved it not since (the tenant's
-	// own names are the discovery's to skip). "": listed.
-	DiscoveredKind string
+	// Discovered says the upstream's mirror's "*" discovered the name (spec 0039): the insert checks
+	// under its locks that no source of the tenant other than an upstream holds the name since.
+	Discovered bool
 }
 
 // Ingested is an intake's result: the release (new or the slot's), whether it existed, and the
@@ -107,7 +100,7 @@ func (s *Service) Ingest(ctx context.Context, a authz.Actor, sc store.ServeChann
 		return res, err
 	}
 	it := item{b: b, visibility: in.Visibility, origin: store.OriginUpstream, originSignature: f.Signature, source: store.UpstreamSource(in.UpstreamID),
-		reserveKind: in.ReserveKind, reserveSource: in.ReserveSource, anyKind: in.AnyKind, discoveredKind: in.DiscoveredKind}
+		discovered: in.Discovered}
 	it.b.Source = it.source
 	if in.Provenance != nil {
 		it.provenance = in.Provenance(key)

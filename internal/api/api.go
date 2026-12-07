@@ -667,11 +667,6 @@ func init() {
 			http.MethodPost: mb(serverAdmin, (*Handler).addDuckDBVersion)}},
 		{"duckdb-versions/{v}", idx((*Handler).duckdbVersion)},
 		{"duckdb-versions/{v}/c-apis", map[string]rule{http.MethodPost: mb(serverAdmin, (*Handler).addCAPI)}},
-		{"duckdb-versions/{v}/core-extensions", map[string]rule{http.MethodPost: mb(serverAdmin, (*Handler).addCoreExtensions)}},
-		// spec 0030: the server's reserved extension names
-		{"reserved-names", map[string]rule{http.MethodGet: m(distributionAdmin, (*Handler).listReserved),
-			http.MethodPost: mb(serverAdmin, (*Handler).addReserved)}},
-		{"reserved-names/{name}", map[string]rule{http.MethodDelete: m(serverAdmin, (*Handler).removeReserved)}},
 		{"tenants", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listTenants),
 			http.MethodPost: mb(serverAdmin, (*Handler).createTenant)}},
 		// spec 0037: a distribution admin reads a tenant's state and expected holder
@@ -948,8 +943,6 @@ func init() {
 		{"tenants/{t}/upstreams/{name}/platforms/{item}", map[string]rule{http.MethodDelete: m(pathAdmin, removeUpstreamItem("platforms"))}},
 		{"tenants/{t}/upstreams/{name}/keys", map[string]rule{http.MethodGet: m(pathAdmin, listUpstreamItems("keys")),
 			http.MethodPost: mb(pathAdmin, addUpstreamItem("keys"))}},
-		{"tenants/{t}/shadows", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).listShadows)}},
-		{"tenants/{t}/shadows/{name}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).removeShadow)}},
 		{"tenants/{t}/upstreams/{name}/keys/{item}", map[string]rule{http.MethodDelete: m(pathAdmin, removeUpstreamItem("keys"))}},
 	}
 }
@@ -1280,25 +1273,6 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			res.PackageGroup = p["g"] // a group's administrators read it (spec 0017)
 		}
-		if p["ext"] != "" && h.o.Store != nil {
-			ptype := typ // a channel's name is of the channel's type
-			if p["c"] != "" {
-				ct, err := h.o.Store.ChannelType(ctx, c.tenant.ID, p["c"])
-				if err != nil && !errors.Is(err, store.ErrNotFound) {
-					h.fail(w, err)
-					return caller{}, false
-				}
-				if err == nil {
-					ptype = ct
-				}
-			}
-			kind, err := h.o.Store.ReservedFor(ctx, name, ptype, p["ext"]) // spec 0030: DuckDB's, its upstreams'
-			if err != nil {
-				h.fail(w, err)
-				return caller{}, false
-			}
-			res.Reserved = kind != ""
-		}
 		allowed := false
 		for _, v := range ru.verbs {
 			err := h.o.Authz.Allow(ctx, a, v, res)
@@ -1374,7 +1348,7 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 }
 
 // takesType reports whether a route takes ?type= (spec 0034's vocabulary): the tenant-level routes
-// keyed or filtered by a name (licences and their keys, the server's reserved names,
+// keyed or filtered by a name (licences and their keys,
 // a package's attachments, the catalogue's routes, the grants and the groups filtered by extension,
 // statistics), and a channel's and an upstream's routes, where it must be the channel's. Anywhere
 // else a type would be ignored, so it is refused: a creation, a grant or a member change names its
@@ -1383,7 +1357,6 @@ func takesType(pattern, method string) bool {
 	get := method == http.MethodGet || method == http.MethodHead
 	switch {
 	case strings.Contains(pattern, "/channels/{c}"), strings.HasPrefix(pattern, "tenants/{t}/upstreams/{name}"),
-		pattern == "reserved-names", pattern == "reserved-names/{name}",
 		strings.HasPrefix(pattern, "tenants/{t}/extensions/{ext}/attachments"), strings.HasPrefix(pattern, "tenants/{t}/catalogue"),
 		strings.HasPrefix(pattern, "tenants/{t}/stats/"), strings.HasPrefix(pattern, "tenants/{t}/licenses"),
 		strings.HasPrefix(pattern, "tenants/{t}/license-keys"), pattern == "distributor-stats/downloads",
