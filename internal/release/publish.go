@@ -193,6 +193,14 @@ func (s *Service) promote(ctx context.Context, a authz.Actor, tenant, channel, n
 
 var bodyHashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// ValidBodyHash checks a body hash as kista writes one: 64 lowercase hex digits.
+func ValidBodyHash(hash string) error {
+	if !bodyHashRe.MatchString(hash) {
+		return fmt.Errorf("%w: a body hash is 64 lowercase hex digits", store.ErrInvalid)
+	}
+	return nil
+}
+
 // Block bans a body hash in a tenant (spec 0008): the block is committed first, then every signed
 // channel of the tenant is swept under its lock and the body's releases are yanked. Every release
 // insert checks the block under the same lock, so none slips past. Blocking a banned hash sweeps
@@ -201,8 +209,8 @@ func (s *Service) Block(ctx context.Context, a authz.Actor, tenant, hash, reason
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: tenant}); err != nil {
 		return store.Block{}, false, err
 	}
-	if !bodyHashRe.MatchString(hash) {
-		return store.Block{}, false, fmt.Errorf("%w: a body hash is 64 lowercase hex digits", store.ErrInvalid)
+	if err := ValidBodyHash(hash); err != nil {
+		return store.Block{}, false, err
 	}
 	if reason == "" {
 		return store.Block{}, false, fmt.Errorf("%w: a block needs a reason", store.ErrInvalid)
