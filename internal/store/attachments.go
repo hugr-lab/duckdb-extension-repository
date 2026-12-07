@@ -274,11 +274,6 @@ func (t *Tx) SetAttachmentFlags(ctx context.Context, a *Attachment, visibility s
 	if expected == 0 {
 		expected = a.Version
 	}
-	if a.Feedable || feedable { // spec 0050: a shared document is listed by the tenant's channels' indexes
-		if err := t.TouchInfoBody(ctx, a.TenantID, a.BodyHash); err != nil {
-			return err
-		}
-	}
 	return t.cas(ctx, "UPDATE attachments SET visibility = ?, feedable = ?, version = version + 1 WHERE id = ? AND version = ? AND removed_at IS NULL",
 		[]any{visibility, feedable, a.ID, expected}, func() { a.Visibility, a.Feedable, a.Version = visibility, feedable, expected+1 })
 }
@@ -293,19 +288,9 @@ func (t *Tx) RemoveAttachment(ctx context.Context, a Attachment) (deleteObject b
 	}
 	// its successor takes over what it superseded: the chain stays one chain, and an older version
 	// never becomes a head again (spec 0011)
-	res, err := t.exec(ctx, "UPDATE attachments SET supersedes = ? WHERE tenant_id = ? AND issuer = ? AND supersedes = ?",
-		nullable(a.Supersedes), a.TenantID, a.Issuer, a.IssuerID)
-	if err != nil {
+	if _, err := t.exec(ctx, "UPDATE attachments SET supersedes = ? WHERE tenant_id = ? AND issuer = ? AND supersedes = ?",
+		nullable(a.Supersedes), a.TenantID, a.Issuer, a.IssuerID); err != nil {
 		return false, err
-	}
-	// spec 0050: no index lists it any more, with or without a withdrawal; and a chain re-linked
-	// changes which of its documents an info leaves out first
-	if relinked, err := res.RowsAffected(); err != nil {
-		return false, err
-	} else if a.Feedable || relinked > 0 {
-		if err := t.TouchInfoBody(ctx, a.TenantID, a.BodyHash); err != nil {
-			return false, err
-		}
 	}
 	return true, t.cas(ctx, "DELETE FROM attachments WHERE id = ?", []any{a.ID}, func() {})
 }

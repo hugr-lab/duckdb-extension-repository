@@ -233,16 +233,15 @@ func TestFeedBetweenServers(t *testing.T) {
 	if res := sub.run(t, "enterest"); res.Error != "" || res.Counts["received"] != 0 {
 		t.Fatalf("second run: %+v", res)
 	}
-	// no longer offered at the source: no withdrawal (spec 0050), what the subscriber took stays;
-	// then offered again, then to administrators only
+	// withdrawn at the source, then offered again, then to administrators only
 	if _, err := m.att.SetFlags(ctx, admin, "acme", pkgtype.Of("tresor"), rv.ID, nil, &no, 0); err != nil {
 		t.Fatal(err)
 	}
-	if res := sub.run(t, "enterest"); res.Error != "" || res.Counts["withdrawn"] != 0 || res.Counts["received"] != 0 {
-		t.Fatalf("un-offered: %+v", res)
+	if res := sub.run(t, "enterest"); res.Counts["withdrawn"] != 1 {
+		t.Fatalf("withdrawal: %+v", res)
 	}
-	if d := sub.docs(t, body); !d[0].WithdrawnAt.IsZero() || len(attachment.Readable(d, map[string]bool{body: true})) != 1 {
-		t.Fatalf("un-offering withdrew what the subscriber holds: %+v", d)
+	if d := sub.docs(t, body); d[0].WithdrawnAt.IsZero() || len(attachment.Readable(d, map[string]bool{body: true})) != 0 {
+		t.Fatalf("not withdrawn: %+v", d)
 	}
 	if _, err := m.att.SetFlags(ctx, admin, "acme", pkgtype.Of("tresor"), rv.ID, nil, &yes, 0); err != nil {
 		t.Fatal(err)

@@ -616,39 +616,41 @@ metadata route's answer (`limits`).
 
 **Phase 2 (serving) as built.** `internal/infoindex` computes a name's parts and infos and keeps
 them per channel; `internal/serve` answers the four routes through the route table (five rows, the
-prefix step untouched) and signs the root. Migration `0060_info_version` is additive. Choices made
-in the code, each within the design:
+prefix step untouched) and signs the root. Migration `0060_info_version` is additive.
+
+**Documents are not served by this phase.** The owner's next model (spec 0053, a draft: one
+catalogue per server, documents the source's and trusted on its word) removes issuer statements
+and attestation keys, so this phase carries none of what "Which documents an info lists" describes:
+an info names its build (`v`, `name`, `version`, `platform`, `body_hash`) and lists no artifact, a
+root names no issuer, and the artifact route serves an entry's icon only. `feedable`, its
+withdrawal on un-sharing and the feeds are as on main. `info.max_size` is a setting nothing reads
+yet. What the info lists, and what marks a name for a document, come with that model.
+
+Choices made in the code, each within the design:
 
 - **Three variants of a part**, not two: public, whole, and what a suspended tenant says (the
   `revoked` rows alone). A suspended tenant's root lists the names its token holds that have such
   rows.
-- **What marks a name.** A document is a tenant's and an entry's metadata its source's, so a change
-  marks the name in every signed channel of the tenant of that type. The store's writes mark
-  (`PutEntryMeta`, `InsertStatement`, `SetAttachmentFlags`, `RemoveAttachment` and the chain it
-  re-links, `DeleteStatements`, the attestation key writes), so no caller can forget. **Such a
-  write locks the rows of the tenant's signed channels of the type for its transaction**: the
-  count is taken there, package types in one order, and the marks are written by set for the
-  channels that were counted.
+- **Every build served has an info**, so a part's build always carries `info` and `href`.
+- **What marks a name**: a write of an entry's metadata (its icon too). The metadata is its
+  source's, so the write marks the name in every signed channel of the tenant of that type; the
+  store's write marks (`PutEntryMeta`), so no caller can forget. **Such a write locks the rows of
+  the tenant's signed channels of the type for its transaction**: the count is taken there, and the
+  marks are written by set for the channels that were counted.
 - **What is read again.** A snapshot that moves reads everything of the channel again and computes
-  every part: a release may bring a build whose body has documents already, and a write no replica
-  marked (an older replica's during a rolling upgrade) is served from then on. Marks decide only
-  between two snapshots: the marked names are read and computed again, the others kept.
-- **Un-sharing issues no withdrawal**, already in this phase (the flag is still named `feedable`):
-  it stops listing; removing the document withdraws it.
-- **An info lists** every shared document of the build's body whose last statement does not
-  withdraw it, superseded ones too, and the last statement of each document that does. The cut
-  takes superseded documents first, then the oldest heads; a part's cut takes the builds of the
-  oldest versions first. Both are logged.
-- **A file that is not served.** A part or an info whose `revoked` rows or withdrawals do not fit
-  is not written: the root says `partial: true` and does not list the name (a reader removes
-  nothing on a partial root), the part answers `503`, a build whose info is not served has no
-  `info`. A root that does not fit, as a payload or as its file, is refused before any key is
-  opened and answers `503`. Administrators see why in a new event, `index.refused`, under a subject
-  of its own (`index:<channel>[/ext:<name>]`), once per file and reason by each replica (a root:
-  once per content and `info.root_age`): the events are the one place administrators already see a
-  channel's advisory problems (`source.waiting`, `license.public_warning`). It is read by the
-  tenant's administrators and auditors, not by a channel's administrators, whose reads are of
-  `channel:<c>` subjects.
+  every part, so a write no replica marked (an older replica's during a rolling upgrade) is served
+  from then on. Marks decide only between two snapshots: the marked names are read and computed
+  again, the others kept.
+- **A part's cut** takes the builds of the oldest versions first, and is logged.
+- **A file that is not served.** A part whose `revoked` rows do not fit is not written: the root
+  says `partial: true` and does not list the name (a reader removes nothing on a partial root) and
+  the part answers `503`. A root that does not fit, as a payload or as its file, is refused before
+  any key is opened and answers `503`. Administrators see why in a new event, `index.refused`,
+  under a subject of its own (`index:<channel>[/ext:<name>]`), once per file and reason by each
+  replica (a root: once per content and `info.root_age`): the events are the one place
+  administrators already see a channel's advisory problems (`source.waiting`,
+  `license.public_warning`). It is read by the tenant's administrators and auditors, not by a
+  channel's administrators, whose reads are of `channel:<c>` subjects.
 - **The root's `ETag`** is of the payload with a fixed `issued_at` **and of the serving key's
   fingerprint**: replicas agree on it and signing again moves nothing, and a key rotation moves it,
   so a mirror that has not followed the rotation reads the new root and shows the key it does not
@@ -668,9 +670,8 @@ in the code, each within the design:
   binary; unread grants are `503` on the artifact too.
 - **A missing path** is `404` on the root, part and artifact routes, as on the other dash routes;
   an info's miss is the binary's (`401` without a token), for a channel without a serving key too.
-- **An artifact is a download**: the content is read whole and the store's read slot given back
-  before anything is sent, and a `GET` takes a download slot of the replica and of the client and
-  the deadline the API's download has.
+- **An icon is a download**: it is read whole before anything is sent, and a `GET` takes a
+  download slot of the replica and of the client and the deadline the API's download has.
 - **Headers.** Every answer has `Vary: Authorization`; a private one is `private, no-cache` (a
   private binary is `no-store`: these files are read conditionally by mirrors).
 - **Settings and ranges**: `info.max_size` 64 KiB to 4 MiB, `info.root_age` 1 minute to 720 hours,
@@ -681,10 +682,10 @@ in the code, each within the design:
   part carries them, beside rows only.
 - **The effective metadata** is the entry's own (`infoindex.Effective`); received and derived
   metadata join there in phases 4 and 6.
-- **Fixtures**: `index.info.json`, `part.info.json`, `build.info.json`, `icon.png`; a suspended
-  source's `partial.info.json` and `suspended-part.info.json` (a revoked row with a reason); and
-  `index-well-known.json`, the `.well-known` file whose key signed those roots (the earlier
-  fixtures' keys were thrown away).
+- **Fixtures**: `index.info.json`, `part.info.json`, `build.info.json` (no documents), `icon.png`;
+  a suspended source's `partial.info.json` and `suspended-part.info.json` (a revoked row with a
+  reason); and `index-well-known.json`, the `.well-known` file whose key signed those roots (the
+  earlier fixtures' keys were thrown away).
 
 Left: `kista repo index` with its end-to-end case is the other half of this phase, and the frozen
 members in `website/docs/compatibility.md` come with it (#203); both halves land before any tag.

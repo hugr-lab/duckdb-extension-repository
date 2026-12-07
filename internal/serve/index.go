@@ -24,12 +24,13 @@ import (
 //	<prefix>/-/index.info.json                 the root, signed, in the caller's view
 //	<prefix>/-/index/<name>.info.json          a name's part, in the caller's view
 //	<dir of the build's file>/<name>.info.json a build's info, answered as the binary at that path
-//	<prefix>/-/artifacts/<name>/<sha256>       an icon or a document a part or an info lists
+//	<prefix>/-/artifacts/<name>/<sha256>       the icon a part lists
 //
 // A caller sees the public builds, and the private ones of the names it holds install on. A part
 // has two variants, public and whole; a root lists, per name, the hash of the caller's variant.
 // The parts and the infos are computed and kept by internal/infoindex; the root is signed here,
-// with the channel's serving key.
+// with the channel's serving key. An info names its build and lists nothing yet: documents are left
+// to the model that follows (spec 0053, a draft).
 
 // indexActor is the actor of the index's own events.
 const indexActor = "system:index"
@@ -367,10 +368,10 @@ func (h *Handler) buildInfo(w http.ResponseWriter, r *http.Request, rt route) {
 	indexAnswer(w, r, fileETag(f.Sum), cache, func() ([]byte, bool) { return f.Data, true })
 }
 
-// artifact answers GET <prefix>/-/artifacts/<name>/<sha256>: an entry's icon or a document's
-// content, to whoever is served a part or an info of the name that lists it. It is sent as a file,
-// never to be rendered, as the API sends a document, and as a download: within the replica's and
-// the client's download slots, and the time the API gives a document.
+// artifact answers GET <prefix>/-/artifacts/<name>/<sha256>: an entry's icon, to whoever is served
+// a part of the name that lists it. It is sent as a file, never to be rendered, as the API sends a
+// document, and as a download: within the replica's and the client's download slots, and the time
+// the API gives a document.
 func (h *Handler) artifact(w http.ResponseWriter, r *http.Request, rt route) {
 	ctx := r.Context()
 	sc, err := h.st.GetServeChannel(ctx, rt.tenant, rt.channel)
@@ -383,7 +384,7 @@ func (h *Handler) artifact(w http.ResponseWriter, r *http.Request, rt route) {
 		return
 	}
 	// a token that is not accepted is no token, as on the binary; grants that cannot be read are
-	// 503, as on the root and the parts (a private artifact would answer as missing)
+	// 503, as on the root and the parts (a private name's icon would answer as missing)
 	installs, _, r, err := h.identity(r, sc, rt.kind.String())
 	if err != nil && !errors.Is(err, errTokenRefused) {
 		plain(w, http.StatusServiceUnavailable, body503)
@@ -430,15 +431,9 @@ func (h *Handler) artifact(w http.ResponseWriter, r *http.Request, rt route) {
 			return
 		}
 		defer release()
-		// the content is taken out of the store whole (it is at most attachments.max_size, an icon
-		// metadata.icon_max_size) and the store's read slot given back before anything is sent: a
-		// slow reader holds a download slot, never a read of the documents
-		if a.AttachmentID == "" {
-			body, err = h.blob.ReadIcon(ctx, domain, a.SHA256, a.Size)
-		} else {
-			err = h.blob.ReadAttachment(ctx, domain, a.AttachmentID, a.SHA256, a.Size, func(b []byte) error { body = b; return nil })
-		}
-		if err != nil {
+		// the icon is taken out of the store whole (it is at most metadata.icon_max_size) before
+		// anything is sent: a slow reader holds a download slot, and nothing of the store
+		if body, err = h.blob.ReadIcon(ctx, domain, a.SHA256, a.Size); err != nil {
 			hd.Del("ETag")
 			h.fail(w, err)
 			return

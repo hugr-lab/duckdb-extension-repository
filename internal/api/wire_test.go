@@ -36,7 +36,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/serve"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/statement"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
@@ -361,7 +360,7 @@ func wireProduce(t *testing.T) wireWorld {
 		t.Fatalf("no wire %s at the source", version)
 		return ""
 	}
-	readers, yes := store.VisibleReaders, true
+	readers, yes, no := store.VisibleReaders, true, false
 	offer := func(body, kind, mt, title, content string, to *string) store.Attachment {
 		t.Helper()
 		a, err := src.att.Attach(ctx, admin, "acme", pkgtype.Of("wire"), attachment.AttachInput{BodyHash: body, Kind: kind, MediaType: mt,
@@ -427,8 +426,8 @@ func wireProduce(t *testing.T) wireWorld {
 	// the source's documents about 1.1: a review offered to readers, and notes offered and withdrawn
 	offer(bodyOf("1.1"), store.KindReview, attachment.Review, "Review of wire 1.1", review, &readers)
 	notes := offer(bodyOf("1.1"), store.KindNotes, attachment.Markdown, "Notes", "# Notes\n", nil)
-	// removed: the removal is the withdrawal (un-offering issues none, spec 0050)
-	fail("withdrawing the notes", src.att.Remove(ctx, admin, "acme", pkgtype.Of("wire"), notes.ID))
+	_, err = src.att.SetFlags(ctx, admin, "acme", pkgtype.Of("wire"), notes.ID, nil, &no, 0)
+	fail("withdrawing the notes", err)
 	clear(net.sent)          // the fixtures are this run's request and answer: a body with a cursor, a new one
 	for k := range net.got { // and this run's one document: the first run's are forgotten
 		if strings.HasPrefix(k, "GET "+wireAPI+"/feed/documents/") {
@@ -534,8 +533,8 @@ func wireProduce(t *testing.T) wireWorld {
 // wireIndex reads the index's fixtures with this binary's readers (spec 0050): the root verifies
 // with the key of the .well-known file written with it and lists every name; the part is the one
 // its hash names, with the entry's metadata, its icon, the build served and the one taken back; the
-// info is the one the part names, with a document and a withdrawal whose statements verify with
-// the keys the root gives and bind to their rows; the icon is the bytes the part names.
+// info is the one the part names, of that build, listing nothing (documents are not served by this
+// phase); the icon is the bytes the part names.
 func wireIndex(t *testing.T, fix map[string][]byte) {
 	t.Helper()
 	var wk struct {
@@ -554,7 +553,7 @@ func wireIndex(t *testing.T, fix map[string][]byte) {
 	}
 	root, err := info.VerifyRoot(fix[wireRoot], pinned)
 	if err != nil || !root.Complete() || root.Skipped.Total() != 0 || root.PackageType != pkgtype.DuckDBExtension || root.IssuedAt == "" ||
-		len(root.Issuers) != 1 || root.Issuers[0].Issuer != wireFeedURL {
+		len(root.Issuers) != 0 {
 		t.Fatalf("%s: %v %+v", wireRoot, err, root)
 	}
 	at := slices.IndexFunc(root.Names, func(n info.RootName) bool { return n.Name == "wire" })
@@ -572,38 +571,8 @@ func wireIndex(t *testing.T, fix map[string][]byte) {
 		t.Fatalf("%s is not the icon the part names: %+v", wireIcon, part.Icon)
 	}
 	in, err := info.DecodeInfo(fix[wireInfo], "wire", part.Builds[0])
-	if err != nil || in.Skipped.Total() != 0 || len(in.Artifacts) != 2 {
+	if err != nil || in.Skipped.Total() != 0 || len(in.Artifacts) != 0 || in.Version != "1.1" || in.BodyHash != part.Builds[0].BodyHash {
 		t.Fatalf("%s: %v %+v", wireInfo, err, in)
-	}
-	keys, unread := root.Issuers[0].PublicKeys()
-	if unread != 0 || len(keys) == 0 {
-		t.Fatalf("the root's issuer keys: %d, %d unread", len(keys), unread)
-	}
-	withdrawals, documents := 0, 0
-	for _, a := range in.Artifacts {
-		stmt, sig, err := a.Signed()
-		if err != nil {
-			t.Fatalf("%s: an artifact's statement: %v", wireInfo, err)
-		}
-		st, err := statement.Verify(stmt, sig, keys)
-		if err != nil {
-			t.Fatalf("%s: a statement does not verify with the root's keys: %v", wireInfo, err)
-		}
-		w, err := a.Bind(in, st)
-		switch {
-		case err != nil:
-			t.Fatalf("%s: a statement does not bind: %v", wireInfo, err)
-		case w:
-			withdrawals++
-		default:
-			documents++
-			if a.Kind != store.KindReview || info.CheckArtifactHref(a.Href) != nil || st.Title != "Review of wire 1.1" {
-				t.Fatalf("%s: the document: %+v", wireInfo, a)
-			}
-		}
-	}
-	if withdrawals != 1 || documents != 1 {
-		t.Fatalf("%s: %d withdrawals, %d documents", wireInfo, withdrawals, documents)
 	}
 	// a suspended source: a root that lists not all of its names, and removes none at its reader;
 	// a part that only takes away, its row with the distributor's reason

@@ -3,7 +3,6 @@ package store_test
 import (
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,8 +43,7 @@ func TestMigrationInfoVersion(t *testing.T) {
 
 // Spec 0050: what moves a channel's index without a release moves channels.info_version and marks
 // the name, in every signed channel of the tenant of the package's type, and moves no other
-// counter: an entry's metadata, a document shared, stated, un-shared, removed or collected, an
-// attestation key. InfoDocuments reads what the infos list.
+// counter: an entry's metadata.
 func TestInfoVersion(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -57,16 +55,6 @@ func TestInfoVersion(t *testing.T) {
 				return err
 			}
 			return tx.CreateChannel(ctx, &mirror)
-		})
-		b, other := cppBuild(tn, "tresor", "1.0", "a"), cppBuild(tn, "acl", "1.0", "b")
-		alias := cppBuild(tn, "vault", "1.0", "a") // the same body under another name
-		inTx(t, s, func(tx *store.Tx) error {
-			for _, x := range []*store.Build{&b, &other, &alias} {
-				if err := tx.FindOrInsertBuild(ctx, x); err != nil {
-					return err
-				}
-			}
-			return nil
 		})
 		at := func(name string) store.Channel {
 			t.Helper()
@@ -145,77 +133,11 @@ func TestInfoVersion(t *testing.T) {
 			return tx.TouchInfoName(ctx, tn.ID, "other_type", "tresor")
 		})
 
-		doc := store.Attachment{TenantID: tn.ID, BodyHash: b.BodyHash, Kind: store.KindNotes, MediaType: "text/markdown", Title: "t", Size: 1,
-			ContentHash: strings.Repeat("0", 64), Summary: `{}`, Origin: store.AttachedByTenant, AttachedBy: "os:1:t",
-			Visibility: store.VisibleAdministrators}
-		step("a document attached, not shared", nil, func(tx *store.Tx) error { return tx.InsertAttachment(ctx, &doc) })
-		both := []string{"tresor", "vault"}
-		step("a document shared", both, func(tx *store.Tx) error {
-			return tx.SetAttachmentFlags(ctx, &doc, store.VisibleAdministrators, true, 0)
-		})
-		state := func(seq int64, withdrawn bool) func(tx *store.Tx) error {
-			return func(tx *store.Tx) error {
-				return tx.InsertStatement(ctx, store.IssuedStatement{TenantID: tn.ID, Seq: seq, IssuerID: doc.IssuerID, BodyHash: b.BodyHash,
-					Withdrawn: withdrawn, Statement: []byte(`{"seq":1}`), Signature: []byte{1, 2}, IssuedAt: time.Now()})
-			}
+		// a release does not move it, and a metadata write moves no counter of the snapshot (since)
+		inTx(t, s, func(tx *store.Tx) error { return tx.BumpReleaseVersion(ctx, beta.ID) })
+		if c := at("beta"); c.ReleaseVersion != 1 || c.InfoVersion != at("prod").InfoVersion {
+			t.Fatalf("a release moved the index's count: %+v", c)
 		}
-		step("its statement", both, state(1, false))
-		docs, err := s.InfoDocuments(ctx, tn.ID, pkgtype.DuckDBExtension)
-		if err != nil || len(docs) != 2 || len(docs["tresor"].Shared) != 1 || docs["tresor"].Shared[0].ID != doc.ID ||
-			len(docs["vault"].Latest) != 1 || docs["vault"].Latest[0].Seq != 1 || docs["acl"] != nil {
-			t.Fatalf("the documents of every name: %+v %v", docs, err)
-		}
-		step("a statement again", both, state(2, false))
-		key := store.Key{TenantID: tn.ID, Fingerprint: "sha256:" + strings.Repeat("e", 64), SignerRef: "file:e", PublicKey: []byte{1},
-			State: store.KeyActive}
-		step("an attestation key", both, func(tx *store.Tx) error { return tx.InsertAttestationKey(ctx, &key, "os:1:t") })
-		step("an attestation key's state", both, func(tx *store.Tx) error {
-			return tx.SetAttestationKeyState(ctx, &key, store.KeyTrusted, "os:1:t")
-		})
-		step("un-shared", both, func(tx *store.Tx) error {
-			return tx.SetAttachmentFlags(ctx, &doc, store.VisibleAdministrators, false, 0)
-		})
-		step("its withdrawal", both, state(3, true))
-		docs, err = s.InfoDocumentsOf(ctx, tn.ID, pkgtype.DuckDBExtension, []string{"tresor", "acl"})
-		if err != nil || len(docs) != 1 || len(docs["tresor"].Shared) != 0 || len(docs["tresor"].Latest) != 1 ||
-			docs["tresor"].Latest[0].Seq != 3 || !docs["tresor"].Latest[0].Withdrawn {
-			t.Fatalf("the documents of the names asked: %+v %v", docs, err)
-		}
-		step("shared again and removed", both, func(tx *store.Tx) error {
-			if err := tx.SetAttachmentFlags(ctx, &doc, store.VisibleAdministrators, true, 0); err != nil {
-				return err
-			}
-			_, err := tx.RemoveAttachment(ctx, doc)
-			return err
-		})
-		step("its statements collected", both, func(tx *store.Tx) error { return tx.DeleteStatements(ctx, tn.ID, doc.IssuerID) })
-		if docs, err := s.InfoDocuments(ctx, tn.ID, pkgtype.DuckDBExtension); err != nil || len(docs) != 0 {
-			t.Fatalf("after the collector: %+v %v", docs, err)
-		}
-		// no name asked reads nothing, not every name
-		if docs, err := s.InfoDocumentsOf(ctx, tn.ID, pkgtype.DuckDBExtension, nil); err != nil || len(docs) != 0 {
-			t.Fatalf("the documents of no name: %+v %v", docs, err)
-		}
-		// a chain re-linked by a removal marks the name, though the document removed was not shared:
-		// which documents an info leaves out first depends on the links
-		chain := make([]store.Attachment, 3)
-		for i := range chain {
-			chain[i] = doc
-			chain[i].ID, chain[i].IssuerID, chain[i].Feedable, chain[i].Supersedes = "", "", false, ""
-			if i > 0 {
-				chain[i].Supersedes = chain[i-1].ID
-			}
-			step("a link of a chain attached", nil, func(tx *store.Tx) error { return tx.InsertAttachment(ctx, &chain[i]) })
-		}
-		step("the middle of the chain removed", both, func(tx *store.Tx) error {
-			_, err := tx.RemoveAttachment(ctx, chain[1])
-			return err
-		})
-		step("a document nothing supersedes removed, not shared", nil, func(tx *store.Tx) error {
-			_, err := tx.RemoveAttachment(ctx, chain[2])
-			return err
-		})
-		step("the statements of a document that has none", nil, func(tx *store.Tx) error { return tx.DeleteStatements(ctx, tn.ID, doc.IssuerID) })
 	})
 }
 

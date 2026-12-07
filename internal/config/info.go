@@ -7,7 +7,8 @@ import "time"
 // root, a part and an info) are the format's, the same for every reader and writer, and no setting.
 type Info struct {
 	// MaxSize is the size a writer fills an info to before it leaves documents out, oldest first
-	// (default 1 MiB, 64 KiB..4 MiB: the format's size at most). Withdrawals are never left out.
+	// (default 1 MiB, 64 KiB..4 MiB: the format's size at most). Nothing reads it yet: an info
+	// lists no document until the model of spec 0053 serves them.
 	MaxSize ByteSize `yaml:"max_size"`
 	// RootAge is how old a replica lets its signed copy of a root get before it signs it again, so
 	// issued_at shows a live source (default 24h, 1m..720h).

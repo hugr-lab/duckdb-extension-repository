@@ -133,7 +133,7 @@ var routeTable = []routeRule{
 	{kind: routeRevocations, pat: []string{"-", "revocations", ""}, take: takeCursor},
 	{kind: routeNames, pat: []string{"-", "names"}},
 	{kind: routeNames, pat: []string{"-", "names", ""}, take: takeCursor},
-	// the index (spec 0050): its root, a name's part, an icon or a document
+	// the index (spec 0050): its root, a name's part, an entry's icon
 	{kind: routeIndexRoot, pat: []string{"-", "index.info.json"}},
 	{kind: routeIndexPart, pat: []string{"-", "index", ""}, take: func(rt route, s []string) (route, bool) {
 		return rt, rt.infoFile(s[2]) && release.ValidName(rt.name) == nil

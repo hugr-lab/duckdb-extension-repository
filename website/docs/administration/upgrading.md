@@ -186,25 +186,19 @@ so the operator declares it:
 
 - **Migration `0060_info_version`** adds `channels.info_version` and the table
   `channel_info_names`: what moves a channel's [index](../index-files.md) without a release (an
-  entry's metadata, a document offered, stated again, withdrawn or removed, an attestation key)
-  counts there and marks its names. It is additive and does not raise `min_reader`.
+  entry's metadata or icon) counts there and marks its name. It is additive and does not raise
+  `min_reader`.
 - **What changes.**
   - A signed channel answers four new kinds of path, `GET` and `HEAD`:
     `<prefix>/-/index.info.json`, `-/index/<name>.info.json`, `-/artifacts/<name>/<sha256>` and
     `<name>.info.json` beside a build's file. They were `404` (or `401`) before.
-  - **A document offered (`feedable`) about a build that anyone may install is now readable by
-    anyone**, with its statement's title and summary, through the build's info, whatever its
-    audience in the API; one about a private build by whoever holds `install` on the name. A tenant
-    that must not show a document does not offer it, or keeps the build private.
   - An entry's summary, links, licence text and icon are public for a name with a public build or
     a public revoked row, in the name's part.
-  - **Marking a document unfeedable issues no withdrawal any more**: it stops offering and listing
-    the document, and subscribers that hold it keep it. Removing the document withdraws it, as
-    before.
   - New settings: [`info.max_size`, `info.root_age`, `info.root_cache`,
     `info.index_cache`](../configuration.md#info). A new event, `index.refused`.
-  - A metadata write and a change to a document now lock, for their transaction, the rows of the
-    tenant's signed channels of the package's type (they count the change there).
+  - A metadata write now locks, for its transaction, the rows of the tenant's signed channels of
+    the package's type (it counts the change there).
+  - An info names its build and lists nothing: documents are not served by the index yet.
   - The index answer of an extension (`GET …/channels/{c}/extensions/{name}`) gains `meta` and
     `icon`.
   - During a rolling upgrade an older replica answers the new paths as missing, and its writes

@@ -15,13 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/info"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/infoindex"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -80,18 +78,17 @@ func (en *env) doHeader(t *testing.T, path string, hdr http.Header) answer {
 // Spec 0050: on the root and the parts an Authorization header that does not give an accepted token
 // is 401, never the public view; a server token and a retired API key are no token. A suspended
 // tenant answers a missing path to anyone who is not a token holding install, whatever else is wrong
-// with the request. The info and the artifact answer a refused token as the binary does; an
-// artifact answers unread grants 503.
+// with the request. The info and the icon answer a refused token as the binary does; an icon
+// answers unread grants 503.
 func TestIndexTokens(t *testing.T) {
 	x, idp, adm := newIndexEnv(t)
-	pub := x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
 	priv := x.add(t, ext(t, 2000, 2, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "acl", Private: true})
-	x.share(pub, store.KindNotes, attachment.Markdown, "# Notes\n")
 	if _, err := x.rel.Apply(ctx, admin, "acme", "prod", "acl", priv.ID, release.Yank, 0); err != nil {
 		t.Fatal(err)
 	}
-	priv = x.add(t, ext(t, 2000, 3, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "acl", Private: true})
-	secret := x.share(priv, store.KindNotes, attachment.Markdown, "# Private notes\n")
+	x.add(t, ext(t, 2000, 3, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "acl", Private: true})
+	secret := x.meta("acl", "Access control", pngIcon(t))
 	if _, err := adm.AddGrant(ctx, admin, "acme", "subject:corp|alice", []string{"install"}, tenants.GrantOn{Package: "acl"}); err != nil {
 		t.Fatal(err)
 	}
@@ -150,16 +147,16 @@ func TestIndexTokens(t *testing.T) {
 	closed.Close()
 	auths := x.h.o.Auths
 	x.h.o.Auths = &auth.TenantAuths{Store: closed}
-	art := "/acme/prod/" + info.ArtifactPath("acl", secret.ContentHash)
+	art := "/acme/prod/" + info.ArtifactPath("acl", secret)
 	if g := x.do(t, "GET", art, bearerHdr(good)); g.status != 503 {
-		t.Errorf("an artifact with the grants unread: %d", g.status)
+		t.Errorf("an icon with the grants unread: %d", g.status)
 	}
 	if g := x.do(t, "GET", art, nil); g.status != 404 {
-		t.Errorf("a private artifact, anonymous, with the grants unread: %d", g.status)
+		t.Errorf("a private name's icon, anonymous, with the grants unread: %d", g.status)
 	}
 	x.h.o.Auths = auths
 	if g := x.do(t, "GET", art, bearerHdr(good)); g.status != 200 {
-		t.Fatalf("a private artifact to its install holder: %d", g.status)
+		t.Fatalf("a private name's icon to its install holder: %d", g.status)
 	}
 
 	// a token over plain http is never read: 401, not the public view
@@ -254,7 +251,7 @@ func (s *countingSigner) Public() *rsa.PublicKey { return s.Signer.Public() }
 func TestIndexRootSingleFlight(t *testing.T) {
 	x, idp, adm := newIndexEnv(t)
 	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	priv := x.add(t, ext(t, 2000, 2, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "acl", Private: true})
+	x.add(t, ext(t, 2000, 2, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "acl", Private: true})
 	if _, err := adm.AddGrant(ctx, admin, "acme", "subject:corp|alice", []string{"install"}, tenants.GrantOn{Package: "acl"}); err != nil {
 		t.Fatal(err)
 	}
@@ -308,8 +305,8 @@ func TestIndexRootSingleFlight(t *testing.T) {
 		t.Fatalf("the public view is computed per call: %v", once.Err)
 	}
 	public := x.do(t, "GET", rootPath, nil)
-	x.share(priv, store.KindNotes, attachment.Markdown, "# Private notes\n")
-	signs := cs.signs.Load() // the statement's signature is counted too: the root's is what follows
+	signs := cs.signs.Load()
+	x.meta("acl", "Access control", nil)
 	ch, _ = x.st.GetChannel(ctx, "acme", "prod")
 	if moved, err := x.h.idx.Get(ctx, ch); err != nil || moved == idx || moved.PublicRoot != idx.PublicRoot || moved.Public().ETag != idx.Public().ETag {
 		t.Fatalf("the index after a private change: %v", err)
@@ -437,13 +434,13 @@ func TestRootCache(t *testing.T) {
 	}
 }
 
-// Spec 0050: an artifact is a download. The content leaves the store's read slot before anything is
-// sent, and the send takes a download slot of the replica and of the client, as a binary's.
+// Spec 0050: an icon is a download. It is read whole before anything is sent, and the send takes a
+// download slot of the replica and of the client, as a binary's.
 func TestIndexArtifactBudget(t *testing.T) {
 	x, _, _ := newIndexEnv(t)
-	r := x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	doc := x.share(r, store.KindNotes, attachment.Markdown, "# Notes\n")
-	art := "/acme/prod/" + info.ArtifactPath("tresor", doc.ContentHash)
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	icon := pngIcon(t)
+	art := "/acme/prod/" + info.ArtifactPath("tresor", x.meta("tresor", "A vault", icon))
 	if g := x.do(t, "GET", art, nil); g.status != 200 {
 		t.Fatalf("the artifact: %d", g.status)
 	}
@@ -459,7 +456,7 @@ func TestIndexArtifactBudget(t *testing.T) {
 	if g := x.do(t, "GET", art, nil); g.status != 503 || g.header.Get("Retry-After") == "" || g.header.Get("ETag") != "" {
 		t.Fatalf("an artifact with no download slot: %d %v", g.status, g.header)
 	}
-	if g := x.do(t, "HEAD", art, nil); g.status != 200 || g.header.Get("Content-Length") != itoa(len("# Notes\n")) {
+	if g := x.do(t, "HEAD", art, nil); g.status != 200 || g.header.Get("Content-Length") != itoa(len(icon)) {
 		t.Fatalf("HEAD takes no slot: %d", g.status)
 	}
 	if len(x.h.slots) != len(held) {
@@ -518,7 +515,7 @@ func TestIndexFreshEqualsLongLived(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
-		fresh := &infoindex.Builder{Store: x.st, Snapshots: x.h.o.Snapshots, MaxInfo: long.MaxInfo, MaxBytes: long.MaxBytes}
+		fresh := &infoindex.Builder{Store: x.st, Snapshots: x.h.o.Snapshots, MaxBytes: long.MaxBytes}
 		b, err := fresh.Get(ctx, ch)
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
@@ -553,43 +550,25 @@ func TestIndexFreshEqualsLongLived(t *testing.T) {
 		Icon: &release.IconInput{ContentType: "image/png", Data: pngIcon(t)}})
 	must(err)
 	check("an icon and a link")
-	first := x.share(r10, store.KindNotes, attachment.Markdown, "# Notes\n")
-	check("a document shared")
-	x.share(r11, store.KindNotes, attachment.Markdown, "# Private notes\n")
-	check("a private document shared")
-	k2 := x.attestationKey("att2.pem", false)
-	check("an attestation key added")
-	_, err = x.keys.ActivateAttestation(ctx, admin, "acme", k2.ID, 0, true)
+	_, err = x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "tresor", release.MetaWrite{Docs: &docs})
 	must(err)
-	check("an attestation key activated")
-	// a chain: a second version of the notes, and a third; then the middle one removed (re-linked)
-	chain := []store.Attachment{first}
-	for i := range 2 {
-		a, err := x.att.Attach(ctx, admin, "acme", pkgtype.Of("tresor"), attachment.AttachInput{BodyHash: first.BodyHash, Kind: store.KindNotes,
-			MediaType: attachment.Markdown, Title: "Notes again", Content: []byte("# Notes " + itoa(i) + "\n"), Supersedes: chain[len(chain)-1].ID})
-		must(err)
-		check("a superseding document attached")
-		chain = append(chain, x.flag(a, true))
-		check("a superseding document shared")
-	}
-	x.flag(chain[1], false)
-	check("the middle of a chain un-shared")
-	must(x.att.Remove(ctx, admin, "acme", pkgtype.Of("tresor"), chain[1].ID))
-	check("the middle of a chain removed")
-	x.flag(chain[0], false)
-	check("a document un-shared")
-	must(x.att.Remove(ctx, admin, "acme", pkgtype.Of("tresor"), chain[2].ID))
-	check("a shared document removed")
-	x.flag(chain[0], true)
-	check("a document shared again")
-	// the body of tresor 1.0, which has a document, released under another name
+	check("the summary and the icon cleared")
+	x.meta("acl", "Access control", pngIcon(t))
+	check("another name's metadata")
+	// several names marked between two requests
+	x.meta("acl", "Access control lists", nil)
+	x.meta("tresor", "A vault, again", pngIcon(t))
+	check("two names' metadata")
+	// the body of tresor 1.0 released under another name
 	x.add(t, file, release.AddOptions{Unchecked: true, Name: "vault"})
-	check("a build for a body with documents")
+	check("a body under another name")
+	x.meta("vault", "The same vault", nil)
+	check("its metadata")
 	_, err = x.rel.Apply(ctx, admin, "acme", "prod", "tresor", r11.ID, release.Yank, 0)
 	must(err)
 	check("a yank")
 	x.add(t, ext(t, 2000, 5, cpp("1.2")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	check("a release after documents")
+	check("a release after the metadata")
 	must(x.rel.ClearSource(ctx, admin, "acme", "prod", "tresor"))
 	check("a name's source cleared")
 	_, err = x.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant", "")

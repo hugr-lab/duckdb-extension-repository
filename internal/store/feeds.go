@@ -43,10 +43,7 @@ func (t *Tx) InsertAttestationKey(ctx context.Context, k *Key, actor string) err
 state_changed_at, created_at, created_by, state_changed_by, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		k.ID, k.TenantID, k.Fingerprint, k.SignerRef, k.PublicKey, k.State, t.s.d.timeArg(k.TrustedSince),
 		t.s.d.timeArg(k.StateChangedAt), t.s.d.timeArg(k.CreatedAt), k.CreatedBy, k.StateChangedBy, k.Version)
-	if err != nil {
-		return t.s.mapErr(err, "attestation key")
-	}
-	return t.TouchInfoStatements(ctx, k.TenantID) // spec 0050: an attestation key moves the index
+	return t.s.mapErr(err, "attestation key")
 }
 
 // AttestationKeys reads a tenant's attestation keys in a transaction, oldest first.
@@ -67,10 +64,7 @@ func (t *Tx) SetAttestationKeyState(ctx context.Context, k *Key, state, actor st
 	err := t.cas(ctx, "UPDATE attestation_keys SET state = ?, state_changed_at = ?, state_changed_by = ?, version = version + 1 WHERE id = ? AND version = ?",
 		[]any{state, t.s.d.timeArg(now), actor, k.ID, k.Version},
 		func() { k.State, k.StateChangedAt, k.StateChangedBy = state, now, actor; k.Version++ })
-	if err != nil {
-		return t.s.mapErr(err, "attestation key state")
-	}
-	return t.TouchInfoStatements(ctx, k.TenantID) // spec 0050: an attestation key moves the index
+	return t.s.mapErr(err, "attestation key state")
 }
 
 // IssuedStatement is a statement a tenant issued (signed and numbered): a document offered, or its
@@ -106,16 +100,12 @@ func (t *Tx) NextStatementSeq(ctx context.Context, tenantID string) (int64, erro
 	return seq, err
 }
 
-// InsertStatement records an issued statement, and marks the packages of its body for the tenant's
-// channels' indexes (spec 0050): a document shared, re-stated or withdrawn.
+// InsertStatement records an issued statement.
 func (t *Tx) InsertStatement(ctx context.Context, st IssuedStatement) error {
 	_, err := t.exec(ctx, `INSERT INTO statements (tenant_id, seq, issuer_id, body_hash, withdrawn, statement, signature, issued_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, st.TenantID, st.Seq, st.IssuerID, st.BodyHash, st.Withdrawn, string(st.Statement),
 		encodeSig(st.Signature), t.s.d.timeArg(st.IssuedAt))
-	if err != nil {
-		return t.s.mapErr(err, "statement")
-	}
-	return t.TouchInfoBody(ctx, st.TenantID, st.BodyHash)
+	return t.s.mapErr(err, "statement")
 }
 
 const statementCols = "tenant_id, seq, issuer_id, body_hash, withdrawn, statement, signature, issued_at"
@@ -162,14 +152,8 @@ func (s *Store) BodyStatements(ctx context.Context, tenantID, bodyHash string, a
 	return out, err
 }
 
-// DeleteStatements deletes the statements about a document (the collector, with its record), and
-// marks the packages of their bodies for the tenant's channels' indexes (spec 0050): a withdrawal
-// is listed only while its statement is held.
+// DeleteStatements deletes the statements about a document (the collector, with its record).
 func (t *Tx) DeleteStatements(ctx context.Context, tenantID, issuerID string) error {
-	if err := t.touchInfoOf(ctx, tenantID, `SELECT DISTINCT b.package_type, b.name FROM builds b WHERE b.tenant_id = ? AND b.body_hash IN
-(SELECT s.body_hash FROM statements s WHERE s.tenant_id = ? AND s.issuer_id = ?) ORDER BY b.package_type, b.name`, tenantID, tenantID, issuerID); err != nil {
-		return err
-	}
 	_, err := t.exec(ctx, "DELETE FROM statements WHERE tenant_id = ? AND issuer_id = ?", tenantID, issuerID)
 	return err
 }

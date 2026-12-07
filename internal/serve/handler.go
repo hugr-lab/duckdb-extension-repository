@@ -74,13 +74,11 @@ type Options struct {
 	// Received stores downstream kistas' daily aggregates (spec 0012 phase 1c); nil: they are
 	// answered and nothing is kept (statistics.usage_accept false).
 	Received Received
-	// The index (spec 0050): InfoMaxSize is the size an info is filled to before documents are left
-	// out (info.max_size), RootAge how old a signed root gets before it is signed again
+	// The index (spec 0050): RootAge is how old a signed root gets before it is signed again
 	// (info.root_age), RootCache the bytes of signed roots kept (info.root_cache); 0: the settings'
 	// defaults.
-	InfoMaxSize int
-	RootAge     time.Duration
-	RootCache   int64
+	RootAge   time.Duration
+	RootCache int64
 	// IndexCache is the bytes of channels' parts and infos kept (info.index_cache); 0: its default.
 	IndexCache int64
 }
@@ -176,9 +174,6 @@ func NewHandler(st *store.Store, ks *keys.Service, bs *blob.Service, o Options) 
 	if o.Snapshots == nil {
 		o.Snapshots = &release.Snapshots{Store: st}
 	}
-	if o.InfoMaxSize == 0 {
-		o.InfoMaxSize = int(config.DefaultInfoMaxSize)
-	}
 	if o.RootAge == 0 {
 		o.RootAge = config.DefaultInfoRootAge
 	}
@@ -191,7 +186,7 @@ func NewHandler(st *store.Store, ks *keys.Service, bs *blob.Service, o Options) 
 	if o.IndexCache == 0 {
 		o.IndexCache = int64(config.DefaultInfoIndexCache)
 	}
-	h.idx = &infoindex.Builder{Store: st, Snapshots: o.Snapshots, MaxInfo: o.InfoMaxSize, MaxBytes: o.IndexCache, Log: o.Log,
+	h.idx = &infoindex.Builder{Store: st, Snapshots: o.Snapshots, MaxBytes: o.IndexCache, Log: o.Log,
 		Refused: h.indexRefused}
 	empty := map[string]bool{}
 	h.publicDomains.Store(&empty)

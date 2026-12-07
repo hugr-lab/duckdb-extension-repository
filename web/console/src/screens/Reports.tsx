@@ -96,7 +96,7 @@ const titles: Record<Pending['change'], [string, string]> = {
   readers: ['Show to readers', 'show to readers'],
   administrators: ['Hide from readers', 'hide'],
   feedable: ['Offer in the feed', 'offer'],
-  unfeedable: ['Stop offering in the feed', 'stop offering'],
+  unfeedable: ['Withdraw from the feed', 'withdraw'],
   remove: ['Remove', 'remove'],
 }
 
@@ -267,7 +267,7 @@ function ReportsBlock({ ext, body }: { ext: string; body?: string }) {
           <p>Subscribers holding feed in a channel serving this body receive the document, signed with the tenant's attestation key
             {pending.a.visibility === 'readers' ? ', and may show it to their readers' : ''}. Withdrawing it later tells them so.</p>
         )}
-        {pending?.change === 'unfeedable' && <p>The document is no longer offered. Subscribers and mirrors that hold it keep it: to withdraw it, remove it.</p>}
+        {pending?.change === 'unfeedable' && <p>The feed withdraws the document: subscribers mark it withdrawn.</p>}
         {pending?.change === 'administrators' && <p>Readers no longer see the document; administrators still do.</p>}
         {pending?.change === 'readers' && (
           <>

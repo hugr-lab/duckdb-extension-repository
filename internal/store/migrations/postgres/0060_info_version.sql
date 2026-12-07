@@ -1,6 +1,5 @@
 -- spec 0050 phase 2: what moves a channel's index beyond its snapshot. channels.info_version counts the
--- changes that touch a name's part or infos without touching a release (an entry's metadata, a
--- document shared, re-stated, withdrawn, removed or collected, an attestation key), and
+-- changes that touch a name's part without touching a release (an entry's metadata and icon), and
 -- channel_info_names marks, per name, the count at its last such change: a replica computes again
 -- only the names marked since the count it holds. Additive: an older replica serves no index and
 -- ignores both (the tenant reaper runs only on a binary at the database's schema level).

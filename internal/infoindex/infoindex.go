@@ -1,25 +1,24 @@
 // Package infoindex computes what a signed channel serves as its index (spec 0050): a part per name
 // and an info per build, in the formats of internal/info. Nothing of it is stored and nothing is
-// signed per build: a name's part and infos are a function of the channel's snapshot, the entry's
-// effective metadata, the documents the tenant shares about the builds' bodies and the statements
-// it signed about them, written as canonical JSON, so every replica computes the same bytes and
-// hashes. The root, which names the parts by their hashes in a caller's view and is the one signed
-// file, is the server's (internal/serve); View gives it its names and issuers.
+// signed per build: a name's part and infos are a function of the channel's snapshot and the
+// entry's effective metadata, written as canonical JSON, so every replica computes the same bytes
+// and hashes. The root, which names the parts by their hashes in a caller's view and is the one
+// signed file, is the server's (internal/serve); View gives it its names.
 //
-// A Builder keeps each channel's index in memory. What it reads from the database it reads once,
-// and again only for a name something touched: a release, a yank, a block or a selection moves the
-// snapshot (every part is then computed again, from memory), and everything else moves
-// channels.info_version and marks its names (store.InfoNamesSince).
+// An info names its build and lists nothing yet: the documents about a build, and the issuers a
+// root vouches for, are left to the model that follows (spec 0053, a draft), not served here.
+//
+// A Builder keeps each channel's index in memory. A release, a yank, a block or a selection moves
+// the snapshot, and everything is then read and computed again; an entry's metadata moves
+// channels.info_version and marks its name (store.InfoNamesSince), and between two snapshots only
+// the marked names are read and computed again.
 package infoindex
 
 import (
-	"cmp"
 	"container/list"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -40,20 +39,14 @@ const IconMediaType = "image/png"
 type File struct {
 	Data []byte
 	Sum  string
-	// keys are the (issuer, key fingerprint) of the statements the file's infos carry (a part).
-	keys [][2]string
 }
 
-// Artifact is what <prefix>/-/artifacts/<name>/<sha256> serves: an entry's icon, or a document's
-// content.
+// Artifact is what <prefix>/-/artifacts/<name>/<sha256> serves: an entry's icon.
 type Artifact struct {
 	SHA256, MediaType string
 	Size              int64
-	// Public: a part or an info that lists it is served to anyone; else to a caller holding install
-	// on the name.
+	// Public: a part that lists it is served to anyone; else to a caller holding install on the name.
 	Public bool
-	// AttachmentID is the document whose content it is; "" for an icon.
-	AttachmentID string
 }
 
 // Name is a name's part, in each view, with its builds' infos and what they list.
@@ -86,12 +79,12 @@ func (n *Name) Part(held, suspended bool) (f *File, refused bool) {
 	return n.public, n.refusedPublic
 }
 
-// Info is the info of a build of the name, or nil: a build without documents has none.
+// Info is the info of a build of the name the channel serves at a path, or nil.
 func (n *Name) Info(c *store.Candidate) *File {
 	return n.infos[buildKey{c.PackageVersion, c.Platform, c.BodyHash}]
 }
 
-// Artifact is an icon or a document a part or an info of the name lists, by its hash, or nil.
+// Artifact is the icon a part of the name lists, by its hash, or nil.
 func (n *Name) Artifact(sha256 string) *Artifact { return n.artifacts[sha256] }
 
 // Index is a channel's index at one snapshot and one count of its other changes. It is not changed
@@ -100,7 +93,6 @@ type Index struct {
 	Snap   *release.Snapshot
 	sorted []string
 	names  map[string]*Name
-	keys   map[string][]byte // the tenant's attestation keys by fingerprint: SPKI DER
 	// public is the root's content for a caller without a token, computed once: most requests ask
 	// for it. PublicRoot is where its signer keeps it, with the index and for as long as the content
 	// stands (an index computed again with the same public content takes it over).
@@ -137,8 +129,7 @@ type Flight struct {
 const RootEpoch = "1970-01-01T00:00:00Z"
 
 // View is a root's content in a caller's view, before it is signed: the names the caller sees, each
-// with the hash of its part in its view, and the issuers of the statements those parts' infos
-// carry, with their keys.
+// with the hash of its part in its view. It names no issuer: no info carries a statement.
 type View struct {
 	// Root is the root to sign, its issued_at at RootEpoch. Partial: the names are not all of them,
 	// for a suspended tenant, or because a part of the view could not be written (a reader then
@@ -158,7 +149,7 @@ func (x *Index) Public() *View { return x.public }
 // View is the root's content for a caller: installs says whether it holds install on a name.
 func (x *Index) View(installs func(name string) bool, suspended bool) *View {
 	v := &View{Root: info.Root{V: info.Major, PackageType: x.Snap.Channel.PackageType, IssuedAt: RootEpoch}}
-	v.Root.Names, v.Root.Issuers, v.Root.Partial = x.content(installs, suspended)
+	v.Root.Names, v.Root.Partial = x.content(installs, suspended)
 	sum := sha256.New()
 	sum.Write([]byte(x.Snap.ServingKey + "\x00"))
 	payload, err := v.Root.Payload()
@@ -178,44 +169,19 @@ func (x *Index) View(installs func(name string) bool, suspended bool) *View {
 	return v
 }
 
-// content is a view's names, issuers and whether the names are not all of them.
-func (x *Index) content(installs func(name string) bool, suspended bool) (names []info.RootName, issuers []info.RootIssuer, partial bool) {
+// content is a view's names and whether they are not all of them.
+func (x *Index) content(installs func(name string) bool, suspended bool) (names []info.RootName, partial bool) {
 	partial = suspended
-	fps := map[string]map[string]bool{}
 	for _, name := range x.sorted {
 		f, refused := x.names[name].Part(installs(name), suspended)
 		if refused {
 			partial = true
 		}
-		if f == nil {
-			continue
-		}
-		names = append(names, info.RootName{Name: name, SHA256: f.Sum})
-		for _, k := range f.keys {
-			if fps[k[0]] == nil {
-				fps[k[0]] = map[string]bool{}
-			}
-			fps[k[0]][k[1]] = true
+		if f != nil {
+			names = append(names, info.RootName{Name: name, SHA256: f.Sum})
 		}
 	}
-	for issuer, set := range fps {
-		is := info.RootIssuer{Issuer: issuer}
-		list := make([]string, 0, len(set))
-		for fp := range set {
-			list = append(list, fp)
-		}
-		slices.Sort(list)
-		for _, fp := range list {
-			if der, ok := x.keys[fp]; ok { // a key the tenant no longer holds vouches for nothing
-				is.Keys = append(is.Keys, info.IssuerKey{PublicKey: base64.StdEncoding.EncodeToString(der)})
-			}
-		}
-		if len(is.Keys) > 0 {
-			issuers = append(issuers, is)
-		}
-	}
-	slices.SortFunc(issuers, func(a, b info.RootIssuer) int { return cmp.Compare(a.Issuer, b.Issuer) })
-	return names, issuers, partial
+	return names, partial
 }
 
 // Effective is an entry's effective metadata as a part carries it (spec 0050): member by member,
@@ -254,7 +220,6 @@ func EffectiveOf(ctx context.Context, st *store.Store, snap *release.Snapshot, n
 type input struct {
 	source string // the source the metadata is of
 	meta   store.EntryMeta
-	docs   *store.InfoDocuments // nil for none
 }
 
 // refusal is a file the writer does not serve, and why.
@@ -306,92 +271,26 @@ func servedBuilds(snap *release.Snapshot, name string, vis release.Visible) []se
 
 // compute writes a name's parts and infos. revoked and publicRevoked are the name's revoked rows
 // in the two views.
-func compute(snap *release.Snapshot, name string, in *input, revoked, publicRevoked []info.Revoked, maxInfo int, log *slog.Logger) (*Name, []refusal) {
+func compute(snap *release.Snapshot, name string, in *input, revoked, publicRevoked []info.Revoked, log *slog.Logger) (*Name, []refusal) {
 	n := &Name{infos: map[buildKey]*File{}, artifacts: map[string]*Artifact{}}
 	var refused []refusal
 	refuse := func(file string, err error) {
 		refused = append(refused, refusal{file, err.Error()})
 	}
 	all, public := servedBuilds(snap, name, release.Everything), servedBuilds(snap, name, release.PublicOnly)
-	isPublic := map[buildKey]bool{}
-	for _, b := range public {
-		isPublic[buildKey{b.c.PackageVersion, b.c.Platform, b.c.BodyHash}] = true
-	}
 
-	// the infos: of every build either view serves
-	latest := map[string]store.IssuedStatement{} // by the document's id
-	if in.docs != nil {
-		for _, st := range in.docs.Latest {
-			latest[st.IssuerID] = st
-		}
-	}
-	keys := map[buildKey][][2]string{}
+	// the infos: of every build either view serves, each naming its build and nothing more
 	for _, b := range slices.Concat(all, public) {
 		k := buildKey{b.c.PackageVersion, b.c.Platform, b.c.BodyHash}
-		if _, done := keys[k]; done || in.docs == nil {
+		if n.infos[k] != nil {
 			continue
 		}
-		keys[k] = nil
-		var withdrawals []info.Artifact
-		var docs []document
-		for _, st := range in.docs.Latest { // in the order they were issued
-			if st.BodyHash == b.c.BodyHash && st.Withdrawn {
-				withdrawals = append(withdrawals, info.Artifact{Kind: info.KindWithdrawal, Statement: b64(st.Statement), Signature: b64(st.Signature)})
-			}
-		}
-		for _, a := range in.docs.Shared {
-			st, ok := latest[a.IssuerID]
-			if a.BodyHash != b.c.BodyHash || !ok || st.Withdrawn {
-				continue
-			}
-			docs = append(docs, document{created: a.CreatedAt.UnixNano(), id: a.ID,
-				superseded: slices.ContainsFunc(in.docs.Shared, func(o store.Attachment) bool { return o.Supersedes == a.IssuerID && o.BodyHash == a.BodyHash }),
-				row: info.Artifact{Kind: a.Kind, MediaType: a.MediaType, Href: info.ArtifactPath(name, a.ContentHash), SHA256: a.ContentHash,
-					Size: a.Size, Statement: b64(st.Statement), Signature: b64(st.Signature)}})
-		}
-		if len(withdrawals)+len(docs) == 0 {
-			continue // a build without an info
-		}
-		file := b.href
-		data, cut, err := writeInfo(info.Info{Name: name, Version: b.c.PackageVersion, Platform: b.c.Platform, BodyHash: b.c.BodyHash},
-			withdrawals, docs, maxInfo)
+		data, err := info.Info{V: info.Major, Name: name, Version: k.version, Platform: k.platform, BodyHash: k.body}.Encode()
 		if err != nil {
-			refuse(file, err)
+			refuse(b.href, err)
 			continue
-		}
-		if cut > 0 {
-			log.Warn("index: an info lists fewer documents than the tenant shares (info.max_size)", "channel", snap.Channel.ID, "file", file, "left_out", cut)
 		}
 		n.infos[k] = &File{Data: data, Sum: info.Sum(data)}
-		// what the file lists: the keys of its statements, and its documents' content
-		var listed info.Info
-		_ = json.Unmarshal(data, &listed)
-		for _, a := range listed.Artifacts {
-			var st struct {
-				Issuer string `json:"issuer"`
-				Key    string `json:"key"`
-			}
-			if raw, err := base64.StdEncoding.DecodeString(a.Statement); err == nil && json.Unmarshal(raw, &st) == nil {
-				if p := [2]string{st.Issuer, st.Key}; !slices.Contains(keys[k], p) {
-					keys[k] = append(keys[k], p)
-				}
-			}
-			if a.Kind == info.KindWithdrawal {
-				continue
-			}
-			art := n.artifacts[a.SHA256]
-			if art == nil {
-				art = &Artifact{SHA256: a.SHA256, MediaType: a.MediaType, Size: a.Size}
-				for _, d := range in.docs.Shared {
-					if d.ContentHash == a.SHA256 {
-						art.AttachmentID = d.ID
-						break
-					}
-				}
-				n.artifacts[a.SHA256] = art
-			}
-			art.Public = art.Public || isPublic[k]
-		}
 	}
 
 	// the parts
@@ -402,7 +301,6 @@ func compute(snap *release.Snapshot, name string, in *input, revoked, publicRevo
 		}
 		p := info.Part{Name: name, Revoked: rows}
 		file := info.PartPath(name)
-		var carried [][2]string
 		if withMeta {
 			p.Meta, p.Icon = meta, icon
 			for _, b := range builds {
@@ -410,11 +308,6 @@ func compute(snap *release.Snapshot, name string, in *input, revoked, publicRevo
 				row := info.Build{Version: k.version, Platform: k.platform, BodyHash: k.body}
 				if f := n.infos[k]; f != nil {
 					row.Info, row.Href = f.Sum, b.href
-					for _, x := range keys[k] {
-						if !slices.Contains(carried, x) {
-							carried = append(carried, x)
-						}
-					}
 				}
 				p.Builds = append(p.Builds, row)
 			}
@@ -427,7 +320,7 @@ func compute(snap *release.Snapshot, name string, in *input, revoked, publicRevo
 		if cut > 0 {
 			log.Warn("index: a part lists fewer builds than the channel serves (the format's size)", "channel", snap.Channel.ID, "file", file, "left_out", cut)
 		}
-		return &File{Data: data, Sum: info.Sum(data), keys: carried}, false
+		return &File{Data: data, Sum: info.Sum(data)}, false
 	}
 	n.whole, n.refusedWhole = part(all, revoked, true)
 	n.public, n.refusedPublic = part(public, publicRevoked, true)
@@ -437,8 +330,6 @@ func compute(snap *release.Snapshot, name string, in *input, revoked, publicRevo
 	}
 	return n, refused
 }
-
-func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 
 // Snapshots gives a channel's snapshot for the counters read with its row (release.Snapshots).
 type Snapshots interface {
@@ -450,8 +341,6 @@ type Snapshots interface {
 type Builder struct {
 	Store     *store.Store
 	Snapshots Snapshots
-	// MaxInfo is the size an info is filled to before documents are left out (info.max_size).
-	MaxInfo int
 	// MaxBytes bounds the indexes kept (info.index_cache): their files and what they were computed
 	// from, counted approximately. The index just computed is kept whatever its size.
 	MaxBytes int64
@@ -581,10 +470,12 @@ func (b *Builder) tell(ctx context.Context, c store.Channel, name string, refuse
 	var news []refusal
 	for _, r := range refused {
 		key := name + "\x00" + r.file
-		if _, again := now[key]; !again && told[key] != r.reason {
+		if _, again := now[key]; again {
+			continue // the part's other variant: one file, told by its first reason
+		}
+		if now[key] = r.reason; told[key] != r.reason {
 			news = append(news, r)
 		}
-		now[key] = r.reason
 	}
 	for key := range told {
 		if strings.HasPrefix(key, name+"\x00") {
@@ -608,8 +499,8 @@ func (b *Builder) tell(ctx context.Context, c store.Channel, name string, refuse
 }
 
 // build computes a channel's index. When the snapshot moved, or nothing is held, everything is read
-// again and every name computed: a release may bring a build whose body has documents already, and
-// a change no replica marked (an older one's, during a rolling upgrade) is seen then. Between two
+// again and every name computed: a change no replica marked (an older one's, during a rolling
+// upgrade) is seen then. Between two
 // snapshots only the names marked since the count held are read and computed again.
 func (b *Builder) build(ctx context.Context, prev *entry, c store.Channel, snap *release.Snapshot) (*Index, map[string]*input, error) {
 	// the channel's names: those it has a release of, live or revoked
@@ -639,18 +530,14 @@ func (b *Builder) build(ctx context.Context, prev *entry, c store.Channel, snap 
 	in := make(map[string]*input, len(names))
 	again := names // the names to compute
 	if prev == nil || prev.err != nil || prev.snap != snap {
-		// everything, in three reads
+		// everything, in one read
 		metas, err := b.Store.EntryMetas(ctx, c.TenantID, c.PackageType)
-		if err != nil {
-			return nil, nil, err
-		}
-		docs, err := b.Store.InfoDocuments(ctx, c.TenantID, c.PackageType)
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, n := range names {
 			src := snap.Selected[n]
-			in[n] = &input{source: src, meta: metas[[2]string{src, n}], docs: docs[n]}
+			in[n] = &input{source: src, meta: metas[[2]string{src, n}]}
 		}
 	} else {
 		marked, err := b.Store.InfoNamesSince(ctx, c.ID, prev.infoVersion)
@@ -665,40 +552,25 @@ func (b *Builder) build(ctx context.Context, prev *entry, c store.Channel, snap 
 				in[n], idx.names[n] = prev.in[n], prev.idx.names[n]
 			}
 		}
-		if len(again) > 0 {
-			docs, err := b.Store.InfoDocumentsOf(ctx, c.TenantID, c.PackageType, again)
-			if err != nil {
+		// one name is one row; more are read with the type's, in one statement
+		var metas map[[2]string]store.EntryMeta
+		if len(again) > 1 {
+			if metas, err = b.Store.EntryMetas(ctx, c.TenantID, c.PackageType); err != nil {
 				return nil, nil, err
 			}
-			// one name is one row; more are read with the type's, in one statement
-			var metas map[[2]string]store.EntryMeta
-			if len(again) > 1 {
-				if metas, err = b.Store.EntryMetas(ctx, c.TenantID, c.PackageType); err != nil {
+		}
+		for _, n := range again {
+			x := &input{source: snap.Selected[n], meta: metas[[2]string{snap.Selected[n], n}]}
+			if metas == nil && x.source != "" {
+				if x.meta, _, err = b.Store.EntryMeta(ctx, c.TenantID, c.PackageType, x.source, n); err != nil {
 					return nil, nil, err
 				}
 			}
-			for _, n := range again {
-				x := &input{source: snap.Selected[n], docs: docs[n], meta: metas[[2]string{snap.Selected[n], n}]}
-				if metas == nil && x.source != "" {
-					if x.meta, _, err = b.Store.EntryMeta(ctx, c.TenantID, c.PackageType, x.source, n); err != nil {
-						return nil, nil, err
-					}
-				}
-				in[n] = x
-			}
+			in[n] = x
 		}
 	}
-	// the keys are few, and a statement names one only after a change that brings the build here
-	keys, err := b.Store.AttestationKeys(ctx, c.TenantID)
-	if err != nil {
-		return nil, nil, err
-	}
-	idx.keys = make(map[string][]byte, len(keys))
-	for _, k := range keys {
-		idx.keys[k.Fingerprint] = k.PublicKey
-	}
 	for _, n := range again {
-		nm, refused := compute(snap, n, in[n], revoked[n], publicRevoked[n], b.MaxInfo, b.log())
+		nm, refused := compute(snap, n, in[n], revoked[n], publicRevoked[n], b.log())
 		idx.names[n] = nm
 		b.tell(ctx, c, n, refused)
 	}
@@ -734,13 +606,5 @@ func (n *Name) cost() int64 {
 func (in *input) cost() int64 {
 	m := in.meta
 	size := int64(len(m.Summary) + len(m.Docs) + len(m.Homepage) + len(m.Repository) + len(m.License))
-	if in.docs != nil {
-		for _, a := range in.docs.Shared {
-			size += int64(len(a.Title)+len(a.Summary)+len(a.Statement)) + nameOverhead
-		}
-		for _, st := range in.docs.Latest {
-			size += int64(len(st.Statement)+len(st.Signature)) + nameOverhead/4
-		}
-	}
 	return size
 }

@@ -290,7 +290,7 @@ var catalogue = map[Kind][]string{
 	"decision.set":   {"id", "kind", "source", "version", "situation", "package_type", "before"},
 	"decision.clear": {"id", "kind", "source", "version", "situation", "package_type"},
 	// spec 0050: a file of a channel's index that is not served, because what a writer must not leave
-	// out (a part's revoked rows, an info's withdrawals, a root's names) does not fit the format's
+	// out (a part's revoked rows, a root's names) does not fit the format's
 	// size; told once per file and reason by each replica (advisory)
 	"index.refused": {"file", "reason"},
 }
