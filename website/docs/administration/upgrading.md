@@ -188,8 +188,9 @@ so the operator declares it:
   `attestation_keys`, and deletes the documents feeds brought (their objects go with the
   collector's next pass). It strips the verb `feed` from every grant: a grant left with no verb is
   deleted, and so is one that became the same as an older grant. A feed run's lease goes, and a
-  bundle upload not yet imported (uploading, queued or importing) that names `feeds` is failed
-  with `feeds are removed (spec 0053): upload again`: upload the bundle again, without `feeds`.
+  bundle upload not yet imported (uploading, queued or importing) that names `feeds` is aborted,
+  its `error` `feeds are removed (spec 0053): upload again`: it cannot be completed again, so
+  upload the bundle again, without `feeds`.
   An attestation key's fingerprint stays registered, so the key never becomes a channel or client
   key. It **raises `min_reader` to 63**: stop every older replica first. An older replica runs
   feeds and offers statements against the dropped tables.

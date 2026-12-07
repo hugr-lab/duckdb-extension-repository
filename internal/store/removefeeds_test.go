@@ -17,8 +17,9 @@ import (
 // bundle uploads that name feeds: the nine tables are gone, the feed's document and lease go, the
 // tenant's document stays and is read and a new one is written without the statement's columns,
 // feed leaves every grant (one with no other verb goes, and one that became the same as an older
-// one), an upload not yet imported that names feeds is failed, the attestation key's fingerprint
-// stays registered, and a level-62 binary no longer runs here (min_reader 63).
+// one), an upload not yet imported that names feeds is aborted (never completed again), the
+// attestation key's fingerprint stays registered, and a level-62 binary no longer runs here
+// (min_reader 63).
 func TestMigrationRemoveFeeds(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Fresh(t, 1)[0]
@@ -126,12 +127,24 @@ func TestMigrationRemoveFeeds(t *testing.T) {
 			t.Fatalf("another lease: %d %v", n, err)
 		}
 		const removed = "feeds are removed (spec 0053): upload again"
-		for n, want := range map[string]string{"p": "failed", "q": "failed", "r": "failed", "s": "queued", "u": "imported"} {
+		for n, want := range map[string]string{"p": "aborted", "q": "aborted", "r": "aborted", "s": "queued", "u": "imported"} {
 			var u store.BundleUpload
 			err := s.InTx(ctx, "", func(tx *store.Tx) (err error) { u, err = tx.GetBundleUpload(ctx, tid, id(n)); return err })
-			if err != nil || u.State != want || (want == "failed") != (u.Error == removed) {
+			if err != nil || u.State != want || (want == "aborted") != (u.Error == removed) {
 				t.Errorf("upload %s: %s %q %v, want %s", n, u.State, u.Error, err, want)
 			}
+		}
+		// an aborted upload is not completed again
+		err := s.InTx(ctx, "", func(tx *store.Tx) error {
+			u, err := tx.GetBundleUpload(ctx, tid, id("p"))
+			if err != nil {
+				return err
+			}
+			_, err = tx.CompleteUpload(ctx, u, "os:1:t")
+			return err
+		})
+		if !errors.Is(err, store.ErrUploadState) {
+			t.Fatalf("an aborted upload completed again: %v", err)
 		}
 		// the tenant's document stays and is read; the feed's goes
 		if a, err := s.GetAttachment(ctx, tid, id("1")); err != nil || a.ID != id("1") || a.Origin != store.AttachedByTenant {
