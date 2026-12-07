@@ -76,9 +76,12 @@ A DuckDB client only knows the keys it read when its repository was created. Dur
 `min_trusted` period, clients recreate the repository so they pin both keys:
 
 ```sql
+SET allow_extension_repositories = 'allowed';
 CREATE OR REPLACE EXTENSION REPOSITORY corp WITH PREFIX 'https://extensions.example.com/acme/prod';
 ```
 
+Replacing a repository by its prefix needs `allowed` in that session, as creating it did (DuckDB's
+default since v2.0.1, `hosts`, refuses the statement; so did `undecided` on v2.0.0).
 `.well-known` is served with `Cache-Control: public, no-cache`, so a `CREATE OR REPLACE` sees the
 current keys. A client can also pass keys explicitly with `USING PUBLIC KEY`. See
 [Using kista from DuckDB](../duckdb.md).
@@ -115,8 +118,9 @@ earlier are still signed by the old key, and keep loading because the client sti
 
 ### 5. Let clients reinstall, then retire the old key
 
-Clients replace their files with `FORCE INSTALL x FROM corp` (DuckDB's `UPDATE EXTENSIONS` does not
-cover extensions from a kista channel). After `min_demoted`:
+Clients replace their files with `FORCE INSTALL x FROM corp` (or, since DuckDB v2.0.1, a bare
+`UPDATE EXTENSIONS`, which also moves every install to the channel's current release; on v2.0.0 it
+does not cover extensions from a kista channel). After `min_demoted`:
 
 ```bash
 ka key retire acme/prod <old key id or fingerprint>

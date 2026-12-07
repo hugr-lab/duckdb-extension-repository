@@ -28,10 +28,12 @@ func TestHTTPBootstrap(t *testing.T) {
 		createRepo("r", srv.URL(), k.pem),
 		"INSTALL httpfs FROM r",
 		"LOAD httpfs FROM r",
-		"SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'httpfs'",
+		// since v2.0.1 duckdb_extensions() has a row per install: httpfs, a name DuckDB knows, is
+		// there twice, as its own (not installed) and as the one from r
+		"SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'httpfs' AND installed",
 	)
 	mustOK(t, res)
-	if res[3].Rows[0][0] != "true" {
+	if len(res[3].Rows) != 1 || res[3].Rows[0][0] != "true" {
 		t.Fatalf("httpfs not loaded: %v", res[3].Rows)
 	}
 	log := srv.requests()
@@ -71,8 +73,9 @@ func TestHTTPNoAuthorizationOnBuiltinClient(t *testing.T) {
 	}
 }
 
-// Case 12: a repeated INSTALL makes no request. UPDATE EXTENSIONS does not see installs from a
-// user-provided repository at all; on a core-typed flat install from an http URL it sends
+// Case 12: a repeated INSTALL makes no request. UPDATE EXTENSIONS (name) does not see an install from
+// a user-provided repository (the bare statement does since v2.0.1: TestByHost); on a core-typed
+// flat install from an http URL it sends
 // If-None-Match with the served ETag, and a 304 keeps the install. The second part checks transport
 // only, so it runs with allow_unsigned_extensions: the binary is not DuckDB-signed.
 func TestHTTPUpdateUsesETag(t *testing.T) {
@@ -150,7 +153,8 @@ const bootstrapLen = 4
 // Case 14: with httpfs loaded, CREATE reads the keys from .well-known (a trailing / on the prefix is
 // trimmed), and a .well-known over 64 KiB is refused. The repository is plain http: .well-known is
 // read through httpfs's file system, which is not bumped to https (only extension downloads are), and
-// is read without ca_cert_file (case 18), so a private-CA https server cannot serve it.
+// is read without the session's ca_cert_file (case 18), so a private-CA https server cannot serve it
+// to this session.
 func TestHTTPSWellKnown(t *testing.T) {
 	b := needBuild(t)
 	k := newKey(t)
@@ -268,8 +272,9 @@ func TestHTTPSSecretScope(t *testing.T) {
 	}
 }
 
-// Case 18: a private CA. ca_cert_file applies to installs, but .well-known is read without the
-// statement's context.
+// Case 18: a private CA. A session's ca_cert_file applies to installs, but .well-known is read
+// through the database's file system, which sees GLOBAL settings only (TestByHost, "a prefix's
+// keys", has the GLOBAL one working).
 func TestHTTPSPrivateCA(t *testing.T) {
 	b := needBuild(t)
 	k := newKey(t)
@@ -288,7 +293,7 @@ func TestHTTPSPrivateCA(t *testing.T) {
 	res := newSession(t, b, nil).exec(stmts...)
 	n := bootstrapLen + 2
 	mustOK(t, res[:n])
-	// .well-known is read without ca_cert_file: the certificate is not trusted
+	// .well-known is read without the session's ca_cert_file: the certificate is not trusted
 	mustFail(t, res[n], "certificate")
 	mustOK(t, res[n+1:])
 
@@ -329,8 +334,10 @@ func TestAutoloadIsCoreOnly(t *testing.T) {
 	if installed, _ := filepath.Glob(filepath.Join(extDir, "*", "*", "httpfs.duckdb_extension")); len(installed) != 0 {
 		t.Fatalf("httpfs was installed: %v", installed)
 	}
-	if res[1].Rows[0][0] != "false" {
-		t.Fatalf("httpfs loaded: %v", res[1].Rows)
+	for _, row := range res[1].Rows {
+		if row[0] != "false" {
+			t.Fatalf("httpfs loaded: %v", res[1].Rows)
+		}
 	}
 	var fetched bool
 	for _, q := range srv.requests() {

@@ -145,7 +145,13 @@ func TestCommunityNames(t *testing.T) {
 }
 
 // TestPinCoreNames reads the DuckDB checkout make e2e-build makes at the pin: what it names core is
-// in the seed migration 0030 loads (the seed was generated from the pin).
+// in the seed migration 0030 loads, but for the names DuckDB added after the seed was frozen (it was
+// generated at v2.0.0). Those reach a server as data, with the version's core extensions (spec
+// 0030); they are listed here so that a pin move shows each new one.
+//
+// A local check: it needs e2e/.build/src, which no CI job has (the e2e job caches the build's
+// outputs, not the checkout, and runs ./e2e/... only), so in CI it always skips. Run make test after
+// make e2e-build when the pin moves; a build left at an older pin fails here until it is rebuilt.
 func TestPinCoreNames(t *testing.T) {
 	root := filepath.Join("..", "..", "e2e", ".build", "src")
 	if _, err := os.Stat(filepath.Join(root, "src", "main", "extension", "extension_helper.cpp")); err != nil {
@@ -156,10 +162,15 @@ func TestPinCoreNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	seed := reserved.Seed()
+	var later []string
 	for _, n := range names {
 		if seed[n] != reserved.Core {
-			t.Errorf("%s is core at the pin, not in the seed", n)
+			later = append(later, n)
 		}
+	}
+	// v2.0.1: sirius (.github/config/extensions/sirius.cmake)
+	if want := []string{"sirius"}; !slices.Equal(later, want) {
+		t.Errorf("core at the pin and not in the seed: %v, want %v", later, want)
 	}
 	if !slices.Contains(names, "legacy_parser") {
 		t.Errorf("legacy_parser is not core at the pin: %v", names)

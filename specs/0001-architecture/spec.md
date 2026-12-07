@@ -98,8 +98,9 @@ INSTALL tresor FROM hugr; LOAD tresor FROM hugr;
   served only under its exact version.
 - The server answers the `.gz` name and the plain name, `GET` and `HEAD`. The `.gz` answer is always
   gzip.
-- A channel's prefix is permanent. DuckDB records it in the `.info` file and `UPDATE EXTENSIONS`
-  goes back to it, so a renamed channel would break installed clients.
+- A channel's prefix is permanent. DuckDB keeps it in the repository it stored and records it in the
+  `.info` file (the kista SDK asks for a licence there); `UPDATE EXTENSIONS` goes to the stored one.
+  A renamed channel would break installed clients.
 - A custom domain per tenant (`ext.acme.com` → tenant `acme`) is a follow-up.
 
 ### Body, signatures and serving
@@ -193,9 +194,11 @@ kista does not pin by hash.
   transport, protects them. Private releases are served only over `https`.
 - So the public minimum is **httpfs** plus **tresor**, both public. With tresor the client logs in
   and gets the token for the rest.
-- The client also needs `allow_extension_repositories = 'allowed'`. At the pin a running client may
-  move it from `undecided` to `allowed` or `forbidden`, and from `allowed` to `forbidden`, never
-  back (`custom_settings.cpp`).
+- The client also needs `allow_extension_repositories = 'allowed'` to add a repository by its
+  prefix. At the pin (v2.0.1) the setting starts as `hosts` and a running client may only tighten it:
+  `hosts`, `allowed`, `hosts_only`, `forbidden` (`custom_settings.cpp`). At v2.0.0 it started as
+  `undecided` and moved to `allowed` or `forbidden`. `SET allow_extension_repositories = 'allowed'`
+  works on both.
 
 ### Signing keys
 
@@ -425,40 +428,51 @@ the mounting contract are decided in the console's spec.
 The open server has no paid-feature switches. Enterest uses only kista's public extension points:
 attachments and their feed, events, and the management API.
 
-### DuckDB behaviour relied on (duckdb pin `eb0d9df`, `v2.0-cyanoptera`)
+### DuckDB behaviour relied on (duckdb pin `8d78114`, `v2.0.1`)
 
-The source locations below were read at `eb0d9df`. Since 2026-10-22 the pin is the v2.0.0 release
-(`d54cbbe`), where the e2e suite confirms the same behaviour.
+The source locations below were read at the v2.0.1 release (`8d78114`, the pin since spec 0051;
+httpfs at `f71cfdb`), where the e2e suite confirms the behaviour. Earlier pins: `eb0d9df`, then the
+v2.0.0 release (`d54cbbe`) from 2026-10-22. What v2.0.1 changed for kista: a repository can be
+registered by its host, `allow_extension_repositories` starts as `hosts`, and a bare `UPDATE
+EXTENSIONS` reaches installs from a user's repository. Clients on v2.0.0 keep working: the paths, the
+signature and the keys file under a prefix are the same.
 
-Paths are relative to the duckdb source tree.
+Paths are relative to the duckdb source tree; `manager.cpp` is
+`src/main/extension/extension_repository_manager.cpp` and `dynamic.cpp` is
+`src/main/extension/extension_install_dynamic.cpp`.
 
 | Behaviour | Source | Confirmed |
 | --- | --- | --- |
-| Keys come from `<prefix>/.well-known/duckdb-extension-repo.json`: `signature_keys` is a non-empty array of strings, the file is at most 64 KiB, and a trailing `/` on the prefix is trimmed | `src/main/extension/extension_repository_manager.cpp:24,131-200` | e2e (0002) |
-| Keys are SPKI PEM or base64 DER, RSA-2048 only, one key per string; they are pinned at `CREATE` and checked on every `LOAD` | `extension_repository_manager.cpp:48-115,394-418`; `extension_helper.cpp:873-888` | e2e (0002) |
-| The signature covers everything but the last 256 bytes, footer included. It is `mbedtls_pk_verify(SHA256)` over the composite hash (1 MiB chunks) | `src/include/duckdb/main/extension.hpp:45-46`; `extension_load.cpp:273-297,424-439`; `mbedtls_wrapper.cpp:73-97` | e2e (0002) |
-| The footer fields are platform, DuckDB or C API version, extension version and ABI type. There is no name | `extension_load.cpp:346-385` | e2e (0002) |
-| `custom_extension_repository`, `autoinstall_extension_repository` and `INSTALL x FROM '<url>'` are core-typed: DuckDB's core keys apply. Autoload is core-only | `src/main/extension_install_info.cpp:62-97`; `extension_helper.cpp:201-211,900-916`; `physical_load.cpp:16-25` | e2e (0002) |
-| A user-repository install lives under `…/repositories/<repo>/` and is loaded with `LOAD x FROM <repo>` (a bare `LOAD` checks core keys). Installs from two repositories coexist; `LOAD x FROM r2` refuses one from r1. It needs `allow_extension_repositories='allowed'` | `extension_install_dynamic.cpp:370-379`; `extension_load.cpp:614-677` | e2e (0002) |
-| Paths are flat `<prefix>/<duckdb_version>/<platform>/<name>.duckdb_extension.gz` and versioned `<prefix>/<name>/<version>/<duckdb_version>/<platform>/…`. The DuckDB version is the tag, or the source id on a dev build | `extension_install.cpp:39-47,218-240` | source + experiment |
-| Three transport paths. Local directory: file reads. `http://` with httpfs never loaded: the built-in client sends one `GET` of `.gz`, with no fallback, no redirects and never `Authorization`; `If-None-Match` comes only from `UPDATE EXTENSIONS`. `https://`, or `http://` once httpfs is loaded (bumped to https): httpfs checks `.gz`, then the plain name, then reads, and sends no ETag. A body is gunzipped only if it is gzip, and the gzip trailer is not checked | `extension_install_dynamic.cpp:132-167,225-315`; `http_util.cpp:29-31,515`; `gzip_file_system.cpp:477-533` | e2e (0002) |
-| An http secret's `SCOPE` matches by string prefix, and the longest match wins. httpfs adds the Bearer token | `src/main/secret/secret.cpp:14-32`; the httpfs side is not in the pin | e2e (0002) |
-| `.well-known` is read through DuckDB's file system, so an `http(s)` prefix needs httpfs (a local-directory prefix does not); it is read without the statement's secrets or `ca_cert_file`, so a private-CA https server cannot serve it. Without httpfs, `CREATE` on `http://` needs `USING PUBLIC KEY` | `extension_repository_manager.cpp:131-160`; `fs.OpenFile` without an opener | e2e (0002) |
-| `.info` records the repository URL, and `UPDATE EXTENSIONS` goes back to it, sending `If-None-Match`, but only for flat (core-typed) installs: it does not see installs from a user-provided repository. On the flat layout, installing from another URL needs `FORCE` | `extension_helper.cpp:294-305`; `extension_install_dynamic.cpp:330-352` | e2e (0002) |
-| Community keys are trusted only with `allow_community_extensions` | `extension_helper.cpp:636,866` | source |
+| A prefix's keys come from `<prefix>/.well-known/duckdb-extension-repo.json`: `signature_keys` is a non-empty array of strings, the file is at most 64 KiB, and a trailing `/` on the prefix is trimmed. Its `version` is not checked | `manager.cpp:29,162-173,177-233`; `src/include/duckdb/main/extension_repository_manager.hpp:45` | e2e (0002) |
+| Keys are SPKI PEM or base64 DER, RSA-2048 only, one key per string; they are pinned at `CREATE`, never fetched again, and checked on every `LOAD` | `manager.cpp:44-119,777-802`; `extension_helper.cpp:908-926`; `extension_load.cpp:426-441,701-722` | e2e (0002) |
+| The signature covers everything but the last 256 bytes, footer included. It is `mbedtls_pk_verify(SHA256)` over the composite hash (1 MiB chunks) | `src/include/duckdb/main/extension.hpp:45-46`; `extension_load.cpp:270-294,443-460,478-487`; `third_party/mbedtls/mbedtls_wrapper.cpp:73-97` | e2e (0002) |
+| The footer fields are platform, DuckDB or C API version, extension version and ABI type. There is no name | `extension_load.cpp:365-405` | e2e (0002) |
+| `custom_extension_repository`, `autoinstall_extension_repository` and `INSTALL x FROM '<url>'` are core-typed: DuckDB's core keys apply. Autoload is core-only | `src/main/extension_install_info.cpp:105-131`; `extension_helper.cpp:179-183,203-213,937-953`; `src/execution/operator/helper/physical_load.cpp:13-37` | e2e (0002) |
+| A user-repository install lives under `…/repositories/<repo>/` and is loaded with `LOAD x FROM <repo>` (a bare `LOAD` checks core keys). Installs from two repositories coexist; `LOAD x FROM r2` refuses one from r1. Installing and loading from a repository that exists needs no opt-in: it stays trusted under `hosts` and `allowed` (under `hosts_only` only one registered by its host; under `forbidden` none) | `dynamic.cpp:425-440`; `extension_load.cpp:686-738`; `manager.cpp:271-292` | e2e (0002, 0051) |
+| `allow_extension_repositories` is `hosts` (the default), `allowed`, `hosts_only` or `forbidden`. A running database only tightens it, in that order; any value can be given at startup. Adding a repository by prefix needs `allowed`; by host it needs anything but `forbidden`. At v2.0.0 the values were `undecided` (the default), `allowed` and `forbidden` | `src/common/settings.json:60-68`; `src/main/settings/custom_settings.cpp:193-226`; `manager.cpp:235-252,307-339` | e2e (0051) |
+| Without a prefix the repository's name is its host: `CREATE EXTENSION REPOSITORY <host>` reads `https://<host>/.well-known/duckdb-extension-repo.json` (`version` 1, an `https` `repository_url`, at most 64 KiB, redirects followed, the certificate always verified), then the keys from `<repository_url>/.well-known/…`. It needs httpfs loaded or autoloadable. Both reads use the statement's context: `http_proxy`, `ca_cert_file` (a session's `SET` is enough) and the http secret matching each URL apply. The repository is stored with its `host` and the `repository_url` as its prefix; the host is never read again (`IF NOT EXISTS` answers from the stored file, `OR REPLACE` resolves again and keeps the old one on failure). A host is two or more labels of letters, digits and single dashes, the last one letters only, and not `localhost` or under it: no IP, no port | `manager.cpp:140-159,402-447,458-528,554-613,726-802` | e2e (0051) |
+| Paths are flat `<prefix>/<duckdb_version>/<platform>/<name>.duckdb_extension.gz` and versioned `<prefix>/<name>/<version>/<duckdb_version>/<platform>/…`. The DuckDB version is the tag, or the source id on a dev build | `src/main/extension/extension_install.cpp:39-48,258-280` | source + experiment |
+| Three transport paths. Local directory: file reads. An `http://` prefix: one `GET` of `.gz` with no fallback and no redirects, and the `ETag` is recorded; with httpfs never loaded the built-in client sends it and never sends `Authorization`, and once httpfs is loaded the URL is bumped to `https://` and httpfs's client sends it. An `https://` prefix: httpfs's file system checks `.gz`, then the plain name, then reads, and neither sends nor records an ETag. `If-None-Match` comes only from `UPDATE EXTENSIONS`. A body is gunzipped only if it is gzip, and the gzip trailer is not checked | `dynamic.cpp:125-202,223-243,255-348,351-380`; `src/main/http/http_util.cpp:640-647`; `src/common/gzip_file_system.cpp:461-540` | e2e (0002, 0051) |
+| An http secret's `SCOPE` matches by string prefix, and the longest match wins. A scope of scheme and authority alone (`https://host`, no slash) matches only at the authority's end: `https://host/…`, not `https://host.evil.example/…` or `https://host:8443/…`. httpfs adds the Bearer token | `src/main/secret/secret.cpp:14-42`; `src/main/secret/secret_manager.cpp:345-367`; httpfs `src/http/httpfs.cpp:185-197` | e2e (0002, 0051) |
+| A prefix's `.well-known` is read through the database's file system, so an `http(s)` prefix needs httpfs loaded or autoloadable (a local-directory prefix does not). The http secret matching the URL and GLOBAL settings (`SET GLOBAL ca_cert_file`, `http_proxy`) apply; a session's `SET` does not, so with a session-only `ca_cert_file` a private-CA https server cannot serve it. Without httpfs, `CREATE` on `http://` needs `USING PUBLIC KEY` | `manager.cpp:140-173,177-195`; `src/include/duckdb/main/database_file_opener.hpp:22-70` | e2e (0002: the session `SET`; 0051: the secret and GLOBAL settings) |
+| `.info` records the repository's URL and name (`repository_url` is the repository's stored prefix; after a registration by host, the host file's `repository_url`). A bare `UPDATE EXTENSIONS` reaches every install, those under `repositories/<repo>/` included: it finds the repository by its recorded name, goes to that repository's **current** stored prefix, and installs the **flat** path, so an install made with `VERSION` is replaced by the channel's current build. Any one failed download (a `401` without the secret's token, a `404` for an extension no longer served, an unreachable server) fails the whole statement, with no row for the other extensions. It sends `If-None-Match` only when the stored prefix is the recorded one and an ETag was recorded, which an `https://` prefix never has: there every update downloads the file again. `UPDATE EXTENSIONS (name)` looks at the flat folder only and does not see an install from a user's repository. On the flat layout, installing from another URL needs `FORCE`. At v2.0.0 no form reached an install from a user's repository | `extension_helper.cpp:253-359,361-407`; `extension_install.cpp:147-176`; `dynamic.cpp:186-195,275-278,309-311,328-341,382-406` | e2e (0002, 0051) |
+| Community keys are trusted only with `allow_community_extensions` | `extension_helper.cpp:883-894,900-907` | source |
 
 Consequences:
 
 - a replacement of a core extension is served from a signed channel and must be loaded explicitly
   (`LOAD httpfs FROM hugr`); it is never autoloaded;
 - moving a node from one channel to another means a new repository name, or `CREATE OR REPLACE`
-  of the same name followed by `FORCE INSTALL`;
-- `UPDATE EXTENSIONS` does not cover extensions from a kista channel: a client updates with
-  `FORCE INSTALL x FROM r [VERSION …]`;
+  of the same name followed by `FORCE INSTALL` or, since v2.0.1, a bare `UPDATE EXTENSIONS`;
+- a bare `UPDATE EXTENSIONS` covers extensions from a kista channel since v2.0.1, moves each to
+  the channel's current build, and fails as a whole when one of them cannot be downloaded: a node that pins a version does not run it, and updates one extension
+  with `FORCE INSTALL x FROM r [VERSION …]` (`UPDATE EXTENSIONS (x)` still does not see it);
 - kista's serve answers `HEAD` and `Range` (httpfs uses both) and serves public releases over plain
   `http` for the bootstrap;
-- every client bootstraps the same way: `CREATE … USING PUBLIC KEY` on `http://`, then
-  `INSTALL httpfs FROM r` and `LOAD httpfs FROM r`, then `https://` with `.well-known` and secrets;
+- a client that takes httpfs from kista bootstraps the same way everywhere: `allowed`, `CREATE …
+  USING PUBLIC KEY` on `http://`, then `INSTALL httpfs FROM r` and `LOAD httpfs FROM r`, then
+  `https://` with `.well-known` and secrets. Registration by host saves that client nothing; it is
+  for a client that has httpfs already;
 - core extensions for a pin DuckDB has not published are built by us and served from signed
   channels; kista never relies on a patched DuckDB.
 
