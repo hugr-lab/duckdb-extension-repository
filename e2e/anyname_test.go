@@ -27,7 +27,8 @@ func TestWideGrantPublishesAnyName(t *testing.T) {
 		createRepo("r", k.httpURL(), k.pem(t, k.activeKey(t))),
 		"INSTALL httpfs FROM r",
 		"LOAD httpfs FROM r",
-		"SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'httpfs'",
+		// since v2.0.1 httpfs is listed twice, as its own (not installed) and as the one from r
+		"SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'httpfs' AND installed",
 	)
 	mustOK(t, res)
 	if res[3].Rows[0][0] != "true" {
