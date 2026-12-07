@@ -48,6 +48,10 @@ func (s *Service) feedAnswerMax() int {
 // DefaultMaxSize is a document's largest size unless configured (spec 0011: up to 16 MiB).
 const DefaultMaxSize = 4 << 20
 
+// DownloadDeadline bounds sending a document's content to a caller (16 MiB at least 140 KB/s): the
+// API's download, and an icon on a channel's artifact route (spec 0050).
+const DownloadDeadline = 2 * time.Minute
+
 // MaxConfigurableSize is the largest attachments.max_size.
 const MaxConfigurableSize = 16 << 20
 

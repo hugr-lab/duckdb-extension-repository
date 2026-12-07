@@ -3,6 +3,7 @@
 //	kista ext inspect <file> [--key <pub>]...   metadata, body hash, size, signature fingerprint
 //	kista ext verify  <file> --key <pub>...     exit 0 if any key verifies the signature
 //	kista bundle keygen|keys|sign|inspect ...   bundle keys and bundles, offline (spec 0014)
+//	kista repo index -dir <tree> -key <key>     a static repository's index (spec 0050)
 //	kista duckdb core-extensions <ref>          a DuckDB version's core extensions (spec 0030)
 //	kista admin -config <file|env:NAME> <command> ... the server administrator's CLI (kista admin help)
 //	kista serve -config <file|env:NAME>         the repository server (spec 0006)
@@ -18,6 +19,7 @@ import (
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/app"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/regfile"
 )
 
 // maxExtensionSize bounds the files the tools read. DuckDB extensions are tens to a few hundred MB.
@@ -39,6 +41,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) >= 1 && args[0] == "bundle" {
 		return bundleCmd(args[1:], stdout, stderr)
 	}
+	if len(args) >= 1 && args[0] == "repo" {
+		return repoCmd(args[1:], os.Environ(), stdout, stderr)
+	}
 	if len(args) >= 1 && args[0] == "duckdb" {
 		return duckdbCmd(args[1:], stdout, stderr)
 	}
@@ -49,6 +54,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) < 2 || args[0] != "ext" {
 		fmt.Fprintln(stderr, "usage: kista ext inspect|verify <file> [--key <public key file>]...")
 		fmt.Fprintln(stderr, "       kista bundle keygen|keys|sign|inspect ...           (kista bundle)")
+		fmt.Fprintln(stderr, "       kista repo index -dir <tree> -key <key file> ...    (kista repo)")
 		fmt.Fprintln(stderr, "       kista duckdb core-extensions|community-extensions   (kista duckdb)")
 		fmt.Fprintln(stderr, "       kista admin -config <file|env:NAME> <command> ...   (kista admin help)")
 		fmt.Fprintln(stderr, "       kista serve -config <file|env:NAME>")
@@ -109,7 +115,7 @@ func parse(name string, args []string, stderr io.Writer) (string, []string, bool
 func loadKeys(paths []string) ([]*extfileKey, error) {
 	var out []*extfileKey
 	for _, p := range paths {
-		data, err := readSmallFile(p)
+		data, err := regfile.Read(p, maxKeyFile)
 		if err != nil {
 			return nil, err
 		}
@@ -124,30 +130,6 @@ func loadKeys(paths []string) ([]*extfileKey, error) {
 
 // maxKeyFile bounds a public key file: DuckDB itself caps .well-known at 64 KiB.
 const maxKeyFile = 64 << 10
-
-// readSmallFile reads a regular file of at most maxKeyFile bytes.
-func readSmallFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxKeyFile+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxKeyFile {
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxKeyFile)
-	}
-	return data, nil
-}
 
 type extfileKey struct {
 	path, fingerprint string

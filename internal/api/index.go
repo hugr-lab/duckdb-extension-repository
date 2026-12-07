@@ -15,6 +15,7 @@ import (
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/infoindex"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/reserved"
@@ -507,6 +508,21 @@ func (h *Handler) extension(w http.ResponseWriter, r *http.Request, c caller, p 
 		return
 	}
 	out := map[string]any{"name": name, "releases": nonNil(rows)}
+	if len(rows) > 0 && h.o.Store != nil {
+		// spec 0050: the entry's effective metadata, as the name's part of the channel's index carries
+		// it; only beside rows, so a name outside the caller's view answers as an unknown one
+		meta, icon, err := infoindex.EffectiveOf(r.Context(), h.o.Store, snap, name)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		if meta != nil {
+			out["meta"] = meta
+		}
+		if icon != nil {
+			out["icon"] = icon
+		}
+	}
 	if rs.admin {
 		// spec 0043: what the channel had of the name and purged, for its administrators (the
 		// pipeline counts it as had)

@@ -6,6 +6,7 @@ const sidebars: SidebarsConfig = {
     'getting-started',
     'concepts',
     'duckdb',
+    'index-files',
     'configuration',
     {
       type: 'category',
@@ -17,6 +18,7 @@ const sidebars: SidebarsConfig = {
     'signing-keys',
     'storage',
     'publishing',
+    'static-repository',
     'upstreams',
     'catalogue',
     'access',

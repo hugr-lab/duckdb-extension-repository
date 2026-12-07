@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/info"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/layout"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -28,12 +29,18 @@ const (
 	// <prefix>/-/revocations[/<cursor>] (spec 0039): paged by path, as no route takes a query
 	routeRevocations
 	routeNames // <prefix>/-/names[/<cursor>] (spec 0039 PR 2)
+	// the index (spec 0050)
+	routeIndexRoot     // <prefix>/-/index.info.json
+	routeIndexPart     // <prefix>/-/index/<name>.info.json
+	routeArtifact      // <prefix>/-/artifacts/<name>/<sha256>
+	routeInfo          // <name>.info.json beside a build's file on the flat path
+	routeInfoVersioned // and on the versioned path
 )
 
 // String is a route kind's name for metrics.
 func (k routeKind) String() string {
 	return [...]string{"none", "healthz", "readyz", "well-known", "extension", "extension-versioned", "license", "licenses", "usage", "usage-daily",
-		"revocations", "names"}[k]
+		"revocations", "names", "index-root", "index-part", "artifact", "info", "info-versioned"}[k]
 }
 
 // route is a parsed request path.
@@ -43,10 +50,14 @@ type route struct {
 	name, extVersion, duckdbVersion, platform string
 	gz                                        bool
 	cursor                                    string // a paged route's cursor ("" for its first page)
+	sha256                                    string // an artifact's hash
 }
 
 // cursorRe is a page cursor: base64url without padding.
 var cursorRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,512}$`)
+
+// sha256Re is an artifact's hash as its path names it: lowercase hex.
+var sha256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 const (
 	extSuffix   = ".duckdb_extension"
@@ -107,7 +118,8 @@ type routeRule struct {
 // segments, "-" and ".well-known", are no DuckDB version and no extension name, so a rule of
 // captured segments never answers under them (spec 0012). The order would start to matter with two
 // rules of one shape whose takes both accept some rest: spec 0050's <name>.info.json beside a build
-// has the flat and the versioned shapes and stays apart from them only by its suffix.
+// has the flat and the versioned shapes and stays apart from the build's file only by its suffix
+// (a name holds no dot, so no file name ends in both).
 //
 // The rest never holds "%", "\", an empty or a dot segment: parseRoute refuses those before the
 // table. Every grammar below refuses them too, so those guards protect a later row with a looser one.
@@ -121,6 +133,15 @@ var routeTable = []routeRule{
 	{kind: routeRevocations, pat: []string{"-", "revocations", ""}, take: takeCursor},
 	{kind: routeNames, pat: []string{"-", "names"}},
 	{kind: routeNames, pat: []string{"-", "names", ""}, take: takeCursor},
+	// the index (spec 0050): its root, a name's part, an entry's icon
+	{kind: routeIndexRoot, pat: []string{"-", "index.info.json"}},
+	{kind: routeIndexPart, pat: []string{"-", "index", ""}, take: func(rt route, s []string) (route, bool) {
+		return rt, rt.infoFile(s[2]) && release.ValidName(rt.name) == nil
+	}},
+	{kind: routeArtifact, pat: []string{"-", "artifacts", "", ""}, take: func(rt route, s []string) (route, bool) {
+		rt.name, rt.sha256 = s[2], s[3]
+		return rt, release.ValidName(rt.name) == nil && sha256Re.MatchString(rt.sha256)
+	}},
 	// <duckdb version>/<platform>/<name>.duckdb_extension[.gz]
 	{kind: routeFlat, pat: []string{"", "", ""}, take: func(rt route, s []string) (route, bool) {
 		rt.duckdbVersion, rt.platform = s[0], s[1]
@@ -130,6 +151,16 @@ var routeTable = []routeRule{
 	{kind: routeVersioned, pat: []string{"", "", "", "", ""}, take: func(rt route, s []string) (route, bool) {
 		rt.extVersion, rt.duckdbVersion, rt.platform = s[1], s[2], s[3]
 		return rt, rt.file(s[4]) && rt.name == s[0] && release.ValidExtVersion(rt.extVersion) == nil && rt.validBuild()
+	}},
+	// a build's info (spec 0050): the build's path in either layout, with <name>.info.json for the
+	// file's name
+	{kind: routeInfo, pat: []string{"", "", ""}, take: func(rt route, s []string) (route, bool) {
+		rt.duckdbVersion, rt.platform = s[0], s[1]
+		return rt, rt.infoFile(s[2]) && rt.validBuild()
+	}},
+	{kind: routeInfoVersioned, pat: []string{"", "", "", "", ""}, take: func(rt route, s []string) (route, bool) {
+		rt.extVersion, rt.duckdbVersion, rt.platform = s[1], s[2], s[3]
+		return rt, rt.infoFile(s[4]) && rt.name == s[0] && release.ValidExtVersion(rt.extVersion) == nil && rt.validBuild()
 	}},
 }
 
@@ -180,6 +211,12 @@ func takeCursor(rt route, s []string) (route, bool) {
 func (rt *route) validBuild() bool {
 	return release.ValidName(rt.name) == nil && release.ValidPlatform(rt.platform) == nil &&
 		store.ValidDuckDBVersion(rt.duckdbVersion) == nil
+}
+
+// infoFile parses "<name>.info.json" into rt.name.
+func (rt *route) infoFile(f string) bool {
+	rt.name = strings.TrimSuffix(f, info.Suffix)
+	return rt.name != "" && rt.name != f
 }
 
 // file parses "<name>.duckdb_extension[.gz]" into rt.name and rt.gz.
