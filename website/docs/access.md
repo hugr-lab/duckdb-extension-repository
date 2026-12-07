@@ -331,8 +331,10 @@ gets `404`. See [HTTP API](api.md).
   `principal:<tenant>/<issuer id>|<sub>` (the token's bare `sub`; `client:<id>` for a token without
   a `sub`; `sub:<sub>` only when the `sub` itself begins with `client:` or `sub:`; the issuer
   record's `id` is in its answer), `publisher:<tenant>/<names>`, `system:<what>`, `anonymous` (an
-  event of an unauthenticated request), and, masked, `server`. Only a server administrator sees who
-  those were.
+  event of an unauthenticated request), and, masked, `server` (any other actor: a server
+  administrator's, the CLI's). Only a server administrator sees who those were: to a tenant's reader
+  the events' `actor=server` filter matches every masked actor, and a masked actor's own form is
+  `400`. A feed's document's `attached_by` is its feed's id.
 - The index lists, to a caller with `install`, the private extensions it may install; to anyone else,
   public ones only.
 

@@ -30,8 +30,8 @@ type eventJSON struct {
 	Request   string          `json:"request"`
 }
 
-// eventOf is an event for its reader: to a tenant's readers its actor is masked as createdBy masks
-// it, and a masked one shows without name or address.
+// eventOf is an event for its reader: to a tenant's readers its actor is masked (audit.MaskActor, as
+// createdBy masks it), and a masked one shows without name or address.
 func eventOf(e store.Event, c caller) eventJSON {
 	data := json.RawMessage(e.Data)
 	if !json.Valid(data) {
@@ -39,10 +39,30 @@ func eventOf(e store.Event, c caller) eventJSON {
 	}
 	o := eventJSON{ID: e.ID, At: e.At.UTC().Format(time.RFC3339Nano), Kind: e.Kind, V: e.V, Outcome: e.Outcome, Actor: e.Actor,
 		ActorName: e.ActorName, Subject: e.Subject, Data: data, Client: e.Client, Request: e.Request}
-	if masked := createdBy(e.Actor, c); masked != e.Actor {
-		o.Actor, o.ActorName, o.Client = masked, "", ""
+	if !c.admin {
+		if shown, masked := audit.MaskActor(e.Actor); masked {
+			o.Actor, o.ActorName, o.Client = shown, "", ""
+		}
 	}
 	return o
+}
+
+// maskedActorFilter keeps an actor filter from undoing the masking (spec 0010): to a reader who is
+// not a server administrator, actor=server names every actor masked as server, and any other form
+// that is masked is refused (400) with false.
+func maskedActorFilter(w http.ResponseWriter, f *store.EventFilter, c caller) bool {
+	if c.admin || f.Actor == "" {
+		return true
+	}
+	if _, masked := audit.MaskActor(f.Actor); !masked {
+		return true
+	}
+	if f.Actor != audit.MaskedActor {
+		problem(w, http.StatusBadRequest, typeInvalid, "actor: such an actor shows to this reader as "+audit.MaskedActor+": name actor="+audit.MaskedActor)
+		return false
+	}
+	f.Actor, f.MaskedActor = "", true
+	return true
 }
 
 // eventFilter reads the listing's query: since, until (RFC 3339), kind (spec 0040: a list), actor,
@@ -147,7 +167,7 @@ func eventCursor(at time.Time, id string) string {
 
 func (h *Handler) listEventsOf(w http.ResponseWriter, r *http.Request, c caller, tenantID string, narrow func(*store.EventFilter) (bool, error)) {
 	f, ok := eventFilter(w, r)
-	if !ok {
+	if !ok || !maskedActorFilter(w, &f, c) {
 		return
 	}
 	if narrow != nil {

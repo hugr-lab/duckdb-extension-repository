@@ -229,6 +229,10 @@ A tenant's events are read with the `audit` verb on the tenant (`admin` on the t
 by a server administrator. Events are newest first by default. See [Access](access.md) for granting
 `audit`, and the console's **Events** section in [Console](console.md).
 
+`actor` is an exact actor. To a reader who is not a server administrator, actors show masked (see
+above), and the filter does not undo it: `actor=server` matches every actor shown as `server`, and an
+actor that would show as `server` named in its own form (`server:…`, `os:…`) is `400`.
+
 A channel's administrators read their channel's events too (spec 0041), over the API, naming the
 channel's subject: `subject=channel:<c>` is that subject and those under `channel:<c>/` (its rules,
 releases, placements, `source.waiting`, its decisions), never another channel's such as
@@ -440,7 +444,7 @@ Export errors go to kista's log, at most once a minute.
 | `kista.store.login.expiry` | gauge, seconds | with `store.login.kind: vault`: how long the cached password may still be used; `0` when none is cached |
 
 `http.route` is never a path: `api`, `ui`, `cors`, `extension`, `extension-versioned`,
-`well-known`, `license`, `licenses`, `usage`, `usage-daily`, `healthz`, `readyz`, `none` (no route matched) or `other`.
+`well-known`, `license`, `licenses`, `usage`, `healthz`, `readyz`, `none` (no route matched) or `other`.
 
 `kista.events.pending` and `kista.upstream.cells` are read from the database at each export and are
 the same on every replica: take the maximum across `service.instance.id`, not the sum. A sink's name

@@ -2,6 +2,8 @@ package store_test
 
 import (
 	"errors"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -286,6 +288,45 @@ func TestEventSinkBitsRunOut(t *testing.T) {
 		reg, err := s.RegisterSinks(ctx, names)
 		if !errors.Is(err, store.ErrNoSinkBit) || len(reg) != store.MaxSinks {
 			t.Fatalf("17 sinks: %d %v", len(reg), err)
+		}
+	})
+}
+
+// EventFilter.MaskedActor selects exactly the events whose actor audit.MaskActor masks, compared
+// exactly (case included) on every engine.
+func TestEventsMaskedActor(t *testing.T) {
+	each(t, func(t *testing.T, e storetest.Engine) {
+		s := e.Open(t)
+		tn, _ := fixture(t, s)
+		actors := []string{"principal:acme/i1|ann", "publisher:acme/ci", "system:placement", "anonymous", "",
+			"server:ops|root", "os:1:t", "license-manager:ops|x", "distribution-admin:ops|y", "PRINCIPAL:acme/i1|ann", "systemx"}
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error {
+			for i, a := range actors {
+				if err := tx.Event(ctx, tn.ID, a, "grant.add", "grant:m"+strconv.Itoa(i), map[string]any{"principal": "x"}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		evs, err := s.ListEvents(ctx, tn.ID, store.EventFilter{MaskedActor: true, Subject: "grant:m", Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got, want []string
+		for _, ev := range evs {
+			got = append(got, ev.Actor)
+		}
+		for _, a := range actors {
+			if _, masked := audit.MaskActor(a); masked {
+				want = append(want, a)
+			}
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("masked actors: %q, want %q", got, want)
 		}
 	})
 }

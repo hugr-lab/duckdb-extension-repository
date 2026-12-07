@@ -3,6 +3,7 @@ package api_test
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -150,6 +151,44 @@ func TestEvents(t *testing.T) {
 		if len(ev) != 1 || !strings.Contains(ev[0].(map[string]any)["actor"].(string), "|") {
 			t.Errorf("%s by a removed role, for a server administrator: %v", kind, ev)
 		}
+	}
+	// the actor filter never undoes the masking: to a tenant's reader actor=server names every masked
+	// actor (the server administrator's, the removed roles'), and a masked actor's own form is 400;
+	// a server administrator filters by the actor as recorded
+	actors := func(q, tok string) []string {
+		t.Helper()
+		r := m.call(t, "GET", T+"/events?"+q, tok, "")
+		if r.status != 200 {
+			t.Fatalf("%s: %d %s", q, r.status, r.body)
+		}
+		var out []string
+		for _, e := range r.json(t)["events"].([]any) {
+			out = append(out, e.(map[string]any)["kind"].(string)+" "+e.(map[string]any)["actor"].(string))
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := actors("actor=server&kind=audience.add,license.import,publisher.key.add", aud); !slices.Equal(got,
+		[]string{"audience.add server", "license.import server", "publisher.key.add server"}) {
+		t.Errorf("actor=server for a tenant reader: %v", got)
+	}
+	if got := actors("actor=server&kind=grant.add", aud); len(got) == 0 || slices.ContainsFunc(got, func(a string) bool { return a != "grant.add server" }) {
+		t.Errorf("actor=server for a tenant reader, the CLI's grants of the fixture: %v", got)
+	}
+	for _, a := range []string{"server:ops|root", "license-manager:ops|reconciler", "distribution-admin:ops|enterest", "os:1:t", "nonsense"} {
+		if r := m.call(t, "GET", T+"/events?actor="+url.QueryEscape(a), aud, ""); r.status != 400 || !strings.Contains(string(r.body), "actor=server") {
+			t.Errorf("actor=%s for a tenant reader: %d %s", a, r.status, r.body)
+		}
+	}
+	if got := actors("actor="+url.QueryEscape("license-manager:ops|reconciler"), m.toks["server admin"]); !slices.Equal(got,
+		[]string{"license.import license-manager:ops|reconciler"}) {
+		t.Errorf("a recorded actor for a server administrator: %v", got)
+	}
+	if got := actors("actor=server", m.toks["server admin"]); len(got) != 0 {
+		t.Errorf("actor=server for a server administrator, who sees no masked actor: %v", got)
+	}
+	if got := actors("kind=grant.add&actor="+url.QueryEscape(evs[0].(map[string]any)["actor"].(string)), aud); len(got) == 0 {
+		t.Error("a principal's actor filters as recorded")
 	}
 	if g := m.call(t, "GET", "/api/v1/event-kinds", "", ""); g.status != 200 || !strings.Contains(string(g.body), `"release.promote"`) {
 		t.Errorf("the catalogue: %d", g.status)
