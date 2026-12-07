@@ -1,6 +1,7 @@
 # Spec 0042: Version retention in channels
 
 - **Status**: implemented
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 4b): a mirror's run, a lazy fetch and a bundle import land builds in the catalogue and no longer record a cell `retired` (nor `yanked`): a body the catalogue holds is `unchanged`, whatever a channel did with its release, and a retired version is never placed again in that channel by a rule or a follow; `store.CellRetired` goes, and migration 0065 records the cells that said `retired` as `unchanged`. The "Known" item (a retired cell's outcome kept after a restore) no longer applies.
 - **Date**: 2026-11-01
 - **Author**: vgsml, Claude
 

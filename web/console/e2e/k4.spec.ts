@@ -39,7 +39,7 @@ test("a publisher's hold set in place; the tenant's sections and the switch", as
   await nav(page, 'Upstreams').click()
   await page.getByRole('button', { name: 'New upstream' }).click()
   await page.getByLabel('Name', { exact: true }).fill('k4mirror')
-  await page.getByLabel('Into channel').selectOption('prod')
+  await page.getByLabel('Home channel').selectOption('prod')
   await page.getByLabel('Extensions').fill('json')
   await page.getByRole('button', { name: 'Add', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'k4mirror' })).toBeVisible()

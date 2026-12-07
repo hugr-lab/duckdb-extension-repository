@@ -3,12 +3,11 @@
 -- and bundle imports land builds as the upstream's entries; channels take them by their rules and
 -- follows (an upstream made in a channel is an upstream and a follow there), never straight into
 -- the upstream's home channel. Its eager matrix is the DuckDB versions registered on the server, or
--- its own list (this table: the server administrator's), not its home channel's. An older replica
--- would release a run's builds straight into the home channel, so it no longer runs here. An upstream
--- made before is followed in the channel it was made in, as one made now is. A cell's outcome is the
--- catalogue's now: what said a release in the home channel (released, yanked, retired, held) is
--- unchanged, and what said the name was another source's there (shadowed, other_source) is fetched
--- again.
+-- its own list (this table), not its home channel's. An older replica would release a run's builds
+-- straight into the home channel, so it no longer runs here. An upstream made before is followed in
+-- the channel it was made in, as one made now is. A cell's outcome is the catalogue's now: what said
+-- a release in the home channel (released, yanked, retired, held) is unchanged, and what said the
+-- name was another source's there (shadowed, other_source) is fetched again.
 CREATE TABLE upstream_duckdb_versions (
 	upstream_id    nvarchar(36) COLLATE Latin1_General_100_BIN2 NOT NULL REFERENCES upstreams (id) ON DELETE CASCADE,
 	duckdb_version nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,

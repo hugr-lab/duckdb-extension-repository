@@ -29,7 +29,7 @@ export function uploadStatus(u: Pick<BundleUpload, 'state' | 'error' | 'attempts
   }
 }
 
-/** An import's outcome, a line per target: "core: imported · released 2", "air: busy". */
+/** An import's outcome, a line per target: "core: imported · landed 2", "air: busy". */
 export function importLines(i?: Pick<BundleImport, 'counts'>): string[] {
   const out = Object.entries(i?.counts?.targets ?? {}).map(([name, t]) => {
     const c = Object.entries(t?.counts ?? {}).filter(([, n]) => typeof n === 'number' && n > 0).map(([k, n]) => `${k} ${n}`)
@@ -268,7 +268,7 @@ export function BundleUploads() {
         )}
       </div>
       <Confirm open={aborting !== ''} title="Abort this upload?" confirm="Abort" danger onConfirm={() => abort(aborting)} onClose={() => setAborting('')}>
-        <p>It is not imported (again); what an interrupted import of it already released stays. Its chunks are deleted by the collector.</p>
+        <p>It is not imported (again); what an interrupted import of it already landed stays in the catalogue. Its chunks are deleted by the collector.</p>
       </Confirm>
     </Card>
   )

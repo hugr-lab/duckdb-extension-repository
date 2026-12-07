@@ -36,7 +36,7 @@ A rule's mode says what the channel takes:
 | `auto` | each new version of the source, once the channel's delay has passed |
 | `manual` | the versions an administrator places, and the later builds of those versions (another DuckDB version or platform) |
 | `follow` | a rule a follow wrote: as the follow's mode while the channel follows the source, `manual` once it no longer does |
-| none | a rule the name's first release wrote: the channel serves what lands in it (a mirror's runs into its own channel, a publisher's publications into it) |
+| none | a rule the name's first release wrote: the channel serves what lands in it (a publisher's publications into it, a promotion; a mirror writes none since spec 0053 phase 4b, and its home channel's follow takes over one it wrote before) |
 
 A placement by hand is the manual rule: placing a version where the name has no rule writes its
 `manual` rule, and so does the tenant's own upload by hand into a channel (below).
@@ -70,12 +70,14 @@ channel takes the same mirror by a follow or a rule of its own:
 
 ```bash
 kista admin channel follow acme/nightly upstream:community
+# or, one name only
 kista admin channel source acme/nightly h3 -set upstream:community -mode auto
 ```
 
 A mirror's matrix is the server's DuckDB versions (or the upstream's own list), whatever channel
 takes it: each channel takes the builds its own DuckDB versions serve. A lazy or pull-through upstream
-fetches on a miss in any channel whose rule of the name names it, or that follows it.
+fetches on a miss in any channel whose rule of the name (with a mode) names it, or, for a name the
+channel has no rule of, that follows it as the first upstream listing the name.
 
 ### Take a publisher's builds
 
@@ -194,7 +196,7 @@ available version is placed by the next pass. The other source's releases stay s
 ### Hold
 
 A channel's hold is its **delay**, the one delay (spec 0053): its automatic placements (rules,
-follows, a mirror's runs into it) wait that long after a build's arrival. Time to look at a build,
+follows, its upstreams' home follows included) wait that long after a build's arrival. Time to look at a build,
 or to revoke a stolen key before an automatic placement serves it:
 
 ```bash

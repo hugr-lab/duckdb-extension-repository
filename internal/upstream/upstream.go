@@ -222,7 +222,7 @@ func (s *Service) CheckSource(ctx context.Context, tenant string, sp Spec, chann
 	}
 	u.Keys, u.Platforms, u.Entries = upspec.Dedup(sp.Keys), upspec.Dedup(sp.Platforms), entries
 	u.DuckDBVersions = upspec.Dedup(sp.DuckDBVersions)
-	if channelKind == store.ChannelPassthrough { // made in a passthrough channel (until spec 0053 phase 4d: tenants.passthroughUpstream then)
+	if channelKind == store.ChannelPassthrough { // made in one: until spec 0053 phase 4d (tenants.passthroughUpstream then)
 		// DuckDB checks a core-typed repository against its core keys only: nothing else would load
 		if u.Kind != store.UpstreamCore {
 			return u, fmt.Errorf("%w: a passthrough channel takes duckdb-core upstreams only", store.ErrInvalid)
@@ -686,9 +686,9 @@ func passthroughFollows(ctx context.Context, tx *store.Tx, u store.Upstream) (bo
 	return slices.ContainsFunc(chs, func(c store.Channel) bool { return c.Kind == store.ChannelPassthrough }), nil
 }
 
-// collisions (until spec 0053 phase 4d, with the home channel) refuses names another upstream of the channel lists (under the tenant's upstream
-// lock). A name another source holds in the channel is not refused: the entry's cells are
-// other_source until the channel's administrator switches the source (spec 0031).
+// collisions refuses names another upstream of the channel lists, under the tenant's upstream lock
+// (until spec 0053 phase 4d removes the home channel). A name another source holds in the channel is
+// not refused: its cells land in the catalogue, and the channel's rule of the name decides.
 func (s *Service) collisions(ctx context.Context, tx *store.Tx, u store.Upstream, names []string) error {
 	var taken []string
 	for _, n := range names {

@@ -3,6 +3,7 @@
 - **Status**: implemented (PR 1, revocations; PR 2, `*` on a mirror); the owner's decisions of 2026-10-30, below
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: a discovered name passes the grammar and the aliases; `UpstreamProvides` as a reservation goes.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: a withdrawal is a server administrator's, for any live publisher's source, its reason the withdrawal's.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 4b): an upstream's yank applies in every channel, not its home channel only; a discovered name is no longer checked for another source of the tenant (its build lands in the catalogue, and each channel's rule decides; the `shadowed` refusal of PR 2's run, lazy ask and pass goes), and becomes the upstream's, with its releases, where a removed upstream's rule names it (succession); the room shrinks with the upstream's matrix (the server's DuckDB versions, or its own list), not its channel's versions.
 - **Date**: 2026-10-30
 - **Author**: vgsml, Claude
 
