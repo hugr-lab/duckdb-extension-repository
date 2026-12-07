@@ -60,7 +60,17 @@ The owner's:
 - The per-tenant limit on catalogue bytes goes. No hardcoded limits: settings.
 - Enterest adds per organisation: licence holder, report recipient, billing. Not kista's.
 
-Taken in drafting and review, following the owner's decisions: everything else in Design.
+Taken in drafting and review, following the owner's decisions (not the owner's own):
+
+- A build of a version that has a taken-back build is refused at intake until the take-back is
+  lifted.
+- `catalogue.max_bytes` is one setting for every source.
+- The verb `publish` goes: a tenant publishes with its signing keys or an administrator's
+  token.
+- A removed upstream's row stays as a tombstone (id, name, removed), as a deleted tenant's does.
+- A publishing tenant sees its own source's events in its own event stream; they are server
+  events too.
+- Everything else in Design.
 
 ## Problem
 
@@ -146,11 +156,13 @@ sources                          the catalogue (the server's)      a tenant
   fact of its channel.
 - **The trim** is server-wide and set: `catalogue.keep_landed` (today's constant `KeepLanded`,
   `internal/release/entries.go:28`), and `catalogue.max_bytes` per source
-  (`internal/config/catalogue.go:7`), which counts every body of the source. When full, the
+  (`internal/config/catalogue.go:7`), one setting for every source, which counts every body
+  of the source. When full, the
   least recently used body no release holds is evicted.
 - **Take-back.** One row per build taken back. A source withdrawing a version marks every build
   of it. A tenant takes back its own; a mirror applies its remote's; a server administrator
-  any. A taken-back build is served nowhere and placed nowhere. Lifting (a server
+  any. A taken-back build is served nowhere and placed nowhere, and a later build of its
+  version is refused at intake. Lifting (a server
   administrator) deletes the row; placements return by rules or by hand. The fan-out to
   channels is a resumable pass and never fails on a deleting tenant.
 - **Removing a publisher key** may take back every build published with it since a time
@@ -212,7 +224,8 @@ sources                          the catalogue (the server's)      a tenant
   administrator's reads and writes.
 - **Statistics**: per tenant as today. One read by source for a server administrator:
   `GET /api/v1/stats/downloads?source=`.
-- **Events.** A source's events (runs, publications, metadata, take-backs) are server events. A
+- **Events.** A source's events (runs, publications, metadata, take-backs) are server events;
+  a publishing tenant also sees its own source's in its own stream. A
   tenant gets one event per effect in its channels (one `catalogue.withdrawn` per affected
   tenant), naming no other tenant or principal. A server administrator's write into a tenant (a
   licence, visibility) is an event in that tenant.
@@ -443,11 +456,7 @@ the catalogue as the tenant, and drop the channel route.
 
 ## Open questions for the owner
 
-- **A build of a version taken back that arrives later.** One row per build does not refuse
-  it. *Recommend*: the intake refuses a build of a (source, name, version) that has a
-  taken-back build, until the take-back is lifted.
-- **`catalogue.max_bytes` for a tenant's source in the hosted kista.** One setting for every
-  source, or a value per source. *Recommend*: one setting now.
+None.
 
 ## Follow-ups
 
