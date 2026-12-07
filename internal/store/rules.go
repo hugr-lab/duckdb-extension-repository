@@ -133,40 +133,38 @@ func (t *Tx) SourceReleases(ctx context.Context, channelID, source, name string)
 	return out, purged.Err()
 }
 
-// RuleReads are what the placement pass reads of a rule (SourceBuilds, PurgedBuilds and
+// RuleReads are what the placement pass reads of a rule (SourceBuilds, NeverPlaced and
 // SourceReleases), for many rules of a channel at once, by (source, name) (spec 0041: the sources
 // answer looks at every rule of a channel).
 type RuleReads struct {
-	Builds   map[[2]string][]Build
-	Purged   map[string]bool // build ids
-	Releases map[[2]string][]Candidate
+	Builds      map[[2]string][]Build
+	NeverPlaced map[string]bool // build ids
+	Releases    map[[2]string][]Candidate
 	// Slots are the channel's purged slots by name, Source "*" for one purged before slots had a
 	// source (it is every source's)
 	Slots map[string][]Candidate
 	// Cells are, for an upstream source's names, the bodies its cells hold now (CellBodies)
-	Cells map[[2]string]map[string]string
+	Cells map[[2]string]map[[2]string]string
 }
 
 // CellBodies are the bodies an upstream's cells of a name ("": every name) hold now, by name, each
-// with the newest DuckDB version of the cells that hold it (spec 0053 phase 4b: what orders an
-// upstream's versions).
-func (s *Store) CellBodies(ctx context.Context, upstreamID, name string) (map[string]map[string]string, error) {
-	q, args := "SELECT name, duckdb_version, body_hash FROM upstream_cells WHERE upstream_id = ? AND body_hash IS NOT NULL", []any{upstreamID}
+// cell's by its (DuckDB version, platform) (spec 0053 phase 4b: what orders an upstream's versions,
+// per channel cell).
+func (s *Store) CellBodies(ctx context.Context, upstreamID, name string) (map[string]map[[2]string]string, error) {
+	q, args := "SELECT name, duckdb_version, platform, body_hash FROM upstream_cells WHERE upstream_id = ? AND body_hash IS NOT NULL", []any{upstreamID}
 	if name != "" {
 		q, args = q+" AND name = ?", append(args, name)
 	}
-	out := map[string]map[string]string{}
+	out := map[string]map[[2]string]string{}
 	err := s.eachRow(ctx, q, args, func(sc func(...any) error) error {
-		var n, v, h string
-		if err := sc(&n, &v, &h); err != nil {
+		var n, v, p, h string
+		if err := sc(&n, &v, &p, &h); err != nil {
 			return err
 		}
 		if out[n] == nil {
-			out[n] = map[string]string{}
+			out[n] = map[[2]string]string{}
 		}
-		if cur, ok := out[n][h]; !ok || CompareVersions(v, cur) > 0 {
-			out[n][h] = v
-		}
+		out[n][[2]string{v, p}] = h
 		return nil
 	})
 	return out, err
@@ -190,8 +188,8 @@ func (rr RuleReads) Of(source, name string) ([]Build, []Candidate) {
 // slots of those names in the channel: four statements, however many rules. A rule without a mode
 // (an arrival's: a mirror's names in its own channel) waits for nothing, and is not read.
 func (s *Store) ChannelRuleReads(ctx context.Context, ch Channel, name string) (RuleReads, error) {
-	rr := RuleReads{Builds: map[[2]string][]Build{}, Purged: map[string]bool{}, Releases: map[[2]string][]Candidate{}, Slots: map[string][]Candidate{},
-		Cells: map[[2]string]map[string]string{}}
+	rr := RuleReads{Builds: map[[2]string][]Build{}, NeverPlaced: map[string]bool{}, Releases: map[[2]string][]Candidate{}, Slots: map[string][]Candidate{},
+		Cells: map[[2]string]map[[2]string]string{}}
 	of, args := "", []any{ch.ID, ch.TenantID, ch.PackageType}
 	if name != "" {
 		of, args = " AND cs.name = ?", append(args, name)
@@ -208,13 +206,10 @@ WHERE cs.channel_id = ? AND cs.mode <> '' AND b.tenant_id = ? AND b.package_type
 	}); err != nil {
 		return rr, err
 	}
-	if err := s.eachRow(ctx, "SELECT b.id"+rules+` AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)
-AND EXISTS (SELECT 1 FROM purged_slots p JOIN channels c ON c.id = p.channel_id WHERE c.tenant_id = b.tenant_id
-	AND c.package_type = b.package_type AND p.name = b.name AND p.package_version = b.package_version AND p.body_hash = b.body_hash
-	AND p.source IN (b.source, '*'))`, args, func(sc func(...any) error) error {
+	if err := s.eachRow(ctx, "SELECT b.id"+rules+" AND "+neverPlaced, args, func(sc func(...any) error) error {
 		var id string
 		err := sc(&id)
-		rr.Purged[id] = err == nil
+		rr.NeverPlaced[id] = err == nil
 		return err
 	}); err != nil {
 		return rr, err
@@ -237,7 +232,7 @@ AND EXISTS (SELECT 1 FROM purged_slots p JOIN channels c ON c.id = p.channel_id 
 	}
 	// spec 0053 phase 4b: the bodies an upstream source's cells hold now, which order its versions;
 	// one read per upstream
-	read := map[string]map[string]map[string]string{}
+	read := map[string]map[string]map[[2]string]string{}
 	for k := range rr.Builds {
 		id, ok := strings.CutPrefix(k[0], SourceUpstreamPrefix)
 		if !ok {
@@ -332,16 +327,48 @@ func (s *Store) TellWaiting(ctx context.Context, r DueRule, start time.Time, ver
 	return told && err == nil, err
 }
 
-// PurgedBuilds are a tenant's builds of a package (type, name) from a source that are released
-// nowhere and whose body a purge took out of some channel of the type (spec 0016: for good): never
-// placed again.
-func (s *Store) PurgedBuilds(ctx context.Context, tenantID, packageType, source, name string) (map[string]bool, error) {
-	out := map[string]bool{}
-	err := s.eachRow(ctx, `SELECT b.id FROM builds b WHERE b.tenant_id = ? AND b.package_type = ? AND b.source = ? AND b.name = ?
-AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)
+// upstreamYanked holds for a build (b) its upstream yanked (spec 0039: an applied revocation of
+// state yanked) that no administrator lifted: spec 0053 phase 4b, no channel places it from then on.
+const upstreamYanked = `EXISTS (SELECT 1 FROM upstream_revocations v WHERE v.build_id = b.id AND v.applied_state = 'yanked'
+	AND COALESCE(v.lifted_state, '') = '')`
+
+// neverPlaced holds for a build (b) no rule, follow or placement by hand places again: released
+// nowhere, its body purged out of some channel of its type (spec 0016: for good), or yanked by its
+// upstream until a lift.
+const neverPlaced = `(NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)
 AND EXISTS (SELECT 1 FROM purged_slots p JOIN channels c ON c.id = p.channel_id WHERE c.tenant_id = b.tenant_id
 	AND c.package_type = b.package_type AND p.name = b.name AND p.package_version = b.package_version AND p.body_hash = b.body_hash
-	AND p.source IN (b.source, '*'))`, []any{tenantID, packageType, source, name},
+	AND p.source IN (b.source, '*')) OR ` + upstreamYanked + `)`
+
+// UpstreamYanked reports whether a build's upstream yanked it and no administrator lifted the yank
+// (spec 0039; spec 0053 phase 4b: no channel places it from then on).
+func (t *Tx) UpstreamYanked(ctx context.Context, buildID string) (bool, error) {
+	var n int
+	err := t.queryRow(ctx, "SELECT COUNT(*) FROM builds b WHERE b.id = ? AND "+upstreamYanked, buildID).Scan(&n)
+	return n > 0, err
+}
+
+// MakeSourceDue makes the placement pass look again at a tenant's rules of a source's name and at
+// its follows of the source (spec 0053 phase 4b: a lifted yank lets its build be placed again).
+func (t *Tx) MakeSourceDue(ctx context.Context, tenantID, source, name string) error {
+	now := t.s.d.timeArg(t.Now())
+	if _, err := t.exec(ctx, `UPDATE channel_sources SET checked_at = NULL, due_at = ? WHERE source = ? AND name = ?
+AND channel_id IN (SELECT id FROM channels WHERE tenant_id = ?)`, now, source, name, tenantID); err != nil {
+		return err
+	}
+	_, err := t.exec(ctx, "UPDATE channel_follows SET due_at = ? WHERE source = ? AND channel_id IN (SELECT id FROM channels WHERE tenant_id = ?)",
+		now, source, tenantID)
+	return err
+}
+
+// NeverPlaced are a tenant's builds of a package (type, name) from a source that are never placed
+// again: purged for good (released nowhere, and a purge took the body out of some channel of the
+// type, spec 0016), or yanked by their upstream and not lifted (spec 0039; spec 0053 phase 4b: the
+// yank reaches the channels placing later).
+func (s *Store) NeverPlaced(ctx context.Context, tenantID, packageType, source, name string) (map[string]bool, error) {
+	out := map[string]bool{}
+	err := s.eachRow(ctx, `SELECT b.id FROM builds b WHERE b.tenant_id = ? AND b.package_type = ? AND b.source = ? AND b.name = ?
+AND `+neverPlaced, []any{tenantID, packageType, source, name},
 		func(sc func(...any) error) error {
 			var id string
 			if err := sc(&id); err != nil {
@@ -672,6 +699,17 @@ AND c.package_type = ? AND p.source = ? AND p.name = ? AND p.package_version = ?
 		return fmt.Errorf("%w: the build was released (its release purged since): it stays in the catalogue", ErrConflict)
 	}
 	return nil
+}
+
+// DuckDBVersionKind is a DuckDB version's kind on the server (release, dev), "" when it is not
+// registered.
+func (s *Store) DuckDBVersionKind(ctx context.Context, name string) (string, error) {
+	var kind string
+	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT kind FROM duckdb_versions WHERE name = ?"), name).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return kind, err
 }
 
 // DuckDBVersionKnown reports whether a DuckDB version is registered on the server.

@@ -588,6 +588,8 @@ func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(wh
 		for _, v := range u.DuckDBVersions {
 			if err := store.ValidDuckDBVersion(v); err != nil {
 				bad("%s.duckdb_versions: %v", where, err)
+			} else if dev[v] && u.Kind != store.UpstreamRepo { // the section's development build
+				bad("%s.duckdb_versions: %s is a development build: DuckDB's repositories publish nothing for one", where, v)
 			}
 		}
 		// the matrix: the server's DuckDB versions (or its own list) × platforms × entries, as the

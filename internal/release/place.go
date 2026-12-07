@@ -112,7 +112,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 	if err != nil {
 		return nil, false, err
 	}
-	purged, err := s.Store.PurgedBuilds(ctx, ch.TenantID, ch.PackageType, src, name)
+	never, err := s.Store.NeverPlaced(ctx, ch.TenantID, ch.PackageType, src, name)
 	if err != nil {
 		return nil, false, err
 	}
@@ -123,7 +123,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 	var items []item
 	now, early := s.Store.Now(), false
 	for _, b := range builds {
-		if b.PackageVersion != o.Version || servable(capis, b) != nil || purged[b.ID] {
+		if b.PackageVersion != o.Version || servable(capis, b) != nil || never[b.ID] {
 			continue
 		}
 		prevVis := ""
@@ -254,33 +254,57 @@ type served struct {
 	order        versionOrder
 }
 
-// versionOrder orders a source's versions, older first. A publisher's and the tenant's are ordered by
-// their strings (CompareVersions). An upstream's are not (spec 0053 phase 4b): core and community
-// versions are often commit hashes, which kista does not order. What the upstream serves now is the
-// newer: a version whose body a cell of the upstream holds now is newer than one no cell holds, and
-// among those held, the one a newer DuckDB version's cell holds (a C API build serves the DuckDB
-// versions of several cells); otherwise the version that arrived later, by its earliest build (a
-// version the catalogue holds no build of any more, a purged slot's, is the oldest).
-type versionOrder func(a, b string) int
+// versionOrder orders a source's versions, older first, for channel cells (at; none: across every
+// cell). A publisher's and the tenant's are ordered by their strings (CompareVersions), wherever. An
+// upstream's are not (spec 0053 phase 4b): core and community versions are often commit hashes, which
+// kista does not order. What the upstream serves now is the newer, per cell: for a channel cell
+// (DuckDB version, platform), the version whose body the upstream's own cell of that DuckDB version
+// and platform holds is newer than any other (a DuckDB line served by its own builds, an LTS's
+// patch beside a newer line's version), the first of at deciding. Otherwise, across cells: a version
+// whose body a cell of the upstream holds is newer than one no cell holds, and among those held, the
+// one a newer DuckDB version's cell holds; then the version that arrived later, by its earliest build
+// (a version the catalogue holds no build of any more, a purged slot's, is the oldest).
+type versionOrder func(at []cell, a, b string) int
+
+// byStrings is the order of a source whose versions are ordered by their strings.
+func byStrings(_ []cell, a, b string) int { return CompareVersions(a, b) }
 
 // orderOf is a source's versionOrder, from its builds of a name and, for an upstream, the bodies its
-// cells of the name hold now (store.CellBodies: body → the newest DuckDB version holding it).
-func orderOf(source string, builds []store.Build, cells map[string]string) versionOrder {
+// cells of the name hold now (store.CellBodies: (DuckDB version, platform) → body).
+func orderOf(source string, builds []store.Build, cells map[[2]string]string) versionOrder {
 	if !strings.HasPrefix(source, store.SourceUpstreamPrefix) {
-		return CompareVersions
+		return byStrings
 	}
+	byBody := map[string]string{} // body → its version
 	first, held := map[string]time.Time{}, map[string]string{}
 	for _, b := range builds {
+		byBody[b.BodyHash] = b.PackageVersion
 		if t, ok := first[b.PackageVersion]; !ok || b.CreatedAt.Before(t) {
 			first[b.PackageVersion] = b.CreatedAt
 		}
-		if v, ok := cells[b.BodyHash]; ok && (held[b.PackageVersion] == "" || CompareVersions(v, held[b.PackageVersion]) > 0) {
-			held[b.PackageVersion] = v
+	}
+	at := map[cell]string{} // a cell of the upstream → the version its body is
+	for k, h := range cells {
+		v, ok := byBody[h]
+		if !ok {
+			continue
+		}
+		at[cell{k[1], k[0]}] = v
+		if held[v] == "" || CompareVersions(k[0], held[v]) > 0 {
+			held[v] = k[0]
 		}
 	}
-	return func(a, b string) int {
+	return func(cs []cell, a, b string) int {
 		if a == b {
 			return 0
+		}
+		for _, k := range cs {
+			switch at[k] {
+			case a:
+				return 1
+			case b:
+				return -1
+			}
 		}
 		ha, hb := held[a], held[b]
 		switch {
@@ -308,11 +332,11 @@ func newServed(cands []store.Candidate, capis map[string][]store.CAPI, order ver
 		for v := range capis {
 			if c.State == store.ReleasePurged && c.ABI != store.ABICStruct && c.Slot == v || Serves(c, v, capis) {
 				k := cell{c.Platform, v}
-				if cur, ok := s.newest[k]; !ok || order(c.PackageVersion, cur) > 0 {
+				if cur, ok := s.newest[k]; !ok || order([]cell{k}, c.PackageVersion, cur) > 0 {
 					s.newest[k] = c.PackageVersion
 				}
 				if c.State == store.ReleaseActive { // a withdrawn release too: completion never makes an older version current
-					if cur, ok := s.live[k]; !ok || order(c.PackageVersion, cur) > 0 {
+					if cur, ok := s.live[k]; !ok || order([]cell{k}, c.PackageVersion, cur) > 0 {
 						s.live[k] = c.PackageVersion
 					}
 				}
@@ -326,13 +350,26 @@ func newServed(cands []store.Candidate, capis map[string][]store.CAPI, order ver
 	return s
 }
 
-// cells are the channel's cells a build serves.
+// cells are the channel's cells a build serves, newest DuckDB version first (an upstream's order
+// asks its cells in that order).
 func (s served) cells(b store.Build) []cell {
 	c := &store.Candidate{Release: store.Release{Platform: b.Platform}, ABI: b.ABI, DuckDBVersion: b.DuckDBVersion, CAPI: b.CAPI}
 	var out []cell
 	for v := range s.capis {
 		if Serves(c, v, s.capis) {
 			out = append(out, cell{b.Platform, v})
+		}
+	}
+	slices.SortFunc(out, func(x, y cell) int { return CompareVersions(y.version, x.version) })
+	return out
+}
+
+// common are the cells two builds serve both, in a's order.
+func common(a, b []cell) []cell {
+	var out []cell
+	for _, x := range a {
+		if slices.Contains(b, x) {
+			out = append(out, x)
 		}
 	}
 	return out
@@ -342,21 +379,11 @@ func (s served) cells(b store.Build) []cell {
 // the source's order.
 func newer(version string, cells []cell, by map[cell]string, order versionOrder) bool {
 	for _, k := range cells {
-		if v, ok := by[k]; ok && order(version, v) <= 0 {
+		if v, ok := by[k]; ok && order([]cell{k}, version, v) <= 0 {
 			return false
 		}
 	}
 	return true
-}
-
-// overlap reports whether two builds serve a cell in common.
-func overlap(a, b []cell) bool {
-	for _, x := range a {
-		if slices.Contains(b, x) {
-			return true
-		}
-	}
-	return false
 }
 
 // complete adjusts an item that completes a held version (spec 0033): not current where a newer
@@ -405,7 +432,7 @@ func (s *Service) lookAt(ctx context.Context, ch store.Channel, source, name str
 	if err != nil {
 		return ruleLook{}, err
 	}
-	purged, err := s.Store.PurgedBuilds(ctx, ch.TenantID, ch.PackageType, source, name)
+	never, err := s.Store.NeverPlaced(ctx, ch.TenantID, ch.PackageType, source, name)
 	if err != nil {
 		return ruleLook{}, err
 	}
@@ -417,7 +444,7 @@ func (s *Service) lookAt(ctx context.Context, ch store.Channel, source, name str
 	}); err != nil {
 		return ruleLook{}, err
 	}
-	var cells map[string]string
+	var cells map[[2]string]string
 	if id, ok := strings.CutPrefix(source, store.SourceUpstreamPrefix); ok { // what orders an upstream's versions
 		all, err := s.Store.CellBodies(ctx, id, name)
 		if err != nil {
@@ -425,24 +452,24 @@ func (s *Service) lookAt(ctx context.Context, ch store.Channel, source, name str
 		}
 		cells = all[name]
 	}
-	return lookOf(ch, source, capis, builds, purged, rels, cells), nil
+	return lookOf(ch, source, capis, builds, never, rels, cells), nil
 }
 
 // lookOf is a rule's look from what was read of it: the channel's DuckDB versions, the source's
-// builds of the name (purged: those purged for good), its releases and purged slots there, and for an
-// upstream the bodies its cells hold now.
-func lookOf(ch store.Channel, source string, capis map[string][]store.CAPI, builds []store.Build, purged map[string]bool,
-	rels []store.Candidate, cells map[string]string) ruleLook {
+// builds of the name (never: those never placed again, purged for good or yanked by their upstream),
+// its releases and purged slots there, and for an upstream the bodies its cells hold now.
+func lookOf(ch store.Channel, source string, capis map[string][]store.CAPI, builds []store.Build, never map[string]bool,
+	rels []store.Candidate, cells map[[2]string]string) ruleLook {
 	order := orderOf(source, builds, cells)
 	lk := ruleLook{sv: newServed(rels, capis, order), order: order}
 	for _, r := range rels {
 		if (r.State == store.ReleaseActive || r.State == store.ReleaseDeprecated) && !r.Withdrawn &&
-			(lk.current == "" || order(r.PackageVersion, lk.current) > 0) {
+			(lk.current == "" || order(nil, r.PackageVersion, lk.current) > 0) {
 			lk.current = r.PackageVersion
 		}
 	}
 	for _, b := range builds {
-		if !b.Checked || servable(capis, b) != nil || purged[b.ID] || lk.sv.had[[3]string{b.PackageVersion, b.Platform, b.Slot()}] {
+		if !b.Checked || servable(capis, b) != nil || never[b.ID] || lk.sv.had[[3]string{b.PackageVersion, b.Platform, b.Slot()}] {
 			continue
 		}
 		if b.Revoked() || b.Withdrawn() { // spec 0033: revoked, only a channel administrator places it (early); withdrawn, no one
@@ -484,7 +511,7 @@ func waitingOf(ctx context.Context, source string, lk ruleLook, now time.Time, a
 			cands = append(cands, c.b)
 		}
 	}
-	slices.SortFunc(cands, func(x, y store.Build) int { return lk.order(y.PackageVersion, x.PackageVersion) })
+	slices.SortFunc(cands, func(x, y store.Build) int { return lk.order(nil, y.PackageVersion, x.PackageVersion) })
 	if auto {
 		return autoWaiting(ctx, source, lk, cands, blocked)
 	}
@@ -501,22 +528,31 @@ func waitingOf(ctx context.Context, source string, lk ruleLook, now time.Time, a
 }
 
 // autoWaiting is what the next look of a rule placing automatically places, as placeRule chooses it:
-// per platform and slot the newest candidate, less one a newer one of another slot shadows (it
-// serves a cell in common), less a blocked one (the pass tries it, and its refusal is the rule's
-// outcome); the newest of what remains. cands are newest first.
+// per platform and slot the newest candidate (in the order of its cells), less one a newer one of
+// another slot shadows (it serves a cell in common, newer there), less a blocked one (the pass tries
+// it, and its refusal is the rule's outcome); the newest of what remains. cands are newest first
+// across cells.
 func autoWaiting(ctx context.Context, source string, lk ruleLook, cands []store.Build, blocked blockedFn) (string, error) {
-	var best []store.Build // per (platform, slot), newest first
-	seen := map[[2]string]bool{}
+	var best []store.Build // per (platform, slot), in cands' order
+	at := map[[2]string]int{}
 	for _, b := range cands {
-		if k := [2]string{b.Platform, b.Slot()}; !seen[k] {
-			seen[k] = true
+		k := [2]string{b.Platform, b.Slot()}
+		i, ok := at[k]
+		switch {
+		case !ok:
+			at[k] = len(best)
 			best = append(best, b)
+		case lk.order(lk.sv.cells(b), b.PackageVersion, best[i].PackageVersion) > 0:
+			best[i] = b
 		}
 	}
 	for i, b := range best {
 		shadowed := false
-		for _, o := range best[:i] { // the newer ones
-			if lk.order(o.PackageVersion, b.PackageVersion) > 0 && overlap(lk.sv.cells(b), lk.sv.cells(o)) {
+		for j, o := range best {
+			if j == i {
+				continue
+			}
+			if both := common(lk.sv.cells(b), lk.sv.cells(o)); len(both) > 0 && lk.order(both, o.PackageVersion, b.PackageVersion) > 0 {
 				shadowed = true
 				break
 			}
@@ -546,7 +582,7 @@ func (lk ruleLook) waitsUntil(now time.Time) (time.Time, string) {
 		if !c.newer || !c.at.After(now) {
 			continue
 		}
-		if at.IsZero() || c.at.Before(at) || c.at.Equal(at) && lk.order(c.b.PackageVersion, version) > 0 {
+		if at.IsZero() || c.at.Before(at) || c.at.Equal(at) && lk.order(nil, c.b.PackageVersion, version) > 0 {
 			at, version = c.at, c.b.PackageVersion
 		}
 	}
@@ -565,7 +601,7 @@ func earliest(a, b time.Time) time.Time {
 // acting as manual) newer than the one the rule last told of (spec 0041), once per version: with
 // told_version, in one transaction, only if the rule is as its look read it (store.TellWaiting).
 func (s *Service) tellWaiting(ctx context.Context, r store.DueRule, start time.Time, res lookResult) error {
-	if res.waiting == "" || r.Told != "" && res.order(res.waiting, r.Told) <= 0 {
+	if res.waiting == "" || r.Told != "" && res.order(nil, res.waiting, r.Told) <= 0 {
 		return nil
 	}
 	ch, err := s.channelByID(ctx, r.ChannelID)
@@ -698,17 +734,17 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 			continue
 		}
 		k := [2]string{b.Platform, b.Slot()}
-		if cur, ok := best[k]; !ok || lk.order(b.PackageVersion, cur.PackageVersion) > 0 {
+		if cur, ok := best[k]; !ok || lk.order(sv.cells(b), b.PackageVersion, cur.PackageVersion) > 0 {
 			best[k] = b
 		}
 	}
 	// a new version is placed only where no newer one placed with it serves the same cell (a C API
-	// build serves the DuckDB versions an exact-version build of another slot does)
+	// build serves the DuckDB versions an exact-version build of another slot does), newer there
 	for k, b := range best {
 		cells := sv.cells(b)
 		shadowed := false
 		for k2, o := range best {
-			if k2 != k && lk.order(o.PackageVersion, b.PackageVersion) > 0 && overlap(cells, sv.cells(o)) {
+			if both := common(cells, sv.cells(o)); k2 != k && len(both) > 0 && lk.order(both, o.PackageVersion, b.PackageVersion) > 0 {
 				shadowed = true
 				break
 			}
@@ -725,7 +761,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 	}
 	// oldest version first, so the newest placed is current
 	slices.SortFunc(items, func(x, y item) int {
-		if c := lk.order(x.b.PackageVersion, y.b.PackageVersion); c != 0 {
+		if c := lk.order(nil, x.b.PackageVersion, y.b.PackageVersion); c != 0 {
 			return c
 		}
 		return strings.Compare(x.b.Platform+"/"+x.b.Slot(), y.b.Platform+"/"+y.b.Slot())

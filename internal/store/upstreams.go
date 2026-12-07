@@ -970,10 +970,15 @@ FROM upstreams u JOIN tenants tn ON tn.id = u.tenant_id ORDER BY tn.name, u.name
 }
 
 // MakeMatrixDue makes due now every mirror whose matrix is the DuckDB versions registered on the
-// server (spec 0053 phase 4b: one was registered), those without a list of their own.
-func (t *Tx) MakeMatrixDue(ctx context.Context) error {
-	_, err := t.exec(ctx, `UPDATE upstreams SET next_run_at = ? WHERE mode = ?
-AND NOT EXISTS (SELECT 1 FROM upstream_duckdb_versions o WHERE o.upstream_id = upstreams.id)`, t.s.d.timeArg(t.Now()), ModeMirror)
+// server (spec 0053 phase 4b: one was registered), those without a list of their own; a development
+// build (dev) joins a repository upstream's matrix only, so only those are made due.
+func (t *Tx) MakeMatrixDue(ctx context.Context, dev bool) error {
+	q, args := `UPDATE upstreams SET next_run_at = ? WHERE mode = ?
+AND NOT EXISTS (SELECT 1 FROM upstream_duckdb_versions o WHERE o.upstream_id = upstreams.id)`, []any{t.s.d.timeArg(t.Now()), ModeMirror}
+	if dev {
+		q, args = q+" AND kind = ?", append(args, UpstreamRepo)
+	}
+	_, err := t.exec(ctx, q, args...)
 	return err
 }
 

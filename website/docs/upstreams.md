@@ -58,7 +58,8 @@ DuckDB versions  x  upstream platforms  x  allowlisted names
 The **DuckDB versions** are the server's (spec 0053 phase 4b): every version registered on the
 server (`kista admin version add`; a `dev` version only for a `repository` upstream, since DuckDB
 publishes nothing for a development build), or the upstream's own list, its `duckdb_versions`, each
-registered: `upstream add -duckdb-versions v2.0.0,v2.0.1`, then
+registered (a development build only for a `repository` upstream):
+`upstream add -duckdb-versions v2.0.0,v2.0.1`, then
 `upstream duckdb-versions <tenant> <name> <v,...|->` (`-`: the server's again) or
 `POST …/upstreams/{name}/duckdb-versions` with `{"duckdb_versions": [...]}` (`[]`: the server's), set by the upstream's administrators (a tenant's,
 until spec 0053 phase 5a makes upstreams the server's). No channel drives the matrix: a channel serves
@@ -116,10 +117,13 @@ A cell's binary is taken into the catalogue only if every step passes:
    name with no rule by the follow, as the [placement pass](#the-catalogue-and-a-channels-rules)
    would; within a channel's delay it waits for the pass. A new release placed `auto` becomes
    **current** for its name and platform: core and community versions are often commit hashes, so
-   kista does not order them by their strings. Of an upstream's versions, one a cell holds now is
-   newer than one none holds (of two held, the one held for the newer DuckDB version), and otherwise
-   the later arrival is: a build that arrives after the one served replaces it, whatever its hash
-   says, and a version yanked, retired or purged in a channel is never placed there again.
+   kista does not order them by their strings. An upstream's versions are ordered per channel cell
+   (DuckDB version, platform): the version whose body the upstream's own cell of that DuckDB version
+   and platform holds now is the newer there, so each DuckDB line takes its own builds (an LTS line's
+   patch, a development build's id) whatever the other lines hold. Otherwise a version a cell holds is
+   newer than one none holds (of two held, the one held for the newer DuckDB version), and then the
+   later arrival is: a build that arrives after the one served replaces it, whatever its hash says. A
+   version yanked, retired or purged in a channel is never placed there again.
 
 A refused cell is logged and counted; it never stops the run. A cell that turns `rejected`,
 `conflict` or `blocked` (from another outcome) is recorded as an `upstream.rejected` event.
@@ -655,7 +659,9 @@ already it is a problem of every run, kept until it answers again.
   upstream's, is still taken), and every live release of this upstream's builds with that body is
   yanked, in every channel, promoted copies included;
 - a **yank** yanks that build's releases in every channel, promoted copies included (spec 0053
-  phase 4b: every channel takes the upstream's builds alike).
+  phase 4b: every channel takes the upstream's builds alike), and from then on no channel places the
+  build, by a rule, a follow or by hand (a channel whose delay had not passed when it was yanked
+  never takes it), until the yank is lifted.
 
 What the upstream yanked is recorded with each release's prior state. It never undoes an
 administrator's block or yank, and nothing is re-activated by a run: kista mirrors revocations only.
@@ -667,7 +673,9 @@ release it yanked and still holds yanked returns to its prior state (a release i
 [retired](administration/tenants-and-channels.md#retention) is retired again, its grace starting at
 the lift), but not a withdrawn build's,
 nor one whose body an administrator blocks (an administrator's block of the body
-takes over the upstream's records: what the upstream yanked stays yanked). A lifted revocation is
+takes over the upstream's records: what the upstream yanked stays yanked). The channels that take
+the upstream's name look at it again, so one that did not place the build while it was yanked places
+it now, as its rule or follow says. A lifted revocation is
 not applied again unless the remote revokes the build more strongly (a yank lifted, then a
 withdrawal). Only something applied is lifted: a revocation never applied (the switch off) or lifted
 already is refused (`409`). The lift is one transaction with its event, and never interleaves with a

@@ -221,7 +221,8 @@ so the operator declares it:
   upstream listing the name; a channel's follow of a lazy or pull-through upstream lets its
   `install` holders drive its fetches.
 - **An upstream's yank** (spec 0039, revocations on) yanks the build's releases in every channel,
-  not its home channel only.
+  not its home channel only, and no channel places the build afterwards (a delayed channel, a later
+  follow) until the yank is lifted.
 - **A removed upstream's successor** takes the rules naming the removed one, for the names it lists,
   when it is added, when an entry is added to it and when its `*` discovers a name (spec 0031, until
   spec 0053 phase 5a), with their releases. A mirror's `*` now keeps a name another source of the

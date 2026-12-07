@@ -546,16 +546,22 @@ marked *(review)*.
   a channel following it takes a name with no rule by the follow, as the pass's look would (the
   same code), under each channel's lock and without the pass's lease, the pass keeping its records
   at its next look. *(review)* Arrivals look at the arriving names only (their rules, their offers,
-  their builds), not the source's whole catalogue. A run and an import place what they landed when
-  they end; *(review)* a lazy run places a cell asked for as it lands; a lazy or pull-through fetch
+  their builds), not the source's whole catalogue, the rules and channels filtered by name in SQL
+  (*(post-PR review)*). A run and an import place what they landed when they end; *(review)* a lazy
+  run places a cell asked for as it lands, *(post-PR review)* once its record holds the body (which
+  orders the upstream's versions), before the cell's lease goes; a lazy or pull-through fetch
   places its cell (landed, `unchanged`, or a `304`) in the asking channel only, at once, so the
   caller's retry after `503` is served, and leaves the other channels to the pass. *(review)* Those
   placements honour the run's cancellation (a stopped run's are the pass's). The pass places into
   passthrough channels too.
 - **The order of an upstream's versions** *(review)*: core and community versions are commit hashes,
-  so an upstream source's versions are not ordered by their strings (`release.orderOf`). Of two
-  versions, one a cell of the upstream holds now is newer than one none holds; of two held, the one
-  held for the newer DuckDB version; then the later arrival (`builds.created_at`), then the strings.
+  so an upstream source's versions are not ordered by their strings (`release.orderOf`).
+  *(post-PR review)* The order is per channel cell (DuckDB version, platform): there, the version
+  whose body the upstream's own cell of that DuckDB version and platform holds is the newer (an LTS
+  line's patch beside a newer line's version; a repository upstream's development build ids), the
+  cells read by (DuckDB version, platform) (`store.CellBodies`). Across cells, and as the fallback:
+  one a cell of the upstream holds now is newer than one none holds; of two held, the one held for
+  the newer DuckDB version; then the later arrival (`builds.created_at`), then the strings.
   The pass, the arrivals, the waits and the sources view use it; a publisher's and the tenant's
   versions keep `CompareVersions`. A run fetches the newest DuckDB version first, so a build made
   for several (a `C_STRUCT` one) is held for its newest. A version yanked, retired or purged in a
@@ -579,9 +585,11 @@ marked *(review)*.
   5a makes them the server's. Runs, lazy fetches, imports, the cells API's `not_asked`, bundle plans
   and the cells caps (`TenantCells`, `DiscoveryRoom`, the bootstrap's static count from the versions
   the section names) read it. Registering a version makes the mirrors without a list of their own
-  due; adding one to a channel does not. *(review)* Registering a version is refused (`400`, naming
-  them) when it takes an upstream without a list of its own past `upstream_cells`, or a tenant past
-  `tenant_cells`.
+  due (*(post-PR review)* a development build, the repository ones only); adding one to a channel
+  does not. *(review)* Registering a version is refused (`400`, naming them) when it takes an
+  upstream without a list of its own past `upstream_cells`, or a tenant past `tenant_cells`.
+  *(post-PR review)* The own list takes a development build for a repository upstream only (on add,
+  when set, and in the bootstrap's check and the configuration's).
 - **Lazy and pull-through, per asking channel** *(review)*: a channel's snapshot offers a miss to the
   lazy or pull-through upstream its rule of the name names, when the rule has a mode (a rule without
   one asks nothing); without a rule, to the first upstream it follows (the follows' order) that lists
@@ -589,8 +597,9 @@ marked *(review)*.
   offered. A followed upstream's `*` takes a name no followed upstream lists, never an alias. The
   snapshot's offer carries the upstream's matrix (`MatrixVersions`), and a version outside it is never
   offered; a fetch of a cell outside it records a lazy cell `failed`. `release.Miss` names the asking
-  channel, which the worker checks again (its rule naming another source, or a tenant not the
-  upstream's: nothing fetched). A follow's set and removal renew the channel's snapshot at once.
+  channel, which the worker checks again by the same rule (*(post-PR review)* `channelTakes`: the
+  first followed lister for the cell, its DuckDB version in that upstream's matrix; its rule naming
+  another source, or a tenant not the upstream's: nothing fetched). A follow's set and removal renew the channel's snapshot at once.
   Admission stays per asking tenant (the tenant is the upstream's until 5a); the shares stay
   constants until 5a's settings.
 - **Succession** (spec 0031), *(review)* until 5a: an upstream added in a channel takes the channel's
@@ -602,7 +611,11 @@ marked *(review)*.
   filter of spec 0039 PR 2 goes): its builds land, and each channel's rule decides. The check of names
   another upstream of the home channel lists stays until 4d.
 - **An upstream's yank** *(review)* (spec 0039, decision C) applies in every channel of the tenant,
-  under every channel's lock, as its blocks do.
+  under every channel's lock, as its blocks do. *(post-PR review)* It reaches later placements: a
+  build with an applied yank not lifted is never placed (`store.NeverPlaced` in a rule's look and in a
+  follow's offers; `insert` refuses it), so a channel whose delay had not passed, or that follows
+  later, does not take it; a lift makes the tenant's rules of the name and follows of the upstream
+  due, and the pass places it.
 - **Passthrough**: a passthrough channel may be created following an existing `duckdb-core` upstream
   (`tenants.CreatePassthrough`: an eager mirror or a bundle-mode one, public, *(review)* without a
   hold; the new channel has no delay), its routes 4c's; an upstream made in a passthrough channel is

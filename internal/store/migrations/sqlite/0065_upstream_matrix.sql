@@ -7,7 +7,8 @@
 -- straight into the home channel, so it no longer runs here. An upstream made before is followed in
 -- the channel it was made in, as one made now is. A cell's outcome is the catalogue's now: what said
 -- a release in the home channel (released, yanked, retired, held) is unchanged, and what said the
--- name was another source's there (shadowed, other_source) is fetched again.
+-- name was another source's there (shadowed, other_source) is fetched again. A build its upstream
+-- yanked is read by its id (no channel places it until a lift).
 CREATE TABLE upstream_duckdb_versions (
 	upstream_id    TEXT NOT NULL REFERENCES upstreams (id) ON DELETE CASCADE,
 	duckdb_version TEXT NOT NULL,
@@ -21,3 +22,5 @@ WHERE NOT EXISTS (SELECT 1 FROM channel_follows f WHERE f.channel_id = u.channel
 UPDATE upstream_cells SET outcome = 'unchanged' WHERE outcome IN ('released', 'yanked', 'retired', 'held')
 -- +statement
 DELETE FROM upstream_cells WHERE outcome IN ('shadowed', 'other_source')
+-- +statement
+CREATE INDEX ix_upstream_revocations_build ON upstream_revocations (build_id)

@@ -164,9 +164,11 @@ func (t *Tx) UpstreamRemoved(ctx context.Context, source string) (bool, error) {
 	return n == 0, err
 }
 
-// ChannelSources are a channel's sources, by name.
-func (s *Store) ChannelSources(ctx context.Context, channelID string) (map[string]ChannelSource, error) {
-	rows, err := s.db.QueryContext(ctx, s.d.rebind(`SELECT `+channelSourceCols+` FROM channel_sources WHERE channel_id = ?`), channelID)
+// ChannelSources are a channel's sources, by name: of names only, when given (past MaxNamesIn,
+// every name's).
+func (s *Store) ChannelSources(ctx context.Context, channelID string, names ...string) (map[string]ChannelSource, error) {
+	of, args := namesIn("name", names, []any{channelID})
+	rows, err := s.db.QueryContext(ctx, s.d.rebind(`SELECT `+channelSourceCols+` FROM channel_sources WHERE channel_id = ?`+of), args...)
 	if err != nil {
 		return nil, err
 	}

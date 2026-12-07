@@ -689,6 +689,13 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 						}
 						return err
 					}
+					// spec 0053 phase 4b: nor a build its upstream yanked, in any channel, until a lift
+					if yanked, err := tx.UpstreamYanked(ctx, b.ID); err != nil || yanked {
+						if err == nil {
+							err = fmt.Errorf("%w: its upstream yanked it; an administrator lifts the revocation first", ErrState)
+						}
+						return err
+					}
 				}
 				upstream := it.origin == store.OriginUpstream
 				// spec 0033 phase A2: a publication's publisher and key, read with shared row locks a removal

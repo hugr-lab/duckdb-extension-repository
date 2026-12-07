@@ -481,7 +481,7 @@ func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t sto
 				ch.Name, label)
 		}
 	}
-	if err := registered(ctx, tx, u.DuckDBVersions); err != nil { // spec 0053 phase 4b: its own matrix
+	if err := registered(ctx, tx, *u, u.DuckDBVersions); err != nil { // spec 0053 phase 4b: its own matrix
 		return err
 	}
 	if err := tx.InsertUpstream(ctx, u); err != nil {
@@ -512,13 +512,18 @@ func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t sto
 	return s.checkCells(ctx, tx, *u)
 }
 
-// registered checks that each of an upstream's own DuckDB versions is registered on the server.
-func registered(ctx context.Context, tx *store.Tx, versions []string) error {
+// registered checks that each of an upstream's own DuckDB versions is registered on the server, and
+// a development build's for a repository upstream only (DuckDB publishes nothing for one).
+func registered(ctx context.Context, tx *store.Tx, u store.Upstream, versions []string) error {
 	for _, v := range versions {
-		if _, err := tx.GetDuckDBVersion(ctx, v); errors.Is(err, store.ErrNotFound) {
+		d, err := tx.GetDuckDBVersion(ctx, v)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
 			return fmt.Errorf("%w: DuckDB version %q is not registered on the server", store.ErrInvalid, v)
-		} else if err != nil {
+		case err != nil:
 			return err
+		case d.Kind == "dev" && u.Kind != store.UpstreamRepo:
+			return fmt.Errorf("%w: DuckDB version %q is a development build: DuckDB's repositories publish nothing for one", store.ErrInvalid, v)
 		}
 	}
 	return nil
@@ -534,7 +539,7 @@ func (s *Service) SetDuckDBVersions(ctx context.Context, a authz.Actor, tenant, 
 		if expected != 0 && expected != u.Version {
 			return store.ErrConflict
 		}
-		if err := registered(ctx, tx, versions); err != nil {
+		if err := registered(ctx, tx, *u, versions); err != nil {
 			return err
 		}
 		if err := tx.SetUpstreamDuckDBVersions(ctx, u, versions); err != nil {

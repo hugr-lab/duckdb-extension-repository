@@ -176,6 +176,18 @@ func TestBootstrapUpstreamsRefused(t *testing.T) {
 				t.Fatalf("an unregistered DuckDB version: %v", err)
 			}
 
+			// a development build registered on the server, in a DuckDB upstream's own list
+			must(t, func() error {
+				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+					return tx.AddDuckDBVersion(ctx, &store.DuckDBVersion{Name: "eb0d9df1a2", Kind: "dev"})
+				})
+			})
+			b = en.withUpstreams(t, src3, fp3)
+			b.Upstreams[0].DuckDBVersions = []string{"eb0d9df1a2"}
+			if _, err := bootstrap.Run(ctx, en.d, b, serveOpts); !errors.Is(err, bootstrap.ErrRefused) || !strings.Contains(err.Error(), "development build") {
+				t.Fatalf("a development build on a core upstream: %v", err)
+			}
+
 			// a source that is gone (404) is a refusal, not a wait
 			src2, fp2 := newSource(t)
 			src2.gone = 100

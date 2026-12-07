@@ -127,11 +127,12 @@ func (t *Tx) SourceChannels(ctx context.Context, tenantID, source string, names 
 	}
 	seen := map[string]bool{}
 	var out []string
+	of, args := namesIn("cs.name", names, []any{tenantID, source, tenantID, source}) // past MaxNamesIn: filtered below
 	rows, err := t.query(ctx, `SELECT f.channel_id, '' FROM channel_follows f JOIN channels c ON c.id = f.channel_id
 JOIN tenants tn ON tn.id = c.tenant_id WHERE c.tenant_id = ? AND f.source = ? AND tn.state = 'active' AND tn.deleting_at IS NULL
 UNION ALL SELECT cs.channel_id, cs.name FROM channel_sources cs JOIN channels c ON c.id = cs.channel_id
-JOIN tenants tn ON tn.id = c.tenant_id WHERE c.tenant_id = ? AND cs.source = ? AND tn.state = 'active' AND tn.deleting_at IS NULL`,
-		tenantID, source, tenantID, source)
+JOIN tenants tn ON tn.id = c.tenant_id WHERE c.tenant_id = ? AND cs.source = ? AND tn.state = 'active' AND tn.deleting_at IS NULL`+of,
+		args...)
 	if err != nil {
 		return nil, err
 	}
@@ -325,18 +326,16 @@ func (s *Store) SourceNamesSince(ctx context.Context, tenantID, packageType, sou
 
 // FollowOffers lists what a channel's followed sources could place there (spec 0053: what a follow
 // offers), one read for a look: each distinct (source, name, ABI, DuckDB version, C API) of their
-// builds of the channel's type that are checked, neither withdrawn nor revoked, nor purged for good
-// (released nowhere, a purge took the body out of a channel), whose body is blocked neither in the
-// tenant nor by its upstream (upstreams: the followed upstreams' ids). The caller checks which of
-// them the channel can serve.
+// builds of the channel's type that are checked, neither withdrawn nor revoked, never placed again
+// (purged for good, or yanked by their upstream until a lift: NeverPlaced), whose body is blocked
+// neither in the tenant nor by its upstream (upstreams: the followed upstreams' ids). The caller
+// checks which of them the channel can serve.
 func (s *Store) FollowOffers(ctx context.Context, tenantID, packageType, channelID string, upstreams []string, names ...string) ([]Build, error) {
 	q := `SELECT DISTINCT b.source, b.name, b.abi, b.duckdb_version, b.c_api_major, b.c_api_minor, b.c_api_patch FROM builds b
 WHERE b.tenant_id = ? AND b.package_type = ? AND b.checked = ? AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
 AND b.source IN (SELECT f.source FROM channel_follows f WHERE f.channel_id = ?)
 AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.tenant_id = b.tenant_id AND bl.body_hash = b.body_hash)
-AND (EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id) OR NOT EXISTS (SELECT 1 FROM purged_slots p JOIN channels c ON c.id = p.channel_id
-	WHERE c.tenant_id = b.tenant_id AND c.package_type = b.package_type AND p.name = b.name AND p.package_version = b.package_version
-	AND p.body_hash = b.body_hash AND p.source IN (b.source, '*')))`
+AND NOT ` + neverPlaced
 	args := []any{tenantID, packageType, true, channelID}
 	of, args := namesIn("b.name", names, args)
 	q += of

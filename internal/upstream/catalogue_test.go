@@ -1,6 +1,7 @@
 package upstream_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -8,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/serve"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
@@ -439,6 +442,37 @@ func TestLazyRunPlacesAsked(t *testing.T) {
 		if rs := en.releases(t, "c"); len(rs) != 1 {
 			t.Fatalf("c after the run: %+v", rs)
 		}
+		// b's cell brings another body, of a version sorting lower: placed as it lands, its record
+		// written first (the cell holding it is what makes it the newer)
+		en.repo.put("v2.0.0", "linux_amd64", "b", signed(t, en.key, cpp("0.9", "v2.0.0"), 2, "b_duckdb_cpp_init"))
+		gate = make(chan struct{})
+		en.repo.mu.Lock()
+		en.repo.gate[cellPath("v2.0.0", "linux_amd64", "c")] = gate
+		en.repo.mu.Unlock()
+		done = make(chan struct{})
+		go func() {
+			defer close(done)
+			en.runDue(t, u)
+		}()
+		<-en.repo.hit
+		newest := func() bool {
+			for _, r := range en.releases(t, "b") {
+				if r.PackageVersion == "0.9" && r.State == store.ReleaseActive {
+					return true
+				}
+			}
+			return false
+		}
+		deadline = time.Now().Add(5 * time.Second)
+		for !newest() && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		early := newest()
+		close(gate)
+		<-done
+		if !early {
+			t.Fatalf("b's new body not placed before the run ended: %+v", en.releases(t, "b"))
+		}
 	})
 }
 
@@ -645,6 +679,152 @@ func TestLazyAskPlacesOnNotModified(t *testing.T) {
 		p.Drain(ctx)
 		if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "c")); g != before {
 			t.Fatal("fetched for another tenant's miss")
+		}
+	})
+}
+
+// An upstream's versions are ordered per channel cell (spec 0053 phase 4b): in a cell (DuckDB
+// version, platform) the version whose body the upstream's own cell of it holds is the newer, so a
+// DuckDB line served on its own builds (an LTS's patch beside a newer line's version; a development
+// build's ids) is placed in its cell, whatever the other lines hold.
+func TestUpstreamOrderPerCell(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		const dev = "eb0d9df1a2"
+		must(t, func() error {
+			_, err := en.ten.AddVersion(ctx, admin, dev, "dev", nil)
+			return err
+		})
+		must(t, func() error {
+			_, err := en.ten.SetChannelVersions(ctx, admin, "acme", "prod", []string{"v2.1.0", dev}, nil) // v2.0.0 it serves
+			return err
+		})
+		sp := en.spec(store.UpstreamEntry{Name: "json"}) // the server's matrix: v2.0.0, v2.1.0 and the development build
+		sp.Visibility = store.Public
+		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+			t.Fatal(err)
+		}
+		h := serve.NewHandler(en.st, en.ks, en.blob, serve.Options{MaxDownloads: 8, MaxDownloadsPerClient: 8, MinRate: 1024,
+			WriteIdleTimeout: 10 * time.Second, Log: slog.New(slog.DiscardHandler), PublicURL: "https://kista.example",
+			Auths: &auth.TenantAuths{Store: en.st}, Snapshots: &release.Snapshots{Store: en.st}})
+		h.SetReady(true)
+		pad := 0
+		put := func(duckdb, ver string) []byte {
+			pad++
+			f := signed(t, en.key, cpp(ver, duckdb), pad, "json_duckdb_cpp_init")
+			en.repo.put(duckdb, "linux_amd64", "json", f)
+			return f
+		}
+		serves := func(duckdb string, want []byte) {
+			t.Helper()
+			code, body, _ := fetch(t, h, "GET", "/acme/prod/"+duckdb+"/linux_amd64/json.duckdb_extension")
+			if code != 200 || len(body) != len(want) || !bytes.Equal(body[:len(body)-256], want[:len(want)-256]) {
+				t.Fatalf("prod's %s cell serves %d (%d bytes), not the build its upstream cell holds", duckdb, code, len(body))
+			}
+		}
+		// aaa for every line
+		aaa := map[string][]byte{"v2.0.0": put("v2.0.0", "aaa"), "v2.1.0": put("v2.1.0", "aaa"), dev: put(dev, "aaa")}
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 3 {
+			t.Fatalf("the first run: %+v", r)
+		}
+		for v, f := range aaa {
+			serves(v, f)
+		}
+		// the LTS line's patch: bbb held for v2.0.0, aaa still for v2.1.0
+		bbb := put("v2.0.0", "bbb")
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
+			t.Fatalf("the LTS run: %+v", r)
+		}
+		serves("v2.0.0", bbb)
+		serves("v2.1.0", aaa["v2.1.0"])
+		// the development build's own id: ccc for it alone, then ddd for v2.1.0 alone
+		ccc := put(dev, "ccc")
+		en.sync(t, false)
+		serves(dev, ccc)
+		serves("v2.0.0", bbb)
+		ddd := put("v2.1.0", "ddd")
+		en.sync(t, false)
+		serves("v2.1.0", ddd)
+		serves(dev, ccc)
+		serves("v2.0.0", bbb)
+		// and the pass agrees: nothing older is placed back
+		(&release.Placer{Service: en.rel, Holder: "test", Log: slog.New(slog.DiscardHandler)}).Once(ctx, true)
+		serves("v2.0.0", bbb)
+		serves("v2.1.0", ddd)
+		serves(dev, ccc)
+	})
+}
+
+// The worker asks as the snapshot offers (spec 0053 phase 4b: one rule): the first upstream the
+// channel follows that lists the name for the cell decides, the cell's DuckDB version one of its
+// matrix. An earlier followed eager mirror whose own list lacks the version does not decide it.
+func TestAskPastAnEagerFollow(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		early := en.spec(store.UpstreamEntry{Name: "b"})
+		early.Name, early.Channel, early.DuckDBVersions = "early", "other", []string{"v2.0.0"}
+		if _, err := en.up.Add(ctx, admin, "acme", early); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := en.rel.SetFollow(ctx, admin, "acme", "prod", "upstream:early", ""); err != nil {
+			t.Fatal(err)
+		}
+		u := lazySetup(t, en) // followed by prod after early
+		prod, err := en.st.GetChannel(ctx, "acme", "prod")
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, err := (&release.Snapshots{Store: en.st}).Get(ctx, prod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := snap.PullThroughFor("v2.1.0", "linux_amd64", "b"); p == nil || p.UpstreamID != u.ID {
+			t.Fatalf("v2.1.0's offer: %+v", p)
+		}
+		if p := snap.PullThroughFor("v2.0.0", "linux_amd64", "b"); p != nil {
+			t.Fatalf("v2.0.0 is early's, eager: %+v", p)
+		}
+		before, _ := en.repo.count(cellPath("v2.1.0", "linux_amd64", "b"))
+		p := en.puller()
+		p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: prod.ID, DuckDBVersion: "v2.1.0", Platform: "linux_amd64",
+			Name: "b", Lazy: true})
+		p.Drain(ctx)
+		if g, _ := en.repo.count(cellPath("v2.1.0", "linux_amd64", "b")); g != before+1 {
+			t.Fatalf("the worker asked the source %d times", g-before)
+		}
+		placed := false
+		for _, r := range en.channelReleases(t, "prod", "b") {
+			placed = placed || r.Slot == "v2.1.0" && r.Source == store.UpstreamSource(u.ID)
+		}
+		if !placed {
+			t.Fatalf("prod after the ask: %+v", en.channelReleases(t, "prod", "b"))
+		}
+	})
+}
+
+// An upstream's own list takes a development build for a repository upstream only (spec 0053 phase
+// 4b: DuckDB's repositories publish nothing for one), on add and when set.
+func TestOwnListDevelopmentBuild(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		const dev = "eb0d9df1a2"
+		must(t, func() error {
+			_, err := en.ten.AddVersion(ctx, admin, dev, "dev", nil)
+			return err
+		})
+		core := upstream.Spec{Name: "core", Kind: store.UpstreamCore, Channel: "other", Platforms: []string{"linux_amd64"},
+			Entries: []store.UpstreamEntry{{Name: "json"}}, DuckDBVersions: []string{"v2.0.0", dev}}
+		if _, err := en.up.Add(ctx, admin, "acme", core); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "development build") {
+			t.Fatalf("a core upstream's development build: %v", err)
+		}
+		core.DuckDBVersions = []string{"v2.0.0"}
+		if _, err := en.up.Add(ctx, admin, "acme", core); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := en.up.SetDuckDBVersions(ctx, admin, "acme", "core", []string{dev}, 0); !errors.Is(err, store.ErrInvalid) {
+			t.Fatalf("set on a core upstream: %v", err)
+		}
+		repo := en.spec(store.UpstreamEntry{Name: "acl"})
+		repo.DuckDBVersions = []string{"v2.0.0", dev}
+		if u, err := en.up.Add(ctx, admin, "acme", repo); err != nil || len(u.DuckDBVersions) != 2 {
+			t.Fatalf("a repository upstream's development build: %+v %v", u, err)
 		}
 	})
 }

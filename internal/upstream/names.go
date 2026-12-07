@@ -90,11 +90,12 @@ func (s *Service) readNames(ctx context.Context, tenant string, u store.Upstream
 }
 
 // discover reads a "*" mirror's names from its kista remote and keeps those its "*" takes (spec
-// 0039): a name that passes a pull-through "*"'s checks (the grammar, not an alias), that no upstream
-// of the channel lists or discovered first, and that no source of the tenant other than an upstream
-// holds in a channel; at most MaxDiscoveredNames, by name. Only a
-// complete listing within the cap removes names absent from it. A change renews the tenant's
-// snapshots. It answers the upstream as it is then.
+// 0039): a name that passes a pull-through "*"'s checks (the grammar, not an alias) and that no other
+// upstream of the home channel lists or discovered first (until spec 0053 phase 4d); a name another
+// source of the tenant holds is kept (spec 0053 phase 4b: each channel's rule decides); at most
+// MaxDiscoveredNames, by name. Only a complete listing within the cap removes names absent from it.
+// A name newly kept succeeds a removed upstream's rule of it in the home channel (spec 0031, until
+// spec 0053 phase 5a). A change renews the tenant's snapshots. It answers the upstream as it is then.
 func (s *Service) discover(ctx context.Context, a authz.Actor, tenant string, u store.Upstream, res *Result) (store.Upstream, error) {
 	problem := func(detail string) {
 		if len(res.Problems) < maxProblems {

@@ -276,7 +276,7 @@ const atLimit = "skipped_at_limit"
 
 // holds reports whether a cell's record holds a body (spec 0038): one it took (a conditional
 // outcome), or a failed record that kept the body it held (import.go's rule). A refusal's record
-// (rejected, blocked, shadowed, conflict) names a body it did not take.
+// (rejected, blocked, conflict) names a body it did not take.
 func holds(c store.UpstreamCell) bool {
 	return c.BodyHash != "" && c.Outcome != store.CellConflict && (conditional[c.Outcome] || c.Outcome == store.CellFailed)
 }
@@ -502,41 +502,38 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 						continue
 					}
 				}
-				outcome := s.cell(cctx, actor, t, cur, e, ks, base, hostGate, c, prev, res.DryRun, trigger, room, rc)
-				lost := cctx.Err() != nil
-				// spec 0053 phase 4b: a lazy run places a cell someone asked for as it lands, before its
-				// lease goes, so a request answered 503 meanwhile is served by its retry
-				if _, asked := asks[[3]string{c.version, c.platform, c.name}]; asked && !lost && outcome.Outcome == store.CellLanded {
-					if err := s.Releases.PlaceArrivals(cctx, u.TenantID, store.UpstreamSource(u.ID), []string{c.name}, ""); err != nil {
-						s.Log.Warn("upstream: placing an asked cell", "tenant", t.Name, "upstream", u.Name, "name", c.name, "error", err)
+				// the cell's lease goes once its record is written, and what it brought placed
+				if stop := func() bool {
+					defer done()
+					outcome := s.cell(cctx, actor, t, cur, e, ks, base, hostGate, c, prev, res.DryRun, trigger, room, rc)
+					lost := cctx.Err() != nil
+					if outcome.Outcome == "" { // the identity provider refuses the client: the run fails
+						cancel(fmt.Errorf("%w: %w", errFailed, refused(outcome.Detail)))
+						return true
 					}
-				}
-				done()
-				if outcome.Outcome == "" { // the identity provider refuses the client: the run fails
-					cancel(fmt.Errorf("%w: %w", errFailed, refused(outcome.Detail)))
-					return
-				}
-				if rctx.Err() != nil {
-					return // a stopped run records nothing more: another run takes the cell
-				}
-				if outcome.Outcome == atLimit { // spec 0038: counted, its record left as it is
-					mu.Lock()
-					res.Counts[atLimit]++
-					mu.Unlock()
-					continue
-				}
-				if lost { // the cell's lease was lost: another fetch takes the cell, and records it
-					mu.Lock()
-					res.Counts[busy]++
-					mu.Unlock()
-					continue
-				}
-				counted := outcome.Outcome
-				if outcome.FetchedAt.Equal(prev.FetchedAt) && prev.Outcome != "" { // a 304: the cell keeps its outcome
-					counted = store.CellUnchanged
-				}
-				note(c, counted, outcome.Detail)
-				if !res.DryRun {
+					if rctx.Err() != nil {
+						return true // a stopped run records nothing more: another run takes the cell
+					}
+					if outcome.Outcome == atLimit { // spec 0038: counted, its record left as it is
+						mu.Lock()
+						res.Counts[atLimit]++
+						mu.Unlock()
+						return false
+					}
+					if lost { // the cell's lease was lost: another fetch takes the cell, and records it
+						mu.Lock()
+						res.Counts[busy]++
+						mu.Unlock()
+						return false
+					}
+					counted := outcome.Outcome
+					if outcome.FetchedAt.Equal(prev.FetchedAt) && prev.Outcome != "" { // a 304: the cell keeps its outcome
+						counted = store.CellUnchanged
+					}
+					note(c, counted, outcome.Detail)
+					if res.DryRun {
+						return false
+					}
 					wctx := context.WithoutCancel(ctx)
 					if err := s.Store.InTenantTx(wctx, u.TenantID, nil, func(tx *store.Tx) error {
 						if err := tx.PutCell(wctx, outcome); err != nil {
@@ -551,10 +548,22 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 						return nil
 					}); errors.Is(err, store.ErrDeleting) {
 						cancel(errStopped) // spec 0019: the tenant's deletion started
-						return
+						return true
 					} else if err != nil {
 						s.Log.Warn("upstream: recording a cell", "upstream", u.Name, "error", err)
+						return false
 					}
+					// spec 0053 phase 4b: a lazy run places a cell someone asked for as it lands, once its
+					// record holds the body (which orders the upstream's versions), before its lease goes,
+					// so a request answered 503 meanwhile is served by its retry
+					if _, asked := asks[[3]string{c.version, c.platform, c.name}]; asked && outcome.Outcome == store.CellLanded {
+						if err := s.Releases.PlaceArrivals(cctx, u.TenantID, store.UpstreamSource(u.ID), []string{c.name}, ""); err != nil {
+							s.Log.Warn("upstream: placing an asked cell", "tenant", t.Name, "upstream", u.Name, "name", c.name, "error", err)
+						}
+					}
+					return false
+				}(); stop {
+					return
 				}
 			}
 		}(grp)

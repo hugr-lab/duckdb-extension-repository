@@ -497,9 +497,10 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 }
 
 // channelTakes reports whether a miss's channel still takes its name from its upstream (spec 0053
-// phase 4b), as its snapshot decided: its rule of the name, with a mode, names the upstream; or it has
-// no rule of the name, and the upstream is the first it follows that lists the name for the cell's
-// platform, or, when none lists it, the upstream takes it by "*" (listed: it lists it).
+// phase 4b), by the rule its snapshot decided by (release.Snapshot.PullThroughFor): its rule of the
+// name, with a mode, names the upstream; or it has no rule of the name, and the upstream is the first
+// it follows that lists the name for the cell (its platform, and a DuckDB version of its matrix), or,
+// when none it follows lists the name, the upstream takes it by "*" (listed: it lists it).
 func (p *Puller) channelTakes(ctx context.Context, m release.Miss, listed bool) (bool, error) {
 	takes := false
 	err := p.Service.Store.InTx(ctx, "", func(tx *store.Tx) error {
@@ -513,7 +514,7 @@ func (p *Puller) channelTakes(ctx context.Context, m release.Miss, listed bool) 
 		if err != nil {
 			return err
 		}
-		follows := false
+		follows, anyLists := false, listed
 		for _, f := range fs {
 			id, ok := strings.CutPrefix(f.Source, store.SourceUpstreamPrefix)
 			if !ok {
@@ -527,12 +528,21 @@ func (p *Puller) channelTakes(ctx context.Context, m release.Miss, listed bool) 
 			if err != nil {
 				return err
 			}
-			if _, lists := o.Entry(m.Name); lists && slices.Contains(o.Platforms, m.Platform) {
-				takes = id == m.UpstreamID // the first that lists it decides
+			_, lists := o.Entry(m.Name)
+			anyLists = anyLists || lists
+			if !lists || !slices.Contains(o.Platforms, m.Platform) {
+				continue
+			}
+			versions, err := tx.MatrixVersions(ctx, o)
+			if err != nil {
+				return err
+			}
+			if slices.Contains(versions, m.DuckDBVersion) {
+				takes = id == m.UpstreamID // the first that lists it for the cell decides
 				return nil
 			}
 		}
-		takes = follows && !listed // none lists it: the upstream's "*"
+		takes = follows && !anyLists // none the channel follows lists it: the upstream's "*"
 		return nil
 	})
 	return takes, err

@@ -152,7 +152,7 @@ func (s *Service) AddVersion(ctx context.Context, a authz.Actor, name, kind stri
 				"give those upstreams their own DuckDB versions first", store.ErrInvalid, store.MaxUpstreamCells, store.MaxTenantCells,
 				strings.Join(over, ", "))
 		}
-		if err := tx.MakeMatrixDue(ctx); err != nil {
+		if err := tx.MakeMatrixDue(ctx, kind == "dev"); err != nil {
 			return err
 		}
 		return tx.Event(ctx, "", a.String(), "version.add", "version:"+v.Name, map[string]any{"version": v.Name, "kind": kind, "c_apis": capis})

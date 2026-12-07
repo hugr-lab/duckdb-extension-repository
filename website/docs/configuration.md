@@ -922,7 +922,7 @@ bootstrap:
       channel: prod
       platforms: [linux_amd64]
       extensions: [ { name: acl } ]
-      duckdb_versions: [v2.0.0]          # optional: its own matrix, each registered (the section's or the server's); default the server's
+      duckdb_versions: [v2.0.0]          # optional: its own matrix, each registered (the section's or the server's; a dev one for a repository upstream only); default the server's
 ```
 
 - **Where it runs.** `kista serve` applies it as `system:bootstrap`, after migrations and before its

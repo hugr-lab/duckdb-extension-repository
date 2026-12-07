@@ -131,20 +131,23 @@ func TestMatrixVersions(t *testing.T) {
 			}
 			return err
 		})
-		// registering a version makes the mirrors without a list of their own due, not the one with
-		inTx(t, s, func(tx *store.Tx) error { return tx.MakeMatrixDue(ctx) })
-		for _, c := range []struct {
-			u   store.Upstream
-			due bool
-		}{{core, true}, {repo, true}, {own, false}} {
-			inTx(t, s, func(tx *store.Tx) error {
-				cur, err := tx.GetUpstreamByID(ctx, c.u.ID)
-				if err == nil && cur.NextRunAt.IsZero() == c.due {
-					t.Errorf("%s due: %v", c.u.Name, cur.NextRunAt)
-				}
-				return err
-			})
+		// registering a version makes the mirrors without a list of their own due, not the one with; a
+		// development build, the repository mirrors only (it joins no other matrix)
+		due := func(when string, want map[string]bool) {
+			for _, u := range []store.Upstream{core, repo, own} {
+				inTx(t, s, func(tx *store.Tx) error {
+					cur, err := tx.GetUpstreamByID(ctx, u.ID)
+					if err == nil && cur.NextRunAt.IsZero() == want[u.Name] {
+						t.Errorf("%s, %s due: %v", when, u.Name, cur.NextRunAt)
+					}
+					return err
+				})
+			}
 		}
+		inTx(t, s, func(tx *store.Tx) error { return tx.MakeMatrixDue(ctx, true) })
+		due("a development build", map[string]bool{"repo": true})
+		inTx(t, s, func(tx *store.Tx) error { return tx.MakeMatrixDue(ctx, false) })
+		due("a release", map[string]bool{"core": true, "repo": true})
 	})
 }
 
@@ -155,4 +158,49 @@ func contains(xs []string, x string) bool {
 		}
 	}
 	return false
+}
+
+// Spec 0053 phase 4b: an arrival reads the arriving names only: the channels taking a source's names
+// (its follows, and rules of those names), and a channel's rules of those names.
+func TestArrivalReads(t *testing.T) {
+	each(t, func(t *testing.T, e storetest.Engine) {
+		s := e.Open(t)
+		tn, ch := fixture(t, s)
+		u := store.Upstream{TenantID: tn.ID, Name: "core", Kind: store.UpstreamCore, ChannelID: ch.ID, Mode: store.ModeMirror,
+			FetchMode: store.FetchEager, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t"}
+		inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })
+		src := store.UpstreamSource(u.ID)
+		inTx(t, s, func(tx *store.Tx) error {
+			for _, n := range []string{"a", "b", "c"} {
+				if _, err := tx.SetChannelRule(ctx, ch.ID, n, src, store.RuleAuto, "os:1:t"); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		var chans []string
+		inTx(t, s, func(tx *store.Tx) error {
+			var err error
+			chans, err = tx.SourceChannels(ctx, tn.ID, src, []string{"b", "zz"})
+			return err
+		})
+		if len(chans) != 1 || chans[0] != ch.ID {
+			t.Fatalf("the channels taking b: %v", chans)
+		}
+		inTx(t, s, func(tx *store.Tx) error {
+			var err error
+			chans, err = tx.SourceChannels(ctx, tn.ID, src, []string{"zz"})
+			return err
+		})
+		if len(chans) != 0 {
+			t.Fatalf("the channels taking zz: %v", chans)
+		}
+		sel, err := s.ChannelSources(ctx, ch.ID, "a", "c", "zz")
+		if err != nil || len(sel) != 2 || sel["a"].Source != src || sel["c"].Source != src {
+			t.Fatalf("the rules of a and c: %+v %v", sel, err)
+		}
+		if all, err := s.ChannelSources(ctx, ch.ID); err != nil || len(all) != 3 {
+			t.Fatalf("every rule: %+v %v", all, err)
+		}
+	})
 }

@@ -119,7 +119,7 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 		if r.Source != sel[r.Name].Source || r.State != store.ReleaseActive && r.State != store.ReleaseDeprecated || r.Withdrawn {
 			continue
 		}
-		if v, ok := current[r.Name]; !ok || orderFor(r.Source, r.Name)(r.PackageVersion, v) > 0 {
+		if v, ok := current[r.Name]; !ok || orderFor(r.Source, r.Name)(nil, r.PackageVersion, v) > 0 {
 			current[r.Name] = r.PackageVersion
 		}
 	}
@@ -145,7 +145,7 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 				if _, h := held[k][ver]; h || slices.Contains(withdrawn[k], ver) || slices.Contains(revoked[k], ver) {
 					continue
 				}
-				if v.Newest == "" || order(ver, v.Newest) > 0 {
+				if v.Newest == "" || order(nil, ver, v.Newest) > 0 {
 					v.Newest = ver
 				}
 			}
@@ -169,13 +169,13 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 // (spec 0053 phase 4b).
 func sourceOrder(source string, arrived []string) versionOrder {
 	if !strings.HasPrefix(source, store.SourceUpstreamPrefix) {
-		return CompareVersions
+		return byStrings
 	}
 	rank := make(map[string]int, len(arrived))
 	for i, v := range arrived {
 		rank[v] = i + 1 // a version the catalogue holds no build of: 0, the oldest
 	}
-	return func(a, b string) int {
+	return func(_ []cell, a, b string) int {
 		if c := rank[a] - rank[b]; c != 0 || a == b {
 			return c
 		}
@@ -227,7 +227,7 @@ func (w *waits) of(ctx context.Context, rule store.ChannelSource, v *SourceView)
 	if len(builds) == 0 {
 		return nil
 	}
-	lk := lookOf(w.ch, rule.Source, w.capis, builds, w.reads.Purged, rels, w.reads.Cells[[2]string{rule.Source, rule.Name}])
+	lk := lookOf(w.ch, rule.Source, w.capis, builds, w.reads.NeverPlaced, rels, w.reads.Cells[[2]string{rule.Source, rule.Name}])
 	auto := rule.Mode == store.RuleAuto || rule.Mode == store.RuleFollow && w.following[rule.Source]
 	var err error
 	if v.Waiting, err = waitingOf(ctx, rule.Source, lk, w.now, auto, w.isBlocked); err != nil {

@@ -1017,22 +1017,32 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 			}
 			continue
 		}
-		// spec 0053 phase 4b: its own matrix's DuckDB versions, registered by the section or on the server
-		unknown := ""
+		// spec 0053 phase 4b: its own matrix's DuckDB versions, registered by the section or on the
+		// server, a development build's for a repository upstream only
+		unknown, dev := "", ""
 		for _, v := range ub.DuckDBVersions {
-			if slices.ContainsFunc(b.Versions, func(x config.BootstrapVersion) bool { return x.Version == v }) {
-				continue
+			kind := ""
+			if i := slices.IndexFunc(b.Versions, func(x config.BootstrapVersion) bool { return x.Version == v }); i >= 0 {
+				kind = b.Versions[i].Kind
+			} else {
+				var err error
+				if kind, err = d.Store.DuckDBVersionKind(ctx, v); err != nil {
+					return err
+				}
 			}
-			known, err := d.Store.DuckDBVersionKnown(ctx, v)
-			if err != nil {
-				return err
-			}
-			if !known && unknown == "" {
+			switch {
+			case kind == "" && unknown == "":
 				unknown = v
+			case kind == "dev" && ub.Kind != store.UpstreamRepo && dev == "":
+				dev = v
 			}
 		}
 		if unknown != "" {
 			item("upstream", ub.Name, Refused, "its duckdb_versions name %s, registered neither by the section nor on the server", unknown)
+			continue
+		}
+		if dev != "" {
+			item("upstream", ub.Name, Refused, "its duckdb_versions name %s, a development build: DuckDB's repositories publish nothing for one", dev)
 			continue
 		}
 		if !readSources {

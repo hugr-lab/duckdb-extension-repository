@@ -57,7 +57,7 @@ func (s *Service) placeArrivals(ctx context.Context, tenantID, channelID, source
 	if err != nil || !pkgtype.Known(ch.PackageType) {
 		return err
 	}
-	sel, err := s.Store.ChannelSources(ctx, channelID)
+	sel, err := s.Store.ChannelSources(ctx, channelID, names...) // the arriving names' rules only
 	if err != nil {
 		return err
 	}

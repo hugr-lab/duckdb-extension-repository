@@ -117,7 +117,8 @@ func (s *Service) UpstreamBlocks(ctx context.Context, a authz.Actor, tenantID, u
 // upstream fills the catalogue, and every channel takes its builds alike): its live releases in every
 // channel of the tenant, placed by a rule, a follow or by hand, promoted copies included, are yanked
 // and recorded, in one transaction under the tenant's upstream lock and every channel's, as its
-// blocks are. Until spec 0053 phase 6b reworks revocations onto the index.
+// blocks are; from then on no channel places the build (store.NeverPlaced, and insert refuses it)
+// until a lift. Until spec 0053 phase 6b reworks revocations onto the index.
 func (s *Service) UpstreamYank(ctx context.Context, a authz.Actor, tenantID, upstreamID, buildID, hash string, h RevocationHooks) (int, bool, error) {
 	n, done := 0, false
 	err := s.allChannels(ctx, tenantID, func(tx *store.Tx) error {
@@ -222,6 +223,11 @@ func (s *Service) LiftUpstream(ctx context.Context, a authz.Actor, tenantID, ups
 			if err := tx.DeleteUpstreamYank(ctx, y.ReleaseID); err != nil {
 				return err
 			}
+		}
+		// spec 0053 phase 4b: a channel that did not place the build while it was yanked (its delay, a
+		// later follow) places it at its next look
+		if err := tx.MakeSourceDue(ctx, tenantID, store.UpstreamSource(upstreamID), rev.Name); err != nil {
+			return err
 		}
 		done = true
 		return h.Done(tx, n)

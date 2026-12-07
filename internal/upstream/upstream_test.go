@@ -1054,11 +1054,16 @@ func TestPlan(t *testing.T) {
 			}
 			return u
 		}
-		// spec 0053 phase 4b: a plan's DuckDB versions are each upstream's matrix (here their own lists)
+		// spec 0053 phase 4b: a plan's DuckDB versions are each upstream's matrix (here their own lists; a
+		// DuckDB one takes no development build)
 		coreA := add(upstream.Spec{Name: "core-a", Kind: store.UpstreamCore, Channel: "mirror", Entries: []store.UpstreamEntry{{Name: "json"}},
 			DuckDBVersions: []string{"v2.0.0"}})
+		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core-dev", Kind: store.UpstreamCore, Channel: "prod", Mode: store.ModeBundle,
+			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "json"}}, DuckDBVersions: []string{"eb0d9df1a2"}}); !errors.Is(err, store.ErrInvalid) {
+			t.Fatalf("a core upstream's development build: %v", err)
+		}
 		coreB := add(upstream.Spec{Name: "core-b", Kind: store.UpstreamCore, Channel: "prod",
-			Entries: []store.UpstreamEntry{{Name: "json", Versions: []string{"1.0.0"}}}, DuckDBVersions: []string{"v2.0.0", "eb0d9df1a2"}})
+			Entries: []store.UpstreamEntry{{Name: "json", Versions: []string{"1.0.0"}}}, DuckDBVersions: []string{"v2.0.0"}})
 		repoA := add(upstream.Spec{Name: "repo-a", Kind: store.UpstreamRepo, Prefix: prefix, Channel: "prod", Keys: []string{fp("1")},
 			Entries: []store.UpstreamEntry{{Name: "x", Versions: []string{"1.0"}}}, DuckDBVersions: []string{"v2.0.0", "eb0d9df1a2"}})
 		repoB := add(upstream.Spec{Name: "repo-b", Kind: store.UpstreamRepo, Prefix: prefix + "/", Channel: "other", Keys: []string{fp("2")},
