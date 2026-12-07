@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/info"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -109,6 +110,68 @@ func oldFile(rt *route, f string) bool {
 	return rt.name != ""
 }
 
+// indexRoute is spec 0050's routes, written out the way the old parser was: the paths that were no
+// route before and are one now. It shares nothing with the table but the grammars of a name, a
+// version and a platform. The two oracles never both answer a path (sameAsOld holds that), so the
+// index took no path that had an answer.
+func indexRoute(r *http.Request) route {
+	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.Fragment != "" || !strings.HasPrefix(r.RequestURI, "/") {
+		return route{}
+	}
+	p := r.URL.EscapedPath()
+	if strings.ContainsAny(p, "%\\") {
+		return route{}
+	}
+	segs := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	for _, s := range segs {
+		if s == "" || s == "." || s == ".." {
+			return route{}
+		}
+	}
+	if len(segs) < 4 || store.ValidName(segs[0]) != nil || store.ValidName(segs[1]) != nil {
+		return route{}
+	}
+	rt := route{tenant: segs[0], channel: segs[1]}
+	infoName := func(f string) (string, bool) {
+		name, ok := strings.CutSuffix(f, ".info.json")
+		return name, ok && release.ValidName(name) == nil
+	}
+	hex64 := func(s string) bool {
+		for _, c := range s {
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				return false
+			}
+		}
+		return len(s) == 64
+	}
+	build := func(version, platform string) bool {
+		return store.ValidDuckDBVersion(version) == nil && release.ValidPlatform(platform) == nil
+	}
+	ok := false
+	switch rest := segs[2:]; {
+	case len(rest) == 2 && rest[0] == "-" && rest[1] == "index.info.json":
+		rt.kind, ok = routeIndexRoot, true
+	case len(rest) == 3 && rest[0] == "-" && rest[1] == "index":
+		rt.kind = routeIndexPart
+		rt.name, ok = infoName(rest[2])
+	case len(rest) == 4 && rest[0] == "-" && rest[1] == "artifacts":
+		rt.kind, rt.name, rt.sha256 = routeArtifact, rest[2], rest[3]
+		ok = release.ValidName(rt.name) == nil && hex64(rt.sha256)
+	case len(rest) == 3:
+		rt.kind, rt.duckdbVersion, rt.platform = routeInfo, rest[0], rest[1]
+		rt.name, ok = infoName(rest[2])
+		ok = ok && build(rt.duckdbVersion, rt.platform)
+	case len(rest) == 5:
+		rt.kind, rt.extVersion, rt.duckdbVersion, rt.platform = routeInfoVersioned, rest[1], rest[2], rest[3]
+		rt.name, ok = infoName(rest[4])
+		ok = ok && rt.name == rest[0] && release.ValidExtVersion(rt.extVersion) == nil && build(rt.duckdbVersion, rt.platform)
+	}
+	if !ok {
+		return route{}
+	}
+	return rt
+}
+
 // requestsOf is a request target as the parser can meet it: read off the wire by net/http, which is
 // what a listener hands the handler, and built from url.Parse, which reaches the fields the wire
 // form never sets (a fragment). A target net/http refuses gives only the second.
@@ -125,21 +188,31 @@ func requestsOf(target string) []*http.Request {
 	return out
 }
 
-// sameAsOld fails when the parser and the oracle differ on a target, and returns the answer.
+// sameAsOld fails when the parser and the oracles differ on a target, and returns the answer. The
+// parser answers what the old one did, with one difference, written out and not hidden: the paths
+// of spec 0050's index, which were no route (indexRoute), are routes of the new kinds.
 func sameAsOld(t testing.TB, target string) (route, bool) {
 	t.Helper()
 	var got route
 	rs := requestsOf(target)
 	for _, r := range rs {
 		got = parseRoute(r)
-		if want := oldParseRoute(r); got != want {
-			t.Fatalf("%q: parseRoute %+v, before spec 0051 %+v", target, got, want)
+		want, added := oldParseRoute(r), indexRoute(r)
+		if added.kind != routeNone {
+			if want.kind != routeNone {
+				t.Fatalf("%q: a route of spec 0050 (%+v) took a path that had an answer (%+v)", target, added, want)
+			}
+			want = added
+		}
+		if got != want {
+			t.Fatalf("%q: parseRoute %+v, want %+v (before spec 0051, with spec 0050's routes)", target, got, want)
 		}
 	}
 	return got, len(rs) > 0
 }
 
 const (
+	hex64a  = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	long64  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	long512 = long64 + long64 + long64 + long64 + long64 + long64 + long64 + long64
 )
@@ -159,6 +232,10 @@ func TestRouteGolden(t *testing.T) {
 		return rt
 	}
 	with := func(rt route, set func(*route)) route { set(&rt); return rt }
+	if "-/index.info.json" != info.RootPath || "-/index/acl.info.json" != info.PartPath("acl") ||
+		"-/artifacts/acl/"+hex64a != info.ArtifactPath("acl", hex64a) {
+		t.Fatal("the index's paths are not internal/info's")
+	}
 	for target, want := range map[string]route{
 		"/healthz": {kind: routeHealthz},
 		"/readyz":  {kind: routeReadyz},
@@ -173,6 +250,16 @@ func TestRouteGolden(t *testing.T) {
 		"/main/prod/-/names":                                at(routeNames),
 		"/main/prod/-/names/abc_-123":                       with(at(routeNames), func(rt *route) { rt.cursor = "abc_-123" }),
 		"/main/prod/-/names/-":                              with(at(routeNames), func(rt *route) { rt.cursor = "-" }),
+		// the index (spec 0050)
+		"/main/prod/-/index.info.json":                at(routeIndexRoot),
+		"/main/prod/-/index/acl.info.json":            with(at(routeIndexPart), func(rt *route) { rt.name = "acl" }),
+		"/main/prod/-/index/" + long64 + ".info.json": with(at(routeIndexPart), func(rt *route) { rt.name = long64 }),
+		"/main/prod/-/artifacts/acl/" + hex64a:        with(at(routeArtifact), func(rt *route) { rt.name, rt.sha256 = "acl", hex64a }),
+		"/main/prod/v2.0.0/linux_amd64/acl.info.json": with(flat("acl", false), func(rt *route) { rt.kind = routeInfo }),
+		"/main/prod/acl/1.4.2/v2.0.0/linux_amd64/acl.info.json": with(versioned("1.4.2", false), func(rt *route) {
+			rt.kind = routeInfoVersioned
+		}),
+		"/main/prod/acl/-/v2.0.0/linux_amd64/acl.info.json": with(versioned("-", false), func(rt *route) { rt.kind = routeInfoVersioned }),
 		// the flat layout
 		"/main/prod/v2.0.0/linux_amd64/acl.duckdb_extension":    flat("acl", false),
 		"/main/prod/v2.0.0/linux_amd64/acl.duckdb_extension.gz": flat("acl", true),
@@ -258,6 +345,44 @@ func TestRouteGolden(t *testing.T) {
 		"/main/prod/-/names/a+b":                                   {},
 		"/main/prod/-/v2.0.0/acl.duckdb_extension":                 {},
 		"/main/prod/-/1.0.0/v2.0.0/linux_amd64/-.duckdb_extension": {},
+		// the index
+		"/main/prod/-/index":                                           {},
+		"/main/prod/-/index.info.json/":                                {},
+		"/main/prod/-/index.info.json/acl":                             {},
+		"/main/prod/-/index.info.json.gz":                              {},
+		"/main/prod/-/Index.info.json":                                 {},
+		"/main/prod/index.info.json":                                   {},
+		"/main/prod/-/index/acl":                                       {},
+		"/main/prod/-/index/acl.json":                                  {},
+		"/main/prod/-/index/.info.json":                                {},
+		"/main/prod/-/index/ACL.info.json":                             {},
+		"/main/prod/-/index/http.info.json":                            {},
+		"/main/prod/-/index/" + long64 + "a.info.json":                 {},
+		"/main/prod/-/index/acl.info.json/x":                           {},
+		"/main/prod/-/index/acl.info.json.gz":                          {},
+		"/main/prod/-/artifacts":                                       {},
+		"/main/prod/-/artifacts/acl":                                   {},
+		"/main/prod/-/artifacts/" + hex64a:                             {},
+		"/main/prod/-/artifacts/acl/" + hex64a[:63]:                    {},
+		"/main/prod/-/artifacts/acl/" + hex64a + "0":                   {},
+		"/main/prod/-/artifacts/acl/" + strings.ToUpper(hex64a):        {},
+		"/main/prod/-/artifacts/acl/" + hex64a[:63] + "g":              {},
+		"/main/prod/-/artifacts/ACL/" + hex64a:                         {},
+		"/main/prod/-/artifacts/acl/" + hex64a + "/x":                  {},
+		"/main/prod/-/artifact/acl/" + hex64a:                          {},
+		"/main/prod/artifacts/acl/" + hex64a:                           {},
+		"/main/prod/v2.0.0/linux_amd64/acl.info.json.gz":               {},
+		"/main/prod/v2.0.0/linux_amd64/.info.json":                     {},
+		"/main/prod/v2.0.0/linux_amd64/http.info.json":                 {},
+		"/main/prod/v2.0.0/wasm_mvp/acl.info.json":                     {},
+		"/main/prod/latest/linux_amd64/acl.info.json":                  {},
+		"/main/prod/v2.0.0/linux_amd64/acl.info":                       {},
+		"/main/prod/v2.0.0/linux_amd64/acl.duckdb_extension.info.json": {},
+		"/main/prod/acl/1.4.2/v2.0.0/linux_amd64/other.info.json":      {},
+		"/main/prod/acl/1~4/v2.0.0/linux_amd64/acl.info.json":          {},
+		"/main/prod/-/1.4.2/v2.0.0/linux_amd64/-.info.json":            {},
+		"/main/prod/-/v2.0.0/acl.info.json":                            {},
+		"/prod/-/index.info.json":                                      {}, // the short form is not answered yet
 		// .well-known
 		"/main/prod/.well-known/duckdb-extension-repo.json/":      {},
 		"/main/prod/.well-known/duckdb-extension-repo.json/x":     {},
@@ -307,13 +432,14 @@ func TestRouteGolden(t *testing.T) {
 // invalid values of every captured segment, and the hostile ones.
 var routeSegments = []string{
 	"main", "prod", "a", "0", "acme-1", "api", "ui", "admin", "healthz", "readyz", "metrics", "static", "Main", "-main", "a_b",
-	"-", ".well-known", wellKnownFn, "licenses", "usage", "revocations", "names", "index", "artifacts",
+	"-", ".well-known", wellKnownFn, "licenses", "usage", "revocations", "names", "index", "artifacts", "index.info.json",
 	"v2.0.0", "v2.0.1-rc1", "0123456789", "012345678", "2.0.0", "latest",
 	"linux_amd64", "osx_arm64", "wasm_mvp", "wasm", "Linux",
 	"acl", "tresor", "http", "nul", "ACL", "a-b",
 	"1.4.2", "1.0+b_1", "v1", "1~4",
 	"acl.duckdb_extension", "acl.duckdb_extension.gz", "tresor.duckdb_extension", "http.duckdb_extension", "-.duckdb_extension",
 	".duckdb_extension", ".duckdb_extension.gz", "acl.duckdb_extension.gz.gz", "acl.info.json", "v2.0.0.duckdb_extension",
+	"http.info.json", ".info.json", "acl.info.json.gz", hex64a, hex64a[:63], hex64a + "0",
 	"abc_-123", "a=", "a.b",
 	"", "", ".", "..", "...", "%2e", "%2F", "a%2Fb", "%", "a\\b", "\\", "~", "a;b", "a:b", "@", "a,b", "a'b", "a\"b", "é", "\x00", "\x7f",
 	long64, long64[:63], long64 + "a", long512, long512 + "a", long64 + ".duckdb_extension", long64 + "a.duckdb_extension",
@@ -322,9 +448,10 @@ var routeSegments = []string{
 // restSegments are the segments the exhaustive rests under a prefix are made of: the literals of the
 // table, and values each captured segment takes and refuses.
 var restSegments = []string{
-	"-", ".well-known", wellKnownFn, "licenses", "usage", "revocations", "names", "index", "main", "prod",
+	"-", ".well-known", wellKnownFn, "licenses", "usage", "revocations", "names", "index", "artifacts", "index.info.json", "main", "prod",
 	"v2.0.0", "0123456789", "012345678", "latest", "linux_amd64", "wasm_mvp", "Linux", "acl", "http", "ACL", "a-b", "1.4.2",
 	"acl.duckdb_extension", "acl.duckdb_extension.gz", "http.duckdb_extension", ".duckdb_extension", "acl.duckdb_extension.gz.gz", "acl.info.json",
+	"http.info.json", ".info.json", hex64a, hex64a[:63],
 	"abc_-123", "a=", "a.b", "...", "~", long64, long64 + "a", long512, long512 + "a", long64 + ".duckdb_extension",
 }
 
@@ -336,6 +463,9 @@ var routeBases = []string{
 	"/main/prod/-/revocations", "/main/prod/-/revocations/abc_-123", "/main/prod/-/names", "/main/prod/-/names/abc_-123",
 	"/main/prod/v2.0.0/linux_amd64/acl.duckdb_extension", "/main/prod/0123456789/osx_arm64/tresor.duckdb_extension.gz",
 	"/main/prod/acl/1.4.2/v2.0.0/linux_amd64/acl.duckdb_extension", "/main/prod/acl/-/v2.0.0/linux_amd64/acl.duckdb_extension.gz",
+	// the index (spec 0050)
+	"/main/prod/-/index.info.json", "/main/prod/-/index/acl.info.json", "/main/prod/-/artifacts/acl/" + hex64a,
+	"/main/prod/v2.0.0/linux_amd64/acl.info.json", "/main/prod/acl/1.4.2/v2.0.0/linux_amd64/acl.info.json",
 }
 
 // routeCorpus is a large set of request targets around the grammar: every path of one and two
@@ -406,7 +536,7 @@ var routeCorpus = sync.OnceValue(func() []string {
 	}
 	// random paths: half of the segments from a small set that often makes a route
 	likely := []string{"main", "prod", "-", ".well-known", wellKnownFn, "licenses", "usage", "revocations", "names", "v2.0.0", "linux_amd64",
-		"acl", "1.4.2", "acl.duckdb_extension", "acl.duckdb_extension.gz", "abc_-123"}
+		"acl", "1.4.2", "acl.duckdb_extension", "acl.duckdb_extension.gz", "abc_-123", "index", "artifacts", "index.info.json", "acl.info.json", hex64a}
 	rng := rand.New(rand.NewPCG(51, 0))
 	for range 30000 {
 		var b strings.Builder
@@ -424,8 +554,9 @@ var routeCorpus = sync.OnceValue(func() []string {
 })
 
 // TestRouteSameAsBefore holds spec 0051's PR 0 to "no behaviour change": over the corpus the parser
-// answers what the old one did, field by field. The corpus must reach every kind of route, both file
-// forms, a cursor and the refusals, or the comparison proves little.
+// answers what the old one did, field by field, but for the paths of spec 0050's index, which were
+// no route and are now the new kinds (sameAsOld names that difference). The corpus must reach every
+// kind of route, both file forms, a cursor and the refusals, or the comparison proves little.
 func TestRouteSameAsBefore(t *testing.T) {
 	corpus := routeCorpus()
 	kinds := map[routeKind]int{}
@@ -444,7 +575,7 @@ func TestRouteSameAsBefore(t *testing.T) {
 			cursors++
 		}
 	}
-	for k := routeNone; k <= routeNames; k++ {
+	for k := routeNone; k <= routeInfoVersioned; k++ {
 		if kinds[k] < 2 {
 			t.Errorf("the corpus reaches route %s %d times", k, kinds[k])
 		}
@@ -482,7 +613,7 @@ func TestRouteTable(t *testing.T) {
 			t.Errorf("route %s: its first segment %q is also a DuckDB version or an extension's name", ru.kind, lit)
 		}
 	}
-	for k := routeWellKnown; k <= routeNames; k++ {
+	for k := routeWellKnown; k <= routeInfoVersioned; k++ {
 		if !kinds[k] {
 			t.Errorf("route %s is not in the table", k)
 		}
@@ -554,13 +685,19 @@ func TestRouteFallThrough(t *testing.T) {
 		(route{kind: routeFlat, tenant: "main", channel: "prod", name: "acl"}); got != want {
 		t.Errorf("after a rule that refuses: %+v, want %+v", got, want)
 	}
-	// and the real table: a rest of the flat shape that is no build falls through every row to none
-	if got := matchRest(routeTable, "main", "prod", rest("acl.info.json")); got != (route{}) {
-		t.Errorf("acl.info.json beside a build is no route yet: %+v", got)
+	// and the real table: a rest of the flat shape that is no build's file falls through that row
+	// to the info's, and one that is neither to none
+	if got, want := matchRest(routeTable, "main", "prod", rest("acl.info.json")), (route{kind: routeInfo, tenant: "main", channel: "prod",
+		duckdbVersion: "v2.0.0", platform: "linux_amd64", name: "acl"}); got != want {
+		t.Errorf("acl.info.json beside a build: %+v, want %+v", got, want)
+	}
+	if got := matchRest(routeTable, "main", "prod", rest("acl.txt")); got != (route{}) {
+		t.Errorf("acl.txt beside a build is no route: %+v", got)
 	}
 }
 
-// FuzzParseRoute compares the parser with the one before spec 0051 on any request target.
+// FuzzParseRoute compares the parser with the one before spec 0051, and spec 0050's routes written
+// out beside it, on any request target.
 func FuzzParseRoute(f *testing.F) {
 	for _, base := range routeBases {
 		f.Add(base)

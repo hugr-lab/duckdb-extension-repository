@@ -683,6 +683,28 @@ Lowering a bound refuses new writes over it and changes nothing stored. Since a 
 whole metadata, an entry holding a member over the new bound refuses every edit, of another member
 too, naming the member over the bound, until that member is shortened or cleared in the same write.
 
+## info
+
+What a signed channel's [index](index-files.md) serves (spec 0050). File-only.
+
+```yaml
+info:
+  max_size: 1MiB      # an info, before documents are left out
+  root_age: 24h       # a signed root is signed again once older
+  root_cache: 64MiB   # the signed roots a replica keeps
+```
+
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `info.max_size` | size | `1MiB` | The size kista fills a build's info to before it leaves documents out, superseded ones first, then the oldest; 64 KiB..4 MiB. Withdrawals are never left out, whatever it says. |
+| `info.root_age` | duration | `24h` | How old a replica lets its signed copy of a root get before it signs it again, so that `issued_at` shows a live source; `1m..720h`. Signing again moves no `ETag`. |
+| `info.root_cache` | size | `64MiB` | The memory a replica gives the signed roots it keeps, one per view (the public one, and one per set of names a token holds `install` on); the least recently used go first, and are signed again when asked for; 4 MiB..4 GiB. |
+
+The sizes of the files themselves (4 MiB a root, a part and an info, 512 bytes a path, 16 KiB a
+statement) are the format's, the same for every reader and writer, and no setting: the upper end of
+`info.max_size` and the lower end of `info.root_cache` are that 4 MiB. Every replica should share
+`info.max_size`, or two of them cut an info differently and answer two hashes for one build.
+
 ## limits
 
 A tenant's default limits (spec 0038): what a tenant without values of its own may make its

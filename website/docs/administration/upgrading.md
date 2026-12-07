@@ -182,6 +182,30 @@ so the operator declares it:
 
 ## Upgrading to the next release (schema 57)
 
+### The index a channel serves (spec 0050 phase 2)
+
+- **Migration `0060_info_version`** adds `channels.info_version` and the table
+  `channel_info_names`: what moves a channel's [index](../index-files.md) without a release (an
+  entry's metadata, a document offered, stated again, withdrawn or removed, an attestation key)
+  counts there and marks its names. It is additive and does not raise `min_reader`.
+- **What changes.**
+  - A signed channel answers four new kinds of path, `GET` and `HEAD`:
+    `<prefix>/-/index.info.json`, `-/index/<name>.info.json`, `-/artifacts/<name>/<sha256>` and
+    `<name>.info.json` beside a build's file. They were `404` (or `401`) before.
+  - **A document offered (`feedable`) about a build that anyone may install is now readable by
+    anyone**, with its statement's title and summary, through the build's info, whatever its
+    audience in the API; one about a private build by whoever holds `install` on the name. A tenant
+    that must not show a document does not offer it, or keeps the build private.
+  - An entry's summary, links, licence text and icon are public for a name with a public build or
+    a public revoked row, in the name's part.
+  - New settings: [`info.max_size`, `info.root_age`, `info.root_cache`](../configuration.md#info).
+    A new event, `index.refused`.
+  - The index answer of an extension (`GET …/channels/{c}/extensions/{name}`) gains `meta` and
+    `icon`.
+  - During a rolling upgrade an older replica answers the new paths as missing, and its writes
+    mark no name: a replica at the new level shows such a change at the next release in the
+    channel, or once it restarts.
+
 ### Client keys (spec 0049)
 
 - **Migration `0057_client_keys`** creates `client_keys`: a tenant's

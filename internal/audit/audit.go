@@ -289,6 +289,10 @@ var catalogue = map[Kind][]string{
 	// of the one it replaced) or removed
 	"decision.set":   {"id", "kind", "source", "version", "situation", "package_type", "before"},
 	"decision.clear": {"id", "kind", "source", "version", "situation", "package_type"},
+	// spec 0050: a file of a channel's index that is not served, because what a writer must not leave
+	// out (a part's revoked rows, an info's withdrawals, a root's names) does not fit the format's
+	// size; told once per file and reason by each replica (advisory)
+	"index.refused": {"file", "reason"},
 }
 
 // Kinds lists the catalogue: each kind with its fields, sorted by kind.
@@ -319,6 +323,8 @@ func SubjectForm(k Kind) string {
 		return "tenant:<name> or channel:<channel>"
 	case "retention.line", "retention.run":
 		return "channel:<channel>"
+	case "index.refused": // spec 0050: a name's part or a build's info, or the channel's root
+		return "index:<channel>/ext:<name> or index:<channel>"
 	case "channel.order": // spec 0043: the order spans the tenant's channels
 		return "tenant:<name>"
 	case "decision.set", "decision.clear": // spec 0041: a channel's decision, or the tenant's

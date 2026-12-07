@@ -21,7 +21,9 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/infoindex"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/stats"
@@ -72,6 +74,13 @@ type Options struct {
 	// Received stores downstream kistas' daily aggregates (spec 0012 phase 1c); nil: they are
 	// answered and nothing is kept (statistics.usage_accept false).
 	Received Received
+	// The index (spec 0050): InfoMaxSize is the size an info is filled to before documents are left
+	// out (info.max_size), RootAge how old a signed root gets before it is signed again
+	// (info.root_age), RootCache the bytes of signed roots kept (info.root_cache); 0: the settings'
+	// defaults.
+	InfoMaxSize int
+	RootAge     time.Duration
+	RootCache   int64
 }
 
 // Received stores a downstream kista's daily aggregate (spec 0012 phase 1c).
@@ -128,13 +137,17 @@ const retryAfter = "5"
 
 // Handler serves the DuckDB routes and health.
 type Handler struct {
-	st    *store.Store
-	keys  *keys.Service
-	blob  *blob.Service
-	rv    *resolver
-	o     Options
-	log   *slog.Logger
-	slots chan struct{}
+	st   *store.Store
+	keys *keys.Service
+	blob *blob.Service
+	rv   *resolver
+	// the index (spec 0050): the channels' parts and infos, and the roots this replica signed
+	idx     *infoindex.Builder
+	roots   *rootCache
+	rootAge time.Duration
+	o       Options
+	log     *slog.Logger
+	slots   chan struct{}
 
 	mu        sync.Mutex
 	perClient map[string]int
@@ -161,8 +174,19 @@ func NewHandler(st *store.Store, ks *keys.Service, bs *blob.Service, o Options) 
 	if o.Snapshots == nil {
 		o.Snapshots = &release.Snapshots{Store: st}
 	}
+	if o.InfoMaxSize == 0 {
+		o.InfoMaxSize = int(config.DefaultInfoMaxSize)
+	}
+	if o.RootAge == 0 {
+		o.RootAge = config.DefaultInfoRootAge
+	}
+	if o.RootCache == 0 {
+		o.RootCache = int64(config.DefaultInfoRootCache)
+	}
 	h := &Handler{st: st, keys: ks, blob: bs, rv: newResolver(st, o.Snapshots), o: o, log: o.Log,
-		slots: make(chan struct{}, o.MaxDownloads), perClient: map[string]int{}, failures: &auth.FailureLog{Log: o.Log}}
+		slots: make(chan struct{}, o.MaxDownloads), perClient: map[string]int{}, failures: &auth.FailureLog{Log: o.Log},
+		roots: newRootCache(o.RootCache), rootAge: o.RootAge}
+	h.idx = &infoindex.Builder{Store: st, Snapshots: o.Snapshots, MaxInfo: o.InfoMaxSize, Log: o.Log, Refused: h.indexRefused}
 	empty := map[string]bool{}
 	h.publicDomains.Store(&empty)
 	return h
@@ -346,6 +370,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.revocations(lw, r, rt)
 	case routeNames:
 		h.names(lw, r, rt)
+	case routeIndexRoot:
+		h.indexRoot(lw, r, rt)
+	case routeIndexPart:
+		h.indexPart(lw, r, rt)
+	case routeArtifact:
+		h.artifact(lw, r, rt)
+	case routeInfo, routeInfoVersioned:
+		h.buildInfo(lw, r, rt)
 	default:
 		h.binary(lw, r, rt)
 	}
@@ -630,19 +662,28 @@ func (h *Handler) decide(r *http.Request, sc store.ServeChannel, name string) (v
 }
 
 // identify verifies the request's token once: whether it holds install on a name in the channel,
-// and its actor ("" for none). A token that is not accepted is recorded as auth.failure on the
-// route labelled.
+// and its actor ("" for none). A token that is not accepted is no token here, and neither is one
+// whose tenant's grants could not be read: public releases are still served.
 func (h *Handler) identify(r *http.Request, sc store.ServeChannel, label string) (func(name string) bool, string, *http.Request) {
+	installs, actor, r, _ := h.identity(r, sc, label)
+	return installs, actor, r
+}
+
+// identity is identify with what went wrong: errTokenRefused for a token presented and not
+// accepted (recorded as auth.failure on the route labelled), any other error for a failed read of
+// the tenant's issuers and grants (logged). A server token and a retired API key are no token and
+// no error.
+func (h *Handler) identity(r *http.Request, sc store.ServeChannel, label string) (func(name string) bool, string, *http.Request, error) {
 	none := func(string) bool { return false }
 	tok := bearer(r)
 	// a retired API key (spec 0008, 0023) is no token, so a stale configuration still installs public releases
 	if tok == "" || h.o.Verifier == nil || h.o.Server.IsServerToken(tok) || auth.IsRetiredAPIKey(tok) {
-		return none, "", r
+		return none, "", r, nil
 	}
 	ta, err := h.tenantAuth(r.Context(), sc.Tenant)
 	if err != nil {
 		h.log.Error("serve: reading a tenant's issuers and grants", "tenant", sc.Tenant.Name, "error", err)
-		return none, "", r // no token: public releases are still served
+		return none, "", r, err
 	}
 	ta, canonical := auth.ForTenant(ta, h.o.PublicURL, sc.Tenant.Name)
 	id, err := h.o.Verifier.VerifyIdentity(r.Context(), ta, canonical, tok)
@@ -652,7 +693,7 @@ func (h *Handler) identify(r *http.Request, sc store.ServeChannel, label string)
 			h.o.Events.Refusal(r.Context(), sc.Tenant.ID, "anonymous", "auth.failure", audit.Refused, "route:"+label,
 				map[string]any{"reason": auth.EventReason(err), "route": r.Method + " " + label})
 		}
-		return none, "", r // an invalid token is no token: public releases are still served
+		return none, "", r, errTokenRefused
 	}
 	actor := authz.Actor{Kind: authz.ActorPrincipal, ID: sc.Tenant.Name + "/" + id.Issuer.ID + "|" + id.Who()}.String()
 	if n := audit.DisplayName(id.Claims); n != "" {
@@ -661,7 +702,7 @@ func (h *Handler) identify(r *http.Request, sc store.ServeChannel, label string)
 	held := auth.HeldBy(id.Principals, ta)
 	return func(name string) bool {
 		return auth.Allows(held, sc.Channel.ID, sc.Channel.PackageType, name, store.VerbInstall)
-	}, actor, r
+	}, actor, r, nil
 }
 
 func (h *Handler) tenantAuth(ctx context.Context, t store.Tenant) (store.TenantAuth, error) {
