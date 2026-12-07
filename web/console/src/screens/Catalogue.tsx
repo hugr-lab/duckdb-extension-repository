@@ -678,8 +678,8 @@ export function RuleDialog(props: {
   return (
     <Confirm open={props.open} title={`A rule for ${props.name}${props.channel ? ` in ${props.channel}` : ''}`} confirm="Set rule" disabled={busy || !channel}
       onConfirm={save} onClose={props.onClose}>
-      <p>The channel serves <Mono>{props.name}</Mono> from <Mono>{props.source}</Mono>: <b>auto</b> takes each new version once its holds have passed
-        (the source's, and the channel's for automatic placements); <b>manual</b> takes the versions placed by hand.</p>
+      <p>The channel serves <Mono>{props.name}</Mono> from <Mono>{props.source}</Mono>: <b>auto</b> takes each new version once the channel's hold (its
+        delay) has passed; <b>manual</b> takes the versions placed by hand.</p>
       {!props.channel && (
         <Field label="Channel">
           <select className="field" value={channel} onChange={(e) => setChannel(e.target.value)}>

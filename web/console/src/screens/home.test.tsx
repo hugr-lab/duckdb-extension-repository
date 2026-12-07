@@ -56,7 +56,7 @@ function reads(decisions: Decision[] = []): HomeReads {
     ],
     channels: [
       channel('nightly', {
-        follows: [{ source: 'publisher:ci', set_by: 'x', set_at: '', skips: { hello: 'the tenant uses it from another source' } }],
+        follows: [{ source: 'publisher:ci', set_by: 'x', set_at: '', skips: { hello: 'a rule of the channel names another source' } }],
         sources: [{ name: 'acl', source: 'publisher:ci', mode: 'follow', current: '0.3.0', available: {} }],
       }),
       channel('prod', {
@@ -81,7 +81,7 @@ describe('the matrix', () => {
     expect(cellOf(entry('publisher:ci', 'acl'), prod, [])).toEqual({ kind: 'rule', mode: 'manual', current: '0.3.0', waiting: '0.4.0', waitsUntil: undefined, outcome: undefined })
     expect(cellOf(entry('publisher:ci', 'acl'), prod, [decision({ channel: 'prod', version: '0.4.0' })])).toMatchObject({ kind: 'rule', waiting: undefined })
     expect(cellOf(entry('publisher:ci', 'h3'), prod, [])).toEqual({ kind: 'other', source: 'upstream:community' })
-    expect(cellOf(entry('publisher:ci', 'hello'), nightly, [])).toEqual({ kind: 'skipped', reason: 'the tenant uses it from another source' })
+    expect(cellOf(entry('publisher:ci', 'hello'), nightly, [])).toEqual({ kind: 'skipped', reason: 'a rule of the channel names another source' })
     expect(cellOf(entry('tenant', 'zzz'), nightly, [])).toEqual({ kind: 'none' })
   })
 
@@ -129,7 +129,7 @@ describe('the queue', () => {
   })
 
   it('a dismissal hides an item until its situation changes', () => {
-    const follow = decision({ kind: 'dismiss', channel: 'nightly', name: 'hello', situation: 'the tenant uses it from another source' })
+    const follow = decision({ kind: 'dismiss', channel: 'nightly', name: 'hello', situation: 'a rule of the channel names another source' })
     expect(keys(reads([follow]))).not.toContain('skipped nightly hello')
     expect(keys(reads([{ ...follow, situation: 'reserved' }]))).toContain('skipped nightly hello')
     const tenant = decision({ kind: 'dismiss', name: 'geo', situation: ['prod'] })
@@ -145,7 +145,7 @@ describe('the queue', () => {
     const items = queue(reads(), now)
     expect(decisionBody(items.find((i) => i.group === 'manual')!)).toEqual({ kind: 'skip', channel: 'prod', source: 'publisher:ci', name: 'acl', version: '0.4.0' })
     expect(decisionBody(items.find((i) => i.group === 'skipped')!)).toEqual({ kind: 'dismiss', channel: 'nightly', source: 'publisher:ci', name: 'hello',
-      situation: 'the tenant uses it from another source' })
+      situation: 'a rule of the channel names another source' })
     expect(decisionBody(items.find((i) => i.group === 'nochannel' && i.name === 'geo')!)).toEqual({ kind: 'dismiss', source: 'publisher:ci', name: 'geo', situation: ['prod'] })
     expect(decisionBody(items.find((i) => i.group === 'failed')!)).toBeNull()
   })
@@ -407,6 +407,6 @@ describe('the pages', () => {
     fireEvent.click(within(await screen.findByRole('group', { name: 'hello nightly actions' })).getByRole('button', { name: 'Dismiss' }))
     await waitFor(() => expect(screen.queryByRole('group', { name: 'hello nightly actions' })).toBeNull())
     expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ kind: 'dismiss', channel: 'nightly', source: 'publisher:ci', name: 'hello',
-      situation: 'the tenant uses it from another source' })
+      situation: 'a rule of the channel names another source' })
   })
 })

@@ -4,10 +4,11 @@ import { useTenant } from '../lib/context'
 import { useAction } from '../lib/action'
 import { holdInput, holdWords } from './Sources'
 
-// A hold (spec 0033): what a source brings waits this long in the catalogue before a channel's
-// automatic placement takes it. One form for every hold the console sets: a channel's, a publisher's
-// and an eager mirror's; each PUTs {"hold": "24h"} to its …/hold route ("0" clears it; days are sent
-// as hours).
+// A hold (spec 0033): a channel's is its delay, which its automatic placements wait for after a
+// build's arrival (spec 0053: the one delay); a source's (a publisher's, an eager mirror's) holds
+// what it brings from a placement by hand and a promotion only, until spec 0053 phase 4d removes it.
+// One form for every hold the console sets; each PUTs {"hold": "24h"} to its …/hold route ("0"
+// clears it; days are sent as hours).
 
 export interface HoldFormProps {
   /** the …/hold route */

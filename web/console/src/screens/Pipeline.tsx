@@ -19,7 +19,8 @@ import { type ChannelRetention, type InForce, retentionWords } from '../lib/rete
 // name's progress reads in one row: its rule in each stage, its current version, and what waits from
 // the previous stage, with the Report & licence panel before Promote of the previous stage's current,
 // and Skip. A tenant administrator's view, from the home's reads and each stage's index of a name.
-// The order is for display only: a promotion names its source each time, and the API decides.
+// kista reads the order in one place: what a promote holder may place by hand (what the previous
+// stage serves); a promotion names its source each time, and the API decides.
 
 /** A name's wait in a stage, from its previous stage: the cells, before the decisions. */
 interface Waiting {

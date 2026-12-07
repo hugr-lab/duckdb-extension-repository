@@ -1,5 +1,6 @@
 // The channels' order (spec 0043): each signed channel may name its next channel, a strict chain
-// (nightly → staging → prod), kept in kista for every administrator. It is for display only: the
+// (nightly → staging → prod), kept in kista for every administrator. kista reads it in one place:
+// what a promote holder may place by hand (spec 0053: what the previous channel serves). Here: the
 // pipeline's stages, the columns' sequence and the default source of a promotion. Nothing here is
 // the server's: what waits for a stage is computed from reads an administrator already has.
 import { compareVersions } from '../screens/Catalogue'

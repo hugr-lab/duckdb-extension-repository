@@ -366,9 +366,9 @@ export function MirrorHold({ u, path, etag, onChanged }: { u: Upstream; path: st
   if (ch.data?.data.kind !== 'signed') return null
   return (
     <HoldForm card="Hold" path={`${path}/hold`} label="upstream hold" current={u.hold} ifMatch={etag} owner="The upstream" onChanged={onChanged}
-      note={<>New versions it brings wait this long in the <Link to={`${base}/catalogue`}>catalogue</Link> before a channel's automatic
-        placement takes them, so a bad upstream release can be blocked first; a channel administrator may place one earlier by hand.
-        0 clears it.</>} />
+      note={<>New versions it brings are held this long in the <Link to={`${base}/catalogue`}>catalogue</Link> from a placement by hand
+        (early, a channel administrator's) and a promotion only: automatic placements, its runs into its channel included, wait for
+        each channel's delay instead (spec 0053), and this hold goes in its phase 4d. 0 clears it.</>} />
   )
 }
 
