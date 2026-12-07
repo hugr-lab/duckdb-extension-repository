@@ -194,7 +194,7 @@ so the operator declares it:
     `<name>.info.json` beside a build's file. They were `404` (or `401`) before.
   - An entry's summary, links, licence text and icon are public for a name with a public build or
     a public revoked row, in the name's part.
-  - New settings: [`info.max_size`, `info.root_age`, `info.root_cache`,
+  - New settings: [`info.root_age`, `info.root_cache`,
     `info.index_cache`](../configuration.md#info). A new event, `index.refused`.
   - A metadata write now locks, for its transaction, the rows of the tenant's signed channels of
     the package's type (it counts the change there).

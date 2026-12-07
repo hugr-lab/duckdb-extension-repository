@@ -623,8 +623,9 @@ catalogue per server, documents the source's and trusted on its word) removes is
 and attestation keys, so this phase carries none of what "Which documents an info lists" describes:
 an info names its build (`v`, `name`, `version`, `platform`, `body_hash`) and lists no artifact, a
 root names no issuer, and the artifact route serves an entry's icon only. `feedable`, its
-withdrawal on un-sharing and the feeds are as on main. `info.max_size` is a setting nothing reads
-yet. What the info lists, and what marks a name for a document, come with that model.
+withdrawal on un-sharing and the feeds are as on main. The setting `info.max_size` is not added:
+nothing would read it. What the info lists, what bounds it and what marks a name for a document
+come with that model.
 
 Choices made in the code, each within the design:
 
@@ -674,7 +675,7 @@ Choices made in the code, each within the design:
   download slot of the replica and of the client and the deadline the API's download has.
 - **Headers.** Every answer has `Vary: Authorization`; a private one is `private, no-cache` (a
   private binary is `no-store`: these files are read conditionally by mirrors).
-- **Settings and ranges**: `info.max_size` 64 KiB to 4 MiB, `info.root_age` 1 minute to 720 hours,
+- **Settings and ranges**: `info.root_age` 1 minute to 720 hours,
   `info.root_cache` 4 MiB to 4 GiB, and one the spec's table does not have, `info.index_cache`
   (256 MiB, 16 MiB to 64 GiB): the parts and infos a replica keeps, by channel, the least recently
   used dropped.
