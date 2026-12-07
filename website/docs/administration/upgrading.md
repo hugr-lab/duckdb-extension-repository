@@ -110,6 +110,8 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0052_channel_next` | 52 | the channels' order references channels: an older replica's tenant reaper does not know it, and would fail deleting a tenant's channels |
 | `0053_retention` | 53 | an older replica does not know the `retired` release state (it would refuse or misread it), and its tenant reaper does not know `retention_pins`, which references channels |
 | `0055_received_reports` | 55 | an older replica does not know a feed's `via`: it would run such a feed against its issuer's URL, which must never be contacted |
+| `0057_client_keys` | 57 | an older replica that starts a tenant's deletion would not list the tenant's client keys in the deletion record, the keys its operator is told to retire in their key source |
+| `0058_tenant_credentials` | 58 | an older replica retires a client key without reading the tenant's credentials: a credential would be left naming a key that signs nothing |
 | `0061_remove_reserved_names` | 61 | reserved names and tenant shadows are dropped: an older replica reads `reserved_version` with every channel row and `shadows` for every passthrough snapshot, and writes `allow_reserved` with every entry |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
