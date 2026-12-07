@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
 // Attachments over the API (spec 0011 phase 1a): attached by a tenant administrator, refused to a
@@ -110,20 +108,6 @@ func TestAttachmentRoutes(t *testing.T) {
 	if err := json.Unmarshal(m.call(t, "GET", T+"/extensions/tresor/attachments?kind=sbom", tom, "").body, &list); err != nil ||
 		len(list.Attachments) != 1 || list.Attachments[0]["head"] != true || list.Attachments[0]["attached_by"] == nil {
 		t.Fatalf("management list: %v %v", list, err)
-	}
-	// a feed's document names its feed by id in attached_by: not an actor, never masked
-	const feedID = "f0000000-0000-7000-8000-000000000000"
-	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		return tx.InsertAttachment(ctx, &store.Attachment{TenantID: m.tenantID(t), BodyHash: body, Kind: store.KindReview,
-			MediaType: "application/vnd.kista.review.v1+json", Title: "R", Size: 1, ContentHash: strings.Repeat("0", 64), Summary: `{}`,
-			Origin: store.AttachedByFeed, AttachedBy: feedID, Visibility: store.VisibleAdministrators,
-			Issuer: "https://source.example/api/v1/tenants/x", IssuerID: "r1"})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(m.call(t, "GET", T+"/extensions/tresor/attachments?kind=review", tom, "").body, &list); err != nil ||
-		len(list.Attachments) != 1 || list.Attachments[0]["origin"] != store.AttachedByFeed || list.Attachments[0]["attached_by"] != feedID {
-		t.Fatalf("a feed's document to a tenant administrator: %v %v", list, err)
 	}
 	// removal: then readers see nothing, and the download is gone
 	if r := m.call(t, "DELETE", T+"/extensions/tresor/attachments/"+id, tom, ""); r.status != http.StatusNoContent {

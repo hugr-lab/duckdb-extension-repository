@@ -1,10 +1,9 @@
-// Package signer signs SHA-256 digests with RSA keys: DuckDB extension body hashes, a statement's
-// digest (spec 0011), and the digest of a client assertion's signing input (spec 0049).
+// Package signer signs SHA-256 digests with RSA keys: DuckDB extension body hashes, an index root's
+// digest (spec 0050), and the digest of a client assertion's signing input (spec 0049).
 //
 // A Signer takes an extfile.BodyHash, a 32-byte digest, and signs it as it is. The argument's type
 // does not keep a key to one use: keys are kept apart by the purpose they are opened for and by the
-// fingerprint registry, which never lets one key be a channel key, an attestation key and a client
-// key at once. Every implementation checks each signature it produces against its own public key
+// fingerprint registry, which never lets one key be a channel key and a client key at once. Every implementation checks each signature it produces against its own public key
 // before returning it.
 package signer
 

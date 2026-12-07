@@ -56,7 +56,6 @@ const (
 	VerbPublish Verb = "publish" // spec 0008: never implied by admin
 	VerbPromote Verb = "promote"
 	VerbAudit   Verb = "audit" // spec 0010: read the tenant's events; admin implies it
-	VerbFeed    Verb = "feed"  // spec 0011: take the tenant's feed in a channel; admin implies it
 )
 
 // Resource is what an action is on: the server (no tenant), a tenant, a channel, a package (an
@@ -241,7 +240,7 @@ func Reaching(g store.Grant, tenant, packageType, ext string) (via string, verbs
 // GrantCovers reports whether one grant gives verb on a resource (Covers' rule, per grant).
 func GrantCovers(g store.Grant, verb string, r Resource) bool {
 	explicit := verb == store.VerbPublish || verb == store.VerbPromote
-	if g.Kind == store.PrincipalIssuer && (verb == store.VerbAdmin || verb == store.VerbAudit || verb == store.VerbFeed || explicit || !slices.Contains(g.Verbs, verb)) {
+	if g.Kind == store.PrincipalIssuer && (verb == store.VerbAdmin || verb == store.VerbAudit || explicit || !slices.Contains(g.Verbs, verb)) {
 		return false
 	}
 	if !slices.Contains(g.Verbs, verb) && (explicit || !slices.Contains(g.Verbs, store.VerbAdmin)) {
@@ -271,11 +270,6 @@ func GrantCovers(g store.Grant, verb string, r Resource) bool {
 	}
 	if verb == store.VerbAudit && (g.ChannelID != "" || g.Package != "" || g.Type() != pkgtype.Any) {
 		return false // the tenant's log: a tenant-wide grant of every type only
-	}
-	if verb == store.VerbFeed && (g.ChannelID != "" || g.Type() != pkgtype.Any) && !slices.Contains(g.Verbs, store.VerbFeed) {
-		// spec 0011: only a tenant-wide admin implies feed (spec 0034: of every type); on a channel,
-		// or of one type, it is granted explicitly
-		return false
 	}
 	switch {
 	case g.ChannelID == "" && g.Package == "":

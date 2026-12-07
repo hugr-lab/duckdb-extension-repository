@@ -491,10 +491,10 @@ func TestClientKeyOpened(t *testing.T) {
 	}
 }
 
-func TestAttestationRefused(t *testing.T) {
+func TestOtherRoleRefused(t *testing.T) {
 	v := newVolume(t, map[string][]byte{"ext-prod": pemOf(t, key2048)})
-	_, err := registry(t, v.secretSource(t), keysource.Options{}).OpenPurpose(ctx, "k8s:ext-prod", keysource.PurposeAttestation)
-	if !errors.Is(err, keysource.ErrKey) || !strings.Contains(err.Error(), "holds channel and client keys, not attestation-signing keys") {
+	_, err := registry(t, v.secretSource(t), keysource.Options{}).OpenPurpose(ctx, "k8s:ext-prod", "another-role")
+	if !errors.Is(err, keysource.ErrKey) || !strings.Contains(err.Error(), "holds channel and client keys, not another-role keys") {
 		t.Fatalf("got %v", err)
 	}
 }

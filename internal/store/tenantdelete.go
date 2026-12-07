@@ -86,7 +86,7 @@ func (s *Store) InTenantTxForUpdate(ctx context.Context, tenantID string, lockKe
 
 // DeletionKey is a key a deleted tenant leaves in its key source, for the operator to retire.
 type DeletionKey struct {
-	Kind        string `json:"kind"` // channel | attestation | client
+	Kind        string `json:"kind"` // channel | client
 	ID          string `json:"id"`
 	Fingerprint string `json:"fingerprint"`
 	SignerRef   string `json:"signer_ref"`
@@ -100,7 +100,7 @@ type Deletion struct {
 	StartedBy     string
 	Keys          []DeletionKey
 	ChannelIDs    []string
-	RunLeases     []string // its upstreams' and feeds' run leases, removed with the tombstone
+	RunLeases     []string // its upstreams' run leases, removed with the tombstone
 	Passes        int64
 	Failures      int64  // failed passes in a row, for the backoff
 	Table         string // the table the last pass reached
@@ -149,7 +149,6 @@ func (t *Tx) StartDeletion(ctx context.Context, tn *Tenant, by string) (Deletion
 		NextAttemptAt: now}
 	for _, q := range []struct{ kind, sql string }{
 		{"channel", "SELECT id, fingerprint, signer_ref FROM channel_keys WHERE tenant_id = ? ORDER BY created_at, id"},
-		{"attestation", "SELECT id, fingerprint, signer_ref FROM attestation_keys WHERE tenant_id = ? ORDER BY created_at, id"},
 		{"client", "SELECT id, fingerprint, signer_ref FROM client_keys WHERE tenant_id = ? ORDER BY created_at, id"}, // spec 0049
 	} {
 		if err := t.each(ctx, q.sql, []any{tn.ID}, func(r *sql.Rows) error {
@@ -173,10 +172,9 @@ func (t *Tx) StartDeletion(ctx context.Context, tn *Tenant, by string) (Deletion
 	}); err != nil {
 		return Deletion{}, err
 	}
-	// no upstream or feed can be added from now on: their run leases are known for good
+	// no upstream can be added from now on: their run leases are known for good
 	for _, q := range []struct{ prefix, sql string }{
 		{"kista/upstream/", "SELECT id FROM upstreams WHERE tenant_id = ? ORDER BY id"},
-		{"kista/feed/", "SELECT id FROM feeds WHERE tenant_id = ? ORDER BY id"},
 		{"kista/licenses/upstream/", "SELECT id FROM upstreams WHERE tenant_id = ? ORDER BY id"},
 	} {
 		if err := t.each(ctx, q.sql, []any{tn.ID}, func(r *sql.Rows) error {
@@ -261,7 +259,6 @@ type reapStep struct {
 }
 
 const (
-	ofFeeds     = "feed_id IN (SELECT id FROM feeds WHERE tenant_id = ?)"
 	ofUpstreams = "upstream_id IN (SELECT id FROM upstreams WHERE tenant_id = ?)"
 	ofChannels  = "channel_id IN (SELECT id FROM channels WHERE tenant_id = ?)"
 	ofTenant    = "tenant_id = ?"
@@ -270,11 +267,7 @@ const (
 // reapSteps is the order the reaper deletes a tenant's rows in (spec 0019). TestReapCompleteness
 // classifies every table of the schema against it.
 var reapSteps = []reapStep{
-	{"feed_refusals", ofFeeds, false}, {"feed_cursors", ofFeeds, false}, {"feed_channels", ofFeeds, false}, {"feed_keys", ofFeeds, false},
-	{"feeds", ofTenant, false}, {"feed_kept", ofTenant, false},
-	{"statements", ofTenant, false}, {"statement_counters", ofTenant, false},
 	{"attachments", ofTenant, false},
-	{"attestation_keys", ofTenant, false},
 	// spec 0049: a credential names a client key; the keys' fingerprints stay in key_fingerprints
 	{"tenant_credentials", ofTenant, false}, {"client_keys", ofTenant, false},
 	{"package_group_grants", ofTenant, false}, {"package_group_members", ofTenant, false}, {"package_groups", ofTenant, false},
@@ -416,7 +409,7 @@ func (s *Store) ReapTenant(ctx context.Context, tn Tenant, d Deletion, progress 
 				tx.s.d.timeArg(now), tx.s.d.timeArg(now), total, tn.ID); err != nil {
 				return err
 			}
-			for _, l := range d.RunLeases { // held or not: their upstream or feed is gone
+			for _, l := range d.RunLeases { // held or not: their upstream is gone
 				if _, err := tx.exec(ctx, "DELETE FROM leases WHERE name = ? OR name LIKE ?", l, l+"/%"); err != nil {
 					return err
 				}
@@ -567,7 +560,7 @@ func (s *Store) DeletionPaused(ctx context.Context, tenantID string, next time.T
 	})
 }
 
-// RunLeases are the leases of a tenant's upstream, licence relay and feed runs, and its channels'
+// RunLeases are the leases of a tenant's upstream and licence relay runs, and its channels'
 // re-signers.
 func (s *Store) RunLeases(ctx context.Context, tenantID string, channelIDs []string) ([]string, error) {
 	var names []string
@@ -577,13 +570,6 @@ func (s *Store) RunLeases(ctx context.Context, tenantID string, channelIDs []str
 	}
 	for _, id := range ups {
 		names = append(names, "kista/upstream/"+id, LicenseRelayLease(id))
-	}
-	feeds, err := s.ids(ctx, "SELECT id FROM feeds WHERE tenant_id = ?", tenantID)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range feeds {
-		names = append(names, "kista/feed/"+id)
 	}
 	for _, id := range channelIDs {
 		names = append(names, "resign/"+id)

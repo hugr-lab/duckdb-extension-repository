@@ -2,12 +2,9 @@ package upstream_test
 
 import (
 	"bytes"
-	"crypto/rand"
-	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"slices"
@@ -16,10 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/license"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/licenses"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
@@ -183,273 +178,6 @@ func TestDashRoutesNewerAPI(t *testing.T) {
 	})
 }
 
-// Spec 0046 through an export feed: a statement the gateway could not read is kept under its
-// waiting reason and carried without content, the reason its note. A site that can read it leaves it
-// waiting too and asks for it again at every plan (level 0), until the gateway carries its content;
-// one it cannot read waits by its own rules; with any other note a contentless statement is refused
-// for good. A gateway's retake deletes its kept rows of the rewound range, so a statement withdrawn
-// at the source meanwhile is not carried as waiting for ever.
-func TestWaitingThroughExport(t *testing.T) {
-	for _, e := range storetest.Engines(t) {
-		t.Run(e.Name, func(t *testing.T) {
-			g := newGateway(t, e)
-			feeds := g.feeds()
-			feeds.Log = slog.New(slog.DiscardHandler)
-			g.up.Feeds = feeds
-			g.put(t, "tresor", "1.0", 1)
-			sp := g.spec(store.UpstreamEntry{Name: "tresor"})
-			sp.Visibility = store.Public
-			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
-				t.Fatal(err)
-			}
-			g.sync(t, false)
-			g.air(t, "tresor")
-			body := g.cell(t, "tresor").BodyHash
-
-			ak, err := rsa.GenerateKey(rand.Reader, 2048)
-			if err != nil {
-				t.Fatal(err)
-			}
-			src := source{t: t, key: ak, fp: extfile.Fingerprint(&ak.PublicKey)}
-			pemStr, _ := extfile.MarshalPublicKeyPEM(&ak.PublicKey)
-			keysFile, _ := json.Marshal(map[string]any{"keys": []any{map[string]any{"fingerprint": src.fp, "public_key": pemStr}}})
-			gwT, _ := g.st.GetTenant(ctx, "acme")
-			gw := store.Feed{TenantID: gwT.ID, Name: "reviews", URL: feedURL, Credential: "src", Keys: []string{src.fp},
-				Offer: store.OfferUpstreams, Export: true, CreatedBy: "os:1:t"}
-			doc := func(text string) []byte {
-				return []byte(`{"schema":"kista.review.v1","verdict":"approved","analysed_at":"2026-10-03T12:00:00Z","analyser":"Enterest",` +
-					`"capabilities":[],"network":[],"files":[],"processes":[],"licences":["MIT"],"findings":[],"text":"` + text + `"}`)
-			}
-			// what the gateway's export feed holds about the body: a stored document (1); a statement
-			// its older binary could not read, though this binary can (2); one refused there for its
-			// own limits (3); one of a kind no binary here reads (4)
-			b1, sig1, st1 := src.statement(1, "d1", body, doc("one"), nil)
-			b2, sig2, st2 := src.statement(2, "d2", body, doc("two"), nil)
-			b3, sig3, _ := src.statement(3, "d3", body, doc("three"), nil)
-			b4, sig4, _ := src.statement(4, "d4", body, []byte(`{}`), func(st *attachment.Statement) {
-				st.Kind, st.MediaType = "audit", "application/vnd.kista.audit.v1+json"
-			})
-			held := func(id string, seq int64, b []byte, sig string, st attachment.Statement, content []byte) {
-				t.Helper()
-				a := store.Attachment{ID: store.NewID(), TenantID: gwT.ID, BodyHash: body, Kind: st.Kind, MediaType: st.MediaType, Title: st.Title,
-					Size: st.Size, ContentHash: st.ContentHash, Summary: "{}", Origin: store.AttachedByFeed, AttachedBy: gw.ID,
-					Visibility: store.VisibleAdministrators, Issuer: feedURL, IssuerID: id, KeyFP: src.fp, SourceOrigin: "tenant",
-					IssuedAt: time.Now(), Statement: string(b), Signature: sig, Seq: seq}
-				must(t, func() error {
-					return g.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertAttachment(ctx, &a) })
-				})
-				if err := g.blob.PutAttachment(ctx, gwT.StorageDomain, a.ID, content); err != nil {
-					t.Fatal(err)
-				}
-			}
-			keep := func(seq int64, reason string, b []byte, sig string) {
-				t.Helper()
-				must(t, func() error {
-					return g.st.InTx(ctx, "", func(tx *store.Tx) error {
-						return tx.KeepFeedRefusal(ctx, gwT.ID, store.FeedRefusal{FeedID: gw.ID, BodyHash: body, Seq: seq, Reason: reason,
-							Statement: string(b), Signature: sig})
-					})
-				})
-			}
-			must(t, func() error {
-				return g.st.InTx(ctx, "", func(tx *store.Tx) error {
-					if err := tx.InsertFeed(ctx, &gw); err != nil {
-						return err
-					}
-					if err := tx.SetFeedKeysFile(ctx, gw.ID, keysFile); err != nil {
-						return err
-					}
-					if err := tx.SetFeedCursor(ctx, gw.ID, body, 4); err != nil {
-						return err
-					}
-					// the gateway's own waiting state, as its run left it: from 2, at its binary's level
-					return tx.AddFeedWait(ctx, gw.ID, store.FeedWait{BodyHash: body, From: 2, Count: 2, Why: attachment.WaitKind, Level: attachment.ReaderLevel})
-				})
-			})
-			held("d1", 1, b1, sig1, st1, doc("one"))
-			keep(2, attachment.WaitKind, b2, sig2)
-			keep(3, "limits", b3, sig3)
-			keep(4, attachment.WaitKind, b4, sig4)
-
-			// the site's bundle-mode feed
-			if _, err := feeds.Add(ctx, admin, "site", attachment.FeedSpec{Name: "enterest", URL: feedURL, Keys: []string{src.fp},
-				Mode: store.FeedBundle}); err != nil {
-				t.Fatal(err)
-			}
-			siteT, _ := g.st.GetTenant(ctx, "site")
-			site, err := getFeed(t, g.env, siteT.ID, "enterest")
-			if err != nil {
-				t.Fatal(err)
-			}
-			feedRun := func(r upstream.ImportResult) attachment.RunResult {
-				t.Helper()
-				for _, tr := range r.Targets {
-					if tr.Feed == "enterest" && tr.FeedRun != nil {
-						if tr.Status != upstream.TargetImported {
-							t.Fatalf("the feed target: %+v", tr)
-						}
-						return *tr.FeedRun
-					}
-				}
-				t.Fatalf("no feed target: %+v", r.Targets)
-				return attachment.RunResult{}
-			}
-			siteDocs := func() map[string]store.Attachment {
-				t.Helper()
-				as, err := g.st.BodyAttachments(ctx, siteT.ID, body)
-				if err != nil {
-					t.Fatal(err)
-				}
-				out := map[string]store.Attachment{}
-				for _, a := range as {
-					out[a.IssuerID] = a
-				}
-				return out
-			}
-			planSeq := func(p bundle.Plan) int64 {
-				t.Helper()
-				for _, b := range p.Feeds[0].Bodies {
-					if b.BodyHash == body {
-						return b.Seq
-					}
-				}
-				return 0
-			}
-
-			// the first bundle: the files and the feed
-			plan := g.plan(t)
-			res, data := g.export(t, plan, upstream.ExportOptions{})
-			if res.Failed() || res.Feeds[0].Counts["statements"] != 4 || res.Feeds[0].Counts["without_content"] != 3 ||
-				res.Feeds[0].Counts["documents"] != 1 {
-				t.Fatalf("the export: %+v", res.Feeds)
-			}
-			run := feedRun(g.importSite(t, data))
-			why := map[string]string{}
-			for _, r := range run.Refused {
-				why[r.IssuerID] = r.Reason + "/" + r.Note
-			}
-			if run.Error != "" || run.Counts["received"] != 1 || run.Counts["waiting"] != 2 || run.Counts["refused"] != 1 ||
-				why["d3"] != "bundle: no content/limits" {
-				t.Fatalf("the import: %+v %v", run, why)
-			}
-			if d := siteDocs(); len(d) != 1 || d["d1"].Seq != 1 {
-				t.Fatalf("stored at the site: %+v", d)
-			}
-			// the site's waiting state: from 2; a row has one level, the lower: 0, so every plan asks again
-			if w, _ := g.st.FeedWaits(ctx, site.ID); w[body].From != 2 || w[body].Count != 2 || w[body].Level != 0 {
-				t.Fatalf("the site's waiting state: %+v", w)
-			}
-			if cur, _ := g.st.FeedCursors(ctx, site.ID); cur[body] != 4 {
-				t.Fatalf("the site's cursor: %v", cur)
-			}
-			// the site reads these statements, or would: it is the exporting kista that is older
-			// than its source, and the site's view says so, apart from what the site itself cannot read
-			const line = "The exporting kista is older than its source: 2 statements arrived without content (`unknown kind`)."
-			shownLine := func(when string) {
-				t.Helper()
-				shown, err := feeds.Get(ctx, admin, "site", "enterest")
-				if err != nil || len(shown.Waiting) != 0 || shown.WaitingSource[attachment.WaitKind] != 2 || shown.Status != store.FeedOK ||
-					attachment.OlderThanSource(shown.Waiting) != "" || attachment.ExporterOlderThanSource(shown.WaitingSource) != line {
-					t.Fatalf("the site's feed %s: %v %v %q %v", when, shown.Waiting, shown.WaitingSource, attachment.ExporterOlderThanSource(shown.WaitingSource), err)
-				}
-			}
-			shownLine("after the import")
-
-			// a plan that fails rewinds nothing: a second feed of the URL pins so many keys that the
-			// plan's feed is over the format's bound, found after the first feed was read
-			defer func(n int) { store.MaxFeedKeys = n }(store.MaxFeedKeys)
-			store.MaxFeedKeys = bundle.MaxPlanFeedKeys + 10
-			var many []string
-			for i := range bundle.MaxPlanFeedKeys {
-				many = append(many, fmt.Sprintf("sha256:%064x", i+1))
-			}
-			if _, err := feeds.Add(ctx, admin, "site", attachment.FeedSpec{Name: "more", URL: feedURL, Keys: many, Mode: store.FeedBundle}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := g.up.Plan(ctx, admin, "site", upstream.PlanTargets{}, []string{g.fp}); err == nil || !strings.Contains(err.Error(), "pin") {
-				t.Fatalf("a plan over the format's keys: %v", err)
-			}
-			if cur, _ := g.st.FeedCursors(ctx, site.ID); cur[body] != 4 {
-				t.Fatalf("a failed plan took the cursor back: %v", cur)
-			}
-			if err := feeds.Remove(ctx, admin, "site", "more", false, 0); err != nil {
-				t.Fatal(err)
-			}
-
-			// a plan after that: the cursor is back just below what waits, with no reset; the line
-			// stays until the range is judged again
-			plan = g.plan(t)
-			if seq := planSeq(plan); seq != 1 {
-				t.Fatalf("the plan asks from %d", seq)
-			}
-			if cur, _ := g.st.FeedCursors(ctx, site.ID); cur[body] != 1 {
-				t.Fatalf("the cursor after the plan: %v", cur)
-			}
-			shownLine("after the plan")
-			if again := g.plan(t); planSeq(again) != 1 { // every plan asks again, from the same place
-				t.Fatalf("the next plan asks from %d", planSeq(again))
-			}
-			// the gateway is as it was: the same bundle again, the same waits, counted once, nothing
-			// stored twice
-			_, data = g.export(t, plan, upstream.ExportOptions{})
-			run = feedRun(g.importSite(t, data))
-			if run.Counts["received"] != 0 || run.Counts["waiting"] != 2 || len(siteDocs()) != 1 {
-				t.Fatalf("the same bundle again: %+v", run)
-			}
-			if w, _ := g.st.FeedWaits(ctx, site.ID); w[body].From != 2 || w[body].Count != 2 || w[body].Level != 0 {
-				t.Fatalf("the site's waiting state after the same bundle: %+v", w)
-			}
-			shownLine("after the same bundle")
-
-			// the gateway is upgraded: its retake rewinds its cursor and deletes its kept rows from
-			// what waited on; its run then stores d2, refuses d3 again, and the source no longer
-			// offers d4 (withdrawn there since: a source sends only what it still offers)
-			var rewound int
-			must(t, func() error {
-				return g.st.InTx(ctx, store.FeedLock(gwT.ID), func(tx *store.Tx) error {
-					var err error
-					rewound, err = tx.RetakeFeedCursors(ctx, gw.ID, attachment.ReaderLevel+1)
-					return err
-				})
-			})
-			if rs, _ := g.st.FeedRefusals(ctx, gw.ID, body, 0, 100); rewound != 1 || len(rs) != 0 {
-				t.Fatalf("the gateway's retake: %d bodies, kept %+v", rewound, rs)
-			}
-			if cur, _ := g.st.FeedCursors(ctx, gw.ID); cur[body] != 1 {
-				t.Fatalf("the gateway's cursor after its retake: %v", cur)
-			}
-			held("d2", 2, b2, sig2, st2, doc("two"))
-			keep(3, "limits", b3, sig3)
-			must(t, func() error {
-				return g.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.SetFeedCursor(ctx, gw.ID, body, 4) })
-			})
-
-			plan = g.plan(t)
-			if seq := planSeq(plan); seq != 1 {
-				t.Fatalf("the next plan asks from %d", seq)
-			}
-			res, data = g.export(t, plan, upstream.ExportOptions{})
-			if res.Failed() || res.Feeds[0].Counts["statements"] != 2 || res.Feeds[0].Counts["documents"] != 1 {
-				t.Fatalf("the export after the gateway's upgrade: %+v", res.Feeds)
-			}
-			run = feedRun(g.importSite(t, data))
-			if run.Error != "" || run.Counts["received"] != 1 || run.Counts["waiting"] != 0 || run.Counts["refused"] != 1 {
-				t.Fatalf("the import after the gateway's upgrade: %+v", run)
-			}
-			if d := siteDocs(); len(d) != 2 || d["d2"].Seq != 2 || !bytes.Contains([]byte(d["d2"].Statement), []byte(`"issuer_id":"d2"`)) {
-				t.Fatalf("stored at the site: %+v", d)
-			}
-			if w, _ := g.st.FeedWaits(ctx, site.ID); len(w) != 0 {
-				t.Fatalf("the site waits still: %+v", w)
-			}
-			// no further than the last statement verified in the bundle (the gateway read to 4)
-			if cur, _ := g.st.FeedCursors(ctx, site.ID); cur[body] != 3 {
-				t.Fatalf("the site's cursor: %v", cur)
-			}
-		})
-	}
-}
-
 // newerLicense rewrites a licence into a later format: its payload's v raised to 2 and, with header,
 // a member more in its header (a format this kista does not read may change that too). Its
 // signature no longer verifies: nothing of such a token is verified here.
@@ -588,8 +316,8 @@ func TestLicenseNewerFormat(t *testing.T) {
 }
 
 // Spec 0046 at the exporter: an older gateway reads a newer site's plan. A member it does not know
-// is ignored, a feed's kind it does not know is a kind by its grammar, and a source of a package
-// type it does not know is left out by itself, with its problem; the rest is exported.
+// is ignored (the feeds of a plan before spec 0053 among them), and a source of a package type it
+// does not know is left out by itself, with its problem; the rest is exported.
 func TestExportNewerPlan(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -607,8 +335,8 @@ func TestExportNewerPlan(t *testing.T) {
 				t.Fatal(err)
 			}
 			m["accepts_reports"] = map[string]any{"envelope": 2}
-			m["feeds"] = []any{map[string]any{"url": feedURL, "keys": []any{"sha256:" + strings.Repeat("9", 64)}, "kinds": []any{"audit", "review"},
-				"sources": []any{}, "bodies": []any{}, "via": "relay"}}
+			m["feeds"] = []any{map[string]any{"url": "https://src.example/api/v1/tenants/x", "keys": []any{"sha256:" + strings.Repeat("9", 64)},
+				"kinds": []any{"audit", "review"}, "sources": []any{}, "bodies": []any{}, "via": "relay"}}
 			// before the repository source, in canonical order; its members in a shape of its own
 			m["sources"] = append([]any{map[string]any{"kind": "adbc-registry", "package_type": "adbc_driver",
 				"prefix": "https://drivers.example.org/adbc", "keys": map[string]any{"cosign": true}, "cells": []any{map[string]any{"driver": "postgresql"}}}},
@@ -625,10 +353,6 @@ func TestExportNewerPlan(t *testing.T) {
 			if len(res.Sources) != 2 || !strings.Contains(res.Sources[0].Error, "package type adbc_driver is not known here") ||
 				res.Sources[0].Kind != "adbc-registry" || res.Sources[1].Error != "" || res.Sources[1].Counts[bundle.Fetched] != 1 {
 				t.Fatalf("the sources: %+v", res.Sources)
-			}
-			// the feed fails alone, for its own reason (no export feed of the URL here), not for its kinds
-			if len(res.Feeds) != 1 || res.Feeds[0].Error != "not subscribed here" {
-				t.Fatalf("the feed: %+v", res.Feeds)
 			}
 			// the bundle carries the known source, and the site takes it
 			if r := g.importSite(t, buf.Bytes()); len(r.Targets) != 1 || r.Targets[0].Status != upstream.TargetImported ||
@@ -738,55 +462,6 @@ func TestImportMaxBytes(t *testing.T) {
 			res, err = imp(int64(len(data)))
 			if err != nil || res.Problem != "" || len(res.Targets) != 1 || res.Targets[0].Status != upstream.TargetImported {
 				t.Fatalf("a bundle within the bound: %+v %v", res, err)
-			}
-		})
-	}
-}
-
-// Spec 0046 (review): a plan takes back the cursors of the feeds it names, those only: another
-// feed of the same URL keeps its cursor.
-func TestPlanRetakesItsOwnFeeds(t *testing.T) {
-	for _, e := range storetest.Engines(t) {
-		t.Run(e.Name, func(t *testing.T) {
-			g := newGateway(t, e)
-			feeds := g.feeds()
-			key := "sha256:" + strings.Repeat("9", 64)
-			body := strings.Repeat("a", 64)
-			ids := map[string]string{}
-			for _, name := range []string{"a", "b"} {
-				f, err := feeds.Add(ctx, admin, "site", attachment.FeedSpec{Name: name, URL: feedURL, Keys: []string{key}, Mode: store.FeedBundle})
-				if err != nil {
-					t.Fatal(err)
-				}
-				ids[name] = f.ID
-				must(t, func() error {
-					return g.st.InTx(ctx, "", func(tx *store.Tx) error {
-						if err := tx.SetFeedCursor(ctx, f.ID, body, 20); err != nil {
-							return err
-						}
-						return tx.AddFeedWait(ctx, f.ID, store.FeedWait{BodyHash: body, From: 12, Count: 1, Why: attachment.WaitKind, Level: 0})
-					})
-				})
-			}
-			cursor := func(name string) int64 {
-				t.Helper()
-				cur, err := g.st.FeedCursors(ctx, ids[name])
-				if err != nil {
-					t.Fatal(err)
-				}
-				return cur[body]
-			}
-			if _, err := g.up.Plan(ctx, admin, "site", upstream.PlanTargets{Feeds: []string{"a"}}, []string{g.fp}); err != nil {
-				t.Fatal(err)
-			}
-			if cursor("a") != 11 || cursor("b") != 20 {
-				t.Fatalf("after a plan of feed a: a at %d, b at %d", cursor("a"), cursor("b"))
-			}
-			if _, err := g.up.Plan(ctx, admin, "site", upstream.PlanTargets{}, []string{g.fp}); err != nil {
-				t.Fatal(err)
-			}
-			if cursor("a") != 11 || cursor("b") != 11 {
-				t.Fatalf("after a plan of every feed: a at %d, b at %d", cursor("a"), cursor("b"))
 			}
 		})
 	}

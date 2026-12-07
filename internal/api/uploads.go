@@ -104,7 +104,6 @@ func (h *Handler) createUpload(w http.ResponseWriter, r *http.Request, c caller,
 		ChunkSize int64    `json:"chunk_size"`
 		DryRun    bool     `json:"dry_run"`
 		Upstreams []string `json:"upstreams"`
-		Feeds     []string `json:"feeds"`
 		AnyTenant bool     `json:"any_tenant"`
 	}
 	if !body(w, r, &in, maxBody) {
@@ -112,7 +111,7 @@ func (h *Handler) createUpload(w http.ResponseWriter, r *http.Request, c caller,
 	}
 	a, _ := c.actor()
 	u, err := h.o.Upstreams.CreateUpload(r.Context(), a, p["t"], in.Size, in.SHA256, in.ChunkSize,
-		upstream.UploadOptions{DryRun: in.DryRun, Upstreams: in.Upstreams, Feeds: in.Feeds, AnyTenant: in.AnyTenant})
+		upstream.UploadOptions{DryRun: in.DryRun, Upstreams: in.Upstreams, AnyTenant: in.AnyTenant})
 	if err != nil {
 		h.uploadErr(w, err)
 		return

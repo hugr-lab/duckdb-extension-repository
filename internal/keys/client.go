@@ -22,9 +22,9 @@ import (
 )
 
 // Client keys (spec 0049): a tenant's keys for signing the private_key_jwt assertion its
-// credentials send to a token endpoint. They live in the same key sources as channel and
-// attestation keys, opened for their own purpose (a key source with metadata requires the marker
-// client-assertion), with registry rows of their own: one key holds one role. A server
+// credentials send to a token endpoint. They live in the same key sources as channel keys, opened
+// for their own purpose (a key source with metadata requires the marker client-assertion), with
+// registry rows of their own: one key holds one role. A server
 // administrator registers one, as for every key; a tenant's administrator retires it. A key is live
 // or retired: there is no trusted and active, a credential names the key it signs with.
 
@@ -67,7 +67,7 @@ func clientAddErr(ref string, err error) error {
 func clientSubject(k store.ClientKey) string { return "client-key:" + k.ID }
 
 // AddClient registers a tenant's client key (server-wide, like a channel key's signer reference):
-// opened for its purpose, checked and probed as an attestation key is, its public key stored. The
+// opened for its purpose, checked and probed as a channel key is, its public key stored. The
 // tenant's live client keys are a set under the signing-keys ceiling.
 func (s *Service) AddClient(ctx context.Context, a authz.Actor, tenant, ref string) (store.ClientKey, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {

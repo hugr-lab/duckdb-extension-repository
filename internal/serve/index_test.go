@@ -107,8 +107,8 @@ func (x *indexEnv) buildInfo(p info.Part, version string, hdr map[string]string)
 		x.t.Fatalf("the info at %s: %d", p.Builds[i].Href, a.status)
 	}
 	in, err := info.DecodeInfo(a.body, p.Name, p.Builds[i])
-	if err != nil || in.Skipped.Total() != 0 {
-		x.t.Fatalf("the info of %s %s: %v %+v", p.Name, version, err, in.Skipped)
+	if err != nil {
+		x.t.Fatalf("the info of %s %s: %v", p.Name, version, err)
 	}
 	return a, in
 }
@@ -156,7 +156,7 @@ func TestIndex(t *testing.T) {
 	// anonymous: the public names, their public parts
 	a, root := x.root(nil)
 	if !slices.Equal(names(root), []string{"acl", "tresor"}) || root.PackageType != pkgtype.DuckDBExtension || root.Partial || !root.Complete() ||
-		len(root.Issuers) != 0 || a.header.Get("Cache-Control") != "public, no-cache, no-transform" || a.header.Get("Vary") != "Authorization" ||
+		a.header.Get("Cache-Control") != "public, no-cache, no-transform" || a.header.Get("Vary") != "Authorization" ||
 		a.header.Get("Content-Type") != "application/json" || a.header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("the public root: %+v %v", root, a.header)
 	}
@@ -188,7 +188,7 @@ func TestIndex(t *testing.T) {
 	// the info: the same bytes at every path that serves the build; it names the build and lists
 	// nothing (documents are not served by this phase)
 	ia, in := x.buildInfo(part, "1.0", nil)
-	if part.Builds[0].Href != "tresor/1.0/v2.0.0/linux_amd64/tresor.info.json" || len(in.Artifacts) != 0 || in.Version != "1.0" ||
+	if part.Builds[0].Href != "tresor/1.0/v2.0.0/linux_amd64/tresor.info.json" || in.Version != "1.0" ||
 		strings.Contains(string(ia.body), "artifacts") || ia.header.Get("Cache-Control") != "public, no-cache, no-transform" {
 		t.Fatalf("the info: %s at %s %v", ia.body, part.Builds[0].Href, ia.header)
 	}
@@ -418,7 +418,7 @@ func TestIndexSuspended(t *testing.T) {
 		}
 	}
 	_, root := x.root(tok)
-	if !root.Partial || root.Complete() || !slices.Equal(names(root), []string{"tresor"}) || len(root.Issuers) != 0 {
+	if !root.Partial || root.Complete() || !slices.Equal(names(root), []string{"tresor"}) {
 		t.Fatalf("a suspended tenant's root: %+v", root)
 	}
 	_, part := x.part(root, "tresor", tok)

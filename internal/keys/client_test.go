@@ -103,9 +103,6 @@ func TestClientKeys(t *testing.T) {
 		if _, err := en.svc.Add(ctx, admin, "acme", "prod", ref, false); !errors.Is(err, store.ErrExists) {
 			t.Fatalf("a client key as a channel key: %v", err)
 		}
-		if _, err := en.svc.AddAttestation(ctx, admin, "acme", ref, false); !errors.Is(err, store.ErrExists) {
-			t.Fatalf("a client key as an attestation key: %v", err)
-		}
 		ch, err := en.svc.Add(ctx, admin, "acme", "prod", en.keyFile(t, "channel.pem"), true)
 		if err != nil {
 			t.Fatal(err)
@@ -211,7 +208,7 @@ func TestClientKeys(t *testing.T) {
 }
 
 // A tenant's live client keys are a set under limits.ceilings.signing_keys, apart from its
-// channels' keys and its attestation keys; a retired key leaves the count.
+// channels' keys; a retired key leaves the count.
 func TestClientKeyCeiling(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		was := store.CurrentCeilings()
@@ -222,9 +219,6 @@ func TestClientKeyCeiling(t *testing.T) {
 		en.svc.Signers = keysource.NewRegistry(signer.Resolver{FileDir: en.dir, AllowFile: true})
 		// the other sets do not count
 		if _, err := en.svc.Add(ctx, admin, "acme", "prod", en.keyFile(t, "channel.pem"), true); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := en.svc.AddAttestation(ctx, admin, "acme", en.keyFile(t, "att.pem"), true); err != nil {
 			t.Fatal(err)
 		}
 		var first store.ClientKey
@@ -285,10 +279,6 @@ func TestClientKeyPurpose(t *testing.T) {
 		ev, err := en.svc.Store.LastEvent(ctx, k.TenantID, "client_key.add")
 		if err != nil || !strings.Contains(ev.Data, `"protection":"kubesecret","scheme":"file"`) {
 			t.Fatalf("the event's protection: %+v %v", ev, err)
-		}
-		// a key its source marks for another purpose is refused as the caller's reference
-		if _, err := en.svc.AddAttestation(ctx, admin, "acme", en.keyFile(t, "att.pem"), false); !errors.Is(err, keys.ErrSigner) {
-			t.Fatalf("another purpose: %v", err)
 		}
 	})
 }

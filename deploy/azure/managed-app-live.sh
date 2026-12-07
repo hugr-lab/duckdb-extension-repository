@@ -3,8 +3,8 @@
 # service-catalog managed application, the Marketplace's path without Partner Center. A definition
 # with lock None and a Reader authorization for a principal other than the runner; an application
 # from it with the answers the UI would give (server administrators and the first tenant's by an
-# Entra app role); `check` proves the bootstrap made the tenant, the attestation key opened for its
-# purpose, no deny assignment, and the customer (the runner) starting a job.
+# Entra app role); `check` proves the bootstrap made the tenant, its channel serving the channel key,
+# no deny assignment, and the customer (the runner) starting a job.
 #
 #   deploy/azure/managed-app-live.sh up | check | down | leftovers
 #
@@ -140,7 +140,7 @@ up() {
 	step "the application, with the UI's answers; about 20 minutes"
 	jq -n --arg loc "$location" --arg db "$database" --arg iss "$iss" --arg tid "$tenant" --arg server "$server" --arg main "$main" '{
 		location: {value: $loc}, prefix: {value: "kistama"}, database: {value: $db},
-		cpu: {value: "2.0"}, replicas: {value: 1}, maxBodyMib: {value: 512}, maxIngests: {value: 2}, attestationKey: {value: true},
+		cpu: {value: "2.0"}, replicas: {value: 1}, maxBodyMib: {value: 512}, maxIngests: {value: 2},
 		serverIssuers: {value: [{name: "entra", url: $iss, required_claims: {tid: $tid}, roles_claim: "roles"}]},
 		serverAudiences: {value: [$server]}, serverAdmins: {value: ["role:entra|kista-admin"]},
 		serverConsoleClients: {value: [{issuer: "entra", client_id: $server, scopes: ["openid", "profile", "offline_access", ($server + "/.default")]}]},
@@ -179,7 +179,6 @@ check() {
 	curl -sf -H @"$work/auth" "$url/api/v1/whoami" | jq -e '.administrator == true' >/dev/null
 	curl -sf -H @"$work/auth" "$url/api/v1/tenants/main/events?kind=bootstrap.apply" |
 		jq -e '[.events[] | select(.actor == "system:bootstrap")] | length == 1' >/dev/null
-	curl -sf -H @"$work/auth" "$url/api/v1/tenants/main/events?kind=attestation_key.add" | jq -e '.events | length == 1' >/dev/null
 	(umask 077; printf 'Authorization: Bearer %s\n' "$ten" >"$work/auth")
 	curl -sf -H @"$work/auth" "$url/api/v1/tenants/main/channels" | jq -e '.channels[0].name == "prod"' >/dev/null
 

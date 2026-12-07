@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
@@ -26,10 +25,7 @@ import (
 
 // ImportOptions are a bundle import's (spec 0014).
 type ImportOptions struct {
-	Upstreams []string // the targets by name; none: every active bundle-mode upstream
-	// Feeds are the feed targets by name; none: every active bundle-mode feed (phase 1b). With only
-	// one of Upstreams and Feeds, the other kind takes no target.
-	Feeds      []string
+	Upstreams  []string // the targets by name; none: every active bundle-mode upstream
 	DryRun     bool
 	AnyTenant  bool     // import a bundle whose plan names another tenant
 	BundleKeys []string // the fingerprints pinned for the tenant (upstreams.bundle_keys)
@@ -55,14 +51,12 @@ const (
 	TargetFailed   = "failed"   // keys, matrix, a pause, or the bundle ended before its files
 )
 
-// TargetResult is one upstream's or feed's part of an import.
+// TargetResult is one upstream's part of an import.
 type TargetResult struct {
-	Upstream string                `json:"upstream,omitempty"`
-	Feed     string                `json:"feed,omitempty"` // phase 1b
-	Status   string                `json:"status"`
-	Detail   string                `json:"detail,omitempty"`
-	Result   Result                `json:"run"`
-	FeedRun  *attachment.RunResult `json:"feed_run,omitempty"`
+	Upstream string `json:"upstream,omitempty"`
+	Status   string `json:"status"`
+	Detail   string `json:"detail,omitempty"`
+	Result   Result `json:"run"`
 }
 
 // ImportResult is an import's outcome: its record, each target's, and what the bundle held that
@@ -71,8 +65,6 @@ type ImportResult struct {
 	Import    store.BundleImport `json:"-"`
 	Targets   []TargetResult     `json:"targets"`
 	Unplanned int                `json:"unplanned"` // bundle cells outside every target's matrix
-	Feeds     int                `json:"feeds"`     // feeds the bundle carries that no target took (phase 1b)
-	Gaps      int                `json:"gaps"`      // feed bodies whose range did not start at the feed's cursor: write a new plan
 	// LeftOut are the bundle's sources of a package type this kista does not know (spec 0046): nothing
 	// of them was read; the rest was taken.
 	LeftOut []bundle.LeftOut `json:"left_out,omitempty"`
@@ -156,24 +148,16 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 	if m.Plan.Tenant != t.Name && !o.AnyTenant {
 		return out, fmt.Errorf("%w: %s, not %s (-any-tenant imports it)", ErrBundleTenant, m.Plan.Tenant, t.Name)
 	}
-	var targets []*target
-	if len(o.Upstreams) > 0 || len(o.Feeds) == 0 {
-		if targets, err = s.importTargets(ctx, t, m, o.Upstreams); err != nil {
-			return out, err
-		}
+	targets, err := s.importTargets(ctx, t, m, o.Upstreams)
+	if err != nil {
+		return out, err
 	}
-	var fts []*ftarget
-	if len(o.Feeds) > 0 || len(o.Upstreams) == 0 {
-		if fts, err = s.feedTargets(ctx, t, m, o.Feeds); err != nil {
-			return out, err
-		}
-	}
-	if len(targets) == 0 && len(fts) == 0 {
+	if len(targets) == 0 {
 		why := ""
 		if len(m.LeftOut) > 0 {
 			why = fmt.Sprintf(" (%d of its sources are of a package type this kista does not know: upgrade this kista)", len(m.LeftOut))
 		}
-		return out, fmt.Errorf("%w: no active bundle-mode upstream or feed of tenant %s has a source or feed in the bundle%s", store.ErrInvalid, t.Name, why)
+		return out, fmt.Errorf("%w: no active bundle-mode upstream of tenant %s has a source in the bundle%s", store.ErrInvalid, t.Name, why)
 	}
 	out.LeftOut = m.LeftOut
 	if err := s.failInterrupted(ctx, t.ID); err != nil {
@@ -209,21 +193,6 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 			leases = append(leases, tg.lease)
 		}
 	}
-	for _, ft := range fts { // a feed's lease is its runs': an online run and an import exclude each other
-		if leaseErr != nil {
-			continue
-		}
-		held, err := s.Store.AcquireLease(ctx, ft.lease, o.Holder, leaseTTL)
-		switch {
-		case err != nil:
-			leaseErr = err
-		case !held:
-			ft.status = TargetBusy
-		default:
-			ft.held = true
-			leases = append(leases, ft.lease)
-		}
-	}
 	// the leases are renewed while the import runs; the renewal ends before they are released
 	var renewal sync.WaitGroup
 	renewal.Add(1)
@@ -251,17 +220,12 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 		cancel(nil)
 		renewal.Wait()
 		s.releaseLeases(ctx, targets, o.Holder)
-		for _, ft := range fts {
-			if ft.held {
-				_ = s.Store.ReleaseLease(context.WithoutCancel(ctx), ft.lease, o.Holder)
-			}
-		}
 	}()
 	if leaseErr == nil {
 		leaseErr = s.Store.InTx(ctx, "", func(tx *store.Tx) error { return tx.WritableTenant(ctx, t.ID, false) })
 	}
 	if leaseErr != nil {
-		s.finishImport(ctx, a, t, &rec, b, &out, targets, fts, leaseErr)
+		s.finishImport(ctx, a, t, &rec, b, &out, targets, leaseErr)
 		return out, leaseErr
 	}
 	for _, tg := range targets {
@@ -269,19 +233,8 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 			s.prepare(ctx, tg, m, b.ManifestSHA, o.DryRun)
 		}
 	}
-	defer s.feedSpools(fts)()
-	for _, ft := range fts {
-		if ft.held {
-			s.prepareFeed(ctx, t, ft, m, b.ManifestSHA, o.DryRun)
-		}
-	}
 	out.Unplanned = unplanned(m, targets)
-	for fi := range m.Feeds {
-		if !slices.ContainsFunc(fts, func(ft *ftarget) bool { return ft.fi == fi }) {
-			out.Feeds++
-		}
-	}
-	streamErr := s.stream(ictx, a, t, b, targets, fts, o.DryRun)
+	streamErr := s.stream(ictx, a, t, b, targets, o.DryRun)
 	if cause := context.Cause(ictx); cause != nil && !errors.Is(cause, context.Canceled) {
 		streamErr = cause // the watchdog, a lost lease
 	} else if streamErr == nil && ctx.Err() != nil {
@@ -302,9 +255,7 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 			}
 		}
 	}
-	// a feed's cursors move only after a whole read; a stopped import moves none
-	s.finishFeeds(ctx, a, b, fts, streamErr != nil)
-	s.finishImport(ctx, a, t, &rec, b, &out, targets, fts, streamErr)
+	s.finishImport(ctx, a, t, &rec, b, &out, targets, streamErr)
 	return out, nil
 }
 
@@ -413,7 +364,7 @@ func (s *Service) importTargets(ctx context.Context, t store.Tenant, m *bundle.M
 		}
 		out = append(out, tg)
 	}
-	return out, nil // none is the caller's to refuse: the bundle may serve feeds only
+	return out, nil // none is the caller's to refuse
 }
 
 // matrix is an upstream's cells as a run computes them; nil when it is over a cap (the target
@@ -548,7 +499,7 @@ func wellKnown(targets []*target, src *bundle.Source, data []byte) {
 
 // stream reads the bundle's items in order and takes each file into the target cells it fills. It
 // returns the bundle's own failure (truncated, malformed, stalled), or a stop.
-func (s *Service) stream(ctx context.Context, a authz.Actor, t store.Tenant, b *bundle.Bundle, targets []*target, fts []*ftarget, dryRun bool) error {
+func (s *Service) stream(ctx context.Context, a authz.Actor, t store.Tenant, b *bundle.Bundle, targets []*target, dryRun bool) error {
 	byFile := b.Manifest.CellsByFile()
 	for {
 		it, err := b.Next()
@@ -560,12 +511,6 @@ func (s *Service) stream(ctx context.Context, a authz.Actor, t store.Tenant, b *
 		}
 		if it.WellKnown != nil {
 			wellKnown(targets, it.WellKnown, it.Data)
-			continue
-		}
-		if it.Feed != nil { // statements, after the files (phase 1b)
-			if err := s.feedEntry(ctx, it, fts); err != nil {
-				return err
-			}
 			continue
 		}
 		// a repository target whose .well-known entry never came before the files fills nothing
@@ -941,7 +886,7 @@ func (s *Service) importLicenses(ctx context.Context, a authz.Actor, t store.Ten
 			}
 		}
 		if !selected {
-			continue // a source the import does not take (-upstream, -feed): its licences are not asked for
+			continue // a source the import does not take (-upstream): its licences are not asked for
 		}
 		for _, l := range src.Licenses {
 			k := [2]string{l.Name, l.Token}
@@ -988,7 +933,7 @@ func unplanned(m *bundle.Manifest, targets []*target) int {
 
 // finishImport records each leased target's run and the import's end.
 func (s *Service) finishImport(ctx context.Context, a authz.Actor, t store.Tenant, rec *store.BundleImport, b *bundle.Bundle,
-	out *ImportResult, targets []*target, fts []*ftarget, problem error) {
+	out *ImportResult, targets []*target, problem error) {
 	fctx := context.WithoutCancel(ctx)
 	ended := time.Now().UTC()
 	failed := problem != nil
@@ -1044,24 +989,6 @@ func (s *Service) finishImport(ctx context.Context, a authz.Actor, t store.Tenan
 		targetCounts[tg.u.Name] = tg.res.Counts
 		counts[tg.u.Name] = map[string]any{"status": tr.Status, "counts": tg.res.Counts}
 	}
-	for _, ft := range fts {
-		tr := TargetResult{Feed: ft.f.Name, Status: ft.status, Detail: ft.detail}
-		if ft.held && ft.imp != nil {
-			res := ft.res
-			tr.FeedRun = &res
-			out.Gaps += ft.imp.Gaps()
-		}
-		if tr.Status == TargetFailed || tr.Status == TargetBusy || tr.Status == TargetStale {
-			failed = true
-		}
-		out.Targets = append(out.Targets, tr)
-		var c map[string]int
-		if tr.FeedRun != nil {
-			c = tr.FeedRun.Counts
-		}
-		targetCounts["feed:"+ft.f.Name] = c
-		counts["feed:"+ft.f.Name] = map[string]any{"status": tr.Status, "counts": c}
-	}
 	out.Skipped = b.Skipped()
 	rec.State = store.ImportDone
 	if failed {
@@ -1071,7 +998,7 @@ func (s *Service) finishImport(ctx context.Context, a authz.Actor, t store.Tenan
 		rec.InputSHA256 = b.SHA256()
 	}
 	record := map[string]any{"targets": counts, "unplanned": out.Unplanned, "skipped_bytes": out.Skipped,
-		"problem": out.Problem, "gaps": out.Gaps}
+		"problem": out.Problem}
 	if out.Licenses != nil {
 		record["licenses"] = out.Licenses
 	}

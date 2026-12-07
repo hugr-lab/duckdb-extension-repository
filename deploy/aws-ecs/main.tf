@@ -375,7 +375,7 @@ data "aws_iam_policy_document" "task" {
     condition {
       test     = "StringEquals"
       variable = "aws:ResourceTag/kista-purpose"
-      values   = ["channel-signing", "attestation-signing", "client-assertion"]
+      values   = ["channel-signing", "client-assertion"]
     }
     condition {
       test     = "StringEquals"

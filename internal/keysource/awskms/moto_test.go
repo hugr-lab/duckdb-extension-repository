@@ -59,8 +59,8 @@ func TestMoto(t *testing.T) {
 	if _, err := reg.Open(t.Context(), "moto:"+untagged); !errors.Is(err, keysource.ErrKey) {
 		t.Fatalf("an untagged key: %v", err)
 	}
-	if _, err := reg.OpenPurpose(t.Context(), "moto:"+good, keysource.PurposeAttestation); !errors.Is(err, keysource.ErrKey) {
-		t.Fatalf("a channel key as an attestation key: %v", err)
+	if _, err := reg.OpenPurpose(t.Context(), "moto:"+good, keysource.PurposeClientAssertion); !errors.Is(err, keysource.ErrKey) {
+		t.Fatalf("a channel key as a client key: %v", err)
 	}
 	if _, err := admin.DisableKey(t.Context(), &kms.DisableKeyInput{KeyId: aws.String(good)}); err != nil {
 		t.Fatal(err)

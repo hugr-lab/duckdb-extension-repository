@@ -9,9 +9,10 @@ import (
 	"time"
 )
 
-// Attachments (spec 0011): documents about a body in a tenant. The statement's columns (issuer,
-// issuer id, key, signature, ...) are the feed's (phase 1b); a tenant's own document has issuer ""
-// and its own id as issuer id.
+// Attachments (spec 0011): documents about a body in a tenant, the tenant's own or a publisher's.
+// A document's issuer id is its own id, which a later version's supersedes names. The columns the
+// feed's statements filled (issuer, key_fp, statement, signature, seq, ...) stay until spec 0053's
+// phase 5b reworks the table: a document is written with their empty values and none is read.
 
 // Attachment kinds, origins and visibilities.
 const (
@@ -24,7 +25,6 @@ const (
 
 	AttachedByTenant    = "tenant"
 	AttachedByPublisher = "publisher"
-	AttachedByFeed      = "feed"
 
 	VisibleAdministrators = "administrators"
 	VisibleReaders        = "readers"
@@ -37,8 +37,7 @@ var (
 )
 
 // ErrAttachmentQuota is the tenant's document quota reached (limits.ceilings.attachments): it wraps
-// into ErrInvalid. A feed's run holds the body's cursor on it instead of refusing the document for
-// good (spec 0045): the document is taken once there is room.
+// into ErrInvalid.
 var ErrAttachmentQuota = errors.New("store: the tenant's document quota is reached")
 
 // Attachment is a document's record. Its content is the object attachments/<ID> in the tenant's
@@ -49,33 +48,21 @@ type Attachment struct {
 	ContentHash                                    string // hex sha256 of the content
 	Summary                                        string // json, computed at intake
 	Origin, AttachedBy, Visibility                 string
-	Feedable                                       bool
 	Version                                        int64
-	RemovedAt, CreatedAt                           time.Time
-	Issuer, IssuerID, KeyFP, SourceOrigin          string
-	IssuedAt, ValidUntil                           time.Time
-	Supersedes                                     string // an issuer id of the same issuer
-	WithdrawnAt                                    time.Time
-	Statement, Signature                           string
-	Seq                                            int64 // a feed document's: the statement's seq at its source
-	// Narrowed: a statement in a newer format than this kista reads said the document is not for
-	// readers (spec 0046); its audience is administrators until a readable newer statement arrives
-	Narrowed bool
+	CreatedAt, IssuedAt                            time.Time
+	IssuerID                                       string // the document's own id
+	Supersedes                                     string // the issuer id of the version it supersedes
 }
 
 const attachmentCols = `id, tenant_id, body_hash, kind, media_type, title, size, content_hash, summary, origin, attached_by,
-visibility, feedable, version, removed_at, created_at, issuer, issuer_id, key_fp, source_origin, issued_at, valid_until,
-supersedes, withdrawn_at, statement, signature, seq, narrowed`
+visibility, version, created_at, issued_at, issuer_id, supersedes`
 
 func scanAttachment(scan func(...any) error) (Attachment, error) {
 	var a Attachment
-	var key, src, sup, stmt, sig sql.NullString
-	var seq sql.NullInt64
+	var sup sql.NullString
 	err := scan(&a.ID, &a.TenantID, &a.BodyHash, &a.Kind, &a.MediaType, &a.Title, &a.Size, &a.ContentHash, &a.Summary, &a.Origin,
-		&a.AttachedBy, &a.Visibility, &a.Feedable, &a.Version, scanTime{&a.RemovedAt}, scanTime{&a.CreatedAt}, &a.Issuer, &a.IssuerID,
-		&key, &src, scanTime{&a.IssuedAt}, scanTime{&a.ValidUntil}, &sup, scanTime{&a.WithdrawnAt}, &stmt, &sig, &seq, &a.Narrowed)
-	a.Seq = seq.Int64
-	a.KeyFP, a.SourceOrigin, a.Supersedes, a.Statement, a.Signature = key.String, src.String, sup.String, stmt.String, sig.String
+		&a.AttachedBy, &a.Visibility, &a.Version, scanTime{&a.CreatedAt}, scanTime{&a.IssuedAt}, &a.IssuerID, &sup)
+	a.Supersedes = sup.String
 	return a, err
 }
 
@@ -101,107 +88,69 @@ AND b.name = ? AND b.body_hash = ? AND r.origin = ? AND r.created_by = ?`, tenan
 	return n > 0, err
 }
 
-// FeedDocumentRoom is how many more documents from feeds the tenant's quota takes (0: it is
-// reached). A feed's run asks before it fetches a new document (spec 0045): at the quota it holds
-// the body instead of downloading what it could not store.
-func (s *Store) FeedDocumentRoom(ctx context.Context, tenantID string) (int, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT COUNT(*) FROM attachments WHERE tenant_id = ? AND removed_at IS NULL AND origin = ?"),
-		tenantID, AttachedByFeed).Scan(&n)
-	return max(MaxTenantAttachments-n, 0), err
-}
-
 // InsertAttachment adds a document's record (its object is already stored). The caller holds the
 // tenant's attachment lock: the limits are counted here.
 func (t *Tx) InsertAttachment(ctx context.Context, a *Attachment) error {
-	// what refuses it whatever the room (its chain, its issuer's heads limit) is judged first: at the
-	// quota such a document is refused, not held for room that would not admit it
-	if err := t.JudgeAttachment(ctx, a); err != nil {
+	// what refuses it whatever the room (its chain, the heads limit) is judged first
+	if err := t.judgeAttachment(ctx, a); err != nil {
 		return err
 	}
-	// the tenant's own documents and those its feeds bring are counted apart: a source never fills
-	// the tenant's own quota
 	var total int
-	same := "origin <> ?"
-	if a.Origin == AttachedByFeed {
-		same = "origin = ?"
-	}
-	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM attachments WHERE tenant_id = ? AND removed_at IS NULL AND "+same,
-		a.TenantID, AttachedByFeed).Scan(&total); err != nil {
+	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM attachments WHERE tenant_id = ?", a.TenantID).Scan(&total); err != nil {
 		return err
 	}
 	if total >= MaxTenantAttachments {
-		return fmt.Errorf("%w: %w: a tenant holds at most %d attachments (and as many from feeds)", ErrInvalid, ErrAttachmentQuota, MaxTenantAttachments)
+		return fmt.Errorf("%w: %w: a tenant holds at most %d attachments", ErrInvalid, ErrAttachmentQuota, MaxTenantAttachments)
 	}
 	if a.ID == "" {
 		a.ID = NewID()
 	}
-	if a.IssuerID == "" {
-		a.IssuerID = a.ID
-	}
+	a.IssuerID = a.ID
 	a.CreatedAt, a.Version = t.Now(), 1
-	if a.IssuedAt.IsZero() {
-		a.IssuedAt = a.CreatedAt
-	}
-	_, err := t.exec(ctx, "INSERT INTO attachments ("+attachmentCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	a.IssuedAt = a.CreatedAt
+	_, err := t.exec(ctx, `INSERT INTO attachments (`+attachmentCols+`, feedable, issuer)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
 		a.ID, a.TenantID, a.BodyHash, a.Kind, a.MediaType, a.Title, a.Size, a.ContentHash, a.Summary, a.Origin, a.AttachedBy,
-		a.Visibility, a.Feedable, a.Version, t.s.d.nullTimeArg(a.RemovedAt), t.s.d.timeArg(a.CreatedAt), a.Issuer, a.IssuerID,
-		nullable(a.KeyFP), nullable(a.SourceOrigin), t.s.d.timeArg(a.IssuedAt), t.s.d.nullTimeArg(a.ValidUntil), nullable(a.Supersedes),
-		t.s.d.nullTimeArg(a.WithdrawnAt), nullable(a.Statement), nullable(a.Signature), nullableInt(a.Seq), a.Narrowed)
+		a.Visibility, a.Version, t.s.d.timeArg(a.CreatedAt), t.s.d.timeArg(a.IssuedAt), a.IssuerID, nullable(a.Supersedes), false)
 	return t.s.mapErr(err, "attachment")
 }
 
-// JudgeAttachment checks a document against what refuses it whatever room the tenant's quota has:
-// the document it supersedes, and the heads limit of its (body, kind, origin, issuer). The quota
-// itself is InsertAttachment's.
-func (t *Tx) JudgeAttachment(ctx context.Context, a *Attachment) error {
-	unresolved := false
+// judgeAttachment checks a document against what refuses it whatever room the tenant's quota has:
+// the document it supersedes, and the heads limit of its (body, kind, origin). The quota itself is
+// InsertAttachment's.
+func (t *Tx) judgeAttachment(ctx context.Context, a *Attachment) error {
 	if a.Supersedes != "" {
-		prev, err := t.attachmentByIssuer(ctx, a.TenantID, a.Issuer, a.Supersedes)
-		switch {
-		case (errors.Is(err, ErrNotFound) || err == nil && !prev.RemovedAt.IsZero()) && a.Origin == AttachedByFeed:
-			// a statement this tenant never received (not offered, or refused) or removed here: an
-			// unresolved link, and a new head as far as the limits go
-			unresolved = true
+		prev, err := scanAttachment(t.queryRow(ctx, "SELECT "+attachmentCols+" FROM attachments WHERE tenant_id = ? AND issuer_id = ?",
+			a.TenantID, a.Supersedes).Scan)
+		switch err = notFound(err, "attachment"); {
 		case err != nil:
 			return fmt.Errorf("%w: the document it supersedes: %w", ErrInvalid, err)
 		case prev.BodyHash != a.BodyHash || prev.Kind != a.Kind || prev.Origin != a.Origin:
 			return fmt.Errorf("%w: a document supersedes one of the same body, kind and origin", ErrInvalid)
-		case !prev.RemovedAt.IsZero() && a.Origin != AttachedByFeed:
-			return fmt.Errorf("%w: the document it supersedes was removed", ErrInvalid)
 		}
-		// a feed's withdrawn successor does not count: the source removed it and relinked its chain
 		var later int
-		if err := t.queryRow(ctx, `SELECT COUNT(*) FROM attachments WHERE tenant_id = ? AND issuer = ? AND supersedes = ? AND removed_at IS NULL
-AND (origin <> ? OR withdrawn_at IS NULL)`, a.TenantID, a.Issuer, a.Supersedes, AttachedByFeed).Scan(&later); err != nil {
+		if err := t.queryRow(ctx, "SELECT COUNT(*) FROM attachments WHERE tenant_id = ? AND supersedes = ?", a.TenantID, a.Supersedes).Scan(&later); err != nil {
 			return err
 		}
 		if later > 0 {
 			return fmt.Errorf("%w: the document it supersedes is superseded already", ErrInvalid)
 		}
+		return nil
 	}
-	if a.Supersedes == "" || unresolved {
-		// a new chain: count the heads of (body, kind, origin, issuer): one source never uses up another's
-		var heads int
-		if err := t.queryRow(ctx, `SELECT COUNT(*) FROM attachments a WHERE a.tenant_id = ? AND a.body_hash = ? AND a.kind = ? AND a.origin = ?
-AND a.issuer = ? AND a.removed_at IS NULL AND NOT EXISTS (SELECT 1 FROM attachments n WHERE n.tenant_id = a.tenant_id AND n.issuer = a.issuer
-AND n.supersedes = a.issuer_id AND n.removed_at IS NULL)`, a.TenantID, a.BodyHash, a.Kind, a.Origin, a.Issuer).Scan(&heads); err != nil {
-			return err
-		}
-		if heads >= MaxAttachmentHeads {
-			return fmt.Errorf("%w: at most %d documents of a kind per body and origin: supersede one", ErrInvalid, MaxAttachmentHeads)
-		}
+	// a new chain: count the heads of (body, kind, origin)
+	var heads int
+	if err := t.queryRow(ctx, `SELECT COUNT(*) FROM attachments a WHERE a.tenant_id = ? AND a.body_hash = ? AND a.kind = ? AND a.origin = ?
+AND NOT EXISTS (SELECT 1 FROM attachments n WHERE n.tenant_id = a.tenant_id AND n.supersedes = a.issuer_id)`,
+		a.TenantID, a.BodyHash, a.Kind, a.Origin).Scan(&heads); err != nil {
+		return err
+	}
+	if heads >= MaxAttachmentHeads {
+		return fmt.Errorf("%w: at most %d documents of a kind per body and origin: supersede one", ErrInvalid, MaxAttachmentHeads)
 	}
 	return nil
 }
 
-func (t *Tx) attachmentByIssuer(ctx context.Context, tenantID, issuer, issuerID string) (Attachment, error) {
-	a, err := scanAttachment(t.queryRow(ctx, "SELECT "+attachmentCols+" FROM attachments WHERE tenant_id = ? AND issuer = ? AND issuer_id = ?",
-		tenantID, issuer, issuerID).Scan)
-	return a, notFound(err, "attachment")
-}
-
-// GetAttachment reads a tenant's document (a removed one too: its tombstone).
+// GetAttachment reads a tenant's document.
 func (s *Store) GetAttachment(ctx context.Context, tenantID, id string) (Attachment, error) {
 	a, err := scanAttachment(s.db.QueryRowContext(ctx, s.d.rebind("SELECT "+attachmentCols+" FROM attachments WHERE tenant_id = ? AND id = ?"),
 		tenantID, id).Scan)
@@ -214,10 +163,10 @@ func (t *Tx) GetAttachment(ctx context.Context, tenantID, id string) (Attachment
 	return a, notFound(err, "attachment")
 }
 
-// ExtensionAttachments lists the documents (not removed) of the bodies the tenant holds under a
+// ExtensionAttachments lists the documents of the bodies the tenant holds under a
 // package (type, name), by body hash, kind and creation.
 func (s *Store) ExtensionAttachments(ctx context.Context, tenantID, packageType, name string) ([]Attachment, error) {
-	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a WHERE a.tenant_id = ? AND a.removed_at IS NULL
+	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a WHERE a.tenant_id = ?
 AND EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = a.tenant_id AND b.package_type = ? AND b.name = ? AND b.body_hash = a.body_hash)
 ORDER BY a.body_hash, a.kind, a.created_at, a.id`, tenantID, packageType, name)
 }
@@ -233,14 +182,14 @@ func (s *Store) ExtensionAttachmentsOf(ctx context.Context, tenantID, packageTyp
 	if version != "" {
 		cond, args = cond+" AND b.package_version = ?", append(args, version)
 	}
-	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a WHERE a.tenant_id = ? AND a.removed_at IS NULL
+	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a WHERE a.tenant_id = ?
 AND EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = a.tenant_id AND b.package_type = ? AND b.name = ? AND b.body_hash = a.body_hash`+cond+`)
 ORDER BY a.body_hash, a.kind, a.created_at, a.id`, args...)
 }
 
-// BodyAttachments lists the documents (not removed) of one body in the tenant.
+// BodyAttachments lists the documents of one body in the tenant.
 func (s *Store) BodyAttachments(ctx context.Context, tenantID, bodyHash string) ([]Attachment, error) {
-	return s.listAttachments(ctx, "SELECT "+attachmentCols+" FROM attachments WHERE tenant_id = ? AND body_hash = ? AND removed_at IS NULL ORDER BY kind, created_at, id",
+	return s.listAttachments(ctx, "SELECT "+attachmentCols+" FROM attachments WHERE tenant_id = ? AND body_hash = ? ORDER BY kind, created_at, id",
 		tenantID, bodyHash)
 }
 
@@ -265,42 +214,36 @@ func prefixed(p, cols string) string {
 	return strings.Join(fs, ", ")
 }
 
-// SetAttachmentFlags changes a document's visibility and feedable (compare-and-set on its version;
-// expected 0 takes the record's).
-func (t *Tx) SetAttachmentFlags(ctx context.Context, a *Attachment, visibility string, feedable bool, expected int64) error {
+// SetAttachmentVisibility changes a document's visibility (compare-and-set on its version; expected
+// 0 takes the record's).
+func (t *Tx) SetAttachmentVisibility(ctx context.Context, a *Attachment, visibility string, expected int64) error {
 	if visibility != VisibleAdministrators && visibility != VisibleReaders {
 		return fmt.Errorf("%w: visibility %q", ErrInvalid, visibility)
 	}
 	if expected == 0 {
 		expected = a.Version
 	}
-	return t.cas(ctx, "UPDATE attachments SET visibility = ?, feedable = ?, version = version + 1 WHERE id = ? AND version = ? AND removed_at IS NULL",
-		[]any{visibility, feedable, a.ID, expected}, func() { a.Visibility, a.Feedable, a.Version = visibility, feedable, expected+1 })
+	return t.cas(ctx, "UPDATE attachments SET visibility = ?, version = version + 1 WHERE id = ? AND version = ?",
+		[]any{visibility, a.ID, expected}, func() { a.Visibility, a.Version = visibility, expected+1 })
 }
 
-// RemoveAttachment removes a document: a feed's leaves a tombstone (removed_at), so the feed does
-// not bring it back; the tenant's own and a publisher's go. It answers whether the object is to be
-// deleted.
-func (t *Tx) RemoveAttachment(ctx context.Context, a Attachment) (deleteObject bool, err error) {
-	if a.Origin == AttachedByFeed {
-		return true, t.cas(ctx, "UPDATE attachments SET removed_at = ? WHERE id = ? AND removed_at IS NULL",
-			[]any{t.s.d.timeArg(t.Now()), a.ID}, func() {})
-	}
+// RemoveAttachment removes a document; its object is the caller's to delete.
+func (t *Tx) RemoveAttachment(ctx context.Context, a Attachment) error {
 	// its successor takes over what it superseded: the chain stays one chain, and an older version
 	// never becomes a head again (spec 0011)
-	if _, err := t.exec(ctx, "UPDATE attachments SET supersedes = ? WHERE tenant_id = ? AND issuer = ? AND supersedes = ?",
-		nullable(a.Supersedes), a.TenantID, a.Issuer, a.IssuerID); err != nil {
-		return false, err
+	if _, err := t.exec(ctx, "UPDATE attachments SET supersedes = ? WHERE tenant_id = ? AND supersedes = ?",
+		nullable(a.Supersedes), a.TenantID, a.IssuerID); err != nil {
+		return err
 	}
-	return true, t.cas(ctx, "DELETE FROM attachments WHERE id = ?", []any{a.ID}, func() {})
+	return t.cas(ctx, "DELETE FROM attachments WHERE id = ?", []any{a.ID}, func() {})
 }
 
 // SupersededBefore lists up to limit documents of a domain's tenants superseded before a time (spec
 // 0011: superseded versions older than a year are collected).
 func (s *Store) SupersededBefore(ctx context.Context, domain string, before time.Time, limit int) ([]Attachment, error) {
 	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a JOIN tenants t ON t.id = a.tenant_id
-WHERE t.storage_domain = ? AND a.removed_at IS NULL AND EXISTS (SELECT 1 FROM attachments n WHERE n.tenant_id = a.tenant_id
-AND n.issuer = a.issuer AND n.supersedes = a.issuer_id AND n.removed_at IS NULL AND n.created_at < ?) ORDER BY a.id`+s.limit(limit),
+WHERE t.storage_domain = ? AND EXISTS (SELECT 1 FROM attachments n WHERE n.tenant_id = a.tenant_id
+AND n.supersedes = a.issuer_id AND n.created_at < ?) ORDER BY a.id`+s.limit(limit),
 		domain, s.d.timeArg(before))
 }
 
@@ -310,24 +253,19 @@ func (s *Store) RemoveSuperseded(ctx context.Context, a Attachment, before time.
 	err := s.tx(ctx, []string{"kista/attachments/" + a.TenantID}, func(t *Tx) error {
 		ok = false
 		var n int
-		if err := t.queryRow(ctx, `SELECT COUNT(*) FROM attachments WHERE tenant_id = ? AND issuer = ? AND supersedes = ? AND removed_at IS NULL
-AND created_at < ?`, a.TenantID, a.Issuer, a.IssuerID, t.s.d.timeArg(before)).Scan(&n); err != nil || n == 0 {
+		if err := t.queryRow(ctx, `SELECT COUNT(*) FROM attachments WHERE tenant_id = ? AND supersedes = ? AND created_at < ?`,
+			a.TenantID, a.IssuerID, t.s.d.timeArg(before)).Scan(&n); err != nil || n == 0 {
 			return err
 		}
 		cur, err := t.GetAttachment(ctx, a.TenantID, a.ID)
-		if errors.Is(err, ErrNotFound) || err == nil && !cur.RemovedAt.IsZero() {
+		if errors.Is(err, ErrNotFound) {
 			return nil // removed meanwhile
 		}
 		if err != nil {
 			return err
 		}
-		if _, err := t.RemoveAttachment(ctx, cur); err != nil {
+		if err := t.RemoveAttachment(ctx, cur); err != nil {
 			return err
-		}
-		if cur.Issuer == "" { // a version long superseded: its statements go (a feed holds its own copy)
-			if err := t.DeleteStatements(ctx, cur.TenantID, cur.IssuerID); err != nil {
-				return err
-			}
 		}
 		ok = true
 		return nil
@@ -354,22 +292,20 @@ AND NOT EXISTS (SELECT 1 FROM blocks k WHERE k.tenant_id = ? AND k.body_hash = ?
 			return err
 		}
 		n, err := res.RowsAffected()
-		if ok = n > 0; err != nil || !ok || a.Issuer != "" {
-			return err
-		}
-		return t.DeleteStatements(ctx, a.TenantID, a.IssuerID) // a body no longer held: nothing to offer
+		ok = n > 0
+		return err
 	})
 	return ok, err
 }
 
-// AttachmentRecordsExist answers which of ids have a record (removed ones included: a tombstone keeps
-// no object, but an object is never collected while its record exists).
+// AttachmentRecordsExist answers which of ids have a record (an object is never collected while its
+// record exists).
 func (s *Store) AttachmentRecordsExist(ctx context.Context, ids []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	if len(ids) == 0 {
 		return out, nil
 	}
-	q := "SELECT id FROM attachments WHERE id IN (" + strings.TrimSuffix(strings.Repeat("?, ", len(ids)), ", ") + ")"
+	q := "SELECT id FROM attachments WHERE id IN (" + marks(len(ids)) + ")"
 	args := make([]any, len(ids))
 	for i, id := range ids {
 		args[i] = id

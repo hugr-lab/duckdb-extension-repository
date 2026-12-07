@@ -155,7 +155,7 @@ func readRoot(t *testing.T, dir string, pub *rsa.PublicKey) info.Root {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !root.Complete() || root.PackageType != "duckdb_extension" || len(root.Issuers) != 0 {
+	if !root.Complete() || root.PackageType != "duckdb_extension" {
 		t.Fatalf("root: %+v", root)
 	}
 	return root
@@ -176,12 +176,8 @@ func verify(t *testing.T, dir string, pub *rsa.PublicKey) (info.Root, map[string
 			t.Fatalf("part %s: skipped %+v", n.Name, p.Skipped)
 		}
 		for _, b := range p.Builds {
-			i, err := info.DecodeInfo(get(t, dir, b.Href), n.Name, b)
-			if err != nil {
+			if _, err := info.DecodeInfo(get(t, dir, b.Href), n.Name, b); err != nil {
 				t.Fatalf("info %s: %v", b.Href, err)
-			}
-			if len(i.Artifacts) != 0 || i.Skipped.Total() != 0 {
-				t.Fatalf("info %s: %+v", b.Href, i)
 			}
 		}
 		parts[n.Name] = p
@@ -348,8 +344,7 @@ func TestSecondRunFromCleanCheckout(t *testing.T) {
 	if a.IssuedAt != "2026-12-07T10:00:00Z" || b.IssuedAt != "2026-12-09T10:00:00Z" {
 		t.Fatalf("issued_at: %s, %s", a.IssuedAt, b.IssuedAt)
 	}
-	if b.IssuedAt = a.IssuedAt; a.V != b.V || a.PackageType != b.PackageType || a.Partial != b.Partial || !slices.Equal(a.Names, b.Names) ||
-		len(a.Issuers)+len(b.Issuers) != 0 {
+	if b.IssuedAt = a.IssuedAt; a.V != b.V || a.PackageType != b.PackageType || a.Partial != b.Partial || !slices.Equal(a.Names, b.Names) {
 		t.Fatalf("the roots say different things:\n%+v\n%+v", a, b)
 	}
 	whole := maps.Clone(first)

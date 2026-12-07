@@ -64,12 +64,9 @@ func TestCoversTypes(t *testing.T) {
 		{"named on its channel, another type asked", g(drv, "prod", "snowflake", "install"), "install", res(drv, "prod", "snowflake"), false},
 		{"a channel whose type was not read", func() store.Grant { x := g(pkgtype.Any, "prod", "", "install"); x.ChannelType = ""; return x }(),
 			"install", res(ext, "prod", "snowflake"), false},
-		// audit and feed: the tenant's, of every type
+		// audit: the tenant's, of every type
 		{"typed audit", g(drv, "", "", "audit"), "audit", authz.Resource{Tenant: "acme"}, false},
 		{"any type audit", g(pkgtype.Any, "", "", "audit"), "audit", authz.Resource{Tenant: "acme"}, true},
-		{"typed admin implies no feed", g(drv, "", "", "admin"), "feed", res(drv, "drivers", ""), false},
-		{"typed feed granted", g(drv, "", "", "feed"), "feed", res(drv, "drivers", ""), true},
-		{"any type admin implies feed", g(pkgtype.Any, "", "", "admin"), "feed", res(drv, "drivers", ""), true},
 	} {
 		if got := authz.Covers(auth.HeldBy(me, store.TenantAuth{Grants: []store.Grant{tc.grant}}), tc.verb, tc.r); got != tc.want {
 			t.Errorf("%s: %v", tc.name, got)

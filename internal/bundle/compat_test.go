@@ -13,7 +13,7 @@ import (
 )
 
 // Spec 0046 in a bundle's formats: a higher format is refused whole, saying which side to upgrade;
-// one unknown thing fails its own part (a cell's outcome, a revocation's state, a plan feed's kind);
+// one unknown thing fails its own part (a cell's outcome, a revocation's state);
 // an extra member anywhere is ignored.
 func TestForwardCompat(t *testing.T) {
 	f := newFixture(t)
@@ -97,15 +97,7 @@ func TestForwardCompat(t *testing.T) {
 	if err := g.m.Validate(t0); err != nil {
 		t.Errorf("an unknown revocation state: %v", err)
 	}
-	// a plan feed's kinds are checked by grammar: an older exporter reads a newer site's plan
-	plan.Feeds = []bundle.PlanFeed{{URL: "https://src.example/api/v1/tenants/x", Keys: []string{"sha256:" + strings.Repeat("9", 64)},
-		Kinds: []string{"audit", "sbom"}, Sources: []int{}, Bodies: []bundle.PlanBody{}}}
-	if err := plan.Validate(); err != nil {
-		t.Errorf("a plan naming a kind this binary does not know: %v", err)
-	}
-	// a plan's source of an unknown type stays in its place (the feeds name sources by index): the
-	// exporter leaves it out
-	plan.Feeds = nil
+	// a plan's source of an unknown type stays in its place: the exporter leaves it out
 	plan.Sources = []bundle.PlanSource{{Kind: "adbc-registry", PackageType: "adbc_driver", Prefix: "whatever it is there",
 		Cells: []bundle.PlanCell{{Name: "not a cell of ours"}}}}
 	if err := plan.Validate(); err != nil || !bundle.UnknownType("adbc_driver") || bundle.UnknownType("") {

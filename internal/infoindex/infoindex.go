@@ -126,7 +126,7 @@ type Flight struct {
 const RootEpoch = "1970-01-01T00:00:00Z"
 
 // View is a root's content in a caller's view, before it is signed: the names the caller sees, each
-// with the hash of its part in its view. It names no issuer: no info carries a statement.
+// with the hash of its part in its view.
 type View struct {
 	// Root is the root to sign, its issued_at at RootEpoch. Partial: the names are not all of them,
 	// for a suspended tenant, or because a part of the view could not be written (a reader then

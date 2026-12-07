@@ -1,8 +1,8 @@
 // Package azurekv is the Azure Key Vault / Managed HSM key source (spec 0004, phase 2). Keys are
 // RSA-HSM (RSA only when require_hsm is off, in development), 2048 bits, enabled, sign-only, not
 // exportable, without a release policy, not certificate-backed, and tagged kista-purpose with its
-// role (channel-signing, attestation-signing for an attestation key, client-assertion for a client
-// key). Signing is RS256 over the digest; the answer's kid must name the pinned version.
+// role (channel-signing, client-assertion for a client key). Signing is RS256 over the digest; the
+// answer's kid must name the pinned version.
 package azurekv
 
 import (
@@ -23,9 +23,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
 )
 
-// PurposeTag is the tag every key must carry, with the value its role names (spec 0011: a channel
-// key's is channel-signing, an attestation key's attestation-signing; spec 0049: a client key's
-// client-assertion).
+// PurposeTag is the tag every key must carry, with the value its role names (a channel key's is
+// channel-signing; spec 0049: a client key's client-assertion).
 const (
 	PurposeTag   = "kista-purpose"
 	PurposeValue = keysource.PurposeChannel

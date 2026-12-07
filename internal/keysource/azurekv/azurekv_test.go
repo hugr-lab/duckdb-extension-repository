@@ -386,8 +386,8 @@ func TestSignKidOtherHost(t *testing.T) {
 	}
 }
 
-// A key is opened for its role (spec 0011, spec 0049): a channel key's tag does not open it as an
-// attestation key or a client key, nor the reverse.
+// A key is opened for its role (spec 0049): a channel key's tag does not open it as a client key, nor
+// the reverse, and a tag of a role kista no longer has opens neither.
 func TestPurpose(t *testing.T) {
 	open := func(tag, purpose string) error {
 		f := newFakeVault(t)
@@ -408,12 +408,11 @@ func TestPurpose(t *testing.T) {
 		ok           bool
 	}{
 		{keysource.PurposeChannel, keysource.PurposeChannel, true},
-		{keysource.PurposeAttestation, keysource.PurposeAttestation, true},
-		{keysource.PurposeChannel, keysource.PurposeAttestation, false},
-		{keysource.PurposeAttestation, keysource.PurposeChannel, false},
 		{keysource.PurposeClientAssertion, keysource.PurposeClientAssertion, true}, // spec 0049
-		{keysource.PurposeClientAssertion, keysource.PurposeAttestation, false},
-		{keysource.PurposeAttestation, keysource.PurposeClientAssertion, false},
+		{keysource.PurposeChannel, keysource.PurposeClientAssertion, false},
+		{keysource.PurposeClientAssertion, keysource.PurposeChannel, false},
+		{"attestation-signing", keysource.PurposeChannel, false}, // spec 0053: attestation keys are removed
+		{"attestation-signing", keysource.PurposeClientAssertion, false},
 	} {
 		if err := open(c.tag, c.purpose); (err == nil) != c.ok {
 			t.Errorf("tag %s opened for %s: %v", c.tag, c.purpose, err)

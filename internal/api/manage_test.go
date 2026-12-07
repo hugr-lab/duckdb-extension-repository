@@ -167,13 +167,12 @@ func newMgmt(t *testing.T, opts ...func(*api.Options)) *mgmt {
 	ups := &upstream.Service{Store: en.st, Releases: &relSvc, Blob: en.blob, Fetch: eg, Authz: grants, MaxBody: 1 << 20, MaxIngests: 4,
 		TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
 	events := &writer.Writer{Store: en.st, Log: slog.New(slog.DiscardHandler)}
-	att := &attachment.Service{Store: en.st, Blob: en.blob, Authz: grants, Keys: &keySvc, PublicURL: publicURL}
+	att := &attachment.Service{Store: en.st, Blob: en.blob, Authz: grants}
 	creds, err := credential.New([]config.Credential{{Name: "src", Tenants: []string{"acme"}, Prefixes: []string{"https://source.example/"},
 		Kind: "token_file", TokenFile: "/nonexistent"}}, credential.Deps{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	feeds := &attachment.Feeds{Store: en.st, Authz: grants, Attachments: att, Fetch: eg, Credentials: creds, Log: slog.New(slog.DiscardHandler)}
 	licKey, err := vectors.LoadKey("../license/testdata", vectors.TrustedKey)
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +181,7 @@ func newMgmt(t *testing.T, opts ...func(*api.Options)) *mgmt {
 	o := api.Options{Licenses: lic, Store: en.st, Snapshots: &release.Snapshots{Store: en.st}, Auths: auths, Events: events,
 		Verifier: &auth.Verifier{Fetch: ks}, PublicURL: publicURL, Rate: 1000, Burst: 1000, Log: slog.New(slog.DiscardHandler),
 		Server: server, Authz: grants, Tenants: ten, Auth: adm, Keys: &keySvc, Releases: &relSvc, Upstreams: ups,
-		Attachments: att, Feeds: feeds, MinSuspended: -1,
+		Attachments: att, MinSuspended: -1,
 		Console: &api.Console{Environment: "test", AdminTokenMaxAge: 3600, Audience: serverAud}}
 	for _, f := range opts {
 		f(&o)
@@ -787,6 +786,65 @@ func TestDistributorLayerRemoved(t *testing.T) {
 			if r.status != 200 || strings.Contains(string(r.body), member) {
 				t.Errorf("GET %s: %d, names %s: %s", c.path, r.status, member, r.body)
 			}
+		}
+	}
+}
+
+// Spec 0053 phase 3: feeds, the relay of documents, issuers' statements and attestation keys are
+// removed: their routes answer 404 to everyone, the verb feed and an upload's feeds are refused as
+// any unknown one, their event kinds are no filter, and no document's answer names a statement's
+// member.
+func TestFeedsRemoved(t *testing.T) {
+	m := newMgmt(t)
+	sa, ta := m.toks["server admin"], m.toks["tenant admin"]
+	const T = "/api/v1/tenants/acme"
+	body := tresorBody(t, func(p string) map[string]any { return m.call(t, "GET", p, "", "").json(t) })
+	r := m.call(t, "POST", T+"/extensions/tresor/attachments?body_hash="+body+"&kind=notes", ta, "# Notes", "Content-Type", "text/markdown",
+		"Kista-Title", "Notes")
+	if r.status != 201 {
+		t.Fatalf("a document: %d %s", r.status, r.body)
+	}
+	doc := r.json(t)["id"].(string)
+	for _, c := range [][3]string{
+		{"GET", T + "/attestation-keys", ""},
+		{"POST", T + "/attestation-keys", `{"signer":"file:att.pem","active":true}`},
+		{"GET", T + "/attestation-keys/k1", ""},
+		{"POST", T + "/attestation-keys/k1/activate", ""},
+		{"POST", T + "/attestation-keys/k1/retire", ""},
+		{"POST", T + "/feed", `{"bodies":[]}`},
+		{"GET", T + "/feed/documents/d1", ""},
+		{"GET", T + "/feeds", ""},
+		{"POST", T + "/feeds", `{"name":"src","url":"https://source.example/api/v1/tenants/x"}`},
+		{"GET", T + "/feeds/src", ""},
+		{"POST", T + "/feeds/src", `{"readers":true}`},
+		{"DELETE", T + "/feeds/src", ""},
+		{"POST", T + "/feeds/src/sync", ""},
+		{"POST", T + "/extensions/tresor/attachments/" + doc + "/feedable", ""},
+		{"POST", T + "/extensions/tresor/attachments/" + doc + "/unfeedable", ""},
+	} {
+		for _, who := range []string{"server admin", "tenant admin"} {
+			if r := m.call(t, c[0], c[1], m.toks[who], c[2], "If-Match", "*"); r.status != 404 {
+				t.Errorf("%s %s as %s: %d %s", c[0], c[1], who, r.status, r.body)
+			}
+		}
+	}
+	for path, body := range map[string]string{
+		T + "/grants":         `{"principal":"subject:corp|feeder","verbs":["feed"],"channel":"prod"}`,
+		T + "/bundle-uploads": `{"size":10,"sha256":"` + strings.Repeat("a", 64) + `","feeds":["air"]}`,
+	} {
+		if r := m.call(t, "POST", path, sa, body); r.status != 400 {
+			t.Errorf("POST %s %s: %d %s", path, body, r.status, r.body)
+		}
+	}
+	for _, kind := range []string{"feed.run", "feed", "attestation_key.add", "attestation_key"} {
+		if r := m.call(t, "GET", T+"/events?kind="+kind, ta, ""); r.status != 400 {
+			t.Errorf("events of kind %s: %d %s", kind, r.status, r.body)
+		}
+	}
+	got := m.call(t, "GET", T+"/extensions/tresor/attachments/"+doc, ta, "")
+	for _, member := range []string{"feedable", "issuer", "valid_until", "expired", "withdrawn", "source_origin", `"key"`, "audience"} {
+		if got.status != 200 || strings.Contains(string(got.body), member) {
+			t.Errorf("a document names %s: %d %s", member, got.status, got.body)
 		}
 	}
 }

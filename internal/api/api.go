@@ -60,7 +60,6 @@ type Options struct {
 	Releases         *release.Service    // phase 3
 	Upstreams        *upstream.Service   // spec 0009
 	Attachments      *attachment.Service // spec 0011; nil: no attachment routes
-	Feeds            *attachment.Feeds   // spec 0011 phase 1b; nil: no feed management routes
 	Licenses         *licenses.Service   // spec 0012; nil: no licence routes
 	Credentials      *credential.Service // spec 0049: a tenant's credentials; nil: no credential routes
 	Events           Recorder            // spec 0010: refusals and failures; nil: none recorded
@@ -192,7 +191,7 @@ const (
 	// typeStale: a signed metadata write older than the entry's last one, or of its second with another
 	// body (spec 0036): the client reads again
 	typeStale = "stale"
-	// typeEgressHost: an upstream, issuer or feed on a host the server's egress.hosts leaves out (spec
+	// typeEgressHost: an upstream or issuer on a host the server's egress.hosts leaves out (spec
 	// 0044): its operator adds it; the problem names the host
 	typeEgressHost = "egress-host"
 )
@@ -606,13 +605,6 @@ func init() {
 			http.MethodPost: m(pathAdmin, attachmentRoute((*Handler).changeAttachment))}},
 		{"tenants/{t}/blocks/{hash}/attachments", map[string]rule{http.MethodGet: m(pathAdmin, attachmentRoute((*Handler).blockAttachments))}},
 		{"tenants/{t}/blocks/{hash}/attachments/{id}", map[string]rule{http.MethodDelete: m(pathAdmin, attachmentRoute((*Handler).removeBlockAttachment))}},
-		// spec 0011 phase 1b: attestation keys (public to read), the feed a tenant serves (to
-		// principals holding feed; not management: a feed credential may be long-lived), its feeds
-		{"tenants/{t}/attestation-keys", map[string]rule{http.MethodGet: {access: public, handle: (*Handler).attestationKeys},
-			http.MethodPost: mb(serverAdmin, (*Handler).addAttestationKey)}},
-		{"tenants/{t}/attestation-keys/{id}", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).getAttestationKey)}},
-		{"tenants/{t}/attestation-keys/{id}/activate", map[string]rule{http.MethodPost: m(pathAdmin, attestationKeyState(true))}},
-		{"tenants/{t}/attestation-keys/{id}/retire", map[string]rule{http.MethodPost: m(pathAdmin, attestationKeyState(false))}},
 		// spec 0049: a tenant's client keys: registered by a server administrator, read by the tenant's
 		// administrators and auditors, retired by its administrators
 		{"tenants/{t}/client-keys", map[string]rule{http.MethodGet: audited((*Handler).listClientKeys),
@@ -625,13 +617,6 @@ func init() {
 			http.MethodPut:    mb(pathAdmin, credentialRoute((*Handler).putCredential)),
 			http.MethodDelete: m(pathAdmin, credentialRoute((*Handler).removeCredential))}},
 		{"tenants/{t}/credentials/{name}/check", map[string]rule{http.MethodPost: m(pathAdmin, credentialRoute((*Handler).checkCredential))}},
-		{"tenants/{t}/feed", map[string]rule{http.MethodPost: {access: tenantPrincipal, body: true, handle: attachmentRoute((*Handler).feed)}}},
-		{"tenants/{t}/feed/documents/{id}", map[string]rule{http.MethodGet: {access: tenantPrincipal, handle: attachmentRoute((*Handler).feedDocument)}}},
-		{"tenants/{t}/feeds", map[string]rule{http.MethodGet: m(pathAdmin, feedRoute((*Handler).listFeeds)),
-			http.MethodPost: mb(pathAdmin, feedRoute((*Handler).addFeed))}},
-		{"tenants/{t}/feeds/{name}", map[string]rule{http.MethodGet: m(pathAdmin, feedRoute((*Handler).getFeed)),
-			http.MethodPost: mb(pathAdmin, feedRoute((*Handler).changeFeed)), http.MethodDelete: m(pathAdmin, feedRoute((*Handler).removeFeed))}},
-		{"tenants/{t}/feeds/{name}/sync", map[string]rule{http.MethodPost: m(pathAdmin, feedRoute((*Handler).syncFeed))}},
 		{"tenants/{t}/audiences", map[string]rule{http.MethodGet: audited((*Handler).listAudiences),
 			http.MethodPost: mb(serverAdmin, (*Handler).addAudience)}},
 		{"tenants/{t}/audiences/remove", map[string]rule{http.MethodPost: mb(serverAdmin, (*Handler).removeAudience)}},

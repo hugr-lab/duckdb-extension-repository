@@ -72,10 +72,9 @@ bootstrap:
 		"a console at a server issuer": {base + server + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/tid/v2.0', console: { client_id: c } } }
 `, "server issuer ops's URL"},
 		// spec 0049: bootstrap.client_key
-		"a client key without a tenant":        {base + "bootstrap: { client_key: 'file:c.pem' }\n", "needs a tenant"},
-		"a client key that is no reference":    {base + "bootstrap: { tenant: { name: acme }, client_key: c.pem }\n", "bootstrap.client_key must be a signer reference"},
-		"a client key that is a channel's":     {base + "bootstrap: { tenant: { name: acme }, channels: [ { name: a, kind: signed, key: 'file:k.pem' } ], client_key: 'file:k.pem' }\n", "listed twice"},
-		"a client key that is the attestation": {base + "bootstrap: { tenant: { name: acme }, attestation_key: 'file:k.pem', client_key: 'file:k.pem' }\n", "listed twice"},
+		"a client key without a tenant":     {base + "bootstrap: { client_key: 'file:c.pem' }\n", "needs a tenant"},
+		"a client key that is no reference": {base + "bootstrap: { tenant: { name: acme }, client_key: c.pem }\n", "bootstrap.client_key must be a signer reference"},
+		"a client key that is a channel's":  {base + "bootstrap: { tenant: { name: acme }, channels: [ { name: a, kind: signed, key: 'file:k.pem' } ], client_key: 'file:k.pem' }\n", "listed twice"},
 	} {
 		if _, err := Load(write(t, c.file), nil); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)

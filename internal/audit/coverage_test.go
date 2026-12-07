@@ -99,8 +99,6 @@ var writes = map[string]map[string][]audit.Kind{
 	"keys.Service": {
 		"Add": {"key.add"}, "Activate": {"key.activate"}, "Retire": {"key.retire"},
 		"List": nil, "Events": nil, "PublicWellKnown": nil, "WellKnownOf": nil, "WellKnown": nil, "OpenSigner": nil,
-		"AddAttestation": {"attestation_key.add"}, "ActivateAttestation": {"attestation_key.activate"},
-		"RetireAttestation": {"attestation_key.retire"}, "ListAttestation": nil, "PublicAttestation": nil, "OpenAttestationSigner": nil,
 		// spec 0049: a tenant's client keys
 		"AddClient": {"client_key.add"}, "RetireClient": {"client_key.retire"}, "ListClient": nil,
 		"SignAssertion": nil, // a token request is not an event
@@ -143,31 +141,25 @@ var writes = map[string]map[string][]audit.Kind{
 		"SetFetchMode":  {"upstream.change"},
 		"SetHold":       {"catalogue.hold"},
 		"RunUpstream":   {"upstream.run", "upstream.release", "upstream.rejected", "upstream.revocation"},
-		"Import": {"bundle.import", "upstream.run", "upstream.release", "upstream.rejected", "feed.run",
-			"upstream.revocation"},
+		"Import":        {"bundle.import", "upstream.run", "upstream.release", "upstream.rejected", "upstream.revocation"},
 		// spec 0039: the switch, the stored revocations, a lift
 		"SetRevocations": {"upstream.revocations"}, "RevocationsOf": nil, "LiftRevocation": {"upstream.revocation.lift"},
-		"ResetBundle": {"bundle.reset"}, "ResetFeedBundle": {"bundle.reset"}, "Imports": nil,
+		"ResetBundle": {"bundle.reset"}, "Imports": nil,
 		"CreateUpload": {"bundle.upload"}, "CompleteUpload": {"bundle.upload_complete"}, "AbortUpload": {"bundle.upload_abort"},
 		"PutUploadChunk": nil, "GetUpload": nil, "ListUploads": nil, "UploadExpiresAt": nil, "WakeUploads": nil, "GetImport": nil, "Export": {"bundle.export"},
 		"Sync": nil, "List": nil, "Get": nil, "ReadAll": nil, "Read": nil, "Cells": nil, "WithAuthz": nil, "Plan": nil,
 		"CheckAddAll": nil, "CheckSource": nil, // read only (spec 0024): the bootstrap's check
 	},
 	"attachment.Service": {
-		"Attach": {"attachment.add"}, "SetFlags": {"attachment.change"}, "Remove": {"attachment.remove"},
+		"Attach": {"attachment.add"}, "SetVisibility": {"attachment.change"}, "Remove": {"attachment.remove"},
 		"RemoveBlockedDocument": {"attachment.remove"},
 		"List":                  nil, "ListOf": nil, "Get": nil, "Content": nil, "ReadContent": nil, "BlockedDocuments": nil,
-		"Feed": nil, "FeedDocument": nil,
 	},
 	"licenses.Service": {
 		"Import": {"license.import"}, "Remove": {"license.remove"}, "SetVisibility": {"license.change"},
 		"RunUpstream": {"license.sync", "license.remove", "license.change"}, "ExpireOnce": {"license.remove"},
 		"Sync": nil, "List": nil, "Get": nil, "Token": nil, "LastSync": nil, "LicenseKeys": nil, "Serve": nil, "WithAuthz": nil,
 		"Exportable": nil, "ApplyBundle": nil, // a bundle's licences are recorded by the import's bundle.import
-	},
-	"attachment.Feeds": {
-		"Add": {"feed.add"}, "Change": {"feed.change"}, "Remove": {"feed.remove"}, "RunFeed": {"feed.run"},
-		"List": nil, "Get": nil, "Sync": nil, "ReaderLevel": nil, "ImportFeed": nil, // the import's run is recorded by Import
 	},
 }
 
@@ -178,7 +170,7 @@ const publisherKeyLine = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIvmAKxjbOkVN7MhsY
 func TestRegistry(t *testing.T) {
 	for name, v := range map[string]any{"tenants.Service": &tenants.Service{}, "tenants.AuthAdmin": &tenants.AuthAdmin{},
 		"keys.Service": &keys.Service{}, "release.Service": &release.Service{}, "upstream.Service": &upstream.Service{},
-		"attachment.Service": &attachment.Service{}, "attachment.Feeds": &attachment.Feeds{}, "licenses.Service": &licenses.Service{},
+		"attachment.Service": &attachment.Service{}, "licenses.Service": &licenses.Service{},
 		"credential.Service": &credential.Service{}} {
 		typ := reflect.TypeOf(v)
 		for i := range typ.NumMethod() {
@@ -753,36 +745,10 @@ func TestCoverage(t *testing.T) {
 	}
 	var doc store.Attachment
 	en.expect("attachment.Service.Attach", do(func() (err error) { doc, err = notes(); return err }), "attachment.add")
-	readers := store.VisibleReaders
-	en.expect("attachment.Service.SetFlags", do(func() error {
-		_, err := att.SetFlags(rctx, admin, "acme", pkgtype.Of("acl"), doc.ID, &readers, nil, doc.Version)
+	en.expect("attachment.Service.SetVisibility", do(func() error {
+		_, err := att.SetVisibility(rctx, admin, "acme", pkgtype.Of("acl"), doc.ID, store.VisibleReaders, doc.Version)
 		return err
 	}), "attachment.change")
-	// attestation keys and the feed (spec 0011 phase 1b): a document offered, then withdrawn by its removal
-	var attKeys []string
-	for _, f := range []string{"att1.pem", "att2.pem"} {
-		if err := signer.GenerateKeyFile(filepath.Join(dir, f)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	en.expect("keys.Service.AddAttestation", do(func() error {
-		k, err := en.ks.AddAttestation(rctx, admin, "acme", "file:att1.pem", true)
-		attKeys = append(attKeys, k.ID)
-		return err
-	}), "attestation_key.add")
-	en.expect("keys.Service.AddAttestation", do(func() error {
-		k, err := en.ks.AddAttestation(rctx, admin, "acme", "file:att2.pem", false)
-		attKeys = append(attKeys, k.ID)
-		return err
-	}), "attestation_key.add")
-	en.expect("keys.Service.ActivateAttestation", do(func() error {
-		_, err := en.ks.ActivateAttestation(rctx, admin, "acme", attKeys[1], 0, false)
-		return err
-	}), "attestation_key.activate")
-	en.expect("keys.Service.RetireAttestation", do(func() error {
-		_, err := en.ks.RetireAttestation(rctx, admin, "acme", attKeys[0], 0, false)
-		return err
-	}), "attestation_key.retire")
 	// client keys (spec 0049)
 	if err := signer.GenerateKeyFile(filepath.Join(dir, "client.pem")); err != nil {
 		t.Fatal(err)
@@ -821,33 +787,7 @@ func TestCoverage(t *testing.T) {
 		_, err := en.ks.RetireClient(rctx, admin, "acme", clientKey, 0)
 		return err
 	}), "client_key.retire")
-	att.Keys, att.PublicURL = en.ks, "https://kista.example"
-	feedable := true
-	en.expect("attachment.Service.SetFlags", do(func() error {
-		_, err := att.SetFlags(rctx, admin, "acme", pkgtype.Of("acl"), doc.ID, nil, &feedable, 0)
-		return err
-	}), "attachment.change")
 	en.expect("attachment.Service.Remove", do(func() error { return att.Remove(rctx, admin, "acme", pkgtype.Of("acl"), doc.ID) }), "attachment.remove")
-	if ev := en.newest(1)[0]; !strings.Contains(ev.Data, `"statement":2`) {
-		t.Errorf("a removal of an offered document issues its withdrawal: %s", ev.Data)
-	}
-	feedURL := "https://source.example/api/v1/tenants/upstream"
-	fcreds, err := credential.New([]config.Credential{{Name: "feed", Tenants: []string{"acme"}, Prefixes: []string{"https://source.example/"},
-		Kind: "token_file", TokenFile: "/nonexistent"}}, credential.Deps{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	feeds := &attachment.Feeds{Store: st, Authz: authz.ServerAdmin{}, Attachments: att, Fetch: repoFetch{}, Credentials: fcreds}
-	en.expect("attachment.Feeds.Add", do(func() error {
-		_, err := feeds.Add(rctx, admin, "acme", attachment.FeedSpec{Name: "reviews", URL: feedURL, Credential: "feed", Keys: []string{repoFingerprint}})
-		return err
-	}), "feed.add")
-	paused := store.FeedPaused
-	en.expect("attachment.Feeds.Change", do(func() error {
-		_, err := feeds.Change(rctx, admin, "acme", "reviews", attachment.FeedChange{State: &paused}, 0)
-		return err
-	}), "feed.change")
-	en.expect("attachment.Feeds.Remove", do(func() error { return feeds.Remove(rctx, admin, "acme", "reviews", true, 0) }), "feed.remove")
 	en.expect("attachment.Service.Attach", do(func() (err error) { doc, err = notes(); return err }), "attachment.add")
 	en.expect("release.Service.Block", do(func() error { _, _, err := en.rel.Block(rctx, admin, "acme", ah.String(), "CVE"); return err }), "block.add")
 	en.expect("attachment.Service.RemoveBlockedDocument", do(func() error {
@@ -934,8 +874,8 @@ func TestCoverage(t *testing.T) {
 	}
 	// every registered writer ran (Ingest, RunUpstream, Import and Export: in internal/upstream's tests, which
 	// check their events)
-	elsewhere := map[string]bool{"release.Service.Ingest": true, "upstream.Service.RunUpstream": true, "attachment.Feeds.RunFeed": true,
-		"upstream.Service.Import": true, "upstream.Service.Export": true, "upstream.Service.ResetFeedBundle": true,
+	elsewhere := map[string]bool{"release.Service.Ingest": true, "upstream.Service.RunUpstream": true,
+		"upstream.Service.Import": true, "upstream.Service.Export": true,
 		"upstream.Service.CreateUpload": true, "upstream.Service.CompleteUpload": true, "upstream.Service.AbortUpload": true,
 		// the relay and the expiry pass: in internal/upstream's licence tests
 		"licenses.Service.RunUpstream": true, "licenses.Service.ExpireOnce": true,

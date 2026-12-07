@@ -74,7 +74,7 @@ func newEnv(t *testing.T, e storetest.Engine) *env {
 	t.Helper()
 	st := e.Open(t)
 	dir := t.TempDir()
-	for _, f := range []string{"a.pem", "att.pem", "other.pem", "client.pem"} {
+	for _, f := range []string{"a.pem", "other.pem", "client.pem"} {
 		if err := signer.GenerateKeyFile(filepath.Join(dir, f)); err != nil {
 			t.Fatal(err)
 		}
@@ -86,8 +86,7 @@ func newEnv(t *testing.T, e storetest.Engine) *env {
 		Tenants: &tenants.Service{Store: st, Authz: az, HasDomain: func(d string) bool { return d == "default" }},
 		Auth:    &tenants.AuthAdmin{Store: st, Authz: az, Fetch: idp, PublicURL: "https://kista.example"},
 		Keys: &keys.Service{Store: st, Authz: az, Signers: purposeFiles{Resolver: signer.Resolver{FileDir: dir, AllowFile: true},
-			purposes: map[string]string{"file:a.pem": keysource.PurposeChannel, "file:att.pem": keysource.PurposeAttestation,
-				"file:client.pem": keysource.PurposeClientAssertion}}},
+			purposes: map[string]string{"file:a.pem": keysource.PurposeChannel, "file:client.pem": keysource.PurposeClientAssertion}}},
 		Log: slog.New(slog.DiscardHandler)}}
 }
 
@@ -108,11 +107,10 @@ func (p purposeFiles) OpenPurpose(ctx context.Context, ref, purpose string) (sig
 
 func section() config.Bootstrap {
 	return config.Bootstrap{
-		Versions:       []config.BootstrapVersion{{Version: "v1.4.1", Kind: "release", CAPIs: []string{"v1.2.0"}}},
-		Tenant:         config.BootstrapTenant{Name: "acme", DisplayName: "Acme", Audiences: []string{"api://kista-acme"}},
-		Channels:       []config.BootstrapChannel{{Name: "prod", Kind: store.ChannelSigned, Versions: []string{"v1.4.1"}, Key: "file:a.pem"}},
-		AttestationKey: "file:att.pem",
-		ClientKey:      "file:client.pem",
+		Versions:  []config.BootstrapVersion{{Version: "v1.4.1", Kind: "release", CAPIs: []string{"v1.2.0"}}},
+		Tenant:    config.BootstrapTenant{Name: "acme", DisplayName: "Acme", Audiences: []string{"api://kista-acme"}},
+		Channels:  []config.BootstrapChannel{{Name: "prod", Kind: store.ChannelSigned, Versions: []string{"v1.4.1"}, Key: "file:a.pem"}},
+		ClientKey: "file:client.pem",
 		Issuer: &config.BootstrapIssuer{Name: "entra", URL: idpURL, RequiredClaims: map[string]string{"tid": "tid"}, RolesClaim: "roles",
 			Console: &config.BootstrapConsole{ClientID: "console-app", Audience: "api://kista-acme"}},
 		Grants: []config.BootstrapGrant{{Principal: "role:entra|kista-admin", Verbs: []string{"admin"}}},
@@ -170,9 +168,6 @@ func TestBootstrapApplies(t *testing.T) {
 			ta, _ := en.st.GetTenantAuth(ctx, tn.ID)
 			if len(ta.Issuers) != 1 || len(ta.Audiences) != 1 || len(ta.Grants) != 1 || ta.Grants[0].Principal() != "role:entra|kista-admin" {
 				t.Fatalf("auth: %+v", ta)
-			}
-			if atts, _ := en.st.AttestationKeys(ctx, tn.ID); len(atts) != 1 || atts[0].State != store.KeyActive {
-				t.Fatalf("the attestation key: %+v", atts)
 			}
 			// spec 0049: the client key, registered live
 			if cks, _ := en.st.ClientKeys(ctx, tn.ID); len(cks) != 1 || cks[0].Retired() || cks[0].SignerRef != "file:client.pem" {
@@ -299,7 +294,9 @@ func TestBootstrapDigestPackageTypes(t *testing.T) {
 	b.ClientKey = "" // spec 0049: a section without a client key keeps the digest it had before the member
 	b.Grants = append(b.Grants, config.BootstrapGrant{Principal: "role:entra|ops", Verbs: []string{"install"}, Channel: "prod"},
 		config.BootstrapGrant{Principal: "role:entra|dev", Verbs: []string{"publish", "promote"}, Extension: "tresor"})
-	const before = "e0ab0ecb70d77711146e77a84363c6dd3b3f28e6d07693cfdd9a372c04c392ad" // origin/main's Digest of this section (its versions without core_extensions: spec 0052)
+	// origin/main's Digest of this section (its versions without core_extensions: spec 0052; without an
+	// attestation key: spec 0053)
+	const before = "8f23265fb0ad093ec438d9aa0f5680e946e51229f3ff72df820f3d027149fc0e"
 	d, js, err := bootstrap.Digest(b)
 	if err != nil || d != before || strings.Contains(js, "package_type") {
 		t.Fatalf("the digest moved: %s %v\n%s", d, err, js)
@@ -423,10 +420,6 @@ func TestBootstrapRefuses(t *testing.T) {
 					must(t, func() error { return os.Link(filepath.Join(en.dir, "a.pem"), filepath.Join(en.dir, "same.pem")) })
 					b.ClientKey = "file:same.pem"
 				}},
-				{"a client key that is the attestation key", func(t *testing.T, en *env, b *config.Bootstrap) {
-					must(t, func() error { return os.Link(filepath.Join(en.dir, "att.pem"), filepath.Join(en.dir, "same.pem")) })
-					b.ClientKey = "file:same.pem"
-				}},
 				{"an issuer whose required claims differ", func(t *testing.T, en *env, b *config.Bootstrap) {
 					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme", ""); return err })
 					is, _ := b.Issuer.IssuerRecord()
@@ -492,7 +485,7 @@ func TestBootstrapConverges(t *testing.T) {
 		t.Run(e.Name, func(t *testing.T) {
 			en := newEnv(t, e)
 			b := section()
-			b.AttestationKey = "file:later.pem"
+			b.ClientKey = "file:later.pem"
 			p, err := bootstrap.Check(ctx, en.d, section(), bootstrap.Options{})
 			if err != nil || !p.Changes() || len(p.Refusals()) != 0 {
 				t.Fatalf("the plan: %+v %v", p, err)

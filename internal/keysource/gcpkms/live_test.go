@@ -53,8 +53,7 @@ func TestLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	for ref, purpose := range map[string]string{"gcp:ext-channel/1": keysource.PurposeChannel,
-		"gcp:ext-attestation/1": keysource.PurposeAttestation} {
+	for ref, purpose := range map[string]string{"gcp:ext-channel/1": keysource.PurposeChannel} {
 		sg, err := reg.OpenPurpose(ctx, ref, purpose)
 		if err != nil {
 			t.Fatalf("%s: %v", ref, err)
@@ -68,9 +67,9 @@ func TestLive(t *testing.T) {
 			t.Fatalf("%s: the signature does not verify as DuckDB verifies", ref)
 		}
 	}
-	// the label is read live: an attestation key is not a channel key
-	if _, err := reg.OpenPurpose(ctx, "gcp:ext-attestation/1", keysource.PurposeChannel); !errors.Is(err, keysource.ErrKey) {
-		t.Fatalf("the attestation key opened as a channel key: %v", err)
+	// the label is read live: a client key is not a channel key
+	if _, err := reg.OpenPurpose(ctx, "gcp:ext-client/1", keysource.PurposeChannel); !errors.Is(err, keysource.ErrKey) {
+		t.Fatalf("the client key opened as a channel key: %v", err)
 	}
 	// a version that does not exist
 	if _, err := reg.OpenPurpose(ctx, "gcp:ext-channel/9", keysource.PurposeChannel); err == nil {

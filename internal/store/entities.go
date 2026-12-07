@@ -419,6 +419,11 @@ func (t *Tx) GetTenant(ctx context.Context, name string) (Tenant, error) {
 	return t.getTenant(ctx, "name = ?", name, false)
 }
 
+// GetTenantByID reads a tenant by id, as Tx.GetTenant: locked, and closed once its deletion started.
+func (t *Tx) GetTenantByID(ctx context.Context, id string) (Tenant, error) {
+	return t.getTenant(ctx, "id = ?", id, false)
+}
+
 // GetTenantForUpdate is GetTenant for a transaction that then updates the tenant row: an update
 // lock, so two such transactions never deadlock upgrading a shared one.
 func (t *Tx) GetTenantForUpdate(ctx context.Context, name string) (Tenant, error) {

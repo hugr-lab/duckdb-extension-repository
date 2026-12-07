@@ -174,7 +174,7 @@ EOF
 {"Version": "2012-10-17", "Statement": [
   {"Effect": "Allow", "Action": ["kms:DescribeKey", "kms:ListResourceTags", "kms:GetPublicKey", "kms:Sign"],
    "Resource": "arn:aws:kms:$AWS_REGION:$account:key/*",
-   "Condition": {"StringEquals": {"aws:ResourceTag/kista-purpose": ["channel-signing", "attestation-signing", "client-assertion"]}}},
+   "Condition": {"StringEquals": {"aws:ResourceTag/kista-purpose": ["channel-signing", "client-assertion"]}}},
   {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
    "Resource": "arn:aws:s3:::$bucket/*"},
   {"Effect": "Allow", "Action": ["s3:ListBucket", "s3:ListBucketMultipartUploads"], "Resource": "arn:aws:s3:::$bucket"},

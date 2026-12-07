@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -10,7 +9,7 @@ import (
 )
 
 // Spec 0044: the reads behind serve's start-time warning, across tenants: issuers with their
-// explicit jwks_uri (or ""), upstreams with kind, mode and prefix (or ""), feeds with mode and URL.
+// explicit jwks_uri (or ""), upstreams with kind, mode and prefix (or "").
 func TestEgressHostReads(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -29,8 +28,7 @@ func TestEgressHostReads(t *testing.T) {
 					return err
 				}
 			}
-			return tx.InsertFeed(ctx, &store.Feed{TenantID: tn.ID, Name: "src", URL: "https://src.example/api/v1/tenants/x", Credential: "c",
-				Keys: []string{"sha256:" + strings.Repeat("a", 64)}, Offer: store.OfferUpstreams, CreatedBy: "os:1:t"})
+			return nil
 		})
 		is, err := s.IssuerURLs(ctx)
 		if err != nil || !slices.Equal(is, [][4]string{{tn.ID, "a", "https://idp.example", "https://keys.example/jwks"}, {tn.ID, "b", "https://b.example", ""}}) {
@@ -40,10 +38,6 @@ func TestEgressHostReads(t *testing.T) {
 		if err != nil || !slices.Equal(us, [][5]string{{tn.ID, "air", store.UpstreamRepo, store.ModeBundle, "https://air.example/x"},
 			{tn.ID, "core", store.UpstreamCore, store.ModeMirror, ""}}) {
 			t.Fatalf("UpstreamPrefixes: %v %v", us, err)
-		}
-		fs, err := s.FeedURLs(ctx)
-		if err != nil || !slices.Equal(fs, [][4]string{{tn.ID, "src", store.FeedOnline, "https://src.example/api/v1/tenants/x"}}) {
-			t.Fatalf("FeedURLs: %v %v", fs, err)
 		}
 	})
 }

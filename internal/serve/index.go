@@ -15,7 +15,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/info"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/infoindex"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/statement"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -266,7 +265,7 @@ func (h *Handler) signRoot(ctx context.Context, sc store.ServeChannel, idx *info
 		return refuse(v.Err)
 	}
 	root := v.Root
-	root.IssuedAt = statement.Timestamp(now)
+	root.IssuedAt = info.Timestamp(now)
 	payload, err := root.Payload()
 	if err != nil {
 		h.log.Error("serve: writing a root", "tenant", sc.Tenant.Name, "channel", ch.Name, "error", err)

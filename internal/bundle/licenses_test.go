@@ -75,7 +75,6 @@ func TestManifestLicenses(t *testing.T) {
 		Exporter  bundle.Exporter `json:"exporter"`
 		Plan      oldPlanRef      `json:"plan"`
 		Sources   []oldSource     `json:"sources"`
-		Feeds     []bundle.Feed   `json:"feeds,omitempty"`
 	}
 	// the plan's request and a source's licences, each on its own
 	asked, carrying := with(), with()
@@ -114,7 +113,6 @@ func TestPlanLicenses(t *testing.T) {
 		Tenant     string              `json:"tenant"`
 		BundleKeys []string            `json:"bundle_keys"`
 		Sources    []bundle.PlanSource `json:"sources"`
-		Feeds      []bundle.PlanFeed   `json:"feeds,omitempty"`
 	}
 	data, err := json.Marshal(p)
 	if err != nil {

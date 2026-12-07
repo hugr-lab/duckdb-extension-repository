@@ -37,9 +37,9 @@ gcloud billing projects link "$project" --billing-account "$KISTA_GCP_BILLING" >
 gcloud services enable --project "$project" cloudkms.googleapis.com storage.googleapis.com iam.googleapis.com \
 	iamcredentials.googleapis.com sts.googleapis.com
 
-# the signing keys: a channel key and an attestation key, RSA 2048 PKCS#1 v1.5 SHA-256, labelled
+# the signing keys: a channel key and a client key, RSA 2048 PKCS#1 v1.5 SHA-256, labelled
 gcloud kms keyrings create kista --project "$project" --location "$region"
-for k in channel:channel-signing attestation:attestation-signing; do
+for k in channel:channel-signing client:client-assertion; do
 	gcloud kms keys create "ext-${k%%:*}" --project "$project" --keyring kista --location "$region" \
 		--purpose asymmetric-signing --default-algorithm rsa-sign-pkcs1-2048-sha256 \
 		--protection-level "$protection" --labels "kista-purpose=${k#*:}"
@@ -56,7 +56,7 @@ gcloud iam service-accounts add-iam-policy-binding "$sa" --project "$project" \
 	--member "$member" --role roles/iam.serviceAccountTokenCreator >/dev/null
 gcloud iam roles create kistaSigner --project "$project" --title "kista signer" --permissions \
 	cloudkms.cryptoKeyVersions.useToSign,cloudkms.cryptoKeyVersions.viewPublicKey,cloudkms.cryptoKeyVersions.get,cloudkms.cryptoKeys.get
-for k in ext-channel ext-attestation; do
+for k in ext-channel ext-client; do
 	gcloud kms keys add-iam-policy-binding "$k" --project "$project" --keyring kista --location "$region" \
 		--member "serviceAccount:$sa" --role "projects/$project/roles/kistaSigner" >/dev/null
 done
@@ -83,7 +83,7 @@ signers:
       kind: gcpkms
       gcpkms: { key_ring: projects/$project/locations/$region/keyRings/kista, principal: $sa$hsm }
       allow: ["ext-"]
-# key references: gcp:ext-channel/1 (a channel key), gcp:ext-attestation/1 (an attestation key)
+# key references: gcp:ext-channel/1 (a channel key), gcp:ext-client/1 (a client key)
 blob:
   domains:
     - name: default

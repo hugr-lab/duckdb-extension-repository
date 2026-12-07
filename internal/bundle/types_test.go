@@ -22,13 +22,12 @@ type v014Source struct {
 }
 
 type v014Manifest struct {
-	Format    string            `json:"format"`
-	ID        string            `json:"id"`
-	CreatedAt time.Time         `json:"created_at"`
-	Exporter  bundle.Exporter   `json:"exporter"`
-	Plan      bundle.PlanRef    `json:"plan"`
-	Sources   []v014Source      `json:"sources"`
-	Feeds     []json.RawMessage `json:"feeds,omitempty"`
+	Format    string          `json:"format"`
+	ID        string          `json:"id"`
+	CreatedAt time.Time       `json:"created_at"`
+	Exporter  bundle.Exporter `json:"exporter"`
+	Plan      bundle.PlanRef  `json:"plan"`
+	Sources   []v014Source    `json:"sources"`
 }
 
 type v014PlanSource struct {

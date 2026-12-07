@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -22,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
@@ -43,30 +41,30 @@ import (
 
 // The wire fixtures (spec 0046): testdata/wire/1 holds what kista 0.2 writes on each wire format
 // another kista reads, as its real producers wrote it once: the serve handler's .well-known,
-// -/names and -/revocations, the API's attestation keys, feed answer and feed document, the feed
-// client's request, a plan as kista admin bundle plan writes it, and the bundle an export made for
-// that plan (files, a licence, a revocation, statements). They are never edited or regenerated.
+// -/names and -/revocations, a plan as kista admin bundle plan writes it, and the bundle an export
+// made for that plan (files, a licence, a revocation, and the statements spec 0053 removed). They
+// are never edited or regenerated; spec 0053 phase 3 removed the feed's fixtures with the feed.
 //
 // Every run of this test
 //   - checks each file against the list of their SHA-256 written with them: a hand edit fails;
-//   - posts the fixture's feed request to a source's feed route, and gives the fixture's plan to an
-//     exporter (whose source's keys are not the plan's pins: only its reading of the plan shows);
+//   - gives the fixture's plan to an exporter (whose source's keys are not the plan's pins: only its
+//     reading of the plan shows);
 //   - makes the same things again with this binary's producers and fails if one no longer writes a
-//     member a fixture has (a producer may add members, never drop one);
+//     member a fixture has (a producer may add members, never drop one, but for the members spec
+//     0053 removed with the feed);
 //   - reads the fixtures with this binary's readers: a mirror's run over the dash routes and the
-//     .well-known file, a feed's run over the feed's answers, an import of the bundle with its
-//     licence, its revocation and its statements, and the index's files (spec 0050: a root, a part,
-//     an info and an icon, and a suspended source's partial root and part, written by a later run
-//     with keys of its own) with internal/info.
+//     .well-known file, an import of the bundle with its licence and its revocation (its statements
+//     read through), and the index's files (spec 0050: a root, a part, an info and an icon, and a
+//     suspended source's partial root and part, written by a later run with keys of its own) with
+//     internal/info.
 //
 // KISTA_WRITE_WIRE=1 writes the files that are missing, once, with their lines of the checksums:
 // when the directory is first made, and when a format gains a fixture.
 const (
-	wireDir     = "../../testdata/wire/1"
-	wireSource  = publicURL + "/acme/prod"           // the source channel's prefix
-	wireFeedURL = publicURL + "/api/v1/tenants/acme" // the source tenant's feed
-	wirePath    = "/acme/prod"
-	wireAPI     = "/api/v1/tenants/acme"
+	wireDir    = "../../testdata/wire/1"
+	wireSource = publicURL + "/acme/prod" // the source channel's prefix
+	wirePath   = "/acme/prod"
+	wireAPI    = "/api/v1/tenants/acme"
 )
 
 const wireSums = "SHA256SUMS"
@@ -76,8 +74,7 @@ func sha256hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-var wireFiles = []string{"well-known.json", "names.json", "revocations.json", "attestation-keys.json", "feed-request.json",
-	"feed-answer.json", "feed-document.json", "plan.json", "bundle.kbundle",
+var wireFiles = []string{"well-known.json", "names.json", "revocations.json", "plan.json", "bundle.kbundle",
 	// the index (spec 0050), written by a later run than the files above, so with keys of its own:
 	// the .well-known file of that run stands beside them
 	wireIndexKeys, wireRoot, wirePart, wireInfo, wireIcon, wirePartialRoot, wireSuspendedPart}
@@ -185,14 +182,13 @@ func (n *wireNet) Download(_ context.Context, raw string, o egress.DownloadOptio
 
 func (n *wireNet) PortAllowed(uint16) bool { return true }
 
-// wireKista is a kista downstream of the source: a gateway (it mirrors, subscribes, exports) or a
-// reader of the fixtures (it mirrors, subscribes, imports).
+// wireKista is a kista downstream of the source: a gateway (it mirrors, exports) or a reader of the
+// fixtures (it mirrors, imports).
 type wireKista struct {
-	t     *testing.T
-	m     *mgmt
-	ups   *upstream.Service
-	feeds *attachment.Feeds
-	lic   *licenses.Service
+	t   *testing.T
+	m   *mgmt
+	ups *upstream.Service
+	lic *licenses.Service
 }
 
 func newWireKista(t *testing.T, net *wireNet, token string) *wireKista {
@@ -209,12 +205,10 @@ func newWireKista(t *testing.T, net *wireNet, token string) *wireKista {
 	}
 	quiet := slog.New(slog.DiscardHandler)
 	rel := &release.Service{Store: m.st, Blob: m.blob, Signers: m.env.keys, Authz: authz.ServerAdmin{}}
-	att := &attachment.Service{Store: m.st, Blob: m.blob, Authz: authz.ServerAdmin{}}
 	k := &wireKista{t: t, m: m}
-	k.feeds = &attachment.Feeds{Store: m.st, Authz: authz.ServerAdmin{}, Attachments: att, Fetch: net, Credentials: creds, Log: quiet}
 	k.lic = &licenses.Service{Store: m.st, Authz: authz.ServerAdmin{}, Enabled: true, Fetch: net, Credentials: credential.Configured(creds), Log: quiet}
 	k.ups = &upstream.Service{Store: m.st, Releases: rel, Blob: m.blob, Fetch: net, Authz: authz.ServerAdmin{}, MaxBody: 1 << 20, MaxIngests: 4,
-		TempDir: t.TempDir(), Log: quiet, Feeds: k.feeds, Licenses: k.lic, Credentials: credential.Configured(creds)}
+		TempDir: t.TempDir(), Log: quiet, Licenses: k.lic, Credentials: credential.Configured(creds)}
 	return k
 }
 
@@ -266,19 +260,6 @@ func (k *wireKista) sync(tenant string) upstream.Result {
 	return res
 }
 
-func (k *wireKista) feedRun(tenant string) attachment.RunResult {
-	k.t.Helper()
-	f, err := k.feeds.Sync(ctx, admin, tenant, "reviews")
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	res, err := k.feeds.RunFeed(ctx, f.ID, func(context.Context) error { return nil })
-	if err != nil {
-		k.t.Fatalf("the feed's run: %v", err)
-	}
-	return res
-}
-
 // wellKnownKeys are the fingerprints of the keys a .well-known file lists.
 func wellKnownKeys(t *testing.T, data []byte) []string {
 	t.Helper()
@@ -303,7 +284,6 @@ func wellKnownKeys(t *testing.T, data []byte) []string {
 type wireWorld struct {
 	src   *mgmt
 	gw    *wireKista
-	token string // the gateway's feed credential at the source
 	files map[string][]byte
 }
 
@@ -331,15 +311,10 @@ func wireProduce(t *testing.T) wireWorld {
 		return r
 	}
 	first := add("1.0")
-	fail("the attestation key file", signer.GenerateKeyFile(filepath.Join(src.dir, "att.pem")))
-	ak, err := src.keySvc.AddAttestation(ctx, admin, "acme", "file:att.pem", true)
-	fail("the attestation key", err)
-	_, err = src.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|feeder", []string{"feed"}, tenants.GrantOn{Channel: "prod"})
-	fail("the feed grant", err)
 	token := src.keys.sign(t, idpURL, map[string]any{"sub": "feeder", "aud": publicURL + "/acme"})
 
-	// the gateway: it mirrors the source's channel, applies its revocations, subscribes to its feed
-	// for export, and holds a licence of the extension
+	// the gateway: it mirrors the source's channel, applies its revocations, and holds a licence of
+	// the extension
 	net := &wireNet{h: src.h, sent: map[string][]byte{}, got: map[string][]byte{}}
 	gw := newWireKista(t, net, token)
 	gw.tenant("gw")
@@ -350,46 +325,14 @@ func wireProduce(t *testing.T) wireWorld {
 	if res := gw.sync("gw"); res.Counts[store.CellReleased] != 1 || res.Error != "" {
 		t.Fatalf("the gateway's first run: %+v", res)
 	}
-	bodyOf := func(version string) string {
-		t.Helper()
-		for _, x := range src.call(t, "GET", wireAPI+"/channels/prod/extensions/wire", "", "").json(t)["releases"].([]any) {
-			if r := x.(map[string]any); r["version"] == version {
-				return r["body_hash"].(string)
-			}
-		}
-		t.Fatalf("no wire %s at the source", version)
-		return ""
-	}
-	readers, yes, no := store.VisibleReaders, true, false
-	offer := func(body, kind, mt, title, content string, to *string) store.Attachment {
-		t.Helper()
-		a, err := src.att.Attach(ctx, admin, "acme", pkgtype.Of("wire"), attachment.AttachInput{BodyHash: body, Kind: kind, MediaType: mt,
-			Title: title, Content: []byte(content)})
-		fail(title, err)
-		_, err = src.att.SetFlags(ctx, admin, "acme", pkgtype.Of("wire"), a.ID, to, &yes, 0)
-		fail("offering "+title, err)
-		return a
-	}
-	// the source's notes about 1.0, which the gateway receives for export
-	offer(bodyOf("1.0"), store.KindNotes, attachment.Markdown, "Notes on wire 1.0", "# Notes\n", nil)
-	_, err = gw.feeds.Add(ctx, admin, "gw", attachment.FeedSpec{Name: "reviews", URL: wireFeedURL, Credential: "src",
-		Keys: []string{ak.Fingerprint}, Readers: true, Export: true})
-	fail("the gateway's feed", err)
-	if res := gw.feedRun("gw"); res.Counts["received"] != 1 || res.Error != "" {
-		t.Fatalf("the gateway's first feed run: %+v", res)
-	}
-
-	// the site: a tenant with a bundle-mode upstream (a version filter on its entry) and feed. Its
-	// first plan and bundle are not fixtures: they leave it holding wire 1.0 and the notes, so that
-	// its next plan names a held cell and a body with the last statement received
+	// the site: a tenant with a bundle-mode upstream (a version filter on its entry). Its first plan
+	// and bundle are not fixtures: they leave it holding wire 1.0, so that its next plan names a held
+	// cell
 	gw.tenant("site")
 	_, err = gw.ups.Add(ctx, admin, "site", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: wireSource, Channel: "prod",
 		Mode: store.ModeBundle, Visibility: store.Public, Revocations: true, Keys: keys, Platforms: []string{"linux_amd64"},
 		Entries: []store.UpstreamEntry{{Name: "wire", Versions: []string{"1.0", "1.1"}}}})
 	fail("the site's upstream", err)
-	_, err = gw.feeds.Add(ctx, admin, "site", attachment.FeedSpec{Name: "reviews", URL: wireFeedURL, Keys: []string{ak.Fingerprint},
-		Readers: true, Mode: store.FeedBundle})
-	fail("the site's feed", err)
 	keyPEM, fp, err := bundle.GenerateKey()
 	fail("the bundle key", err)
 	priv, err := bundle.ParsePrivateKey(keyPEM)
@@ -412,7 +355,7 @@ func wireProduce(t *testing.T) wireWorld {
 	}
 	_, firstBundle := export(planOf())
 	imp, err := gw.ups.Import(ctx, admin, "site", bytes.NewReader(firstBundle), upstream.ImportOptions{BundleKeys: []string{fp}, Holder: "test"})
-	if err != nil || imp.Problem != "" || len(imp.Targets) != 2 {
+	if err != nil || imp.Problem != "" || len(imp.Targets) != 1 {
 		t.Fatalf("the site's first import: %+v %v", imp, err)
 	}
 
@@ -422,20 +365,6 @@ func wireProduce(t *testing.T) wireWorld {
 	fail("the yank", err)
 	if res := gw.sync("gw"); res.Counts[store.CellReleased] != 1 || res.Counts["revoked"] != 1 || res.Error != "" {
 		t.Fatalf("the gateway's second run: %+v", res)
-	}
-	// the source's documents about 1.1: a review offered to readers, and notes offered and withdrawn
-	offer(bodyOf("1.1"), store.KindReview, attachment.Review, "Review of wire 1.1", review, &readers)
-	notes := offer(bodyOf("1.1"), store.KindNotes, attachment.Markdown, "Notes", "# Notes\n", nil)
-	_, err = src.att.SetFlags(ctx, admin, "acme", pkgtype.Of("wire"), notes.ID, nil, &no, 0)
-	fail("withdrawing the notes", err)
-	clear(net.sent)          // the fixtures are this run's request and answer: a body with a cursor, a new one
-	for k := range net.got { // and this run's one document: the first run's are forgotten
-		if strings.HasPrefix(k, "GET "+wireAPI+"/feed/documents/") {
-			delete(net.got, k)
-		}
-	}
-	if res := gw.feedRun("gw"); res.Counts["received"] != 1 || res.Counts["kept"] != 1 || res.Error != "" {
-		t.Fatalf("the gateway's second feed run: %+v", res)
 	}
 	// a licence, as its issuer signs it (kista issues none): the gateway holds it for the mirror's entry
 	now := time.Now().Unix()
@@ -454,15 +383,8 @@ func wireProduce(t *testing.T) wireWorld {
 	planData := planOf()
 	res, bundleData := export(planData)
 	if res.Failed() || len(res.Sources) != 1 || res.Sources[0].Counts[bundle.Fetched] != 1 || len(res.Sources[0].Licenses) != 1 ||
-		res.Sources[0].Counts["revocations"] != 1 || len(res.Feeds) != 1 || res.Feeds[0].Counts["statements"] != 2 ||
-		res.Feeds[0].Counts["documents"] != 1 {
-		t.Fatalf("the export: %+v %+v", res.Sources, res.Feeds)
-	}
-	doc := ""
-	for k := range net.got {
-		if strings.HasPrefix(k, "GET "+wireAPI+"/feed/documents/") {
-			doc = k
-		}
+		res.Sources[0].Counts["revocations"] != 1 {
+		t.Fatalf("the export: %+v", res.Sources)
 	}
 	// the source's index (spec 0050), as anyone reads it: the entry given its metadata and an icon,
 	// then the root, the part it names, the info of the build the part lists, and the icon
@@ -517,17 +439,13 @@ func wireProduce(t *testing.T) wireWorld {
 	partialFile, suspendedFile := held(info.RootPath), held(info.PartPath("geo_tools"))
 	_, err = src.ten.SetTenantState(ctx, admin, "acme", store.TenantActive, 0)
 	fail("resuming the source", err)
-	return wireWorld{src: src, gw: gw, token: token, files: map[string][]byte{
+	return wireWorld{src: src, gw: gw, files: map[string][]byte{
 		wireIndexKeys: wk, wirePartialRoot: partialFile, wireSuspendedPart: suspendedFile, wireRoot: rootFile, wirePart: partFile, wireInfo: infoFile, wireIcon: iconFile,
-		"well-known.json":       wk,
-		"names.json":            net.got["GET "+wirePath+"/-/names"],
-		"revocations.json":      net.got["GET "+wirePath+"/-/revocations"],
-		"attestation-keys.json": net.got["GET "+wireAPI+"/attestation-keys"],
-		"feed-request.json":     net.sent[wireAPI+"/feed"],
-		"feed-answer.json":      net.got["POST "+wireAPI+"/feed"],
-		"feed-document.json":    net.got[doc],
-		"plan.json":             planData,
-		"bundle.kbundle":        bundleData,
+		"well-known.json":  wk,
+		"names.json":       net.got["GET "+wirePath+"/-/names"],
+		"revocations.json": net.got["GET "+wirePath+"/-/revocations"],
+		"plan.json":        planData,
+		"bundle.kbundle":   bundleData,
 	}}
 }
 
@@ -553,8 +471,7 @@ func wireIndex(t *testing.T, fix map[string][]byte) {
 		pinned[extfile.Fingerprint(pub)] = pub
 	}
 	root, err := info.VerifyRoot(fix[wireRoot], pinned)
-	if err != nil || !root.Complete() || root.Skipped.Total() != 0 || root.PackageType != pkgtype.DuckDBExtension || root.IssuedAt == "" ||
-		len(root.Issuers) != 0 {
+	if err != nil || !root.Complete() || root.Skipped.Total() != 0 || root.PackageType != pkgtype.DuckDBExtension || root.IssuedAt == "" {
 		t.Fatalf("%s: %v %+v", wireRoot, err, root)
 	}
 	at := slices.IndexFunc(root.Names, func(n info.RootName) bool { return n.Name == "wire" })
@@ -572,14 +489,14 @@ func wireIndex(t *testing.T, fix map[string][]byte) {
 		t.Fatalf("%s is not the icon the part names: %+v", wireIcon, part.Icon)
 	}
 	in, err := info.DecodeInfo(fix[wireInfo], "wire", part.Builds[0])
-	if err != nil || in.Skipped.Total() != 0 || len(in.Artifacts) != 0 || in.Version != "1.1" || in.BodyHash != part.Builds[0].BodyHash {
+	if err != nil || in.Version != "1.1" || in.BodyHash != part.Builds[0].BodyHash {
 		t.Fatalf("%s: %v %+v", wireInfo, err, in)
 	}
 	// a suspended source: a root that lists not all of its names, and removes none at its reader;
 	// a part that only takes away, its row with the withdrawal's reason
 	partial, err := info.VerifyRoot(fix[wirePartialRoot], pinned)
 	if err != nil || !partial.Partial || partial.Complete() || partial.Skipped.Total() != 0 || len(partial.Names) != 1 ||
-		partial.Names[0].Name != "geo_tools" || len(partial.Issuers) != 0 {
+		partial.Names[0].Name != "geo_tools" {
 		t.Fatalf("%s: %v %+v", wirePartialRoot, err, partial)
 	}
 	sp, err := info.DecodePart(fix[wireSuspendedPart], partial.Names[0])
@@ -592,7 +509,7 @@ func wireIndex(t *testing.T, fix map[string][]byte) {
 func itoa(n int64) string { b, _ := json.Marshal(n); return string(b) }
 
 // members lists a JSON document's member paths ("a.b[].c"); a string that is itself a base64 JSON
-// object (a statement) is walked too.
+// object (a root's payload) is walked too.
 func members(t *testing.T, data []byte) []string {
 	t.Helper()
 	var v any
@@ -631,14 +548,12 @@ func members(t *testing.T, data []byte) []string {
 	return out
 }
 
-// bundleParts reads a bundle whole: its manifest, and its entries' bytes by what they are.
+// bundleParts reads a bundle whole: its manifest, and its entries' bytes by what they are (the
+// statements a bundle carried before spec 0053 are read through).
 type bundleParts struct {
 	manifest  []byte
 	wellKnown []byte
 	files     map[string][]byte // by cell name: the gzip entry
-	keys      []byte
-	batches   [][]byte
-	docs      int
 	m         *bundle.Manifest
 }
 
@@ -655,8 +570,8 @@ func readBundle(t *testing.T, data []byte, pinned []string) bundleParts {
 		if err == io.EOF {
 			break
 		}
-		if err != nil || it.Damaged != "" {
-			t.Fatalf("the bundle: %v %s", err, it.Damaged)
+		if err != nil {
+			t.Fatalf("the bundle: %v", err)
 		}
 		switch {
 		case it.WellKnown != nil:
@@ -668,16 +583,6 @@ func readBundle(t *testing.T, data []byte, pinned []string) bundleParts {
 			}
 			for _, ref := range byFile[it.File] {
 				p.files[ref.Cell.Name] = raw
-			}
-		case it.Feed != nil:
-			fe, _ := bundle.ParseFeedEntry(it.Feed.Entries[it.Entry].Path)
-			switch {
-			case fe.Keys:
-				p.keys = it.Data
-			case fe.Batch > 0:
-				p.batches = append(p.batches, it.Data)
-			default:
-				p.docs++
 			}
 		}
 	}
@@ -697,19 +602,18 @@ func wireMembers(t *testing.T, name string, data []byte) map[string][]string {
 		return map[string][]string{name: members(t, data)}
 	}
 	p := readBundle(t, data, nil)
-	out := map[string][]string{"bundle manifest": members(t, p.manifest), "bundle .well-known": members(t, p.wellKnown),
-		"bundle keys file": members(t, p.keys)}
-	for _, b := range p.batches {
-		out["bundle batch"] = append(out["bundle batch"], members(t, b)...)
-	}
-	return out
+	return map[string][]string{"bundle manifest": members(t, p.manifest), "bundle .well-known": members(t, p.wellKnown)}
 }
 
+// wireRemoved are the members spec 0053 phase 3 removed with the feed, by part: no producer writes
+// them, and no reader reads them (an unknown member is ignored).
+var wireRemoved = map[string]string{"plan.json": ".feeds", "bundle manifest": ".feeds"}
+
 func TestWireFixtures(t *testing.T) {
-	// the producer check has teeth: a member dropped anywhere, in a statement too, is a path gone
+	// the producer check has teeth: a member dropped anywhere, in a root's payload too, is a path gone
 	inner := base64.StdEncoding.EncodeToString([]byte(`{"seq":1,"summary":{"x":1}}`))
-	if got := members(t, []byte(`{"a":{"b":[{"c":1}]},"statement":"`+inner+`"}`)); !slices.Equal(got,
-		[]string{".a", ".a.b", ".a.b[].c", ".statement", ".statement{}.seq", ".statement{}.summary", ".statement{}.summary.x"}) {
+	if got := members(t, []byte(`{"a":{"b":[{"c":1}]},"payload":"`+inner+`"}`)); !slices.Equal(got,
+		[]string{".a", ".a.b", ".a.b[].c", ".payload", ".payload{}.seq", ".payload{}.summary", ".payload{}.summary.x"}) {
 		t.Fatalf("member paths: %v", got)
 	}
 	world := wireProduce(t)
@@ -771,24 +675,18 @@ func TestWireFixtures(t *testing.T) {
 		t.Errorf("%s lists %d files, the fixtures are %d", wireSums, n, len(wireFiles))
 	}
 
-	// this release's source answers the fixture's feed request, byte for byte as the gateway sent it
-	if r := world.src.call(t, "POST", wireAPI+"/feed", world.token, string(fix["feed-request.json"])); r.status != 200 ||
-		len(r.json(t)["statements"].([]any)) == 0 {
-		t.Errorf("the feed route on feed-request.json: %d %s", r.status, r.body)
-	}
-	// and this release's exporter reads the fixture's plan: its request is taken (the source, its
-	// cell and versions, the feed and its body). The plan pins the source's keys that were made with
-	// the fixtures and thrown away, so against today's source the export answers that its
-	// .well-known file lists none of them, and carries nothing of the source and no statement
-	// (when the fixtures are first written the keys are the same, and it carries everything)
+	// this release's exporter reads the fixture's plan: its request is taken (the source, its cell
+	// and versions; its feed, which spec 0053 removed, ignored). The plan pins the source's keys that
+	// were made with the fixtures and thrown away, so against today's source the export answers that
+	// its .well-known file lists none of them, and carries nothing of the source (when the fixtures
+	// are first written the keys are the same, and it carries everything)
 	var answer bytes.Buffer
 	xres, err := world.gw.ups.Export(ctx, admin, "gw", &answer, upstream.ExportOptions{Plan: fix["plan.json"], Licenses: true,
 		PublicURL: "https://gw.example", Version: "kista v0.2.0"})
-	if err != nil || xres.PlanSHA256 != sha256hex(fix["plan.json"]) || len(xres.Sources) != 1 || len(xres.Feeds) != 1 ||
-		xres.Sources[0].Prefix != wireSource || xres.Feeds[0].URL != wireFeedURL || xres.Feeds[0].Error != "" {
+	if err != nil || xres.PlanSHA256 != sha256hex(fix["plan.json"]) || len(xres.Sources) != 1 || xres.Sources[0].Prefix != wireSource {
 		t.Errorf("an export for plan.json: %+v %v", xres, err)
 	} else if written := os.Getenv("KISTA_WRITE_WIRE") == "1" && xres.Sources[0].Error == ""; !written &&
-		(!strings.Contains(xres.Sources[0].Error, "lists none of the plan's keys") || xres.Feeds[0].Counts["statements"] != 0) {
+		!strings.Contains(xres.Sources[0].Error, "lists none of the plan's keys") {
 		t.Errorf("an export for plan.json, against other keys: %+v", xres)
 	}
 
@@ -797,6 +695,9 @@ func TestWireFixtures(t *testing.T) {
 		was, is := wireMembers(t, name, fix[name]), wireMembers(t, name, fresh[name])
 		for part, paths := range was {
 			for _, p := range paths {
+				if gone := wireRemoved[part]; gone != "" && (p == gone || strings.HasPrefix(p, gone+".") || strings.HasPrefix(p, gone+"[]")) {
+					continue
+				}
 				if !slices.Contains(is[part], p) {
 					t.Errorf("%s: this release's producer no longer writes %s", part, p)
 				}
@@ -808,46 +709,23 @@ func TestWireFixtures(t *testing.T) {
 
 	// the readers: a kista of this binary downstream of the fixtures
 	var plan bundle.Plan
-	if err := bundle.Decode(fix["plan.json"], &plan); err != nil || plan.Validate() != nil || len(plan.Sources) != 1 || len(plan.Feeds) != 1 ||
+	if err := bundle.Decode(fix["plan.json"], &plan); err != nil || plan.Validate() != nil || len(plan.Sources) != 1 ||
 		!plan.Licenses || !plan.AcceptsRevocations {
 		t.Fatalf("plan.json: %v %v %+v", err, plan.Validate(), plan)
 	}
-	// a cell the site held when it planned (its etag and body, its entry's versions), and a body its
-	// feed had statements of
+	// a cell the site held when it planned (its etag and body, its entry's versions)
 	if c := plan.Sources[0].Cells; len(c) != 1 || c[0].ETag == "" || c[0].BodyHash == "" || len(c[0].Versions) != 2 {
 		t.Fatalf("plan.json's cell: %+v", c)
 	}
-	if b := plan.Feeds[0].Bodies; len(b) != 1 || b[0].Seq < 1 || b[0].BodyHash != plan.Sources[0].Cells[0].BodyHash {
-		t.Fatalf("plan.json's feed bodies: %+v", b)
-	}
-	var freq struct {
-		Bodies []attachment.FeedBody `json:"bodies"`
-	}
-	if err := json.Unmarshal(fix["feed-request.json"], &freq); err != nil || len(freq.Bodies) != 2 ||
-		!slices.ContainsFunc(freq.Bodies, func(b attachment.FeedBody) bool { return b.AfterSeq > 0 }) {
-		t.Fatalf("feed-request.json: %+v %v", freq, err)
-	}
 	parts := readBundle(t, fix["bundle.kbundle"], plan.BundleKeys)
 	if parts.m.Format != bundle.ManifestFormatV2 || len(parts.m.Sources) != 1 || len(parts.m.Sources[0].Licenses) != 1 ||
-		len(parts.m.Sources[0].Revocations) != 1 || len(parts.m.Feeds) != 1 || parts.docs != 1 || len(parts.files["wire"]) == 0 {
+		len(parts.m.Sources[0].Revocations) != 1 || len(parts.files["wire"]) == 0 {
 		t.Fatalf("bundle.kbundle's manifest: %+v", parts.m)
-	}
-	var ans attachment.FeedAnswer
-	if err := json.Unmarshal(fix["feed-answer.json"], &ans); err != nil || len(ans.Statements) != 2 {
-		t.Fatalf("feed-answer.json: %v", err)
-	}
-	stmt, _ := base64.StdEncoding.DecodeString(ans.Statements[0].Statement)
-	var offer attachment.Statement
-	if err := json.Unmarshal(stmt, &offer); err != nil || offer.IssuerID == "" || offer.Issuer != wireFeedURL {
-		t.Fatalf("the feed's first statement: %s %v", stmt, err)
 	}
 	net := &wireNet{sent: map[string][]byte{}, got: map[string][]byte{}, replay: map[string][]byte{
 		"GET " + wirePath + "/.well-known/duckdb-extension-repo.json":      fix["well-known.json"],
 		"GET " + wirePath + "/-/names":                                     fix["names.json"],
 		"GET " + wirePath + "/-/revocations":                               fix["revocations.json"],
-		"GET " + wireAPI + "/attestation-keys":                             fix["attestation-keys.json"],
-		"POST " + wireAPI + "/feed":                                        fix["feed-answer.json"],
-		"GET " + wireAPI + "/feed/documents/" + offer.IssuerID:             fix["feed-document.json"],
 		"GET " + wirePath + "/v2.0.0/linux_amd64/wire.duckdb_extension.gz": parts.files["wire"], // the file the bundle carries
 	}}
 	r := newWireKista(t, net, "T")
@@ -900,22 +778,7 @@ func TestWireFixtures(t *testing.T) {
 		t.Fatalf("revocations.json at the mirror: %+v", rs)
 	}
 
-	// online: a feed reads the keys file, the feed's answer and the document
-	if _, err := r.feeds.Add(ctx, admin, "gw", attachment.FeedSpec{Name: "reviews", URL: wireFeedURL, Credential: "src", Keys: plan.Feeds[0].Keys,
-		Readers: true}); err != nil {
-		t.Fatal(err)
-	}
-	if fr := r.feedRun("gw"); fr.Error != "" || fr.Counts["received"] != 1 || fr.Counts["refused"] != 0 || fr.Counts["waiting"] != 0 {
-		t.Fatalf("the feed's run over the fixtures: %+v", fr)
-	}
-	// and the request it sends has every member the fixture's has
-	for _, p := range members(t, fix["feed-request.json"]) {
-		if !slices.Contains(members(t, net.sent[wireAPI+"/feed"]), p) {
-			t.Errorf("feed-request.json: this release's feed client no longer sends %s", p)
-		}
-	}
-
-	// offline: an import of the bundle, into an upstream and a feed made before the plan was
+	// offline: an import of the bundle, into an upstream made before the plan was
 	r.tenant("site")
 	clock := r.m.st.Now
 	r.m.st.Now = func() time.Time { return plan.CreatedAt.Add(-time.Hour) }
@@ -925,26 +788,16 @@ func TestWireFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.feeds.Add(ctx, admin, "site", attachment.FeedSpec{Name: "reviews", URL: plan.Feeds[0].URL, Keys: plan.Feeds[0].Keys,
-		Readers: true, Mode: store.FeedBundle}); err != nil {
-		t.Fatal(err)
-	}
 	r.m.st.Now = clock
 	hold("site", air)
 	imp, err := r.ups.Import(ctx, admin, "site", bytes.NewReader(fix["bundle.kbundle"]), upstream.ImportOptions{BundleKeys: plan.BundleKeys, Holder: "test"})
-	if err != nil || imp.Problem != "" || len(imp.Targets) != 2 || len(imp.LeftOut) != 0 {
+	// the statements the bundle carries are read through (spec 0053: a bundle carries no documents)
+	if err != nil || imp.Problem != "" || len(imp.Targets) != 1 || len(imp.LeftOut) != 0 || imp.Skipped == 0 {
 		t.Fatalf("the import: %+v %v", imp, err)
 	}
-	for _, tg := range imp.Targets {
-		switch {
-		case tg.Status != upstream.TargetImported:
-			t.Fatalf("a target: %+v", tg)
-		case tg.Upstream == "air" && (tg.Result.Counts[store.CellReleased] != 1 || len(tg.Result.Problems) != 0):
-			t.Fatalf("the upstream's import: %+v", tg.Result)
-		case tg.Feed == "reviews" && (tg.FeedRun == nil || tg.FeedRun.Counts["received"] != 1 || tg.FeedRun.Counts["refused"] != 0 ||
-			tg.FeedRun.Counts["waiting"] != 0 || tg.FeedRun.Error != ""):
-			t.Fatalf("the feed's import: %+v", tg.FeedRun)
-		}
+	if tg := imp.Targets[0]; tg.Status != upstream.TargetImported || tg.Upstream != "air" || tg.Result.Counts[store.CellReleased] != 1 ||
+		len(tg.Result.Problems) != 0 {
+		t.Fatalf("the upstream's import: %+v", tg)
 	}
 	if imp.Licenses == nil || imp.Licenses.Counts["stored"] != 1 || len(imp.Licenses.Refused) != 0 {
 		t.Fatalf("the bundle's licence: %+v", imp.Licenses)
@@ -953,12 +806,7 @@ func TestWireFixtures(t *testing.T) {
 		t.Fatalf("the bundle's revocation: %+v", rs)
 	}
 	site, _ := r.m.st.GetTenant(ctx, "site")
-	docs, err := r.m.st.BodyAttachments(ctx, site.ID, offer.BodyHash)
-	if err != nil || len(docs) != 1 || docs[0].Title != offer.Title || docs[0].Kind != store.KindReview || docs[0].Visibility != store.VisibleReaders ||
-		docs[0].Issuer != wireFeedURL {
-		t.Fatalf("the bundle's document: %+v %v", docs, err)
-	}
-	if errors.Is(err, store.ErrNotFound) {
-		t.Fatal(err)
+	if n, err := store.CountRaw(ctx, r.m.st, "attachments", "tenant_id = ?", site.ID); err != nil || n != 0 {
+		t.Fatalf("the bundle's statements brought documents: %d %v", n, err)
 	}
 }

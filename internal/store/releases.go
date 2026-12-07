@@ -221,6 +221,9 @@ func nullable(s string) any {
 	return s
 }
 
+// marks is n placeholders for an IN list.
+func marks(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), ", ") }
+
 // --- builds ---
 
 // FindOrInsertBuild inserts b, or, if the tenant already has a build of that source, name and body,

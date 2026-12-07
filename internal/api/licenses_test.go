@@ -3,6 +3,7 @@ package api_test
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -253,3 +254,5 @@ func TestLicenseRoutes(t *testing.T) {
 		t.Fatalf("sync of a missing upstream: %d %s", r.status, r.body)
 	}
 }
+
+func versionTag(v int64) string { return `"v` + strconv.FormatInt(v, 10) + `"` }

@@ -122,7 +122,7 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		if !marked {
 			return
 		}
-		for _, purpose := range []string{keysource.PurposeChannel, keysource.PurposeAttestation} {
+		for _, purpose := range []string{keysource.PurposeChannel, "another-role"} {
 			if _, err := reg.OpenPurpose(ctx, ref, purpose); !errors.Is(err, keysource.ErrKey) {
 				t.Errorf("a client key opened for %s: %v", purpose, err)
 			}

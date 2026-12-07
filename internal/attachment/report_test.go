@@ -62,13 +62,8 @@ func TestReport(t *testing.T) {
 	if mt, err := CanonicalMediaType(store.KindReport, Report); err != nil || mt != "application/vnd.kista.report+json" {
 		t.Fatalf("the kind's media type: %q %v", mt, err)
 	}
-	if !KindRE.MatchString(store.KindReport) || len(Report) > 200 {
-		t.Fatal("the kind or its media type is outside a statement's frozen bounds (spec 0046)")
-	}
-	// a kind added raises the reader level (spec 0046): a feed then takes again, by itself, the
-	// reports an older binary left waiting as an unknown kind
-	if ReaderLevel < 2 || !slices.Contains(Kinds, store.KindReport) || floors[store.KindReport] == nil {
-		t.Fatalf("the reader level %d, the kinds %v", ReaderLevel, Kinds)
+	if !slices.Contains(Kinds, store.KindReport) {
+		t.Fatalf("the kinds %v", Kinds)
 	}
 	want := map[string]any{"envelope": "kista.report.v1", "report": "rep_1:2026.A-b", "issue": 2.0, "issued_at": "2026-11-16T09:00:00Z",
 		"depth": "static_v1", "bodies": 2.0, "read": true, "kinds_evaluated": 12.0,
@@ -109,17 +104,14 @@ func TestReport(t *testing.T) {
 		t.Errorf("Depth alone: %v", err)
 	}
 
-	// a higher envelope version is stored and summarised alike, at an attach and from a feed: a
-	// report never waits on a document version
+	// a higher envelope version is stored and summarised alike: a report never waits on a document
+	// version
 	for _, v := range []string{"kista.report.v2", "kista.report.v2147483648"} {
 		later := maps.Clone(want)
 		later["envelope"] = v
 		doc := reportDoc(map[string]any{"envelope": v, "future": map[string]any{"a": []any{1}}}, "")
 		if got, err := summaryOf(t, doc); err != nil || !reflect.DeepEqual(got, later) {
 			t.Errorf("%s attached: %v %v", v, got, err)
-		}
-		if s, err := SummarizeReceived(store.KindReport, Report, reportBody, doc); err != nil || !strings.Contains(s, v) {
-			t.Errorf("%s received: %s %v", v, s, err)
 		}
 	}
 
@@ -189,11 +181,8 @@ func TestReport(t *testing.T) {
 		"a scalar after it":              append(reportDoc(nil, ""), []byte(" 1")...),
 		"nested too deep":                reportDoc(map[string]any{"x": json.RawMessage(strings.Repeat("[", 40) + strings.Repeat("]", 40))}, ""),
 	} {
-		for _, received := range []bool{false, true} {
-			_, err := summarize(store.KindReport, Report, reportBody, doc, received)
-			if !errors.Is(err, ErrDocument) || errors.Is(err, ErrDocumentVersion) {
-				t.Errorf("%s (received %v): %v", name, received, err)
-			}
+		if _, err := Summarize(store.KindReport, Report, reportBody, doc); !errors.Is(err, ErrDocument) || errors.Is(err, ErrDocumentVersion) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 	// without a body to check against, no report passes
