@@ -12,3 +12,11 @@ func (s *Service) HostGateCaps() map[string]int {
 	}
 	return out
 }
+
+// ForgetHostGates drops the host gates made so far (tests only): the next fetch makes its gate again.
+func (s *Service) ForgetHostGates() {
+	g := s.gates()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	clear(g.hosts)
+}
