@@ -187,14 +187,18 @@ check() {
 	ok POST tenants/acme/issuers "$srv" -H "$json" -d "$(jq -cn --arg u "$(get issuer)" '{name: "gke", url: $u}')"
 	for g in ops:publish alice:install; do
 		ok POST tenants/acme/grants "$srv" -H "$json" -d "$(jq -cn --arg p "subject:gke|system:serviceaccount:$ns:${g%%:*}" \
-			--arg v "${g##*:}" '{principal: $p, verbs: [$v], channel: "prod"}')"
+			--arg v "${g##*:}" '{principal: $p, verbs: [$v]} + if $v == "install" then {channel: "prod"} else {} end')" # publish: tenant-wide (the catalogue's route)
 	done
 
 	step "publication through the load balancer: signed by Cloud KMS, stored in GCS"
 	for ext in httpfs:public loadable_extension_demo:private; do
 		f=$duck/extensions/${ext%%:*}.duckdb_extension
-		ok POST "tenants/acme/channels/prod/extensions/${ext%%:*}/releases?version=$(field "$f" "extension version")&platform=$(field "$f" platform)&visibility=${ext##*:}" \
+		v=$(field "$f" "extension version")
+		# spec 0053 phase 4d: published into the catalogue (stored), then placed in prod (signed)
+		ok POST "tenants/acme/catalogue/extensions/${ext%%:*}/builds?version=$v&platform=$(field "$f" platform)&visibility=${ext##*:}" \
 			"$ten" -H 'Content-Type: application/octet-stream' --data-binary "@$f"
+		ok POST "tenants/acme/channels/prod/extensions/${ext%%:*}/releases/place" "$srv" -H "$json" \
+			-d "$(jq -cn --arg v "$v" '{source: "tenant", version: $v}')"
 	done
 	curl -sf "https://$host/acme/prod/.well-known/duckdb-extension-repo.json" >"$work/wellknown.json"
 	jq -r '.signature_keys[0]' "$work/wellknown.json" >"$work/channel.pem"

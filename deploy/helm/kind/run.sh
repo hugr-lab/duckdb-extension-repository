@@ -285,8 +285,16 @@ version=$("$work/kista" ext inspect "$duck/extensions/httpfs.duckdb_extension" |
 case "$version" in v*) kind_=release ;; *) kind_=dev ;; esac
 ka version add "$version" -kind "$kind_"
 ka channel versions acme/prod -add "$version"
-ka release add acme/prod - -name httpfs <"$duck/extensions/httpfs.duckdb_extension"
-ka release add acme/prod - -name loadable_extension_demo -private <"$duck/extensions/loadable_extension_demo.duckdb_extension"
+# extversion <name>: the extension version of an e2e build
+extversion() { "$work/kista" ext inspect "$duck/extensions/$1.duckdb_extension" | awk -F': *' '/^extension version/ {print $2}'; }
+# place <channel> <name> [-private]: the tenant's own build into the catalogue, then placed by hand in
+# the channel (spec 0053 phase 4d: a build reaches a channel from the catalogue)
+place() {
+	ka catalogue add acme - -name "$2" "${@:3}" <"$duck/extensions/$2.duckdb_extension" >/dev/null
+	ka release place "acme/$1" -name "$2" -source tenant -version "$(extversion "$2")" "${@:3}"
+}
+place prod httpfs
+place prod loadable_extension_demo -private
 ka issuer add acme -name k8s -url https://kubernetes.default.svc.cluster.local -jwks-uri https://kubernetes.default.svc/openid/v1/jwks
 kubectl -n "$ns" create serviceaccount alice
 ka grant add acme -principal "subject:k8s|system:serviceaccount:$ns:alice" -verb install -channel prod
@@ -335,8 +343,8 @@ grep -q "k8s:ext-k8s  *kubesecret " "$work/k8s-keys" || { cat "$work/k8s-keys"; 
 ka events list acme -kind key.add -format jsonl >"$work/key-add"
 grep -q '"protection":"kubesecret"' "$work/key-add" || { echo "key.add without protection" >&2; exit 1; }
 ka channel versions acme/k8s -add "$version"
-ka release add acme/k8s - -name httpfs <"$duck/extensions/httpfs.duckdb_extension"
-ka release add acme/k8s - -name loadable_extension_demo -private <"$duck/extensions/loadable_extension_demo.duckdb_extension"
+place k8s httpfs
+place k8s loadable_extension_demo -private
 ka grant add acme -principal "subject:k8s|system:serviceaccount:$ns:alice" -verb install -channel k8s
 curlk -f https://kista.localhost/acme/k8s/.well-known/duckdb-extension-repo.json >"$work/wellknown-k8s.json"
 jq -r '.signature_keys[0]' "$work/wellknown-k8s.json" >"$work/k8s.pem"
@@ -348,8 +356,8 @@ KISTA_E2E_DUCKDB=$duck KISTA_E2E_URL=https://kista.localhost KISTA_E2E_CHANNEL=a
 	go test -count=1 -run '^TestRemote$' -v "$repo/e2e/"
 # another key under the same name: every pod sees it once the kubelet has updated the volume (key
 # check opens the name afresh and registers nothing), and the next signature compares it with the
-# registered key and refuses it. That signature is a new release's: adding an existing one again
-# signs nothing.
+# registered key and refuses it. That signature is a new release's: placing an existing one again
+# signs nothing (the catalogue signs nothing: its add is not refused).
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/ext-k8s-2.pem" 2>/dev/null
 kubectl -n "$ns" create secret generic kista-signing --from-file ext-k8s="$work/ext-k8s-2.pem" --dry-run=client -o yaml |
 	kubectl -n "$ns" apply -f -
@@ -363,7 +371,8 @@ for p in $(kubectl -n "$ns" get pod -l app.kubernetes.io/component=server -o jso
 		sleep 2
 	done
 done
-if out=$(ka release add acme/k8s - -name kista_demo -private <"$duck/extensions/kista_demo.duckdb_extension" 2>&1); then
+ka catalogue add acme - -name kista_demo -private <"$duck/extensions/kista_demo.duckdb_extension" >/dev/null
+if out=$(ka release place acme/k8s -name kista_demo -source tenant -version "$(extversion kista_demo)" -private 2>&1); then
 	echo "a key rewritten under its name still signed" >&2
 	exit 1
 fi
