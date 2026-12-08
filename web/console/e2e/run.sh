@@ -280,10 +280,12 @@ signed PUT application/json enterest-ci "/api/v1/tenants/acme/catalogue/publishe
 # every follow and rule (a sweep), then every minute
 kill "$serve_pid"
 wait "$serve_pid" 2>/dev/null || true
-# a licence in vault-dist's entry, a server administrator's import (the CLI); vault-ci's vault 1.0
-# placed in prod (spec 0053 phase 4d: what its publication on prod's route did)
-k license import acme "$work/vault.kista-license" -source publisher:vault-dist
+# vault-ci's vault 1.0 placed in prod (spec 0053 phase 4d: what its publication on prod's route did),
+# vault-dist's 1.1 in nightly (an entry's licence key counts once a build of it is released in a
+# channel), then a licence in vault-dist's entry, a server administrator's import (the CLI)
 k release place acme/prod -name vault -source publisher:vault-ci -version 1.0
+k release place acme/nightly -name vault -source publisher:vault-dist -version 1.1
+k license import acme "$work/vault.kista-license" -source publisher:vault-dist
 serve
 
 python3 -m http.server --bind 127.0.0.1 --directory "$work/org" "$repo_port" >"$work/repo.log" 2>&1 &
