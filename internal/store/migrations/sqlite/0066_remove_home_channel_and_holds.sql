@@ -2,16 +2,25 @@
 -- spec 0053 phase 4d: the home channel, the rule without a mode, publication and add into a channel,
 -- promotion, source holds and follow skip rows are removed. An upstream fills the catalogue only and
 -- has no home channel: channels follow it. A rule always has a mode: one without (an arrival's on a
--- channel's route, or a promotion's: the channel served what landed) becomes its follow's where the
--- channel follows its source, auto for a publisher or an upstream otherwise, manual for the tenant
--- (never automatic). A rule records the removed source it replaced (replaced), whose releases the
--- channel serves until the rule's source has one of its own. A publisher's signed request kept on a release goes (the owner's: statements
+-- channel's route, or a promotion's) becomes manual where it names a removed source, or where the
+-- channel's releases of the name from the source all came by promotion (a promotion gate stays a
+-- gate); else its follow's where the channel follows its source, auto for a publisher or an upstream
+-- (the channel served what landed), manual for the tenant (never automatic). A rule records the
+-- removed source it replaced (replaced), whose releases the channel serves until the rule's source
+-- has one of its own. A publisher's signed request kept on a release goes (the owner's: statements
 -- removed, the source is trusted). A publisher's or an upstream's hold goes with the hold it set on each build
 -- (builds.available_at): a channel's delay is the one delay. A name a follow loses is an event
 -- (follow.skip), not a row, and the dismissals of a follow's skip go with the skips. An older
 -- replica reads the dropped columns with every upstream, publisher and build, and writes the dropped
 -- table, so it no longer runs here.
-UPDATE channel_sources SET mode = CASE WHEN EXISTS (SELECT 1 FROM channel_follows f
+UPDATE channel_sources SET mode = CASE
+	WHEN source LIKE 'upstream:%' AND NOT EXISTS (SELECT 1 FROM upstreams u WHERE channel_sources.source = 'upstream:' || u.id)
+		OR source LIKE 'publisher:%' AND NOT EXISTS (SELECT 1 FROM publishers p WHERE channel_sources.source = 'publisher:' || p.id) THEN 'manual'
+	WHEN EXISTS (SELECT 1 FROM releases r WHERE r.channel_id = channel_sources.channel_id AND r.name = channel_sources.name
+		AND r.source = channel_sources.source AND r.origin = 'promotion')
+		AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.channel_id = channel_sources.channel_id AND r.name = channel_sources.name
+		AND r.source = channel_sources.source AND r.origin <> 'promotion') THEN 'manual'
+	WHEN EXISTS (SELECT 1 FROM channel_follows f
 	WHERE f.channel_id = channel_sources.channel_id AND f.source = channel_sources.source) THEN 'follow'
 	WHEN source = 'tenant' THEN 'manual' ELSE 'auto' END
 WHERE mode = ''

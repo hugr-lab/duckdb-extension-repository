@@ -14,10 +14,13 @@ import (
 // home channel and a hold, a publisher with a hold, a build held into the future, a follow's skip
 // rows, rules without a mode (of a followed source, of a passthrough channel, of a publisher, of an
 // upstream not followed, of a removed upstream, of the tenant), a release with a publisher's signed
-// request, and decisions: the home channel, the holds, the build's availability, the skip rows and the
-// signed request are gone; a rule without a mode becomes its follow's where the channel follows its
-// source, auto for a publisher or an upstream otherwise (the channel served what landed), manual for
-// the tenant; a channel's dismissal (of a follow's skip) goes, the tenant's and a skip stay; the rows
+// request, releases that came by promotion, and decisions: the home channel, the holds, the build's
+// availability, the skip rows and the signed request are gone; a rule without a mode becomes manual
+// where it names a removed source or the channel's releases of the name from the source all came by
+// promotion (a promotion gate stays a gate), else its follow's where the channel follows its source,
+// auto for a publisher or an upstream (the channel served what landed), manual for the tenant; rules
+// replace no removed source (replaced ""); a channel's dismissal (of a follow's skip) goes, the
+// tenant's and a skip stay; the rows
 // are read and written without the dropped columns, the converted rules act (the pass's due rules,
 // a lazy mirror asked for a followed name, a manual rule telling what waits), and a level-65 binary
 // no longer runs here (min_reader 66).
@@ -57,6 +60,22 @@ func TestMigrationRemoveHomeChannel(t *testing.T) {
 			{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, 'json', ?, '', 'os:1:t', ?)", core, up, now},
 			{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, 'old', 'upstream:gone', '', 'os:1:t', ?)", dev, now},
 			{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, 'maps', 'tenant', '', 'os:1:t', ?)", dev, now},
+			{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, 'lost', 'publisher:gone', '', 'os:1:t', ?)", dev, now},
+			// rules of names that came to prod by promotion: only (a gate), and with a publication too
+			{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, 'gate', ?, '', 'os:1:t', ?)", prod, pub, now},
+			{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, 'both', ?, '', 'os:1:t', ?)", prod, pub, now},
+			{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, created_at, " +
+				"created_by, state_changed_at, state_changed_by, version, origin, source) VALUES (?, ?, ?, ?, " +
+				"'gate', '1.0', 'linux_amd64', 'v2.0.0', 'active', 'public', 1, ?, 'os:1:t', ?, 'os:1:t', 1, 'promotion', ?)",
+				id("h"), tid, prod, id("b"), now, now, pub},
+			{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, created_at, " +
+				"created_by, state_changed_at, state_changed_by, version, origin, source) VALUES (?, ?, ?, ?, " +
+				"'both', '1.0', 'linux_amd64', 'v2.0.0', 'active', 'public', 2, ?, 'os:1:t', ?, 'os:1:t', 1, 'promotion', ?)",
+				id("i"), tid, prod, id("b"), now, now, pub},
+			{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, created_at, " +
+				"created_by, state_changed_at, state_changed_by, version, origin, source) VALUES (?, ?, ?, ?, " +
+				"'both', '1.1', 'linux_amd64', 'v2.0.0', 'active', 'public', 3, ?, 'os:1:t', ?, 'os:1:t', 1, 'publication', ?)",
+				id("j"), tid, prod, id("b"), now, now, pub},
 			{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, created_at, " +
 				"created_by, state_changed_at, state_changed_by, version, origin, source, publisher_statement, publisher_signature) VALUES (?, ?, ?, ?, " +
 				"'geo', '1.0', 'linux_amd64', 'v2.0.0', 'active', 'public', 1, ?, 'os:1:t', ?, 'os:1:t', 1, 'publication', ?, 'kista-request v1', 'c2ln')",
@@ -89,10 +108,11 @@ func TestMigrationRemoveHomeChannel(t *testing.T) {
 			}
 		}
 		modes := map[[2]string]string{{prod, "json"}: store.RuleFollow, {prod, "acl"}: store.RuleAuto, {dev, "geo"}: store.RuleAuto,
-			{dev, "tile"}: store.RuleAuto, {core, "json"}: store.RuleFollow, {dev, "old"}: store.RuleAuto, {dev, "maps"}: store.RuleManual}
+			{dev, "tile"}: store.RuleAuto, {core, "json"}: store.RuleFollow, {dev, "old"}: store.RuleManual, {dev, "maps"}: store.RuleManual,
+			{dev, "lost"}: store.RuleManual, {prod, "gate"}: store.RuleManual, {prod, "both"}: store.RuleAuto}
 		for k, want := range modes {
 			cs, err := s.ChannelSources(ctx, k[0], k[1])
-			if err != nil || cs[k[1]].Mode != want {
+			if err != nil || cs[k[1]].Mode != want || cs[k[1]].Replaced != "" {
 				t.Errorf("%s's rule of %s: %+v %v, want %s", k[0][:1], k[1], cs[k[1]], err, want)
 			}
 		}
@@ -140,7 +160,8 @@ func TestMigrationRemoveHomeChannel(t *testing.T) {
 		for _, r := range rules {
 			due[[2]string{r.ChannelID, r.Name}] = r.Mode
 		}
-		if due[[2]string{dev, "geo"}] != store.RuleAuto || due[[2]string{prod, "json"}] != store.RuleFollow || due[[2]string{dev, "old"}] != store.RuleAuto {
+		if due[[2]string{dev, "geo"}] != store.RuleAuto || due[[2]string{prod, "json"}] != store.RuleFollow || due[[2]string{dev, "old"}] != store.RuleManual ||
+			due[[2]string{prod, "gate"}] != store.RuleManual {
 			t.Errorf("the due rules: %v", due)
 		}
 		if _, ok := due[[2]string{dev, "maps"}]; ok {
