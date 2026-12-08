@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b and 4c implemented
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -751,6 +751,60 @@ drafting within this spec) *(review)*, and after the pull request's review *(pos
   (keys bind the tenant); 5b: with the shared catalogue, a publication places at its arrival only in
   the publishing tenant's channels, and `placed` lists only those; other tenants' channels take it by
   the pass; 5c the bootstrap's rules and follows.
+
+### As built (phase 4d)
+
+The removal. A build reaches a channel by a rule (each with a mode: `auto`, `manual` or `follow`) or
+a follow, or by a placement by hand, which writes the name's `manual` rule where it has none; every
+source lands in the catalogue, and the channel's delay is the one delay. The inventory is what went,
+where it was, and what takes its place. *(drafting)* marks a choice the spec leaves open, made the
+simplest way for the owner's review.
+
+| Removed | Where it was | In its place |
+|---|---|---|
+| The home channel (`upstreams.channel_id`, its index and foreign key) | migration 0066; `upstream.Spec.Channel`, `store.Upstream.ChannelID`; the upstream's `channel` member (refused at its creation as an unknown field); `upstream add -channel`; `upstream.add`'s `channel`; the console's Home channel (New upstream, the list, the page) | a follow (`channel follow <t>/<c> upstream:<name>`, `PUT …/follows/upstream:<name>`, the channel's Sources tab). The bootstrap's `channel:` stays as sugar: the upstream and a follow there (`Spec.FollowIn`; a passthrough channel's one follow, `followPassthrough`) |
+| Collisions: a name two upstreams of one channel list, two `*` in a channel (`collisions`), discovery's `ChannelNames` | `internal/upstream` (add, entries, discovery), the bootstrap's check (`config`) | none: each upstream is its own source; in a channel that follows both, the first follow set takes the name (the precedence) |
+| `CheckSource`'s block of an upstream made in a passthrough channel | `internal/upstream` | the follow's checks (`store.PassthroughUpstream`): at a passthrough channel's creation, its follow again, the bootstrap's sugar |
+| Succession in the home channel (spec 0031, 4b: at an upstream's add, an entry, a discovered name) | `internal/upstream` | `release.Succeed` in each channel that follows the upstream: when the follow is set (in any channel), after an entry or a discovered name (`SucceedInFollowers`), and at the follow's look (`takeRemoved`, every channel now); the rule's mode kept, a passthrough channel's `follow` |
+| `exporter.upstream`'s home channel | `internal/upstream/export.go` | the first channel that follows the upstream (`store.FirstFollower`, the oldest follow) *(drafting)*, until 6c reads the index; none: each cell is missing ("no channel on the exporting kista follows the upstream") |
+| The rule without a mode (an arrival's) | `channel_sources.mode = ''`; `SetChannelSource`, `SourceTenant`; `waiting` and the tell skipping it | every rule has a mode. Migration 0066: `follow` where the channel follows the rule's source, `manual` otherwise. A new rule set without one is `manual` (a passthrough channel's `follow`); `RuleNone` stays only as "keep the mode" |
+| `release.Add` (an upload into a channel), `AddOptions.Unchecked` and `NotCurrent`; `release add` and `-unchecked`; the channel's publication route `POST …/channels/{c}/extensions/{ext}/releases` (`405` now) and its `current`; the events `release.add` and `release.publish` | `internal/release`, `internal/api` (`publishRelease`), `cmd/kista` | `AddToCatalogue` (`catalogue add`, `POST …/catalogue/extensions/{ext}/builds`, the kit's route), every build checked; then a rule, a follow, or a placement by hand (`release place`, the place route) |
+| `release.Promote` and `PromoteOptions`; `release promote`; `POST …/releases/promote`; the event `release.promote`; a promotion's `from_channel` provenance | `internal/release/publish.go`, `internal/api`, `cmd/kista` | the place route: a promote holder places what the channel's previous channel of the order serves (4a), a channel administrator any version; the console's **Promote…** (an extension's page in a channel, the entry's rules, the pipeline) is that control, with the source the channel serves the name from |
+| A publisher's signed request kept on a new release (`publisher_statement`, `publisher_signature`, spec 0023) | the channel's route and the promotion | none *(drafting)*: the catalogue's route (4c) keeps none; the build records the key (its provenance, `KeyID`), a placement who placed it. Earlier releases keep theirs (the columns stay) |
+| Source holds: `upstreams.hold_seconds`, `publishers.hold_seconds`, `builds.available_at` (the build's copy of its source's hold) *(drafting: dropped with them)* | migration 0066; `SetHold`, `SetPublisherHold`, `HeldVersions`; `upstream hold`, `publisher hold`; `…/upstreams/{u}/hold`, `…/publishers/{p}/hold`; the `hold` members; a catalogue entry's `held` and `held_until`, a build's `held` state and `available_at`; `catalogue.arrival`'s `available_at`, `catalogue.hold`'s `source` and `held`; the console's Hold cards, the publisher list's column, held chips, the queue's source holds; a passthrough upstream's "no hold" check | the channel's hold, the one delay (automatic placements only) |
+| `early` | `PlaceOptions.Early`; `release place -early`; the place body's `early` (refused: an unknown field); `release.place`'s `early`; the console's early checkbox and **Place early…** | none: a placement by hand never waits. A revoked build is placed by no one *(drafting: before, a channel administrator's `early` placed one)*; `ErrHeld` is a revoked entry, or an automatic placement within the channel's delay |
+| `follow_skips` | migration 0066 (the table); `FollowSkips`, `FollowView.Skips`; the follows' `skips`; the console's Skipped column, the queue's **Names a follow skips**, the matrix's skipped cell | `follow.skip`, told once per new build (4a). A name a publisher's follow does not take for its grants is told too, without a winner *(drafting)* |
+| A channel's dismissal (of a follow's skip) | `decisions` (a `dismiss` with a channel: migration 0066 deletes them); `PUT …/decisions` (refused, `400`) | none: the tenant's dismissal (the channels taking a name) and the skips stay |
+
+- **Migration `0066_remove_home_channel_and_holds`** (SQLite, PostgreSQL, SQL Server; `min_reader`
+  66): converts the rules without a mode, deletes the channel dismissals, drops `follow_skips` and the
+  columns above. SQLite drops `ix_upstreams_channel` before its column; SQL Server finds the unnamed
+  foreign key by `sys.foreign_keys` (none found: it stops) and drops the default constraints of the
+  hold columns first. An upstream made in a channel has been followed there since 4a, so a former
+  home channel keeps following it. `TestMigrationRemoveHomeChannel` (three dialects) seeds a level-65
+  store and checks the drops, the conversions, reads and writes without the columns, and that a
+  level-65 binary stops.
+- **What the removal needed besides** (nothing else added): a publisher's documents (spec 0011)
+  attach to a body it published into the catalogue (`PublishedBy` reads builds, and releases a
+  channel's publication made before); the API and CLI tests build checked files (`symtest.ELF`), as
+  the catalogue checks every build; the release package's own tests keep a test-only `AddPlaced`
+  (`export_test.go`) for bodies no check takes.
+- **Tests moved, not dropped**: onto `catalogue add`/`AddToCatalogue` and `release place`/`Place`
+  (the CLI, the API, the release, upstream and serve packages, DuckDB at the pin), onto `FollowIn` and
+  `channel follow` for an upstream's channel, onto `follow.skip` events for a follow's losses, onto
+  the place route for a promotion (`TestPlacementAndBlocks`, `TestSignedReplayPromotionAttachment`,
+  the console's), onto the channel's delay for a hold (`TestChannelDelay` at the pin, `TestHoldRoutes`).
+  Deleted with their mechanism: the store's `TestMigrationHolds` (migration 0040's columns),
+  `TestHoldReadLocked` and `TestHeldUntil` (source holds); the release package's `TestPromote`
+  (`Promote`; the promote holder's placement is 4a's tests'), `TestPlaceEarly` (`early`),
+  `TestReleaseAfterRevocation` and `TestBuildCollectedDuringIntake` (a release written after its
+  build on the channel's route; the catalogue's route answers `401` for a key removed in flight, and
+  keeps a landed build from the collector), `TestTenantBytesLimitInFlight` (`Add`'s build in flight
+  before its release; an intake counts at its insert) and `TestNoTellWithoutMode`; the bootstrap's
+  refusal of two upstreams of one channel listing one name (now planned as made, and accepted by
+  `config`); the console's `promoteFrom` (the queue places), `MirrorHold` and the follow skip's
+  dismissal.
+
 
 ## Security
 
