@@ -607,7 +607,11 @@ A publisher has no hold: a channel's delay is the one delay.
 Removing a publisher removes its keys and grants, and purges every build it published that no
 release holds (spec 0053); those placed in channels stay there, revoked and still
 served: block their bodies to stop that. `kista admin publisher remove` prints what it purged and
-kept. Caches drop the publisher at the next request.
+kept. Caches drop the publisher at the next request. Its rules in the channels count as none: a
+source the channel follows can take its names (its builds placed after the channel's delay, as
+any automatic placement), and until that source has a release of a name the channel serves the
+removed publisher's releases of it ([A name's source in a
+channel](upstreams.md#a-names-source-in-a-channel)).
 
 The tenant's auditors (`audit` on the tenant) read every publisher and its keys through the `GET`
 routes, with the administrators' answers, and change nothing (spec 0040).

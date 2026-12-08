@@ -197,7 +197,8 @@ bytes.
   `provenance` only, origin `publisher`, and only for a body that one of its own publications
   brought into the tenant (a build it published into the catalogue, or a release a channel
   publication made before) and that no other source of the tenant holds: a body an upstream, another
-  publisher or the tenant's own source also has takes documents of origin `tenant` only.
+  publisher or the tenant's own source also has takes documents of origin `tenant` only (a removed
+  source's leftover builds hold nothing here).
 - Removing: a tenant administrator, or the extension's administrator with no channel scope.
 - Making a document `readers` or `administrators`: tenant administrators.
 

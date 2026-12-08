@@ -189,9 +189,12 @@ so the operator declares it:
 - **Migration `0066_remove_home_channel_and_holds`** drops the columns `upstreams.channel_id` (with
   its index and foreign key), `upstreams.hold_seconds`, `publishers.hold_seconds`,
   `builds.available_at`, `releases.publisher_statement` and `releases.publisher_signature`, and the
-  table `follow_skips`. It gives every rule without a mode one: `follow` where the channel follows
-  the rule's source; otherwise `auto` for a publisher or an upstream (what "the channel serves what
-  lands" meant), and `manual` for the tenant's own source (`tenant`). The first placement pass after
+  table `follow_skips`, and adds `channel_sources.replaced` (the removed source a rule replaced,
+  below). It gives every rule without a mode one: `manual` where the rule names a removed source, or
+  where the channel's releases of the name from its source all came by promotion (a promotion gate
+  stays a gate); otherwise `follow` where the channel follows the rule's source, `auto` for a
+  publisher or an upstream (what "the channel serves what lands" meant), and `manual` for the
+  tenant's own source (`tenant`). The first placement pass after
   the upgrade looks at every converted rule: expect a burst of `source.waiting` events, one for each
   version waiting under a `manual` rule. A converted rule naming a lazy or pull-through upstream
   offers it the channel's misses of the name, which a rule without a mode never did. It deletes every
@@ -217,25 +220,38 @@ so the operator declares it:
     upstreams of a channel, nor two `*` entries in one channel, and a repository mirror's `*` takes
     every name its source serves.
   - **Succession is gone** (spec 0031's): a rule naming a removed source (an upstream or a
-    publisher removed) counts as no rule. A miss of the name is offered to the channel's lazy and
-    pull-through follows, and the name goes to the first follow set that offers it (has a build of
-    it the channel can serve), whose rule (mode `follow`) replaces the removed one's when it takes
-    the name. Nothing is transferred: the removed source's releases keep their source, and the
-    channel keeps serving them until the rule's new source has a release of the name (also during
-    the channel's delay). A placement by hand of the name writes its `manual` rule, as where it had
-    none. A new upstream, or one removed and added again (a new source), takes nothing when it is
-    added or lists a name later: its run lands its own builds (`landed`, not `unchanged`), and the
-    channels following it take the names then. A passthrough channel whose upstream was removed and
-    that follows another one takes the names once the new upstream brings their builds, and serves
-    nothing of them until then.
+    publisher removed) counts as no rule, and places nothing (a version of the removed source
+    waiting for the channel's delay stays out). A miss of the name is offered to the channel's lazy
+    and pull-through follows, and the name goes to the first follow set that offers it (has a build
+    of it the channel can serve), whose rule (mode `follow`) replaces the removed one's when it
+    takes the name. Nothing is transferred: the removed source's releases keep their source. The
+    rule records the removed source it replaced, and the channel serves that one source's releases
+    while the rule's new source has never had a release of the name (also during the channel's
+    delay); the new source's first release ends it for good, whatever happens to that release later.
+    A placement by hand of the name writes its `manual` rule, as where it had none. A new upstream,
+    or one removed and added again (a new source), takes nothing when it is added or lists a name
+    later: its run lands its own builds (`landed`, not `unchanged`), and the channels following it
+    take the names then; it carries none of the removed one's yanks or purges (block a body to keep
+    it out). A passthrough channel whose upstream was removed and that follows another one takes
+    the names once the new upstream brings their builds, and serves nothing of them until then.
+    Removing a publisher renews every channel's snapshot of the tenant, as removing an upstream
+    does.
   - **A bundle export from upstreams reads the catalogue** (until spec 0053 phase 6c), no channel
-    involved: each cell from the upstream's own build its cell record holds, with the original bytes
-    and signature from the source, whether a channel places it or not. A cell is `rejected` when the
-    build is withdrawn, its body blocked in the tenant, or an applied (not lifted) revocation of the
-    upstream's source covers it; private builds leave only with `-private`. The bundle's revocations
-    for an upstream source are the withdrawals, the tenant's blocks of its builds' bodies and the
-    applied upstream revocations, not a channel's yanks. The outcomes "no channel on the exporting
-    kista follows the upstream" and "not this source's build" are gone.
+    involved: each cell from the upstream's own build its cell record holds (a `conflict` cell's: the
+    build the catalogue kept for it), with the original bytes and signature from the source, whether
+    a channel places it or not. Private builds leave only with `-private` (checked first); a cell is
+    `rejected` when the build is withdrawn ("withdrawn on the exporting kista"), its body blocked in
+    the tenant ("blocked on the exporting kista"), or an applied (not lifted) revocation of the
+    upstream's source covers it ("revoked by its source, applied on the exporting kista"). The
+    bundle's revocations for an upstream source are the withdrawals, the tenant's blocks of its
+    builds' bodies and the applied upstream revocations, not a channel's yanks. The outcomes "no
+    channel on the exporting kista follows the upstream" and "not this source's build" are gone.
+    What a site importing such a bundle gets differently: a plan's pinned `versions` export only the
+    cell's current body (an older release the gateway's channel still serves is no longer exported:
+    `missing`, "no release of the plan's versions"); a channel's yank on the gateway no longer keeps a
+    body out of the bundle (only a block, a withdrawal or an applied upstream revocation does); and
+    cells waiting for a gateway channel's delay, or under a `manual` rule there, now leave with the
+    bundle (the site's own channels' rules and delay decide what it serves).
   - **Add and Promote are gone.** `kista admin release add` is gone: `kista admin catalogue add
     <tenant> <file> -name <name>`, then `kista admin release place <tenant>/<channel> -name <name>
     -source tenant -version <v>` (or let a rule or a follow take it). `-unchecked` is gone: the
@@ -269,15 +285,20 @@ so the operator declares it:
     source is trusted): the migration drops the statements and signatures releases kept, and a
     release's answer has no `publisher_statement` or `publisher_signature`. The build records the
     key in its provenance, and a placement records who placed it. A publisher attaches documents
-    (spec 0011) only to a body it published and that no other source of the tenant holds.
-  - **Licence keys count from released builds only.** A key is live for an entry only while a
-    build of it declaring the key is released (active or deprecated) in a signed channel of the
-    tenant serving its source for the name: a build in the catalogue alone no longer makes its key
-    live, so the channel's delay covers a stolen publisher key, as the source's hold did. This
-    applies to the licence keys listing (`GET …/license-keys`, `license keys`), to an import verified
-    against an entry's keys (a licence of a version no channel released yet is `kid_untrusted`
-    until one does), and to an upstream supplying a name to the licence relay (a released build of
-    it). A bundle import places what it brought before it takes the licences it carries.
+    (spec 0011) only to a body it published and that no other source of the tenant holds (a removed
+    source's leftovers aside).
+  - **A publisher's licence keys count from released builds only.** A key a publisher's build
+    declares is live for its entry only while the build is released (active or deprecated) in a
+    signed channel of the tenant serving the publisher for the name: a publisher's build in the
+    catalogue alone no longer makes its key live, so the channel's delay covers a stolen publisher
+    key, as the publisher's hold did. An upstream's build counts once it has landed in the catalogue
+    (its bytes are its source's, by the source's signature), as before. This applies to the licence
+    keys listing (`GET …/license-keys`, `license keys`) and to an import verified against an
+    entry's keys (a licence of a publisher's version no channel released yet is `kid_untrusted`
+    until one does). An upstream supplies a name to the licence relay while a build of it is in the
+    catalogue (not withdrawn, revoked or blocked), whatever a channel's delay or yank, so the relay
+    keeps its licence meanwhile; a bundle's licences are taken at import whatever the site channel's
+    delay.
   - **Source holds are gone.** `kista admin publisher hold` and `kista admin upstream hold` are gone,
     and so are `PUT …/publishers/{p}/hold` and `PUT …/upstreams/{u}/hold` (`404`) and the `hold`
     member of a publisher and an upstream. `publisher list` has no `HOLD` column (its last),

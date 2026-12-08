@@ -464,8 +464,8 @@ answers the last relay run, `{"last_run_at", "result": {"counts", "refused", "er
 request (`202`) answers the same; `409` for an upstream that relays nothing or is paused, and while
 licensing is off (an import too). An import verifies against the live keys of the entry it names,
 and a relayed licence against those of its upstream's own entry (spec 0021, 0035: that source's own
-builds declaring the key, released in a channel of the tenant: a build in the catalogue alone
-counts for nothing); without one it is
+builds declaring the key that count: a publisher's released in a channel of the tenant, its build in
+the catalogue alone counting for nothing; an upstream's in the catalogue); without one it is
 refused (`400`, `kid_untrusted`, naming the entry). A licence older (by `iat`) than the one its
 entry holds of the same name from the same issuer for the same holder is refused (`400`, "the
 licence is refused (older): …"), checked after the key and before the stored licence is compared, so not `409` (spec 0037,
@@ -473,8 +473,9 @@ licence is refused (older): …"), checked after the key and before the stored l
 relay and bundles refuse it with the rule `older` in their results.
 `GET …/license-keys` answers `{"names": [{"name", "keys": [{"kid", "sources": [{"kind":
 "publisher"|"upstream", "name", "builds": n}]}]}]}`: exactly what an import's key check would accept
-now, per entry (`sources`: the entries the key is live for, `builds` the entry's live builds
-declaring the key, each released in a channel of the tenant); keys the server refuses are
+now, per entry (`sources`: the entries the key is live for, `builds` the entry's builds declaring
+the key that count: a publisher's released in a channel of the tenant, an upstream's in the
+catalogue); keys the server refuses are
 left out. With `?source=`, one entry's keys: `200` with an empty list when it has none, `400` as for
 a write (an unknown, removed or malformed source, `tenant`, a DuckDB core or community upstream).
 A licence is a

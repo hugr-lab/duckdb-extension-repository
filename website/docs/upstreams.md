@@ -195,7 +195,8 @@ follow until the channel's administrator switches the name's source to the upstr
 ([A name's source in a channel](#a-names-source-in-a-channel)). A new upstream takes nothing
 from a removed one, when it is added or when it lists a name later: its runs land its own builds,
 and a channel that follows it takes a name whose rule names a removed source as a name without a
-rule (below).
+rule (below); a channel's yanks and purges of the removed one's releases do not pass to it either
+(block a body to keep it out).
 
 ### From the bootstrap
 
@@ -205,8 +206,9 @@ recorded once, with the rest of the section
 ([configuration](configuration.md#bootstrap), spec 0024): `channel:` is sugar for an upstream and
 that channel's `auto` follow of it (in a passthrough channel, its one follow), and
 `duckdb_versions:` its own list. An upstream that exists already and is the same is kept, and
-the section's channel follows it where it does not (planned as `follow <channel> upstream:<name>`,
-`create`, and made). A new mirror is due at once. Upstreams wanted later are added here, as above:
+the section's channel, one that exists or one the section makes, follows it where it does not
+(planned as `follow <channel> upstream:<name>`, `create`, checked as `channel follow` checks it,
+and made). A new mirror is due at once. Upstreams wanted later are added here, as above:
 the bootstrap is not a reconciler, and a restart does not make a channel follow its upstream again
 once the follow was removed (only an apply does, after `-rearm` and with `-adopt`).
 
@@ -237,7 +239,7 @@ and it removes its cells, the relayed licences of its entry (each a `license.rem
 `upstream removed`; an import there stays, under the entry's id form; see [Licensing](licensing.md#a-licences-entry))
 and the licence keys it brought. An upstream added again is another source and another entry: it
 takes none of the removed one's rules or releases, and its relay supplies a name only once a build
-of it the upstream fetched itself is released in a channel of the tenant.
+of it the upstream fetched itself is in the catalogue.
 
 **Pausing** an upstream stops runs after the cell in progress, so nothing new arrives from it;
 narrowing an entry's `versions`, or making a mirror lazy, stops fetching what they leave out. None of
@@ -355,11 +357,8 @@ skipped). A run without room counts `skipped_at_limit` ([A run at a limit](#a-ru
 | `failed` | the fetch failed (network, size, rate, the upstream's `401`/`403`), the catalogue's use could not be read, or a [limit](#a-run-at-a-limit) refused it (the tenant's bytes, the source's full catalogue); retried by the next run |
 | `not_asked` | a lazy mirror's cell nobody asked for, of no eager entry, never fetched: listed only with `?outcome=not_asked`, never stored |
 
-Upgrading to schema 65 records a cell's older outcome as the catalogue's: one that said what a run did
-in the upstream's home channel then (`released`, `yanked`, `retired`, `held`) is `unchanged`, and one that said
-another source held the name there (`shadowed`, `other_source`) is removed, fetched again by the next
-run. The filter takes the outcomes above only: another (an older one, or a dry run's `would_land`)
-is `400`, naming them (spec 0053 phase 4c), and so is `-outcome` before `upstream cells` prints.
+The filter takes the outcomes above only: another (an older one, or a dry run's `would_land`) is
+`400`, naming them (spec 0053 phase 4c), and so is `-outcome` before `upstream cells` prints.
 
 Cells that leave the matrix are removed by the next run; removing an entry or a platform removes
 its cells at once. A build of the upstream that no cell holds any more stays in the catalogue while
@@ -413,14 +412,22 @@ catalogue, placed in `incoming` and then in `prod`, is the publisher's in `prod`
 - **A rule naming a removed source counts as none** (an upstream or a publisher removed): a miss
   of the name is offered to the channel's lazy and pull-through follows, and the name goes to the
   first follow set that offers it (one whose source has a build of it the channel can serve), whose
-  rule (mode `follow`) replaces the removed one's when it takes the name. Nothing is transferred:
-  the removed source's releases keep their source, and the channel keeps serving them until the
-  rule's new source has a release of the name (also while its build waits for the channel's delay).
-  A placement by hand of the name writes its `manual` rule, as where it had none. A new upstream,
-  or one removed and added again (another source), takes nothing when it is added or lists a name
-  later: its run lands its own builds (`landed`, not `unchanged`), and the channels that follow it
-  take the names then. Nothing else falls back by itself: a yanked or blocked release of the
-  selected source leaves the name unserved until it is active again or the source is switched.
+  rule (mode `follow`) replaces the removed one's when it takes the name. A rule naming a removed
+  source places nothing: its leftover builds (a version waiting for the channel's delay, the rest of
+  a version the channel holds) stay in the catalogue. Nothing is transferred: the removed source's
+  releases keep their source. The new rule records the removed source it replaced, and the channel
+  serves that one source's releases (listed as `selected`) while the rule's new source has never had
+  a release of the name, also while its build waits for the channel's delay; the new source's first
+  release ends that for good: a later yank, purge or withdrawal of it never brings the removed
+  source back. Only one removed source is ever served: a rule replacing a source that never had a
+  release passes on the one it replaced. A placement by hand of the name writes its `manual` rule,
+  as where it had none. A new upstream, or one removed and added again (another source), takes
+  nothing when it is added or lists a name later: its run lands its own builds (`landed`, not
+  `unchanged`), and the channels that follow it take the names then. It carries none of the removed
+  one's yanks or purges either: a version a channel yanked or purged from the removed upstream is
+  placed again from the new one by its rules; block the body to keep it out. Nothing else falls back
+  by itself: a yanked or blocked release of the selected source leaves the name unserved until it is
+  active again or the source is switched.
 - **Listing:** `kista admin channel source <tenant>/<channel>` (or `GET …/sources`) shows each name,
   its source, its rule's mode, the newest version of the source the channel holds and the newest in
   the catalogue, who set it and when, the sources that have releases of it in the channel, and the
@@ -1009,9 +1016,10 @@ read. For each of the plan's sources:
 - **From an upstream, the catalogue decides** (until spec 0053 phase 6c makes a bundle carry the
   index), no channel involved: each cell takes the upstream's own build of the body its cell record
   holds, with the original bytes and the signature its source made, whether a channel places it or
-  not. A build is not exported when it is withdrawn, its body is blocked in the tenant, or an
-  applied (not lifted) revocation of the upstream's source covers it; a private build leaves only
-  with `-private`.
+  not; a `conflict` cell (the source rebuilt a version the catalogue holds) takes the build the
+  catalogue kept for it. A private build leaves only with `-private`; a build is not exported when it
+  is withdrawn, its body is blocked in the tenant, or an applied (not lifted) revocation of the
+  upstream's source covers it.
 - **From an own channel, the release decides**: each cell takes the release DuckDB would install
   from the channel now, among the plan's versions for the cell.
 
@@ -1019,9 +1027,12 @@ read. For each of the plan's sources:
 | --- | --- |
 | an upstream's build of the cell's body (an own channel: a servable release) | its file: the stored body with the signature its source made (an own channel: a signature by a key the plan pins, the serving key first) |
 | that build or release, whose body the site already holds (`body_hash` in the plan) | `unchanged`, no file |
-| an upstream's build withdrawn, its body blocked, or covered by an applied revocation of the upstream's source; an own channel's release yanked (a block too) or deprecated | `rejected`, "withdrawn on the exporting kista" |
-| private, without `-private <prefix>` | `rejected`, "private on the exporting kista" |
-| the mirror refused the cell (rejected, blocked, a conflict) | `rejected`, with the mirror's reason |
+| private, without `-private <prefix>` (checked first: nothing else of it is told) | `rejected`, "private on the exporting kista" |
+| an upstream's build withdrawn; an own channel's release yanked (a block too) or deprecated | `rejected`, "withdrawn on the exporting kista" |
+| an upstream's build whose body is blocked in the tenant | `rejected`, "blocked on the exporting kista" |
+| an upstream's build covered by an applied revocation of the upstream's source | `rejected`, "revoked by its source, applied on the exporting kista" |
+| the mirror refused the cell (rejected, blocked) | `rejected`, with the mirror's reason |
+| a `conflict` cell (the source rebuilt a version the catalogue holds) | the build the catalogue kept for the cell, as above |
 | the cell missing, or never asked by a pull-through upstream; its last fetch failed with no body held | `missing` |
 | a build of none of the plan's versions for the cell (an own channel: releases, but none of them) | `missing`, "no release of the plan's versions on the exporting kista" |
 | the cell's body not in the catalogue as the upstream's build | `missing`, "the body is not available on the exporting kista" |
@@ -1175,8 +1186,8 @@ each licence:
   own entry. None: refused, `not_supplied` or `no_target`.
 - **The checks**: the licence is in force (`not_in_force`), of the name it is carried for
   (`ext_mismatch`), of the holder the plan named, when it is set (`holder_mismatch`), and signed with
-  a key live for the target's entry: declared by a build of it released in a channel of the tenant,
-  as the placements of this import release them (`kid_untrusted`)
+  a key live for the target's entry: declared by a build of it in the catalogue, as this import
+  lands them, whatever the site channels' delay (`kid_untrusted`)
   ([The keys a licence verifies against](licensing.md#the-keys-a-licence-verifies-against)).
   Each target is checked on its own: one may take the licence while another refuses it.
   Licensing off at the site refuses each (`off`).

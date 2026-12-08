@@ -55,11 +55,16 @@ gone); a key it records counts only for its own [entry](#a-licences-entry). See
 
 A key is **live** for a [catalogue entry](upstreams.md#the-catalogue-and-a-channels-rules) (a
 source's builds of an extension in the tenant) when that source recorded it on **its own** builds
-of the extension, while the source exists, and a **live build** declares it: a release that is
-`active` or `deprecated`, in a signed channel of the tenant that serves the extension from that
-source, its body not blocked, not withdrawn. A build in the catalogue alone makes no key live: a
-licence is accepted once a channel has released a build declaring its key, so a channel's delay
-also covers a stolen publisher key.
+of the extension, while the source exists, and a build that **counts** declares it, its body not
+blocked, not withdrawn:
+
+- a **publisher's** build counts once it is released: a release that is `active` or `deprecated`,
+  in a signed channel of the tenant that serves the extension from that publisher. Its build in the
+  catalogue alone makes no key live: a licence is accepted once a channel has released a build
+  declaring its key, so a channel's delay also covers a stolen publisher key;
+- an **upstream's** build counts once it has landed in the catalogue (not revoked): its bytes are
+  its source's, verified by the source's signature at intake, whatever a channel's delay, rule or
+  yank.
 
 A record one source made on another source's build counts for neither. A withdrawn or blocked
 build makes no key live, and a removed source has none.
@@ -89,14 +94,14 @@ licence its administrator imports, and `upstream:org` with none, or with its own
   the relayed licences of its entry; an import in a removed source's entry stays, listed under the id
   form, served nowhere, removable, and gone at the end of its grace. Nothing passes to another
   source. An upstream added again is another source and another entry: its relay supplies a name
-  only once a build of it the upstream fetched itself is released in a channel of the tenant, and
-  no channel serves its licence until then.
+  only once a build of it the upstream fetched itself is in the catalogue, and no channel serves its
+  licence before one serves the name from it.
 
 `kista admin license keys <tenant> [<name>] [-source <s>]` and
 `GET /api/v1/tenants/{t}/license-keys[/{name}][?source=]` list exactly what an import's key check
 would accept at that moment: per name and key, the entries it is live for, each with the number of
-its live builds declaring it (a build in the catalogue alone is not listed). A key listed for
-several entries is declared by several sources. Keys the server refuses are left out. With
+its builds that count declaring it (a publisher's build in the catalogue alone is not listed). A key
+listed for several entries is declared by several sources. Keys the server refuses are left out. With
 `?source=`, one entry's keys: an empty list when it has none, `400` as for a write (an unknown,
 removed or malformed source, `tenant`, a DuckDB core or community upstream). Being listed means the
 key check passes; being in force and `If-Match` are checked separately.
@@ -157,11 +162,10 @@ that is not paused ([private upstreams](upstreams.md#private-upstreams)) is aske
 the upstream's **own entry** (`upstream:<name>`) when:
 
 - it is in force;
-- the upstream supplies that extension: a build of it that the upstream brought, released in a
-  channel of the tenant (an active or deprecated release in a signed channel that serves the
-  upstream's builds of the name; not withdrawn, not revoked, its body not blocked). An upstream
-  does not hand out licences for names it does not supply (`not_supplied`), and a licence it stored
-  before for a name it no longer supplies is removed (revoked);
+- the upstream supplies that extension: a build of it that the upstream brought is in the
+  catalogue (not withdrawn, not revoked, its body not blocked), whatever a channel's delay or yank.
+  An upstream does not hand out licences for names it does not supply (`not_supplied`), and a
+  licence it stored before for a name it no longer supplies is removed (revoked);
 - it verifies against the keys live for the upstream's entry (`kid_untrusted`).
 
 It replaces the licence stored in the entry when it is newer from the same upstream, or lasts

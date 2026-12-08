@@ -956,7 +956,10 @@ bootstrap:
   credential and own DuckDB versions are, its keys and platforms include the section's, and each of
   the section's names is on its allowlist with the same versions and `eager`. More than the section
   lists is the administrator's. When the section's channel does not follow an upstream that is the
-  same, the follow is planned (`follow <channel> upstream:<name>`, `create`) and made.
+  same (a channel that exists, or one the section makes in the same run), the follow is planned
+  (`follow <channel> upstream:<name>`, `create`) and made; it is checked when planned, as `channel
+  follow` checks it (the channel's package type; a passthrough channel's one follow, of an eager or
+  bundle-mode public `duckdb-core` upstream), and refused there otherwise.
 - **The client key.** `client_key` registers the tenant's [client key](signing-keys.md#client-keys)
   where the section makes its channel key: make the key in the same key source at install, for the
   purpose `client-assertion`. It is the same when it is one of the tenant's live client keys; a
