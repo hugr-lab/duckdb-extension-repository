@@ -6,11 +6,11 @@ import { useLoad, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
 import { ApiError, type Client, seg } from '../lib/http'
 import { type IndexRelease, type OrderEdge, type PurgedRelease, type StageWait, cellWaits, chainsOf, orderBody, previousOf, slotOf, stageWait } from '../lib/order'
-import { type ChannelReads, type Decision, type HomeReads, actsManual } from '../lib/queue'
+import { type ChannelReads, type Decision, type HomeReads, actsManual, followMode } from '../lib/queue'
 import { SourceLicence, modeWords, removedSource } from './Catalogue'
 import { type Promoting, PromoteDialog, promote } from './Promote'
 import { Reports } from './Reports'
-import { holdWords } from './Sources'
+import { followWords, holdWords } from './Sources'
 import { type ChannelRetention, type InForce, retentionWords } from '../lib/retention'
 
 // The pipeline (spec 0043, the owner's mockup Catalogue-Pipeline): the channels' order drawn as
@@ -92,7 +92,11 @@ export function stageWaits(stage: string, waits: Map<string, Waiting>, ds: Decis
  * wrote). */
 export function rulesByMode(ch: ChannelReads): string {
   const modes = new Map<string, number>()
-  for (const r of ch.sources) if (r.source) modes.set(modeWords(r.mode), (modes.get(modeWords(r.mode)) ?? 0) + 1)
+  for (const r of ch.sources) {
+    if (!r.source) continue
+    const m = modeWords(r.mode, followMode(ch, r.source))
+    modes.set(m, (modes.get(m) ?? 0) + 1)
+  }
   return modes.size === 0 ? 'none' : [...modes].sort().map(([m, n]) => `${n} ${m}`).join(', ')
 }
 
@@ -150,7 +154,7 @@ function StageCard({ ch, versions, first, waits, failed, retention }: {
   return (
     <div role="group" aria-label={`stage ${ch.name}`} className="flex min-w-[14rem] flex-col gap-1 rounded-md border border-line bg-surface p-4 text-[13px]">
       <Link className="font-mono text-[15px] font-semibold no-underline" to={`${base}/channels/${seg(ch.name)}`}>{ch.name}</Link>
-      <span className="text-ink-muted">{ch.follows.length > 0 ? `follows ${ch.follows.map((f) => f.source).join(', ')}` : 'follows nothing'}</span>
+      <span className="text-ink-muted">{ch.follows.length > 0 ? `follows ${ch.follows.map(followWords).join(', ')}` : 'follows nothing'}</span>
       <span>rules: {rulesByMode(ch)}</span>
       <span>DuckDB: {versions === undefined ? '…' : versions.length === 0 ? 'none' : <Mono>{versions.join(' ')}</Mono>}</span>
       <span>hold {holdWords(ch.hold)} · {rules.length} {rules.length === 1 ? 'name' : 'names'}</span>
@@ -247,7 +251,7 @@ function StageCell({ ch, prev, name, waits, reading, expanded, onToggle }: {
   const w = waits?.get(name)
   return (
     <span className="flex flex-col items-start gap-0.5">
-      <span className="flex items-center gap-1"><Badge>{modeWords(r.mode)}</Badge>{r.current && <Mono>{r.current}</Mono>}</span>
+      <span className="flex items-center gap-1"><Badge>{modeWords(r.mode, followMode(ch, r.source))}</Badge>{r.current && <Mono>{r.current}</Mono>}</span>
       {ps && ps.source !== r.source && <span className="text-[12px] text-ink-muted">serves it from <Mono>{r.source}</Mono></span>}
       {reading && <span className="text-[12px] text-ink-muted">…</span>}
       {w && (

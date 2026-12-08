@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -81,12 +82,25 @@ func (h *Handler) createChannel(w http.ResponseWriter, r *http.Request, c caller
 		Kind string `json:"kind"`
 		// PackageType is the type the channel serves (spec 0034): "" the default; never changed
 		PackageType string `json:"package_type"`
+		// Upstream is the duckdb-core upstream a passthrough channel follows (spec 0053 phase 4c:
+		// tenants.CreatePassthrough); "": none yet, the one made in it later is its follow
+		Upstream string `json:"upstream"`
 	}
 	if !body(w, r, &in, maxBody) {
 		return
 	}
 	a, _ := c.actor()
-	ch, err := h.o.Tenants.CreateChannel(r.Context(), a, p["t"], in.Name, in.Kind, in.PackageType)
+	var ch store.Channel
+	var err error
+	switch {
+	case in.Upstream == "":
+		ch, err = h.o.Tenants.CreateChannel(r.Context(), a, p["t"], in.Name, in.Kind, in.PackageType)
+	case in.Kind != store.ChannelPassthrough || in.PackageType != "" && in.PackageType != pkgtype.DuckDBExtension:
+		problem(w, http.StatusBadRequest, typeInvalid, "upstream is a passthrough channel's: the duckdb-core upstream it follows")
+		return
+	default:
+		ch, err = h.o.Tenants.CreatePassthrough(r.Context(), a, p["t"], in.Name, in.Upstream)
+	}
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
@@ -94,6 +108,9 @@ func (h *Handler) createChannel(w http.ResponseWriter, r *http.Request, c caller
 	out := map[string]any{"name": ch.Name, "kind": ch.Kind}
 	if t := shownType(ch.PackageType); t != "" {
 		out["package_type"] = t
+	}
+	if in.Upstream != "" {
+		out["upstream"] = in.Upstream
 	}
 	// a channel's GET is the index's channel detail: no version ETag, no If-Match on channels
 	created(w, r, "/api/v1/tenants/"+esc(p["t"])+"/channels/"+esc(ch.Name), out, "-")

@@ -5,6 +5,7 @@ import { useLoad, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
 import { seg } from '../lib/http'
 import { OrderDialog, Pipeline } from './Pipeline'
+import type { Upstream } from './Upstreams'
 
 interface Channel {
   name: string
@@ -66,21 +67,54 @@ export function Channels() {
   )
 }
 
-/** Creates a channel (spec 0007 phase 3): a signed one needs a key a server administrator adds. */
+type Candidate = Pick<Upstream, 'name' | 'kind' | 'mode' | 'fetch' | 'visibility' | 'hold'>
+
+/** Why an upstream cannot be a passthrough channel's follow ('' when it can), as kista checks it
+ * (spec 0053: DuckDB core, an eager mirror or a bundle-mode one, public, without a hold). */
+export function passthroughUnfit(u: Candidate) {
+  if (u.kind !== 'duckdb-core') return 'not DuckDB core'
+  if (u.mode === 'pull-through' || u.mode === 'mirror' && u.fetch === 'lazy') return u.mode === 'pull-through' ? 'pull-through' : 'a lazy mirror'
+  if (u.visibility !== 'public') return 'private'
+  if (u.hold && !/^0[a-z]*$/.test(u.hold)) return 'it has a hold'
+  return ''
+}
+
+/** The upstreams a new passthrough channel may follow, by name. */
+export function passthroughUpstreams(us: Candidate[]) {
+  return us.filter((u) => passthroughUnfit(u) === '').map((u) => u.name).sort()
+}
+
+/** Why the tenant's DuckDB core upstreams cannot be followed, each in words ("core: private"). */
+export function unfitWords(us: Candidate[]) {
+  return us.filter((u) => u.kind === 'duckdb-core' && passthroughUnfit(u) !== '').map((u) => `${u.name}: ${passthroughUnfit(u)}`).sort()
+}
+
+/** The body of POST …/channels: a passthrough channel names the upstream it follows, if one is chosen. */
+export function channelBody(name: string, kind: string, upstream: string) {
+  return kind === 'passthrough' && upstream ? { name, kind, upstream } : { name, kind }
+}
+
+/** Creates a channel (spec 0007 phase 3): a signed one needs a key a server administrator adds; a
+ * passthrough one follows a DuckDB core upstream of the tenant (spec 0053), or the one made in it. */
 function NewChannel() {
   const { client, api, base } = useTenant()
   const nav = useNavigate()
   const [name, setName] = useState('')
   const [kind, setKind] = useState('signed')
+  const [upstream, setUpstream] = useState('')
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<unknown>(null)
+  const ups = useLoad(async () => (kind === 'passthrough' ? (await client.get<{ upstreams: Upstream[] }>(`${api}/upstreams?limit=500`)).data.upstreams : []),
+    [api, kind])
+  const fit = passthroughUpstreams(ups.data ?? [])
+  const unfit = unfitWords(ups.data ?? [])
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (busy) return
     setBusy(true)
     setFailure(null)
     try {
-      await client.post(`${api}/channels`, { body: { name, kind } })
+      await client.post(`${api}/channels`, { body: channelBody(name, kind, upstream) })
       nav(`${base}/channels/${seg(name)}`)
     } catch (err) {
       setFailure(err)
@@ -93,10 +127,25 @@ function NewChannel() {
         <div className="flex flex-wrap gap-4">
           <Field label="Name" hint="a path segment: lowercase letters, digits and -"><input className="field font-mono" required pattern="[a-z0-9][a-z0-9-]{0,62}" value={name} onChange={(e) => setName(e.target.value)} /></Field>
           <Field label="Kind">
-            <select className="field" value={kind} onChange={(e) => setKind(e.target.value)}><option value="signed">signed</option><option value="passthrough">passthrough</option></select>
+            <select className="field" value={kind} onChange={(e) => { setKind(e.target.value); setUpstream('') }}><option value="signed">signed</option><option value="passthrough">passthrough</option></select>
           </Field>
+          {kind === 'passthrough' && fit.length > 0 && (
+            <Field label="Follows upstream" hint="a public DuckDB core upstream, eager or bundle mode, without a hold">
+              <select className="field font-mono" value={upstream} onChange={(e) => setUpstream(e.target.value)}>
+                <option value="">none yet: the one made in it</option>
+                {fit.map((u) => <option key={u} value={u}>{u}</option>)}
+              </select>
+            </Field>
+          )}
         </div>
-        <Note>A signed channel serves what its key signs: a server administrator adds the key. A passthrough channel serves DuckDB's core byte-identical. Give it DuckDB versions on its page.</Note>
+        {ups.error != null && <ErrorBox error={ups.error} />}
+        {kind === 'passthrough' && ups.data && fit.length === 0 && (
+          <Note>No upstream of the tenant can be its follow: a passthrough channel follows a public DuckDB core upstream, an eager mirror or a
+            bundle-mode one, without a hold{unfit.length > 0 ? <> ({unfit.join('; ')})</> : ', and the tenant has none'}. It is created following
+            nothing: the DuckDB core upstream made in it, or one it follows from its Sources tab, is its follow.</Note>
+        )}
+        <Note>A signed channel serves what its key signs: a server administrator adds the key. A passthrough channel serves DuckDB's core byte-identical: it
+          follows one DuckDB core upstream, an existing one chosen here or the one made in it later. Give it DuckDB versions on its page.</Note>
         {failure != null && <ErrorBox error={failure} />}
         <div><Button type="submit" tone="brand" disabled={busy}>Create</Button></div>
       </form>

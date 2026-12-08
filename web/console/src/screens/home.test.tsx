@@ -270,6 +270,34 @@ describe('the pages', () => {
     expect(screen.getByText(/new versions under manual rules 1, holds ending within a day 2/)).toBeTruthy()
   })
 
+  // spec 0053 phase 4c (review): nightly follows publisher:ci manually, and 0.4.0 waits under acl's follow rule there
+  const manualFollow = () => {
+    const r = reads()
+    const nightly = r.channels[0]
+    nightly.follows = [{ ...nightly.follows[0], mode: 'manual' }]
+    nightly.sources = [{ ...nightly.sources[0], waiting: '0.4.0' }]
+    return r
+  }
+
+  it("marks a manual follow in the matrix: its header and its rules' cells", async () => {
+    api(manualFollow())
+    home(<Catalogue />)
+    const row = (await screen.findByRole('link', { name: 'acl' })).closest('tr')!
+    expect(screen.getByText(/follows publisher:ci \(manual\) · hold none/)).toBeTruthy()
+    expect(within(row).getByText('follow (manual)')).toBeTruthy()
+  })
+
+  it("names a manual follow in the queue, says what Make auto does, and links to the channel's follows", async () => {
+    const calls = api(manualFollow())
+    home(<Decisions />)
+    const acl = await screen.findByRole('group', { name: 'acl nightly actions' })
+    expect((acl.closest('tr') as HTMLElement).textContent).toContain("0.4.0 waits in nightly (it serves 0.3.0) under publisher:ci's manual follow")
+    expect(within(acl).getByRole('link', { name: 'The follows of nightly' }).getAttribute('href')).toBe('/t/acme/channels/nightly?tab=sources')
+    fireEvent.click(within(acl).getByRole('button', { name: 'Make acl auto in nightly' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT' && c.path === '/channels/nightly/sources/acl')).toBe(true))
+    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ source: 'publisher:ci', mode: 'auto' })
+  })
+
   it('skips a waiting version as a decision, and undoes it with its ETag', async () => {
     const calls = api(reads())
     home(<Decisions />)

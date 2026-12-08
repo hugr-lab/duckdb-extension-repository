@@ -333,6 +333,8 @@ func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel,
 				return err
 			}
 			switch {
+			case ch.Kind == store.ChannelPassthrough:
+				mode = store.RuleFollow // spec 0053 phase 4c (review): its one follow's rule, which places it
 			case src == store.SourceTenant && cur.Mode == store.RuleAuto:
 				mode = store.RuleManual // a rule turned to the tenant is never automatic
 			case cur.Mode == store.RuleFollow && cur.Source != src:

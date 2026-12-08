@@ -140,6 +140,8 @@ const json = (body: unknown, status = 200, etag = '') =>
 
 interface Fake {
   decisions?: Decision[]
+  /** nightly follows publisher:ci manually, its rule of lantern the follow's (spec 0053 phase 4c) */
+  manualFollow?: boolean
   stagingPurged?: unknown[]
   /** the staging index of relay fails */
   failIndex?: boolean
@@ -160,8 +162,9 @@ function api(f: Fake = {}) {
   const calls: Call[] = []
   const channels: ChannelReads[] = [
     { name: 'beta', hold: '0s', follows: [], sources: [] },
-    { name: 'nightly', hold: '0s', follows: [], sources: [{ name: 'relay', source: 'tenant', current: '1.0', available: {} },
-      { name: 'beacon', source: 'tenant', current: '2.0', available: {} }] },
+    { name: 'nightly', hold: '0s', follows: f.manualFollow ? [{ source: 'publisher:ci', mode: 'manual', set_by: 'x', set_at: '', skips: {} }] : [],
+      sources: [{ name: 'relay', source: 'tenant', current: '1.0', available: {} }, { name: 'beacon', source: 'tenant', current: '2.0', available: {} },
+        ...(f.manualFollow ? [{ name: 'lantern', source: 'publisher:ci', mode: 'follow', current: '0.1', available: {} }] : [])] },
     { name: 'prod', hold: '0s', follows: [], sources: [] },
     { name: 'staging', hold: '24h0m0s', follows: [], sources: [{ name: 'relay', source: 'tenant', mode: 'manual', waiting: '1.0', available: {} },
       { name: 'beacon', source: 'upstream:core', mode: 'auto', available: {} }, { name: 'lantern', source: 'tenant', available: {} }] },
@@ -282,6 +285,15 @@ describe('the pipeline', () => {
     expect(calls.find((c) => c.method === 'POST')).toMatchObject({ path: '/channels/staging/extensions/relay/releases/promote',
       body: { from_channel: 'nightly', version: '1.0' } })
     expect(await screen.findByText('1.0 promoted to staging')).toBeTruthy()
+  })
+
+  it("marks a stage's manual follow and its follow rules (spec 0053 phase 4c)", async () => {
+    api({ manualFollow: true })
+    page('server')
+    await pipeline()
+    const nightly = await screen.findByRole('group', { name: 'stage nightly' })
+    expect(within(nightly).getByText('follows publisher:ci (manual)')).toBeTruthy()
+    expect(within(nightly).getByText(/rules: .*1 follow \(manual\)/)).toBeTruthy()
   })
 
   it("reads a version's reports by its bodies only, none without one, and Not now closes the panel", async () => {

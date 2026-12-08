@@ -6,7 +6,7 @@ import { useLoad, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
 import { ApiError, seg } from '../lib/http'
 import { previousOf } from '../lib/order'
-import { type Decision, type HomeReads, type Item, decisionBody, groups, itemKey, promoteFrom } from '../lib/queue'
+import { type Decision, type HomeReads, type Item, decisionBody, followMode, groups, itemKey, promoteFrom } from '../lib/queue'
 import { type CatalogueBuild, PlaceDialog, RuleDialog, SourceLicence, compareVersions, entryPath, modeWords, placeBody, purgeable } from './Catalogue'
 import { promoteBody } from './Promote'
 import { ReportLines } from './ReportPage'
@@ -27,11 +27,22 @@ interface Written {
   what: string
 }
 
+/** The rule a waiting version is under, in words (spec 0053: a follow's rule acts as its follow, so
+ * one under a manual follow names the follow). */
+export function underWords(i: Extract<Item, { group: 'manual' }>, reads?: HomeReads) {
+  if (i.mode === 'follow') {
+    const ch = reads?.channels.find((c) => c.name === i.channel)
+    return ch && followMode(ch, i.source) === 'manual' ? <>under <Mono>{i.source}</Mono>'s manual follow</>
+      : <>under a follow's rule (the channel no longer follows <Mono>{i.source}</Mono>)</>
+  }
+  return <>under a {modeWords(i.mode)} rule</>
+}
+
 /** What an item is about, in words. */
-function itemWords(i: Item) {
+function itemWords(i: Item, reads?: HomeReads) {
   switch (i.group) {
     case 'manual':
-      return <><Mono>{i.waiting}</Mono> waits in <Mono>{i.channel}</Mono>{i.current ? <> (it serves <Mono>{i.current}</Mono>)</> : ''} under a {modeWords(i.mode)} rule</>
+      return <><Mono>{i.waiting}</Mono> waits in <Mono>{i.channel}</Mono>{i.current ? <> (it serves <Mono>{i.current}</Mono>)</> : ''} {underWords(i, reads)}</>
     case 'holds':
       return <>{i.version ? <><Mono>{i.version}</Mono> </> : ''}held until {when(i.until)}{i.channel ? <> for <Mono>{i.channel}</Mono></> : ''}</>
     case 'skipped':
@@ -154,7 +165,7 @@ export function Decisions() {
                 ['Extension', (i) => <span className="flex flex-col"><Mono>{i.name}</Mono><span className="text-[12px] text-ink-muted"><Mono>{i.source}</Mono></span></span>],
                 ['What', (i) => (
                   <span className="text-[13px]">
-                    {itemWords(i)}
+                    {itemWords(i, reads)}
                     {itemVersion(i) && <RowReports item={i} version={itemVersion(i)} versionsOf={versionsOf} />}
                   </span>
                 )],
@@ -200,8 +211,16 @@ function ItemActions({ item: i, reads, busy, onDecide, onChanged, versionsOf }: 
     <>
       {i.group === 'manual' && <Take item={i} versionsOf={versionsOf} />}
       {(i.group === 'manual' || i.group === 'skipped' || i.group === 'nochannel') && <Button disabled={busy} onClick={onDecide}>{i.group === 'manual' ? 'Skip' : 'Dismiss'}</Button>}
-      {i.group === 'manual' && i.source !== 'tenant' && perms.channelAdmin(i.channel) && <Button disabled={changing} onClick={() => setMode('auto')}>Make auto</Button>}
-      {i.group === 'failed' && i.mode !== 'manual' && perms.channelAdmin(i.channel) && <Button disabled={changing} onClick={() => setMode('manual')}>Make manual</Button>}
+      {/* a named rule of the name, auto (spec 0053 phase 4c: under a manual follow, the follow stays manual) */}
+      {i.group === 'manual' && i.source !== 'tenant' && perms.channelAdmin(i.channel) && (
+        <Button disabled={changing} onClick={() => setMode('auto')}>Make {i.name} auto in {i.channel}</Button>
+      )}
+      {i.group === 'manual' && i.mode === 'follow' && perms.channelAdmin(i.channel) && (
+        <Link className="text-[13px]" to={`${base}/channels/${seg(i.channel)}?tab=sources`}>The follows of {i.channel}</Link>
+      )}
+      {i.group === 'failed' && i.mode !== 'manual' && perms.channelAdmin(i.channel) && (
+        <Button disabled={changing} onClick={() => setMode('manual')}>Make {i.name} manual in {i.channel}</Button>
+      )}
       {i.group === 'failed' && /block/i.test(i.outcome) && <Link className="text-[13px]" to={`${base}/blocks`}>Open the block</Link>}
       {(i.group === 'holds' && held || i.group === 'nochannel') && placeTo.length > 0 && (
         <Button disabled={busy} onClick={() => setPlacing(true)}>{i.group === 'holds' ? 'Place early…' : 'Place…'}</Button>

@@ -2,6 +2,7 @@
 
 - **Status**: implemented (phase 1: the fork and kista's switch; phase 2: the template). The publish step's authentication (OIDC or an API key) is superseded by [0023](../0023-publisher-keys/spec.md): it signs with a publisher key
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: a developer's publisher needs no mark: its publications record their builds' licence keys.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 4c): the kit publishes into the catalogue (`kista_publish.py --catalogue`, `catalogue: true`), placed at once by the channels following the publisher; making it the default and dropping the channel's route is a follow-up in extension-ci-tools before phase 4d.
 - **Date**: 2026-10-19
 - **Author**: vgsml, Claude
 

@@ -183,6 +183,46 @@ so the operator declares it:
 
 ## Upgrading to the next release (schema 65)
 
+### Follow modes, passthrough channels and the developer kit's route (spec 0053, phase 4c)
+
+No migration. Phases 4a and 4b's mechanisms get their API, CLI and console; nothing goes yet.
+
+- **A follow's mode over the API.** `PUT …/channels/{c}/follows/{source}` takes an optional body,
+  `{"mode": "auto"}` or `{"mode": "manual"}`; without one (as before) a new follow is `auto` and an
+  existing one keeps its mode. The follows' answers carry `mode`. The CLI's `channel follow … -mode auto|manual`
+  sets it, and its table has a `MODE` column after `SOURCE`: a script reading its columns by
+  position moves one over.
+- **A passthrough channel following an existing upstream.** `POST …/channels` takes `upstream` with
+  `kind: passthrough` (the CLI's `channel create … -kind passthrough -upstream <name>`): the
+  `duckdb-core` upstream, made in another channel, is its one follow. `upstream` on a signed
+  channel is `400`. A passthrough channel with no follow (none chosen at its creation, or its
+  upstream removed) may follow a fit upstream (`PUT …/follows/{source}`, `channel follow`; a tenant
+  administrator's), and its follow takes over a removed upstream's rules and releases of each name it
+  takes, then or later; with a follow, `PUT` on it stays `400`.
+- **The cells filter** refuses an outcome no cell records (`400`, naming the outcomes), where it
+  answered an empty list: a script still asking for `released`, `yanked`, `retired`, `held`,
+  `shadowed`, `other_source` or a dry run's `would_land` fails loudly now. `upstream cells -outcome`
+  refuses it before its table (exit 2).
+- **The catalogue's publication places at once.** `POST …/catalogue/extensions/{ext}/builds` lands
+  a publisher's build, then the tenant's channels whose rules or follows take the publisher place
+  it, as an upstream's arrivals are (each after its delay; a `manual` rule or follow leaves the
+  version waiting); a tenant principal's build is placed by hand only, as before. The answer comes
+  after those placements (the upload slot is released first) and adds `source` (`publisher:<name>`,
+  the entry its metadata is written to) and `placed`, every channel the build is released in (it
+  was always `[]`), now **left out** when a placement failed or could not be read (the placement
+  pass finishes it). A script that placed by hand after publishing into a following channel finds
+  the version placed (`200`).
+- **Move publishers to the catalogue's route now**: spec 0053 phase 4d removes the channel's
+  publication route. For each publisher: grant `publish` on its names without a channel (a grant on
+  a channel does not reach the catalogue's route), make the channels that took its builds follow it
+  (or give them rules naming it), and publish with `kista_publish.py --catalogue` (the extension
+  template's `catalogue: true`, its `uses:` and `ci_tools_version` moved to an extension-ci-tools
+  commit that has it). A channel with a delay places the build when the delay ends. Until phase
+  4d, a grant without a channel also reaches every channel's publication route.
+- **The console** sets a follow's mode, creates a passthrough channel following a chosen upstream
+  (and lets one whose upstream is gone follow another), and sets an upstream's own DuckDB versions; a
+  `manual` follow's rules are in **Needs a decision** like a `manual` rule's, named so.
+
 ### Upstreams fill the catalogue (spec 0053, phase 4b)
 
 - **Migration `0065_upstream_matrix`** adds an upstream's own list of DuckDB versions
@@ -199,7 +239,8 @@ so the operator declares it:
   `would_land` (was `would_release`). The migration records a cell that said `released`, `yanked`,
   `retired` or `held` as `unchanged`, and removes one that said `shadowed` or `other_source` (the
   next run fetches it into the catalogue); a script or an alert reading those outcomes reads
-  `landed` and `unchanged` now. `?outcome=` takes the new outcomes only. The event of a build an
+  `landed` and `unchanged` now. `?outcome=` takes the new outcomes only (an older one is `400` from
+  phase 4c, above). The event of a build an
   upstream brings is `catalogue.arrival` (with `upstream`, `url`, `key`, `trigger`, `bundle`);
   `upstream.release` is no longer written, its placements being `release.place`, and
   `?kind=upstream.release` on the events route is now `400` (an unknown kind): read

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, SearchBox, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
 import { useLoad, useTenant } from '../lib/context'
+import { useHome } from '../lib/home'
 import { seg, sourceSeg } from '../lib/http'
 import { PlaceDialog, compareVersions, modeWords, placeBody, removedSource } from './Catalogue'
 import { HoldForm } from './Holds'
@@ -10,9 +11,10 @@ import { HoldForm } from './Holds'
 // upstream, a publisher, the tenant), and takes that source's versions from the tenant's catalogue
 // by the rule's mode: auto, each new version once the channel's hold (its delay) has passed; manual,
 // the versions placed by hand (a placement by hand writes it); follow, a rule a follow of the whole
-// source wrote, as the follow's mode. A rule an arrival wrote has no mode: the channel serves what
-// lands in it. A signed channel may follow whole sources and delay its automatic placements; a
-// passthrough channel's rules take no mode.
+// source wrote, as the follow's mode (spec 0053: auto or manual). A rule an arrival wrote has no
+// mode: the channel serves what lands in it. A signed channel may follow whole sources and delay its
+// automatic placements; a passthrough channel's rules take no mode, and its one follow is its
+// duckdb-core upstream's, shown and never changed here.
 
 export interface SourceRow {
   name: string
@@ -35,6 +37,8 @@ export interface SourceRow {
 
 export interface FollowRow {
   source: string
+  /** spec 0053: auto places each new version of the source's names, manual leaves them to an administrator */
+  mode?: string
   set_by: string
   set_at: string
   skips: Record<string, string>
@@ -68,6 +72,16 @@ export function keptMode(r: Pick<SourceRow, 'source' | 'mode'>, to: string) {
   return `keep it (${modeWords(r.mode)})`
 }
 
+/** A follow in words, its mode after the source when manual: "upstream:core", "publisher:ci (manual)". */
+export function followWords(f: Pick<FollowRow, 'source' | 'mode'>) {
+  return f.mode === 'manual' ? `${f.source} (manual)` : f.source
+}
+
+/** The body of PUT …/follows/{source}: the mode chosen, or none (a new follow auto, an existing one's kept). */
+export function followBody(mode: string) {
+  return mode ? { body: { mode } } : {}
+}
+
 /** A hold as the API answers it (a Go duration) in words: "24h0m0s" is 24h, "0s" none. */
 export function holdWords(h?: string) {
   if (!h || /^0[a-z]*$/.test(h)) return 'none'
@@ -84,6 +98,16 @@ export function holdInput(s: string) {
 export function Sources({ channel, kind }: { channel: string; kind?: string }) {
   const { client, api, perms } = useTenant()
   const signed = kind === 'signed'
+  const passthrough = kind === 'passthrough'
+  // the channel's follows: their card, and the mode a follow's rule acts as (spec 0053)
+  const fpath = `${api}/channels/${seg(channel)}/follows`
+  // read once the channel's kind is known: a signed or passthrough channel's
+  const follows = useLoad(() => (signed || passthrough ? client.get<{ follows: FollowRow[] }>(fpath).then((r) => r.data.follows)
+    : Promise.resolve(undefined)), [fpath, signed, passthrough])
+  const followOf = (source: string) => {
+    const f = follows.data?.find((x) => x.source === source)
+    return f ? f.mode || 'auto' : undefined
+  }
   const [prefix, setPrefix] = useState('')
   const [changing, setChanging] = useState<SourceRow | null>(null)
   const [to, setTo] = useState('')
@@ -129,7 +153,7 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
           columns={[
             ['Extension', (r) => <Mono>{r.name}</Mono>],
             ['Source', (r) => (r.source ? <span className="whitespace-nowrap"><Mono>{r.source}</Mono></span> : <span className="text-ink-muted">none: nothing is served</span>)],
-            ...(signed ? [['Mode', (r: SourceRow) => (r.source ? <Badge>{modeWords(r.mode)}</Badge> : '')] as [string, (r: SourceRow) => React.ReactNode]] : []),
+            ...(signed ? [['Mode', (r: SourceRow) => (r.source ? <Badge>{modeWords(r.mode, followOf(r.source))}</Badge> : '')] as [string, (r: SourceRow) => React.ReactNode]] : []),
             ['Versions', (r) => (
               <span className="flex flex-wrap items-center gap-1">
                 {r.current ? <Mono>{r.current}</Mono> : r.source && <span className="text-ink-muted">none placed</span>}
@@ -164,7 +188,7 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
           ]}
         />
       )}
-      {signed && <Follows channel={channel} known={known} onChanged={list.reload} />}
+      {(signed || passthrough) && <Follows channel={channel} known={known} follows={follows} onChanged={list.reload} fixed={!signed} />}
       <Confirm open={changing !== null} title={`The rule for ${changing?.name ?? ''}`} confirm="Save" disabled={busy || !to}
         onConfirm={doChange}
         onClose={() => setChanging(null)}>
@@ -222,31 +246,60 @@ function ChannelHold({ channel }: { channel: string }) {
   )
 }
 
-/** A channel's follows (spec 0033): each a whole source taken automatically, the names it skips
- * listed with the reason at the placement pass's look (a new build of the source, or hourly). */
-function Follows({ channel, known, onChanged }: { channel: string; known: string[]; onChanged: () => void }) {
+/** What useLoad answers: the data once read, its error, and a reload. */
+type Loaded<T> = { data?: T; error?: unknown; loading: boolean; reload: () => void }
+
+/** The mode a Follow form leaves as it is: an existing follow's ("keep"), or a new one's (auto). */
+export function keptFollowWords(followed?: string) {
+  return followed ? `keep its mode (${followed})` : 'auto (a new follow)'
+}
+
+/** A channel's follows (spec 0033): each a whole source, its mode (spec 0053: auto places each new
+ * version, manual takes the names and leaves their versions to an administrator) set when it is
+ * followed and changed in its row, the names it skips listed with the reason at the placement pass's
+ * look (a new build of the source, or hourly). A passthrough channel (fixed) has at most one follow,
+ * its duckdb-core upstream's: shown, never changed here; without one (its upstream removed) it may
+ * follow one again. */
+function Follows({ channel, known, follows: list, onChanged, fixed }: {
+  channel: string; known: string[]; follows: Loaded<FollowRow[]>; onChanged: () => void; fixed: boolean
+}) {
   const { client, api } = useTenant()
+  const home = useHome()
   const path = `${api}/channels/${seg(channel)}/follows`
-  const list = useLoad(() => client.get<{ follows: FollowRow[] }>(path), [path])
   const [source, setSource] = useState('')
+  const [mode, setMode] = useState('')
   const [removing, setRemoving] = useState('')
+  const [switching, setSwitching] = useState<FollowRow | null>(null)
   const reload = () => {
     list.reload()
     onChanged()
+    home?.reload() // the queue and the matrix read the follows' modes too
   }
   const { busy, failure, act } = useAction('The follow', reload)
-  const follows = list.data?.data.follows ?? []
+  const follows = list.data ?? []
+  const followed = follows.find((f) => f.source === source.trim())
+  // a passthrough channel follows again only once its follow is gone, as read for it (not a read
+  // still on its way, nor one made before its kind was known)
+  const offer = !fixed || (!list.loading && list.data !== undefined && follows.length === 0)
   return (
     <Card title="Follows">
       <div className="flex flex-col gap-4">
-        <Note>A follow takes a name of its source the channel has no rule for once the source has a build of it the channel can serve
-          (fitting its DuckDB versions or C API, not withdrawn, revoked or blocked), each new version once the channel's hold (its
-          delay) has passed. It skips a name a rule of the channel names another source for, and one with no rule that a follow set
-          before it takes; a rule naming the source takes such a name.</Note>
+        {fixed ? (
+          <Note>A passthrough channel has at most one follow, of its DuckDB core upstream: everything the upstream brings, byte-identical,
+            never changed here. Removing the upstream ends it, and the channel serves nothing until it follows a public DuckDB core upstream
+            again (an eager mirror or a bundle-mode one, without a hold).</Note>
+        ) : (
+          <Note>A follow takes a name of its source the channel has no rule for once the source has a build of it the channel can serve
+            (fitting its DuckDB versions or C API, not withdrawn, revoked or blocked): <b>auto</b> places each new version once the
+            channel's hold (its delay) has passed, <b>manual</b> takes the names and leaves their versions to be placed by hand. It skips
+            a name a rule of the channel names another source for, and one with no rule that a follow set before it takes; a rule naming
+            the source takes such a name.</Note>
+        )}
         {failure != null && <ErrorBox error={failure} />}
         {list.error ? <ErrorBox error={list.error} /> : !list.data ? <Loading /> : follows.length === 0 ? <Empty>Follows no source.</Empty> : (
           <Table rows={follows} rowKey={(f) => f.source} columns={[
             ['Source', (f) => <Mono>{f.source}</Mono>],
+            ['Mode', (f) => <Badge>{f.mode || 'auto'}</Badge>],
             ['Since', (f) => <span className="text-[13px] text-ink-muted">{when(f.set_at)} by <Mono>{f.set_by}</Mono></span>],
             ['Skipped', (f) => {
               const names = Object.keys(f.skips).sort()
@@ -256,26 +309,56 @@ function Follows({ channel, known, onChanged }: { channel: string; known: string
                 </ul>
               )
             }],
-            ['', (f) => <Button tone="danger-outline" disabled={busy} onClick={() => setRemoving(f.source)}>Unfollow…</Button>],
+            ...(fixed ? [] : [['', (f: FollowRow) => (
+              <span role="group" aria-label={`${f.source} follow actions`} className="flex gap-1.5">
+                <Button disabled={busy} onClick={() => setSwitching(f)}>Make {f.mode === 'manual' ? 'auto' : 'manual'}…</Button>
+                <Button tone="danger-outline" disabled={busy} onClick={() => setRemoving(f.source)}>Unfollow…</Button>
+              </span>
+            )] as [string, (f: FollowRow) => React.ReactNode]]),
           ]} />
         )}
-        <form className="flex items-end gap-2" onSubmit={(e) => {
-          e.preventDefault()
-          const s = source.trim()
-          act(() => client.put(`${path}/${sourceSeg(s)}`)).then((ok) => {
-            if (ok) {
-              setSource('')
-              reload()
-            }
-          })
-        }}>
-          <Field label="Follow a source" hint="upstream:<name> or publisher:<name>; never the tenant">
-            <input className="field font-mono" list="follow-choices" required value={source} onChange={(e) => setSource(e.target.value)} />
-          </Field>
-          <datalist id="follow-choices">{known.map((s) => <option key={s} value={s} />)}</datalist>
-          <Button type="submit" disabled={busy}>Follow</Button>
-        </form>
+        {offer && (
+          <form className="flex items-end gap-2" onSubmit={(e) => {
+            e.preventDefault()
+            const s = source.trim()
+            act(() => client.put(`${path}/${sourceSeg(s)}`, followBody(fixed ? '' : mode))).then((ok) => {
+              if (ok) {
+                setSource('')
+                setMode('')
+                reload()
+              }
+            })
+          }}>
+            <Field label="Follow a source" hint={fixed ? 'upstream:<name> of a public DuckDB core upstream' : 'upstream:<name> or publisher:<name>; never the tenant'}>
+              <input className="field font-mono" list="follow-choices" required value={source} onChange={(e) => setSource(e.target.value)} />
+            </Field>
+            <datalist id="follow-choices">{known.map((s) => <option key={s} value={s} />)}</datalist>
+            {!fixed && (
+              <Field label="Follow mode" hint="auto places each new version; manual leaves them to be placed by hand">
+                <select className="field" value={mode} onChange={(e) => setMode(e.target.value)}>
+                  <option value="">{keptFollowWords(followed ? followed.mode || 'auto' : undefined)}</option>
+                  <option value="auto">auto</option>
+                  <option value="manual">manual</option>
+                </select>
+              </Field>
+            )}
+            <Button type="submit" disabled={busy}>Follow</Button>
+          </form>
+        )}
       </div>
+      <Confirm open={switching !== null} title={`Make the follow of ${switching?.source ?? ''} ${switching?.mode === 'manual' ? 'auto' : 'manual'}?`}
+        confirm={switching?.mode === 'manual' ? 'Make auto' : 'Make manual'}
+        onConfirm={() => {
+          const f = switching!
+          setSwitching(null)
+          act(() => client.put(`${path}/${sourceSeg(f.source)}`, followBody(f.mode === 'manual' ? 'auto' : 'manual'))).then((ok) => ok && reload())
+        }}
+        onClose={() => setSwitching(null)}>
+        <p>{switching?.mode === 'manual'
+          ? 'Its names then take each new version automatically, once the channel’s hold has passed; the placement pass looks at them again at once.'
+          : 'Its names keep the versions they hold; new versions wait to be placed by hand.'} The follow keeps its place in the order: between two
+          follows offering a name, the first set takes it.</p>
+      </Confirm>
       <Confirm open={removing !== ''} title={`Stop following ${removing}?`} confirm="Unfollow" danger
         onConfirm={() => {
           const s = removing

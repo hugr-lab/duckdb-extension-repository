@@ -291,7 +291,7 @@ func (s *Service) CreatePassthrough(ctx context.Context, a authz.Actor, tenant, 
 		if err != nil {
 			return err
 		}
-		if err := passthroughUpstream(u); err != nil {
+		if err := store.PassthroughUpstream(u); err != nil {
 			return err
 		}
 		c.TenantID = t.ID
@@ -309,24 +309,6 @@ func (s *Service) CreatePassthrough(ctx context.Context, a authz.Actor, tenant, 
 			map[string]any{"source": store.SourceUpstreamPrefix + u.Name, "mode": store.RuleAuto})
 	})
 	return c, err
-}
-
-// passthroughUpstream checks that an upstream may be a passthrough channel's one follow (spec 0053):
-// a duckdb-core upstream (DuckDB checks a core-typed repository against its core keys only), an eager
-// mirror or a bundle-mode one (a passthrough channel's callers carry no token: none would ask a lazy
-// mirror or a pull-through upstream), public, without a hold (the rule upstream.SetHold keeps).
-func passthroughUpstream(u store.Upstream) error {
-	switch {
-	case u.Kind != store.UpstreamCore:
-		return fmt.Errorf("%w: a passthrough channel follows a duckdb-core upstream, not %s", store.ErrInvalid, u.Kind)
-	case u.Mode == store.ModePullThrough || u.Mode == store.ModeMirror && u.FetchMode == store.FetchLazy:
-		return fmt.Errorf("%w: a passthrough channel follows an eager mirror or a bundle-mode upstream: its requests carry no token, so no one could ask", store.ErrInvalid)
-	case u.Visibility != store.Public:
-		return fmt.Errorf("%w: a passthrough channel's releases are public: its upstream must be", store.ErrInvalid)
-	case u.Hold > 0:
-		return fmt.Errorf("%w: a passthrough channel's upstream takes no hold", store.ErrInvalid)
-	}
-	return nil
 }
 
 // ListChannels lists a tenant's channels.

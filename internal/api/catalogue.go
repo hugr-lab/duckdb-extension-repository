@@ -178,8 +178,24 @@ func (h *Handler) placeRelease(w http.ResponseWriter, r *http.Request, c caller,
 	h.answerReleases(w, r, c, p, rels, existed, false)
 }
 
-// publishToCatalogue publishes into the tenant's catalogue only (spec 0033): publish on the name
-// tenant-wide, the same request as a channel's publication without "current".
+// publishedJSON is a publication into the catalogue's answer (spec 0053 phase 4c): the build, its
+// source as answers name it, and where it is released once the channels taking the source placed it.
+type publishedJSON struct {
+	catalogueBuildJSON
+	// Source is publisher:<name>, or tenant for a tenant principal's publication; omitted when it
+	// could not be read
+	Source string `json:"source,omitempty"`
+	// Placed is every channel the build is released in once its placements completed (none: no
+	// channel takes it now); omitted when a placement failed or could not be read, which the
+	// placement pass finishes
+	Placed *[]store.Placed `json:"placed,omitempty"`
+}
+
+// publishToCatalogue publishes into the tenant's catalogue (spec 0033): publish on the name
+// tenant-wide, the same request as a channel's publication without "current". It is the developer
+// kit's route (spec 0053 phase 4c): a publisher's build is placed at once by the channels whose rules
+// or follows take its source, as an upstream's arrivals are (the tenant's own build is placed by hand
+// only), after the upload slot is released; the answer says where it is released.
 func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	u, ok := h.readUpload(w, r, c, false)
 	if !ok {
@@ -192,6 +208,7 @@ func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c c
 		Publish: &release.Publication{Version: u.version, Platform: u.platform, Provenance: provenance(a, c), KeySources: keySources(c),
 			Statement: c.statement(), Signature: c.signature(), KeyID: keyID(c)},
 	})
+	u.done() // the body is read and landed: placing holds no upload slot
 	if err != nil {
 		h.publishErr(w, err, false)
 		return
@@ -200,11 +217,22 @@ func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c c
 	if existed {
 		code = http.StatusOK
 	}
-	bj := catalogueBuildOf(b, nil, h.o.Store.Now())
+	out := publishedJSON{catalogueBuildJSON: catalogueBuildOf(b, nil, h.o.Store.Now())}
 	if id, ok := strings.CutPrefix(b.Source, store.SourcePublisherPrefix); ok {
-		bj.PublisherID = id // spec 0037: the publisher that published
+		out.PublisherID = id // spec 0037: the publisher that published
 	}
-	reply(w, r, code, bj, "", noStore)
+	if label, err := h.o.Store.SourceLabel(r.Context(), b.Source); err != nil {
+		h.o.Log.Warn("api: a publication's source", "tenant", b.TenantID, "build", b.ID, "err", err)
+	} else {
+		out.Source = label
+	}
+	if placed, err := h.o.Releases.PlaceBuild(r.Context(), b); err != nil {
+		// the build landed: the placement pass finishes what failed
+		h.o.Log.Warn("api: placing a publication", "tenant", b.TenantID, "build", b.ID, "name", b.Name, "err", err)
+	} else {
+		out.Placed = &placed
+	}
+	reply(w, r, code, out, "", noStore)
 }
 
 // withdraw withdraws a version of a name from a publisher's source in the tenant (spec 0033 phase

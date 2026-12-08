@@ -1284,3 +1284,21 @@ func (t *Tx) UpstreamVisibility(ctx context.Context, id string) (vis string, ok 
 	}
 	return vis, err == nil, err
 }
+
+// PassthroughUpstream checks that an upstream may be a passthrough channel's one follow (spec 0053):
+// a duckdb-core upstream (DuckDB checks a core-typed repository against its core keys only), an eager
+// mirror or a bundle-mode one (a passthrough channel's callers carry no token: none would ask a lazy
+// mirror or a pull-through upstream), public, without a hold (the rule upstream.SetHold keeps).
+func PassthroughUpstream(u Upstream) error {
+	switch {
+	case u.Kind != UpstreamCore:
+		return fmt.Errorf("%w: a passthrough channel follows a duckdb-core upstream, not %s", ErrInvalid, u.Kind)
+	case u.Mode == ModePullThrough || u.Mode == ModeMirror && u.FetchMode == FetchLazy:
+		return fmt.Errorf("%w: a passthrough channel follows an eager mirror or a bundle-mode upstream: its requests carry no token, so no one could ask", ErrInvalid)
+	case u.Visibility != Public:
+		return fmt.Errorf("%w: a passthrough channel's releases are public: its upstream must be", ErrInvalid)
+	case u.Hold > 0:
+		return fmt.Errorf("%w: a passthrough channel's upstream takes no hold", ErrInvalid)
+	}
+	return nil
+}

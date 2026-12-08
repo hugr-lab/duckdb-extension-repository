@@ -5,7 +5,9 @@ import (
 	"log/slog"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
@@ -100,4 +102,43 @@ func TestRulesAndFollows(t *testing.T) {
 		t.Fatalf("prod's rule, the placement's: %+v %v", v, err)
 	}
 	mustOK(t, install("prod"))
+}
+
+// Spec 0053 phase 4c with the pinned DuckDB: the developer kit's route. A publisher, granted publish
+// on its name tenant-wide, publishes into the catalogue with a signed request, naming no channel;
+// lab, which follows the publisher, places the build at its arrival (no placement pass runs here),
+// and DuckDB installs it from lab. prod, which neither follows the publisher nor has a rule for the
+// name, serves nothing of it.
+func TestKitCatalogueRoute(t *testing.T) {
+	b := needBuild(t)
+	k := startKista(t, b)
+	ctx := context.Background()
+	const demo = "loadable_extension_demo"
+	labPEM := k.channel(t, "lab")
+	adm := &tenants.AuthAdmin{Store: k.st, Authz: authz.ServerAdmin{}}
+	if _, err := adm.AddPublisher(ctx, serveAdmin, "acme", "kit-ci"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:kit-ci", []string{"publish"}, tenants.GrantOn{Package: demo}); err != nil {
+		t.Fatal(err)
+	}
+	key := publisherSigner(t)
+	if _, err := adm.AddPublisherKey(ctx, serveAdmin, "acme", "kit-ci", authorizedKey(key), time.Now().Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "lab", "publisher:kit-ci", ""); err != nil {
+		t.Fatal(err)
+	}
+	if st := k.publishTo(t, "catalogue/extensions/"+demo+"/builds", demo, key, url.Values{"visibility": {"public"}}); st != 201 {
+		t.Fatalf("into the catalogue: %d", st)
+	}
+	rs, err := k.rel.List(ctx, serveAdmin, "acme", "lab", demo)
+	if err != nil || len(rs) != 1 || !strings.HasPrefix(rs[0].Source, store.SourcePublisherPrefix) {
+		t.Fatalf("lab's release at the arrival: %+v %v", rs, err)
+	}
+	mustOK(t, newSession(t, b, nil).exec(createRepo("r", "http://"+k.addr+"/acme/lab", labPEM),
+		"INSTALL "+demo+" FROM r", "LOAD "+demo+" FROM r", "SELECT test_alias_hello()"))
+	res := newSession(t, b, nil).exec(createRepo("r", k.httpURL(), k.pem(t, k.activeKey(t))), "INSTALL "+demo+" FROM r")
+	mustOK(t, res[:1])
+	mustFail(t, res[1], "failed to download") // prod, following nothing, serves nothing of it
 }

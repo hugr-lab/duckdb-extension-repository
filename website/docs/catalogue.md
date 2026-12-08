@@ -81,19 +81,24 @@ channel has no rule of, that follows it as the first upstream listing the name.
 
 ### Take a publisher's builds
 
-A publisher with a hold publishes into the catalogue only, and reaches no channel by itself. A
-channel takes its builds by a rule per name, or by following it:
+A publisher that publishes into the catalogue (the [developer kit's
+route](publishing.md#publishing-into-the-catalogue); a publisher with a hold publishes so only)
+reaches no channel by itself. A channel takes its builds by a rule per name, or by following it;
+what it publishes is placed at once by the channels that take it so, after each one's delay:
 
 ```bash
 kista admin channel source acme/prod geo_tools -set publisher:geo-ci -mode auto
-kista admin channel follow acme/nightly publisher:geo-ci
-kista admin channel follow acme/nightly          # the follows, and the names each skips
+kista admin channel follow acme/nightly publisher:geo-ci                  # auto, a new follow's default
+kista admin channel follow acme/staging publisher:geo-ci -mode manual
+kista admin channel follow acme/nightly          # the follows, their modes, and the names each skips
 ```
 
 A follow takes any name of its source, the names DuckDB's repositories have too, in its mode: `auto`
 places each new version, `manual` takes the names (their rules, mode `follow`) and leaves each
-version to an administrator, who places it by hand. A follow made through the API, the CLI or the
-console is `auto`; they set the mode from spec 0053 phase 4c on. A follow of a publisher takes only
+version to an administrator, who places it by hand. The mode is set when the source is followed and
+changed later, the follow keeping its place: `channel follow … -mode`, `PUT …/follows/{source}`
+with `{"mode": …}`, or the console's **Follow mode** and **Make manual…** / **Make auto…** (spec
+0053 phase 4c). A follow of a publisher takes only
 the names the publisher may publish in the channel. Which rule wins a name (spec 0053):
 
 - **a rule of the name stays**, whoever wrote it (an administrator, a placement by hand, a name's
@@ -151,7 +156,7 @@ kista says what waits for an administrator, and when what waits for a hold arriv
   automatically also answers `waits_until` while its next placement waits for the channel's delay:
   the earliest end of the delay among its candidates.
 - **A tell.** When the placement pass finds a version waiting under a `manual` rule (or a follow's
-  rule once the channel no longer follows the source), it writes the event `source.waiting`, once
+  rule acting as one: its follow `manual`, or the channel no longer following the source), it writes the event `source.waiting`, once
   per version: subject `channel:<c>/ext:<name>`, data the source, the version, the channel's current
   version and the rule's mode. A version arriving held is told when its source's hold ends. The
   tenant's own source is never the pass's: what waits under its rules is in the sources answer, and

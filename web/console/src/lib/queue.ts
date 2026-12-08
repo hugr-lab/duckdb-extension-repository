@@ -38,17 +38,22 @@ export interface HomeReads {
   order: OrderEdge[]
 }
 
-/** Whether a channel follows a source: a follow's rules then place automatically. */
-export const follows = (c: ChannelReads, source: string) => c.follows.some((f) => f.source === source)
+/** The mode a channel's follow of a source has (spec 0053: auto or manual; a follow answered without
+ * one is auto), which its rules act as; undefined when the channel does not follow it. */
+export const followMode = (c: ChannelReads, source: string) => {
+  const f = c.follows.find((x) => x.source === source)
+  return f ? f.mode || 'auto' : undefined
+}
 
-/** Whether a rule places nothing new by itself: manual, or a follow's once the channel no longer
- * follows its source. */
+/** Whether a rule places nothing new by itself: manual, or a follow's while its follow is manual or
+ * once the channel no longer follows its source. */
 export const actsManual = (c: ChannelReads, r: Pick<SourceRow, 'mode' | 'source'>) =>
-  r.mode === 'manual' || (r.mode === 'follow' && !follows(c, r.source))
+  r.mode === 'manual' || (r.mode === 'follow' && followMode(c, r.source) !== 'auto')
 
-/** Whether a rule places automatically: auto, or a follow's while the channel follows its source. */
+/** Whether a rule places automatically: auto, or a follow's while the channel follows its source
+ * with an auto follow. */
 export const actsAuto = (c: ChannelReads, r: Pick<SourceRow, 'mode' | 'source'>) =>
-  r.mode === 'auto' || (r.mode === 'follow' && follows(c, r.source))
+  r.mode === 'auto' || (r.mode === 'follow' && followMode(c, r.source) === 'auto')
 
 /** Whether a skip covers a waiting version: the same (channel, source, name), and the version not
  * newer than the one skipped. */
@@ -80,7 +85,7 @@ export const taking = (e: Pick<CatalogueEntry, 'rules'>) => Object.keys(e.rules)
 
 /** What a channel's column shows for an entry. */
 export type Cell =
-  | { kind: 'rule'; mode?: string; current?: string; waiting?: string; waitsUntil?: string; outcome?: string }
+  | { kind: 'rule'; mode?: string; current?: string; waiting?: string; waitsUntil?: string; outcome?: string; follow?: string } // follow: a follow rule's follow's mode
   | { kind: 'other'; source: string } // the channel serves the name from another source
   | { kind: 'skipped'; reason: string } // a follow of the source skips the name
   | { kind: 'none' }
@@ -92,7 +97,8 @@ export function cellOf(e: Pick<CatalogueEntry, 'source' | 'name'>, c: ChannelRea
   if (r?.source && r.source !== e.source) return { kind: 'other', source: r.source }
   if (r?.source) {
     const waiting = r.waiting && !skipped(ds, c.name, r.source, r.name, r.waiting) ? r.waiting : undefined
-    return { kind: 'rule', mode: r.mode, current: r.current, waiting, waitsUntil: r.waits_until, outcome: r.outcome }
+    return { kind: 'rule', mode: r.mode, current: r.current, waiting, waitsUntil: r.waits_until, outcome: r.outcome,
+      follow: r.mode === 'follow' ? followMode(c, r.source) : undefined }
   }
   const reason = c.follows.find((f) => f.source === e.source)?.skips[e.name]
   return reason ? { kind: 'skipped', reason } : { kind: 'none' }

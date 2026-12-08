@@ -29,12 +29,18 @@ test('a bundle uploaded in chunks, stopped, resumed after a reload, its import s
   writeFileSync(path, randomBytes(3.5 * 1024 * 1024)) // chunks 0..3
   await upstreamsOfAcme(page)
 
-  // chunk 2 never answers: the others are received, then the page goes
+  // chunk 2 never answers: the others are received, then the page goes. Its request is held, and
+  // failed once the page stopped it, before the route goes: unrouting ends the interception, which
+  // lets a request still held go on to kista (Chromium continues paused requests), so it would race
+  // the page's own cancellation and sometimes arrive (4 of 4 chunks received)
   const puts: string[] = []
   page.on('request', (r) => {
     if (r.method() === 'PUT') puts.push(new URL(r.url()).pathname.split('/').pop()!)
   })
-  await page.route('**/chunks/2', () => new Promise(() => {}))
+  const held: { fail?: () => Promise<void> } = {}
+  await page.route('**/chunks/2', (route) => new Promise<void>((done) => {
+    held.fail = () => route.abort().catch(() => {}).then(done) // a request the page cancelled already fails to abort: nothing reaches kista
+  }))
   await page.getByLabel('Bundle file').setInputFiles(path)
   await page.getByRole('button', { name: 'Upload', exact: true }).click()
   await expect.poll(() => new Set(puts).size, { timeout: 30_000 }).toBe(4)
@@ -44,6 +50,8 @@ test('a bundle uploaded in chunks, stopped, resumed after a reload, its import s
   await page.getByRole('button', { name: 'Stop' }).click()
   await expect(card.getByRole('status')).toContainText('Stopped.')
   await expect(page.getByRole('button', { name: 'Resume upload' })).toBeEnabled()
+  expect(held.fail).toBeDefined()
+  await held.fail!()
   await page.unrouteAll({ behavior: 'ignoreErrors' })
 
   // a reload ends the session (it lives in memory); the upload is kept by the browser

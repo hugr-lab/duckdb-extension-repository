@@ -5,13 +5,13 @@ import { useAction } from '../lib/action'
 import { useLoad, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
 import { ApiError, seg, sourceSeg } from '../lib/http'
-import { type Cell, type HomeReads, cellOf, groups } from '../lib/queue'
+import { type Cell, type HomeReads, cellOf, followMode, groups } from '../lib/queue'
 import { sizeText } from '../lib/size'
 import { bytesOf } from '../lib/upload'
 import { AddBuildButton } from './AddBuild'
 import { PromoteButton } from './Promote'
 import { Reports } from './Reports'
-import { holdWords, type SourceRow } from './Sources'
+import { followWords, holdWords, type SourceRow } from './Sources'
 
 // The catalogue (spec 0033): every build that arrives in a tenant, mirrored or published, lands
 // there as a build of its source (an upstream, a publisher, the tenant), names side by side; a
@@ -273,8 +273,10 @@ export function purgeable(b: Pick<CatalogueBuild, 'state' | 'placed'>) {
   return b.state !== 'withdrawn' && (b.placed ?? []).length === 0
 }
 
-/** A rule's mode as words: a rule without one is an arrival's, the channel serving what lands in it. */
-export function modeWords(mode?: string) {
+/** A rule's mode as words: a rule without one is an arrival's, the channel serving what lands in it;
+ * a follow's rule under a manual follow (follow: the follow's mode, spec 0053) says so. */
+export function modeWords(mode?: string, follow?: string) {
+  if (mode === 'follow' && follow === 'manual') return 'follow (manual)'
   return mode || 'as it lands'
 }
 
@@ -327,13 +329,19 @@ function Versions({ e }: { e: CatalogueEntry }) {
   )
 }
 
-/** The channels whose rule takes an entry's source for its name, with the rule's mode. */
-function Rules({ rules }: { rules: Record<string, string> }) {
+/** The channels whose rule takes an entry's source for its name, with the rule's mode (a follow's
+ * rule as its follow's, from the home's reads when there are). */
+function Rules({ rules, source }: { rules: Record<string, string>; source: string }) {
+  const reads = useHome()?.reads
   const chs = Object.keys(rules).sort()
   if (chs.length === 0) return <span className="text-ink-muted">no channel</span>
+  const follow = (c: string) => {
+    const ch = reads?.channels.find((x) => x.name === c)
+    return ch ? followMode(ch, source) : undefined
+  }
   return (
     <span className="flex flex-wrap gap-1">
-      {chs.map((c) => <span key={c} className="chip border border-line text-ink"><Mono>{c}</Mono>&nbsp;· {modeWords(rules[c])}</span>)}
+      {chs.map((c) => <span key={c} className="chip border border-line text-ink"><Mono>{c}</Mono>&nbsp;· {modeWords(rules[c], follow(c))}</span>)}
     </span>
   )
 }
@@ -571,7 +579,7 @@ function Matrix({ rows, reads, onRule }: { rows: (CatalogueEntry & { key: string
                 <span className="flex flex-col gap-0.5">
                   <Link className="font-mono no-underline" to={`${base}/channels/${seg(c.name)}`}>{c.name}</Link>
                   <span className="text-[12px] font-normal normal-case tracking-normal text-ink-muted">
-                    {c.follows.length > 0 ? `follows ${c.follows.map((f) => f.source).join(', ')}` : 'follows nothing'} · hold {holdWords(c.hold)}
+                    {c.follows.length > 0 ? `follows ${c.follows.map(followWords).join(', ')}` : 'follows nothing'} · hold {holdWords(c.hold)}
                   </span>
                 </span>
               </th>
@@ -620,7 +628,7 @@ function CellView({ cell, name, channel, onRule }: { cell: Cell; name: string; c
     case 'rule':
       return (
         <span className="flex flex-col items-start gap-0.5">
-          <span className="flex items-center gap-1"><Badge>{modeWords(cell.mode)}</Badge>{cell.current && <Mono>{cell.current}</Mono>}</span>
+          <span className="flex items-center gap-1"><Badge>{modeWords(cell.mode, cell.follow)}</Badge>{cell.current && <Mono>{cell.current}</Mono>}</span>
           {cell.waiting && <span className="chip bg-warning-soft text-warning">→ waits&nbsp;<Mono>{cell.waiting}</Mono></span>}
           {cell.waitsUntil && <span className="text-[12px] text-ink-muted">next placement {when(cell.waitsUntil)}</span>}
           {cell.outcome && <span className="max-w-[14rem] truncate text-[12px] text-danger" title={cell.outcome}>failed: {cell.outcome}</span>}
@@ -818,7 +826,7 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
             if (!r) return <span className="text-ink-muted">no rule</span>
             return (
               <span className="flex flex-wrap items-center gap-1">
-                <Mono>{r.source}</Mono><Badge>{modeWords(r.mode)}</Badge>{r.current && <Mono>{r.current}</Mono>}
+                <Mono>{r.source}</Mono><Badge>{modeWords(r.mode, followMode(reads.channels.find((x) => x.name === c)!, r.source))}</Badge>{r.current && <Mono>{r.current}</Mono>}
                 {r.waiting && <span className="chip bg-warning-soft text-warning">→ waits&nbsp;<Mono>{r.waiting}</Mono></span>}
               </span>
             )
@@ -904,7 +912,7 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="m-0 text-[18px] font-bold leading-[26px]"><Mono>{source}</Mono></h2>
-        <span className="flex items-center gap-2 text-ink-muted">Taken by <Rules rules={e.rules} /></span>
+        <span className="flex items-center gap-2 text-ink-muted">Taken by <Rules rules={e.rules} source={source} /></span>
         {mayEditMeta(e, perms.tenantAdmin) && <span className="ml-auto"><Button disabled={busy} onClick={() => setEditing(true)}>Edit…</Button></span>}
       </div>
       <EntryLinks entry={e} name={name} source={source} />

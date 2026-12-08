@@ -136,7 +136,9 @@ func (k *kista) publishFileIn(t *testing.T, tenant, route, path string, key ssh.
 }
 
 // Spec 0023: the publishing page's commands, run as written against kista with OpenSSH and curl:
-// whoami, then a publication, both signed with ssh-keygen. Skipped without bash, ssh-keygen or curl.
+// whoami, then a publication into the catalogue (spec 0053 phase 4c: the developer kit's route),
+// both signed with ssh-keygen; prod follows the publisher, so its answer says prod placed it.
+// Skipped without bash, ssh-keygen or curl.
 func TestPublishRecipe(t *testing.T) {
 	b := needBuild(t)
 	for _, tool := range []string{"bash", "ssh-keygen", "curl"} {
@@ -158,13 +160,16 @@ func TestPublishRecipe(t *testing.T) {
 	if _, err := adm.AddPublisher(ctx, serveAdmin, "acme", "doc-ci"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:doc-ci", []string{"publish"}, tenants.GrantOn{Channel: "prod"}); err != nil {
+	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:doc-ci", []string{"publish"}, tenants.GrantOn{Package: "kista_demo"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := adm.AddPublisherKey(ctx, serveAdmin, "acme", "doc-ci", string(pub), time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	// the page's block, pointed at this kista, its prod channel and the demo
+	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "prod", "publisher:doc-ci", ""); err != nil {
+		t.Fatal(err)
+	}
+	// the page's block, pointed at this kista and the demo
 	page, err := os.ReadFile("../website/docs/publishing.md")
 	if err != nil {
 		t.Fatal(err)
@@ -188,8 +193,8 @@ func TestPublishRecipe(t *testing.T) {
 	for _, r := range [][2]string{
 		{"https://kista.example.com", "https://" + k.addr},
 		{"build/release/extension/acl/acl.duckdb_extension", k.b.extensions["kista_demo"]},
-		{"/channels/staging/extensions/acl/releases?version=1.4.0&platform=linux_amd64",
-			"/channels/prod/extensions/kista_demo/releases?version=" + ef.Metadata.ExtensionVersion + "&platform=" + ef.Metadata.Platform},
+		{"/catalogue/extensions/acl/builds?version=1.4.0&platform=linux_amd64",
+			"/catalogue/extensions/kista_demo/builds?version=" + ef.Metadata.ExtensionVersion + "&platform=" + ef.Metadata.Platform},
 	} {
 		if !strings.Contains(script, r[0]) {
 			t.Fatalf("the page's block no longer has %q", r[0])
@@ -203,7 +208,8 @@ func TestPublishRecipe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the page's commands: %v\n%s", err, out)
 	}
-	if !strings.Contains(string(out), `"publisher":"doc-ci"`) || !strings.Contains(string(out), `"origin":"publication"`) {
+	if !strings.Contains(string(out), `"publisher":"doc-ci"`) || !strings.Contains(string(out), `"origin":"publication"`) ||
+		!strings.Contains(string(out), `"placed":[{"channel":"prod","state":"active"}]`) {
 		t.Fatalf("whoami and the publication: %s", out)
 	}
 }

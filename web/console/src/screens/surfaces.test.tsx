@@ -1,0 +1,262 @@
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { Perms, TenantContext } from '../lib/context'
+import { Client } from '../lib/http'
+import { type ChannelReads, actsAuto, actsManual, followMode, queue } from '../lib/queue'
+import { Channels, channelBody, passthroughUnfit, passthroughUpstreams, unfitWords } from './Channels'
+import { Sources, followBody, followWords, keptFollowWords } from './Sources'
+import { MatrixVersions, matrixChoices, matrixWords, serverVersionsWords, upstreamBody, type Upstream, type UpstreamForm } from './Upstreams'
+
+// Spec 0053 phase 4c: the console's surfaces for phases 4a and 4b: a follow's mode (set, changed,
+// shown, and what the queue reads of it), a passthrough channel following an existing upstream (and
+// following one again once its upstream is gone), an upstream's own DuckDB versions.
+
+beforeAll(() => {
+  // jsdom has no modal dialogs: open and close as the attribute
+  const proto = HTMLDialogElement.prototype as { showModal?: () => void; close: () => void }
+  proto.showModal ??= function (this: HTMLDialogElement) {
+    this.setAttribute('open', '')
+  }
+  proto.close = function (this: HTMLDialogElement) {
+    this.removeAttribute('open')
+  }
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+type Call = { method: string; path: string; search: string; body?: unknown; headers: Record<string, string> }
+
+function api(answer: (c: Call) => Response) {
+  const calls: Call[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+    const u = new URL(input)
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body
+    const c = { method: init?.method ?? 'GET', path: u.pathname, search: u.search, body, headers: (init?.headers ?? {}) as Record<string, string> }
+    calls.push(c)
+    return answer(c)
+  }))
+  return calls
+}
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+function tenant(ui: React.ReactNode, perms = new Perms(true)) {
+  const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+  return render(
+    <MemoryRouter>
+      <TenantContext.Provider value={{ client, tenant: 'acme', perms, api: '/tenants/acme', base: '/t/acme' }}>{ui}</TenantContext.Provider>
+    </MemoryRouter>)
+}
+
+const channel = (name: string, more: Partial<ChannelReads> = {}): ChannelReads => ({ name, hold: '0s', follows: [], sources: [], ...more })
+
+describe("a follow's mode", () => {
+  it('is shown after its source when manual, and sent only when chosen', () => {
+    expect(followWords({ source: 'upstream:core', mode: 'auto' })).toBe('upstream:core')
+    expect(followWords({ source: 'upstream:core' })).toBe('upstream:core')
+    expect(followWords({ source: 'publisher:ci', mode: 'manual' })).toBe('publisher:ci (manual)')
+    expect(followBody('manual')).toEqual({ body: { mode: 'manual' } })
+    expect(followBody('')).toEqual({})
+    expect(keptFollowWords('manual')).toBe('keep its mode (manual)')
+    expect(keptFollowWords(undefined)).toBe('auto (a new follow)')
+  })
+
+  it("makes a follow's rules act as the follow: manual while its follow is, auto while it is auto", () => {
+    const rule = { mode: 'follow', source: 'publisher:ci' }
+    const auto = channel('nightly', { follows: [{ source: 'publisher:ci', mode: 'auto', set_by: 'x', set_at: '', skips: {} }] })
+    const manual = channel('nightly', { follows: [{ source: 'publisher:ci', mode: 'manual', set_by: 'x', set_at: '', skips: {} }] })
+    const older = channel('nightly', { follows: [{ source: 'publisher:ci', set_by: 'x', set_at: '', skips: {} }] }) // no mode: auto
+    const none = channel('nightly')
+    expect([followMode(auto, 'publisher:ci'), followMode(manual, 'publisher:ci'), followMode(older, 'publisher:ci'), followMode(none, 'publisher:ci')])
+      .toEqual(['auto', 'manual', 'auto', undefined])
+    expect([actsAuto(auto, rule), actsAuto(manual, rule), actsAuto(older, rule), actsAuto(none, rule)]).toEqual([true, false, true, false])
+    expect([actsManual(auto, rule), actsManual(manual, rule), actsManual(older, rule), actsManual(none, rule)]).toEqual([false, true, false, true])
+    // what waits under a manual follow's rule is a decision to make
+    const waiting = { name: 'geo', source: 'publisher:ci', mode: 'follow', current: '1.0', waiting: '1.1', available: {} }
+    const items = (c: ChannelReads) => queue({ entries: [{ source: 'publisher:ci', name: 'geo', versions: ['1.1', '1.0'], rules: { nightly: 'follow' } }],
+      channels: [{ ...c, sources: [waiting] }], decisions: [], order: [] })
+    expect(items(manual).some((i) => i.group === 'manual')).toBe(true)
+    expect(items(auto).some((i) => i.group === 'manual')).toBe(false)
+  })
+
+  // a signed channel's sources, its hold and its follows
+  function sources(follows: object[], kind = 'signed') {
+    const calls = api((c) => (c.method === 'PUT' ? json({ source: 'publisher:ci', mode: (c.body as { mode?: string })?.mode ?? 'auto', set_by: 'x', set_at: '', skips: {} })
+      : c.path.endsWith('/follows') ? json({ follows }) : c.path.endsWith('/hold') ? json({ hold: '0s' }) : json({ sources: [] })))
+    tenant(<Sources channel="nightly" kind={kind} />)
+    return calls
+  }
+
+  it('is shown, and changed in its row', async () => {
+    const calls = sources([{ source: 'publisher:ci', mode: 'manual', set_by: 'x', set_at: '', skips: {} }])
+    const card = (await screen.findByRole('heading', { name: 'Follows' })).closest('section')!
+    const row = await within(card).findByRole('row', { name: /publisher:ci/ })
+    expect(within(row).getByText('manual')).toBeTruthy()
+    fireEvent.click(within(row).getByRole('button', { name: 'Make auto…' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Make auto' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+    expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ path: '/api/v1/tenants/acme/channels/nightly/follows/publisher:ci', body: { mode: 'auto' } })
+  })
+
+  it('is kept when a source followed already is followed again without one', async () => {
+    const calls = sources([{ source: 'publisher:ci', mode: 'manual', set_by: 'x', set_at: '', skips: {} }])
+    fireEvent.change(await screen.findByLabelText('Follow a source'), { target: { value: 'publisher:ci' } })
+    const mode = screen.getByLabelText('Follow mode') as HTMLSelectElement
+    expect(mode.value).toBe('')
+    expect(mode.options[mode.selectedIndex].text).toBe('keep its mode (manual)')
+    fireEvent.click(screen.getByRole('button', { name: 'Follow' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+    expect(calls.find((c) => c.method === 'PUT')?.body).toBeUndefined()
+  })
+
+  it('is chosen when a source is followed', async () => {
+    const calls = sources([])
+    fireEvent.change(await screen.findByLabelText('Follow a source'), { target: { value: 'publisher:ci' } })
+    fireEvent.change(screen.getByLabelText('Follow mode'), { target: { value: 'manual' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Follow' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+    expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ path: '/api/v1/tenants/acme/channels/nightly/follows/publisher:ci', body: { mode: 'manual' } })
+  })
+
+  it("of a passthrough channel's one follow is shown, never changed", async () => {
+    const calls = sources([{ source: 'upstream:core', mode: 'auto', set_by: 'x', set_at: '', skips: {} }], 'passthrough')
+    const card = (await screen.findByRole('heading', { name: 'Follows' })).closest('section')!
+    const row = await within(card).findByRole('row', { name: /upstream:core/ })
+    expect(within(row).getByText('auto')).toBeTruthy()
+    expect(within(card).queryByRole('button', { name: /Unfollow|Make/ })).toBeNull()
+    expect(screen.queryByLabelText('Follow a source')).toBeNull()
+    expect(within(card).getByText(/at most one follow/)).toBeTruthy()
+    expect(calls.some((c) => c.path.endsWith('/hold'))).toBe(false)
+  })
+
+  it("is never offered to a passthrough channel while its follows are read, nor before its kind is known", async () => {
+    let answer: (r: Response) => void = () => {}
+    const pending = new Promise<Response>((resolve) => { answer = resolve })
+    api((c) => (c.path.endsWith('/follows') ? pending as unknown as Response : json({ sources: [] })))
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+    const ui = (kind?: string) => (
+      <MemoryRouter>
+        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(true), api: '/tenants/acme', base: '/t/acme' }}>
+          <Sources channel="autoload" kind={kind} />
+        </TenantContext.Provider>
+      </MemoryRouter>)
+    const { rerender } = render(ui(undefined))
+    await screen.findByText('No extensions in this channel yet.')
+    rerender(ui('passthrough'))
+    await screen.findByRole('heading', { name: 'Follows' })
+    expect(screen.queryByLabelText('Follow a source')).toBeNull()
+    answer(json({ follows: [{ source: 'upstream:core', mode: 'auto', set_by: 'x', set_at: '', skips: {} }] }))
+    await screen.findByRole('row', { name: /upstream:core/ })
+    expect(screen.queryByLabelText('Follow a source')).toBeNull()
+  })
+
+  it('of a passthrough channel whose upstream is gone is offered again, without a mode', async () => {
+    const calls = sources([], 'passthrough')
+    fireEvent.change(await screen.findByLabelText('Follow a source'), { target: { value: 'upstream:core2' } })
+    expect(screen.queryByLabelText('Follow mode')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Follow' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+    expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ path: '/api/v1/tenants/acme/channels/nightly/follows/upstream:core2' })
+    expect(calls.find((c) => c.method === 'PUT')?.body).toBeUndefined()
+  })
+})
+
+describe('a passthrough channel', () => {
+  const up = (name: string, more: object = {}) => ({ name, kind: 'duckdb-core', mode: 'mirror', fetch: 'eager' as const, visibility: 'public', ...more })
+
+  it('follows a public DuckDB core upstream, eager or bundle mode, without a hold; says why another does not fit', () => {
+    expect(passthroughUnfit(up('held', { hold: '0s' }))).toBe('')
+    expect(unfitWords([up('shy', { visibility: 'private' }), up('lazy', { fetch: 'lazy' }), up('comm', { kind: 'duckdb-community' }), up('core')]))
+      .toEqual(['lazy: a lazy mirror', 'shy: private'])
+    expect(passthroughUpstreams([
+      up('core'), up('air', { mode: 'bundle', fetch: undefined }), up('lazy', { fetch: 'lazy' }), up('shy', { visibility: 'private' }),
+      up('held', { hold: '24h0m0s' }), up('comm', { kind: 'duckdb-community' }), up('pull', { mode: 'pull-through', fetch: undefined }),
+    ])).toEqual(['air', 'core'])
+  })
+
+  it('names the upstream it follows when one is chosen', () => {
+    expect(channelBody('autoload', 'passthrough', 'core')).toEqual({ name: 'autoload', kind: 'passthrough', upstream: 'core' })
+    expect(channelBody('autoload', 'passthrough', '')).toEqual({ name: 'autoload', kind: 'passthrough' })
+    expect(channelBody('beta', 'signed', 'core')).toEqual({ name: 'beta', kind: 'signed' })
+  })
+})
+
+describe("an upstream's own DuckDB versions", () => {
+  it('are sent when chosen, sorted; none chosen is the server’s', () => {
+    const form: UpstreamForm = { name: 'core', kind: 'duckdb-core', channel: 'prod', mode: 'mirror', fetch: 'eager', visibility: 'private', prefix: '', keys: '',
+      names: 'json', credential: '', revocations: false }
+    expect(upstreamBody(form, ['linux_amd64']).duckdb_versions).toBeUndefined()
+    expect(upstreamBody({ ...form, duckdbVersions: [] }, ['linux_amd64']).duckdb_versions).toBeUndefined()
+    expect(upstreamBody({ ...form, duckdbVersions: ['v2.1.0', 'v2.0.0'] }, ['linux_amd64']).duckdb_versions).toEqual(['v2.0.0', 'v2.1.0'])
+  })
+})
+
+describe('a new passthrough channel', () => {
+  function channels(upstreams: object[], status = 201) {
+    return api((c) => (c.method === 'POST' ? (status === 201 ? json({ name: 'autoload', kind: 'passthrough' }, 201)
+      : json({ status, title: 'Bad Request', detail: 'a passthrough channel\'s upstream takes no hold' }, status))
+      : c.path.endsWith('/upstreams') ? json({ upstreams }) : json({ channels: [] })))
+  }
+  const up = (name: string, more: object = {}) => ({ name, kind: 'duckdb-core', mode: 'mirror', fetch: 'eager', visibility: 'public', ...more })
+
+  it('offers only the upstreams that fit, and says why none does', async () => {
+    channels([up('shy', { visibility: 'private' }), up('comm', { kind: 'duckdb-community' })])
+    tenant(<Channels />)
+    fireEvent.click(await screen.findByRole('button', { name: 'New channel' }))
+    fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'passthrough' } })
+    expect(await screen.findByText(/No upstream of the tenant can be its follow/)).toBeTruthy()
+    expect(screen.getByText(/shy: private/)).toBeTruthy()
+    expect(screen.queryByLabelText('Follows upstream')).toBeNull()
+  })
+
+  it('names the chosen upstream, and shows a refusal as kista words it', async () => {
+    const calls = channels([up('core'), up('shy', { visibility: 'private' })], 400)
+    tenant(<Channels />)
+    fireEvent.click(await screen.findByRole('button', { name: 'New channel' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'autoload' } })
+    fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'passthrough' } })
+    const sel = await screen.findByLabelText('Follows upstream') as HTMLSelectElement
+    expect([...sel.options].map((o) => o.value)).toEqual(['', 'core'])
+    fireEvent.change(sel, { target: { value: 'core' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    expect(await screen.findByText(/takes no hold/)).toBeTruthy()
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ name: 'autoload', kind: 'passthrough', upstream: 'core' })
+  })
+})
+
+describe("an upstream's DuckDB versions card", () => {
+  const registered = [{ name: 'v2.0.0', kind: 'release' }, { name: 'v2.1.0', kind: 'release' }, { name: 'abc123', kind: 'dev' }]
+  const u = { name: 'core', kind: 'duckdb-core', mode: 'mirror', fetch: 'eager', duckdb_versions: ['v2.0.0'], etag: '"v3"' } as unknown as Upstream
+
+  it('offers a development build to a repository only, and words the matrix by mode', () => {
+    expect(matrixChoices(registered, 'duckdb-core')).toEqual(['v2.0.0', 'v2.1.0'])
+    expect(matrixChoices(registered, 'repository')).toEqual(['v2.0.0', 'v2.1.0', 'abc123'])
+    expect(serverVersionsWords('duckdb-community')).toBe('the server’s release versions')
+    expect(serverVersionsWords('repository')).toBe('the server’s registered versions')
+    expect(matrixWords({ mode: 'bundle' })).not.toMatch(/run fetches/)
+    expect(matrixWords({ mode: 'mirror', fetch: 'lazy' })).toMatch(/first request/)
+    expect(matrixWords({ mode: 'pull-through' })).toMatch(/request/)
+    expect(matrixWords({ mode: 'mirror', fetch: 'eager' })).toMatch(/A run fetches/)
+  })
+
+  it("sends [] for the server's at the upstream's ETag, and keeps a refusal shown", async () => {
+    const calls = api((c) => (c.method === 'POST' ? json({ status: 412, title: 'Precondition Failed' }, 412) : json({ duckdb_versions: registered })))
+    let reloads = 0
+    tenant(<MatrixVersions u={u} path="/tenants/acme/upstreams/core" etag='"v3"' onChanged={() => reloads++} />)
+    expect(await screen.findByText('v2.1.0')).toBeTruthy()
+    expect(screen.queryByText('abc123')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'The server’s' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    const post = calls.find((c) => c.method === 'POST')!
+    expect(post.path).toBe('/api/v1/tenants/acme/upstreams/core/duckdb-versions')
+    expect(post.body).toEqual({ duckdb_versions: [] })
+    expect(post.headers['If-Match']).toBe('"v3"')
+    expect(await screen.findByText(/changed meanwhile/)).toBeTruthy()
+    expect(reloads).toBeGreaterThan(0)
+  })
+})

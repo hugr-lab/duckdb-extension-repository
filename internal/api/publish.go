@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
@@ -124,7 +125,7 @@ func (rr *rateReader) Read(p []byte) (int, error) {
 var publishParams = map[string]bool{"version": true, "platform": true, "visibility": true, "current": true, "type": true}
 
 // upload is a publication's request: what its parameters say, and its body read at the server's
-// least rate, holding an upload slot until done.
+// least rate, holding an upload slot until done (once: later calls do nothing).
 type upload struct {
 	version, platform   string
 	private, notCurrent bool
@@ -188,7 +189,7 @@ func (h *Handler) readUpload(w http.ResponseWriter, r *http.Request, c caller, c
 	// the whole upload is due by its length at the least rate, plus a minute
 	u.body = &rateReader{r: io.LimitReader(r.Body, r.ContentLength), rc: http.NewResponseController(w), start: now,
 		rate: float64(h.o.MinRate), end: now.Add(time.Minute + time.Duration(float64(r.ContentLength)/float64(h.o.MinRate)*float64(time.Second)))}
-	u.done = done
+	u.done = sync.OnceFunc(done)
 	return u, true
 }
 

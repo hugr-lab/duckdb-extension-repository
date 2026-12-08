@@ -287,12 +287,18 @@ where `prod` is.
 
 **Passthrough channels** exist for autoloading. DuckDB treats those URLs as core-typed and checks
 them against its built-in core keys only, so only core extensions work there. A passthrough channel
-is exactly one follow, of a `duckdb-core` upstream (spec 0053): the public upstream made in it, an
-eager mirror or a bundle-mode upstream (`upstream add … -channel <it>`), is its follow, and it has
-no delay. A second upstream there,
-another follow, removing its follow, or a rule naming another source are refused. Removing the
-upstream proceeds, and the channel then serves nothing until a `duckdb-core` upstream is made in it
-again; the event `follow.clear` in the tenant says so. It serves every name its upstream brought,
+is at most one follow, of a `duckdb-core` upstream (spec 0053): the public upstream made in it, an
+eager mirror or a bundle-mode upstream (`upstream add … -channel <it>`, until spec 0053 phase 4d
+removes the home channel), or one that exists already named at its creation (`channel create
+<tenant>/<channel> -kind passthrough -upstream <name>`, or `"upstream"` in `POST …/channels`; spec
+0053 phase 4c), is its follow, and it has no delay. A second upstream there, another follow,
+removing its follow, or a rule naming another source are refused. Removing the upstream proceeds,
+and the channel then follows nothing and serves nothing (the event `follow.clear` in the tenant
+says so). A passthrough channel with no follow (none chosen at its creation, or its upstream
+removed) follows a fit `duckdb-core` upstream (`channel follow <tenant>/<channel> upstream:<name>`,
+`PUT …/follows/{source}` or its Sources tab; a tenant administrator's: spec 0053 phase 4c), or one
+made in it is its follow; its follow takes over a rule naming a removed upstream, with its releases,
+for each name it takes, then or when its upstream lists the name later. It serves every name its upstream brought,
 whatever the tenant's signed channels hold: the tenant's own `httpfs` in a signed channel is
 installed by `INSTALL httpfs FROM <that channel>`, and autoloading takes DuckDB's from the
 passthrough channel. See [Upstreams](../upstreams.md).

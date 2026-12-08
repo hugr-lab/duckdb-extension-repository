@@ -396,8 +396,13 @@ Extension developers build and publish with hugr-lab's fork of DuckDB's extensio
 
 - **the C++ SDK** (`kista/sdk/cpp`): licences and usage reports ([Licensing](licensing.md#the-c-sdk));
 - **`scripts/kista_publish.py`**: publishes a distribution build to a kista channel or, with
-  `--catalogue`, into the tenant's catalogue, and sets the entry's summary and icon
-  (`--entry-summary`, `--icon`); each request is signed with the publisher's SSH key
+  `--catalogue`, into the tenant's catalogue (the route to use: the channels following the publisher
+  place it, and spec 0053 phase 4d removes the channel's route; see [Publishing into the
+  catalogue](publishing.md#publishing-into-the-catalogue)), and sets the entry's summary and icon
+  (`--entry-summary`, `--icon`; and `_kista_publish.yml`'s `entry_summary`, `icon`: they fail until
+  extension-ci-tools names the entry `publisher:<name>` or takes the publication's answer's
+  `source`, so leave them empty and use [the signed `PUT …/meta`](publishing.md#an-entrys-icon-and-summary)
+  meanwhile); each request is signed with the publisher's SSH key
   ([Signed requests](publishing.md#signed-requests)); it needs only Python 3 and OpenSSH, so it runs
   in any CI. **`_kista_publish.yml`** runs it from GitHub Actions, the key in the
   `KISTA_PUBLISHER_KEY` secret;
@@ -436,6 +441,12 @@ run once:
 - **Both kinds.** `.github/workflows/distribution.yml` builds every platform of DuckDB's matrix. On a
   `v*` tag it publishes to the kista named by the repository's `KISTA_URL`, `KISTA_TENANT` and
   `KISTA_CHANNEL` variables, signed with the publisher key in the `KISTA_PUBLISHER_KEY` secret.
+  Until the template publishes into the catalogue by default, move its `uses:
+  hugr-lab/extension-ci-tools/.github/workflows/_kista_publish.yml@<commit>` and `ci_tools_version`
+  pins to an extension-ci-tools commit that has `catalogue` (the template's pin predates it), pass the
+  publication job `catalogue: true` instead of a channel, grant the publisher `publish` on its names
+  without a channel, and make the channels follow it: see [Publishing into the
+  catalogue](publishing.md#publishing-into-the-catalogue).
 - **A licensed one** shows the SDK in use: `Register`, `Check`, `Limit` and `<name>_license()`.
   - Its `license-key.pem` starts as the SDK's test key.
   - A local build warns about it, and a tag build fails until the key is the issuer's public key.
