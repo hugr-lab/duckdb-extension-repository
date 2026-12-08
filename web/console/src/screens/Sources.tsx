@@ -11,10 +11,9 @@ import { HoldForm } from './Holds'
 // upstream, a publisher, the tenant), and takes that source's versions from the tenant's catalogue
 // by the rule's mode: auto, each new version once the channel's hold (its delay) has passed; manual,
 // the versions placed by hand (a placement by hand writes it); follow, a rule a follow of the whole
-// source wrote, as the follow's mode (spec 0053: auto or manual). A rule an arrival wrote has no
-// mode: the channel serves what lands in it. A signed channel may follow whole sources and delay its
-// automatic placements; a passthrough channel's rules take no mode, and its one follow is its
-// duckdb-core upstream's, shown and never changed here.
+// source wrote, as the follow's mode (spec 0053: auto or manual; phase 4d: every rule has a mode). A
+// signed channel may follow whole sources and delay its automatic placements; a passthrough channel's
+// rules are its one follow's, its duckdb-core upstream's, shown and never changed here.
 
 export interface SourceRow {
   name: string
@@ -41,7 +40,6 @@ export interface FollowRow {
   mode?: string
   set_by: string
   set_at: string
-  skips: Record<string, string>
 }
 
 /** The sources a switch may name: those with releases of the name here, the current one, the tenant. */
@@ -63,10 +61,10 @@ export function changeTo(r: SourceRow) {
 }
 
 /** What a change without a mode leaves the rule with, as the server decides it (SetSource): a new rule
- * has none, a follow's rule moved to another source and an auto rule moved to the tenant become
+ * is manual, a follow's rule moved to another source and an auto rule moved to the tenant become
  * manual, any other keeps its mode. */
 export function keptMode(r: Pick<SourceRow, 'source' | 'mode'>, to: string) {
-  if (!r.source) return 'none (as it lands)'
+  if (!r.source) return 'manual (a new rule)'
   if (to === 'tenant' && r.mode === 'auto') return 'manual (the tenant is never automatic)'
   if (r.mode === 'follow' && to !== r.source) return "manual (a follow's rule moved to another source)"
   return `keep it (${modeWords(r.mode)})`
@@ -218,11 +216,11 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
           act(() => client.del(`${path}/${seg(n)}`)).then(done)
         }}
         onClose={() => setClearing('')}>
-        <p>Nothing serves <Mono>{clearing}</Mono> in <Mono>{channel}</Mono> until its next release lands, which sets the source
-          again, whoever brings it, or a follow takes it. To serve a given source, change the rule instead.</p>
+        <p>Nothing serves <Mono>{clearing}</Mono> in <Mono>{channel}</Mono> until a rule names a source again: a follow takes it, an
+          administrator sets one, or a version placed by hand writes the manual rule. To serve a given source, change the rule instead.</p>
       </Confirm>
       <PlaceDialog open={placing !== null} name={placing?.name ?? ''} source={placing?.source ?? ''} suggest={placing?.waiting ?? placing?.newest ?? placing?.current}
-        channel={channel} held="unknown" onClose={() => setPlacing(null)}
+        channel={channel} onClose={() => setPlacing(null)}
         onPlace={(p) => {
           const r = placing!
           setPlacing(null)
@@ -256,8 +254,8 @@ export function keptFollowWords(followed?: string) {
 
 /** A channel's follows (spec 0033): each a whole source, its mode (spec 0053: auto places each new
  * version, manual takes the names and leaves their versions to an administrator) set when it is
- * followed and changed in its row, the names it skips listed with the reason at the placement pass's
- * look (a new build of the source, or hourly). A passthrough channel (fixed) has at most one follow,
+ * followed and changed in its row; a name it does not take is told as the event follow.skip (spec
+ * 0053 phase 4d). A passthrough channel (fixed) has at most one follow,
  * its duckdb-core upstream's: shown, never changed here; without one (its upstream removed) it may
  * follow one again. */
 function Follows({ channel, known, follows: list, onChanged, fixed }: {
@@ -287,13 +285,14 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
         {fixed ? (
           <Note>A passthrough channel has at most one follow, of its DuckDB core upstream: everything the upstream brings, byte-identical,
             never changed here. Removing the upstream ends it, and the channel serves nothing until it follows a public DuckDB core upstream
-            again (an eager mirror or a bundle-mode one, without a hold).</Note>
+            again (an eager mirror or a bundle-mode one).</Note>
         ) : (
           <Note>A follow takes a name of its source the channel has no rule for once the source has a build of it the channel can serve
             (fitting its DuckDB versions or C API, not withdrawn, revoked or blocked): <b>auto</b> places each new version once the
             channel's hold (its delay) has passed, <b>manual</b> takes the names and leaves their versions to be placed by hand. It skips
             a name a rule of the channel names another source for, and one with no rule that a follow set before it takes; a rule naming
-            the source takes such a name.</Note>
+            the source takes such a name. A name it skips is told once, as the event <Mono>follow.skip</Mono>, when its source brings a
+            new build of it.</Note>
         )}
         {failure != null && <ErrorBox error={failure} />}
         {list.error ? <ErrorBox error={list.error} /> : !list.data ? <Loading /> : follows.length === 0 ? <Empty>Follows no source.</Empty> : (
@@ -301,14 +300,6 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
             ['Source', (f) => <Mono>{f.source}</Mono>],
             ['Mode', (f) => <Badge>{f.mode || 'auto'}</Badge>],
             ['Since', (f) => <span className="text-[13px] text-ink-muted">{when(f.set_at)} by <Mono>{f.set_by}</Mono></span>],
-            ['Skipped', (f) => {
-              const names = Object.keys(f.skips).sort()
-              return names.length === 0 ? <span className="text-ink-muted">nothing (as of its last look)</span> : (
-                <ul className="m-0 list-none p-0 text-[13px]">
-                  {names.map((n) => <li key={n}><Mono>{n}</Mono>: {f.skips[n]}</li>)}
-                </ul>
-              )
-            }],
             ...(fixed ? [] : [['', (f: FollowRow) => (
               <span role="group" aria-label={`${f.source} follow actions`} className="flex gap-1.5">
                 <Button disabled={busy} onClick={() => setSwitching(f)}>Make {f.mode === 'manual' ? 'auto' : 'manual'}…</Button>

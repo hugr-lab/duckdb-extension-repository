@@ -9,14 +9,13 @@ import { Shell } from './Shell'
 import { AddBuildButton, addBuildPath, fromFile, wasmPlatform } from './AddBuild'
 import { HoldForm } from './Holds'
 import { Keys, firstActive } from './Keys'
-import { PromoteButton, activeVersions, allActive, mayPromoteFrom, promoteBody, promoteTargets } from './Promote'
+import { PromoteButton, activeVersions, allActive, promoteBody, promoteTargets, sourceOf } from './Promote'
 import { Credentials } from './ServerLists'
 import { tenantSections } from './TenantArea'
-import { MirrorHold, type Upstream } from './Upstreams'
 
-// Console gaps (K4): the promotion dialog, holds set in place, a build added to the catalogue, the
-// server's credentials, a channel's first key active at once, and a tenant's
-// navigation in sections.
+// Console gaps (K4): the promotion dialog (spec 0053 phase 4d: a placement by hand), a channel's hold
+// set in place, a build added to the catalogue, the server's credentials, a channel's first key
+// active at once, and a tenant's navigation in sections.
 
 beforeAll(() => {
   // jsdom has no modal dialogs: open and close as the attribute
@@ -73,10 +72,17 @@ function tenant(ui: React.ReactNode, perms = new Perms(true)) {
 const server = () => new Client({ base: 'https://k.example/api/v1', prefix: '/', getToken: async () => 'tok' })
 
 describe('promotion', () => {
-  it('sends the version from the source channel, narrowed only when asked', () => {
-    const p = { target: 'prod', version: 'v1.2.0', narrow: false, notCurrent: false }
-    expect(promoteBody('staging', p)).toEqual({ from_channel: 'staging', version: 'v1.2.0' })
-    expect(promoteBody('staging', { ...p, narrow: true, notCurrent: true })).toEqual({ from_channel: 'staging', version: 'v1.2.0', visibility: 'private', current: false })
+  it("sends the version from the source channel's source, narrowed only when asked", () => {
+    const p = { target: 'prod', version: 'v1.2.0', source: 'publisher:ci', narrow: false, notCurrent: false }
+    expect(promoteBody(p)).toEqual({ source: 'publisher:ci', version: 'v1.2.0' })
+    expect(promoteBody({ ...p, narrow: true, notCurrent: true })).toEqual({ source: 'publisher:ci', version: 'v1.2.0', visibility: 'private', current: false })
+  })
+
+  it("takes the source of the version's newest release here, else the newest release's", () => {
+    const rs = [{ version: 'v1', source: 'upstream:old' }, { version: 'v2', source: 'publisher:ci' }, { version: 'v1', source: 'tenant' }]
+    expect(sourceOf(rs, 'v1')).toBe('tenant')
+    expect(sourceOf(rs, 'v3')).toBe('tenant')
+    expect(sourceOf([], 'v1')).toBe('')
   })
 
   it('offers the other signed channels of the same type the caller may promote to', () => {
@@ -95,22 +101,22 @@ describe('promotion', () => {
     expect(activeVersions([{ version: 'v1' }, { version: 'v1' }, { version: 'v2' }])).toEqual(['v2', 'v1'])
   })
 
-  // the channels, the source's active releases, and the promotion's answer
-  function promoting(releases: { version: string }[], status = 201) {
+  // the channels, the source's active releases, and the placement's answer
+  function promoting(releases: { version: string; source?: string }[], status = 201) {
     return api((c) => (c.method === 'POST' ? json({ releases: [] }, status)
       : c.path.endsWith('/channels') ? json({ channels: [{ name: 'staging', kind: 'signed' }, { name: 'prod', kind: 'signed' }] })
         : json({ releases })))
   }
 
-  it('promotes a version into the chosen channel', async () => {
-    const calls = promoting([{ version: 'v1.0.0' }, { version: 'v2.0.0' }])
+  it('places a version into the chosen channel, by the place route', async () => {
+    const calls = promoting([{ version: 'v1.0.0', source: 'publisher:ci' }, { version: 'v2.0.0', source: 'publisher:ci' }])
     tenant(<PromoteButton channel="staging" ext="geo" />)
     fireEvent.click(await screen.findByRole('button', { name: 'Promote…' }))
     fireEvent.click(screen.getByRole('button', { name: 'Promote' }))
     await screen.findByText('v2.0.0 promoted to prod')
     expect(calls.find((c) => c.path.endsWith('/releases'))?.search).toBe('?state=active&limit=500')
-    expect(calls.at(-1)).toMatchObject({ method: 'POST', path: '/api/v1/tenants/acme/channels/prod/extensions/geo/releases/promote',
-      body: { from_channel: 'staging', version: 'v2.0.0' } })
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', path: '/api/v1/tenants/acme/channels/prod/extensions/geo/releases/place',
+      body: { source: 'publisher:ci', version: 'v2.0.0' } })
   })
 
   it('says so when the version is in the target already', async () => {
@@ -141,22 +147,21 @@ describe('promotion', () => {
     expect(await screen.findByText(/the store is down/)).toBeTruthy()
   })
 
-  it('reads nothing unless the caller may promote somewhere and publish here', () => {
+  it('reads nothing unless the caller may promote somewhere', () => {
     const calls = api(() => json({}))
     tenant(<PromoteButton channel="staging" ext="geo" />, new Perms(false, [g(['publish'], { channel: 'staging' })]))
-    tenant(<PromoteButton channel="staging" ext="geo" />, new Perms(false, [g(['promote'], { channel: 'prod' })]))
+    tenant(<PromoteButton channel="staging" ext="geo" />, new Perms(false, [g(['admin'], { channel: 'staging' })]))
     expect(calls).toEqual([])
     expect(screen.queryByRole('button', { name: 'Promote…' })).toBeNull()
   })
 
-  it('needs promote somewhere and publish on the name in the source', () => {
-    const promote = g(['promote'], { channel: 'prod' })
-    expect(mayPromoteFrom(new Perms(true), 'staging', 'geo')).toBe(true)
-    expect(mayPromoteFrom(new Perms(false, [promote]), 'staging', 'geo')).toBe(false)
-    expect(mayPromoteFrom(new Perms(false, [promote, g(['publish'], { channel: 'staging', extension: 'geo' })]), 'staging', 'geo')).toBe(true)
-    expect(mayPromoteFrom(new Perms(false, [promote, g(['publish'], { channel: 'staging', extension: 'other' })]), 'staging', 'geo')).toBe(false)
-    expect(mayPromoteFrom(new Perms(false, [promote, g(['publish'], { channel: 'beta' })]), 'staging', 'geo')).toBe(false)
-    expect(mayPromoteFrom(new Perms(false, [g(['publish'])]), 'staging', 'geo')).toBe(false)
+  it('needs promote somewhere only: publish in the source channel is not asked (spec 0053 phase 4d)', async () => {
+    const calls = promoting([{ version: 'v1.0.0', source: 'tenant' }])
+    tenant(<PromoteButton channel="staging" ext="geo" />, new Perms(false, [g(['promote'], { channel: 'prod', extension: 'geo' })]))
+    fireEvent.click(await screen.findByRole('button', { name: 'Promote…' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Promote' }))
+    await screen.findByText('v1.0.0 promoted to prod')
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', path: '/api/v1/tenants/acme/channels/prod/extensions/geo/releases/place', body: { source: 'tenant', version: 'v1.0.0' } })
   })
 
   it('follows the release pages to the end', async () => {
@@ -166,37 +171,17 @@ describe('promotion', () => {
   })
 })
 
-describe('holds', () => {
-  it('sets a hold, days as hours, and reads the owner again', async () => {
-    const calls = api(() => json({ name: 'ci', hold: '48h0m0s' }))
+describe("a channel's hold", () => {
+  it('sets it, days as hours, and reads it again', async () => {
+    const calls = api(() => json({ hold: '48h0m0s' }))
     const changed = vi.fn()
-    tenant(<HoldForm path="/tenants/acme/publishers/ci/hold" label="publisher hold" current="24h0m0s" note="n" onChanged={changed} />)
+    tenant(<HoldForm path="/tenants/acme/channels/prod/hold" label="channel hold" current="24h0m0s" onChanged={changed} />)
     expect(screen.getByText('24h')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('new hold'), { target: { value: '2d' } })
     fireEvent.click(screen.getByRole('button', { name: 'Set hold' }))
     await waitFor(() => expect(changed).toHaveBeenCalled())
-    expect(calls).toMatchObject([{ method: 'PUT', path: '/api/v1/tenants/acme/publishers/ci/hold', search: '', body: { hold: '48h' } }])
+    expect(calls).toMatchObject([{ method: 'PUT', path: '/api/v1/tenants/acme/channels/prod/hold', search: '', body: { hold: '48h' } }])
     expect(calls[0].headers['If-Match']).toBeUndefined()
-  })
-
-  const mirror = { name: 'core', channel: 'prod', mode: 'mirror', hold: '24h0m0s' } as unknown as Upstream
-
-  it("sets an eager mirror's hold with the upstream's ETag", async () => {
-    const calls = api((c) => (c.method === 'GET' ? json({ name: 'prod', kind: 'signed' }) : json({ name: 'core', hold: '1h0m0s' })))
-    const changed = vi.fn()
-    tenant(<MirrorHold u={mirror} path="/tenants/acme/upstreams/core" etag={'"7"'} onChanged={changed} />)
-    fireEvent.change(await screen.findByLabelText('new hold'), { target: { value: '1h' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Set hold' }))
-    await waitFor(() => expect(changed).toHaveBeenCalled())
-    expect(calls.at(-1)).toMatchObject({ method: 'PUT', path: '/api/v1/tenants/acme/upstreams/core/hold', body: { hold: '1h' } })
-    expect(calls.at(-1)?.headers['If-Match']).toBe('"7"')
-  })
-
-  it("offers no hold for a passthrough channel's mirror", async () => {
-    const calls = api(() => json({ name: 'prod', kind: 'passthrough' }))
-    tenant(<MirrorHold u={mirror} path="/tenants/acme/upstreams/core" etag={'"7"'} onChanged={() => {}} />)
-    await waitFor(() => expect(calls.length).toBe(1))
-    expect(screen.queryByLabelText('new hold')).toBeNull()
   })
 })
 

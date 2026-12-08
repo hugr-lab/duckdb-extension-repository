@@ -5,8 +5,8 @@ import { compareVersions, removedSource, type CatalogueEntry } from '../screens/
 import type { FollowRow, SourceRow } from '../screens/Sources'
 import type { OrderEdge } from './order'
 
-/** A decision as the API answers it: a skip of a channel's waiting version, or a dismissal keyed to
- * its situation (a follow's skip reason, a channel's; the channels taking a name, the tenant's). */
+/** A decision as the API answers it: a skip of a channel's waiting version, or the tenant's dismissal
+ * keyed to its situation (the channels taking a name). */
 export interface Decision {
   id: string
   kind: 'skip' | 'dismiss'
@@ -66,17 +66,15 @@ export function skipped(ds: Decision[], channel: string, source: string, name: s
 export const skipOf = (ds: Decision[], channel: string, source: string, name: string) =>
   ds.find((d) => d.kind === 'skip' && d.channel === channel && d.source === source && d.name === name)
 
-/** Whether two situations are one: a string, or the channels' names (the server keeps them sorted). */
-function sameSituation(a: Decision['situation'], b: string | string[]) {
-  if (typeof b === 'string') return a === b
+/** Whether two situations are one: the channels' names (the server keeps them sorted). */
+function sameSituation(a: Decision['situation'], b: string[]) {
   return Array.isArray(a) && a.length === b.length && a.every((x, i) => x === b[i])
 }
 
-/** Whether a dismissal covers an item: the same scope ('' the tenant's), source and name, and the
- * situation it was keyed to unchanged. */
-export function dismissed(ds: Decision[], channel: string, source: string, name: string, situation: string | string[]) {
-  return ds.some((d) => d.kind === 'dismiss' && (d.channel ?? '') === channel && d.source === source && d.name === name &&
-    sameSituation(d.situation, situation))
+/** Whether the tenant's dismissal covers an item: the same source and name, and the situation it was
+ * keyed to unchanged. */
+export function dismissed(ds: Decision[], source: string, name: string, situation: string[]) {
+  return ds.some((d) => d.kind === 'dismiss' && !d.channel && d.source === source && d.name === name && sameSituation(d.situation, situation))
 }
 
 /** The channels whose rules take an entry's source for its name, sorted: a tenant dismissal's
@@ -87,11 +85,10 @@ export const taking = (e: Pick<CatalogueEntry, 'rules'>) => Object.keys(e.rules)
 export type Cell =
   | { kind: 'rule'; mode?: string; current?: string; waiting?: string; waitsUntil?: string; outcome?: string; follow?: string } // follow: a follow rule's follow's mode
   | { kind: 'other'; source: string } // the channel serves the name from another source
-  | { kind: 'skipped'; reason: string } // a follow of the source skips the name
   | { kind: 'none' }
 
 /** An entry's cell in a channel's column: the rule (its waiting version less a skip), another
- * source's rule, a follow's skip, or nothing. */
+ * source's rule, or nothing. */
 export function cellOf(e: Pick<CatalogueEntry, 'source' | 'name'>, c: ChannelReads, ds: Decision[]): Cell {
   const r = c.sources.find((s) => s.name === e.name)
   if (r?.source && r.source !== e.source) return { kind: 'other', source: r.source }
@@ -100,22 +97,19 @@ export function cellOf(e: Pick<CatalogueEntry, 'source' | 'name'>, c: ChannelRea
     return { kind: 'rule', mode: r.mode, current: r.current, waiting, waitsUntil: r.waits_until, outcome: r.outcome,
       follow: r.mode === 'follow' ? followMode(c, r.source) : undefined }
   }
-  const reason = c.follows.find((f) => f.source === e.source)?.skips[e.name]
-  return reason ? { kind: 'skipped', reason } : { kind: 'none' }
+  return { kind: 'none' }
 }
 
 /** A queue item, by its group. */
 export type Item =
   | { group: 'manual'; channel: string; source: string; name: string; waiting: string; current?: string; mode?: string }
-  | { group: 'holds'; channel?: string; source: string; name: string; version?: string; until: string }
-  | { group: 'skipped'; channel: string; source: string; name: string; reason: string }
+  | { group: 'holds'; channel: string; source: string; name: string; version?: string; until: string }
   | { group: 'nochannel'; source: string; name: string; taking: string[] }
   | { group: 'failed'; channel: string; source: string; name: string; outcome: string; mode?: string }
 
 export const groups: [Item['group'], string][] = [
   ['manual', 'New versions under manual rules'],
   ['holds', 'Holds ending within a day'],
-  ['skipped', 'Names a follow skips'],
   ['nochannel', 'In no channel'],
   ['failed', 'Placements that failed'],
 ]
@@ -126,7 +120,7 @@ export const itemKey = (i: Item) => [i.group, 'channel' in i ? i.channel ?? '' :
 const day = 24 * 3600 * 1000
 
 /** The queue (spec 0041): what kista leaves to an administrator, less what the decisions cover. "Within
- * a day" is the console's choice. */
+ * a day" is the console's choice; a hold is a channel's (its delay: spec 0053, the one delay). */
 export function queue(reads: HomeReads, now = Date.now()): Item[] {
   const { entries, channels, decisions: ds } = reads
   const out: Item[] = []
@@ -144,60 +138,23 @@ export function queue(reads: HomeReads, now = Date.now()): Item[] {
       if (soon(r.waits_until)) out.push({ group: 'holds', channel: c.name, source: r.source, name: r.name, version: r.waits_for, until: r.waits_until! })
       if (r.outcome) out.push({ group: 'failed', channel: c.name, source: r.source, name: r.name, outcome: r.outcome, mode: r.mode })
     }
-    for (const f of c.follows) {
-      for (const [name, reason] of Object.entries(f.skips).sort()) {
-        if (!dismissed(ds, c.name, f.source, name, reason)) out.push({ group: 'skipped', channel: c.name, source: f.source, name, reason })
-      }
-    }
   }
   for (const e of entries) {
     if (removedSource(e.source)) continue
-    // a held version of a name no automatic rule takes yet: the rules' waits_until say the rest
-    const auto = channels.some((c) => c.sources.some((r) => r.name === e.name && r.source === e.source && actsAuto(c, r)))
-    if (!auto) {
-      for (const [v, until] of Object.entries(e.held_until ?? {})) {
-        if (soon(until)) out.push({ group: 'holds', source: e.source, name: e.name, version: v, until })
-      }
-    }
     const t = taking(e)
-    if (channels.some((c) => !(c.name in e.rules)) && !dismissed(ds, '', e.source, e.name, t)) {
+    if (channels.some((c) => !(c.name in e.rules)) && !dismissed(ds, e.source, e.name, t)) {
       out.push({ group: 'nochannel', source: e.source, name: e.name, taking: t })
     }
   }
   return out
 }
 
-/** A placement's state in a channel, as an entry's builds answer it. */
-interface Placed {
-  channel: string
-  state: string
-}
-
-/** The channel a version can be promoted from into target (spec 0041): one holding it as an active or
- * deprecated release that the caller may publish from (a promotion takes publish there), the target's
- * previous stage first (spec 0043), else the first by name; '' for none, and the version is placed
- * from the catalogue instead. */
-export function promoteFrom(builds: { version: string; builds: { placed?: Placed[] }[] }[], version: string, target: string,
-  mayPublish: (channel: string) => boolean = () => true, previous = '') {
-  const holding = new Set<string>()
-  for (const v of builds) {
-    if (v.version !== version) continue
-    for (const b of v.builds) {
-      for (const p of b.placed ?? []) if (p.channel !== target && (p.state === 'active' || p.state === 'deprecated')) holding.add(p.channel)
-    }
-  }
-  const sorted = [...holding].sort()
-  return (holding.has(previous) ? [previous, ...sorted] : sorted).find(mayPublish) ?? ''
-}
-
 /** A decision's body (PUT …/decisions) for a queue item: Skip of a waiting version, or Dismiss of
- * a follow's skip or of an entry in no channel. */
+ * an entry in no channel. */
 export function decisionBody(i: Item): Record<string, unknown> | null {
   switch (i.group) {
     case 'manual':
       return { kind: 'skip', channel: i.channel, source: i.source, name: i.name, version: i.waiting }
-    case 'skipped':
-      return { kind: 'dismiss', channel: i.channel, source: i.source, name: i.name, situation: i.reason }
     case 'nochannel':
       return { kind: 'dismiss', source: i.source, name: i.name, situation: i.taking }
   }

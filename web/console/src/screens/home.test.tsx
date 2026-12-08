@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { Perms, TenantContext } from '../lib/context'
 import { HomeProvider } from '../lib/home'
 import { Client } from '../lib/http'
-import { type ChannelReads, type Decision, type HomeReads, cellOf, decisionBody, promoteFrom, queue } from '../lib/queue'
+import { type ChannelReads, type Decision, type HomeReads, cellOf, decisionBody, queue } from '../lib/queue'
 import type { CatalogueEntry } from './Catalogue'
 import { Catalogue, CatalogueNamePage, ruleChanges, whatHappens } from './Catalogue'
 import { Decisions } from './Decisions'
@@ -14,8 +14,8 @@ import { whatItIs } from './Blocks'
 import { tenantSections } from './TenantArea'
 
 // The catalogue as the tenant's home and the decision queue (spec 0041): the matrix's cells and the
-// queue's groups from fixtures, Skip and Dismiss as decisions, Promote where a channel holds the
-// version, the home by the caller's grants.
+// queue's groups from fixtures, Skip and Dismiss as decisions, Place for a waiting version, the home
+// by the caller's grants.
 
 beforeAll(() => {
   // jsdom has no modal dialogs: open and close as the attribute
@@ -43,20 +43,20 @@ const channel = (name: string, more: Partial<ChannelReads> = {}): ChannelReads =
 
 const decision = (d: Partial<Decision>): Decision => ({ id: 'd1', kind: 'skip', source: 'publisher:ci', name: 'acl', decided_by: 'x', decided_at: '', etag: '"v1"', ...d })
 
-// prod: acl manual with 0.4.0 waiting, geo auto held, h3 from another source; nightly follows ci,
-// skipping hello; a failed placement of maps; the catalogue: acl, geo (taken by prod only), maps
+// prod: acl manual with 0.4.0 waiting, geo auto waiting for prod's delay, h3 from another source;
+// nightly follows ci; a failed placement of maps; the catalogue: acl, geo (taken by prod only), maps
 // (taken nowhere), a removed source's entry
 function reads(decisions: Decision[] = []): HomeReads {
   return {
     entries: [
       entry('publisher:ci', 'acl', { rules: { prod: 'manual', nightly: 'follow' } }),
-      entry('publisher:ci', 'geo', { rules: { prod: 'auto' }, held: ['2.0'], held_until: { '2.0': hours(30) } }),
-      entry('tenant', 'maps', { held: ['1.1'], held_until: { '1.1': hours(5) } }),
+      entry('publisher:ci', 'geo', { rules: { prod: 'auto' } }),
+      entry('tenant', 'maps'),
       entry('upstream:(removed)', 'old'),
     ],
     channels: [
       channel('nightly', {
-        follows: [{ source: 'publisher:ci', set_by: 'x', set_at: '', skips: { hello: 'a rule of the channel names another source' } }],
+        follows: [{ source: 'publisher:ci', set_by: 'x', set_at: '' }],
         sources: [{ name: 'acl', source: 'publisher:ci', mode: 'follow', current: '0.3.0', available: {} }],
       }),
       channel('prod', {
@@ -75,13 +75,13 @@ function reads(decisions: Decision[] = []): HomeReads {
 }
 
 describe('the matrix', () => {
-  it("shows a channel's rule, what waits less a skip, another source's rule, a follow's skip and nothing", () => {
+  it("shows a channel's rule, what waits less a skip, another source's rule and nothing", () => {
     const r = reads()
     const [nightly, prod] = r.channels
     expect(cellOf(entry('publisher:ci', 'acl'), prod, [])).toEqual({ kind: 'rule', mode: 'manual', current: '0.3.0', waiting: '0.4.0', waitsUntil: undefined, outcome: undefined })
     expect(cellOf(entry('publisher:ci', 'acl'), prod, [decision({ channel: 'prod', version: '0.4.0' })])).toMatchObject({ kind: 'rule', waiting: undefined })
     expect(cellOf(entry('publisher:ci', 'h3'), prod, [])).toEqual({ kind: 'other', source: 'upstream:community' })
-    expect(cellOf(entry('publisher:ci', 'hello'), nightly, [])).toEqual({ kind: 'skipped', reason: 'a rule of the channel names another source' })
+    expect(cellOf(entry('publisher:ci', 'hello'), nightly, [])).toEqual({ kind: 'none' }) // spec 0053 phase 4d: a follow's skip is an event
     expect(cellOf(entry('tenant', 'zzz'), nightly, [])).toEqual({ kind: 'none' })
   })
 
@@ -90,23 +90,21 @@ describe('the matrix', () => {
     expect(ruleChanges(rules, { prod: { source: 'publisher:ci', mode: 'auto' }, nightly: { source: '', mode: '' }, dev: { source: 'tenant', mode: 'manual' } }))
       .toEqual([{ channel: 'prod', body: { source: 'publisher:ci', mode: 'auto' }, from: 'publisher:ci manual', to: 'publisher:ci auto' }])
     expect(ruleChanges(rules, { nightly: { source: 'publisher:ci', mode: '' } }))
-      .toEqual([{ channel: 'nightly', body: { source: 'publisher:ci' }, from: 'no rule', to: 'publisher:ci as it lands' }])
+      .toEqual([{ channel: 'nightly', body: { source: 'publisher:ci' }, from: 'no rule', to: 'publisher:ci manual' }])
   })
 })
 
 describe('the queue', () => {
   const keys = (r: HomeReads) => queue(r, now).map((i) => `${i.group} ${'channel' in i ? i.channel ?? '' : ''} ${i.name}`.replace(/ +/g, ' '))
 
-  it('gathers what waits: manual rules, holds ending within a day, follow skips, names in no channel, failures', () => {
-    // nightly follows ci: its acl rule acts as auto; acl is taken by every channel; geo's catalogue hold
-    // ends in 30 hours, and an auto rule takes it anyway; the removed source's entry is left out
+  it('gathers what waits: manual rules, holds ending within a day, names in no channel, failures', () => {
+    // nightly follows ci: its acl rule acts as auto; acl is taken by every channel; the removed
+    // source's entry is left out
     expect(keys(reads())).toEqual([
-      'skipped nightly hello',
       'manual prod acl',
-      'holds prod geo', // the rule's waits_until, within a day
+      'holds prod geo', // the rule's waits_until (prod's delay), within a day
       'failed prod maps',
       'nochannel geo', // taken by prod only
-      'holds maps', // held 5 hours, no automatic rule takes it
       'nochannel maps',
     ])
   })
@@ -129,9 +127,6 @@ describe('the queue', () => {
   })
 
   it('a dismissal hides an item until its situation changes', () => {
-    const follow = decision({ kind: 'dismiss', channel: 'nightly', name: 'hello', situation: 'a rule of the channel names another source' })
-    expect(keys(reads([follow]))).not.toContain('skipped nightly hello')
-    expect(keys(reads([{ ...follow, situation: 'reserved' }]))).toContain('skipped nightly hello')
     const tenant = decision({ kind: 'dismiss', name: 'geo', situation: ['prod'] })
     expect(keys(reads([tenant]))).not.toContain('nochannel geo')
     const taken = reads([tenant])
@@ -144,33 +139,19 @@ describe('the queue', () => {
   it("writes Skip as the waiting version, Dismiss as the situation", () => {
     const items = queue(reads(), now)
     expect(decisionBody(items.find((i) => i.group === 'manual')!)).toEqual({ kind: 'skip', channel: 'prod', source: 'publisher:ci', name: 'acl', version: '0.4.0' })
-    expect(decisionBody(items.find((i) => i.group === 'skipped')!)).toEqual({ kind: 'dismiss', channel: 'nightly', source: 'publisher:ci', name: 'hello',
-      situation: 'a rule of the channel names another source' })
     expect(decisionBody(items.find((i) => i.group === 'nochannel' && i.name === 'geo')!)).toEqual({ kind: 'dismiss', source: 'publisher:ci', name: 'geo', situation: ['prod'] })
     expect(decisionBody(items.find((i) => i.group === 'failed')!)).toBeNull()
   })
 
   it("says what a rule does next: nothing by itself under manual, the newest version once the channel's hold passed", () => {
-    const e = { versions: ['1.2', '1.1'], held_until: { '1.2': '2026-11-06T09:00:00Z' } }
+    const e = { versions: ['1.2', '1.1'] }
     expect(whatHappens('manual', e, '1.1', '0s')).toBe('nothing is placed by itself: 1.2 waits for a placement by hand.')
     expect(whatHappens('auto', e, '1.2', '0s')).toMatch(/^nothing newer than 1.2 yet/)
     expect(whatHappens('auto', { versions: ['1.2'] }, undefined, '0s')).toBe("1.2 is placed at the placement pass's next look (within a minute).")
-    // spec 0053: the one delay, the channel's; the source's hold (held_until) delays no automatic placement
+    // spec 0053: the one delay, the channel's
     expect(whatHappens('auto', e, '1.1', '24h0m0s')).toBe("1.2 is placed at the placement pass's look once the channel's hold, 24h after each build's arrival, has passed.")
     expect(whatHappens('auto', e, '1.1', '0s')).toBe("1.2 is placed at the placement pass's next look (within a minute).")
     expect(whatHappens('auto', e, '1.1', '24h0m0s', '2026-11-06T10:00:00Z')).toMatch(/^1.2 is placed at the placement pass's first look after /)
-  })
-
-  it('promotes from a channel holding the version as an active or deprecated release, places otherwise', () => {
-    const vs = [{ version: '0.4.0', builds: [{ placed: [{ channel: 'staging', state: 'yanked' }, { channel: 'nightly', state: 'deprecated' }] }] },
-      { version: '0.3.0', builds: [{ placed: [{ channel: 'dev', state: 'active' }] }] }]
-    expect(promoteFrom(vs, '0.4.0', 'prod')).toBe('nightly')
-    expect(promoteFrom(vs, '0.4.0', 'nightly')).toBe('')
-    expect(promoteFrom(vs, '0.5.0', 'prod')).toBe('')
-    // the first holding channel the caller may publish from
-    const two = [{ version: '0.4.0', builds: [{ placed: [{ channel: 'beta', state: 'active' }, { channel: 'nightly', state: 'active' }] }] }]
-    expect(promoteFrom(two, '0.4.0', 'prod', (c) => c === 'nightly')).toBe('nightly')
-    expect(promoteFrom(two, '0.4.0', 'prod', () => false)).toBe('')
   })
 
   it("a rule's hold names its version (waits_for); without one, nothing is guessed", () => {
@@ -267,7 +248,7 @@ describe('the pages', () => {
     expect(within(maps).getByRole('button', { name: 'Set the rule for maps in prod' })).toBeTruthy()
     expect(screen.getByText(/follows nothing · hold 24h/)).toBeTruthy() // prod's day-long hold
     // the banner counts each group
-    expect(screen.getByText(/new versions under manual rules 1, holds ending within a day 2/)).toBeTruthy()
+    expect(screen.getByText(/new versions under manual rules 1, holds ending within a day 1/)).toBeTruthy()
   })
 
   // spec 0053 phase 4c (review): nightly follows publisher:ci manually, and 0.4.0 waits under acl's follow rule there
@@ -324,11 +305,11 @@ describe('the pages', () => {
     expect(calls.filter((c) => c.method === 'DELETE').length).toBe(1)
   })
 
-  it("offers no Place early nor Purge for a hold whose version is not known; the drawer's toggle says it is open", async () => {
+  it("offers no Place nor Purge for a hold whose version is not known; the drawer's toggle says it is open", async () => {
     api(reads())
     home(<Decisions />)
     const geo = await screen.findByRole('group', { name: 'geo prod actions' })
-    expect(within(geo).queryByRole('button', { name: /Place early|Purge/ })).toBeNull()
+    expect(within(geo).queryByRole('button', { name: /Place|Purge/ })).toBeNull()
     const toggle = within(geo).getByRole('button', { name: 'Report & licence' })
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(toggle)
@@ -427,14 +408,5 @@ describe('the pages', () => {
     await waitFor(() => expect(puts.length).toBe(2))
     expect(puts[1]).toEqual({ summary: 'x'.repeat(200), icon: { sha256: 'bb'.repeat(32) }, docs: 'https://docs.example/maps', homepage: 'https://maps.example',
       repository: 'https://github.com/acme/maps', license: 'Apache-2.0' })
-  })
-
-  it("dismisses a follow's skip with its reason", async () => {
-    const calls = api(reads())
-    home(<Decisions />)
-    fireEvent.click(within(await screen.findByRole('group', { name: 'hello nightly actions' })).getByRole('button', { name: 'Dismiss' }))
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'hello nightly actions' })).toBeNull())
-    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ kind: 'dismiss', channel: 'nightly', source: 'publisher:ci', name: 'hello',
-      situation: 'a rule of the channel names another source' })
   })
 })

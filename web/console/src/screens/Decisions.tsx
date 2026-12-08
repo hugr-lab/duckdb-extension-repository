@@ -5,10 +5,8 @@ import { useAction } from '../lib/action'
 import { useLoad, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
 import { ApiError, seg } from '../lib/http'
-import { previousOf } from '../lib/order'
-import { type Decision, type HomeReads, type Item, decisionBody, followMode, groups, itemKey, promoteFrom } from '../lib/queue'
+import { type Decision, type HomeReads, type Item, decisionBody, followMode, groups, itemKey } from '../lib/queue'
 import { type CatalogueBuild, PlaceDialog, RuleDialog, SourceLicence, compareVersions, entryPath, modeWords, placeBody, purgeable } from './Catalogue'
-import { promoteBody } from './Promote'
 import { ReportLines } from './ReportPage'
 import { Reports } from './Reports'
 
@@ -44,9 +42,7 @@ function itemWords(i: Item, reads?: HomeReads) {
     case 'manual':
       return <><Mono>{i.waiting}</Mono> waits in <Mono>{i.channel}</Mono>{i.current ? <> (it serves <Mono>{i.current}</Mono>)</> : ''} {underWords(i, reads)}</>
     case 'holds':
-      return <>{i.version ? <><Mono>{i.version}</Mono> </> : ''}held until {when(i.until)}{i.channel ? <> for <Mono>{i.channel}</Mono></> : ''}</>
-    case 'skipped':
-      return <><Mono>{i.channel}</Mono>'s follow skips it: {i.reason}</>
+      return <>{i.version ? <><Mono>{i.version}</Mono> </> : ''}held until {when(i.until)} for <Mono>{i.channel}</Mono> (its delay)</>
     case 'nochannel':
       return i.taking.length === 0 ? <>no channel takes it</> : <>only <Mono>{i.taking.join(', ')}</Mono> take{i.taking.length === 1 ? 's' : ''} it</>
     case 'failed':
@@ -54,7 +50,7 @@ function itemWords(i: Item, reads?: HomeReads) {
   }
 }
 
-const itemChannel = (i: Item) => ('channel' in i ? i.channel ?? '' : '')
+const itemChannel = (i: Item) => ('channel' in i ? i.channel : '')
 
 /** The version an item is about, when it names one: what the row's report lines are read for. */
 const itemVersion = (i: Item) => (i.group === 'manual' ? i.waiting : i.group === 'holds' ? i.version ?? '' : '')
@@ -171,7 +167,7 @@ export function Decisions() {
                 )],
                 ['', (i) => (
                   <span role="group" aria-label={`${i.name} ${itemChannel(i)} actions`.replace(/ +/g, ' ')} className="flex flex-wrap gap-1.5">
-                    <ItemActions item={i} reads={reads} busy={busy} onDecide={() => decide(i)} onChanged={home.reload} versionsOf={versionsOf} />
+                    <ItemActions item={i} reads={reads} busy={busy} onDecide={() => decide(i)} onChanged={home.reload} />
                     <Button tone="plain" expanded={open === itemKey(i)} onClick={() => setOpen(open === itemKey(i) ? '' : itemKey(i))}>Report & licence</Button>
                   </span>
                 )],
@@ -192,8 +188,7 @@ export function Decisions() {
 }
 
 /** An item's actions, each offered only to who may take it (the API decides anyway). */
-function ItemActions({ item: i, reads, busy, onDecide, onChanged, versionsOf }: { item: Item; reads: HomeReads; busy: boolean; onDecide: () => void; onChanged: () => void;
-  versionsOf: VersionsOf }) {
+function ItemActions({ item: i, reads, busy, onDecide, onChanged }: { item: Item; reads: HomeReads; busy: boolean; onDecide: () => void; onChanged: () => void }) {
   const { client, api, base, perms } = useTenant()
   const [ruling, setRuling] = useState<{ mode?: string } | null>(null)
   const [placing, setPlacing] = useState(false)
@@ -204,13 +199,13 @@ function ItemActions({ item: i, reads, busy, onDecide, onChanged, versionsOf }: 
   const setMode = (mode: string) => act(() => client.put(`${api}/channels/${seg(itemChannel(i))}/sources/${seg(i.name)}`, { body: { source: i.source, mode } }))
     .then((ok) => ok && onChanged())
   const placeTo = itemChannel(i) ? [itemChannel(i)].filter((c) => perms.mayPromote(c, i.name)) : signed.filter((c) => perms.mayPromote(c, i.name))
-  // a hold's version as the server names it (the catalogue's held_until, a rule's waits_for); none known: no Place early nor Purge
+  // a hold's version as the server names it (a rule's waits_for); none known: no Place nor Purge
   const held = i.group === 'holds' ? i.version : undefined
   const rule = reads.channels.find((c) => c.name === itemChannel(i))
   return (
     <>
-      {i.group === 'manual' && <Take item={i} versionsOf={versionsOf} />}
-      {(i.group === 'manual' || i.group === 'skipped' || i.group === 'nochannel') && <Button disabled={busy} onClick={onDecide}>{i.group === 'manual' ? 'Skip' : 'Dismiss'}</Button>}
+      {i.group === 'manual' && <Take item={i} />}
+      {(i.group === 'manual' || i.group === 'nochannel') && <Button disabled={busy} onClick={onDecide}>{i.group === 'manual' ? 'Skip' : 'Dismiss'}</Button>}
       {/* a named rule of the name, auto (spec 0053 phase 4c: under a manual follow, the follow stays manual) */}
       {i.group === 'manual' && i.source !== 'tenant' && perms.channelAdmin(i.channel) && (
         <Button disabled={changing} onClick={() => setMode('auto')}>Make {i.name} auto in {i.channel}</Button>
@@ -223,18 +218,18 @@ function ItemActions({ item: i, reads, busy, onDecide, onChanged, versionsOf }: 
       )}
       {i.group === 'failed' && /block/i.test(i.outcome) && <Link className="text-[13px]" to={`${base}/blocks`}>Open the block</Link>}
       {(i.group === 'holds' && held || i.group === 'nochannel') && placeTo.length > 0 && (
-        <Button disabled={busy} onClick={() => setPlacing(true)}>{i.group === 'holds' ? 'Place early…' : 'Place…'}</Button>
+        <Button disabled={busy} onClick={() => setPlacing(true)}>Place…</Button>
       )}
       {i.group === 'holds' && held && perms.tenantAdmin && <Button tone="danger-outline" disabled={busy} onClick={() => setPurging(true)}>Purge…</Button>}
       {/* an entry's builds are purged one by one, on its page: never every version from here */}
       {i.group === 'nochannel' && perms.tenantAdmin && <Link className="text-[13px]" to={`${base}/catalogue/${seg(i.name)}`}>Purge on its page</Link>}
-      {(i.group === 'skipped' || i.group === 'nochannel') && <Button disabled={busy} onClick={() => setRuling({})}>Set rule…</Button>}
+      {i.group === 'nochannel' && <Button disabled={busy} onClick={() => setRuling({})}>Set rule…</Button>}
       {failure != null && <ErrorBox error={failure} />}
       <RuleDialog open={ruling !== null} channel={itemChannel(i)} channels={signed.filter((c) => !entry?.rules[c] && perms.channelAdmin(c))} name={i.name}
         source={i.source} entry={entry} rule={rule?.sources.find((s) => s.name === i.name && s.source)} hold={rule?.hold}
         onClose={() => setRuling(null)} onSaved={onChanged} />
       <PlaceDialog open={placing} name={i.name} source={i.source} suggest={i.group === 'holds' ? held : entry?.versions[0]} channel={placeTo.length === 1 ? placeTo[0] : undefined}
-        channels={placeTo} held={i.group === 'holds' ? true : 'unknown'} onClose={() => setPlacing(false)}
+        channels={placeTo} onClose={() => setPlacing(false)}
         onPlace={(p) => {
           setPlacing(false)
           act(() => client.post(`${api}/channels/${seg(p.channel)}/extensions/${seg(i.name)}/releases/place`, { body: placeBody(i.source, p) })).then((ok) => ok && onChanged())
@@ -244,40 +239,23 @@ function ItemActions({ item: i, reads, busy, onDecide, onChanged, versionsOf }: 
   )
 }
 
-/** Taking a waiting version: Promote from a channel that holds it (an active or deprecated release),
- * the previous stage first (spec 0043), else Place from the catalogue; neither without promote on the
- * name there. */
-function Take({ item: i, versionsOf }: { item: Extract<Item, { group: 'manual' }>; versionsOf: VersionsOf }) {
+/** Taking a waiting version: Place from the catalogue (spec 0053 phase 4d: a placement by hand is
+ * the one way; a promotion was one from the previous stage), not without promote on the name there. */
+function Take({ item: i }: { item: Extract<Item, { group: 'manual' }> }) {
   const { client, api, perms } = useTenant()
   const home = useHome()
-  const path = entryPath(api, i.source, i.name)
-  const may = perms.mayPromote(i.channel, i.name)
-  const versions = useLoad(() => (may ? versionsOf(path) : Promise.resolve({ versions: [] })), [path, may, versionsOf])
-  const [open, setOpen] = useState<'promote' | 'place' | ''>('')
+  const [open, setOpen] = useState(false)
   const { busy, failure, act } = useAction('The placement', home?.reload)
-  if (!may || !versions.data) return null
-  // spec 0043: the previous stage first, when it holds the version
-  const from = promoteFrom(versions.data.versions, i.waiting, i.channel, (c) => perms.mayPublish(c, i.name), previousOf(home?.reads?.order ?? [], i.channel))
-  const promote = from !== ''
-  const done = (ok: boolean) => ok && home?.reload()
+  if (!perms.mayPromote(i.channel, i.name)) return null
   return (
     <>
-      {promote ? <Button disabled={busy} onClick={() => setOpen('promote')}>Promote…</Button> : <Button disabled={busy} onClick={() => setOpen('place')}>Place…</Button>}
+      <Button disabled={busy} onClick={() => setOpen(true)}>Place…</Button>
       {failure != null && <ErrorBox error={failure} />}
-      <Confirm open={open === 'promote'} title={`Promote ${i.name} ${i.waiting} from ${from} to ${i.channel}?`} confirm="Promote" onClose={() => setOpen('')}
-        onConfirm={() => {
-          setOpen('')
-          act(() => client.post(`${api}/channels/${seg(i.channel)}/extensions/${seg(i.name)}/releases/promote`, {
-            body: promoteBody(from, { target: i.channel, version: i.waiting, narrow: false, notCurrent: false }),
-          })).then(done)
-        }}>
-        <p>Every active release of the version that <Mono>{from}</Mono> serves is released in <Mono>{i.channel}</Mono>, signed with its key: all or
-          none.</p>
-      </Confirm>
-      <PlaceDialog open={open === 'place'} name={i.name} source={i.source} version={i.waiting} channel={i.channel} held={false} onClose={() => setOpen('')}
+      <PlaceDialog open={open} name={i.name} source={i.source} version={i.waiting} channel={i.channel} onClose={() => setOpen(false)}
         onPlace={(p) => {
-          setOpen('')
-          act(() => client.post(`${api}/channels/${seg(p.channel)}/extensions/${seg(i.name)}/releases/place`, { body: placeBody(i.source, p) })).then(done)
+          setOpen(false)
+          act(() => client.post(`${api}/channels/${seg(p.channel)}/extensions/${seg(i.name)}/releases/place`, { body: placeBody(i.source, p) }))
+            .then((ok) => ok && home?.reload())
         }} />
     </>
   )

@@ -1,9 +1,10 @@
 import { expect, test, type Page } from '@playwright/test'
 
-// Console gaps (K4): a publisher's and an eager mirror's holds set in place; a build added to the
-// catalogue, its footer read in the browser; the server's credentials (run.sh configures one); a
-// new channel's first key, active at once; a tenant's navigation in sections and the scope switch.
-// The promotion dialog is distribution.spec.ts's (it needs beta's key).
+// Console gaps (K4): a publisher and an upstream with no hold (spec 0053 phase 4d: a channel's is the
+// one delay); a build added to the catalogue, its footer read in the browser; the server's
+// credentials (run.sh configures one); a new channel's first key, active at once; a tenant's
+// navigation in sections and the scope switch. The promotion dialog is distribution.spec.ts's (it
+// needs beta's key).
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
@@ -18,7 +19,7 @@ async function signIn(page: Page, path: string, user: string) {
 const nav = (page: Page, name: string) => page.getByRole('navigation').getByRole('link', { name, exact: true })
 const confirm = (page: Page, name: string) => page.getByRole('dialog').getByRole('button', { name, exact: true }).click()
 
-test("a publisher's hold set in place; the tenant's sections and the switch", async ({ page }) => {
+test("no source's hold; the tenant's sections and the switch", async ({ page }) => {
   await signIn(page, '/ui/t/acme/', 'tom')
   const main = page.getByRole('navigation', { name: 'Main' })
   await expect(main.getByRole('group', { name: 'Organisation' }).getByRole('link', { name: 'Publishers' })).toBeVisible()
@@ -26,28 +27,18 @@ test("a publisher's hold set in place; the tenant's sections and the switch", as
   await expect(main.getByRole('link', { name: 'Switch' })).toHaveAttribute('href', '/ui/')
   await nav(page, 'Publishers').click()
   await page.getByRole('link', { name: 'plain-ci', exact: true }).click()
-  const hold = page.getByRole('group', { name: 'publisher hold' })
-  await expect(hold.getByText('none', { exact: true })).toBeVisible()
-  await hold.getByLabel('new hold').fill('2d')
-  await hold.getByRole('button', { name: 'Set hold' }).click()
-  await expect(hold.getByText('48h', { exact: true })).toBeVisible()
-  await hold.getByLabel('new hold').fill('0')
-  await hold.getByRole('button', { name: 'Set hold' }).click()
-  await expect(hold.getByText('none', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'plain-ci' })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'publisher hold' })).toHaveCount(0)
 
-  // a mirror into prod, a signed channel, fetching eagerly: its hold is set on its page with its ETag
+  // a mirror made in no channel, fetching eagerly: no hold on its page
   await nav(page, 'Upstreams').click()
   await page.getByRole('button', { name: 'New upstream' }).click()
   await page.getByLabel('Name', { exact: true }).fill('k4mirror')
-  await page.getByLabel('Home channel').selectOption('prod')
+  await expect(page.getByLabel('Home channel')).toHaveCount(0)
   await page.getByLabel('Extensions').fill('json')
   await page.getByRole('button', { name: 'Add', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'k4mirror' })).toBeVisible()
-  const mirror = page.getByRole('group', { name: 'upstream hold' })
-  await expect(mirror.getByText('none', { exact: true })).toBeVisible()
-  await mirror.getByLabel('new hold').fill('2h')
-  await mirror.getByRole('button', { name: 'Set hold' }).click()
-  await expect(mirror.getByText('2h', { exact: true })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'upstream hold' })).toHaveCount(0)
   await page.getByRole('group', { name: 'upstream actions' }).getByRole('button', { name: 'Remove…' }).click()
   await confirm(page, 'Remove')
   await expect(page.getByRole('heading', { name: 'Upstreams' })).toBeVisible()

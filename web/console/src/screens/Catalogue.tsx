@@ -15,17 +15,14 @@ import { followWords, holdWords, type SourceRow } from './Sources'
 
 // The catalogue (spec 0033): every build that arrives in a tenant, mirrored or published, lands
 // there as a build of its source (an upstream, a publisher, the tenant), names side by side; a
-// channel takes from it by its rules, and its administrators place versions by hand. Held, revoked
-// and withdrawn versions are the server's states: the console only shows them.
+// channel takes from it by its rules, and its administrators place versions by hand. Revoked and
+// withdrawn versions are the server's states: the console only shows them.
 
 export interface CatalogueEntry {
   source: string
   name: string
   versions: string[] // newest first
   rules: Record<string, string> // the channels whose rule takes the source, with its mode
-  held?: string[]
-  /** spec 0041: each held version's end of hold */
-  held_until?: Record<string, string>
   revoked?: string[]
   withdrawn?: string[]
   /** the entry's metadata (spec 0036): a line of plain text, and an icon by its hash */
@@ -195,8 +192,7 @@ export interface CatalogueBuild {
   origin: string
   checked: boolean
   created_at: string
-  state: 'held' | 'available' | 'withdrawn'
-  available_at?: string
+  state: 'available' | 'withdrawn'
   revoked_at?: string
   withdrawn_at?: string
   withdrawn_reason?: string
@@ -208,23 +204,21 @@ interface CatalogueVersion {
   builds: CatalogueBuild[]
 }
 
-type VersionState = 'withdrawn' | 'revoked' | 'held' | 'available'
+type VersionState = 'withdrawn' | 'revoked' | 'available'
 
 /** A version's state in an entry, the one that matters most first: withdrawn (served nowhere),
- * revoked (placed automatically nowhere), held, available. */
-export function versionState(e: Pick<CatalogueEntry, 'held' | 'revoked' | 'withdrawn'>, v: string): VersionState {
+ * revoked (placed nowhere again), available. */
+export function versionState(e: Pick<CatalogueEntry, 'revoked' | 'withdrawn'>, v: string): VersionState {
   if (e.withdrawn?.includes(v)) return 'withdrawn'
   if (e.revoked?.includes(v)) return 'revoked'
-  if (e.held?.includes(v)) return 'held'
   return 'available'
 }
 
-/** A version's state from its builds, as the entry's lists would give it: withdrawn, revoked, held
- * (a build of it held), available. */
+/** A version's state from its builds, as the entry's lists would give it: withdrawn, revoked,
+ * available. */
 export function buildsState(builds: Pick<CatalogueBuild, 'state' | 'revoked_at'>[]): VersionState {
   if (builds.some((b) => b.state === 'withdrawn')) return 'withdrawn'
   if (builds.some((b) => b.revoked_at)) return 'revoked'
-  if (builds.some((b) => b.state === 'held')) return 'held'
   return 'available'
 }
 
@@ -273,11 +267,11 @@ export function purgeable(b: Pick<CatalogueBuild, 'state' | 'placed'>) {
   return b.state !== 'withdrawn' && (b.placed ?? []).length === 0
 }
 
-/** A rule's mode as words: a rule without one is an arrival's, the channel serving what lands in it;
- * a follow's rule under a manual follow (follow: the follow's mode, spec 0053) says so. */
+/** A rule's mode as words (auto, manual or follow); a follow's rule under a manual follow (follow:
+ * the follow's mode, spec 0053) says so. */
 export function modeWords(mode?: string, follow?: string) {
   if (mode === 'follow' && follow === 'manual') return 'follow (manual)'
-  return mode || 'as it lands'
+  return mode ?? ''
 }
 
 export interface Placing {
@@ -285,7 +279,6 @@ export interface Placing {
   version: string
   narrow: boolean
   notCurrent: boolean
-  early: boolean
 }
 
 /** A version as a path segment: its "+" (spec 0008's grammar allows it) as is, since the API refuses
@@ -297,13 +290,11 @@ export function placeBody(source: string, p: Placing) {
   const out: Record<string, unknown> = { source, version: p.version }
   if (p.narrow) out.visibility = 'private'
   if (p.notCurrent) out.current = false
-  if (p.early) out.early = true
   return out
 }
 
 const chipTone: Record<VersionState, string> = {
   available: 'bg-surface-soft text-ink',
-  held: 'bg-warning-soft text-warning',
   revoked: 'bg-danger-soft text-danger',
   withdrawn: 'bg-danger-soft text-danger',
 }
@@ -317,9 +308,8 @@ function Versions({ e }: { e: CatalogueEntry }) {
     <span className="flex flex-wrap gap-1">
       {e.versions.slice(0, shownVersions).map((v) => {
         const s = versionState(e, v)
-        const until = e.held_until?.[v]
         return (
-          <span key={v} className={`chip ${chipTone[s]}`} title={s === 'held' && until ? `held until ${when(until)}` : undefined}>
+          <span key={v} className={`chip ${chipTone[s]}`}>
             <Mono>{v}</Mono>{s !== 'available' && <>&nbsp;{s}</>}
           </span>
         )
@@ -617,7 +607,7 @@ function Matrix({ rows, reads, onRule }: { rows: (CatalogueEntry & { key: string
 }
 
 /** A channel's cell for an entry: its rule's mode and current version, what waits and when its next
- * placement is, a failed placement; another source's rule; a follow's skip; or a rule to add. */
+ * placement is, a failed placement; another source's rule; or a rule to add. */
 function CellView({ cell, name, channel, onRule }: { cell: Cell; name: string; channel: string; onRule?: () => void }) {
   const button = (label: string, aria: string) => onRule && (
     <button type="button" className="text-[13px] text-brand-strong hover:underline" aria-label={aria} onClick={onRule}>{label}</button>
@@ -637,8 +627,6 @@ function CellView({ cell, name, channel, onRule }: { cell: Cell; name: string; c
       )
     case 'other':
       return <span className="flex flex-col items-start gap-0.5"><span className="text-[13px] text-ink-muted">serves it from <Mono>{cell.source}</Mono></span>{set}</span>
-    case 'skipped':
-      return <span className="flex flex-col items-start gap-0.5"><span className="text-[13px] text-warning">skipped: {cell.reason}</span>{add}</span>
   }
   return add ?? <span className="text-ink-muted">·</span>
 }
@@ -654,7 +642,7 @@ export function RuleDialog(props: {
   source: string
   mode?: string
   /** the entry, the channel's rule for the name and the channel's hold: what happens next */
-  entry?: Pick<CatalogueEntry, 'versions' | 'held_until'>
+  entry?: Pick<CatalogueEntry, 'versions'>
   rule?: Pick<SourceRow, 'source' | 'mode' | 'current' | 'waits_until'>
   hold?: string
   onClose: () => void
@@ -787,7 +775,8 @@ export function ruleChanges(rules: Record<string, Pick<SourceRow, 'source' | 'mo
     if (!d.source || (r?.source === d.source && (r?.mode ?? '') === d.mode)) continue
     const body: { source: string; mode?: string } = { source: d.source }
     if (d.mode === 'auto' || d.mode === 'manual') body.mode = d.mode
-    out.push({ channel, body, from: r?.source ? `${r.source} ${modeWords(r.mode)}` : 'no rule', to: `${d.source} ${modeWords(body.mode ?? r?.mode)}` })
+    // a new rule without a mode is manual (spec 0053 phase 4d: every rule has one)
+    out.push({ channel, body, from: r?.source ? `${r.source} ${modeWords(r.mode)}` : 'no rule', to: `${d.source} ${modeWords(body.mode ?? r?.mode ?? 'manual')}` })
   }
   return out
 }
@@ -805,7 +794,7 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
   const count = (c: string) => (downloads.data?.data.rows ?? []).filter((r) => r.channel === c).reduce((n, r) => n + r.count, 0)
   const rules: Record<string, SourceRow | undefined> = {}
   for (const c of reads.channels) rules[c.name] = c.sources.find((s) => s.name === name && s.source)
-  const draft = (c: string): Draft => drafts[c] ?? { source: rules[c]?.source ?? '', mode: rules[c]?.mode ?? '' }
+  const draft = (c: string): Draft => drafts[c] ?? { source: rules[c]?.source ?? '', mode: rules[c]?.mode ?? 'manual' }
   const sources = [...new Set(entries.map((e) => e.source).filter((s) => !removedSource(s)))].sort()
   const changes = ruleChanges(rules, drafts)
   const save = () => {
@@ -898,7 +887,7 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
     onChanged()
   }
   const { busy, failure, act } = useAction('The entry', reload)
-  const [placing, setPlacing] = useState<{ version: string; held: boolean } | null>(null)
+  const [placing, setPlacing] = useState<string | null>(null)
   const [withdrawing, setWithdrawing] = useState('')
   const [reason, setReason] = useState('')
   const [purging, setPurging] = useState<{ b: CatalogueBuild; version: string } | null>(null)
@@ -922,12 +911,11 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
         : versions.error ? <ErrorBox error={versions.error} /> : !versions.data ? <Loading /> : versions.data.data.versions.length === 0 ? <Empty>No builds.</Empty> : (
         versions.data.data.versions.map((v) => {
           const st = buildsState(v.builds)
-          const held = st === 'held' || st === 'revoked'
           return (
             <Card key={v.version} title={<span className="flex items-center gap-2"><span className="font-mono">{v.version}</span> <Badge>{st}</Badge></span>}
               actions={(
                 <span role="group" aria-label={actions(v.version)} className="flex gap-1.5">
-                  {st !== 'withdrawn' && targets.length > 0 && <Button disabled={busy} onClick={() => setPlacing({ version: v.version, held })}>Place…</Button>}
+                  {st === 'available' && targets.length > 0 && <Button disabled={busy} onClick={() => setPlacing(v.version)}>Place…</Button>}
                   {st !== 'withdrawn' && perms.server && source.startsWith('publisher:') && !removedSource(source) && (
                     <Button tone="danger-outline" disabled={busy} onClick={() => { setReason(''); setWithdrawing(v.version) }}>Withdraw…</Button>
                   )}
@@ -954,7 +942,7 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
           )
         })
       )}
-      <PlaceDialog open={placing !== null} name={name} source={source} version={placing?.version} held={placing?.held ?? false} channels={targets}
+      <PlaceDialog open={placing !== null} name={name} source={source} version={placing ?? undefined} channels={targets}
         onClose={() => setPlacing(null)}
         onPlace={(p) => {
           setPlacing(null)
@@ -1030,7 +1018,7 @@ export function SourceLicence({ source, name }: { source: string; name: string }
 /** A failed read's message, in a line. */
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-/** A build's state: held until when, withdrawn and why, revoked. */
+/** A build's state: withdrawn and why, revoked. */
 function BuildState({ b }: { b: CatalogueBuild }) {
   return (
     <span className="flex flex-col gap-0.5">
@@ -1038,16 +1026,15 @@ function BuildState({ b }: { b: CatalogueBuild }) {
         <Badge>{b.state}</Badge>
         {b.revoked_at && <Badge>revoked</Badge>}
       </span>
-      {b.state === 'held' && b.available_at && <span className="text-[12px] text-ink-muted">until {when(b.available_at)}</span>}
       {b.state === 'withdrawn' && <span className="text-[12px]">{b.withdrawn_reason}{b.withdrawn_at && <span className="text-ink-muted"> · {when(b.withdrawn_at)}</span>}</span>}
-      {b.revoked_at && <span className="text-[12px] text-ink-muted">its key revoked {when(b.revoked_at)}: placed automatically nowhere</span>}
+      {b.revoked_at && <span className="text-[12px] text-ink-muted">revoked {when(b.revoked_at)}: placed nowhere again</span>}
     </span>
   )
 }
 
 /** Placing a version of a source by hand (spec 0033): into a channel the caller may place it in,
  * every build of the version the channel serves, all or none. version and channel are asked for
- * unless given; early is offered for a held version (or always, when held is not known). */
+ * unless given. */
 export function PlaceDialog(props: {
   open: boolean
   name: string
@@ -1057,21 +1044,18 @@ export function PlaceDialog(props: {
   suggest?: string
   channel?: string
   channels?: string[]
-  held: boolean | 'unknown'
   onPlace: (p: Placing) => void
   onClose: () => void
 }) {
-  const { perms } = useTenant()
-  const [p, setP] = useState<Placing>({ channel: '', version: '', narrow: false, notCurrent: false, early: false })
+  const [p, setP] = useState<Placing>({ channel: '', version: '', narrow: false, notCurrent: false })
   const [opened, setOpened] = useState(false)
   if (props.open !== opened) {
     // each opening starts from what it is given
     setOpened(props.open)
-    if (props.open) setP({ channel: props.channel ?? props.channels?.[0] ?? '', version: props.version ?? props.suggest ?? '', narrow: false, notCurrent: false, early: false })
+    if (props.open) setP({ channel: props.channel ?? props.channels?.[0] ?? '', version: props.version ?? props.suggest ?? '', narrow: false, notCurrent: false })
   }
-  const admin = p.channel !== '' && perms.channelAdmin(p.channel)
   const ready = p.channel !== '' && p.version.trim() !== ''
-  const submit = () => ready && props.onPlace({ ...p, version: p.version.trim(), early: p.early && admin })
+  const submit = () => ready && props.onPlace({ ...p, version: p.version.trim() })
   return (
     <Confirm open={props.open} title={`Place ${props.name}${props.version ? ` ${props.version}` : ''}`} confirm="Place" disabled={!ready} onConfirm={submit} onClose={props.onClose}>
       <p>Every build of the version from <Mono>{props.source}</Mono> that the channel serves is released there, signed with its key, all or none.
@@ -1093,13 +1077,8 @@ export function PlaceDialog(props: {
       <label className="flex items-center gap-2 text-[13px]">
         <input type="checkbox" checked={p.notCurrent} onChange={(e) => setP({ ...p, notCurrent: e.target.checked })} /> not current: leave the current version as it is
       </label>
-      {props.held !== false && (
-        <label className="flex items-center gap-2 text-[13px]">
-          <input type="checkbox" checked={p.early && admin} disabled={!admin} onChange={(e) => setP({ ...p, early: e.target.checked })} /> early: place a held
-          version now
-        </label>
-      )}
-      {props.held !== false && <Note>A held version is placed only early, by a channel administrator: the choice is recorded with the placement.</Note>}
+      <Note>A channel administrator places any version of the catalogue the channel serves, at once (the channel's hold delays automatic placements
+        only); a holder of promote alone places only what the channel's previous channel in the order serves.</Note>
     </Confirm>
   )
 }

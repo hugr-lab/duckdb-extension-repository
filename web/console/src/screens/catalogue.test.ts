@@ -8,24 +8,24 @@ import { changeTo, holdInput, holdWords, keptMode, newer } from './Sources'
 
 describe('catalogue', () => {
   it("names a version's state, the one that matters most first", () => {
-    const e = { held: ['1.1', '1.0'], revoked: ['1.0'], withdrawn: ['0.9'] }
+    const e = { revoked: ['1.0'], withdrawn: ['0.9', '1.0'] }
     expect(versionState(e, '0.9')).toBe('withdrawn')
-    expect(versionState(e, '1.0')).toBe('revoked')
-    expect(versionState(e, '1.1')).toBe('held')
+    expect(versionState(e, '1.0')).toBe('withdrawn')
+    expect(versionState({ revoked: ['1.0'] }, '1.0')).toBe('revoked')
     expect(versionState({}, '1.2')).toBe('available')
   })
   it('offers a purge for a build placed nowhere and not withdrawn', () => {
-    expect(purgeable({ state: 'held', placed: [] })).toBe(true)
+    expect(purgeable({ state: 'available', placed: [] })).toBe(true)
     expect(purgeable({ state: 'available', placed: [{ channel: 'prod', state: 'yanked' }] })).toBe(false)
     expect(purgeable({ state: 'withdrawn', placed: [] })).toBe(false)
   })
   it("words a rule's mode, and sends a placement's choices only when made", () => {
     expect(modeWords('auto')).toBe('auto')
-    expect(modeWords('')).toBe('as it lands')
-    const p = { channel: 'prod', version: '1.0', narrow: false, notCurrent: false, early: false }
+    expect(modeWords('follow', 'manual')).toBe('follow (manual)')
+    const p = { channel: 'prod', version: '1.0', narrow: false, notCurrent: false }
     expect(placeBody('publisher:ci', p)).toEqual({ source: 'publisher:ci', version: '1.0' })
-    expect(placeBody('tenant', { ...p, narrow: true, notCurrent: true, early: true }))
-      .toEqual({ source: 'tenant', version: '1.0', visibility: 'private', current: false, early: true })
+    expect(placeBody('tenant', { ...p, narrow: true, notCurrent: true }))
+      .toEqual({ source: 'tenant', version: '1.0', visibility: 'private', current: false })
   })
   it('keeps the colon of a source and the plus of a version in a path: the API refuses escaped paths', () => {
     expect(sourceSeg('publisher:enterest-ci')).toBe('publisher:enterest-ci')
@@ -51,8 +51,7 @@ describe('catalogue', () => {
     expect(holdInput('0')).toBe('0')
   })
   it("reads a version's state from its builds", () => {
-    expect(buildsState([{ state: 'available' }, { state: 'held' }])).toBe('held')
-    expect(buildsState([{ state: 'held', revoked_at: '2026-10-25T00:00:00Z' }])).toBe('revoked')
+    expect(buildsState([{ state: 'available' }, { state: 'available', revoked_at: '2026-10-25T00:00:00Z' }])).toBe('revoked')
     expect(buildsState([{ state: 'withdrawn', revoked_at: '2026-10-25T00:00:00Z' }])).toBe('withdrawn')
     expect(buildsState([{ state: 'available' }])).toBe('available')
   })
@@ -66,16 +65,16 @@ describe('catalogue', () => {
   it('flags a newer version only when the catalogue has one past what the channel holds', () => {
     expect(newer({ current: '1.0', newest: '1.1' })).toBe(true)
     expect(newer({ newest: '1.1' })).toBe(true)
-    expect(newer({ current: '1.2', newest: '1.1' })).toBe(false) // a held version placed early
+    expect(newer({ current: '1.2', newest: '1.1' })).toBe(false) // a version placed by hand past the newest
     expect(newer({ current: '1.1', newest: '1.1' })).toBe(false)
     expect(newer({ current: '1.1' })).toBe(false)
   })
   it("says what a change without a mode leaves, as the server does, and never starts from a removed source", () => {
-    expect(keptMode({ source: '', mode: '' }, 'tenant')).toBe('none (as it lands)')
+    expect(keptMode({ source: '', mode: '' }, 'tenant')).toBe('manual (a new rule)')
     expect(keptMode({ source: 'publisher:ci', mode: 'auto' }, 'tenant')).toMatch(/^manual/)
     expect(keptMode({ source: 'publisher:ci', mode: 'follow' }, 'upstream:org')).toMatch(/^manual/)
     expect(keptMode({ source: 'publisher:ci', mode: 'follow' }, 'publisher:ci')).toBe('keep it (follow)')
-    expect(keptMode({ source: 'upstream:org', mode: '' }, 'tenant')).toBe('keep it (as it lands)')
+    expect(keptMode({ source: 'upstream:org', mode: 'manual' }, 'tenant')).toBe('keep it (manual)')
     expect(changeTo({ name: 'x', source: 'upstream:(removed)', available: { 'publisher:ci': 1 } })).toBe('publisher:ci')
     expect(changeTo({ name: 'x', source: 'upstream:org', available: {} })).toBe('upstream:org')
   })
