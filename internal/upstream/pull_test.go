@@ -3,7 +3,10 @@ package upstream_test
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -153,6 +156,160 @@ func TestPullThrough(t *testing.T) {
 		}
 		if snap := en.snapshot(t, "prod"); ptID(snap.PullThroughFor("v2.0.0", "linux_amd64", "later")) != "" {
 			t.Fatal("a paused upstream is offered misses")
+		}
+	})
+}
+
+// Spec 0053 phase 5a: pull-through's and lazy mirrors' shares are settings (upstreams.pull_*,
+// upstreams.negative_max), the Puller's Limits, each binding alone: a fresh Puller per limit, the
+// others at their defaults (which would take every miss here). The fetches at once per tenant are
+// TestAdmitPerTenant's.
+func TestPullLimits(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		u, err := en.up.Add(ctx, admin, "acme", en.pullSpec(store.UpstreamEntry{Name: "*"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		miss := func(tenant, caller, name string) release.Miss {
+			return release.Miss{TenantID: tenant, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0",
+				Platform: "linux_amd64", Name: name, Principal: caller, Lazy: true}
+		}
+		// the queue and its shares (an offer touches no database; nothing here is drained): three
+		// offers, two queued, one dropped
+		for _, c := range []struct {
+			what   string
+			limits upstream.PullLimits
+			offer  func(i int) release.Miss
+		}{
+			{"a caller's share", upstream.PullLimits{CallerShare: 2},
+				func(i int) release.Miss { return miss(u.TenantID, "client:a", fmt.Sprintf("a%d", i)) }},
+			{"a tenant's share", upstream.PullLimits{TenantShare: 2},
+				func(i int) release.Miss { return miss(u.TenantID, fmt.Sprintf("client:%d", i), fmt.Sprintf("b%d", i)) }},
+			{"the queue", upstream.PullLimits{Queue: 2},
+				func(i int) release.Miss {
+					return miss(fmt.Sprintf("tenant-%d", i), fmt.Sprintf("client:%d", i), fmt.Sprintf("c%d", i))
+				}},
+		} {
+			p := en.puller()
+			p.Limits = c.limits
+			for i := range 3 {
+				p.Offer(c.offer(i))
+			}
+			if q := p.Queued(); q != 2 {
+				t.Fatalf("%s: %d queued", c.what, q)
+			}
+			if asks, _ := p.Asks(ctx); asks[upstream.AskDropped] != 1 {
+				t.Fatalf("%s: dropped %v", c.what, asks)
+			}
+		}
+		// a tenant's fetches a minute: the second miss is dropped when its turn comes
+		p := en.puller()
+		p.Limits = upstream.PullLimits{TenantPerMinute: 1}
+		p.Offer(miss(u.TenantID, "client:a", "m1"))
+		p.Offer(miss(u.TenantID, "client:a", "m2"))
+		p.Drain(ctx)
+		for name, want := range map[string]int{"m1": 1, "m2": 0} {
+			if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", name)); g != want {
+				t.Fatalf("%s fetched %d times", name, g)
+			}
+		}
+		// the cells remembered: at one, remembering another forgets the first, which is fetched again
+		p = en.puller()
+		p.Limits = upstream.PullLimits{NegativeMax: 1}
+		fetch := func(name string) {
+			p.Offer(miss(u.TenantID, "client:a", name))
+			p.Drain(ctx)
+		}
+		fetches := func(names ...string) int {
+			n := 0
+			for _, name := range names {
+				g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", name))
+				n += g
+			}
+			return n
+		}
+		fetch("g1")
+		fetch("g1")
+		if g := fetches("g1"); g != 1 {
+			t.Fatalf("a remembered miss was fetched %d times", g)
+		}
+		fetch("g2")
+		fetch("g1")
+		if g := fetches("g1"); g != 2 {
+			t.Fatalf("a forgotten miss was fetched %d times", g)
+		}
+		// at two, a third forgets one of them, never both: offered together then, one is fetched again
+		// (the other still remembered when offered)
+		p = en.puller()
+		p.Limits = upstream.PullLimits{NegativeMax: 2}
+		for _, name := range []string{"h1", "h2", "h3"} {
+			fetch(name)
+		}
+		p.Offer(miss(u.TenantID, "client:a", "h1"))
+		p.Offer(miss(u.TenantID, "client:a", "h2"))
+		p.Drain(ctx)
+		if g := fetches("h1", "h2"); g != 3 {
+			t.Fatalf("h1 and h2 fetched %d times: the cache forgot both, or neither", g)
+		}
+	})
+}
+
+// Spec 0053 phase 5a: the host gates' sizes are the settings where the gates are made: a run's and a
+// pull-through fetch's gate per upstream host (upstreams.max_per_host, the service's PerHost), a lazy
+// mirror's first requests' gate per host and tenant (upstreams.pull_max_per_host, LazyPerHost). One
+// store: each step looks at the gates it made, those before it forgotten.
+func TestHostGateSettings(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		en.up.Config.PerHost, en.up.Config.LazyPerHost = 3, 2
+		gates := func() (host, ask map[string]int) {
+			t.Helper()
+			host, ask = map[string]int{}, map[string]int{}
+			for k, c := range en.up.HostGateCaps() {
+				if strings.HasPrefix(k, "ask ") {
+					ask[k] = c
+				} else {
+					host[k] = c
+				}
+			}
+			en.up.ForgetHostGates()
+			return host, ask
+		}
+		// a run (a lazy mirror's: its eager entry)
+		u := lazySetup(t, en)
+		if r := en.runDue(t, u); r.Error != "" || r.Counts[store.CellLanded] == 0 {
+			t.Fatalf("the run: %+v", r)
+		}
+		if host, ask := gates(); len(host) != 1 || len(ask) != 0 || slices.Collect(maps.Values(host))[0] != 3 {
+			t.Fatalf("a run's gates: %v %v", host, ask)
+		}
+		// a lazy fetch
+		p := en.puller()
+		p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.1.0",
+			Platform: "linux_amd64", Name: "b", Principal: "user:alice", Lazy: true})
+		p.Drain(ctx)
+		host, ask := gates()
+		if len(ask) != 1 || len(host) > 1 || len(host) == 1 && slices.Collect(maps.Values(host))[0] != 3 {
+			t.Fatalf("a lazy fetch's gates: %v %v", host, ask)
+		}
+		for k, c := range ask {
+			if !strings.HasPrefix(k, "ask "+u.TenantID+" ") || c != 2 {
+				t.Fatalf("the lazy gate: %s %d", k, c)
+			}
+		}
+		// a pull-through fetch
+		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 2, "tresor_duckdb_cpp_init"))
+		pu, err := en.up.Add(ctx, admin, "acme", en.pullSpec(store.UpstreamEntry{Name: "tresor"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Offer(release.Miss{TenantID: pu.TenantID, UpstreamID: pu.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0",
+			Platform: "linux_amd64", Name: "tresor"})
+		p.Drain(ctx)
+		if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "tresor")); g != 1 {
+			t.Fatalf("tresor fetched %d times", g)
+		}
+		if host, ask := gates(); len(host) != 1 || len(ask) != 0 || slices.Collect(maps.Values(host))[0] != 3 {
+			t.Fatalf("a pull-through fetch's gates: %v %v", host, ask)
 		}
 	})
 }

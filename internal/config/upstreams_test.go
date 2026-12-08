@@ -171,3 +171,44 @@ func TestBundleSources(t *testing.T) {
 		}
 	}
 }
+
+// Spec 0053 phase 5a: what a replica fetches at once and keeps waiting is settings, file-only, with
+// the defaults the constants had and their bounds.
+func TestFetchSettings(t *testing.T) {
+	cfg, err := Load(write(t, base), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := cfg.UpstreamLimits(); u.MaxPerHost != 2 || u.PullQueue != 256 || u.PullTenantShare != 32 || u.PullCallerShare != 8 ||
+		u.PullMaxPerTenant != 4 || u.PullTenantPerMinute != 60 || u.PullMaxPerHost != 1 || u.NegativeMax != 10000 {
+		t.Fatalf("defaults: %+v", u)
+	}
+	cfg, err = Load(write(t, base+"upstreams: { max_per_host: 3, pull_queue: 1024, pull_tenant_share: 100, pull_caller_share: 20, "+
+		"pull_max_per_tenant: 8, pull_tenant_per_minute: 600, pull_max_per_host: 2, negative_max: 50000 }\n"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := cfg.UpstreamLimits(); u.MaxPerHost != 3 || u.PullQueue != 1024 || u.PullTenantShare != 100 || u.PullCallerShare != 20 ||
+		u.PullMaxPerTenant != 8 || u.PullTenantPerMinute != 600 || u.PullMaxPerHost != 2 || u.NegativeMax != 50000 {
+		t.Fatalf("set: %+v", u)
+	}
+	for name, c := range map[string]struct{ file, want string }{
+		"a negative host cap":     {"upstreams: { max_per_host: -1 }\n", "upstreams.max_per_host must be 0 (2) or within 1..32"},
+		"a negative queue":        {"upstreams: { pull_queue: -1 }\n", "upstreams.pull_queue must be 0 (256) or within 1..65536"},
+		"a queue too long":        {"upstreams: { pull_queue: 65537 }\n", "upstreams.pull_queue"},
+		"a negative tenant share": {"upstreams: { pull_tenant_share: -5 }\n", "upstreams.pull_tenant_share"},
+		"a caller share too long": {"upstreams: { pull_caller_share: 65537 }\n", "upstreams.pull_caller_share"},
+		"more than every worker":  {"upstreams: { pull_max_per_tenant: 33 }\n", "upstreams.pull_max_per_tenant must be 0 (4) or within 1..32"},
+		"a rate too high":         {"upstreams: { pull_tenant_per_minute: 100001 }\n", "upstreams.pull_tenant_per_minute must be 0 (60) or within 1..100000"},
+		"a lazy host cap":         {"upstreams: { pull_max_per_host: 33 }\n", "upstreams.pull_max_per_host must be 0 (1) or within 1..32"},
+		"a cache too large":       {"upstreams: { negative_max: 20000000 }\n", "upstreams.negative_max"},
+		"the old name":            {"upstreams: { pull_queued_share: 5 }\n", "pull_queued_share"},
+	} {
+		if _, err := Load(write(t, base+c.file), nil); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := Load(write(t, base), []string{"KISTA_UPSTREAMS__PULL_QUEUE=2"}); err == nil {
+		t.Error("a share from the environment")
+	}
+}

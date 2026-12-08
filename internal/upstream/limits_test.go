@@ -218,8 +218,9 @@ func TestRunAtLimitKeepsBodies(t *testing.T) {
 	})
 }
 
-// Spec 0038: a source's full catalogue (spec 0033) in a run: the cell (its build landed, fetched
-// conditionally) is failed, not rejected, keeping the body it held, and the run ends failed.
+// Spec 0038: a source's full catalogue (spec 0033: catalogue.max_bytes, the backlog counted) in a
+// run: the cell (its build landed, fetched conditionally) is failed, not rejected, keeping the body it
+// held, and the run ends failed; placing the build placed nowhere makes room.
 func TestRunAtFullCatalogue(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
@@ -240,7 +241,13 @@ func TestRunAtFullCatalogue(t *testing.T) {
 			t.Fatalf("2.0 landed: %+v", r)
 		}
 		landed := en.cell(t, "acl")
-		en.rel.MaxEntries = 1 // one build placed nowhere: the source's catalogue is full
+		used, err := en.st.SourceUsage(ctx, u.TenantID, store.UpstreamSource(u.ID))
+		if err != nil || used == 0 {
+			t.Fatalf("the backlog: %d %v", used, err)
+		}
+		// room for one body as long as 2.0's (3.0's is), not for two: 3.0 alone would fit, beside 2.0,
+		// placed nowhere, it does not
+		en.rel.MaxBytes = 2*used - 1
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("3.0", "v2.0.0"), 3, "acl_duckdb_cpp_init"))
 		r := en.sync(t, false)
 		if r.Counts[store.CellFailed] != 1 || !strings.Contains(r.Error, "the run failed") {
@@ -252,7 +259,10 @@ func TestRunAtFullCatalogue(t *testing.T) {
 		if rejected, _ := en.runEvents(t, u.TenantID, "upstream.rejected", "failed"); rejected != 0 {
 			t.Fatalf("%d upstream.rejected events", rejected)
 		}
-		en.rel.MaxEntries = 0
+		// placed by hand, 2.0 leaves the backlog: 3.0 lands under the same bound
+		if _, _, err := en.rel.Place(ctx, admin, "acme", "prod", "acl", release.PlaceOptions{Source: v.Source, Version: "2.0"}); err != nil {
+			t.Fatal(err)
+		}
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 || r.Error != "" {
 			t.Fatalf("with room: %+v", r)
 		}

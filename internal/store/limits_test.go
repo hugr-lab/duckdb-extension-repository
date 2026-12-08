@@ -167,7 +167,7 @@ func TestTenantBytes(t *testing.T) {
 		if got, err := s.TenantBytes(ctx, other.ID); err != nil || got != 200+2+4_000_000_000 {
 			t.Fatalf("icons past 2 GiB: %d %v", got, err)
 		}
-		if _, bytes, err := s.SourceUsage(ctx, other.ID, store.SourceTenant); err != nil || bytes < 4_000_000_000 {
+		if bytes, err := s.SourceUsage(ctx, other.ID, store.SourceTenant); err != nil || bytes < 4_000_000_000 {
 			t.Fatalf("the source's usage past 2 GiB: %d %v", bytes, err)
 		}
 	})

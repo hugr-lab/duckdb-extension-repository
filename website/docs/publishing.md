@@ -209,7 +209,7 @@ A client that sends `Expect: 100-continue` gets its `401` or `404` before sendin
 | `…/upload-slots` | too many uploads at once, of the caller, the tenant or the server | `5` | retries |
 | `…/ingest-busy` | every ingest slot is taken | `5` | retries |
 | `…/rate-limited` | the per-client rate limit | the limiter's | retries |
-| `…/catalogue-full` | the source's catalogue holds as many entries or bytes as it may (`catalogue.max_entries`, `max_bytes`) | none | stops: it clears only when the source's builds are placed, purged or trimmed |
+| `…/catalogue-full` | the source's catalogue holds as many bytes as it may (`catalogue.max_bytes`) | none | stops: it clears only when the source's builds are placed, purged or trimmed |
 | `…/tenant-limit` | the tenant's [limit](administration/tenants-and-channels.md#limits) on its own bytes is reached (spec 0038; the problem's `limit` names it, without figures) | none | stops: it clears only when the tenant frees room or a server administrator raises the limit |
 
 A publication's body is read before the tenant's bytes are checked (it carries no digest before

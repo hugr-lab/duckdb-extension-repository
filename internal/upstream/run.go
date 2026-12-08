@@ -20,6 +20,7 @@ import (
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
@@ -41,7 +42,7 @@ func (s *Service) gates() *gates {
 	g.once.Do(func() {
 		n := s.Config.Concurrency
 		if n <= 0 {
-			n = 4
+			n = config.DefaultUpstreamConcurrency
 		}
 		g.all = make(chan struct{}, n)
 		g.ingest = make(chan struct{}, max(1, s.MaxIngests/2))
@@ -424,11 +425,7 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 	base := s.prefix(u)
 	pu, _ := url.Parse(base)
 	g := s.gates()
-	perHost := s.Config.PerHost
-	if perHost <= 0 {
-		perHost = 2
-	}
-	hostGate := g.host(pu.Host, perHost)
+	hostGate := g.host(pu.Host, s.Config.maxPerHost())
 	// spec 0038: the tenant's use is read once here; the first refusal in a cell stops new downloads
 	room, err := s.newBodyRoom(ctx, u)
 	if err != nil {

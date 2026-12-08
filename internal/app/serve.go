@@ -147,7 +147,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Console:      ConsoleInfo(cfg)})
 	// pull-through (spec 0009 phase 2): misses of callers holding install, fetched in the background
 	puller := &upstream.Puller{Service: svc.Upstreams, Holder: host + "/" + store.NewID(), Log: log,
-		NegativeTTL: cfg.UpstreamLimits().NegativeTTL}
+		NegativeTTL: cfg.UpstreamLimits().NegativeTTL, Limits: PullLimits(cfg)}
 	// download statistics (spec 0010 phase 2a): counts every minute, installers once a day
 	downloads := stats.Downloads(st, log)
 	// usage reports (spec 0012 phase 1b): counts of their own, unless statistics.usage_accept is false
@@ -480,4 +480,12 @@ func withStoreLogin(l store.Login, g telemetry.Gauges) telemetry.Gauges {
 // publisher, a follow of a publisher would take no name.
 func placementPass(svc *Services, grants authz.Grants, holder string, log *slog.Logger) *release.Placer {
 	return &release.Placer{Service: svc.WithAuthz(grants).Releases, Holder: holder, Log: log}
+}
+
+// PullLimits are the puller's shares from upstreams: (spec 0053 phase 5a: upstreams.pull_* and
+// upstreams.negative_max), their defaults filled in.
+func PullLimits(cfg config.Config) upstream.PullLimits {
+	ul := cfg.UpstreamLimits()
+	return upstream.PullLimits{Queue: ul.PullQueue, TenantShare: ul.PullTenantShare, CallerShare: ul.PullCallerShare,
+		MaxPerTenant: ul.PullMaxPerTenant, TenantPerMinute: ul.PullTenantPerMinute, NegativeMax: ul.NegativeMax}
 }

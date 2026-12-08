@@ -184,6 +184,23 @@ so the operator declares it:
 
 ## Upgrading to the next release (schema 66)
 
+### The catalogue's and pull-through's settings (spec 0053, phase 5a)
+
+No migration. Limits that were fixed in the code are settings, with the values they had as defaults
+([Configuration](../configuration.md)):
+
+- **Delete `catalogue.max_entries` from the configuration before upgrading**: it is removed, and
+  `kista serve` and every `kista admin` command refuse a file that sets it, as any unknown key. A
+  source's builds placed nowhere are bounded by `catalogue.max_bytes` alone; to keep a source's
+  backlog small, lower `max_bytes`.
+- `catalogue.keep_landed` (3) is how many versions of a name a publisher or the tenant keeps
+  landed in the catalogue. Lowering it is one-way: the next sweep unlands the older versions.
+- What a replica fetches at once and keeps waiting: `upstreams.max_per_host` (2),
+  `upstreams.pull_queue` (256), `upstreams.pull_tenant_share` (32), `upstreams.pull_caller_share`
+  (8), `upstreams.pull_max_per_tenant` (4), `upstreams.pull_tenant_per_minute` (60),
+  `upstreams.pull_max_per_host` (1), and `upstreams.negative_max` (10,000 cells remembered as not to
+  fetch again).
+
 ### The removal (spec 0053, phase 4d)
 
 - **Migration `0066_remove_home_channel_and_holds`** drops the columns `upstreams.channel_id` (with
@@ -1187,7 +1204,8 @@ As 0042 recorded it:
   one (else the oldest) holding the unique key and the others legacy duplicates; a new arrival of
   another body is refused. The tenant's own source keeps the rule per channel.
 - `catalogue.max_entries` (20,000) and `catalogue.max_bytes` (100 GiB) bound each source's builds
-  placed nowhere; released builds do not count.
+  placed nowhere; released builds do not count. (`catalogue.max_entries` is removed since spec 0053
+  phase 5a: `max_bytes` alone bounds them.)
 - Builds landed by A1 part 2 (a mirror under a manual rule) are kept while their cell holds them;
   the first hourly sweep leaves the others to the collector.
 

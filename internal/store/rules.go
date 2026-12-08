@@ -533,22 +533,22 @@ WHERE r.tenant_id = ? AND c.package_type = ? AND r.source = ? AND r.name = ? ORD
 // slot (spec 0033: a version is immutable within its source in the whole tenant).
 var ErrCatalogueSlot = errors.New("store: the source's slot holds another body; a fix is a new version")
 
-// ErrCatalogueFull is a build refused because its source holds as many entries or bytes as it may
-// (spec 0033: catalogue.max_entries, catalogue.max_bytes).
+// ErrCatalogueFull is a build refused because its source holds as many bytes as it may (spec 0033:
+// catalogue.max_bytes).
 var ErrCatalogueFull = errors.New("store: the source's catalogue is full")
 
-// SourceUsage is how many builds a tenant's source holds placed nowhere (its catalogue's backlog:
-// released builds are the channels'), and their bodies' bytes. A withdrawn entry counts, released or
-// not (spec 0033 phase B: kept for good, its body with it): a source that publishes and withdraws
-// does not grow a tenant's storage without bound. The source's entries' icons count in bytes too
-// (spec 0036: icon_bytes), whether or not the entries still have builds.
-func (s *Store) SourceUsage(ctx context.Context, tenantID, source string) (entries int, bytes int64, err error) {
+// SourceUsage is the bytes of a tenant's source's builds placed nowhere (its catalogue's backlog:
+// released builds are the channels'), their bodies'. A withdrawn entry counts, released or not (spec
+// 0033 phase B: kept for good, its body with it): a source that publishes and withdraws does not grow
+// a tenant's storage without bound. The source's entries' icons count too (spec 0036: icon_bytes),
+// whether or not the entries still have builds.
+func (s *Store) SourceUsage(ctx context.Context, tenantID, source string) (int64, error) {
 	var n, icons sql.NullInt64
-	err = s.db.QueryRowContext(ctx, s.d.rebind(`SELECT COUNT(*), SUM(bl.body_len) FROM builds b JOIN tenants t ON t.id = b.tenant_id
+	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT SUM(bl.body_len) FROM builds b JOIN tenants t ON t.id = b.tenant_id
 LEFT JOIN blobs bl ON bl.domain = t.storage_domain AND bl.body_hash = b.body_hash WHERE b.tenant_id = ? AND b.source = ?
-AND (b.withdrawn_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id))`), tenantID, source).Scan(&entries, &n)
+AND (b.withdrawn_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id))`), tenantID, source).Scan(&n)
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
 	sum := "SUM(icon_bytes)"
 	if s.d.Name == "sqlserver" {
@@ -556,7 +556,7 @@ AND (b.withdrawn_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM releases r WHERE r.
 	}
 	err = s.db.QueryRowContext(ctx, s.d.rebind(`SELECT `+sum+` FROM entry_meta WHERE tenant_id = ? AND source = ?`), tenantID,
 		source).Scan(&icons)
-	return entries, n.Int64 + icons.Int64, err
+	return n.Int64 + icons.Int64, err
 }
 
 // LandedBuild is a build landed in the catalogue without a release (TrimLanded's reads), with its

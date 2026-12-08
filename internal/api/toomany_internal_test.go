@@ -29,7 +29,7 @@ func TestTooManyTypes(t *testing.T) {
 			h.publishErr(w, fmt.Errorf("x: %w", blob.ErrBusy), false)
 		}},
 		{"a full catalogue", "catalogue-full", "", func(w http.ResponseWriter) {
-			h.publishErr(w, fmt.Errorf("%w: 100 entries", store.ErrCatalogueFull), false)
+			h.publishErr(w, fmt.Errorf("%w (catalogue.max_bytes)", store.ErrCatalogueFull), false)
 		}},
 		// spec 0038: a tenant limit, raisable or at its ceiling
 		{"a tenant's bytes limit", "tenant-limit", "", func(w http.ResponseWriter) {

@@ -357,7 +357,7 @@ func TestEntryMetaCatalogueFull(t *testing.T) {
 		rel := en.rel
 		tn, _ := en.st.GetTenant(ctx, "acme")
 		src, _ := en.st.ResolveSource(ctx, tn.ID, "publisher:enterest-ci")
-		_, used, err := en.st.SourceUsage(ctx, tn.ID, src)
+		used, err := en.st.SourceUsage(ctx, tn.ID, src)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -370,7 +370,7 @@ func TestEntryMetaCatalogueFull(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a server administrator is not bounded: %v", err)
 		}
-		if _, n, _ := en.st.SourceUsage(ctx, tn.ID, src); n != used+int64(len(ic.Data)) {
+		if n, _ := en.st.SourceUsage(ctx, tn.ID, src); n != used+int64(len(ic.Data)) {
 			t.Fatalf("the usage counts the icon: %d", n)
 		}
 		// the same icon again, by its bytes: no growth, so within the cap

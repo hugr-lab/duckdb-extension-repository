@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
@@ -22,19 +23,40 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Pull-through limits (spec 0009 phase 2).
+// Pull-through's times (spec 0009 phase 2).
 const (
-	pullQueue       = 256   // misses waiting for a worker; a full queue drops a miss
-	pullQueuedShare = 32    // misses one tenant may have waiting
-	pullCallerShare = 8     // misses one caller may have waiting (spec 0032)
-	pullPerTenant   = 4     // fetches at once per tenant
-	pullPerMinute   = 60    // fetches a tenant may start in a minute
-	maxNegative     = 10000 // cells remembered as not to fetch again yet
-	keysTTL         = 5 * time.Minute
-	failedTTL       = time.Minute // a failed fetch (network, store) is retried sooner than a refusal
-	keysFailedTTL   = time.Minute
-	cellLeaseTTL    = 2 * time.Minute
+	keysTTL       = 5 * time.Minute
+	failedTTL     = time.Minute // a failed fetch (network, store) is retried sooner than a refusal
+	keysFailedTTL = time.Minute
+	cellLeaseTTL  = 2 * time.Minute
 )
+
+// PullLimits are pull-through's and lazy mirrors' shares on a replica (spec 0009 phase 2, spec 0032;
+// spec 0053 phase 5a: the settings upstreams.pull_* and upstreams.negative_max). A zero field is its
+// setting's default.
+type PullLimits struct {
+	Queue           int // pull_queue: misses waiting for a worker; a full queue drops a miss
+	TenantShare     int // pull_tenant_share: misses one tenant may have waiting
+	CallerShare     int // pull_caller_share: misses one caller may have waiting (spec 0032)
+	MaxPerTenant    int // pull_max_per_tenant: fetches at once per tenant (never every worker)
+	TenantPerMinute int // pull_tenant_per_minute: fetches a tenant may start in a minute
+	NegativeMax     int // negative_max: cells remembered as not to fetch again yet
+}
+
+// withDefaults is l with each zero field its setting's default.
+func (l PullLimits) withDefaults() PullLimits {
+	for _, f := range []struct {
+		v   *int
+		def int
+	}{{&l.Queue, config.DefaultUpstreamPullQueue}, {&l.TenantShare, config.DefaultUpstreamPullTenantShare},
+		{&l.CallerShare, config.DefaultUpstreamPullCallerShare}, {&l.MaxPerTenant, config.DefaultUpstreamPullMaxPerTenant},
+		{&l.TenantPerMinute, config.DefaultUpstreamPullTenantPerMinute}, {&l.NegativeMax, config.DefaultUpstreamNegativeMax}} {
+		if *f.v <= 0 {
+			*f.v = f.def
+		}
+	}
+	return l
+}
 
 // Puller fetches the cells authorized callers missed (spec 0009 phase 2) and the cells asked of lazy
 // mirrors (spec 0032). Offer never blocks and never touches the database; workers check the
@@ -44,7 +66,8 @@ const (
 type Puller struct {
 	Service     *Service
 	Holder      string        // this replica
-	NegativeTTL time.Duration // default 1h
+	NegativeTTL time.Duration // upstreams.negative_ttl; default 1h
+	Limits      PullLimits    // the shares; read once, at the first use
 	Log         *slog.Logger
 
 	once     sync.Once
@@ -78,11 +101,12 @@ type cachedKeys struct {
 
 func (p *Puller) init() {
 	p.once.Do(func() {
-		p.queue = make(chan release.Miss, pullQueue)
+		p.Limits = p.Limits.withDefaults()
+		p.queue = make(chan release.Miss, p.Limits.Queue)
 		p.inflight, p.queued, p.tenants, p.started = map[string]bool{}, map[string]int{}, map[string]int{}, map[string][]time.Time{}
 		p.negative, p.keys, p.callers, p.asks = map[string]time.Time{}, map[string]cachedKeys{}, map[string]int{}, map[string]int64{}
 		if p.NegativeTTL == 0 {
-			p.NegativeTTL = time.Hour
+			p.NegativeTTL = config.DefaultUpstreamNegativeTTL
 		}
 	})
 }
@@ -106,7 +130,7 @@ func (p *Puller) Offer(m release.Miss) {
 		p.mu.Unlock()
 		return
 	}
-	if p.queued[m.TenantID] >= pullQueuedShare || p.callers[m.Principal] >= pullCallerShare {
+	if p.queued[m.TenantID] >= p.Limits.TenantShare || p.callers[m.Principal] >= p.Limits.CallerShare {
 		p.dropped(m)
 		p.mu.Unlock()
 		return
@@ -201,15 +225,15 @@ func (p *Puller) Asks(context.Context) (map[string]int64, error) {
 	return maps.Clone(p.asks), nil
 }
 
-// admit decides whether a tenant may start a fetch now: at most pullPerTenant at once, and never
-// every worker (spec 0032: a tenant's fetches waiting on a host do not hold the others back), and
-// pullPerMinute a minute (p.mu held).
+// admit decides whether a tenant may start a fetch now: at most Limits.MaxPerTenant at once, and
+// never every worker (at most upstreams.concurrency - 1, at least 1; spec 0032: a tenant's fetches
+// waiting on a host do not hold the others back), and Limits.TenantPerMinute a minute (p.mu held).
 func (p *Puller) admit(tenant string, now time.Time) bool {
 	workers := p.Service.Config.Concurrency
 	if workers <= 0 {
-		workers = 4
+		workers = config.DefaultUpstreamConcurrency
 	}
-	if p.tenants[tenant] >= min(pullPerTenant, max(1, workers-1)) {
+	if p.tenants[tenant] >= min(p.Limits.MaxPerTenant, max(1, workers-1)) {
 		return false
 	}
 	recent := p.started[tenant][:0]
@@ -218,7 +242,7 @@ func (p *Puller) admit(tenant string, now time.Time) bool {
 			recent = append(recent, t)
 		}
 	}
-	if len(recent) >= pullPerMinute {
+	if len(recent) >= p.Limits.TenantPerMinute {
 		p.started[tenant] = recent
 		return false
 	}
@@ -227,18 +251,20 @@ func (p *Puller) admit(tenant string, now time.Time) bool {
 	return true
 }
 
-// remember keeps a cell from being fetched again until a time; a full cache evicts the expired
-// entries, then arbitrary ones (never everything at once).
+// remember keeps a cell from being fetched again until a time; a full cache (Limits.NegativeMax)
+// evicts the expired entries, then arbitrary ones down to nine tenths of it, never emptied unless it
+// holds one cell (the new cell takes its room).
 func (p *Puller) remember(k string, until time.Time) {
-	if len(p.negative) >= maxNegative {
+	if n := p.Limits.NegativeMax; len(p.negative) >= n {
 		now := time.Now()
 		for x, u := range p.negative {
 			if !now.Before(u) {
 				delete(p.negative, x)
 			}
 		}
+		keep := min(n*9/10, n-1)
 		for x := range p.negative {
-			if len(p.negative) < maxNegative*9/10 {
+			if len(p.negative) <= keep {
 				break
 			}
 			delete(p.negative, x)
@@ -252,7 +278,7 @@ func (p *Puller) Run(ctx context.Context) {
 	p.init()
 	n := p.Service.Config.Concurrency
 	if n <= 0 {
-		n = 4
+		n = config.DefaultUpstreamConcurrency
 	}
 	var wg sync.WaitGroup
 	for range n {
@@ -428,14 +454,10 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	}
 	base := s.prefix(u)
 	pu, _ := url.Parse(base)
-	perHost := s.Config.PerHost
-	if perHost <= 0 {
-		perHost = 2
-	}
 	actor := authz.Actor{Kind: authz.ActorSystem, ID: "upstream:" + t.Name + "/" + u.Name}
-	gate := s.gates().host(pu.Host, perHost)
-	if lazy { // spec 0032: first requests have a gate of their own, one fetch a host and tenant, so a run does not hold them back
-		gate = s.gates().host("ask "+u.TenantID+" "+pu.Host, 1)
+	gate := s.gates().host(pu.Host, s.Config.maxPerHost())
+	if lazy { // spec 0032: first requests have a gate of their own per host and tenant, so a run does not hold them back
+		gate = s.gates().host("ask "+u.TenantID+" "+pu.Host, s.Config.lazyPerHost())
 	}
 	room, err := s.newBodyRoom(ctx, u) // spec 0038: checked before the download
 	if err != nil {

@@ -241,8 +241,8 @@ kista admin catalogue purge acme <build id>
 A build that was never released is deleted, and its slot is free again (no one could have installed
 it). A withdrawn build is never purged.
 
-**Room.** Each source's builds placed nowhere are bounded by `catalogue.max_entries` and
-`catalogue.max_bytes` (`429`, `catalogue-full`). Beside it, the tenant's
+**Room.** Each source's builds placed nowhere are bounded by `catalogue.max_bytes` (`429`,
+`catalogue-full`). Beside it, the tenant's
 [limit on its own bytes](administration/tenants-and-channels.md#limits) (spec 0038) counts every
 build it keeps, placed or not, each body once (`429`, `tenant-limit`); purging a build placed nowhere, or a yanked release, frees its room at once.
 

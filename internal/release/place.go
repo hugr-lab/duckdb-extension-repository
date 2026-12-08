@@ -828,7 +828,7 @@ func (p *Placer) Run(ctx context.Context) {
 }
 
 // Once makes one pass: the due follows and rules, or every one (sweep); a sweep also lets the
-// collector take landed builds the catalogue keeps no more (KeepLanded).
+// collector take landed builds the catalogue keeps no more (catalogue.keep_landed).
 func (p *Placer) Once(ctx context.Context, sweep bool) {
 	if sweep {
 		if n, err := p.Service.TrimLanded(ctx); err != nil {

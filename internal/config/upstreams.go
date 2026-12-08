@@ -18,6 +18,16 @@ type Upstreams struct {
 	MinRate      ByteSize      `yaml:"min_rate"`      // a download's least rate; default 64 KiB/s
 	Interval     time.Duration `yaml:"interval"`      // between a mirror's scheduled runs; default 6h
 	NegativeTTL  time.Duration `yaml:"negative_ttl"`  // a pull-through miss is not retried within it; default 1h
+	// What one replica fetches at once and keeps waiting (spec 0009 phase 2, spec 0032; spec 0053
+	// phase 5a: settings, no longer constants). 0 is the default.
+	MaxPerHost          int `yaml:"max_per_host"`           // cells fetched at once per upstream host (runs, pull-through); default 2
+	PullQueue           int `yaml:"pull_queue"`             // misses waiting for a worker; a full queue drops a miss; default 256
+	PullTenantShare     int `yaml:"pull_tenant_share"`      // misses one tenant may have waiting; default 32
+	PullCallerShare     int `yaml:"pull_caller_share"`      // misses one caller may have waiting; default 8
+	PullMaxPerTenant    int `yaml:"pull_max_per_tenant"`    // fetches at once per tenant (never every worker); default 4
+	PullTenantPerMinute int `yaml:"pull_tenant_per_minute"` // fetches a tenant may start in a minute; default 60
+	PullMaxPerHost      int `yaml:"pull_max_per_host"`      // a lazy mirror's first requests at once per host and tenant; default 1
+	NegativeMax         int `yaml:"negative_max"`           // cells remembered as not to fetch again yet; default 10000
 	// Credentials are the named credentials private upstreams use (phase 3).
 	Credentials []Credential `yaml:"credentials"`
 	// BundleKeys are the bundle keys a site accepts, per tenant (spec 0014).
@@ -88,13 +98,21 @@ type Credential struct {
 
 // Defaults of upstreams:.
 const (
-	DefaultUpstreamConcurrency  = 4
-	DefaultUpstreamFetchTimeout = 10 * time.Minute
-	DefaultUpstreamMinRate      = ByteSize(64 << 10)
-	DefaultUpstreamInterval     = 6 * time.Hour
-	DefaultUpstreamNegativeTTL  = time.Hour
-	DefaultTenantTokenMaxSize   = ByteSize(16 << 10)
-	DefaultTenantTokenMaxLife   = time.Hour
+	DefaultUpstreamConcurrency         = 4
+	DefaultUpstreamFetchTimeout        = 10 * time.Minute
+	DefaultUpstreamMinRate             = ByteSize(64 << 10)
+	DefaultUpstreamInterval            = 6 * time.Hour
+	DefaultUpstreamNegativeTTL         = time.Hour
+	DefaultUpstreamMaxPerHost          = 2
+	DefaultUpstreamPullQueue           = 256
+	DefaultUpstreamPullTenantShare     = 32
+	DefaultUpstreamPullCallerShare     = 8
+	DefaultUpstreamPullMaxPerTenant    = 4
+	DefaultUpstreamPullTenantPerMinute = 60
+	DefaultUpstreamPullMaxPerHost      = 1
+	DefaultUpstreamNegativeMax         = 10000
+	DefaultTenantTokenMaxSize          = ByteSize(16 << 10)
+	DefaultTenantTokenMaxLife          = time.Hour
 )
 
 // UpstreamLimits returns upstreams: with its defaults.
@@ -115,6 +133,11 @@ func (c Config) UpstreamLimits() Upstreams {
 	if u.NegativeTTL == 0 {
 		u.NegativeTTL = DefaultUpstreamNegativeTTL
 	}
+	for _, f := range u.fetchFields() {
+		if *f.v == 0 {
+			*f.v = f.def
+		}
+	}
 	if u.TenantTokenMaxSize == 0 {
 		u.TenantTokenMaxSize = DefaultTenantTokenMaxSize
 	}
@@ -122,6 +145,29 @@ func (c Config) UpstreamLimits() Upstreams {
 		u.TenantTokenMaxLife = DefaultTenantTokenMaxLife
 	}
 	return u
+}
+
+// fetchField is one of what a replica fetches at once and keeps waiting: its key, its value, its
+// default and the most it may be.
+type fetchField struct {
+	key       string
+	v         *int
+	def, most int
+}
+
+// fetchFields are what a replica fetches at once and keeps waiting (spec 0053 phase 5a). The queue is
+// allocated at start, about 120 bytes a slot.
+func (u *Upstreams) fetchFields() []fetchField {
+	return []fetchField{
+		{"max_per_host", &u.MaxPerHost, DefaultUpstreamMaxPerHost, 32},
+		{"pull_queue", &u.PullQueue, DefaultUpstreamPullQueue, 65536},
+		{"pull_tenant_share", &u.PullTenantShare, DefaultUpstreamPullTenantShare, 65536},
+		{"pull_caller_share", &u.PullCallerShare, DefaultUpstreamPullCallerShare, 65536},
+		{"pull_max_per_tenant", &u.PullMaxPerTenant, DefaultUpstreamPullMaxPerTenant, 32},
+		{"pull_tenant_per_minute", &u.PullTenantPerMinute, DefaultUpstreamPullTenantPerMinute, 100_000},
+		{"pull_max_per_host", &u.PullMaxPerHost, DefaultUpstreamPullMaxPerHost, 32},
+		{"negative_max", &u.NegativeMax, DefaultUpstreamNegativeMax, 10_000_000},
+	}
 }
 
 func validateUpstreams(bad func(string, ...any), c Config) {
@@ -140,6 +186,11 @@ func validateUpstreams(bad func(string, ...any), c Config) {
 	}
 	if u.MinRate != 0 && u.MinRate < 1<<10 {
 		bad("upstreams.min_rate must be at least 1KiB")
+	}
+	for _, f := range u.fetchFields() {
+		if *f.v != 0 && (*f.v < 1 || *f.v > f.most) {
+			bad("upstreams.%s must be 0 (%d) or within 1..%d", f.key, f.def, f.most)
+		}
 	}
 	// spec 0049: the answer is read up to egress's own limit (1 MiB), so a larger bound would bound nothing
 	if u.TenantTokenMaxSize != 0 && (u.TenantTokenMaxSize < 64 || u.TenantTokenMaxSize > 1<<20) {

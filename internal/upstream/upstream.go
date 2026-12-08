@@ -5,6 +5,7 @@
 package upstream
 
 import (
+	"cmp"
 	"context"
 	"crypto/rsa"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
@@ -61,10 +63,19 @@ type Fetcher interface {
 // Config bounds runs (config upstreams:).
 type Config struct {
 	Concurrency  int           // cells fetched at once per replica (default 4)
-	PerHost      int           // cells fetched at once per upstream host per replica (default 2)
+	PerHost      int           // upstreams.max_per_host: cells fetched at once per upstream host per replica (default 2)
+	LazyPerHost  int           // upstreams.pull_max_per_host: a lazy mirror's first requests at once per host and tenant (default 1)
 	FetchTimeout time.Duration // default 10m
 	MinRate      int64         // bytes per second (default 64 KiB/s)
 	Interval     time.Duration // between scheduled runs (phase 1b); 0: runs on request only
+}
+
+// maxPerHost is upstreams.max_per_host in force.
+func (c Config) maxPerHost() int { return cmp.Or(max(c.PerHost, 0), config.DefaultUpstreamMaxPerHost) }
+
+// lazyPerHost is upstreams.pull_max_per_host in force.
+func (c Config) lazyPerHost() int {
+	return cmp.Or(max(c.LazyPerHost, 0), config.DefaultUpstreamPullMaxPerHost)
 }
 
 // Service manages upstreams and runs them.

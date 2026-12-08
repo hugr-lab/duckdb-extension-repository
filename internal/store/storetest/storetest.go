@@ -5,14 +5,17 @@
 // comma-separated subset of sqlite,postgres,sqlserver, narrows the engines (CI runs one per job).
 //
 // Each package run creates one database per server and drops it at exit (Cleanup); tests empty the
-// tables between them through Reset.
+// tables between them through Reset. A SQLite store is a file of the test's own, a copy of one
+// database migrated once per package run.
 package storetest
 
 import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -191,6 +194,63 @@ func (s *server) engine(t testing.TB, kind, env string) (Engine, bool) {
 	return Engine{Name: kind, Open: open, Fresh: fresh}, true
 }
 
+// sqliteMigrated is a migrated, empty SQLite database, made once per package run and kept in
+// memory: Open copies it rather than migrating each test's store (under -race the migrations take
+// seconds a store, most of a package's run).
+var sqliteMigrated sqliteTemplate
+
+type sqliteTemplate struct {
+	once    sync.Once
+	err     error
+	db, wal []byte // the database file, and its write-ahead log if the close left one
+}
+
+// copyTo writes the migrated database at path (a new file).
+func (s *sqliteTemplate) copyTo(path string) error {
+	s.once.Do(func() { s.db, s.wal, s.err = migrateSQLite() })
+	if s.err != nil {
+		return s.err
+	}
+	if err := os.WriteFile(path, s.db, 0o600); err != nil {
+		return err
+	}
+	if s.wal != nil {
+		return os.WriteFile(path+"-wal", s.wal, 0o600)
+	}
+	return nil
+}
+
+// migrateSQLite migrates a new database in a directory of its own and reads its files back.
+func migrateSQLite() (db, wal []byte, err error) {
+	dir, err := os.MkdirTemp("", "kista-storetest-")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "kista.db")
+	st, err := store.OpenSQLite(context.Background(), path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := st.Migrate(context.Background()); err != nil {
+		st.Close()
+		return nil, nil, err
+	}
+	if err := st.Close(); err != nil { // the last connection's close checkpoints the log
+		return nil, nil, err
+	}
+	if db, err = os.ReadFile(path); err != nil {
+		return nil, nil, err
+	}
+	switch wal, err = os.ReadFile(path + "-wal"); {
+	case errors.Is(err, fs.ErrNotExist) || err == nil && len(wal) == 0:
+		return db, nil, nil
+	case err != nil:
+		return nil, nil, err
+	}
+	return db, wal, nil
+}
+
 // Engines returns every available engine. SQLite is always there unless KISTA_TEST_ENGINES leaves
 // it out.
 func Engines(t testing.TB) []Engine {
@@ -209,8 +269,13 @@ func Engines(t testing.TB) []Engine {
 		out = append(out, Engine{
 			Name: "sqlite",
 			Open: func(t testing.TB) *store.Store {
-				st := sqliteOpen(t, filepath.Join(t.TempDir(), "kista.db"))
-				if err := st.Migrate(context.Background()); err != nil {
+				t.Helper()
+				path := filepath.Join(t.TempDir(), "kista.db")
+				if err := sqliteMigrated.copyTo(path); err != nil {
+					t.Fatalf("sqlite: %v", err)
+				}
+				st := sqliteOpen(t, path)
+				if err := st.Migrate(context.Background()); err != nil { // the copy is current: a check
 					t.Fatal(err)
 				}
 				return st

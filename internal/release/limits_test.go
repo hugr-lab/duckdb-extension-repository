@@ -45,15 +45,15 @@ func TestTenantBytesLimit(t *testing.T) {
 		if _, _, err := p.catalogueOnly(t, cpp("1.1")); !errors.As(err, &le) || le.Limit != store.LimitBytes {
 			t.Fatalf("a publication at a full tenant: %v", err)
 		}
-		p.pubs.MaxEntries = 1 // the per-source cap exempts an administrator's add; the tenant limit does not
+		p.pubs.MaxBytes = 1 // the per-source cap exempts an administrator's add; the tenant limit does not
 		add := func(c []byte) error {
-			_, _, err := p.rel.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(c), release.AddOptions{Name: "tresor"})
+			_, _, err := p.pubs.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(c), release.AddOptions{Name: "tresor"})
 			return err
 		}
 		if err := add(built(t, cpp("3.0"), "tresor_duckdb_cpp_init")); !errors.Is(err, store.ErrTenantLimit) {
 			t.Fatalf("an administrator's add at a full tenant: %v", err)
 		}
-		p.pubs.MaxEntries = 0
+		p.pubs.MaxBytes = 0
 		// the same body again is no growth
 		if _, existed, err := p.catalogueOnly(t, cpp("1.0")); err != nil || !existed {
 			t.Fatalf("the same body again: %v %v", existed, err)

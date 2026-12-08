@@ -584,7 +584,8 @@ the pass or the line act.
 - Enterest's side: its provisioning, if it sets its tenants' retention, needs `retention.set` in its
   `kista_acts` (Enterest spec 0012's watch).
 - `KeepLanded` (the catalogue's three newest landed versions, spec 0033) is a constant in code; by
-  the owner's rule it becomes configuration, as a separate cleanup.
+  the owner's rule it becomes configuration, as a separate cleanup. *Done in spec 0053 phase 5a:
+  `catalogue.keep_landed`.*
 - Retention per name (a name keeping more than the channel's N): pins cover single versions; a
   per-name override if a plan needs it.
 - Retention in a bundle site's channels (spec 0014): each site's own rule, nothing carried in the

@@ -15,9 +15,9 @@ func TestCatalogueFull(t *testing.T) {
 		t.Fatalf("its grant: %d %s", r.status, r.body)
 	}
 	key := m.addKey(t, ta, "acme", "enterest-ci")
-	m.apiRel.MaxEntries = 1
-	if r := m.upload(t, T+"/catalogue/extensions/geo_tools/builds?version=1.0&platform=linux_amd64", key,
-		built(t, "1.0", "geo_tools_duckdb_cpp_init")); r.status != 201 {
+	first := built(t, "1.0", "geo_tools_duckdb_cpp_init")
+	m.apiRel.MaxBytes = int64(len(first)) // room for the first build's body only (catalogue.max_bytes)
+	if r := m.upload(t, T+"/catalogue/extensions/geo_tools/builds?version=1.0&platform=linux_amd64", key, first); r.status != 201 {
 		t.Fatalf("the first build: %d %s", r.status, r.body)
 	}
 	r := m.upload(t, T+"/catalogue/extensions/geo_tools/builds?version=1.1&platform=linux_amd64", key, built(t, "1.1", "geo_tools_duckdb_cpp_init"))
