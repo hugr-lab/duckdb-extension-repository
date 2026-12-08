@@ -96,19 +96,19 @@ func TestLicenseKeys(t *testing.T) {
 		}
 
 		// live: an active release in a signed channel, of the source's own build; u1's k1 is on
-		// p1's build, and its own build is in a passthrough channel only, but is its newest
-		// available version in the catalogue
+		// p1's build, and its own build is in a passthrough channel only (spec 0053 phase 4d: a build
+		// in the catalogue alone counts for nothing)
 		if got := live(ps); got != "1:pem-1,2:pem-2" {
 			t.Fatalf("p1's live keys: %q", got)
 		}
-		if got := live(us); got != "2:pem-2" {
+		if got := live(us); got != "" {
 			t.Fatalf("u1's live keys: %q", got)
 		}
 		if got := live(store.SourceTenant); got != "" {
 			t.Fatalf("the tenant's keys: %q", got)
 		}
-		// a channel that serves the name from another source does not make the build live; the
-		// source's newest available version still counts
+		// a channel that serves the name from another source does not make the build live, nor does a
+		// newer version in the catalogue
 		inTx(t, s, func(tx *store.Tx) error {
 			_, err := tx.SetChannelRule(ctx, prod.ID, "tresor", us, store.RuleManual, "os:1:t")
 			return err
@@ -144,10 +144,10 @@ func TestLicenseKeys(t *testing.T) {
 			}
 			return strings.Join(out, "; ")
 		}
-		if got := keys("", ""); got != "tresor/1 publisher:p1=1; tresor/2 publisher:p1=1,upstream:u1=1" {
+		if got := keys("", ""); got != "tresor/1 publisher:p1=1; tresor/2 publisher:p1=1" {
 			t.Fatalf("tenant keys: %q", got)
 		}
-		if got := keys("", us); got != "tresor/2 upstream:u1=1" {
+		if got := keys("", us); got != "" {
 			t.Fatalf("u1's keys: %q", got)
 		}
 		if got := keys("other", ""); got != "" {

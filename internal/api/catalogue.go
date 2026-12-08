@@ -159,7 +159,7 @@ func (h *Handler) placeRelease(w http.ResponseWriter, r *http.Request, c caller,
 		h.publishErr(w, err, false)
 		return
 	}
-	h.answerReleases(w, r, c, p, rels, existed, false)
+	h.answerReleases(w, r, c, p, rels, existed)
 }
 
 // publishedJSON is a publication into the catalogue's answer (spec 0053 phase 4c): the build, its

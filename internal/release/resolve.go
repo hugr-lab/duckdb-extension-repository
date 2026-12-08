@@ -33,8 +33,11 @@ type Snapshot struct {
 	// channels holding the build.
 	Kids map[string][]string
 	// Selected is the channel's source of each name (spec 0031); Releases holds the selected
-	// sources' releases only. A selection's change bumps release_version.
+	// sources' releases only, and a removed source's of a name whose source has none yet (spec 0053
+	// phase 4d). A selection's change bumps release_version. Gone are the selected sources that were
+	// removed: their rules count as none.
 	Selected map[string]string
+	Gone     map[string]bool
 	// Revoked are the channel's revoked releases of every source (spec 0039: of a withdrawn build, or
 	// yanked), and Withdrawn the selected sources' releases of withdrawn builds: lists of their own,
 	// which only the routes showing them read (-/revocations, the index's withdrawn rows), so nothing
@@ -330,7 +333,31 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 			}
 		}
 	}
+	// spec 0053 phase 4d (the owner's): a rule naming a removed source counts as none (Gone): a miss
+	// of the name goes to the channel's follows, and a follow takes the name. The removed source's
+	// releases are not given to it: they stay served until the rule's source has a release of the
+	// name.
+	labels, err := s.Store.SourceLabels(ctx, c.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	gone := map[string]bool{}
+	for _, src := range selected {
+		if _, live := labels[src]; !live {
+			gone[src] = true
+		}
+	}
+	all := rels
 	rels = SelectedOnly(rels, selected)
+	served := map[string]bool{}
+	for _, r := range rels {
+		served[r.Name] = true
+	}
+	for _, r := range all {
+		if _, live := labels[r.Source]; !live && !served[r.Name] && selected[r.Name] != "" && selected[r.Name] != r.Source {
+			rels = append(rels, r)
+		}
+	}
 	capis, err := s.Store.ChannelCAPIs(ctx, c.ID)
 	if err != nil {
 		return nil, err
@@ -342,7 +369,7 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 		}
 	}
 	snap := NewSnapshot(c, rels, capis, keys)
-	snap.Selected = selected
+	snap.Selected, snap.Gone = selected, gone
 	if snap.Blocked, err = s.Store.BlockedHashes(ctx, c.TenantID); err != nil {
 		return nil, err
 	}
@@ -386,8 +413,9 @@ func SelectedOnly(rels []store.Candidate, selected map[string]string) []store.Ca
 
 // PullThroughFor returns the pull-through upstream or lazy mirror a miss of the cell may be offered
 // to (spec 0009 phase 2, 0032), or nil. Spec 0053 phase 4b: the upstream the channel takes the name
-// from. With a rule of the name (with a mode), the upstream it names, when it lists the name, or
-// takes any by "*". Without one, the first upstream the channel follows that lists the name for the
+// from. With a rule of the name, the upstream it names, when it lists the name, or
+// takes any by "*". Without one (or with a removed source's: spec 0053 phase 4d, the owner's), the
+// first upstream the channel follows that lists the name for the
 // cell (its platform, and a DuckDB version of its matrix), eager or not: when that one does not ask
 // (an eager mirror, a paused upstream) nothing is offered; and when none lists it, the first followed
 // one whose "*" takes it (any name but an alias). The DuckDB version must be one the channel serves.
@@ -401,7 +429,7 @@ func (s *Snapshot) PullThroughFor(version, platform, name string) *store.PullThr
 		}
 		return nil
 	}
-	if src, ruled := s.Selected[name]; ruled {
+	if src, ruled := s.Selected[name]; ruled && !s.Gone[src] {
 		for i, p := range s.PullThrough {
 			if store.UpstreamSource(p.UpstreamID) == src && p.Ruled[name] && (p.Names[name] || p.Any && AnyTakes(s.Channel.PackageType, name)) {
 				return asks(i)
@@ -434,7 +462,7 @@ type Miss struct {
 	Lazy                                                bool   // a lazy mirror's cell: an ask
 }
 
-// AnyTakes reports whether an upstream's "*" entry may take a name of packageType (its home
+// AnyTakes reports whether an upstream's "*" entry may take a name of packageType (the asking
 // channel's): any name but an alias.
 func AnyTakes(packageType, name string) bool {
 	return aliases.Canonical(packageType, name) == ""

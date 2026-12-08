@@ -76,11 +76,13 @@ func (t *Tx) TouchBuild(ctx context.Context, tenantID, packageType, name, bodyHa
 
 // PublishedBy reports whether an actor's publication brought the body under a package (type, name)
 // in the tenant: a build it published into the catalogue (spec 0053 phase 4d: the one publication
-// route), or a release a channel's publication made before.
+// route), or a release a channel's publication made before; and no other source of the tenant holds
+// the body (phase 4d, review: a publisher documents only a body that is its own alone).
 func (t *Tx) PublishedBy(ctx context.Context, tenantID, packageType, name, bodyHash, actor string) (bool, error) {
 	var n int
 	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds b WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.body_hash = ?
-AND (b.origin = ? AND b.created_by = ? OR EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.origin = ? AND r.created_by = ?))`,
+AND (b.origin = ? AND b.created_by = ? OR EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.origin = ? AND r.created_by = ?))
+AND NOT EXISTS (SELECT 1 FROM builds o WHERE o.tenant_id = b.tenant_id AND o.body_hash = b.body_hash AND o.source <> b.source)`,
 		tenantID, packageType, name, bodyHash, OriginPublication, actor, OriginPublication, actor).Scan(&n)
 	return n > 0, err
 }

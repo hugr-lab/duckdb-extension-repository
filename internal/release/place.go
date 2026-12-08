@@ -115,6 +115,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		return nil, false, err
 	}
 	var items []item
+	revoked := false // a build of the version skipped as revoked
 	for _, b := range builds {
 		if b.PackageVersion != o.Version || servable(capis, b) != nil || never[b.ID] {
 			continue
@@ -130,15 +131,15 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 				prevVis = store.Private
 			}
 		}
-		if !b.Checked {
+		if !b.Checked { // one added unchecked before spec 0053 phase 4d, when release add took -unchecked
 			return nil, false, fmt.Errorf("%w: %s %s %s was added unchecked; publish it to check it", ErrState, b.Name, b.PackageVersion, b.Platform)
 		}
-		if b.Withdrawn() { // spec 0033 phase B: early or not; checked again under the channel lock
+		if b.Withdrawn() { // spec 0033 phase B: checked again under the channel lock
 			return nil, false, fmt.Errorf("%w: %s %s %s from %s", store.ErrWithdrawn, b.Name, b.PackageVersion, b.Platform, o.Source)
 		}
-		if b.Revoked() { // spec 0033 phase A2: checked again under the channel lock
-			return nil, false, fmt.Errorf("%w: %s %s %s was revoked (its publisher key revoked with purge_held, or its publisher removed, after it was released); "+
-				"nothing places it again", ErrHeld, b.Name, b.PackageVersion, b.Platform)
+		if b.Revoked() { // spec 0053 phase 4d: skipped, as a build never placed again is; checked again under the channel lock
+			revoked = true
+			continue
 		}
 		sv, err := vis.of(ctx, src)
 		if err != nil {
@@ -159,6 +160,10 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		items = append(items, it)
 	}
 	if len(items) == 0 {
+		if revoked {
+			return nil, false, fmt.Errorf("%w: every build of %s %s from %s the channel serves was revoked (its publisher key revoked with "+
+				"purge_held, or its publisher removed, after it was released); nothing places it again", ErrRevoked, name, o.Version, o.Source)
+		}
 		if !admin {
 			return nil, false, missing
 		}
@@ -756,7 +761,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 		switch {
 		// a delay raised since the read, or (spec 0053 phase 4c) a newer version placed since the look:
 		// looked at again shortly (a held version it completes is then placed not current)
-		case errors.Is(err, ErrHeld), errors.Is(err, errSuperseded):
+		case errors.Is(err, errDelayed), errors.Is(err, errSuperseded):
 			if soon := s.Store.Now().Add(time.Minute); due.IsZero() || soon.Before(due) {
 				due = soon
 			}

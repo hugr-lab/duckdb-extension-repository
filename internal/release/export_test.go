@@ -62,7 +62,7 @@ func AddPlaced(ctx context.Context, s *Service, a authz.Actor, tenant, channel s
 	selected := false // the name has a rule the release keeps
 	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
 		var err error
-		if selected, _, err = checkSource(ctx, tx, ch.ID, b.Name, it.source, false); err != nil {
+		if selected, err = checkSource(ctx, tx, sc.Tenant.ID, ch.ID, b.Name, it.source); err != nil {
 			return err
 		}
 		cands, err := tx.SlotCandidates(ctx, ch.ID, it.source, b.Name, b.PackageVersion, b.Platform)

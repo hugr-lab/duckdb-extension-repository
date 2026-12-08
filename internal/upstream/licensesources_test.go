@@ -16,6 +16,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/license"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/licenses"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
@@ -115,7 +116,7 @@ func TestLicenseSources(t *testing.T) {
 	pub, copycat := publisher("enterest-ci"), publisher("copycat")
 	ps, cs := store.PublisherSource(pub.ID), store.PublisherSource(copycat.ID)
 	build(pub, "tresor", &other)
-	build(copycat, "tresor", nil)
+	copied := build(copycat, "tresor", nil)
 	// served is what a channel serving tresor from an entry serves: the entry's licence (Serve), while
 	// a live build of the entry declares its key (the route's own check, against its snapshot)
 	served := func(src string) string {
@@ -172,7 +173,8 @@ func TestLicenseSources(t *testing.T) {
 		t.Fatal("the publisher's entry serves its licence")
 	}
 	// a copied key gets nothing, and takes nothing from the genuine entry; the keys listing shows
-	// the kid live for every entry declaring it
+	// the kid live for every entry with a released build declaring it (spec 0053 phase 4d: the copy's
+	// is in the catalogue only)
 	if served(cs) != "" || served(ps) != bought {
 		t.Fatalf("the copy's %q, the publisher's %q", served(cs), served(ps))
 	}
@@ -192,19 +194,28 @@ func TestLicenseSources(t *testing.T) {
 		}
 		return strings.Join(out, ",")
 	}
-	if got := keys("tresor", ""); got != "publisher:copycat=1,publisher:enterest-ci=1,upstream:acme-repo=1" {
+	if got := keys("tresor", ""); got != "publisher:enterest-ci=1,upstream:acme-repo=1" {
 		t.Fatalf("tresor's keys: %q", got)
 	}
 
-	// the listing matches what an import accepts: an available build's key, placed nowhere (spec 0053
-	// phase 4d: no source's hold keeps it back)
-	build(pub, "geo", nil)
+	// the listing matches what an import accepts (spec 0053 phase 4d): a build in the catalogue only
+	// counts for nothing, so a channel's delay covers a stolen key; released, its key is live
+	geo := build(pub, "geo", nil)
 	geoLic := lic.sign("geo", "pro", now-60, now+30*day)
+	if got := keys("geo", "publisher:enterest-ci"); got != "" {
+		t.Fatalf("in the catalogue only, listed: %q", got)
+	}
+	if _, err := svc.Import(ctx, admin, "acme", "", "publisher:enterest-ci", geoLic, licenses.Create); rule(err) != license.RuleKeyUntrusted {
+		t.Fatalf("an import against a key of a build in the catalogue only: %v", err)
+	}
+	if _, _, err := en.rel.Place(ctx, admin, "acme", "prod", "geo", release.PlaceOptions{Source: "publisher:enterest-ci", Version: geo.PackageVersion}); err != nil {
+		t.Fatal(err)
+	}
 	if got := keys("geo", "publisher:enterest-ci"); got != "publisher:enterest-ci=1" {
-		t.Fatalf("available, not listed: %q", got)
+		t.Fatalf("released, not listed: %q", got)
 	}
 	if _, err := svc.Import(ctx, admin, "acme", "", "publisher:enterest-ci", geoLic, licenses.Create); err != nil {
-		t.Fatalf("an import against an available build's key: %v", err)
+		t.Fatalf("an import against a released build's key: %v", err)
 	}
 
 	// the mirror relays into its own entry, beside the publisher's licence of the same key
@@ -322,10 +333,10 @@ func TestLicenseSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// (spec 0053 phase 4b: the successor takes the removed one's releases, and their builds, when it is
-	// added; none declares a licence key for it until its run brings the body)
+	// (spec 0053 phase 4d: nothing succeeds the removed one: the successor supplies no build of
+	// tresor until its run brings one)
 	if res, err := svc.RunUpstream(ctx, u3.ID); err != nil || res.Counts["stored"] != 0 || len(res.Refused) != 1 ||
-		res.Refused[0].Rule != "kid_untrusted" || served(store.UpstreamSource(u3.ID)) != "" || served(us2) != "" {
+		res.Refused[0].Rule != "not_supplied" || served(store.UpstreamSource(u3.ID)) != "" || served(us2) != "" {
 		t.Fatalf("the successor's relay: %+v %v", res, err)
 	}
 	if n, err := store.CountRaw(ctx, en.st, "licenses", "entry_source = ?", store.UpstreamSource(u3.ID)); err != nil || n != 0 {
@@ -359,7 +370,23 @@ func TestLicenseSources(t *testing.T) {
 	if err := svc.Remove(ctx, admin, "acme", "", "tresor", gone, 0); err != nil {
 		t.Fatalf("removing a removed upstream's import: %v", err)
 	}
-	// a removed publisher's import: kept, served nowhere (its keys are gone), deletable by its id form
+	// a removed publisher's import: kept, served nowhere (its keys are gone), deletable by its id form;
+	// its build released in a channel of its own first (spec 0053 phase 4d: what makes its key live)
+	must(t, func() error {
+		ch, err := en.ten.CreateChannel(ctx, admin, "acme", "copies", store.ChannelSigned, "")
+		if err != nil {
+			return err
+		}
+		return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+			r := store.Release{TenantID: tid, ChannelID: ch.ID, BuildID: copied.ID, Name: "tresor", Source: copied.Source, PackageVersion: copied.PackageVersion,
+				Platform: "linux_amd64", Slot: copied.Slot(), State: store.ReleaseActive, Visibility: store.Public, Origin: store.OriginPlacement}
+			if err := tx.InsertRelease(ctx, &r, "os:1:t"); err != nil {
+				return err
+			}
+			_, err := tx.SetChannelRule(ctx, ch.ID, "tresor", copied.Source, store.RuleManual, "os:1:t")
+			return err
+		})
+	})
 	if v, err := svc.Import(ctx, admin, "acme", "", "publisher:copycat", bought, licenses.Create); err != nil || v.Entry != "publisher:copycat" {
 		t.Fatalf("the organisation's purchase in the copier's entry: %+v %v", v, err)
 	}

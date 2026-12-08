@@ -86,7 +86,8 @@ func TestLicenseRoutes(t *testing.T) {
 	if r := m.call(t, "GET", "/api/v1/tenants/acme/license-keys", m.toks["install"], ""); r.status != 404 {
 		t.Fatalf("license keys to an installer: %d", r.status)
 	}
-	// a second entry declaring the same kid on a build of its own: the key lists both, each with its
+	// a second entry declaring the same kid on a build of its own, released in staging (spec 0053
+	// phase 4d: a build in the catalogue alone counts for nothing): the key lists both, each with its
 	// builds
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
 		twin := store.Publisher{TenantID: m.tenantID(t), Name: "twin", CreatedBy: "os:1:t"}
@@ -102,7 +103,19 @@ func TestLicenseRoutes(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = tx.RecordLicenseKeys(ctx, twin.TenantID, b.ID, store.KeySourcePublisher, twin.ID, []store.LicenseKey{{Kid: kid, PEM: pemKey}})
+		if _, err = tx.RecordLicenseKeys(ctx, twin.TenantID, b.ID, store.KeySourcePublisher, twin.ID, []store.LicenseKey{{Kid: kid, PEM: pemKey}}); err != nil {
+			return err
+		}
+		staging, err := tx.GetChannel(ctx, "acme", "staging")
+		if err != nil {
+			return err
+		}
+		r := store.Release{TenantID: twin.TenantID, ChannelID: staging.ID, BuildID: b.ID, Name: b.Name, Source: b.Source, PackageVersion: b.PackageVersion,
+			Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public, Origin: store.OriginPlacement}
+		if err := tx.InsertRelease(ctx, &r, "os:1:t"); err != nil {
+			return err
+		}
+		_, err = tx.SetChannelRule(ctx, staging.ID, "tresor", b.Source, store.RuleManual, "os:1:t")
 		return err
 	}); err != nil {
 		t.Fatal(err)

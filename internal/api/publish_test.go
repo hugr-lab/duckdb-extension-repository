@@ -209,7 +209,7 @@ func TestPlacementAndBlocks(t *testing.T) {
 		t.Errorf("widening visibility: %d", r.status)
 	}
 	if r := m.call(t, "POST", "/api/v1/tenants/acme/channels/prod/extensions/newext/releases/promote", tok("rm"),
-		`{"from_channel":"staging","version":"1.0"}`); r.status != 404 && r.status != 405 {
+		`{"from_channel":"staging","version":"1.0"}`); r.status != 405 {
 		t.Errorf("the promotion route: %d", r.status)
 	}
 	r = m.call(t, "POST", PR, tok("rm"), body)

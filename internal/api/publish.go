@@ -45,9 +45,9 @@ func (h *Handler) publishErr(w http.ResponseWriter, err error, bodyRef bool) {
 		// spec 0033 phase A2: the publisher, or the key that signed the request, was removed while the
 		// upload was in flight; it fails as a revoked key's request does
 		unauthorized(w)
-	case errors.Is(err, release.ErrHeld):
-		// spec 0033 phase A2: a revoked entry, or an automatic placement within the channel's delay
-		problem(w, http.StatusConflict, typeHeld, publicRefusal(err))
+	case errors.Is(err, release.ErrRevoked):
+		// spec 0053 phase 4d: a revoked entry placed (nothing places it again)
+		problem(w, http.StatusConflict, typeRevoked, publicRefusal(err))
 	case errors.Is(err, release.ErrBlocked):
 		problem(w, http.StatusConflict, typeConflict, "the body is blocked in this tenant")
 	case errors.Is(err, store.ErrCatalogueFull):
@@ -210,9 +210,8 @@ func provenance(a authz.Actor, c caller) string {
 	return string(b)
 }
 
-// answerReleases answers created (201) or existing (200) releases in the management shape; one
-// release answers itself with its Location, several a list.
-func (h *Handler) answerReleases(w http.ResponseWriter, r *http.Request, c caller, p params, rels []store.Release, existed, one bool) {
+// answerReleases answers created (201) or existing (200) releases in the management shape, a list.
+func (h *Handler) answerReleases(w http.ResponseWriter, r *http.Request, c caller, p params, rels []store.Release, existed bool) {
 	a, _ := c.actor()
 	all, err := h.o.Releases.List(r.Context(), a, p["t"], p["c"], p["ext"])
 	if err != nil {
@@ -238,12 +237,6 @@ func (h *Handler) answerReleases(w http.ResponseWriter, r *http.Request, c calle
 	status := http.StatusCreated
 	if existed {
 		status = http.StatusOK
-	}
-	if one && len(out) == 1 {
-		loc := "/api/v1/tenants/" + esc(p["t"]) + "/channels/" + esc(p["c"]) + "/extensions/" + esc(p["ext"]) + "/releases/" + esc(out[0].ID)
-		w.Header().Set("Location", loc)
-		reply(w, r, status, out[0], versionTag(byID[out[0].ID].Version), noStore)
-		return
 	}
 	reply(w, r, status, map[string]any{"releases": out}, "-", noStore)
 }

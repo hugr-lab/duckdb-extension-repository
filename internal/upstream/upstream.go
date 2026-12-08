@@ -409,8 +409,8 @@ func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t sto
 
 // followUpstream is the bootstrap's sugar (spec 0053 phase 4b: an upstream made in a channel is an upstream
 // and that channel's follow, auto): the channel follows the new upstream, with a follow's checks (its
-// package type; a passthrough channel's one follow, store.PassthroughUpstream), and takes over its
-// rules naming a removed upstream (release.Succeed). The caller holds the channel's lock.
+// package type; a passthrough channel's one follow, store.PassthroughUpstream). The caller holds the
+// channel's lock.
 func followUpstream(ctx context.Context, tx *store.Tx, a authz.Actor, t store.Tenant, u store.Upstream, channel string) error {
 	ch, err := tx.GetChannel(ctx, t.Name, channel)
 	if err != nil {
@@ -445,12 +445,8 @@ func followUpstream(ctx context.Context, tx *store.Tx, a authz.Actor, t store.Te
 	if _, _, err := tx.SetFollow(ctx, ch.ID, src, store.RuleAuto, a.String()); err != nil {
 		return err
 	}
-	if err := tx.Event(ctx, t.ID, a.String(), "follow.set", "channel:"+ch.Name,
-		map[string]any{"source": store.SourceUpstreamPrefix + u.Name, "mode": store.RuleAuto}); err != nil {
-		return err
-	}
-	_, err = release.Succeed(ctx, tx, a, ch, src, release.ListedNames(u))
-	return err
+	return tx.Event(ctx, t.ID, a.String(), "follow.set", "channel:"+ch.Name,
+		map[string]any{"source": store.SourceUpstreamPrefix + u.Name, "mode": store.RuleAuto})
 }
 
 // registered checks that each of an upstream's own DuckDB versions is registered on the server, and
@@ -822,7 +818,7 @@ func (s *Service) PutEntry(ctx context.Context, a authz.Actor, tenant, name stri
 		}
 	}
 	created := false
-	u, err := s.change(ctx, a, tenant, name, "extension.put", map[string]any{"value": e.Name, "versions": e.Versions, "eager": e.Eager}, func(tx *store.Tx, u *store.Upstream) error {
+	_, err := s.change(ctx, a, tenant, name, "extension.put", map[string]any{"value": e.Name, "versions": e.Versions, "eager": e.Eager}, func(tx *store.Tx, u *store.Upstream) error {
 		if err := upspec.Entry(u.Kind, u.Mode, &e); err != nil {
 			return err
 		}
@@ -846,12 +842,7 @@ func (s *Service) PutEntry(ctx context.Context, a authz.Actor, tenant, name stri
 		}
 		return s.checkCells(ctx, tx, *u)
 	})
-	if err != nil || !created || e.Name == "*" {
-		return created, err
-	}
-	// spec 0031: the name passes to it from a removed upstream in the channels that follow it (until
-	// spec 0053 phase 5a)
-	return created, s.Releases.SucceedInFollowers(ctx, a, u.TenantID, store.UpstreamSource(u.ID), []string{e.Name})
+	return created, err
 }
 
 // RemoveEntry removes an allowlist entry; its cells go with the next run.

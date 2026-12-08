@@ -359,7 +359,7 @@ func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel,
 			bl = ""
 		}
 		if err := tx.Event(ctx, ch.TenantID, a.String(), "source.set", "channel:"+ch.Name+"/ext:"+name,
-			map[string]any{"name": name, "source": label, "before": bl, "arrival": false, "mode": after}); err != nil {
+			map[string]any{"name": name, "source": label, "before": bl, "mode": after}); err != nil {
 			return err
 		}
 		return tx.BumpReleaseVersion(ctx, ch.ID)

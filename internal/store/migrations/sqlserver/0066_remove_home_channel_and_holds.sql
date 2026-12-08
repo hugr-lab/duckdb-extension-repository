@@ -2,14 +2,17 @@
 -- spec 0053 phase 4d: the home channel, the rule without a mode, publication and add into a channel,
 -- promotion, source holds and follow skip rows are removed. An upstream fills the catalogue only and
 -- has no home channel: channels follow it. A rule always has a mode: one without (an arrival's on a
--- channel's route, or a promotion's) becomes its follow's where the channel follows its source,
--- manual otherwise. A publisher's or an upstream's hold goes with the hold it set on each build
+-- channel's route, or a promotion's: the channel served what landed) becomes its follow's where the
+-- channel follows its source, auto for a publisher or an upstream otherwise, manual for the tenant
+-- (never automatic). A publisher's signed request kept on a release goes (the owner's: statements
+-- removed, the source is trusted). A publisher's or an upstream's hold goes with the hold it set on each build
 -- (builds.available_at): a channel's delay is the one delay. A name a follow loses is an event
 -- (follow.skip), not a row, and the dismissals of a follow's skip go with the skips. An older
 -- replica reads the dropped columns with every upstream, publisher and build, and writes the dropped
 -- table, so it no longer runs here.
 UPDATE channel_sources SET mode = CASE WHEN EXISTS (SELECT 1 FROM channel_follows f
-	WHERE f.channel_id = channel_sources.channel_id AND f.source = channel_sources.source) THEN 'follow' ELSE 'manual' END
+	WHERE f.channel_id = channel_sources.channel_id AND f.source = channel_sources.source) THEN 'follow'
+	WHEN source = 'tenant' THEN 'manual' ELSE 'auto' END
 WHERE mode = ''
 -- +statement
 DELETE FROM decisions WHERE kind = 'dismiss' AND channel_id IS NOT NULL
@@ -36,3 +39,7 @@ ALTER TABLE publishers DROP CONSTRAINT df_publishers_hold_seconds
 ALTER TABLE publishers DROP COLUMN hold_seconds
 -- +statement
 ALTER TABLE builds DROP COLUMN available_at
+-- +statement
+ALTER TABLE releases DROP COLUMN publisher_statement
+-- +statement
+ALTER TABLE releases DROP COLUMN publisher_signature

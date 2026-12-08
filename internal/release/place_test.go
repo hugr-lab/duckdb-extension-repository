@@ -347,7 +347,7 @@ func TestPlaceByHand(t *testing.T) {
 		}
 		tn, _ := p.st.GetTenant(ctx, "acme")
 		if evs, err := p.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "source.set"}); err != nil || len(evs) == 0 ||
-			evs[0].Subject != "channel:prod/ext:tresor" || !strings.Contains(evs[0].Data, `"arrival":false`) || !strings.Contains(evs[0].Data, `"mode":"manual"`) {
+			evs[0].Subject != "channel:prod/ext:tresor" || strings.Contains(evs[0].Data, `"arrival"`) || !strings.Contains(evs[0].Data, `"mode":"manual"`) {
 			t.Fatalf("the manual rule's event: %+v %v", evs, err)
 		}
 		if _, existed, err := place(&promoting, "1.0"); err != nil || !existed {

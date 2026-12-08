@@ -367,9 +367,43 @@ func flags(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
+// removedCommand names what replaces a command or a flag spec 0053 phase 4d removed (a usage error,
+// that line first); "" when args name none.
+func removedCommand(args []string) string {
+	if len(args) < 2 {
+		return ""
+	}
+	switch args[0] + " " + args[1] {
+	case "release add":
+		return "release add was removed (spec 0053 phase 4d): catalogue add <tenant> <file> -name <name>, " +
+			"then release place <tenant>/<channel> -name <name> -source tenant -version <v>"
+	case "release promote":
+		return "release promote was removed (spec 0053 phase 4d): release place <tenant>/<channel> -name <name> -source <source> -version <v> " +
+			"(a holder of promote places what the channel's previous channel in the order serves)"
+	case "upstream hold", "publisher hold":
+		return args[0] + " hold was removed (spec 0053 phase 4d): channel hold <tenant>/<channel> <duration>, the one delay"
+	}
+	flag := func(name string) bool {
+		return slices.ContainsFunc(args[2:], func(f string) bool {
+			f = strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-")
+			return f == name || strings.HasPrefix(f, name+"=")
+		})
+	}
+	switch {
+	case args[0] == "release" && args[1] == "place" && flag("early"):
+		return "release place -early was removed (spec 0053 phase 4d): a placement by hand never waits for the channel's delay"
+	case args[0] == "upstream" && args[1] == "add" && flag("channel"):
+		return "upstream add -channel was removed (spec 0053 phase 4d): add the upstream, then channel follow <tenant>/<channel> upstream:<name>"
+	}
+	return ""
+}
+
 func (a *adminCmd) dispatch(ctx context.Context, args []string) error {
 	if len(args) < 1 {
 		return errUsage
+	}
+	if why := removedCommand(args); why != "" {
+		return fmt.Errorf("%w: %s", errUsage, why)
 	}
 	cmd, sub := args[0], ""
 	if len(args) > 1 {

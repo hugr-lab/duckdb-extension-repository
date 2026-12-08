@@ -218,6 +218,21 @@ func TestAdminCLI(t *testing.T) {
 	if err := os.WriteFile(junk, append(junkBody, make([]byte, extfile.SignatureSize)...), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// the removed commands and flags name their replacements (spec 0053 phase 4d)
+	for args, want := range map[string]string{
+		"release add acme/prod x -name tresor":                   "catalogue add",
+		"release promote acme/prod -name tresor":                 "release place",
+		"upstream hold acme core 2d":                             "channel hold",
+		"publisher hold acme ci 2d":                              "channel hold",
+		"release place acme/prod -name tresor -early":            "never waits",
+		"upstream add acme core -kind duckdb-core -channel prod": "channel follow",
+	} {
+		var out, errw bytes.Buffer
+		if code := admin(append([]string{"-config", cfg}, strings.Fields(args)...), nil, &out, &errw); code != 2 ||
+			!strings.Contains(strings.SplitN(errw.String(), "usage: kista admin", 2)[0], want) {
+			t.Fatalf("%s: %d %q", args, code, errw.String())
+		}
+	}
 	run(2, "release", "add", "acme/prod", file, "-name", "tresor")                                      // removed: catalogue add, then release place
 	run(2, "release", "promote", "acme/prod", "-name", "tresor", "-from", "staging", "-version", "1.0") // removed: release place
 	run(1, "catalogue", "add", "acme", junk, "-name", "tresor")                                         // not a binary: spec 0008's checks refuse it

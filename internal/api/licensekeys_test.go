@@ -87,8 +87,15 @@ func TestLicenseKeySources(t *testing.T) {
 	if r := m.upload(t, P+"newext/builds?version=1.0&platform=linux_amd64", issuer, keyed(t, "1.0", block, "newext_duckdb_cpp_init")); r.status != 201 {
 		t.Fatalf("a publication: %d %s", r.status, r.body)
 	}
+	// spec 0053 phase 4d: a build in the catalogue alone counts for nothing; released in prod, it does
+	if got := keys(); got != "[]" {
+		t.Fatalf("keys of a build in the catalogue only: %s", got)
+	}
+	if r := m.call(t, "POST", T+"/channels/prod/extensions/newext/releases/place", sa, `{"source":"publisher:issuer-ci","version":"1.0"}`); r.status != 201 {
+		t.Fatalf("placed: %d %s", r.status, r.body)
+	}
 	if got := keys(); !strings.Contains(got, "newext") || !strings.Contains(got, kid) || !strings.Contains(got, "issuer-ci") {
-		t.Fatalf("keys after the publication: %s", got)
+		t.Fatalf("keys after the placement: %s", got)
 	}
 	if r := m.call(t, "POST", T+"/licenses?source=publisher:issuer-ci", ta, m.licence("newext", "pro")); r.status != 201 {
 		t.Fatalf("an import against the recorded key: %d %s", r.status, r.body)

@@ -82,15 +82,8 @@ type Build struct {
 	// Visibility and Provenance are as its arrival made its release (spec 0033): the widest a
 	// placement serves it with, and the facts a placement's release carries (a credential).
 	Visibility, Provenance string
-	// Legacy inserts it as a legacy duplicate, outside its source's slot (spec 0033): only a successor's
-	// copy of a removed upstream's build, whose slot the successor holds with another body. Never read.
-	Legacy bool
 	// Inserted is set by FindOrInsertBuild when it inserted the build (not found it).
 	Inserted bool
-	// Copied inserts the build as a copy of another source's build (spec 0031: a successor's copy of
-	// a removed upstream's released build): with the original's CreatedAt (its arrival, which a
-	// channel's hold counts from) and RevokedAt. Never read.
-	Copied bool
 	// PublisherKeyID is the publisher's key a publication was signed with (spec 0023): revoking it with
 	// purge_held purges the entries it published that no release holds (spec 0053). "": none.
 	PublisherKeyID string
@@ -133,9 +126,6 @@ type Release struct {
 	// never changed: a slot is a source's.
 	Source     string
 	Provenance string // JSON, at most 4,000 bytes; "" when none
-	// PublisherStatement and PublisherSignature are a publisher's signed request as it came (spec
-	// 0023): the statement, and the SSHSIG blob in standard base64. "" when none.
-	PublisherStatement, PublisherSignature string
 	// OriginSignature is an upstream release's original signature (spec 0009), written at insert;
 	// list reads leave it empty.
 	OriginSignature []byte
@@ -150,7 +140,6 @@ type Release struct {
 const (
 	OriginAdmin       = "admin"
 	OriginPublication = "publication"
-	OriginPromotion   = "promotion"
 	// OriginPlacement is a release placed from the catalogue (spec 0033): by a rule, or by hand.
 	OriginPlacement = "placement"
 )
@@ -186,17 +175,17 @@ func scanBuild(r interface{ Scan(...any) error }) (Build, error) {
 
 const releaseCols = `r.id, r.tenant_id, r.channel_id, r.build_id, r.name, r.package_version, r.platform, r.slot, r.state,
 r.visibility, r.seq, r.created_at, r.created_by, r.state_changed_at, r.state_changed_by, r.version, r.origin, r.provenance,
-r.publisher_statement, r.publisher_signature, r.source, r.retired_from, r.retired_at`
+r.source, r.retired_from, r.retired_at`
 
 func scanRelease(r interface{ Scan(...any) error }, extra ...any) (Release, error) {
 	var x Release
 	var seq sql.NullInt64
-	var prov, stmt, sig, from sql.NullString
+	var prov, from sql.NullString
 	dst := []any{&x.ID, &x.TenantID, &x.ChannelID, &x.BuildID, &x.Name, &x.PackageVersion, &x.Platform, &x.Slot,
 		&x.State, &x.Visibility, &seq, scanTime{&x.CreatedAt}, &x.CreatedBy, scanTime{&x.StateChangedAt},
-		&x.StateChangedBy, &x.Version, &x.Origin, &prov, &stmt, &sig, &x.Source, &from, scanTime{&x.RetiredAt}}
+		&x.StateChangedBy, &x.Version, &x.Origin, &prov, &x.Source, &from, scanTime{&x.RetiredAt}}
 	err := r.Scan(append(dst, extra...)...)
-	x.Seq, x.Provenance, x.PublisherStatement, x.PublisherSignature = seq.Int64, prov.String, stmt.String, sig.String
+	x.Seq, x.Provenance = seq.Int64, prov.String
 	x.RetiredFrom = from.String
 	return x, err
 }
@@ -272,9 +261,7 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
 		return err
 	}
 	b.ID = NewID()
-	if !b.Copied || b.CreatedAt.IsZero() {
-		b.CreatedAt = t.Now()
-	}
+	b.CreatedAt = t.Now()
 	var ma, mi, pa any
 	if b.CAPI != nil {
 		ma, mi, pa = b.CAPI.Major, b.CAPI.Minor, b.CAPI.Patch
@@ -283,19 +270,14 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
 	if len(b.OriginSignature) > 0 {
 		sig = b.OriginSignature
 	}
-	if !b.Legacy {
-		if err := t.SlotTaken(ctx, *b); err != nil {
-			return err
-		}
+	if err := t.SlotTaken(ctx, *b); err != nil {
+		return err
 	}
-	// the source is read with a lock (fail closed: a removed upstream or publisher brings nothing),
-	// and a copy keeps the original's arrival and revoked marker
+	// the source is read with a lock (fail closed: a removed upstream or publisher brings nothing)
 	if err := t.SourceLive(ctx, b.Source); err != nil {
 		return err
 	}
-	if !b.Copied {
-		b.RevokedAt = time.Time{}
-	}
+	b.RevokedAt = time.Time{}
 	// spec 0038: a new body of the tenant's own source within its bytes limit
 	if err := t.BytesRoom(ctx, b.TenantID, b.BodyHash, max(b.BodyLen, 1)); err != nil {
 		return err
@@ -310,7 +292,7 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
 		b.ID, b.TenantID, b.Source, b.Name, b.PackageVersion, b.Platform, b.ABI, nullable(b.DuckDBVersion), ma, mi, pa,
 		b.BodyHash, b.Origin, sig, t.s.d.timeArg(b.CreatedAt), b.CreatedBy, b.Checked, b.Visibility, nullable(b.Provenance),
 		b.PackageType, nullable(b.PublisherKeyID), false, t.s.d.nullTimeArg(b.RevokedAt), t.s.d.nullTimeArg(time.Time{}),
-		nullable(""), bodyLen, b.Slot(), b.Legacy,
+		nullable(""), bodyLen, b.Slot(), false,
 		t.s.d.timeArg(t.Now()))
 	b.Inserted = err == nil
 	return t.s.mapErr(err, "build "+b.Name)
@@ -492,18 +474,15 @@ func (t *Tx) InsertRelease(ctx context.Context, r *Release, actor string) error 
 	if len(r.Provenance) > 4000 {
 		return fmt.Errorf("%w: provenance is too long", ErrInvalid)
 	}
-	if len(r.PublisherStatement) > 4096 || len(r.PublisherSignature) > 1400 {
-		return fmt.Errorf("%w: a signed request's statement or signature is too long", ErrInvalid)
-	}
 	if err := t.keepRoom(ctx, r.BuildID); err != nil { // spec 0038: kept within the tenant's bytes limit
 		return err
 	}
 	_, err := t.exec(ctx, `INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state,
 visibility, seq, created_at, created_by, state_changed_at, state_changed_by, version, origin, provenance, origin_signature,
-publisher_statement, publisher_signature, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.TenantID, r.ChannelID, r.BuildID, r.Name, r.PackageVersion, r.Platform, r.Slot, r.State, r.Visibility, seq,
 		t.s.d.timeArg(now), actor, t.s.d.timeArg(now), actor, r.Version, r.Origin, nullable(r.Provenance), nullBytes(r.OriginSignature),
-		nullable(r.PublisherStatement), nullable(r.PublisherSignature), r.Source)
+		r.Source)
 	if t.s.d.foreignKey(err) { // the channel is never deleted: the Build was collected (spec 0016)
 		return fmt.Errorf("%w: %s", ErrBuildGone, r.BuildID)
 	}

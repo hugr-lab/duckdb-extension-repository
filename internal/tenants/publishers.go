@@ -11,7 +11,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Publishers (spec 0008): identities that only publish and promote, authenticated by their keys (spec 0023).
+// Publishers (spec 0008): identities that only publish (into the catalogue) and place, authenticated by
+// their keys (spec 0023).
 
 // AddPublisher adds a publisher to a tenant: its administrators'.
 func (s *AuthAdmin) AddPublisher(ctx context.Context, a authz.Actor, tenant, name string) (store.Publisher, error) {

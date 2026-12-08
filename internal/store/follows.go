@@ -114,29 +114,6 @@ func (t *Tx) Followers(ctx context.Context, source string) ([]Channel, error) {
 	return out, nil
 }
 
-// FirstFollower is the channel that has followed a source the longest (by when its follow was set,
-// then by id), ok false for none: what a bundle export from an upstream reads (spec 0053 phase 4d:
-// an upstream has no home channel; until phase 6c, when a bundle carries the index).
-func (t *Tx) FirstFollower(ctx context.Context, source string) (c Channel, ok bool, err error) {
-	rows, err := t.query(ctx, "SELECT channel_id FROM channel_follows WHERE source = ? ORDER BY set_at, channel_id", source)
-	if err != nil {
-		return Channel{}, false, err
-	}
-	id := ""
-	if rows.Next() {
-		err = rows.Scan(&id)
-	}
-	rows.Close()
-	if err == nil {
-		err = rows.Err()
-	}
-	if err != nil || id == "" {
-		return Channel{}, false, err
-	}
-	c, err = t.ChannelByID(ctx, id)
-	return c, err == nil, err
-}
-
 // SourceChannels lists, by id, the channels of an active tenant that take a source's names (spec 0053
 // phase 4b: what arrives from it is placed at once): those that follow the source, and those with a
 // rule of one of names that names it.
@@ -251,7 +228,9 @@ JOIN tenants t ON t.id = c.tenant_id WHERE c.kind IN ('signed', 'passthrough') A
 		args = append(args, s.d.timeArg(s.Now()))
 	}
 	var out []DueFollow
-	err := s.eachRow(ctx, q+" ORDER BY c.tenant_id, f.channel_id, f.source", args, func(sc func(...any) error) error {
+	// a channel's follows in the order they were set: the first set takes a free name (spec 0053's
+	// precedence), so the pass looks at them in that order
+	err := s.eachRow(ctx, q+" ORDER BY c.tenant_id, f.channel_id, f.set_at, f.source", args, func(sc func(...any) error) error {
 		var f DueFollow
 		if err := sc(&f.TenantID, &f.ChannelID, &f.Source, &f.PackageType, scanTime{&f.CheckedAt}); err != nil {
 			return err

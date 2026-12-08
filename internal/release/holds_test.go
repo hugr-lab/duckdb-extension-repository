@@ -219,7 +219,7 @@ func TestRevokedEntry(t *testing.T) {
 		if v, err := p.rel.Source(ctx, admin, "acme", "prod", "tresor"); err != nil || v.Newest != "" {
 			t.Fatalf("a revoked entry as the newest: %+v %v", v, err)
 		}
-		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", byHand); !errors.Is(err, release.ErrHeld) {
+		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", byHand); !errors.Is(err, release.ErrRevoked) {
 			t.Fatalf("a revoked entry placed by hand: %v", err)
 		}
 		// nor by a promote holder from staging, where it is live
@@ -229,7 +229,7 @@ func TestRevokedEntry(t *testing.T) {
 		})
 		holder := *p.rel
 		holder.Authz = noAdmin{}
-		if _, _, err := holder.Place(ctx, admin, "acme", "prod", "tresor", byHand); !errors.Is(err, release.ErrHeld) {
+		if _, _, err := holder.Place(ctx, admin, "acme", "prod", "tresor", byHand); !errors.Is(err, release.ErrRevoked) {
 			t.Fatalf("a revoked entry placed by a promote holder: %v", err)
 		}
 		es, err := p.rel.Catalogue(ctx, admin, "acme", "duckdb_extension", "publisher:ci", "tresor")
@@ -238,6 +238,18 @@ func TestRevokedEntry(t *testing.T) {
 		}
 		if got := p.prod(t); got != "" {
 			t.Fatalf("prod: %q", got)
+		}
+		// spec 0053 phase 4d: a placement by hand skips the version's revoked builds and places the
+		// rest: another platform's build of 1.0, published with a live key
+		o = publish("tresor", "1.0", "linux_amd64_musl")
+		o.Publish.KeyID = p.key(t, 2)
+		musl := extfile.Metadata{Platform: "linux_amd64_musl", DuckDBVersion: "v2.0.0", ExtensionVersion: "1.0", ABI: extfile.ABICPP}
+		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, musl, "tresor_duckdb_cpp_init")), o); err != nil {
+			t.Fatal(err)
+		}
+		rs, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", byHand)
+		if err != nil || len(rs) != 1 || rs[0].Platform != "linux_amd64_musl" {
+			t.Fatalf("placed by hand, the revoked build skipped: %+v %v", rs, err)
 		}
 	})
 }

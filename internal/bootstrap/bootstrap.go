@@ -864,13 +864,20 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 			made("grant", g.Key())
 		}
 	}
-	// 10. the upstreams (spec 0024): due for a first run once made
+	// 10. the upstreams (spec 0024): due for a first run once made; an existing one's missing follow
+	// in the section's channel (spec 0053 phase 4d)
 	for _, ub := range b.Upstreams {
 		if p.action("upstream", ub.Name) == Create {
 			if _, err := d.Upstreams.Add(ctx, a, tb.Name, upstreamSpec(ub)); err != nil {
 				return res, err
 			}
 			made("upstream", ub.Name)
+		}
+		if p.action("follow", followKey(ub)) == Create {
+			if _, err := d.Upstreams.Releases.SetFollow(ctx, a, tb.Name, ub.Channel, store.SourceUpstreamPrefix+ub.Name, ""); err != nil {
+				return res, err
+			}
+			made("follow", followKey(ub))
 		}
 	}
 	t, err := d.Store.GetTenant(ctx, tb.Name)
@@ -950,6 +957,12 @@ func tenantID(ctx context.Context, d Deps, name string) string {
 	return t.ID
 }
 
+// followKey names the follow of a section's upstream in its channel in a plan: "<channel>
+// upstream:<name>".
+func followKey(u config.BootstrapUpstream) string {
+	return u.Channel + " " + store.SourceUpstreamPrefix + u.Name
+}
+
 // upstreamSpec is a section's upstream as upstream add takes it: its channel, the sugar for that
 // channel's follow (spec 0053 phase 4b; phase 4d: an upstream has no home channel).
 func upstreamSpec(u config.BootstrapUpstream) upstream.Spec {
@@ -958,8 +971,9 @@ func upstreamSpec(u config.BootstrapUpstream) upstream.Spec {
 		DuckDBVersions: u.DuckDBVersions}
 }
 
-// checkUpstreams plans the section's upstreams (spec 0024): one that exists is the same or refused
-// (its channel's follow is the administrators' once made: spec 0053 phase 4d); an absent one is
+// checkUpstreams plans the section's upstreams (spec 0024): one that exists is the same or refused,
+// and its follow in the section's channel is made where it is missing (spec 0053 phase 4d); an
+// absent one is
 // checked as upstream add checks it, its source's .well-known read, so a refusal is found before any
 // write. Followed in a channel that exists, against what it holds, all of them together
 // (CheckAddAll); in one the bootstrap is to make, the upstream itself (CheckSource), a passthrough
@@ -1010,8 +1024,20 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 		if cur != nil {
 			if why := upstreamDiff(*cur, ub); why != "" {
 				item("upstream", ub.Name, Refused, "its %s differs", why)
-			} else {
-				item("upstream", ub.Name, Same, "")
+				continue
+			}
+			item("upstream", ub.Name, Same, "")
+			// spec 0053 phase 4d (review): the section's channel follows it, the sugar's follow made
+			// where it is missing (a follow is the channel's administrators' once made: one removed since
+			// is made again only by an applied section)
+			if chID != "" {
+				mode, err := d.Store.FollowMode(ctx, chID, store.UpstreamSource(cur.ID))
+				if err != nil {
+					return err
+				}
+				if mode == store.RuleNone {
+					item("follow", followKey(ub), Create, "")
+				}
 			}
 			continue
 		}

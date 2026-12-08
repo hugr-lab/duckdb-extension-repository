@@ -33,19 +33,27 @@ func TestUpstreams(t *testing.T) {
 		t.Errorf("the upstream: %v", u)
 	}
 	for name, tc := range map[string]struct {
-		body string
-		want int
+		body, detail string
+		want         int
 	}{
-		"the same name":    {core, 409},
-		"an alias":         {`{"name":"x","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"postgres"}]}`, 400},
-		"a channel":        {`{"name":"x","kind":"duckdb-core","channel":"prod","platforms":["linux_amd64"]}`, 400}, // spec 0053 phase 4d: no member
-		"a hold":           {`{"name":"x","kind":"duckdb-core","hold":"1h","platforms":["linux_amd64"]}`, 400},
-		"a kind":           {`{"name":"x","kind":"enterest","platforms":["linux_amd64"]}`, 400},
-		"an unknown field": {`{"name":"x","kind":"duckdb-core","platforms":["linux_amd64"],"bogus":1}`, 400},
+		"the same name": {core, "", 409},
+		"an alias":      {`{"name":"x","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"postgres"}]}`, "", 400},
+		// spec 0053 phase 4d: no channel and no hold member; the bodies are otherwise valid
+		"a channel":        {`{"name":"x","kind":"duckdb-core","channel":"prod","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`, "unknown field", 400},
+		"a hold":           {`{"name":"x","kind":"duckdb-core","hold":"1h","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`, "unknown field", 400},
+		"a kind":           {`{"name":"x","kind":"enterest","platforms":["linux_amd64"]}`, "", 400},
+		"an unknown field": {`{"name":"x","kind":"duckdb-core","platforms":["linux_amd64"],"bogus":1}`, "unknown field", 400},
 	} {
-		if r := m.call(t, "POST", U, ta, tc.body); r.status != tc.want {
+		if r := m.call(t, "POST", U, ta, tc.body); r.status != tc.want || !strings.Contains(string(r.body), tc.detail) {
 			t.Errorf("%s: %d %s", name, r.status, r.body)
 		}
+	}
+	// the same bodies without the removed members are taken
+	if r := m.call(t, "POST", U, ta, `{"name":"x","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 {
+		t.Fatalf("the body without them: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "DELETE", U+"/x", ta, "", "If-Match", "*"); r.status != 204 && r.status != 200 {
+		t.Fatalf("x removed: %d %s", r.status, r.body)
 	}
 	// spec 0053 phase 4d: each upstream is its own source; two list one name
 	if r := m.call(t, "POST", U, ta, `{"name":"twin","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`); r.status != 201 {

@@ -383,10 +383,6 @@ type releaseJSON struct {
 	StateChangedBy string `json:"state_changed_by,omitempty"`
 	Origin         string `json:"origin"`
 	Provenance     any    `json:"provenance,omitempty"`
-	// PublisherStatement and PublisherSignature are a publisher's signed request as it came (spec
-	// 0023): anyone with its key can check later who asked for this body at this path.
-	PublisherStatement string `json:"publisher_statement,omitempty"`
-	PublisherSignature string `json:"publisher_signature,omitempty"`
 	// Source is whose release it is, and Selected whether it is the channel's source of the name
 	// (spec 0031): only the selected source's releases are served.
 	Source   string `json:"source"`
@@ -442,10 +438,6 @@ func releaseView(x store.Candidate, c caller, admin bool, src *sourcesOf) releas
 	}
 	if admin {
 		o.CreatedBy, o.StateChangedBy = createdBy(x.CreatedBy, c), createdBy(x.StateChangedBy, c)
-		// administrators only, as who made it: another publisher of the channel could otherwise
-		// replay a signed request recorded on a release within its five minutes (spec 0023; recorded
-		// until spec 0053 phase 4d)
-		o.PublisherStatement, o.PublisherSignature = x.PublisherStatement, x.PublisherSignature
 	}
 	if x.CAPI != nil {
 		o.CAPI = x.CAPI.String()

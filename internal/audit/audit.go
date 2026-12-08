@@ -251,7 +251,7 @@ var catalogue = map[Kind][]string{
 	"bootstrap.accept": {"tenant", "digest", "previous"},
 	"bootstrap.rearm":  {"tenant", "digest"},
 	"bundle.export":    {"plan", "manifest", "manifest_sha256", "bundle_key", "counts"},
-	"source.set":       {"name", "source", "before", "arrival", "mode"},
+	"source.set":       {"name", "source", "before", "mode"},
 	"release.source":   {"release", "name", "before", "source"}, // written before spec 0033 (slots per source); kept for old events
 	"source.clear":     {"name", "before"},
 	"auth.failure":     {"reason", "route", "count"},

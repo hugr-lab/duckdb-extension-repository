@@ -1224,13 +1224,15 @@ func TestCheckAddAll(t *testing.T) {
 	})
 }
 
-// Spec 0031: an upstream removed and added again (a new id) succeeds the removed one: its names and
-// its releases of them in the channel are the new upstream's (spec 0033: moved to the new source's
-// slots), so a version the administrator yanked stays yanked.
-func TestUpstreamSuccession(t *testing.T) {
+// Spec 0053 phase 4d (the owner's: succession is removed): an upstream removed and added again (a
+// new id) succeeds nothing. Its run lands its own build (not unchanged: the catalogue is per
+// source), and prod's follow of it takes acl, whose rule named the removed one (counted as none),
+// and places a release of its own; the removed one's release (yanked) stays as it was.
+func TestUpstreamAddedAgain(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
+		old, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"}))
+		if err != nil {
 			t.Fatal(err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
@@ -1254,15 +1256,24 @@ func TestUpstreamSuccession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellUnchanged] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the run of the new upstream: %+v", r)
 		}
-		if sel, err := en.st.ChannelSources(ctx, ch.ID); err != nil || sel["acl"].Source != store.UpstreamSource(u.ID) {
+		if sel, err := en.st.ChannelSources(ctx, ch.ID); err != nil || sel["acl"].Source != store.UpstreamSource(u.ID) || sel["acl"].Mode != store.RuleFollow {
 			t.Fatalf("the source: %+v %v", sel, err)
 		}
 		rs, err := en.st.ListReleases(ctx, ch.ID, "acl")
-		if err != nil || len(rs) != 1 || rs[0].ID != first[0].ID || rs[0].Source != store.UpstreamSource(u.ID) || rs[0].State != store.ReleaseYanked {
-			t.Fatalf("the release's source: %+v %v", rs, err)
+		if err != nil || len(rs) != 2 {
+			t.Fatalf("the releases: %+v %v", rs, err)
+		}
+		for _, r := range rs {
+			if r.ID == first[0].ID && (r.Source != store.UpstreamSource(old.ID) || r.State != store.ReleaseYanked) ||
+				r.ID != first[0].ID && (r.Source != store.UpstreamSource(u.ID) || r.State != store.ReleaseActive) {
+				t.Fatalf("the releases: %+v", rs)
+			}
+		}
+		if r := en.sync(t, false); r.Counts[store.CellUnchanged] != 1 {
+			t.Fatalf("the run again: %+v", r)
 		}
 	})
 }
@@ -1322,39 +1333,11 @@ func TestUpstreamManualLands(t *testing.T) {
 	})
 }
 
-// Spec 0033: an upstream added again that brings another body of a version the removed one released
-// in the channel takes the removed one's release, and its cell is a conflict (the version is
-// immutable within its source), not a failure every run.
-func TestUpstreamSuccessionOtherBody(t *testing.T) {
-	each(t, func(t *testing.T, en *env) {
-		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
-			t.Fatal(err)
-		}
-		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
-			t.Fatalf("the first run: %+v", r)
-		}
-		if err := en.up.Remove(ctx, admin, "acme", "acme-repo", 0); err != nil {
-			t.Fatal(err)
-		}
-		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 9, "acl_duckdb_cpp_init", "other"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
-			t.Fatal(err)
-		}
-		if r := en.sync(t, false); r.Counts[store.CellConflict] != 1 {
-			t.Fatalf("the new upstream's run: %+v", r)
-		}
-		// the next run asks conditionally, as for any conflict: nothing is rejected or released
-		if r := en.sync(t, false); r.Counts[store.CellRejected] != 0 || r.Counts[store.CellLanded] != 0 {
-			t.Fatalf("the run again: %+v", r)
-		}
-	})
-}
-
 // Spec 0053 phase 4d: an upstream has no home channel. Made without one (the API's and the CLI's
-// way) it fills the catalogue and no channel takes its builds until one follows it; a channel that
-// follows it later takes over its rules naming a removed upstream, with their releases (spec 0031's
-// succession, until phase 5a), and so do the channels following it when it lists a name later.
+// way) it fills the catalogue and no channel takes its builds until one follows it. The owner's:
+// nothing succeeds a removed upstream; a channel following its successor takes the names whose rules
+// named the removed one (counted as none) once the successor brings their builds, a name it lists
+// later too, and serves the removed one's releases until then, during its delay as well.
 func TestUpstreamWithoutChannel(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		pass := func() {
@@ -1411,26 +1394,138 @@ func TestUpstreamWithoutChannel(t *testing.T) {
 		if a, _ := sources(); a.Source == src {
 			t.Fatalf("taken over with no channel following it: %+v", a)
 		}
-		// prod follows it: the names it lists, taken over with their releases (the yank kept)
+		// prod follows it: nothing is taken until it brings a build; then acl is its, with a release of
+		// its own, the removed one's (yanked) left as it was
 		if _, err := en.rel.SetFollow(ctx, admin, "acme", "prod", "upstream:acme-repo", ""); err != nil {
 			t.Fatal(err)
 		}
+		pass()
+		if a, _ := sources(); a.Source == src {
+			t.Fatalf("taken before a build of it: %+v", a)
+		}
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
+			t.Fatalf("the successor's run: %+v", r)
+		}
 		a, g := sources()
 		if a.Source != src || a.Mode != store.RuleFollow || g.Source == src {
-			t.Fatalf("after the follow: acl %+v, geo %+v", a, g)
+			t.Fatalf("after its run: acl %+v, geo %+v", a, g)
 		}
-		if rs := en.releases(t, "acl"); len(rs) != 1 || rs[0].ID != acl[0].ID || rs[0].Source != src || rs[0].State != store.ReleaseYanked {
-			t.Fatalf("acl's release: %+v", rs)
+		if rs := en.releases(t, "acl"); len(rs) != 2 || !slices.ContainsFunc(rs, func(r store.Candidate) bool {
+			return r.ID == acl[0].ID && r.Source != src && r.State == store.ReleaseYanked
+		}) {
+			t.Fatalf("acl's releases: %+v", rs)
 		}
-		// a name it lists later: taken over in the channels that follow it
+		// a name it lists later, in prod with a delay: its rule moves to it at the follow's look, and
+		// prod serves the removed one's release until its own is placed
+		if _, err := en.rel.SetChannelHold(ctx, admin, "acme", "prod", time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		served := func() *store.Candidate {
+			t.Helper()
+			return en.snapshot(t, "prod").Flat("v2.0.0", "linux_amd64", "geo", release.Everything)
+		}
+		if c := served(); c == nil || c.Source == src {
+			t.Fatalf("geo served before: %+v", c)
+		}
 		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "geo"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, g := sources(); g.Source != src || g.Mode != store.RuleFollow {
-			t.Fatalf("geo after the entry: %+v", g)
+		if _, g := sources(); g.Source == src {
+			t.Fatalf("geo taken at the entry: %+v", g)
 		}
-		if rs := en.releases(t, "geo"); len(rs) != 1 || rs[0].Source != src {
-			t.Fatalf("geo's release: %+v", rs)
+		en.sync(t, false)
+		if _, g := sources(); g.Source != src || g.Mode != store.RuleFollow {
+			t.Fatalf("geo after its run: %+v", g)
+		}
+		if c := served(); c == nil || c.Source == src {
+			t.Fatalf("geo served within prod's delay: %+v", c)
+		}
+		if rs := en.releases(t, "geo"); len(rs) != 1 || rs[0].Source == src {
+			t.Fatalf("geo's releases within the delay: %+v", rs)
+		}
+
+	})
+}
+
+// Spec 0053 phase 4d (the owner's): a rule naming a removed source counts as none, and the first
+// follow set that offers the name takes it. Two followed upstreams list acl, whose rule names a
+// removed one; a (followed first) offers it before b, whose arrival comes first: b loses it, and the
+// pass gives it to a.
+func TestRemovedSourceFirstFollowWins(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
+		run := func(name string) {
+			t.Helper()
+			if _, err := en.up.Sync(ctx, admin, "acme", name, false); err != nil {
+				t.Fatal(err)
+			}
+			en.run.Once(ctx)
+		}
+		add := func(name string) store.Upstream {
+			t.Helper()
+			sp := en.spec(store.UpstreamEntry{Name: "acl"})
+			sp.Name = name
+			u, err := en.up.Add(ctx, admin, "acme", sp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return u
+		}
+		add("r-repo")
+		run("r-repo")
+		a := add("a-repo")
+		run("a-repo") // a offers acl now (its build landed; it loses to r's live rule)
+		b := add("b-repo")
+		if err := en.up.Remove(ctx, admin, "acme", "r-repo", 0); err != nil {
+			t.Fatal(err)
+		}
+		run("b-repo")
+		rule := func() string {
+			t.Helper()
+			sel, err := en.st.ChannelSources(ctx, en.chID(t, "prod"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return sel["acl"].Source
+		}
+		if got := rule(); got == store.UpstreamSource(b.ID) {
+			t.Fatalf("b (followed second) took acl over a")
+		}
+		(&release.Placer{Service: en.rel, Holder: "test", Log: slog.New(slog.DiscardHandler)}).Once(ctx, true)
+		if got := rule(); got != store.UpstreamSource(a.ID) {
+			t.Fatalf("acl's rule after the pass: %s, want a's %s", got, store.UpstreamSource(a.ID))
+		}
+	})
+}
+
+// Spec 0053 phase 4d (the owner's): a lazy upstream followed in prod lists acl, whose rule names an
+// upstream removed after the follow was set: the rule counts as none, so a miss of acl is offered to
+// the lazy one.
+func TestRemovedSourceLazyFollowAsked(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
+		sp := en.spec(store.UpstreamEntry{Name: "acl"})
+		sp.Name = "r-repo"
+		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := en.up.Sync(ctx, admin, "acme", "r-repo", false); err != nil {
+			t.Fatal(err)
+		}
+		en.run.Once(ctx)
+		lz := en.spec(store.UpstreamEntry{Name: "acl"})
+		lz.Name, lz.FetchMode = "l-repo", store.FetchLazy
+		l, err := en.up.Add(ctx, admin, "acme", lz)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := en.up.Remove(ctx, admin, "acme", "r-repo", 0); err != nil {
+			t.Fatal(err)
+		}
+		(&release.Placer{Service: en.rel, Holder: "test", Log: slog.New(slog.DiscardHandler)}).Once(ctx, true)
+		pt := en.snapshot(t, "prod").PullThroughFor("v2.0.0", "linux_amd64", "acl")
+		if pt == nil || pt.UpstreamID != l.ID {
+			t.Fatalf("a miss of acl offered to %+v, want the lazy %s", pt, l.ID)
 		}
 	})
 }

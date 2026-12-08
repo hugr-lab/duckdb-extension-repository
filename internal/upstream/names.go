@@ -94,9 +94,7 @@ func (s *Service) readNames(ctx context.Context, tenant string, u store.Upstream
 // not list itself; a name another source of the tenant holds is kept (spec 0053 phase 4b: each
 // channel's rule decides; phase 4d: another upstream listing it too, as well); at most
 // MaxDiscoveredNames, by name. Only a complete listing within the cap removes names absent from it.
-// A name newly kept succeeds a removed upstream's rule of it in the channels that follow the mirror
-// (spec 0031, until spec 0053 phase 5a). A change renews the tenant's snapshots. It answers the
-// upstream as it is then.
+// A change renews the tenant's snapshots. It answers the upstream as it is then.
 func (s *Service) discover(ctx context.Context, a authz.Actor, tenant string, u store.Upstream, res *Result) (store.Upstream, error) {
 	problem := func(detail string) {
 		if len(res.Problems) < maxProblems {
@@ -113,7 +111,7 @@ func (s *Service) discover(ctx context.Context, a authz.Actor, tenant string, u 
 			return u, nil
 		}
 	}
-	var names, kept []string
+	var names []string
 	var over, room int
 	err := s.Store.InTenantTx(ctx, u.TenantID, []string{store.TenantUpstreamLock(u.TenantID)}, func(tx *store.Tx) error {
 		cur, err := tx.GetUpstreamByID(ctx, u.ID)
@@ -126,7 +124,7 @@ func (s *Service) discover(ctx context.Context, a authz.Actor, tenant string, u 
 		}
 		// spec 0053 phase 4b: a name another source of the tenant holds is kept too: a follow takes any
 		// name, and a channel's rule decides
-		names, kept, over = nil, nil, 0
+		names, over = nil, 0
 		taken := map[string]bool{}
 		for _, n := range got.names {
 			if taken[n] || release.ValidName(n) != nil || !release.AnyTakes(pkgtype.DuckDBExtension, n) ||
@@ -155,17 +153,9 @@ func (s *Service) discover(ctx context.Context, a authz.Actor, tenant string, u 
 		if u, err = tx.GetUpstreamByID(ctx, cur.ID); err != nil {
 			return err
 		}
-		for _, n := range u.Discovered { // the names it discovered now: each may succeed a removed upstream (spec 0031)
-			if !slices.Contains(cur.Discovered, n) {
-				kept = append(kept, n)
-			}
-		}
 		return bumpTenant(ctx, tx, cur.TenantID)
 	})
 	if err != nil {
-		return u, err
-	}
-	if err := s.Releases.SucceedInFollowers(ctx, a, u.TenantID, store.UpstreamSource(u.ID), kept); err != nil {
 		return u, err
 	}
 	if over > 0 {

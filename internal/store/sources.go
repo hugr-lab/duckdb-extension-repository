@@ -149,21 +149,6 @@ func (t *Tx) ClearChannelSource(ctx context.Context, channelID, name string) (st
 	return before.Source, err
 }
 
-// UpstreamRemoved reports whether a source is a removed upstream's (spec 0031): an upstream source
-// whose upstream is gone, or the migration's upstream source without an id.
-func (t *Tx) UpstreamRemoved(ctx context.Context, source string) (bool, error) {
-	id, ok := strings.CutPrefix(source, SourceUpstreamPrefix)
-	if !ok {
-		return false, nil
-	}
-	if id == "" {
-		return true, nil
-	}
-	var n int
-	err := t.queryRow(ctx, `SELECT COUNT(*) FROM upstreams WHERE id = ?`, id).Scan(&n)
-	return n == 0, err
-}
-
 // ChannelSources are a channel's sources, by name: of names only, when given (past MaxNamesIn,
 // every name's).
 func (s *Store) ChannelSources(ctx context.Context, channelID string, names ...string) (map[string]ChannelSource, error) {
@@ -353,61 +338,4 @@ func (s *Store) ResolveSource(ctx context.Context, tenantID, label string) (stri
 		return "", err
 	}
 	return prefix + id, nil
-}
-
-// TakeReleases gives a removed upstream's releases of a name in a channel to the upstream that
-// succeeds it there (spec 0031): each moves, with its state, visibility and sequence number, to the
-// successor's build of its body (found, or made as a copy of the removed one's), and the removed
-// upstream's purged slots of the name become the successor's, so an administrator's yank, purge or
-// choice survives an upstream removed and added again (spec 0033: slots are per source). A slot the
-// successor holds already is left as it is. Call it under the channel lock. It returns how many
-// releases moved.
-func (t *Tx) TakeReleases(ctx context.Context, channelID, name, from, to string) (int, error) {
-	type moving struct{ id, buildID string }
-	var ms []moving
-	rows, err := t.query(ctx, `SELECT r.id, r.build_id FROM releases r WHERE r.channel_id = ? AND r.name = ? AND r.source = ?
-AND NOT EXISTS (SELECT 1 FROM releases o WHERE o.channel_id = r.channel_id AND o.source = ? AND o.name = r.name
-	AND o.package_version = r.package_version AND o.platform = r.platform AND o.slot = r.slot)`, channelID, name, from, to)
-	if err != nil {
-		return 0, err
-	}
-	for rows.Next() {
-		var m moving
-		if err := rows.Scan(&m.id, &m.buildID); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		ms = append(ms, m)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	for _, m := range ms {
-		b, err := t.GetBuild(ctx, m.buildID)
-		if err != nil {
-			return 0, err
-		}
-		// a copy keeps the original's arrival, hold and revoked marker: the successor's hold is for
-		// what arrives
-		b.ID, b.Source, b.Copied = "", to, true
-		if err := t.FindOrInsertBuild(ctx, &b); errors.Is(err, ErrCatalogueSlot) {
-			// the successor holds the version with another body: the copy is a legacy duplicate
-			b.ID, b.Legacy = "", true
-			err = t.FindOrInsertBuild(ctx, &b)
-			if err != nil {
-				return 0, err
-			}
-		} else if err != nil {
-			return 0, err
-		}
-		if _, err := t.exec(ctx, "UPDATE releases SET source = ?, build_id = ?, version = version + 1 WHERE id = ?", to, b.ID, m.id); err != nil {
-			return 0, err
-		}
-	}
-	_, err = t.exec(ctx, `UPDATE purged_slots SET source = ? WHERE channel_id = ? AND name = ? AND source = ?
-AND NOT EXISTS (SELECT 1 FROM purged_slots o WHERE o.channel_id = purged_slots.channel_id AND o.source = ? AND o.name = purged_slots.name
-	AND o.package_version = purged_slots.package_version AND o.platform = purged_slots.platform AND o.slot = purged_slots.slot)`,
-		to, channelID, name, from, to)
-	return len(ms), err
 }

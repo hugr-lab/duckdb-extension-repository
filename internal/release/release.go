@@ -34,10 +34,12 @@ var (
 	// ErrPackageType is a build placed or followed into a channel of another
 	// package type (spec 0034), or an intake of a type this server has none for.
 	ErrPackageType = errors.New("release: the channel serves another package type")
-	// ErrHeld is an automatic placement within the channel's delay (spec 0053: the one delay), or a
-	// revoked entry placed (spec 0053: its key revoked with purge_held, or its publisher removed, after
-	// it was released; phase 4d: nothing places it again).
-	ErrHeld = errors.New("release: held")
+	// ErrRevoked is a revoked entry placed (spec 0053: its key revoked with purge_held, or its
+	// publisher removed, after it was released; phase 4d: nothing places it again).
+	ErrRevoked = errors.New("release: revoked")
+	// errDelayed is an automatic placement within the channel's delay (spec 0053: the one delay):
+	// the placement pass looks again when it ends.
+	errDelayed = errors.New("release: within the channel's delay")
 	// ErrUsage is a catalogue's use that could not be read for an intake's room (spec 0038): the
 	// intake is refused as an error, never as the file's fault (an upstream's cell is failed).
 	ErrUsage = errors.New("release: the catalogue's use could not be read")
@@ -83,29 +85,22 @@ func sourceOf(a authz.Actor) string {
 	return store.SourceTenant
 }
 
-// checkSource refuses a release of a name another source holds in the channel (spec 0031). A
-// mirrored release (mirror: an upstream's build) succeeds a removed upstream: it
-// returns the removed one's source, which the caller moves to the upstream. selected says the name
-// has a source the release keeps.
-func checkSource(ctx context.Context, tx *store.Tx, channelID, name, source string, mirror bool) (selected bool, succeeds string, err error) {
+// checkSource refuses a release of a name another source holds in the channel (spec 0031); a rule
+// naming a removed source counts as none (spec 0053 phase 4d, the owner's: nothing succeeds it).
+// selected says the name has a rule of the release's source.
+func checkSource(ctx context.Context, tx *store.Tx, tenantID, channelID, name, source string) (selected bool, err error) {
 	sel, had, err := tx.ChannelSourceOf(ctx, channelID, name)
 	if err != nil || !had || sel.Source == source {
-		return had, "", err
+		return had, err
 	}
-	if mirror && strings.HasPrefix(source, store.SourceUpstreamPrefix) {
-		removed, err := tx.UpstreamRemoved(ctx, sel.Source)
-		if err != nil {
-			return false, "", err
-		}
-		if removed {
-			return false, sel.Source, nil
-		}
+	if live, err := tx.LiveSource(ctx, tenantID, sel.Source); err != nil || !live {
+		return false, err
 	}
 	label, err := tx.SourceLabel(ctx, sel.Source)
 	if err != nil {
-		return false, "", err
+		return false, err
 	}
-	return true, "", &SourceError{Name: name, Source: label}
+	return true, &SourceError{Name: name, Source: label}
 }
 
 // SignerOpener opens a key's signer, checked against the stored key (keys.Service.OpenSigner).
@@ -150,9 +145,9 @@ type Service struct {
 }
 
 // CredentialOf is the private upstream credential a release came through (its provenance's
-// "credential", carried by a placement, and by a promotion until spec 0053 phase 4d), "" for none.
+// "credential", carried by a placement), "" for none.
 func CredentialOf(r store.Release) string {
-	if r.Origin != store.OriginUpstream && r.Origin != store.OriginPromotion && r.Origin != store.OriginPlacement || r.Provenance == "" {
+	if r.Origin != store.OriginUpstream && r.Origin != store.OriginPlacement || r.Provenance == "" {
 		return ""
 	}
 	var p struct {
@@ -488,23 +483,11 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 						return err
 					}
 				}
-				upstream := it.origin == store.OriginUpstream
 				// spec 0031: only the name's source in the channel lands; a placement by hand sets it
-				// where the name has none (spec 0053: the manual rule), and an upstream succeeds a
-				// removed one
-				selected, succeeds, err := checkSource(ctx, tx, channelID, b.Name, it.source, upstream)
+				// where the name has none, or a removed source's (spec 0053: the manual rule)
+				selected, err := checkSource(ctx, tx, c.TenantID, channelID, b.Name, it.source)
 				if err != nil {
 					return err
-				}
-				if succeeds != "" { // the rule's mode kept
-					if err := setSource(ctx, tx, a, c, b.Name, it.source, succeeds, store.RuleNone); err != nil {
-						return err
-					}
-					// the removed upstream's releases, yanks and purges are the successor's (spec 0033)
-					if _, err := tx.TakeReleases(ctx, channelID, b.Name, succeeds, it.source); err != nil {
-						return err
-					}
-					selected = true
 				}
 				if !selected && !it.hand {
 					return fmt.Errorf("%w: the channel has no rule of %s any more", ErrState, b.Name)
@@ -512,8 +495,8 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				if it.b.Source != it.source {
 					return fmt.Errorf("release: a build of %s released as %s's", it.b.Source, it.source)
 				}
-				// spec 0033 phase B: a withdrawn entry reaches no channel, early or not, nor is its
-				// release there answered as made (read with a row lock its withdrawal's update waits for)
+				// spec 0033 phase B: a withdrawn entry reaches no channel, nor is its release there
+				// answered as made (read with a row lock its withdrawal's update waits for)
 				if withdrawn, err := tx.BuildWithdrawn(ctx, b.ID); err != nil {
 					return err
 				} else if withdrawn {
@@ -524,7 +507,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					return err
 				}
 				check := checkSlot
-				if upstream {
+				if it.origin == store.OriginUpstream {
 					check = func(cands []store.Candidate, it item) (*store.Release, error) { return checkUpstreamSlot(cands, it.b) }
 				}
 				ex, err := check(cands, it)
@@ -533,7 +516,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				}
 				if ex != nil {
 					if !selected { // spec 0031: the same body placed again by hand sets a cleared source
-						if err := setSource(ctx, tx, a, c, b.Name, it.source, "", store.RuleManual); err != nil {
+						if err := setSource(ctx, tx, a, c, b.Name, it.source, store.RuleManual); err != nil {
 							return err
 						}
 						bump = true
@@ -593,7 +576,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					}
 				}
 				if !selected {
-					if err := setSource(ctx, tx, a, c, b.Name, it.source, "", store.RuleManual); err != nil {
+					if err := setSource(ctx, tx, a, c, b.Name, it.source, store.RuleManual); err != nil {
 						return err
 					}
 				}
@@ -684,39 +667,36 @@ func heldNow(ctx context.Context, tx *store.Tx, c store.Channel, it item) error 
 	}
 	if !revoked.IsZero() {
 		return fmt.Errorf("%w: %s %s %s was revoked (its publisher key revoked with purge_held, or its publisher removed, after it was released); "+
-			"nothing places it again", ErrHeld, it.b.Name, it.b.PackageVersion, it.b.Platform)
+			"nothing places it again", ErrRevoked, it.b.Name, it.b.PackageVersion, it.b.Platform)
 	}
 	if !it.auto {
 		return nil
 	}
 	if at := (store.Build{CreatedAt: created}).DelayedIn(c.Hold); at.After(tx.Now()) {
-		return fmt.Errorf("%w: %s %s %s is held until %s", ErrHeld, it.b.Name, it.b.PackageVersion, it.b.Platform, at.UTC().Format(time.RFC3339))
+		return fmt.Errorf("%w: %s %s %s waits until %s", errDelayed, it.b.Name, it.b.PackageVersion, it.b.Platform, at.UTC().Format(time.RFC3339))
 	}
 	return nil
 }
 
-// setSource sets a name's source in a channel with its first release (spec 0031): a placement by
-// hand's (spec 0053: mode manual, the placer's choice), or an upstream succeeding a removed one
-// (before: its source; the rule's mode kept, mode RuleNone). The event names the sources as answers
-// do, and the rule's mode.
-func setSource(ctx context.Context, tx *store.Tx, a authz.Actor, c store.Channel, name, source, before, mode string) error {
+// setSource sets a name's source in a channel with its first placement by hand (spec 0031; spec 0053:
+// mode manual), where the name had no rule or a removed source's (before: its label). The event
+// names the sources as answers do, and the rule's mode.
+func setSource(ctx context.Context, tx *store.Tx, a authz.Actor, c store.Channel, name, source, mode string) error {
 	prev, err := tx.SetChannelRule(ctx, c.ID, name, source, mode, a.String())
 	if err != nil {
 		return err
-	}
-	if mode == store.RuleNone {
-		mode = prev.Mode
 	}
 	label, err := tx.SourceLabel(ctx, source)
 	if err != nil {
 		return err
 	}
-	if before != "" {
-		if before, err = tx.SourceLabel(ctx, before); err != nil {
+	before := ""
+	if prev.Source != "" {
+		if before, err = tx.SourceLabel(ctx, prev.Source); err != nil {
 			return err
 		}
 	}
-	f := map[string]any{"name": name, "source": label, "before": before, "arrival": false, "mode": mode}
+	f := map[string]any{"name": name, "source": label, "before": before, "mode": mode}
 	return tx.Event(ctx, c.TenantID, a.String(), "source.set", "channel:"+c.Name+"/ext:"+name, f)
 }
 

@@ -118,12 +118,11 @@ var writes = map[string]map[string][]audit.Kind{
 		"Place":     {"release.place", "source.set"},
 		"PlaceRule": {"release.place"}, "Catalogue": nil,
 		"CatalogueVersions": nil, "NewBodyRoom": nil, "AddToCatalogue": {"catalogue.arrival"}, "PurgeEntry": {"catalogue.purge"}, "TrimLanded": nil,
-		"SetFollow": {"follow.set", "source.set"} /* spec 0053 phase 4c, 4d: a removed upstream's rules taken over */, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
-		"SucceedInFollowers": {"source.set"}, // spec 0053 phase 4d: a name an upstream lists later, in the channels following it
-		"PlaceFollow":        {"source.set", "release.place", "follow.skip"},
-		"PlaceArrivals":      {"source.set", "release.place"}, // spec 0053 phase 4b: a source's arrivals placed by the channels' rules
-		"PlaceBuild":         {"source.set", "release.place"}, // spec 0053 phase 4c: a publication's, placed at once
-		"SetChannelHold":     {"catalogue.hold"}, "ChannelHold": nil,
+		"SetFollow": {"follow.set"}, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
+		"PlaceFollow":    {"source.set", "release.place", "follow.skip"},
+		"PlaceArrivals":  {"source.set", "release.place"}, // spec 0053 phase 4b: a source's arrivals placed by the channels' rules
+		"PlaceBuild":     {"source.set", "release.place"}, // spec 0053 phase 4c: a publication's, placed at once
+		"SetChannelHold": {"catalogue.hold"}, "ChannelHold": nil,
 		"Withdraw":     {"catalogue.withdrawn"},
 		"SetEntryMeta": {"catalogue.meta"}, "EntryMeta": nil, "EntryIcon": nil, "MayWriteEntryMeta": nil, // spec 0036
 		// spec 0039: an upstream's block, yank and lift write their events in the upstream service's act
@@ -900,10 +899,7 @@ func TestCoverage(t *testing.T) {
 	elsewhere := map[string]bool{"release.Service.Ingest": true, "upstream.Service.RunUpstream": true,
 		"release.Service.PlaceArrivals": true, // spec 0053 phase 4b: a run's, a fetch's or an import's placements
 		"release.Service.PlaceBuild":    true, // spec 0053 phase 4c: a publication's placements, in internal/api's tests
-		// spec 0053 phase 4d: a name an upstream lists later, taken over in the channels following it, in
-		// internal/upstream's TestUpstreamWithoutChannel
-		"release.Service.SucceedInFollowers": true,
-		"upstream.Service.Import":            true, "upstream.Service.Export": true,
+		"upstream.Service.Import":       true, "upstream.Service.Export": true,
 		"upstream.Service.CreateUpload": true, "upstream.Service.CompleteUpload": true, "upstream.Service.AbortUpload": true,
 		// the relay and the expiry pass: in internal/upstream's licence tests
 		"licenses.Service.RunUpstream": true, "licenses.Service.ExpireOnce": true,

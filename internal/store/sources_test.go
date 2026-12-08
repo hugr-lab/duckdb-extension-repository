@@ -135,12 +135,6 @@ func TestChannelSources(t *testing.T) {
 			if _, err := tx.SetChannelRule(ctx, ch.ID, "acl", "bogus", store.RuleManual, "os:1:t"); err == nil {
 				t.Fatal("a bogus source")
 			}
-			if removed, err := tx.UpstreamRemoved(ctx, "upstream:"+up); err != nil || removed {
-				t.Fatalf("a live upstream removed: %v", err)
-			}
-			if removed, err := tx.UpstreamRemoved(ctx, "upstream:gone"); err != nil || !removed {
-				t.Fatalf("a removed upstream: %v", err)
-			}
 			if before, err := tx.ClearChannelSource(ctx, ch.ID, "acl"); err != nil || before != "tenant" {
 				t.Fatalf("clear: %q %v", before, err)
 			}

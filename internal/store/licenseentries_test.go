@@ -155,9 +155,10 @@ func TestMigrationLicenseEntries(t *testing.T) {
 	})
 }
 
-// Spec 0035: the live keys of an entry are those its source recorded on its own builds of the name:
-// live or of its newest available version; never a revoked, withdrawn or blocked build's, another
-// source's build's, or a removed source's.
+// Spec 0035: the live keys of an entry are those its source recorded on its own builds of the name
+// released in a channel (spec 0053 phase 4d: a build in the catalogue alone counts for nothing);
+// never a withdrawn or blocked build's, another source's build's, or a removed source's. A revoked
+// build still released (served until its body is blocked) still counts.
 func TestLiveKeysPerEntry(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -192,6 +193,18 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			kind, id, _ := strings.Cut(src, ":")
 			inTx(t, s, func(tx *store.Tx) error {
 				_, err := tx.RecordLicenseKeys(ctx, tn.ID, b.ID, kind, id, []store.LicenseKey{key(k)})
+				return err
+			})
+		}
+		place := func(b store.Build) {
+			t.Helper()
+			r := store.Release{TenantID: tn.ID, ChannelID: prod.ID, BuildID: b.ID, Name: b.Name, Source: b.Source, PackageVersion: b.PackageVersion,
+				Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Private}
+			inTx(t, s, func(tx *store.Tx) error {
+				if err := tx.InsertRelease(ctx, &r, "os:1:t"); err != nil {
+					return err
+				}
+				_, err := tx.SetChannelRule(ctx, prod.ID, b.Name, b.Source, store.RuleManual, "os:1:t")
 				return err
 			})
 		}
@@ -230,31 +243,26 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			t.Fatalf("a record on another source's build: %q %q %q", live("geo", ps), live("geo", us), listed("geo"))
 		}
 		record(geo, ps, "2")
+		if live("geo", ps)+listed("geo") != "" {
+			t.Fatalf("the publisher's own, in the catalogue only: %q %q", live("geo", ps), listed("geo"))
+		}
+		place(geo)
 		if live("geo", ps) != "2" || listed("geo") != "2@publisher" {
 			t.Fatalf("the publisher's own: %q %q", live("geo", ps), listed("geo"))
 		}
 
-		// an upstream's own build: of its newest available version, placed or not (spec 0053 phase 4d:
-		// no source's hold keeps it back)
+		// an upstream's own build: placed only
 		mirrored := build(us, "json")
 		record(mirrored, us, "3")
-		if live("json", us) != "3" || listed("json") != "3@upstream" {
-			t.Fatalf("an available build's: %q %q", live("json", us), listed("json"))
+		if live("json", us)+listed("json") != "" {
+			t.Fatalf("a build in the catalogue only: %q %q", live("json", us), listed("json"))
 		}
-		r := store.Release{TenantID: tn.ID, ChannelID: prod.ID, BuildID: mirrored.ID, Name: "json", Source: us, PackageVersion: mirrored.PackageVersion,
-			Platform: mirrored.Platform, Slot: mirrored.Slot(), State: store.ReleaseActive, Visibility: store.Private}
-		inTx(t, s, func(tx *store.Tx) error {
-			if err := tx.InsertRelease(ctx, &r, "os:1:t"); err != nil {
-				return err
-			}
-			_, err := tx.SetChannelRule(ctx, prod.ID, "json", us, store.RuleManual, "os:1:t")
-			return err
-		})
+		place(mirrored)
 		if live("json", us) != "3" || listed("json") != "3@upstream" {
 			t.Fatalf("placed: %q %q", live("json", us), listed("json"))
 		}
 
-		// revoked, withdrawn, blocked: the newest available version is the one before, or none
+		// withdrawn, blocked: none; revoked and still released: still live
 		for i, c := range []struct{ name, set string }{
 			{"revoked", "UPDATE builds SET revoked_at = ? WHERE id = ?"},
 			{"withdrawn", "UPDATE builds SET withdrawn_at = ? WHERE id = ?"},
@@ -263,6 +271,7 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			k := fmt.Sprintf("%d", 4+i)
 			b := build(ps, c.name)
 			record(b, ps, k)
+			place(b)
 			if live(c.name, ps) != k {
 				t.Fatalf("%s before: %q", c.name, live(c.name, ps))
 			}
@@ -275,8 +284,8 @@ func TestLiveKeysPerEntry(t *testing.T) {
 					return tx.InsertBlock(ctx, &store.Block{TenantID: tn.ID, BodyHash: b.BodyHash, Reason: "CVE", CreatedBy: "os:1:t"})
 				})
 			}
-			if live(c.name, ps)+listed(c.name) != "" {
-				t.Fatalf("%s: %q %q", c.name, live(c.name, ps), listed(c.name))
+			if want := map[bool]string{true: k, false: ""}[c.name == "revoked"]; live(c.name, ps) != want {
+				t.Fatalf("%s: %q, want %q", c.name, live(c.name, ps), want)
 			}
 		}
 
