@@ -1,12 +1,12 @@
 import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { Badge, Button, Chips, Confirm, Empty, ErrorBox, Loading, Mono, PageTitle, Pager, SearchBox, Table, when } from '../components/ui'
 import { useLoad, usePaged, useTenant } from '../lib/context'
 import { seg } from '../lib/http'
 import { WhoMayUse } from './Access'
 import { Keys } from './Keys'
 import { Events } from './Events'
-import { PlaceButton, PromoteButton } from './Promote'
+import { PromoteButton } from './Promote'
 import { Reports } from './Reports'
 import { Sources } from './Sources'
 import { Retention } from './Retention'
@@ -31,7 +31,9 @@ export function Channel() {
   const { c = '' } = useParams()
   const { client, api, perms, base } = useTenant()
   const admin = perms.channelAdmin(c)
-  const [picked, setTab] = useState<{ c: string; tab: Tab }>({ c, tab: 'extensions' })
+  // a link may open a section (?tab=sources: the queue's link to a channel's follows)
+  const [params] = useSearchParams()
+  const [picked, setTab] = useState<{ c: string; tab: Tab }>({ c, tab: (params.get('tab') as Tab | null) ?? 'extensions' })
   const detail = useLoad(() => client.get<{ kind: string; duckdb_versions?: ChannelVersion[] }>(`${api}/channels/${seg(c)}`), [api, c])
   const versions = detail.data?.data.duckdb_versions?.map((v) => v.duckdb_version) ?? []
   // spec 0041: a channel's administrator who does not audit the tenant reads its channel's events here
@@ -247,7 +249,7 @@ export function Extension() {
     <>
       <PageTitle eyebrow={<><Link to={`${base}/channels`} className="no-underline">Channels</Link> / <Link to={`${base}/channels/${seg(c)}`} className="no-underline">{c}</Link></>}
         title={<span className="font-mono">{ext}</span>}>
-        <span className="flex gap-2 pb-1"><PlaceButton key={`place-${c}/${ext}`} channel={c} ext={ext} /><PromoteButton key={`${c}/${ext}`} channel={c} ext={ext} /></span>
+        <span className="pb-1"><PromoteButton key={`${c}/${ext}`} channel={c} ext={ext} /></span>
       </PageTitle>
       <ReleaseList channel={c} ext={ext} />
       <Reports key={ext} ext={ext} />

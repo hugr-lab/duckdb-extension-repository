@@ -2,8 +2,8 @@ import { expect, test, type Page } from '@playwright/test'
 
 // Spec 0053 phase 4c: the console's surfaces for phases 4a and 4b. A follow made manual and made
 // auto in its row; an upstream with its own DuckDB versions, then the server's; a passthrough channel
-// created following that existing DuckDB core upstream, its one follow shown and never changed; a
-// version placed by hand from an extension's page.
+// created following that existing DuckDB core upstream, its one follow shown and never changed, and
+// once the upstream is removed, following nothing and offered to follow one again.
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
@@ -64,7 +64,7 @@ test("an upstream's own DuckDB versions; a passthrough channel following it", as
   await expect(versions.getByText('Its own list:')).toBeVisible()
   await versions.getByRole('button', { name: 'The server’s' }).click()
   await versions.getByRole('button', { name: 'Save' }).click()
-  await expect(versions.getByText(/The server’s registered versions/)).toBeVisible()
+  await expect(versions.getByText(/The server’s release versions/)).toBeVisible()
 
   // a passthrough channel created following the existing upstream: its one follow, auto, unchangeable
   await newChannel(page, 'autoload', 'passthrough', 'corebundle')
@@ -75,25 +75,17 @@ test("an upstream's own DuckDB versions; a passthrough channel following it", as
   await expect(follows.getByRole('button', { name: /Unfollow|Make/ })).toHaveCount(0)
   await expect(follows.getByLabel('Follow a source')).toHaveCount(0)
 
-  // removed: every channel stops following it, the passthrough channel then serves nothing
+  // removed: every channel stops following it; the passthrough channel then follows nothing, and may
+  // follow a fit upstream again from its Sources tab
   await nav(page, 'Upstreams').click()
   await page.getByRole('link', { name: 'corebundle', exact: true }).click()
   await page.getByRole('group', { name: 'upstream actions' }).getByRole('button', { name: 'Remove…' }).click()
   await confirm(page, 'Remove')
   await expect(page.getByRole('heading', { name: 'Upstreams' })).toBeVisible()
-})
-
-test("a version placed by hand from an extension's page", async ({ page }) => {
-  // relay 1.0, the tenant's, placed into nightly by run.sh: placing it again says so
-  await signIn(page, '/ui/server/', 'root')
-  await nav(page, 'Tenants').click()
-  await page.getByRole('link', { name: 'acme', exact: true }).click()
-  await page.getByRole('link', { name: 'nightly', exact: true }).click()
-  await page.getByRole('link', { name: 'relay', exact: true }).click()
-  await page.getByRole('button', { name: 'Place…' }).click()
-  const dialog = page.getByRole('dialog')
-  await expect(dialog.getByLabel('Source', { exact: true })).toHaveValue('tenant')
-  await dialog.getByLabel('Version', { exact: true }).fill('1.0')
-  await confirm(page, 'Place')
-  await expect(page.getByRole('status').getByText('1.0 is placed already')).toBeVisible()
+  await nav(page, 'Channels').click()
+  await page.getByRole('link', { name: 'autoload', exact: true }).click()
+  await page.getByRole('button', { name: 'Sources' }).click()
+  const after = page.locator('section', { has: page.getByRole('heading', { name: 'Follows' }) })
+  await expect(after.getByText('Follows no source.')).toBeVisible()
+  await expect(after.getByLabel('Follow a source')).toBeVisible()
 })

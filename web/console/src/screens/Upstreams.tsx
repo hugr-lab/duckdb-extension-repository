@@ -200,11 +200,34 @@ export function Upstreams() {
   )
 }
 
-/** The DuckDB versions registered on the server, by name (public). */
+/** The DuckDB versions registered on the server (public), with their kind. */
 function useRegistered() {
   const { client } = useTenant()
-  return useLoad(async () => (await client.get<{ duckdb_versions: { name: string }[] }>('/duckdb-versions', { anonymous: true })).data.duckdb_versions
-    .map((v) => v.name), [])
+  return useLoad(async () => (await client.get<{ duckdb_versions: { name: string; kind: string }[] }>('/duckdb-versions', { anonymous: true }))
+    .data.duckdb_versions, [])
+}
+
+/** The registered DuckDB versions an upstream of a kind may list (spec 0053 phase 4b): a development
+ * build for a repository upstream only (DuckDB publishes nothing for one). */
+export function matrixChoices(registered: { name: string; kind: string }[], kind: string) {
+  return registered.filter((v) => kind === 'repository' || v.kind === 'release').map((v) => v.name)
+}
+
+/** What an upstream's matrix is without its own list, in words. */
+export function serverVersionsWords(kind: string) {
+  return kind === 'repository' ? 'the server’s registered versions' : 'the server’s release versions'
+}
+
+/** What an upstream does with its matrix's DuckDB versions, by its mode. */
+export function matrixWords(u: Pick<Upstream, 'mode' | 'fetch'>) {
+  switch (u.mode) {
+    case 'bundle':
+      return 'A bundle plan asks for each, and an import takes their cells.'
+    case 'pull-through':
+      return 'A request for one of them is fetched while the client waits.'
+  }
+  return u.fetch === 'lazy' ? 'Their cells are offered: the first request of one is fetched while the client waits, and runs keep it current.'
+    : 'A run fetches every listed extension and platform for each.'
 }
 
 function NewUpstream() {
@@ -218,9 +241,12 @@ function NewUpstream() {
   const set = (k: keyof UpstreamForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value })
   const repo = f.kind === 'repository'
   const passthrough = channels.data?.data.channels.find((c) => c.name === f.channel)?.kind === 'passthrough'
+  const choices = matrixChoices(registered.data ?? [], f.kind)
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (await act(() => client.post(`${api}/upstreams`, { body: upstreamBody(f, plats, passthrough) }))) nav(`${base}/upstreams/${seg(f.name)}`)
+    // a choice another kind offered (a development build for a repository) is not sent
+    const g = { ...f, duckdbVersions: (f.duckdbVersions ?? []).filter((v) => choices.includes(v)) }
+    if (await act(() => client.post(`${api}/upstreams`, { body: upstreamBody(g, plats, passthrough) }))) nav(`${base}/upstreams/${seg(f.name)}`)
   }
   return (
     <Card title="New upstream">
@@ -258,8 +284,9 @@ function NewUpstream() {
         </div>
         <div className="flex flex-col gap-1">
           <span className="text-[13px] font-semibold text-ink">DuckDB versions</span>
-          <Checks label="DuckDB versions" options={registered.data ?? []} value={f.duckdbVersions ?? []} onChange={(v) => setF({ ...f, duckdbVersions: v })} />
-          <span className="text-[12px] text-ink-muted">none chosen: the server's registered versions, each one registered later too</span>
+          <Checks label="DuckDB versions" options={choices} value={(f.duckdbVersions ?? []).filter((v) => choices.includes(v))}
+            onChange={(v) => setF({ ...f, duckdbVersions: v })} />
+          <span className="text-[12px] text-ink-muted">none chosen: {serverVersionsWords(f.kind)}, each one registered later too</span>
         </div>
         <Field label="Extensions" hint="names separated by commas or spaces; * takes every name: in pull-through mode, or a repository mirror of a kista channel (the names it serves).">
           <input className="field font-mono" value={f.names} onChange={set('names')} />
@@ -327,7 +354,7 @@ function UpstreamView({ name }: { name: string }) {
     ['New releases are', u.visibility],
     ...(u.mode === 'mirror' ? [['Hold', holdWords(u.hold)] as [string, React.ReactNode]] : []),
     ['Signature keys', u.kind === 'repository' ? `${u.keys.length} pinned (below)` : `DuckDB ${u.kind === 'duckdb-core' ? 'core' : 'community'}'s own, from the pin`],
-    ['DuckDB versions', u.duckdb_versions?.length ? <Mono>{u.duckdb_versions.join(', ')}</Mono> : 'the server’s registered ones'],
+    ['DuckDB versions', u.duckdb_versions?.length ? <Mono>{u.duckdb_versions.join(', ')}</Mono> : serverVersionsWords(u.kind)],
     ['Allowlist', `${u.extensions.length} ${u.extensions.length === 1 ? 'entry' : 'entries'} × ${u.platforms.length} platforms, for each of its DuckDB versions`],
     ...(u.mode === 'bundle' ? [['Last bundle', u.bundle_id ? <><Mono>{u.bundle_id}</Mono>, made {when(u.bundle_created_at!)}</> : 'none imported yet'] as [string, React.ReactNode]] : []),
     ['Added', `${when(u.created_at)} by ${u.created_by}`],
@@ -357,7 +384,7 @@ function UpstreamView({ name }: { name: string }) {
       <LastRun u={u} onRefresh={up.reload} />
       {u.mode === 'mirror' && !lazy && <MirrorHold u={u} path={path} etag={etag} onChanged={up.reload} />}
       {takesRevocations(u) && <Revocations u={u} path={path} etag={etag} onChanged={up.reload} />}
-      <MatrixVersions key={`${u.etag}`} u={u} path={path} etag={etag} onChanged={up.reload} />
+      <MatrixVersions u={u} path={path} etag={etag} onChanged={up.reload} />
       <Allowlist path={path} mirror={u.mode === 'mirror'} lazy={lazy} onChanged={up.reload} />
       {u.discovered !== undefined && <Discovered u={u} path={path} />}
       <Items key={u.etag} u={u} path={path} etag={etag} onChanged={up.reload} />
@@ -523,30 +550,35 @@ export function Discovered({ u, path }: { u: Upstream; path: string }) {
 }
 
 /** An upstream's own DuckDB versions, its matrix's (spec 0053 phase 4b), set with its ETag: none
- * chosen is the server's registered versions. Keyed by the upstream's ETag, so a reload resets what
- * was chosen. */
-function MatrixVersions({ u, path, etag, onChanged }: { u: Upstream; path: string; etag: string; onChanged: () => void }) {
+ * chosen is the server's release versions (a repository's: every registered one). The choice starts
+ * again from the own list whenever that list changes (a save, or another administrator's), and a
+ * refusal stays shown (a 412 reads the upstream again). */
+export function MatrixVersions({ u, path, etag, onChanged }: { u: Upstream; path: string; etag: string; onChanged: () => void }) {
   const { client } = useTenant()
   const registered = useRegistered()
   const own = u.duckdb_versions ?? []
-  const [chosen, setChosen] = useState<string[]>(own)
+  const ownKey = [...own].sort().join(',')
+  const [chosen, setChosen] = useState<{ from: string; versions: string[] }>({ from: ownKey, versions: own })
+  if (chosen.from !== ownKey) setChosen({ from: ownKey, versions: own })
   const { busy, failure, act } = useAction('The upstream', onChanged)
-  const changed = [...chosen].sort().join(',') !== [...own].sort().join(',')
-  const options = [...new Set([...(registered.data ?? []), ...own])]
+  const changed = [...chosen.versions].sort().join(',') !== ownKey
+  const options = [...new Set([...matrixChoices(registered.data ?? [], u.kind), ...own])]
+  const choose = (versions: string[]) => setChosen({ from: ownKey, versions })
   const save = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (await act(() => client.post(`${path}/duckdb-versions`, { ifMatch: etag, body: { duckdb_versions: [...chosen].sort() } }))) onChanged()
+    if (await act(() => client.post(`${path}/duckdb-versions`, { ifMatch: etag, body: { duckdb_versions: [...chosen.versions].sort() } }))) onChanged()
   }
+  const server = serverVersionsWords(u.kind)
   return (
     <Card title="DuckDB versions">
       <form className="flex flex-col gap-3" onSubmit={save}>
-        <p className="m-0">{own.length ? <>Its own list: <Mono>{own.join(', ')}</Mono>.</> : 'The server’s registered versions, each one registered later too.'} A
-          run fetches every listed extension and platform for each; a lazy mirror offers them.</p>
+        <p className="m-0">{own.length ? <>Its own list: <Mono>{own.join(', ')}</Mono>.</> : <>{server[0].toUpperCase() + server.slice(1)}, each one registered later
+          too.</>} {matrixWords(u)}</p>
         {registered.error != null && <ErrorBox error={registered.error} />}
-        <Checks label="the upstream's DuckDB versions" options={options} value={chosen} onChange={setChosen} />
+        <Checks label="the upstream's DuckDB versions" options={options} value={chosen.versions} onChange={choose} />
         <div className="flex items-center gap-2">
           <Button type="submit" disabled={busy || !changed}>Save</Button>
-          {chosen.length > 0 && <Button disabled={busy} onClick={() => setChosen([])}>The server’s</Button>}
+          {chosen.versions.length > 0 && <Button disabled={busy} onClick={() => choose([])}>The server’s</Button>}
         </div>
         {failure != null && <ErrorBox error={failure} />}
       </form>

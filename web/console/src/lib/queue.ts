@@ -85,7 +85,7 @@ export const taking = (e: Pick<CatalogueEntry, 'rules'>) => Object.keys(e.rules)
 
 /** What a channel's column shows for an entry. */
 export type Cell =
-  | { kind: 'rule'; mode?: string; current?: string; waiting?: string; waitsUntil?: string; outcome?: string }
+  | { kind: 'rule'; mode?: string; current?: string; waiting?: string; waitsUntil?: string; outcome?: string; follow?: string } // follow: a follow rule's follow's mode
   | { kind: 'other'; source: string } // the channel serves the name from another source
   | { kind: 'skipped'; reason: string } // a follow of the source skips the name
   | { kind: 'none' }
@@ -97,7 +97,8 @@ export function cellOf(e: Pick<CatalogueEntry, 'source' | 'name'>, c: ChannelRea
   if (r?.source && r.source !== e.source) return { kind: 'other', source: r.source }
   if (r?.source) {
     const waiting = r.waiting && !skipped(ds, c.name, r.source, r.name, r.waiting) ? r.waiting : undefined
-    return { kind: 'rule', mode: r.mode, current: r.current, waiting, waitsUntil: r.waits_until, outcome: r.outcome }
+    return { kind: 'rule', mode: r.mode, current: r.current, waiting, waitsUntil: r.waits_until, outcome: r.outcome,
+      follow: r.mode === 'follow' ? followMode(c, r.source) : undefined }
   }
   const reason = c.follows.find((f) => f.source === e.source)?.skips[e.name]
   return reason ? { kind: 'skipped', reason } : { kind: 'none' }

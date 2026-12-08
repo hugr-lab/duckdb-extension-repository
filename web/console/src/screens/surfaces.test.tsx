@@ -4,14 +4,13 @@ import { MemoryRouter } from 'react-router-dom'
 import { Perms, TenantContext } from '../lib/context'
 import { Client } from '../lib/http'
 import { type ChannelReads, actsAuto, actsManual, followMode, queue } from '../lib/queue'
-import { channelBody, passthroughUpstreams } from './Channels'
-import { PlaceButton, releaseSources } from './Promote'
-import { Sources, followBody, followWords } from './Sources'
-import { upstreamBody, type UpstreamForm } from './Upstreams'
+import { Channels, channelBody, passthroughUnfit, passthroughUpstreams, unfitWords } from './Channels'
+import { Sources, followBody, followWords, keptFollowWords } from './Sources'
+import { MatrixVersions, matrixChoices, matrixWords, serverVersionsWords, upstreamBody, type Upstream, type UpstreamForm } from './Upstreams'
 
 // Spec 0053 phase 4c: the console's surfaces for phases 4a and 4b: a follow's mode (set, changed,
-// shown, and what the queue reads of it), a passthrough channel following an existing upstream, an
-// upstream's own DuckDB versions, a promote holder's placement on an extension's page.
+// shown, and what the queue reads of it), a passthrough channel following an existing upstream (and
+// following one again once its upstream is gone), an upstream's own DuckDB versions.
 
 beforeAll(() => {
   // jsdom has no modal dialogs: open and close as the attribute
@@ -29,14 +28,14 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-type Call = { method: string; path: string; search: string; body?: unknown }
+type Call = { method: string; path: string; search: string; body?: unknown; headers: Record<string, string> }
 
 function api(answer: (c: Call) => Response) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const u = new URL(input)
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body
-    const c = { method: init?.method ?? 'GET', path: u.pathname, search: u.search, body }
+    const c = { method: init?.method ?? 'GET', path: u.pathname, search: u.search, body, headers: (init?.headers ?? {}) as Record<string, string> }
     calls.push(c)
     return answer(c)
   }))
@@ -44,8 +43,6 @@ function api(answer: (c: Call) => Response) {
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
-
-const g = (verbs: string[], more: object = {}) => ({ principal: 'p', verbs, ...more })
 
 function tenant(ui: React.ReactNode, perms = new Perms(true)) {
   const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
@@ -64,6 +61,8 @@ describe("a follow's mode", () => {
     expect(followWords({ source: 'publisher:ci', mode: 'manual' })).toBe('publisher:ci (manual)')
     expect(followBody('manual')).toEqual({ body: { mode: 'manual' } })
     expect(followBody('')).toEqual({})
+    expect(keptFollowWords('manual')).toBe('keep its mode (manual)')
+    expect(keptFollowWords(undefined)).toBe('auto (a new follow)')
   })
 
   it("makes a follow's rules act as the follow: manual while its follow is, auto while it is auto", () => {
@@ -103,6 +102,17 @@ describe("a follow's mode", () => {
     expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ path: '/api/v1/tenants/acme/channels/nightly/follows/publisher:ci', body: { mode: 'auto' } })
   })
 
+  it('is kept when a source followed already is followed again without one', async () => {
+    const calls = sources([{ source: 'publisher:ci', mode: 'manual', set_by: 'x', set_at: '', skips: {} }])
+    fireEvent.change(await screen.findByLabelText('Follow a source'), { target: { value: 'publisher:ci' } })
+    const mode = screen.getByLabelText('Follow mode') as HTMLSelectElement
+    expect(mode.value).toBe('')
+    expect(mode.options[mode.selectedIndex].text).toBe('keep its mode (manual)')
+    fireEvent.click(screen.getByRole('button', { name: 'Follow' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+    expect(calls.find((c) => c.method === 'PUT')?.body).toBeUndefined()
+  })
+
   it('is chosen when a source is followed', async () => {
     const calls = sources([])
     fireEvent.change(await screen.findByLabelText('Follow a source'), { target: { value: 'publisher:ci' } })
@@ -119,14 +129,28 @@ describe("a follow's mode", () => {
     expect(within(row).getByText('auto')).toBeTruthy()
     expect(within(card).queryByRole('button', { name: /Unfollow|Make/ })).toBeNull()
     expect(screen.queryByLabelText('Follow a source')).toBeNull()
+    expect(within(card).getByText(/at most one follow/)).toBeTruthy()
     expect(calls.some((c) => c.path.endsWith('/hold'))).toBe(false)
+  })
+
+  it('of a passthrough channel whose upstream is gone is offered again, without a mode', async () => {
+    const calls = sources([], 'passthrough')
+    fireEvent.change(await screen.findByLabelText('Follow a source'), { target: { value: 'upstream:core2' } })
+    expect(screen.queryByLabelText('Follow mode')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Follow' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+    expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ path: '/api/v1/tenants/acme/channels/nightly/follows/upstream:core2' })
+    expect(calls.find((c) => c.method === 'PUT')?.body).toBeUndefined()
   })
 })
 
 describe('a passthrough channel', () => {
   const up = (name: string, more: object = {}) => ({ name, kind: 'duckdb-core', mode: 'mirror', fetch: 'eager' as const, visibility: 'public', ...more })
 
-  it('follows a public DuckDB core upstream, eager or bundle mode, without a hold', () => {
+  it('follows a public DuckDB core upstream, eager or bundle mode, without a hold; says why another does not fit', () => {
+    expect(passthroughUnfit(up('held', { hold: '0s' }))).toBe('')
+    expect(unfitWords([up('shy', { visibility: 'private' }), up('lazy', { fetch: 'lazy' }), up('comm', { kind: 'duckdb-community' }), up('core')]))
+      .toEqual(['lazy: a lazy mirror', 'shy: private'])
     expect(passthroughUpstreams([
       up('core'), up('air', { mode: 'bundle', fetch: undefined }), up('lazy', { fetch: 'lazy' }), up('shy', { visibility: 'private' }),
       up('held', { hold: '24h0m0s' }), up('comm', { kind: 'duckdb-community' }), up('pull', { mode: 'pull-through', fetch: undefined }),
@@ -150,52 +174,68 @@ describe("an upstream's own DuckDB versions", () => {
   })
 })
 
-describe("a promote holder's placement", () => {
-  it("offers the channel's source of the name first, then the others, newest first", () => {
-    expect(releaseSources([
-      { source: 'tenant', selected: false }, { source: 'publisher:ci', selected: true }, { source: 'upstream:(removed)', selected: false },
-      { source: 'publisher:old', selected: false },
-    ])).toEqual(['publisher:ci', 'publisher:old', 'tenant'])
-  })
-
-  function placing(status = 201) {
-    return api((c) => (c.method === 'POST' ? json({ releases: [] }, status)
-      : c.path.endsWith('/channels') ? json({ channels: [{ name: 'staging', kind: 'signed' }, { name: 'prod', kind: 'signed' }, { name: 'auto', kind: 'passthrough' }] })
-        : json({ releases: [{ version: '1.0', source: 'publisher:ci', selected: true }] })))
+describe('a new passthrough channel', () => {
+  function channels(upstreams: object[], status = 201) {
+    return api((c) => (c.method === 'POST' ? (status === 201 ? json({ name: 'autoload', kind: 'passthrough' }, 201)
+      : json({ status, title: 'Bad Request', detail: 'a passthrough channel\'s upstream takes no hold' }, status))
+      : c.path.endsWith('/upstreams') ? json({ upstreams }) : json({ channels: [] })))
   }
+  const up = (name: string, more: object = {}) => ({ name, kind: 'duckdb-core', mode: 'mirror', fetch: 'eager', visibility: 'public', ...more })
 
-  it('places a version from a source, the channel’s source of the name filled in', async () => {
-    const calls = placing()
-    tenant(<PlaceButton channel="prod" ext="geo" />, new Perms(false, [g(['promote'], { channel: 'prod' })]))
-    fireEvent.click(await screen.findByRole('button', { name: 'Place…' }))
-    const dialog = screen.getByRole('dialog')
-    await waitFor(() => expect((within(dialog).getByLabelText('Source') as HTMLInputElement).value).toBe('publisher:ci'))
-    expect(within(dialog).getByText(/previous channel of the order/)).toBeTruthy()
-    fireEvent.change(within(dialog).getByLabelText('Version'), { target: { value: '1.1' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Place' }))
-    expect(await screen.findByText('1.1 placed')).toBeTruthy()
-    expect(calls.at(-1)).toMatchObject({ method: 'POST', path: '/api/v1/tenants/acme/channels/prod/extensions/geo/releases/place',
-      body: { source: 'publisher:ci', version: '1.1' } })
+  it('offers only the upstreams that fit, and says why none does', async () => {
+    channels([up('shy', { visibility: 'private' }), up('comm', { kind: 'duckdb-community' })])
+    tenant(<Channels />)
+    fireEvent.click(await screen.findByRole('button', { name: 'New channel' }))
+    fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'passthrough' } })
+    expect(await screen.findByText(/No upstream of the tenant can be its follow/)).toBeTruthy()
+    expect(screen.getByText(/shy: private/)).toBeTruthy()
+    expect(screen.queryByLabelText('Follows upstream')).toBeNull()
   })
 
-  it('says so when the version is placed already', async () => {
-    placing(200)
-    tenant(<PlaceButton channel="prod" ext="geo" />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Place…' }))
-    await waitFor(() => expect((screen.getByLabelText('Source') as HTMLInputElement).value).toBe('publisher:ci'))
-    fireEvent.change(screen.getByLabelText('Version'), { target: { value: '1.0' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Place' }))
-    expect(await screen.findByText('1.0 is placed already')).toBeTruthy()
+  it('names the chosen upstream, and shows a refusal as kista words it', async () => {
+    const calls = channels([up('core'), up('shy', { visibility: 'private' })], 400)
+    tenant(<Channels />)
+    fireEvent.click(await screen.findByRole('button', { name: 'New channel' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'autoload' } })
+    fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'passthrough' } })
+    const sel = await screen.findByLabelText('Follows upstream') as HTMLSelectElement
+    expect([...sel.options].map((o) => o.value)).toEqual(['', 'core'])
+    fireEvent.change(sel, { target: { value: 'core' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    expect(await screen.findByText(/takes no hold/)).toBeTruthy()
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ name: 'autoload', kind: 'passthrough', upstream: 'core' })
+  })
+})
+
+describe("an upstream's DuckDB versions card", () => {
+  const registered = [{ name: 'v2.0.0', kind: 'release' }, { name: 'v2.1.0', kind: 'release' }, { name: 'abc123', kind: 'dev' }]
+  const u = { name: 'core', kind: 'duckdb-core', mode: 'mirror', fetch: 'eager', duckdb_versions: ['v2.0.0'], etag: '"v3"' } as unknown as Upstream
+
+  it('offers a development build to a repository only, and words the matrix by mode', () => {
+    expect(matrixChoices(registered, 'duckdb-core')).toEqual(['v2.0.0', 'v2.1.0'])
+    expect(matrixChoices(registered, 'repository')).toEqual(['v2.0.0', 'v2.1.0', 'abc123'])
+    expect(serverVersionsWords('duckdb-community')).toBe('the server’s release versions')
+    expect(serverVersionsWords('repository')).toBe('the server’s registered versions')
+    expect(matrixWords({ mode: 'bundle' })).not.toMatch(/run fetches/)
+    expect(matrixWords({ mode: 'mirror', fetch: 'lazy' })).toMatch(/first request/)
+    expect(matrixWords({ mode: 'pull-through' })).toMatch(/request/)
+    expect(matrixWords({ mode: 'mirror', fetch: 'eager' })).toMatch(/A run fetches/)
   })
 
-  it('reads nothing without promote on the name, and offers nothing in a passthrough channel', async () => {
-    const calls = placing()
-    tenant(<PlaceButton channel="prod" ext="geo" />, new Perms(false, [g(['admin'], { channel: 'prod' })]))
-    expect(calls).toEqual([])
-    expect(screen.queryByRole('button', { name: 'Place…' })).toBeNull()
-    cleanup()
-    tenant(<PlaceButton channel="auto" ext="geo" />)
-    await waitFor(() => expect(calls.length).toBe(2))
-    expect(screen.queryByRole('button', { name: 'Place…' })).toBeNull()
+  it("sends [] for the server's at the upstream's ETag, and keeps a refusal shown", async () => {
+    const calls = api((c) => (c.method === 'POST' ? json({ status: 412, title: 'Precondition Failed' }, 412) : json({ duckdb_versions: registered })))
+    let reloads = 0
+    tenant(<MatrixVersions u={u} path="/tenants/acme/upstreams/core" etag='"v3"' onChanged={() => reloads++} />)
+    expect(await screen.findByText('v2.1.0')).toBeTruthy()
+    expect(screen.queryByText('abc123')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'The server’s' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    const post = calls.find((c) => c.method === 'POST')!
+    expect(post.path).toBe('/api/v1/tenants/acme/upstreams/core/duckdb-versions')
+    expect(post.body).toEqual({ duckdb_versions: [] })
+    expect(post.headers['If-Match']).toBe('"v3"')
+    expect(await screen.findByText(/changed meanwhile/)).toBeTruthy()
+    expect(reloads).toBeGreaterThan(0)
   })
 })
