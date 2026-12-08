@@ -859,3 +859,91 @@ func TestOwnListDevelopmentBuild(t *testing.T) {
 		}
 	})
 }
+
+// Spec 0053 phase 4c (review): a passthrough channel recovered onto an upstream that lists a subset
+// of the removed one's names. A name its follow takes later (an entry added to the upstream) takes
+// over the rule naming the removed upstream, with its release, and the channel serves it, and later
+// versions of it; a name an administrator points at the upstream by hand keeps mode follow (the
+// follow places it), never manual. (Discovery cannot reach it: a duckdb-core upstream takes no "*".)
+func TestPassthroughRecoveryLaterNames(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		file := signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "json_duckdb_cpp_init")
+		en.repo.put("v2.0.0", "linux_amd64", "json", file)
+		h := en.passthrough(t, "json")
+		pub := upstream.Spec{Name: "pub", Kind: store.UpstreamCore, Channel: "prod", Platforms: []string{"linux_amd64"},
+			Entries: []store.UpstreamEntry{{Name: "parquet"}, {Name: "inet"}}, Visibility: store.Public, DuckDBVersions: []string{"v2.0.0"}}
+		if _, err := en.up.Add(ctx, admin, "acme", pub); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := en.ten.CreatePassthrough(ctx, admin, "acme", "autoload", "pub"); err != nil {
+			t.Fatal(err)
+		}
+		must(t, func() error {
+			_, err := en.ten.SetChannelVersions(ctx, admin, "acme", "autoload", []string{"v2.0.0"}, nil)
+			return err
+		})
+		pq := signed(t, en.key, cpp("1.0", "v2.0.0"), 2, "parquet_duckdb_cpp_init")
+		en.repo.put("v2.0.0", "linux_amd64", "parquet", pq)
+		in := signed(t, en.key, cpp("1.0", "v2.0.0"), 3, "inet_duckdb_cpp_init")
+		en.repo.put("v2.0.0", "linux_amd64", "inet", in)
+		sync := func(name string) {
+			t.Helper()
+			if _, err := en.up.Sync(ctx, admin, "acme", name, false); err != nil {
+				t.Fatal(err)
+			}
+			en.run.Once(ctx)
+		}
+		served := func(name string) (int, []byte) {
+			t.Helper()
+			code, body, _ := fetch(t, h, "GET", "/acme/autoload/v2.0.0/linux_amd64/"+name+".duckdb_extension")
+			return code, body
+		}
+		sync("pub")
+		for name, want := range map[string][]byte{"parquet": pq, "inet": in} {
+			if code, body := served(name); code != 200 || string(body) != string(want) {
+				t.Fatalf("%s through pub: %d", name, code)
+			}
+		}
+		if err := en.up.Remove(ctx, admin, "acme", "pub", 0); err != nil {
+			t.Fatal(err)
+		}
+		// pub2 lists json only; the channel follows it
+		pub2 := upstream.Spec{Name: "pub2", Kind: store.UpstreamCore, Channel: "other", Platforms: []string{"linux_amd64"},
+			Entries: []store.UpstreamEntry{{Name: "json"}}, Visibility: store.Public, DuckDBVersions: []string{"v2.0.0"}}
+		if _, err := en.up.Add(ctx, admin, "acme", pub2); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := en.rel.SetFollow(ctx, admin, "acme", "autoload", "upstream:pub2", ""); err != nil {
+			t.Fatal(err)
+		}
+		if code, _ := served("parquet"); code != 404 {
+			t.Fatalf("parquet, pub2 not listing it: %d", code)
+		}
+		// inet pointed at pub2 by hand: mode follow, the follow's rule
+		if v, err := en.rel.SetSource(ctx, admin, "acme", "autoload", "inet", "upstream:pub2", ""); err != nil || v.Mode != store.RuleFollow {
+			t.Fatalf("inet's rule set by hand: %+v %v", v, err)
+		}
+		// parquet and inet added to pub2: the follow takes parquet over, with its release; inet is placed by its rule
+		for _, n := range []string{"parquet", "inet"} {
+			if _, err := en.up.PutEntry(ctx, admin, "acme", "pub2", store.UpstreamEntry{Name: n}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sync("pub2")
+		if v, err := en.rel.Source(ctx, admin, "acme", "autoload", "parquet"); err != nil || v.Source != "upstream:pub2" || v.Mode != store.RuleFollow {
+			t.Fatalf("parquet's rule taken over: %+v %v", v, err)
+		}
+		for name, want := range map[string][]byte{"parquet": pq, "inet": in} {
+			if code, body := served(name); code != 200 || string(body) != string(want) {
+				t.Fatalf("%s through pub2: %d", name, code)
+			}
+		}
+		// a later version of parquet: placed by the follow's rule
+		pq2 := signed(t, en.key, cpp("1.1", "v2.0.0"), 4, "parquet_duckdb_cpp_init")
+		en.repo.put("v2.0.0", "linux_amd64", "parquet", pq2)
+		sync("pub2")
+		if code, body := served("parquet"); code != 200 || string(body) != string(pq2) {
+			t.Fatalf("parquet 1.1 through pub2: %d", code)
+		}
+	})
+}

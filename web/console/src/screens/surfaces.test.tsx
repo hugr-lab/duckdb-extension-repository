@@ -133,6 +133,27 @@ describe("a follow's mode", () => {
     expect(calls.some((c) => c.path.endsWith('/hold'))).toBe(false)
   })
 
+  it("is never offered to a passthrough channel while its follows are read, nor before its kind is known", async () => {
+    let answer: (r: Response) => void = () => {}
+    const pending = new Promise<Response>((resolve) => { answer = resolve })
+    api((c) => (c.path.endsWith('/follows') ? pending as unknown as Response : json({ sources: [] })))
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+    const ui = (kind?: string) => (
+      <MemoryRouter>
+        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(true), api: '/tenants/acme', base: '/t/acme' }}>
+          <Sources channel="autoload" kind={kind} />
+        </TenantContext.Provider>
+      </MemoryRouter>)
+    const { rerender } = render(ui(undefined))
+    await screen.findByText('No extensions in this channel yet.')
+    rerender(ui('passthrough'))
+    await screen.findByRole('heading', { name: 'Follows' })
+    expect(screen.queryByLabelText('Follow a source')).toBeNull()
+    answer(json({ follows: [{ source: 'upstream:core', mode: 'auto', set_by: 'x', set_at: '', skips: {} }] }))
+    await screen.findByRole('row', { name: /upstream:core/ })
+    expect(screen.queryByLabelText('Follow a source')).toBeNull()
+  })
+
   it('of a passthrough channel whose upstream is gone is offered again, without a mode', async () => {
     const calls = sources([], 'passthrough')
     fireEvent.change(await screen.findByLabelText('Follow a source'), { target: { value: 'upstream:core2' } })

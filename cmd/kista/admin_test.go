@@ -469,6 +469,8 @@ func TestAdminCLI(t *testing.T) {
 	run(0, "upstream", "cells", "acme", "core", "-outcome", "landed")
 	run(2, "upstream", "cells", "acme", "core", "-outcome", "released")   // spec 0053 phase 4c: no cell records it
 	run(2, "upstream", "cells", "acme", "core", "-outcome", "would_land") // a dry run's count
+	run(1, "upstream", "cells", "acme", "nope")                           // an unknown upstream fails, before any table
+	run(1, "upstream", "cells", "nope", "core")
 	// an eager mirror's hold (spec 0033 phase A2): a mirror with one is not made lazy
 	run(0, "upstream", "hold", "acme", "core", "2d")
 	if got := run(0, "upstream", "show", "acme", "core"); !strings.Contains(got, "hold: 48h0m0s") {

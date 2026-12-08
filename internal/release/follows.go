@@ -127,14 +127,20 @@ func (s *Service) SetFollow(ctx context.Context, a authz.Actor, tenant, channel,
 	return s.Follow(ctx, a, tenant, channel, label)
 }
 
-// followPassthrough makes a passthrough channel with no follow (its upstream was removed) follow a
-// duckdb-core upstream again (spec 0053 phase 4c, review), with tenants.CreatePassthrough's checks of
+// followPassthrough makes a passthrough channel with no follow (none chosen at its creation, or its
+// upstream removed) follow a duckdb-core upstream (spec 0053 phase 4c, review), a tenant
+// administrator's, with tenants.CreatePassthrough's checks of
 // the upstream (store.PassthroughUpstream), under the tenant's upstream lock a change of the upstream
 // takes: its one follow, auto. The channel's rules of names the upstream lists that name a removed
 // upstream become its (mode follow), with the removed one's releases, as an upstream made in the
 // channel takes them over. A channel that follows an upstream already is refused: its follow is
 // never changed.
 func (s *Service) followPassthrough(ctx context.Context, a authz.Actor, ch store.Channel, tenant, channel, label, mode string) error {
+	// choosing a passthrough channel's upstream is a tenant administrator's, as at its creation
+	// (spec 0053 phase 4c, review): never its channel's administrators alone
+	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: tenant}); err != nil {
+		return err
+	}
 	if mode == store.RuleManual {
 		return fmt.Errorf("%w: a passthrough channel's one follow is auto", store.ErrInvalid)
 	}
@@ -358,6 +364,21 @@ func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func
 // for the name (ruled: it has one); a rule of the follow's source places by itself, untaken.
 func (s *Service) followName(ctx context.Context, lk followLook, f store.DueFollow, name string, r store.ChannelSource, ruled bool,
 	renew func(context.Context) error) (res lookResult, taken bool, loss FollowLoss, skip string, err error) {
+	// spec 0053 phase 4c (post-PR review): a passthrough channel's one follow takes over a rule naming
+	// a removed upstream when it takes the name (one its upstream lists then, or later), with the
+	// removed one's releases, as an upstream made in the channel would; then places it by that rule
+	if ruled && r.Source != f.Source && lk.channel.Kind == store.ChannelPassthrough {
+		took, err := s.takeRemoved(ctx, lk, f, name, r.Source)
+		if err != nil {
+			return lookResult{}, false, FollowLoss{}, "", err
+		}
+		if took {
+			rule := store.DueRule{TenantID: f.TenantID, ChannelID: f.ChannelID, Name: name, Source: f.Source, Mode: store.RuleFollow,
+				PackageType: lk.channel.PackageType}
+			res, err = s.placeRule(ctx, rule, renew)
+			return res, true, FollowLoss{}, "", err
+		}
+	}
 	loss, take, err := s.followWinner(ctx, lk, f, name, r, ruled)
 	if err != nil || loss.Reason != "" || !take {
 		return lookResult{}, false, loss, "", err // !take: nothing of it the channel can serve yet, taken when there is
@@ -510,6 +531,44 @@ func (s *Service) followLimit(ctx context.Context, lk followLook, source, name s
 		return "", err
 	}
 	return "", nil
+}
+
+// takeRemoved makes a passthrough channel's rule of a name that names a removed upstream its follow's
+// (mode follow), with the removed upstream's releases, yanks and purged slots of the name
+// (TakeReleases), under the tenant's upstream lock and the channel's, checking again that the channel
+// still follows the source and the rule still names the removed upstream (spec 0053 phase 4c,
+// review). It reports whether it did.
+func (s *Service) takeRemoved(ctx context.Context, lk followLook, f store.DueFollow, name, removed string) (bool, error) {
+	took := false
+	err := s.Store.InTxLocks(ctx, []string{store.TenantUpstreamLock(f.TenantID), lockKey(f.ChannelID)}, func(tx *store.Tx) error {
+		if mode, err := tx.FollowModeTx(ctx, f.ChannelID, f.Source); err != nil || mode == store.RuleNone {
+			return err
+		}
+		cur, had, err := tx.ChannelSourceOf(ctx, f.ChannelID, name)
+		if err != nil || !had || cur.Source != removed {
+			return err
+		}
+		if gone, err := tx.UpstreamRemoved(ctx, cur.Source); err != nil || !gone {
+			return err
+		}
+		before, err := tx.SourceLabel(ctx, cur.Source)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.SetChannelRule(ctx, f.ChannelID, name, f.Source, store.RuleFollow, placer.String()); err != nil {
+			return err
+		}
+		if _, err := tx.TakeReleases(ctx, f.ChannelID, name, cur.Source, f.Source); err != nil {
+			return err
+		}
+		took = true
+		if err := tx.Event(ctx, f.TenantID, placer.String(), "source.set", "channel:"+lk.channel.Name+"/ext:"+name,
+			map[string]any{"name": name, "source": lk.label, "before": before, "arrival": false, "mode": store.RuleFollow}); err != nil {
+			return err
+		}
+		return tx.BumpReleaseVersion(ctx, f.ChannelID)
+	})
+	return took, err
 }
 
 // takeName writes a name's follow rule under the channel lock, checking again that the channel

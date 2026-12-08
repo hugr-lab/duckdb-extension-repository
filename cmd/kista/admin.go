@@ -109,7 +109,10 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   follow a whole source (spec 0033): its names the channel has
                                                   no rule for are taken, each new version placed (auto, a new
                                                   follow's default) or left to an administrator (manual); -mode
-                                                  changes a follow's; without a source, the follows
+                                                  changes a follow's; a passthrough channel with no follow (none
+                                                  chosen at its creation, or its upstream removed) follows a
+                                                  public eager or bundle-mode duckdb-core upstream (a tenant
+                                                  administrator's); without a source, the follows
   channel unfollow <tenant>/<channel> <source>   stop following it; what it placed stays
   channel hold <tenant>/<channel> [<duration>]   the channel's hold (spec 0033): an automatic placement waits
                                                   until an entry's arrival plus it (24h, 2d; 0 for none)
@@ -2005,12 +2008,19 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		if *outcome != "" && !upstream.CellOutcome(*outcome) {
 			return fmt.Errorf("%w: -outcome is one of %s", errUsage, strings.Join(append(upstream.CellOutcomes(), upstream.NotAsked), ", "))
 		}
+		// the first page before the table: an unknown upstream or a refusal fails the command (exit 1);
+		// a later page's failure is printed where it stopped
+		cs, err := a.svc.Upstreams.Cells(ctx, a.actor, pos[0], pos[1], *outcome, after, 500)
+		if err != nil {
+			return err
+		}
 		a.table("DUCKDB\tPLATFORM\tNAME\tOUTCOME\tFETCHED\tDETAIL", func(w io.Writer) {
-			for {
-				cs, err := a.svc.Upstreams.Cells(ctx, a.actor, pos[0], pos[1], *outcome, after, 500)
-				if err != nil {
-					fmt.Fprintf(w, "error: %v\n", err)
-					return
+			for first := true; ; first = false {
+				if !first {
+					if cs, err = a.svc.Upstreams.Cells(ctx, a.actor, pos[0], pos[1], *outcome, after, 500); err != nil {
+						fmt.Fprintf(w, "error: %v\n", err)
+						return
+					}
 				}
 				for _, c := range cs {
 					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", c.DuckDBVersion, c.Platform, c.Name, c.Outcome, ts(c.FetchedAt), c.Detail)

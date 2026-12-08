@@ -101,8 +101,9 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
   const passthrough = kind === 'passthrough'
   // the channel's follows: their card, and the mode a follow's rule acts as (spec 0053)
   const fpath = `${api}/channels/${seg(channel)}/follows`
-  const follows = useLoad(() => (signed || passthrough ? client.get<{ follows: FollowRow[] }>(fpath).then((r) => r.data.follows) : Promise.resolve([])),
-    [fpath, signed, passthrough])
+  // read once the channel's kind is known: a signed or passthrough channel's
+  const follows = useLoad(() => (signed || passthrough ? client.get<{ follows: FollowRow[] }>(fpath).then((r) => r.data.follows)
+    : Promise.resolve(undefined)), [fpath, signed, passthrough])
   const followOf = (source: string) => {
     const f = follows.data?.find((x) => x.source === source)
     return f ? f.mode || 'auto' : undefined
@@ -246,7 +247,7 @@ function ChannelHold({ channel }: { channel: string }) {
 }
 
 /** What useLoad answers: the data once read, its error, and a reload. */
-type Loaded<T> = { data?: T; error?: unknown; reload: () => void }
+type Loaded<T> = { data?: T; error?: unknown; loading: boolean; reload: () => void }
 
 /** The mode a Follow form leaves as it is: an existing follow's ("keep"), or a new one's (auto). */
 export function keptFollowWords(followed?: string) {
@@ -277,8 +278,9 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
   const { busy, failure, act } = useAction('The follow', reload)
   const follows = list.data ?? []
   const followed = follows.find((f) => f.source === source.trim())
-  // a passthrough channel follows again only once its follow is gone
-  const offer = !fixed || (list.data !== undefined && follows.length === 0)
+  // a passthrough channel follows again only once its follow is gone, as read for it (not a read
+  // still on its way, nor one made before its kind was known)
+  const offer = !fixed || (!list.loading && list.data !== undefined && follows.length === 0)
   return (
     <Card title="Follows">
       <div className="flex flex-col gap-4">

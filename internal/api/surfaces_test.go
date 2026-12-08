@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/symbols/symtest"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
@@ -193,9 +195,11 @@ func TestCatalogueRoutePlaces(t *testing.T) {
 	if r := m.upload(t, T+"/catalogue/extensions/other_ext/builds"+q, chanCI, built(t, "1.0", "other_ext_duckdb_cpp_init")); r.status != 404 {
 		t.Fatalf("a channel's grant on the catalogue's route: %d %s", r.status, r.body)
 	}
-	// the tenant's own build is placed by hand only: a manual rule of the tenant takes nothing new
-	if r := m.call(t, "PUT", T+"/channels/prod/sources/own_ext", ta, `{"source":"tenant","mode":"manual"}`); r.status != 200 {
-		t.Fatalf("a rule of the tenant: %d %s", r.status, r.body)
+	// the tenant's own build is placed by hand only: 1.0 placed by hand into prod (its manual rule),
+	// then 1.0 for another DuckDB version prod serves is not completed at its arrival (the pass does it;
+	// prod without a delay, which would hold a completion back)
+	if r := m.call(t, "PUT", T+"/channels/prod/hold", ta, `{"hold":"0s"}`); r.status != 200 {
+		t.Fatalf("prod's hold: %d %s", r.status, r.body)
 	}
 	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|tom", []string{"publish"}, tenants.GrantOn{Package: "own_ext"}); err != nil {
 		t.Fatal(err)
@@ -204,6 +208,32 @@ func TestCatalogueRoutePlaces(t *testing.T) {
 	if a := read(r); r.status != 201 || placedIn(a) != "" || a.Source != "tenant" {
 		t.Fatalf("the tenant's own build: %d %s", r.status, r.body)
 	}
+	if r := m.call(t, "POST", T+"/channels/prod/extensions/own_ext/releases/place", m.toks["server admin"],
+		`{"source":"tenant","version":"1.0"}`); r.status != 201 {
+		t.Fatalf("1.0 placed by hand: %d %s", r.status, r.body)
+	}
+	if _, err := m.env.ten.AddVersion(ctx, admin, "v2.1.0", "release", []string{"v1.5.6", "v2.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.env.ten.SetChannelVersions(ctx, admin, "acme", "prod", []string{"v2.1.0"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r = m.upload(t, T+"/catalogue/extensions/own_ext/builds"+q, ta, builtOn(t, "1.0", "v2.1.0", "own_ext_duckdb_cpp_init"))
+	if a := read(r); r.status != 201 || placedIn(a) != "" || a.Source != "tenant" {
+		t.Fatalf("the tenant's own build for v2.1.0, completed at its arrival: %d %s", r.status, r.body)
+	}
+}
+
+// builtOn is built for another DuckDB version.
+func builtOn(t *testing.T, version, duckdb string, exports ...string) []byte {
+	t.Helper()
+	block, err := extfile.EncodeMetadata(extfile.Metadata{Platform: "linux_amd64", DuckDBVersion: duckdb, ExtensionVersion: version, ABI: extfile.ABICPP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := append(symtest.ELF(exports...), extfile.MetadataPrefix...)
+	b = append(b, block[:]...)
+	return append(b, make([]byte, extfile.SignatureSize)...)
 }
 
 // Spec 0053 phase 4c: a passthrough channel created following an existing duckdb-core upstream
@@ -273,6 +303,17 @@ func TestPassthroughRoute(t *testing.T) {
 		if r := m.call(t, "PUT", T+"/channels/autoload/follows/"+path, ta, body); r.status != 400 {
 			t.Errorf("following %s %s: %d %s", path, body, r.status, r.body)
 		}
+	}
+	// choosing its upstream is a tenant administrator's, not its channel's administrators'
+	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|pat", []string{"admin"}, tenants.GrantOn{Channel: "autoload"}); err != nil {
+		t.Fatal(err)
+	}
+	pat := m.keys.sign(t, idpURL, map[string]any{"sub": "pat", "aud": publicURL + "/acme"})
+	if r := m.call(t, "GET", T+"/channels/autoload/follows", pat, ""); r.status != 200 {
+		t.Fatalf("its channel administrator reads its follows: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "PUT", T+"/channels/autoload/follows/upstream:core2", pat, ""); r.status != 404 {
+		t.Fatalf("its channel administrator chooses its upstream: %d %s", r.status, r.body)
 	}
 	if r := m.call(t, "PUT", T+"/channels/autoload/follows/upstream:core2", ta, ""); r.status != 200 || r.json(t)["mode"] != "auto" {
 		t.Fatalf("following core2: %d %s", r.status, r.body)
