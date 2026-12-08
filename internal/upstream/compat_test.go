@@ -39,7 +39,7 @@ func TestRevocationUnknownState(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+			if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 				t.Fatalf("run %d: %+v", i, r)
 			}
 		}
@@ -127,7 +127,7 @@ func TestDashRoutesNewerAPI(t *testing.T) {
 		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 || r.Counts["discovered"] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 || r.Counts["discovered"] != 1 {
 			t.Fatalf("the first run: %+v", r)
 		}
 		c := en.releases(t, "tresor")[0]
@@ -225,7 +225,7 @@ func TestLicenseNewerFormat(t *testing.T) {
 					}
 				}
 			}
-			if r := en.sync(t, false); r.Counts[store.CellReleased] != 2 {
+			if r := en.sync(t, false); r.Counts[store.CellLanded] != 2 {
 				t.Fatalf("a run: %+v", r)
 			}
 			u, err := en.up.Get(ctx, admin, "acme", "acme-repo")
@@ -354,7 +354,7 @@ func TestExportNewerPlan(t *testing.T) {
 			}
 			// the bundle carries the known source, and the site takes it
 			if r := g.importSite(t, buf.Bytes()); len(r.Targets) != 1 || r.Targets[0].Status != upstream.TargetImported ||
-				r.Targets[0].Result.Counts[store.CellReleased] != 1 || len(r.LeftOut) != 0 {
+				r.Targets[0].Result.Counts[store.CellLanded] != 1 || len(r.LeftOut) != 0 {
 				t.Fatalf("the import: %+v", r)
 			}
 		})

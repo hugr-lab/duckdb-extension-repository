@@ -90,13 +90,13 @@ func TestAdminBundleImport(t *testing.T) {
 	admin(0, nil, "upstream", "revocations", "acme", "air", "on")
 
 	got := admin(0, nil, "bundle", "import", "acme", signed, "-dry-run")
-	if !strings.Contains(got, "(dry run)") || !strings.Contains(got, "would_release 1") {
+	if !strings.Contains(got, "(dry run)") || !strings.Contains(got, "would_land 1") {
 		t.Fatalf("dry run: %s", got)
 	}
 	got = admin(0, nil, "bundle", "import", "acme", signed)
 	in, _ := os.ReadFile(signed)
 	inputSHA := "input sha256 " + sha(in)
-	if !strings.Contains(got, "air") || !strings.Contains(got, "released 1") || !strings.Contains(got, inputSHA) {
+	if !strings.Contains(got, "air") || !strings.Contains(got, "landed 1") || !strings.Contains(got, inputSHA) {
 		t.Fatalf("import: %s", got)
 	}
 	if got := admin(0, in, "bundle", "import", "acme", "-"); !strings.Contains(got, "unchanged 1") || !strings.Contains(got, inputSHA) {
@@ -211,7 +211,7 @@ func TestAdminBundleExport(t *testing.T) {
 	if code := run([]string{"bundle", "sign", "-key", bundleKey, "-plan", plan, "-in", unsigned, "-o", signed}, &out, &errb); code != 0 {
 		t.Fatal(errb.String())
 	}
-	if got := admin(0, "bundle", "import", "site", signed); !strings.Contains(got, "released 1") {
+	if got := admin(0, "bundle", "import", "site", signed); !strings.Contains(got, "landed 1") {
 		t.Fatalf("import: %s", got)
 	}
 	// signed as it is written: the same file, already held

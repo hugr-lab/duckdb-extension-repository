@@ -32,7 +32,7 @@ func lazySetup(t *testing.T, en *env) store.Upstream {
 		}
 	}
 	sp := en.spec(store.UpstreamEntry{Name: "a", Eager: true}, store.UpstreamEntry{Name: "b"}, store.UpstreamEntry{Name: "c"})
-	sp.FetchMode = store.FetchLazy
+	sp.FetchMode = store.FetchLazy // its matrix: the server's two versions
 	u, err := en.up.Add(ctx, admin, "acme", sp)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func lazySetup(t *testing.T, en *env) store.Upstream {
 func (en *env) runDue(t *testing.T, u store.Upstream) upstream.Result {
 	t.Helper()
 	must(t, func() error {
-		return en.st.InTenantTx(ctx, u.TenantID, nil, func(tx *store.Tx) error { return tx.MakeDue(ctx, u.ID, "") })
+		return en.st.InTenantTx(ctx, u.TenantID, nil, func(tx *store.Tx) error { return tx.MakeDue(ctx, u.ID) })
 	})
 	en.run.Once(ctx)
 	cur, err := en.up.Get(ctx, admin, "acme", u.Name)
@@ -101,7 +101,7 @@ func TestLazyRun(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		u := lazySetup(t, en)
 		r := en.runDue(t, u)
-		if r.Counts[store.CellReleased] != 2 || r.Counts["not_asked"] != 4 {
+		if r.Counts[store.CellLanded] != 2 || r.Counts["not_asked"] != 4 {
 			t.Fatalf("the first run: %+v", r.Counts)
 		}
 		for _, n := range []string{"b", "c"} {
@@ -115,7 +115,7 @@ func TestLazyRun(t *testing.T) {
 		// an ask is a cell: b on v2.0.0 only
 		en.ask(t, u, "v2.0.0", "linux_amd64", "b")
 		r = en.runDue(t, u)
-		if r.Counts[store.CellReleased] != 1 || r.Counts[store.CellUnchanged] != 2 || r.Counts["not_asked"] != 3 {
+		if r.Counts[store.CellLanded] != 1 || r.Counts[store.CellUnchanged] != 2 || r.Counts["not_asked"] != 3 {
 			t.Fatalf("the run after an ask: %+v", r.Counts)
 		}
 		if g, _ := en.repo.count(cellPath("v2.1.0", "linux_amd64", "b")); g != 0 {
@@ -124,7 +124,7 @@ func TestLazyRun(t *testing.T) {
 		// a new version of an asked cell arrives with the next run
 		en.repo.put("v2.0.0", "linux_amd64", "b", signed(t, en.key, cpp("1.1", "v2.0.0"), 2, "b_duckdb_cpp_init"))
 		r = en.runDue(t, u)
-		if r.Counts[store.CellReleased] != 1 {
+		if r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the refresh: %+v", r.Counts)
 		}
 		if rs := en.releases(t, "b"); len(rs) != 2 {
@@ -163,11 +163,11 @@ func TestLazySync(t *testing.T) {
 		u := lazySetup(t, en)
 		en.runDue(t, u)
 		r := en.sync(t, true)
-		if r.Counts["would_release"] != 0 || r.Counts["not_asked"] != 4 {
+		if r.Counts["would_land"] != 0 || r.Counts["not_asked"] != 4 {
 			t.Fatalf("a dry sync: %+v", r.Counts)
 		}
 		r = en.sync(t, false)
-		if r.Counts[store.CellReleased] != 4 || r.Counts["not_asked"] != 0 {
+		if r.Counts[store.CellLanded] != 4 || r.Counts["not_asked"] != 0 {
 			t.Fatalf("a sync: %+v", r.Counts)
 		}
 		if got := en.asks(t, u); len(got) != 0 {
@@ -179,7 +179,7 @@ func TestLazySync(t *testing.T) {
 		// later runs stay lazy: the synced cells are not refreshed, nor counted not_asked (fetched)
 		en.repo.put("v2.0.0", "linux_amd64", "c", signed(t, en.key, cpp("1.1", "v2.0.0"), 2, "c_duckdb_cpp_init"))
 		r = en.runDue(t, u)
-		if r.Counts[store.CellReleased] != 0 || r.Counts["not_asked"] != 0 || len(en.releases(t, "c")) != 2 {
+		if r.Counts[store.CellLanded] != 0 || r.Counts["not_asked"] != 0 || len(en.releases(t, "c")) != 2 {
 			t.Fatalf("the run after a sync: %+v", r.Counts)
 		}
 	})
@@ -270,7 +270,7 @@ func TestLazyRunCellLease(t *testing.T) {
 			t.Fatal(held, err)
 		}
 		r := en.runDue(t, u)
-		if r.Counts["busy"] != 1 || r.Counts[store.CellReleased] != 1 {
+		if r.Counts["busy"] != 1 || r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("a run with a held cell: %+v", r.Counts)
 		}
 		if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "a")); g != 0 {
@@ -294,7 +294,7 @@ func TestFetchRetry(t *testing.T) {
 		en.repo.mu.Lock()
 		en.repo.busy[p] = 10
 		en.repo.mu.Unlock()
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("ten 503s: %+v", r)
 		}
 		if g, _ := en.repo.count(p); g != 11 {
@@ -315,7 +315,7 @@ func TestFetchRetry(t *testing.T) {
 		en.repo.mu.Lock()
 		en.repo.busy[p], en.repo.busyStatus = 1, http.StatusTooManyRequests
 		en.repo.mu.Unlock()
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("a 429: %+v", r)
 		}
 		// no Retry-After, or a long one: not asked again
@@ -386,7 +386,7 @@ func TestFetchRetryFreesHost(t *testing.T) {
 		en.repo.retryAfter = "2"
 		en.repo.mu.Unlock()
 		start := time.Now()
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 2 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 2 {
 			t.Fatalf("the run: %+v", r)
 		}
 		if d := time.Since(start); d > 3500*time.Millisecond {
@@ -407,7 +407,7 @@ func TestLazyAsk(t *testing.T) {
 			t.Fatalf("the snapshot's lazy mirror: %+v", pt)
 		}
 		miss := func(name string) release.Miss {
-			return release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
+			return release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
 				Principal: "user:alice", Lazy: true}
 		}
 		a, b := en.puller(), en.puller()
@@ -444,13 +444,13 @@ func TestLazyAsk(t *testing.T) {
 		if rs := en.releases(t, "b"); len(rs) != 1 {
 			t.Fatalf("b's releases: %+v", rs)
 		}
-		evs, _ := en.st.ListEvents(ctx, u.TenantID, store.EventFilter{Kind: "upstream.release"})
+		evs, _ := en.st.ListEvents(ctx, u.TenantID, store.EventFilter{Kind: "catalogue.arrival"})
 		found := false
 		for _, e := range evs {
 			found = found || strings.Contains(e.Data, `"name":"b"`) && strings.Contains(e.Data, `"trigger":"ask"`)
 		}
 		if !found {
-			t.Fatalf("upstream.release of an ask: %+v", evs)
+			t.Fatalf("catalogue.arrival of an ask: %+v", evs)
 		}
 		if coming, err := a.Ask(ctx, true, miss("b")); err != nil || coming {
 			t.Fatalf("an ask of a fetched cell: %v %v", coming, err)
@@ -476,7 +476,7 @@ func TestLazyAsk(t *testing.T) {
 		}
 		// a cell nothing fetched is coming for two minutes after its ask; a plain request after them
 		// opens them again (it is offered again), a versioned one does not
-		b21 := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.1.0", Platform: "linux_amd64", Name: "b",
+		b21 := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.1.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true}
 		if coming, _ := a.Ask(ctx, false, b21); coming {
 			t.Fatal("a versioned ask is never coming")
@@ -512,7 +512,7 @@ func TestLazyAsk(t *testing.T) {
 		en.repo.mu.Unlock()
 		// the run fetches the asked cells besides the eager entries
 		r := en.runDue(t, u)
-		if r.Counts[store.CellReleased] != 3 || r.Counts[store.CellUnchanged] != 1 || r.Counts[store.CellMissing] != 1 {
+		if r.Counts[store.CellLanded] != 3 || r.Counts[store.CellUnchanged] != 1 || r.Counts[store.CellMissing] != 1 {
 			t.Fatalf("the run after asks: %+v", r.Counts)
 		}
 	})
@@ -525,13 +525,13 @@ func TestCallerShare(t *testing.T) {
 		u := lazySetup(t, en)
 		p := en.puller()
 		for i := range 10 {
-			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
+			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
 				Name: fmt.Sprintf("n%d", i), Principal: "client:downstream", Lazy: true})
 		}
 		if q := p.Queued(); q != 8 {
 			t.Fatalf("queued: %d", q)
 		}
-		p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
+		p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true})
 		if q := p.Queued(); q != 9 {
 			t.Fatalf("another caller's miss: %d queued", q)
@@ -541,7 +541,7 @@ func TestCallerShare(t *testing.T) {
 		}
 		// pull-through misses take the share too (not counted as asks)
 		for i := range 9 {
-			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
+			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
 				Name: fmt.Sprintf("p%d", i), Principal: "client:other"})
 		}
 		if q := p.Queued(); q != 17 {

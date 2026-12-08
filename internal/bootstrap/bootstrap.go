@@ -953,7 +953,8 @@ func tenantID(ctx context.Context, d Deps, name string) string {
 // upstreamSpec is a section's upstream as upstream add takes it.
 func upstreamSpec(u config.BootstrapUpstream) upstream.Spec {
 	return upstream.Spec{Name: u.Name, Kind: u.Kind, Prefix: u.Prefix, Channel: u.Channel, Mode: u.Mode,
-		Visibility: u.Visibility, Credential: u.Credential, FetchMode: u.Fetch, Keys: u.Keys, Platforms: u.Platforms, Entries: u.StoreEntries()}
+		Visibility: u.Visibility, Credential: u.Credential, FetchMode: u.Fetch, Keys: u.Keys, Platforms: u.Platforms, Entries: u.StoreEntries(),
+		DuckDBVersions: u.DuckDBVersions}
 }
 
 // checkUpstreams plans the section's upstreams (spec 0024): one that exists is the same or refused;
@@ -1014,6 +1015,34 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 			} else {
 				item("upstream", ub.Name, Same, "")
 			}
+			continue
+		}
+		// spec 0053 phase 4b: its own matrix's DuckDB versions, registered by the section or on the
+		// server, a development build's for a repository upstream only
+		unknown, dev := "", ""
+		for _, v := range ub.DuckDBVersions {
+			kind := ""
+			if i := slices.IndexFunc(b.Versions, func(x config.BootstrapVersion) bool { return x.Version == v }); i >= 0 {
+				kind = b.Versions[i].Kind
+			} else {
+				var err error
+				if kind, err = d.Store.DuckDBVersionKind(ctx, v); err != nil {
+					return err
+				}
+			}
+			switch {
+			case kind == "" && unknown == "":
+				unknown = v
+			case kind == "dev" && ub.Kind != store.UpstreamRepo && dev == "":
+				dev = v
+			}
+		}
+		if unknown != "" {
+			item("upstream", ub.Name, Refused, "its duckdb_versions name %s, registered neither by the section nor on the server", unknown)
+			continue
+		}
+		if dev != "" {
+			item("upstream", ub.Name, Refused, "its duckdb_versions name %s, a development build: DuckDB's repositories publish nothing for one", dev)
 			continue
 		}
 		if !readSources {
@@ -1110,6 +1139,8 @@ func upstreamDiff(cur store.Upstream, want config.BootstrapUpstream, channelID s
 		return "visibility"
 	case cur.Credential != want.Credential:
 		return "credential"
+	case !slices.Equal(slices.Sorted(slices.Values(cur.DuckDBVersions)), slices.Sorted(slices.Values(want.DuckDBVersions))):
+		return "duckdb_versions" // spec 0053 phase 4b: its own matrix
 	}
 	for _, k := range want.Keys {
 		if !slices.Contains(cur.Keys, k) {

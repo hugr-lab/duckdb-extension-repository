@@ -97,7 +97,7 @@ func (s *Service) Plan(ctx context.Context, a authz.Actor, tenant string, sel Pl
 				src.keys = append(src.keys, k)
 			}
 		}
-		versions, err := s.Store.ChannelVersions(ctx, u.ChannelID)
+		versions, err := s.Store.MatrixVersions(ctx, u) // spec 0053 phase 4b: a plan's DuckDB versions are the server's
 		if err != nil {
 			return bundle.Plan{}, err
 		}
@@ -134,8 +134,7 @@ func (s *Service) Plan(ctx context.Context, a authz.Actor, tenant string, sel Pl
 						}
 					}
 					c, ok := cells[ck]
-					conditional := ok && c.BodyHash != "" && slices.Contains([]string{store.CellReleased, store.CellUnchanged,
-						store.CellYanked, store.CellRetired, store.CellConflict}, c.Outcome)
+					conditional := ok && c.BodyHash != "" && slices.Contains([]string{store.CellLanded, store.CellUnchanged, store.CellConflict}, c.Outcome)
 					switch {
 					case m.held == nil && conditional:
 						m.held = &held{etag: c.ETag, hash: c.BodyHash, ok: true}

@@ -20,7 +20,7 @@ describe('upstreams', () => {
     expect(upstreamBody({ ...form, mode: 'pull-through', fetch: 'lazy' }, []).fetch).toBeUndefined()
     expect(upstreamBody({ ...form, fetch: 'lazy' }, [], true).fetch).toBe('eager') // a passthrough channel takes no lazy mirror
     expect(outcomeWords('not_asked')).toBe('not asked yet')
-    expect(outcomeWords('released')).toBe('released')
+    expect(outcomeWords('landed')).toBe('landed')
     expect(modeWords({ mode: 'mirror', fetch: 'lazy' })).toBe('mirror, lazy')
     expect(modeWords({ mode: 'mirror', fetch: 'eager' })).toBe('mirror')
     expect(modeWords({ mode: 'pull-through' })).toBe('pull-through')
@@ -46,7 +46,7 @@ describe('upstreams', () => {
   it('reads names once each, and a run as its counts above zero', () => {
     expect(entryNames('a, b  a\n*')).toEqual(['a', 'b', '*'])
     expect(entryNames('  ')).toEqual([])
-    expect(countsLine({ started: '', ended: '', counts: { released: 2, unchanged: 0, missing: 1 } })).toBe('released 2 · missing 1')
+    expect(countsLine({ started: '', ended: '', counts: { landed: 2, unchanged: 0, missing: 1 } })).toBe('landed 2 · missing 1')
     expect(countsLine({ started: '', ended: '', counts: { unchanged: 0 } })).toBe('nothing to do')
     expect(countsLine(undefined)).toBe('')
   })

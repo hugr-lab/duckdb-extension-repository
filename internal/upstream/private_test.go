@@ -70,7 +70,7 @@ func TestPrivateUpstream(t *testing.T) {
 				t.Fatal(err)
 			}
 			en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-			sp := en.spec(store.UpstreamEntry{Name: "tresor"})
+			sp := en.specOne(store.UpstreamEntry{Name: "tresor"})
 			// who may use a credential: refused alike, unknown or another's
 			for name, mutate := range map[string]func(s *struct{ cred, kind, vis string }){
 				"another tenant's":  func(s *struct{ cred, kind, vis string }) { s.cred = "beta-only" },
@@ -104,7 +104,7 @@ func TestPrivateUpstream(t *testing.T) {
 				t.Fatal("made public without allow_public")
 			}
 			// the token goes with the files, and the release is private
-			if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+			if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 				t.Fatalf("a run: %+v", r)
 			}
 			rs := en.releases(t, "tresor")
@@ -218,7 +218,7 @@ func TestPrivateUpstreamRules(t *testing.T) {
 			restricted, _ := credential.New([]config.Credential{{Name: "open", Tenants: []string{"acme"}, Prefixes: []string{en.repo.srv.URL + "/"},
 				Kind: "token_file", TokenFile: tokenFile}}, credential.Deps{})
 			en.up.Credentials = credential.Configured(restricted)
-			if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+			if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 				t.Fatalf("a run: %+v", r)
 			}
 			rel := en.releases(t, "tresor")[0].Release
@@ -278,7 +278,7 @@ func TestPrivateUpstreamRules(t *testing.T) {
 			clock = clock.Add(31 * time.Second)
 			cmu.Unlock()
 			en.up.Credentials = credential.Configured(cc)
-			if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 || idp.n != 2 {
+			if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 || idp.n != 2 {
 				t.Fatalf("a refused token, then a new one: %+v (%d tokens)", r, idp.n)
 			}
 			// the identity provider refusing kista's own client: the run fails, logged, no cell recorded

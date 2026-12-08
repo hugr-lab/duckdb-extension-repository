@@ -59,7 +59,12 @@ spooled locally, verified, and the same spool is committed, with no second fetch
   mirrors](upstreams.md#the-first-request)) are caused only by a caller holding `install` on the
   name, for a name the upstream lists (or `*` for pull-through), bounded per tenant and per caller;
   a caller without the grant gets the answer it would get without them, so it learns nothing of what
-  is mirrored.
+  is mirrored. The channel decides whom it asks (spec 0053 phase 4b): a channel whose rule names a
+  lazy or pull-through upstream, or that follows one, lets its own `install` holders drive that
+  upstream's fetches, whichever channel the upstream was made in. Following such an upstream is a
+  channel administrator's act, as giving `install` is: the fetches count against the tenant's
+  limits and bytes, and what they bring lands in the catalogue for every channel taking the
+  upstream.
 
 A build that fails any check is rejected: a publisher gets an error answer, and an upstream run
 records the rejection as an `upstream.rejected` event.
@@ -88,12 +93,12 @@ is held.
     each version once the channel's delay has passed. A follow is the tenant's consent to a source, not to a name: a
     tenant that follows a publisher gets that publisher's `httpfs` wherever the channel has no rule
     for `httpfs`;
-  - `*` on a pull-through upstream, or on a mirror of a kista channel, takes any name no other
-    upstream of the channel lists when its fetch starts; a name listed after that is settled by the
-    channel's rule.
+  - `*` on a pull-through upstream takes any name no upstream the channel follows lists when its
+    fetch starts, and `*` on a mirror of a kista channel any name no other upstream made in its
+    channel lists; a name listed after that is settled by the channel's rule.
 - **Listing a name does not hold it.** A publisher or a follow takes a name a lazy mirror or a
   pull-through upstream of the channel lists but has not fetched yet, as any name without a rule.
-  `*` never takes a name another upstream of the channel lists.
+  `*` never takes a name another upstream the channel follows lists.
 - **What to do.** A channel that must take a name from one source gets a rule for it beforehand: a
   channel administrator writes a rule for any name and any source of the tenant before a build
   exists. An administrator who finds a name taken switches the rule back, which lets the other

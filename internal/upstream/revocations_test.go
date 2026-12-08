@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -131,8 +133,8 @@ func states(t *testing.T, en *env, channel, name string) map[string]string {
 // Spec 0039: a mirror of a kista reads its revocations first in each run, matches them by build and
 // stores them; switched off it shows them and applies nothing; switched on it applies them: a
 // withdrawal as the upstream's block (its builds' releases yanked in the home channel and in the
-// channels they were promoted to, the body refused from it), a yank as a yank in the home channel
-// only. A stronger state is applied again; a lift restores what it yanked and is not applied again
+// channels they were promoted to, the body refused from it), a yank as a yank in every channel (spec
+// 0053 phase 4b: every channel takes the upstream's builds alike). A stronger state is applied again; a lift restores what it yanked and is not applied again
 // unless stronger; an administrator's block takes over what an upstream yanked.
 func TestRevocationPass(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
@@ -145,7 +147,7 @@ func TestRevocationPass(t *testing.T) {
 					t.Fatalf("add: %+v %v", u, err)
 				}
 			}
-			if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+			if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 				t.Fatalf("run %d: %+v", i, r)
 			}
 		}
@@ -202,13 +204,13 @@ func TestRevocationPass(t *testing.T) {
 			t.Fatalf("the blocked body fetched again: %+v", r)
 		}
 
-		// a yank: the home channel only; then a withdrawal of the same build, applied again as a block
+		// a yank: every channel; then a withdrawal of the same build, applied again as a block
 		k.set(row(v10, store.RevokeWithdrawn, "CVE-2026"), row(v11, store.RevokeYanked, ""))
 		if r := en.sync(t, false); r.Counts["revoked"] != 1 {
 			t.Fatalf("a yank: %+v", r)
 		}
-		if p, o := states(t, en, "prod", "tresor"), states(t, en, "other", "tresor"); p["1.1"] != store.ReleaseYanked || o["1.1"] != store.ReleaseActive {
-			t.Fatalf("a yank in the home channel only: %+v %+v", p, o)
+		if p, o := states(t, en, "prod", "tresor"), states(t, en, "other", "tresor"); p["1.1"] != store.ReleaseYanked || o["1.1"] != store.ReleaseYanked {
+			t.Fatalf("a yank in every channel: %+v %+v", p, o)
 		}
 		k.set(row(v10, store.RevokeWithdrawn, "CVE-2026"), row(v11, store.RevokeBlocked, "malware"))
 		if r := en.sync(t, false); r.Counts["revoked"] != 1 {
@@ -602,6 +604,70 @@ func TestRevocationsImported(t *testing.T) {
 		res = en.importB(t, bu, old, upstream.ImportOptions{})
 		if tr := target(t, res, "air"); tr.Result.Counts["revoked"] != 0 || en.releases(t, "x")[0].State != store.ReleaseActive {
 			t.Fatalf("a replay after a reset undid the lift: %+v", tr)
+		}
+	})
+}
+
+// An upstream's yank reaches the channels that place later (spec 0053 phase 4b): a channel whose
+// delay had not passed when the home channel took the build never places it, by its follow or a rule
+// of its own, nor by hand, until a lift, which makes it due and lets the pass place it.
+func TestUpstreamYankReachesLaterPlacements(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		clock := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
+		en.st.Now = func() time.Time { return clock }
+		pass := func() {
+			(&release.Placer{Service: en.rel, Holder: "test", Log: slog.New(slog.DiscardHandler)}).Once(ctx, false)
+		}
+		k := en.kista()
+		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
+		if _, err := en.rel.SetChannelHold(ctx, admin, "acme", "other", 24*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := en.rel.SetFollow(ctx, admin, "acme", "other", "upstream:acme-repo", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := en.up.SetRevocations(ctx, admin, "acme", "acme-repo", true, 0); err != nil {
+			t.Fatal(err)
+		}
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
+			t.Fatalf("the run: %+v", r)
+		}
+		rs := en.releases(t, "tresor")
+		if len(rs) != 1 || len(en.releasesIn(t, "other", "tresor")) != 0 {
+			t.Fatalf("prod took it, other waits: %+v", rs)
+		}
+		k.set(row(rs[0], store.RevokeYanked, ""))
+		if r := en.sync(t, false); r.Counts["revoked"] != 1 || states(t, en, "prod", "tresor")["1.0"] != store.ReleaseYanked {
+			t.Fatalf("the yank: %+v", r)
+		}
+		// other's delay ends: its follow does not place the yanked build, nor a rule of its own, nor a
+		// placement by hand
+		clock = clock.Add(25 * time.Hour)
+		pass()
+		if got := en.releasesIn(t, "other", "tresor"); len(got) != 0 {
+			t.Fatalf("other placed the yanked build by its follow: %+v", got)
+		}
+		must(t, func() error {
+			_, err := en.rel.SetSource(ctx, admin, "acme", "other", "tresor", "upstream:acme-repo", store.RuleAuto)
+			return err
+		})
+		pass()
+		if got := en.releasesIn(t, "other", "tresor"); len(got) != 0 {
+			t.Fatalf("other placed the yanked build by its rule: %+v", got)
+		}
+		if _, _, err := en.rel.Place(ctx, admin, "acme", "other", "tresor", release.PlaceOptions{Source: "upstream:acme-repo", Version: "1.0"}); err == nil {
+			t.Fatal("the yanked build placed by hand")
+		}
+		// lifted: restored in prod, and other's rule is due, so the pass places it
+		if n, err := en.up.LiftRevocation(ctx, admin, "acme", "acme-repo", rs[0].BuildID, 0); err != nil || n != 1 {
+			t.Fatalf("the lift: %d %v", n, err)
+		}
+		pass()
+		if st := states(t, en, "other", "tresor"); st["1.0"] != store.ReleaseActive {
+			t.Fatalf("other after the lift: %+v", st)
 		}
 	})
 }

@@ -260,7 +260,7 @@ func TestExport(t *testing.T) {
 			}
 
 			ir := g.importSite(t, data)
-			if tr := target(t, ir, "air"); tr.Result.Counts[store.CellReleased] != 2 || tr.Result.Counts[store.CellMissing] != 2 {
+			if tr := target(t, ir, "air"); tr.Result.Counts[store.CellLanded] != 2 || tr.Result.Counts[store.CellMissing] != 2 {
 				t.Fatalf("the import: %+v", tr)
 			}
 
@@ -290,7 +290,7 @@ func TestExport(t *testing.T) {
 			if !bytes.Equal(files[cells["tresor"].File], g.files["tresor@1.1"]) || cells["acl"].Outcome != bundle.Unchanged {
 				t.Fatalf("-sync: %+v", cells)
 			}
-			if tr := target(t, g.importSite(t, data), "air"); tr.Result.Counts[store.CellReleased] != 1 {
+			if tr := target(t, g.importSite(t, data), "air"); tr.Result.Counts[store.CellLanded] != 1 {
 				t.Fatalf("the new version's import: %+v", tr)
 			}
 
@@ -528,7 +528,7 @@ func TestExportSources(t *testing.T) {
 			}
 			// the site takes it from a bundle-mode upstream of that prefix
 			ir := g.importSite(t, data)
-			if tr := target(t, ir, "own"); tr.Result.Counts[store.CellReleased] != 1 {
+			if tr := target(t, ir, "own"); tr.Result.Counts[store.CellLanded] != 1 {
 				t.Fatalf("the import: %+v", tr)
 			}
 			srs, err := g.rel.List(ctx, admin, "site", "prod", "tresor")

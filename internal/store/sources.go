@@ -139,15 +139,6 @@ func (t *Tx) RecheckRules(ctx context.Context, channelID string) error {
 	return err
 }
 
-// RecheckRule makes the placement pass look at a channel's rule for a name again, as RecheckRules
-// does every rule of the channel (spec 0033 phase A2: a mirror's entry found again and left to the
-// pass in its home channel, which a look begun before does not record itself over).
-func (t *Tx) RecheckRule(ctx context.Context, channelID, name string) error {
-	_, err := t.exec(ctx, "UPDATE channel_sources SET checked_at = NULL, due_at = ? WHERE channel_id = ? AND name = ?",
-		t.s.d.timeArg(t.Now()), channelID, name)
-	return err
-}
-
 // ClearChannelSource removes a channel's source for a name, and returns the one it had ("": none).
 func (t *Tx) ClearChannelSource(ctx context.Context, channelID, name string) (string, error) {
 	before, had, err := t.ChannelSourceOf(ctx, channelID, name)
@@ -173,28 +164,11 @@ func (t *Tx) UpstreamRemoved(ctx context.Context, source string) (bool, error) {
 	return n == 0, err
 }
 
-// SourceTakes reports whether a channel takes a name from a source (spec 0031): it has no source
-// for the name, the source is it, or the name's source is a removed upstream's and the source is
-// an upstream (its successor).
-func (s *Store) SourceTakes(ctx context.Context, channelID, name, source string) (sel ChannelSource, takes bool, err error) {
-	err = s.InTx(ctx, "", func(tx *Tx) error {
-		var had bool
-		if sel, had, err = tx.ChannelSourceOf(ctx, channelID, name); err != nil || !had || sel.Source == source {
-			takes = err == nil
-			return err
-		}
-		if !strings.HasPrefix(source, SourceUpstreamPrefix) {
-			return nil
-		}
-		takes, err = tx.UpstreamRemoved(ctx, sel.Source)
-		return err
-	})
-	return sel, takes, err
-}
-
-// ChannelSources are a channel's sources, by name.
-func (s *Store) ChannelSources(ctx context.Context, channelID string) (map[string]ChannelSource, error) {
-	rows, err := s.db.QueryContext(ctx, s.d.rebind(`SELECT `+channelSourceCols+` FROM channel_sources WHERE channel_id = ?`), channelID)
+// ChannelSources are a channel's sources, by name: of names only, when given (past MaxNamesIn,
+// every name's).
+func (s *Store) ChannelSources(ctx context.Context, channelID string, names ...string) (map[string]ChannelSource, error) {
+	of, args := namesIn("name", names, []any{channelID})
+	rows, err := s.db.QueryContext(ctx, s.d.rebind(`SELECT `+channelSourceCols+` FROM channel_sources WHERE channel_id = ?`+of), args...)
 	if err != nil {
 		return nil, err
 	}

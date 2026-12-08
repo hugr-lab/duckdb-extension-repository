@@ -174,12 +174,14 @@ var catalogue = map[Kind][]string{
 	"publisher.key.add":       {"publisher", "key", "fingerprint", "type", "title", "expires_at"},
 	"publisher.key.remove":    {"publisher", "key", "fingerprint", "type", "title", "purge_held", "purged", "kept"},
 	// releases
-	"release.add":       {"release", "name", "version", "platform", "slot", "body_hash", "visibility", "current"},
-	"release.publish":   {"release", "name", "version", "platform", "slot", "body_hash", "visibility", "current", "provenance"},
-	"release.promote":   {"releases", "name", "from_channel", "version", "provenance"},
-	"release.place":     {"releases", "name", "version", "source", "placed", "early"}, // spec 0033: by hand, auto or manual; early (A2)
-	"catalogue.arrival": {"build", "name", "version", "platform", "slot", "body_hash", "source", "visibility", "package_type", "available_at", "provenance"},
-	"catalogue.purge":   {"build", "name", "version", "platform", "slot", "body_hash", "package_type", "reason", "key"},
+	"release.add":     {"release", "name", "version", "platform", "slot", "body_hash", "visibility", "current"},
+	"release.publish": {"release", "name", "version", "platform", "slot", "body_hash", "visibility", "current", "provenance"},
+	"release.promote": {"releases", "name", "from_channel", "version", "provenance"},
+	"release.place":   {"releases", "name", "version", "source", "placed", "early"}, // spec 0033: by hand, auto or manual; early (A2)
+	// spec 0053 phase 4b: an upstream's build says its upstream, url, key, trigger and bundle
+	"catalogue.arrival": {"build", "name", "version", "platform", "slot", "body_hash", "source", "visibility", "package_type", "available_at", "provenance",
+		"upstream", "url", "key", "trigger", "bundle"},
+	"catalogue.purge": {"build", "name", "version", "platform", "slot", "body_hash", "package_type", "reason", "key"},
 	// spec 0033 phase A2: a source's hold (with how many held entries a raise held longer), or a channel's
 	"catalogue.hold": {"source", "channel", "hold", "before", "held"},
 	// spec 0033 phase B: a version withdrawn from a publisher (how many of the tenant's channels it
@@ -219,10 +221,9 @@ var catalogue = map[Kind][]string{
 	"release.purge":     {"release", "name", "version", "platform", "slot", "body_hash", "reason", "pins_removed"},
 	"block.add":         {"body_hash", "reason"},
 	"block.remove":      {"body_hash"},
-	"upstream.add":      {"name", "kind", "prefix", "channel", "mode", "fetch", "visibility", "keys", "platforms", "extensions", "credential", "revocations"},
+	"upstream.add":      {"name", "kind", "prefix", "channel", "mode", "fetch", "visibility", "keys", "platforms", "extensions", "credential", "revocations", "duckdb_versions"},
 	"upstream.remove":   {"name"},
 	"upstream.change":   {"name", "change", "value", "versions", "eager", "visibility", "state"},
-	"upstream.release":  {"upstream", "release", "name", "version", "platform", "slot", "body_hash", "url", "key", "bundle", "trigger"},
 	"upstream.rejected": {"upstream", "duckdb_version", "platform", "name", "outcome"},
 	"upstream.run":      {"upstream", "dry_run", "counts", "error", "bundle"},
 	// spec 0039: the switch applying a remote's revocations (and how many stored revocations were not
@@ -312,7 +313,7 @@ func SubjectForm(k Kind) string {
 		return "tenant:<name>"
 	case "decision.set", "decision.clear": // spec 0041: a channel's decision, or the tenant's
 		return "channel:<channel>/ext:<name> or ext:<name>"
-	case "upstream.release", "install":
+	case "install":
 		return release
 	case "server.start", "audit.dropped":
 		return "server"

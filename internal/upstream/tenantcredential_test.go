@@ -188,7 +188,7 @@ func TestTenantCredentialUpstream(t *testing.T) {
 			}
 			// a run: the token goes under the upstream's prefix; the release is private and its
 			// provenance names the credential as the upstream does
-			if r := te.sync(t, false); r.Counts[store.CellReleased] != 1 {
+			if r := te.sync(t, false); r.Counts[store.CellLanded] != 1 {
 				t.Fatalf("a run: %+v\n%s", r, te.log.all())
 			}
 			if a := te.repo.authorizations(); len(a) == 0 || a[len(a)-1] != "Bearer T-sub" {
@@ -220,7 +220,7 @@ func TestTenantCredentialUpstream(t *testing.T) {
 				t.Fatalf("the release made public, the setting on: %v", err)
 			}
 			te.version(t, 1)
-			if r := te.sync(t, false); r.Counts[store.CellReleased] != 1 {
+			if r := te.sync(t, false); r.Counts[store.CellLanded] != 1 {
 				t.Fatalf("a run: %+v", r)
 			}
 			newest := func() store.Release {
@@ -239,7 +239,7 @@ func TestTenantCredentialUpstream(t *testing.T) {
 			// off again, the upstream still stored public: a run stores private whatever the upstream says
 			te.res.TenantPublic = false
 			te.version(t, 2)
-			if r := te.sync(t, false); r.Counts[store.CellReleased] != 1 {
+			if r := te.sync(t, false); r.Counts[store.CellLanded] != 1 {
 				t.Fatalf("a run: %+v", r)
 			}
 			if r := newest(); r.Visibility != store.Private {
@@ -346,13 +346,13 @@ func TestTenantCredentialRunOutcomes(t *testing.T) {
 		t.Run(e.Name, func(t *testing.T) {
 			te := newTenantEnv(t, e)
 			te.version(t, 0)
-			sp := te.spec(store.UpstreamEntry{Name: "tresor"})
+			sp := te.specOne(store.UpstreamEntry{Name: "tresor"})
 			sp.Credential = "tenant:enterest"
 			u, err := te.up.Add(ctx, admin, "acme", sp)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if r := te.sync(t, false); r.Counts[store.CellReleased] != 1 {
+			if r := te.sync(t, false); r.Counts[store.CellLanded] != 1 {
 				t.Fatalf("a run: %+v", r)
 			}
 			n := 0
@@ -488,7 +488,7 @@ func TestTenantCredentialLazyRelay(t *testing.T) {
 			var relayLog strings.Builder
 			lic := &licenses.Service{Store: te.st, Authz: authz.ServerAdmin{}, Enabled: true, Fetch: te.up.Fetch, Credentials: te.res,
 				Interval: time.Hour, Log: slog.New(slog.NewTextHandler(&relayLog, nil))}
-			miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor",
+			miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor",
 				Principal: "user:alice", Lazy: true}
 			for want, fail := range map[string]func() (int, string, error){
 				"upstream.auth: the client is refused (client)": func() (int, string, error) { return 401, `{"error":"invalid_client"}`, nil },
@@ -620,7 +620,7 @@ func TestTenantCredentialResolvedOncePerRun(t *testing.T) {
 				te.repo.put("v2.0.0", "linux_amd64", n, signed(t, te.key, cpp("1.0", "v2.0.0"), 10+i, n+"_duckdb_cpp_init"))
 				entries = append(entries, store.UpstreamEntry{Name: n})
 			}
-			sp := te.spec(entries...)
+			sp := te.specOne(entries...)
 			sp.Credential = "tenant:enterest"
 			if _, err := te.up.Add(ctx, admin, "acme", sp); err != nil {
 				t.Fatal(err)
@@ -631,7 +631,7 @@ func TestTenantCredentialResolvedOncePerRun(t *testing.T) {
 					t.Error(err)
 				}
 			}}
-			if r := te.sync(t, false); r.Counts[store.CellReleased] != len(names) {
+			if r := te.sync(t, false); r.Counts[store.CellLanded] != len(names) {
 				t.Fatalf("a run whose credential's row went after its first cell: %+v", r)
 			}
 			// the next run resolves anew, and finds none
@@ -675,13 +675,13 @@ func TestTenantCredentialRunPasses(t *testing.T) {
 			te.repo.names = []string{"tresor"}
 			te.repo.mu.Unlock()
 			te.version(t, 0)
-			sp := te.spec(store.UpstreamEntry{Name: "*"})
+			sp := te.specOne(store.UpstreamEntry{Name: "*"})
 			sp.Credential, sp.Revocations = "tenant:enterest", true
 			u, err := te.up.Add(ctx, admin, "acme", sp)
 			if err != nil || !u.RemoteKista || !u.Revocations {
 				t.Fatalf("a mirror of a kista with a tenant credential: %+v %v", u, err)
 			}
-			if r := te.sync(t, false); r.Counts[store.CellReleased] != 1 || len(r.Problems) != 0 {
+			if r := te.sync(t, false); r.Counts[store.CellLanded] != 1 || len(r.Problems) != 0 {
 				t.Fatalf("a run: %+v", r)
 			}
 			problems := func(fail func() (int, string, error)) map[string]string {

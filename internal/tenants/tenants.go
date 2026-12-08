@@ -118,6 +118,7 @@ func (s *Service) SetTenantState(ctx context.Context, a authz.Actor, name, state
 
 // AddVersion registers a DuckDB version (server-wide action). kind is release or dev; capis are
 // the maximum C API version it accepts for each major (spec 0006: v1.5.6 and v2.0.0 on the pin).
+// The mirrors whose matrix is the server's DuckDB versions are due at once (spec 0053 phase 4b).
 func (s *Service) AddVersion(ctx context.Context, a authz.Actor, name, kind string, capis []string) (store.DuckDBVersion, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
 		return store.DuckDBVersion{}, err
@@ -138,6 +139,21 @@ func (s *Service) AddVersion(ctx context.Context, a authz.Actor, name, kind stri
 			if err := tx.AddCAPI(ctx, v.ID, c); err != nil {
 				return err
 			}
+		}
+		// spec 0053 phase 4b: the version joins the matrix of every upstream without a list of its own;
+		// refused when one, or a tenant, would pass the matrix caps (their administrators narrow their
+		// lists first); those mirrors fetch it now
+		over, err := tx.MatrixOver(ctx, kind == "dev")
+		if err != nil {
+			return err
+		}
+		if len(over) > 0 {
+			return fmt.Errorf("%w: the version would take past the matrix caps (limits.ceilings upstream_cells %d, tenant_cells %d): %s; "+
+				"give those upstreams their own DuckDB versions first", store.ErrInvalid, store.MaxUpstreamCells, store.MaxTenantCells,
+				strings.Join(over, ", "))
+		}
+		if err := tx.MakeMatrixDue(ctx, kind == "dev"); err != nil {
+			return err
 		}
 		return tx.Event(ctx, "", a.String(), "version.add", "version:"+v.Name, map[string]any{"version": v.Name, "kind": kind, "c_apis": capis})
 	})
@@ -253,6 +269,66 @@ func (s *Service) CreateChannel(ctx context.Context, a authz.Actor, tenant, name
 	return c, err
 }
 
+// CreatePassthrough creates a passthrough channel that follows an upstream of the tenant (spec 0053
+// phase 4b: an upstream fills the catalogue, so a passthrough channel may follow one made in another
+// channel). Its one follow is checked here, at its creation: a duckdb-core upstream, an eager mirror
+// or a bundle-mode one, public; the new channel has no delay. Its DuckDB versions are added after,
+// as any channel's. A tenant administrator's.
+func (s *Service) CreatePassthrough(ctx context.Context, a authz.Actor, tenant, name, upstream string) (store.Channel, error) {
+	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: tenant}); err != nil {
+		return store.Channel{}, err
+	}
+	c := store.Channel{Name: name, Kind: store.ChannelPassthrough, PackageType: pkgtype.DuckDBExtension}
+	t, err := s.Store.GetTenant(ctx, tenant)
+	if err != nil {
+		return c, err
+	}
+	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
+		u, err := tx.GetUpstream(ctx, t.ID, upstream)
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: upstream %s is not one of the tenant's", store.ErrInvalid, upstream)
+		}
+		if err != nil {
+			return err
+		}
+		if err := passthroughUpstream(u); err != nil {
+			return err
+		}
+		c.TenantID = t.ID
+		if err := tx.CreateChannel(ctx, &c); err != nil {
+			return err
+		}
+		if err := tx.Event(ctx, t.ID, a.String(), "channel.create", "channel:"+c.Name, map[string]any{"name": c.Name, "kind": c.Kind}); err != nil {
+			return err
+		}
+		src := store.UpstreamSource(u.ID)
+		if _, _, err := tx.SetFollow(ctx, c.ID, src, store.RuleAuto, a.String()); err != nil {
+			return err
+		}
+		return tx.Event(ctx, t.ID, a.String(), "follow.set", "channel:"+c.Name,
+			map[string]any{"source": store.SourceUpstreamPrefix + u.Name, "mode": store.RuleAuto})
+	})
+	return c, err
+}
+
+// passthroughUpstream checks that an upstream may be a passthrough channel's one follow (spec 0053):
+// a duckdb-core upstream (DuckDB checks a core-typed repository against its core keys only), an eager
+// mirror or a bundle-mode one (a passthrough channel's callers carry no token: none would ask a lazy
+// mirror or a pull-through upstream), public, without a hold (the rule upstream.SetHold keeps).
+func passthroughUpstream(u store.Upstream) error {
+	switch {
+	case u.Kind != store.UpstreamCore:
+		return fmt.Errorf("%w: a passthrough channel follows a duckdb-core upstream, not %s", store.ErrInvalid, u.Kind)
+	case u.Mode == store.ModePullThrough || u.Mode == store.ModeMirror && u.FetchMode == store.FetchLazy:
+		return fmt.Errorf("%w: a passthrough channel follows an eager mirror or a bundle-mode upstream: its requests carry no token, so no one could ask", store.ErrInvalid)
+	case u.Visibility != store.Public:
+		return fmt.Errorf("%w: a passthrough channel's releases are public: its upstream must be", store.ErrInvalid)
+	case u.Hold > 0:
+		return fmt.Errorf("%w: a passthrough channel's upstream takes no hold", store.ErrInvalid)
+	}
+	return nil
+}
+
 // ListChannels lists a tenant's channels.
 func (s *Service) ListChannels(ctx context.Context, a authz.Actor, tenant string) ([]store.Channel, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: tenant}); err != nil {
@@ -301,11 +377,6 @@ func (s *Service) SetChannelVersions(ctx context.Context, a authz.Actor, tenant,
 				return err
 			}
 			if err := tx.AddChannelVersion(ctx, c.ID, v.ID); err != nil {
-				return err
-			}
-		}
-		if len(add) > 0 { // the channel's mirrors fetch the new versions now (spec 0009)
-			if err := tx.MakeDue(ctx, "", c.ID); err != nil {
 				return err
 			}
 		}

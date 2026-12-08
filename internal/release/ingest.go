@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
@@ -21,54 +20,45 @@ var ErrSignature = errors.New("release: the signature does not verify with the u
 type Ingest struct {
 	Name, DuckDBVersion, Platform string
 	Upstream, URL                 string   // for the event (spec 0010)
-	UpstreamID                    string   // the release's source (spec 0031)
+	UpstreamID                    string   // the build's source (spec 0031)
 	Versions                      []string // accepted extension versions; none: any
 	Keys                          []*rsa.PublicKey
 	Visibility                    string
-	DryRun                        bool   // check only: nothing is committed or released
+	DryRun                        bool   // check only: nothing is committed
 	Bundle                        string // the bundle's manifest id, for the event (spec 0014)
 	Trigger                       string // what made the fetch, for the event (spec 0032): run, sync or ask
 	// KeySource is the upstream's id when it is a trusted source of licence keys (a repository
-	// upstream, spec 0021): a new release records the build's keys for it. "": none.
+	// upstream, spec 0021): the build's keys are recorded for it.
 	KeySource string
-	// Provenance makes the release's provenance from the fingerprint of the key that verified.
+	// Provenance makes the build's provenance from the fingerprint of the key that verified.
 	Provenance func(key string) string
-	// Discovered says the upstream's mirror's "*" discovered the name (spec 0039): the insert checks
-	// under its locks that no source of the tenant other than an upstream holds the name since.
-	Discovered bool
 }
 
-// Ingested is an intake's result: the release (new or the slot's), whether it existed, and the
-// key that verified. Landed is a build kept in the catalogue and placed nowhere: the channel's rule
-// for the name is manual and holds no release of its version (spec 0033). Held is a build kept in
-// the catalogue while it is held (spec 0033 phase A2: the upstream's hold, or the channel's): the
-// placement pass places it when the hold ends.
+// Ingested is an intake's result: the build in the catalogue, whether the source had its body
+// already (Existed), and the key that verified.
 type Ingested struct {
-	Release store.Release
+	Build   store.Build
 	Existed bool
-	Landed  bool
-	Held    bool
 	Key     string
 	Hash    string
 }
 
-// Ingest takes a spooled upstream file into a signed channel (spec 0009): the signature with the
-// upstream's keys, the footer against the cell, the version filter, spec 0008's file checks, the
-// tenant's block, then commit, Build (origin upstream) and release under the channel lock, where
-// a replacement of the name or another body in the slot refuses it and the same body in the slot
-// is the existing release whatever its state. The caller has authorized the run.
-func (s *Service) Ingest(ctx context.Context, a authz.Actor, sc store.ServeChannel, sp *blob.Spool, in Ingest) (Ingested, error) {
-	ch := sc.Channel
-	if ch.Kind == store.ChannelPassthrough {
-		in.Visibility = store.Public // a passthrough channel is public by nature (spec 0001)
-	}
+// Ingest takes a spooled upstream file into the tenant's catalogue as the upstream's build (spec
+// 0053 phase 4b: an upstream fills the catalogue; channels take its builds by their rules and
+// follows, PlaceArrivals): the signature with the upstream's keys, the footer against the cell, the
+// version filter, spec 0008's file checks, the tenant's block and the upstream's, then the source's
+// slot (another body of the version is a conflict: a version is immutable within its source) and
+// room, and the build lands, kept in the catalogue, with its arrival event (catalogue.arrival, with
+// the upstream's facts). The same body again is the build as it is (Existed), kept again. The
+// caller has authorized the run.
+func (s *Service) Ingest(ctx context.Context, a authz.Actor, t store.Tenant, sp *blob.Spool, in Ingest) (Ingested, error) {
 	f := sp.File()
 	key, ok := extfile.Verify(f.Hash, f.Signature, in.Keys)
 	if !ok {
 		return Ingested{}, ErrSignature
 	}
 	res := Ingested{Key: key, Hash: f.Hash.String()}
-	b, err := BuildFrom(f, sc.Tenant.ID, in.Name, a.String())
+	b, err := BuildFrom(f, t.ID, in.Name, a.String())
 	if err != nil {
 		return res, err
 	}
@@ -86,21 +76,20 @@ func (s *Service) Ingest(ctx context.Context, a authz.Actor, sc store.ServeChann
 		return res, err
 	}
 	b.Checked = true
-	if blocked, err := s.Store.Blocked(ctx, sc.Tenant.ID, b.BodyHash); err != nil || blocked {
+	if blocked, err := s.Store.Blocked(ctx, t.ID, b.BodyHash); err != nil || blocked {
 		if err == nil {
 			err = ErrBlocked
 		}
 		return res, err
 	}
-	// spec 0039: a body this upstream blocked is never taken from it again (checked again under the lock)
+	// spec 0039: a body this upstream blocked is never taken from it again (placements check again)
 	if blocked, err := s.Store.UpstreamBlocked(ctx, in.UpstreamID, b.BodyHash); err != nil || blocked {
 		if err == nil {
 			err = fmt.Errorf("%w: the upstream revoked it", ErrBlocked)
 		}
 		return res, err
 	}
-	it := item{b: b, visibility: in.Visibility, origin: store.OriginUpstream, originSignature: f.Signature, source: store.UpstreamSource(in.UpstreamID),
-		discovered: in.Discovered}
+	it := item{b: b, visibility: in.Visibility, origin: store.OriginUpstream, originSignature: f.Signature, source: store.UpstreamSource(in.UpstreamID)}
 	it.b.Source = it.source
 	if in.Provenance != nil {
 		it.provenance = in.Provenance(key)
@@ -108,192 +97,35 @@ func (s *Service) Ingest(ctx context.Context, a authz.Actor, sc store.ServeChann
 	if in.KeySource != "" && f.LicenseKeys.Err == nil && len(f.LicenseKeys.Keys) > 0 {
 		it.keys, it.keyKind, it.keySources = licenseKeys(f), store.KeySourceUpstream, []string{in.KeySource}
 	}
-	// the slot and the name's source before the body is stored (both are checked again under the lock)
-	var existing *store.Release
-	selected := false     // the name has a source the release keeps (spec 0031)
-	pinned := false       // a manual rule of this source that holds no release of the version (spec 0033)
-	var completes *served // a manual rule's held version: completed as the placement pass would
-	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
-		var err error
-		var succeeds string
-		if selected, succeeds, err = checkSource(ctx, tx, ch.ID, b.Name, it.source, true); err != nil {
-			return err
-		}
-		rule, ok, err := tx.ChannelSourceOf(ctx, ch.ID, b.Name)
-		if err != nil {
-			return err
-		}
-		manual := ok && rule.Mode == store.RuleManual
-		if ok && rule.Mode == store.RuleFollow { // a follow's rule: as the follow's mode, manual once the channel no longer follows
-			mode, err := tx.FollowModeTx(ctx, ch.ID, rule.Source)
-			if err != nil {
-				return err
-			}
-			manual = mode != store.RuleAuto
-		}
-		// a successor answers to the rule the removed upstream had (its releases become the successor's)
-		if manual && ch.Kind == store.ChannelSigned && (rule.Source == it.source || rule.Source == succeeds && succeeds != "") {
-			rels, err := tx.SourceReleases(ctx, ch.ID, rule.Source, b.Name)
-			if err != nil {
-				return err
-			}
-			capis, err := tx.ChannelCAPIs(ctx, ch.ID)
-			if err != nil {
-				return err
-			}
-			sv := newServed(rels, capis)
-			if pinned = !sv.held[b.PackageVersion]; !pinned {
-				completes = &sv
-			}
-		}
-		cands, err := tx.SlotCandidates(ctx, ch.ID, it.source, b.Name, b.PackageVersion, b.Platform)
-		if err != nil {
-			return err
-		}
-		existing, err = checkUpstreamSlot(cands, b)
-		return err
-	}); err != nil {
-		return res, err
-	}
-	// a name without a source goes through the insert, which sets it (spec 0031)
-	if existing != nil && selected {
-		// spec 0021: the body was fetched, so a trusted source records the keys it declares on the
-		// slot's build, which may predate them (an earlier release)
-		if len(it.keySources) > 0 && !in.DryRun {
-			bb := it.b
-			if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
-				if err := tx.FindOrInsertBuild(ctx, &bb); err != nil {
-					return err
-				}
-				return recordKeys(ctx, tx, bb, it)
-			}); err != nil {
-				return res, err
-			}
-		}
-		res.Release, res.Existed = *existing, true
-		return res, nil
-	}
-	if err := s.Store.SlotTaken(ctx, it.b); err != nil { // spec 0033: before the body is stored
-		return res, slotErr(store.OriginUpstream, err)
-	}
-	if err := s.room(ctx, it.b, f.BodySize, false); err != nil { // spec 0033: the source's catalogue
-		return res, err
-	}
-	if pinned {
-		// the channel's administrator chose its versions by hand: the build waits in the catalogue
-		res.Landed = true
-		if in.DryRun {
-			return res, nil
-		}
-		return res, slotErr(store.OriginUpstream, s.land(ctx, sp, &it, nil))
-	}
-	// spec 0033 phase A2: a mirror's run is an automatic placement into its channel; an entry held
-	// (the upstream's hold, or the channel's) waits in the catalogue, and the pass places it then
-	if ch.Kind == store.ChannelSigned {
-		held, err := s.heldArrival(ctx, it.b, ch.Hold)
-		if err != nil {
-			return res, err
-		}
-		if held {
-			return s.landHeld(ctx, a, sp, &it, ch, res, in.DryRun)
-		}
-	}
-	capis, err := s.Store.ChannelCAPIs(ctx, ch.ID)
-	if err != nil {
-		return res, err
-	}
-	if err := servable(capis, b); err != nil {
-		return res, err
-	}
-	if ch.Kind == store.ChannelSigned {
-		if _, err := activeKey(ctx, s.Store, ch.ID); err != nil {
-			return res, err
-		}
-	}
-	if in.DryRun {
-		return res, nil
-	}
-	if completes != nil {
-		completes.complete(&it)
-	}
-	it.auto = true
-	rs, existed, err := s.commitAndRelease(ctx, sp, &it, func(ctx context.Context, it item) ([]store.Release, bool, error) {
-		return s.insert(ctx, a, ch.ID, []item{it}, func(tx *store.Tx, c store.Channel, made []store.Release) error {
-			r := made[0]
-			data := map[string]any{"upstream": in.Upstream, "release": r.ID, "name": r.Name, "version": r.PackageVersion, "platform": r.Platform,
-				"slot": r.Slot, "body_hash": it.b.BodyHash, "url": in.URL, "key": key}
-			if in.Bundle != "" {
-				data["bundle"] = in.Bundle
-			}
-			if in.Trigger != "" {
-				data["trigger"] = in.Trigger
-			}
-			return tx.Event(ctx, c.TenantID, a.String(), "upstream.release", releaseSubject(c, r), data)
-		})
+	existed, err := s.intake(ctx, sp, &it, f.BodySize, false, in.DryRun, func(tx *store.Tx, bb store.Build) error {
+		return upstreamArrival(ctx, tx, a, in, key, bb)
 	})
-	if errors.Is(err, ErrHeld) && ch.Kind == store.ChannelSigned { // a hold set meanwhile: the entry waits
-		return s.landHeld(ctx, a, sp, &it, ch, res, false)
-	}
 	if err != nil {
 		return res, err
 	}
-	res.Release, res.Existed = rs[0], existed
+	res.Existed = existed
+	if !in.DryRun {
+		res.Build = it.b
+	}
 	return res, nil
 }
 
-// heldArrival says whether an arriving entry waits in the catalogue before a mirror's run releases it
-// into its channel (an automatic placement): within the channel's delay after its arrival (spec 0053:
-// the one delay; the upstream's hold no longer delays it), one the catalogue has by its arrival.
-func (s *Service) heldArrival(ctx context.Context, b store.Build, channelHold time.Duration) (bool, error) {
-	now := s.Store.Now()
-	cur, ok, err := s.Store.BuildOf(ctx, b.TenantID, b.PackageType, b.Source, b.Name, b.BodyHash)
-	if err != nil {
-		return false, err
+// upstreamArrival writes catalogue.arrival for an upstream's build that landed in the catalogue
+// (spec 0053 phase 4b), with the upstream's facts: its name, the file's url, the key that verified,
+// what made the fetch, and a bundle import's manifest id.
+func upstreamArrival(ctx context.Context, tx *store.Tx, a authz.Actor, in Ingest, key string, bb store.Build) error {
+	f := map[string]any{"build": bb.ID, "name": bb.Name, "version": bb.PackageVersion, "platform": bb.Platform,
+		"slot": bb.Slot(), "body_hash": bb.BodyHash, "source": store.SourceUpstreamPrefix + in.Upstream, "visibility": bb.Visibility,
+		"upstream": in.Upstream, "url": in.URL, "key": key}
+	if in.Bundle != "" {
+		f["bundle"] = in.Bundle
 	}
-	if !ok {
-		cur = store.Build{CreatedAt: now}
+	if in.Trigger != "" {
+		f["trigger"] = in.Trigger
 	}
-	return cur.DelayedIn(channelHold).After(now), nil
-}
-
-// landHeld keeps a held mirror entry in the catalogue (spec 0033 phase A2), marked held at its
-// arrival (store.HeldAtArrival: the placement pass places it in the home channel, and only such an
-// entry), and writes its rule in the channel as its release would (spec 0031): the first arrival of
-// the name sets the upstream as its source, without a mode, and an upstream succeeding a removed one
-// takes the removed one's rule and releases; the placement pass places the entry there when its
-// hold ends.
-func (s *Service) landHeld(ctx context.Context, a authz.Actor, sp *blob.Spool, it *item, ch store.Channel, res Ingested, dryRun bool) (Ingested, error) {
-	res.Held = true
-	if dryRun {
-		return res, nil
+	if !bb.AvailableAt.IsZero() { // a source's hold (until spec 0053 phase 4d)
+		f["available_at"] = bb.AvailableAt
 	}
-	if err := s.land(ctx, sp, it, func(tx *store.Tx, b store.Build, _ bool) error { return tx.HeldAtArrival(ctx, b.ID) }); err != nil {
-		return res, slotErr(store.OriginUpstream, err)
-	}
-	return res, s.Store.InTxLocks(ctx, []string{store.TenantUpstreamLock(ch.TenantID), lockKey(ch.ID)}, func(tx *store.Tx) error {
-		c, err := tx.ChannelByID(ctx, ch.ID)
-		if err != nil {
-			return err
-		}
-		selected, succeeds, err := checkSource(ctx, tx, c.ID, it.b.Name, it.source, true)
-		if err != nil {
-			return err
-		}
-		if selected {
-			// the pass looks at the rule at once: an entry found again keeps its arrival, which the
-			// pass's look for new builds would not count
-			return tx.RecheckRule(ctx, c.ID, it.b.Name)
-		}
-		if err := setSource(ctx, tx, a, c, it.b.Name, it.source, succeeds, store.RuleNone); err != nil {
-			return err
-		}
-		if succeeds == "" {
-			return nil
-		}
-		// the removed upstream's releases, yanks and purges are the successor's (spec 0033)
-		if _, err := tx.TakeReleases(ctx, c.ID, it.b.Name, succeeds, it.source); err != nil {
-			return err
-		}
-		return tx.BumpReleaseVersion(ctx, c.ID)
-	})
+	typedEvent(f, bb.PackageType)
+	return tx.Event(ctx, bb.TenantID, a.String(), "catalogue.arrival", "ext:"+bb.Name, f)
 }

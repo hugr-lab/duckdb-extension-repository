@@ -203,9 +203,10 @@ People and CI publish through the HTTP API instead; see [Publishing](publishing.
 
 ### Or mirror one from DuckDB
 
-An upstream fetches builds from `extensions.duckdb.org`, verifies DuckDB's signature and releases
-them in the channel re-signed with your key. Add an upstream for one core extension and the
-platforms you need:
+An upstream fetches builds from `extensions.duckdb.org`, verifies DuckDB's signature and lands them
+in the tenant's [catalogue](catalogue.md); the channel you add it in follows it, so each build is
+released there re-signed with your key. Add an upstream for one core extension and the platforms
+you need:
 
 ```bash
 ka upstream add acme core -kind duckdb-core -channel prod -platforms osx_arm64,linux_amd64 -extensions json -public
@@ -214,16 +215,19 @@ ka upstream sync acme core
 
 Upstream runs are done by `kista serve`: `sync` only requests a run, which the server picks up within
 30 seconds. A mirror also runs on its own schedule (`upstreams.interval`, every
-6 hours by default). Without `-public` the mirrored releases are private. DuckDB publishes binaries
-only for its releases, so a channel version that is a source id shows the cell as `missing`.
+6 hours by default). Without `-public` the mirrored releases are private. It fetches for every
+DuckDB version registered on the server (`ka version add`) unless given its own list
+(`-duckdb-versions`); a `dev` version only for another kista, since DuckDB publishes binaries only for
+its releases. A build that lands is placed in `prod` by its follow; another channel takes it with a
+follow or a rule of its own.
 
 ```bash
 ka upstream cells acme core
 ```
 
 ```text
-DUCKDB  PLATFORM   NAME  OUTCOME   FETCHED               DETAIL
-v2.0.0  osx_arm64  json  released  2026-10-12T09:10:00Z
+DUCKDB  PLATFORM   NAME  OUTCOME  FETCHED               DETAIL
+v2.0.0  osx_arm64  json  landed   2026-10-12T09:10:00Z
 ```
 
 See [Upstreams](upstreams.md) for community extensions, other repositories, pull-through and

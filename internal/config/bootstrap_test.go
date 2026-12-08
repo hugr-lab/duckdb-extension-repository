@@ -177,6 +177,18 @@ func TestBootstrapUpstreamsConfig(t *testing.T) {
 			t.Fatalf("httpfs on %s: %v", kind, err)
 		}
 	}
+	// spec 0053 phase 4b: an upstream's own list takes the section's development build for a
+	// repository upstream only
+	devs := func(ups string) string {
+		return strings.Replace(sec(ups), "bootstrap:\n", "bootstrap:\n  versions: [ { version: v1.4.1, kind: release }, { version: eb0d9df1a2, kind: dev } ]\n", 1)
+	}
+	if _, err := Load(write(t, devs("    - { name: c, kind: duckdb-core, channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs }], duckdb_versions: [eb0d9df1a2] }\n")), nil); err == nil ||
+		!strings.Contains(err.Error(), "a development build") {
+		t.Fatalf("a development build on a core upstream: %v", err)
+	}
+	if _, err := Load(write(t, devs(repo(", duckdb_versions: [v1.4.1, eb0d9df1a2]"))), nil); err != nil {
+		t.Fatalf("a development build on a repository upstream: %v", err)
+	}
 	// a credential for another tenant
 	other := strings.Replace(sec(repo(", credential: hosted")), "tenants: [acme]", "tenants: [beta]", 1)
 	if _, err := Load(write(t, other), nil); err == nil || !strings.Contains(err.Error(), "not for tenant acme") {

@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -177,36 +178,53 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 	} else if w {
 		return store.Build{}, false, fmt.Errorf("%w: %s %s from this source", store.ErrWithdrawn, b.Name, b.PackageVersion)
 	}
-	_, existed, err := s.Store.BuildOf(ctx, t.ID, b.PackageType, it.source, b.Name, b.BodyHash)
-	if err != nil {
-		return store.Build{}, false, err
-	}
-	if !existed {
-		if err := s.Store.SlotTaken(ctx, it.b); err != nil { // before the body is stored
-			return store.Build{}, false, slotErr(it.origin, err)
-		}
-		if err := s.room(ctx, it.b, f.BodySize, o.Publish == nil); err != nil {
-			return store.Build{}, false, err
-		}
-	} else if err := s.Store.BytesRoom(ctx, t.ID, b.BodyHash, f.BodySize); err != nil {
-		// spec 0038: a build the source has, that the tenant no longer counts (unlanded, waiting for
-		// the collector), is new bytes again; its landing decides
-		return store.Build{}, false, err
-	}
 	label, err := s.Store.SourceLabel(ctx, it.source)
 	if err != nil {
 		return store.Build{}, false, err
 	}
+	existed, err := s.intake(ctx, sp, &it, f.BodySize, o.Publish == nil, false, func(tx *store.Tx, bb store.Build) error {
+		return arrivalEvent(ctx, tx, a, label, it, bb)
+	})
+	return it.b, existed, err
+}
+
+// intake lands a checked build of a source in the catalogue, placed nowhere (spec 0033; spec 0053
+// phase 4b: a tenant's publication and an upstream's cell alike). A body the source has already is
+// kept again (spec 0038: one the tenant no longer counts, unlanded, is new bytes again); a new one
+// must fit the source's slot (another body of the version is ErrCatalogueSlot, refused before the
+// body is stored) and its room (admin: an administrator's add, not bounded by the catalogue's room).
+// dry stops before anything is stored. event writes a new build's arrival in its transaction. It
+// reports whether the source had the body.
+func (s *Service) intake(ctx context.Context, sp *blob.Spool, it *item, size int64, admin, dry bool,
+	event func(tx *store.Tx, bb store.Build) error) (bool, error) {
+	b := it.b
+	_, existed, err := s.Store.BuildOf(ctx, b.TenantID, b.PackageType, it.source, b.Name, b.BodyHash)
+	if err != nil {
+		return false, err
+	}
+	if !existed {
+		if err := s.Store.SlotTaken(ctx, b); err != nil {
+			return false, slotErr(it.origin, err)
+		}
+		if err := s.room(ctx, b, size, admin); err != nil {
+			return false, err
+		}
+	} else if err := s.Store.BytesRoom(ctx, b.TenantID, b.BodyHash, size); err != nil {
+		return existed, usageErr(err)
+	}
+	if dry {
+		return existed, nil
+	}
 	created := false
-	if err := s.land(ctx, sp, &it, func(tx *store.Tx, bb store.Build, inserted bool) error {
+	if err := s.land(ctx, sp, it, func(tx *store.Tx, bb store.Build, inserted bool) error {
 		if created = inserted; !inserted {
 			return nil
 		}
-		return arrivalEvent(ctx, tx, a, label, it, bb)
+		return event(tx, bb)
 	}); err != nil {
-		return store.Build{}, false, slotErr(it.origin, err)
+		return false, slotErr(it.origin, err)
 	}
-	return it.b, !created, nil
+	return !created, nil
 }
 
 // arrivalEvent writes catalogue.arrival for a build that landed in the catalogue, by its source's

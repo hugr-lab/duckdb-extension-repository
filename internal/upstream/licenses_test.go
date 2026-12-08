@@ -112,7 +112,7 @@ func TestLicenseRelay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+			if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 				t.Fatalf("a run: %+v", r)
 			}
 			svc := &licenses.Service{Store: en.st, Authz: authz.ServerAdmin{}, Enabled: true, Fetch: en.up.Fetch,

@@ -158,7 +158,7 @@ func TestMetricsQueries(t *testing.T) {
 			if err := tx.InsertUpstream(ctx, &u); err != nil {
 				return err
 			}
-			for i, o := range []string{store.CellReleased, store.CellReleased, store.CellFailed} {
+			for i, o := range []string{store.CellLanded, store.CellLanded, store.CellFailed} {
 				if err := tx.PutCell(ctx, store.UpstreamCell{UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
 					Name: string(rune('a' + i)), Outcome: o, FetchedAt: time.Now()}); err != nil {
 					return err
@@ -169,7 +169,7 @@ func TestMetricsQueries(t *testing.T) {
 			t.Fatal(err)
 		}
 		m, err = s.CellOutcomes(ctx)
-		if err != nil || m[store.CellReleased] != 2 || m[store.CellFailed] != 1 || len(m) != 2 {
+		if err != nil || m[store.CellLanded] != 2 || m[store.CellFailed] != 1 || len(m) != 2 {
 			t.Fatalf("cells: %v %v", m, err)
 		}
 	})

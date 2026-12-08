@@ -102,18 +102,26 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 	if err != nil {
 		return nil, err
 	}
+	w, err := s.waitsOf(ctx, ch, only)
+	if err != nil {
+		return nil, err
+	}
+	// a source's order of its versions (spec 0053 phase 4b: an upstream's as the pass orders them)
+	orderFor := func(source, name string) versionOrder {
+		k := [2]string{source, name}
+		if bs := w.reads.Builds[k]; len(bs) > 0 {
+			return orderOf(source, bs, w.reads.Cells[k])
+		}
+		return sourceOrder(source, catalogue[k])
+	}
 	current := map[string]string{} // the newest version of the selected source the channel holds
 	for _, r := range rels {
 		if r.Source != sel[r.Name].Source || r.State != store.ReleaseActive && r.State != store.ReleaseDeprecated || r.Withdrawn {
 			continue
 		}
-		if v, ok := current[r.Name]; !ok || CompareVersions(r.PackageVersion, v) > 0 {
+		if v, ok := current[r.Name]; !ok || orderFor(r.Source, r.Name)(nil, r.PackageVersion, v) > 0 {
 			current[r.Name] = r.PackageVersion
 		}
-	}
-	w, err := s.waitsOf(ctx, ch, only)
-	if err != nil {
-		return nil, err
 	}
 	names := map[string]bool{}
 	for n := range sel {
@@ -131,12 +139,13 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 		if x, ok := sel[n]; ok {
 			v.Source, v.SetBy, v.SetAt = store.Label(labels, x.Source), x.SetBy, x.SetAt
 			v.Mode, v.Outcome, v.OutcomeAt, v.Current = x.Mode, x.Outcome, x.OutcomeAt, current[n]
-			for _, ver := range catalogue[[2]string{x.Source, n}] {
-				k := [2]string{x.Source, n}
+			k := [2]string{x.Source, n}
+			order := orderFor(x.Source, n)
+			for _, ver := range catalogue[k] {
 				if _, h := held[k][ver]; h || slices.Contains(withdrawn[k], ver) || slices.Contains(revoked[k], ver) {
 					continue
 				}
-				if v.Newest == "" || CompareVersions(ver, v.Newest) > 0 {
+				if v.Newest == "" || order(nil, ver, v.Newest) > 0 {
 					v.Newest = ver
 				}
 			}
@@ -153,6 +162,25 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 	}
 	slices.SortFunc(out, func(x, y SourceView) int { return strings.Compare(x.Name, y.Name) })
 	return out, nil
+}
+
+// sourceOrder is a source's versionOrder from its versions in the order they arrived (SourceVersions),
+// for a name no rule with a mode looks at: an upstream's by arrival, any other's by their strings
+// (spec 0053 phase 4b).
+func sourceOrder(source string, arrived []string) versionOrder {
+	if !strings.HasPrefix(source, store.SourceUpstreamPrefix) {
+		return byStrings
+	}
+	rank := make(map[string]int, len(arrived))
+	for i, v := range arrived {
+		rank[v] = i + 1 // a version the catalogue holds no build of: 0, the oldest
+	}
+	return func(_ []cell, a, b string) int {
+		if c := rank[a] - rank[b]; c != 0 || a == b {
+			return c
+		}
+		return CompareVersions(a, b)
+	}
 }
 
 // waits are a channel's rules' reads for their Waiting and WaitsUntil (spec 0041), read at once
@@ -199,7 +227,7 @@ func (w *waits) of(ctx context.Context, rule store.ChannelSource, v *SourceView)
 	if len(builds) == 0 {
 		return nil
 	}
-	lk := lookOf(w.ch, w.capis, builds, w.reads.Purged, rels)
+	lk := lookOf(w.ch, rule.Source, w.capis, builds, w.reads.NeverPlaced, rels, w.reads.Cells[[2]string{rule.Source, rule.Name}])
 	auto := rule.Mode == store.RuleAuto || rule.Mode == store.RuleFollow && w.following[rule.Source]
 	var err error
 	if v.Waiting, err = waitingOf(ctx, rule.Source, lk, w.now, auto, w.isBlocked); err != nil {

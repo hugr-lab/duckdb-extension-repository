@@ -385,30 +385,51 @@ func SelectedOnly(rels []store.Candidate, selected map[string]string) []store.Ca
 }
 
 // PullThroughFor returns the pull-through upstream or lazy mirror a miss of the cell may be offered
-// to (spec 0009 phase 2, 0032), or nil: a DuckDB version the channel serves, a platform the upstream
-// fetches, and a name it lists, or for "*" any name no other upstream of the channel lists that is
-// not an alias.
+// to (spec 0009 phase 2, 0032), or nil. Spec 0053 phase 4b: the upstream the channel takes the name
+// from. With a rule of the name (with a mode), the upstream it names, when it lists the name, or
+// takes any by "*". Without one, the first upstream the channel follows that lists the name for the
+// cell (its platform, and a DuckDB version of its matrix), eager or not: when that one does not ask
+// (an eager mirror, a paused upstream) nothing is offered; and when none lists it, the first followed
+// one whose "*" takes it (any name but an alias). The DuckDB version must be one the channel serves.
 func (s *Snapshot) PullThroughFor(version, platform, name string) *store.PullThrough {
 	if _, ok := s.CAPIs[version]; !ok {
 		return nil
 	}
+	asks := func(i int) *store.PullThrough {
+		if p := &s.PullThrough[i]; p.Asks && p.Fetches(version, platform) {
+			return p
+		}
+		return nil
+	}
+	if src, ruled := s.Selected[name]; ruled {
+		for i, p := range s.PullThrough {
+			if store.UpstreamSource(p.UpstreamID) == src && p.Ruled[name] && (p.Names[name] || p.Any && AnyTakes(s.Channel.PackageType, name)) {
+				return asks(i)
+			}
+		}
+		return nil // spec 0031: another source holds the name, or a rule without a mode
+	}
 	for i, p := range s.PullThrough {
-		if !p.Platforms[platform] {
-			continue
+		if p.Followed && p.Names[name] && p.Fetches(version, platform) {
+			return asks(i) // the first that lists it decides
 		}
-		if src, ok := s.Selected[name]; ok && src != store.UpstreamSource(p.UpstreamID) {
-			continue // spec 0031: another source holds the name in the channel
-		}
-		if p.Names[name] || p.Any && !s.Listed[name] && AnyTakes(s.Channel.PackageType, name) {
-			return &s.PullThrough[i]
+	}
+	if s.Listed[name] || !AnyTakes(s.Channel.PackageType, name) {
+		return nil
+	}
+	for i, p := range s.PullThrough {
+		if p.Followed && p.Any && p.Fetches(version, platform) {
+			return asks(i)
 		}
 	}
 	return nil
 }
 
-// Miss is a cell a pull-through upstream or a lazy mirror may fetch (spec 0009 phase 2, 0032).
+// Miss is a cell a pull-through upstream or a lazy mirror may fetch (spec 0009 phase 2, 0032), asked
+// in a channel (spec 0053 phase 4b: what it brings is placed there by the channel's rules).
 type Miss struct {
 	TenantID, UpstreamID, DuckDBVersion, Platform, Name string
+	ChannelID                                           string // the asking channel
 	Principal                                           string // the caller (spec 0032: its share of the queue)
 	Lazy                                                bool   // a lazy mirror's cell: an ask
 }

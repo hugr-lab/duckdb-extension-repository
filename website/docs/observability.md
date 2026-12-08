@@ -91,7 +91,7 @@ are all the kinds in `internal/audit`:
 | Releases | `release.add` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `name`, `version`, `platform`, `slot`, `body_hash`, `visibility`, `current` |
 | | `release.publish` | the release | as `release.add`, and `provenance` |
 | | `release.promote` | `channel:<channel>/ext:<name>` | `releases`, `name`, `from_channel`, `version`, `provenance` |
-| | `catalogue.arrival` | `ext:<name>` | `build`, `name`, `version`, `platform`, `slot`, `body_hash`, `source`, `visibility`, `available_at` (held until then), `provenance`: a build published into the catalogue only (spec 0033), or the tenant's upload by hand into a channel, which lands there first (spec 0053) |
+| | `catalogue.arrival` | `ext:<name>` | `build`, `name`, `version`, `platform`, `slot`, `body_hash`, `source`, `visibility`, `available_at` (held until then), `provenance`: a build published into the catalogue only (spec 0033), or the tenant's upload by hand into a channel, which lands there first (spec 0053); an upstream's build (spec 0053 phase 4b: its runs, lazy and pull-through fetches and bundle imports fill the catalogue) carries `upstream`, `url`, `key`, `bundle` (an import's manifest) and `trigger` (`run`; `sync`, a bundle export's `-sync` too; or `ask`: a caller's miss, pull-through or a lazy mirror's first request; none on a bundle import) instead of `provenance`, its placements being `release.place` events |
 | | `catalogue.purge` | `ext:<name>` | `build`, `name`, `version`, `platform`, `slot`, `body_hash`, `reason` and `key` (a held entry purged with its key, `publisher.key.remove`, or its publisher, `publisher.remove`): an entry purged from the catalogue |
 | | `catalogue.hold` | `upstream:<name>`, `publisher:<name>` or `channel:<channel>` | `source` or `channel`, `hold`, `before`, `held` (the held entries a raise held longer): a hold set (spec 0033) |
 | | `catalogue.withdrawn` | `ext:<name>` | `source`, `name`, `version`, `reason`, `builds`, `channels` (how many of the tenant's channels it bumped), `package_type`: a publisher's version withdrawn, served nowhere (spec 0033) |
@@ -111,13 +111,12 @@ are all the kinds in `internal/audit`:
 | | `retention.run` | `channel:<channel>` | `retired`, `purged`, `failed`: a retention pass that changed something in a channel, or failed (actor `system:release-retention`) |
 | | `block.add` | `block:<body hash>` | `body_hash`, `reason` |
 | | `block.remove` | `block:<body hash>` | `body_hash` |
-| Upstreams | `upstream.add` | `upstream:<name>` | `name`, `kind`, `prefix`, `channel`, `mode`, `fetch`, `visibility`, `keys`, `platforms`, `extensions`, `credential`, `revocations` |
+| Upstreams | `upstream.add` | `upstream:<name>` | `name`, `kind`, `prefix`, `channel`, `mode`, `fetch`, `visibility`, `keys`, `platforms`, `extensions`, `credential`, `revocations`, `duckdb_versions` (its own matrix, spec 0053 phase 4b); the channel it is made in follows it (`follow.set`) |
 | | `upstream.remove` | `upstream:<name>` | `name` |
 | | `upstream.revocations` | `upstream:<name>` | `upstream`, `upstream_id`, `revocations` (the switch), `pending` (stored revocations waiting) |
 | | `upstream.revocation` | `upstream:<name>` | `upstream`, `upstream_id`, `name`, `version`, `platform`, `body_hash`, `action` (`blocked` or `yanked`), `state`, `reason` (the source's), `yanked` (releases yanked) |
 | | `upstream.revocation.lift` | `upstream:<name>` | `upstream`, `upstream_id`, `build`, `body_hash`, `state` (lifted), `restored` (releases restored) |
 | | `upstream.change` | `upstream:<name>` | `name`, `change`, `value`, `versions`, `eager`, `visibility`, `state` |
-| | `upstream.release` | `channel:<channel>/ext:<name>/release:<id>` | `upstream`, `release`, `name`, `version`, `platform`, `slot`, `body_hash`, `url`, `key`, `bundle` (an import's manifest), `trigger` (`run`; `sync`, a bundle export's `-sync` too; or `ask`: a caller's miss, pull-through or a lazy mirror's first request; none on a bundle import) |
 | | `upstream.rejected` | `upstream:<name>` | `upstream`, `duckdb_version`, `platform`, `name`, `outcome` |
 | | `upstream.run` | `upstream:<name>` | `upstream`, `dry_run`, `counts`, `error` (a class: `paused`, `egress-host`, `keys`, `credential`, `failed`, `interrupted`, `error`), `bundle` (an import's manifest) |
 | | `bundle.import` | `tenant:<name>` | `import`, `manifest`, `created_at`, `exporter`, `bundle_key`, `input_sha256`, `dry_run`, `state`, `targets` (counts per upstream), `licenses` (when the bundle carried licences: `counts` received, stored, replaced, unchanged, refused; `refused`, the first 20 with `name`, `id`, `rule`, `reason`; `error`) |
@@ -432,7 +431,7 @@ Export errors go to kista's log, at most once a minute.
 | `kista.usage.dropped` | counter, `{report}` | usage reports this replica did not count: over usage's budgets, or keys lost while the database failed |
 | `kista.events.pending` | gauge, `{event}` | `kista.sink`: events waiting per sink |
 | `kista.upstream.cells` | gauge, `{cell}` | `kista.outcome`: upstream cells per outcome |
-| `kista.upstream.asks` | counter, `{ask}` | `kista.outcome`, lazy mirrors' first requests on this replica: `recorded` (asks inserted or renewed), `answered_503` (requests answered 503, DuckDB's retries included), `fetched` (cells released), `dropped` (offers a queue or a limit dropped; the next run fetches the cell) |
+| `kista.upstream.asks` | counter, `{ask}` | `kista.outcome`, lazy mirrors' first requests on this replica: `recorded` (asks inserted or renewed), `answered_503` (requests answered 503, DuckDB's retries included), `fetched` (cells whose fetch landed a new build in the catalogue, spec 0053 phase 4b), `dropped` (offers a queue or a limit dropped; the next run fetches the cell) |
 | `kista.tenant.limit.refusals` | counter, `{refusal}` | `kista.limit` (`bytes`, `channels`, `upstreams`, `publishers`): growth this replica refused by a [tenant limit](administration/tenants-and-channels.md#limits) (spec 0038); no tenant label: a tenant reads its own figures from its limits |
 | `kista.store.login` | counter, `{request}` | with `store.login.kind: vault`: `kista.login.kind`, `kista.outcome` (`vault`: read from Vault, `cached` (or shared with a read in progress), `error`, `rejected`: the database refused the cached password); from the first read at start; an attempt its caller abandoned is not counted |
 | `kista.store.login.duration` | histogram, seconds | with `store.login.kind: vault`: the Vault reads, by `kista.login.kind` and `kista.outcome` |

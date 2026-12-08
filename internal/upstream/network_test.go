@@ -50,8 +50,11 @@ func TestNetworkIntake(t *testing.T) {
 	}
 	must(t, func() error { _, err := en.ks.Add(ctx, admin, "acme", "dw", "file:dw.pem", true); return err })
 	for _, sp := range []upstream.Spec{
-		{Name: "core", Kind: store.UpstreamCore, Channel: "dw", Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "inet"}}},
-		{Name: "community", Kind: store.UpstreamCommunity, Channel: "dw", Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "h3"}}},
+		// their own matrix, v1.4.1 (spec 0053 phase 4b: the server's is every registered version)
+		{Name: "core", Kind: store.UpstreamCore, Channel: "dw", Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "inet"}},
+			DuckDBVersions: []string{"v1.4.1"}},
+		{Name: "community", Kind: store.UpstreamCommunity, Channel: "dw", Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "h3"}},
+			DuckDBVersions: []string{"v1.4.1"}},
 	} {
 		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
 			t.Fatal(err)
@@ -66,7 +69,7 @@ func TestNetworkIntake(t *testing.T) {
 		return err
 	})
 	if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "passthrough", Kind: store.UpstreamCore, Channel: "mirror",
-		Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "inet"}}}); err != nil {
+		Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "inet"}}, DuckDBVersions: []string{"v1.4.1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := en.up.Sync(ctx, admin, "acme", "passthrough", false); err != nil {
@@ -101,7 +104,7 @@ func TestNetworkIntake(t *testing.T) {
 		t.Logf("%s: %s", name, u.LastRun)
 		var r upstream.Result
 		mustJSON(t, u.LastRun, &r)
-		if r.Counts[store.CellReleased] != 1 {
+		if r.Counts[store.CellLanded] != 1 {
 			t.Errorf("%s: %+v", name, r)
 		}
 	}

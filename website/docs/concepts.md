@@ -124,7 +124,9 @@ version a publisher published. See [The catalogue](catalogue.md).
 
 ## Upstreams
 
-An **upstream** is a source a tenant takes builds from, into its catalogue and its home channel: `duckdb-core`
+An **upstream** is a source a tenant takes builds from, into its catalogue (spec 0053 phase 4b: the
+channel it is added in, its home channel, follows it, and any channel may take its builds by a rule
+or a follow): `duckdb-core`
 (`extensions.duckdb.org`), `duckdb-community` (`community-extensions.duckdb.org`), or `repository`
 (any DuckDB repository, such as another kista, with its keys pinned by fingerprint). It has an
 allowlist of names and platforms, and a mode:

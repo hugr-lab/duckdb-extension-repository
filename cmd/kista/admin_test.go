@@ -494,6 +494,16 @@ func TestAdminCLI(t *testing.T) {
 		strings.Contains(listed, "client-1") || strings.Contains(listed, "/oauth2/token") {
 		t.Fatalf("upstream credentials: %q", listed)
 	}
+	// its own DuckDB versions (spec 0053 phase 4b): registered ones; - for the server's
+	run(1, "upstream", "duckdb-versions", "acme", "core", "v9.9.9")
+	run(0, "upstream", "duckdb-versions", "acme", "core", "v2.0.0")
+	if got := run(0, "upstream", "show", "acme", "core"); !strings.Contains(got, "duckdb versions: v2.0.0") {
+		t.Fatalf("upstream show with its own versions: %q", got)
+	}
+	run(0, "upstream", "duckdb-versions", "acme", "core", "-")
+	if got := run(0, "upstream", "show", "acme", "core"); strings.Contains(got, "duckdb versions") {
+		t.Fatalf("upstream show with the server's versions: %q", got)
+	}
 	// lazy mirrors (spec 0032)
 	run(0, "upstream", "fetch", "acme", "core", "lazy")
 	run(1, "upstream", "hold", "acme", "core", "1h") // a lazy mirror takes none

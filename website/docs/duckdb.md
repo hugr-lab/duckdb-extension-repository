@@ -313,9 +313,11 @@ LOAD spatial;
 before httpfs is available; the channel answers the same bytes over `https`.
 
 - A passthrough channel serves only `duckdb-core` extensions, mirrored from `extensions.duckdb.org`
-  for the channel's DuckDB versions. Community extensions would fail DuckDB's core-key check.
+  into the catalogue for the upstream's DuckDB versions (the server's registered ones, or its own
+  list); the channel serves those of its own DuckDB versions. Community extensions would fail
+  DuckDB's core-key check.
 - It has no keys and no `.well-known` file, and it never looks at a token: its releases are public
-  to anyone who can reach it. Its guarantee is the allowlist of the upstream that feeds it.
+  to anyone who can reach it. Its guarantee is the allowlist of the upstream it follows.
 - It is one follow of a `duckdb-core` upstream (spec 0053), and serves every name its upstream
   brought, whatever the tenant's signed channels hold; with its upstream removed, it serves nothing. A client
   names the repository it installs from: `INSTALL httpfs FROM <signed channel>` takes the tenant's

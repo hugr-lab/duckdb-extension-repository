@@ -77,6 +77,7 @@ var writes = map[string]map[string][]audit.Kind{
 		"CreateTenant": {"tenant.create"}, "CreateTenantWithLimits": {"tenant.create", "tenant.limits"},
 		"SetTenantLimits": {"tenant.limits"}, "TenantLimits": nil, "SetTenantState": {"tenant.suspend", "tenant.resume"}, "Delete": {"tenant.delete"}, "Show": nil,
 		"AddVersion": {"version.add"}, "AddVersionCAPI": {"version.c_apis"}, "CreateChannel": {"channel.create"},
+		"CreatePassthrough":  {"channel.create", "follow.set"}, // spec 0053 phase 4b: a passthrough channel following an upstream
 		"SetChannelVersions": {"channel.versions"},
 		"ListTenants":        nil, "GetTenant": nil, "ListVersions": nil, "ListChannels": nil, "ChannelVersions": nil,
 		"ChannelOrder": nil, "SetChannelOrder": {"channel.order"}, // spec 0043
@@ -114,7 +115,7 @@ var writes = map[string]map[string][]audit.Kind{
 		"Promote":   {"release.promote", "source.set"},
 		"SetSource": {"source.set"}, "ClearSource": {"source.clear"}, "Sources": nil, "Source": nil, "Apply": {"release.yank",
 			"release.deprecate", "release.activate", "release.current", "release.public", "release.private", "release.restore"},
-		"Block": {"block.add"}, "Unblock": {"block.remove"}, "Ingest": {"upstream.release", "source.set"}, "Resign": {"key.resign"},
+		"Block": {"block.add"}, "Unblock": {"block.remove"}, "Ingest": {"catalogue.arrival"}, "Resign": {"key.resign"},
 		"Purge": {"release.purge"}, "List": nil, "ListBlocks": nil, "GetBlock": nil, "BlockBuilds": nil,
 		// spec 0041: the decisions on the decision queue
 		"SetDecision": {"decision.set"}, "ClearDecision": {"decision.clear"}, "Decisions": nil, "ChannelDecisions": nil,
@@ -123,6 +124,7 @@ var writes = map[string]map[string][]audit.Kind{
 		"CatalogueVersions": nil, "NewBodyRoom": nil, "AddToCatalogue": {"catalogue.arrival"}, "PurgeEntry": {"catalogue.purge"}, "TrimLanded": nil,
 		"SetFollow": {"follow.set"}, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
 		"PlaceFollow":    {"source.set", "release.place", "follow.skip"},
+		"PlaceArrivals":  {"source.set", "release.place"}, // spec 0053 phase 4b: a source's arrivals placed by the channels' rules
 		"SetChannelHold": {"catalogue.hold"}, "ChannelHold": nil,
 		"Withdraw":     {"catalogue.withdrawn"},
 		"SetEntryMeta": {"catalogue.meta"}, "EntryMeta": nil, "EntryIcon": nil, "MayWriteEntryMeta": nil, // spec 0036
@@ -134,14 +136,15 @@ var writes = map[string]map[string][]audit.Kind{
 		"RetireLine": {"retention.line", "release.retire"}, "RetainChannel": {"release.retire", "release.purge", "retention.run"},
 	},
 	"upstream.Service": {
-		"Add": {"upstream.add", "follow.set"}, "Remove": {"upstream.remove", "license.remove", "follow.clear"}, "Set": {"upstream.change"}, "PutEntry": {"upstream.change"},
+		"Add": {"upstream.add", "follow.set", "source.set"}, "Remove": {"upstream.remove", "license.remove", "follow.clear"}, "Set": {"upstream.change"}, "PutEntry": {"upstream.change"},
 		"RemoveEntry": {"upstream.change"}, "AddPlatform": {"upstream.change"}, "RemovePlatform": {"upstream.change"},
 		"AddKey": {"upstream.change"}, "RemoveKey": {"upstream.change"},
-		"SetCredential": {"upstream.change"},
-		"SetFetchMode":  {"upstream.change"},
-		"SetHold":       {"catalogue.hold"},
-		"RunUpstream":   {"upstream.run", "upstream.release", "upstream.rejected", "upstream.revocation"},
-		"Import":        {"bundle.import", "upstream.run", "upstream.release", "upstream.rejected", "upstream.revocation"},
+		"SetCredential":     {"upstream.change"},
+		"SetFetchMode":      {"upstream.change"},
+		"SetDuckDBVersions": {"upstream.change"}, // spec 0053 phase 4b: its own matrix
+		"SetHold":           {"catalogue.hold"},
+		"RunUpstream":       {"upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected", "upstream.revocation"},
+		"Import":            {"bundle.import", "upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected", "upstream.revocation"},
 		// spec 0039: the switch, the stored revocations, a lift
 		"SetRevocations": {"upstream.revocations"}, "RevocationsOf": nil, "LiftRevocation": {"upstream.revocation.lift"},
 		"ResetBundle": {"bundle.reset"}, "Imports": nil,
@@ -665,7 +668,7 @@ func TestCoverage(t *testing.T) {
 		_, err := en.up.Add(rctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, Channel: "staging",
 			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "parquet"}}})
 		return err
-	}), "upstream.add")
+	}), "follow.set", "upstream.add") // spec 0053 phase 4b: an upstream made in a channel is followed there
 	for _, c := range []struct {
 		name string
 		op   func() error
@@ -682,6 +685,13 @@ func TestCoverage(t *testing.T) {
 			_, err := en.up.SetFetchMode(rctx, admin, "acme", "core", store.FetchLazy, 0)
 			return err
 		}},
+		{"SetDuckDBVersions", func() error {
+			vs, err := en.ten.ListVersions(rctx)
+			if err == nil && len(vs) > 0 {
+				_, err = en.up.SetDuckDBVersions(rctx, admin, "acme", "core", []string{vs[0].Name}, 0)
+			}
+			return err
+		}},
 	} {
 		en.expect("upstream.Service."+c.name, c.op, "upstream.change")
 	}
@@ -689,7 +699,7 @@ func TestCoverage(t *testing.T) {
 		_, err := en.up.Add(rctx, admin, "acme", upstream.Spec{Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://repo.example",
 			Channel: "prod", Keys: []string{repoFingerprint}, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "zzz"}}})
 		return err
-	}), "upstream.add")
+	}), "follow.set", "upstream.add") // spec 0053 phase 4b: an upstream made in a channel is followed there
 	other := "sha256:" + strings.Repeat("ab", 32)
 	en.expect("upstream.Service.AddKey", do(func() error { return en.up.AddKey(rctx, admin, "acme", "repo", other) }), "upstream.change")
 	en.expect("upstream.Service.RemoveKey", do(func() error { return en.up.RemoveKey(rctx, admin, "acme", "repo", other) }), "upstream.change")
@@ -707,7 +717,8 @@ func TestCoverage(t *testing.T) {
 		_, err := en.up.SetCredential(rctx, admin, "acme", "repo", "repo-token", 0)
 		return err
 	}), "upstream.change")
-	en.expect("upstream.Service.Remove", do(func() error { return en.up.Remove(rctx, admin, "acme", "core", 0) }), "upstream.remove")
+	en.expect("upstream.Service.Remove", do(func() error { return en.up.Remove(rctx, admin, "acme", "core", 0) }), "upstream.remove",
+		"follow.clear") // the channel it was made in followed it
 	// licences (spec 0012): an import, its visibility, its removal
 	licKey, err := vectors.LoadKey("../license/testdata", vectors.TrustedKey)
 	if err != nil {
@@ -732,12 +743,16 @@ func TestCoverage(t *testing.T) {
 	en.expect("licenses.Service.Remove", do(func() error { return lic.Remove(rctx, admin, "acme", "", "tresor", "publisher:p", 0) }),
 		"license.remove")
 	en.expect("upstream.Service.Add", do(func() error {
-		_, err := en.up.Add(rctx, admin, "acme", upstream.Spec{Name: "offline", Kind: store.UpstreamCore, Mode: store.ModeBundle,
+		_, err := en.up.Add(rctx, admin, "acme", upstream.Spec{Name: "offline", Kind: store.UpstreamCore, Mode: store.ModeBundle, Visibility: store.Public,
 			Channel: "staging", Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "inet"}}})
 		return err
-	}), "upstream.add")
+	}), "follow.set", "upstream.add") // spec 0053 phase 4b: an upstream made in a channel is followed there
 	en.expect("upstream.Service.ResetBundle", do(func() error { _, err := en.up.ResetBundle(rctx, admin, "acme", "offline"); return err }),
 		"bundle.reset")
+	en.expect("tenants.Service.CreatePassthrough", do(func() error {
+		_, err := en.ten.CreatePassthrough(rctx, admin, "acme", "autoload", "offline")
+		return err
+	}), "channel.create", "follow.set")
 	// attachments (spec 0011): on acl's body, then on it blocked
 	att := &attachment.Service{Store: st, Blob: bs, Authz: authz.ServerAdmin{}}
 	aclBody := ext(t, nil, "acl", "1.0")
@@ -875,10 +890,11 @@ func TestCoverage(t *testing.T) {
 	if after := en.count(); after != before {
 		t.Errorf("writes refused on a deleting tenant still wrote %d events", after-before)
 	}
-	// every registered writer ran (Ingest, RunUpstream, Import and Export: in internal/upstream's tests, which
-	// check their events)
+	// every registered writer ran (Ingest, PlaceArrivals, RunUpstream, Import and Export: in internal/upstream's
+	// tests, which check their events)
 	elsewhere := map[string]bool{"release.Service.Ingest": true, "upstream.Service.RunUpstream": true,
-		"upstream.Service.Import": true, "upstream.Service.Export": true,
+		"release.Service.PlaceArrivals": true, // spec 0053 phase 4b: a run's, a fetch's or an import's placements
+		"upstream.Service.Import":       true, "upstream.Service.Export": true,
 		"upstream.Service.CreateUpload": true, "upstream.Service.CompleteUpload": true, "upstream.Service.AbortUpload": true,
 		// the relay and the expiry pass: in internal/upstream's licence tests
 		"licenses.Service.RunUpstream": true, "licenses.Service.ExpireOnce": true,

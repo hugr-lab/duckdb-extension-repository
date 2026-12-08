@@ -91,7 +91,7 @@ func TestSDKLicenseBundle(t *testing.T) {
 		t.Fatalf("export: %+v %v", res, err)
 	}
 	ir, err := siteUp.Import(ctx, serveAdmin, "acme", &buf, upstream.ImportOptions{BundleKeys: []string{bundleFP}, Holder: "e2e"})
-	if err != nil || len(ir.Targets) != 1 || ir.Targets[0].Result.Counts[store.CellReleased] != 1 || ir.Licenses == nil ||
+	if err != nil || len(ir.Targets) != 1 || ir.Targets[0].Result.Counts[store.CellLanded] != 1 || ir.Licenses == nil ||
 		ir.Licenses.Counts["stored"] != 1 {
 		t.Fatalf("import: %+v %+v %v", ir, ir.Licenses, err)
 	}

@@ -18,7 +18,7 @@ var CheckUpstreamSlot = checkUpstreamSlot
 
 // ServedHeld is what a source's releases of a name hold in a channel, by version (newServed's held).
 func ServedHeld(cands []store.Candidate, capis map[string][]store.CAPI) map[string]bool {
-	return newServed(cands, capis).held
+	return newServed(cands, capis, byStrings).held
 }
 
 // SetBeforeMetaCommit sets a hook run between a metadata write's checks (and its upload) and its

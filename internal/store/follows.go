@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,6 +117,40 @@ func (t *Tx) Followers(ctx context.Context, source string) ([]Channel, error) {
 	return out, nil
 }
 
+// SourceChannels lists, by id, the channels of an active tenant that take a source's names (spec 0053
+// phase 4b: what arrives from it is placed at once): those that follow the source, and those with a
+// rule of one of names that names it.
+func (t *Tx) SourceChannels(ctx context.Context, tenantID, source string, names []string) ([]string, error) {
+	want := map[string]bool{}
+	for _, n := range names {
+		want[n] = true
+	}
+	seen := map[string]bool{}
+	var out []string
+	of, args := namesIn("cs.name", names, []any{tenantID, source, tenantID, source}) // past MaxNamesIn: filtered below
+	rows, err := t.query(ctx, `SELECT f.channel_id, '' FROM channel_follows f JOIN channels c ON c.id = f.channel_id
+JOIN tenants tn ON tn.id = c.tenant_id WHERE c.tenant_id = ? AND f.source = ? AND tn.state = 'active' AND tn.deleting_at IS NULL
+UNION ALL SELECT cs.channel_id, cs.name FROM channel_sources cs JOIN channels c ON c.id = cs.channel_id
+JOIN tenants tn ON tn.id = c.tenant_id WHERE c.tenant_id = ? AND cs.source = ? AND tn.state = 'active' AND tn.deleting_at IS NULL`+of,
+		args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		if (name == "" || want[name]) && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out, rows.Err()
+}
+
 // FollowModeTx is, in a transaction, the mode of a channel's follow of a source ("": it does not
 // follow it).
 func (t *Tx) FollowModeTx(ctx context.Context, channelID, source string) (string, error) {
@@ -196,13 +231,14 @@ type DueFollow struct {
 	CheckedAt                   time.Time
 }
 
-// DueFollows lists the follows of signed channels of active tenants the placement pass should look
-// at: every one (sweep), or those whose source has a build made since the pass last looked, or made
+// DueFollows lists the follows of signed and passthrough channels (spec 0053 phase 4b: a
+// passthrough channel's one follow places its upstream's builds) of active tenants the placement
+// pass should look at: every one (sweep), or those whose source has a build made since the pass last looked, or made
 // due (spec 0053: due_at, a DuckDB version or a C API maximum added to the channel, the mode
 // changed).
 func (s *Store) DueFollows(ctx context.Context, sweep bool) ([]DueFollow, error) {
 	q := `SELECT c.tenant_id, f.channel_id, f.source, c.package_type, f.checked_at FROM channel_follows f JOIN channels c ON c.id = f.channel_id
-JOIN tenants t ON t.id = c.tenant_id WHERE c.kind = 'signed' AND t.state = 'active' AND t.deleting_at IS NULL`
+JOIN tenants t ON t.id = c.tenant_id WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL`
 	var args []any
 	if !sweep {
 		q += ` AND (f.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = c.tenant_id AND b.package_type = c.package_type
@@ -290,19 +326,19 @@ func (s *Store) SourceNamesSince(ctx context.Context, tenantID, packageType, sou
 
 // FollowOffers lists what a channel's followed sources could place there (spec 0053: what a follow
 // offers), one read for a look: each distinct (source, name, ABI, DuckDB version, C API) of their
-// builds of the channel's type that are checked, neither withdrawn nor revoked, nor purged for good
-// (released nowhere, a purge took the body out of a channel), whose body is blocked neither in the
-// tenant nor by its upstream (upstreams: the followed upstreams' ids). The caller checks which of
-// them the channel can serve.
-func (s *Store) FollowOffers(ctx context.Context, tenantID, packageType, channelID string, upstreams []string) ([]Build, error) {
+// builds of the channel's type that are checked, neither withdrawn nor revoked, never placed again
+// (purged for good, or yanked by their upstream until a lift: NeverPlaced), whose body is blocked
+// neither in the tenant nor by its upstream (upstreams: the followed upstreams' ids). The caller
+// checks which of them the channel can serve.
+func (s *Store) FollowOffers(ctx context.Context, tenantID, packageType, channelID string, upstreams []string, names ...string) ([]Build, error) {
 	q := `SELECT DISTINCT b.source, b.name, b.abi, b.duckdb_version, b.c_api_major, b.c_api_minor, b.c_api_patch FROM builds b
 WHERE b.tenant_id = ? AND b.package_type = ? AND b.checked = ? AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
 AND b.source IN (SELECT f.source FROM channel_follows f WHERE f.channel_id = ?)
 AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.tenant_id = b.tenant_id AND bl.body_hash = b.body_hash)
-AND (EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id) OR NOT EXISTS (SELECT 1 FROM purged_slots p JOIN channels c ON c.id = p.channel_id
-	WHERE c.tenant_id = b.tenant_id AND c.package_type = b.package_type AND p.name = b.name AND p.package_version = b.package_version
-	AND p.body_hash = b.body_hash AND p.source IN (b.source, '*')))`
+AND NOT ` + neverPlaced
 	args := []any{tenantID, packageType, true, channelID}
+	of, args := namesIn("b.name", names, args)
+	q += of
 	for _, id := range upstreams {
 		q += ` AND NOT (b.source = ? AND EXISTS (SELECT 1 FROM upstream_blocks ub WHERE ub.upstream_id = ? AND ub.body_hash = b.body_hash))`
 		args = append(args, UpstreamSource(id), id)

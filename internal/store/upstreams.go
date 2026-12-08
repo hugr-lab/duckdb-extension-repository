@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -30,27 +31,16 @@ const (
 
 	OriginUpstream = "upstream"
 
-	CellReleased  = "released"
+	// A cell's outcome is the catalogue's (spec 0053 phase 4b): CellLanded, a new build of the upstream
+	// in the catalogue, which the channels taking it place by their rules; CellUnchanged, a body the
+	// catalogue holds already.
+	CellLanded    = "landed"
 	CellUnchanged = "unchanged"
-	CellYanked    = "yanked"
-	// CellRetired: the cell's release is retired in the channel (spec 0042): the run leaves it, as a
-	// yanked one; an administrator restores it.
-	CellRetired  = "retired"
-	CellConflict = "conflict"
-	CellMissing  = "missing"
-	CellRejected = "rejected"
-	CellBlocked  = "blocked"
-	CellShadowed = "shadowed"
-	// CellOtherSource: another source holds the name in the channel (spec 0031), decided before the
-	// download and asked again each run.
-	CellOtherSource = "other_source"
-	// CellHeld: the build is in the catalogue, held (spec 0033 phase A2: its upstream's hold, or its
-	// channel's); the placement pass places it when the hold ends.
-	CellHeld = "held"
-	// CellLanded: the build is in the catalogue, placed nowhere: the channel's rule for the name is
-	// manual and holds no release of its version (spec 0033).
-	CellLanded = "landed"
-	CellFailed = "failed" // the fetch failed (network, size, rate): retried by the next run
+	CellConflict  = "conflict"
+	CellMissing   = "missing"
+	CellRejected  = "rejected"
+	CellBlocked   = "blocked"
+	CellFailed    = "failed" // the fetch failed (network, size, rate): retried by the next run
 )
 
 // Limits (spec 0009): ceilings the configuration sets (limits.ceilings, SetCeilings).
@@ -63,7 +53,8 @@ var (
 	MaxTenantCells     = 100000
 )
 
-// Upstream is a source a tenant mirrors from into one channel.
+// Upstream is a source a tenant mirrors from into its catalogue (spec 0053 phase 4b: channels take
+// its builds by their rules and follows; the channel it was made in, its home, follows it).
 type Upstream struct {
 	ID, TenantID, Name, Kind, Prefix, ChannelID string
 	Mode, Visibility, State                     string
@@ -94,6 +85,10 @@ type Upstream struct {
 	Entries   []UpstreamEntry
 	// Discovered are the names a mirror's "*" took from its kista remote (spec 0039), by name.
 	Discovered []string
+	// DuckDBVersions is the upstream's own list of DuckDB versions (spec 0053 phase 4b), set by the
+	// server administrator: its matrix's versions; none: the DuckDB versions registered on the server
+	// (MatrixVersions).
+	DuckDBVersions []string
 }
 
 // MaxDiscoveredNames is the most names a mirror's "*" keeps (spec 0039; a ceiling).
@@ -230,6 +225,29 @@ func (t *Tx) InsertUpstream(ctx context.Context, u *Upstream) error {
 			return err
 		}
 	}
+	return t.putDuckDBVersions(ctx, u.ID, u.DuckDBVersions)
+}
+
+// SetUpstreamDuckDBVersions replaces an upstream's own list of DuckDB versions (spec 0053 phase 4b;
+// none: the server's registered versions are its matrix). The caller has checked each is registered
+// and moves the upstream's version (BumpUpstream).
+func (t *Tx) SetUpstreamDuckDBVersions(ctx context.Context, u *Upstream, versions []string) error {
+	if _, err := t.exec(ctx, "DELETE FROM upstream_duckdb_versions WHERE upstream_id = ?", u.ID); err != nil {
+		return err
+	}
+	if err := t.putDuckDBVersions(ctx, u.ID, versions); err != nil {
+		return err
+	}
+	u.DuckDBVersions = slices.SortedFunc(slices.Values(versions), CompareVersions)
+	return nil
+}
+
+func (t *Tx) putDuckDBVersions(ctx context.Context, upstreamID string, versions []string) error {
+	for _, v := range versions {
+		if _, err := t.exec(ctx, "INSERT INTO upstream_duckdb_versions (upstream_id, duckdb_version) VALUES (?, ?)", upstreamID, v); err != nil {
+			return t.s.mapErr(err, "DuckDB version "+v)
+		}
+	}
 	return nil
 }
 
@@ -252,6 +270,20 @@ func (t *Tx) GetUpstreamByID(ctx context.Context, id string) (Upstream, error) {
 }
 
 func (t *Tx) upstreamChildren(ctx context.Context, u *Upstream) error {
+	if err := t.upstreamLists(ctx, u); err != nil {
+		return err
+	}
+	// spec 0053 phase 4b: its own matrix's DuckDB versions
+	var err error
+	if u.DuckDBVersions, err = t.strings(ctx, "SELECT duckdb_version FROM upstream_duckdb_versions WHERE upstream_id = ?", u.ID); err != nil {
+		return err
+	}
+	slices.SortFunc(u.DuckDBVersions, CompareVersions)
+	return nil
+}
+
+// upstreamLists reads an upstream's keys, platforms, entries and discovered names.
+func (t *Tx) upstreamLists(ctx context.Context, u *Upstream) error {
 	var err error
 	if u.Keys, err = t.strings(ctx, "SELECT fingerprint FROM upstream_keys WHERE upstream_id = ? ORDER BY fingerprint", u.ID); err != nil {
 		return err
@@ -308,8 +340,8 @@ func (t *Tx) upstreamChildren(ctx context.Context, u *Upstream) error {
 // entries. The one decision the run, the asks and TenantCells follow, as only kept names are stored.
 func (t *Tx) DiscoveryRoom(ctx context.Context, u Upstream) (int, error) {
 	var versions int
-	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM channel_duckdb_versions WHERE channel_id = ?", u.ChannelID).Scan(&versions); err != nil {
-		return 0, err
+	if err := t.queryRow(ctx, "SELECT "+matrixCount+" FROM upstreams u WHERE u.id = ?", u.ID).Scan(&versions); err != nil {
+		return 0, notFound(err, "upstream "+u.Name)
 	}
 	per := versions * len(u.Platforms)
 	if per == 0 {
@@ -468,7 +500,7 @@ func (t *Tx) DeleteUpstream(ctx context.Context, u Upstream, expected int64) err
 		return err
 	}
 	for _, c := range []string{"upstream_revocations", "upstream_blocks", "upstream_yanks", "upstream_names", "upstream_asks", "upstream_cells", "upstream_versions",
-		"upstream_entries", "upstream_platforms", "upstream_keys"} {
+		"upstream_entries", "upstream_platforms", "upstream_keys", "upstream_duckdb_versions"} {
 		if _, err := t.exec(ctx, "DELETE FROM "+c+" WHERE upstream_id = ?", u.ID); err != nil {
 			return err
 		}
@@ -660,37 +692,57 @@ WHERE u.channel_id = ? AND u.id <> ?`, channelID, exceptUpstreamID); err != nil 
 	return listed, discovered, nil
 }
 
-// TenantNamesOfOtherSources are the names of a package type a source of the tenant other than an
-// upstream (its own, a publisher's) holds a release of in a channel of that type
-// (spec 0039: "*" takes none).
-func (t *Tx) TenantNamesOfOtherSources(ctx context.Context, tenantID, packageType string) (map[string]bool, error) {
-	names, err := t.strings(ctx, `SELECT DISTINCT r.name FROM releases r JOIN channels c ON c.id = r.channel_id
-WHERE r.tenant_id = ? AND c.package_type = ? AND r.source NOT LIKE ?`, tenantID, packageType, SourceUpstreamPrefix+"%")
-	out := map[string]bool{}
-	for _, n := range names {
-		out[n] = true
-	}
+// matrixCount is, in a statement over upstreams u, how many DuckDB versions u's matrix has (spec
+// 0053 phase 4b, MatrixVersions): its own list's, or the DuckDB versions registered on the server.
+const matrixCount = `(CASE WHEN EXISTS (SELECT 1 FROM upstream_duckdb_versions o WHERE o.upstream_id = u.id)
+ THEN (SELECT COUNT(*) FROM upstream_duckdb_versions o WHERE o.upstream_id = u.id)
+ ELSE (SELECT COUNT(*) FROM duckdb_versions dv WHERE u.kind = 'repository' OR dv.kind <> 'dev') END)`
+
+// MatrixVersions are the DuckDB versions of an upstream's matrix (spec 0053 phase 4b: no tenant or
+// channel drives it), in version order: its own list (DuckDBVersions), or every DuckDB version
+// registered on the server, a development build's only for a repository upstream (DuckDB publishes
+// nothing for one; another kista may serve one).
+func (s *Store) MatrixVersions(ctx context.Context, u Upstream) (out []string, err error) {
+	err = s.InTx(ctx, "", func(tx *Tx) error {
+		out, err = tx.MatrixVersions(ctx, u)
+		return err
+	})
 	return out, err
 }
 
-// OtherSourceHolds reports whether a source of the tenant other than an upstream holds a release of
-// a package (type, name) (spec 0039: a discovered name's insert rechecks it).
-func (t *Tx) OtherSourceHolds(ctx context.Context, tenantID, packageType, name string) (bool, error) {
-	var n int
-	err := t.queryRow(ctx, `SELECT COUNT(*) FROM releases r JOIN channels c ON c.id = r.channel_id
-WHERE r.tenant_id = ? AND c.package_type = ? AND r.name = ? AND r.source NOT LIKE ?`, tenantID, packageType, name,
-		SourceUpstreamPrefix+"%").Scan(&n)
-	return n > 0, err
+// MatrixVersions is Store.MatrixVersions in a transaction.
+func (t *Tx) MatrixVersions(ctx context.Context, u Upstream) ([]string, error) {
+	if len(u.DuckDBVersions) > 0 {
+		return slices.Clone(u.DuckDBVersions), nil
+	}
+	rows, err := t.query(ctx, "SELECT name, kind FROM duckdb_versions")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name, kind string
+		if err := rows.Scan(&name, &kind); err != nil {
+			return nil, err
+		}
+		if kind != "dev" || u.Kind == UpstreamRepo {
+			out = append(out, name)
+		}
+	}
+	slices.SortFunc(out, CompareVersions)
+	return out, rows.Err()
 }
 
 // TenantCells counts the cells of the matrices of a tenant's upstreams other than one: entries ×
-// platforms × the channel's DuckDB versions; a mirror's "*" is the names it discovered (spec 0039).
+// platforms × the matrix's DuckDB versions (spec 0053 phase 4b: matrixCount); a mirror's "*" is the
+// names it discovered (spec 0039).
 func (t *Tx) TenantCells(ctx context.Context, tenantID, exceptUpstreamID string) (int, error) {
 	rows, err := t.query(ctx, `SELECT
  ((SELECT COUNT(*) FROM upstream_entries e WHERE e.upstream_id = u.id AND NOT (e.name = '*' AND u.mode <> 'pull-through')) +
   (SELECT COUNT(*) FROM upstream_names d WHERE d.upstream_id = u.id)) *
  (SELECT COUNT(*) FROM upstream_platforms p WHERE p.upstream_id = u.id) *
- (SELECT COUNT(*) FROM channel_duckdb_versions v WHERE v.channel_id = u.channel_id)
+ `+matrixCount+`
 FROM upstreams u WHERE u.tenant_id = ? AND u.id <> ?`, tenantID, exceptUpstreamID)
 	if err != nil {
 		return 0, err
@@ -854,15 +906,79 @@ ON CONFLICT (upstream_id, duckdb_version, platform, name) DO NOTHING`, upstreamI
 	return err
 }
 
-// MakeDue makes mirrors due now: an upstream's (its matrix grew), or every mirror feeding a channel
-// (a DuckDB version was added).
-func (t *Tx) MakeDue(ctx context.Context, upstreamID, channelID string) error {
-	now := t.s.d.timeArg(t.Now())
-	if upstreamID != "" {
-		_, err := t.exec(ctx, "UPDATE upstreams SET next_run_at = ? WHERE id = ? AND mode = ?", now, upstreamID, ModeMirror)
-		return err
+// MakeDue makes a mirror due now (its matrix grew).
+func (t *Tx) MakeDue(ctx context.Context, upstreamID string) error {
+	_, err := t.exec(ctx, "UPDATE upstreams SET next_run_at = ? WHERE id = ? AND mode = ?", t.s.d.timeArg(t.Now()), upstreamID, ModeMirror)
+	return err
+}
+
+// MatrixOver lists what a DuckDB version just registered (dev: a development build) takes past the
+// matrix caps (spec 0053 phase 4b): it joins the matrix of every upstream without a list of its own
+// (a development build only a repository upstream's), so each such upstream over MaxUpstreamCells,
+// and each tenant of one over MaxTenantCells, as "tenant/upstream (N cells)" and "tenant (N cells)".
+// Called in the version's transaction, after its insert.
+func (t *Tx) MatrixOver(ctx context.Context, dev bool) ([]string, error) {
+	rows, err := t.query(ctx, `SELECT tn.name, u.name, u.kind,
+ (SELECT COUNT(*) FROM upstream_duckdb_versions o WHERE o.upstream_id = u.id),
+ ((SELECT COUNT(*) FROM upstream_entries e WHERE e.upstream_id = u.id AND NOT (e.name = '*' AND u.mode <> 'pull-through')) +
+  (SELECT COUNT(*) FROM upstream_names d WHERE d.upstream_id = u.id)) *
+ (SELECT COUNT(*) FROM upstream_platforms p WHERE p.upstream_id = u.id) *
+ `+matrixCount+`
+FROM upstreams u JOIN tenants tn ON tn.id = u.tenant_id ORDER BY tn.name, u.name`)
+	if err != nil {
+		return nil, err
 	}
-	_, err := t.exec(ctx, "UPDATE upstreams SET next_run_at = ? WHERE channel_id = ? AND mode = ?", now, channelID, ModeMirror)
+	defer rows.Close()
+	type up struct {
+		name     string
+		cells    int
+		affected bool
+	}
+	byTenant := map[string][]up{}
+	var tenants []string
+	for rows.Next() {
+		var tenant, name, kind string
+		var own, cells int
+		if err := rows.Scan(&tenant, &name, &kind, &own, &cells); err != nil {
+			return nil, err
+		}
+		if byTenant[tenant] == nil {
+			tenants = append(tenants, tenant)
+		}
+		byTenant[tenant] = append(byTenant[tenant], up{name, cells, own == 0 && (!dev || kind == UpstreamRepo)})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var over []string
+	for _, tenant := range tenants {
+		total, grows := 0, false
+		for _, u := range byTenant[tenant] {
+			total += u.cells
+			if u.affected {
+				grows = true
+				if u.cells > MaxUpstreamCells {
+					over = append(over, fmt.Sprintf("%s/%s (%d cells)", tenant, u.name, u.cells))
+				}
+			}
+		}
+		if grows && total > MaxTenantCells {
+			over = append(over, fmt.Sprintf("%s (%d cells)", tenant, total))
+		}
+	}
+	return over, nil
+}
+
+// MakeMatrixDue makes due now every mirror whose matrix is the DuckDB versions registered on the
+// server (spec 0053 phase 4b: one was registered), those without a list of their own; a development
+// build (dev) joins a repository upstream's matrix only, so only those are made due.
+func (t *Tx) MakeMatrixDue(ctx context.Context, dev bool) error {
+	q, args := `UPDATE upstreams SET next_run_at = ? WHERE mode = ?
+AND NOT EXISTS (SELECT 1 FROM upstream_duckdb_versions o WHERE o.upstream_id = upstreams.id)`, []any{t.s.d.timeArg(t.Now()), ModeMirror}
+	if dev {
+		q, args = q+" AND kind = ?", append(args, UpstreamRepo)
+	}
+	_, err := t.exec(ctx, q, args...)
 	return err
 }
 
@@ -1005,71 +1121,120 @@ func (t *Tx) TenantChannelIDs(ctx context.Context, tenantID string) ([]string, e
 	return t.strings(ctx, "SELECT id FROM channels WHERE tenant_id = ? ORDER BY id", tenantID)
 }
 
-// PullThrough is what serving needs about a channel's pull-through upstreams (spec 0009 phase 2)
-// and lazy mirrors (spec 0032): which cells a miss may offer, decided without the database (it is
-// part of the channel's snapshot).
+// PullThrough is what serving needs about an upstream a channel takes names from, to offer a miss to
+// a pull-through upstream (spec 0009 phase 2) or a lazy mirror (spec 0032), decided without the
+// database (it is part of the channel's snapshot). Spec 0053 phase 4b: an upstream fills the
+// catalogue, and a channel asks one it follows, or one a rule of the channel (with a mode) names.
 type PullThrough struct {
 	UpstreamID, TenantID string
 	Platforms, Names     map[string]bool
-	Any                  bool // "*": any name no other upstream of the channel lists, but an alias
+	Any                  bool // "*": any name no upstream the channel follows lists, but an alias
 	Lazy                 bool // a lazy mirror: a miss is an ask
+	// Asks says a miss may be offered to it: an active pull-through upstream or lazy mirror. An eager
+	// mirror, a bundle-mode or a paused upstream the channel follows is listed too: the first upstream
+	// the channel follows that lists a name decides it, and when that one does not ask, nothing is
+	// asked.
+	Asks bool
+	// Followed says the channel follows the upstream; Ruled are the names a rule of the channel with a
+	// mode names it for.
+	Followed bool
+	Ruled    map[string]bool
+	// Versions are the DuckDB versions of the upstream's matrix (spec 0053 phase 4b: its own list, or
+	// the server's registered versions, a development build's for a repository upstream only)
+	Versions map[string]bool
 }
 
-// ChannelPullThrough reads a channel's active pull-through upstreams and lazy mirrors, and every
-// name an upstream of the channel lists (an explicit entry wins over "*"). A channel with a hold asks
-// none (spec 0033: what they fetch would wait for the hold).
+// Fetches reports whether the upstream fetches the cell: a platform and a DuckDB version of its
+// matrix.
+func (p PullThrough) Fetches(version, platform string) bool {
+	return p.Platforms[platform] && p.Versions[version]
+}
+
+// ChannelPullThrough reads the upstreams a channel takes names from (spec 0053 phase 4b): those it
+// follows, in the follows' order (the first set first), then the active pull-through upstreams and
+// lazy mirrors only a rule of the channel with a mode names; and every name an upstream the channel
+// follows lists or discovered (an explicit entry wins over "*"). A channel with a hold asks none
+// (spec 0033: what they fetch would wait for the hold).
 func (s *Store) ChannelPullThrough(ctx context.Context, channelID string) ([]PullThrough, map[string]bool, error) {
 	var out []PullThrough
 	listed := map[string]bool{}
 	err := s.InTx(ctx, "", func(tx *Tx) error {
 		out, listed = nil, map[string]bool{}
-		names, err := tx.strings(ctx, `SELECT e.name FROM upstream_entries e JOIN upstreams u ON u.id = e.upstream_id WHERE u.channel_id = ?
-UNION SELECT d.name FROM upstream_names d JOIN upstreams u ON u.id = d.upstream_id WHERE u.channel_id = ?`, channelID, channelID)
-		if err != nil {
-			return err
-		}
-		for _, n := range names {
-			if n != "*" {
-				listed[n] = true
-			}
-		}
 		var hold int64
 		if err := tx.queryRow(ctx, "SELECT hold_seconds FROM channels WHERE id = ?", channelID).Scan(&hold); err != nil || hold > 0 {
 			return err
 		}
-		rows, err := tx.query(ctx, "SELECT "+upstreamCols+" FROM upstreams WHERE channel_id = ? AND (mode = ? OR mode = ? AND fetch_mode = ?) AND state = ? ORDER BY name",
-			channelID, ModePullThrough, ModeMirror, FetchLazy, UpstreamActive)
+		follows, err := tx.FollowsTx(ctx, channelID)
 		if err != nil {
 			return err
 		}
-		var us []Upstream
+		ruled := map[string]map[string]bool{} // source → the names its rules with a mode name
+		rows, err := tx.query(ctx, "SELECT source, name FROM channel_sources WHERE channel_id = ? AND source LIKE ? AND mode <> ''",
+			channelID, SourceUpstreamPrefix+"%")
+		if err != nil {
+			return err
+		}
 		for rows.Next() {
-			u, err := scanUpstream(rows)
-			if err != nil {
+			var src, name string
+			if err := rows.Scan(&src, &name); err != nil {
 				rows.Close()
 				return err
 			}
-			us = append(us, u)
+			if ruled[src] == nil {
+				ruled[src] = map[string]bool{}
+			}
+			ruled[src][name] = true
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		for i := range us {
-			if err := tx.upstreamChildren(ctx, &us[i]); err != nil {
+		followed := map[string]bool{}
+		var sources []string
+		for _, f := range follows {
+			if strings.HasPrefix(f.Source, SourceUpstreamPrefix) {
+				followed[f.Source] = true
+				sources = append(sources, f.Source)
+			}
+		}
+		for _, src := range slices.Sorted(maps.Keys(ruled)) {
+			if !followed[src] {
+				sources = append(sources, src)
+			}
+		}
+		for _, src := range sources {
+			u, err := tx.GetUpstreamByID(ctx, strings.TrimPrefix(src, SourceUpstreamPrefix))
+			if errors.Is(err, ErrNotFound) {
+				continue // a removed upstream's rule
+			}
+			if err != nil {
 				return err
 			}
-			p := PullThrough{UpstreamID: us[i].ID, TenantID: us[i].TenantID, Platforms: map[string]bool{}, Names: map[string]bool{},
-				Lazy: us[i].Mode == ModeMirror}
-			for _, x := range us[i].Platforms {
+			asks := u.State == UpstreamActive && (u.Mode == ModePullThrough || u.Mode == ModeMirror && u.FetchMode == FetchLazy)
+			if !followed[src] && !asks {
+				continue
+			}
+			p := PullThrough{UpstreamID: u.ID, TenantID: u.TenantID, Platforms: map[string]bool{}, Names: map[string]bool{},
+				Lazy: u.Mode == ModeMirror, Asks: asks, Followed: followed[src], Ruled: ruled[src], Versions: map[string]bool{}}
+			for _, x := range u.Platforms {
 				p.Platforms[x] = true
 			}
-			// a lazy mirror's "*" is the names it discovered (spec 0039); a pull-through's, any name
-			for _, e := range us[i].Names() {
+			versions, err := tx.MatrixVersions(ctx, u) // never a development build to DuckDB's repositories
+			if err != nil {
+				return err
+			}
+			for _, v := range versions {
+				p.Versions[v] = true
+			}
+			// a mirror's "*" is the names it discovered (spec 0039); a pull-through's, any name
+			for _, e := range u.Names() {
 				if e.Name == "*" {
 					p.Any = true
-				} else {
-					p.Names[e.Name] = true
+					continue
+				}
+				p.Names[e.Name] = true
+				if followed[src] {
+					listed[e.Name] = true
 				}
 			}
 			out = append(out, p)

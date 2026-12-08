@@ -95,7 +95,7 @@ func TestSDKLicenseRelay(t *testing.T) {
 	}
 	(&upstream.Runner{Service: up, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
 	if cells, err := up.Cells(ctx, serveAdmin, "acme", "src", "", [3]string{}, 10); err != nil || len(cells) != 1 ||
-		cells[0].Outcome != store.CellReleased {
+		cells[0].Outcome != store.CellLanded {
 		t.Fatalf("the mirror run: %+v %v", cells, err)
 	}
 	dst.licenses.Fetch, dst.licenses.Credentials = eg, credential.Configured(creds)

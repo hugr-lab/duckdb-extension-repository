@@ -322,7 +322,7 @@ func wireProduce(t *testing.T) wireWorld {
 	fail("the .well-known file", err)
 	keys := wellKnownKeys(t, wk)
 	gw.mirror("gw", keys, "wire")
-	if res := gw.sync("gw"); res.Counts[store.CellReleased] != 1 || res.Error != "" {
+	if res := gw.sync("gw"); res.Counts[store.CellLanded] != 1 || res.Error != "" {
 		t.Fatalf("the gateway's first run: %+v", res)
 	}
 	// the site: a tenant with a bundle-mode upstream (a version filter on its entry). Its first plan
@@ -363,7 +363,7 @@ func wireProduce(t *testing.T) wireWorld {
 	add("1.1")
 	_, err = src.rel.Apply(ctx, admin, "acme", "prod", "", first.ID, release.Yank, 0)
 	fail("the yank", err)
-	if res := gw.sync("gw"); res.Counts[store.CellReleased] != 1 || res.Counts["revoked"] != 1 || res.Error != "" {
+	if res := gw.sync("gw"); res.Counts[store.CellLanded] != 1 || res.Counts["revoked"] != 1 || res.Error != "" {
 		t.Fatalf("the gateway's second run: %+v", res)
 	}
 	// a licence, as its issuer signs it (kista issues none): the gateway holds it for the mirror's entry
@@ -765,7 +765,7 @@ func TestWireFixtures(t *testing.T) {
 	}
 	_ = json.Unmarshal(fix["names.json"], &names)
 	got, err := r.ups.Get(ctx, admin, "gw", "src")
-	if err != nil || res.Error != "" || !got.RemoteKista || res.Counts[store.CellReleased] != 1 || !slices.Contains(got.Discovered, "wire") ||
+	if err != nil || res.Error != "" || !got.RemoteKista || res.Counts[store.CellLanded] != 1 || !slices.Contains(got.Discovered, "wire") ||
 		!slices.Contains(names.Names, "wire") || res.Counts["revocations_unknown"] != 0 {
 		t.Fatalf("the mirror's run over the fixtures: %+v, discovered %v, names.json %v, %v", res, got.Discovered, names.Names, err)
 	}
@@ -795,7 +795,7 @@ func TestWireFixtures(t *testing.T) {
 	if err != nil || imp.Problem != "" || len(imp.Targets) != 1 || len(imp.LeftOut) != 0 || imp.Skipped == 0 {
 		t.Fatalf("the import: %+v %v", imp, err)
 	}
-	if tg := imp.Targets[0]; tg.Status != upstream.TargetImported || tg.Upstream != "air" || tg.Result.Counts[store.CellReleased] != 1 ||
+	if tg := imp.Targets[0]; tg.Status != upstream.TargetImported || tg.Upstream != "air" || tg.Result.Counts[store.CellLanded] != 1 ||
 		len(tg.Result.Problems) != 0 {
 		t.Fatalf("the upstream's import: %+v", tg)
 	}

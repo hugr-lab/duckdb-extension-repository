@@ -28,7 +28,7 @@ func TestDiscoveryRoom(t *testing.T) {
 		en.repo.mu.Lock()
 		en.repo.names = names
 		en.repo.mu.Unlock()
-		sp := en.spec(store.UpstreamEntry{Name: "*"}, store.UpstreamEntry{Name: "aaa"})
+		sp := en.specOne(store.UpstreamEntry{Name: "*"}, store.UpstreamEntry{Name: "aaa"})
 		sp.FetchMode = store.FetchLazy
 		sp.Platforms = nil
 		for i := range 40 { // 40 cells a name: 20,000 / 40 = 500, one of them the explicit entry's
@@ -56,7 +56,7 @@ func TestDiscoveryRoom(t *testing.T) {
 			t.Fatalf("tenant cells: %d", cells)
 		}
 		// the tenant's other upstreams are not refused for what "*" left out
-		other := en.spec(store.UpstreamEntry{Name: "geo"})
+		other := en.specOne(store.UpstreamEntry{Name: "geo"})
 		other.Name, other.Channel = "second", "other"
 		if _, err := en.up.Add(ctx, admin, "acme", other); err != nil {
 			t.Fatal(err)
@@ -78,9 +78,9 @@ func TestDiscoveryRoom(t *testing.T) {
 	})
 }
 
-// Spec 0039 PR 2: "*" takes no name another source has: a publisher's, an alias, the upstream's
-// own entry, a name another "*" mirror of the channel discovered first. A discovered name listed
-// later is its entry's, counted once.
+// Spec 0039 PR 2: "*" takes no alias, nor the upstream's own entry, nor a name another "*" mirror of
+// the channel discovered first; a publisher's name is taken (spec 0053 phase 4b: the channel's rule
+// decides). A discovered name listed later is its entry's, counted once.
 func TestDiscoveryRefused(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.kista()
@@ -99,18 +99,18 @@ func TestDiscoveryRefused(t *testing.T) {
 		en.repo.mu.Lock()
 		en.repo.names = []string{"dist", "http", "own", "geo", "zzz"}
 		en.repo.mu.Unlock()
-		sp := en.spec(store.UpstreamEntry{Name: "*"}, store.UpstreamEntry{Name: "own"})
+		sp := en.specOne(store.UpstreamEntry{Name: "*"}, store.UpstreamEntry{Name: "own"})
 		sp.FetchMode = store.FetchLazy
 		u, err := en.up.Add(ctx, admin, "acme", sp)
 		if err != nil {
 			t.Fatal(err)
 		}
 		en.runDue(t, u)
-		if got := en.discovered(t); !slices.Equal(got, []string{"geo", "zzz"}) { // not the publisher's, the alias, its own entry
+		if got := en.discovered(t); !slices.Equal(got, []string{"dist", "geo", "zzz"}) { // not the alias, nor its own entry
 			t.Fatalf("discovered: %v", got)
 		}
 		// "*" is one upstream's in a channel: another mirror's is refused, so none discovers a name first
-		other := en.spec(store.UpstreamEntry{Name: "*"})
+		other := en.specOne(store.UpstreamEntry{Name: "*"})
 		other.Name = "second"
 		if _, err := en.up.Add(ctx, admin, "acme", other); !errors.Is(err, upstream.ErrCollision) {
 			t.Fatalf("a second *: %v", err)
@@ -120,7 +120,7 @@ func TestDiscoveryRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		u, err = en.up.Get(ctx, admin, "acme", "acme-repo")
-		if err != nil || !slices.Equal(u.Discovered, []string{"zzz"}) || len(u.Names()) != 3 {
+		if err != nil || !slices.Equal(u.Discovered, []string{"dist", "zzz"}) || len(u.Names()) != 4 {
 			t.Fatalf("after geo listed: %v %v", u.Names(), err)
 		}
 		var cells int
@@ -131,7 +131,7 @@ func TestDiscoveryRefused(t *testing.T) {
 				return err
 			})
 		})
-		if cells != 3 {
+		if cells != 4 {
 			t.Fatalf("tenant cells: %d", cells)
 		}
 	})
@@ -207,8 +207,9 @@ func TestDiscoveryPutProbes(t *testing.T) {
 	})
 }
 
-// Spec 0039 PR 2: a lazy "*" mirror takes an ask for a discovered name; an intake (an ask's, a
-// run's) refuses a name held by the tenant's own source since it was discovered.
+// Spec 0039 PR 2: a lazy "*" mirror takes an ask for a discovered name; spec 0053 phase 4b: an intake
+// takes a name held by the tenant's own source since it was discovered into the catalogue, and a
+// follow places it (a follow takes any name).
 func TestDiscoveredIntake(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.kista()
@@ -225,12 +226,12 @@ func TestDiscoveredIntake(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r := en.runDue(t, u); r.Counts["discovered"] != 3 || r.Counts[store.CellReleased] != 0 { // lazy: nothing asked
+		if r := en.runDue(t, u); r.Counts["discovered"] != 3 || r.Counts[store.CellLanded] != 0 { // lazy: nothing asked
 			t.Fatalf("discovery: %+v", r)
 		}
 		offer := func(name string) {
 			p := en.puller()
-			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
+			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
 				Principal: "user:alice", Lazy: true})
 			p.Drain(ctx)
 		}
@@ -243,8 +244,9 @@ func TestDiscoveredIntake(t *testing.T) {
 		if len(en.releases(t, "tresor")) != 1 {
 			t.Fatal("an ask for a second discovered name was not fetched")
 		}
-		// the tenant's own zed since, in another channel: a run's intake refuses it too (the listing
-		// failing, the run keeps the names it has)
+		// the tenant's own zed since, in another channel: a run's intake takes it into the catalogue all
+		// the same (the listing failing, the run keeps the names it has), and prod's follow, which takes
+		// any name (spec 0053), places it; other keeps the tenant's own
 		if _, _, err := en.rel.Add(ctx, admin, "acme", "other", bytes.NewReader(signed(t, nil, cpp("1.0", "v2.0.0"), 9, "zed_duckdb_cpp_init")),
 			release.AddOptions{Name: "zed"}); err != nil {
 			t.Fatal(err)
@@ -253,11 +255,14 @@ func TestDiscoveredIntake(t *testing.T) {
 		en.repo.namesStatus = http.StatusBadGateway
 		en.repo.mu.Unlock()
 		en.sync(t, false)
-		if c := en.cell(t, "zed"); c.Outcome != store.CellShadowed {
+		if c := en.cell(t, "zed"); c.Outcome != store.CellLanded {
 			t.Fatalf("zed at the run: %+v", c)
 		}
-		if rs := en.releases(t, "zed"); len(rs) != 0 {
-			t.Fatalf("zed: %+v", rs)
+		if rs := en.releases(t, "zed"); len(rs) != 1 || rs[0].Source != store.UpstreamSource(u.ID) {
+			t.Fatalf("zed in prod: %+v", rs)
+		}
+		if rs := en.releasesIn(t, "other", "zed"); len(rs) != 1 || rs[0].Source != store.SourceTenant {
+			t.Fatalf("zed in other: %+v", rs)
 		}
 	})
 }

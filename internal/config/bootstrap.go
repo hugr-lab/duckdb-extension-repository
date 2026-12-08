@@ -48,6 +48,10 @@ type BootstrapUpstream struct {
 	Extensions []BootstrapUpstreamEntry `yaml:"extensions" json:"extensions,omitempty"`
 	Visibility string                   `yaml:"visibility" json:"visibility,omitempty"`
 	Credential string                   `yaml:"credential" json:"credential,omitempty"`
+	// DuckDBVersions is its own matrix's DuckDB versions (spec 0053 phase 4b), each registered on the
+	// server or by the section; none: the server's registered versions. omitempty keeps the digest of
+	// a section without it as it was.
+	DuckDBVersions []string `yaml:"duckdb_versions" json:"duckdb_versions,omitempty"`
 }
 
 // BootstrapUpstreamEntry is an allowlist entry: a name and the versions taken (none: any).
@@ -198,7 +202,7 @@ func (b Bootstrap) Defaulted() Bootstrap {
 			if p, err := upspec.Prefix(u.Prefix, u.Mode, func(uint16) bool { return true }); err == nil && u.Prefix != "" {
 				u.Prefix = p
 			}
-			u.Keys, u.Platforms = upspec.Dedup(u.Keys), upspec.Dedup(u.Platforms)
+			u.Keys, u.Platforms, u.DuckDBVersions = upspec.Dedup(u.Keys), upspec.Dedup(u.Platforms), upspec.Dedup(u.DuckDBVersions)
 			ext := make([]BootstrapUpstreamEntry, len(u.Extensions))
 			for j, e := range u.Extensions {
 				e.Versions = upspec.Dedup(e.Versions)
@@ -418,9 +422,30 @@ func issuerNameOr(is *BootstrapIssuer) string {
 // (spec 0024); what depends on what exists (collisions, a source's keys) is the bootstrap's check.
 func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(what, v string)) {
 	b, ceil := c.Bootstrap, c.Limits.Ceilings.Settings()
-	kinds, versions := map[string]string{}, map[string]int{}
+	kinds := map[string]string{}
 	for _, ch := range b.Channels {
-		kinds[ch.Name], versions[ch.Name] = ch.Kind, len(ch.Versions)
+		kinds[ch.Name] = ch.Kind
+	}
+	// spec 0053 phase 4b: a matrix is the server's DuckDB versions (a development build's for a
+	// repository upstream only), counted here from those the section names: its versions and its
+	// channels' (each registered on the server); the store counts them all at the apply
+	dev := map[string]bool{}
+	for _, v := range b.Versions {
+		dev[v.Version] = v.Kind == "dev"
+	}
+	for _, ch := range b.Channels {
+		for _, v := range ch.Versions {
+			if _, ok := dev[v]; !ok {
+				dev[v] = false
+			}
+		}
+	}
+	matrix := map[bool]int{} // a repository upstream's, any other's
+	for _, d := range dev {
+		matrix[true]++
+		if !d {
+			matrix[false]++
+		}
 	}
 	if len(b.Upstreams) > ceil.Upstreams {
 		bad("bootstrap.upstreams: at most %d", ceil.Upstreams)
@@ -560,8 +585,20 @@ func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(wh
 				bad("%s.credential %q does not allow public releases (allow_public)", where, u.Credential)
 			}
 		}
-		// the matrix: the channel's DuckDB versions × platforms × entries, as the store counts them
-		cells := versions[u.Channel] * len(u.Platforms) * len(names)
+		for _, v := range u.DuckDBVersions {
+			if err := store.ValidDuckDBVersion(v); err != nil {
+				bad("%s.duckdb_versions: %v", where, err)
+			} else if dev[v] && u.Kind != store.UpstreamRepo { // the section's development build
+				bad("%s.duckdb_versions: %s is a development build: DuckDB's repositories publish nothing for one", where, v)
+			}
+		}
+		// the matrix: the server's DuckDB versions (or its own list) × platforms × entries, as the
+		// store counts them
+		versions := matrix[u.Kind == store.UpstreamRepo]
+		if len(u.DuckDBVersions) > 0 {
+			versions = len(u.DuckDBVersions)
+		}
+		cells := versions * len(u.Platforms) * len(names)
 		if cells > ceil.UpstreamCells {
 			bad("%s: its matrix would be %d cells (at most %d)", where, cells, ceil.UpstreamCells)
 		}

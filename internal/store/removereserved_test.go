@@ -68,7 +68,7 @@ func TestMigrationRemoveReserved(t *testing.T) {
 		}
 		// the entries from before, and one written since
 		inTx(t, s, func(tx *store.Tx) error {
-			u, err := tx.GetUpstream(ctx, tid, "repo")
+			u, err := tx.GetUpstreamAt63(ctx, tid, "repo")
 			if err != nil {
 				return err
 			}
@@ -81,7 +81,7 @@ func TestMigrationRemoveReserved(t *testing.T) {
 			return tx.PutUpstreamEntry(ctx, u.ID, store.UpstreamEntry{Name: "json", Versions: []string{"2.0"}})
 		})
 		inTx(t, s, func(tx *store.Tx) error {
-			u, err := tx.GetUpstream(ctx, tid, "repo")
+			u, err := tx.GetUpstreamAt63(ctx, tid, "repo")
 			if e, ok := u.Entry("json"); err == nil && (!ok || !slices.Equal(e.Versions, []string{"2.0"}) || len(u.Entries) != 3) {
 				t.Errorf("an entry written since: %+v", u.Entries)
 			}

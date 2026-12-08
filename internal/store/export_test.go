@@ -16,6 +16,17 @@ func MigrateTo(ctx context.Context, s *Store, level int) error {
 	}
 }
 
+// GetUpstreamAt63 reads an upstream as a store at schema level 63 holds it (before spec 0053 phase
+// 4b's own DuckDB versions); for the migration tests pinned there (a store holding an upstream goes
+// no further).
+func (t *Tx) GetUpstreamAt63(ctx context.Context, tenantID, name string) (Upstream, error) {
+	u, err := scanUpstream(t.queryRow(ctx, "SELECT "+upstreamCols+" FROM upstreams WHERE tenant_id = ? AND name = ?", tenantID, name))
+	if err != nil {
+		return u, notFound(err, "upstream "+name)
+	}
+	return u, t.upstreamLists(ctx, &u)
+}
+
 // CheckAs is Check for a binary at an older schema level; for migration tests (its min_reader).
 func CheckAs(ctx context.Context, s *Store, level int) error {
 	return s.checkLevel(ctx, level)

@@ -42,6 +42,9 @@ type upstreamJSON struct {
 	CreatedAt       string                `json:"created_at"`
 	CreatedBy       string                `json:"created_by"`
 	Credential      string                `json:"credential,omitempty"` // a configured credential's name (spec 0009 phase 3), or tenant:<name> (spec 0049)
+	// DuckDBVersions is the upstream's own list, its matrix's DuckDB versions (spec 0053 phase 4b);
+	// absent: the DuckDB versions registered on the server
+	DuckDBVersions []string `json:"duckdb_versions,omitempty"`
 	// spec 0039: the remote answers kista's revocations; the switch applying them
 	RemoteKista bool `json:"remote_kista"`
 	Revocations bool `json:"revocations"`
@@ -71,7 +74,7 @@ func (h *Handler) upstreamOf(u store.Upstream, channels map[string]string, c cal
 		Extensions: []entryJSON{}, LastRunAt: timeOf(u.LastRunAt), CreatedAt: timeOf(u.CreatedAt),
 		CreatedBy: createdBy(u.CreatedBy, c), Credential: u.Credential, BundleID: u.BundleID,
 		BundleCreatedAt: timeOf(u.BundleCreatedAt), BundleManifest: u.BundleManifestSHA256, ETag: versionTag(u.Version), Hold: holdOf(u.Hold),
-		RemoteKista: u.RemoteKista, Revocations: u.Revocations}
+		RemoteKista: u.RemoteKista, Revocations: u.Revocations, DuckDBVersions: u.DuckDBVersions}
 	if u.Mode == store.ModeMirror {
 		o.Fetch = u.FetchMode
 	}
@@ -187,13 +190,15 @@ func (h *Handler) addUpstream(w http.ResponseWriter, r *http.Request, c caller, 
 		Extensions  []entryJSON `json:"extensions"`
 		Credential  string      `json:"credential"`
 		Revocations bool        `json:"revocations"` // spec 0039
+		// DuckDBVersions is its own matrix (spec 0053 phase 4b); none: the server's registered versions
+		DuckDBVersions []string `json:"duckdb_versions"`
 	}
 	if !body(w, r, &in, maxBody) {
 		return
 	}
 	sp := upstream.Spec{Name: in.Name, Kind: in.Kind, Prefix: in.Prefix, Channel: in.Channel, Mode: in.Mode,
 		Visibility: in.Visibility, Keys: in.Keys, Platforms: in.Platforms, Credential: in.Credential, FetchMode: in.Fetch,
-		Revocations: in.Revocations}
+		Revocations: in.Revocations, DuckDBVersions: in.DuckDBVersions}
 	for _, e := range in.Extensions {
 		sp.Entries = append(sp.Entries, store.UpstreamEntry{Name: e.Name, Versions: e.Versions, Eager: e.Eager})
 	}
@@ -501,6 +506,33 @@ func (h *Handler) setFetch(w http.ResponseWriter, r *http.Request, c caller, p p
 	}
 	a, _ := c.actor()
 	u, err := h.o.Upstreams.SetFetchMode(r.Context(), a, p["t"], p["name"], in.Fetch, expected)
+	if err != nil {
+		h.upstreamErr(w, err)
+		return
+	}
+	h.replyUpstream(w, r, c, p, u, http.StatusOK)
+}
+
+// setDuckDBVersions sets an upstream's own list of DuckDB versions, its matrix's: POST
+// …/upstreams/{name}/duckdb-versions {"duckdb_versions": [...]}, [] for the server's registered
+// versions; If-Match (spec 0053 phase 4b).
+func (h *Handler) setDuckDBVersions(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	expected, ok := expectedVersion(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		DuckDBVersions *[]string `json:"duckdb_versions"`
+	}
+	if !body(w, r, &in, maxBody) {
+		return
+	}
+	if in.DuckDBVersions == nil {
+		problem(w, http.StatusBadRequest, typeInvalid, "duckdb_versions is a list of registered DuckDB versions, or [] for the server's")
+		return
+	}
+	a, _ := c.actor()
+	u, err := h.o.Upstreams.SetDuckDBVersions(r.Context(), a, p["t"], p["name"], *in.DuckDBVersions, expected)
 	if err != nil {
 		h.upstreamErr(w, err)
 		return

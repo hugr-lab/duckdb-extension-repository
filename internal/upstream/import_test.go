@@ -134,7 +134,8 @@ func (bu *bundler) make(cells []bcell, edit func(*bundle.Manifest)) ([]byte, str
 
 func (en *env) bundleSpec(name string, entries ...string) upstream.Spec {
 	sp := upstream.Spec{Name: name, Kind: store.UpstreamRepo, Prefix: bundlePrefix, Channel: "prod", Mode: store.ModeBundle,
-		Visibility: store.Public, Keys: []string{en.fp}, Platforms: []string{"linux_amd64"}}
+		Visibility: store.Public, Keys: []string{en.fp}, Platforms: []string{"linux_amd64"},
+		DuckDBVersions: []string{"v2.0.0"}} // spec 0053 phase 4b: its own matrix (the server registers v2.1.0 too)
 	for _, e := range entries {
 		sp.Entries = append(sp.Entries, store.UpstreamEntry{Name: e})
 	}
@@ -233,7 +234,7 @@ func TestImport(t *testing.T) {
 
 		// a dry run checks everything and changes nothing but the run's record
 		res := en.importB(t, bu, data, upstream.ImportOptions{DryRun: true})
-		if tr := target(t, res, "air"); tr.Status != upstream.TargetImported || tr.Result.Counts["would_release"] != 1 {
+		if tr := target(t, res, "air"); tr.Status != upstream.TargetImported || tr.Result.Counts["would_land"] != 1 {
 			t.Errorf("dry run: %+v", tr)
 		}
 		if len(en.releases(t, "x")) != 0 || en.cellOf(t, "air", "x", "v2.0.0").Outcome != "" {
@@ -245,7 +246,7 @@ func TestImport(t *testing.T) {
 
 		res = en.importB(t, bu, data, upstream.ImportOptions{})
 		tr := target(t, res, "air")
-		if tr.Status != upstream.TargetImported || tr.Result.Counts[store.CellReleased] != 1 || tr.Result.Counts[store.CellMissing] != 2 ||
+		if tr.Status != upstream.TargetImported || tr.Result.Counts[store.CellLanded] != 1 || tr.Result.Counts[store.CellMissing] != 2 ||
 			tr.Result.Counts[store.CellRejected] != 1 || res.Unplanned != 1 || res.Import.State != store.ImportDone {
 			t.Fatalf("import: %+v %+v", res, tr)
 		}
@@ -263,7 +264,7 @@ func TestImport(t *testing.T) {
 			t.Errorf("provenance: %v", prov)
 		}
 		c := en.cellOf(t, "air", "x", "v2.0.0")
-		if c.Outcome != store.CellReleased || c.ETag == "" || c.BodyHash == "" || !c.FetchedAt.Equal(at) {
+		if c.Outcome != store.CellLanded || c.ETag == "" || c.BodyHash == "" || !c.FetchedAt.Equal(at) {
 			t.Errorf("the cell: %+v", c)
 		}
 		if c := en.cellOf(t, "air", "z", "v2.0.0"); c.Outcome != store.CellRejected || c.Detail != "bundle: the signature fails" {
@@ -275,7 +276,7 @@ func TestImport(t *testing.T) {
 		if u, _ := en.up.Get(ctx, admin, "acme", "air"); u.BundleID != id {
 			t.Errorf("the mark: %q", u.BundleID)
 		}
-		for kind, want := range map[string]int{"bundle.import": 2, "upstream.run": 2, "upstream.release": 1, "upstream.rejected": 1} {
+		for kind, want := range map[string]int{"bundle.import": 2, "upstream.run": 2, "catalogue.arrival": 1, "upstream.rejected": 1} {
 			evs := en.events(t, kind)
 			if len(evs) != want {
 				t.Errorf("%s: %d events, want %d", kind, len(evs), want)
@@ -293,13 +294,13 @@ func TestImport(t *testing.T) {
 		if err != nil || len(is) != 2 || is[0].ManifestID != id || is[0].BundleKey != bu.fp || is[0].DryRun || !is[1].DryRun {
 			t.Fatalf("imports: %+v %v", is, err)
 		}
-		if got, err := en.up.GetImport(ctx, admin, "acme", is[0].ID); err != nil || got.State != store.ImportDone || !strings.Contains(got.Counts, `"released":1`) {
+		if got, err := en.up.GetImport(ctx, admin, "acme", is[0].ID); err != nil || got.State != store.ImportDone || !strings.Contains(got.Counts, `"landed":1`) {
 			t.Errorf("show: %+v %v", got, err)
 		}
 
 		// the same bundle again (a resume): nothing new
 		res = en.importB(t, bu, data, upstream.ImportOptions{})
-		if tr := target(t, res, "air"); tr.Result.Counts[store.CellUnchanged] != 1 || tr.Result.Counts[store.CellReleased] != 0 {
+		if tr := target(t, res, "air"); tr.Result.Counts[store.CellUnchanged] != 1 || tr.Result.Counts[store.CellLanded] != 0 {
 			t.Errorf("again: %+v", tr)
 		}
 		// the same id with another manifest, and an older bundle: stale
@@ -331,7 +332,7 @@ func TestImport(t *testing.T) {
 		// a newer build is released and made current
 		x2 := signed(t, en.key, cpp("1.1", "v2.0.0"), 3, "x_duckdb_cpp_init")
 		newer, _ := bu.make([]bcell{{v: "v2.0.0", name: "x", file: x2}}, nil)
-		if tr := target(t, en.importB(t, bu, newer, upstream.ImportOptions{}), "air"); tr.Result.Counts[store.CellReleased] != 1 {
+		if tr := target(t, en.importB(t, bu, newer, upstream.ImportOptions{}), "air"); tr.Result.Counts[store.CellLanded] != 1 {
 			t.Errorf("a newer build: %+v", tr)
 		}
 		rs = en.releases(t, "x")
@@ -395,7 +396,7 @@ func TestImportTargets(t *testing.T) {
 		}
 		_ = en.st.ReleaseLease(ctx, "kista/upstream/"+u.ID, "other")
 		// an authenticated cell: private, with the pseudo-credential
-		if tr := target(t, en.importB(t, bu, auth, upstream.ImportOptions{}), "air"); tr.Result.Counts[store.CellReleased] != 1 {
+		if tr := target(t, en.importB(t, bu, auth, upstream.ImportOptions{}), "air"); tr.Result.Counts[store.CellLanded] != 1 {
 			t.Fatalf("authenticated: %+v", tr)
 		}
 		rs := en.releases(t, "x")
@@ -426,7 +427,7 @@ func TestImportTruncatedAndStalled(t *testing.T) {
 		res := en.importB(t, bu, data[:len(data)-2048], upstream.ImportOptions{})
 		tr := target(t, res, "air")
 		if res.Problem == "" || res.Import.State != store.ImportFailed || res.Import.InputSHA256 != "" ||
-			tr.Result.Counts[store.CellReleased] != 1 || tr.Result.Counts[store.CellFailed] != 1 {
+			tr.Result.Counts[store.CellLanded] != 1 || tr.Result.Counts[store.CellFailed] != 1 {
 			t.Fatalf("truncated: %+v %+v", res, tr)
 		}
 		if len(en.releases(t, "a")) != 1 || len(en.releases(t, "b")) != 0 {
@@ -434,7 +435,7 @@ func TestImportTruncatedAndStalled(t *testing.T) {
 		}
 		// the rest of the same bundle resumes
 		res = en.importB(t, bu, data, upstream.ImportOptions{})
-		if tr := target(t, res, "air"); tr.Result.Counts[store.CellReleased] != 1 || tr.Result.Counts[store.CellUnchanged] != 1 {
+		if tr := target(t, res, "air"); tr.Result.Counts[store.CellLanded] != 1 || tr.Result.Counts[store.CellUnchanged] != 1 {
 			t.Errorf("resumed: %+v", tr)
 		}
 		// an input that says nothing after the head
@@ -463,7 +464,7 @@ func TestImportNoDowngrade(t *testing.T) {
 		en.bundleUpstream(t, "air", "x")
 		x1 := signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "x_duckdb_cpp_init")
 		first, _ := bu.make([]bcell{{v: "v2.0.0", name: "x", file: x1}}, nil)
-		if tr := target(t, en.importB(t, bu, first, upstream.ImportOptions{}), "air"); tr.Result.Counts[store.CellReleased] != 1 {
+		if tr := target(t, en.importB(t, bu, first, upstream.ImportOptions{}), "air"); tr.Result.Counts[store.CellLanded] != 1 {
 			t.Fatalf("first: %+v", tr)
 		}
 		held := en.cellOf(t, "air", "x", "v2.0.0")
@@ -475,7 +476,7 @@ func TestImportNoDowngrade(t *testing.T) {
 		if tr := target(t, en.importB(t, bu, damaged, upstream.ImportOptions{}), "air"); tr.Result.Counts[store.CellFailed] != 1 {
 			t.Errorf("damaged: %+v", tr)
 		}
-		if c := en.cellOf(t, "air", "x", "v2.0.0"); c.Outcome != store.CellReleased || c.BodyHash != held.BodyHash {
+		if c := en.cellOf(t, "air", "x", "v2.0.0"); c.Outcome != store.CellLanded || c.BodyHash != held.BodyHash {
 			t.Errorf("damaged media replaced the record: %+v", c)
 		}
 		// a bundle marks x missing, the next brings an older build: stale
@@ -542,8 +543,8 @@ func TestImportSelection(t *testing.T) {
 			t.Errorf("refusals left records: %+v", is)
 		}
 		res := en.importB(t, bu, data, upstream.ImportOptions{})
-		if len(res.Targets) != 2 || target(t, res, "air").Result.Counts[store.CellReleased] != 1 ||
-			target(t, res, "air2").Result.Counts[store.CellReleased] != 1 {
+		if len(res.Targets) != 2 || target(t, res, "air").Result.Counts[store.CellLanded] != 1 ||
+			target(t, res, "air2").Result.Counts[store.CellLanded] != 1 {
 			t.Errorf("two upstreams of one source: %+v", res.Targets)
 		}
 		if len(en.releasesIn(t, "other", "x")) != 1 {
@@ -564,7 +565,7 @@ func TestImportSelection(t *testing.T) {
 		bu.kind = store.UpstreamCore
 		core, _ := bu.make([]bcell{{v: "v2.0.0", name: "json", file: signed(t, en.key, cpp("1.0", "v2.0.0"), 4, "json_duckdb_cpp_init")}}, nil)
 		res = en.importB(t, bu, core, upstream.ImportOptions{})
-		if tr := target(t, res, "core"); tr.Result.Counts[store.CellReleased] != 1 {
+		if tr := target(t, res, "core"); tr.Result.Counts[store.CellLanded] != 1 {
 			t.Fatalf("core: %+v", res)
 		}
 		rs := en.releasesIn(t, "mirror", "json")

@@ -187,6 +187,8 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   upstream add <tenant> <name> -kind duckdb-core|duckdb-community|repository -channel <channel>
                -platforms <p,...> [-extensions <name,...|*>] [-prefix <https://...> -keys <sha256:...,...>] [-public]
                [-mode mirror|pull-through|bundle] [-fetch eager|lazy] [-credential <name>] [-revocations]
+               [-duckdb-versions <v,...>]   its matrix's DuckDB versions (spec 0053: default the server's registered ones)
+  upstream duckdb-versions <tenant> <name> <v,...|->   the upstream's own DuckDB versions (- for the server's)
   upstream revocations <tenant> <name> [on|off]   the source's revocations the upstream stored, and the switch
                                                   applying them (spec 0039: a mirror of a kista, or bundle mode)
   upstream revocation lift <tenant> <name> <build>   lift the upstream's revocation of a build: what it yanked
@@ -1734,6 +1736,7 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 	fetch := fs.String("fetch", "", "")
 	sync := fs.Bool("sync", false, "")
 	revocations := fs.Bool("revocations", false, "")
+	duckdbVersions := fs.String("duckdb-versions", "", "")
 	pos, err := flags(fs, args)
 	if err != nil {
 		return err
@@ -1752,6 +1755,9 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		}
 		if u.Credential != "" {
 			fmt.Fprintf(a.out, "credential: %s\n", u.Credential)
+		}
+		if len(u.DuckDBVersions) > 0 { // spec 0053 phase 4b: its own matrix; none: the server's
+			fmt.Fprintf(a.out, "duckdb versions: %s\n", strings.Join(u.DuckDBVersions, ","))
 		}
 		if u.RemoteKista || u.Revocations { // spec 0039
 			fmt.Fprintf(a.out, "remote kista: %v\nrevocations: %s\n", u.RemoteKista, map[bool]string{true: "on", false: "off"}[u.Revocations])
@@ -1779,7 +1785,7 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 	case sub == "add" && len(pos) == 2:
 		sp := upstream.Spec{Name: pos[1], Kind: *kind, Channel: *channel, Prefix: *prefix, Keys: commaList(*keys),
 			Platforms: commaList(*platforms), Visibility: store.Private, Mode: *mode, Credential: *cred, FetchMode: *fetch,
-			Revocations: *revocations}
+			Revocations: *revocations, DuckDBVersions: commaList(*duckdbVersions)}
 		if *public {
 			sp.Visibility = store.Public
 		}
@@ -1836,6 +1842,15 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 			return err
 		}
 		a.logf("upstream credential %s %s %s", pos[0], pos[1], pos[2])
+	case sub == "duckdb-versions" && len(pos) == 3: // spec 0053 phase 4b
+		var vs []string
+		if pos[2] != "-" {
+			vs = commaList(pos[2])
+		}
+		if _, err := a.svc.Upstreams.SetDuckDBVersions(ctx, a.actor, pos[0], pos[1], vs, 0); err != nil {
+			return err
+		}
+		a.logf("upstream duckdb-versions %s %s %s", pos[0], pos[1], pos[2])
 	case sub == "fetch" && len(pos) == 3:
 		if _, err := a.svc.Upstreams.SetFetchMode(ctx, a.actor, pos[0], pos[1], pos[2], 0); err != nil {
 			return err

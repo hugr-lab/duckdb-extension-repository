@@ -1,7 +1,6 @@
 package upstream_test
 
 import (
-	"bytes"
 	"errors"
 	"log/slog"
 	"strings"
@@ -12,11 +11,11 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Spec 0033 phase A2, spec 0053 phase 4a (the one delay): an eager mirror's hold delays nothing (a
-// mirror's run into its home channel is an automatic placement, which waits for the channel's delay
-// only); the home channel's delay keeps a new version in the catalogue (cell held) until it ends,
-// when the placement pass places it there, the first arrival of a name included; a lazy mirror takes
-// no hold.
+// Spec 0033 phase A2, spec 0053 phase 4a (the one delay): an eager mirror's hold delays nothing (its
+// home channel's follow places automatically, waiting for the channel's delay only); the home
+// channel's delay keeps a new version in the catalogue (spec 0053 phase 4b: the cell landed) until it
+// ends, when the placement pass places it there, the first arrival of a name included (its rule the
+// follow's, written at once); a lazy mirror takes no hold.
 func TestUpstreamHold(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		// a store clock half a day back: moved forward by hours, a blob commit's claim (until a
@@ -37,7 +36,7 @@ func TestUpstreamHold(t *testing.T) {
 		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the first run: %+v", r)
 		}
 		u, err := en.up.SetHold(ctx, admin, "acme", "acme-repo", time.Hour, 0)
@@ -47,7 +46,7 @@ func TestUpstreamHold(t *testing.T) {
 		// the mirror's hold delays nothing: a new version is released at once
 		clock = clock.Add(time.Minute)
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.5", "v2.0.0"), 5, "acl_duckdb_cpp_init"))
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("a run with the mirror's hold: %+v", r)
 		}
 		if got := versions("acl"); got != "1.5 1.0" {
@@ -61,7 +60,7 @@ func TestUpstreamHold(t *testing.T) {
 			t.Fatal(err)
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("2.0", "v2.0.0"), 2, "acl_duckdb_cpp_init"))
-		if r := en.sync(t, false); r.Counts[store.CellHeld] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("a run into a channel with a delay: %+v", r)
 		}
 		pass()
@@ -73,7 +72,7 @@ func TestUpstreamHold(t *testing.T) {
 			t.Fatal(err)
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "geo", signed(t, en.key, cpp("0.1", "v2.0.0"), 3, "geo_duckdb_cpp_init"))
-		if r := en.sync(t, false); r.Counts[store.CellHeld] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("a first arrival within the channel's delay: %+v", r)
 		}
 		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "geo"); err != nil || v.Source != "upstream:acme-repo" {
@@ -85,7 +84,7 @@ func TestUpstreamHold(t *testing.T) {
 			t.Fatalf("after the channel's delay: %q", got)
 		}
 		rs := en.releases(t, "acl")
-		if rs[0].Origin != store.OriginUpstream || !strings.Contains(rs[0].Provenance, `"placed":"home"`) {
+		if rs[0].Origin != store.OriginUpstream || !strings.Contains(rs[0].Provenance, `"placed":"auto"`) {
 			t.Fatalf("a held mirror build placed: %+v", rs[0])
 		}
 		if _, err := en.rel.SetChannelHold(ctx, admin, "acme", "prod", 0); err != nil {
@@ -110,11 +109,11 @@ func TestUpstreamHold(t *testing.T) {
 	})
 }
 
-// Spec 0033 phase A2, spec 0053 phase 4a (the one delay): a mirror's version held at its arrival by
-// its home channel's delay reaches the home channel when the delay ends whatever took it first, and
-// whatever its cell holds by then: another channel's auto rule (its own delay shorter than the home
-// channel's), a channel administrator's placement elsewhere, and an upstream that moves on faster than
-// the delay (each version placed after its own delay, older first).
+// Spec 0033 phase A2, spec 0053 phase 4a (the one delay): a mirror's version waiting for its home
+// channel's delay reaches the home channel when the delay ends whatever took it first, and whatever
+// its cell holds by then: another channel's auto rule (its own delay shorter than the home channel's),
+// a channel administrator's placement elsewhere, and an upstream that moves on faster than the delay
+// (each version placed after its own delay, older first; the trim keeps it meanwhile).
 func TestUpstreamHoldHome(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		clock := time.Now().UTC().Add(-12 * time.Hour).Truncate(time.Second)
@@ -131,8 +130,8 @@ func TestUpstreamHoldHome(t *testing.T) {
 		}
 		put := func(v string, n int) {
 			en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp(v, "v2.0.0"), n, "acl_duckdb_cpp_init"))
-			if r := en.sync(t, false); r.Counts[store.CellHeld] != 1 {
-				t.Fatalf("%s held: %+v", v, r)
+			if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
+				t.Fatalf("%s landed: %+v", v, r)
 			}
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
@@ -199,11 +198,11 @@ func TestUpstreamHoldHome(t *testing.T) {
 	})
 }
 
-// Spec 0033 phase A2: the pass places a mirror's version held by its home channel's delay (spec
-// 0053: the one delay) in the home channel only as the run would take it then: not while the upstream is paused (placed once it is resumed), not once its
-// name or version leaves the allowlist, and a name "*" took is checked again (a name the tenant's
-// own source holds meanwhile is refused).
-func TestUpstreamHoldHomeChecks(t *testing.T) {
+// Spec 0053 phase 4b: what an upstream brought is the catalogue's: a version waiting for its home
+// channel's delay is placed by the follow when the delay ends, whatever the upstream became meanwhile
+// (paused, its allowlist narrowed, made lazy): the allowlist says what enters the catalogue, the
+// channel's rules what leaves it; the trim keeps a version whose cell moved on while it waits.
+func TestUpstreamHoldCatalogue(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		clock := time.Now().UTC().Add(-12 * time.Hour).Truncate(time.Second)
 		en.st.Now = func() time.Time { return clock }
@@ -219,8 +218,8 @@ func TestUpstreamHoldHomeChecks(t *testing.T) {
 		}
 		put := func(v string, n int) {
 			en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp(v, "v2.0.0"), n, "acl_duckdb_cpp_init"))
-			if r := en.sync(t, false); r.Counts[store.CellHeld] != 1 {
-				t.Fatalf("%s held: %+v", v, r)
+			if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
+				t.Fatalf("%s landed: %+v", v, r)
 			}
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
@@ -232,112 +231,13 @@ func TestUpstreamHoldHomeChecks(t *testing.T) {
 		if _, err := en.rel.SetChannelHold(ctx, admin, "acme", "prod", time.Hour); err != nil {
 			t.Fatal(err)
 		}
-		// paused: nothing placed; resumed: placed
+		// 2.0 waits; the upstream moves on to 3.0 and is paused: the sweep keeps 2.0 within the delay
 		put("2.0", 2)
-		if _, err := en.up.Set(ctx, admin, "acme", "acme-repo", "", store.UpstreamPaused, 0); err != nil {
-			t.Fatal(err)
-		}
-		clock = clock.Add(61 * time.Minute)
-		pass(false)
-		if got := versions(); got != "1.0" {
-			t.Fatalf("placed while the upstream is paused: %q", got)
-		}
-		if _, err := en.up.Set(ctx, admin, "acme", "acme-repo", "", store.UpstreamActive, 0); err != nil {
-			t.Fatal(err)
-		}
-		pass(true)
-		if got := versions(); got != "2.0 1.0" {
-			t.Fatalf("after the upstream is resumed: %q", got)
-		}
-		// a version the allowlist no longer takes
-		put("3.0", 3)
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "acl", Versions: []string{"9.0"}}); err != nil {
-			t.Fatal(err)
-		}
-		clock = clock.Add(61 * time.Minute)
-		pass(true)
-		if got := versions(); got != "2.0 1.0" {
-			t.Fatalf("placed a version out of the allowlist: %q", got)
-		}
-		// the name discovered by the mirror's "*" (spec 0039), then held by the tenant's own source in
-		// another channel: the pass makes the run's check under the insert's locks, and refuses it
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "acl"}); err != nil {
-			t.Fatal(err)
-		}
-		put("4.0", 4)
-		must(t, func() error {
-			return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-				if err := tx.PutUpstreamEntry(ctx, u.ID, store.UpstreamEntry{Name: "*"}); err != nil {
-					return err
-				}
-				if err := tx.RemoveUpstreamEntry(ctx, u.ID, "acl"); err != nil {
-					return err
-				}
-				cur, err := tx.GetUpstreamByID(ctx, u.ID)
-				if err != nil {
-					return err
-				}
-				_, _, err = tx.SetUpstreamNames(ctx, cur, []string{"acl"}, false, store.MaxDiscoveredNames)
-				return err
-			})
-		})
-		if _, _, err := en.rel.Add(ctx, admin, "acme", "other", bytes.NewReader(signed(t, nil, cpp("1.0", "v2.0.0"), 9, "acl_duckdb_cpp_init")),
-			release.AddOptions{Name: "acl"}); err != nil {
-			t.Fatal(err)
-		}
-		clock = clock.Add(61 * time.Minute)
-		pass(true)
-		if got := versions(); got != "2.0 1.0" {
-			t.Fatalf("placed a name \"*\" took, the tenant's own since: %q", got)
-		}
-		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "acl"); err != nil || !strings.Contains(v.Outcome, "4.0") {
-			t.Fatalf("the refusal, the rule's outcome: %+v %v", v, err)
-		}
-	})
-}
-
-// Spec 0033 phase A2: a held version left to the pass (spec 0053: by its home channel's delay, the
-// one delay) is an eager mirror's: once the mirror is made lazy it is not placed in the home channel
-// (its askers' to fetch, or placed by hand); and while its upstream is paused, the trim keeps it
-// (landed) after the delay, to be placed once it is resumed.
-func TestUpstreamHoldHomeLazyPaused(t *testing.T) {
-	each(t, func(t *testing.T, en *env) {
-		clock := time.Now().UTC().Add(-12 * time.Hour).Truncate(time.Second)
-		en.st.Now = func() time.Time { return clock }
-		pass := func(sweep bool) {
-			(&release.Placer{Service: en.rel, Holder: "test", Log: slog.New(slog.DiscardHandler)}).Once(ctx, sweep)
-		}
-		versions := func() string {
-			var vs []string
-			for _, r := range en.releases(t, "acl") {
-				vs = append(vs, r.PackageVersion)
-			}
-			return strings.Join(vs, " ")
-		}
-		put := func(v string, n int) {
-			en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp(v, "v2.0.0"), n, "acl_duckdb_cpp_init"))
-			if r := en.sync(t, false); r.Counts[store.CellHeld] != 1 {
-				t.Fatalf("%s held: %+v", v, r)
-			}
-		}
-		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		en.sync(t, false)
-		if _, err := en.rel.SetChannelHold(ctx, admin, "acme", "prod", time.Hour); err != nil {
-			t.Fatal(err)
-		}
-		// paused with 2.0's delay ended and its cell moved on to 3.0, still held: the sweep keeps 2.0
-		// landed
-		put("2.0", 2)
-		clock = clock.Add(50 * time.Minute)
+		clock = clock.Add(30 * time.Minute)
 		put("3.0", 3)
 		if _, err := en.up.Set(ctx, admin, "acme", "acme-repo", "", store.UpstreamPaused, 0); err != nil {
 			t.Fatal(err)
 		}
-		clock = clock.Add(20 * time.Minute)
 		pass(true)
 		bs, err := en.st.SourceBuilds(ctx, u.TenantID, "duckdb_extension", store.UpstreamSource(u.ID), "acl")
 		if err != nil {
@@ -345,33 +245,32 @@ func TestUpstreamHoldHomeLazyPaused(t *testing.T) {
 		}
 		for _, b := range bs {
 			if b.PackageVersion == "2.0" && !b.Landed {
-				t.Fatalf("a held version of a paused upstream trimmed: %+v", b)
+				t.Fatalf("a version waiting for the delay trimmed: %+v", b)
 			}
 		}
 		if got := versions(); got != "1.0" {
-			t.Fatalf("placed while paused: %q", got)
+			t.Fatalf("placed within the delay: %q", got)
 		}
+		// the delay ends, the upstream still paused: placed
+		clock = clock.Add(31 * time.Minute)
+		pass(false)
+		if got := versions(); got != "2.0 1.0" {
+			t.Fatalf("after 2.0's delay, the upstream paused: %q", got)
+		}
+		// 3.0's delay ends with the allowlist narrowed away from it and the mirror made lazy: placed
 		if _, err := en.up.Set(ctx, admin, "acme", "acme-repo", "", store.UpstreamActive, 0); err != nil {
 			t.Fatal(err)
 		}
-		pass(true)
-		if got := versions(); got != "2.0 1.0" {
-			t.Fatalf("after the upstream is resumed: %q", got)
+		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "acl", Versions: []string{"9.0"}}); err != nil {
+			t.Fatal(err)
 		}
-		clock = clock.Add(time.Hour)
-		pass(true)
-		if got := versions(); got != "3.0 2.0 1.0" {
-			t.Fatalf("after 3.0's hold: %q", got)
-		}
-		// made lazy with 4.0 held: not placed by the pass
-		put("4.0", 4)
 		if _, err := en.up.SetFetchMode(ctx, admin, "acme", "acme-repo", store.FetchLazy, 0); err != nil {
 			t.Fatal(err)
 		}
-		clock = clock.Add(2 * time.Hour)
+		clock = clock.Add(30 * time.Minute)
 		pass(true)
 		if got := versions(); got != "3.0 2.0 1.0" {
-			t.Fatalf("a lazy mirror's held version placed by the pass: %q", got)
+			t.Fatalf("after 3.0's delay: %q", got)
 		}
 	})
 }
@@ -411,7 +310,7 @@ func TestUpstreamManualFollow(t *testing.T) {
 			t.Fatal(err)
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("3.0", "v2.0.0"), 3, "acl_duckdb_cpp_init"))
-		if r := en.sync(t, false); r.Counts[store.CellReleased] != 1 {
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("a run under an auto follow's rule: %+v", r)
 		}
 		if got := versions(); !strings.HasPrefix(got, "3.0") {

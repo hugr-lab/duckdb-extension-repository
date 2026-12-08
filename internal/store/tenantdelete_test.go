@@ -83,6 +83,8 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 		{"INSERT INTO upstream_platforms (upstream_id, platform) VALUES (?, 'linux_amd64')", []any{id("u")}},
 		{"INSERT INTO upstream_entries (upstream_id, name, eager) VALUES (?, 'json', ?)", []any{id("u"), false}},
 		{"INSERT INTO upstream_versions (upstream_id, name, package_version) VALUES (?, 'json', '1.0')", []any{id("u")}},
+		// spec 0053 phase 4b: an upstream's own matrix
+		{"INSERT INTO upstream_duckdb_versions (upstream_id, duckdb_version) VALUES (?, 'v2.0.0')", []any{id("u")}},
 		{"INSERT INTO upstream_cells (upstream_id, duckdb_version, platform, name, outcome, fetched_at) VALUES (?, 'v2.0.0', 'linux_amd64', 'json', 'missing', ?)",
 			[]any{id("u"), now}},
 		{"INSERT INTO upstream_asks (upstream_id, duckdb_version, platform, name, asked_at) VALUES (?, 'v2.0.0', 'linux_amd64', 'json', ?)",
@@ -146,7 +148,8 @@ func rowsOf(t *testing.T, s *store.Store, tenantID, channelID string) map[string
 		switch table {
 		case "bundle_upload_chunks":
 			where = "upload_id IN (SELECT id FROM bundle_uploads WHERE tenant_id = ?)"
-		case "upstream_names", "upstream_asks", "upstream_cells", "upstream_versions", "upstream_entries", "upstream_platforms", "upstream_keys":
+		case "upstream_names", "upstream_asks", "upstream_cells", "upstream_versions", "upstream_entries", "upstream_platforms", "upstream_keys",
+			"upstream_duckdb_versions":
 			where = "upstream_id IN (SELECT id FROM upstreams WHERE tenant_id = ?)"
 		case "issuer_console_clients":
 			where = "issuer_id IN (SELECT id FROM issuers WHERE tenant_id = ?)"

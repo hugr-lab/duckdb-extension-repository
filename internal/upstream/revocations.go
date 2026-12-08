@@ -209,7 +209,7 @@ func (s *Service) getPage(ctx context.Context, cred *credential.Credential, tok,
 // off). Its failures are the run's problems; the run goes on. A dry run only reads: it stores,
 // applies and counts nothing. The one error it returns fails the run: a source answering a newer
 // api (spec 0046), of which nothing is read, stored or forgotten.
-func (s *Service) revocationPass(ctx context.Context, sc store.ServeChannel, u store.Upstream, a authz.Actor, res *Result) error {
+func (s *Service) revocationPass(ctx context.Context, tenant string, u store.Upstream, a authz.Actor, res *Result) error {
 	if u.Kind != store.UpstreamRepo || u.Mode != store.ModeMirror {
 		return nil
 	}
@@ -219,7 +219,7 @@ func (s *Service) revocationPass(ctx context.Context, sc store.ServeChannel, u s
 		}
 	}
 	etag := u.RevocationsETag
-	got, err := s.readRevocations(ctx, sc.Tenant.Name, u, etag)
+	got, err := s.readRevocations(ctx, tenant, u, etag)
 	var ae *egress.AuthError
 	switch {
 	case errors.Is(err, errNewerAPI):
@@ -391,7 +391,7 @@ func (s *Service) applyRevocations(ctx context.Context, u store.Upstream, a auth
 		case r.State != store.RevokeYanked:
 			blocks = append(blocks, r)
 		default:
-			_, done, err := s.Releases.UpstreamYank(ctx, a, u.TenantID, u.ID, u.ChannelID, r.BuildID, r.BodyHash, revocationHooks(ctx, u, a, r))
+			_, done, err := s.Releases.UpstreamYank(ctx, a, u.TenantID, u.ID, r.BuildID, r.BodyHash, revocationHooks(ctx, u, a, r))
 			if err != nil {
 				problem(r.Name, r.Platform, "applying the source's revocation: "+err.Error())
 			} else if done {
@@ -536,7 +536,7 @@ func (s *Service) SetRevocations(ctx context.Context, a authz.Actor, tenant, nam
 			}
 		}
 		if on && u.Mode == store.ModeMirror {
-			if err := tx.MakeDue(ctx, u.ID, ""); err != nil {
+			if err := tx.MakeDue(ctx, u.ID); err != nil {
 				return err
 			}
 		}

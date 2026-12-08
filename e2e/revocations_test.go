@@ -25,7 +25,7 @@ import (
 
 // Spec 0039 PR 1: kista A's publisher publishes into A's prod; kista B mirrors it with
 // an explicit entry, the switch off. A yanks it: B shows the revocation and still serves. Switched
-// on, B's next run yanks it in its home channel; lifted, it is served again. B promotes it to
+// on, B's next run yanks it in every channel holding it (spec 0053 phase 4b); lifted, it is served again. B promotes it to
 // nightly, and kista C mirrors B's prod with the switch on. A withdraws the version: B's next run
 // blocks it for the upstream, so the flat and the versioned INSTALL fail in B's prod and nightly;
 // C's next run carries the withdrawal on. B's administrator lifts it and both channels serve it

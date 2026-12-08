@@ -196,16 +196,6 @@ func (t *Tx) BuildAvailability(ctx context.Context, id string) (created, availab
 	return created, available, revoked, err
 }
 
-// HeldAtArrival marks a mirror's entry that its run left to the placement pass, held at its arrival
-// (spec 0033 phase A2): an entry held by its home channel's hold only (its source's hold set
-// available_at already) gets available_at = its arrival, so it is not held by itself (another
-// channel takes it as soon as its own hold allows) but the pass knows to place it in the mirror's
-// home channel, as it does an entry its source held (store.DueRules, release's home rule).
-func (t *Tx) HeldAtArrival(ctx context.Context, buildID string) error {
-	_, err := t.exec(ctx, "UPDATE builds SET available_at = created_at WHERE id = ? AND available_at IS NULL", buildID)
-	return err
-}
-
 // KeptEntry is an entry a purge kept (PurgeHeld): released, or released once, so it is marked revoked
 // instead; Channels is how many of the tenant's channels hold a release of it.
 type KeptEntry struct {

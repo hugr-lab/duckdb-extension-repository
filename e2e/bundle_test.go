@@ -93,7 +93,7 @@ func TestBundleAirGapped(t *testing.T) {
 		}
 		return ir.Targets[0]
 	}
-	if tr := cycle(); tr.Result.Counts[store.CellReleased] != 1 {
+	if tr := cycle(); tr.Result.Counts[store.CellLanded] != 1 {
 		t.Fatalf("the first bundle: %+v", tr)
 	}
 	sitePEM := site.pem(t, site.activeKey(t))
@@ -117,7 +117,7 @@ func TestBundleAirGapped(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	if tr := cycle(); tr.Result.Counts[store.CellReleased] != 1 {
+	if tr := cycle(); tr.Result.Counts[store.CellLanded] != 1 {
 		t.Fatalf("the second bundle: %+v", tr)
 	}
 	res = newSession(t, b, nil).exec(

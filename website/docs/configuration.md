@@ -908,7 +908,7 @@ bootstrap:
   upstreams:                             # optional, as upstream add (spec 0024)
     - name: core
       kind: duckdb-core                  # duckdb-core, duckdb-community or repository
-      channel: prod                      # one of the section's channels
+      channel: prod                      # one of the section's channels: an upstream, and that channel's follow of it
       platforms: [linux_amd64, linux_arm64]
       extensions: [ { name: httpfs } ]   # also versions, eager (spec 0032)
       visibility: public                 # default: private (public on a passthrough channel)
@@ -922,6 +922,7 @@ bootstrap:
       channel: prod
       platforms: [linux_amd64]
       extensions: [ { name: acl } ]
+      duckdb_versions: [v2.0.0]          # optional: its own matrix, each registered (the section's or the server's; a dev one for a repository upstream only); default the server's
 ```
 
 - **Where it runs.** `kista serve` applies it as `system:bootstrap`, after migrations and before its
@@ -1007,15 +1008,18 @@ bootstrap:
       port egress reaches, and pinned fingerprints;
     - the allowlist: at least one name for a mirror, canonical names (no alias), and `"*"` only on a pull-through upstream or a
       `repository` mirror whose source answers as a kista;
-    - its channel is one of the section's. A passthrough channel takes `duckdb-core` mirrors only,
-      with public releases, never lazy;
+    - its channel is one of the section's: the upstream fills the tenant's catalogue, and the
+      channel follows it (spec 0053 phase 4b), so the channel takes its builds; any other channel
+      may follow it later. A passthrough channel takes `duckdb-core` mirrors only, with public
+      releases, never lazy;
     - `fetch` is a mirror's, `eager` (the default) or `lazy`, and `eager` entries are a mirror's;
     - a credential names one of `upstreams.credentials` that is for this tenant, covers the prefix,
       and allows public releases when the upstream makes them (a tenant's own credential,
       `tenant:<name>`, is not one: it is written over the API once the server runs);
     - the ceilings (`limits.ceilings`): by default 100 upstreams, 1,000 names, 100 versions per
       name, 10 keys, and 20,000 cells per upstream (and 100,000 per tenant) counted from the
-      section's channels;
+      DuckDB versions the section names (spec 0053 phase 4b: a matrix is the server's DuckDB
+      versions; the apply counts every one registered);
   - a console client at a server issuer's URL is refused, since a tenant's console does not sign in
     there (spec 0015). Such a tenant has no console client: its administrators use the API, or a
     server administrator uses the console.

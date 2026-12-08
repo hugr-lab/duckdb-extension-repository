@@ -154,7 +154,7 @@ UNION ALL SELECT name FROM sqlite_master WHERE name LIKE '%extension%' OR name L
 			if purged, err = tx.SlotCandidates(ctx, cid, "tenant", "acl", "0.9", "linux_amd64"); err != nil {
 				return err
 			}
-			u, err = tx.GetUpstream(ctx, tid, "core")
+			u, err = tx.GetUpstreamAt63(ctx, tid, "core")
 			return err
 		})
 		if b.PackageVersion != "1.2.3" || b.Name != "acl" || b.BodyHash != hash("1") || r.PackageVersion != "1.2.3" || r.BuildID != id("b") {

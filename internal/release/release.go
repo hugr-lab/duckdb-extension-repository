@@ -27,9 +27,6 @@ var (
 	ErrSlot  = errors.New("release: the slot holds another body; a fix is a new version")
 	// ErrBlocked is a body banned in the tenant (spec 0008).
 	ErrBlocked = errors.New("release: the body is blocked in this tenant")
-	// ErrShadowed is an upstream build of a name its mirror's "*" discovered, which a source of the
-	// tenant other than an upstream holds since (spec 0039).
-	ErrShadowed = errors.New("release: another source of the tenant holds the name")
 	// ErrConflict is an upstream build for a slot that holds another body (spec 0009).
 	ErrConflict = errors.New("release: the slot holds another body")
 	// ErrOtherSource is a release of a name another source holds in the channel (spec 0031); the
@@ -169,6 +166,9 @@ func CredentialOf(r store.Release) string {
 }
 
 func lockKey(channelID string) string { return "kista/channel/" + channelID }
+
+// ChannelLock is a channel's lock, which every release into it takes.
+func ChannelLock(channelID string) string { return lockKey(channelID) }
 
 // AddOptions are the choices of an add or a publication.
 type AddOptions struct {
@@ -408,9 +408,6 @@ type item struct {
 	keys       []store.LicenseKey
 	keyKind    string
 	keySources []string
-	// discovered says the upstream's mirror's "*" discovered the name (spec 0039): insert refuses it
-	// under the locks if a source of the tenant other than an upstream holds the name since.
-	discovered bool
 	// publication is a publisher's publication on a channel's route, signed with keyID ("": none):
 	// insert checks under its locks that the publisher and the key still exist (spec 0033 phase A2:
 	// a key revoked, or a publisher removed, while the request was in flight releases nothing).
@@ -692,13 +689,10 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 						}
 						return err
 					}
-				}
-				if it.discovered {
-					// never a name a source of the tenant other than an upstream holds since: every signed
-					// channel's insert takes the tenant's upstream lock, so the two never race
-					if held, err := tx.OtherSourceHolds(ctx, b.TenantID, b.PackageType, b.Name); err != nil || held {
+					// spec 0053 phase 4b: nor a build its upstream yanked, in any channel, until a lift
+					if yanked, err := tx.UpstreamYanked(ctx, b.ID); err != nil || yanked {
 						if err == nil {
-							err = ErrShadowed
+							err = fmt.Errorf("%w: its upstream yanked it; an administrator lifts the revocation first", ErrState)
 						}
 						return err
 					}
