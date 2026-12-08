@@ -740,7 +740,8 @@ func (g *gateway) releasesPrefix(t *testing.T) string {
 }
 
 // Spec 0053 phase 4d (post-PR review): a conflict cell (the source rebuilt a version the catalogue
-// holds) exports the body the catalogue kept for it, as before phase 4d, not a refusal.
+// holds) exports the body the catalogue kept for it, as before phase 4d, not a refusal: the newest
+// that may leave.
 func TestExportConflictKeptBody(t *testing.T) {
 	for _, e := range storetest.Engines(t)[:1] {
 		t.Run(e.Name, func(t *testing.T) {
@@ -765,17 +766,17 @@ func TestExportConflictKeptBody(t *testing.T) {
 			plan := g.plan(t)
 			_, data := g.export(t, plan, upstream.ExportOptions{})
 			_, cells, _ := g.open(t, data)
-			if c := cells["acl"]; c.Outcome != bundle.Fetched || c.BodyHash != first || c.ETag != "" {
-				t.Fatalf("acl exported as %+v, want the kept body of the conflict's version %s", c, first[:8])
+			if c := cells["acl"]; c.Outcome != bundle.Fetched || c.BodyHash != newer || c.ETag != "" {
+				t.Fatalf("acl exported as %+v, want the newest kept body, 2.0's %s", c, newer[:8])
 			}
-			// the conflict's version's body blocked: the newest that may leave
-			if _, _, err := g.rel.Block(ctx, admin, "acme", first, "bad"); err != nil {
+			// the newest's body blocked: the newest that may leave
+			if _, _, err := g.rel.Block(ctx, admin, "acme", newer, "bad"); err != nil {
 				t.Fatal(err)
 			}
 			_, data = g.export(t, plan, upstream.ExportOptions{})
 			_, cells, _ = g.open(t, data)
-			if c := cells["acl"]; c.Outcome != bundle.Fetched || c.BodyHash != newer {
-				t.Fatalf("acl exported as %+v, want 2.0's body %s", c, newer[:8])
+			if c := cells["acl"]; c.Outcome != bundle.Fetched || c.BodyHash != first {
+				t.Fatalf("acl exported as %+v, want 1.0's body %s", c, first[:8])
 			}
 		})
 	}

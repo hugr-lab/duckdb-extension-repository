@@ -1023,9 +1023,8 @@ read. For each of the plan's sources:
 - **From an upstream, the catalogue decides** (until spec 0053 phase 6c makes a bundle carry the
   index), no channel involved: each cell takes the upstream's own build of the body its cell record
   holds, with the original bytes and the signature its source made, whether a channel places it or
-  not; a `conflict` cell (the source rebuilt a version the catalogue holds) takes the build the
-  catalogue kept for it, of the version the conflict names where it may leave, else the newest that
-  may. A private upstream's cells, and a private build, leave only with `-private`, and nothing else
+  not; a `conflict` cell (the source rebuilt a version the catalogue holds) takes the newest build
+  the catalogue kept for the cell that may leave. A private upstream's cells, and a private build, leave only with `-private`, and nothing else
   of them is told without it; a build is not exported when it is withdrawn, its body is blocked in
   the tenant, or an applied (not lifted) revocation of the upstream's source covers it.
 - **From an own channel, the release decides**: each cell takes the release DuckDB would install
@@ -1040,7 +1039,7 @@ read. For each of the plan's sources:
 | an upstream's build whose body is blocked in the tenant | `rejected`, "blocked on the exporting kista" |
 | an upstream's build covered by an applied revocation of the upstream's source | `rejected`, "revoked by its source, applied on the exporting kista" |
 | the mirror refused the cell (rejected, blocked) | `rejected`, with the mirror's reason |
-| a `conflict` cell (the source rebuilt a version the catalogue holds) | the build the catalogue kept for the cell, as above: of the version the conflict names, else the newest that may leave |
+| a `conflict` cell (the source rebuilt a version the catalogue holds) | the newest build the catalogue kept for the cell that may leave, as above |
 | the cell missing, or never asked by a pull-through upstream; its last fetch failed with no body held | `missing` |
 | a build of none of the plan's versions for the cell (an own channel: releases, but none of them) | `missing`, "no release of the plan's versions on the exporting kista" |
 | the cell's body not in the catalogue as the upstream's build | `missing`, "the body is not available on the exporting kista" |

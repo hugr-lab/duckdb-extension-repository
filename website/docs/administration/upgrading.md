@@ -241,7 +241,7 @@ so the operator declares it:
     does.
   - **A bundle export from upstreams reads the catalogue** (until spec 0053 phase 6c), no channel
     involved: each cell from the upstream's own build its cell record holds (a `conflict` cell's: the
-    build the catalogue kept for it, of the version the conflict names where it may leave), with the
+    newest build the catalogue kept for the cell that may leave), with the
     original bytes and signature from the source, whether a channel places it or not. A private
     upstream's cells and private builds leave only with `-private` (checked first, so nothing else of
     them is told: a private upstream's missing cell is `rejected` "private" too); a cell is
