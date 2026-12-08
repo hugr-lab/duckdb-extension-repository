@@ -112,12 +112,15 @@ func TestMigrationRemoveHomeChannel(t *testing.T) {
 			{dev, "lost"}: store.RuleManual, {prod, "gate"}: store.RuleManual, {prod, "both"}: store.RuleAuto}
 		for k, want := range modes {
 			cs, err := s.ChannelSources(ctx, k[0], k[1])
-			if err != nil || cs[k[1]].Mode != want || cs[k[1]].Replaced != "" {
+			if err != nil || cs[k[1]].Mode != want {
 				t.Errorf("%s's rule of %s: %+v %v, want %s", k[0][:1], k[1], cs[k[1]], err, want)
 			}
 		}
 		if n, err := store.CountRaw(ctx, s, "channel_sources", "mode = ''"); err != nil || n != 0 {
 			t.Errorf("rules without a mode left: %d %v", n, err)
+		}
+		if n, err := store.CountRaw(ctx, s, "channel_sources", "replaced <> ''"); err != nil || n != 0 {
+			t.Errorf("rules replacing a removed source: %d %v", n, err)
 		}
 		for _, d := range []struct {
 			id   string

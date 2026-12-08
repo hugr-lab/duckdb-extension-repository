@@ -486,10 +486,6 @@ source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	if t.s.d.foreignKey(err) { // the channel is never deleted: the Build was collected (spec 0016)
 		return fmt.Errorf("%w: %s", ErrBuildGone, r.BuildID)
 	}
-	if err == nil { // spec 0053 phase 4d (post-PR review): the rule's source's first release ends a replacement for good
-		_, err = t.exec(ctx, "UPDATE channel_sources SET replaced = '' WHERE channel_id = ? AND name = ? AND source = ? AND replaced <> ''",
-			r.ChannelID, r.Name, r.Source)
-	}
 	if err != nil {
 		return t.s.mapErr(err, "release")
 	}

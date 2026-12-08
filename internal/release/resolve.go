@@ -34,7 +34,7 @@ type Snapshot struct {
 	Kids map[string][]string
 	// Selected is the channel's source of each name (spec 0031), the rule's; Serving the source its
 	// releases of the name come from: the rule's, or the removed source the rule replaced until the
-	// rule's source has a release of the name (spec 0053 phase 4d, store.ChannelSource.Served).
+	// rule's source has a release of the name (spec 0053 phase 4d, store.Served).
 	// Releases holds the serving sources' releases only. A selection's change bumps release_version.
 	// Gone are the selected sources that were removed: their rules count as none.
 	Selected map[string]string
@@ -343,13 +343,17 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 	if err != nil {
 		return nil, err
 	}
+	replaced, err := s.Store.ChannelReplaced(ctx, c.ID)
+	if err != nil {
+		return nil, err
+	}
 	gone := map[string]bool{}
 	serving := make(map[string]string, len(selected))
 	for n, src := range selected {
 		if _, live := labels[src]; !live {
 			gone[src] = true
 		}
-		serving[n] = sel[n].Served(labels)
+		serving[n] = store.Served(src, replaced[n], labels)
 	}
 	rels = SelectedOnly(rels, serving)
 	capis, err := s.Store.ChannelCAPIs(ctx, c.ID)

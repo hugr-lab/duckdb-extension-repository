@@ -108,8 +108,11 @@ func TestReplacedSourceServedOnce(t *testing.T) {
 		syncUp(t, en, "b-repo")
 		placePass(en)
 		sel, err := en.st.ChannelSources(ctx, en.chID(t, "prod"), "acl")
-		if err != nil || sel["acl"].Source != store.UpstreamSource(b.ID) || sel["acl"].Replaced != store.UpstreamSource(r.ID) {
+		if err != nil || sel["acl"].Source != store.UpstreamSource(b.ID) {
 			t.Fatalf("the rule: %+v %v", sel["acl"], err)
+		}
+		if rep, err := en.st.ChannelReplaced(ctx, en.chID(t, "prod")); err != nil || rep["acl"] != store.UpstreamSource(r.ID) {
+			t.Fatalf("the source the rule replaced: %v %v", rep, err)
 		}
 		if c := servedAcl(t, en); c == nil || c.PackageVersion != "1.0" || c.Source != store.UpstreamSource(r.ID) {
 			t.Fatalf("r's 1.0 not served while b has no release: %+v", c)
@@ -159,10 +162,14 @@ func selectedIn(t *testing.T, en *env, id string) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rep, err := en.st.ChannelReplaced(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, r := range en.releases(t, "acl") {
 		if r.ID == id {
 			x, ruled := sel["acl"]
-			return ruled && x.Served(labels) == r.Source
+			return ruled && store.Served(x.Source, rep["acl"], labels) == r.Source
 		}
 	}
 	return false

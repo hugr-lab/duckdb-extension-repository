@@ -401,6 +401,7 @@ type releaseJSON struct {
 type sourcesOf struct {
 	labels   map[string]string
 	selected map[string]store.ChannelSource
+	replaced map[string]string // spec 0053 phase 4d: the removed source a rule replaced
 }
 
 func (h *Handler) sourcesFor(ctx context.Context, tenantID, channelID string) (*sourcesOf, error) {
@@ -412,7 +413,11 @@ func (h *Handler) sourcesFor(ctx context.Context, tenantID, channelID string) (*
 	if err != nil {
 		return nil, err
 	}
-	return &sourcesOf{labels: labels, selected: sel}, nil
+	replaced, err := h.o.Store.ChannelReplaced(ctx, channelID)
+	if err != nil {
+		return nil, err
+	}
+	return &sourcesOf{labels: labels, selected: sel, replaced: replaced}, nil
 }
 
 // channelIDOf is the channel of a list of releases ("" when empty).
@@ -437,7 +442,7 @@ func releaseView(x store.Candidate, c caller, admin bool, src *sourcesOf) releas
 	if src != nil {
 		// served: the rule's source, or the removed one it replaced until its source has a release (spec 0053 phase 4d)
 		sel, ruled := src.selected[x.Name]
-		o.Source, o.Selected = store.Label(src.labels, x.Source), ruled && sel.Served(src.labels) == x.Source
+		o.Source, o.Selected = store.Label(src.labels, x.Source), ruled && store.Served(sel.Source, src.replaced[x.Name], src.labels) == x.Source
 	}
 	if admin {
 		o.CreatedBy, o.StateChangedBy = createdBy(x.CreatedBy, c), createdBy(x.StateChangedBy, c)

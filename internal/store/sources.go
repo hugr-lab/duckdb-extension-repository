@@ -76,26 +76,52 @@ type ChannelSource struct {
 	CheckedAt               time.Time
 	Outcome                 string
 	OutcomeAt               time.Time
-	// Replaced is the removed source the rule replaced (spec 0053 phase 4d, post-PR review): the
-	// channel serves its releases of the name, and no other source's, until the rule's source has a
-	// release of the name; its first one clears it for good. "": none.
-	Replaced string
 }
 
-const channelSourceCols = "name, source, set_by, set_at, mode, checked_at, outcome, outcome_at, replaced"
+const channelSourceCols = "name, source, set_by, set_at, mode, checked_at, outcome, outcome_at"
 
-// Served is the source whose releases of the name the channel serves under the rule: the rule's,
-// or the removed source it replaced while that one is still removed (labels: SourceLabels).
-func (c ChannelSource) Served(labels map[string]string) string {
-	if _, live := labels[c.Replaced]; c.Replaced != "" && !live {
-		return c.Replaced
+// Served is the source whose releases of a name a channel serves under its rule (spec 0053 phase
+// 4d, post-PR review): the rule's source, or the removed source the rule replaced (ChannelReplaced)
+// while that one is still removed (labels: SourceLabels).
+func Served(source, replaced string, labels map[string]string) string {
+	if _, live := labels[replaced]; replaced != "" && !live {
+		return replaced
 	}
-	return c.Source
+	return source
+}
+
+// ChannelReplaced are the removed sources a channel's rules replaced, by name (spec 0053 phase 4d,
+// post-PR review: channel_sources.replaced): the channel serves that source's releases of the name,
+// and no other source's, until the rule's source has a release of the name; its first one clears
+// it for good (ClearReplaced).
+func (s *Store) ChannelReplaced(ctx context.Context, channelID string) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, s.d.rebind("SELECT name, replaced FROM channel_sources WHERE channel_id = ? AND replaced <> ''"), channelID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var name, src string
+		if err := rows.Scan(&name, &src); err != nil {
+			return nil, err
+		}
+		out[name] = src
+	}
+	return out, rows.Err()
+}
+
+// ClearReplaced ends a rule's replacement for good (ChannelReplaced): a release of the name from the
+// rule's source was made. The caller holds the channel's lock.
+func (t *Tx) ClearReplaced(ctx context.Context, channelID, name, source string) error {
+	_, err := t.exec(ctx, "UPDATE channel_sources SET replaced = '' WHERE channel_id = ? AND name = ? AND source = ? AND replaced <> ''",
+		channelID, name, source)
+	return err
 }
 
 func scanChannelSource(r interface{ Scan(...any) error }, c *ChannelSource) error {
 	var outcome sql.NullString
-	err := r.Scan(&c.Name, &c.Source, &c.SetBy, scanTime{&c.SetAt}, &c.Mode, scanTime{&c.CheckedAt}, &outcome, scanTime{&c.OutcomeAt}, &c.Replaced)
+	err := r.Scan(&c.Name, &c.Source, &c.SetBy, scanTime{&c.SetAt}, &c.Mode, scanTime{&c.CheckedAt}, &outcome, scanTime{&c.OutcomeAt})
 	c.Outcome = outcome.String
 	return err
 }
@@ -163,8 +189,12 @@ func (t *Tx) replacedBy(ctx context.Context, channelID, name, source string, bef
 	if had, err := t.hadRelease(ctx, channelID, name, source); err != nil || had {
 		return "", err
 	}
-	if before.Replaced != "" {
-		return before.Replaced, nil
+	var cur string
+	if err := t.queryRow(ctx, "SELECT replaced FROM channel_sources WHERE channel_id = ? AND name = ?", channelID, name).Scan(&cur); err != nil {
+		return "", err
+	}
+	if cur != "" {
+		return cur, nil
 	}
 	var tenantID string
 	if err := t.queryRow(ctx, "SELECT tenant_id FROM channels WHERE id = ?", channelID).Scan(&tenantID); err != nil {

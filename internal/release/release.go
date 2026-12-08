@@ -578,6 +578,11 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				if err := tx.InsertRelease(ctx, &r, a.String()); err != nil {
 					return err
 				}
+				// spec 0053 phase 4d (post-PR review): the rule's source's first release ends the
+				// rule's replacement of a removed source for good
+				if err := tx.ClearReplaced(ctx, channelID, r.Name, r.Source); err != nil {
+					return err
+				}
 				for id, sig := range sigs[i] {
 					if live[id] {
 						if err := tx.InsertSignature(ctx, r.ID, channelID, id, sig); err != nil {
