@@ -345,7 +345,7 @@ See [Tenants and channels](administration/tenants-and-channels.md) and
 | --- | --- |
 | `GET tenants/{t}/channels/{c}/releases[?state=&prefix=&cursor=&limit=]` | channel admin; `state` is `active`, `deprecated`, `yanked` or `retired`; a retired release carries `retired_from` and `retired_at` |
 | `GET tenants/{t}/channels/{c}/extensions/{ext}/releases[/{id}]` | extension admin, its publishers |
-| `POST …/extensions/{ext}/releases?version=&platform=[&visibility=&current=]` | `publish` on the extension (raw file body) |
+| `POST …/extensions/{ext}/releases?version=&platform=[&visibility=&current=]` | `publish` on the extension (raw file body); spec 0053 phase 4d removes it: a publisher publishes into the catalogue (`POST tenants/{t}/catalogue/extensions/{ext}/builds`, above) |
 | `POST …/extensions/{ext}/releases/promote` | `promote` on the extension |
 | `POST …/extensions/{ext}/releases/place` | `promote` on the extension; a placement by hand is the manual rule: where the name has no rule it writes it (spec 0053); a channel admin places any available version, anyone else a version live in the channel's previous channel of the order, which must serve the name from the source (private where private there); `"early": true` (a held version), channel admin ([placing from the catalogue](publishing.md#placing-from-the-catalogue)); `source` as answers name it |
 | `POST …/extensions/{ext}/releases/{id}/yank`, `/deprecate`, `/activate`, `/current`, `/public`, `/private`, `/restore` | extension admin; `restore` returns a retired release to its state before (spec 0042), until the next retention pass unless the rule or a pin keeps it: pin what must stay (channel admin) |
