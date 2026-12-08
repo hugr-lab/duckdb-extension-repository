@@ -83,6 +83,17 @@ func (s *AuthAdmin) RemovePublisher(ctx context.Context, a authz.Actor, tenant, 
 				return err
 			}
 		}
+		// spec 0053 phase 4d: every channel's snapshot is renewed, as an upstream's removal does: a rule
+		// naming the publisher now counts as none
+		ids, err := tx.TenantChannelIDs(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := tx.BumpReleaseVersion(ctx, id); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	return hp, err

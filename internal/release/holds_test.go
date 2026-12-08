@@ -308,9 +308,28 @@ func TestRevokeKeyWithoutHold(t *testing.T) {
 			publish("tiles", "1.0", "linux_amd64")); err != nil {
 			t.Fatal(err)
 		}
+		versions := func() map[string]int64 {
+			t.Helper()
+			out := map[string]int64{}
+			for _, name := range []string{"prod", "staging"} {
+				c, err := p.st.GetChannel(ctx, "acme", name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out[name] = c.ReleaseVersion
+			}
+			return out
+		}
+		before := versions()
 		hp, err := (&tenants.AuthAdmin{Store: p.st, Authz: authz.ServerAdmin{}}).RemovePublisher(ctx, admin, "acme", "ci")
 		if err != nil || len(hp.Purged) != 1 || hp.Purged[0].Name != "tiles" || len(hp.Kept) != 1 || hp.Kept[0].ID != placed.ID {
 			t.Fatalf("the publisher removed: %+v %v", hp, err)
+		}
+		// spec 0053 phase 4d (post-PR review): every channel's snapshot renewed, as an upstream's removal
+		for name, v := range versions() {
+			if v <= before[name] {
+				t.Errorf("%s's release version after the publisher's removal: %d, before %d", name, v, before[name])
+			}
 		}
 	})
 }

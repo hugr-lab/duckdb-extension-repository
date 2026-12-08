@@ -154,6 +154,16 @@ func TestAttachments(t *testing.T) {
 		}
 		published(b.BodyHash, map[string]bool{"publisher:acme/ci": true, "publisher:acme/cat": false, "publisher:acme/other": false})
 		published(pb.BodyHash, map[string]bool{"publisher:acme/cat": true, "publisher:acme/ci": false})
+		// another publisher's build of cat's body: refused while that publisher exists, not once it is
+		// removed (its leftovers hold nothing)
+		dog := store.Publisher{TenantID: tn.ID, Name: "dog", CreatedBy: "os:1:t"}
+		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &dog) })
+		db := cppBuild(tn, "tresor", "1.1", "c")
+		db.Source = store.PublisherSource(dog.ID)
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &db) })
+		published(pb.BodyHash, map[string]bool{"publisher:acme/cat": false})
+		inTx(t, s, func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, "dog") })
+		published(pb.BodyHash, map[string]bool{"publisher:acme/cat": true})
 		other := cppBuild(tn, "tresor", "1.1", "c") // the tenant's own build of cat's body
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &other) })
 		published(pb.BodyHash, map[string]bool{"publisher:acme/cat": false})
@@ -171,7 +181,7 @@ func TestAttachments(t *testing.T) {
 		if err := store.ExecRaw(ctx, s, "DELETE FROM releases WHERE build_id = ?", b.ID); err != nil {
 			t.Fatal(err)
 		}
-		for _, id := range []string{b.ID, pb.ID, other.ID} {
+		for _, id := range []string{b.ID, pb.ID, other.ID, db.ID} {
 			if err := store.ExecRaw(ctx, s, "DELETE FROM builds WHERE id = ?", id); err != nil {
 				t.Fatal(err)
 			}
