@@ -6,7 +6,7 @@ import { seg } from '../lib/http'
 import { WhoMayUse } from './Access'
 import { Keys } from './Keys'
 import { Events } from './Events'
-import { PromoteButton } from './Promote'
+import { PlaceButton, PromoteButton } from './Promote'
 import { Reports } from './Reports'
 import { Sources } from './Sources'
 import { Retention } from './Retention'
@@ -247,7 +247,7 @@ export function Extension() {
     <>
       <PageTitle eyebrow={<><Link to={`${base}/channels`} className="no-underline">Channels</Link> / <Link to={`${base}/channels/${seg(c)}`} className="no-underline">{c}</Link></>}
         title={<span className="font-mono">{ext}</span>}>
-        <span className="pb-1"><PromoteButton key={`${c}/${ext}`} channel={c} ext={ext} /></span>
+        <span className="flex gap-2 pb-1"><PlaceButton key={`place-${c}/${ext}`} channel={c} ext={ext} /><PromoteButton key={`${c}/${ext}`} channel={c} ext={ext} /></span>
       </PageTitle>
       <ReleaseList channel={c} ext={ext} />
       <Reports key={ext} ext={ext} />

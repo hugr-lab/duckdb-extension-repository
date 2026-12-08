@@ -10,7 +10,7 @@ import { type ChannelReads, type Decision, type HomeReads, actsManual } from '..
 import { SourceLicence, modeWords, removedSource } from './Catalogue'
 import { type Promoting, PromoteDialog, promote } from './Promote'
 import { Reports } from './Reports'
-import { holdWords } from './Sources'
+import { followWords, holdWords } from './Sources'
 import { type ChannelRetention, type InForce, retentionWords } from '../lib/retention'
 
 // The pipeline (spec 0043, the owner's mockup Catalogue-Pipeline): the channels' order drawn as
@@ -150,7 +150,7 @@ function StageCard({ ch, versions, first, waits, failed, retention }: {
   return (
     <div role="group" aria-label={`stage ${ch.name}`} className="flex min-w-[14rem] flex-col gap-1 rounded-md border border-line bg-surface p-4 text-[13px]">
       <Link className="font-mono text-[15px] font-semibold no-underline" to={`${base}/channels/${seg(ch.name)}`}>{ch.name}</Link>
-      <span className="text-ink-muted">{ch.follows.length > 0 ? `follows ${ch.follows.map((f) => f.source).join(', ')}` : 'follows nothing'}</span>
+      <span className="text-ink-muted">{ch.follows.length > 0 ? `follows ${ch.follows.map(followWords).join(', ')}` : 'follows nothing'}</span>
       <span>rules: {rulesByMode(ch)}</span>
       <span>DuckDB: {versions === undefined ? '…' : versions.length === 0 ? 'none' : <Mono>{versions.join(' ')}</Mono>}</span>
       <span>hold {holdWords(ch.hold)} · {rules.length} {rules.length === 1 ? 'name' : 'names'}</span>

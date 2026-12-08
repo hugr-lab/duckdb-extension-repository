@@ -3,6 +3,7 @@ import { Button, Confirm, ErrorBox, Field, Mono, Note } from '../components/ui'
 import { type Perms, useLoad, useTenant } from '../lib/context'
 import { useAction } from '../lib/action'
 import { type Client, seg } from '../lib/http'
+import { placeBody } from './Catalogue'
 import type { Release } from './types'
 
 // Promotion (spec 0008): releasing, in another signed channel, a version that is already in this
@@ -148,5 +149,84 @@ export function PromoteDialog({ open, ext, from, targets, versions, p, setP, onS
       <Note>The visibility stays the source's unless private is asked: promotion never makes a private build public. The target must serve
         each build's DuckDB version.</Note>
     </Confirm>
+  )
+}
+
+/** The sources of a name's releases in a channel, the newest release's first (the API answers oldest
+ * first): what a placement there names, the channel's source of the name first. */
+export function releaseSources(rs: Pick<Release, 'source' | 'selected'>[]) {
+  const out: string[] = []
+  for (const r of [...rs].reverse().sort((a, b) => Number(b.selected !== false) - Number(a.selected !== false))) {
+    if (r.source && !r.source.endsWith('(removed)') && !out.includes(r.source)) out.push(r.source)
+  }
+  return out
+}
+
+/** A "Place…" button and its dialog on an extension's page in a signed channel (spec 0053 phase 4c):
+ * a holder of promote on the name places a version from the catalogue, the manual rule. A channel
+ * administrator places any version; anyone else, a version live in the channel's previous channel of
+ * the order, as that channel serves it (kista decides, and answers 404 for anything else). */
+export function PlaceButton({ channel, ext }: { channel: string; ext: string }) {
+  const { perms } = useTenant()
+  if (!perms.mayPromote(channel, ext)) return null
+  return <Place channel={channel} ext={ext} />
+}
+
+function Place({ channel, ext }: { channel: string; ext: string }) {
+  const { client, api, perms } = useTenant()
+  const chans = useLoad(() => client.get<{ channels: ChannelRow[] }>(`${api}/channels`), [api])
+  const rels = useLoad(async () => (await client.get<{ releases: Release[] }>(`${api}/channels/${seg(channel)}/extensions/${seg(ext)}/releases?limit=500`)).data.releases,
+    [api, channel, ext])
+  const [open, setOpen] = useState(false)
+  const [p, setP] = useState({ source: '', version: '', narrow: false, notCurrent: false })
+  const [done, setDone] = useState('')
+  const { busy, failure, act } = useAction('The placement')
+  if (chans.data?.data.channels.find((c) => c.name === channel)?.kind !== 'signed') return null
+  const sources = releaseSources(rels.data ?? [])
+  const admin = perms.channelAdmin(channel)
+  const ready = p.source.trim() !== '' && p.version.trim() !== ''
+  const submit = () => {
+    if (!ready) return
+    setOpen(false)
+    const q = { ...p, source: p.source.trim(), version: p.version.trim() }
+    act(async () => {
+      const body = placeBody(q.source, { channel, version: q.version, narrow: q.narrow, notCurrent: q.notCurrent, early: false })
+      const status = (await client.post(`${api}/channels/${seg(channel)}/extensions/${seg(ext)}/releases/place`, { body })).status
+      setDone(status === 200 ? `${q.version} is placed already` : `${q.version} placed`)
+    })
+  }
+  return (
+    <>
+      <span className="flex items-center gap-2">
+        {done && <span className="text-[13px] text-ink-muted" role="status">{done}</span>}
+        <Button disabled={busy} onClick={() => {
+          setDone('')
+          setP({ source: sources[0] ?? '', version: '', narrow: false, notCurrent: false })
+          setOpen(true)
+        }}>Place…</Button>
+      </span>
+      {failure != null && <ErrorBox error={failure} />}
+      <Confirm open={open} title={`Place ${ext} in ${channel}`} confirm="Place" disabled={!ready} onConfirm={submit} onClose={() => setOpen(false)}>
+        <p>Every build of the version from the source that <Mono>{channel}</Mono> serves is released there, signed with its key, all or none. A
+          placement by hand is the name's manual rule where it has none.</p>
+        <Field label="Source" hint="tenant, upstream:<name> or publisher:<name>">
+          <input className="field font-mono" list={`place-sources-${channel}`} value={p.source} onChange={(e) => setP({ ...p, source: e.target.value })} />
+        </Field>
+        <datalist id={`place-sources-${channel}`}>{sources.map((s) => <option key={s} value={s} />)}</datalist>
+        <Field label="Version">
+          <input className="field font-mono" value={p.version} data-autofocus onChange={(e) => setP({ ...p, version: e.target.value })}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submit() } }} />
+        </Field>
+        <label className="flex items-center gap-2 text-[13px]">
+          <input type="checkbox" checked={p.narrow} onChange={(e) => setP({ ...p, narrow: e.target.checked })} /> private: only callers granted install
+        </label>
+        <label className="flex items-center gap-2 text-[13px]">
+          <input type="checkbox" checked={p.notCurrent} onChange={(e) => setP({ ...p, notCurrent: e.target.checked })} /> not current: leave the current version as it is
+        </label>
+        <Note>{admin
+          ? 'As the channel’s administrator you place any checked version of the catalogue.'
+          : 'You place a version live in the channel’s previous channel of the order, as that channel serves it (its visibility there); anything else is not found.'}</Note>
+      </Confirm>
+    </>
   )
 }

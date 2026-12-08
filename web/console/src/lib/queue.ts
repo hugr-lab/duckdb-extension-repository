@@ -38,17 +38,22 @@ export interface HomeReads {
   order: OrderEdge[]
 }
 
-/** Whether a channel follows a source: a follow's rules then place automatically. */
-export const follows = (c: ChannelReads, source: string) => c.follows.some((f) => f.source === source)
+/** The mode a channel's follow of a source has (spec 0053: auto or manual; a follow answered without
+ * one is auto), which its rules act as; undefined when the channel does not follow it. */
+export const followMode = (c: ChannelReads, source: string) => {
+  const f = c.follows.find((x) => x.source === source)
+  return f ? f.mode || 'auto' : undefined
+}
 
-/** Whether a rule places nothing new by itself: manual, or a follow's once the channel no longer
- * follows its source. */
+/** Whether a rule places nothing new by itself: manual, or a follow's while its follow is manual or
+ * once the channel no longer follows its source. */
 export const actsManual = (c: ChannelReads, r: Pick<SourceRow, 'mode' | 'source'>) =>
-  r.mode === 'manual' || (r.mode === 'follow' && !follows(c, r.source))
+  r.mode === 'manual' || (r.mode === 'follow' && followMode(c, r.source) !== 'auto')
 
-/** Whether a rule places automatically: auto, or a follow's while the channel follows its source. */
+/** Whether a rule places automatically: auto, or a follow's while the channel follows its source
+ * with an auto follow. */
 export const actsAuto = (c: ChannelReads, r: Pick<SourceRow, 'mode' | 'source'>) =>
-  r.mode === 'auto' || (r.mode === 'follow' && follows(c, r.source))
+  r.mode === 'auto' || (r.mode === 'follow' && followMode(c, r.source) === 'auto')
 
 /** Whether a skip covers a waiting version: the same (channel, source, name), and the version not
  * newer than the one skipped. */

@@ -11,7 +11,7 @@ import { bytesOf } from '../lib/upload'
 import { AddBuildButton } from './AddBuild'
 import { PromoteButton } from './Promote'
 import { Reports } from './Reports'
-import { holdWords, type SourceRow } from './Sources'
+import { followWords, holdWords, type SourceRow } from './Sources'
 
 // The catalogue (spec 0033): every build that arrives in a tenant, mirrored or published, lands
 // there as a build of its source (an upstream, a publisher, the tenant), names side by side; a
@@ -571,7 +571,7 @@ function Matrix({ rows, reads, onRule }: { rows: (CatalogueEntry & { key: string
                 <span className="flex flex-col gap-0.5">
                   <Link className="font-mono no-underline" to={`${base}/channels/${seg(c.name)}`}>{c.name}</Link>
                   <span className="text-[12px] font-normal normal-case tracking-normal text-ink-muted">
-                    {c.follows.length > 0 ? `follows ${c.follows.map((f) => f.source).join(', ')}` : 'follows nothing'} · hold {holdWords(c.hold)}
+                    {c.follows.length > 0 ? `follows ${c.follows.map(followWords).join(', ')}` : 'follows nothing'} · hold {holdWords(c.hold)}
                   </span>
                 </span>
               </th>
