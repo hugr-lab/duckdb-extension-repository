@@ -728,24 +728,13 @@ drafting within this spec) *(review)*, and after the pull request's review *(pos
   channel taking nothing serves nothing of it; `TestPublishRecipe` runs the page's CI recipe against
   the catalogue's route).
 - **For extension-ci-tools and the extension template** (follow-ups there, not this repository's;
-  4d lands only after they are merged):
-  - `kista_publish.py`: make `--catalogue` the default and deprecate `--channel` (4d removes the
-    channel's route); it names the entry `publisher-id:<id>`, which phase 2 removed, so
-    `--entry-summary` and `--icon` (and `_kista_publish.yml`'s `entry_summary`, `icon`) fail today,
-    which kista's docs say: use `publisher:<name>`, or the answer's new `source`;
-    drop the dead distributor branch in `check(--catalogue)`; the `held` and `409` hints name the
-    channel's route; print the answer's `placed` (where each build was released, or that none took
-    it: no channel follows the publisher, a delay, a `manual` follow; absent: the pass finishes it);
-    its docstrings and `KISTA.md` say "placed in no channel".
-  - `_kista_publish.yml`: `catalogue: true` by default, `channel` deprecated.
-  - The template: `kinds/open` and `kinds/licensed` `distribution.yml` pin `_kista_publish.yml@a06cd0bc`
-    and `ci_tools_version`, before `af37bdb` (which brought `catalogue`): move them past it, publish
-    with `catalogue: true`, and drop `KISTA_CHANNEL`; the `distribution.yml` header comments ("signs
-    it with the channel's key"); `scripts/test-kista.sh` grants `-channel prod` and publishes with
-    `--channel prod` (and pins `TEMPLATE_KISTA_COMMIT`); the root `README.md:5` and its `--check
-    --channel`; `kinds/open/README.md` (lines 43, 65, 75) and `kinds/licensed/README.md` (62, 83,
-    93), and their operator's steps (a publish grant on the name, a channel's follow of the
-    publisher).
+  4d lands only after they are merged), *done 2026-12-08*: hugr-lab/extension-ci-tools#13 (`9ce3966`):
+  `kista_publish.py` and `_kista_publish.yml` publish into the catalogue by default (`--channel`,
+  `channel` deprecated), write the entry's metadata as `publisher:<name>` (the answer's `source`, or
+  whoami's), send back the links and the licence text as read, check the summary and icon against
+  the `limits` the metadata read answers, and print each build's `placed`; hugr-lab/extension-template#5:
+  the kit at `9ce3966`, no `KISTA_CHANNEL`, a grant without a channel and a follow in its READMEs and
+  `scripts/test-kista.sh` (kista at `fe6e841`), and DuckDB v2.0.1.
 - **Left for later**: 4d removes the channel's publication route, Promote's route and screens (the
   console's **Promote…** then places from the previous channel); 5a the publisher's grants check
   (keys bind the tenant); 5b: with the shared catalogue, a publication places at its arrival only in

@@ -336,10 +336,10 @@ administrator's, source `tenant`: placed nowhere until placed by hand).
 (`grant add <tenant> -principal publisher:<name> -verb publish -extension <name>`, or an extension
 group), make the channels that should take its builds follow it (`channel follow <tenant>/<channel>
 publisher:<name>`, `auto` or `manual`) or give them a rule of each name naming it, then publish with
-the route above (`kista_publish.py --catalogue`, below). A channel's delay is then the time to look
-at a build, or to revoke a stolen key, before it is served there. Until spec 0053 phase 4d removes
-it, a grant without a channel also reaches every channel's publication route: a publisher granted
-so may still publish straight into a channel.
+the route above (`kista_publish.py`'s default since extension-ci-tools `9ce3966`, below). A
+channel's delay is then the time to look at a build, or to revoke a stolen key, before it is served
+there. Until spec 0053 phase 4d removes it, a grant without a channel also reaches every channel's
+publication route: a publisher granted so may still publish straight into a channel.
 
 The catalogue is per [package type](concepts.md#packages-and-package-types): a publication into it
 names its type in the query (`?type=`, `duckdb_extension` by default), which a publisher's signed
@@ -530,14 +530,11 @@ curl --fail-with-body -sS -X PUT "$KISTA$M" -H "Kista-Statement: $ST" -H "Kista-
 The publication's body stays the file alone: the metadata travels in its own request, and a new
 version keeps the entry's metadata. `kista_publish.py` in the [developer kit](#publishing-from-ci)
 sets them with `--entry-summary <text>` and `--icon <file.png>` after an extension's builds: it
-reads the metadata, merges what is given (the icon kept by its hash), and writes only a change; an
-empty value clears that field. Until it sends back the links and the licence text too, a run with
-either flag clears them. `_kista_publish.yml` passes its `entry_summary` and `icon` inputs
-(an empty input leaves the field as it is). **They fail today**: the script names the entry
-`publisher-id:<id>`, a form spec 0053 phase 2 removed, so the metadata route answers `404`. Until
-extension-ci-tools names it `publisher:<name>` (or takes the publication's answer's `source`), leave
-`--entry-summary`, `--icon`, `entry_summary` and `icon` empty, and set the metadata with the signed
-`PUT …/meta` request above.
+reads the metadata, checks the values against the `limits` it answers, merges what is given (the
+icon kept by its hash), sends back the links and the licence text as it read them, and writes only a
+change; an empty value clears that field. It writes the entry the publication's answer names
+(`source`, `publisher:<name>`). `_kista_publish.yml` passes its `entry_summary` and `icon` inputs
+(an empty input leaves the field as it is).
 
 ## Changing a release
 
@@ -766,12 +763,13 @@ build of a distribution: it reads each build's version and platform from its foo
 builds (refused, above), signs each request, and retries a `429`, a `408`, a `5xx` or a broken
 connection, signing again; it stops on a `429` typed `catalogue-full` or `tenant-limit`
 ([above](#publishing-over-the-api)), which clears only when room is made. Its `--check` signs a
-`whoami` first. With `--catalogue` instead of `--channel` it publishes [into the
-catalogue](#publishing-into-the-catalogue), the route to use (a publisher with a hold publishes
-so only, and spec 0053 phase 4d removes the channel's route that `--channel` takes), and
-`--entry-summary` and `--icon` set the entry's [summary and icon](#an-entrys-icon-and-summary)
-(they fail until extension-ci-tools names the entry `publisher:<name>`: leave them empty and use
-the [signed `PUT …/meta`](#an-entrys-icon-and-summary) meanwhile). It
+`whoami` first (a `publish` grant on the name without a channel). It publishes [into the
+catalogue](#publishing-into-the-catalogue) (its default since extension-ci-tools `9ce3966`;
+`--channel`, deprecated, takes the channel's route, which spec 0053 phase 4d removes) and prints
+where each build was placed (the answer's `placed`): in which channels, in none yet (no channel
+follows the publisher, a `manual` follow, a delay, a DuckDB version the channel does not serve), or
+left to the placement pass. The job succeeds even when no channel places a build: read its summary.
+`--entry-summary` and `--icon` set the entry's [summary and icon](#an-entrys-icon-and-summary). It
 needs only Python 3 and OpenSSH, so it also runs in another CI: see the fork's
 [KISTA.md](https://github.com/hugr-lab/extension-ci-tools/blob/main/KISTA.md).
 
