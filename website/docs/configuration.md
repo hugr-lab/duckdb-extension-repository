@@ -525,7 +525,7 @@ and the credentials of private upstreams. The whole block is file-only and read 
 | `upstreams.min_rate` | size | `64KiB` | A download's least rate, and a bundle import's input's; at least `1KiB`. |
 | `upstreams.interval` | duration | `6h` | Between a mirror's scheduled runs; `15m..168h`. |
 | `upstreams.negative_ttl` | duration | `1h` | A pull-through miss, or a lazy mirror's ask, whose fetch was refused, found nothing, or met a tenant's [limit](administration/tenants-and-channels.md#limits) or a full catalogue is not fetched again within it (a failed fetch: within a minute); `1m..24h`. |
-| `upstreams.negative_max` | integer | `10000` | Cells a replica remembers as not to fetch again (`negative_ttl`); past it, the expired ones are forgotten first, then others, down to nine tenths, never all; `1..10000000`. |
+| `upstreams.negative_max` | integer | `10000` | Cells a replica remembers as not to fetch again (`negative_ttl`); past it, the expired ones are forgotten first, then others, down to nine tenths (never all unless it holds one: at `1`, each new cell takes the one's place); `1..10000000`. |
 | `upstreams.max_per_host` | integer | `2` | Cells fetched at once per upstream host on a replica, by runs and pull-through; `1..32`. |
 | `upstreams.pull_queue` | integer | `256` | [Pull-through](upstreams.md#pull-through) misses and [lazy mirrors'](upstreams.md#lazy-mirrors) first requests waiting for a fetch on a replica; a full queue drops a miss (a later request offers it again; a lazy ask stays for the next run). Allocated at start, about 120 bytes a slot; `1..65536`. |
 | `upstreams.pull_tenant_share` | integer | `32` | Of those, the most one tenant may have waiting; a share above the queue is the queue; `1..65536`. |

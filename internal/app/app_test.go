@@ -9,6 +9,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
 // KeySources builds every configured source without contacting it.
@@ -99,5 +100,33 @@ func TestPlacementPassReadsGrants(t *testing.T) {
 	p := placementPass(svc, authz.Grants{}, "h", slog.New(slog.DiscardHandler))
 	if _, ok := p.Service.Authz.(authz.Grants); !ok || p.Service == svc.Releases || p.Holder != "h" {
 		t.Fatalf("the placement pass runs under %T", p.Service.Authz)
+	}
+}
+
+// Spec 0053 phase 5a: the host gates' settings reach the upstream service (upstreams.max_per_host,
+// upstreams.pull_max_per_host), and the shares reach the puller each in its place: every value
+// different, so two swapped are seen.
+func TestFetchSettingsWiring(t *testing.T) {
+	cfg := config.Default()
+	cfg.Store = config.Store{Kind: "sqlite", SQLite: config.SQLite{Path: "/tmp/x.db"}, Migrate: "auto", Login: config.Login{Kind: "password"}}
+	cfg.Upstreams.MaxPerHost, cfg.Upstreams.PullMaxPerHost = 3, 2
+	cfg.Upstreams.PullQueue, cfg.Upstreams.PullTenantShare, cfg.Upstreams.PullCallerShare = 101, 102, 103
+	cfg.Upstreams.PullMaxPerTenant, cfg.Upstreams.PullTenantPerMinute, cfg.Upstreams.NegativeMax = 5, 105, 106
+	svc, err := NewServices(cfg, nil, authz.ServerAdmin{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := svc.Upstreams.Config; c.PerHost != 3 || c.LazyPerHost != 2 {
+		t.Fatalf("the host gates: %+v", c)
+	}
+	if l := PullLimits(cfg); l != (upstream.PullLimits{Queue: 101, TenantShare: 102, CallerShare: 103, MaxPerTenant: 5, TenantPerMinute: 105,
+		NegativeMax: 106}) {
+		t.Fatalf("the shares: %+v", l)
+	}
+	if l := PullLimits(config.Default()); l != (upstream.PullLimits{Queue: config.DefaultUpstreamPullQueue,
+		TenantShare: config.DefaultUpstreamPullTenantShare, CallerShare: config.DefaultUpstreamPullCallerShare,
+		MaxPerTenant: config.DefaultUpstreamPullMaxPerTenant, TenantPerMinute: config.DefaultUpstreamPullTenantPerMinute,
+		NegativeMax: config.DefaultUpstreamNegativeMax}) {
+		t.Fatalf("the defaults: %+v", l)
 	}
 }

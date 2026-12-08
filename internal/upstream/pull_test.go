@@ -5,6 +5,8 @@ import (
 	"crypto/rsa"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -236,15 +238,86 @@ func TestPullLimits(t *testing.T) {
 		if g := fetches("g1"); g != 2 {
 			t.Fatalf("a forgotten miss was fetched %d times", g)
 		}
-		// at two, a third forgets one of them, never both
+		// at two, a third forgets one of them, never both: offered together then, one is fetched again
+		// (the other still remembered when offered)
 		p = en.puller()
 		p.Limits = upstream.PullLimits{NegativeMax: 2}
-		for _, name := range []string{"h1", "h2", "h3", "h1", "h2"} {
+		for _, name := range []string{"h1", "h2", "h3"} {
 			fetch(name)
 		}
+		p.Offer(miss(u.TenantID, "client:a", "h1"))
+		p.Offer(miss(u.TenantID, "client:a", "h2"))
+		p.Drain(ctx)
 		if g := fetches("h1", "h2"); g != 3 {
 			t.Fatalf("h1 and h2 fetched %d times: the cache forgot both, or neither", g)
 		}
+	})
+}
+
+// Spec 0053 phase 5a: the host gates' sizes are the settings where the gates are made: a run's and a
+// pull-through fetch's gate per upstream host (upstreams.max_per_host, the service's PerHost), a lazy
+// mirror's first requests' gate per host and tenant (upstreams.pull_max_per_host, LazyPerHost).
+func TestHostGateSettings(t *testing.T) {
+	gates := func(t *testing.T, en *env) (host, ask map[string]int) {
+		t.Helper()
+		host, ask = map[string]int{}, map[string]int{}
+		for k, c := range en.up.HostGateCaps() {
+			if strings.HasPrefix(k, "ask ") {
+				ask[k] = c
+			} else {
+				host[k] = c
+			}
+		}
+		return host, ask
+	}
+	t.Run("a run", func(t *testing.T) {
+		each(t, func(t *testing.T, en *env) {
+			en.up.Config.PerHost, en.up.Config.LazyPerHost = 3, 2
+			en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
+			if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
+				t.Fatal(err)
+			}
+			en.sync(t, false)
+			if host, ask := gates(t, en); len(host) != 1 || len(ask) != 0 || slices.Collect(maps.Values(host))[0] != 3 {
+				t.Fatalf("the gates: %v %v", host, ask)
+			}
+		})
+	})
+	t.Run("a pull-through fetch", func(t *testing.T) {
+		each(t, func(t *testing.T, en *env) {
+			en.up.Config.PerHost, en.up.Config.LazyPerHost = 3, 2
+			en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
+			u, err := en.up.Add(ctx, admin, "acme", en.pullSpec(store.UpstreamEntry{Name: "tresor"}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := en.puller()
+			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0",
+				Platform: "linux_amd64", Name: "tresor"})
+			p.Drain(ctx)
+			if host, ask := gates(t, en); len(host) != 1 || len(ask) != 0 || slices.Collect(maps.Values(host))[0] != 3 {
+				t.Fatalf("the gates: %v %v", host, ask)
+			}
+		})
+	})
+	t.Run("a lazy fetch", func(t *testing.T) {
+		each(t, func(t *testing.T, en *env) {
+			en.up.Config.PerHost, en.up.Config.LazyPerHost = 3, 2
+			u := lazySetup(t, en)
+			p := en.puller()
+			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.1.0",
+				Platform: "linux_amd64", Name: "b", Principal: "user:alice", Lazy: true})
+			p.Drain(ctx)
+			host, ask := gates(t, en)
+			if len(ask) != 1 || len(host) > 1 || len(host) == 1 && slices.Collect(maps.Values(host))[0] != 3 {
+				t.Fatalf("the gates: %v %v", host, ask)
+			}
+			for k, c := range ask {
+				if !strings.HasPrefix(k, "ask "+u.TenantID+" ") || c != 2 {
+					t.Fatalf("the lazy gate: %s %d", k, c)
+				}
+			}
+		})
 	})
 }
 
