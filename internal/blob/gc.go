@@ -12,12 +12,12 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// The garbage collector (spec 0016): per storage domain, on one replica at a time (a lease), it
+// The garbage collector (spec 0016): in the storage domain, on one replica at a time (a lease), it
 // deletes Builds no release references, body rows no Build references, and streams no row
 // references, a grace after each became unreferenced; a stream in two steps (marked, then deleted),
 // never while a commit claims it.
 
-// Collector collects storage domains.
+// Collector collects the storage domain.
 type Collector struct {
 	Service *Service
 	Holder  string        // this replica, for the leases
@@ -68,8 +68,8 @@ var ErrLeaseLost = errors.New("blob: the collector lost its lease")
 
 func gcLease(domain string) string { return "kista/blob/gc/" + domain }
 
-// Run collects every domain every interval (0: never) and resolves deleting tombstones every five
-// minutes, each domain on its own, until ctx is done.
+// Run collects the configured domain (one, default: spec 0053 phase 5a-2) every interval (0: never)
+// and resolves deleting tombstones every five minutes, until ctx is done.
 func (c *Collector) Run(ctx context.Context, interval time.Duration) {
 	var wg sync.WaitGroup
 	for _, d := range c.Service.Domains() {

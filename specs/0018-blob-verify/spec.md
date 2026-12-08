@@ -1,6 +1,7 @@
 # Spec 0018: Verifying stored bodies
 
 - **Status**: implemented (2026-10-11)
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-2): one storage domain and the channels limit: `blob verify -domain` and `blob gc -domain` go (exit `2`, naming the one domain): the one storage domain is verified and collected.
 - **Date**: 2026-10-11
 - **Author**: vgsml, Claude
 

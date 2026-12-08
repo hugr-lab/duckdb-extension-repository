@@ -83,7 +83,7 @@ At startup kista checks the domain before it serves:
 1. The domain's store identity (kind, endpoint or account, bucket, container or root, prefix) is
    compared with the one pinned in the database (with the deployment) on first use. A domain that now
    points at another store refuses to start.
-2. Each store holds a marker object, `kista-domain.json`, naming the domain and the deployment. It
+2. The store holds a marker object, `kista-domain.json`, naming the domain and the deployment. It
    is written if absent and read back. A store whose marker names another deployment or another
    domain is refused, so two kista deployments never share a prefix.
 3. An anonymous, unsigned read of the marker (a `HEAD`, or on `gcs` a metadata `GET`) must fail. If it succeeds the domain is public and

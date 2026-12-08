@@ -952,4 +952,9 @@ func TestRemovedCommandValues(t *testing.T) {
 			t.Errorf("%v not refused", args)
 		}
 	}
+	// the removed limits name what replaces them
+	if why := removedCommand([]string{"tenant", "limits", "acme", "-upstreams", "3"}); !strings.Contains(why, "catalogue.max_bytes") ||
+		!strings.Contains(why, "limits.ceilings.upstreams") || !strings.Contains(why, "limits.ceilings.publishers") {
+		t.Errorf("the replacements of the removed limits: %s", why)
+	}
 }

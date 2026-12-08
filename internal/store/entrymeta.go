@@ -18,8 +18,7 @@ type EntryMeta struct {
 	// Docs, Homepage and Repository are absolute https URLs, License plain text (spec 0050); "" for
 	// none
 	Docs, Homepage, Repository, License string
-	// IconSHA256 is the icon's hash, the object icons/<sha256> of the tenant's storage domain; ""
-	// for none
+	// IconSHA256 is the icon's hash, the object icons/<sha256> of the storage domain; "" for none
 	IconSHA256            string
 	IconWidth, IconHeight int
 	IconBytes             int64

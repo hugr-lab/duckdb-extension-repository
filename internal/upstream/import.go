@@ -707,9 +707,7 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 	if u.Kind == store.UpstreamRepo {
 		in.KeySource = u.ID // spec 0021: a repository upstream is a trusted source of licence keys
 	}
-	// spec 0038: a bundle import (a server administrator's, for an air-gapped site) is counted, but
-	// never refused by the tenant's limits
-	got, err := s.Releases.Ingest(store.WithoutLimits(ctx), a, t, sp, in)
+	got, err := s.Releases.Ingest(ctx, a, t, sp, in)
 	rec := store.UpstreamCell{BodyHash: got.Hash}
 	switch {
 	case errors.Is(err, store.ErrDeleting):

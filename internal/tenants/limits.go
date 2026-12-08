@@ -99,7 +99,7 @@ func (s *Service) setLimits(ctx context.Context, tx *store.Tx, a authz.Actor, t 
 	in := s.Store.Effective(t.Limits)
 	f := map[string]any{}
 	for n := range changed {
-		f[n] = map[string]any{"old": LimitValue(old.Get(n)), "new": LimitValue(t.Limits.Get(n)), "limit": LimitInForce(in.Get(n))}
+		f[n] = map[string]any{"old": LimitValue(old.Get(n)), "new": LimitValue(t.Limits.Get(n)), "limit": in.Get(n)}
 	}
 	return tx.Event(ctx, eventTenant, a.String(), "tenant.limits", "tenant:"+t.Name, f)
 }
@@ -114,7 +114,3 @@ func LimitValue(v int64) any {
 	}
 	return v
 }
-
-// LimitInForce is a value in force as answers and events show it: a number (an unlimited count is
-// its ceiling).
-func LimitInForce(v int64) any { return v }

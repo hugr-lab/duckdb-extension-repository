@@ -240,8 +240,8 @@ func (s *Service) CheckPublic(ctx context.Context) error {
 	return nil
 }
 
-// PublicDomains returns the domains whose marker can be read anonymously right now (serving refuses
-// their tenants), and logs the ones it could not check.
+// PublicDomains returns the domains whose marker can be read anonymously right now (while the one
+// domain is, serving refuses every tenant), and logs the ones it could not check.
 func (s *Service) PublicDomains(ctx context.Context) []string {
 	var out []string
 	for _, name := range s.Domains() {

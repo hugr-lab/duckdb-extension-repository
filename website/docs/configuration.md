@@ -521,7 +521,7 @@ and the credentials of private upstreams. The whole block is file-only and read 
 | `upstreams.fetch_timeout` | duration | `10m` | One file's download; `1m..2h`. |
 | `upstreams.min_rate` | size | `64KiB` | A download's least rate, and a bundle import's input's; at least `1KiB`. |
 | `upstreams.interval` | duration | `6h` | Between a mirror's scheduled runs; `15m..168h`. |
-| `upstreams.negative_ttl` | duration | `1h` | A pull-through miss, or a lazy mirror's ask, whose fetch was refused, found nothing, or met a tenant's [limit](administration/tenants-and-channels.md#limits) or a full catalogue is not fetched again within it (a failed fetch: within a minute); `1m..24h`. |
+| `upstreams.negative_ttl` | duration | `1h` | A pull-through miss, or a lazy mirror's ask, whose fetch was refused, found nothing, or met a full [catalogue](#catalogue) is not fetched again within it (a failed fetch: within a minute); `1m..24h`. |
 | `upstreams.negative_max` | integer | `10000` | Cells a replica remembers as not to fetch again (`negative_ttl`); past it, the expired ones are forgotten first, then others, down to nine tenths (never all unless it holds one: at `1`, each new cell takes the one's place); `1..10000000`. |
 | `upstreams.max_per_host` | integer | `2` | Cells fetched at once per upstream host on a replica, by runs and pull-through; `1..32`. |
 | `upstreams.pull_queue` | integer | `256` | [Pull-through](upstreams.md#pull-through) misses and [lazy mirrors'](upstreams.md#lazy-mirrors) first requests waiting for a fetch on a replica; a full queue drops a miss (a later request offers it again; a lazy ask stays for the next run). Allocated at start, about 120 bytes a slot; `1..65536`. |
@@ -645,8 +645,7 @@ File-only. See [The catalogue](upstreams.md#the-catalogue-and-a-channels-rules).
 | `catalogue.keep_landed` | integer | `3` | How many versions of a name a publisher or the tenant keeps landed (in the catalogue, placed nowhere), the newest of each platform and slot; the placement pass's hourly sweep leaves older ones to the [collector](storage.md#garbage-collection). Lowering it is one-way: the next sweep unlands the older versions, and raising it again does not bring them back. A mirror's landed builds follow its cells instead. `1..1000`. |
 | `catalogue.max_bytes` | size | `100GiB` | The bodies of a source's builds placed nowhere, with its entries' icons; `1GiB..1PiB`. A new build beyond it is refused (`429` `catalogue-full` for a publication, without `Retry-After`; a mirror's cell `failed`) until some are placed or purged; an administrator's add is not bounded. |
 
-This per-source cap is the only bound on bytes (spec 0053 phase 5a-2: the tenant's bytes limit is
-gone).
+It bounds a source's backlog only: nothing bounds the bytes of a tenant's placed builds.
 
 ## metadata
 
@@ -706,9 +705,8 @@ is that 4 MiB.
 
 ## limits
 
-A tenant's default limit (spec 0038): how many channels a tenant without a value of its own holds
-(spec 0053 phase 5a-2: the limits `bytes`, `upstreams` and `publishers` are gone; a file that sets
-one is refused). File-only. A server administrator sets a tenant's own value over the API or the CLI
+A tenant's default limit (spec 0038): how many channels a tenant without a value of its own holds.
+File-only. A server administrator sets a tenant's own value over the API or the CLI
 (see [Limits](administration/tenants-and-channels.md#limits)); it replaces this one.
 
 ```yaml
@@ -726,8 +724,8 @@ of that kind at all. Leave the key out, or write `unlimited`, for no limit but t
 :::
 
 - A count above its ceiling, or a value that is none of these, refuses to start.
-- The kinds whose limits went keep their ceilings: a tenant holds at most `limits.ceilings.upstreams`
-  upstreams and `limits.ceilings.publishers` publishers.
+- A tenant's upstreams and publishers have ceilings only: a tenant holds at most
+  `limits.ceilings.upstreams` upstreams and `limits.ceilings.publishers` publishers.
 - **A backstop, not a plan.** A change here changes every tenant without values of its own, across
   every replica as it restarts, and writes no event. A hosted service puts explicit values on each
   tenant instead (`POST /api/v1/tenants` takes them).

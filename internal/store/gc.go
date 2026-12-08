@@ -34,30 +34,20 @@ func StreamLock(domain, stream string) string { return "kista/blob/" + domain + 
 type objects struct {
 	claims, tombstones, col string
 	lock                    func(domain, hash string) string
-	// count counts the rows that reference an object (the hash its argument, after the domain when
-	// byDomain); refs selects the hashes the rows reference among a list (%s; after the domain when
-	// byDomain)
+	// count counts the rows that reference an object (the hash its argument); refs selects the
+	// hashes the rows reference among a list (%s). Every row is the one domain's (spec 0053 phase
+	// 5a-2).
 	count, refs string
-	byDomain    bool
 }
 
 var (
 	streamObjects = objects{claims: "blob_claims", tombstones: "blob_tombstones", col: "stream_hash", lock: StreamLock,
-		count: "SELECT COUNT(*) FROM blobs WHERE domain = ? AND stream_hash = ?",
-		refs:  "SELECT stream_hash FROM blobs WHERE domain = ? AND stream_hash IN (%s)", byDomain: true}
-	// an icon is referenced by the entries' metadata, all of it in the one domain (spec 0053 phase 5a-2)
+		count: "SELECT COUNT(*) FROM blobs WHERE domain = '" + DefaultDomain + "' AND stream_hash = ?",
+		refs:  "SELECT stream_hash FROM blobs WHERE domain = '" + DefaultDomain + "' AND stream_hash IN (%s)"}
 	iconObjects = objects{claims: "icon_claims", tombstones: "icon_tombstones", col: "sha256", lock: IconLock,
 		count: "SELECT COUNT(*) FROM entry_meta m WHERE m.icon_sha256 = ?",
 		refs:  "SELECT m.icon_sha256 FROM entry_meta m WHERE m.icon_sha256 IN (%s)"}
 )
-
-// refArgs are the arguments of k's count or refs before the hashes: the domain when byDomain.
-func (k objects) refArgs(domain string) []any {
-	if k.byDomain {
-		return []any{domain}
-	}
-	return nil
-}
 
 // IconLock is the store lock of an icon in a domain (spec 0036).
 func IconLock(domain, sha256 string) string { return "kista/blob/" + domain + "/icon/" + sha256 }
@@ -192,9 +182,8 @@ func (s *Store) CommitBlob(ctx context.Context, b *Blob, claimID string) error {
 // referenced reports whether a row references an object or a live claim holds it.
 func (t *Tx) referenced(ctx context.Context, k objects, domain, hash string) (bool, error) {
 	var n int
-	args := append(k.refArgs(domain), hash, domain, hash, t.s.d.timeArg(t.Now()))
 	err := t.queryRow(ctx, "SELECT ("+k.count+") + (SELECT COUNT(*) FROM "+k.claims+" WHERE domain = ? AND "+k.col+" = ? AND expires_at > ?)",
-		args...).Scan(&n)
+		hash, domain, hash, t.s.d.timeArg(t.Now())).Scan(&n)
 	return n > 0, err
 }
 
@@ -401,7 +390,7 @@ func (o Objects) Unreferenced(ctx context.Context, domain string, hashes []strin
 			query string
 			args  []any
 		}{
-			{fmt.Sprintf(k.refs, ph), append(k.refArgs(domain), hs...)},
+			{fmt.Sprintf(k.refs, ph), hs},
 			{"SELECT " + k.col + " FROM " + k.tombstones + " WHERE domain = ? AND " + k.col + " IN (" + ph + ")", append([]any{domain}, hs...)},
 		} {
 			if err := o.s.eachRow(ctx, q.query, q.args, func(sc func(...any) error) error {

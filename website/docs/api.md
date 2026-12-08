@@ -239,14 +239,12 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
   Without `state`, every state but `deleted` is listed.
 - `POST tenants` takes `name`, and optionally `display_name` and `limits` (the limits' `PUT` body:
   [the tenant's limits](#the-tenants-limits)), applied in the creating transaction and recorded as
-  `tenant.limits` beside `tenant.create`. Spec 0053 phase 5a-2: `storage_domain` is refused as an
-  unknown member (one storage domain).
+  `tenant.limits` beside `tenant.create`. Another member is `400`.
 
 #### The tenant's limits
 
 A server administrator limits how many channels a tenant holds (spec 0038,
-[Limits](administration/tenants-and-channels.md#limits); spec 0053 phase 5a-2: `bytes`, `upstreams`
-and `publishers` are gone).
+[Limits](administration/tenants-and-channels.md#limits)).
 
 - `GET tenants/{t}/limits` (the tenant's administrators and server administrators, a suspended
   tenant's too for the latter) answers `{"limits": {"channels": {"set", "limit", "used"}}}`: `set` is
@@ -255,11 +253,10 @@ and `publishers` are gone).
   Its `ETag` is over the stored value.
 - `PUT tenants/{t}/limits` (server administrators) takes the limit it names, e.g.
   `{"channels": 20}`: a number, `0` for none, `"unlimited"`, or `"default"`. A count above its
-  ceiling, a negative number or an unknown name (`bytes`, `upstreams` and `publishers` included) is
-  `400`. `If-Match`, when sent, must be the `GET`'s ETag (`412` otherwise). It
-  answers as the `GET`. A change writes `tenant.limits` with each changed limit's `old` and `new`
-  stored value and the `limit` in force; one that changes nothing writes nothing. The tenant's
-  version is not bumped.
+  ceiling, a negative number or an unknown name is `400`. `If-Match`, when sent, must be the
+  `GET`'s ETag (`412` otherwise). It answers as the `GET`. A change writes `tenant.limits` with each
+  changed limit's `old` and `new` stored value and the `limit` in force; one that changes nothing
+  writes nothing. The tenant's version is not bumped.
 
 #### Deleting a tenant
 

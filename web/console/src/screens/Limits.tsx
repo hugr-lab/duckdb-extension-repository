@@ -15,11 +15,6 @@ export interface Limit {
 
 const names: [string, string][] = [['channels', 'Channels']]
 
-/** A limit's value as it reads. */
-export function limitText(v: string | number): string {
-  return String(v)
-}
-
 export function Limits() {
   const { client, api } = useTenant()
   const l = useLoad(() => client.get<{ limits: Record<string, Limit> }>(`${api}/limits`), [api])
@@ -33,13 +28,13 @@ export function Limits() {
         <>
           <Table rows={rows} rowKey={(r) => r.n} columns={[
             ['Limit', (r) => r.label],
-            ['Used', (r) => <Mono>{limitText(r.used)}</Mono>],
+            ['Used', (r) => <Mono>{r.used}</Mono>],
             ['Applies', (r) => (
               <span className={r.used >= r.limit ? 'font-semibold text-danger' : undefined}>
-                <Mono>{limitText(r.limit)}</Mono>{r.used >= r.limit ? ' (reached)' : ''}
+                <Mono>{r.limit}</Mono>{r.used >= r.limit ? ' (reached)' : ''}
               </span>
             )],
-            ['Set', (r) => <Mono>{limitText(r.set)}</Mono>],
+            ['Set', (r) => <Mono>{r.set}</Mono>],
           ]} />
           <Note>A limit reached refuses growth of its kind (a new channel); a lowered limit removes nothing.</Note>
         </>

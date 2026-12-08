@@ -47,6 +47,136 @@ func (en *env) gets(name string) int {
 	return g
 }
 
+// Spec 0038: an upstream's catalogue full when a run starts (spec 0033: catalogue.max_bytes, its
+// backlog counted): a cell whose record holds no body (missing, rejected, a conflict's) is skipped
+// without a request, its record untouched, and counted skipped_at_limit, in a dry run too; a cell
+// holding a body runs as ever (unchanged here), and a release's state (a yank) stays. The run is not
+// failed; with room, the next run lands the skipped cells.
+func TestRunAtFullCatalogueStart(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
+		en.repo.put("v2.0.0", "linux_amd64", "pg", signed(t, en.key, cpp("1.0", "v2.0.0"), 4, "pg_duckdb_cpp_init"))
+		en.repo.put("v2.0.0", "linux_amd64", "bad", signed(t, nil, cpp("1.0", "v2.0.0"), 6, "bad_duckdb_cpp_init")) // unsigned: rejected
+		en.repo.put("v2.0.0", "linux_amd64", "cf", signed(t, en.key, cpp("1.0", "v2.0.0"), 7, "cf_duckdb_cpp_init"))
+		u, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "pg"},
+			store.UpstreamEntry{Name: "acl"}, store.UpstreamEntry{Name: "geo"}, store.UpstreamEntry{Name: "bad"}, store.UpstreamEntry{Name: "cf"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 3 || r.Counts[store.CellMissing] != 2 || r.Counts[store.CellRejected] != 1 {
+			t.Fatalf("the first run: %+v", r)
+		}
+		if c := en.cell(t, "bad"); c.ETag == "" {
+			t.Fatalf("a refusal's record keeps the ETag of a body it did not take: %+v", c)
+		}
+		// another body for cf's version: a conflict, whose record names the body it did not take
+		en.repo.put("v2.0.0", "linux_amd64", "cf", signed(t, en.key, cpp("1.0", "v2.0.0"), 8, "cf_duckdb_cpp_init"))
+		if r := en.sync(t, false); r.Counts[store.CellConflict] != 1 {
+			t.Fatalf("the conflict: %+v", r)
+		}
+		if c := en.cell(t, "cf"); c.BodyHash == "" || c.ETag == "" {
+			t.Fatalf("a conflict's record: %+v", c)
+		}
+		en.repo.touch("v2.0.0", "linux_amd64", "cf") // its upstream's answer changes again
+		en.fillCatalogue(t, u, 1000)
+		rel := en.releases(t, "tresor")[0].Release
+		if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.Yank, 0); err != nil {
+			t.Fatal(err)
+		}
+		en.repo.touch("v2.0.0", "linux_amd64", "tresor") // a 200 with the body the source has
+		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 2, "acl_duckdb_cpp_init"))
+		en.repo.put("v2.0.0", "linux_amd64", "geo", signed(t, en.key, cpp("1.0", "v2.0.0"), 3, "geo_duckdb_cpp_init"))
+		before := map[string]int{"acl": en.gets("acl"), "geo": en.gets("geo"), "bad": en.gets("bad"), "cf": en.gets("cf")}
+		want := map[string]string{"acl": store.CellMissing, "geo": store.CellMissing, "bad": store.CellRejected, "cf": store.CellConflict}
+
+		if r := en.sync(t, true); r.Counts["skipped_at_limit"] != 4 || r.Counts["would_land"] != 0 || r.Error != "" {
+			t.Fatalf("a dry run at the full catalogue: %+v", r)
+		}
+		r := en.sync(t, false)
+		if r.Counts["skipped_at_limit"] != 4 || r.Counts[store.CellUnchanged] != 2 || // tresor yanked in prod: the catalogue's body unchanged
+			r.Counts[store.CellFailed] != 0 || r.Error != "" {
+			t.Fatalf("the run at the full catalogue: %+v", r)
+		}
+		for n, outcome := range want {
+			if g := en.gets(n); g != before[n] {
+				t.Fatalf("%s requested %d times", n, g-before[n])
+			}
+			if c := en.cell(t, n); c.Outcome != outcome {
+				t.Fatalf("%s's record touched: %+v", n, c)
+			}
+		}
+		if rs := en.releases(t, "tresor"); len(rs) != 1 || rs[0].State != store.ReleaseYanked {
+			t.Fatalf("the yank: %+v", rs)
+		}
+		if rejected, failed := en.runEvents(t, u.TenantID, "upstream.rejected", "failed"); rejected != 2 || failed != 0 { // bad's and cf's, before it was full
+			t.Fatalf("events: %d rejected, %d failed runs", rejected, failed)
+		}
+		en.rel.MaxBytes = 1 << 40
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 2 || r.Error != "" {
+			t.Fatalf("with room: %+v", r)
+		}
+	})
+}
+
+// Spec 0038: a run meeting its upstream's full catalogue on its way (spec 0033: catalogue.max_bytes,
+// its backlog counted; the upstream followed by no channel, so what it lands stays there): the cell
+// with room lands, the first refusal fails its cell and stops new downloads (a cell holding no body
+// after it is skipped without a request), a cell holding a body still runs and, refused, keeps the
+// body it held; the run ends failed, not interrupted, so the next run comes at its time.
+func TestRunMeetsFullCatalogue(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		en.up.Config.Concurrency = 1 // the cells in the entries' order
+		en.up.Config.Interval = time.Hour
+		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
+		sp := en.specOne(store.UpstreamEntry{Name: "acl"}, store.UpstreamEntry{Name: "geo"}, store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "pg"})
+		sp.FollowIn = ""
+		u, err := en.up.Add(ctx, admin, "acme", sp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		en.sync(t, false)
+		tresor := en.cell(t, "tresor")
+		used, err := en.st.SourceUsage(ctx, u.TenantID, store.UpstreamSource(u.ID)) // tresor 1.0's body
+		if err != nil || used == 0 || tresor.BodyHash == "" {
+			t.Fatalf("the backlog: %d %v, tresor %+v", used, err, tresor)
+		}
+		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 2, "acl_duckdb_cpp_init"))
+		en.repo.put("v2.0.0", "linux_amd64", "geo", signed(t, en.key, cpp("1.0", "v2.0.0"), 3, "geo_duckdb_cpp_init"))
+		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.1", "v2.0.0"), 5, "tresor_duckdb_cpp_init"))
+		en.repo.put("v2.0.0", "linux_amd64", "pg", signed(t, en.key, cpp("1.0", "v2.0.0"), 4, "pg_duckdb_cpp_init"))
+		en.rel.MaxBytes = used + used*3/2 // room for one more body as long as tresor's (acl's is), not two
+		pgBefore := en.gets("pg")
+		start := time.Now()
+		r := en.sync(t, false)
+		if r.Counts[store.CellLanded] != 1 || r.Counts[store.CellFailed] != 2 || r.Counts["skipped_at_limit"] != 1 ||
+			!strings.Contains(r.Error, "the run failed") || !strings.Contains(r.Error, "catalogue is full") {
+			t.Fatalf("the run: %+v", r)
+		}
+		if c := en.cell(t, "acl"); c.Outcome != store.CellLanded {
+			t.Fatalf("acl: %+v", c)
+		}
+		if g := en.gets("pg"); g != pgBefore {
+			t.Fatalf("pg requested %d times after the refusal", g-pgBefore)
+		}
+		if c := en.cell(t, "pg"); c.Outcome != store.CellMissing {
+			t.Fatalf("pg's record touched: %+v", c)
+		}
+		if c := en.cell(t, "geo"); c.Outcome != store.CellFailed || !strings.Contains(c.Detail, "catalogue is full") {
+			t.Fatalf("geo: %+v", c)
+		}
+		if c := en.cell(t, "tresor"); c.Outcome != store.CellFailed || c.BodyHash != tresor.BodyHash || c.ETag != tresor.ETag {
+			t.Fatalf("tresor's record: %+v, held %+v", c, tresor)
+		}
+		if rejected, failed := en.runEvents(t, u.TenantID, "upstream.rejected", "failed"); rejected != 0 || failed != 1 {
+			t.Fatalf("events: %d rejected, %d failed runs", rejected, failed)
+		}
+		cur, err := en.up.Get(ctx, admin, "acme", "acme-repo")
+		if err != nil || cur.NextRunAt.Before(start.Add(50*time.Minute)) {
+			t.Fatalf("the next run (not an interrupted one's): %v %v", cur.NextRunAt, err)
+		}
+	})
+}
+
 // Spec 0038: with the source's catalogue full when a run starts (spec 0033: catalogue.max_bytes, its
 // backlog counted; spec 0053 phase 5a-2: the tenant's bytes limit is gone), a cell holding a body
 // whose upstream sends no ETag runs as ever (fetched unconditionally; the body the source has passes),

@@ -211,9 +211,9 @@ A client that sends `Expect: 100-continue` gets its `401` or `404` before sendin
 | `…/rate-limited` | the per-client rate limit | the limiter's | retries |
 | `…/catalogue-full` | the source's catalogue holds as many bytes as it may (`catalogue.max_bytes`) | none | stops: it clears only when the source's builds are placed, purged or trimmed |
 
-A publication's body is read before the tenant's bytes are checked (it carries no digest before
-its body), so a full tenant costs one upload per refused publication; the same body again is no
-growth and always passes.
+A publication's body is read before its source's catalogue is checked (`catalogue.max_bytes`: it
+carries no digest before its body), so a full catalogue costs one upload per refused publication;
+a body the source has already is no new entry and always passes.
 
 **Limits.** The upload must arrive at no less than `serve.min_rate` (default 16 KiB/s) and within
 `Content-Length / min_rate` plus a minute. At most `publish.max_per_principal` uploads run at once

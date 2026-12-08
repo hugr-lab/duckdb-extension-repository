@@ -220,7 +220,8 @@ func (h *Handler) Health() http.Handler {
 // SetStopping makes /readyz fail for good: the server is draining.
 func (h *Handler) SetStopping() { h.stopping.Store(true) }
 
-// SetPublicDomains records the storage domains found public: their tenants are refused.
+// SetPublicDomains records the storage domains found public: while the one domain (default) is,
+// every tenant is refused.
 func (h *Handler) SetPublicDomains(names []string) {
 	m := map[string]bool{}
 	for _, n := range names {

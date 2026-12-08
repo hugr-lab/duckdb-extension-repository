@@ -95,7 +95,7 @@ flowchart TD
    ([Deployment](../deployment/index.md)), or build `bin/kista` with `make build` (`make console`
    first to embed the console).
 2. **Write the configuration** ([Configuration](../configuration.md)): `profile`, `store`,
-   `blob.domains` (with `default`), `signers` (key sources), `serve` (listeners, `public_url`),
+   `blob.domains` (one domain, `default`), `signers` (key sources), `serve` (listeners, `public_url`),
    `auth` (server issuers and administrators), `egress`.
 3. **Prepare the database** ([State](../state.md)): `kista admin -config kista.yaml migrate`, or let
    `kista serve` migrate with `store.migrate: auto`.

@@ -287,16 +287,17 @@ func TestBootstrapDigest(t *testing.T) {
 }
 
 // Spec 0034: a grant's package_type is optional, never filled in by Defaulted and left out of its
-// key when it is the default for the grant's shape: a section applied before keeps its digest (the
-// one v0.1.4 computed for it) and its plan's grants.
+// key when it is the default for the grant's shape: the section's digest (pinned) holds none, and
+// its plan's grants are the ones without it.
 func TestBootstrapDigestPackageTypes(t *testing.T) {
 	b := section()
 	b.ClientKey = "" // spec 0049: a section without a client key keeps the digest it had before the member
 	b.Grants = append(b.Grants, config.BootstrapGrant{Principal: "role:entra|ops", Verbs: []string{"install"}, Channel: "prod"},
 		config.BootstrapGrant{Principal: "role:entra|dev", Verbs: []string{"publish", "promote"}, Extension: "tresor"})
-	// origin/main's Digest of this section (its versions without core_extensions: spec 0052; without an
-	// attestation key: spec 0053; without the tenant's storage domain: spec 0053 phase 5a-2, a moved
-	// digest an applied section takes with kista admin bootstrap -accept)
+	// the section's digest, pinned: it moves only with the section's shape (its versions without
+	// core_extensions: spec 0052; no attestation key: spec 0053; no tenant storage domain: spec 0053
+	// phase 5a-2), and an applied section whose digest moved is taken with kista admin bootstrap
+	// -accept
 	const before = "b2e65f0f22d1d5661dbba8da07fd2b92c205fad1a8d0c3ad7a6adad72f7e67a2"
 	d, js, err := bootstrap.Digest(b)
 	if err != nil || d != before || strings.Contains(js, "package_type") {

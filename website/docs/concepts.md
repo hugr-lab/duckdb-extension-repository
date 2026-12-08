@@ -28,10 +28,11 @@ flowchart TB
 
 ## Tenants
 
-A **tenant** is a namespace: its own channels, issuers, grants, upstreams, publishers and storage
-domain. It is the unit of isolation. A self-hosted organisation usually has one tenant; a public
-service has many. Server administrators create tenants; a tenant administrator holds `admin` on
-the tenant. Tenant and channel names are public, because they are part of every URL.
+A **tenant** is a namespace, the unit of isolation: its own channels, issuers, grants, upstreams and
+publishers (every tenant's bodies are kept in the server's one storage domain). A self-hosted
+organisation usually has one tenant; a public service has many. Server administrators create
+tenants; a tenant administrator holds `admin` on the tenant. Tenant and channel names are public,
+because they are part of every URL.
 
 A tenant can be suspended and resumed. See
 [Tenants and channels](administration/tenants-and-channels.md).

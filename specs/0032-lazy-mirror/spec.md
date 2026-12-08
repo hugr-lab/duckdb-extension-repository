@@ -3,6 +3,7 @@
 - **Status**: implemented (2026-10-24)
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: in "What does not change", a lazy mirror's allowlisted names are not provided in the tenant, and its first fetch reserves nothing server-wide: a listed name is not held before its first build, and the first build to land writes the channel's rule.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 4b): a lazy fetch fills the catalogue, and the channels that take the mirror place it at once, the asking one among them; a miss is an ask in any channel whose rule of the name names the mirror, or that follows it (not its home channel only), admitted per asking tenant; the matrix is the server's DuckDB versions or the mirror's own list.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-1): limits fixed in the code become settings, with the values they had: a caller's share of the queue `upstreams.pull_caller_share` (8), and a lazy mirror's first requests fetched at once per upstream host and tenant `upstreams.pull_max_per_host` (1).
 - **Date**: 2026-10-23
 - **Author**: vgsml, Claude
 

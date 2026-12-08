@@ -278,7 +278,7 @@ theirs; change them per release (see [Publishing](publishing.md#changing-a-relea
   request](#the-first-request)), so a kista mirroring it usually gets the build within its run. Runs,
   pull-through and bundle exports' syncs alike.
 
-### A run at a limit
+### A run at a full catalogue
 
 An upstream's [full catalogue](#the-catalogue-and-a-channels-rules) (`catalogue.max_bytes`) is not
 the file's fault, and does not clear within a run (spec 0038). A run reads the catalogue's use once
@@ -298,7 +298,7 @@ A run in which a cell was refused ends with `error` "the run failed: …": faile
 so it is not retried after 5 minutes, and its next run comes at its usual time. A run that only
 skipped cells did not fail. A dry run skips and decides the same way. The cells come once there is
 room: the tenant's administrators place or purge the source's builds placed nowhere, or the
-operator raises `catalogue.max_bytes` (spec 0053 phase 5a-2: the tenant's bytes limit is gone).
+operator raises `catalogue.max_bytes`.
 
 A pull-through fetch and a lazy mirror's first request check the same before the download; a cell
 skipped or refused so is answered as a failed fetch and not fetched again within
@@ -343,10 +343,10 @@ upstreams:                   # file-only
 }
 ```
 
-`error` is set when the run failed before its cells, or when a cell met a [limit](#a-run-at-a-limit). `problems` holds the first 20 cells that were
+`error` is set when the run failed before its cells, or when a cell met a [full catalogue](#a-run-at-a-full-catalogue). `problems` holds the first 20 cells that were
 neither landed nor unchanged. A lazy mirror's run also counts `not_asked` (cells of its matrix it
 did not fetch and never fetched, as the cells API lists them) and `busy` (cells another fetch held,
-skipped). A run without room counts `skipped_at_limit` ([A run at a limit](#a-run-at-a-limit)).
+skipped). A run without room counts `skipped_at_limit` ([A run at a full catalogue](#a-run-at-a-full-catalogue)).
 
 **Cell outcomes** (`upstream cells`, `GET …/cells?outcome=`):
 
@@ -358,7 +358,7 @@ skipped). A run without room counts `skipped_at_limit` ([A run at a limit](#a-ru
 | `missing` | the upstream answered `404` (also a private upstream without the grant) |
 | `rejected` | a check failed: signature, footer, format or entry point |
 | `blocked` | the body is blocked in the tenant, or by the upstream |
-| `failed` | the fetch failed (network, size, rate, the upstream's `401`/`403`), the catalogue's use could not be read, or a [limit](#a-run-at-a-limit) refused it (the tenant's bytes, the source's full catalogue); retried by the next run |
+| `failed` | the fetch failed (network, size, rate, the upstream's `401`/`403`), the catalogue's use could not be read, or the source's [full catalogue](#a-run-at-a-full-catalogue) refused it; retried by the next run |
 | `not_asked` | a lazy mirror's cell nobody asked for, of no eager entry, never fetched: listed only with `?outcome=not_asked`, never stored |
 
 The filter takes the outcomes above only: another (an older one, or a dry run's `would_land`) is
@@ -856,8 +856,8 @@ paused upstream, nothing is offered); and:
   a fetch;
 - the cell is not in the replica's negative cache: every outcome but `landed` keeps it from being
   fetched again for `upstreams.negative_ttl` (default 1h), a failure for a minute. A cell refused by
-  a tenant's [limit](#a-run-at-a-limit) or a full catalogue is remembered as a refusal: its installs
-  keep failing for up to `upstreams.negative_ttl` after room is made.
+  a [full catalogue](#a-run-at-a-full-catalogue) is remembered as a refusal: its installs keep
+  failing for up to `upstreams.negative_ttl` after room is made.
 
 The fetch lands the build in the catalogue (or finds it there: `304`, or a body already held), and
 the asking channel places it at once; the other channels that take it place it at the placement
@@ -949,7 +949,7 @@ lazy run places a cell asked for as soon as it lands, before the run ends. DuckD
 most, each answer awaited 30 seconds), so the first `INSTALL` usually succeeds within about 40
 seconds ([Using kista from DuckDB](duckdb.md#install-and-load)). A failed fetch is tried again by
 the next run, or by an ask after a minute; a refused or missing one, or one a
-[limit](#a-run-at-a-limit) refused, by an ask after `upstreams.negative_ttl`. A cell never fetched is answered `503` for two minutes after its ask; a
+[full catalogue](#a-run-at-a-full-catalogue) refused, by an ask after `upstreams.negative_ttl`. A cell never fetched is answered `503` for two minutes after its ask; a
 plain request after them opens them again and is offered again, so a dropped offer or a stopped
 replica costs a client its retries, never more. A fetch that cannot start (the repository's keys
 unreadable, kista's own client refused) records the cell `failed`. The versioned path records the ask but fetches nothing (a
@@ -1168,7 +1168,7 @@ free, beside what `kista serve` uses. The import ends at the tar's end-of-archiv
 at most `bundles.max_size` of its input, from a file, standard input or `imports/` as from an
 upload: a bundle past that stops, as a truncated one does.
 
-**`imports/`.** `blob:<domain>/imports/<name>` reads an object under the domain's `imports/`
+**`imports/`.** `blob:default/imports/<name>` reads an object under the storage domain's `imports/`
 prefix, `<name>` matching `[a-z0-9][a-z0-9._-]{0,127}`. kista only reads there: it never writes,
 lists or deletes `imports/`, and the storage collector never touches it. Remove the object after
 the import. A broken read is resumed at its offset up to 5 times.

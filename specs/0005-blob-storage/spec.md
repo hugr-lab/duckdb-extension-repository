@@ -2,6 +2,7 @@
 
 - **Status**: phases 1, 2, 3a and 3b implemented
 - **Changed by** [0036](../0036-entry-meta/spec.md) (phase 1): a new object kind, `icons/<sha256>`, an entry's icon in its tenant's storage domain, content-addressed, read checked against its row.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-2): one storage domain and the channels limit: the configuration holds exactly one domain, named `default` (another name or a second domain refuses to start), and a tenant has none of its own (migration 0067 drops `tenants.storage_domain`); the domain's pin of its store moves from `storage_domains` (dropped) into `deployment` (`blob_kind`, `blob_store_id`); a store with a tenant on another domain that is not deleted is refused ("start from a fresh store"), and a deleted tenant's blob rows of another domain are deleted; while the domain is found public every tenant is refused, and the check for a tenant's missing domain goes. The `blob.domains` shape and the blob package's per-domain machinery stay, for a later cleanup.
 - **Date**: 2026-10-07
 - **Author**: vgsml, Claude
 

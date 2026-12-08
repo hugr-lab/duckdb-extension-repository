@@ -60,15 +60,16 @@ ka tenant list
 `tenant create` prints the new tenant's id. Only server administrators create tenants.
 
 Every tenant's bodies live in the one storage domain, `default` ([Storage](../storage.md)); a
-tenant has no domain of its own (spec 0053 phase 5a-2).
+tenant has no domain of its own.
 
 ### Limits
 
 A server administrator limits how many channels a tenant's administrators can make (spec 0038): the
 limit `channels`, a number up to its ceiling (1000), `0` (none at all) or `unlimited` (the ceiling).
-Spec 0053 phase 5a-2 removed the limits `bytes`, `upstreams` and `publishers`: a source's bytes are
-bounded by [`catalogue.max_bytes`](../configuration.md#catalogue), and a tenant's upstreams and
-publishers by their [ceilings](../configuration.md#limitsceilings).
+It is a tenant's one limit. Nothing bounds the bytes of a tenant's placed builds:
+[`catalogue.max_bytes`](../configuration.md#catalogue) bounds each source's backlog only (its
+builds placed nowhere and its entries' icons). A tenant's upstreams and publishers are bounded by
+their [ceilings](../configuration.md#limitsceilings) alone, the same for every tenant.
 
 ```bash
 ka tenant limits acme                  # what is set, in force and used

@@ -19,7 +19,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// BlobStores opens the configured storage domains' stores (spec 0005). Nothing is contacted.
+// BlobStores opens the storage domain's store (spec 0005; spec 0053 phase 5a-2: one, default).
+// Nothing is contacted.
 func BlobStores(cfg config.Config) ([]blob.Domain, error) {
 	var out []blob.Domain
 	fail := func(err error) ([]blob.Domain, error) {
@@ -107,8 +108,8 @@ func BlobStores(cfg config.Config) ([]blob.Domain, error) {
 	return out, nil
 }
 
-// BlobService opens the stores and starts the blob service: domains are pinned and checked, the
-// spool is prepared, and tenants whose domain is missing are logged (they are served nothing).
+// BlobService opens the store and starts the blob service: the domain is pinned and checked, and
+// the spool is prepared.
 func BlobService(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logger) (*blob.Service, error) {
 	if log == nil {
 		log = slog.Default()

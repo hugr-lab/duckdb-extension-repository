@@ -62,9 +62,9 @@ spooled locally, verified, and the same spool is committed, with no second fetch
   is mirrored. The channel decides whom it asks (spec 0053 phase 4b): a channel whose rule names a
   lazy or pull-through upstream, or that follows one, lets its own `install` holders drive that
   upstream's fetches (an upstream is made in no channel, spec 0053 phase 4d). Following such an upstream is a
-  channel administrator's act, as giving `install` is: the fetches count against the tenant's
-  limits and bytes, and what they bring lands in the catalogue for every channel taking the
-  upstream.
+  channel administrator's act, as giving `install` is: the fetches fill the upstream's catalogue
+  (its builds placed nowhere, up to `catalogue.max_bytes`), and what they bring lands there for
+  every channel taking the upstream.
 
 A build that fails any check is rejected: a publisher gets an error answer, and an upstream run
 records the rejection as an `upstream.rejected` event.

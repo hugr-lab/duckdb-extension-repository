@@ -33,7 +33,7 @@ import (
 )
 
 // Serve runs kista serve until ctx is done (spec 0006): the store, the blob service, the handler,
-// the listeners, readiness, the public check of storage domains, and the re-signer if enabled.
+// the listeners, readiness, the public check of the storage domain, and the re-signer if enabled.
 func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if len(cfg.Serve.Listeners) == 0 {
 		return errors.New("app: serve.listeners is empty")
@@ -387,7 +387,7 @@ func readiness(ctx context.Context, st *store.Store, h *serve.Handler) {
 	}
 }
 
-// publicCheck finds storage domains readable without credentials every 10 minutes.
+// publicCheck checks every 10 minutes whether the storage domain is readable without credentials.
 func publicCheck(ctx context.Context, bs interface {
 	PublicDomains(context.Context) []string
 }, h *serve.Handler) {

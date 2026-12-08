@@ -19,7 +19,7 @@ import (
 func limitsOut(l tenants.Limits) map[string]any {
 	out := map[string]any{}
 	for _, n := range store.LimitNames {
-		out[n] = map[string]any{"set": tenants.LimitValue(l.Set.Get(n)), "limit": tenants.LimitInForce(l.Limit.Get(n)), "used": l.Used.Get(n)}
+		out[n] = map[string]any{"set": tenants.LimitValue(l.Set.Get(n)), "limit": l.Limit.Get(n), "used": l.Used.Get(n)}
 	}
 	return map[string]any{"limits": out}
 }

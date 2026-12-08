@@ -2,6 +2,7 @@
 
 - **Status**: implemented
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 4a): the order is read on one server path: a promote holder who does not administer a channel places by hand a version live (active or deprecated) in its previous channel, where that channel serves the name from the source, private where private there, and nothing without one; the promotion route is unchanged until phase 4d.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 4d): the removal: the promotion route goes: a promote holder's placement from the previous channel is the place route, and the console's **Promote…** that control.
 - **Date**: 2026-11-01
 - **Author**: vgsml, Claude
 

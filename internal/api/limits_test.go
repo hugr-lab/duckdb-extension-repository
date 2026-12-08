@@ -161,3 +161,31 @@ func TestLoweredCeilings(t *testing.T) {
 		t.Fatalf("an issuer at the ceiling: %v", err)
 	}
 }
+
+// Spec 0053 phase 5a-2: the upstreams and the publishers a tenant holds are bounded by the server's
+// ceilings only (limits.ceilings.upstreams and .publishers; the tenant limits are gone): under a
+// ceiling of 1 the second add is refused 400, not 429 tenant-limit. Not parallel: the ceilings are
+// the process's.
+func TestUpstreamPublisherCeilings(t *testing.T) {
+	m := newMgmt(t)
+	ta := m.toks["tenant admin"]
+	const T = "/api/v1/tenants/acme"
+	prev := store.CurrentCeilings()
+	t.Cleanup(func() { store.SetCeilings(prev) })
+	c := prev
+	c.Upstreams, c.Publishers = 1, 1
+	store.SetCeilings(c)
+	for _, add := range [][3]string{
+		{"/upstreams", `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`,
+			`{"name":"core2","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`},
+		{"/publishers", `{"name":"ci"}`, `{"name":"ci2"}`},
+	} {
+		if r := m.call(t, "POST", T+add[0], ta, add[1]); r.status != 201 {
+			t.Fatalf("the first of %s: %d %s", add[0], r.status, r.body)
+		}
+		r := m.call(t, "POST", T+add[0], ta, add[2])
+		if p := r.json(t); r.status != 400 || p["type"] == "urn:kista:problem:tenant-limit" || !strings.Contains(p["detail"].(string), "at most 1") {
+			t.Fatalf("the second of %s: %d %s", add[0], r.status, r.body)
+		}
+	}
+}

@@ -373,7 +373,7 @@ func checkWrite(cur store.EntryMeta, had bool, w MetaWrite, keep string) error {
 // administrator's write is not bounded); an icon the entry has already is not uploaded again while
 // its object is there and matches (and is uploaded after all if the entry's icon changed
 // meanwhile). A new one is claimed (waiting at most the blob service's icon claim wait on the
-// collector) and uploaded to the tenant's storage domain, and committed with the row. The row's
+// collector) and uploaded to the storage domain, and committed with the row. The row's
 // transaction takes the tenant's auth lock and checks it all again. Writing the same metadata again
 // changes nothing and makes no event; a signed
 // write always advances the entry's mark, a token's that changes something moves it to the later of

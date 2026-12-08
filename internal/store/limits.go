@@ -265,8 +265,8 @@ func (s *Store) TenantUsage(ctx context.Context, tenantID string) (Limits, error
 
 type liftedKey struct{}
 
-// WithoutLimits marks what ctx's calls add as a bundle import's or the bootstrap's (spec 0038):
-// counted, but never refused by a tenant limit (only the ceilings bound it).
+// WithoutLimits marks what ctx's calls add as the bootstrap's (spec 0038): its channels are counted,
+// but never refused by the tenant's channels limit (only the ceiling bounds them).
 func WithoutLimits(ctx context.Context) context.Context {
 	return context.WithValue(ctx, liftedKey{}, true)
 }

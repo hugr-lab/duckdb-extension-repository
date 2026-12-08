@@ -186,11 +186,11 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 
 // intake lands a checked build of a source in the catalogue, placed nowhere (spec 0033; spec 0053
 // phase 4b: a tenant's publication and an upstream's cell alike). A body the source has already is
-// kept again (spec 0038: one the tenant no longer counts, unlanded, is new bytes again); a new one
-// must fit the source's slot (another body of the version is ErrCatalogueSlot, refused before the
-// body is stored) and its room (admin: an administrator's add, not bounded by the catalogue's room).
-// dry stops before anything is stored. event writes a new build's arrival in its transaction. It
-// reports whether the source had the body.
+// kept again, never refused for room; a new one must fit the source's slot (another body of the
+// version is ErrCatalogueSlot, refused before the body is stored) and its room (admin: an
+// administrator's add, not bounded by the catalogue's room). dry stops before anything is stored.
+// event writes a new build's arrival in its transaction. It reports whether the source had the
+// body.
 func (s *Service) intake(ctx context.Context, sp *blob.Spool, it *item, size int64, admin, dry bool,
 	event func(tx *store.Tx, bb store.Build) error) (bool, error) {
 	b := it.b

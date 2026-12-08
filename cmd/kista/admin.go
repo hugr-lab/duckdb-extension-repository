@@ -232,7 +232,7 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   bundle plan <tenant> [-upstream <name,...>] [-licenses [-license-holder <sub>]] [-o <plan.json>]
            what the tenant's bundle-mode upstreams ask for (spec 0014); -licenses asks for the licences of the
            names whose files come
-  bundle import <tenant> <file|-|blob:<domain>/imports/<name>> [-upstream <name,...>] [-dry-run] [-any-tenant]
+  bundle import <tenant> <file|-|blob:default/imports/<name>> [-upstream <name,...>] [-dry-run] [-any-tenant]
                                                               take a signed bundle into the bundle-mode upstreams
   bundle export <tenant> -plan <plan.json> (-key <key.pem> | -unsigned) -o <out> [-sync] [-private <prefix>]... [-licenses]
                                                               a bundle answering a site's plan, from this tenant's mirrors;
@@ -399,7 +399,9 @@ func removedCommand(args []string) string {
 	case (args[0] == "tenant" && args[1] == "create" || args[0] == "blob" && (args[1] == "verify" || args[1] == "gc")) && flag("domain"):
 		return args[0] + " " + args[1] + " -domain was removed (spec 0053 phase 5a): one storage domain, default"
 	case args[0] == "tenant" && args[1] == "limits" && (flag("bytes") || flag("upstreams") || flag("publishers")):
-		return "tenant limits -bytes, -upstreams and -publishers were removed (spec 0053 phase 5a): -channels is the one limit"
+		return "tenant limits -bytes, -upstreams and -publishers were removed (spec 0053 phase 5a): -channels is the one limit; " +
+			"the server's catalogue.max_bytes bounds each source's backlog, " +
+			"and limits.ceilings.upstreams and limits.ceilings.publishers what any tenant holds"
 	}
 	return ""
 }
@@ -2124,7 +2126,7 @@ func followEvents(ctx context.Context, st *store.Store, tenantID string, f store
 	}
 }
 
-// blobVerify checks every record of the storage domains against its object (spec 0018).
+// blobVerify checks every record of the storage domain against its object (spec 0018).
 func (a *adminCmd) blobVerify(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("blob verify", flag.ContinueOnError)
 	full := fs.Bool("full", false, "")
@@ -2179,7 +2181,7 @@ func (a *adminCmd) blobVerify(ctx context.Context, args []string) error {
 	return nil
 }
 
-// blobGC runs a collection of the storage domains now (spec 0016), a dry run unless -apply.
+// blobGC runs a collection of the storage domain now (spec 0016), a dry run unless -apply.
 func (a *adminCmd) blobGC(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("blob gc", flag.ContinueOnError)
 	apply := fs.Bool("apply", false, "")
@@ -2492,7 +2494,7 @@ func (a *adminCmd) bundleExport(ctx context.Context, tenant, planFile, keyFile, 
 var errImportFailed = errors.New("the import did not complete: see above")
 
 // bundleImport imports a bundle from a file, standard input ("-") or an object the operator
-// uploaded to a domain's imports/ prefix ("blob:<domain>/imports/<name>").
+// uploaded to the storage domain's imports/ prefix ("blob:default/imports/<name>").
 func (a *adminCmd) bundleImport(ctx context.Context, tenant, src string, o upstream.ImportOptions) error {
 	svc, err := app.BlobService(ctx, a.cfg, a.svc.Store, slog.New(slog.NewTextHandler(a.errw, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	if err != nil {
@@ -2507,7 +2509,7 @@ func (a *adminCmd) bundleImport(ctx context.Context, tenant, src string, o upstr
 	case strings.HasPrefix(src, "blob:"):
 		domain, name, ok := strings.Cut(strings.TrimPrefix(src, "blob:"), "/imports/")
 		if !ok {
-			return fmt.Errorf("%w: blob:<domain>/imports/<name>", errUsage)
+			return fmt.Errorf("%w: blob:default/imports/<name>", errUsage)
 		}
 		rc, _, err := svc.OpenImport(ctx, domain, name)
 		if err != nil {
@@ -3008,7 +3010,7 @@ func (a *adminCmd) tenantLimits(ctx context.Context, fs *flag.FlagSet, tenant st
 	}
 	a.table("LIMIT\tSET\tIN FORCE\tUSED", func(w io.Writer) {
 		for _, n := range store.LimitNames {
-			fmt.Fprintf(w, "%s\t%v\t%v\t%d\n", n, tenants.LimitValue(l.Set.Get(n)), tenants.LimitInForce(l.Limit.Get(n)), l.Used.Get(n))
+			fmt.Fprintf(w, "%s\t%v\t%d\t%d\n", n, tenants.LimitValue(l.Set.Get(n)), l.Limit.Get(n), l.Used.Get(n))
 		}
 	})
 	return nil

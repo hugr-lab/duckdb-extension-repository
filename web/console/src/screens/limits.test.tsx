@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { Perms, TenantContext } from '../lib/context'
 import { ApiError, Client, final } from '../lib/http'
 import { transient } from '../lib/upload'
-import { Limits, limitText } from './Limits'
+import { Limits } from './Limits'
 import { tenantSections } from './TenantArea'
 
 // Spec 0038: the tenant's limits, read only (set, in force, used, a reached one marked); a
@@ -62,12 +62,6 @@ describe('Limits', () => {
     expect(shown(new Perms(false, [g(['admin'], { extension: 'acl' })]))).toBe(false)
     expect(shown(new Perms(false, [], true))).toBe(false) // an auditor
     expect(shown(new Perms(false, [g(['install'])]))).toBe(false)
-  })
-
-  it('reads values', () => {
-    expect(limitText('unlimited')).toBe('unlimited')
-    expect(limitText('default')).toBe('default')
-    expect(limitText(20)).toBe('20')
   })
 })
 

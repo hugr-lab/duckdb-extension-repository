@@ -223,8 +223,9 @@ var ErrNotDue = errors.New("upstream: not due")
 var errFailed = errors.New("the run failed")
 
 // bodyRoom is a run's (or a lazy fetch's) room for new bodies (spec 0038). Without room (the
-// upstream's catalogue is full when it starts, or a cell was refused by it since), a cell whose record holds no body (see holds) is skipped without a
-// request; a cell that holds a body runs as ever, and room decides its body.
+// upstream's catalogue is full when it starts, or a cell was refused by it since), a cell whose
+// record holds no body (see holds) is skipped without a request; a cell that holds a body runs as
+// ever, and room decides its body.
 type bodyRoom struct {
 	mu    sync.Mutex
 	short error // why there is no room: the start's check, or the first refusal since
