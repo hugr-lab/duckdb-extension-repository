@@ -3,6 +3,7 @@ package upstream_test
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -153,6 +154,68 @@ func TestPullThrough(t *testing.T) {
 		}
 		if snap := en.snapshot(t, "prod"); ptID(snap.PullThroughFor("v2.0.0", "linux_amd64", "later")) != "" {
 			t.Fatal("a paused upstream is offered misses")
+		}
+	})
+}
+
+// Spec 0053 phase 5a: pull-through's and lazy mirrors' shares are settings (upstreams.pull_*,
+// upstreams.negative_max), the Puller's Limits: the queue and a tenant's and a caller's share of it,
+// a tenant's fetches a minute, and the cells remembered as not to fetch again.
+func TestPullLimits(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		u, err := en.up.Add(ctx, admin, "acme", en.pullSpec(store.UpstreamEntry{Name: "*"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		miss := func(tenant, caller, name string) release.Miss {
+			return release.Miss{TenantID: tenant, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0",
+				Platform: "linux_amd64", Name: name, Principal: caller, Lazy: true}
+		}
+		// the queue and its shares (an offer touches no database; nothing here is drained)
+		p := en.puller()
+		p.Limits = upstream.PullLimits{Queue: 4, QueuedShare: 3, CallerShare: 2}
+		for i := range 3 {
+			p.Offer(miss(u.TenantID, "client:a", fmt.Sprintf("a%d", i))) // the caller's share: 2
+		}
+		for i := range 2 {
+			p.Offer(miss(u.TenantID, "client:b", fmt.Sprintf("b%d", i))) // the tenant's share: 3
+		}
+		for i := range 2 {
+			p.Offer(miss("another-tenant", "client:c", fmt.Sprintf("c%d", i))) // the queue: 4
+		}
+		if q := p.Queued(); q != 4 {
+			t.Fatalf("queued: %d", q)
+		}
+		if asks, _ := p.Asks(ctx); asks[upstream.AskDropped] != 3 {
+			t.Fatalf("dropped: %v", asks)
+		}
+		// a tenant's fetches a minute: the second miss is dropped when its turn comes
+		p = en.puller()
+		p.Limits = upstream.PullLimits{PerMinute: 1}
+		p.Offer(miss(u.TenantID, "client:a", "m1"))
+		p.Offer(miss(u.TenantID, "client:a", "m2"))
+		p.Drain(ctx)
+		for name, want := range map[string]int{"m1": 1, "m2": 0} {
+			if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", name)); g != want {
+				t.Fatalf("%s fetched %d times", name, g)
+			}
+		}
+		// the cells remembered: at one, remembering another forgets the first, which is fetched again
+		p = en.puller()
+		p.Limits = upstream.PullLimits{NegativeMax: 1}
+		fetch := func(name string) {
+			p.Offer(miss(u.TenantID, "client:a", name))
+			p.Drain(ctx)
+		}
+		fetch("g1")
+		fetch("g1")
+		if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "g1")); g != 1 {
+			t.Fatalf("a remembered miss was fetched %d times", g)
+		}
+		fetch("g2")
+		fetch("g1")
+		if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "g1")); g != 2 {
+			t.Fatalf("a forgotten miss was fetched %d times", g)
 		}
 	})
 }

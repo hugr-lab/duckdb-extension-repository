@@ -18,6 +18,14 @@ type Upstreams struct {
 	MinRate      ByteSize      `yaml:"min_rate"`      // a download's least rate; default 64 KiB/s
 	Interval     time.Duration `yaml:"interval"`      // between a mirror's scheduled runs; default 6h
 	NegativeTTL  time.Duration `yaml:"negative_ttl"`  // a pull-through miss is not retried within it; default 1h
+	// The pull-through and lazy mirrors' shares, per replica (spec 0009 phase 2, spec 0032; spec 0053
+	// phase 5a: settings, no longer constants). 0 is the default.
+	PullQueue       int `yaml:"pull_queue"`        // misses waiting for a worker; a full queue drops a miss; default 256
+	PullQueuedShare int `yaml:"pull_queued_share"` // misses one tenant may have waiting; default 32
+	PullCallerShare int `yaml:"pull_caller_share"` // misses one caller may have waiting; default 8
+	PullPerTenant   int `yaml:"pull_per_tenant"`   // fetches at once per tenant (never every worker); default 4
+	PullPerMinute   int `yaml:"pull_per_minute"`   // fetches a tenant may start in a minute; default 60
+	NegativeMax     int `yaml:"negative_max"`      // cells remembered as not to fetch again yet; default 10000
 	// Credentials are the named credentials private upstreams use (phase 3).
 	Credentials []Credential `yaml:"credentials"`
 	// BundleKeys are the bundle keys a site accepts, per tenant (spec 0014).
@@ -88,13 +96,19 @@ type Credential struct {
 
 // Defaults of upstreams:.
 const (
-	DefaultUpstreamConcurrency  = 4
-	DefaultUpstreamFetchTimeout = 10 * time.Minute
-	DefaultUpstreamMinRate      = ByteSize(64 << 10)
-	DefaultUpstreamInterval     = 6 * time.Hour
-	DefaultUpstreamNegativeTTL  = time.Hour
-	DefaultTenantTokenMaxSize   = ByteSize(16 << 10)
-	DefaultTenantTokenMaxLife   = time.Hour
+	DefaultUpstreamConcurrency     = 4
+	DefaultUpstreamFetchTimeout    = 10 * time.Minute
+	DefaultUpstreamMinRate         = ByteSize(64 << 10)
+	DefaultUpstreamInterval        = 6 * time.Hour
+	DefaultUpstreamNegativeTTL     = time.Hour
+	DefaultUpstreamPullQueue       = 256
+	DefaultUpstreamPullQueuedShare = 32
+	DefaultUpstreamPullCallerShare = 8
+	DefaultUpstreamPullPerTenant   = 4
+	DefaultUpstreamPullPerMinute   = 60
+	DefaultUpstreamNegativeMax     = 10000
+	DefaultTenantTokenMaxSize      = ByteSize(16 << 10)
+	DefaultTenantTokenMaxLife      = time.Hour
 )
 
 // UpstreamLimits returns upstreams: with its defaults.
@@ -115,6 +129,11 @@ func (c Config) UpstreamLimits() Upstreams {
 	if u.NegativeTTL == 0 {
 		u.NegativeTTL = DefaultUpstreamNegativeTTL
 	}
+	for _, f := range u.pullFields() {
+		if *f.v == 0 {
+			*f.v = f.def
+		}
+	}
 	if u.TenantTokenMaxSize == 0 {
 		u.TenantTokenMaxSize = DefaultTenantTokenMaxSize
 	}
@@ -122,6 +141,25 @@ func (c Config) UpstreamLimits() Upstreams {
 		u.TenantTokenMaxLife = DefaultTenantTokenMaxLife
 	}
 	return u
+}
+
+// pullField is one of the pull-through shares: its key, its value, its default and the most it may be.
+type pullField struct {
+	key       string
+	v         *int
+	def, most int
+}
+
+// pullFields are the pull-through and lazy mirrors' shares (spec 0053 phase 5a).
+func (u *Upstreams) pullFields() []pullField {
+	return []pullField{
+		{"pull_queue", &u.PullQueue, DefaultUpstreamPullQueue, 1 << 20},
+		{"pull_queued_share", &u.PullQueuedShare, DefaultUpstreamPullQueuedShare, 1 << 20},
+		{"pull_caller_share", &u.PullCallerShare, DefaultUpstreamPullCallerShare, 1 << 20},
+		{"pull_per_tenant", &u.PullPerTenant, DefaultUpstreamPullPerTenant, 32},
+		{"pull_per_minute", &u.PullPerMinute, DefaultUpstreamPullPerMinute, 1 << 20},
+		{"negative_max", &u.NegativeMax, DefaultUpstreamNegativeMax, 10_000_000},
+	}
 }
 
 func validateUpstreams(bad func(string, ...any), c Config) {
@@ -140,6 +178,11 @@ func validateUpstreams(bad func(string, ...any), c Config) {
 	}
 	if u.MinRate != 0 && u.MinRate < 1<<10 {
 		bad("upstreams.min_rate must be at least 1KiB")
+	}
+	for _, f := range u.pullFields() {
+		if *f.v != 0 && (*f.v < 1 || *f.v > f.most) {
+			bad("upstreams.%s must be 0 (%d) or within 1..%d", f.key, f.def, f.most)
+		}
 	}
 	// spec 0049: the answer is read up to egress's own limit (1 MiB), so a larger bound would bound nothing
 	if u.TenantTokenMaxSize != 0 && (u.TenantTokenMaxSize < 64 || u.TenantTokenMaxSize > 1<<20) {

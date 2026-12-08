@@ -119,10 +119,12 @@ type Service struct {
 	// the tenant to be public; nil allows none.
 	MayPublish func(tenant, credential string) bool
 
-	// MaxEntries and MaxBytes bound what one source holds in a tenant's catalogue (spec 0033:
-	// catalogue.max_entries, catalogue.max_bytes); 0: no bound.
-	MaxEntries int
-	MaxBytes   int64
+	// MaxBytes bounds the bodies of a source's builds placed nowhere (spec 0033: catalogue.max_bytes);
+	// 0: no bound.
+	MaxBytes int64
+	// KeepLanded is how many versions of a name from a source the catalogue keeps landed (spec 0053
+	// phase 5a: catalogue.keep_landed); 0: DefaultKeepLanded.
+	KeepLanded int
 
 	// Meta bounds an entry's metadata (spec 0050: the metadata block's settings). The zero value
 	// takes no metadata.

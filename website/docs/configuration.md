@@ -524,6 +524,12 @@ Upstream runs and the credentials of private upstreams. The whole block is file-
 | `upstreams.min_rate` | size | `64KiB` | A download's least rate, and a bundle import's input's; at least `1KiB`. |
 | `upstreams.interval` | duration | `6h` | Between a mirror's scheduled runs; `15m..168h`. |
 | `upstreams.negative_ttl` | duration | `1h` | A pull-through miss, or a lazy mirror's ask, whose fetch was refused, found nothing, or met a tenant's [limit](administration/tenants-and-channels.md#limits) or a full catalogue is not fetched again within it (a failed fetch: within a minute); `1m..24h`. |
+| `upstreams.negative_max` | integer | `10000` | Cells a replica remembers as not to fetch again (`negative_ttl`); past it, the expired ones are forgotten first, then others; `1..10000000`. |
+| `upstreams.pull_queue` | integer | `256` | [Pull-through](upstreams.md#pull-through) misses and [lazy mirrors'](upstreams.md#lazy-mirrors) first requests waiting for a fetch on a replica; a full queue drops a miss (a later request offers it again; a lazy ask stays for the next run); `1..1048576`. |
+| `upstreams.pull_queued_share` | integer | `32` | Of those, the most one tenant may have waiting; `1..1048576`. |
+| `upstreams.pull_caller_share` | integer | `8` | The most one caller may have waiting, so one downstream kista's run does not starve the tenant's other callers; `1..1048576`. |
+| `upstreams.pull_per_tenant` | integer | `4` | Fetches at once per tenant on a replica, never every one of `upstreams.concurrency`; `1..32`. |
+| `upstreams.pull_per_minute` | integer | `60` | Fetches a tenant may start in a minute on a replica; `1..1048576`. |
 | `upstreams.credentials` | list | none | The server's credentials, below: the platform's identity, files mounted into the pod, a credential shared by several tenants, a bootstrap's upstream. A tenant's administrator writes [the tenant's own credentials](upstreams.md#a-tenants-credentials) over the API; they are not in this file. |
 | `upstreams.tenant_credentials_public` | boolean | `false` | Whether what a [tenant's credential](upstreams.md#a-tenants-credentials) brought may be public, for every tenant: with `false` a public upstream is refused such a credential, a run stores private and a release it brought cannot be made public; with `true` an administrator may make them public, as a server credential with `allow_public` allows. The operator of an own kista sets it at install; a hosted service leaves it off. Read at start. |
 | `upstreams.tenant_token_max_size` | size | `16KiB` | A tenant credential's token endpoint is untrusted: an `access_token` longer than this is no token; `64B..1MiB`. |
@@ -636,8 +642,8 @@ File-only. See [The catalogue](upstreams.md#the-catalogue-and-a-channels-rules).
 
 | Setting | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `catalogue.max_entries` | integer | `20000` | Builds placed nowhere per source; `100..10000000`. A new build beyond it is refused (`429` `catalogue-full` for a publication, without `Retry-After`; a mirror's cell is `rejected`) until some are placed or purged; an administrator's add is not bounded. |
-| `catalogue.max_bytes` | size | `100GiB` | Their bodies per source; 1 GiB..1 PiB. |
+| `catalogue.keep_landed` | integer | `3` | How many versions of a name a publisher or the tenant keeps landed (in the catalogue, placed nowhere), the newest of each platform and slot; the placement pass's hourly sweep leaves older ones to the [collector](storage.md#garbage-collection). A mirror's landed builds follow its cells instead. `1..1000`. |
+| `catalogue.max_bytes` | size | `100GiB` | The bodies of a source's builds placed nowhere, with its entries' icons; 1 GiB..1 PiB. A new build beyond it is refused (`429` `catalogue-full` for a publication, without `Retry-After`; a mirror's cell `failed`) until some are placed or purged; an administrator's add is not bounded. |
 
 Beside this per-source cap, each tenant has [limits](administration/tenants-and-channels.md#limits)
 on its own bytes as a whole (spec 0038); a refusal names its own type (`tenant-limit`).

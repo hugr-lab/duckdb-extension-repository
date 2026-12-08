@@ -134,7 +134,7 @@ Errors are `application/problem+json`:
 | `upload-slots` | `429`: the upload slots per caller, tenant or server, for publications and attachments; `Retry-After: 5` |
 | `ingest-busy` | `429`: every ingest slot taken, for a publication (`Retry-After: 5`) or a bundle's chunk (`Retry-After: 1`) |
 | `chunks-busy` | `429`: too many chunks of one bundle upload in flight; `Retry-After: 1` |
-| `catalogue-full` | `429`: the source's catalogue holds as many entries or bytes as it may (`catalogue.max_entries`, `max_bytes`; its entries' icons count in bytes, spec 0036); no `Retry-After`: it clears when the source's builds are placed, purged or trimmed, so a client stops |
+| `catalogue-full` | `429`: the source's catalogue holds as many bytes as it may (`catalogue.max_bytes`; its entries' icons count, spec 0036); no `Retry-After`: it clears when the source's builds are placed, purged or trimmed, so a client stops |
 | `issuer-busy` | `429`: an issuer is being added to the tenant; `Retry-After: 5` |
 | `tenant-limit` | `429`: a [tenant limit](administration/tenants-and-channels.md#limits) reached (spec 0038), named by the problem's `limit` member (`bytes`, `channels`, `upstreams`, `publishers`), without figures; no `Retry-After`: it clears when the tenant frees room or a server administrator raises the limit, so a client stops |
 | `unavailable` | `503`; with `Retry-After: 1` when the store or the storage collector is busy |

@@ -533,8 +533,8 @@ WHERE r.tenant_id = ? AND c.package_type = ? AND r.source = ? AND r.name = ? ORD
 // slot (spec 0033: a version is immutable within its source in the whole tenant).
 var ErrCatalogueSlot = errors.New("store: the source's slot holds another body; a fix is a new version")
 
-// ErrCatalogueFull is a build refused because its source holds as many entries or bytes as it may
-// (spec 0033: catalogue.max_entries, catalogue.max_bytes).
+// ErrCatalogueFull is a build refused because its source holds as many bytes as it may (spec 0033:
+// catalogue.max_bytes).
 var ErrCatalogueFull = errors.New("store: the source's catalogue is full")
 
 // SourceUsage is how many builds a tenant's source holds placed nowhere (its catalogue's backlog:

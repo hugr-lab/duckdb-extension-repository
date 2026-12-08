@@ -184,6 +184,20 @@ so the operator declares it:
 
 ## Upgrading to the next release (schema 66)
 
+### The catalogue's and pull-through's settings (spec 0053, phase 5a)
+
+No migration. Limits that were fixed in the code are settings, with the values they had as defaults
+([Configuration](../configuration.md)):
+
+- `catalogue.max_entries` is removed: a configuration that sets it is refused at start, as any
+  unknown key. A source's builds placed nowhere are bounded by `catalogue.max_bytes` alone.
+- `catalogue.keep_landed` (3) is how many versions of a name a publisher or the tenant keeps
+  landed in the catalogue.
+- Pull-through's and lazy mirrors' shares on a replica: `upstreams.pull_queue` (256),
+  `upstreams.pull_queued_share` (32), `upstreams.pull_caller_share` (8), `upstreams.pull_per_tenant`
+  (4), `upstreams.pull_per_minute` (60), and `upstreams.negative_max` (10,000 cells remembered as not
+  to fetch again).
+
 ### The removal (spec 0053, phase 4d)
 
 - **Migration `0066_remove_home_channel_and_holds`** drops the columns `upstreams.channel_id` (with

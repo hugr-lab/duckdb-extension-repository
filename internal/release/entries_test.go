@@ -66,7 +66,8 @@ func TestCatalogueSlot(t *testing.T) {
 
 // Spec 0033: publishing into the catalogue only lands the build, placed nowhere and kept from the
 // collector; the same body again is the build; a DuckDB version the server does not know is refused;
-// a purge frees the slot; the catalogue keeps a source's KeepLanded newest landed versions of a name.
+// a purge frees the slot; the catalogue keeps a source's catalogue.keep_landed newest landed versions
+// of a name (3 by default).
 func TestCatalogueOnly(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
@@ -106,7 +107,7 @@ func TestCatalogueOnly(t *testing.T) {
 				}
 			}
 		}
-		// the newest KeepLanded landed versions of a (name, platform, slot) stay; older ones are left to
+		// the newest keep_landed landed versions of a (name, platform, slot) stay; older ones are left to
 		// the collector; another slot's are counted apart
 		must(t, func() error {
 			_, err := p.ten.AddVersion(ctx, admin, "v2.1.0", "release", []string{"v1.5.6", "v2.0.0"})
@@ -139,20 +140,35 @@ func TestCatalogueOnly(t *testing.T) {
 		if gone, err := p.st.DeleteBuild(ctx, dead[0], time.Now().Add(48*time.Hour)); err != nil || !gone {
 			t.Fatalf("collected: %v %v", gone, err)
 		}
+		// spec 0053 phase 5a: catalogue.keep_landed is a setting; at 2 the next oldest, 1.1, goes too
+		p.rel.KeepLanded = 2
+		if n, err := p.rel.TrimLanded(ctx); err != nil || n != 1 {
+			t.Fatalf("trimmed at keep_landed 2: %d %v", n, err)
+		}
+		dead, err = p.st.DeadBuilds(ctx, "default", time.Now().Add(48*time.Hour), "", 100)
+		if err != nil || len(dead) != 1 {
+			t.Fatalf("collectable at keep_landed 2: %v %v", dead, err)
+		}
+		bs, _ = p.st.SourceBuilds(ctx, ch.TenantID, pkgtype.DuckDBExtension, "publisher:"+p.ci.ID, "tresor")
+		for _, x := range bs {
+			if x.ID == dead[0] && x.PackageVersion != "1.1" {
+				t.Fatalf("trimmed %s at keep_landed 2, not 1.1", x.PackageVersion)
+			}
+		}
 	})
 }
 
-// Spec 0033: a source holds at most catalogue.max_entries builds: a new one beyond is refused, the
-// same body again is not new.
+// Spec 0033: a source's builds placed nowhere hold at most catalogue.max_bytes: a new one beyond is
+// refused, the same body again is not new (spec 0053 phase 5a: catalogue.max_entries is gone).
 func TestCatalogueFull(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
-		p.pubs.MaxEntries = 2
 		for _, v := range []string{"1.0", "1.1"} {
 			if _, _, err := p.catalogueOnly(t, cpp(v)); err != nil {
 				t.Fatal(err)
 			}
 		}
+		p.pubs.MaxBytes = 1
 		if _, _, err := p.catalogueOnly(t, cpp("1.2")); !errors.Is(err, store.ErrCatalogueFull) {
 			t.Fatalf("beyond the bound: %v", err)
 		}
@@ -164,10 +180,10 @@ func TestCatalogueFull(t *testing.T) {
 			release.AddOptions{Name: "tresor"}); err != nil {
 			t.Fatalf("an administrator's add: %v", err)
 		}
-		// the bytes bound
-		p.pubs.MaxEntries, p.pubs.MaxBytes = 0, 1
-		if _, _, err := p.catalogueOnly(t, cpp("1.3")); !errors.Is(err, store.ErrCatalogueFull) {
-			t.Fatalf("beyond the bytes: %v", err)
+		// with room again
+		p.pubs.MaxBytes = 0
+		if _, _, err := p.catalogueOnly(t, cpp("1.3")); err != nil {
+			t.Fatalf("without the bound: %v", err)
 		}
 	})
 }

@@ -24,9 +24,17 @@ func typedEvent(f map[string]any, packageType string) map[string]any {
 	return f
 }
 
-// KeepLanded is how many versions of a name from a source the catalogue keeps landed (placed
-// nowhere); older ones are collected after the grace (spec 0016).
-const KeepLanded = 3
+// DefaultKeepLanded is catalogue.keep_landed's default: how many versions of a name from a source
+// the catalogue keeps landed (placed nowhere); older ones are collected after the grace (spec 0016).
+const DefaultKeepLanded = 3
+
+// keepLanded is catalogue.keep_landed in force.
+func (s *Service) keepLanded() int {
+	if s.KeepLanded > 0 {
+		return s.KeepLanded
+	}
+	return DefaultKeepLanded
+}
 
 // slotErr is a catalogue slot's refusal as its intake answers it: a mirror's cell conflicts, anything
 // else is refused as a slot (409).
@@ -41,16 +49,16 @@ func slotErr(origin string, err error) error {
 }
 
 // room refuses a new build of a source whose catalogue backlog (builds placed nowhere) holds as
-// many entries or bytes as it may (catalogue.max_entries, catalogue.max_bytes); a body the source
-// has already is no new entry, and an administrator's add is not bounded. The count is read outside
-// any lock: concurrent intakes may pass it together (bounded by the upload slots). The tenant's bytes
-// limit comes first, for an administrator's add too (spec 0038): an early refusal before the body is
-// stored, which the build's insert makes again under the tenant's bytes lock.
+// many bytes as it may (catalogue.max_bytes); a body the source has already is no new entry, and an
+// administrator's add is not bounded. The use is read outside any lock: concurrent intakes may pass
+// it together (bounded by the upload slots). The tenant's bytes limit comes first, for an
+// administrator's add too (spec 0038): an early refusal before the body is stored, which the build's
+// insert makes again under the tenant's bytes lock.
 func (s *Service) room(ctx context.Context, b store.Build, size int64, admin bool) error {
 	if err := s.Store.BytesRoom(ctx, b.TenantID, b.BodyHash, size); err != nil {
 		return usageErr(err)
 	}
-	if admin || s.MaxEntries <= 0 && s.MaxBytes <= 0 {
+	if admin || s.MaxBytes <= 0 {
 		return nil
 	}
 	if _, ok, err := s.Store.BuildOf(ctx, b.TenantID, b.PackageType, b.Source, b.Name, b.BodyHash); err != nil || ok {
@@ -60,14 +68,14 @@ func (s *Service) room(ctx context.Context, b store.Build, size int64, admin boo
 }
 
 // sourceRoom refuses one more entry of size bytes in a source's catalogue backlog (spec 0033) past
-// catalogue.max_entries or catalogue.max_bytes.
+// catalogue.max_bytes.
 func (s *Service) sourceRoom(ctx context.Context, tenantID, source string, size int64) error {
-	n, bytes, err := s.Store.SourceUsage(ctx, tenantID, source)
+	_, bytes, err := s.Store.SourceUsage(ctx, tenantID, source)
 	if err != nil {
 		return usageErr(err)
 	}
-	if s.MaxEntries > 0 && n+1 > s.MaxEntries || s.MaxBytes > 0 && bytes+size > s.MaxBytes {
-		return fmt.Errorf("%w (catalogue.max_entries, catalogue.max_bytes): the tenant's administrators place or purge its builds "+
+	if s.MaxBytes > 0 && bytes+size > s.MaxBytes {
+		return fmt.Errorf("%w (catalogue.max_bytes): the tenant's administrators place or purge its builds "+
 			"placed nowhere; its withdrawn builds count too and are never purged (a new publisher is the way out)", store.ErrCatalogueFull)
 	}
 	return nil
@@ -89,7 +97,7 @@ func (s *Service) NewBodyRoom(ctx context.Context, tenantID, source string) erro
 	if err := s.Store.BytesRoom(ctx, tenantID, "", 1); err != nil {
 		return usageErr(err)
 	}
-	if s.MaxEntries <= 0 && s.MaxBytes <= 0 {
+	if s.MaxBytes <= 0 {
 		return nil
 	}
 	return s.sourceRoom(ctx, tenantID, source, 1)
@@ -257,11 +265,12 @@ func (s *Service) PurgeEntry(ctx context.Context, a authz.Actor, tenant, id stri
 }
 
 // TrimLanded lets the collector take landed builds the catalogue keeps no more: of a publisher or the
-// tenant, those older than the KeepLanded newest landed versions of their (source, name, platform,
-// slot); of a mirror, those its cell no longer holds (the cell moved on to another body, or the
-// upstream is gone). It returns how many.
+// tenant, those older than the catalogue.keep_landed newest landed versions of their (source, name,
+// platform, slot); of a mirror, those its cell no longer holds (the cell moved on to another body, or
+// the upstream is gone). It returns how many.
 func (s *Service) TrimLanded(ctx context.Context) (int, error) {
-	crowded, err := s.Store.CrowdedLanded(ctx, KeepLanded)
+	keep := s.keepLanded()
+	crowded, err := s.Store.CrowdedLanded(ctx, keep)
 	if err != nil {
 		return 0, err
 	}
@@ -279,9 +288,9 @@ func (s *Service) TrimLanded(ctx context.Context) (int, error) {
 			}
 		}
 		slices.SortFunc(versions, func(x, y string) int { return CompareVersions(y, x) })
-		keep := versions[:min(KeepLanded, len(versions))]
+		kept := versions[:min(keep, len(versions))]
 		for _, b := range group {
-			if !slices.Contains(keep, b.Version) {
+			if !slices.Contains(kept, b.Version) {
 				drop = append(drop, b.ID)
 			}
 		}

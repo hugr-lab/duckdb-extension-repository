@@ -171,3 +171,41 @@ func TestBundleSources(t *testing.T) {
 		}
 	}
 }
+
+// Spec 0053 phase 5a: pull-through's and lazy mirrors' shares are settings, file-only, with the
+// defaults the constants had and their bounds.
+func TestPullSettings(t *testing.T) {
+	cfg, err := Load(write(t, base), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := cfg.UpstreamLimits(); u.PullQueue != 256 || u.PullQueuedShare != 32 || u.PullCallerShare != 8 || u.PullPerTenant != 4 ||
+		u.PullPerMinute != 60 || u.NegativeMax != 10000 {
+		t.Fatalf("defaults: %+v", u)
+	}
+	cfg, err = Load(write(t, base+"upstreams: { pull_queue: 1024, pull_queued_share: 100, pull_caller_share: 20, pull_per_tenant: 8, "+
+		"pull_per_minute: 600, negative_max: 50000 }\n"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := cfg.UpstreamLimits(); u.PullQueue != 1024 || u.PullQueuedShare != 100 || u.PullCallerShare != 20 || u.PullPerTenant != 8 ||
+		u.PullPerMinute != 600 || u.NegativeMax != 50000 {
+		t.Fatalf("set: %+v", u)
+	}
+	for name, c := range map[string]struct{ file, want string }{
+		"a negative queue":        {"upstreams: { pull_queue: -1 }\n", "upstreams.pull_queue must be 0 (256) or within 1..1048576"},
+		"a queue too long":        {"upstreams: { pull_queue: 2000000 }\n", "upstreams.pull_queue"},
+		"a negative tenant share": {"upstreams: { pull_queued_share: -5 }\n", "upstreams.pull_queued_share"},
+		"a negative caller share": {"upstreams: { pull_caller_share: -1 }\n", "upstreams.pull_caller_share"},
+		"more than every worker":  {"upstreams: { pull_per_tenant: 33 }\n", "upstreams.pull_per_tenant must be 0 (4) or within 1..32"},
+		"a negative rate":         {"upstreams: { pull_per_minute: -60 }\n", "upstreams.pull_per_minute"},
+		"a cache too large":       {"upstreams: { negative_max: 20000000 }\n", "upstreams.negative_max"},
+	} {
+		if _, err := Load(write(t, base+c.file), nil); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := Load(write(t, base), []string{"KISTA_UPSTREAMS__PULL_QUEUE=2"}); err == nil {
+		t.Error("a share from the environment")
+	}
+}

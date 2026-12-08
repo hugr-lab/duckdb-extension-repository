@@ -280,8 +280,8 @@ theirs; change them per release (see [Publishing](publishing.md#changing-a-relea
 ### A run at a limit
 
 A tenant's [bytes limit](administration/tenants-and-channels.md#limits) and its source's
-[full catalogue](#the-catalogue-and-a-channels-rules) (`catalogue.max_entries`,
-`catalogue.max_bytes`) are not the file's fault, and neither clears within a run (spec 0038). A run
+[full catalogue](#the-catalogue-and-a-channels-rules) (`catalogue.max_bytes`) are not the file's
+fault, and neither clears within a run (spec 0038). A run
 reads the tenant's use and the catalogue once when it starts. Without room (the tenant uses its
 whole bytes limit or the catalogue is full at the start, or a cell was refused by either since):
 
@@ -302,7 +302,7 @@ room:
 - **the tenant's bytes limit**: a server administrator raises it, or the tenant's administrators
   purge builds placed nowhere (a purged release's build stops counting at once);
 - **a full catalogue**: the tenant's administrators place or purge the source's builds placed
-  nowhere, or the operator raises `catalogue.max_entries` or `catalogue.max_bytes`.
+  nowhere, or the operator raises `catalogue.max_bytes`.
 
 A pull-through fetch and a lazy mirror's first request check the same before the download; a cell
 skipped or refused so is answered as a failed fetch and not fetched again within
@@ -451,9 +451,10 @@ channel. A build is kept while a release holds it, or while it waits as landed: 
 while a cell of the upstream holds its body (or until the longest delay of the channels taking the
 upstream's builds, following it or with a rule naming it, has passed since it landed), or a build
 published into the catalogue only,
-the three newest landed versions of each (source, name, platform, slot); the placement pass's
+the `catalogue.keep_landed` newest landed versions of each (source, name, platform, slot), 3 by
+default; the placement pass's
 hourly sweep leaves the others to the collector (spec 0016). A source's builds placed nowhere are
-bounded by `catalogue.max_entries` and `catalogue.max_bytes` ([configuration](configuration.md#catalogue));
+bounded by `catalogue.max_bytes` ([configuration](configuration.md#catalogue));
 an administrator's `catalogue add` is not.
 A channel takes from the catalogue by its **rule** for each name: the source above, and a **mode**
 an administrator gives it.
@@ -623,7 +624,7 @@ POST /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdr
 - **Reading**: the catalogue lists each entry's `withdrawn` versions, and a build's `state` is
   `withdrawn` with `withdrawn_at` and `withdrawn_reason` (`catalogue list`'s `WITHDRAWN`, `catalogue
   show`'s `WITHDRAWN`); `release list` shows such a release's state with `(withdrawn)`. A withdrawn
-  build, released or not, counts in its source's `catalogue.max_entries` and `catalogue.max_bytes`:
+  build, released or not, counts in its source's `catalogue.max_bytes`:
   its body is kept with it, and it is never purged, so a source full of withdrawn builds stays full
   (`429`, which says so); the publisher's builds go through a new publisher then.
 
@@ -860,10 +861,13 @@ pass's next look. The client's request still misses; a later `INSTALL` finds the
 pull-through upstream (a mirror's is [another](#on-a-mirror-of-a-kista)) is allowed without
 versions, on an upstream of any kind. It never matches an alias, a name an upstream the channel
 follows lists, or a name the channel has a rule of, unless that rule names this upstream; a name
-taken meanwhile is settled by the channel's rule, which the first follow to take it writes. Limits per replica: 256 queued misses (32 per tenant), 4 fetches at once (and never
-all of `upstreams.concurrency`) and
-60 a minute per tenant, 8 waiting misses a caller, `upstreams.concurrency` fetches at once, 10,000
-cells in the negative cache.
+taken meanwhile is settled by the channel's rule, which the first follow to take it writes.
+Limits per replica, each a [setting](configuration.md#upstreams): `upstreams.pull_queue` queued
+misses (256), of them `upstreams.pull_queued_share` a tenant's (32) and `upstreams.pull_caller_share`
+a caller's (8); `upstreams.pull_per_tenant` fetches at once per tenant (4, never all of
+`upstreams.concurrency`) and `upstreams.pull_per_minute` started a minute (60);
+`upstreams.concurrency` fetches at once; `upstreams.negative_max` cells in the negative cache
+(10,000).
 
 ```bash
 kista admin -config /etc/kista/kista.yaml upstream add acme community-pt \
@@ -948,8 +952,10 @@ unreadable, kista's own client refused) records the cell `failed`. The versioned
 repository serves its current build only) and answers as before. Anonymous callers and callers
 without the grant ask nothing and get the answer they would get without the mirror.
 
-Limits: first requests share pull-through's (the queue, 32 waiting misses a tenant, 4 fetches at
-once, never every worker, and 60 a minute per tenant) and have, besides, 8 waiting misses a caller, so one downstream
+Limits: first requests share pull-through's (the queue, `upstreams.pull_queued_share` waiting misses
+a tenant, `upstreams.pull_per_tenant` fetches at once, never every worker, and
+`upstreams.pull_per_minute` a minute per tenant) and its caller's share, `upstreams.pull_caller_share`
+waiting misses a caller ([settings](configuration.md#upstreams)), so one downstream
 kista's run cannot starve the tenant's other callers, and a host gate of their own on each replica,
 one fetch a host per tenant, so a run holding the host's slots does not hold them back (the intake's
 slots are shared). An offer dropped by a limit

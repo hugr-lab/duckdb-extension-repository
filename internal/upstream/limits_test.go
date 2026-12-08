@@ -240,7 +240,7 @@ func TestRunAtFullCatalogue(t *testing.T) {
 			t.Fatalf("2.0 landed: %+v", r)
 		}
 		landed := en.cell(t, "acl")
-		en.rel.MaxEntries = 1 // one build placed nowhere: the source's catalogue is full
+		en.rel.MaxBytes = 1 // a build placed nowhere: the source's catalogue is full
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("3.0", "v2.0.0"), 3, "acl_duckdb_cpp_init"))
 		r := en.sync(t, false)
 		if r.Counts[store.CellFailed] != 1 || !strings.Contains(r.Error, "the run failed") {
@@ -252,7 +252,7 @@ func TestRunAtFullCatalogue(t *testing.T) {
 		if rejected, _ := en.runEvents(t, u.TenantID, "upstream.rejected", "failed"); rejected != 0 {
 			t.Fatalf("%d upstream.rejected events", rejected)
 		}
-		en.rel.MaxEntries = 0
+		en.rel.MaxBytes = 0
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 || r.Error != "" {
 			t.Fatalf("with room: %+v", r)
 		}
