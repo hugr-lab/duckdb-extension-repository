@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Badge, Button, Card, Checks, Chips, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Pager, SearchBox, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
 import { useLoad, usePaged, useTenant } from '../lib/context'
-import { ApiError, fingerprintSeg, seg } from '../lib/http'
+import { ApiError, type Client, fingerprintSeg, seg } from '../lib/http'
 import { entryNames } from '../lib/names'
 import { platforms } from './Channel'
 import { BundleUploads } from './BundleUploads'
@@ -223,6 +223,46 @@ export function matrixWords(u: Pick<Upstream, 'mode' | 'fetch'>) {
     : 'A run fetches every listed extension and platform for each.'
 }
 
+/** The channels that follow an upstream (spec 0053 phase 4d: an upstream is in no channel, a channel
+ * follows it), sorted: of the tenant's signed and passthrough channels, those whose follows the caller
+ * reads (may: those it administers) and that follow upstream:<name>; partial when some channel's
+ * follows were not read. */
+export async function followersOf(client: Client, api: string, name: string, may: (c: string) => boolean) {
+  const chans = (await client.get<{ channels: { name: string; kind: string }[] }>(`${api}/channels`)).data.channels
+    .filter((c) => c.kind === 'signed' || c.kind === 'passthrough')
+  const read = chans.filter((c) => may(c.name))
+  const follows = await Promise.all(read.map((c) =>
+    client.get<{ follows: { source: string }[] }>(`${api}/channels/${seg(c.name)}/follows`).then((r) => r.data.follows)))
+  const channels = read.filter((_, i) => follows[i].some((f) => f.source === `upstream:${name}`)).map((c) => c.name).sort()
+  return { channels, partial: read.length < chans.length }
+}
+
+/** Whether an upstream fetches only when asked, for a channel that takes its names: a lazy mirror,
+ * or a pull-through upstream (spec 0032). */
+export const fetchesWhenAsked = (u: Pick<Upstream, 'mode' | 'fetch'>) => u.mode === 'pull-through' || (u.mode === 'mirror' && u.fetch === 'lazy')
+
+/** The channels following an upstream, each a link to its follows, or why none is shown. */
+export function Followers({ u }: { u: Pick<Upstream, 'name' | 'mode' | 'fetch'> }) {
+  const { client, api, base, perms } = useTenant()
+  const f = useLoad(() => followersOf(client, api, u.name, (c) => perms.channelAdmin(c)), [api, u.name])
+  if (f.error) return <ErrorBox error={f.error} />
+  if (!f.data) return <span className="text-ink-muted">reading the channels…</span>
+  if (f.data.channels.length > 0) {
+    return (
+      <span className="flex flex-wrap gap-x-2">
+        {f.data.channels.map((c) => <Link key={c} to={`${base}/channels/${seg(c)}?tab=sources`} className="font-mono text-[13px]">{c}</Link>)}
+      </span>
+    )
+  }
+  return (
+    <span className="flex flex-col">
+      <span>{f.data.partial ? 'no channel you administer follows it' : 'no channel follows it'}</span>
+      {fetchesWhenAsked(u) && <span className="text-[13px] text-ink-muted">{u.mode === 'pull-through' ? 'Pull-through' : 'A lazy mirror'}, it fetches
+        nothing until a channel follows it (or a channel's rule names it).</span>}
+    </span>
+  )
+}
+
 function NewUpstream() {
   const { client, api, base } = useTenant()
   const nav = useNavigate()
@@ -336,6 +376,7 @@ function UpstreamView({ name }: { name: string }) {
   const facts: [string, React.ReactNode][] = [
     ['Source', source(u)],
     ['Mode', modeWords(u)],
+    ['Followed by', <Followers u={u} />],
     ['New releases are', u.visibility],
     ['Signature keys', u.kind === 'repository' ? `${u.keys.length} pinned (below)` : `DuckDB ${u.kind === 'duckdb-core' ? 'core' : 'community'}'s own, from the pin`],
     ['DuckDB versions', u.duckdb_versions?.length ? <Mono>{u.duckdb_versions.join(', ')}</Mono> : serverVersionsWords(u.kind)],

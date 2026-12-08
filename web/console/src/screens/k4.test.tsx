@@ -9,7 +9,7 @@ import { Shell } from './Shell'
 import { AddBuildButton, addBuildPath, fromFile, wasmPlatform } from './AddBuild'
 import { HoldForm } from './Holds'
 import { Keys, firstActive } from './Keys'
-import { PromoteButton, activeVersions, allActive, promoteBody, promoteTargets, sourceOf } from './Promote'
+import { PromoteButton, allLive, liveVersions, promoteBody, promoteTargets, readOrder, sourceOf } from './Promote'
 import { Credentials } from './ServerLists'
 import { tenantSections } from './TenantArea'
 
@@ -85,38 +85,132 @@ describe('promotion', () => {
     expect(sourceOf([], 'v1')).toBe('')
   })
 
-  it('offers the other signed channels of the same type the caller may promote to', () => {
-    const chans = [
-      { name: 'staging', kind: 'signed' },
-      { name: 'prod', kind: 'signed' },
-      { name: 'core', kind: 'passthrough' },
-      { name: 'drivers', kind: 'signed', package_type: 'adbc_driver' },
-      { name: 'nightly', kind: 'signed' },
-    ]
-    expect(promoteTargets(chans, 'staging', undefined, () => true)).toEqual(['prod', 'nightly'])
-    expect(promoteTargets(chans, 'staging', undefined, (c) => c === 'prod')).toEqual(['prod'])
+  it("prefers the source the channel's rule selects, then the newest", () => {
+    const rs = [{ version: 'v1', source: 'publisher:ci', selected: true }, { version: 'v1', source: 'upstream:old', selected: false }]
+    expect(sourceOf(rs, 'v1')).toBe('publisher:ci')
+    expect(sourceOf(rs, 'v3')).toBe('publisher:ci')
+    expect(sourceOf(rs.map((r) => ({ ...r, selected: false })), 'v1')).toBe('upstream:old')
   })
 
-  it('lists the active versions newest first, once each', () => {
-    expect(activeVersions([{ version: 'v1' }, { version: 'v1' }, { version: 'v2' }])).toEqual(['v2', 'v1'])
+  const chans = [
+    { name: 'staging', kind: 'signed' },
+    { name: 'prod', kind: 'signed' },
+    { name: 'core', kind: 'passthrough' },
+    { name: 'drivers', kind: 'signed', package_type: 'adbc_driver' },
+    { name: 'nightly', kind: 'signed' },
+  ]
+  const order = [{ channel: 'staging', next: 'prod' }]
+
+  it('offers the other signed channels of the same type the caller may promote to, the order unread', () => {
+    expect(promoteTargets(chans, 'staging', undefined, () => true, () => false, null)).toEqual(['prod', 'nightly'])
+    expect(promoteTargets(chans, 'staging', undefined, (c) => c === 'prod', () => false, null)).toEqual(['prod'])
   })
 
-  // the channels, the source's active releases, and the placement's answer
-  function promoting(releases: { version: string; source?: string }[], status = 201) {
-    return api((c) => (c.method === 'POST' ? json({ releases: [] }, status)
-      : c.path.endsWith('/channels') ? json({ channels: [{ name: 'staging', kind: 'signed' }, { name: 'prod', kind: 'signed' }] })
-        : json({ releases })))
+  it("offers to a holder of promote alone only the channels whose previous one this is (spec 0053 phase 4d)", () => {
+    expect(promoteTargets(chans, 'staging', undefined, () => true, () => false, order)).toEqual(['prod'])
+    expect(promoteTargets(chans, 'prod', undefined, () => true, () => false, order)).toEqual([])
+    // the channel's administrator places any version, with promote there
+    expect(promoteTargets(chans, 'staging', undefined, () => true, (c) => c === 'nightly', order)).toEqual(['prod', 'nightly'])
+    expect(promoteTargets(chans, 'staging', undefined, (c) => c === 'prod', (c) => c === 'nightly', order)).toEqual(['prod'])
+  })
+
+  it('lists the live versions newest first, once each', () => {
+    expect(liveVersions([{ version: 'v1' }, { version: 'v1' }, { version: 'v2' }])).toEqual(['v2', 'v1'])
+  })
+
+  type Rel = { version: string; source?: string; selected?: boolean; created_at?: string; id?: string }
+
+  // the channels, their order (null: refused), the channel's live releases by state, and the
+  // placement's answer
+  function promoting(releases: Rel[], status = 201, o: { order?: object[] | null; deprecated?: Rel[]; channels?: object[] } = {}) {
+    return api((c) => (c.method === 'POST' ? (status === 404 ? json({ title: 'Not Found', status: 404, detail: 'release' }, 404) : json({ releases: [] }, status))
+      : c.path.endsWith('/channels') ? json({ channels: o.channels ?? [{ name: 'staging', kind: 'signed' }, { name: 'prod', kind: 'signed' }] })
+        : c.path.endsWith('/channel-order') ? (o.order === null ? json({ title: 'Not Found', status: 404 }, 404) : json({ order: o.order ?? [] }))
+          : json({ releases: c.search.includes('state=deprecated') ? o.deprecated ?? [] : releases })))
   }
 
   it('places a version into the chosen channel, by the place route', async () => {
-    const calls = promoting([{ version: 'v1.0.0', source: 'publisher:ci' }, { version: 'v2.0.0', source: 'publisher:ci' }])
+    const calls = promoting([{ version: 'v1.0.0', source: 'publisher:ci' }, { version: 'v2.0.0', source: 'publisher:ci' }], 201,
+      { order: [{ channel: 'staging', next: 'prod' }] })
     tenant(<PromoteButton channel="staging" ext="geo" />)
     fireEvent.click(await screen.findByRole('button', { name: 'Promote…' }))
     fireEvent.click(screen.getByRole('button', { name: 'Promote' }))
     await screen.findByText('v2.0.0 promoted to prod')
-    expect(calls.find((c) => c.path.endsWith('/releases'))?.search).toBe('?state=active&limit=500')
+    expect(calls.filter((c) => c.path.endsWith('/releases')).map((c) => c.search).sort())
+      .toEqual(['?state=active&limit=500', '?state=deprecated&limit=500'])
+    expect(calls.find((c) => c.path.endsWith('/channel-order'))?.search).toBe('')
     expect(calls.at(-1)).toMatchObject({ method: 'POST', path: '/api/v1/tenants/acme/channels/prod/extensions/geo/releases/place',
       body: { source: 'publisher:ci', version: 'v2.0.0' } })
+  })
+
+  const offered = () => within(screen.getByRole('dialog')).getAllByRole('option').map((o) => o.textContent)
+
+  it('offers a holder of promote alone the next channel in the order only', async () => {
+    promoting([{ version: 'v1', source: 'tenant' }], 201, {
+      channels: [{ name: 'staging', kind: 'signed' }, { name: 'prod', kind: 'signed' }, { name: 'nightly', kind: 'signed' }],
+      order: [{ channel: 'nightly', next: 'staging' }, { channel: 'staging', next: 'prod' }],
+    })
+    tenant(<PromoteButton channel="staging" ext="geo" />, new Perms(false, [g(['promote'], { extension: 'geo' })], true))
+    fireEvent.click(await screen.findByRole('button', { name: 'Promote…' }))
+    expect(offered()).toEqual(['prod'])
+  })
+
+  it('offers every channel where the caller holds promote when the order is refused it, the API deciding', async () => {
+    const calls = promoting([{ version: 'v1', source: 'tenant' }], 201, {
+      channels: [{ name: 'staging', kind: 'signed' }, { name: 'prod', kind: 'signed' }, { name: 'nightly', kind: 'signed' }], order: null,
+    })
+    tenant(<PromoteButton channel="staging" ext="geo" />, new Perms(false, [g(['promote'], { extension: 'geo' })]))
+    fireEvent.click(await screen.findByRole('button', { name: 'Promote…' }))
+    expect(offered()).toEqual(['prod', 'nightly'])
+    expect(calls.some((c) => c.path.endsWith('/channel-order'))).toBe(true)
+  })
+
+  it('reads the order of the channel\'s package type', async () => {
+    const calls = promoting([{ version: 'v1', source: 'tenant' }], 201, {
+      channels: [{ name: 'drivers', kind: 'signed', package_type: 'adbc_driver' }, { name: 'drivers-prod', kind: 'signed', package_type: 'adbc_driver' }],
+      order: [{ channel: 'drivers', next: 'drivers-prod' }],
+    })
+    tenant(<PromoteButton channel="drivers" ext="geo" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Promote…' }))
+    expect(calls.find((c) => c.path.endsWith('/channel-order'))?.search).toBe('?type=adbc_driver')
+    expect(offered()).toEqual(['drivers-prod'])
+    expect(await readOrder(tenantClient(), '/tenants/acme')).toEqual([{ channel: 'drivers', next: 'drivers-prod' }])
+  })
+
+  it('offers a deprecated version too, newest first', async () => {
+    const calls = promoting([{ version: 'v1', source: 'tenant', created_at: '2026-01-01T00:00:00Z', id: 'a' }], 201, {
+      deprecated: [{ version: 'v2', source: 'tenant', created_at: '2026-02-01T00:00:00Z', id: 'b' }],
+    })
+    tenant(<PromoteButton channel="staging" ext="geo" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Promote…' }))
+    const dialog = screen.getByRole('dialog')
+    expect((within(dialog).getByLabelText('Version') as HTMLInputElement).value).toBe('v2')
+    expect([...dialog.querySelectorAll('datalist option')].map((o) => o.getAttribute('value'))).toEqual(['v2', 'v1'])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Promote' }))
+    await screen.findByText('v2 promoted to prod')
+    expect(calls.at(-1)?.body).toEqual({ source: 'tenant', version: 'v2' })
+  })
+
+  it("places the version from the source the channel's rule selects", async () => {
+    const calls = promoting([
+      { version: 'v1', source: 'publisher:ci', selected: true, created_at: '2026-01-01T00:00:00Z', id: 'a' },
+      { version: 'v1', source: 'upstream:mirror', selected: false, created_at: '2026-02-01T00:00:00Z', id: 'b' },
+    ])
+    tenant(<PromoteButton channel="staging" ext="geo" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Promote…' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Promote' }))
+    await screen.findByText('v1 promoted to prod')
+    expect(calls.at(-1)?.body).toEqual({ source: 'publisher:ci', version: 'v1' })
+  })
+
+  it('words the refusal of a placement the caller may not make', async () => {
+    promoting([{ version: 'v1', source: 'tenant' }], 404, { order: null })
+    tenant(<PromoteButton channel="staging" ext="geo" />, new Perms(false, [g(['promote'], { extension: 'geo' })]))
+    fireEvent.click(await screen.findByRole('button', { name: 'Promote…' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Promote' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('prod places only what its previous channel in the order serves: staging is not its previous channel, ' +
+      'or does not serve geo v1 from tenant; or you hold no promote on geo in prod.')
   })
 
   it('says so when the version is in the target already', async () => {
@@ -127,17 +221,17 @@ describe('promotion', () => {
     expect(await screen.findByText('v1.0.0 is in prod already')).toBeTruthy()
   })
 
-  it('offers nothing without an active version', async () => {
+  it('offers nothing without a live version', async () => {
     const calls = promoting([])
     tenant(<PromoteButton channel="staging" ext="geo" />)
-    await waitFor(() => expect(calls.length).toBe(2))
+    await waitFor(() => expect(calls.length).toBe(4))
     expect(screen.queryByRole('button', { name: 'Promote…' })).toBeNull()
   })
 
   it('offers nothing where no other channel takes the name', async () => {
-    const calls = api((c) => (c.path.endsWith('/channels') ? json({ channels: [{ name: 'staging', kind: 'signed' }] }) : json({ releases: [{ version: 'v1' }] })))
+    const calls = promoting([{ version: 'v1' }], 201, { channels: [{ name: 'staging', kind: 'signed' }] })
     tenant(<PromoteButton channel="staging" ext="geo" />)
-    await waitFor(() => expect(calls.length).toBe(2))
+    await waitFor(() => expect(calls.length).toBe(4))
     expect(screen.queryByRole('button', { name: 'Promote…' })).toBeNull()
   })
 
@@ -156,7 +250,7 @@ describe('promotion', () => {
   })
 
   it('needs promote somewhere only: publish in the source channel is not asked (spec 0053 phase 4d)', async () => {
-    const calls = promoting([{ version: 'v1.0.0', source: 'tenant' }])
+    const calls = promoting([{ version: 'v1.0.0', source: 'tenant' }], 201, { order: null })
     tenant(<PromoteButton channel="staging" ext="geo" />, new Perms(false, [g(['promote'], { channel: 'prod', extension: 'geo' })]))
     fireEvent.click(await screen.findByRole('button', { name: 'Promote…' }))
     fireEvent.click(screen.getByRole('button', { name: 'Promote' }))
@@ -164,10 +258,16 @@ describe('promotion', () => {
     expect(calls.at(-1)).toMatchObject({ method: 'POST', path: '/api/v1/tenants/acme/channels/prod/extensions/geo/releases/place', body: { source: 'tenant', version: 'v1.0.0' } })
   })
 
-  it('follows the release pages to the end', async () => {
-    const calls = api((c) => (c.search.includes('cursor=c1') ? json({ releases: [{ version: 'v2' }] }) : json({ releases: [{ version: 'v1' }], next: 'c1' })))
-    expect((await allActive(tenantClient(), '/tenants/acme', 'staging', 'geo')).map((r) => r.version)).toEqual(['v1', 'v2'])
-    expect(calls.map((c) => c.search)).toEqual(['?state=active&limit=500', '?state=active&limit=500&cursor=c1'])
+  it('follows the release pages to the end, of each live state', async () => {
+    const calls = api((c) => (c.search.includes('state=deprecated') ? json({ releases: [] })
+      : c.search.includes('cursor=c1') ? json({ releases: [{ version: 'v2' }] }) : json({ releases: [{ version: 'v1' }], next: 'c1' })))
+    expect((await allLive(tenantClient(), '/tenants/acme', 'staging', 'geo')).map((r) => r.version)).toEqual(['v1', 'v2'])
+    expect(calls.map((c) => c.search).sort()).toEqual(['?state=active&limit=500', '?state=active&limit=500&cursor=c1', '?state=deprecated&limit=500'])
+  })
+
+  it('reads no order where the caller is refused it', async () => {
+    api(() => json({ title: 'Not Found', status: 404 }, 404))
+    expect(await readOrder(tenantClient(), '/tenants/acme')).toBeNull()
   })
 })
 

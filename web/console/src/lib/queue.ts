@@ -14,7 +14,7 @@ export interface Decision {
   source: string
   name: string
   version?: string
-  situation?: string | string[]
+  situation?: string[]
   decided_by: string
   decided_at: string
   package_type?: string
@@ -50,11 +50,6 @@ export const followMode = (c: ChannelReads, source: string) => {
 export const actsManual = (c: ChannelReads, r: Pick<SourceRow, 'mode' | 'source'>) =>
   r.mode === 'manual' || (r.mode === 'follow' && followMode(c, r.source) !== 'auto')
 
-/** Whether a rule places automatically: auto, or a follow's while the channel follows its source
- * with an auto follow. */
-export const actsAuto = (c: ChannelReads, r: Pick<SourceRow, 'mode' | 'source'>) =>
-  r.mode === 'auto' || (r.mode === 'follow' && followMode(c, r.source) === 'auto')
-
 /** Whether a skip covers a waiting version: the same (channel, source, name), and the version not
  * newer than the one skipped. */
 export function skipped(ds: Decision[], channel: string, source: string, name: string, version: string) {
@@ -68,7 +63,7 @@ export const skipOf = (ds: Decision[], channel: string, source: string, name: st
 
 /** Whether two situations are one: the channels' names (the server keeps them sorted). */
 function sameSituation(a: Decision['situation'], b: string[]) {
-  return Array.isArray(a) && a.length === b.length && a.every((x, i) => x === b[i])
+  return !!a && a.length === b.length && a.every((x, i) => x === b[i])
 }
 
 /** Whether the tenant's dismissal covers an item: the same source and name, and the situation it was

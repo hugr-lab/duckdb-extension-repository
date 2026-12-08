@@ -204,10 +204,12 @@ function PublisherGrants({ publisher }: { publisher: string }) {
     <Card title="What it may publish" actions={<Button tone="outline" onClick={() => setGranting(!granting)}>{granting ? 'Close' : 'Grant'}</Button>}>
       <div className="flex flex-col gap-4">
         {granting && (
-          <GrantForm principal={principal} only={['publish', 'promote']} targets={['extension_group', 'extension', 'channel']}
+          <GrantForm principal={principal} only={['publish', 'promote']} targets={['extension_group', 'extension', 'tenant', 'channel']}
             onDone={() => { setGranting(false); list.reload() }} />
         )}
-        <Note>A publisher is granted publish and promote only: on extensions, extension groups or channels.</Note>
+        <Note>A publisher is granted publish and promote only. Publication is into the catalogue, which takes publish on the name without a
+          channel: on an extension, an extension group or the whole tenant, in every channel; a channel-scoped publish publishes nothing.
+          promote places in a channel, or in every channel.</Note>
         <GrantsList list={list} empty="Nothing granted: it can publish nothing yet." />
       </div>
     </Card>

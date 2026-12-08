@@ -310,7 +310,7 @@ function Panel({ stage, name, wait, onChanged, onClose, onDone }: {
         onClose={() => setPromoting(false)} onSubmit={(q) => {
           setPromoting(false)
           let what = ''
-          act(async () => { what = await promote(client, api, name, { ...q, source: wait.source }) }).then((ok) => ok && onDone(what))
+          act(async () => { what = await promote(client, api, name, wait.from, { ...q, source: wait.source }) }).then((ok) => ok && onDone(what))
         }} />
       <Confirm open={skipping} title={`Skip ${name} ${wait.version} in ${stage.name}?`} confirm="Skip" onClose={() => setSkipping(false)}
         onConfirm={() => {

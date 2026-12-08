@@ -276,7 +276,8 @@ publish vault-dist "$cat_path/vault/builds?version=1.1&platform=linux_amd64" "$w
 printf '{"summary":"Geometry tools for maps","icon":{"content_type":"image/png","data":"%s"}}' \
 	"$(base64 <"$work/geo.png" | tr -d '\r\n')" >"$work/geo-meta.json"
 signed PUT application/json enterest-ci "/api/v1/tenants/acme/catalogue/publisher:enterest-ci/extensions/geo_tools/meta" "$work/geo-meta.json"
-# started again: the placement pass looks at every follow at its start (the skips), then every minute
+# stopped around the CLI's writes below, and started again: at its start the placement pass looks at
+# every follow and rule (a sweep), then every minute
 kill "$serve_pid"
 wait "$serve_pid" 2>/dev/null || true
 # a licence in vault-dist's entry, a server administrator's import (the CLI); vault-ci's vault 1.0

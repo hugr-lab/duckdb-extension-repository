@@ -657,7 +657,7 @@ export function RuleDialog(props: {
     setOpened(props.open)
     if (props.open) {
       const kept = props.rule?.source === props.source && (props.rule.mode === 'auto' || props.rule.mode === 'manual') ? props.rule.mode : undefined
-      setMode(props.mode ?? kept ?? (props.source === 'tenant' ? 'manual' : 'auto'))
+      setMode(props.mode ?? kept ?? 'manual') // a new rule is manual, as the Rules card's (spec 0053 phase 4d)
       setChannel(props.channel || (props.channels?.[0] ?? ''))
       setFailure(null)
     }
@@ -699,8 +699,7 @@ export function RuleDialog(props: {
 /** What a rule does next (spec 0041, the queue's rule dialog): under manual, nothing is placed by
  * itself; under auto, the newest version the channel does not have yet is placed at the placement
  * pass's look once the channel's hold has passed (from each build's arrival: spec 0053, the one
- * delay; a source's hold delays no automatic placement), or when the rule says it places next
- * (waits_until). */
+ * delay), or when the rule says it places next (waits_until). */
 export function whatHappens(mode: string, e: Pick<CatalogueEntry, 'versions'> | undefined, current: string | undefined, hold: string | undefined,
   waitsUntil?: string): string {
   const newest = e?.versions[0]
@@ -867,8 +866,8 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
           act(() => client.del(`${api}/channels/${seg(c)}/sources/${seg(name)}`)).then(() => onSaved())
         }}
         onClose={() => setClearing('')}>
-        <p>Nothing serves <Mono>{name}</Mono> in <Mono>{clearing}</Mono> until its next release lands, which sets the source again, or a follow
-          takes it.</p>
+        <p>Nothing serves <Mono>{name}</Mono> in <Mono>{clearing}</Mono> until a rule names a source again: a follow takes it, an
+          administrator sets one, or a version placed by hand writes the manual rule.</p>
       </Confirm>
     </Card>
   )

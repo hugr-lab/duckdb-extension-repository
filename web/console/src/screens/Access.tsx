@@ -212,6 +212,9 @@ export function offeredVerbs(target: Target, principal: string, only?: string[])
   return verbsFor[target].filter((v) => (!only || only.includes(v)) && (!principal.startsWith('issuer:') || v === 'install'))
 }
 
+/** Whether a grant is scoped to one channel: on the channel, or on a name or group in one. */
+export const channelScoped = (target: Target, channel: string) => target === 'channel' || (target !== 'tenant' && channel !== '')
+
 /** The body of POST …/grants: channel only when one is chosen, the name under its target's key. */
 export function grantBody(principal: string, target: Target, name: string, channel: string, verbs: string[]) {
   const body: Record<string, unknown> = { principal, verbs }
@@ -228,7 +231,7 @@ export function GrantForm({ principal, fixed, only, targets, onDone }: {
   fixed?: { target: 'extension_group' | 'extension'; name: string; channel?: string }
   /** the verbs offered at most (a publisher: publish and promote) */
   only?: string[]
-  /** the targets offered (a publisher: never the whole tenant) */
+  /** the targets offered */
   targets?: Target[]
   onDone: () => void
 }) {
@@ -306,6 +309,10 @@ export function GrantForm({ principal, fixed, only, targets, onDone }: {
         <Note>admin on a group manages its extensions' releases. Only a tenant administrator changes who is in the group.</Note>
       )}
       {chosen.includes('admin') && target === 'tenant' && <Note>admin on the whole tenant is everything here, grants included.</Note>}
+      {chosen.includes('publish') && channelScoped(target, channel) && (
+        <Note>publish in a channel publishes nothing: publication is into the catalogue, which takes publish on the name without a channel
+          (spec 0053 phase 4d). Grant it in every channel, or on the whole tenant.</Note>
+      )}
       {failure != null && <ErrorBox error={failure} />}
       {done && <p role="status" className="m-0 text-success">{done}</p>}
       <div><Button type="submit" tone="brand" disabled={busy || chosen.length === 0}>Grant</Button></div>

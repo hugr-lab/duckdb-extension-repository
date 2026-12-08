@@ -113,6 +113,7 @@ test('a block says what its body is', async ({ page }) => {
   await queue(page).click()
   await expect(page.getByRole('heading', { name: 'Needs a decision' })).toBeVisible()
   await expect(page.getByRole('group', { name: /actions$/ }).first()).toBeVisible()
+  await expect(page.getByRole('heading', { name: /^New versions under manual rules/ })).toBeVisible()
   await expect(page.getByText('Names a follow skips')).toHaveCount(0)
 
   // atlas 1.0's body, from its entry's read, blocked: the block names it

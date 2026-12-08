@@ -26,6 +26,7 @@ test("the catalogue: a publisher's version withdrawn, one placed by hand within 
   await nav(page, 'Catalogue').click()
   const geo = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'geo_tools', exact: true }) })
   await expect(geo.getByText('publisher:enterest-ci')).toBeVisible()
+  await expect(geo.getByRole('cell').nth(1).getByText('1.0', { exact: true })).toBeVisible() // its versions, read
   await expect(geo.getByText('held')).toHaveCount(0) // spec 0053 phase 4d: no source's hold
   await geo.getByRole('link', { name: 'geo_tools' }).click()
   await expect(page.getByRole('heading', { name: 'geo_tools', exact: true })).toBeVisible()
@@ -82,6 +83,7 @@ test("a channel's rules: a mode changed, a follow, the hold", async ({ page }) =
   // phase 4d)
   const follows = page.locator('section', { has: page.getByRole('heading', { name: 'Follows' }) })
   const followed = follows.getByRole('row').filter({ hasText: 'publisher:enterest-ci' })
+  await expect(followed).toBeVisible()
   await expect(followed.getByText('a rule of the channel names another source')).toHaveCount(0)
   await followed.getByRole('button', { name: 'Unfollow…' }).click()
   await confirm(page, 'Unfollow')

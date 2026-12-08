@@ -3,7 +3,9 @@ import { expect, test, type Page } from '@playwright/test'
 // Spec 0053 phase 4c: the console's surfaces for phases 4a and 4b. A follow made manual and made
 // auto in its row; an upstream with its own DuckDB versions, then the server's; a passthrough channel
 // created following that existing DuckDB core upstream, its one follow shown and never changed, and
-// once the upstream is removed, following nothing and offered to follow one again.
+// once the upstream is removed, following nothing and offered to follow one again. Phase 4d: an
+// upstream made in no channel, connected by a channel's follow, and its page naming the channels
+// following it.
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
@@ -87,4 +89,50 @@ test("an upstream's own DuckDB versions; a passthrough channel following it", as
   const after = page.locator('section', { has: page.getByRole('heading', { name: 'Follows' }) })
   await expect(after.getByText('Follows no source.')).toBeVisible()
   await expect(after.getByLabel('Follow a source')).toBeVisible()
+})
+
+test('an upstream connected by a follow: made in no channel, followed from a channel, its page naming it', async ({ page }) => {
+  await signIn(page, '/ui/t/acme/', 'tom')
+  // a lazy mirror: it fetches nothing until a channel follows it
+  await nav(page, 'Upstreams').click()
+  await page.getByRole('button', { name: 'New upstream' }).click()
+  await page.getByLabel('Name', { exact: true }).fill('linked')
+  await page.getByLabel('Fetch', { exact: true }).selectOption('lazy')
+  await page.getByLabel('Extensions').fill('json')
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'linked' })).toBeVisible()
+  const followedBy = page.getByRole('definition').filter({ hasText: /follows? it|fetches nothing/ })
+  await expect(followedBy.getByText('no channel follows it', { exact: true })).toBeVisible()
+  await expect(followedBy.getByText(/A lazy mirror, it fetches nothing until a channel follows it/)).toBeVisible()
+
+  // prod follows it from its Sources tab, the upstream among the suggestions (manual: nothing placed by itself)
+  await nav(page, 'Channels').click()
+  await page.getByRole('link', { name: 'prod', exact: true }).click()
+  await page.getByRole('button', { name: 'Sources' }).click()
+  const follows = page.locator('section', { has: page.getByRole('heading', { name: 'Follows' }) })
+  await expect(follows.locator('datalist#follow-choices option[value="upstream:linked"]')).toHaveCount(1)
+  await follows.getByLabel('Follow a source').fill('upstream:linked')
+  await follows.getByLabel('Follow mode').selectOption('manual')
+  await follows.getByRole('button', { name: 'Follow', exact: true }).click()
+  await expect(follows.getByRole('row', { name: /upstream:linked/ })).toBeVisible()
+
+  // the upstream's page names prod, linked to its follows
+  await nav(page, 'Upstreams').click()
+  await page.getByRole('link', { name: 'linked', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'linked' })).toBeVisible()
+  const prod = page.getByRole('definition').getByRole('link', { name: 'prod', exact: true })
+  await expect(prod).toBeVisible()
+  await expect(prod).toHaveAttribute('href', /\/channels\/prod\?tab=sources$/)
+  await expect(page.getByText('no channel follows it', { exact: true })).toHaveCount(0)
+
+  // removed: prod stops following it (other tests' prod is as run.sh made it)
+  await page.getByRole('group', { name: 'upstream actions' }).getByRole('button', { name: 'Remove…' }).click()
+  await confirm(page, 'Remove')
+  await expect(page.getByRole('heading', { name: 'Upstreams' })).toBeVisible()
+  await nav(page, 'Channels').click()
+  await page.getByRole('link', { name: 'prod', exact: true }).click()
+  await page.getByRole('button', { name: 'Sources' }).click()
+  const after = page.locator('section', { has: page.getByRole('heading', { name: 'Follows' }) })
+  await expect(after.getByRole('table').or(after.getByText('Follows no source.')).first()).toBeVisible() // the follows, read
+  await expect(after.getByRole('row', { name: /upstream:linked/ })).toHaveCount(0)
 })

@@ -17,9 +17,6 @@ export interface Release {
   state_changed_by?: string
   origin: string
   provenance?: unknown
-  /** a publisher's signed request, as it came (spec 0023): the statement, and the SSH signature in base64 */
-  publisher_statement?: string
-  publisher_signature?: string
   /** whose release it is, and whether it is the channel's source of the name (spec 0031): only those are served */
   source: string
   selected: boolean
