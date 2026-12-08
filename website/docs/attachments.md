@@ -195,8 +195,9 @@ bytes.
   includes it) whose grant has no channel: any kind, origin `tenant`.
 - A principal or publisher holding `publish` on the extension with no channel scope: `sbom` and
   `provenance` only, origin `publisher`, and only for a body that one of its own publications
-  brought into the tenant: a build it published into the catalogue (spec 0053 phase 4d), or a
-  release a channel publication made before.
+  brought into the tenant (a build it published into the catalogue, or a release a channel
+  publication made before) and that no other source of the tenant holds: a body an upstream, another
+  publisher or the tenant's own source also has takes documents of origin `tenant` only.
 - Removing: a tenant administrator, or the extension's administrator with no channel scope.
 - Making a document `readers` or `administrators`: tenant administrators.
 

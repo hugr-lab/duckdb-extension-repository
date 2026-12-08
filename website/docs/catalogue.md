@@ -76,7 +76,8 @@ kista admin channel source acme/nightly h3 -set upstream:community -mode auto
 A mirror's matrix is the server's DuckDB versions (or the upstream's own list), whatever channel
 takes it: each channel takes the builds its own DuckDB versions serve. A lazy or pull-through upstream
 fetches on a miss in any channel whose rule of the name (with a mode) names it, or, for a name the
-channel has no rule of, that follows it as the first upstream listing the name.
+channel has no rule of (or one naming a removed source), that follows it as the first upstream
+listing the name.
 
 ### Take a publisher's builds
 
@@ -108,7 +109,14 @@ the names the publisher may publish in the channel. Which rule wins a name (spec
   or its C API; checked, neither withdrawn nor revoked, its body not blocked, not purged). A follow
   offering nothing of the name the channel can serve neither takes it nor stands in the way of a
   later follow that does. Adding a DuckDB version or a C API maximum to the channel makes its
-  follows look again at the next pass.
+  follows look again at the next pass;
+- **a rule naming a removed source counts as none** (an upstream or a publisher removed): the name
+  goes to the first follow set that offers it, whose rule replaces the removed one's when it takes
+  the name, and a placement by hand writes its `manual` rule. Nothing is transferred: the removed
+  source's releases keep their source, and the channel serves them until the new source has a
+  release of the name (also during the channel's delay). A new upstream, or one removed and added
+  again, takes nothing from the removed one: its runs land its own builds, and the channels that
+  follow it take the names then.
 
 A name a follow loses, or does not take (a publisher's name it may not publish there), is told once
 as the event `follow.skip` (`source`, `name`, `reason`, and `winner` when another source wins) when
@@ -134,7 +142,9 @@ channel's previous channel of the [order](administration/tenants-and-channels.md
 which must serve the name from that source, with its visibility there (public or private; a
 mirror's no wider than its upstream now), and learns of nothing else (`404`): that is how a tested
 version moves from `staging` to `prod` (the console's **Promote…**). Its builds for DuckDB versions
-or platforms that arrive later follow it. A revoked build is placed by no one.
+or platforms that arrive later follow it. A revoked build is placed by no one: a placement by hand
+skips the version's revoked builds, and is refused (`409`, `…/revoked`) only when nothing else of
+the version is left.
 
 ### Know what waits
 
@@ -168,8 +178,8 @@ same queue:
 | `skip` | a channel, a source, a name: the waiting version skipped | a newer version waits |
 | `dismiss` (no channel, or some channels only) | the tenant, a source, a name: the channels whose rules take the name | that set of channels changes |
 
-A dismissal is the tenant's: a channel's dismissal of a follow's skip is gone with the skips (spec
-0053 phase 4d; `PUT …/decisions` refuses a `dismiss` naming a `channel`, `400`). A decision changes
+A dismissal is the tenant's: `PUT …/decisions` refuses a `dismiss` naming a `channel` (`400`). A
+decision changes
 nothing else: a skipped version can still be placed, and a dismissal changes no follow. The tenant's administrators write them (`PUT …/decisions`) and remove them
 (`DELETE …/decisions/{id}` with `If-Match`); they and the tenant's auditors read every decision
 (`GET …/decisions`), a channel's administrators their channel's (`GET …/channels/{c}/decisions`).
@@ -203,8 +213,7 @@ kista admin channel hold acme/prod 2d
 ```
 
 A channel's delay applies to its automatic placements only, and changing it applies at once. A
-source has no hold: `kista admin publisher hold` and `kista admin upstream hold` are gone (spec 0053
-phase 4d), and a placement by hand never waits.
+source has no hold, and a placement by hand never waits.
 
 **A stolen key.** Removing a publisher's key with `-purge-held` (`?purge_held=true`) purges every
 build published with it that no release holds; removing the publisher purges every build of it that

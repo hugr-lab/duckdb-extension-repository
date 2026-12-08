@@ -59,7 +59,7 @@ its own.
 | Activate or retire a key | `key activate`, `key retire` | channel admin (`force`: server) | yes |
 | Re-sign a channel | `key resign` | no (replicas with `serve.resign` do it) | progress in the key view |
 | Releases: yank, deprecate, current, visibility, purge | `release` | extension admin | yes |
-| Place a version from the catalogue (and promote it from the previous channel; spec 0053 phase 4d removed `release promote` and `release add`) | `release place` | the `promote` verb (without channel admin, only what the previous channel of the order serves) | yes (**Place…**, **Promote…**) |
+| Place a version from the catalogue (and promote it from the previous channel) | `release place` | the `promote` verb (without channel admin, only what the previous channel of the order serves) | yes (**Place…**, **Promote…**) |
 | Read the catalogue | `catalogue list`, `catalogue show` | tenant admin | no |
 | Add to or purge from the catalogue | `catalogue add`, `catalogue purge` | tenant admin (over the API, a publication into the catalogue takes `publish` tenant-wide) | no |
 | Blocks | `block` | tenant admin | yes |

@@ -87,8 +87,9 @@ is held.
   rule decides.
 - **A name without a rule goes to the first rule written.** A publication reaches no channel by
   itself (spec 0053 phase 4d: it lands in the catalogue). The first rule written for a name names
-  its source (a follow's, `source.set` with `arrival: true`; or a placement by hand's, `manual`),
-  DuckDB's core and community names included. It holds for every way a build is placed:
+  its source (a follow's, mode `follow`; or a placement by hand's, `manual`), DuckDB's core and
+  community names included; a rule naming a removed source counts as none, so the name goes to the
+  next rule written. It holds for every way a build is placed:
   - a holder of `promote` on the name in the channel places it by hand. The tenant's own
     administrators gave that grant and can give a narrow one;
   - a **follow** takes every name of its source the channel has no rule for (spec 0053: any name;

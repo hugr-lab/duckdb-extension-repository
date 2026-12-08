@@ -105,9 +105,8 @@ signing its requests with an SSH key registered in kista, from any forge's CI.
 
 **Promotion** places a version that is live in one channel (`staging`) in the next channel of the
 tenant's order (`prod`), signed with the target channel's key: a placement by hand from the
-catalogue, no body uploaded again. It needs `promote` on the name in the target channel (spec 0053
-phase 4d: the copy between channels and its route are gone; a channel administrator who holds
-`promote` places any version).
+catalogue, no body uploaded again. It needs `promote` on the name in the target channel (a channel
+administrator who holds `promote` places any version).
 
 No name is reserved: a grant reaches every name in its scope, the names DuckDB's repositories have
 among them. What holds a name in a channel is the channel's rule: a placement from another source

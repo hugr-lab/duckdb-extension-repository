@@ -265,8 +265,7 @@ its sequence, and offers **Promote…** from the previous stage. kista reads it 
 (`release place`, or the console's **Promote…**) only a version live (active or deprecated) in the
 channel's previous channel, whose rule there names the same source; without a previous channel it
 places nothing (`404`). A channel's administrator who holds `promote` places any available version,
-in any order. Promotion as a copy between channels (`release promote`, `…/releases/promote`) is gone
-(spec 0053 phase 4d). Holds and serving read no order. Only the tenant's administrators set it (it spans channels); its
+in any order. Holds and serving read no order. Only the tenant's administrators set it (it spans channels); its
 auditors and the administrators of its channels of that type read it. The public channel lists do
 not show it.
 
@@ -294,9 +293,9 @@ removing its follow, or a rule naming another source are refused. Removing the u
 and the channel then follows nothing and serves nothing (the event `follow.clear` in the tenant
 says so). A passthrough channel with no follow (none chosen at its creation, or its upstream
 removed) follows a fit `duckdb-core` upstream (`channel follow <tenant>/<channel> upstream:<name>`,
-`PUT …/follows/{source}` or its Sources tab; a tenant administrator's: spec 0053 phase 4c); its
-follow takes over a rule naming a removed upstream, with its releases,
-for each name it takes, then or when its upstream lists the name later. It serves every name its upstream brought,
+`PUT …/follows/{source}` or its Sources tab; a tenant administrator's: spec 0053 phase 4c). A rule
+naming the removed upstream counts as none: the follow takes each name once its new upstream brings
+a build of it, and the channel serves nothing of the name until then. It serves every name its upstream brought,
 whatever the tenant's signed channels hold: the tenant's own `httpfs` in a signed channel is
 installed by `INSTALL httpfs FROM <that channel>`, and autoloading takes DuckDB's from the
 passthrough channel. See [Upstreams](../upstreams.md).
