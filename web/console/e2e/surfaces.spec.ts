@@ -53,7 +53,6 @@ test("an upstream's own DuckDB versions; a passthrough channel following it", as
   await nav(page, 'Upstreams').click()
   await page.getByRole('button', { name: 'New upstream' }).click()
   await page.getByLabel('Name', { exact: true }).fill('corebundle')
-  await page.getByLabel('Home channel').selectOption('prod')
   await page.getByLabel('Mode').selectOption('bundle')
   await page.getByLabel('New releases are').selectOption('public')
   await page.getByRole('group', { name: 'DuckDB versions' }).getByText('v2.0.0', { exact: true }).click()
