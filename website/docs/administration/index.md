@@ -10,7 +10,7 @@ the order of the first day's setup. The pages below go into each task:
 | Page | What it covers |
 | --- | --- |
 | [Command reference](commands.md) | every `kista` command, its flags, output and exit status |
-| [Tenants and channels](tenants-and-channels.md) | tenants, storage domains, channels and their kinds, keys, issuers, tenant administrators |
+| [Tenants and channels](tenants-and-channels.md) | tenants, channels and their kinds, keys, issuers, tenant administrators |
 | [Key rotation](key-rotation.md) | key states, re-signing, what DuckDB clients see, emergency revocation, client keys |
 | [Upgrading](upgrading.md) | migrations, `store.migrate`, `min_reader`, rolling upgrades with several replicas |
 | [Backup and restore](backup-restore.md) | the state kista keeps, backup order, restoring and verifying bodies |
@@ -27,7 +27,7 @@ the order of the first day's setup. The pages below go into each task:
 
 Some operations are **server-only**, whatever the grant, in the CLI and the API alike:
 
-- creating, suspending and resuming tenants; choosing a tenant's storage domain;
+- creating, suspending and resuming tenants;
 - adding DuckDB versions and their C API maxima;
 - assigning token audiences to tenants;
 - registering a key by signer reference (channel keys and client keys);
@@ -95,16 +95,16 @@ flowchart TD
    ([Deployment](../deployment/index.md)), or build `bin/kista` with `make build` (`make console`
    first to embed the console).
 2. **Write the configuration** ([Configuration](../configuration.md)): `profile`, `store`,
-   `blob.domains` (with `default`), `signers` (key sources), `serve` (listeners, `public_url`),
+   `blob.domains` (one domain, `default`), `signers` (key sources), `serve` (listeners, `public_url`),
    `auth` (server issuers and administrators), `egress`.
 3. **Prepare the database** ([State](../state.md)): `kista admin -config kista.yaml migrate`, or let
    `kista serve` migrate with `store.migrate: auto`.
-4. **Check the storage**: `kista admin -config kista.yaml blob check` pins each domain to its store
+4. **Check the storage**: `kista admin -config kista.yaml blob check` pins the domain to its store
    and writes its marker ([Storage](../storage.md)).
 5. **Check each signing key**: `kista admin -config kista.yaml key check -signer <ref>`
    ([Signing keys](../signing-keys.md)).
 6. **Register DuckDB versions**: `version add` with their C API maxima.
-7. **Create the tenant**: `tenant create`, with `-domain` if it does not live in `default`.
+7. **Create the tenant**: `tenant create`.
 8. **Create channels**: `channel create` (`signed` or `passthrough`), then `channel versions -add`.
 9. **Bind keys** to each signed channel: `key add <tenant>/<channel> -signer <ref> -active`.
 10. **Issuers and administrators**: `issuer add`, `tenant audience add` if the issuer cannot use the

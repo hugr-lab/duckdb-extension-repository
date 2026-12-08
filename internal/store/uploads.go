@@ -310,14 +310,14 @@ WHERE u.state = ? AND (t.suspended_at IS NULL OR t.deleting_at IS NOT NULL) ORDE
 }
 
 // ExpireUploads expires, each by a conditional update with its event (bundle.upload_expire), the
-// uploads of a domain's tenants still uploading past ttl from their creation or last chunk, or
-// maxAge from their creation, and the failed ones past ttl from their failure; it answers how many.
-func (s *Store) ExpireUploads(ctx context.Context, domain string, now time.Time, ttl, maxAge time.Duration) (int64, error) {
+// uploads still uploading past ttl from their creation or last chunk, or maxAge from their creation,
+// and the failed ones past ttl from their failure; it answers how many.
+func (s *Store) ExpireUploads(ctx context.Context, now time.Time, ttl, maxAge time.Duration) (int64, error) {
 	type due struct{ id, tenantID, tenant, state string }
 	var all []due
 	err := s.eachRow(ctx, `SELECT u.id, u.tenant_id, t.name, u.state FROM bundle_uploads u JOIN tenants t ON t.id = u.tenant_id
-WHERE t.storage_domain = ? AND ((u.state = ? AND (u.created_at < ? OR (u.created_at < ? AND (u.last_chunk_at IS NULL OR u.last_chunk_at < ?))))
-OR (u.state = ? AND u.updated_at < ?)) ORDER BY u.id`, []any{domain, UploadUploading, s.d.timeArg(now.Add(-maxAge)), s.d.timeArg(now.Add(-ttl)),
+WHERE (u.state = ? AND (u.created_at < ? OR (u.created_at < ? AND (u.last_chunk_at IS NULL OR u.last_chunk_at < ?))))
+OR (u.state = ? AND u.updated_at < ?) ORDER BY u.id`, []any{UploadUploading, s.d.timeArg(now.Add(-maxAge)), s.d.timeArg(now.Add(-ttl)),
 		s.d.timeArg(now.Add(-ttl)), UploadFailed, s.d.timeArg(now.Add(-ttl))}, func(sc func(...any) error) error {
 		var d due
 		if err := sc(&d.id, &d.tenantID, &d.tenant, &d.state); err != nil {
@@ -346,13 +346,13 @@ OR (u.state = ? AND u.updated_at < ?)) ORDER BY u.id`, []any{domain, UploadUploa
 	return n, nil
 }
 
-// DoneChunks lists up to limit chunks of a domain's uploads that are imported, aborted or expired:
-// their objects go, then their rows.
-func (s *Store) DoneChunks(ctx context.Context, domain string, limit int) ([]UploadChunk, error) {
+// DoneChunks lists up to limit chunks of the uploads that are imported, aborted or expired: their
+// objects go, then their rows.
+func (s *Store) DoneChunks(ctx context.Context, limit int) ([]UploadChunk, error) {
 	var out []UploadChunk
 	err := s.eachRow(ctx, `SELECT c.upload_id, c.n, c.object_key, c.size, c.sha256, c.received_at FROM bundle_upload_chunks c
-JOIN bundle_uploads u ON u.id = c.upload_id JOIN tenants t ON t.id = u.tenant_id WHERE t.storage_domain = ? AND u.state IN (?, ?, ?)
-ORDER BY c.upload_id, c.n`+s.limit(limit), []any{domain, UploadImported, UploadAborted, UploadExpired}, func(sc func(...any) error) error {
+JOIN bundle_uploads u ON u.id = c.upload_id WHERE u.state IN (?, ?, ?)
+ORDER BY c.upload_id, c.n`+s.limit(limit), []any{UploadImported, UploadAborted, UploadExpired}, func(sc func(...any) error) error {
 		var c UploadChunk
 		if err := sc(&c.UploadID, &c.N, &c.Key, &c.Size, &c.SHA256, scanTime{&c.ReceivedAt}); err != nil {
 			return err

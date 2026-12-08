@@ -242,9 +242,7 @@ A build that was never released is deleted, and its slot is free again (no one c
 it). A withdrawn build is never purged.
 
 **Room.** Each source's builds placed nowhere are bounded by `catalogue.max_bytes` (`429`,
-`catalogue-full`). Beside it, the tenant's
-[limit on its own bytes](administration/tenants-and-channels.md#limits) (spec 0038) counts every
-build it keeps, placed or not, each body once (`429`, `tenant-limit`); purging a build placed nowhere, or a yanked release, frees its room at once.
+`catalogue-full`); purging a build placed nowhere frees its room at once.
 
 ### Withdraw a publisher's version
 
@@ -296,11 +294,9 @@ The lengths and the icon's bounds below are the defaults of the
   text.
 - **The icon** is a square PNG, 64 to 512 pixels a side, at most 256 KiB, without text, Exif,
   colour-profile or animation chunks ([the rules](publishing.md#an-entrys-icon-and-summary)). It is
-  kept as sent in the tenant's storage domain and counts toward its source's
+  kept as sent in the storage domain and counts toward its source's
   `catalogue.max_bytes`: a publisher's write beyond it is refused (`429`,
-  `catalogue-full`); a tenant's or a server administrator's is not bounded. An icon of the tenant's
-  own source counts toward its [bytes limit](administration/tenants-and-channels.md#limits) too
-  (spec 0038), for every writer (`429`, `tenant-limit`).
+  `catalogue-full`); a tenant's or a server administrator's is not bounded.
 - **The links** (`docs`, `homepage`, `repository`) are absolute `https` URLs without credentials,
   at most 400 bytes each, written in ASCII: anything else is percent-encoded, and an
   internationalised host is in its `xn--` form. The host is a DNS name, or an IPv4 address written

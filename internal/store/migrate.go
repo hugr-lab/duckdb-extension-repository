@@ -52,6 +52,32 @@ var ErrNotClean = errors.New("start from a fresh store")
 // that changes meaning refuses a store it cannot convert (spec 0053).
 var prechecks = map[int]func(ctx context.Context, tx *Tx) error{
 	64: cleanStore, // spec 0053 phase 4a
+	67: oneDomain,  // spec 0053 phase 5a-2
+}
+
+// oneDomain refuses a store with a tenant on a storage domain other than the default one (spec 0053
+// phase 5a-2: one domain) that is not deleted: live, suspended or being deleted, the error naming the
+// first such tenant and its domain. A deleted tenant's leftovers in the blob tables of another
+// domain are deleted by the migration itself; their objects stay in a store kista no longer uses.
+func oneDomain(ctx context.Context, tx *Tx) error {
+	var name, domain string
+	var deleting int
+	err := tx.queryRow(ctx, "SELECT name, storage_domain, CASE WHEN deleting_at IS NULL THEN 0 ELSE 1 END FROM tenants "+
+		"WHERE deleted_at IS NULL AND storage_domain <> ? ORDER BY name", DefaultDomain).Scan(&name, &domain, &deleting)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return err
+	}
+	// a tenant being deleted needs no fresh store: once the old binary's reaper has finished it, this
+	// migration passes and deletes its leftovers
+	wait := ""
+	if deleting == 1 {
+		wait = "; it is being deleted: upgrade once its deletion has finished, or"
+	}
+	return fmt.Errorf("tenant %s is on the storage domain %q, which this migration does not move to %q (spec 0053: one storage domain)%s: %w",
+		name, domain, DefaultDomain, wait, ErrNotClean)
 }
 
 // cleanStore refuses a store that holds any upstream, publisher or build (spec 0053: a freshly

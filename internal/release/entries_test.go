@@ -87,7 +87,7 @@ func TestCatalogueOnly(t *testing.T) {
 		if rs, _ := p.st.ListReleases(ctx, ch.ID, "tresor"); len(rs) != 0 {
 			t.Fatalf("placed: %+v", rs)
 		}
-		if dead, err := p.st.DeadBuilds(ctx, "default", time.Now().Add(time.Hour), "", 100); err != nil || len(dead) != 0 {
+		if dead, err := p.st.DeadBuilds(ctx, time.Now().Add(time.Hour), "", 100); err != nil || len(dead) != 0 {
 			t.Fatalf("a landed build collectable: %v %v", dead, err)
 		}
 		// purged: its slot is free, another body of 1.0 is taken
@@ -127,7 +127,7 @@ func TestCatalogueOnly(t *testing.T) {
 		if err != nil || n != 1 {
 			t.Fatalf("trimmed: %d %v", n, err)
 		}
-		dead, err := p.st.DeadBuilds(ctx, "default", time.Now().Add(48*time.Hour), "", 100)
+		dead, err := p.st.DeadBuilds(ctx, time.Now().Add(48*time.Hour), "", 100)
 		if err != nil || len(dead) != 1 {
 			t.Fatalf("collectable after the trim: %v %v", dead, err)
 		}
@@ -145,7 +145,7 @@ func TestCatalogueOnly(t *testing.T) {
 		if n, err := p.rel.TrimLanded(ctx); err != nil || n != 1 {
 			t.Fatalf("trimmed at keep_landed 2: %d %v", n, err)
 		}
-		dead, err = p.st.DeadBuilds(ctx, "default", time.Now().Add(48*time.Hour), "", 100)
+		dead, err = p.st.DeadBuilds(ctx, time.Now().Add(48*time.Hour), "", 100)
 		if err != nil || len(dead) != 1 {
 			t.Fatalf("collectable at keep_landed 2: %v %v", dead, err)
 		}

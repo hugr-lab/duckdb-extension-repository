@@ -264,10 +264,10 @@ kista admin -config kista.yaml version add v2.0.0 -kind release -c-api v1.5.6 -c
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `tenant create <name> [-display-name <text>] [-domain <storage domain>]` | creates a tenant; without `-domain` it lives in `default`; the domain must be configured and never changes; a deleted tenant's name is refused | the tenant id |
-| `tenant list [-state <s>,…]` | the tenants in the given states (`active`, `suspended`, `deleting`, `deleted`); by default every state but `deleted` | `NAME`, `STATE`, `DOMAIN`, `DISPLAY NAME`, `CREATED` |
+| `tenant create <name> [-display-name <text>]` | creates a tenant, in the one storage domain; a deleted tenant's name is refused | the tenant id |
+| `tenant list [-state <s>,…]` | the tenants in the given states (`active`, `suspended`, `deleting`, `deleted`); by default every state but `deleted` | `NAME`, `STATE`, `DISPLAY NAME`, `CREATED` |
 | `tenant show <name>` | a tenant in any state: its record, and when a suspended one becomes deletable; for a deleting or deleted one, who started the deletion and when, its progress, the last error and the keys to retire | `name:`, `state:`, `deletable from:`, `deletion by:`, … one per line |
-| `tenant limits <name> [-bytes …] [-channels …] [-upstreams …] [-publishers …]` | the tenant's [limits](tenants-and-channels.md#limits) (spec 0038): each flag given sets one (a number, for bytes also a size such as `50GiB`; `0` for none; `unlimited`; `default`, the configuration's `limits:`), a flag left out changes nothing, an empty one is refused; a change is a `tenant.limits` event | the limits: what is set, in force and used |
+| `tenant limits <name> [-channels …]` | the tenant's [limit](tenants-and-channels.md#limits) (spec 0038): `-channels` sets it (a number; `0` for none; `unlimited`; `default`, the configuration's `limits:`), an empty value is refused; a change is a `tenant.limits` event | the limit: what is set, in force and used |
 | `tenant retention <name> [-keep N\|none] [-grace <duration>\|none]` | the tenant's default [retention](tenants-and-channels.md#retention) (spec 0042) for its signed channels without their own: it reads the rule, applies the flags given (`none` clears that field: no retention by default) and sends the whole rule; a change is a `retention.set` event | the rule: `keep 3, grace 720h` (`unset` for a field not set); `default` is refused here |
 | `tenant suspend <name>`, `tenant resume <name>` | a suspended tenant is served nothing and its API answers `404` except to server administrators; both are refused once a deletion started | |
 | `tenant delete <name> -confirm <name>` | deletes a tenant suspended for at least `tenants.min_suspended`; the name is given twice; cannot be undone; warns when `gc.interval` is `0` | the keys to retire in their key sources (`KIND`, `ID`, `FINGERPRINT`, `SIGNER`) |
@@ -445,7 +445,7 @@ See [Publishing](../publishing.md).
 | `upstream key add` or `remove` `<tenant> <name> <fingerprint>` | a `repository` upstream's pinned keys |
 | `bundle plan <tenant> [-upstream <name,...>] [-licenses [-license-holder <sub>]] [-o <plan.json>]` | the plan of the tenant's active bundle-mode upstreams (all, or the named ones), with the bundle keys pinned for the tenant (`upstreams.bundle_keys`); to standard output without `-o`. `-licenses` asks for the licences of the names whose files come, of the holder `-license-holder` names (a licence's `sub`) when given |
 | `bundle export <tenant> -plan <plan.json> (-key <key.pem> \| -unsigned) -o <out> [-sync] [-private <prefix>]... [-licenses]` | exports a bundle answering a site's plan from this tenant's mirrors and own channels; prints `KIND`, `PREFIX`, `FROM`, `COUNTS`, `BYTES`, `ERROR` per source, the listed key fingerprints, the first 20 cells not exported, each licence carried (name, holder, expiry) and the bundle's SHA-256, and exits `1` when a source failed as a whole. `-licenses` carries the licences the plan asks for; without it none go, and it says so ([Exporting a bundle](../upstreams.md#exporting-a-bundle)) |
-| `bundle import <tenant> <file\|-\|blob:<domain>/imports/<name>> [-upstream <name,...>] [-dry-run] [-any-tenant]` | imports a signed bundle into the tenant's bundle-mode upstreams; prints `TARGET`, `STATUS`, `COUNTS`, `DETAIL`, the licences' counts and refusals, and exits `1` unless every target was imported, the bundle read whole and the licences could be stored ([Importing a bundle](../upstreams.md#importing-a-bundle)) |
+| `bundle import <tenant> <file\|-\|blob:default/imports/<name>> [-upstream <name,...>] [-dry-run] [-any-tenant]` | imports a signed bundle into the tenant's bundle-mode upstreams; prints `TARGET`, `STATUS`, `COUNTS`, `DETAIL`, the licences' counts and refusals, and exits `1` unless every target was imported, the bundle read whole and the licences could be stored ([Importing a bundle](../upstreams.md#importing-a-bundle)) |
 | `bundle list <tenant> [-limit <n>]` | the tenant's imports, newest first (`-limit` 50 by default): `ID`, `STARTED`, `STATE`, `DRY RUN`, `MANIFEST`, `CREATED` |
 | `bundle show <tenant> <import id>` | one import: its manifest, exporter, bundle key, input SHA-256, counts per target and the licences it took |
 | `bundle reset <tenant> <upstream>` | clears a bundle-mode upstream's last-bundle mark, so it takes older bundles again |
@@ -498,9 +498,9 @@ ago), polls every two seconds and runs until interrupted. See [Observability](..
 
 | Command | What it does |
 | --- | --- |
-| `blob check` | runs the storage startup checks (each domain pinned to its store, its marker, not public) and prints `domain <d> ok`; lists tenants whose domain is not configured and exits `1` if there are any |
-| `blob verify [-domain <d>] [-full [-mark] [-unmark]] [-concurrency <n>]` | checks every stored body: present and of its length; `-full` reads every chunk |
-| `blob gc [-domain <d>] [-apply] [-force]` | collects storage garbage; a dry run unless `-apply`; `-apply` needs `-force` while `gc.interval` is 0 |
+| `blob check` | runs the storage startup checks (the domain pinned to its store, its marker, not public) and prints `domain default ok` |
+| `blob verify [-full [-mark] [-unmark]] [-concurrency <n>]` | checks every stored body: present and of its length; `-full` reads every chunk |
+| `blob gc [-apply] [-force]` | collects storage garbage; a dry run unless `-apply`; `-apply` needs `-force` while `gc.interval` is 0 |
 
 **`blob verify`** prints one tab-separated line per problem (domain, body hash, stream hash,
 outcome, detail, and `(marked)`, `(unmarked)` or `(marked before: served 503)`), then a table per

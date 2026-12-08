@@ -3,6 +3,8 @@
 - **Status**: implemented (1a 2026-10-11, 1b 2026-10-12); phase 1b superseded by [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3)
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: a feed's default offer is the bodies of the tenant's upstreams' builds (no distributor's publisher's), never one a build of the tenant's own has (the tenant's, a publisher's).
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: phase 1b goes whole (attestation keys, signed statements, the feed route, the feed client, its cursors, the verb `feed`, `feedable`, a feed document's tombstone, `valid_until` and `expired`, `attachments.feed_interval`); migration 0063 drops its tables and deletes the documents feeds brought. Phase 1a stands: a document is the tenant's own or a publisher's, and removing one removes its record.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 4d): the removal: a publisher's documents attach to a body it published into the catalogue (`PublishedBy` reads builds) that no other source of the tenant that still exists holds.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-2): one storage domain and the channels limit: a document's content is in the one storage domain, `default`.
 - **Date**: 2026-10-11
 - **Author**: vgsml, Claude
 

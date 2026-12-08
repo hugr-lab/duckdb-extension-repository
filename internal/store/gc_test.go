@@ -68,21 +68,21 @@ func TestStorageGC(t *testing.T) {
 		rel := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: live.ID, Name: live.Name, PackageVersion: live.PackageVersion,
 			Platform: live.Platform, Slot: live.Slot(), State: store.ReleaseActive, Visibility: store.Public, Seq: 1}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertRelease(ctx, &rel, "os:1:t") })
-		if ids, _ := s.DeadBuilds(ctx, "default", now, "", 10); len(ids) != 0 {
+		if ids, _ := s.DeadBuilds(ctx, now, "", 10); len(ids) != 0 {
 			t.Fatalf("builds within the grace: %v", ids)
 		}
 		now = at(25 * hour)
 		cutoff := at(-24 * hour)
-		ids, err := s.DeadBuilds(ctx, "default", cutoff, "", 10)
+		ids, err := s.DeadBuilds(ctx, cutoff, "", 10)
 		if err != nil || len(ids) != 1 || ids[0] != dead.ID {
 			t.Fatalf("dead builds: %v %v", ids, err)
 		}
 		// a Build an older replica inserted (no used_at) ages from its creation
 		noErr(t, store.ExecRaw(ctx, s, "UPDATE builds SET used_at = NULL WHERE id = '"+dead.ID+"'"))
-		if n, err := s.FillUsedAt(ctx, "default"); err != nil || n != 1 {
+		if n, err := s.FillUsedAt(ctx); err != nil || n != 1 {
 			t.Fatalf("fill used_at: %d %v", n, err)
 		}
-		if ids, _ := s.DeadBuilds(ctx, "default", cutoff, "", 10); len(ids) != 1 {
+		if ids, _ := s.DeadBuilds(ctx, cutoff, "", 10); len(ids) != 1 {
 			t.Fatalf("a filled build: %v", ids)
 		}
 		// an intake finding it refreshes it: no longer dead

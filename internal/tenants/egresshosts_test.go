@@ -75,8 +75,8 @@ func TestIssuerHosts(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
 			st := e.Open(t)
-			svc := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, HasDomain: func(d string) bool { return d == "default" }}
-			if _, err := svc.CreateTenant(ctx, admin, "acme", "", ""); err != nil {
+			svc := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}}
+			if _, err := svc.CreateTenant(ctx, admin, "acme", ""); err != nil {
 				t.Fatal(err)
 			}
 			idp := &splitIDP{key: k}

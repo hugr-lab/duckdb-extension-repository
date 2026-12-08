@@ -30,9 +30,6 @@ func (t *Tx) InsertPublisher(ctx context.Context, p *Publisher) error {
 	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM publishers WHERE tenant_id = ?", p.TenantID).Scan(&n); err != nil {
 		return err
 	}
-	if err := t.underLimit(ctx, p.TenantID, LimitPublishers, n); err != nil { // spec 0038: the tenant's limit first
-		return err
-	}
 	if n >= MaxPublishers {
 		return fmt.Errorf("%w: a tenant holds at most %d publishers", ErrInvalid, MaxPublishers)
 	}

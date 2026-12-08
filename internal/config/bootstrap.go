@@ -81,7 +81,6 @@ type BootstrapVersion struct {
 type BootstrapTenant struct {
 	Name        string   `yaml:"name" json:"name,omitempty"`
 	DisplayName string   `yaml:"display_name" json:"display_name,omitempty"`
-	Domain      string   `yaml:"domain" json:"domain,omitempty"`
 	Audiences   []string `yaml:"audiences" json:"audiences,omitempty"`
 	// Limits are the tenant's own limits (spec 0038): those named are set, the others left as they
 	// are; omitempty keeps the digest of a section without them as it was
@@ -172,12 +171,9 @@ func (g BootstrapGrant) shownType() string {
 	return g.PackageType
 }
 
-// Defaulted is the section with its defaults filled in: the tenant's domain and the console's
-// scopes. Its digest is taken from it, so writing a default out is no change.
+// Defaulted is the section with its defaults filled in: the console's scopes. Its digest is taken
+// from it, so writing a default out is no change.
 func (b Bootstrap) Defaulted() Bootstrap {
-	if b.Tenant.Domain == "" {
-		b.Tenant.Domain = store.DefaultDomain
-	}
 	if b.Issuer != nil && b.Issuer.Console != nil {
 		is, cc := *b.Issuer, *b.Issuer.Console
 		cc.Scopes = strings.Join(cc.ScopeList(), " ")
@@ -268,9 +264,6 @@ func validateBootstrap(bad func(string, ...any), c Config) {
 	t := b.Tenant
 	if err := store.ValidName(t.Name); err != nil {
 		bad("bootstrap.tenant.name: %v", err)
-	}
-	if t.Domain != "" && !c.HasBlobDomain(t.Domain) {
-		bad("bootstrap.tenant.domain %q is no blob domain", t.Domain)
 	}
 	seen := map[string]bool{}
 	once := func(what, v string) {

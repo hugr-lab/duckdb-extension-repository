@@ -19,7 +19,7 @@ type Limits struct {
 
 // LimitsTag is the ETag of a tenant's stored limits: a PUT's If-Match compares it.
 func LimitsTag(l store.Limits) string {
-	return fmt.Sprintf(`"l%d.%d.%d.%d"`, l.Bytes, l.Channels, l.Upstreams, l.Publishers)
+	return fmt.Sprintf(`"l%d"`, l.Channels)
 }
 
 // TenantLimits reads a tenant's limits (its administrators and server administrators; a suspended
@@ -99,7 +99,7 @@ func (s *Service) setLimits(ctx context.Context, tx *store.Tx, a authz.Actor, t 
 	in := s.Store.Effective(t.Limits)
 	f := map[string]any{}
 	for n := range changed {
-		f[n] = map[string]any{"old": LimitValue(old.Get(n)), "new": LimitValue(t.Limits.Get(n)), "limit": LimitInForce(in.Get(n))}
+		f[n] = map[string]any{"old": LimitValue(old.Get(n)), "new": LimitValue(t.Limits.Get(n)), "limit": in.Get(n)}
 	}
 	return tx.Event(ctx, eventTenant, a.String(), "tenant.limits", "tenant:"+t.Name, f)
 }
@@ -111,15 +111,6 @@ func LimitValue(v int64) any {
 		return "default"
 	case store.LimitUnlimited:
 		return "unlimited"
-	}
-	return v
-}
-
-// LimitInForce is a value in force as answers and events show it: a number, or nil for unlimited
-// bytes.
-func LimitInForce(v int64) any {
-	if v < 0 {
-		return nil
 	}
 	return v
 }

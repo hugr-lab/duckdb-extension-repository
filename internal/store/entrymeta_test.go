@@ -72,7 +72,7 @@ func TestMigrationEntryMetaLinks(t *testing.T) {
 }
 
 // An entry's metadata: written, replaced and cleared; read alone and by type; its icon's bytes
-// counting toward its source's usage, with or without builds.
+// counting toward its source's usage, with or without builds, past 2 GiB too.
 func TestEntryMeta(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -142,6 +142,15 @@ func TestEntryMeta(t *testing.T) {
 		if ok, _ := s.EntryExists(ctx, tn.ID, "adbc_driver", "tenant", "tresor"); ok {
 			t.Fatal("another type's entry")
 		}
+		// icons past 2 GiB in one source (SQL Server sums an int column as int)
+		for _, n := range []string{"big1", "big2"} {
+			big := m
+			big.Name, big.IconBytes = n, 2_000_000_000
+			inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, big) })
+		}
+		if n, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 4096+4_000_000_000 {
+			t.Fatalf("the source's usage past 2 GiB: %d %v", n, err)
+		}
 	})
 }
 
@@ -178,12 +187,6 @@ func TestIconObjects(t *testing.T) {
 		un, err := icons.Unreferenced(ctx, "default", []string{used, gone})
 		if err != nil || len(un) != 1 || un[0] != gone {
 			t.Fatalf("unreferenced: %v %v", un, err)
-		}
-		if un, _ := icons.Unreferenced(ctx, "other", []string{used}); len(un) != 1 {
-			t.Fatalf("another domain's tenants reference nothing here: %v", un)
-		}
-		if ok, err := icons.Mark(ctx, "other", used); err != nil || !ok {
-			t.Fatalf("an icon of the same hash in another domain is not marked: %v %v", ok, err)
 		}
 		if ok, err := icons.Mark(ctx, "default", used); err != nil || ok {
 			t.Fatalf("a referenced icon marked: %v %v", ok, err)

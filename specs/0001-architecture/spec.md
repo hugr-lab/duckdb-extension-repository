@@ -3,6 +3,7 @@
 - **Status**: accepted
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: "Shadowing" goes: no name is reserved, a channel's rule holds a name; the passthrough paragraph "If a tenant shadows a core name…" goes.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: attachments no longer flow by feed: a document is the tenant's own or a publisher's, taken on its source's word, and a mirror of a kista brings none until the index carries them (spec 0053).
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-2): one storage domain and the channels limit: a tenant has no storage domain of its own: every body, icon, document and upload chunk is in the one domain, `default`, a body stored once in it.
 - **Date**: 2026-10-07
 - **Author**: vgsml, Claude
 

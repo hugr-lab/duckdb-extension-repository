@@ -416,7 +416,6 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 		if !passthrough {
 			locks = []string{store.TenantUpstreamLock(ch.TenantID), lockKey(channelID)}
 		}
-		// spec 0038: the tenant's bytes lock is taken by the first release that keeps a build
 		err := s.Store.InTxLocks(ctx, locks, func(tx *store.Tx) error {
 			out, made, existing, need = nil, nil, 0, nil
 			bump := false // a cleared source set again by its release (spec 0031)
@@ -983,15 +982,12 @@ func releaseSubject(c store.Channel, r store.Release) string {
 // buildLocks are the locks a build's transaction takes: a publisher's publication takes the tenant's
 // auth lock, which removing its key or the publisher takes too, so an upload in flight when they are
 // removed is refused (store.PublicationLive) instead of landing after the removal's purge of held
-// entries (spec 0033 phase A2); and last, while the tenant has a bytes limit, its bytes lock (spec
-// 0038), which orders its intakes of new bodies.
-func (s *Service) buildLocks(ctx context.Context, b store.Build) ([]string, error) {
-	var keys []string
+// entries (spec 0033 phase A2).
+func buildLocks(b store.Build) []string {
 	if strings.HasPrefix(b.Source, store.SourcePublisherPrefix) {
-		keys = append(keys, store.PublisherAuthLock(b.TenantID))
+		return []string{store.PublisherAuthLock(b.TenantID)}
 	}
-	bytes, err := s.Store.BytesLocks(ctx, b.TenantID)
-	return append(keys, bytes...), err
+	return nil
 }
 
 // land commits a spooled body and finds or inserts its Build, with the keys a trusted intake
@@ -1007,11 +1003,7 @@ func (s *Service) land(ctx context.Context, sp *blob.Spool, it *item, event func
 	for try := 0; ; try++ {
 		bb := it.b
 		bb.Visibility, bb.Provenance = it.visibility, it.provenance
-		keys, err := s.buildLocks(ctx, bb)
-		if err != nil {
-			return err
-		}
-		err = s.Store.InTxLocks(ctx, keys, func(tx *store.Tx) error {
+		err := s.Store.InTxLocks(ctx, buildLocks(bb), func(tx *store.Tx) error {
 			if err := tx.PublicationLive(ctx, bb.Source, bb.PublisherKeyID); err != nil {
 				return err
 			}

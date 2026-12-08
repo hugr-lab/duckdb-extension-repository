@@ -10,16 +10,13 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Limits are tenant limits (spec 0038): the configuration's defaults for a tenant that has no values
-// of its own (a backstop, not a plan), or the bootstrap's tenant's own values. Each is "unlimited",
-// 0 (none, no growth of that kind at all, unlike kista's other settings, where 0 is the default), a
-// number up to its ceiling, or for bytes a size (50GiB). A key left out is unlimited in the
+// Limits are tenant limits (spec 0038; spec 0053 phase 5a-2: channels only): the configuration's
+// default for a tenant that has no value of its own (a backstop, not a plan), or the bootstrap's
+// tenant's own value. It is "unlimited", 0 (none, no growth of that kind at all, unlike kista's other
+// settings, where 0 is the default) or a number up to its ceiling. Left out, it is unlimited in the
 // defaults, and left as it is by the bootstrap.
 type Limits struct {
-	Bytes      string `yaml:"bytes" json:"bytes,omitempty"`
-	Channels   string `yaml:"channels" json:"channels,omitempty"`
-	Upstreams  string `yaml:"upstreams" json:"upstreams,omitempty"`
-	Publishers string `yaml:"publishers" json:"publishers,omitempty"`
+	Channels string `yaml:"channels" json:"channels,omitempty"`
 	// Ceilings are the server's: the most of each kind any tenant may hold (never a tenant's own; a
 	// bootstrap tenant's limits leave them out).
 	Ceilings Ceilings `yaml:"ceilings" json:"-"`
@@ -242,8 +239,7 @@ func (c Ceilings) check() error {
 // configuration is the default), each at most its ceiling in ceil.
 func (l Limits) Named(ceil store.Ceilings) (map[string]int64, error) {
 	out := map[string]int64{}
-	for _, f := range []struct{ name, value string }{{store.LimitBytes, l.Bytes}, {store.LimitChannels, l.Channels},
-		{store.LimitUpstreams, l.Upstreams}, {store.LimitPublishers, l.Publishers}} {
+	for _, f := range []struct{ name, value string }{{store.LimitChannels, l.Channels}} {
 		if f.value == "" {
 			continue
 		}
@@ -269,8 +265,7 @@ func (c Config) LimitSettings() (store.Limits, error) {
 	return out, err
 }
 
-const limitsRule = "each is unlimited, 0 (none), a number up to its ceiling (limits.ceilings) " +
-	"or for bytes a size such as 50GiB"
+const limitsRule = "each is unlimited, 0 (none) or a number up to its ceiling (limits.ceilings)"
 
 func validateLimits(bad func(string, ...any), c Config) {
 	ceil := c.Limits.Ceilings.Settings()

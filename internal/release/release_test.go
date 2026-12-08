@@ -70,8 +70,8 @@ func newEnv(t *testing.T, e storetest.Engine) *env {
 	t.Cleanup(func() { bs.Close() })
 	en := &env{st: st, keys: ks, dir: dir, blobs: fsStore,
 		rel: &release.Service{Store: st, Blob: bs, Signers: ks, Authz: authz.ServerAdmin{}, Meta: metaLimits},
-		ten: &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, HasDomain: func(d string) bool { return d == "default" }}}
-	must(t, func() error { _, err := en.ten.CreateTenant(ctx, admin, "acme", "", ""); return err })
+		ten: &tenants.Service{Store: st, Authz: authz.ServerAdmin{}}}
+	must(t, func() error { _, err := en.ten.CreateTenant(ctx, admin, "acme", ""); return err })
 	must(t, func() error {
 		_, err := en.ten.AddVersion(ctx, admin, "v2.0.0", "release", []string{"v1.5.6", "v2.0.0"})
 		return err
@@ -513,7 +513,7 @@ func TestPurge(t *testing.T) {
 			t.Fatalf("the purge's event: %+v %v", evs, err)
 		}
 		// its Build lost the reference: the storage collector removes it a grace after its last use
-		dead, err := en.st.DeadBuilds(ctx, "default", time.Now().Add(time.Hour), "", 10)
+		dead, err := en.st.DeadBuilds(ctx, time.Now().Add(time.Hour), "", 10)
 		if err != nil || !slices.Contains(dead, r.BuildID) {
 			t.Fatalf("the purged release's build is not collectable: %v %v", dead, err)
 		}

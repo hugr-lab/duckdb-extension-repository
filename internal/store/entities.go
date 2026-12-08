@@ -39,8 +39,7 @@ const (
 // Tenant is a namespace.
 type Tenant struct {
 	ID, Name, DisplayName, State string
-	StorageDomain                string // set at creation, never changed (spec 0005)
-	AuthVersion                  int64  // bumped by every issuer, audience and grant change (spec 0006)
+	AuthVersion                  int64 // bumped by every issuer, audience and grant change (spec 0006)
 	CreatedAt                    time.Time
 	Version                      int64
 	// spec 0019: when it was suspended (zero while active, and for one an older binary suspended),
@@ -119,15 +118,14 @@ type KeyEvent struct {
 
 // --- reads (outside transactions) ---
 
-const tenantCols = "id, name, display_name, state, storage_domain, auth_version, created_at, version, suspended_at, deleting_at, deleted_at, " +
-	"limit_bytes, limit_channels, limit_upstreams, limit_publishers"
+const tenantCols = "id, name, display_name, state, auth_version, created_at, version, suspended_at, deleting_at, deleted_at, limit_channels"
 
 func scanTenant(r interface{ Scan(...any) error }) (Tenant, error) {
 	var t Tenant
-	var lb, lc, lu, lp sql.NullInt64
-	err := r.Scan(&t.ID, &t.Name, &t.DisplayName, &t.State, &t.StorageDomain, &t.AuthVersion, scanTime{&t.CreatedAt}, &t.Version,
-		scanTime{&t.SuspendedAt}, scanTime{&t.DeletingAt}, scanTime{&t.DeletedAt}, &lb, &lc, &lu, &lp)
-	t.Limits = Limits{scanLimit(lb), scanLimit(lc), scanLimit(lu), scanLimit(lp)}
+	var lc sql.NullInt64
+	err := r.Scan(&t.ID, &t.Name, &t.DisplayName, &t.State, &t.AuthVersion, scanTime{&t.CreatedAt}, &t.Version,
+		scanTime{&t.SuspendedAt}, scanTime{&t.DeletingAt}, scanTime{&t.DeletedAt}, &lc)
+	t.Limits = Limits{Channels: scanLimit(lc)}
 	return t, err
 }
 
@@ -401,16 +399,10 @@ func (t *Tx) CreateTenant(ctx context.Context, tn *Tenant) error {
 	if tn.State == "" {
 		tn.State = TenantActive
 	}
-	if tn.StorageDomain == "" {
-		tn.StorageDomain = DefaultDomain
-	}
-	if err := ValidDomain(tn.StorageDomain); err != nil {
-		return err
-	}
 	tn.ID, tn.CreatedAt, tn.Version = NewID(), t.Now(), 1
 	tn.Limits = DefaultLimits() // spec 0038: set apart (SetTenantLimits)
-	_, err := t.exec(ctx, "INSERT INTO tenants (id, name, display_name, state, storage_domain, created_at, version) VALUES (?, ?, ?, ?, ?, ?, ?)",
-		tn.ID, tn.Name, tn.DisplayName, tn.State, tn.StorageDomain, t.s.d.timeArg(tn.CreatedAt), tn.Version)
+	_, err := t.exec(ctx, "INSERT INTO tenants (id, name, display_name, state, created_at, version) VALUES (?, ?, ?, ?, ?, ?)",
+		tn.ID, tn.Name, tn.DisplayName, tn.State, t.s.d.timeArg(tn.CreatedAt), tn.Version)
 	return t.s.mapErr(err, "tenant "+tn.Name)
 }
 

@@ -48,14 +48,13 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   -dry-run prints the plan (reading signers, issuers and upstreams);
                                                   -adopt creates in an existing tenant;
                                                   -accept takes a changed section as applied; -rearm forgets it was applied
-  tenant create <name> [-display-name …] [-domain <storage domain>]
+  tenant create <name> [-display-name …]
   tenant list [-state active,suspended,deleting,deleted]   every state but deleted by default
   tenant show <name>                              its record; a deleting one's progress and keys to retire
   tenant suspend|resume <name>
-  tenant limits <name> [-bytes …] [-channels …] [-upstreams …] [-publishers …]
-                                                  the tenant's limits (spec 0038): what is set, in force and used;
-                                                  each flag given sets one: a number (bytes: 50GiB), 0 (none),
-                                                  unlimited, or default (the configuration's limits:)
+  tenant limits <name> [-channels …]              the tenant's limits (spec 0038): what is set, in force and used;
+                                                  -channels sets one: a number, 0 (none), unlimited, or default
+                                                  (the configuration's limits:)
   tenant retention <name> [-keep N|none] [-grace d|none]
                                                   the tenant's default retention (spec 0042) for its signed channels
                                                   without their own; none clears the field (no retention by default)
@@ -233,7 +232,7 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   bundle plan <tenant> [-upstream <name,...>] [-licenses [-license-holder <sub>]] [-o <plan.json>]
            what the tenant's bundle-mode upstreams ask for (spec 0014); -licenses asks for the licences of the
            names whose files come
-  bundle import <tenant> <file|-|blob:<domain>/imports/<name>> [-upstream <name,...>] [-dry-run] [-any-tenant]
+  bundle import <tenant> <file|-|blob:default/imports/<name>> [-upstream <name,...>] [-dry-run] [-any-tenant]
                                                               take a signed bundle into the bundle-mode upstreams
   bundle export <tenant> -plan <plan.json> (-key <key.pem> | -unsigned) -o <out> [-sync] [-private <prefix>]... [-licenses]
                                                               a bundle answering a site's plan, from this tenant's mirrors;
@@ -245,13 +244,13 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   block list <tenant>
   block remove <tenant> <body-hash>
   wellknown <tenant>/<channel>
-  blob check                                      pin and check the storage domains, list tenants without one
-  blob verify [-domain <d>] [-full [-mark] [-unmark]] [-concurrency <n>]
+  blob check                                      pin and check the storage domain
+  blob verify [-full [-mark] [-unmark]] [-concurrency <n>]
                                                   every stored body present and of its length (spec 0018);
                                                   -full reads every chunk; -mark marks what a reader would
                                                   (served 503 until the body is committed again); -unmark
                                                   clears the mark of a body found intact
-  blob gc [-domain <d>] [-apply] [-force]         collect storage garbage (spec 0016): a dry run unless -apply;
+  blob gc [-apply] [-force]                       collect storage garbage (spec 0016): a dry run unless -apply;
                                                   -apply needs -force while gc.interval is 0 (replicas maybe older)
 `
 
@@ -367,8 +366,8 @@ func flags(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-// removedCommand names what replaces a command or a flag spec 0053 phase 4d removed (a usage error,
-// that line first); "" when args name none.
+// removedCommand names what replaces a command or a flag spec 0053 phases 4d and 5a removed (a usage
+// error, that line first); "" when args name none.
 func removedCommand(args []string) string {
 	if len(args) < 2 {
 		return ""
@@ -397,6 +396,12 @@ func removedCommand(args []string) string {
 		return "release place -early was removed (spec 0053 phase 4d): a placement by hand never waits for the channel's delay"
 	case args[0] == "upstream" && args[1] == "add" && flag("channel"):
 		return "upstream add -channel was removed (spec 0053 phase 4d): add the upstream, then channel follow <tenant>/<channel> upstream:<name>"
+	case (args[0] == "tenant" && args[1] == "create" || args[0] == "blob" && (args[1] == "verify" || args[1] == "gc")) && flag("domain"):
+		return args[0] + " " + args[1] + " -domain was removed (spec 0053 phase 5a): one storage domain, default"
+	case args[0] == "tenant" && args[1] == "limits" && (flag("bytes") || flag("upstreams") || flag("publishers")):
+		return "tenant limits -bytes, -upstreams and -publishers were removed (spec 0053 phase 5a): -channels is the one limit; " +
+			"the server's catalogue.max_bytes bounds each source's backlog, " +
+			"and limits.ceilings.upstreams and limits.ceilings.publishers what any tenant holds"
 	}
 	return ""
 }
@@ -498,27 +503,16 @@ func (a *adminCmd) dispatch(ctx context.Context, args []string) error {
 	return errUsage
 }
 
-// blobCheck runs the blob service's startup checks (spec 0005): every domain pinned to its store,
-// marked for this deployment and not public; then it lists the domains and the tenants whose domain
-// is not configured.
+// blobCheck runs the blob service's startup checks (spec 0005): the domain pinned to its store,
+// marked for this deployment and not public.
 func (a *adminCmd) blobCheck(ctx context.Context) error {
 	svc, err := app.BlobService(ctx, a.cfg, a.svc.Store, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = svc.Close() }()
-	missing, err := svc.MissingDomains(ctx)
-	if err != nil {
-		return err
-	}
 	for _, d := range svc.Domains() {
 		fmt.Fprintf(a.out, "domain %s ok\n", d)
-	}
-	for _, t := range missing {
-		fmt.Fprintf(a.out, "tenant %s: storage domain not configured; it is served nothing\n", t)
-	}
-	if len(missing) > 0 {
-		return fmt.Errorf("%d tenant(s) without a configured storage domain", len(missing))
 	}
 	return nil
 }
@@ -535,7 +529,6 @@ func ts(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 func (a *adminCmd) tenant(ctx context.Context, sub string, args []string) error {
 	fs := flag.NewFlagSet("tenant", flag.ContinueOnError)
 	display := fs.String("display-name", "", "")
-	domain := fs.String("domain", "", "")
 	confirm := fs.String("confirm", "", "")
 	force := fs.Bool("force", false, "")
 	states := fs.String("state", "", "")
@@ -549,7 +542,7 @@ func (a *adminCmd) tenant(ctx context.Context, sub string, args []string) error 
 	}
 	switch {
 	case sub == "create" && len(pos) == 1:
-		t, err := a.svc.Tenants.CreateTenant(ctx, a.actor, pos[0], *display, *domain)
+		t, err := a.svc.Tenants.CreateTenant(ctx, a.actor, pos[0], *display)
 		if err != nil {
 			return err
 		}
@@ -566,9 +559,9 @@ func (a *adminCmd) tenant(ctx context.Context, sub string, args []string) error 
 		if err != nil {
 			return err
 		}
-		a.table("NAME\tSTATE\tDOMAIN\tDISPLAY NAME\tCREATED", func(w io.Writer) {
+		a.table("NAME\tSTATE\tDISPLAY NAME\tCREATED", func(w io.Writer) {
 			for _, t := range ts_ {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", t.Name, t.Phase(), t.StorageDomain, t.DisplayName, ts(t.CreatedAt))
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", t.Name, t.Phase(), t.DisplayName, ts(t.CreatedAt))
 			}
 		})
 	case sub == "delete" && len(pos) == 1:
@@ -613,7 +606,6 @@ func (a *adminCmd) tenant(ctx context.Context, sub string, args []string) error 
 		line("id", t.ID)
 		line("state", t.Phase())
 		line("display name", t.DisplayName)
-		line("storage domain", t.StorageDomain)
 		line("created", ts(t.CreatedAt))
 		line("suspended", tsOpt(t.SuspendedAt))
 		line("deletable from", tsOpt(tenants.DeletableAt(t, a.cfg.Tenants.MinSuspended)))
@@ -2134,10 +2126,9 @@ func followEvents(ctx context.Context, st *store.Store, tenantID string, f store
 	}
 }
 
-// blobVerify checks every record of the storage domains against its object (spec 0018).
+// blobVerify checks every record of the storage domain against its object (spec 0018).
 func (a *adminCmd) blobVerify(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("blob verify", flag.ContinueOnError)
-	domain := fs.String("domain", "", "")
 	full := fs.Bool("full", false, "")
 	mark := fs.Bool("mark", false, "")
 	unmark := fs.Bool("unmark", false, "")
@@ -2151,12 +2142,6 @@ func (a *adminCmd) blobVerify(ctx context.Context, args []string) error {
 	}
 	defer func() { _ = svc.Close() }()
 	domains := svc.Domains()
-	if *domain != "" {
-		if !svc.HasDomain(*domain) {
-			return fmt.Errorf("no storage domain %s in the configuration", *domain)
-		}
-		domains = []string{*domain}
-	}
 	problem := func(p blob.Problem) {
 		note := ""
 		switch {
@@ -2196,10 +2181,9 @@ func (a *adminCmd) blobVerify(ctx context.Context, args []string) error {
 	return nil
 }
 
-// blobGC runs a collection of the storage domains now (spec 0016), a dry run unless -apply.
+// blobGC runs a collection of the storage domain now (spec 0016), a dry run unless -apply.
 func (a *adminCmd) blobGC(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("blob gc", flag.ContinueOnError)
-	domain := fs.String("domain", "", "")
 	apply := fs.Bool("apply", false, "")
 	force := fs.Bool("force", false, "")
 	if pos, err := flags(fs, args); err != nil || len(pos) != 0 {
@@ -2220,9 +2204,6 @@ func (a *adminCmd) blobGC(ctx context.Context, args []string) error {
 	}
 	c := app.Collector(a.cfg, a.svc.Store, svc, "cli:"+host+"/"+store.NewID(), slog.New(slog.NewTextHandler(a.errw, nil)))
 	domains := svc.Domains()
-	if *domain != "" {
-		domains = []string{*domain}
-	}
 	var failed []string
 	a.table("DOMAIN\tBUILDS\tBODIES\tMARKED\tSTREAMS\tICONS\tTMP\tUPLOADS\tATTACHMENTS\tBYTES", func(w io.Writer) {
 		for _, d := range domains {
@@ -2513,7 +2494,7 @@ func (a *adminCmd) bundleExport(ctx context.Context, tenant, planFile, keyFile, 
 var errImportFailed = errors.New("the import did not complete: see above")
 
 // bundleImport imports a bundle from a file, standard input ("-") or an object the operator
-// uploaded to a domain's imports/ prefix ("blob:<domain>/imports/<name>").
+// uploaded to the storage domain's imports/ prefix ("blob:default/imports/<name>").
 func (a *adminCmd) bundleImport(ctx context.Context, tenant, src string, o upstream.ImportOptions) error {
 	svc, err := app.BlobService(ctx, a.cfg, a.svc.Store, slog.New(slog.NewTextHandler(a.errw, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	if err != nil {
@@ -2528,7 +2509,7 @@ func (a *adminCmd) bundleImport(ctx context.Context, tenant, src string, o upstr
 	case strings.HasPrefix(src, "blob:"):
 		domain, name, ok := strings.Cut(strings.TrimPrefix(src, "blob:"), "/imports/")
 		if !ok {
-			return fmt.Errorf("%w: blob:<domain>/imports/<name>", errUsage)
+			return fmt.Errorf("%w: blob:default/imports/<name>", errUsage)
 		}
 		rc, _, err := svc.OpenImport(ctx, domain, name)
 		if err != nil {
@@ -3029,11 +3010,7 @@ func (a *adminCmd) tenantLimits(ctx context.Context, fs *flag.FlagSet, tenant st
 	}
 	a.table("LIMIT\tSET\tIN FORCE\tUSED", func(w io.Writer) {
 		for _, n := range store.LimitNames {
-			in := tenants.LimitInForce(l.Limit.Get(n))
-			if in == nil {
-				in = "unlimited"
-			}
-			fmt.Fprintf(w, "%s\t%v\t%v\t%d\n", n, tenants.LimitValue(l.Set.Get(n)), in, l.Used.Get(n))
+			fmt.Fprintf(w, "%s\t%v\t%d\t%d\n", n, tenants.LimitValue(l.Set.Get(n)), l.Limit.Get(n), l.Used.Get(n))
 		}
 	})
 	return nil

@@ -155,7 +155,7 @@ func newMgmt(t *testing.T, opts ...func(*api.Options)) *mgmt {
 	}
 	auths := &auth.TenantAuths{Store: en.st}
 	grants := authz.Grants{Store: en.st, Auths: auths}
-	ten := &tenants.Service{Store: en.st, Authz: grants, HasDomain: func(d string) bool { return d == "default" }}
+	ten := &tenants.Service{Store: en.st, Authz: grants}
 	adm := &tenants.AuthAdmin{Store: en.st, Authz: grants, Fetch: ks, PublicURL: publicURL, ServerAudiences: []string{serverAud},
 		ServerIssuerURLs: []string{opsURL}}
 	keySvc, relSvc := *en.keys, *en.rel
@@ -198,7 +198,7 @@ func newMgmt(t *testing.T, opts ...func(*api.Options)) *mgmt {
 	// the CLI sets up: tenant other, grants in acme
 	cli := en.adm
 	cli.Fetch = ks
-	if _, err := en.ten.CreateTenant(ctx, admin, "other", "", ""); err != nil {
+	if _, err := en.ten.CreateTenant(ctx, admin, "other", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cli.AddIssuer(ctx, admin, "other", store.Issuer{Name: "corp", URL: otherIdPURL}); err != nil {
@@ -375,15 +375,12 @@ func TestManagementAccess(t *testing.T) {
 	if r := m.call(t, "GET", "/api/v1/whoami", m.toks["tenant admin"], ""); r.status != 400 {
 		t.Errorf("tenant token on server whoami: %d", r.status)
 	}
-	// a server administrator sees every release in the index; storage domains are its alone
+	// a server administrator sees every release in the index
 	if got := names(m.call(t, "GET", T+"/channels/prod/extensions", m.toks["server admin"], "").json(t), "extensions", "name"); len(got) != 3 {
 		t.Errorf("server admin's index: %v", got)
 	}
-	if r := m.call(t, "GET", T, m.toks["server admin"], "").json(t); r["storage_domain"] != "default" {
-		t.Errorf("server admin's tenant: %v", r)
-	}
-	if r := m.call(t, "GET", T, m.toks["tenant admin"], "").json(t); r["storage_domain"] != nil {
-		t.Errorf("tenant admin sees the storage domain: %v", r)
+	if r := m.call(t, "GET", T, m.toks["server admin"], "").json(t); r["storage_domain"] != nil {
+		t.Errorf("spec 0053 phase 5a-2: a tenant has no storage domain: %v", r)
 	}
 }
 

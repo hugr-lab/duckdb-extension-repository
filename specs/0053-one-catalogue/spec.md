@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a planned, its first pull request (5a-1, the settings) implemented
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a planned, its pull requests 5a-1 (the settings) and 5a-2 (one storage domain and the limits) implemented
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -425,6 +425,9 @@ About 32,600 written and 57,600 removed.
 
 **For Enterest** (its repository; a list, not a design):
 
+- Before the pin move *(5a-2)*: the plans drop `quotas.kista.bytes`, `upstreams` and `publishers`
+  (`internal/config/orgplans.go`): kista refuses those limits (`400`), so the plan's
+  `PUT …/limits` (`internal/worker/orgplans.go`) would fail; `channels` stays.
 - A developer organisation publishes through its own tenant, but only by Enterest's pipeline:
   Enterest runs kista with `publishers.tenant_keys` off, makes each developer organisation's
   signing key in its own key store and registers it in that tenant, and publishes a build after
@@ -902,12 +905,16 @@ below the migration they test *(coordinator, review)*.
    share is bound alone by a test (a fresh `Puller` per limit, `admit` internally); the byte tests set
    `max_bytes` to the backlog's bodies, so the backlog counts, and the administrator's add is tested on
    the bounded service.
-2. **5a-2, one storage domain and the limits** (migration `0067_one_storage_domain`). Precheck: a
-   tenant with `deleted_at` null whose domain is not `default`, or a row of `blobs`, `blob_claims`,
-   `blob_tombstones`, `icon_claims`, `icon_tombstones` of another domain. It copies the `default`
-   domain's pin (kind, store id) into `deployment`, inserting the row if there is none (Q7), then
-   drops `storage_domains`, `tenants.storage_domain`, `limit_bytes`, `limit_upstreams`,
-   `limit_publishers` (SQL Server: their default constraints first). The blob tables keep `domain`,
+2. **5a-2, one storage domain and the limits** (migration `0067_one_storage_domain`): *implemented,
+   2026-12-08*. Precheck: a
+   tenant with `deleted_at` null (live, suspended or being deleted) whose domain is not `default`,
+   the error naming it and its domain *(coordinator, review: a deleted tenant's leftovers of another
+   domain in `blobs`, `blob_claims`, `blob_tombstones`, `icon_claims` and `icon_tombstones` are
+   deleted by the migration, their objects left in a store kista no longer uses, which the upgrade
+   notes tell the operator to delete — its prefix, or its whole bucket only if no other domain uses it; a tenant being deleted is waited for, not a fresh store)*. It copies the `default` domain's pin (kind, store id) into
+   `deployment` *(review: the row is always there, made before any domain was pinned, so no insert)*,
+   then drops `storage_domains`, `tenants.storage_domain`, `limit_bytes`, `limit_upstreams`,
+   `limit_publishers` (SQL Server: the domain column's default constraint first). The blob tables keep `domain`,
    always `default`; `blob.domains` holds exactly one domain, named `default` (every `deploy/` recipe
    names it so). Gone: the tenant's domain (store, `CreateTenant`, the bootstrap's `tenant.domain`, the
    API's `storage_domain`, `tenant create -domain`, `blob verify|gc -domain`, the console's field and
@@ -916,14 +923,44 @@ below the migration they test *(coordinator, review)*.
    an upstream's and a publisher's count meets its ceiling until 5b and 5a-3. The collector's domain
    joins through `tenants` go. Tests: the bytes limit's go (`TestTenantBytesLimit`,
    `TestTenantBytesLimitIcons`, `TestTenantBytesLimitFoundAgain`, `TestTenantBytes`,
-   `TestTenantLimitPublication`, `TestRunAtTenantLimit`, `TestRunMeetsTenantLimit`, the tenant-limit
-   rows of `TestTooManyTypes` and `TestUsageErr`; `TestTenantLimits`, `TestTenantLimitsConcurrent` and
-   `TestTenantLimitsAPI` keep `channels`); `TestLazyAskAtTenantLimit`, `TestPullAtTenantLimit` and
-   `TestRunAtLimitKeepsBodies` are converted to `catalogue.max_bytes` *(coordinator, review)*. The
+   `TestTenantLimitPublication`, `TestTenantLimitsIconWithFirstBuild`, the tenant-limit rows of
+   `TestTooManyTypes` and `TestUsageErr`; `TestTenantLimits`, `TestTenantLimitsConcurrent` and
+   `TestTenantLimitsAPI` keep `channels`); `TestLazyAskAtTenantLimit`, `TestPullAtTenantLimit`,
+   `TestRunAtLimitKeepsBodies`, `TestRunAtTenantLimit` and `TestRunMeetsTenantLimit` are converted to
+   `catalogue.max_bytes` *(coordinator, review)*. The
    upgrade notes: removing `tenant.domain` and the limits changes an applied bootstrap section's
    digest (`kista admin bootstrap -accept`). Docs: `storage.md`, `configuration.md`,
    `tenants-and-channels.md`, `commands.md`, `api.md`, `console.md`, `security.md` (storage isolation
    goes), `backup-restore.md`, `upgrading.md`.
+   *As built* *(drafting)*: the blob package keeps its domain argument, always `default`
+   (`store.DefaultDomain`); its service takes one domain, named `default`, its pin read and written in
+   `deployment` (`GetBlobPin`, `PinBlob`); the configuration's overlap checks between domains, the
+   missing-domain report (`MissingDomains`, `blob check`'s tenant lines) and the tenant's domain in
+   serving go, serving refusing a body only while the domain is found public. The collector's reads of
+   builds, icons, attachments and upload chunks name no domain. With the bytes limit go its locks,
+   its room checks on every intake and icon, the `tenant-limit` branches of the publication and
+   metadata answers, and the start-up fill of builds' lengths (`FillBodyLen` stays the collector's
+   until 5a-4). The limits' ETag is `"l<channels>"`. A bootstrap section's digest moves with this
+   version (`Defaulted` filled the domain in): every applied one takes `-accept`. The converted tests
+   are `TestLazyAskAtFullCatalogue`, `TestPullAtFullCatalogue` and `TestRunAtLimitKeepsBodies` (with
+   `TestRevocationRemote`'s run at a full catalogue), a full catalogue made by an entry's icon where no
+   build is placed nowhere; *(review)* `TestRunAtFullCatalogueStart` (`TestRunAtTenantLimit`'s: the
+   catalogue full when the run starts, so the cells holding no body are `skipped_at_limit` without a
+   request, in a dry run too, their records untouched, a yank kept, the run not failed, and the next
+   run with room lands them) and `TestRunMeetsFullCatalogue` (`TestRunMeetsTenantLimit`'s, the
+   upstream followed by no channel so what it lands stays in its backlog: one cell lands, the first
+   refusal fails its cell and stops new downloads, a cell holding a body runs and keeps it, the run
+   ends failed and its next run comes on time); the SQL Server sum of icons past 2 GiB moved to
+   `TestEntryMeta`. New: `TestMigrationOneStorageDomain` (three dialects: the pin moved, the columns
+   gone, `channels` kept, a deleted tenant of another domain passing with its five tables' rows of
+   that domain deleted and the default domain's kept, a live, a suspended and a deleting tenant on
+   another domain refused with nothing applied), `TestDeploymentAndBlobPin` and *(review)*
+   `TestUpstreamPublisherCeilings` (ceilings of 1: the second upstream and publisher refused `400`).
+   *(Review)* the bundle import no longer marks its ingest `WithoutLimits` (no limit it would lift),
+   the collector's queries name the one domain, the CLI's message for a removed limit names
+   `catalogue.max_bytes` and `limits.ceilings.upstreams|publishers`, and the upgrade notes say how to
+   check a store before upgrading and how the Azure template's bootstrap job takes `-accept`. No
+   `deploy/` recipe, chart value, template or form names another domain or a removed limit.
 3. **5a-3, the publishers become the tenant's keys** (migration `0068_tenant_keys`). Precheck
    `liftClean` (a bootstrapped store with `bootstrap.upstreams` is refused: the upgrade notes say so).
    Schema: drops `publishers`; `publisher_keys` made again without `publisher_id` (the tenant;

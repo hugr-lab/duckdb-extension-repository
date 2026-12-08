@@ -146,7 +146,7 @@ func TestBuildsAndReleases(t *testing.T) {
 			t.Fatalf("serving key set twice from empty: %v", err)
 		}
 		sc, err := s.GetServeChannel(ctx, "acme", "prod")
-		if err != nil || sc.Channel.ServingKeyID != k.ID || sc.Channel.ReleaseVersion != 1 || sc.Tenant.StorageDomain != "default" {
+		if err != nil || sc.Channel.ServingKeyID != k.ID || sc.Channel.ReleaseVersion != 1 {
 			t.Fatalf("serve channel: %+v %v", sc, err)
 		}
 		if list, _ := s.ListReleases(ctx, ch.ID, "tresor"); len(list) != 2 {

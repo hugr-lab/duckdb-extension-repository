@@ -23,8 +23,8 @@ LOAD httpfs FROM corp;
 Status: early development. In place: the extension file format and signing (spec 0002); the store
 on PostgreSQL, SQL Server and SQLite, tenants, channels and key rotation, with `kista admin`
 (spec 0003); signing keys in HashiCorp Vault / OpenBao and Azure Key Vault / Managed HSM behind named
-key sources (spec 0004; AWS KMS and Google Cloud KMS follow); extension bodies stored once per
-storage domain, in a local directory, an S3-compatible bucket or Azure Blob Storage, and served with
+key sources (spec 0004; AWS KMS and Google Cloud KMS follow); extension bodies stored once, in
+one storage domain: a local directory, an S3-compatible bucket or Azure Blob Storage, and served with
 every byte verified (spec 0005; Google Cloud Storage follows); releases in signed channels and
 `kista serve`, with key rotation that re-signs, Bearer tokens from each tenant's own issuers, and
 grants for private extensions (spec 0006). See `specs/`. Enterest is the hosted service built on kista.

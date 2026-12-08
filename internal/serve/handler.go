@@ -220,7 +220,8 @@ func (h *Handler) Health() http.Handler {
 // SetStopping makes /readyz fail for good: the server is draining.
 func (h *Handler) SetStopping() { h.stopping.Store(true) }
 
-// SetPublicDomains records the storage domains found public: their tenants are refused.
+// SetPublicDomains records the storage domains found public: while the one domain (default) is,
+// every tenant is refused.
 func (h *Handler) SetPublicDomains(names []string) {
 	m := map[string]bool{}
 	for _, n := range names {
@@ -483,9 +484,8 @@ func (h *Handler) binary(w http.ResponseWriter, r *http.Request, rt route) {
 		return
 	}
 	// after the decision: conditions of the tenant or the body
-	domain := sc.Tenant.StorageDomain
-	if !h.blob.HasDomain(domain) || (*h.publicDomains.Load())[domain] {
-		h.log.Error("serve: the tenant's storage domain is not configured or is public", "tenant", sc.Tenant.Name, "domain", domain)
+	if (*h.publicDomains.Load())[store.DefaultDomain] {
+		h.log.Error("serve: the storage domain is public", "tenant", sc.Tenant.Name, "domain", store.DefaultDomain)
 		plain(w, http.StatusServiceUnavailable, body503)
 		return
 	}
@@ -494,7 +494,7 @@ func (h *Handler) binary(w http.ResponseWriter, r *http.Request, rt route) {
 		h.fail(w, err)
 		return
 	}
-	rec, err := h.blob.Record(ctx, domain, bh)
+	rec, err := h.blob.Record(ctx, store.DefaultDomain, bh)
 	if err != nil {
 		h.fail(w, err)
 		return

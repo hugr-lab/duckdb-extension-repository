@@ -28,10 +28,11 @@ flowchart TB
 
 ## Tenants
 
-A **tenant** is a namespace: its own channels, issuers, grants, upstreams, publishers and storage
-domain. It is the unit of isolation. A self-hosted organisation usually has one tenant; a public
-service has many. Server administrators create tenants; a tenant administrator holds `admin` on
-the tenant. Tenant and channel names are public, because they are part of every URL.
+A **tenant** is a namespace, the unit of isolation: its own channels, issuers, grants, upstreams and
+publishers (every tenant's bodies are kept in the server's one storage domain). A self-hosted
+organisation usually has one tenant; a public service has many. Server administrators create
+tenants; a tenant administrator holds `admin` on the tenant. Tenant and channel names are public,
+because they are part of every URL.
 
 A tenant can be suspended and resumed. See
 [Tenants and channels](administration/tenants-and-channels.md).
@@ -142,13 +143,12 @@ match the path. In a signed channel it is then re-signed with the channel's key;
 channel it is served with DuckDB's own signature. A passthrough channel takes `duckdb-core`
 mirrors only. See [Upstreams](upstreams.md).
 
-## Storage domains
+## The storage domain
 
-Bodies are stored once per **storage domain**, however many channels, tenants and upstreams serve
-them; signatures are stored per release. A domain is a local directory, an S3-compatible bucket, an
-Azure Blob container or a Google Cloud Storage bucket. Every tenant belongs to one domain (`default` unless given at creation), and
-deduplication happens only inside a domain, so data residency can be kept by giving a tenant its own
-domain. Bodies no release needs any more are removed by garbage collection. See
+Bodies are stored once, in the one **storage domain** (`default`), however many channels, tenants
+and upstreams serve them; signatures are stored per release. The domain is a local directory, an
+S3-compatible bucket, an Azure Blob container or a Google Cloud Storage bucket, the same for every
+tenant (spec 0053). Bodies no release needs any more are removed by garbage collection. See
 [Storage](storage.md).
 
 ## Public and private extensions

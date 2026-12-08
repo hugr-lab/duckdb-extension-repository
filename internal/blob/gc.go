@@ -12,12 +12,12 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// The garbage collector (spec 0016): per storage domain, on one replica at a time (a lease), it
+// The garbage collector (spec 0016): in the storage domain, on one replica at a time (a lease), it
 // deletes Builds no release references, body rows no Build references, and streams no row
 // references, a grace after each became unreferenced; a stream in two steps (marked, then deleted),
 // never while a commit claims it.
 
-// Collector collects storage domains.
+// Collector collects the storage domain.
 type Collector struct {
 	Service *Service
 	Holder  string        // this replica, for the leases
@@ -68,8 +68,8 @@ var ErrLeaseLost = errors.New("blob: the collector lost its lease")
 
 func gcLease(domain string) string { return "kista/blob/gc/" + domain }
 
-// Run collects every domain every interval (0: never) and resolves deleting tombstones every five
-// minutes, each domain on its own, until ctx is done.
+// Run collects the configured domain (one, default: spec 0053 phase 5a-2) every interval (0: never)
+// and resolves deleting tombstones every five minutes, until ctx is done.
 func (c *Collector) Run(ctx context.Context, interval time.Duration) {
 	var wg sync.WaitGroup
 	for _, d := range c.Service.Domains() {
@@ -241,16 +241,16 @@ func (c *Collector) release(ctx context.Context, domain string) {
 // builds deletes Builds no release references, unused for the grace.
 func (c *Collector) builds(ctx context.Context, domain string, cutoff time.Time, r *Result) error {
 	if !r.DryRun {
-		if _, err := c.Service.st.FillUsedAt(ctx, domain); err != nil {
+		if _, err := c.Service.st.FillUsedAt(ctx); err != nil {
 			return err
 		}
-		if _, err := c.Service.st.FillBodyLen(ctx, domain); err != nil { // spec 0038
+		if _, err := c.Service.st.FillBodyLen(ctx); err != nil {
 			return err
 		}
 	}
 	after := ""
 	for {
-		ids, err := c.Service.st.DeadBuilds(ctx, domain, cutoff, after, gcBatch)
+		ids, err := c.Service.st.DeadBuilds(ctx, cutoff, after, gcBatch)
 		if err != nil || len(ids) == 0 {
 			return err
 		}

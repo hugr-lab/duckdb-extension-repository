@@ -35,7 +35,7 @@ bootstrap:
 	for name, c := range map[string]struct{ file, want string }{
 		"no tenant":                        {base + "bootstrap: { channels: [ { name: prod, kind: signed, key: 'file:a.pem' } ] }\n", "needs a tenant"},
 		"a reserved tenant name":           {base + "bootstrap: { tenant: { name: api } }\n", "reserved"},
-		"an unknown domain":                {base + "bootstrap: { tenant: { name: acme, domain: nope } }\n", "no blob domain"},
+		"a domain (spec 0053: one)":        {base + "bootstrap: { tenant: { name: acme, domain: default } }\n", "field domain not found"},
 		"a signed channel without a key":   {base + "bootstrap: { tenant: { name: acme }, channels: [ { name: prod, kind: signed } ] }\n", "signer reference"},
 		"a passthrough channel with a key": {base + "bootstrap: { tenant: { name: acme }, channels: [ { name: core, kind: passthrough, key: 'file:a.pem' } ] }\n", "holds no key"},
 		"a bad DuckDB version":             {base + "bootstrap: { tenant: { name: acme }, channels: [ { name: prod, kind: signed, key: 'file:a.pem', versions: [latest] } ] }\n", "DuckDB version"},

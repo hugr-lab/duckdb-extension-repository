@@ -80,7 +80,7 @@ serve:
   [Signing keys](signing-keys.md)).
 - SQLite means one replica. PostgreSQL and SQL Server are the multi-replica stores (see
   [State](state.md)).
-- `blob.domains` must include a domain named `default`. With `profile: dev` and an absolute SQLite
+- `blob.domains` holds one domain, named `default`. With `profile: dev` and an absolute SQLite
   path you may leave `blob` out: the default domain is then a `blobs` directory beside the database
   file, and the spool directory a `spool` directory beside it.
 - One plain `http` listener is enough for public extensions and DuckDB's built-in HTTP client. The

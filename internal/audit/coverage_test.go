@@ -313,7 +313,7 @@ func TestCoverage(t *testing.T) {
 	rel := &release.Service{Store: st, Blob: bs, Signers: ks, Authz: authz.ServerAdmin{},
 		Meta: release.MetaLimits{SummaryMax: 160, LicenseMax: 100, URLMax: 400, Icon: icon.Limits{MaxBytes: 256 << 10, MinSide: 64, MaxSide: 512}}}
 	en := &env{st: st, ks: ks, dir: dir, t: t, rel: rel, hit: map[string]bool{},
-		ten: &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, HasDomain: func(d string) bool { return d == "default" }},
+		ten: &tenants.Service{Store: st, Authz: authz.ServerAdmin{}},
 		adm: &tenants.AuthAdmin{Store: st, Authz: authz.ServerAdmin{}, Fetch: &fakeIDP{idpKey}, PublicURL: "https://kista.example"},
 		up: &upstream.Service{Store: st, Releases: rel, Blob: bs, Authz: authz.ServerAdmin{}, MaxBody: 1 << 20, MaxIngests: 4, Fetch: repoFetch{},
 			Log: slog.New(slog.DiscardHandler)},
@@ -321,10 +321,10 @@ func TestCoverage(t *testing.T) {
 	rctx := audit.WithRequest(ctx, audit.Request{Client: "198.51.100.9", ID: "r1"})
 	do := func(f func() error) func() error { return f }
 
-	en.expect("tenants.Service.CreateTenant", do(func() error { _, err := en.ten.CreateTenant(rctx, admin, "acme", "Acme", ""); return err }), "tenant.create")
+	en.expect("tenants.Service.CreateTenant", do(func() error { _, err := en.ten.CreateTenant(rctx, admin, "acme", "Acme"); return err }), "tenant.create")
 	// spec 0038: a tenant created with its limits
 	en.expect("tenants.Service.CreateTenantWithLimits", do(func() error {
-		_, err := en.ten.CreateTenantWithLimits(rctx, admin, "limited", "", "", map[string]int64{store.LimitBytes: 1 << 30})
+		_, err := en.ten.CreateTenantWithLimits(rctx, admin, "limited", "", map[string]int64{store.LimitChannels: 10})
 		return err
 	}), "tenant.create", "tenant.limits")
 	en.expect("tenants.Service.AddVersion", do(func() error {

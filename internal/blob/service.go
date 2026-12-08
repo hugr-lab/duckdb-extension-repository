@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"os"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -75,12 +74,6 @@ func StoreID(kind string, s Store) string {
 	return hex.EncodeToString(h[:])
 }
 
-// overlap reports whether two store ids share objects: one, as a path, contains the other.
-func overlap(a, b string) bool {
-	a, b = strings.TrimSuffix(a, "/")+"/", strings.TrimSuffix(b, "/")+"/"
-	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
-}
-
 // marker is the content of MarkerKey.
 type marker struct {
 	Domain     string `json:"domain"`
@@ -88,8 +81,8 @@ type marker struct {
 	Deployment string `json:"deployment"`
 }
 
-// NewService checks every domain (pin, marker, not public), prepares the spool directory and
-// sweeps what a previous run left in it.
+// NewService checks the one domain, default (spec 0053 phase 5a-2: its pin, marker, not public),
+// prepares the spool directory and sweeps what a previous run left in it.
 func NewService(ctx context.Context, st *store.Store, domains []Domain, o Options) (*Service, error) {
 	if o.MaxBody <= 0 || o.MaxIngests <= 0 {
 		return nil, errors.New("blob: max_body and max_ingests must be positive")
@@ -100,20 +93,10 @@ func NewService(ctx context.Context, st *store.Store, domains []Domain, o Option
 	s := &Service{st: st, domains: map[string]Domain{}, sem: make(chan struct{}, o.MaxIngests), maxBody: o.MaxBody,
 		reads: make(chan struct{}, cmp.Or(max(o.MaxAttachmentReads, 0), 8)),
 		log:   o.Log, cache: map[cacheKey]cached{}}
-	for i, d := range domains {
-		if err := store.ValidDomain(d.Name); err != nil {
-			return nil, err
-		}
-		if _, dup := s.domains[d.Name]; dup {
-			return nil, fmt.Errorf("%w: domain %s is configured twice", ErrDomain, d.Name)
-		}
-		for _, e := range domains[:i] {
-			if overlap(d.Store.ID(), e.Store.ID()) {
-				return nil, fmt.Errorf("%w: domains %s and %s share a store", ErrDomain, e.Name, d.Name)
-			}
-		}
-		s.domains[d.Name] = d
+	if len(domains) != 1 || domains[0].Name != store.DefaultDomain {
+		return nil, fmt.Errorf("%w: one storage domain, named %s (spec 0053)", ErrDomain, store.DefaultDomain)
 	}
+	s.domains[store.DefaultDomain] = domains[0]
 	// 1. the deployment id, and every existing pin must still match; nothing is pinned yet
 	deployment, err := s.deployment(ctx)
 	if err != nil {
@@ -131,7 +114,7 @@ func NewService(ctx context.Context, st *store.Store, domains []Domain, o Option
 	if err := s.CheckPublic(ctx); err != nil {
 		return nil, err
 	}
-	// 3. only now pin new domains, so a store kista refused is never pinned
+	// 3. only now pin the domain's store, so a store kista refused is never pinned
 	if err := s.pin(ctx, true); err != nil {
 		return nil, err
 	}
@@ -162,38 +145,34 @@ func (s *Service) deployment(ctx context.Context) (string, error) {
 	return id, err
 }
 
-// pin compares every configured domain with its pin; with create, it pins those that have none (a
-// replica racing on the same pin re-reads and compares).
+// pin compares the domain's store with the deployment's pin (spec 0053 phase 5a-2: kept with the
+// deployment); with create, it pins it when there is none (a replica racing on the same pin re-reads
+// and compares).
 func (s *Service) pin(ctx context.Context, create bool) error {
-	for _, name := range s.Domains() {
-		d := s.domains[name]
-		id := StoreID(d.Kind, d.Store)
-		var err error
-		for range 2 {
-			err = s.st.InTx(ctx, "kista/blob/domains", func(tx *store.Tx) error {
-				pin, err := tx.GetStorageDomain(ctx, d.Name)
-				switch {
-				case errors.Is(err, store.ErrNotFound):
-					if !create {
-						return nil
-					}
-					return tx.PinStorageDomain(ctx, &store.StorageDomain{Name: d.Name, Kind: d.Kind, StoreID: id})
-				case err != nil:
-					return err
-				case pin.StoreID != id || pin.Kind != d.Kind:
-					return fmt.Errorf("%w: domain %s now points at another store than the one it was first used with", ErrDomain, d.Name)
+	d := s.domains[store.DefaultDomain]
+	id := StoreID(d.Kind, d.Store)
+	var err error
+	for range 2 {
+		err = s.st.InTx(ctx, "kista/blob/domains", func(tx *store.Tx) error {
+			pin, err := tx.GetBlobPin(ctx)
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				if !create {
+					return nil
 				}
-				return nil
-			})
-			if !errors.Is(err, store.ErrExists) {
-				break
+				return tx.PinBlob(ctx, store.BlobPin{Kind: d.Kind, StoreID: id})
+			case err != nil:
+				return err
+			case pin.StoreID != id || pin.Kind != d.Kind:
+				return fmt.Errorf("%w: domain %s now points at another store than the one it was first used with", ErrDomain, d.Name)
 			}
-		}
-		if err != nil {
-			return err
+			return nil
+		})
+		if !errors.Is(err, store.ErrExists) {
+			break
 		}
 	}
-	return nil
+	return err
 }
 
 // Close releases the spool directory and the domains' stores.
@@ -261,8 +240,8 @@ func (s *Service) CheckPublic(ctx context.Context) error {
 	return nil
 }
 
-// PublicDomains returns the domains whose marker can be read anonymously right now (serving refuses
-// their tenants), and logs the ones it could not check.
+// PublicDomains returns the domains whose marker can be read anonymously right now (while the one
+// domain is, serving refuses every tenant), and logs the ones it could not check.
 func (s *Service) PublicDomains(ctx context.Context) []string {
 	var out []string
 	for _, name := range s.Domains() {
@@ -285,25 +264,6 @@ func (s *Service) Domains() []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// HasDomain reports whether a domain is configured.
-func (s *Service) HasDomain(name string) bool { _, ok := s.domains[name]; return ok }
-
-// MissingDomains returns the tenants whose storage domain is not configured. They are served
-// nothing (fail closed); kista logs them at startup.
-func (s *Service) MissingDomains(ctx context.Context) ([]string, error) {
-	ts, err := s.st.ListTenants(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, t := range ts {
-		if !s.HasDomain(t.StorageDomain) && t.DeletedAt.IsZero() { // a tombstone's domain may leave the configuration
-			out = append(out, t.Name)
-		}
-	}
-	return out, nil
 }
 
 func (s *Service) domain(name string) (Domain, error) {

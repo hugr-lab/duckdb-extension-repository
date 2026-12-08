@@ -19,6 +19,7 @@ import (
 
 // Blob configures where extension bodies are stored (spec 0005). The whole block is file-only.
 type Blob struct {
+	// Domains is the one storage domain, named default (spec 0053 phase 5a-2), as a list of one.
 	Domains    []BlobDomain `yaml:"domains"`
 	SpoolDir   string       `yaml:"spool_dir"`
 	MaxBody    ByteSize     `yaml:"max_body"`
@@ -77,17 +78,6 @@ type AzureBlobDomain struct {
 	// Azurite only, with profile dev: an endpoint on loopback and the account key from a file.
 	Endpoint       string `yaml:"endpoint"`
 	AccountKeyFile string `yaml:"account_key_file"`
-}
-
-// where is the cloud or emulator endpoint an account lives in (account names are unique per cloud).
-func (a AzureBlobDomain) where() string {
-	if a.Endpoint != "" {
-		return strings.ToLower(strings.TrimSuffix(a.Endpoint, "/"))
-	}
-	if a.Cloud == "" {
-		return "public"
-	}
-	return a.Cloud
 }
 
 // ByteSize is a size written as a number of bytes or with a KiB, MiB or GiB suffix.
@@ -164,16 +154,6 @@ func (c Config) BlobLimits() (maxBody int64, maxIngests int) {
 	return maxBody, maxIngests
 }
 
-// HasBlobDomain reports whether a storage domain is configured.
-func (c Config) HasBlobDomain(name string) bool {
-	for _, d := range c.BlobDomains() {
-		if d.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
 var (
 	s3Bucket = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 	ipLike   = regexp.MustCompile(`^\d+\.\d+\.\d+\.\d+$`)
@@ -192,25 +172,11 @@ func validateBlob(bad func(string, ...any), c Config) {
 	if b.MaxIngests < 0 || b.MaxIngests > 256 {
 		bad("blob.max_ingests must be within 1..256")
 	}
-	seen := map[string]bool{}
-	if len(b.Domains) > 0 {
-		hasDefault := false
-		for _, d := range b.Domains {
-			hasDefault = hasDefault || d.Name == store.DefaultDomain
-		}
-		if !hasDefault {
-			bad("blob.domains must include %q: tenants created without a domain, and every tenant created before storage domains, live there", store.DefaultDomain)
-		}
+	if len(b.Domains) > 1 || len(b.Domains) == 1 && b.Domains[0].Name != store.DefaultDomain {
+		bad("blob.domains holds one storage domain, named %q (spec 0053: one domain for every tenant)", store.DefaultDomain)
 	}
 	for i, d := range b.Domains {
 		where := fmt.Sprintf("blob.domains[%d]", i)
-		if store.ValidDomain(d.Name) != nil {
-			bad("%s.name must match [a-z][a-z0-9-]{0,15}", where)
-		}
-		if seen[d.Name] {
-			bad("%s: domain %s is defined twice", where, d.Name)
-		}
-		seen[d.Name] = true
 		if d.Timeout != 0 && (d.Timeout < time.Second || d.Timeout > 5*time.Minute) {
 			bad("%s.timeout must be within 1s..5m", where)
 		}
@@ -260,32 +226,6 @@ func validateBlob(bad func(string, ...any), c Config) {
 			bad("%s.kind must be fs, s3, azureblob or gcs", where)
 		}
 	}
-	// two domains on one store would share objects (and one's garbage collection would delete the
-	// other's); the service refuses overlap by store identity too
-	for i, a := range b.Domains {
-		for _, o := range b.Domains[:i] {
-			if a.Kind == o.Kind && a.Kind == "fs" && a.FS != nil && o.FS != nil && pathsOverlap(a.FS.Root, o.FS.Root) ||
-				a.Kind == o.Kind && a.Kind == "s3" && a.S3 != nil && o.S3 != nil && strings.EqualFold(a.S3.Endpoint, o.S3.Endpoint) &&
-					a.S3.Bucket == o.S3.Bucket && pathsOverlap("/"+a.S3.Prefix, "/"+o.S3.Prefix) {
-				bad("blob.domains: %s and %s share a store", o.Name, a.Name)
-			}
-			if a.Kind == o.Kind && a.Kind == "gcs" && a.GCS != nil && o.GCS != nil && a.GCS.EndpointURL == o.GCS.EndpointURL &&
-				a.GCS.Bucket == o.GCS.Bucket && pathsOverlap("/"+a.GCS.Prefix, "/"+o.GCS.Prefix) {
-				bad("blob.domains: %s and %s share a store", o.Name, a.Name)
-			}
-			if a.Kind == o.Kind && a.Kind == "azureblob" && a.AzureBlob != nil && o.AzureBlob != nil &&
-				a.AzureBlob.where() == o.AzureBlob.where() &&
-				a.AzureBlob.Account == o.AzureBlob.Account && a.AzureBlob.Container == o.AzureBlob.Container &&
-				pathsOverlap("/"+a.AzureBlob.Prefix, "/"+o.AzureBlob.Prefix) {
-				bad("blob.domains: %s and %s share a store", o.Name, a.Name)
-			}
-		}
-	}
-}
-
-func pathsOverlap(a, b string) bool {
-	a, b = strings.TrimSuffix(a, "/")+"/", strings.TrimSuffix(b, "/")+"/"
-	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
 }
 
 func validateS3(bad func(string, ...any), where string, s S3Domain, dev bool) {

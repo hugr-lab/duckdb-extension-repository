@@ -15,11 +15,11 @@ import (
 // Spec 0038: a tenant's limits.
 
 // limitsOut is a tenant's limits as answers show them: for each, what is set ("default",
-// "unlimited" or a number), what applies (a number, or null for unlimited bytes) and what is used.
+// "unlimited" or a number), what applies (a number) and what is used.
 func limitsOut(l tenants.Limits) map[string]any {
 	out := map[string]any{}
 	for _, n := range store.LimitNames {
-		out[n] = map[string]any{"set": tenants.LimitValue(l.Set.Get(n)), "limit": tenants.LimitInForce(l.Limit.Get(n)), "used": l.Used.Get(n)}
+		out[n] = map[string]any{"set": tenants.LimitValue(l.Set.Get(n)), "limit": l.Limit.Get(n), "used": l.Used.Get(n)}
 	}
 	return map[string]any{"limits": out}
 }
@@ -69,8 +69,7 @@ func (h *Handler) setTenantLimits(w http.ResponseWriter, r *http.Request, c call
 	limitsReply(w, r, t, l)
 }
 
-// parseLimits reads a limits object: each value a number, "unlimited", "default", or for bytes a
-// size ("50GiB").
+// parseLimits reads a limits object: each value a number, "unlimited" or "default".
 func parseLimits(in map[string]json.RawMessage) (map[string]int64, error) {
 	set := map[string]int64{}
 	for n, raw := range in {

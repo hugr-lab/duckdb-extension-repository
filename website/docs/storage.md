@@ -5,8 +5,8 @@ title: Storage
 # Storage
 
 kista keeps extension bodies in an object store and everything about them in its
-[database](state.md). A body is stored once per **storage domain**, as a precompressed deflate
-stream addressed by its own hash; signatures are 256-byte rows in the database, one per release.
+[database](state.md). A body is stored once, in the one **storage domain**, as a precompressed
+deflate stream addressed by its own hash; signatures are 256-byte rows in the database, one per release.
 Serving assembles `gzip header ‖ stored stream ‖ signature ‖ trailer` on the fly, and checks every
 1 MiB chunk against a digest recorded in the database before it sends it.
 
@@ -34,11 +34,11 @@ with the platform's identity (EKS Pod Identity, IRSA, ECS task roles, EC2 instan
 `gcs` domain authenticates as a Google service account, through the metadata server or workload
 identity federation.
 
-## Storage domains
+## The storage domain
 
-A storage domain is a named store from the configuration. Every tenant belongs to one, chosen when
-the tenant is created and never changed. Deduplication happens only inside a domain, so a data
-residency requirement or a sovereign cloud gets a domain of its own.
+kista keeps every body, icon, document and upload chunk in one store, the storage domain
+`default`, for every tenant (spec 0053: one catalogue, one domain). Deduplication happens across
+tenants and sources: a body several tenants hold is stored once.
 
 ```yaml title="kista.yaml"
 blob:                                  # file-only: no KISTA_* overrides
@@ -54,37 +54,22 @@ blob:                                  # file-only: no KISTA_* overrides
         sse: none
         access_key_file: /run/secrets/s3-access
         secret_key_file: /run/secrets/s3-secret
-    - name: cn
-      kind: azureblob
-      azureblob:
-        account: kistacn
-        container: bodies
-        cloud: china
-        identity: { kind: workload, client_id: "…", tenant_id: "…" }
   spool_dir: /var/lib/kista/spool
   max_body: 1GiB
   max_ingests: 4
 ```
 
-```bash
-kista admin -config kista.yaml tenant create acme-cn -domain cn
-```
-
-The API takes `storage_domain` on tenant creation, for a server administrator only.
-
-- **`default` is required.** When `blob.domains` is set it must include a domain named `default`:
-  tenants created without `-domain` live there.
+- **One domain, named `default`.** `blob.domains` holds exactly one entry, named `default`; another
+  name or a second domain refuses to start. A tenant has no domain of its own.
 - **Without a `blob` block** kista uses one `fs` domain, `default`, at `/var/lib/kista/blobs`. With
   `profile: dev` and an SQLite store at an absolute path, the directory sits beside the database
   file (`blobs/`), as does the spool (`spool/`).
-- A tenant whose domain is not configured is served nothing; its requests fail closed and the
-  condition is logged. It never falls back to another domain.
 
 ### Settings
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `blob.domains[].name` | required | `[a-z][a-z0-9-]{0,15}`, unique |
+| `blob.domains[].name` | required | `default`, the one domain |
 | `blob.domains[].kind` | required | `fs`, `s3`, `azureblob` or `gcs`, with exactly one matching block |
 | `blob.domains[].timeout` | `30s` | remote stores only, `1s` to `5m`: connecting, response headers, and idle reads or writes |
 | `blob.spool_dir` | `/var/lib/kista/spool` | where incoming files are spooled; absolute |
@@ -93,26 +78,23 @@ The API takes `storage_domain` on tenant creation, for a server administrator on
 
 ### Pinning and the marker
 
-At startup kista checks every domain before it serves:
+At startup kista checks the domain before it serves:
 
-1. Each domain's store identity (kind, endpoint or account, bucket, container or root, prefix) is
-   compared with the one pinned in the database on first use. A domain that now points at another
-   store refuses to start.
-2. Each store holds a marker object, `kista-domain.json`, naming the domain and the deployment. It
+1. The domain's store identity (kind, endpoint or account, bucket, container or root, prefix) is
+   compared with the one pinned in the database (with the deployment) on first use. A domain that now
+   points at another store refuses to start.
+2. The store holds a marker object, `kista-domain.json`, naming the domain and the deployment. It
    is written if absent and read back. A store whose marker names another deployment or another
    domain is refused, so two kista deployments never share a prefix.
 3. An anonymous, unsigned read of the marker (a `HEAD`, or on `gcs` a metadata `GET`) must fail. If it succeeds the domain is public and
    kista refuses to start. The check repeats every 10 minutes while serving; a domain found public
-   then has its tenants refused. A backend that cannot tell is logged, not refused.
-4. Only then are new domains pinned.
+   then has every request for a body refused. A backend that cannot tell is logged, not refused.
+4. Only then is a new store pinned.
 
-Two domains that overlap (the same root, or the same bucket or container with one prefix inside
-the other) are refused by the configuration check and again by store identity. A store kista
-refused is never pinned: pointing the configuration back at the right store is enough to recover.
+A store kista refused is never pinned: pointing the configuration back at the right store is enough
+to recover.
 
-`kista admin blob check` runs these checks and lists tenants whose domain is not configured (a
-deleted tenant's domain is not listed; keep it configured until the collector has removed the
-tenant's bodies, since the collector runs only over configured domains):
+`kista admin blob check` runs these checks:
 
 ```bash
 kista admin -config kista.yaml blob check
@@ -344,12 +326,11 @@ kista admin -config kista.yaml blob verify                    # quick: present a
 kista admin -config kista.yaml blob verify -full              # read every chunk, check its digest
 kista admin -config kista.yaml blob verify -full -mark        # also mark what a reader would
 kista admin -config kista.yaml blob verify -full -unmark      # clear marks of bodies found intact
-kista admin -config kista.yaml blob verify -domain cn -concurrency 8
+kista admin -config kista.yaml blob verify -concurrency 8
 ```
 
 | Flag | Meaning |
 | --- | --- |
-| `-domain <d>` | one domain; default every configured domain |
 | `-full` | read each stream through serving's reader and check every chunk |
 | `-mark` | with `-full`: mark `missing`, `short` and `corrupt` records (served `503` until repaired) |
 | `-unmark` | with `-full`: clear the mark of a record whose object reads intact |
@@ -401,12 +382,12 @@ gc:                     # file-only
 - **Grace.** What became unreferenced is kept for `gc.grace`, so intakes in flight, downloads in
   progress and replica caches never lose a body. The grace must be at least four times the one-hour
   intake deadline.
-- **One replica per domain.** A pass holds a per-domain lease in the database. Each domain is
-  collected on its own schedule; a replica that finds the lease held tries again later. A resolver
+- **One replica at a time.** A pass holds the domain's lease in the database; a replica that finds
+  the lease held tries again later. A resolver
   runs every five minutes regardless of `gc.interval`, to finish deletes a crashed pass left
   unresolved.
 - **Fail closed.** A store that cannot list, a database error, or a marker that is not this
-  deployment's stops the pass for the domain; nothing is deleted on a guess.
+  deployment's stops the pass; nothing is deleted on a guess.
 - Each pass writes the server event `storage.gc` with its counts (`builds`, `bodies`, `marked`,
   `streams`, `tmp`, `attachments`, `uploads`, `bytes`, ...), outcome `failed` when it stopped on an
   error.
@@ -416,7 +397,6 @@ Run a pass by hand:
 ```bash
 kista admin -config kista.yaml blob gc                 # a dry run: counts only
 kista admin -config kista.yaml blob gc -apply          # collect
-kista admin -config kista.yaml blob gc -domain cn -apply
 ```
 
 While `gc.interval` is `0`, `-apply` also needs `-force`, which vouches that every replica runs this
@@ -448,8 +428,8 @@ it in removes the pin. See [Publishing](publishing.md).
 
 ## Attachments
 
-[Attachments](attachments.md) (SBOMs, scans, reviews, reports) are stored in the tenant's
-storage domain as `attachments/<id>`, one object per attachment with no deduplication. Every read is
+[Attachments](attachments.md) (SBOMs, scans, reviews, reports) are stored in the storage domain as
+`attachments/<id>`, one object per attachment with no deduplication. Every read is
 checked against the content hash in the record. The collector removes the attachments of bodies
 the tenant no longer holds (and has not blocked), superseded versions older than a year, and
 objects without a record older than the grace. `blob verify` checks extension bodies only.
@@ -457,26 +437,26 @@ objects without a record older than the grace. `blob verify` checks extension bo
 ## Entries' icons
 
 A catalogue entry's [icon](catalogue.md#give-an-entry-an-icon-and-a-summary) (spec 0036) is stored
-in the tenant's storage domain as `icons/<sha256>`, content-addressed: tenants sharing a domain
-share an object only when both were sent the same bytes, and every read goes through the reader's
+in the storage domain as `icons/<sha256>`, content-addressed: entries share an object only when each
+was sent the same bytes, and every read goes through the reader's
 own entry and is checked against its hash. A write follows the streams' protocol in tables of its
 own (`icon_claims`, `icon_tombstones`): it claims the hash, uploads the object (always), and writes
 the entry's metadata with its claim checked. The collector lists `icons/`, marks an object no entry
-of the domain's tenants references and no live claim holds, and deletes it a grace later, as it
+references and no live claim holds, and deletes it a grace later, as it
 does streams; its `storage.gc` event counts them as `icons`. A deleted tenant's icons go with the
 collector's next pass. An icon counts toward its source's `catalogue.max_bytes`.
 
 ## Bundle uploads
 
-An operator may upload a bundle for an air-gapped site into a domain's `imports/<name>` (inside its
-configured prefix) with the store's own tools, and import it with
-`kista admin bundle import <tenant> blob:<domain>/imports/<name>`
+An operator may upload a bundle for an air-gapped site into the domain's `imports/<name>` (inside
+its configured prefix) with the store's own tools, and import it with
+`kista admin bundle import <tenant> blob:default/imports/<name>`
 ([Importing a bundle](upstreams.md#importing-a-bundle)). kista only reads `imports/`: every backend
 refuses to write, delete or list it, and the collector never touches it. Remove the object after
 the import.
 
 A bundle uploaded over the API ([Uploading a bundle](upstreams.md#uploading-a-bundle)) is stored
-in the tenant's domain as one object per chunk, `uploads/<uuid>`, which kista writes and deletes.
+in the storage domain as one object per chunk, `uploads/<uuid>`, which kista writes and deletes.
 The collector deletes the chunks of uploads that were imported, aborted or expired, and the objects
 under `uploads/` older than its grace that no chunk names (a crash's, a deleted tenant's); its
 `storage.gc` event counts them as `chunks`.

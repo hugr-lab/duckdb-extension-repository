@@ -951,7 +951,7 @@ func (x *exporter) file(ctx context.Context, c bundle.Cell, bodyHash string, sig
 	k := bodyHash + "/" + hex.EncodeToString(sig)
 	f := x.files[k]
 	if f == nil {
-		rec, err := x.s.Store.GetBlob(ctx, x.t.StorageDomain, bodyHash)
+		rec, err := x.s.Store.GetBlob(ctx, store.DefaultDomain, bodyHash)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			return rejected(whyNoBody), nil, nil

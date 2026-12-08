@@ -13,8 +13,8 @@ backup.
 
 | State | Where | What it holds | Backed up with |
 | --- | --- | --- | --- |
-| The database | PostgreSQL, SQL Server or SQLite (`store`) | tenants, channels, DuckDB versions, keys (public keys and signer references), key history, releases and their signatures, blob records (body length and chunk digests), issuers, grants, publishers, upstreams, attachments' records, events, statistics, the deployment id and the storage domain pins | the engine's own backups; `kista admin backup` for SQLite |
-| Blob storage | each storage domain's store (`blob.domains`: `fs`, `s3`, `azureblob`) | extension bodies (`streams/`), attachment contents (`attachments/`), the domain marker `kista-domain.json` | the object store's own backup, snapshots or versioning |
+| The database | PostgreSQL, SQL Server or SQLite (`store`) | tenants, channels, DuckDB versions, keys (public keys and signer references), key history, releases and their signatures, blob records (body length and chunk digests), issuers, grants, publishers, upstreams, attachments' records, events, statistics, the deployment id and its storage domain's pin | the engine's own backups; `kista admin backup` for SQLite |
+| Blob storage | the storage domain's store (`blob.domains`: `fs`, `s3`, `azureblob`, `gcs`) | extension bodies (`streams/`), attachment contents (`attachments/`), the domain marker `kista-domain.json` | the object store's own backup, snapshots or versioning |
 | Private keys | each key source (`signers.sources`; key files in `signers.file_dir`) | the channel signing keys, and the tenants' client keys (a lost client key means every source refuses the tenant until a new key's public key is registered there) | the key source's own backup; kista never sees private keys |
 
 Also part of a deployment, and backed up with your configuration management:
@@ -35,10 +35,10 @@ Not state: the spool directory (`blob.spool_dir`) holds files only while they ar
   against chunk digests in the database. A body in the store without its record is never served.
 - **Blob records point at objects.** Each body record names a stream object in its domain. A record
   whose object is gone is served `503` once a reader finds it.
-- **Storage domains are pinned.** The database records each domain's store identity (its kind plus
-  the `fs` root, or the endpoint, bucket and prefix, or the account, container and prefix). Each
-  store holds `kista-domain.json` naming the domain, the store and the deployment id from the
-  database. At startup kista refuses a domain whose store does not match its pin or whose marker
+- **The storage domain is pinned.** The database records its store identity with the deployment
+  (its kind plus the `fs` root, or the endpoint, bucket and prefix, or the account, container and
+  prefix). The store holds `kista-domain.json` naming the domain, the store and the deployment id
+  from the database. At startup kista refuses a store that does not match its pin or whose marker
   names another deployment or domain.
 - **Keys live outside.** The database holds only public keys and signer references. A key whose
   private part is lost cannot sign again: that channel needs a new key and a
@@ -89,8 +89,8 @@ Copy the domain's objects with the store's tools, keeping their keys: `streams/`
      `0600`, and remove any `-wal` and `-shm` files left by the previous database.
    - PostgreSQL and SQL Server: restore with the engine's tools.
 3. **Restore the blob storage to the same location**: the same `fs` root, or the same endpoint,
-   bucket or container, and prefix, including `kista-domain.json`. The pins in the database refuse
-   another location, and there is no command to re-pin a domain.
+   bucket or container, and prefix, including `kista-domain.json`. The pin in the database refuses
+   another location, and there is no command to re-pin the domain.
 4. **Make sure the key sources still hold every key** the restored database names.
 5. **Check the schema and the storage** with the binary you will run:
 
@@ -101,8 +101,8 @@ Copy the domain's objects with the store's tools, keeping their keys: `streams/`
 
    `check` must print `schema ok`. A database restored from before an upgrade may need migrations
    (`kista admin migrate`, or `store.migrate: auto`); a binary older than the backup's
-   `min_reader` is refused ([Upgrading](upgrading.md)). `blob check` prints `domain <d> ok` per
-   domain and fails if a tenant's domain is not configured.
+   `min_reader` is refused ([Upgrading](upgrading.md)). `blob check` prints `domain default ok`, and
+   fails when the store does not match its pin or marker.
 6. **Verify the bodies** (below), then start `kista serve`.
 
 ## Verifying bodies after a restore
@@ -124,8 +124,7 @@ kista admin -config /etc/kista/kista.yaml blob verify -full -unmark    # read ev
 - **`-mark`** (with `-full`): marks `missing`, `short` and `corrupt` bodies as a reader would, so
   they are served `503` instead of failing mid-download. If most bodies checked so far look missing
   or short, the pass stops and marks nothing more: that usually means the wrong store.
-- `-domain <d>` checks one domain; `-concurrency <n>` (1 to 32, default 4) sets how many records
-  are checked at once.
+- `-concurrency <n>` (1 to 32, default 4) sets how many records are checked at once.
 - It checks extension bodies only. Attachment contents (`attachments/`) are not covered; check one
   with `kista admin attachment show <tenant> <extension> <id> -content`.
 

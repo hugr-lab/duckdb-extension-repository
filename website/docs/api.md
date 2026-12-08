@@ -136,7 +136,7 @@ Errors are `application/problem+json`:
 | `chunks-busy` | `429`: too many chunks of one bundle upload in flight; `Retry-After: 1` |
 | `catalogue-full` | `429`: the source's catalogue holds as many bytes as it may (`catalogue.max_bytes`; its entries' icons count, spec 0036); no `Retry-After`: it clears when the source's builds are placed, purged or trimmed, so a client stops |
 | `issuer-busy` | `429`: an issuer is being added to the tenant; `Retry-After: 5` |
-| `tenant-limit` | `429`: a [tenant limit](administration/tenants-and-channels.md#limits) reached (spec 0038), named by the problem's `limit` member (`bytes`, `channels`, `upstreams`, `publishers`), without figures; no `Retry-After`: it clears when the tenant frees room or a server administrator raises the limit, so a client stops |
+| `tenant-limit` | `429`: a [tenant limit](administration/tenants-and-channels.md#limits) reached (spec 0038), named by the problem's `limit` member (`channels`), without figures; no `Retry-After`: it clears when the tenant frees room or a server administrator raises the limit, so a client stops |
 | `unavailable` | `503`; with `Retry-After: 1` when the store or the storage collector is busy |
 
 `401` and `404` have constant bytes and no `detail`, except a publisher's signed request's `401`,
@@ -221,14 +221,14 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
 #### The tenant record
 
 ```json
-{"name": "acme", "display_name": "Acme Corp", "state": "suspended", "storage_domain": "default",
+{"name": "acme", "display_name": "Acme Corp", "state": "suspended",
  "created_at": "2026-10-01T09:00:00Z", "suspended_at": "2026-10-02T09:00:00Z",
  "deletable_at": "2026-10-09T09:00:00Z", "etag": "\"v7\""}
 ```
 
 - `state` is `active`, `suspended`, `deleting` or `deleted`.
 - `suspended_at` is set while the tenant is suspended (it stays set once its deletion started).
-- Server administrators only: `storage_domain`; `deletable_at`, when a suspended tenant may be
+- Server administrators only: `deletable_at`, when a suspended tenant may be
   deleted (`suspended_at` plus `tenants.min_suspended`; absent for a tenant suspended by an older
   kista); and, on `GET tenants/{t}` and `DELETE tenants/{t}` of a deleting or deleted tenant,
   `deletion`: `started_at`, `started_by`, `passes`, `table` (the table the reaper reached),
@@ -237,29 +237,26 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
   `id`, `fingerprint`, `signer_ref`).
 - `GET tenants?state=deleting,deleted` lists the tenants in those states (`400` for another value).
   Without `state`, every state but `deleted` is listed.
-- `POST tenants` takes `name`, and optionally `display_name`, `storage_domain` and
-  `limits` (the limits' `PUT` body: [the tenant's limits](#the-tenants-limits)), applied in the
-  creating transaction and recorded as `tenant.limits` beside `tenant.create`.
+- `POST tenants` takes `name`, and optionally `display_name` and `limits` (the limits' `PUT` body:
+  [the tenant's limits](#the-tenants-limits)), applied in the creating transaction and recorded as
+  `tenant.limits` beside `tenant.create`. Another member is `400`.
 
 #### The tenant's limits
 
-A server administrator limits what a tenant can make its catalogue grow by and how many channels,
-upstreams and publishers of its own it holds (spec 0038, [Limits](administration/tenants-and-channels.md#limits)).
+A server administrator limits how many channels a tenant holds (spec 0038,
+[Limits](administration/tenants-and-channels.md#limits)).
 
 - `GET tenants/{t}/limits` (the tenant's administrators and server administrators, a suspended
-  tenant's too for the latter) answers `{"limits": {"bytes": {"set", "limit", "used"}, "channels": …,
-  "upstreams": …, "publishers": …}}`: `set` is the tenant's own value (a number, `"unlimited"`, or
-  `"default"` when the configuration's `limits:` applies), `limit` the value in force (a number, or
-  `null` for unlimited bytes; a count's unlimited is its ceiling), `used` what it counts. Its `ETag`
-  is over the stored values.
-- `PUT tenants/{t}/limits` (server administrators) takes the limits it names, e.g.
-  `{"bytes": "50GiB", "channels": 20, "upstreams": "default", "publishers": "unlimited"}`: a number
-  (for `bytes` also a size: `KiB`, `MiB`, `GiB`, `TiB`), `0` for none, `"unlimited"`, or
-  `"default"`. A limit left out is unchanged. A count above its ceiling, a negative number or an
-  unknown name is `400`. `If-Match`, when sent, must be the `GET`'s ETag (`412` otherwise). It
-  answers as the `GET`. A change writes `tenant.limits` with each changed limit's `old` and `new`
-  stored value and the `limit` in force; one that changes nothing writes nothing. The tenant's
-  version is not bumped.
+  tenant's too for the latter) answers `{"limits": {"channels": {"set", "limit", "used"}}}`: `set` is
+  the tenant's own value (a number, `"unlimited"`, or `"default"` when the configuration's `limits:`
+  applies), `limit` the value in force (a number; unlimited is the ceiling), `used` what it counts.
+  Its `ETag` is over the stored value.
+- `PUT tenants/{t}/limits` (server administrators) takes the limit it names, e.g.
+  `{"channels": 20}`: a number, `0` for none, `"unlimited"`, or `"default"`. A count above its
+  ceiling, a negative number or an unknown name is `400`. `If-Match`, when sent, must be the
+  `GET`'s ETag (`412` otherwise). It answers as the `GET`. A change writes `tenant.limits` with each
+  changed limit's `old` and `new` stored value and the `limit` in force; one that changes nothing
+  writes nothing. The tenant's version is not bumped.
 
 #### Deleting a tenant
 

@@ -7,6 +7,7 @@
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: the tables a deletion leaves; the reaper's `shadows` step.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: migration 0062 drops `removed_distributor_publishers`, `usage_received`, `usage_forwards`, `distributor_weeks` and `distributor_weeks_done`, so the reaper deletes none of them and the server's tables list none; the tombstone no longer clears `holder_id`.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: migration 0063 drops `feeds`, `feed_keys`, `feed_channels`, `feed_cursors`, `feed_refusals`, `feed_kept`, `statements`, `statement_counters` and `attestation_keys`, so the reaper deletes none of them; a deletion records no attestation key to retire and no feed run lease.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-2): one storage domain and the channels limit: a tenant keeps no storage domain: the rule that a deleted tenant's domain stays configured goes, and migration 0067 deletes a deleted tenant's blob rows of another domain. Tenant names are still never reused.
 - **Date**: 2026-10-12
 - **Author**: vgsml, Claude
 

@@ -1,7 +1,6 @@
 package api_test
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -10,11 +9,11 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Spec 0038: a tenant's limits. Its administrators and server administrators read them (what is set,
-// in force and used); only a server administrator sets them, a partial PUT leaving the others, a
-// no-op writing nothing, If-Match honoured when sent; each change is a tenant.limits event;
-// POST /tenants takes them; growth past a count is 429 tenant-limit naming the limit, with no
-// figures; every publisher is counted (spec 0053); a suspended tenant's limits are read and set.
+// Spec 0038: a tenant's limit. Its administrators and server administrators read it (what is set,
+// in force and used); only a server administrator sets it, a no-op writing nothing, If-Match
+// honoured when sent; each change is a tenant.limits event; POST /tenants takes it; growth past it is
+// 429 tenant-limit naming the limit, with no figures; a suspended tenant's limit is read and set.
+// Spec 0053 phase 5a-2: channels is the one limit; bytes, upstreams and publishers are refused.
 func TestTenantLimitsAPI(t *testing.T) {
 	m := newMgmt(t)
 	ta, sa, su := m.toks["tenant admin"], m.toks["server admin"], m.toks["server user"]
@@ -32,8 +31,8 @@ func TestTenantLimitsAPI(t *testing.T) {
 		return r.json(t)["limits"].(map[string]any)[name].(map[string]any)
 	}
 	r := call(200, "GET", T+"/limits", ta, "")
-	if b := limit(r, "bytes"); b["set"] != "default" || b["limit"] != nil || b["used"] == nil {
-		t.Fatalf("bytes: %v", b)
+	if l := r.json(t)["limits"].(map[string]any); len(l) != 1 {
+		t.Fatalf("the limits: %v", l)
 	}
 	if c := limit(r, "channels"); c["set"] != "default" || c["limit"] != 1000.0 || c["used"] != 2.0 {
 		t.Fatalf("channels: %v", c)
@@ -48,96 +47,59 @@ func TestTenantLimitsAPI(t *testing.T) {
 	call(404, "PUT", T+"/limits", ta, `{"channels": 3}`)
 	call(404, "PUT", T+"/limits", su, `{"channels": 3}`)
 
-	// set: a partial PUT, sizes, unlimited, 0
-	call(412, "PUT", T+"/limits", sa, `{"channels": 3}`, "If-Match", `"l0.0.0.0"`)
-	r = call(200, "PUT", T+"/limits", sa, `{"bytes": "1GiB", "channels": 3, "upstreams": 0}`, "If-Match", tag)
-	if b := limit(r, "bytes"); b["set"] != 1073741824.0 || b["limit"] != 1073741824.0 {
-		t.Fatalf("bytes set: %v", b)
+	// set, If-Match; a no-op writes nothing
+	call(412, "PUT", T+"/limits", sa, `{"channels": 3}`, "If-Match", `"l0"`)
+	r = call(200, "PUT", T+"/limits", sa, `{"channels": 3}`, "If-Match", tag)
+	if c := limit(r, "channels"); c["set"] != 3.0 || c["limit"] != 3.0 {
+		t.Fatalf("channels set: %v", c)
 	}
-	if u := limit(r, "upstreams"); u["set"] != 0.0 || u["limit"] != 0.0 {
-		t.Fatalf("upstreams set: %v", u)
-	}
-	r = call(200, "PUT", T+"/limits", sa, `{"publishers": "unlimited"}`)
-	if p, c := limit(r, "publishers"), limit(r, "channels"); p["set"] != "unlimited" || p["limit"] != 200.0 || c["set"] != 3.0 {
-		t.Fatalf("a partial PUT: %v %v", p, c)
-	}
-	// set round-trips; a no-op writes nothing
-	var body map[string]any
-	_ = json.Unmarshal(r.body, &body)
-	again := map[string]any{}
-	for n, v := range body["limits"].(map[string]any) {
-		again[n] = v.(map[string]any)["set"]
-	}
-	b, _ := json.Marshal(again)
-	call(200, "PUT", T+"/limits", sa, string(b))
+	call(200, "PUT", T+"/limits", sa, `{"channels": 3}`)
 	evs := call(200, "GET", T+"/events?kind=tenant.limits", sa, "").json(t)["events"].([]any)
-	if len(evs) != 2 {
+	if len(evs) != 1 {
 		t.Fatalf("the events (a no-op writes none): %v", evs)
 	}
-	data := evs[len(evs)-1].(map[string]any)["data"].(map[string]any)
-	if ch, ok := data["channels"].(map[string]any); !ok || ch["old"] != "default" || ch["new"] != 3.0 || ch["limit"] != 3.0 ||
-		data["bytes"].(map[string]any)["new"] != 1073741824.0 || data["publishers"] != nil {
-		t.Fatalf("the first change's event: %v", data)
+	data := evs[0].(map[string]any)["data"].(map[string]any)
+	if ch, ok := data["channels"].(map[string]any); !ok || ch["old"] != "default" || ch["new"] != 3.0 || ch["limit"] != 3.0 || len(data) != 1 {
+		t.Fatalf("the change's event: %v", data)
 	}
-	for _, bad := range []string{`{"channels": 1001}`, `{"channels": -1}`, `{"egress": 1}`, `{"bytes": "lots"}`, `{"channels": "1GiB"}`,
-		`{"channels": 1.5}`, `{"channels": true}`, `{"channels": null}`, `{"bytes": "1.5GiB"}`} {
+	for _, bad := range []string{`{"channels": 1001}`, `{"channels": -1}`, `{"egress": 1}`, `{"bytes": "1GiB"}`, `{"upstreams": 0}`,
+		`{"publishers": 0}`, `{"channels": "1GiB"}`, `{"channels": 1.5}`, `{"channels": true}`, `{"channels": null}`} {
 		call(400, "PUT", T+"/limits", sa, bad)
 	}
-	// default again: set round-trips, and the event says so
-	if r := call(200, "PUT", T+"/limits", sa, `{"bytes": "default"}`); limit(r, "bytes")["set"] != "default" || limit(r, "bytes")["limit"] != nil {
-		t.Fatalf("bytes back to the default: %s", r.body)
-	}
-	evs = call(200, "GET", T+"/events?kind=tenant.limits", sa, "").json(t)["events"].([]any)
-	if len(evs) != 3 {
-		t.Fatalf("the events: %v", evs)
-	}
-	last := evs[0].(map[string]any)
-	if evs[len(evs)-1].(map[string]any)["at"].(string) > last["at"].(string) {
-		last = evs[len(evs)-1].(map[string]any)
-	}
-	if b := last["data"].(map[string]any)["bytes"].(map[string]any); b["old"] != 1073741824.0 || b["new"] != "default" || b["limit"] != nil {
-		t.Fatalf("back to the default's event: %v", last)
+	// unlimited is the ceiling in force
+	if r := call(200, "PUT", T+"/limits", sa, `{"channels": "unlimited"}`); limit(r, "channels")["set"] != "unlimited" ||
+		limit(r, "channels")["limit"] != 1000.0 {
+		t.Fatalf("unlimited: %s", r.body)
 	}
 
-	// growth past a count: 429 tenant-limit, its limit named, no figures
+	// growth past it: 429 tenant-limit, its limit named, no figures
+	call(200, "PUT", T+"/limits", sa, `{"channels": 3}`)
 	call(201, "POST", T+"/channels", ta, `{"name":"qa","kind":"signed"}`)
 	r = call(429, "POST", T+"/channels", ta, `{"name":"dev2","kind":"signed"}`)
 	if p := r.json(t); p["type"] != "urn:kista:problem:tenant-limit" || p["limit"] != "channels" || r.header.Get("Retry-After") != "" ||
 		strings.ContainsAny(p["detail"].(string), "0123456789") {
 		t.Fatalf("a channel past the limit: %v %v", p, r.header)
 	}
-	call(200, "PUT", T+"/limits", sa, `{"publishers": 0}`)
-	if r := call(429, "POST", T+"/publishers", ta, `{"name":"ci"}`); r.json(t)["limit"] != "publishers" {
-		t.Fatalf("a publisher past 0: %s", r.body)
-	}
-	if r := call(429, "POST", T+"/publishers", sa, `{"name":"enterest-ci"}`); r.json(t)["limit"] != "publishers" {
-		t.Fatalf("a server administrator's publisher past 0: %s", r.body)
-	}
-	if r := call(200, "GET", T+"/limits", ta, ""); limit(r, "publishers")["used"] != 0.0 {
-		t.Fatalf("the publishers used: %s", r.body)
-	}
-	if r := call(429, "POST", T+"/upstreams", ta,
-		`{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`); r.json(t)["limit"] != "upstreams" {
-		t.Fatalf("an upstream past 0: %s", r.body)
-	}
 
-	// a suspended tenant's limits: a server administrator's
+	// a suspended tenant's limit: a server administrator's
 	if r := m.call(t, "POST", T+"/suspend", sa, "", "If-Match", "*"); r.status >= 300 {
 		t.Fatalf("suspend: %d %s", r.status, r.body)
 	}
 	call(200, "GET", T+"/limits", sa, "")
 	call(404, "GET", T+"/limits", ta, "") // to its administrators a suspended tenant is unknown
-	call(200, "PUT", T+"/limits", sa, `{"publishers": 5}`)
+	call(200, "PUT", T+"/limits", sa, `{"channels": 5}`)
 
-	// created with its limits, recorded beside its creation
-	r = call(201, "POST", "/api/v1/tenants", sa, `{"name":"beta","limits":{"bytes":"10GiB","channels":0}}`)
-	if r = call(200, "GET", "/api/v1/tenants/beta/limits", sa, ""); limit(r, "channels")["set"] != 0.0 || limit(r, "bytes")["limit"] != 10737418240.0 {
+	// created with its limit, recorded beside its creation
+	call(201, "POST", "/api/v1/tenants", sa, `{"name":"beta","limits":{"channels":0}}`)
+	if r = call(200, "GET", "/api/v1/tenants/beta/limits", sa, ""); limit(r, "channels")["set"] != 0.0 {
 		t.Fatalf("beta's limits: %s", r.body)
 	}
 	if r := call(200, "GET", "/api/v1/events?kind=tenant.limits", sa, ""); !strings.Contains(string(r.body), `"subject":"tenant:beta"`) {
 		t.Fatalf("the creation's limits event: %s", r.body)
 	}
 	call(400, "POST", "/api/v1/tenants", sa, `{"name":"gamma","limits":{"channels":"many"}}`)
+	call(400, "POST", "/api/v1/tenants", sa, `{"name":"gamma","limits":{"bytes":"10GiB"}}`)
+	call(400, "POST", "/api/v1/tenants", sa, `{"name":"gamma","storage_domain":"default"}`)
 	if _, err := m.st.GetTenant(ctx, "gamma"); err == nil {
 		t.Fatal("a tenant created with invalid limits")
 	}
@@ -145,7 +107,7 @@ func TestTenantLimitsAPI(t *testing.T) {
 	if _, _, err := m.ten.SetTenantLimits(ctx, admin, "beta", map[string]int64{"egress": 1}, ""); !errors.Is(err, store.ErrInvalid) {
 		t.Fatalf("an unknown limit: %v", err)
 	}
-	if _, err := m.ten.CreateTenantWithLimits(ctx, admin, "delta", "", "", map[string]int64{"egress": 1}); !errors.Is(err, store.ErrInvalid) {
+	if _, err := m.ten.CreateTenantWithLimits(ctx, admin, "delta", "", map[string]int64{"bytes": 1}); !errors.Is(err, store.ErrInvalid) {
 		t.Fatalf("an unknown limit at creation: %v", err)
 	}
 }
@@ -158,7 +120,7 @@ func TestLoweredCeilings(t *testing.T) {
 	m := newMgmt(t)
 	sa := m.toks["server admin"]
 	const T = "/api/v1/tenants/acme"
-	if r := m.call(t, "PUT", T+"/limits", sa, `{"channels": 500, "publishers": 5}`); r.status != 200 {
+	if r := m.call(t, "PUT", T+"/limits", sa, `{"channels": 500}`); r.status != 200 {
 		t.Fatalf("set: %d %s", r.status, r.body)
 	}
 	prev := store.CurrentCeilings()
@@ -171,7 +133,7 @@ func TestLoweredCeilings(t *testing.T) {
 		return len(r.json(t)["events"].([]any))
 	}
 	before := events()
-	r := m.call(t, "PUT", T+"/limits", sa, `{"channels": 500, "publishers": 5}`)
+	r := m.call(t, "PUT", T+"/limits", sa, `{"channels": 500}`)
 	if r.status != 200 {
 		t.Fatalf("an unchanged value above a lowered ceiling sent again: %d %s", r.status, r.body)
 	}
@@ -200,52 +162,30 @@ func TestLoweredCeilings(t *testing.T) {
 	}
 }
 
-// Spec 0038: a publisher's publication past its tenant's bytes limit is 429 tenant-limit, without
-// figures; the same body again passes; spec 0053: no publisher's publication passes past it.
-func TestTenantLimitPublication(t *testing.T) {
+// Spec 0053 phase 5a-2: the upstreams and the publishers a tenant holds are bounded by the server's
+// ceilings only (limits.ceilings.upstreams and .publishers; the tenant limits are gone): under a
+// ceiling of 1 the second add is refused 400, not 429 tenant-limit. Not parallel: the ceilings are
+// the process's.
+func TestUpstreamPublisherCeilings(t *testing.T) {
 	m := newMgmt(t)
-	ta, sa := m.toks["tenant admin"], m.toks["server admin"]
+	ta := m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"
-	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"ci"}`); r.status != 201 {
-		t.Fatalf("the publisher: %d %s", r.status, r.body)
-	}
-	if r := m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:ci","verbs":["publish"],"extension":"geo_tools"}`); r.status != 201 {
-		t.Fatalf("the grant: %d %s", r.status, r.body)
-	}
-	key := m.addKey(t, ta, "acme", "ci")
-	if r := m.call(t, "PUT", T+"/limits", sa, `{"bytes": 0}`); r.status != 200 {
-		t.Fatalf("the limit: %d %s", r.status, r.body)
-	}
-	const B = T + "/catalogue/extensions/geo_tools/builds?platform=linux_amd64&version="
-	r := m.upload(t, B+"1.0", key, built(t, "1.0", "geo_tools_duckdb_cpp_init"))
-	if p := r.json(t); r.status != 429 || p["type"] != "urn:kista:problem:tenant-limit" || p["limit"] != "bytes" ||
-		strings.ContainsAny(p["detail"].(string), "0123456789") {
-		t.Fatalf("a publication at a full tenant: %d %s", r.status, r.body)
-	}
-	if r := m.call(t, "PUT", T+"/limits", sa, `{"bytes": "unlimited"}`); r.status != 200 {
-		t.Fatal(r.status)
-	}
-	if r := m.upload(t, B+"1.0", key, built(t, "1.0", "geo_tools_duckdb_cpp_init")); r.status != 201 {
-		t.Fatalf("with room: %d %s", r.status, r.body)
-	}
-	if r := m.call(t, "PUT", T+"/limits", sa, `{"bytes": 0}`); r.status != 200 {
-		t.Fatal(r.status)
-	}
-	if r := m.upload(t, B+"1.0", key, built(t, "1.0", "geo_tools_duckdb_cpp_init")); r.status != 200 {
-		t.Fatalf("the same body again: %d %s", r.status, r.body)
-	}
-	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"enterest-ci"}`); r.status != 201 {
-		t.Fatal(r.status)
-	}
-	if r := m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:enterest-ci","verbs":["publish"],"extension":"tile"}`); r.status != 201 {
-		t.Fatalf("the grant: %d %s", r.status, r.body)
-	}
-	dkey := m.addKey(t, ta, "acme", "enterest-ci")
-	if r := m.upload(t, T+"/catalogue/extensions/tile/builds?platform=linux_amd64&version=1.0", dkey,
-		built(t, "1.0", "tile_duckdb_cpp_init")); r.status != 429 {
-		t.Fatalf("another publisher's publication past the limit: %d %s", r.status, r.body)
-	}
-	if n := store.LimitRefusals()[store.LimitBytes]; n == 0 {
-		t.Fatal("the refusal not counted")
+	prev := store.CurrentCeilings()
+	t.Cleanup(func() { store.SetCeilings(prev) })
+	c := prev
+	c.Upstreams, c.Publishers = 1, 1
+	store.SetCeilings(c)
+	for _, add := range [][3]string{
+		{"/upstreams", `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`,
+			`{"name":"core2","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`},
+		{"/publishers", `{"name":"ci"}`, `{"name":"ci2"}`},
+	} {
+		if r := m.call(t, "POST", T+add[0], ta, add[1]); r.status != 201 {
+			t.Fatalf("the first of %s: %d %s", add[0], r.status, r.body)
+		}
+		r := m.call(t, "POST", T+add[0], ta, add[2])
+		if p := r.json(t); r.status != 400 || p["type"] == "urn:kista:problem:tenant-limit" || !strings.Contains(p["detail"].(string), "at most 1") {
+			t.Fatalf("the second of %s: %d %s", add[0], r.status, r.body)
+		}
 	}
 }

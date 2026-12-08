@@ -137,10 +137,10 @@ test('a body blocked and unblocked; a channel created with a DuckDB version', as
 test("a tenant's limits, read only (spec 0038)", async ({ page }) => {
   await signIn(page, '/ui/t/acme/', 'tom')
   await nav(page, 'Limits').click()
-  for (const name of ['Bytes', 'Channels', 'Upstreams', 'Publishers']) await expect(page.getByRole('cell', { name, exact: true })).toBeVisible()
-  // the defaults: bytes unlimited, the counts at their ceilings
+  // spec 0053 phase 5a-2: channels is the one limit; its default at the ceiling
+  await expect(page.getByRole('cell', { name: 'Channels', exact: true })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Bytes', exact: true })).toHaveCount(0)
   await expect(page.getByRole('row', { name: /Channels/ }).getByText('1000')).toBeVisible()
-  await expect(page.getByRole('row', { name: /Bytes/ }).getByText('unlimited')).toBeVisible()
 })
 
 test("a name's source in a channel: shown, cleared, switched back (specs 0031, 0033)", async ({ page }) => {

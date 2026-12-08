@@ -302,7 +302,7 @@ var reapSteps = []reapStep{
 var KeptTables = []string{"tenants", "tenant_deletions", "tenant_audiences", "key_fingerprints", "events", "event_pruned"}
 
 // GlobalTables are the server's, of no tenant.
-var GlobalTables = []string{"blobs", "blob_claims", "blob_tombstones", "icon_claims", "icon_tombstones", "storage_domains", "duckdb_versions", "duckdb_version_c_apis",
+var GlobalTables = []string{"blobs", "blob_claims", "blob_tombstones", "icon_claims", "icon_tombstones", "duckdb_versions", "duckdb_version_c_apis",
 	"deployment", "leases", "event_sinks", "statistics_days", "schema_migrations",
 	"bootstrap", // spec 0020: the bootstrap names its tenant, and outlives it
 }

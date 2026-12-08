@@ -407,9 +407,6 @@ AND `+neverPlaced, []any{tenantID, packageType, source, name},
 // SetLanded marks a build landed in the catalogue without a release (spec 0033), kept from the
 // collector until a release takes it; one with a release is left as it is.
 func (t *Tx) SetLanded(ctx context.Context, buildID string) error {
-	if err := t.keepRoom(ctx, buildID); err != nil { // spec 0038: kept within the tenant's bytes limit
-		return err
-	}
 	_, err := t.exec(ctx, "UPDATE builds SET landed = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = builds.id)", true, buildID)
 	return err
 }
@@ -544,9 +541,9 @@ var ErrCatalogueFull = errors.New("store: the source's catalogue is full")
 // whether or not the entries still have builds.
 func (s *Store) SourceUsage(ctx context.Context, tenantID, source string) (int64, error) {
 	var n, icons sql.NullInt64
-	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT SUM(bl.body_len) FROM builds b JOIN tenants t ON t.id = b.tenant_id
-LEFT JOIN blobs bl ON bl.domain = t.storage_domain AND bl.body_hash = b.body_hash WHERE b.tenant_id = ? AND b.source = ?
-AND (b.withdrawn_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id))`), tenantID, source).Scan(&n)
+	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT SUM(bl.body_len) FROM builds b
+LEFT JOIN blobs bl ON bl.domain = ? AND bl.body_hash = b.body_hash WHERE b.tenant_id = ? AND b.source = ?
+AND (b.withdrawn_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id))`), DefaultDomain, tenantID, source).Scan(&n)
 	if err != nil {
 		return 0, err
 	}

@@ -11,23 +11,19 @@ import (
 	"sync/atomic"
 )
 
-// Spec 0038: a tenant's limits on what its administrators, publishers and upstreams make it grow by:
-// its catalogue bytes, and its channels, upstreams and publishers.
+// Spec 0038: a tenant's limits on what its administrators make it grow by: its channels (spec 0053
+// phase 5a-2: the limits bytes, upstreams and publishers went; their kinds keep their ceilings).
 
 // The limits' names, as the API, the configuration and the refusals name them.
 const (
-	LimitBytes      = "bytes"
-	LimitChannels   = "channels"
-	LimitUpstreams  = "upstreams"
-	LimitPublishers = "publishers"
+	LimitChannels = "channels"
 )
 
 // LimitNames are the limits, in the order answers list them.
-var LimitNames = []string{LimitBytes, LimitChannels, LimitUpstreams, LimitPublishers}
+var LimitNames = []string{LimitChannels}
 
 // A limit's value: LimitDefault (none stored: the server's default applies; a stored NULL),
-// LimitUnlimited (no limit for bytes, the ceiling for a count), or 0 or more, the limit (0: no growth
-// of that kind at all).
+// LimitUnlimited (the ceiling), or 0 or more, the limit (0: no growth of that kind at all).
 const (
 	LimitDefault   int64 = -2
 	LimitUnlimited int64 = -1
@@ -36,47 +32,31 @@ const (
 // MaxChannels is the most channels a tenant holds (spec 0038: a ceiling the configuration sets).
 var MaxChannels = 1000
 
-// LimitCeiling is a limit's ceiling in force: a count's most, LimitUnlimited for bytes.
+// LimitCeiling is a limit's ceiling in force.
 func LimitCeiling(name string) int64 { return CurrentCeilings().Of(name) }
 
-// Of is a limit's ceiling in c: a count's most, LimitUnlimited for bytes.
+// Of is a limit's ceiling in c; LimitUnlimited for a name that is no limit's.
 func (c Ceilings) Of(name string) int64 {
-	switch name {
-	case LimitChannels:
+	if name == LimitChannels {
 		return int64(c.Channels)
-	case LimitUpstreams:
-		return int64(c.Upstreams)
-	case LimitPublishers:
-		return int64(c.Publishers)
 	}
 	return LimitUnlimited
 }
 
-// Limits are the four limits' values.
+// Limits are the limits' values.
 type Limits struct {
-	Bytes, Channels, Upstreams, Publishers int64
+	Channels int64
 }
 
 // DefaultLimits are no values stored.
-func DefaultLimits() Limits {
-	return Limits{LimitDefault, LimitDefault, LimitDefault, LimitDefault}
-}
+func DefaultLimits() Limits { return Limits{Channels: LimitDefault} }
 
 // UnlimitedLimits are no limits at all (the configuration's defaults when it sets none).
-func UnlimitedLimits() Limits {
-	return Limits{LimitUnlimited, LimitUnlimited, LimitUnlimited, LimitUnlimited}
-}
+func UnlimitedLimits() Limits { return Limits{Channels: LimitUnlimited} }
 
 func (l *Limits) field(name string) *int64 {
-	switch name {
-	case LimitBytes:
-		return &l.Bytes
-	case LimitChannels:
+	if name == LimitChannels {
 		return &l.Channels
-	case LimitUpstreams:
-		return &l.Upstreams
-	case LimitPublishers:
-		return &l.Publishers
 	}
 	return nil
 }
@@ -114,14 +94,23 @@ func validLimit(name string, v int64, ceil Ceilings) error {
 }
 
 // ParseLimit reads a limit's value as the API, the configuration and the CLI write it: "unlimited",
-// "default", a number, or for bytes also a size (50GiB: KiB, MiB, GiB or TiB). 0 means none. It
-// checks the shape only: the ceiling is the setter's check (a value sent again unchanged stays,
-// even above a lowered ceiling; spec 0038's amendment).
+// "default" or a number. 0 means none. It checks the shape only: the ceiling is the setter's check (a
+// value sent again unchanged stays, even above a lowered ceiling; spec 0038's amendment).
 func ParseLimit(name, s string) (int64, error) {
 	if !slices.Contains(LimitNames, name) {
 		return 0, fmt.Errorf("%w: unknown limit %q", ErrInvalid, name)
 	}
-	return parseLimit(name, s)
+	switch s = strings.TrimSpace(s); s {
+	case "unlimited":
+		return LimitUnlimited, nil
+	case "default":
+		return LimitDefault, nil
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%w: %s must be a number, unlimited or default", ErrInvalid, name)
+	}
+	return n, nil
 }
 
 // ParseLimitUnder is ParseLimit with the value checked under ceil's ceilings (the configuration's
@@ -134,44 +123,10 @@ func ParseLimitUnder(name, s string, ceil Ceilings) (int64, error) {
 	return v, validLimit(name, v, ceil)
 }
 
-func parseLimit(name, s string) (int64, error) {
-	s = strings.TrimSpace(s)
-	var v int64
-	switch s {
-	case "unlimited":
-		v = LimitUnlimited
-	case "default":
-		v = LimitDefault
-	default:
-		mult := int64(1)
-		if name == LimitBytes {
-			for _, u := range []struct {
-				suffix string
-				m      int64
-			}{{"KiB", 1 << 10}, {"MiB", 1 << 20}, {"GiB", 1 << 30}, {"TiB", 1 << 40}} {
-				if n, ok := strings.CutSuffix(s, u.suffix); ok {
-					s, mult = strings.TrimSpace(n), u.m
-					break
-				}
-			}
-		}
-		n, err := strconv.ParseInt(s, 10, 64)
-		if err != nil || n < 0 || n > (1<<62)/mult {
-			what := "a number"
-			if name == LimitBytes {
-				what = "a size (bytes, or a number with KiB, MiB, GiB or TiB)"
-			}
-			return 0, fmt.Errorf("%w: %s must be %s, unlimited or default", ErrInvalid, name, what)
-		}
-		v = n * mult
-	}
-	return v, nil
-}
-
 // Effective is the value in force of each limit: a tenant's own value, else the server's default
-// (LimitDefaults); an unlimited count is its ceiling, unlimited bytes stay LimitUnlimited. A count
-// above its ceiling (stored before the configuration lowered it) is capped at the ceiling, so growth
-// past it is refused as the tenant limit at its ceiling.
+// (LimitDefaults); an unlimited count is its ceiling. A count above its ceiling (stored before the
+// configuration lowered it) is capped at the ceiling, so growth past it is refused as the tenant
+// limit at its ceiling.
 func (s *Store) Effective(stored Limits) Limits {
 	out := stored
 	for _, n := range LimitNames {
@@ -208,7 +163,7 @@ func (e *LimitError) Error() string {
 // Is makes a LimitError an ErrTenantLimit.
 func (e *LimitError) Is(target error) bool { return target == ErrTenantLimit }
 
-var limitRefusals = map[string]*atomic.Int64{LimitBytes: {}, LimitChannels: {}, LimitUpstreams: {}, LimitPublishers: {}}
+var limitRefusals = map[string]*atomic.Int64{LimitChannels: {}}
 
 // LimitRefused is the refusal by a limit whose value in force is limit, counted
 // (LimitRefusals).
@@ -226,12 +181,6 @@ func LimitRefusals() map[string]int64 {
 	}
 	return out
 }
-
-// TenantBytesLock orders a limited tenant's intakes of new bodies (spec 0038): a transaction that
-// inserts or keeps a build of one of its sources, or commits an icon, holds it; no advisory
-// lock is taken after it (a build's insert and an icon's commit take it as their last key, a
-// release's transaction where it first keeps a build).
-func TenantBytesLock(tenantID string) string { return "kista/tenant-bytes/" + tenantID }
 
 func limitArg(v int64) any {
 	if v == LimitDefault {
@@ -307,232 +256,20 @@ func (t *Tx) underLimit(ctx context.Context, tenantID, name string, n int) error
 	return nil
 }
 
-// kept is the condition of a build a tenant's bytes count (spec 0038): one the collector keeps
-// (landed, withdrawn, or released), of any of its sources. b is the build.
-const kept = `(b.landed = ? OR b.withdrawn_at IS NOT NULL OR EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id))`
-
-// tenantBytes is a tenant's catalogue bytes (spec 0038): each distinct body of its kept builds once,
-// and the icons of its sources' entries that still have a kept build.
-func (s *Store) tenantBytes(ctx context.Context, q queryFn, tenantID string) (int64, error) {
-	icons := "SUM(m.icon_bytes)"
-	if s.d.Name == "sqlserver" {
-		icons = "SUM(CAST(m.icon_bytes AS bigint))" // an int sum overflows at 2 GiB
-	}
-	query := `SELECT (SELECT COALESCE(SUM(d.len), 0) FROM (SELECT b.body_hash, MAX(COALESCE(b.body_len, 0)) AS len FROM builds b
-	WHERE b.tenant_id = ? AND ` + kept + ` GROUP BY b.body_hash) d),
-(SELECT COALESCE(` + icons + `, 0) FROM entry_meta m WHERE m.tenant_id = ? AND m.icon_bytes IS NOT NULL
-	AND EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = m.tenant_id AND b.package_type = m.package_type AND b.source = m.source
-		AND b.name = m.name AND ` + kept + `))`
-	rows, err := q(ctx, query, tenantID, true, tenantID, true)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	var bodies, iconBytes int64
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return 0, err
-		}
-		return 0, sql.ErrNoRows
-	}
-	if err := rows.Scan(&bodies, &iconBytes); err != nil {
-		return 0, err
-	}
-	return bodies + iconBytes, rows.Err()
-}
-
-// TenantBytes is a tenant's catalogue bytes (spec 0038), read outside a transaction.
-func (s *Store) TenantBytes(ctx context.Context, tenantID string) (int64, error) {
-	return s.tenantBytes(ctx, s.query, tenantID)
-}
-
-// TenantUsage is what each of a tenant's limits counts: its bytes, its channels, its upstreams and
-// its publishers.
+// TenantUsage is what each of a tenant's limits counts: its channels.
 func (s *Store) TenantUsage(ctx context.Context, tenantID string) (Limits, error) {
 	var u Limits
-	var err error
-	if u.Bytes, err = s.TenantBytes(ctx, tenantID); err != nil {
-		return u, err
-	}
-	for _, c := range []struct {
-		n     *int64
-		table string
-	}{{&u.Channels, "channels"}, {&u.Upstreams, "upstreams"}, {&u.Publishers, "publishers"}} {
-		if err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT COUNT(*) FROM "+c.table+" WHERE tenant_id = ?"), tenantID).Scan(c.n); err != nil {
-			return u, err
-		}
-	}
-	return u, nil
-}
-
-// BytesLocks are the lock keys a transaction that inserts a build of a tenant's source adds last
-// (spec 0038): TenantBytesLock while the tenant has a bytes limit, none otherwise.
-func (s *Store) BytesLocks(ctx context.Context, tenantID string) ([]string, error) {
-	tn, err := s.GetTenantAnyByID(ctx, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	if s.Effective(tn.Limits).Bytes < 0 {
-		return nil, nil
-	}
-	return []string{TenantBytesLock(tenantID)}, nil
+	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT COUNT(*) FROM channels WHERE tenant_id = ?"), tenantID).Scan(&u.Channels)
+	return u, err
 }
 
 type liftedKey struct{}
 
-// WithoutLimits marks what ctx's calls add as a bundle import's or the bootstrap's (spec 0038):
-// counted, but never refused by a tenant limit (only the ceilings bound it).
+// WithoutLimits marks what ctx's calls add as the bootstrap's (spec 0038): its channels are counted,
+// but never refused by the tenant's channels limit (only the ceiling bounds them).
 func WithoutLimits(ctx context.Context) context.Context {
 	return context.WithValue(ctx, liftedKey{}, true)
 }
 
 // LimitsLifted reports whether ctx is marked WithoutLimits.
 func LimitsLifted(ctx context.Context) bool { v, _ := ctx.Value(liftedKey{}).(bool); return v }
-
-func count(ctx context.Context, q queryFn, query string, args ...any) (int64, error) {
-	rows, err := q(ctx, query, args...)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	var n int64
-	if rows.Next() {
-		if err := rows.Scan(&n); err != nil {
-			return 0, err
-		}
-	}
-	return n, rows.Err()
-}
-
-// bytesRoom refuses growth bytes of a tenant when its bytes limit has no room for them
-// (spec 0038): a body the tenant counts already (bodyHash; "" for an icon) adds nothing. In a
-// transaction (t), the tenant's row is read with a shared lock, which orders the check with a change
-// of the limits, and the figure under the tenant's bytes lock, which orders its intakes; outside one
-// it is an early, cheap refusal, and the transaction decides.
-func (s *Store) bytesRoom(ctx context.Context, t *Tx, tenantID, bodyHash string, growth int64) error {
-	if LimitsLifted(ctx) || growth <= 0 {
-		return nil
-	}
-	q, tn, err := s.query, Tenant{}, error(nil)
-	if t != nil {
-		q = t.query
-		tn, err = t.getTenant(ctx, "id = ?", tenantID, false)
-	} else {
-		tn, err = s.GetTenantAnyByID(ctx, tenantID)
-	}
-	if err != nil {
-		return err
-	}
-	lim := s.Effective(tn.Limits).Bytes
-	if lim < 0 {
-		return nil
-	}
-	if bodyHash != "" {
-		if n, err := count(ctx, q, "SELECT COUNT(*) FROM builds b WHERE b.tenant_id = ? AND b.body_hash = ? AND "+kept,
-			tenantID, bodyHash, true); err != nil || n > 0 {
-			return err
-		}
-	}
-	if t != nil {
-		if err := t.hold(ctx, TenantBytesLock(tenantID)); err != nil {
-			return err
-		}
-	}
-	used, err := s.tenantBytes(ctx, q, tenantID)
-	if err != nil {
-		return err
-	}
-	if used+growth > lim {
-		return LimitRefused(LimitBytes, lim)
-	}
-	return nil
-}
-
-// BytesRoom refuses a new body of size bytes (bodyHash; "" for an icon's growth) of a tenant when
-// its bytes limit has no room for it (spec 0038), read outside any lock: an early, cheap refusal
-// before the body is stored; the transaction that keeps it decides (keepRoom: a landing, a build's
-// first release).
-func (s *Store) BytesRoom(ctx context.Context, tenantID, bodyHash string, size int64) error {
-	return s.bytesRoom(ctx, nil, tenantID, bodyHash, size)
-}
-
-// keepRoom refuses keeping a build (spec 0038: landing it, or releasing it when it has no release
-// yet) when its tenant's bytes limit has no room for it. Only kept builds count, so this is the
-// decisive check, under the tenant's bytes lock: a build is kept only here, whatever transaction
-// inserted it, so two intakes in flight at once never both take the last room. A build kept
-// already, or whose body the tenant counts, adds nothing; its entry's icon counts with the entry's
-// first kept build.
-func (t *Tx) keepRoom(ctx context.Context, buildID string) error {
-	if LimitsLifted(ctx) {
-		return nil
-	}
-	b, err := t.GetBuild(ctx, buildID)
-	if errors.Is(err, ErrNotFound) {
-		return nil // collected meanwhile: the write's own statement says so (ErrBuildGone)
-	} else if err != nil {
-		return err
-	}
-	lim, err := t.tenantLimit(ctx, b.TenantID, LimitBytes)
-	if err != nil || lim < 0 {
-		return err
-	}
-	// the lock before anything kept is read, so a build or body kept, or no longer kept, meanwhile is
-	// seen as it is
-	if err := t.hold(ctx, TenantBytesLock(b.TenantID)); err != nil {
-		return err
-	}
-	kept := func(where string, args ...any) (bool, error) {
-		n, err := count(ctx, t.query, "SELECT COUNT(*) FROM builds b WHERE "+where+" AND "+kept, append(args, true)...)
-		return n > 0, err
-	}
-	if k, err := kept("b.id = ?", b.ID); err != nil || k {
-		return err // kept already (a placement)
-	}
-	var growth int64
-	if k, err := kept("b.tenant_id = ? AND b.body_hash = ?", b.TenantID, b.BodyHash); err != nil {
-		return err
-	} else if !k {
-		growth += max(b.BodyLen, 1)
-	}
-	if k, err := kept("b.tenant_id = ? AND b.package_type = ? AND b.source = ? AND b.name = ?", b.TenantID, b.PackageType, b.Source, b.Name); err != nil {
-		return err
-	} else if !k {
-		icon, err := count(ctx, t.query, "SELECT COALESCE(MAX(icon_bytes), 0) FROM entry_meta WHERE tenant_id = ? AND package_type = ? AND source = ? AND name = ?",
-			b.TenantID, b.PackageType, b.Source, b.Name)
-		if err != nil {
-			return err
-		}
-		growth += icon
-	}
-	if growth == 0 {
-		return nil
-	}
-	used, err := t.s.tenantBytes(ctx, t.query, b.TenantID)
-	if err != nil {
-		return err
-	}
-	if used+growth > lim {
-		return LimitRefused(LimitBytes, lim)
-	}
-	return nil
-}
-
-// BytesRoom is Store.BytesRoom in a transaction, under the tenant's bytes lock: an icon's growth,
-// and a build's insert (no row past the limit is inserted).
-func (t *Tx) BytesRoom(ctx context.Context, tenantID, bodyHash string, growth int64) error {
-	return t.s.bytesRoom(ctx, t, tenantID, bodyHash, growth)
-}
-
-// hold takes a lock key the transaction did not take at its start (a release's transaction keeping
-// a build, or a limit set after the caller read it): a deadlock this may make is the engine's to
-// detect, and the transaction is retried.
-func (t *Tx) hold(ctx context.Context, key string) error {
-	if slices.Contains(t.keys, key) {
-		return nil
-	}
-	if err := t.s.d.lock(ctx, t.tx, key, t.s.LockTimeout); err != nil {
-		return err
-	}
-	t.keys = append(t.keys, key)
-	return nil
-}

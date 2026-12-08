@@ -555,21 +555,21 @@ func TestDomains(t *testing.T) {
 	if err := newSvc(blob.Domain{Name: "default", Kind: "fs", Store: at("b")}); !errors.Is(err, blob.ErrDomain) {
 		t.Fatalf("re-pointed domain: %v", err)
 	}
-	// overlapping stores
-	if err := newSvc(blob.Domain{Name: "default", Kind: "fs", Store: at("a")}, blob.Domain{Name: "x", Kind: "fs", Store: at("a/inner")}); !errors.Is(err, blob.ErrDomain) {
-		t.Fatalf("overlap: %v", err)
+	// spec 0053 phase 5a-2: one domain, named default
+	if err := newSvc(blob.Domain{Name: "default", Kind: "fs", Store: at("a")}, blob.Domain{Name: "x", Kind: "fs", Store: at("x")}); !errors.Is(err, blob.ErrDomain) {
+		t.Fatalf("two domains: %v", err)
 	}
-	if err := newSvc(blob.Domain{Name: "default", Kind: "fs", Store: at("a")}, blob.Domain{Name: "ab", Kind: "fs", Store: at("ab")}); err != nil {
-		t.Fatalf("a and ab do not overlap: %v", err)
+	if err := newSvc(blob.Domain{Name: "x", Kind: "fs", Store: at("x")}); !errors.Is(err, blob.ErrDomain) {
+		t.Fatalf("a domain not named default: %v", err)
 	}
-	// a public store
-	if err := newSvc(blob.Domain{Name: "pub", Kind: "fs", Store: public{at("c")}}); !errors.Is(err, blob.ErrDomain) {
+	// a public store (another deployment's database, so no pin is in the way)
+	if _, err := blob.NewService(ctx, openStore(t), []blob.Domain{{Name: "default", Kind: "fs", Store: public{at("c")}}}, opts()); !errors.Is(err, blob.ErrDomain) {
 		t.Fatalf("public: %v", err)
 	}
 	// a store marked by another deployment
 	d := at("d")
 	putObject(t, d, blob.MarkerKey, []byte(`{"domain":"other","store_id":"x","deployment":"y"}`))
-	if err := newSvc(blob.Domain{Name: "dd", Kind: "fs", Store: d}); !errors.Is(err, blob.ErrDomain) {
+	if _, err := blob.NewService(ctx, openStore(t), []blob.Domain{{Name: "default", Kind: "fs", Store: d}}, opts()); !errors.Is(err, blob.ErrDomain) {
 		t.Fatalf("foreign marker: %v", err)
 	}
 	// a second deployment (another database) refuses a store the first one marked
@@ -577,21 +577,12 @@ func TestDomains(t *testing.T) {
 		t.Fatalf("another deployment: %v", err)
 	}
 
-	// tenants: a missing domain is reported, and serving it fails closed
-	if err := st.InTx(ctx, "", func(tx *store.Tx) error {
-		return tx.CreateTenant(ctx, &store.Tenant{Name: "acme-cn", StorageDomain: "cn"})
-	}); err != nil {
-		t.Fatal(err)
-	}
+	// another domain is no domain: spooling into it and serving from it fail closed
 	svc, err := blob.NewService(ctx, st, []blob.Domain{{Name: "default", Kind: "fs", Store: at("a")}}, opts())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer svc.Close()
-	missing, err := svc.MissingDomains(ctx)
-	if err != nil || len(missing) != 1 || missing[0] != "acme-cn" {
-		t.Fatalf("missing: %v %v", missing, err)
-	}
 	if _, err := svc.Spool(ctx, "cn", bytes.NewReader(nil)); !errors.Is(err, blob.ErrDomain) {
 		t.Fatalf("spool into a missing domain: %v", err)
 	}

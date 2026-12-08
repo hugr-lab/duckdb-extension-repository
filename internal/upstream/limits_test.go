@@ -9,12 +9,18 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// setBytes sets acme's bytes limit (store.LimitUnlimited for none).
-func (en *env) setBytes(t *testing.T, v int64) {
+// fillCatalogue fills an upstream's catalogue (spec 0033: catalogue.max_bytes, the bytes of its
+// builds placed nowhere and of its entries' icons): an entry's icon of n bytes, and the bound at
+// them, so no new body has room.
+func (en *env) fillCatalogue(t *testing.T, u store.Upstream, n int64) {
 	t.Helper()
-	if _, _, err := en.ten.SetTenantLimits(ctx, admin, "acme", map[string]int64{store.LimitBytes: v}, ""); err != nil {
-		t.Fatal(err)
-	}
+	must(t, func() error {
+		return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+			return tx.PutEntryMeta(ctx, store.EntryMeta{TenantID: u.TenantID, PackageType: "duckdb_extension", Source: store.UpstreamSource(u.ID),
+				Name: "filler", IconSHA256: strings.Repeat("e", 64), IconWidth: 64, IconHeight: 64, IconBytes: n, SetBy: "os:1:t", SetAt: time.Now()})
+		})
+	})
+	en.rel.MaxBytes = n
 }
 
 // runEvents counts the tenant's events of kind, and the upstream.run events whose error class is
@@ -41,12 +47,12 @@ func (en *env) gets(name string) int {
 	return g
 }
 
-// Spec 0038: a run that starts at the tenant's bytes limit skips, without a request and without
-// touching their records, the cells that hold no body (counted skipped_at_limit); a cell that holds
-// a body runs as ever (a 304; a 200 with the body the tenant has, its yank kept). Nothing was
-// refused, so the run does not fail. A dry run says the same. With room, the next run brings the
-// bodies.
-func TestRunAtTenantLimit(t *testing.T) {
+// Spec 0038: an upstream's catalogue full when a run starts (spec 0033: catalogue.max_bytes, its
+// backlog counted): a cell whose record holds no body (missing, rejected, a conflict's) is skipped
+// without a request, its record untouched, and counted skipped_at_limit, in a dry run too; a cell
+// holding a body runs as ever (unchanged here), and a release's state (a yank) stays. The run is not
+// failed; with room, the next run lands the skipped cells.
+func TestRunAtFullCatalogueStart(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
 		en.repo.put("v2.0.0", "linux_amd64", "pg", signed(t, en.key, cpp("1.0", "v2.0.0"), 4, "pg_duckdb_cpp_init"))
@@ -72,28 +78,24 @@ func TestRunAtTenantLimit(t *testing.T) {
 			t.Fatalf("a conflict's record: %+v", c)
 		}
 		en.repo.touch("v2.0.0", "linux_amd64", "cf") // its upstream's answer changes again
-		used, err := en.st.TenantBytes(ctx, u.TenantID)
-		if err != nil || used == 0 {
-			t.Fatalf("used: %d %v", used, err)
-		}
-		en.setBytes(t, used)
+		en.fillCatalogue(t, u, 1000)
 		rel := en.releases(t, "tresor")[0].Release
 		if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.Yank, 0); err != nil {
 			t.Fatal(err)
 		}
-		en.repo.touch("v2.0.0", "linux_amd64", "tresor") // a 200 with the body the tenant has
+		en.repo.touch("v2.0.0", "linux_amd64", "tresor") // a 200 with the body the source has
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 2, "acl_duckdb_cpp_init"))
 		en.repo.put("v2.0.0", "linux_amd64", "geo", signed(t, en.key, cpp("1.0", "v2.0.0"), 3, "geo_duckdb_cpp_init"))
 		before := map[string]int{"acl": en.gets("acl"), "geo": en.gets("geo"), "bad": en.gets("bad"), "cf": en.gets("cf")}
 		want := map[string]string{"acl": store.CellMissing, "geo": store.CellMissing, "bad": store.CellRejected, "cf": store.CellConflict}
 
 		if r := en.sync(t, true); r.Counts["skipped_at_limit"] != 4 || r.Counts["would_land"] != 0 || r.Error != "" {
-			t.Fatalf("a dry run at the limit: %+v", r)
+			t.Fatalf("a dry run at the full catalogue: %+v", r)
 		}
 		r := en.sync(t, false)
 		if r.Counts["skipped_at_limit"] != 4 || r.Counts[store.CellUnchanged] != 2 || // tresor yanked in prod: the catalogue's body unchanged
 			r.Counts[store.CellFailed] != 0 || r.Error != "" {
-			t.Fatalf("the run at the limit: %+v", r)
+			t.Fatalf("the run at the full catalogue: %+v", r)
 		}
 		for n, outcome := range want {
 			if g := en.gets(n); g != before[n] {
@@ -106,53 +108,60 @@ func TestRunAtTenantLimit(t *testing.T) {
 		if rs := en.releases(t, "tresor"); len(rs) != 1 || rs[0].State != store.ReleaseYanked {
 			t.Fatalf("the yank: %+v", rs)
 		}
-		if rejected, failed := en.runEvents(t, u.TenantID, "upstream.rejected", "failed"); rejected != 2 || failed != 0 { // bad's and cf's, before the limit
+		if rejected, failed := en.runEvents(t, u.TenantID, "upstream.rejected", "failed"); rejected != 2 || failed != 0 { // bad's and cf's, before it was full
 			t.Fatalf("events: %d rejected, %d failed runs", rejected, failed)
 		}
-		en.setBytes(t, store.LimitUnlimited)
+		en.rel.MaxBytes = 1 << 40
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 2 || r.Error != "" {
 			t.Fatalf("with room: %+v", r)
 		}
 	})
 }
 
-// Spec 0038: a cell refused by the tenant's limit during a run (room for one new body) stops the
-// run's new bodies: a later cell holding none is skipped without a request, a cell holding one still
-// runs (its conditional 200 with a new body refused, its record keeping the body and ETag it held),
-// and the run ends failed, not interrupted, its next run at the usual time.
-func TestRunMeetsTenantLimit(t *testing.T) {
+// Spec 0038: a run meeting its upstream's full catalogue on its way (spec 0033: catalogue.max_bytes,
+// its backlog counted; the upstream followed by no channel, so what it lands stays there): the cell
+// with room lands, the first refusal fails its cell and stops new downloads (a cell holding no body
+// after it is skipped without a request), a cell holding a body still runs and, refused, keeps the
+// body it held; the run ends failed, not interrupted, so the next run comes at its time.
+func TestRunMeetsFullCatalogue(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.up.Config.Concurrency = 1 // the cells in the entries' order
 		en.up.Config.Interval = time.Hour
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "acl"}, store.UpstreamEntry{Name: "geo"},
-			store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "pg"}))
+		sp := en.specOne(store.UpstreamEntry{Name: "acl"}, store.UpstreamEntry{Name: "geo"}, store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "pg"})
+		sp.FollowIn = ""
+		u, err := en.up.Add(ctx, admin, "acme", sp)
 		if err != nil {
 			t.Fatal(err)
 		}
 		en.sync(t, false)
 		tresor := en.cell(t, "tresor")
-		used, err := en.st.TenantBytes(ctx, u.TenantID)
-		if err != nil {
-			t.Fatal(err)
+		used, err := en.st.SourceUsage(ctx, u.TenantID, store.UpstreamSource(u.ID)) // tresor 1.0's body
+		if err != nil || used == 0 || tresor.BodyHash == "" {
+			t.Fatalf("the backlog: %d %v, tresor %+v", used, err, tresor)
 		}
-		acl := signed(t, en.key, cpp("1.0", "v2.0.0"), 2, "acl_duckdb_cpp_init")
-		en.repo.put("v2.0.0", "linux_amd64", "acl", acl)
+		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 2, "acl_duckdb_cpp_init"))
 		en.repo.put("v2.0.0", "linux_amd64", "geo", signed(t, en.key, cpp("1.0", "v2.0.0"), 3, "geo_duckdb_cpp_init"))
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.1", "v2.0.0"), 5, "tresor_duckdb_cpp_init"))
 		en.repo.put("v2.0.0", "linux_amd64", "pg", signed(t, en.key, cpp("1.0", "v2.0.0"), 4, "pg_duckdb_cpp_init"))
-		en.setBytes(t, used+int64(len(acl))*3/2)
+		en.rel.MaxBytes = used + used*3/2 // room for one more body as long as tresor's (acl's is), not two
 		pgBefore := en.gets("pg")
 		start := time.Now()
 		r := en.sync(t, false)
 		if r.Counts[store.CellLanded] != 1 || r.Counts[store.CellFailed] != 2 || r.Counts["skipped_at_limit"] != 1 ||
-			!strings.Contains(r.Error, "the run failed") || !strings.Contains(r.Error, "bytes limit") {
+			!strings.Contains(r.Error, "the run failed") || !strings.Contains(r.Error, "catalogue is full") {
 			t.Fatalf("the run: %+v", r)
+		}
+		if c := en.cell(t, "acl"); c.Outcome != store.CellLanded {
+			t.Fatalf("acl: %+v", c)
 		}
 		if g := en.gets("pg"); g != pgBefore {
 			t.Fatalf("pg requested %d times after the refusal", g-pgBefore)
 		}
-		if c := en.cell(t, "geo"); c.Outcome != store.CellFailed || !strings.Contains(c.Detail, "bytes limit") {
+		if c := en.cell(t, "pg"); c.Outcome != store.CellMissing {
+			t.Fatalf("pg's record touched: %+v", c)
+		}
+		if c := en.cell(t, "geo"); c.Outcome != store.CellFailed || !strings.Contains(c.Detail, "catalogue is full") {
 			t.Fatalf("geo: %+v", c)
 		}
 		if c := en.cell(t, "tresor"); c.Outcome != store.CellFailed || c.BodyHash != tresor.BodyHash || c.ETag != tresor.ETag {
@@ -168,9 +177,10 @@ func TestRunMeetsTenantLimit(t *testing.T) {
 	})
 }
 
-// Spec 0038: a cell holding a body whose upstream sends no ETag runs at the limit as ever (fetched
-// unconditionally; the body the tenant has passes), and a failed fetch keeps the body it holds: its
-// landed build stays its cell's, never collected.
+// Spec 0038: with the source's catalogue full when a run starts (spec 0033: catalogue.max_bytes, its
+// backlog counted; spec 0053 phase 5a-2: the tenant's bytes limit is gone), a cell holding a body
+// whose upstream sends no ETag runs as ever (fetched unconditionally; the body the source has passes),
+// and a failed fetch keeps the body it holds: its landed build stays its cell's, never collected.
 func TestRunAtLimitKeepsBodies(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		path := cellPath("v2.0.0", "linux_amd64", "acl")
@@ -196,11 +206,11 @@ func TestRunAtLimitKeepsBodies(t *testing.T) {
 		if landed.BodyHash == "" || landed.ETag != "" {
 			t.Fatalf("a landed cell without an ETag: %+v", landed)
 		}
-		used, err := en.st.TenantBytes(ctx, u.TenantID)
-		if err != nil {
-			t.Fatal(err)
+		used, err := en.st.SourceUsage(ctx, u.TenantID, store.UpstreamSource(u.ID))
+		if err != nil || used == 0 {
+			t.Fatalf("the backlog: %d %v", used, err)
 		}
-		en.setBytes(t, used)
+		en.rel.MaxBytes = used // 2.0, placed nowhere, fills it: no room for a new body
 		before := en.gets("acl")
 		if r := en.sync(t, false); r.Counts[store.CellLanded]+r.Counts[store.CellUnchanged] != 1 || r.Error != "" || en.gets("acl") != before+1 {
 			t.Fatalf("at the limit: %+v", r)
@@ -269,13 +279,13 @@ func TestRunAtFullCatalogue(t *testing.T) {
 	})
 }
 
-// Spec 0038 with spec 0032: a lazy mirror's first request at the tenant's bytes limit is not
-// fetched, and its cell is recorded failed, so the request is answered 404 (not coming) rather than
-// 503 forever, past the ask's window too.
-func TestLazyAskAtTenantLimit(t *testing.T) {
+// Spec 0038 with spec 0032: a lazy mirror's first request at its full catalogue (spec 0033:
+// catalogue.max_bytes) is not fetched, and its cell is recorded failed, so the request is answered
+// 404 (not coming) rather than 503 forever, past the ask's window too.
+func TestLazyAskAtFullCatalogue(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		u := lazySetup(t, en)
-		en.setBytes(t, 0)
+		en.fillCatalogue(t, u, 1000)
 		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true}
 		p := en.puller()
@@ -301,7 +311,7 @@ func TestLazyAskAtTenantLimit(t *testing.T) {
 		recorded := false
 		for _, c := range cs {
 			if c.Name == "b" && c.DuckDBVersion == "v2.0.0" {
-				recorded = c.Outcome == store.CellFailed && strings.Contains(c.Detail, "bytes limit")
+				recorded = c.Outcome == store.CellFailed && strings.Contains(c.Detail, "catalogue is full")
 			}
 		}
 		if !recorded {
@@ -310,17 +320,17 @@ func TestLazyAskAtTenantLimit(t *testing.T) {
 	})
 }
 
-// Spec 0038: a pull-through fetch of a cell holding no body, at the tenant's bytes limit, is not
-// requested nor recorded, and is remembered for NegativeTTL (here a nanosecond: offered again once
-// there is room, it is fetched).
-func TestPullAtTenantLimit(t *testing.T) {
+// Spec 0038: a pull-through fetch of a cell holding no body, at its upstream's full catalogue (spec
+// 0033: catalogue.max_bytes), is not requested nor recorded, and is remembered for NegativeTTL (here a
+// nanosecond: offered again once there is room, it is fetched).
+func TestPullAtFullCatalogue(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
 		u, err := en.up.Add(ctx, admin, "acme", en.pullSpec(store.UpstreamEntry{Name: "tresor"}))
 		if err != nil {
 			t.Fatal(err)
 		}
-		en.setBytes(t, 0)
+		en.fillCatalogue(t, u, 1000)
 		p := en.puller()
 		p.NegativeTTL = time.Nanosecond
 		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor"}
@@ -332,7 +342,7 @@ func TestPullAtTenantLimit(t *testing.T) {
 		if cs, err := en.up.Cells(ctx, admin, "acme", "pull", "", [3]string{}, 10); err != nil || len(cs) != 0 {
 			t.Fatalf("recorded: %+v %v", cs, err)
 		}
-		en.setBytes(t, store.LimitUnlimited)
+		en.rel.MaxBytes = 1000 + 1<<20 // room for one body
 		time.Sleep(time.Millisecond)
 		p.Offer(miss)
 		p.Drain(ctx)

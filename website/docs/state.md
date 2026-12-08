@@ -296,7 +296,7 @@ they must share and what stays per replica:
 | Shared by every replica | Per replica |
 | --- | --- |
 | The database (`store`) | `blob.spool_dir`: local scratch; upstream downloads a crash left there are removed at start |
-| The blob storage domains (`blob.domains`): every replica reads and writes the same bodies, so an `fs` domain must be a shared volume | Listeners and TLS files |
+| The blob storage domain (`blob.domains`): every replica reads and writes the same bodies, so an `fs` domain must be a shared volume | Listeners and TLS files |
 | The key sources (`signers`) every replica signs through | `serve.resign`: turn it on only on replicas allowed to sign; leases keep each channel's re-signing on one of them |
 | The same configuration otherwise (issuers, egress, sinks, ...) | Download and API limits (`serve.max_downloads` and the others count per replica) |
 

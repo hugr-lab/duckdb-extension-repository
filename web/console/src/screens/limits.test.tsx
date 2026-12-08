@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { Perms, TenantContext } from '../lib/context'
 import { ApiError, Client, final } from '../lib/http'
 import { transient } from '../lib/upload'
-import { Limits, limitText } from './Limits'
+import { Limits } from './Limits'
 import { tenantSections } from './TenantArea'
 
 // Spec 0038: the tenant's limits, read only (set, in force, used, a reached one marked); a
@@ -18,15 +18,10 @@ afterEach(() => {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/problem+json' } })
 
 describe('Limits', () => {
-  it('shows each limit: used, applies, set', async () => {
+  it('shows the limit: used, applies, set', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: string) =>
       new URL(input).pathname.endsWith('/tenants/acme/limits')
-        ? json({ limits: {
-            bytes: { set: 1073741824, limit: 1073741824, used: 1073741824 },
-            channels: { set: 'default', limit: 1000, used: 3 },
-            upstreams: { set: 'unlimited', limit: 100, used: 1 },
-            publishers: { set: 'default', limit: 200, used: 0 },
-          } })
+        ? json({ limits: { channels: { set: 'unlimited', limit: 3, used: 3 } } })
         : json({}, 404)))
     const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
     render(
@@ -35,13 +30,11 @@ describe('Limits', () => {
           <Limits />
         </TenantContext.Provider>
       </MemoryRouter>)
-    expect(await screen.findByText('Bytes')).toBeTruthy()
-    expect(screen.getAllByText('1 GiB').length).toBe(3)
-    expect(screen.getAllByTitle('1,073,741,824 bytes').length).toBe(2) // used and applies, exactly
+    expect(await screen.findByText('Channels')).toBeTruthy()
+    expect(screen.getAllByText('3').length).toBe(2) // used and applies
     expect(screen.getByText('(reached)', { exact: false })).toBeTruthy()
-    expect(screen.getByText('1000')).toBeTruthy()
     expect(screen.getByText('unlimited')).toBeTruthy()
-    expect(screen.getAllByText('default').length).toBe(2)
+    expect(screen.queryByText('Bytes')).toBeNull()
   })
 
   it('shows an error when the answer is refused', async () => {
@@ -55,7 +48,7 @@ describe('Limits', () => {
           </TenantContext.Provider>
         </MemoryRouter>)
       expect(await screen.findByText('not yours', { exact: false })).toBeTruthy()
-      expect(screen.queryByText('Bytes')).toBeNull()
+      expect(screen.queryByText('Channels')).toBeNull()
       cleanup()
     }
   })
@@ -69,12 +62,6 @@ describe('Limits', () => {
     expect(shown(new Perms(false, [g(['admin'], { extension: 'acl' })]))).toBe(false)
     expect(shown(new Perms(false, [], true))).toBe(false) // an auditor
     expect(shown(new Perms(false, [g(['install'])]))).toBe(false)
-  })
-
-  it('reads values', () => {
-    expect(limitText('bytes', null)).toBe('unlimited')
-    expect(limitText('channels', 'default')).toBe('default')
-    expect(limitText('channels', 20)).toBe('20')
   })
 })
 

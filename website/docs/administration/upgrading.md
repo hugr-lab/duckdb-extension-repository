@@ -24,7 +24,7 @@ itself, and what a later release may change, is in [Compatibility](../compatibil
   replicas starting together never apply one twice.
 - Applied migrations are recorded in the table `schema_migrations` (`version`, `name`,
   `min_reader`, `applied_at`).
-- A binary's **schema level** is the number of migrations it carries. The next release carries 66; v0.1.0 to v0.1.3 carry 28.
+- A binary's **schema level** is the number of migrations it carries. The next release carries 67; v0.1.0 to v0.1.3 carry 28.
 
 ### Who migrates: `store.migrate`
 
@@ -118,6 +118,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0064_rules_and_follows` | 64 | a follow has a mode, and rules a new precedence: an older replica would place under a manual follow, by the old precedence, and with a source's hold; it refuses a store holding any upstream, publisher or build (start from a fresh store) |
 | `0065_upstream_matrix` | 65 | an upstream fills the catalogue, its matrix the server's DuckDB versions or its own list: an older replica would release a run's builds straight into the upstream's home channel, by that channel's DuckDB versions |
 | `0066_remove_home_channel_and_holds` | 66 | the home channel, source holds, follow skips, a release's publisher statement and the rule without a mode are dropped: an older replica reads and writes the dropped columns and table with every upstream, publisher and build (a home channel, holds, skip rows) and writes rules without a mode |
+| `0067_one_storage_domain` | 67 | one storage domain: a tenant's domain, `storage_domains` and the limits `bytes`, `upstreams` and `publishers` are dropped, the domain's pin kept with the deployment: an older replica reads the dropped columns with every tenant; it refuses a store with a tenant that is not deleted on another domain (start from a fresh store), and deletes a deleted tenant's blob rows of another domain |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -182,7 +183,65 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 66)
+## Upgrading to the next release (schema 67)
+
+### One storage domain and the channels limit (spec 0053, phase 5a-2)
+
+- **Check before the upgrade, with the old binary**: `kista admin tenant list` shows each tenant's
+  `DOMAIN`. A tenant that is not deleted (live, suspended or being deleted) on a domain other than
+  `default` stops the upgrade: a store below level 66 is migrated to 66 first, then
+  `0067_one_storage_domain` refuses it, naming the tenant and its domain, and applies nothing more.
+  - A tenant **being deleted** only needs waiting: upgrade once `tenant list` shows it deleted (the
+    old binary's reaper finishes it); the migration then deletes its leftovers.
+  - Any other such tenant means a fresh store (the refusal ends "start from a fresh store"): restore
+    the backup taken before the upgrade to go back to the old binary, and follow "Starting from a
+    fresh store" in [phase 4a](#rules-and-follows-on-the-catalogue-spec-0053-phase-4a-a-fresh-store).
+- **Migration `0067_one_storage_domain`** keeps every body, icon, document and upload chunk in one
+  storage domain, `default`: it copies that domain's pin of its store (kind and id) into
+  `deployment`, and drops the table `storage_domains`, the column `tenants.storage_domain` and the
+  limits' columns `tenants.limit_bytes`, `limit_upstreams` and `limit_publishers`; the limit
+  `channels` stays. A deleted tenant's leftovers on another domain (rows of `blobs`, `blob_claims`,
+  `blob_tombstones`, `icon_claims` and `icon_tombstones`) are deleted; their objects stay in that
+  domain's store, which kista no longer uses: **delete that domain's objects after the upgrade**
+  (its prefix; its whole bucket, container or directory only if no other domain, `default`
+  included, uses it: two domains could share a bucket under different prefixes). It raises **`min_reader` to 67**: stop every older replica first.
+- **Before the upgrade, remove from what you run:**
+  - every `blob.domains` entry but `default`: the configuration holds one domain, named `default`,
+    and kista does not start with another;
+  - `bootstrap.tenant.domain` and the limits `bytes`, `upstreams` and `publishers` (in `limits:` and
+    in `bootstrap.tenant.limits`): refused as unknown keys, and kista does not start. Removing
+    `bootstrap.tenant.domain` (or a limit) changes the section's digest, and so does this version
+    itself for a section that named no domain (its digest included the default one): `kista serve`
+    logs the change once, and `kista admin bootstrap` (`-dry-run` too) exits `1` until `-accept`
+    ([bootstrap](../configuration.md#bootstrap));
+  - `-domain` in `tenant create`, `blob verify` and `blob gc`, and `-bytes`, `-upstreams` and
+    `-publishers` in `tenant limits`: refused (exit `2`, naming what replaces them);
+  - `storage_domain` in `POST /api/v1/tenants`, and `bytes`, `upstreams` and `publishers` in a
+    tenant's limits (`PUT …/limits`, `POST /api/v1/tenants`'s `limits`): refused (`400`). A client
+    that sends every limit drops these three first.
+- **On Azure Container Apps and the Marketplace**, the `<prefix>-bootstrap` job runs `bootstrap
+  -dry-run` and exits `1` once the digest moved. Take the section once with `-accept`: change the
+  job's arguments, start it, and put them back (the next deployment of the template does too). The
+  arguments start with `-`, which `az containerapp job update --args` takes for options of its own,
+  so set them as a JSON array on the resource:
+
+  ```sh
+  az resource update -g kista -n kista-bootstrap --resource-type Microsoft.App/jobs \
+    --set 'properties.template.containers[0].args=["admin","-config","env:KISTA_CONFIG","bootstrap","-accept"]'
+  az containerapp job start -g kista -n kista-bootstrap
+  az resource update -g kista -n kista-bootstrap --resource-type Microsoft.App/jobs \
+    --set 'properties.template.containers[0].args=["admin","-config","env:KISTA_CONFIG","bootstrap","-dry-run"]'
+  ```
+
+  On the Marketplace the job is in the application's managed resource group.
+- **What replaces them.** Nothing bounds the bytes of a tenant's placed builds any more:
+  `catalogue.max_bytes` bounds each source's backlog (its builds placed nowhere and its entries'
+  icons) only. A tenant's upstreams and publishers are bounded by `limits.ceilings.upstreams` (100)
+  and `limits.ceilings.publishers` (200): the 101st upstream and the 201st publisher are refused
+  with `400` again, as before spec 0038, not `429 tenant-limit`, which is now the channels limit's
+  only. The tenant record, the console's Tenants list and `tenant list` no longer show a domain,
+  and the console's Limits page shows channels only. The metric `kista.tenant.limit.refusals`
+  counts `channels` only.
 
 ### The catalogue's and pull-through's settings (spec 0053, phase 5a)
 
@@ -662,7 +721,9 @@ No migration. Phases 4a and 4b's mechanisms get their API, CLI and console; noth
   - grant it `publish` on the names it publishes: without the grant it publishes none, and a
     channel's follow of it takes none (a follow takes the names its publisher holds `publish` on);
   - its publisher and its builds now count toward the tenant's `limits.publishers` and
-    `limits.bytes`: raise them first where a tenant is near them.
+    `limits.bytes`: raise them first where a tenant is near them. (Spec 0053 phase 5a-2 removes
+    both: a publisher counts toward `limits.ceilings.publishers`, and a build placed nowhere toward
+    its source's `catalogue.max_bytes`.)
 
 ### Reserved names and tenant shadows are removed (spec 0052)
 
@@ -974,7 +1035,8 @@ No migration. Phases 4a and 4b's mechanisms get their API, CLI and console; noth
   it counts as `0` until then.
 - **What changes.** A server that sets nothing keeps today's bounds, with two visible changes: a
   tenant holds at most 1,000 channels (a new ceiling), and the 101st upstream and the 201st publisher
-  of a tenant are refused with `429 tenant-limit` where they got `400`. New: the configuration's
+  of a tenant are refused with `429 tenant-limit` where they got `400` (`400` again since spec 0053
+  phase 5a-2, which removes the limits `bytes`, `upstreams` and `publishers`). New: the configuration's
   [`limits:`](../configuration.md#limits), `GET|PUT /api/v1/tenants/{t}/limits`, `limits` in
   `POST /api/v1/tenants` and the bootstrap's tenant, `kista admin tenant limits`, the event
   `tenant.limits`, the problem type `tenant-limit` and the metric `kista.tenant.limit.refusals`
