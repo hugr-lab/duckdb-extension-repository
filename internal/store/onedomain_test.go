@@ -134,6 +134,9 @@ func TestMigrationOneStorageDomain(t *testing.T) {
 				!strings.HasSuffix(err.Error(), "start from a fresh store") {
 				t.Fatalf("a %s tenant on another domain: %v", state, err)
 			}
+			if waits := strings.Contains(err.Error(), "upgrade once its deletion has finished"); waits != (state == "deleting") {
+				t.Fatalf("a %s tenant: the wait for its deletion told: %v", state, err)
+			}
 			if err := store.CheckAs(ctx, s, 66); err != nil {
 				t.Fatalf("%s: applied: %v", state, err)
 			}

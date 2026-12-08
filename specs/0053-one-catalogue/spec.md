@@ -911,10 +911,10 @@ below the migration they test *(coordinator, review)*.
    the error naming it and its domain *(coordinator, review: a deleted tenant's leftovers of another
    domain in `blobs`, `blob_claims`, `blob_tombstones`, `icon_claims` and `icon_tombstones` are
    deleted by the migration, their objects left in a store kista no longer uses, which the upgrade
-   notes tell the operator to delete)*. It copies the `default` domain's pin (kind, store id) into
+   notes tell the operator to delete — its prefix, or its whole bucket only if no other domain uses it; a tenant being deleted is waited for, not a fresh store)*. It copies the `default` domain's pin (kind, store id) into
    `deployment` *(review: the row is always there, made before any domain was pinned, so no insert)*,
    then drops `storage_domains`, `tenants.storage_domain`, `limit_bytes`, `limit_upstreams`,
-   `limit_publishers` (SQL Server: their default constraints first). The blob tables keep `domain`,
+   `limit_publishers` (SQL Server: the domain column's default constraint first). The blob tables keep `domain`,
    always `default`; `blob.domains` holds exactly one domain, named `default` (every `deploy/` recipe
    names it so). Gone: the tenant's domain (store, `CreateTenant`, the bootstrap's `tenant.domain`, the
    API's `storage_domain`, `tenant create -domain`, `blob verify|gc -domain`, the console's field and
