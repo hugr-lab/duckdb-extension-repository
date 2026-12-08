@@ -1095,11 +1095,20 @@ func (s *Service) Sync(ctx context.Context, a authz.Actor, tenant, name string, 
 	return u, err
 }
 
-// Cells pages an upstream's cells after a cursor key, optionally of one outcome.
+// CellOutcomes are the outcomes a cell records (spec 0053 phase 4b: the catalogue's), and the cells
+// filter takes, with NotAsked for a lazy upstream's cells offered but not fetched.
+var CellOutcomes = []string{store.CellLanded, store.CellUnchanged, store.CellConflict, store.CellMissing, store.CellRejected,
+	store.CellBlocked, store.CellFailed}
+
+// Cells pages an upstream's cells after a cursor key, optionally of one outcome: one of CellOutcomes
+// or NotAsked (spec 0053 phase 4c: another, an outcome no cell records any more, is refused).
 func (s *Service) Cells(ctx context.Context, a authz.Actor, tenant, name, outcome string, after [3]string, limit int) ([]store.UpstreamCell, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
 		return nil, err
+	}
+	if outcome != "" && outcome != NotAsked && !slices.Contains(CellOutcomes, outcome) {
+		return nil, fmt.Errorf("%w: outcome is one of %s or %s", store.ErrInvalid, strings.Join(CellOutcomes, ", "), NotAsked)
 	}
 	var out []store.UpstreamCell
 	err = s.Store.InTx(ctx, "", func(tx *store.Tx) error {

@@ -671,8 +671,9 @@ func init() {
 		{"tenants/{t}/channels/{c}/sources", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).channelSources)}},
 		// spec 0033: a channel following a whole source (its administrators')
 		{"tenants/{t}/channels/{c}/follows", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).channelFollows)}},
+		// spec 0053 phase 4c: a follow's mode in the PUT's optional body
 		{"tenants/{t}/channels/{c}/follows/{source}", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).channelFollow),
-			http.MethodPut: m(pathAdmin, (*Handler).setChannelFollow), http.MethodDelete: m(pathAdmin, (*Handler).removeChannelFollow)}},
+			http.MethodPut: mb(pathAdmin, (*Handler).setChannelFollow), http.MethodDelete: m(pathAdmin, (*Handler).removeChannelFollow)}},
 		{"tenants/{t}/channels/{c}/sources/{name}", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).channelSource),
 			http.MethodPut: mb(pathAdmin, (*Handler).setChannelSource), http.MethodDelete: m(pathAdmin, (*Handler).clearChannelSource)}},
 		// spec 0033 phase A2: a channel's hold (its administrators')

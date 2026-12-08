@@ -466,6 +466,8 @@ func TestAdminCLI(t *testing.T) {
 		t.Fatalf("upstream list: %q", got)
 	}
 	run(0, "upstream", "cells", "acme", "core")
+	run(0, "upstream", "cells", "acme", "core", "-outcome", "landed")
+	run(1, "upstream", "cells", "acme", "core", "-outcome", "released") // spec 0053 phase 4c: no cell records it
 	// an eager mirror's hold (spec 0033 phase A2): a mirror with one is not made lazy
 	run(0, "upstream", "hold", "acme", "core", "2d")
 	if got := run(0, "upstream", "show", "acme", "core"); !strings.Contains(got, "hold: 48h0m0s") {
@@ -536,6 +538,24 @@ func TestAdminCLI(t *testing.T) {
 	run(1, "upstream", "sync", "acme", "pull")
 	run(0, "upstream", "remove", "acme", "core")
 	run(1, "upstream", "show", "acme", "core")
+	// spec 0053 phase 4c: a passthrough channel created following an existing duckdb-core upstream:
+	// public, eager or bundle-mode; -upstream is a passthrough channel's
+	run(0, "upstream", "add", "acme", "pcore", "-kind", "duckdb-core", "-channel", "staging", "-platforms", "linux_amd64",
+		"-extensions", "json", "-mode", "bundle")
+	run(1, "channel", "create", "acme/autoload", "-kind", "passthrough", "-upstream", "pcore") // private
+	run(1, "channel", "create", "acme/autoload", "-kind", "passthrough", "-upstream", "nope")
+	run(2, "channel", "create", "acme/autoload", "-kind", "signed", "-upstream", "pcore")
+	run(0, "upstream", "public", "acme", "pcore")
+	run(0, "channel", "create", "acme/autoload", "-kind", "passthrough", "-upstream", "pcore")
+	if got := run(0, "channel", "follow", "acme/autoload"); !strings.Contains(got, "upstream:pcore  auto") {
+		t.Fatalf("the passthrough channel's follow: %q", got)
+	}
+	run(1, "channel", "follow", "acme/autoload", "upstream:pcore", "-mode", "manual") // its follow is the upstream's
+	run(1, "upstream", "private", "acme", "pcore")                                    // a passthrough channel follows it
+	run(0, "upstream", "remove", "acme", "pcore")
+	if got := run(0, "channel", "follow", "acme/autoload"); strings.Contains(got, "pcore") {
+		t.Fatalf("a removed upstream's follow: %q", got)
+	}
 	run(1, "block", "remove", "acme", f.Hash.String())
 	// issuers, audiences, grants (an explicit JWKS URI: no discovery from the test)
 	run(0, "issuer", "add", "acme", "-name", "corp", "-url", "https://login.example/t1/v2.0",
@@ -620,6 +640,22 @@ func TestAdminCLI(t *testing.T) {
 	// spec 0033 phase B, as spec 0053 leaves it: a server administrator withdraws a version of a
 	// publisher's
 	run(0, "publisher", "add", "acme", "plain-ci")
+	// spec 0053 phase 4c: a follow's mode, set with its source, shown, changed; never on unfollow
+	if got := run(0, "channel", "follow", "acme/staging", "publisher:plain-ci", "-mode", "manual"); !strings.Contains(got, "MODE") ||
+		!strings.Contains(got, "publisher:plain-ci  manual") {
+		t.Fatalf("channel follow -mode manual: %q", got)
+	}
+	if got := run(0, "channel", "follow", "acme/staging", "publisher:plain-ci"); !strings.Contains(got, "publisher:plain-ci  manual") {
+		t.Fatalf("channel follow without -mode keeps it: %q", got)
+	}
+	run(0, "channel", "follow", "acme/staging", "publisher:plain-ci", "-mode", "auto")
+	if got := run(0, "channel", "follow", "acme/staging"); !strings.Contains(got, "publisher:plain-ci  auto") {
+		t.Fatalf("channel follow list: %q", got)
+	}
+	run(1, "channel", "follow", "acme/staging", "publisher:plain-ci", "-mode", "follow")
+	run(2, "channel", "follow", "acme/staging", "-mode", "manual")                         // a mode without a source
+	run(2, "channel", "unfollow", "acme/staging", "publisher:plain-ci", "-mode", "manual") // unfollow takes none
+	run(0, "channel", "unfollow", "acme/staging", "publisher:plain-ci")
 	run(0, "publisher", "add", "acme", "enterest-ci")
 	run(0, "grant", "add", "acme", "-principal", "publisher:enterest-ci", "-verb", "publish", "-extension", "geo")
 	withdrawable(t, filepath.Join(dir, "k.db"), "acme", "enterest-ci", "geo", "1.0")

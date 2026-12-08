@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -179,7 +180,9 @@ func (h *Handler) placeRelease(w http.ResponseWriter, r *http.Request, c caller,
 }
 
 // publishToCatalogue publishes into the tenant's catalogue only (spec 0033): publish on the name
-// tenant-wide, the same request as a channel's publication without "current".
+// tenant-wide, the same request as a channel's publication without "current". It is the developer
+// kit's route (spec 0053 phase 4c): the channels whose rules or follows take the source place the
+// build at once, as an upstream's arrivals are placed, and the answer says where it is released.
 func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	u, ok := h.readUpload(w, r, c, false)
 	if !ok {
@@ -200,11 +203,22 @@ func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c c
 	if existed {
 		code = http.StatusOK
 	}
-	bj := catalogueBuildOf(b, nil, h.o.Store.Now())
+	bj := catalogueBuildOf(b, h.placeArrival(r.Context(), b), h.o.Store.Now())
 	if id, ok := strings.CutPrefix(b.Source, store.SourcePublisherPrefix); ok {
 		bj.PublisherID = id // spec 0037: the publisher that published
 	}
 	reply(w, r, code, bj, "", noStore)
+}
+
+// placeArrival places a build just landed in the catalogue by the channels taking its source
+// (release.PlaceBuild) and answers where it is released; a failure is logged, not answered: the
+// build landed, and the placement pass catches up.
+func (h *Handler) placeArrival(ctx context.Context, b store.Build) []store.Placed {
+	placed, err := h.o.Releases.PlaceBuild(ctx, b)
+	if err != nil {
+		h.o.Log.Warn("api: placing an arrival", "tenant", b.TenantID, "build", b.ID, "name", b.Name, "err", err)
+	}
+	return placed
 }
 
 // withdraw withdraws a version of a name from a publisher's source in the tenant (spec 0033 phase

@@ -96,15 +96,20 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   version add <name> -kind release|dev [-c-api v1.5.6]...  one maximum C API per major
   version c-api <name> -c-api v2.0.0                       add a major's maximum C API
   version list
-  channel create <tenant>/<channel> -kind signed|passthrough [-type t]
+  channel create <tenant>/<channel> -kind signed|passthrough [-type t] [-upstream <name>]
                                                   -type: the package type it serves, never changed (spec 0034;
-                                                  default duckdb_extension, a passthrough channel's)
+                                                  default duckdb_extension, a passthrough channel's); -upstream:
+                                                  the duckdb-core upstream a passthrough channel follows (spec 0053:
+                                                  an eager mirror or a bundle-mode one, public, without a hold)
   channel versions <tenant>/<channel> [-add v]... [-remove v]...
   channel source <tenant>/<channel> [<name> [-set <source>] [-mode auto|manual] | -clear]
                                                   a name's source in the channel (spec 0031): tenant,
                                                   upstream:<name> or publisher:<name>; only it is served
-  channel follow <tenant>/<channel> [<source>]  follow a whole source (spec 0033): its names the channel has
-                                                  no rule for are taken automatically; without one, the follows
+  channel follow <tenant>/<channel> [<source> [-mode auto|manual]]
+                                                  follow a whole source (spec 0033): its names the channel has
+                                                  no rule for are taken, each new version placed (auto, a new
+                                                  follow's default) or left to an administrator (manual); -mode
+                                                  changes a follow's; without a source, the follows
   channel unfollow <tenant>/<channel> <source>   stop following it; what it placed stays
   channel hold <tenant>/<channel> [<duration>]   the channel's hold (spec 0033): an automatic placement waits
                                                   until an entry's arrival plus it (24h, 2d; 0 for none)
@@ -678,6 +683,7 @@ func (a *adminCmd) channel(ctx context.Context, sub string, args []string) error
 	set := fs.String("set", "", "")
 	mode := fs.String("mode", "", "")
 	clear := fs.Bool("clear", false, "")
+	up := fs.String("upstream", "", "") // spec 0053 phase 4c: the duckdb-core upstream a passthrough channel follows
 	pos, err := flags(fs, args)
 	if err != nil {
 		return err
@@ -686,8 +692,9 @@ func (a *adminCmd) channel(ctx context.Context, sub string, args []string) error
 	switch {
 	case sub == "source" && (len(pos) == 1 || len(pos) == 2) && (!changes || !*clear) && (len(pos) == 2 || !changes && !*clear):
 		return a.channelSource(ctx, pos, *set, *mode, *clear)
-	case (sub == "follow" || sub == "unfollow") && (len(pos) == 2 || len(pos) == 1 && sub == "follow"):
-		return a.channelFollow(ctx, sub, pos)
+	// spec 0053 phase 4c: a follow's mode, given with its source
+	case sub == "follow" && (len(pos) == 2 || len(pos) == 1 && *mode == ""), sub == "unfollow" && len(pos) == 2 && *mode == "":
+		return a.channelFollow(ctx, sub, pos, *mode)
 	case sub == "order" && (len(pos) == 1 || len(pos) >= 3 && !*clear):
 		return a.channelOrder(ctx, pos[0], *ptype, pos[1:], *clear)
 	case sub == "hold" && (len(pos) == 1 || len(pos) == 2):
@@ -711,16 +718,25 @@ func (a *adminCmd) channel(ctx context.Context, sub string, args []string) error
 			return err
 		}
 		a.logf("channel hold %s/%s %s", t, c, d)
-	case sub == "create" && len(pos) == 1:
+	case sub == "create" && len(pos) == 1 && (*up == "" || *kind == store.ChannelPassthrough && *ptype == ""):
 		t, c, err := splitPath(pos[0])
 		if err != nil {
 			return err
 		}
-		ch, err := a.svc.Tenants.CreateChannel(ctx, a.actor, t, c, *kind, *ptype)
+		var ch store.Channel
+		if *up != "" {
+			ch, err = a.svc.Tenants.CreatePassthrough(ctx, a.actor, t, c, *up)
+		} else {
+			ch, err = a.svc.Tenants.CreateChannel(ctx, a.actor, t, c, *kind, *ptype)
+		}
 		if err != nil {
 			return err
 		}
-		a.logf("channel create %s/%s (%s)", t, ch.Name, typedKind(ch))
+		if *up != "" {
+			a.logf("channel create %s/%s (%s, following upstream:%s)", t, ch.Name, typedKind(ch), *up)
+		} else {
+			a.logf("channel create %s/%s (%s)", t, ch.Name, typedKind(ch))
+		}
 	case sub == "versions" && len(pos) == 1:
 		t, c, err := splitPath(pos[0])
 		if err != nil {
@@ -1981,6 +1997,10 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		}
 	case sub == "cells" && len(pos) == 2:
 		var after [3]string
+		// spec 0053 phase 4c: an outcome no cell records is refused before the table
+		if _, err := a.svc.Upstreams.Cells(ctx, a.actor, pos[0], pos[1], *outcome, after, 1); err != nil {
+			return err
+		}
 		a.table("DUCKDB\tPLATFORM\tNAME\tOUTCOME\tFETCHED\tDETAIL", func(w io.Writer) {
 			for {
 				cs, err := a.svc.Upstreams.Cells(ctx, a.actor, pos[0], pos[1], *outcome, after, 500)
@@ -2772,6 +2792,11 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		} else {
 			a.logf("catalogue add %s %s %s %s %s", pos[0], b.Name, b.PackageVersion, b.Platform, b.Slot())
 		}
+		// spec 0053 phase 4c: the channels whose rules take the source place it at once; a failure
+		// leaves it to the placement pass
+		if _, err := a.svc.Releases.PlaceBuild(ctx, b); err != nil {
+			fmt.Fprintf(a.errw, "kista admin: WARNING: placing the build: %v (the placement pass places it)\n", err)
+		}
 		fmt.Fprintln(a.out, b.ID)
 	case sub == "purge" && len(pos) == 2:
 		b, err := a.svc.Releases.PurgeEntry(ctx, a.actor, pos[0], pos[1])
@@ -2971,8 +2996,9 @@ func chains(edges []store.OrderEdge) [][]string {
 	return out
 }
 
-// channelFollow lists a channel's follows, follows a source, or stops following it (spec 0033).
-func (a *adminCmd) channelFollow(ctx context.Context, sub string, pos []string) error {
+// channelFollow lists a channel's follows, follows a source in a mode (spec 0053 phase 4c: auto or
+// manual; "" keeps a follow's, auto for a new one), or stops following it (spec 0033).
+func (a *adminCmd) channelFollow(ctx context.Context, sub string, pos []string, mode string) error {
 	t, c, err := splitPath(pos[0])
 	if err != nil {
 		return err
@@ -2986,25 +3012,25 @@ func (a *adminCmd) channelFollow(ctx context.Context, sub string, pos []string) 
 		a.logf("channel unfollow %s/%s %s", t, c, pos[1])
 		return nil
 	case len(pos) == 2:
-		v, err := a.svc.Releases.SetFollow(ctx, a.actor, t, c, pos[1], "")
+		v, err := a.svc.Releases.SetFollow(ctx, a.actor, t, c, pos[1], mode)
 		if err != nil {
 			return err
 		}
-		a.logf("channel follow %s/%s %s", t, c, pos[1])
+		a.logf("channel follow %s/%s %s (%s)", t, c, pos[1], v.Mode)
 		vs = []release.FollowView{v}
 	default:
 		if vs, err = a.svc.Releases.Follows(ctx, a.actor, t, c); err != nil {
 			return err
 		}
 	}
-	a.table("SOURCE\tSET BY\tSET AT\tSKIPPED", func(w io.Writer) {
+	a.table("SOURCE\tMODE\tSET BY\tSET AT\tSKIPPED", func(w io.Writer) {
 		for _, v := range vs {
 			var skips []string
 			for n, r := range v.Skips {
 				skips = append(skips, n+" ("+r+")")
 			}
 			slices.Sort(skips)
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", v.Source, v.SetBy, ts(v.SetAt), dash(strings.Join(skips, "; ")))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", v.Source, v.Mode, v.SetBy, ts(v.SetAt), dash(strings.Join(skips, "; ")))
 		}
 	})
 	return nil

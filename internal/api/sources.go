@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
 // Spec 0031: a name's source in a channel.
@@ -94,14 +95,17 @@ func (h *Handler) clearChannelSource(w http.ResponseWriter, r *http.Request, c c
 // Spec 0033: a channel following a whole source.
 
 type followJSON struct {
-	Source string            `json:"source"`
-	SetBy  string            `json:"set_by"`
-	SetAt  string            `json:"set_at"`
-	Skips  map[string]string `json:"skips"` // the names the follow skips, each with the reason
+	Source string `json:"source"`
+	// Mode is the follow's (spec 0053): auto places each new version of the source's names, manual
+	// takes the names and leaves their versions to an administrator
+	Mode  string            `json:"mode"`
+	SetBy string            `json:"set_by"`
+	SetAt string            `json:"set_at"`
+	Skips map[string]string `json:"skips"` // the names the follow skips, each with the reason
 }
 
 func followOf(v release.FollowView, c caller) followJSON {
-	o := followJSON{Source: v.Source, SetBy: createdBy(v.SetBy, c), SetAt: timeOf(v.SetAt), Skips: v.Skips}
+	o := followJSON{Source: v.Source, Mode: v.Mode, SetBy: createdBy(v.SetBy, c), SetAt: timeOf(v.SetAt), Skips: v.Skips}
 	if o.Skips == nil {
 		o.Skips = map[string]string{}
 	}
@@ -132,9 +136,22 @@ func (h *Handler) channelFollow(w http.ResponseWriter, r *http.Request, c caller
 	reply(w, r, http.StatusOK, followOf(v, c), "", noStore)
 }
 
+// setChannelFollow answers PUT …/follows/{source}, with an optional body {"mode": "auto"|"manual"}
+// (spec 0053 phase 4c): without one, or without a mode, a new follow is auto and an existing one
+// keeps its mode.
 func (h *Handler) setChannelFollow(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	var in struct {
+		Mode string `json:"mode"`
+	}
+	if (r.ContentLength != 0 || len(r.TransferEncoding) > 0) && !body(w, r, &in, maxBody) {
+		return
+	}
+	if in.Mode != "" && in.Mode != store.RuleAuto && in.Mode != store.RuleManual {
+		problem(w, http.StatusBadRequest, typeInvalid, "mode is auto or manual")
+		return
+	}
 	a, _ := c.actor()
-	v, err := h.o.Releases.SetFollow(r.Context(), a, p["t"], p["c"], p["source"], "")
+	v, err := h.o.Releases.SetFollow(r.Context(), a, p["t"], p["c"], p["source"], in.Mode)
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
