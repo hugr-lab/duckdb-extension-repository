@@ -288,7 +288,9 @@ where `prod` is.
 **Passthrough channels** exist for autoloading. DuckDB treats those URLs as core-typed and checks
 them against its built-in core keys only, so only core extensions work there. A passthrough channel
 is exactly one follow, of a `duckdb-core` upstream (spec 0053): the public upstream made in it, an
-eager mirror or a bundle-mode upstream (`upstream add … -channel <it>`), is its follow, and it has
+eager mirror or a bundle-mode upstream (`upstream add … -channel <it>`), or one that exists already
+named at its creation (`channel create <tenant>/<channel> -kind passthrough -upstream <name>`, or
+`"upstream"` in `POST …/channels`; spec 0053 phase 4c), is its follow, and it has
 no delay. A second upstream there,
 another follow, removing its follow, or a rule naming another source are refused. Removing the
 upstream proceeds, and the channel then serves nothing until a `duckdb-core` upstream is made in it

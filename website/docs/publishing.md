@@ -7,7 +7,9 @@ title: Publishing and promotion
 Your own builds reach a channel in one of three ways:
 
 - **over the API**: a person with a tenant token, or a **publisher** (CI of any forge, signing its
-  requests with its key), uploads the file into a signed channel;
+  requests with its key), uploads the file into the tenant's [catalogue](#publishing-into-the-catalogue),
+  and the channels whose rules or follows take it place it (the developer kit's route, spec 0053), or
+  into a signed channel (the channel's route, which spec 0053 phase 4d removes);
 - **with the CLI** on the server: `kista admin release add`, as the server administrator;
 - **by promotion**: a release already in one channel (usually `staging`) is released in another
   (`prod`) with that channel's signature. Nothing is copied.
@@ -117,6 +119,7 @@ install them. Aliases are `duckdb_extension`'s: a package of another
 
 | Action | Needs |
 | --- | --- |
+| Publish name `n` into the catalogue (the developer kit's route) | `publish` covering `n` without a channel: on the name, an extension group, or the tenant |
 | Publish name `n` into channel `c` | `publish` covering (`c`, `n`) |
 | Promote `n` from channel `s` to channel `t` | `promote` covering (`t`, `n`) **and** `publish` covering (`s`, `n`) |
 | Read the extension's releases in `c` | `admin`, `publish` or `promote` covering (`c`, `n`) |
@@ -286,25 +289,46 @@ kista admin -config /etc/kista/kista.yaml \
 
 ## Publishing into the catalogue
 
-A build can be published into the tenant's [catalogue](upstreams.md#the-catalogue-and-a-channels-rules)
-only, placed in no channel, for the channels' rules or an administrator to take later:
+A build is published into the tenant's [catalogue](upstreams.md#the-catalogue-and-a-channels-rules),
+naming no channel: the **developer kit's route** (spec 0053 phase 4c), the one a publisher keeps
+when spec 0053 phase 4d removes the channel's route.
 
 ```text
 POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/builds?version=&platform=[&visibility=]
 ```
 
+The build lands as its source's (the publisher, or `tenant` for a tenant principal), and the
+channels whose rules or follows take that source **place it at once**, as an upstream's arrivals
+are: an `auto` rule or follow once the channel's delay has passed (a channel with a delay places it
+when the delay ends, by the placement pass), a `manual` one no new version by itself (it waits for an
+administrator, who places it by hand; the versions it holds are completed). A channel that takes nothing from the source serves nothing
+of it. A placement that fails leaves the build in the catalogue for the pass; the publication
+succeeds all the same.
+
 The request is a channel's publication's, without `current`: the body is the file, a publisher
 signs it as any request (the signed statement is checked, not recorded on the build: a later
-placement carries the build's provenance only). It takes `publish` on the extension tenant-wide (a
-grant on a channel does not reach it). The build's
-DuckDB version must be registered on the server (a C API build's is not checked). The same body
+placement carries the build's provenance only), and its checks and answers are a channel's where
+they apply: the footer, the prefix, the format and the entry point (`400`), a blocked body or
+another body in the source's slot of the version (`409`), a withdrawn version (`409`, `…/withdrawn`),
+the upload's limits and the `429` types; a revoked build's body again answers the build, placed
+nowhere ([below](#holds-and-early-placement)). The build's DuckDB version must be
+registered on the server, rather than served by a channel (a C API build's is not checked). It takes
+`publish` on the extension tenant-wide: a grant on a channel does not reach it. The same body
 again answers the build as it is, whatever `visibility` asks. The answer is the build (`201`, or
 `200` when the source has the body already): `{"id", "platform", "slot", "abi", "duckdb_version", "c_api", "body_hash", "visibility",
-"origin", "checked", "created_at", "state", "available_at", "placed", "publisher_id"}` (`state` is `held` until `available_at` when the
+"origin", "checked", "created_at", "state", "available_at", "placed", "publisher_id"}` (`placed`:
+where it is released once the channels placed it, `[{"channel", "state"}]`; `state` is `held` until `available_at` when the
 publisher has a [hold](#holds-and-early-placement), else `available`; `publisher_id` names the
 publisher that published, spec 0037, and is left out for a tenant principal's publication). The CLI's form is
 `kista admin catalogue add <tenant> <file|-> -name <name> [-private]` (a tenant administrator's,
-source `tenant`).
+source `tenant`; the channels' `manual` rules of the name complete the versions they hold).
+
+**Moving a publisher to the catalogue's route.** Grant it `publish` on its names without a channel
+(`grant add <tenant> -principal publisher:<name> -verb publish -extension <name>`, or an extension
+group), make the channels that should take its builds follow it (`channel follow <tenant>/<channel>
+publisher:<name>`, `auto` or `manual`) or give them a rule of each name naming it, then publish with
+the route above (`kista_publish.py --catalogue`, below). A channel's delay is then the time to look
+at a build, or to revoke a stolen key, before it is served there.
 
 The catalogue is per [package type](concepts.md#packages-and-package-types): a publication into it
 names its type in the query (`?type=`, `duckdb_extension` by default), which a publisher's signed
@@ -700,9 +724,9 @@ W=/api/v1/tenants/acme/whoami
 { read -r ST; read -r SIG; } < <(signed GET "$W")
 curl --fail-with-body -sS "$KISTA$W" -H "Kista-Statement: $ST" -H "Kista-Signature: $SIG"
 
-# then each build
+# then each build, into the catalogue: the channels following the publisher place it
 FILE=build/release/extension/acl/acl.duckdb_extension
-P="/api/v1/tenants/acme/channels/staging/extensions/acl/releases?version=1.4.0&platform=linux_amd64"
+P="/api/v1/tenants/acme/catalogue/extensions/acl/builds?version=1.4.0&platform=linux_amd64"
 { read -r ST; read -r SIG; } < <(signed POST "$P" "$FILE")
 curl --fail-with-body -sS -X POST "$KISTA$P" -H "Kista-Statement: $ST" -H "Kista-Signature: $SIG" \
   -H "Content-Type: application/octet-stream" --data-binary @"$FILE"
@@ -728,7 +752,8 @@ builds (refused, above), signs each request, and retries a `429`, a `408`, a `5x
 connection, signing again; it stops on a `429` typed `catalogue-full` or `tenant-limit`
 ([above](#publishing-over-the-api)), which clears only when room is made. Its `--check` signs a
 `whoami` first. With `--catalogue` instead of `--channel` it publishes [into the
-catalogue](#publishing-into-the-catalogue) (a publisher with a hold publishes so), and
+catalogue](#publishing-into-the-catalogue), the route to use (a publisher with a hold publishes
+so only, and spec 0053 phase 4d removes the channel's route that `--channel` takes), and
 `--entry-summary` and `--icon` set the entry's [summary and icon](#an-entrys-icon-and-summary). It
 needs only Python 3 and OpenSSH, so it also runs in another CI: see the fork's
 [KISTA.md](https://github.com/hugr-lab/extension-ci-tools/blob/main/KISTA.md).
