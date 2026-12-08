@@ -186,14 +186,19 @@ Do one of the two.
 ### Publish your own build
 
 ```bash
-ka release add acme/prod my_ext.duckdb_extension -name my_ext
+ka catalogue add acme my_ext.duckdb_extension -name my_ext
+ka release place acme/prod -name my_ext -source tenant -version v0.1.0   # the version its footer names
 ```
 
-kista reads the footer (platform, DuckDB or C API version, extension version), checks that the
-binary exports the entry point DuckDB calls for `my_ext`, stores the body once, signs it with the
-channel's active key and prints the release id. The file may be unsigned, as your build produces it:
-its last 256 bytes are replaced by the channel's signature. The release is public; add `-private`
-for a private one (see [Access](access.md)). Running the same command again prints the same id.
+`catalogue add` reads the footer (platform, DuckDB or C API version, extension version), checks
+that the binary exports the entry point DuckDB calls for `my_ext`, stores the body once in the
+tenant's [catalogue](catalogue.md) as the tenant's own build and prints the build's id: a build
+reaches a channel only by the channel's rule, a follow or a placement by hand (spec 0053). `release
+place` releases that version in the channel, signed with the channel's active key, and prints the
+release id (`kista ext inspect my_ext.duckdb_extension` prints the version). The file may be
+unsigned, as your build produces it: its last 256 bytes are replaced by the channel's signature.
+The release is public; add `-private` to `catalogue add` for a private one (see
+[Access](access.md)). Running the same commands again prints the same ids.
 
 ```bash
 ka release list acme/prod
@@ -204,12 +209,13 @@ People and CI publish through the HTTP API instead; see [Publishing](publishing.
 ### Or mirror one from DuckDB
 
 An upstream fetches builds from `extensions.duckdb.org`, verifies DuckDB's signature and lands them
-in the tenant's [catalogue](catalogue.md); the channel you add it in follows it, so each build is
-released there re-signed with your key. Add an upstream for one core extension and the platforms
-you need:
+in the tenant's [catalogue](catalogue.md); a channel that follows it releases each build there,
+re-signed with your key. Add an upstream for one core extension and the platforms you need, and
+make the channel follow it:
 
 ```bash
-ka upstream add acme core -kind duckdb-core -channel prod -platforms osx_arm64,linux_amd64 -extensions json -public
+ka upstream add acme core -kind duckdb-core -platforms osx_arm64,linux_amd64 -extensions json -public
+ka channel follow acme/prod upstream:core
 ka upstream sync acme core
 ```
 
@@ -289,6 +295,6 @@ You can watch the requests in the server's log: one `GET` of
 - [Using kista from DuckDB](duckdb.md): `https`, keys from `.well-known`, private extensions with a
   token, autoloading through a passthrough channel, version pinning.
 - [Tenants and channels](administration/tenants-and-channels.md): a `staging` channel with its own
-  key, and promotion to `prod`.
+  key, and placing what it serves in `prod`.
 - [Access](access.md): issuers, grants and private extensions.
 - [Commands](administration/commands.md): every `kista admin` command.

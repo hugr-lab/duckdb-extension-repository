@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
@@ -77,7 +79,8 @@ func (s *source) PortAllowed(uint16) bool { return true }
 // of its channel: DuckDB core, and the source.
 func (en *env) withUpstreams(t *testing.T, src *source, fp string) config.Bootstrap {
 	t.Helper()
-	en.d.Upstreams = &upstream.Service{Store: en.st, Fetch: src, Authz: authz.ServerAdmin{}, Log: slog.New(slog.DiscardHandler)}
+	en.d.Upstreams = &upstream.Service{Store: en.st, Fetch: src, Authz: authz.ServerAdmin{}, Log: slog.New(slog.DiscardHandler),
+		Releases: &release.Service{Store: en.st, Authz: authz.ServerAdmin{}}}
 	b := section()
 	b.Upstreams = []config.BootstrapUpstream{
 		{Name: "core", Kind: store.UpstreamCore, Channel: "prod", Platforms: []string{"linux_amd64"}, Fetch: store.FetchLazy,
@@ -90,7 +93,8 @@ func (en *env) withUpstreams(t *testing.T, src *source, fp string) config.Bootst
 }
 
 // Spec 0024: the section's upstreams are made after the grants, through upstream add, each with its
-// event as system:bootstrap, due for a first run; the next start finds them the same.
+// event as system:bootstrap, due for a first run, its channel following it (spec 0053 phase 4d: the
+// sugar); the next start finds them the same; a follow removed since is planned and made again.
 func TestBootstrapUpstreams(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -135,6 +139,24 @@ func TestBootstrapUpstreams(t *testing.T) {
 			if err != nil || len(due) != 2 {
 				t.Fatalf("due: %d %v", len(due), err)
 			}
+			// each followed in its section's channel
+			follows := func(u store.Upstream, channel string) string {
+				t.Helper()
+				ch, err := en.st.GetChannel(ctx, "acme", channel)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mode, err := en.st.FollowMode(ctx, ch.ID, store.UpstreamSource(u.ID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return mode
+			}
+			for _, u := range ups { // both the section's prod's
+				if got := follows(u, "prod"); got != store.RuleAuto {
+					t.Fatalf("%s in prod: follow %q", u.Name, got)
+				}
+			}
 
 			// the record holds: the next start applies nothing; a re-armed one finds them the same
 			if res, err := bootstrap.Run(ctx, en.d, b, serveOpts); err != nil || !res.Already {
@@ -143,9 +165,45 @@ func TestBootstrapUpstreams(t *testing.T) {
 			if err := bootstrap.Rearm(ctx, en.d, authz.OSActor()); err != nil {
 				t.Fatal(err)
 			}
+			// vendor's follow removed by an administrator: the re-armed section plans it, and makes it
+			vendor := b.Upstreams[slices.IndexFunc(b.Upstreams, func(u config.BootstrapUpstream) bool { return u.Name == "vendor" })]
+			if err := en.d.Upstreams.Releases.RemoveFollow(ctx, authz.OSActor(), "acme", vendor.Channel, "upstream:vendor"); err != nil {
+				t.Fatal(err)
+			}
 			res, err = bootstrap.Run(ctx, en.d, b, bootstrap.Options{Actor: authz.OSActor(), Holder: "cli", Adopt: true, Retry: 1})
-			if err != nil || planned(res.Plan, "upstream", "vendor") != bootstrap.Same || planned(res.Plan, "upstream", "core") != bootstrap.Same {
+			if err != nil || planned(res.Plan, "upstream", "vendor") != bootstrap.Same || planned(res.Plan, "upstream", "core") != bootstrap.Same ||
+				planned(res.Plan, "follow", vendor.Channel+" upstream:vendor") != bootstrap.Create || planned(res.Plan, "follow", "prod upstream:core") != "" {
 				t.Fatalf("re-armed: %+v %v", res.Plan.Items, err)
+			}
+			vu := ups[slices.IndexFunc(ups, func(u store.Upstream) bool { return u.Name == "vendor" })]
+			if got := follows(vu, vendor.Channel); got != store.RuleAuto {
+				t.Fatalf("vendor's follow made again: %q", got)
+			}
+
+			// spec 0053 phase 4d (post-PR review): the follow is checked at plan time, as SetFollow checks
+			// it: a passthrough channel that exists follows no repository upstream (a loaded section naming
+			// it is refused at load too: the plan checks the channel as it is)
+			vi := slices.IndexFunc(b.Upstreams, func(u config.BootstrapUpstream) bool { return u.Name == "vendor" })
+			if _, err := en.d.Tenants.CreateChannel(ctx, authz.OSActor(), "acme", "pt", store.ChannelPassthrough, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := bootstrap.Rearm(ctx, en.d, authz.OSActor()); err != nil {
+				t.Fatal(err)
+			}
+			b.Upstreams[vi].Channel = "pt"
+			res, err = bootstrap.Run(ctx, en.d, b, bootstrap.Options{Actor: authz.OSActor(), Holder: "cli", Adopt: true, Retry: 1})
+			if !errors.Is(err, bootstrap.ErrRefused) || !strings.Contains(err.Error(), "duckdb-core") {
+				t.Fatalf("a passthrough channel following a repository upstream: %v", err)
+			}
+			// and the follow is planned and made in a channel the section makes in the same run
+			b.Channels = append(b.Channels, config.BootstrapChannel{Name: "stage", Kind: store.ChannelSigned, Versions: []string{"v1.4.1"}, Key: "file:other.pem"})
+			b.Upstreams[vi].Channel = "stage"
+			res, err = bootstrap.Run(ctx, en.d, b, bootstrap.Options{Actor: authz.OSActor(), Holder: "cli", Adopt: true, Retry: 1})
+			if err != nil || planned(res.Plan, "channel", "stage") != bootstrap.Create || planned(res.Plan, "follow", "stage upstream:vendor") != bootstrap.Create {
+				t.Fatalf("a channel the section makes: %+v %v", res.Plan.Items, err)
+			}
+			if got := follows(vu, "stage"); got != store.RuleAuto {
+				t.Fatalf("stage's follow of vendor: %q", got)
 			}
 		})
 	}
@@ -269,19 +327,16 @@ func TestBootstrapUpstreamsExisting(t *testing.T) {
 			changed := en.withUpstreams(t, src, fp)
 			changed.Upstreams[1].Extensions[0].Versions = []string{"2.0.0"}
 			refused(changed, "vendor", "allowlist entry acl")
-			// a name another upstream of the channel lists
+			// spec 0053 phase 4d: a name another upstream the channel follows lists is no collision (each
+			// upstream is its own source; the channel's first follow takes it): planned as made
 			taken := en.withUpstreams(t, src, fp)
 			taken.Upstreams = append(taken.Upstreams, config.BootstrapUpstream{Name: "core2", Kind: store.UpstreamCore, Channel: "prod",
 				Platforms: []string{"linux_arm64"}, Extensions: []config.BootstrapUpstreamEntry{{Name: "httpfs"}}})
-			refused(taken, "core2", "httpfs")
-			// two of the section's that collide with each other: the second is refused, neither made
-			pair := en.withUpstreams(t, src, fp)
-			pair.Upstreams = append(pair.Upstreams,
-				config.BootstrapUpstream{Name: "json-a", Kind: store.UpstreamCore, Channel: "prod", Platforms: []string{"linux_amd64"},
-					Extensions: []config.BootstrapUpstreamEntry{{Name: "json"}}},
-				config.BootstrapUpstream{Name: "json-b", Kind: store.UpstreamCore, Channel: "prod", Platforms: []string{"linux_amd64"},
-					Extensions: []config.BootstrapUpstreamEntry{{Name: "json"}}})
-			refused(pair, "json-b", "json")
+			dry := adopt
+			dry.DryRun = true
+			if res, err := bootstrap.Run(ctx, en.d, taken, dry); err != nil || planned(res.Plan, "upstream", "core2") != bootstrap.Create {
+				t.Fatalf("core2: %v %v", err, res.Plan.Items)
+			}
 			// without -adopt: a new upstream in a tenant the bootstrap did not make (it was re-armed)
 			more := en.withUpstreams(t, src, fp)
 			more.Upstreams = append(more.Upstreams, config.BootstrapUpstream{Name: "json", Kind: store.UpstreamCore, Channel: "prod",

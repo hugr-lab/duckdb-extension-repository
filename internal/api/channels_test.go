@@ -44,7 +44,7 @@ func TestChannelAccess(t *testing.T) {
 		{"PUT", C + "/prod/follows/tenant", "", channelAdmins, 400},
 		{"PUT", C + "/prod/follows/upstream:nope", "", channelAdmins, 400},
 		{"GET", "/api/v1/tenants/acme/catalogue/tenant/extensions/tresor", "", []string{"tenant admin", "server admin"}, 200},
-		{"POST", C + "/staging/extensions/tresor/releases/place", `{"source":"tenant","version":"1.2"}`, []string{"server admin"}, 409}, // the fixture is unchecked
+		{"POST", C + "/staging/extensions/tresor/releases/place", `{"source":"tenant","version":"1.2"}`, []string{"server admin"}, 201},
 		{"GET", C + "/staging/duckdb-versions", "", []string{"tenant admin", "server admin"}, 200},
 		{"GET", C + "/prod/keys", "", channelAdmins, 200},
 		{"GET", C + "/prod/keys/events", "", channelAdmins, 200},

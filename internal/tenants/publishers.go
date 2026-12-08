@@ -11,7 +11,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Publishers (spec 0008): identities that only publish and promote, authenticated by their keys (spec 0023).
+// Publishers (spec 0008): identities that only publish (into the catalogue) and place, authenticated by
+// their keys (spec 0023).
 
 // AddPublisher adds a publisher to a tenant: its administrators'.
 func (s *AuthAdmin) AddPublisher(ctx context.Context, a authz.Actor, tenant, name string) (store.Publisher, error) {
@@ -82,12 +83,23 @@ func (s *AuthAdmin) RemovePublisher(ctx context.Context, a authz.Actor, tenant, 
 				return err
 			}
 		}
+		// spec 0053 phase 4d: every channel's snapshot is renewed, as an upstream's removal does: a rule
+		// naming the publisher now counts as none
+		ids, err := tx.TenantChannelIDs(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := tx.BumpReleaseVersion(ctx, id); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	return hp, err
 }
 
-// purgeLocks are the locks of a removal that purges held entries (spec 0033 phase A2): the tenant's
+// purgeLocks are the locks of a removal that purges entries (spec 0033 phase A2): the tenant's
 // upstream lock, which every release into its signed channels takes (store.PurgeHeld), then its auth
 // lock. Upstream first, the order of every transaction that takes both (a withdrawal:
 // release.Service.Withdraw), so two of them never wait for each other.
@@ -96,7 +108,7 @@ func purgeLocks(tenantID string) []string {
 }
 
 // HeldPurge is what revoking a key with purge_held, or removing a publisher, did to the entries
-// published with it (spec 0053: every one no release holds, whatever its hold): those purged, and
+// published with it (spec 0053: every one no release holds): those purged, and
 // those kept (released, or released once), now revoked.
 type HeldPurge struct {
 	Purged []store.Build
@@ -144,35 +156,6 @@ func purgeHeld(ctx context.Context, tx *store.Tx, a authz.Actor, tenantID string
 		}
 	}
 	return HeldPurge{Purged: bs, Kept: kept}, nil
-}
-
-// SetPublisherHold sets a publisher's hold (spec 0033 phase A2), a tenant administrator's: an entry
-// it publishes is held until its arrival plus the hold, and it publishes into the catalogue only (the
-// channel route refuses it). Raising it applies to the entries held now; lowering it, to those
-// arriving from then on.
-func (s *AuthAdmin) SetPublisherHold(ctx context.Context, a authz.Actor, tenant, name string, d time.Duration) (store.Publisher, error) {
-	t, err := s.tenant(ctx, a, tenant)
-	if err != nil {
-		return store.Publisher{}, err
-	}
-	var p store.Publisher
-	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{"kista/tenant-auth/" + t.ID}, func(tx *store.Tx) error {
-		before, err := tx.SetPublisherHold(ctx, t.ID, name, d)
-		if err != nil {
-			return err
-		}
-		p = before
-		p.Hold = d
-		held := 0
-		if d > before.Hold {
-			if held, err = tx.RaiseHeld(ctx, t.ID, store.PublisherSource(p.ID), d); err != nil {
-				return err
-			}
-		}
-		return tx.Event(ctx, t.ID, a.String(), "catalogue.hold", "publisher:"+p.Name,
-			map[string]any{"source": "publisher:" + p.Name, "hold": d.String(), "before": before.Hold.String(), "held": held})
-	})
-	return p, err
 }
 
 // AddPublisherKey registers a public SSH key on a publisher (spec 0023): an OpenSSH line, Ed25519

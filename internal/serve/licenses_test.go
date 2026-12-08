@@ -50,9 +50,9 @@ func licenseEnv(t *testing.T, scheme string) (*env, *fakeIDP, *tenants.AuthAdmin
 // have a licence exactly as a missing path.
 func TestLicenseRoutes(t *testing.T) {
 	en, idp, adm, svc, sign := licenseEnv(t, "https")
-	tresor := en.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	secret := en.add(t, ext(t, 2000, 2, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "secret", Private: true})
-	en.add(t, ext(t, 2000, 3, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "nolic"})
+	tresor := en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
+	secret := en.add(t, ext(t, 2000, 2, cpp("1.0")), addOpts{Name: "secret", Private: true})
+	en.add(t, ext(t, 2000, 3, cpp("1.0")), addOpts{Name: "nolic"})
 	tresorTok, secretTok := sign("tresor"), sign("secret")
 	for _, tok := range []string{tresorTok, secretTok} {
 		if _, err := svc.Import(ctx, admin, "acme", "", "publisher:ci", tok, licenses.Create); err != nil {
@@ -153,7 +153,7 @@ func TestLicenseRoutes(t *testing.T) {
 	if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "tresor", store.SourceTenant, ""); err != nil {
 		t.Fatal(err)
 	}
-	en.add(t, ext(t, 2000, 4, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	en.add(t, ext(t, 2000, 4, cpp("1.1")), addOpts{Name: "tresor"})
 	if err := store.ExecRaw(ctx, en.st, `INSERT INTO build_license_keys (tenant_id, build_id, kid, pem, source_kind, source_id, recorded_at)
 SELECT b.tenant_id, b.id, k.kid, k.pem, k.source_kind, k.source_id, k.recorded_at FROM builds b JOIN build_license_keys k ON k.tenant_id = b.tenant_id
 WHERE b.name = 'tresor' AND b.source = 'tenant' AND k.build_id = ?`, tresor.BuildID); err != nil {
@@ -182,7 +182,7 @@ WHERE b.name = 'tresor' AND b.source = 'tenant' AND k.build_id = ?`, tresor.Buil
 // Over plain http a token is ignored: only a public licence of a public release is served.
 func TestLicenseOverHTTP(t *testing.T) {
 	en, idp, adm, svc, sign := licenseEnv(t, "http")
-	en.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
 	if _, err := svc.Import(ctx, admin, "acme", "", "publisher:ci", sign("tresor"), licenses.Create); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestLicenseOverHTTP(t *testing.T) {
 // the entry it serves the name from, and a switch of its rule switches the answer, both ways.
 func TestLicenseEntrySwitch(t *testing.T) {
 	en, idp, adm, svc, sign := licenseEnv(t, "https")
-	en.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
 	tok := sign("tresor") // the key recorded on ci's 1.0
 	if _, err := svc.Import(ctx, admin, "acme", "", "publisher:ci", tok, licenses.Create); err != nil {
 		t.Fatal(err)
@@ -213,7 +213,7 @@ func TestLicenseEntrySwitch(t *testing.T) {
 	if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "tresor", store.SourceTenant, ""); err != nil {
 		t.Fatal(err)
 	}
-	en.add(t, ext(t, 2000, 2, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	en.add(t, ext(t, 2000, 2, cpp("1.1")), addOpts{Name: "tresor"})
 	tn, err := en.st.GetTenant(ctx, "acme")
 	if err != nil {
 		t.Fatal(err)

@@ -155,9 +155,11 @@ func TestMigrationLicenseEntries(t *testing.T) {
 	})
 }
 
-// Spec 0035: the live keys of an entry are those its source recorded on its own builds of the name:
-// live (placed early included) or of its newest available version; never a held, revoked,
-// withdrawn or blocked build's, another source's build's, or a removed source's.
+// Spec 0035: the live keys of an entry are those its source recorded on its own builds of the name
+// that count (spec 0053 phase 4d, post-PR review): a publisher's released in a channel, an upstream's
+// in the catalogue; never a withdrawn or blocked build's, another source's build's, or a removed
+// source's. A publisher's revoked build still released (served until its body is blocked) still
+// counts.
 func TestLiveKeysPerEntry(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -169,24 +171,19 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			return tx.InsertPublisher(ctx, &p)
 		})
 		uid := store.NewID()
-		if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, tenant_id, name, kind, channel_id, mode, visibility, state, version, "+
-			"request_dry_run, created_at, created_by) VALUES (?, ?, 'u', 'repository', ?, 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
-			uid, tn.ID, prod.ID, false, store.TimeArg(s, clock)); err != nil {
+		if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, "+
+			"request_dry_run, created_at, created_by) VALUES (?, ?, 'u', 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
+			uid, tn.ID, false, store.TimeArg(s, clock)); err != nil {
 			t.Fatal(err)
 		}
 		ps, us := store.PublisherSource(p.ID), store.UpstreamSource(uid)
 		n := 0
-		build := func(src, name string, held time.Duration) store.Build {
+		build := func(src, name string) store.Build {
 			t.Helper()
 			n++
 			b := cppBuild(tn, name, fmt.Sprintf("1.%d", n), fmt.Sprintf("%x", n%16))
 			b.Source, b.BodyHash = src, fmt.Sprintf("%064x", n)
 			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
-			if held > 0 {
-				if err := store.ExecRaw(ctx, s, "UPDATE builds SET available_at = ? WHERE id = ?", store.TimeArg(s, clock.Add(held)), b.ID); err != nil {
-					t.Fatal(err)
-				}
-			}
 			return b
 		}
 		key := func(k string) store.LicenseKey {
@@ -197,6 +194,18 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			kind, id, _ := strings.Cut(src, ":")
 			inTx(t, s, func(tx *store.Tx) error {
 				_, err := tx.RecordLicenseKeys(ctx, tn.ID, b.ID, kind, id, []store.LicenseKey{key(k)})
+				return err
+			})
+		}
+		place := func(b store.Build) {
+			t.Helper()
+			r := store.Release{TenantID: tn.ID, ChannelID: prod.ID, BuildID: b.ID, Name: b.Name, Source: b.Source, PackageVersion: b.PackageVersion,
+				Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Private}
+			inTx(t, s, func(tx *store.Tx) error {
+				if err := tx.InsertRelease(ctx, &r, "os:1:t"); err != nil {
+					return err
+				}
+				_, err := tx.SetChannelRule(ctx, prod.ID, b.Name, b.Source, store.RuleManual, "os:1:t")
 				return err
 			})
 		}
@@ -229,52 +238,82 @@ func TestLiveKeysPerEntry(t *testing.T) {
 		}
 
 		// own builds only: the upstream's record on the publisher's build counts for neither
-		geo := build(ps, "geo", 0)
+		geo := build(ps, "geo")
 		record(geo, us, "1")
 		if live("geo", ps)+live("geo", us)+listed("geo") != "" {
 			t.Fatalf("a record on another source's build: %q %q %q", live("geo", ps), live("geo", us), listed("geo"))
 		}
 		record(geo, ps, "2")
+		if live("geo", ps)+listed("geo") != "" {
+			t.Fatalf("the publisher's own, in the catalogue only: %q %q", live("geo", ps), listed("geo"))
+		}
+		place(geo)
 		if live("geo", ps) != "2" || listed("geo") != "2@publisher" {
 			t.Fatalf("the publisher's own: %q %q", live("geo", ps), listed("geo"))
 		}
 
-		// held: nothing; placed early: live; its hold ended: of its newest available version
-		held := build(us, "held", time.Hour)
-		record(held, us, "3")
-		if live("held", us)+listed("held") != "" {
-			t.Fatalf("a held build's: %q %q", live("held", us), listed("held"))
+		// an upstream's own build: in the catalogue, placed or not
+		mirrored := build(us, "json")
+		record(mirrored, us, "3")
+		if live("json", us) != "3" || listed("json") != "3@upstream" {
+			t.Fatalf("an upstream's build in the catalogue: %q %q", live("json", us), listed("json"))
 		}
-		r := store.Release{TenantID: tn.ID, ChannelID: prod.ID, BuildID: held.ID, Name: "held", Source: us, PackageVersion: held.PackageVersion,
-			Platform: held.Platform, Slot: held.Slot(), State: store.ReleaseActive, Visibility: store.Private}
-		inTx(t, s, func(tx *store.Tx) error {
-			if err := tx.InsertRelease(ctx, &r, "os:1:t"); err != nil {
-				return err
-			}
-			_, err := tx.SetChannelSource(ctx, prod.ID, "held", us, "os:1:t")
-			return err
-		})
-		if live("held", us) != "3" || listed("held") != "3@upstream" {
-			t.Fatalf("placed early: %q %q", live("held", us), listed("held"))
-		}
-		inTx(t, s, func(tx *store.Tx) error { return tx.SetReleaseState(ctx, &r, store.ReleaseYanked, "os:1:t") })
-		if live("held", us) != "" {
-			t.Fatalf("yanked while held: %q", live("held", us))
-		}
-		clock = clock.Add(2 * time.Hour)
-		if live("held", us) != "3" || listed("held") != "3@upstream" {
-			t.Fatalf("after the hold: %q %q", live("held", us), listed("held"))
+		place(mirrored)
+		if live("json", us) != "3" || listed("json") != "3@upstream" {
+			t.Fatalf("placed: %q %q", live("json", us), listed("json"))
 		}
 
-		// revoked, withdrawn, blocked: the newest available version is the one before, or none
+		// spec 0053 phase 4d (post-PR review): an upstream's build its upstream yanked (an applied
+		// revocation) or whose body it blocked counts for nothing, nor supplies the name
+		supplied := func(name string) bool {
+			t.Helper()
+			var ok bool
+			inTx(t, s, func(tx *store.Tx) (err error) {
+				u, err := tx.GetUpstreamByID(ctx, uid)
+				if err != nil {
+					return err
+				}
+				ok, err = tx.SuppliedBy(ctx, u, pkgtype.DuckDBExtension, name)
+				return err
+			})
+			return ok
+		}
+		yanked := build(us, "yanked")
+		record(yanked, us, "a")
+		ublocked := build(us, "ublocked")
+		record(ublocked, us, "b")
+		for _, b := range []store.Build{yanked, ublocked} {
+			if live(b.Name, us) == "" || !supplied(b.Name) {
+				t.Fatalf("%s before: %q %v", b.Name, live(b.Name, us), supplied(b.Name))
+			}
+		}
+		if err := store.ExecRaw(ctx, s, "INSERT INTO upstream_revocations (upstream_id, build_id, tenant_id, body_hash, name, package_version, "+
+			"platform, state, reason, seen_at, applied_state, applied_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'yanked', 'compromised', ?, 'yanked', ?)",
+			uid, yanked.ID, tn.ID, yanked.BodyHash, yanked.Name, yanked.PackageVersion, yanked.Platform, store.TimeArg(s, clock),
+			store.TimeArg(s, clock)); err != nil {
+			t.Fatal(err)
+		}
+		inTx(t, s, func(tx *store.Tx) error {
+			_, err := tx.PutUpstreamBlock(ctx, store.UpstreamBlock{UpstreamID: uid, BodyHash: ublocked.BodyHash, TenantID: tn.ID,
+				State: store.RevokeBlocked, Reason: "bad"})
+			return err
+		})
+		for _, b := range []store.Build{yanked, ublocked} {
+			if live(b.Name, us) != "" || listed(b.Name) != "" || supplied(b.Name) {
+				t.Fatalf("%s after its upstream's revocation: %q %q %v", b.Name, live(b.Name, us), listed(b.Name), supplied(b.Name))
+			}
+		}
+
+		// withdrawn, blocked: none; revoked and still released: still live
 		for i, c := range []struct{ name, set string }{
 			{"revoked", "UPDATE builds SET revoked_at = ? WHERE id = ?"},
 			{"withdrawn", "UPDATE builds SET withdrawn_at = ? WHERE id = ?"},
 			{"blocked", ""},
 		} {
 			k := fmt.Sprintf("%d", 4+i)
-			b := build(ps, c.name, 0)
+			b := build(ps, c.name)
 			record(b, ps, k)
+			place(b)
 			if live(c.name, ps) != k {
 				t.Fatalf("%s before: %q", c.name, live(c.name, ps))
 			}
@@ -287,17 +326,21 @@ func TestLiveKeysPerEntry(t *testing.T) {
 					return tx.InsertBlock(ctx, &store.Block{TenantID: tn.ID, BodyHash: b.BodyHash, Reason: "CVE", CreatedBy: "os:1:t"})
 				})
 			}
-			if live(c.name, ps)+listed(c.name) != "" {
-				t.Fatalf("%s: %q %q", c.name, live(c.name, ps), listed(c.name))
+			if want := map[bool]string{true: k, false: ""}[c.name == "revoked"]; live(c.name, ps) != want {
+				t.Fatalf("%s: %q, want %q", c.name, live(c.name, ps), want)
 			}
 		}
 
-		// a removed source: its keys count for nothing, recorded or not
-		if err := store.ExecRaw(ctx, s, "DELETE FROM upstreams WHERE id = ?", uid); err != nil {
-			t.Fatal(err)
+		// a removed source: its keys count for nothing, recorded or not (its revocations and blocks go
+		// with it, as an upstream's removal deletes them)
+		for _, q := range []string{"DELETE FROM upstream_revocations WHERE upstream_id = ?", "DELETE FROM upstream_blocks WHERE upstream_id = ?",
+			"DELETE FROM upstreams WHERE id = ?"} {
+			if err := store.ExecRaw(ctx, s, q, uid); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if live("held", us)+listed("held") != "" {
-			t.Fatalf("a removed source's: %q %q", live("held", us), listed("held"))
+		if live("json", us)+listed("json") != "" {
+			t.Fatalf("a removed source's: %q %q", live("json", us), listed("json"))
 		}
 	})
 }

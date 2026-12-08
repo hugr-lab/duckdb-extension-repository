@@ -140,12 +140,8 @@ func TestWithdraw(t *testing.T) {
 		if n, _, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 2 {
 			t.Fatalf("the source's usage: %d %v", n, err)
 		}
-		// a publisher's purge (spec 0053: every entry no release holds, held or not) leaves a withdrawn
-		// one, and keeps a released one
-		inTx(t, s, func(tx *store.Tx) error {
-			_, err := tx.SetPublisherHold(ctx, tn.ID, "enterest-ci", time.Hour)
-			return err
-		})
+		// a publisher's purge (spec 0053: every entry no release holds) leaves a withdrawn one, and keeps
+		// a released one
 		held := build("1.2", "e", "linux_amd64")
 		if _, _, err := withdraw("1.2", "bad"); err != nil {
 			t.Fatal(err)

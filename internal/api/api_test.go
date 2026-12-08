@@ -11,10 +11,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
-	mrand "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -35,6 +35,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/serve"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/symbols"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/symbols/symtest"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
@@ -79,19 +81,38 @@ func (f *fakeIDP) token(t *testing.T, sub string) string {
 	return input + "." + b64u(sig)
 }
 
-func ext(t *testing.T, seed uint64, m extfile.Metadata) []byte {
+// checked is a test file that passes spec 0008's checks for name: an ELF exporting the name's entry
+// point (and the seed, so files differ), with m's footer.
+func checked(t *testing.T, name string, seed uint64, m extfile.Metadata) []byte {
 	t.Helper()
-	r := mrand.New(mrand.NewPCG(seed, seed))
-	b := make([]byte, 3000)
-	for i := range b {
-		b[i] = byte(r.Uint32())
-	}
 	block, err := extfile.EncodeMetadata(m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b = append(append(b, extfile.MetadataPrefix...), block[:]...)
+	b := append(symtest.ELF(symbols.EntryPoint(name, m.ABI.String(), m.CAPIVersion), fmt.Sprintf("x%d", seed)), extfile.MetadataPrefix...)
+	b = append(b, block[:]...)
 	return append(b, make([]byte, extfile.SignatureSize)...)
+}
+
+// placeOwn uploads the tenant's own build into the catalogue and places its version in a channel by
+// hand (spec 0053 phase 4d: catalogue add, then release place), answering the build's release.
+func placeOwn(t *testing.T, rel *release.Service, channel string, file []byte, name string, private, notCurrent bool) (store.Release, error) {
+	t.Helper()
+	b, _, err := rel.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(file), release.AddOptions{Name: name, Private: private})
+	if err != nil {
+		return store.Release{}, err
+	}
+	rs, _, err := rel.Place(ctx, admin, "acme", channel, name, release.PlaceOptions{Source: store.SourceTenant, Version: b.PackageVersion,
+		Private: private, NotCurrent: notCurrent})
+	for _, r := range rs {
+		if r.BuildID == b.ID {
+			return r, nil
+		}
+	}
+	if err == nil {
+		err = fmt.Errorf("%s %s: not placed", name, b.PackageVersion)
+	}
+	return store.Release{}, err
 }
 
 func cpp(v string) extfile.Metadata {
@@ -170,8 +191,7 @@ func newEnv(t *testing.T) *env {
 	en.serve.SetReady(true)
 
 	add := func(label, channel, name string, m extfile.Metadata, seed uint64, private bool, notCurrent ...bool) {
-		r, _, err := en.rel.Add(ctx, admin, "acme", channel, bytes.NewReader(ext(t, seed, m)),
-			release.AddOptions{Unchecked: true, Name: name, Private: private, NotCurrent: len(notCurrent) > 0})
+		r, err := placeOwn(t, en.rel, channel, checked(t, name, seed, m), name, private, len(notCurrent) > 0)
 		if err != nil {
 			t.Fatalf("%s: %v", label, err)
 		}

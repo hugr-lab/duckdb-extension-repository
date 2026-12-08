@@ -22,20 +22,17 @@ func (p placing) catalogueOnly(t *testing.T, m extfile.Metadata, exports ...stri
 }
 
 // Spec 0033: a version is immutable within its source in the whole tenant: another body of a version
-// the source published into one channel is refused in another, and in the catalogue.
+// the source published is refused in the catalogue.
 func TestCatalogueSlot(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
 		p.publish(t, cpp("1.0"))
 		other := built(t, cpp("1.0"), "tresor_duckdb_cpp_init", "other")
-		if _, _, err := p.pubs.Add(ctx, p.pub, "acme", "prod", bytes.NewReader(other), publish("tresor", "1.0", "linux_amd64")); !errors.Is(err, release.ErrSlot) {
-			t.Fatalf("another body of 1.0 in prod: %v", err)
-		}
 		if _, _, err := p.catalogueOnly(t, cpp("1.0"), "tresor_duckdb_cpp_init", "other"); !errors.Is(err, release.ErrSlot) {
 			t.Fatalf("another body of 1.0 in the catalogue: %v", err)
 		}
 		// the tenant's own source is another source: its 1.0 may differ
-		if _, _, err := en.addTo(t, "prod", other, release.AddOptions{Name: "tresor"}); err != nil {
+		if _, _, err := en.addTo(t, "prod", other, release.AddedOptions{Name: "tresor"}); err != nil {
 			t.Fatalf("the tenant's 1.0: %v", err)
 		}
 		// a version once released stays the source's after its release is purged and its build

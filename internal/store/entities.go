@@ -275,13 +275,16 @@ func (s *Store) ChannelType(ctx context.Context, tenantID, channel string) (stri
 	return t, notFound(err, "channel "+channel)
 }
 
-// UpstreamChannelType reads the package type of a tenant's upstream, by the tenant's id and the
-// upstream's name: its home channel's (spec 0034).
-func (s *Store) UpstreamChannelType(ctx context.Context, tenantID, upstream string) (string, error) {
-	var t string
-	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT c.package_type FROM upstreams u JOIN channels c ON c.id = u.channel_id
-WHERE u.tenant_id = ? AND u.name = ?`), tenantID, upstream).Scan(&t)
-	return t, notFound(err, "upstream "+upstream)
+// UpstreamType reads the package type of a tenant's upstream, by the tenant's id and the upstream's
+// name (spec 0034): DuckDB extensions, which every source kista fetches from serves (spec 0053 phase
+// 4d: an upstream has no home channel).
+func (s *Store) UpstreamType(ctx context.Context, tenantID, upstream string) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT id FROM upstreams WHERE tenant_id = ? AND name = ?`), tenantID, upstream).Scan(&id)
+	if err != nil {
+		return "", notFound(err, "upstream "+upstream)
+	}
+	return pkgtype.DuckDBExtension, nil
 }
 
 // KnownChannels keeps the channels of the types this binary registers (spec 0034: a channel of
@@ -572,10 +575,7 @@ func (t *Tx) RemoveChannelVersion(ctx context.Context, channelID, versionID stri
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("%w: the channel does not serve that version", ErrNotFound)
 	}
-	// spec 0032: the asks for that version go with it
-	_, err = t.exec(ctx, `DELETE FROM upstream_asks WHERE upstream_id IN (SELECT id FROM upstreams WHERE channel_id = ?)
-AND duckdb_version = (SELECT name FROM duckdb_versions WHERE id = ?)`, channelID, versionID)
-	return err
+	return nil
 }
 
 // ChannelKeys reads a channel's keys inside the transaction, oldest first.

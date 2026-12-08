@@ -4,8 +4,6 @@ import { Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, Pag
 import { useLoad, usePaged, useTenant } from '../lib/context'
 import { ApiError, seg } from '../lib/http'
 import { GrantForm, GrantsList, useGrants } from './Access'
-import { HoldForm } from './Holds'
-import { holdWords } from './Sources'
 
 // Publishers (spec 0008, 0023; console phase 2a): identities that only publish and promote, from CI
 // of any forge, signing their requests with an SSH key registered here. They never sign in here.
@@ -29,8 +27,6 @@ interface Publisher {
   created_at: string
   created_by: string
   keys: PublisherKey[]
-  /** its hold (spec 0033): what it publishes waits this long for any channel; omitted for none */
-  hold?: string
 }
 
 export function Publishers() {
@@ -75,7 +71,6 @@ export function Publishers() {
           columns={[
             ['Publisher', (p) => <Link className="font-mono font-medium no-underline" to={`${base}/publishers/${seg(p.name)}`}>{p.name}</Link>],
             ['Keys', (p) => (p.keys.length ? p.keys.map((k) => k.title || k.fingerprint).join(', ') : <span className="text-ink-muted">none</span>)],
-            ['Hold', (p) => holdWords(p.hold)],
             ['Added', (p) => when(p.created_at)],
           ]}
         />
@@ -120,11 +115,6 @@ function PublisherView({ name }: { name: string }) {
       </PageTitle>
       {failure != null && <ErrorBox error={failure} />}
       <Keys publisher={p} onChanged={pub.reload} />
-      <HoldForm card="Hold" path={`${path}/hold`} label="publisher hold" current={p.hold} onChanged={pub.reload}
-        note={<>What it publishes is held this long in the <Link to={`${base}/catalogue`}>catalogue</Link> from a placement by hand
-          (early, a channel administrator's) and a promotion only: automatic placements wait for each channel's delay instead (spec
-          0053), and this hold goes in its phase 4d. Removing a stolen key with purge_held purges what it published that no release
-          holds. 0 clears it.</>} />
       <PublisherGrants publisher={p.name} />
       <Confirm open={removing} title={`Remove the publisher ${p.name}?`} confirm="Remove" danger onConfirm={remove} onClose={() => setRemoving(false)}>
         <p>Its keys and grants go with it: CI signing with them can no longer publish. Every build it published that no release holds
@@ -214,10 +204,12 @@ function PublisherGrants({ publisher }: { publisher: string }) {
     <Card title="What it may publish" actions={<Button tone="outline" onClick={() => setGranting(!granting)}>{granting ? 'Close' : 'Grant'}</Button>}>
       <div className="flex flex-col gap-4">
         {granting && (
-          <GrantForm principal={principal} only={['publish', 'promote']} targets={['extension_group', 'extension', 'channel']}
+          <GrantForm principal={principal} only={['publish', 'promote']} targets={['extension_group', 'extension', 'tenant', 'channel']}
             onDone={() => { setGranting(false); list.reload() }} />
         )}
-        <Note>A publisher is granted publish and promote only: on extensions, extension groups or channels.</Note>
+        <Note>A publisher is granted publish and promote only. Publication is into the catalogue, which takes publish on the name without a
+          channel: on an extension, an extension group or the whole tenant, in every channel; a channel-scoped publish publishes nothing.
+          promote places in a channel, or in every channel.</Note>
         <GrantsList list={list} empty="Nothing granted: it can publish nothing yet." />
       </div>
     </Card>

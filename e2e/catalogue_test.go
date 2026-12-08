@@ -3,12 +3,12 @@ package e2e
 import (
 	"bytes"
 	"context"
-	"errors"
 	"log/slog"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,7 +61,7 @@ func TestCatalogueSources(t *testing.T) {
 	up := &upstream.Service{Store: k.st, Releases: k.rel, Blob: k.blob, Fetch: eg, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
 	if _, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "org", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + port + "/acme/prod",
-		Channel: "prod", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Public,
+		FollowIn: "prod", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Public,
 		Entries: []store.UpstreamEntry{{Name: geo}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -155,10 +155,16 @@ func TestCatalogueSources(t *testing.T) {
 	if got := installed("nightly"); got != "e2e-pub" {
 		t.Fatalf("nightly serves %v, not the publisher's", got)
 	}
-	// prod's follow took kista_demo, and skips the name prod's rule serves from its upstream
-	f, err := k.rel.Follow(ctx, serveAdmin, "acme", "prod", pubSrc)
-	if err != nil || f.Skips[geo] != "a rule of the channel names another source" || len(f.Skips) != 1 {
-		t.Fatalf("prod's follow: %+v %v", f, err)
+	// prod's follow took kista_demo, and lost the name prod's rule serves from its upstream, told once
+	// (spec 0053 phase 4d: an event, not a row)
+	tn, err := k.st.GetTenant(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs, err := k.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "follow.skip", Limit: 10})
+	if err != nil || len(evs) != 1 || !strings.Contains(evs[0].Data, `"name":"`+geo+`"`) ||
+		!strings.Contains(evs[0].Data, "a rule of the channel names another source") {
+		t.Fatalf("prod's follow's loss: %+v %v", evs, err)
 	}
 	mustOK(t, newSession(t, b, nil).exec(createRepo("r", k.httpURL(), k.pem(t, k.activeKey(t))), "INSTALL kista_demo FROM r"))
 
@@ -174,23 +180,19 @@ func TestCatalogueSources(t *testing.T) {
 		t.Fatalf("prod serves %v after the withdrawal", got)
 	}
 
-	// held for an hour: placed early by a channel administrator
-	if _, err := adm.SetPublisherHold(ctx, serveAdmin, "acme", "enterest-ci", time.Hour); err != nil {
+	// placed by hand, not waiting for the channel's delay (spec 0053: the one delay, an automatic
+	// placement's; phase 4d: a source's hold goes)
+	if _, err := k.rel.SetChannelHold(ctx, serveAdmin, "acme", "nightly", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if st := k.publishFile(t, "catalogue/extensions/"+geo+"/builds", withVersion(t, b.extensions[geo], "e2e-pub-2"), key, public); st != 201 {
 		t.Fatalf("the next geo_tools into the catalogue: %d", st)
 	}
-	o := release.PlaceOptions{Source: pubSrc, Version: "e2e-pub-2"}
-	if _, _, err := k.rel.Place(ctx, serveAdmin, "acme", "nightly", geo, o); !errors.Is(err, release.ErrHeld) {
-		t.Fatalf("a held build placed without early: %v", err)
-	}
-	o.Early = true
-	if _, _, err := k.rel.Place(ctx, serveAdmin, "acme", "nightly", geo, o); err != nil {
-		t.Fatalf("placed early: %v", err)
+	if _, _, err := k.rel.Place(ctx, serveAdmin, "acme", "nightly", geo, release.PlaceOptions{Source: pubSrc, Version: "e2e-pub-2"}); err != nil {
+		t.Fatalf("placed by hand: %v", err)
 	}
 	if got := installed("nightly"); got != "e2e-pub-2" {
-		t.Fatalf("nightly serves %v after the early placement", got)
+		t.Fatalf("nightly serves %v after the placement by hand", got)
 	}
 }
 

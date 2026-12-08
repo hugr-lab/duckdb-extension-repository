@@ -3,45 +3,33 @@ package e2e
 import (
 	"bytes"
 	"context"
-	"errors"
 	"log/slog"
 	"net/url"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
-// Spec 0033 phase A2, spec 0053 phase 4a (the one delay): a publisher with a hold is refused on a
-// channel's route and publishes into the catalogue; its hold delays no automatic placement, prod's
-// delay does: DuckDB at the pin installs its build from prod only once prod's delay has passed and
-// the placement pass, woken by the delay's end, placed it by prod's auto rule, the build still held
-// by its publisher's hour; a build held for an hour is installed once a channel administrator placed
-// it early.
-func TestHeldPublisher(t *testing.T) {
+// Spec 0033 phase A2, spec 0053 (the one delay; phase 4d: a source's hold and a channel's publication
+// route go): a publisher publishes into the catalogue only; prod's delay holds an automatic placement:
+// DuckDB at the pin installs its build from prod only once prod's delay has passed and the placement
+// pass, woken by the delay's end, placed it by prod's auto rule; a build a channel administrator
+// places by hand within the delay is installed at once.
+func TestChannelDelay(t *testing.T) {
 	b := needBuild(t)
 	k := startKista(t, b)
 	ctx := context.Background()
-	adm := &tenants.AuthAdmin{Store: k.st, Authz: authz.ServerAdmin{}}
-	key := k.publisherKey(t, "held-ci")
-	// publish on its names tenant-wide: what the catalogue's route takes
-	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:held-ci", []string{"publish"}, tenants.GrantOn{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := adm.SetPublisherHold(ctx, serveAdmin, "acme", "held-ci", time.Hour); err != nil {
-		t.Fatal(err)
-	}
+	key := k.publisherKey(t, "held-ci") // publish on its names tenant-wide: what the catalogue's route takes
 	if _, err := k.rel.SetChannelHold(ctx, serveAdmin, "acme", "prod", 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	const demo = "loadable_extension_demo"
-	if st := k.publish(t, demo, key); st != 409 {
-		t.Fatalf("a held publisher on prod's route: %d", st)
+	if st := k.publishTo(t, "channels/prod/extensions/"+demo+"/releases", demo, key, nil); st != 405 {
+		t.Fatalf("a publication on prod's route: %d", st)
 	}
 	public := url.Values{"visibility": {"public"}}
 	if st := k.publishTo(t, "catalogue/extensions/"+demo+"/builds", demo, key, public); st != 201 {
@@ -76,7 +64,7 @@ func TestHeldPublisher(t *testing.T) {
 	mustOK(t, newSession(t, b, nil).exec(createRepo("r", k.httpURL(), pem),
 		"INSTALL "+demo+" FROM r", "LOAD "+demo+" FROM r", "SELECT test_alias_hello()"))
 
-	// held for an hour: placed by hand early by a channel administrator, audited
+	// within prod's delay, placed by hand by a channel administrator: installed at once
 	if st := k.publishTo(t, "catalogue/extensions/kista_demo/builds", "kista_demo", key, public); st != 201 {
 		t.Fatalf("kista_demo into the catalogue: %d", st)
 	}
@@ -89,12 +77,8 @@ func TestHeldPublisher(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := release.PlaceOptions{Source: "publisher:held-ci", Version: ef.Metadata.ExtensionVersion}
-	if _, _, err := k.rel.Place(ctx, serveAdmin, "acme", "prod", "kista_demo", o); !errors.Is(err, release.ErrHeld) {
-		t.Fatalf("a held build placed without early: %v", err)
-	}
-	o.Early = true
 	if _, _, err := k.rel.Place(ctx, serveAdmin, "acme", "prod", "kista_demo", o); err != nil {
-		t.Fatalf("placed early: %v", err)
+		t.Fatalf("placed by hand within prod's delay: %v", err)
 	}
 	mustOK(t, newSession(t, b, nil).exec(createRepo("r", k.httpURL(), pem), "INSTALL kista_demo FROM r"))
 }

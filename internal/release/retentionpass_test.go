@@ -75,7 +75,7 @@ func TestRetentionPass(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		clk := en.clock()
 		for i, v := range []string{"1.0", "1.1", "1.2"} {
-			if _, _, err := en.add(t, ext(t, 1000, uint64(i+1), cpp(v)), release.AddOptions{Unchecked: true, Name: "tresor"}); err != nil {
+			if _, _, err := en.add(t, ext(t, 1000, uint64(i+1), cpp(v)), release.AddedOptions{Unchecked: true, Name: "tresor"}); err != nil {
 				t.Fatal(err)
 			}
 			clk.now = clk.now.Add(time.Minute)
@@ -136,7 +136,7 @@ func TestRetentionPass(t *testing.T) {
 			evs[0].Actor != "system:release-retention" {
 			t.Fatalf("release.purge: %+v", evs)
 		}
-		if _, _, err := en.add(t, ext(t, 1000, 2, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor"}); !errors.Is(err, release.ErrSlot) {
+		if _, _, err := en.add(t, ext(t, 1000, 2, cpp("1.1")), release.AddedOptions{Unchecked: true, Name: "tresor"}); !errors.Is(err, release.ErrSlot) {
 			t.Fatalf("the purged slot stays taken: %v", err)
 		}
 		// the pinned version restored, then unpinned and purged once retired again
@@ -169,7 +169,7 @@ func TestRetentionPassRecheck(t *testing.T) {
 		clk := en.clock()
 		var ids []string
 		for i, v := range []string{"1.0", "1.1", "1.2", "1.3"} {
-			r, _, err := en.add(t, ext(t, 1000, uint64(i+1), cpp(v)), release.AddOptions{Unchecked: true, Name: "tresor"})
+			r, _, err := en.add(t, ext(t, 1000, uint64(i+1), cpp(v)), release.AddedOptions{Unchecked: true, Name: "tresor"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -261,7 +261,7 @@ func TestRetentionPassRecheck(t *testing.T) {
 // is left in its line; another channel's pin id is not found; a passthrough channel takes none.
 func TestRetentionPins(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		r, _, err := en.add(t, ext(t, 1000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+		r, _, err := en.add(t, ext(t, 1000, 1, cpp("1.0")), release.AddedOptions{Unchecked: true, Name: "tresor"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -344,7 +344,7 @@ func TestRetireLine(t *testing.T) {
 		lts := extfile.Metadata{Platform: "linux_amd64", DuckDBVersion: "v1.5.2", ExtensionVersion: "1.0", ABI: extfile.ABICPP}
 		add := func(seed uint64, m extfile.Metadata, name string) store.Release {
 			t.Helper()
-			r, _, err := en.add(t, ext(t, 1000, seed, m), release.AddOptions{Unchecked: true, Name: name})
+			r, _, err := en.add(t, ext(t, 1000, seed, m), release.AddedOptions{Unchecked: true, Name: name})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -506,7 +506,7 @@ func TestRetentionPinsAndLease(t *testing.T) {
 		var lts []store.Release
 		for i, p := range []string{"linux_amd64", "linux_arm64"} {
 			m := extfile.Metadata{Platform: p, DuckDBVersion: "v1.5.2", ExtensionVersion: "1.0", ABI: extfile.ABICPP}
-			r, _, err := en.add(t, ext(t, 1000, uint64(i+1), m), release.AddOptions{Unchecked: true, Name: "tresor"})
+			r, _, err := en.add(t, ext(t, 1000, uint64(i+1), m), release.AddedOptions{Unchecked: true, Name: "tresor"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -542,7 +542,7 @@ func TestRetentionPinsAndLease(t *testing.T) {
 
 		// the lease lost after the first retirement
 		for i, v := range []string{"2.0", "2.1", "2.2"} {
-			if _, _, err := en.add(t, ext(t, 1000, uint64(10+i), cpp(v)), release.AddOptions{Unchecked: true, Name: "acl"}); err != nil {
+			if _, _, err := en.add(t, ext(t, 1000, uint64(10+i), cpp(v)), release.AddedOptions{Unchecked: true, Name: "acl"}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -588,7 +588,7 @@ func TestRetentionPassCanceled(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.clock()
 		for i, v := range []string{"1.0", "1.1", "1.2"} {
-			if _, _, err := en.add(t, ext(t, 1000, uint64(i+1), cpp(v)), release.AddOptions{Unchecked: true, Name: "tresor"}); err != nil {
+			if _, _, err := en.add(t, ext(t, 1000, uint64(i+1), cpp(v)), release.AddedOptions{Unchecked: true, Name: "tresor"}); err != nil {
 				t.Fatal(err)
 			}
 		}

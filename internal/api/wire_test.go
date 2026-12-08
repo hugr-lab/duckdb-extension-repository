@@ -235,7 +235,7 @@ func (k *wireKista) tenant(name string) {
 
 func (k *wireKista) mirror(tenant string, keys []string, entries ...string) store.Upstream {
 	k.t.Helper()
-	sp := upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: wireSource, Channel: "prod", Mode: store.ModeMirror,
+	sp := upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: wireSource, FollowIn: "prod", Mode: store.ModeMirror,
 		Visibility: store.Public, Revocations: true, Keys: keys, Platforms: []string{"linux_amd64"}}
 	for _, e := range entries {
 		sp.Entries = append(sp.Entries, store.UpstreamEntry{Name: e})
@@ -305,8 +305,7 @@ func wireProduce(t *testing.T) wireWorld {
 	fail("the licence key block", err)
 	add := func(version string) store.Release {
 		t.Helper()
-		r, _, err := src.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(keyed(t, version, block, "wire_duckdb_cpp_init")),
-			release.AddOptions{Name: "wire"})
+		r, err := placeOwn(t, src.rel, "prod", keyed(t, version, block, "wire_duckdb_cpp_init"), "wire", false, false)
 		fail("wire "+version, err)
 		return r
 	}
@@ -329,7 +328,7 @@ func wireProduce(t *testing.T) wireWorld {
 	// and bundle are not fixtures: they leave it holding wire 1.0, so that its next plan names a held
 	// cell
 	gw.tenant("site")
-	_, err = gw.ups.Add(ctx, admin, "site", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: wireSource, Channel: "prod",
+	_, err = gw.ups.Add(ctx, admin, "site", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: wireSource, FollowIn: "prod",
 		Mode: store.ModeBundle, Visibility: store.Public, Revocations: true, Keys: keys, Platforms: []string{"linux_amd64"},
 		Entries: []store.UpstreamEntry{{Name: "wire", Versions: []string{"1.0", "1.1"}}}})
 	fail("the site's upstream", err)
@@ -421,7 +420,7 @@ func wireProduce(t *testing.T) wireWorld {
 	must("its build", 201, src.upload(t, wireAPI+"/catalogue/extensions/geo_tools/builds?version=1.0&platform=linux_amd64",
 		src.addKey(t, sa, "acme", "enterest-ci"), built(t, "1.0", "geo_tools_duckdb_cpp_init")))
 	must("its placement", 201, src.call(t, "POST", wireAPI+"/channels/prod/extensions/geo_tools/releases/place", sa,
-		`{"source":"publisher:enterest-ci","version":"1.0","early":true}`))
+		`{"source":"publisher:enterest-ci","version":"1.0"}`))
 	must("its withdrawal", 200, src.call(t, "POST", wireAPI+"/catalogue/publisher:enterest-ci/extensions/geo_tools/versions/1.0/withdraw", sa,
 		`{"reason":"CVE-2026-0001"}`))
 	_, err = src.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|feeder", []string{"install"}, tenants.GrantOn{Package: "geo_tools"})
@@ -782,7 +781,7 @@ func TestWireFixtures(t *testing.T) {
 	r.tenant("site")
 	clock := r.m.st.Now
 	r.m.st.Now = func() time.Time { return plan.CreatedAt.Add(-time.Hour) }
-	air, err := r.ups.Add(ctx, admin, "site", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: plan.Sources[0].Prefix, Channel: "prod",
+	air, err := r.ups.Add(ctx, admin, "site", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: plan.Sources[0].Prefix, FollowIn: "prod",
 		Mode: store.ModeBundle, Visibility: store.Public, Revocations: true, Keys: plan.Sources[0].Keys, Platforms: []string{"linux_amd64"},
 		Entries: []store.UpstreamEntry{{Name: "wire"}}})
 	if err != nil {

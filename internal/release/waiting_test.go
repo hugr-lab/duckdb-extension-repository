@@ -116,9 +116,8 @@ func TestWaiting(t *testing.T) {
 		if v := p.view(t, "tresor"); v.Waiting != "" {
 			t.Fatalf("a purged version: %+v", v)
 		}
-		// an auto rule, its source's hold an hour, the channel's three: waiting for the channel's delay
-		// only (spec 0053: the one delay), then placed
-		p.hold(t, time.Hour)
+		// an auto rule, the channel's delay three hours: waiting for it (spec 0053: the one delay), then
+		// placed
 		if _, err := p.rel.SetChannelHold(ctx, admin, "acme", "prod", 3*time.Hour); err != nil {
 			t.Fatal(err)
 		}
@@ -127,7 +126,7 @@ func TestWaiting(t *testing.T) {
 			t.Fatal(err)
 		}
 		if v := p.view(t, "tresor"); v.Waiting != "1.3" || !v.WaitsUntil.Equal(b.CreatedAt.Add(3*time.Hour)) || v.WaitsFor != "1.3" {
-			t.Fatalf("held by its source: %+v", v)
+			t.Fatalf("within the channel's delay: %+v", v)
 		}
 		clock = clock.Add(61 * time.Minute)
 		if v := p.view(t, "tresor"); v.Waiting != "1.3" || !v.WaitsUntil.Equal(b.CreatedAt.Add(3*time.Hour)) {
@@ -162,7 +161,7 @@ func TestWaiting(t *testing.T) {
 }
 
 // Spec 0041: the pass tells of a version waiting under a manual rule once per version (a newer one
-// again; one arriving held when its hold ends, woken by due_at; after a mode change and back again),
+// again; after a mode change and back again),
 // never under an auto rule nor a follow's while it follows; a follow's rule after the follow is
 // removed tells; a failed tell is logged, never the rule's outcome; two looks reading one
 // told_version tell once.
@@ -192,15 +191,9 @@ func TestSourceWaiting(t *testing.T) {
 		p.toCat(t, "tresor", cpp("1.1"))
 		p.pass(t, false)
 		want("a newer version", "tresor 1.0  manual", "tresor 1.1 1.0 manual")
-		// a version arriving held: told when its hold ends, the pass woken by due_at
-		p.hold(t, time.Hour)
 		p.toCat(t, "tresor", cpp("1.2"))
 		p.pass(t, false)
-		want("held", "tresor 1.0  manual", "tresor 1.1 1.0 manual")
-		clock = clock.Add(61 * time.Minute)
-		p.pass(t, false)
-		want("its hold ended", "tresor 1.0  manual", "tresor 1.1 1.0 manual", "tresor 1.2 1.0 manual")
-		p.hold(t, 0)
+		want("another newer version", "tresor 1.0  manual", "tresor 1.1 1.0 manual", "tresor 1.2 1.0 manual")
 		// a mode change and back tells again
 		for _, mode := range []string{"auto", "manual"} {
 			if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", mode); err != nil {
@@ -393,19 +386,6 @@ func TestWaitingShadowedAuto(t *testing.T) {
 		}
 		if v := p.view(t, "tresor"); v.Waiting != "1.1" {
 			t.Fatalf("a manual rule past it: %+v", v)
-		}
-	})
-}
-
-// Spec 0041: no tell for a rule without a mode (an arrival's: the channel serves what lands in it).
-func TestNoTellWithoutMode(t *testing.T) {
-	each(t, func(t *testing.T, en *env) {
-		p := newPlacing(t, en)
-		p.publish(t, cpp("1.0")) // into staging: the arrival writes its rule, without a mode
-		p.toCat(t, "tresor", cpp("1.1"))
-		p.pass(t, true)
-		if evs := p.waitingEvents(t); len(evs) != 0 {
-			t.Fatalf("a tell for a rule without a mode: %v", evs)
 		}
 	})
 }

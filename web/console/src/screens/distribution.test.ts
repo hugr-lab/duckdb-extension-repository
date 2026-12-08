@@ -5,10 +5,10 @@ import { countsLine, entryNames, modeWords, outcomeWords, revocationWords, takes
 // Phase 2b's rules in the console.
 
 describe('upstreams', () => {
-  const form: UpstreamForm = { name: 'core', kind: 'duckdb-core', channel: 'prod', mode: 'mirror', fetch: 'eager', visibility: 'private',
+  const form: UpstreamForm = { name: 'core', kind: 'duckdb-core', mode: 'mirror', fetch: 'eager', visibility: 'private',
     prefix: 'https://x.example/', keys: 'sha256:aa', names: 'json, parquet json', credential: 'sub', revocations: false }
   it("sends a repository's prefix, keys and credential only", () => {
-    expect(upstreamBody(form, ['linux_amd64'])).toEqual({ name: 'core', kind: 'duckdb-core', channel: 'prod', mode: 'mirror', fetch: 'eager', visibility: 'private',
+    expect(upstreamBody(form, ['linux_amd64'])).toEqual({ name: 'core', kind: 'duckdb-core', mode: 'mirror', fetch: 'eager', visibility: 'private',
       platforms: ['linux_amd64'], extensions: [{ name: 'json' }, { name: 'parquet' }] })
     const repo = upstreamBody({ ...form, kind: 'repository' }, [])
     expect(repo.prefix).toBe('https://x.example/')
@@ -18,7 +18,6 @@ describe('upstreams', () => {
   it("sends a mirror's fetch mode only (spec 0032), and says a lazy mirror is one", () => {
     expect(upstreamBody({ ...form, fetch: 'lazy' }, []).fetch).toBe('lazy')
     expect(upstreamBody({ ...form, mode: 'pull-through', fetch: 'lazy' }, []).fetch).toBeUndefined()
-    expect(upstreamBody({ ...form, fetch: 'lazy' }, [], true).fetch).toBe('eager') // a passthrough channel takes no lazy mirror
     expect(outcomeWords('not_asked')).toBe('not asked yet')
     expect(outcomeWords('landed')).toBe('landed')
     expect(modeWords({ mode: 'mirror', fetch: 'lazy' })).toBe('mirror, lazy')

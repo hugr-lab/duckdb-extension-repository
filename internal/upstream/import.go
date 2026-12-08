@@ -248,13 +248,10 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 	if stopClass(streamErr) == "bundle" || streamErr == nil {
 		s.leftovers(ictx, t, targets, o.DryRun, b.Ended())
 	}
-	if streamErr == nil { // after the files, whose keys they need; a bundle read whole only
-		out.Licenses = s.importLicenses(ictx, a, t, m, targets, o.DryRun)
-		if !o.DryRun { // spec 0039: after the files, matched among each target's own builds
-			for _, tg := range targets {
-				if tg.active() {
-					s.importRevocations(ictx, t, tg)
-				}
+	if streamErr == nil && !o.DryRun { // spec 0039: after the files, matched among each target's own builds
+		for _, tg := range targets {
+			if tg.active() {
+				s.importRevocations(ictx, t, tg)
 			}
 		}
 	}
@@ -266,6 +263,11 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 				s.Log.Warn("upstream: placing what a bundle import brought", "tenant", t.Name, "upstream", tg.u.Name, "error", err)
 			}
 		}
+	}
+	// after the files, whose keys they need, and their placements (spec 0053 phase 4d: an upstream
+	// supplies a name it has a build of released in a channel); a bundle read whole only
+	if streamErr == nil {
+		out.Licenses = s.importLicenses(ictx, a, t, m, targets, o.DryRun)
 	}
 	s.finishImport(ctx, a, t, &rec, b, &out, targets, streamErr)
 	return out, nil

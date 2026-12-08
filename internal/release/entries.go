@@ -110,7 +110,6 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 	res := authz.Resource{Tenant: tenant}
 	verb := authz.VerbAdmin
 	if o.Publish != nil {
-		o.Unchecked = false
 		verb = authz.VerbPublish
 		res = authz.Resource{Tenant: tenant, Package: o.Name, PackageType: typ}
 	}
@@ -120,7 +119,6 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 	if typ != pkgtype.DuckDBExtension { // the intake reads DuckDB extensions (spec 0008); another type's is its spec's
 		return store.Build{}, false, fmt.Errorf("%w: this server takes DuckDB extensions only, not %s", ErrPackageType, typ)
 	}
-	o.Unchecked = false // a build nothing could place would only hold its slot
 	t, err := s.Store.GetTenant(ctx, tenant)
 	if err != nil {
 		return store.Build{}, false, err
@@ -152,12 +150,10 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 			return store.Build{}, false, err
 		}
 	}
-	if !o.Unchecked {
-		if err := CheckFile(f, o.Name); err != nil {
-			return store.Build{}, false, err
-		}
-		it.b.Checked = true
+	if err := CheckFile(f, o.Name); err != nil { // every build is checked: an unchecked one nothing could place
+		return store.Build{}, false, err
 	}
+	it.b.Checked = true
 	if b.ABI != store.ABICStruct {
 		if known, err := s.Store.DuckDBVersionKnown(ctx, b.DuckDBVersion); err != nil {
 			return store.Build{}, false, err
@@ -234,9 +230,6 @@ func arrivalEvent(ctx context.Context, tx *store.Tx, a authz.Actor, label string
 		"slot": bb.Slot(), "body_hash": bb.BodyHash, "source": label, "visibility": bb.Visibility}
 	if it.provenance != "" {
 		f["provenance"] = it.provenance
-	}
-	if !bb.AvailableAt.IsZero() { // spec 0033 phase A2: held until then
-		f["available_at"] = bb.AvailableAt
 	}
 	typedEvent(f, bb.PackageType)
 	return tx.Event(ctx, bb.TenantID, a.String(), "catalogue.arrival", "ext:"+bb.Name, f)

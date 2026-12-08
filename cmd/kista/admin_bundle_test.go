@@ -74,8 +74,9 @@ func TestAdminBundleImport(t *testing.T) {
 	admin(0, nil, "channel", "create", "acme/prod", "-kind", "signed")
 	admin(0, nil, "channel", "versions", "acme/prod", "-add", "v2.0.0")
 	admin(0, nil, "key", "add", "acme/prod", "-signer", "file:a.pem", "-active")
-	admin(0, nil, "upstream", "add", "acme", "air", "-kind", "repository", "-mode", "bundle", "-channel", "prod",
+	admin(0, nil, "upstream", "add", "acme", "air", "-kind", "repository", "-mode", "bundle",
 		"-platforms", "linux_amd64", "-extensions", "x", "-prefix", p.Sources[0].Prefix, "-keys", p.Sources[0].Keys[0], "-revocations")
+	admin(0, nil, "channel", "follow", "acme/prod", "upstream:air")
 	// spec 0039: the switch, set at add, read, turned off; a bad argument is a usage error; a lift of
 	// a build nothing is stored of is refused
 	if got := admin(0, nil, "upstream", "revocations", "acme", "air"); !strings.Contains(got, "revocations: on") || !strings.Contains(got, "BUILD") {
@@ -189,15 +190,17 @@ func TestAdminBundleExport(t *testing.T) {
 	body := append(append(symtest.ELF("x_duckdb_cpp_init"), extfile.MetadataPrefix...), block[:]...)
 	ext := filepath.Join(dir, "x.duckdb_extension")
 	os.WriteFile(ext, append(body, make([]byte, extfile.SignatureSize)...), 0o600)
-	admin(0, "release", "add", "acme/prod", ext, "-name", "x")
+	admin(0, "catalogue", "add", "acme", ext, "-name", "x")
+	admin(0, "release", "place", "acme/prod", "-name", "x", "-source", "tenant", "-version", "1.0")
 	prodFP := ""
 	for _, f := range strings.Fields(admin(0, "key", "list", "acme/prod")) {
 		if strings.HasPrefix(f, "sha256:") {
 			prodFP = f
 		}
 	}
-	admin(0, "upstream", "add", "site", "own", "-kind", "repository", "-mode", "bundle", "-channel", "prod",
+	admin(0, "upstream", "add", "site", "own", "-kind", "repository", "-mode", "bundle",
 		"-platforms", "linux_amd64", "-extensions", "x", "-prefix", "https://kista.example/acme/prod", "-keys", prodFP)
+	admin(0, "channel", "follow", "site/prod", "upstream:own")
 	plan := filepath.Join(dir, "plan.json")
 	admin(0, "bundle", "plan", "site", "-o", plan)
 

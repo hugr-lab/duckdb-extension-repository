@@ -32,14 +32,6 @@ func (noAdmin) Allow(_ context.Context, _ authz.Actor, v authz.Verb, _ authz.Res
 // claim, which lasts until a deadline on the real clock, stays live.
 func pastClock() time.Time { return time.Now().UTC().Add(-12 * time.Hour).Truncate(time.Second) }
 
-// hold sets ci's hold.
-func (p placing) hold(t *testing.T, d time.Duration) {
-	t.Helper()
-	must(t, func() error {
-		return p.st.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.SetPublisherHold(ctx, p.ci.TenantID, "ci", d); return err })
-	})
-}
-
 // toCatalogue publishes a version of tresor into the catalogue only, as ci.
 func (p placing) toCatalogue(t *testing.T, m extfile.Metadata) store.Build {
 	t.Helper()
@@ -51,25 +43,16 @@ func (p placing) toCatalogue(t *testing.T, m extfile.Metadata) store.Build {
 	return b
 }
 
-// Spec 0033 phase A2, spec 0053 phase 4a (the one delay): a publisher with a hold is refused on a
-// channel's route and publishes into the catalogue, its entry held; an auto rule places it all the
-// same (a source's hold delays no automatic placement); the channel's delay is what automatic
-// placements wait for (the pass wakes when it ends), and an older version whose delay ends later
-// does not overtake a newer one.
+// Spec 0033 phase A2, spec 0053 (the one delay; phase 4d: a source's hold goes): an auto rule places
+// a publisher's entry; the channel's delay is what automatic placements wait for (the pass wakes when
+// it ends), an older version whose delay ends later does not overtake a newer one, and a placement by
+// hand does not wait for it.
 func TestPlaceHolds(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		clock := pastClock()
 		en.st.Now = func() time.Time { return clock }
 		p := newPlacing(t, en)
-		p.hold(t, time.Hour)
-		_, _, err := p.pubs.Add(ctx, p.pub, "acme", "staging", bytes.NewReader(built(t, cpp("1.0"), "tresor_duckdb_cpp_init")),
-			publish("tresor", "1.0", "linux_amd64"))
-		if !errors.Is(err, release.ErrHeld) || !strings.Contains(err.Error(), "catalogue") {
-			t.Fatalf("a held publisher on a channel's route: %v", err)
-		}
-		if b := p.toCatalogue(t, cpp("1.0")); !b.Held(clock) || !b.AvailableAt.Equal(clock.Add(time.Hour)) {
-			t.Fatalf("the entry: %+v", b)
-		}
+		p.toCatalogue(t, cpp("1.0"))
 		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
 			t.Fatal(err)
 		}
@@ -104,49 +87,10 @@ func TestPlaceHolds(t *testing.T) {
 		if _, err := p.rel.SetChannelHold(ctx, admin, "acme", "mirror", time.Hour); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("a passthrough channel's hold: %v", err)
 		}
-	})
-}
-
-// Spec 0033 phase A2: placing a held entry by hand takes early, a channel administrator's (audited:
-// release.place with early); a promotion refuses a held entry.
-func TestPlaceEarly(t *testing.T) {
-	each(t, func(t *testing.T, en *env) {
-		clock := pastClock()
-		en.st.Now = func() time.Time { return clock }
-		p := newPlacing(t, en)
-		p.hold(t, time.Hour)
-		p.toCatalogue(t, cpp("1.0"))
-		o := release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}
-		if _, _, err := p.rel.Place(ctx, admin, "acme", "staging", "tresor", o); !errors.Is(err, release.ErrHeld) {
-			t.Fatalf("a held entry placed without early: %v", err)
-		}
-		holder := *p.rel // promote everywhere, administering nothing
-		holder.Authz = noAdmin{}
-		early := o
-		early.Early = true
-		if _, _, err := holder.Place(ctx, admin, "acme", "staging", "tresor", early); !errors.Is(err, authz.ErrDenied) {
-			t.Fatalf("early by someone who administers no channel: %v", err)
-		}
-		rs, _, err := p.rel.Place(ctx, admin, "acme", "staging", "tresor", early)
-		if err != nil || len(rs) != 1 {
-			t.Fatalf("placed early: %+v %v", rs, err)
-		}
-		tn, _ := p.st.GetTenant(ctx, "acme")
-		evs, err := p.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "release.place"})
-		if err != nil || len(evs) != 1 || !strings.Contains(evs[0].Data, `"early":true`) {
-			t.Fatalf("the audit of an early placement: %+v %v", evs, err)
-		}
-		// a promotion of the held entry, placed early in staging, is refused
-		if _, _, err := p.rel.Promote(ctx, admin, "acme", "prod", "tresor", release.PromoteOptions{From: "staging", Version: "1.0"}); !errors.Is(err, release.ErrHeld) {
-			t.Fatalf("a held entry promoted: %v", err)
-		}
-		clock = clock.Add(2 * time.Hour)
-		if _, _, err := p.rel.Promote(ctx, admin, "acme", "prod", "tresor", release.PromoteOptions{From: "staging", Version: "1.0"}); err != nil {
-			t.Fatalf("promoted once available: %v", err)
-		}
-		// early on an entry that is not held places it as without
-		if _, _, err := p.rel.Place(ctx, admin, "acme", "empty", "tresor", early); err == nil || errors.Is(err, release.ErrHeld) {
-			t.Fatalf("a channel without the DuckDB version: %v", err)
+		// a placement by hand, within the channel's delay
+		p.toCatalogue(t, cpp("1.3"))
+		if rs, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.3"}); err != nil || len(rs) != 1 {
+			t.Fatalf("placed by hand within the channel's delay: %+v %v", rs, err)
 		}
 	})
 }
@@ -200,7 +144,7 @@ func (p placing) revoke(t *testing.T, keyID string) []store.KeptEntry {
 
 // Spec 0033 phase A2: an upload in flight when its key is revoked with purge_held, or its publisher
 // removed, lands nothing and reaches no channel (the build's transaction checks both under the
-// lock the removal takes); a channel's route too.
+// lock the removal takes).
 func TestHeldIntakeRevoked(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		clock := pastClock()
@@ -216,19 +160,11 @@ func TestHeldIntakeRevoked(t *testing.T) {
 			}
 			return len(bs)
 		}
-		// without a hold, on the channel's route: the key revoked while the upload is in flight
-		k1 := p.key(t, 1)
-		o := publish("tresor", "1.0", "linux_amd64")
-		o.Publish.KeyID = k1
-		hr := &hookReader{r: bytes.NewReader(built(t, cpp("1.0"), "tresor_duckdb_cpp_init")), once: func() { p.revoke(t, k1) }}
-		if _, _, err := p.pubs.Add(ctx, p.pub, "acme", "staging", hr, o); !errors.Is(err, store.ErrSourceGone) {
-			t.Fatalf("a channel's route, the key revoked in flight: %v", err)
-		}
-		// with a hold, into the catalogue: the key revoked with purge_held in flight
-		p.hold(t, 24*time.Hour)
+		// the key revoked with purge_held while the upload is in flight
 		k2 := p.key(t, 2)
+		o := publish("tresor", "1.0", "linux_amd64")
 		o.Publish.KeyID = k2
-		hr = &hookReader{r: bytes.NewReader(built(t, cpp("1.0"), "tresor_duckdb_cpp_init")), once: func() { p.revoke(t, k2) }}
+		hr := &hookReader{r: bytes.NewReader(built(t, cpp("1.0"), "tresor_duckdb_cpp_init")), once: func() { p.revoke(t, k2) }}
 		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", hr, o); !errors.Is(err, store.ErrSourceGone) {
 			t.Fatalf("the catalogue, the key revoked in flight: %v", err)
 		}
@@ -244,28 +180,27 @@ func TestHeldIntakeRevoked(t *testing.T) {
 		clock = clock.Add(25 * time.Hour)
 		p.pass(t, true)
 		if n, got := entries(), p.prod(t); n != 0 || got != "" {
-			t.Fatalf("after the hold: %d entries, prod %q", n, got)
+			t.Fatalf("after a sweep: %d entries, prod %q", n, got)
 		}
 	})
 }
 
-// Spec 0033 phase A2: an entry placed early survives its key's revocation with purge_held, revoked:
-// no rule takes it when its hold ends, nor does a promotion or a placement without early; a channel
-// administrator still places it early. The catalogue shows it.
+// Spec 0033 phase A2: an entry placed survives its key's revocation with purge_held, revoked: no rule
+// takes it again, and nothing places it by hand (spec 0053 phase 4d: early goes with source holds).
+// The catalogue shows it.
 func TestRevokedEntry(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		clock := pastClock()
 		en.st.Now = func() time.Time { return clock }
 		p := newPlacing(t, en)
-		p.hold(t, time.Hour)
 		k := p.key(t, 1)
 		o := publish("tresor", "1.0", "linux_amd64")
 		o.Publish.KeyID = k
 		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, cpp("1.0"), "tresor_duckdb_cpp_init")), o); err != nil {
 			t.Fatal(err)
 		}
-		early := release.PlaceOptions{Source: "publisher:ci", Version: "1.0", Early: true}
-		if _, _, err := p.rel.Place(ctx, admin, "acme", "staging", "tresor", early); err != nil {
+		byHand := release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}
+		if _, _, err := p.rel.Place(ctx, admin, "acme", "staging", "tresor", byHand); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
@@ -278,35 +213,50 @@ func TestRevokedEntry(t *testing.T) {
 		clock = clock.Add(2 * time.Hour)
 		p.pass(t, true)
 		if got := p.prod(t); got != "" {
-			t.Fatalf("a revoked entry placed by an auto rule after its hold: %q", got)
+			t.Fatalf("a revoked entry placed by an auto rule: %q", got)
 		}
 		// nor is it the rule's newest available version (spec 0033 phase C: what the pass would place)
 		if v, err := p.rel.Source(ctx, admin, "acme", "prod", "tresor"); err != nil || v.Newest != "" {
 			t.Fatalf("a revoked entry as the newest: %+v %v", v, err)
 		}
-		if _, _, err := p.rel.Promote(ctx, admin, "acme", "prod", "tresor", release.PromoteOptions{From: "staging", Version: "1.0"}); !errors.Is(err, release.ErrHeld) {
-			t.Fatalf("a revoked entry promoted: %v", err)
+		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", byHand); !errors.Is(err, release.ErrRevoked) {
+			t.Fatalf("a revoked entry placed by hand: %v", err)
 		}
-		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}); !errors.Is(err, release.ErrHeld) {
-			t.Fatalf("a revoked entry placed without early: %v", err)
+		// nor by a promote holder from staging, where it is live
+		must(t, func() error {
+			_, err := p.ten.SetChannelOrder(ctx, admin, "acme", "", []store.OrderEdge{{Channel: "staging", Next: "prod"}}, "")
+			return err
+		})
+		holder := *p.rel
+		holder.Authz = noAdmin{}
+		if _, _, err := holder.Place(ctx, admin, "acme", "prod", "tresor", byHand); !errors.Is(err, release.ErrRevoked) {
+			t.Fatalf("a revoked entry placed by a promote holder: %v", err)
 		}
 		es, err := p.rel.Catalogue(ctx, admin, "acme", "duckdb_extension", "publisher:ci", "tresor")
 		if err != nil || len(es) != 1 || strings.Join(es[0].Revoked, " ") != "1.0" {
 			t.Fatalf("the catalogue: %+v %v", es, err)
 		}
-		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", early); err != nil {
-			t.Fatalf("a revoked entry placed early: %v", err)
-		}
-		if got := p.prod(t); got != "1.0@v2.0.0:active" {
+		if got := p.prod(t); got != "" {
 			t.Fatalf("prod: %q", got)
+		}
+		// spec 0053 phase 4d: a placement by hand skips the version's revoked builds and places the
+		// rest: another platform's build of 1.0, published with a live key
+		o = publish("tresor", "1.0", "linux_amd64_musl")
+		o.Publish.KeyID = p.key(t, 2)
+		musl := extfile.Metadata{Platform: "linux_amd64_musl", DuckDBVersion: "v2.0.0", ExtensionVersion: "1.0", ABI: extfile.ABICPP}
+		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, musl, "tresor_duckdb_cpp_init")), o); err != nil {
+			t.Fatal(err)
+		}
+		rs, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", byHand)
+		if err != nil || len(rs) != 1 || rs[0].Platform != "linux_amd64_musl" {
+			t.Fatalf("placed by hand, the revoked build skipped: %+v %v", rs, err)
 		}
 	})
 }
 
-// Spec 0053 phase 4a: revoking a stolen key with purge_held, the publisher holding no hold (a
-// source's hold delays no automatic placement): a build published with it that no release holds is
-// purged, whatever its hold; one an auto rule placed is kept, revoked, and still served, until its
-// body is blocked. Removing the publisher purges every build of it no release holds, held or not.
+// Spec 0053 phase 4a: revoking a stolen key with purge_held: a build published with it that no
+// release holds is purged; one an auto rule placed is kept, revoked, and still served, until its body
+// is blocked. Removing the publisher purges every build of it no release holds.
 func TestRevokeKeyWithoutHold(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
@@ -353,65 +303,33 @@ func TestRevokeKeyWithoutHold(t *testing.T) {
 		if serves() {
 			t.Fatal("the kept build served once its body is blocked")
 		}
-		// removing the publisher: its build of no key, placed nowhere and not held, goes too
+		// removing the publisher: its build of no key, placed nowhere, goes too
 		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, cpp("1.0"), "tiles_duckdb_cpp_init")),
 			publish("tiles", "1.0", "linux_amd64")); err != nil {
 			t.Fatal(err)
 		}
+		versions := func() map[string]int64 {
+			t.Helper()
+			out := map[string]int64{}
+			for _, name := range []string{"prod", "staging"} {
+				c, err := p.st.GetChannel(ctx, "acme", name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out[name] = c.ReleaseVersion
+			}
+			return out
+		}
+		before := versions()
 		hp, err := (&tenants.AuthAdmin{Store: p.st, Authz: authz.ServerAdmin{}}).RemovePublisher(ctx, admin, "acme", "ci")
 		if err != nil || len(hp.Purged) != 1 || hp.Purged[0].Name != "tiles" || len(hp.Kept) != 1 || hp.Kept[0].ID != placed.ID {
 			t.Fatalf("the publisher removed: %+v %v", hp, err)
 		}
-	})
-}
-
-// Spec 0033 phase A2: on a channel's route a publication's release is written after its build, its
-// signatures made between them: a key revoked, or a publisher removed, in between releases nothing
-// (insert checks both under its locks), and a publication finding its release already made is
-// refused once its key is gone.
-func TestReleaseAfterRevocation(t *testing.T) {
-	each(t, func(t *testing.T, en *env) {
-		p := newPlacing(t, en)
-		staging := func() int {
-			ch, err := p.st.GetChannel(ctx, "acme", "staging")
-			if err != nil {
-				t.Fatal(err)
+		// spec 0053 phase 4d (post-PR review): every channel's snapshot renewed, as an upstream's removal
+		for name, v := range versions() {
+			if v <= before[name] {
+				t.Errorf("%s's release version after the publisher's removal: %d, before %d", name, v, before[name])
 			}
-			rs, err := p.st.ListReleases(ctx, ch.ID, "tresor")
-			if err != nil {
-				t.Fatal(err)
-			}
-			return len(rs)
-		}
-		publishWith := func(key string, v string) error {
-			o := publish("tresor", v, "linux_amd64")
-			o.Publish.KeyID = key
-			_, _, err := p.pubs.Add(ctx, p.pub, "acme", "staging", bytes.NewReader(built(t, cpp(v), "tresor_duckdb_cpp_init")), o)
-			return err
-		}
-		// the release already made, then its key revoked: the same publication is refused
-		k1 := p.key(t, 1)
-		if err := publishWith(k1, "1.0"); err != nil {
-			t.Fatal(err)
-		}
-		p.revoke(t, k1)
-		if err := publishWith(k1, "1.0"); !errors.Is(err, store.ErrSourceGone) {
-			t.Fatalf("a revoked key's publication finding its release: %v", err)
-		}
-		// the key revoked between the build and the release
-		k2 := p.key(t, 2)
-		release.SetAfterBuild(p.pubs, func(store.Build) { p.revoke(t, k2) })
-		if err := publishWith(k2, "1.1"); !errors.Is(err, store.ErrSourceGone) {
-			t.Fatalf("the key revoked before the release: %v", err)
-		}
-		// the publisher removed between the build and the release
-		k3 := p.key(t, 3)
-		release.SetAfterBuild(p.pubs, func(store.Build) { p.revoke(t, "") })
-		if err := publishWith(k3, "1.2"); !errors.Is(err, store.ErrSourceGone) {
-			t.Fatalf("the publisher removed before the release: %v", err)
-		}
-		if n := staging(); n != 1 {
-			t.Fatalf("staging's releases: %d", n)
 		}
 	})
 }

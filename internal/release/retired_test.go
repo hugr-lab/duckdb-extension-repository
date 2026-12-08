@@ -54,11 +54,11 @@ func (en *env) snapshot(t *testing.T, channel string) *release.Snapshot {
 func TestRetiredReleaseChanges(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		f1, f2 := ext(t, 1000, 1, cpp("1.0")), ext(t, 1000, 2, cpp("1.1"))
-		r1, _, err := en.add(t, f1, release.AddOptions{Unchecked: true, Name: "tresor"})
+		r1, _, err := en.add(t, f1, release.AddedOptions{Unchecked: true, Name: "tresor"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		r2, _, err := en.add(t, f2, release.AddOptions{Unchecked: true, Name: "tresor"})
+		r2, _, err := en.add(t, f2, release.AddedOptions{Unchecked: true, Name: "tresor"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,13 +88,13 @@ func TestRetiredReleaseChanges(t *testing.T) {
 		// nothing new arrives in its slot: the same body, another body, other choices
 		for name, tc := range map[string]struct {
 			file []byte
-			o    release.AddOptions
+			o    release.AddedOptions
 		}{
-			"the same body":  {f2, release.AddOptions{Unchecked: true, Name: "tresor"}},
-			"another body":   {ext(t, 1000, 3, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor"}},
-			"other choices":  {f2, release.AddOptions{Unchecked: true, Name: "tresor", Private: true}},
-			"a not-current":  {f1, release.AddOptions{Unchecked: true, Name: "tresor", NotCurrent: true}},
-			"a C API build:": {ext(t, 1000, 4, capi("1.1", "v1.2.0")), release.AddOptions{Unchecked: true, Name: "tresor"}},
+			"the same body":  {f2, release.AddedOptions{Unchecked: true, Name: "tresor"}},
+			"another body":   {ext(t, 1000, 3, cpp("1.1")), release.AddedOptions{Unchecked: true, Name: "tresor"}},
+			"other choices":  {f2, release.AddedOptions{Unchecked: true, Name: "tresor", Private: true}},
+			"a not-current":  {f1, release.AddedOptions{Unchecked: true, Name: "tresor", NotCurrent: true}},
+			"a C API build:": {ext(t, 1000, 4, capi("1.1", "v1.2.0")), release.AddedOptions{Unchecked: true, Name: "tresor"}},
 		} {
 			_, _, err := en.add(t, tc.file, tc.o)
 			want := release.ErrRetired
@@ -133,12 +133,12 @@ func TestRetiredReleaseChanges(t *testing.T) {
 		if p, err := en.rel.Purge(ctx, admin, "acme", "prod", "", r1.ID, 0); err != nil || p.ID != r1.ID {
 			t.Fatalf("purge a retired release: %+v %v", p, err)
 		}
-		if _, _, err := en.add(t, f1, release.AddOptions{Unchecked: true, Name: "tresor"}); !errors.Is(err, release.ErrSlot) {
+		if _, _, err := en.add(t, f1, release.AddedOptions{Unchecked: true, Name: "tresor"}); !errors.Is(err, release.ErrSlot) {
 			t.Fatalf("its purged slot: %v", err)
 		}
 
 		// a block yanks a retired release with the body
-		r3, _, err := en.add(t, ext(t, 1000, 5, cpp("1.2")), release.AddOptions{Unchecked: true, Name: "tresor"})
+		r3, _, err := en.add(t, ext(t, 1000, 5, cpp("1.2")), release.AddedOptions{Unchecked: true, Name: "tresor"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +160,7 @@ func TestRetiredReleaseChanges(t *testing.T) {
 		}
 
 		// a withdrawn entry's retired release is not restored
-		r4, _, err := en.add(t, ext(t, 1000, 6, cpp("1.3")), release.AddOptions{Unchecked: true, Name: "tresor"})
+		r4, _, err := en.add(t, ext(t, 1000, 6, cpp("1.3")), release.AddedOptions{Unchecked: true, Name: "tresor"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,7 +173,7 @@ func TestRetiredReleaseChanges(t *testing.T) {
 			t.Fatalf("a withdrawn entry's release restored: %v", err)
 		}
 		// the release's extension administrators restore it, nobody else
-		r5, _, err := en.add(t, ext(t, 1000, 7, cpp("1.4")), release.AddOptions{Unchecked: true, Name: "tresor"})
+		r5, _, err := en.add(t, ext(t, 1000, 7, cpp("1.4")), release.AddedOptions{Unchecked: true, Name: "tresor"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -191,9 +191,10 @@ func must2[T any](v T, err error) T {
 	return v
 }
 
-// Spec 0042: a promotion into a retired slot, and a placement by hand, are refused as retired; a
-// promotion from a retired release is refused; an auto rule never places a retired version again and
-// a manual rule does not complete one.
+// Spec 0042: a placement by hand into a retired slot is refused as retired, and a promote holder's
+// placement of a version retired in the previous channel finds nothing live there (spec 0053 phase 4d:
+// promotion is a placement); an auto rule never places a retired version again and a manual rule does
+// not complete one.
 func TestRetiredIntake(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
@@ -202,25 +203,33 @@ func TestRetiredIntake(t *testing.T) {
 		if len(staged) != 1 {
 			t.Fatalf("staging: %+v", staged)
 		}
-		promote := func() error {
-			_, _, err := en.rel.Promote(ctx, admin, "acme", "prod", "tresor", release.PromoteOptions{From: "staging", Version: "1.0"})
+		place := func(o release.PlaceOptions) error {
+			_, _, err := en.rel.Place(ctx, admin, "acme", "prod", "tresor", o)
 			return err
 		}
-		if err := promote(); err != nil {
+		if err := place(release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}); err != nil {
 			t.Fatal(err)
 		}
 		prod := must2(en.st.ListReleases(ctx, mustChannel(t, en, "prod").ID, "tresor"))
 		en.retire(t, "prod", prod[0].ID)
-		if err := promote(); !errors.Is(err, release.ErrRetired) {
-			t.Fatalf("a promotion into a retired slot: %v", err)
-		}
-		if _, _, err := en.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}); !errors.Is(err, release.ErrRetired) {
+		if err := place(release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}); !errors.Is(err, release.ErrRetired) {
 			t.Fatalf("a placement by hand into a retired slot: %v", err)
 		}
-		// from a retired release: nothing active to promote
+		// a promote holder places what is live in the previous channel: a retired release is not
+		must(t, func() error {
+			_, err := en.ten.SetChannelOrder(ctx, admin, "acme", "", []store.OrderEdge{{Channel: "staging", Next: "empty"}}, "")
+			return err
+		})
+		en.addKey(t, "empty", "e.pem", true)
+		must(t, func() error {
+			_, err := en.ten.SetChannelVersions(ctx, admin, "acme", "empty", []string{"v2.0.0"}, nil)
+			return err
+		})
 		en.retire(t, "staging", staged[0].ID)
-		if _, _, err := en.rel.Promote(ctx, admin, "acme", "empty", "tresor", release.PromoteOptions{From: "staging", Release: staged[0].ID}); !errors.Is(err, release.ErrState) {
-			t.Fatalf("a promotion of a retired release: %v", err)
+		promoting := *en.rel
+		promoting.Authz = promoter{}
+		if _, _, err := promoting.Place(ctx, admin, "acme", "empty", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("a promote holder placing a version retired in the previous channel: %v", err)
 		}
 		if _, err := en.rel.Apply(ctx, admin, "acme", "staging", "", staged[0].ID, release.Restore, 0); err != nil {
 			t.Fatal(err)
@@ -240,7 +249,7 @@ func TestRetiredIntake(t *testing.T) {
 		arm := extfile.Metadata{Platform: "linux_arm64", DuckDBVersion: "v2.0.0", ExtensionVersion: "1.0", ABI: extfile.ABICPP}
 		armFile := built(t, arm, "tresor_duckdb_cpp_init")
 		armFile[18], armFile[19] = 183, 0
-		if _, _, err := p.pubs.Add(ctx, p.pub, "acme", "staging", bytes.NewReader(armFile), publish("tresor", "1.0", "linux_arm64")); err != nil {
+		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(armFile), publish("tresor", "1.0", "linux_arm64")); err != nil {
 			t.Fatal(err)
 		}
 		p.pass(t, true)

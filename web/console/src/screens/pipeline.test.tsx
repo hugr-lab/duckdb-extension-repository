@@ -5,14 +5,15 @@ import { type Grant, Perms, TenantContext } from '../lib/context'
 import { HomeProvider } from '../lib/home'
 import { Client } from '../lib/http'
 import { type IndexRelease, cellWaits, chainsOf, inOrder, orderBody, previousOf, slotOf, stageWait } from '../lib/order'
-import { type ChannelReads, type Decision, promoteFrom } from '../lib/queue'
+import { type ChannelReads, type Decision } from '../lib/queue'
 import { Channels } from './Channels'
 import { Decisions } from './Decisions'
 import { rulesByMode } from './Pipeline'
 
 // The channels' order and the pipeline (spec 0043): the stages from fixtures, what waits for a stage
 // per cell from its previous stage's current (as the placement pass finds it), a skip leaving a
-// version out, the chain's matrix, Promote filled in from the previous stage, the order dialog, and a
+// version out, the chain's matrix, Promote filled in from the previous stage (spec 0053 phase 4d: a
+// placement by hand), the order dialog, and a
 // channel administrator seeing the list only.
 
 beforeAll(() => {
@@ -52,17 +53,10 @@ describe('the order', () => {
       .toEqual([{ channel: 'dev', next: 'qa' }, { channel: 'nightly', next: 'staging' }])
   })
 
-  it('promotes from the previous stage first when it holds the version', () => {
-    const vs = [{ version: '1.0', builds: [{ placed: [{ channel: 'beta', state: 'active' }, { channel: 'staging', state: 'active' }] }] }]
-    expect(promoteFrom(vs, '1.0', 'prod')).toBe('beta')
-    expect(promoteFrom(vs, '1.0', 'prod', () => true, 'staging')).toBe('staging')
-    expect(promoteFrom(vs, '1.0', 'prod', () => true, 'nightly')).toBe('beta') // the previous stage does not hold it
-  })
-
-  it('counts a stage\'s rules by mode, "as it lands" ones too', () => {
+  it("counts a stage's rules by mode", () => {
     const ch: ChannelReads = { name: 'staging', hold: '0s', follows: [], sources: [{ name: 'a', source: 'tenant', mode: 'manual', available: {} },
-      { name: 'b', source: 'tenant', available: {} }, { name: 'c', source: '', available: {} }] }
-    expect(rulesByMode(ch)).toBe('1 as it lands, 1 manual')
+      { name: 'b', source: 'upstream:core', mode: 'auto', available: {} }, { name: 'c', source: '', available: {} }] }
+    expect(rulesByMode(ch)).toBe('1 auto, 1 manual')
     expect(rulesByMode({ ...ch, sources: [] })).toBe('none')
   })
 })
@@ -162,12 +156,12 @@ function api(f: Fake = {}) {
   const calls: Call[] = []
   const channels: ChannelReads[] = [
     { name: 'beta', hold: '0s', follows: [], sources: [] },
-    { name: 'nightly', hold: '0s', follows: f.manualFollow ? [{ source: 'publisher:ci', mode: 'manual', set_by: 'x', set_at: '', skips: {} }] : [],
-      sources: [{ name: 'relay', source: 'tenant', current: '1.0', available: {} }, { name: 'beacon', source: 'tenant', current: '2.0', available: {} },
+    { name: 'nightly', hold: '0s', follows: f.manualFollow ? [{ source: 'publisher:ci', mode: 'manual', set_by: 'x', set_at: '' }] : [],
+      sources: [{ name: 'relay', source: 'tenant', mode: 'manual', current: '1.0', available: {} }, { name: 'beacon', source: 'tenant', mode: 'manual', current: '2.0', available: {} },
         ...(f.manualFollow ? [{ name: 'lantern', source: 'publisher:ci', mode: 'follow', current: '0.1', available: {} }] : [])] },
     { name: 'prod', hold: '0s', follows: [], sources: [] },
     { name: 'staging', hold: '24h0m0s', follows: [], sources: [{ name: 'relay', source: 'tenant', mode: 'manual', waiting: '1.0', available: {} },
-      { name: 'beacon', source: 'upstream:core', mode: 'auto', available: {} }, { name: 'lantern', source: 'tenant', available: {} }] },
+      { name: 'beacon', source: 'upstream:core', mode: 'auto', available: {} }, { name: 'lantern', source: 'tenant', mode: 'manual', available: {} }] },
   ]
   let order = [{ channel: 'nightly', next: 'staging' }, { channel: 'staging', next: 'prod' }, ...(f.extra ?? [])]
   let etag = 1
@@ -178,7 +172,7 @@ function api(f: Fake = {}) {
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body
     const c = { method: init?.method ?? 'GET', path: u.pathname.replace('/api/v1/tenants/acme', ''), search: u.search, body, headers: (init?.headers ?? {}) as Record<string, string> }
     calls.push(c)
-    if (c.method === 'POST' && c.path.endsWith('/releases/promote')) return json({ releases: [] }, 201)
+    if (c.method === 'POST' && c.path.endsWith('/releases/place')) return json({ releases: [] }, 201)
     if (c.method === 'PUT' && c.path === '/decisions') return json({ ...body, id: 'd9', etag: '"v1"' }, 201)
     if (c.method === 'PUT' && c.path === '/channel-order') {
       if (refuse) {
@@ -254,7 +248,7 @@ describe('the pipeline', () => {
     await pipeline()
     const stages = await screen.findAllByRole('group', { name: /^stage / })
     expect(stages.map((s) => s.getAttribute('aria-label'))).toEqual(['stage nightly', 'stage staging', 'stage prod'])
-    expect(within(stages[1]).getByText(/rules: 1 as it lands, 1 auto, 1 manual/)).toBeTruthy()
+    expect(within(stages[1]).getByText(/rules: 1 auto, 2 manual/)).toBeTruthy()
     expect(within(stages[1]).getByText(/hold 24h/)).toBeTruthy()
     // spec 0042: each stage's retention in force
     expect(await within(stages[1]).findByText('retention: keep 3 · grace 720h')).toBeTruthy()
@@ -264,7 +258,7 @@ describe('the pipeline', () => {
     // one row per name, a column per stage: relay's progress in one row
     const relay = screen.getByRole('row', { name: /^relay/ })
     expect(within(relay).getAllByRole('cell').map((c) => c.textContent?.replace(/ /g, ' '))).toEqual([
-      'relay', 'as it lands1.0', 'manual→ waits 1.0 from nightlyReport & licence', 'no rule'])
+      'relay', 'manual1.0', 'manual→ waits 1.0 from nightlyReport & licence', 'no rule'])
     // beacon: staging serves it from another source, which is no wait
     expect(within(screen.getByRole('row', { name: /^beacon/ })).getByText('upstream:core')).toBeTruthy()
     const panel = await relayPanel()
@@ -282,8 +276,9 @@ describe('the pipeline', () => {
     expect((within(dialog).getByLabelText('Version') as HTMLInputElement).value).toBe('1.0')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Promote' }))
     await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
-    expect(calls.find((c) => c.method === 'POST')).toMatchObject({ path: '/channels/staging/extensions/relay/releases/promote',
-      body: { from_channel: 'nightly', version: '1.0' } })
+    // spec 0053 phase 4d: the place route, with what nightly serves relay from
+    expect(calls.find((c) => c.method === 'POST')).toMatchObject({ path: '/channels/staging/extensions/relay/releases/place',
+      body: { source: 'tenant', version: '1.0' } })
     expect(await screen.findByText('1.0 promoted to staging')).toBeTruthy()
   })
 
@@ -412,11 +407,15 @@ describe('the pipeline', () => {
 })
 
 describe('the queue with an order', () => {
-  it("promotes from the previous stage when it and another channel hold the version", async () => {
-    api()
+  it('places a waiting version from the catalogue (spec 0053 phase 4d: the one way)', async () => {
+    const calls = api()
     page('server', 'decisions')
     const group = await screen.findByRole('group', { name: 'relay staging actions' })
-    fireEvent.click(await within(group).findByRole('button', { name: 'Promote…' }))
-    expect(within(openDialog()).getByText('Promote relay 1.0 from nightly to staging?')).toBeTruthy() // beta comes first by name
+    expect(within(group).queryByRole('button', { name: 'Promote…' })).toBeNull()
+    fireEvent.click(await within(group).findByRole('button', { name: 'Place…' }))
+    expect(within(openDialog()).getByText('Place relay 1.0')).toBeTruthy()
+    fireEvent.click(within(openDialog()).getByRole('button', { name: 'Place' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    expect(calls.find((c) => c.method === 'POST')).toMatchObject({ path: '/channels/staging/extensions/relay/releases/place', body: { source: 'tenant', version: '1.0' } })
   })
 })

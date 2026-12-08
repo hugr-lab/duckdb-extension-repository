@@ -1,12 +1,10 @@
 package api_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -180,14 +178,14 @@ func TestRetentionPlanAndPins(t *testing.T) {
 	ta, carl := m.toks["tenant admin"], m.toks["channel adm"]
 	ids := map[string]string{}
 	for i, v := range []string{"1.0", "2.0", "3.0"} {
-		r, _, err := m.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(ext(t, uint64(40+i), cpp(v))), release.AddOptions{Unchecked: true, Name: "geo"})
+		r, err := placeOwn(t, m.rel, "prod", checked(t, "geo", uint64(40+i), cpp(v)), "geo", false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		ids[v] = r.ID
 	}
 	// geo 1.0's body is staging's too
-	if _, _, err := m.rel.Add(ctx, admin, "acme", "staging", bytes.NewReader(ext(t, 40, cpp("1.0"))), release.AddOptions{Unchecked: true, Name: "geo"}); err != nil {
+	if _, err := placeOwn(t, m.rel, "staging", checked(t, "geo", 40, cpp("1.0")), "geo", false, false); err != nil {
 		t.Fatal(err)
 	}
 	if r := m.call(t, "PUT", C, carl, `{"keep":1,"grace":"0s"}`); r.status != 200 {

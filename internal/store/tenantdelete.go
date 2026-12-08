@@ -285,7 +285,7 @@ var reapSteps = []reapStep{
 	{"decisions", ofTenant, false},        // spec 0041: before the channels it references
 	{"channel_next", ofChannels, false},   // spec 0043: the channels' order, both its columns the tenant's channels
 	{"retention_pins", ofChannels, false}, // spec 0042: a channel's pins, before channels
-	{"channel_sources", ofChannels, false}, {"channel_follows", ofChannels, false}, {"follow_skips", ofChannels, false},
+	{"channel_sources", ofChannels, false}, {"channel_follows", ofChannels, false},
 	{"channel_info_names", ofChannels, false}, // spec 0050: the names an index change marked, before channels
 	// by indexed columns: release_signatures by key, releases by channel
 	{"release_signatures", "key_id IN (SELECT id FROM channel_keys WHERE tenant_id = ?)", false}, {"releases", ofChannels, false},

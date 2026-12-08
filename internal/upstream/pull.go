@@ -498,7 +498,8 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 
 // channelTakes reports whether a miss's channel still takes its name from its upstream (spec 0053
 // phase 4b), by the rule its snapshot decided by (release.Snapshot.PullThroughFor): its rule of the
-// name, with a mode, names the upstream; or it has no rule of the name, and the upstream is the first
+// name names the upstream; or it has no rule of the name (or a removed source's: spec 0053 phase 4d,
+// the owner's), and the upstream is the first
 // it follows that lists the name for the cell (its platform, and a DuckDB version of its matrix), or,
 // when none it follows lists the name, the upstream takes it by "*" (listed: it lists it).
 func (p *Puller) channelTakes(ctx context.Context, m release.Miss, listed bool) (bool, error) {
@@ -506,9 +507,17 @@ func (p *Puller) channelTakes(ctx context.Context, m release.Miss, listed bool) 
 	err := p.Service.Store.InTx(ctx, "", func(tx *store.Tx) error {
 		src := store.UpstreamSource(m.UpstreamID)
 		r, ruled, err := tx.ChannelSourceOf(ctx, m.ChannelID, m.Name)
-		if err != nil || ruled {
-			takes = ruled && r.Source == src && r.Mode != store.RuleNone
+		if err != nil {
 			return err
+		}
+		if ruled && r.Source != src { // spec 0053 phase 4d (the owner's): a removed source's rule counts as none
+			if ruled, err = tx.LiveSource(ctx, m.TenantID, r.Source); err != nil {
+				return err
+			}
+		}
+		if ruled {
+			takes = r.Source == src
+			return nil
 		}
 		fs, err := tx.FollowsTx(ctx, m.ChannelID)
 		if err != nil {

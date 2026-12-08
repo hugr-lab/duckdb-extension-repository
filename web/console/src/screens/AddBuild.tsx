@@ -7,8 +7,9 @@ import { seg } from '../lib/http'
 
 // Adding a build to the catalogue (spec 0033): POST …/catalogue/extensions/{ext}/builds?version=
 // &platform=[&visibility=] with the file as the body, by a caller with publish tenant-wide. The
-// build lands as the tenant's own (source tenant); channels take it by their rules, or a channel
-// administrator places it. The footer is read here only to fill the form: kista reads it again.
+// build lands as the tenant's own (source tenant): a channel takes it by a placement by hand, which
+// writes the name's manual rule where it has none (spec 0053 phase 4d: the tenant's own source is
+// never followed nor automatic). The footer is read here only to fill the form: kista reads it again.
 
 export interface Adding {
   name: string
@@ -100,8 +101,8 @@ export function AddBuildButton({ onAdded }: { onAdded: () => void }) {
       </span>
       {failure != null && <ErrorBox error={failure} />}
       <Confirm open={open} title="Add a build to the catalogue" confirm="Add" disabled={!ready} onConfirm={submit} onClose={() => setOpen(false)}>
-        <p>The build lands in the catalogue as the tenant's own (source <Mono>tenant</Mono>): channels take it by their rules, or a channel
-          administrator places it.</p>
+        <p>The build lands in the catalogue as the tenant's own (source <Mono>tenant</Mono>): a channel takes it when a version is placed
+          there by hand, which writes its manual rule for the name; the tenant's own source is never followed nor automatic.</p>
         <Field label="Extension file" hint="a .duckdb_extension file; its footer fills the version and platform">
           <input key={opened} type="file" accept=".duckdb_extension" className="field" onChange={(e) => choose(e.target.files?.[0] ?? null)} />
         </Field>

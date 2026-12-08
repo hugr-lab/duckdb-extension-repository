@@ -375,7 +375,7 @@ func (t *Tx) DeleteUpstreamYanksWithBody(ctx context.Context, tenantID, hash str
 }
 
 // TenantChannelIDs lists a tenant's channels by id, outside a transaction: an upstream block's
-// sweep and a lift lock them all (a promotion into any of them is ordered against the block, as an
+// sweep and a lift lock them all (a placement into any of them is ordered against the block, as an
 // administrator's block's sweep orders it), and read them again under the locks.
 func (s *Store) TenantChannelIDs(ctx context.Context, tenantID string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, s.d.rebind("SELECT id FROM channels WHERE tenant_id = ? ORDER BY id"), tenantID)

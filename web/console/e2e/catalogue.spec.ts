@@ -1,9 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
 // The catalogue and a channel's rules (spec 0033 phase C). e2e/run.sh set up a publisher,
-// enterest-ci, with a day's hold, which published geo_tools 0.9 and 1.0 and a hello_acme of its own
-// into the catalogue; the channel nightly, with a day's delay, following it, and naming hello_acme
-// from the tenant; the tenant's maps 1.0 and 1.1 in the catalogue only.
+// enterest-ci, which published geo_tools 0.9 and 1.0 and a hello_acme of its own into the catalogue;
+// the channel nightly, with a day's delay, following it, and naming hello_acme from the tenant; the
+// tenant's maps 1.0 and 1.1 in the catalogue only.
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
@@ -19,14 +19,15 @@ const nav = (page: Page, name: string) => page.getByRole('navigation').getByRole
 const confirm = (page: Page, name: string) => page.getByRole('dialog').getByRole('button', { name, exact: true }).click()
 const version = (page: Page, v: string) => page.locator('section').filter({ has: page.getByRole('heading', { name: new RegExp(`^${v.replace('.', '\\.')} `) }) })
 
-test("the catalogue: a publisher's version withdrawn, a held one placed early, a build purged", async ({ page }) => {
+test("the catalogue: a publisher's version withdrawn, one placed by hand within a channel's delay, a build purged", async ({ page }) => {
   // a server administrator: it withdraws a publisher's version, and places (promote)
   await signIn(page, '/ui/server/', 'root')
   await page.getByRole('link', { name: 'acme', exact: true }).click()
   await nav(page, 'Catalogue').click()
   const geo = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'geo_tools', exact: true }) })
   await expect(geo.getByText('publisher:enterest-ci')).toBeVisible()
-  await expect(geo.getByText('held')).toHaveCount(2)
+  await expect(geo.getByRole('cell').nth(1).getByText('1.0', { exact: true })).toBeVisible() // its versions, read
+  await expect(geo.getByText('held')).toHaveCount(0) // spec 0053 phase 4d: no source's hold
   await geo.getByRole('link', { name: 'geo_tools' }).click()
   await expect(page.getByRole('heading', { name: 'geo_tools', exact: true })).toBeVisible()
 
@@ -36,11 +37,10 @@ test("the catalogue: a publisher's version withdrawn, a held one placed early, a
   await expect(version(page, '0.9').getByText('CVE-2026-0001')).toBeVisible()
   await expect(page.getByRole('group', { name: '0.9 actions' }).getByRole('button')).toHaveCount(0)
 
-  // held for a day: placed early into nightly
-  await expect(version(page, '1.0').getByText(/^until /)).toBeVisible()
+  // within nightly's day's delay, which holds automatic placements only: placed by hand at once
   await page.getByRole('group', { name: '1.0 actions' }).getByRole('button', { name: 'Place…' }).click()
   await page.getByRole('dialog').getByLabel('Channel').selectOption('nightly')
-  await page.getByRole('dialog').getByLabel(/early/).check()
+  await expect(page.getByRole('dialog').getByLabel(/early/)).toHaveCount(0)
   await confirm(page, 'Place')
   await expect(version(page, '1.0').getByText('nightly', { exact: true })).toBeVisible()
 
@@ -54,7 +54,7 @@ test("the catalogue: a publisher's version withdrawn, a held one placed early, a
   await expect(version(page, '1.0')).toBeVisible()
 })
 
-test("a channel's rules: a mode changed, a follow and what it skips, the hold", async ({ page }) => {
+test("a channel's rules: a mode changed, a follow, the hold", async ({ page }) => {
   // a tenant administrator holds no promote here: it reads the catalogue, places and withdraws nothing
   await signIn(page, '/ui/t/acme/', 'tom')
   await nav(page, 'Catalogue').click()
@@ -73,17 +73,18 @@ test("a channel's rules: a mode changed, a follow and what it skips, the hold", 
   const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'geo_tools', exact: true }) })
   await expect(row.getByRole('cell').nth(1)).toHaveText('publisher:enterest-ci')
   await expect(row.getByText('follow', { exact: true })).toBeVisible() // the follow's rule
-  await expect(row.getByText('1.0', { exact: true })).toBeVisible() // placed early (the previous test)
+  await expect(row.getByText('1.0', { exact: true })).toBeVisible() // placed by hand (the previous test)
   await page.getByRole('group', { name: 'geo_tools source actions' }).getByRole('button', { name: 'Change…' }).click()
   await page.getByRole('dialog').getByLabel('Mode').selectOption('manual')
   await confirm(page, 'Save')
   await expect(row.getByText('manual', { exact: true })).toBeVisible()
 
-  // the follow skips the name nightly's rule names from the tenant (spec 0053: a named rule wins)
+  // the follow, unfollowed and followed again (a name it skips is an event, follow.skip: spec 0053
+  // phase 4d)
   const follows = page.locator('section', { has: page.getByRole('heading', { name: 'Follows' }) })
   const followed = follows.getByRole('row').filter({ hasText: 'publisher:enterest-ci' })
-  await expect(followed.getByText('a rule of the channel names another source')).toBeVisible()
-  await expect(followed.getByText('hello_acme', { exact: true })).toBeVisible()
+  await expect(followed).toBeVisible()
+  await expect(followed.getByText('a rule of the channel names another source')).toHaveCount(0)
   await followed.getByRole('button', { name: 'Unfollow…' }).click()
   await confirm(page, 'Unfollow')
   await expect(follows.getByText('Follows no source.')).toBeVisible()

@@ -600,7 +600,7 @@ func TestByHost(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _, err = k.rel.Add(ctx, serveAdmin, "acme", "prod", f, release.AddOptions{Name: "loadable_extension_demo"})
+			_, err = placeOwn(ctx, k.rel, "prod", f, "loadable_extension_demo", false)
 			f.Close()
 			if err != nil {
 				t.Fatal(err)

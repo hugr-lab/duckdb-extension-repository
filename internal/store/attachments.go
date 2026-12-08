@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -74,13 +75,35 @@ func (t *Tx) TouchBuild(ctx context.Context, tenantID, packageType, name, bodyHa
 	return n > 0, err
 }
 
-// PublishedBy reports whether an actor's publication released the body under a package (type,
-// name) in the tenant.
+// PublishedBy reports whether an actor's publication brought the body under a package (type, name)
+// in the tenant: a build it published into the catalogue (spec 0053 phase 4d: the one publication
+// route), or a release a channel's publication made before; and no other source of the tenant that
+// still exists holds the body (phase 4d, review: a publisher documents only a body that is its own
+// alone).
 func (t *Tx) PublishedBy(ctx context.Context, tenantID, packageType, name, bodyHash, actor string) (bool, error) {
-	var n int
-	err := t.queryRow(ctx, `SELECT COUNT(*) FROM releases r JOIN builds b ON b.id = r.build_id WHERE b.tenant_id = ? AND b.package_type = ?
-AND b.name = ? AND b.body_hash = ? AND r.origin = ? AND r.created_by = ?`, tenantID, packageType, name, bodyHash, OriginPublication, actor).Scan(&n)
-	return n > 0, err
+	srcs, err := t.strings(ctx, `SELECT DISTINCT b.source FROM builds b WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.body_hash = ?
+AND (b.origin = ? AND b.created_by = ? OR EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.origin = ? AND r.created_by = ?))`,
+		tenantID, packageType, name, bodyHash, OriginPublication, actor, OriginPublication, actor)
+	if err != nil || len(srcs) == 0 {
+		return false, err
+	}
+	// the body's sources, of any name, that still exist (post-PR review: a removed one's leftovers
+	// hold nothing); the publication's own source alone may
+	all, err := t.strings(ctx, "SELECT DISTINCT source FROM builds WHERE tenant_id = ? AND body_hash = ?", tenantID, bodyHash)
+	if err != nil {
+		return false, err
+	}
+	var live []string
+	for _, o := range all {
+		ok, err := t.LiveSource(ctx, tenantID, o)
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			live = append(live, o)
+		}
+	}
+	return len(live) == 1 && slices.Contains(srcs, live[0]), nil
 }
 
 // InsertAttachment adds a document's record (its object is already stored). The caller holds the

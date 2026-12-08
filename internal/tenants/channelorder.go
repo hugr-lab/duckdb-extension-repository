@@ -14,7 +14,7 @@ import (
 
 // Spec 0043: the channels' order, a strict chain per package type (nightly → staging → prod), for
 // the console's display; read in one place: what a promote holder may place by hand (spec 0053:
-// what the previous channel serves). No promotion, hold, grant or serving answer reads it.
+// what the previous channel serves). No hold, grant or serving answer reads it.
 
 // OrderTag is an order's ETag: a hash of its edges, by channel (a PUT's If-Match).
 func OrderTag(edges []store.OrderEdge) string {

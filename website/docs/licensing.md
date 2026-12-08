@@ -44,7 +44,7 @@ itself. It **records** a build's keys only when a trusted source brought the bod
 | a publisher that holds `publish` on the name by its own grants | its publication carries the body, including a body already released |
 | a `repository` upstream | a mirror run or a pull-through downloads the body, or a bundle import brings it |
 
-Nothing else records keys: DuckDB's core and community upstreams, a principal, `release add`, and
+Nothing else records keys: DuckDB's core and community upstreams, a principal, `catalogue add`, and
 an upstream run that gets a `304` (it does not read the body). A key whose source is gone counts for
 nothing. Every publisher is a source of its own entries' keys (spec 0053: the licence-key mark is
 gone); a key it records counts only for its own [entry](#a-licences-entry). See
@@ -55,17 +55,20 @@ gone); a key it records counts only for its own [entry](#a-licences-entry). See
 
 A key is **live** for a [catalogue entry](upstreams.md#the-catalogue-and-a-channels-rules) (a
 source's builds of an extension in the tenant) when that source recorded it on **its own** builds
-of the extension, while the source exists, and either:
+of the extension, while the source exists, and a build that **counts** declares it, its body not
+blocked, not withdrawn:
 
-- a **live build** declares it: a release that is `active` or `deprecated`, in a signed channel
-  that serves the extension from that source, its body not blocked, not withdrawn. A held build
-  placed early is live; or
-- the source's **newest available version** of the extension in the catalogue declares it (not
-  held, withdrawn or revoked, its body not blocked): a licence is accepted as soon as the extension
-  is available in the catalogue, before any channel takes it.
+- a **publisher's** build counts once it is released: a release that is `active` or `deprecated`,
+  in a signed channel of the tenant that serves the extension from that publisher. Its build in the
+  catalogue alone makes no key live: a licence is accepted once a channel has released a build
+  declaring its key, so a channel's delay also covers a stolen publisher key;
+- an **upstream's** build counts once it has landed in the catalogue: its bytes are its source's,
+  verified by the source's signature at intake, whatever a channel's delay, rule or yank; not once
+  it is revoked, yanked by its upstream (an applied revocation, not lifted), its body blocked by its
+  upstream, or purged for good and released nowhere.
 
-A record one source made on another source's build counts for neither. A held build (not placed
-early), a revoked, withdrawn or blocked one makes no key live, and a removed source has none.
+A record one source made on another source's build counts for neither. A withdrawn or blocked
+build makes no key live, and a removed source has none.
 Yanking or blocking every build that declares a key, once newer versions declare another, takes
 that key out (a rotation). A key in `licenses.refuse_keys` counts nowhere.
 
@@ -91,14 +94,15 @@ licence its administrator imports, and `upstream:org` with none, or with its own
 - **Removing a source** drops its keys, so its entries have no live key. Removing an upstream removes
   the relayed licences of its entry; an import in a removed source's entry stays, listed under the id
   form, served nowhere, removable, and gone at the end of its grace. Nothing passes to another
-  source. An upstream added again (a successor) is another entry: its relay supplies nothing until it
-  has fetched builds itself, and its channel serves no licence until then.
+  source. An upstream added again is another source and another entry: its relay supplies a name
+  only once a build of it the upstream fetched itself is in the catalogue, and no channel serves its
+  licence before one serves the name from it.
 
 `kista admin license keys <tenant> [<name>] [-source <s>]` and
 `GET /api/v1/tenants/{t}/license-keys[/{name}][?source=]` list exactly what an import's key check
 would accept at that moment: per name and key, the entries it is live for, each with the number of
-its builds declaring it. A key listed for
-several entries is declared by several sources. Keys the server refuses are left out. With
+its builds that count declaring it (a publisher's build in the catalogue alone is not listed). A key
+listed for several entries is declared by several sources. Keys the server refuses are left out. With
 `?source=`, one entry's keys: an empty list when it has none, `400` as for a write (an unknown,
 removed or malformed source, `tenant`, a DuckDB core or community upstream). Being listed means the
 key check passes; being in force and `If-Match` are checked separately.
@@ -159,12 +163,11 @@ that is not paused ([private upstreams](upstreams.md#private-upstreams)) is aske
 the upstream's **own entry** (`upstream:<name>`) when:
 
 - it is in force;
-- the upstream supplies that extension: a build of it that the upstream brought since it was
-  added, available in the catalogue or live in a channel (not withdrawn, not blocked). An upstream
-  does not hand out licences for names it does not supply (`not_supplied`), and a licence it stored
-  before for a name it no longer supplies is removed (revoked). An upstream whose builds of the name
-  are all still held supplies nothing yet: its relay is refused `not_supplied` and the licence is
-  stored at a later run, once the hold ends;
+- the upstream supplies that extension: a build of it that the upstream brought is in the
+  catalogue (not withdrawn, not revoked or yanked by the upstream, its body blocked neither in the
+  tenant nor by the upstream), whatever a channel's delay or yank.
+  An upstream does not hand out licences for names it does not supply (`not_supplied`), and a
+  licence it stored before for a name it no longer supplies is removed (revoked);
 - it verifies against the keys live for the upstream's entry (`kid_untrusted`).
 
 It replaces the licence stored in the entry when it is newer from the same upstream, or lasts
@@ -196,8 +199,9 @@ licences stay until their grace ends. A licence past its grace is removed, whate
 carries the licences it holds for the names whose files the bundle carries
 (`bundle export -licenses`: for each name, the licence of the entry the files come from, the
 exporting tenant's mirror or the source its own channel serves the name from), and the import reads
-each licence once, even when several of the bundle's sources carry it. It goes into **each**
-bundle-mode upstream of a carrying source that supplies the name and whose live keys verify it,
+each licence once, even when several of the bundle's sources carry it, once the files are in and
+placed. It goes into **each** bundle-mode upstream of a carrying source that supplies the name and
+whose live keys verify it,
 checked as a relayed licence is (an [older](#older-licences-are-refused) one refused `older` per
 target, before the refusal over an import); it never replaces an administrator's import, and a
 bundle never revokes one. The import's counts (stored, replaced, unchanged, refused) are per target, and its

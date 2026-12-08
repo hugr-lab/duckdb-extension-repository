@@ -100,9 +100,10 @@ func TestMigration20KeepsUpstreamChildren(t *testing.T) {
 	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM upstream_cells").Scan(&cells); err != nil || cells != 0 {
 		t.Errorf("cells after deleting their upstream: %d (%v)", cells, err)
 	}
-	b := Upstream{TenantID: tn.ID, Name: "air", Kind: UpstreamCore, ChannelID: ch.ID, Mode: ModeBundle, Visibility: Public,
-		State: UpstreamActive, CreatedBy: "os:1:t"}
-	if err := s.InTx(ctx, "", func(tx *Tx) error { return tx.InsertUpstream(ctx, &b) }); err != nil {
+	// a bundle-mode upstream, as the schema at that level has it (a home channel: until migration 0066)
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO upstreams (id, tenant_id, name, kind, channel_id, mode, visibility, state, version,
+		request_dry_run, created_at, created_by) VALUES ('u2', ?, 'air', 'duckdb-core', ?, 'bundle', 'public', 'active', 1, 0,
+		'2026-10-01T00:00:00.000000Z', 'os:1:t')`, tn.ID, ch.ID); err != nil {
 		t.Fatalf("a bundle-mode upstream: %v", err)
 	}
 }

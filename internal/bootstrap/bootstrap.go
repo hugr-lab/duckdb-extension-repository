@@ -27,6 +27,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
@@ -864,13 +865,20 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 			made("grant", g.Key())
 		}
 	}
-	// 10. the upstreams (spec 0024): due for a first run once made
+	// 10. the upstreams (spec 0024): due for a first run once made; an existing one's missing follow
+	// in the section's channel (spec 0053 phase 4d)
 	for _, ub := range b.Upstreams {
 		if p.action("upstream", ub.Name) == Create {
 			if _, err := d.Upstreams.Add(ctx, a, tb.Name, upstreamSpec(ub)); err != nil {
 				return res, err
 			}
 			made("upstream", ub.Name)
+		}
+		if p.action("follow", followKey(ub)) == Create {
+			if _, err := d.Upstreams.Releases.SetFollow(ctx, a, tb.Name, ub.Channel, store.SourceUpstreamPrefix+ub.Name, ""); err != nil {
+				return res, err
+			}
+			made("follow", followKey(ub))
 		}
 	}
 	t, err := d.Store.GetTenant(ctx, tb.Name)
@@ -950,27 +958,55 @@ func tenantID(ctx context.Context, d Deps, name string) string {
 	return t.ID
 }
 
-// upstreamSpec is a section's upstream as upstream add takes it.
+// followKey names the follow of a section's upstream in its channel in a plan: "<channel>
+// upstream:<name>".
+func followKey(u config.BootstrapUpstream) string {
+	return u.Channel + " " + store.SourceUpstreamPrefix + u.Name
+}
+
+// followRefusal is why a channel (its kind, package type and number of follows) may not follow an
+// upstream that exists, as release.Service.SetFollow refuses it ("": it may): a signed channel of
+// another package type; a passthrough channel with a follow already, or an upstream that is not a
+// passthrough channel's (store.PassthroughUpstream); a channel of another kind.
+func followRefusal(kind, packageType string, follows int, u store.Upstream) string {
+	switch kind {
+	case store.ChannelSigned:
+		if packageType != pkgtype.DuckDBExtension {
+			return fmt.Sprintf("the channel serves %s, an upstream brings %s", packageType, pkgtype.DuckDBExtension)
+		}
+	case store.ChannelPassthrough:
+		if follows > 0 {
+			return "a passthrough channel has exactly one follow, of its duckdb-core upstream"
+		}
+		if err := store.PassthroughUpstream(u); err != nil {
+			return err.Error()
+		}
+	default:
+		return "a " + kind + " channel follows nothing"
+	}
+	return ""
+}
+
+// upstreamSpec is a section's upstream as upstream add takes it: its channel, the sugar for that
+// channel's follow (spec 0053 phase 4b; phase 4d: an upstream has no home channel).
 func upstreamSpec(u config.BootstrapUpstream) upstream.Spec {
-	return upstream.Spec{Name: u.Name, Kind: u.Kind, Prefix: u.Prefix, Channel: u.Channel, Mode: u.Mode,
+	return upstream.Spec{Name: u.Name, Kind: u.Kind, Prefix: u.Prefix, FollowIn: u.Channel, Mode: u.Mode,
 		Visibility: u.Visibility, Credential: u.Credential, FetchMode: u.Fetch, Keys: u.Keys, Platforms: u.Platforms, Entries: u.StoreEntries(),
 		DuckDBVersions: u.DuckDBVersions}
 }
 
-// checkUpstreams plans the section's upstreams (spec 0024): one that exists is the same or refused;
-// an absent one is checked as upstream add checks it, its source's .well-known read, so a refusal is
-// found before any write. In a channel that exists, against what it holds, all of them together
-// (CheckAddAll); in one the bootstrap is to make, the upstream itself (CheckSource), its collisions
-// and limits having been checked at load. A source not reachable for now is
+// checkUpstreams plans the section's upstreams (spec 0024): one that exists is the same or refused,
+// and its follow in the section's channel is made where it is missing (spec 0053 phase 4d); an
+// absent one is
+// checked as upstream add checks it, its source's .well-known read, so a refusal is found before any
+// write. Followed in a channel that exists, against what it holds, all of them together
+// (CheckAddAll); in one the bootstrap is to make, the upstream itself (CheckSource), a passthrough
+// channel's rules and the limits having been checked at load. A source not reachable for now is
 // upstream.ErrSourceFetch, which the bootstrap tries again.
 func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, tenantExists, readSources bool,
 	item func(kind, name string, a Action, detail string, args ...any)) error {
 	if len(b.Upstreams) == 0 {
 		return nil
-	}
-	kinds := map[string]string{}
-	for _, ch := range b.Channels {
-		kinds[ch.Name] = ch.Kind
 	}
 	var tenantID string
 	if tenantExists {
@@ -987,11 +1023,12 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 	for _, ub := range b.Upstreams {
 		sp := upstreamSpec(ub)
 		var chID string
+		var ch store.Channel
 		if tenantExists {
 			sc, err := d.Store.GetServeChannel(ctx, b.Tenant.Name, ub.Channel)
 			switch {
 			case err == nil:
-				chID, kinds[ub.Channel] = sc.Channel.ID, sc.Channel.Kind
+				chID, ch = sc.Channel.ID, sc.Channel
 			case !errors.Is(err, store.ErrNotFound):
 				return err
 			}
@@ -1010,10 +1047,38 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 			}
 		}
 		if cur != nil {
-			if why := upstreamDiff(*cur, ub, chID); why != "" {
+			if why := upstreamDiff(*cur, ub); why != "" {
 				item("upstream", ub.Name, Refused, "its %s differs", why)
+				continue
+			}
+			item("upstream", ub.Name, Same, "")
+			// spec 0053 phase 4d (review): the section's channel follows it, the sugar's follow made
+			// where it is missing (a follow is the channel's administrators' once made: one removed since
+			// is made again only by an applied section), in a channel that exists or one the section
+			// makes in the same run; checked here as SetFollow checks it
+			why := ""
+			if chID != "" {
+				mode, err := d.Store.FollowMode(ctx, chID, store.UpstreamSource(cur.ID))
+				if err != nil || mode != store.RuleNone {
+					if err != nil {
+						return err
+					}
+					continue
+				}
+				fs, err := d.Store.Follows(ctx, chID)
+				if err != nil {
+					return err
+				}
+				why = followRefusal(ch.Kind, ch.PackageType, len(fs), *cur)
+			} else if i := slices.IndexFunc(b.Channels, func(c config.BootstrapChannel) bool { return c.Name == ub.Channel }); i >= 0 {
+				why = followRefusal(cmp.Or(b.Channels[i].Kind, store.ChannelSigned), pkgtype.DuckDBExtension, 0, *cur)
 			} else {
-				item("upstream", ub.Name, Same, "")
+				why = "the channel " + ub.Channel + " neither exists nor is the section's"
+			}
+			if why != "" {
+				item("follow", followKey(ub), Refused, "%s", why)
+			} else {
+				item("follow", followKey(ub), Create, "")
 			}
 			continue
 		}
@@ -1053,7 +1118,7 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 			inChannels = append(inChannels, ub)
 			continue
 		}
-		_, err := d.Upstreams.CheckSource(ctx, b.Tenant.Name, sp, kinds[ub.Channel])
+		_, err := d.Upstreams.CheckSource(ctx, b.Tenant.Name, sp)
 		if err := classify(err, ub, item); err != nil {
 			return err
 		}
@@ -1111,7 +1176,7 @@ func classify(err error, ub config.BootstrapUpstream, item func(kind, name strin
 		item("upstream", name, Create, "%s %s", ub.Kind, ub.Channel)
 	case errors.Is(err, upstream.ErrSourceFetch):
 		return err
-	case errors.Is(err, store.ErrInvalid), errors.Is(err, upstream.ErrCollision), errors.Is(err, store.ErrExists),
+	case errors.Is(err, store.ErrInvalid), errors.Is(err, store.ErrExists),
 		errors.Is(err, upstream.ErrNoKeys), errors.Is(err, store.ErrNotFound), errors.Is(err, egress.ErrHostNotAllowed):
 		item("upstream", name, Refused, "%v", err)
 	default:
@@ -1122,15 +1187,14 @@ func classify(err error, ub config.BootstrapUpstream, item func(kind, name strin
 
 // upstreamDiff names the first field an existing upstream has otherwise than the section's
 // (defaulted, so normalised as upstream add normalises it); more keys, platforms or entries than the
-// section lists are the administrator's.
-func upstreamDiff(cur store.Upstream, want config.BootstrapUpstream, channelID string) string {
+// section lists are the administrator's, and so are the channels following it (spec 0053 phase 4d:
+// it has no home channel; the section's channel is its follow, made with it).
+func upstreamDiff(cur store.Upstream, want config.BootstrapUpstream) string {
 	switch {
 	case cur.Kind != want.Kind:
 		return "kind"
 	case cur.Prefix != want.Prefix:
 		return "prefix"
-	case channelID == "" || cur.ChannelID != channelID:
-		return "channel"
 	case cur.Mode != want.Mode:
 		return "mode"
 	case cur.Mode == store.ModeMirror && cur.FetchMode != cmp.Or(want.Fetch, store.FetchEager):

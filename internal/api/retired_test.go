@@ -91,14 +91,11 @@ func TestRetiredIndexAndRoutes(t *testing.T) {
 		t.Fatalf("release.restore: %+v", ev)
 	}
 
-	// an insert into a retired slot: a promotion of the same body
-	if err := store.ExecRaw(ctx, m.st, "UPDATE builds SET checked = ? WHERE name = ?", true, "acl"); err != nil {
-		t.Fatal(err)
-	}
+	// an insert into a retired slot: a placement of the same body
 	m.retire(t, "prod", m.ids["acl"])
-	r = m.call(t, "POST", E+"acl/releases/promote", m.toks["server admin"], `{"from_channel":"staging","version":"1.0"}`)
+	r = m.call(t, "POST", E+"acl/releases/place", m.toks["server admin"], `{"source":"tenant","version":"1.0"}`)
 	if r.status != 409 || r.json(t)["type"] != "urn:kista:problem:retired" {
-		t.Fatalf("a promotion into a retired slot: %d %s", r.status, r.body)
+		t.Fatalf("a placement into a retired slot: %d %s", r.status, r.body)
 	}
 }
 

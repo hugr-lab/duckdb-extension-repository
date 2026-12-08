@@ -541,13 +541,13 @@ type purgedOut struct {
 	DuckDBVersion string `json:"duckdb_version"`
 }
 
-// purgedOf is the channel's purged releases of a name from its selected source (spec 0016 phase 2:
+// purgedOf is the channel's purged releases of a name from its serving source (spec 0016 phase 2:
 // their slots stay taken), each with its slot and, but for a C API build's, the DuckDB version the
 // slot is: what the placement pass counts as had (a slot that had the version, any cell that had a
 // version); optionally of one DuckDB version (a C API build's whatever it is) and platform.
 func (h *Handler) purgedOf(ctx context.Context, snap *release.Snapshot, name, version, platform string) ([]purgedOut, error) {
 	out := []purgedOut{}
-	source := snap.Selected[name]
+	source := snap.Serving[name]
 	if source == "" || h.o.Store == nil {
 		return out, nil
 	}

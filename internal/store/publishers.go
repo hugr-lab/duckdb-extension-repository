@@ -8,15 +8,12 @@ import (
 	"time"
 )
 
-// Publisher is an identity of a tenant that only publishes and promotes (spec 0008), authenticated
-// by its keys (spec 0023).
+// Publisher is an identity of a tenant that only publishes (spec 0008; spec 0053 phase 4d: into the
+// catalogue), authenticated by its keys (spec 0023).
 type Publisher struct {
 	ID, TenantID, Name string
 	CreatedAt          time.Time
 	CreatedBy          string
-	// Hold is its hold (spec 0033): an entry it publishes is held until its arrival plus the hold,
-	// and it publishes into the catalogue only; 0 for none.
-	Hold time.Duration
 }
 
 // MaxPublishers is the most publishers a tenant may hold.
@@ -51,10 +48,8 @@ func (t *Tx) InsertPublisher(ctx context.Context, p *Publisher) error {
 // GetPublisher reads a tenant's publisher by name.
 func (t *Tx) GetPublisher(ctx context.Context, tenantID, name string) (Publisher, error) {
 	var p Publisher
-	var hold int64
-	err := t.queryRow(ctx, "SELECT id, tenant_id, name, created_at, created_by, hold_seconds FROM publishers WHERE tenant_id = ? AND name = ?",
-		tenantID, name).Scan(&p.ID, &p.TenantID, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy, &hold)
-	p.Hold = time.Duration(hold) * time.Second
+	err := t.queryRow(ctx, "SELECT id, tenant_id, name, created_at, created_by FROM publishers WHERE tenant_id = ? AND name = ?",
+		tenantID, name).Scan(&p.ID, &p.TenantID, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy)
 	return p, notFound(err, "publisher "+name)
 }
 
@@ -84,7 +79,7 @@ func (t *Tx) DeletePublisher(ctx context.Context, tenantID, name string) error {
 
 // publishers reads a tenant's publishers, by name.
 func publishers(ctx context.Context, query queryFn, tenantID string) ([]Publisher, error) {
-	rows, err := query(ctx, `SELECT id, tenant_id, name, created_at, created_by, hold_seconds FROM publishers
+	rows, err := query(ctx, `SELECT id, tenant_id, name, created_at, created_by FROM publishers
 WHERE tenant_id = ? ORDER BY name`, tenantID)
 	if err != nil {
 		return nil, err
@@ -93,11 +88,9 @@ WHERE tenant_id = ? ORDER BY name`, tenantID)
 	var out []Publisher
 	for rows.Next() {
 		var p Publisher
-		var hold int64
-		if err := rows.Scan(&p.ID, &p.TenantID, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy, &hold); err != nil {
+		if err := rows.Scan(&p.ID, &p.TenantID, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy); err != nil {
 			return nil, err
 		}
-		p.Hold = time.Duration(hold) * time.Second
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -232,11 +225,10 @@ func (s *Store) PublisherKeys(ctx context.Context, tenantID, publisherID string)
 func (s *Store) PublisherKeyByFingerprint(ctx context.Context, tenantID, fp string) (PublisherKey, Publisher, error) {
 	var p Publisher
 	row := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT k.id, k.tenant_id, k.publisher_id, k.type, k.public_key, k.fingerprint,
-k.title, k.expires_at, k.created_at, k.created_by, k.last_used_at, p.name, p.created_at, p.created_by, p.hold_seconds
+k.title, k.expires_at, k.created_at, k.created_by, k.last_used_at, p.name, p.created_at, p.created_by
 FROM publisher_keys k JOIN publishers p ON p.id = k.publisher_id WHERE k.tenant_id = ? AND k.fingerprint = ?`), tenantID, fp)
-	var hold int64
-	k, err := scanPublisherKey(row, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy, &hold)
-	p.ID, p.TenantID, p.Hold = k.PublisherID, k.TenantID, time.Duration(hold)*time.Second
+	k, err := scanPublisherKey(row, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy)
+	p.ID, p.TenantID = k.PublisherID, k.TenantID
 	return k, p, notFound(err, "key")
 }
 

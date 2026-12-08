@@ -67,7 +67,7 @@ func (s *Service) sweep() {
 		if !strings.HasPrefix(n, spoolPrefix) {
 			continue
 		}
-		// another process (kista serve, a kista admin release add) may be spooling right now:
+		// another process (kista serve, a kista admin catalogue add) may be spooling right now:
 		// only files untouched for an hour are a previous run's leftovers
 		if fi, err := s.spool.Stat(n); err == nil && time.Since(fi.ModTime()) > staleSpool {
 			_ = s.spool.Remove(n)

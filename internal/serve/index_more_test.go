@@ -85,12 +85,12 @@ func (en *env) doHeader(t *testing.T, path string, hdr http.Header) answer {
 // answers unread grants 503.
 func TestIndexTokens(t *testing.T) {
 	x, idp, adm := newIndexEnv(t)
-	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	priv := x.add(t, ext(t, 2000, 2, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "acl", Private: true})
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
+	priv := x.add(t, ext(t, 2000, 2, cpp("1.0")), addOpts{Name: "acl", Private: true})
 	if _, err := x.rel.Apply(ctx, admin, "acme", "prod", "acl", priv.ID, release.Yank, 0); err != nil {
 		t.Fatal(err)
 	}
-	x.add(t, ext(t, 2000, 3, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "acl", Private: true})
+	x.add(t, ext(t, 2000, 3, cpp("1.1")), addOpts{Name: "acl", Private: true})
 	secret := x.meta("acl", "Access control", pngIcon(t))
 	if _, err := adm.AddGrant(ctx, admin, "acme", "subject:corp|alice", []string{"install"}, tenants.GrantOn{Package: "acl"}); err != nil {
 		t.Fatal(err)
@@ -164,7 +164,7 @@ func TestIndexTokens(t *testing.T) {
 
 	// a token over plain http is never read: 401, not the public view
 	plainEnv, plainIDP, _ := authEnv(t, "http")
-	plainEnv.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	plainEnv.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
 	for _, p := range paths {
 		if g := plainEnv.do(t, "GET", p, bearerHdr(plainIDP.token(t, nil))); g.status != 401 {
 			t.Errorf("a token over plain http, %s: %d", p, g.status)
@@ -253,8 +253,8 @@ func (s *countingSigner) Public() *rsa.PublicKey { return s.Signer.Public() }
 // index, once; its signature is kept with it and stands while its content does.
 func TestIndexRootSingleFlight(t *testing.T) {
 	x, idp, adm := newIndexEnv(t)
-	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	x.add(t, ext(t, 2000, 2, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "acl", Private: true})
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
+	x.add(t, ext(t, 2000, 2, cpp("1.0")), addOpts{Name: "acl", Private: true})
 	if _, err := adm.AddGrant(ctx, admin, "acme", "subject:corp|alice", []string{"install"}, tenants.GrantOn{Package: "acl"}); err != nil {
 		t.Fatal(err)
 	}
@@ -351,14 +351,14 @@ func TestIndexRootRefused(t *testing.T) {
 	x, idp, adm := newIndexEnv(t)
 	ev := &fakeEvents{}
 	x.h.o.Events = ev
-	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
 	var many []store.Candidate
 	for i := range 28000 { // 64-byte names: over 4 MiB of names and hashes
 		many = append(many, store.Candidate{Release: store.Release{ID: "y" + itoa(i), Name: fmt.Sprintf("n%063d", i), PackageVersion: "1.0",
 			Platform: "linux_amd64", State: store.ReleaseYanked, Visibility: store.Public}, BodyHash: strings.Repeat("a", 64)})
 	}
 	for who, name := range map[string]string{"alice": "acl", "bob": "hidden"} {
-		x.add(t, ext(t, 2000, uint64(len(name)), cpp("1.0")), release.AddOptions{Unchecked: true, Name: name, Private: true})
+		x.add(t, ext(t, 2000, uint64(len(name)), cpp("1.0")), addOpts{Name: name, Private: true})
 		if _, err := adm.AddGrant(ctx, admin, "acme", "subject:corp|"+who, []string{"install"}, tenants.GrantOn{Package: name}); err != nil {
 			t.Fatal(err)
 		}
@@ -453,7 +453,7 @@ func TestRootCache(t *testing.T) {
 // download slot of the replica and of the client, as a binary's.
 func TestIndexArtifactBudget(t *testing.T) {
 	x, _, _ := newIndexEnv(t)
-	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
 	icon := pngIcon(t)
 	art := "/acme/prod/" + info.ArtifactPath("tresor", x.meta("tresor", "A vault", icon))
 	if g := x.do(t, "GET", art, nil); g.status != 200 {
@@ -563,10 +563,10 @@ func TestIndexFreshEqualsLongLived(t *testing.T) {
 		}
 	}
 	file := ext(t, 2000, 1, cpp("1.0"))
-	r10 := x.add(t, file, release.AddOptions{Unchecked: true, Name: "tresor"})
+	r10 := x.add(t, file, addOpts{Name: "tresor"})
 	check("a release")
-	r11 := x.add(t, ext(t, 2000, 2, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor", Private: true})
-	x.add(t, ext(t, 2000, 3, cpp("2.0")), release.AddOptions{Unchecked: true, Name: "acl"})
+	r11 := x.add(t, ext(t, 2000, 2, cpp("1.1")), addOpts{Name: "tresor", Private: true})
+	x.add(t, ext(t, 2000, 3, cpp("2.0")), addOpts{Name: "acl"})
 	check("a private release and another name")
 	summary, docs := "A vault", "https://docs.example/tresor"
 	_, err := x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "tresor", release.MetaWrite{Summary: &summary})
@@ -585,15 +585,15 @@ func TestIndexFreshEqualsLongLived(t *testing.T) {
 	x.meta("acl", "Access control lists", nil)
 	x.meta("tresor", "A vault, again", pngIcon(t))
 	check("two names' metadata")
-	// the body of tresor 1.0 released under another name
-	x.add(t, file, release.AddOptions{Unchecked: true, Name: "vault"})
-	check("a body under another name")
+	// tresor 1.0's file released under another name (checked: its body exports vault's entry)
+	x.add(t, file, addOpts{Name: "vault"})
+	check("a file under another name")
 	x.meta("vault", "The same vault", nil)
 	check("its metadata")
 	_, err = x.rel.Apply(ctx, admin, "acme", "prod", "tresor", r11.ID, release.Yank, 0)
 	must(err)
 	check("a yank")
-	x.add(t, ext(t, 2000, 5, cpp("1.2")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	x.add(t, ext(t, 2000, 5, cpp("1.2")), addOpts{Name: "tresor"})
 	check("a release after the metadata")
 	must(x.rel.ClearSource(ctx, admin, "acme", "prod", "tresor"))
 	check("a name's source cleared")
@@ -610,7 +610,7 @@ func TestIndexFreshEqualsLongLived(t *testing.T) {
 // one computation.
 func TestIndexCache(t *testing.T) {
 	x, _, _ := newIndexEnv(t)
-	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
 	channel := func(name string) store.Channel {
 		t.Helper()
 		c, err := x.st.GetChannel(ctx, "acme", name)
@@ -655,7 +655,7 @@ func TestIndexCache(t *testing.T) {
 	// room for one: the least recently used goes, the one just used stays
 	x.h.idx.MaxBytes = 1
 	empty = get("empty")
-	x.add(t, ext(t, 2000, 2, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	x.add(t, ext(t, 2000, 2, cpp("1.1")), addOpts{Name: "tresor"})
 	prod = get("prod") // computed again for the release: over the bound, the other channel's goes
 	if get("prod") != prod {
 		t.Fatal("the index just computed was dropped")
@@ -672,7 +672,7 @@ func TestIndexCache(t *testing.T) {
 // served at the channel's next release, when everything is read again.
 func TestIndexUnmarkedWrite(t *testing.T) {
 	x, _, _ := newIndexEnv(t)
-	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
 	summary := "A vault"
 	if _, err := x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "tresor", release.MetaWrite{Summary: &summary}); err != nil {
 		t.Fatal(err)
@@ -688,7 +688,7 @@ func TestIndexUnmarkedWrite(t *testing.T) {
 	if _, p := x.part(root, "tresor", nil); p.Meta.Summary != summary {
 		t.Fatalf("an unmarked write was read without a mark or a release: %+v", p.Meta)
 	}
-	x.add(t, ext(t, 2000, 2, cpp("2.0")), release.AddOptions{Unchecked: true, Name: "acl"})
+	x.add(t, ext(t, 2000, 2, cpp("2.0")), addOpts{Name: "acl"})
 	_, root = x.root(nil)
 	if _, p := x.part(root, "tresor", nil); p.Meta.Summary != "Written by an older replica" {
 		t.Fatalf("an unmarked write after the channel's next release: %+v", p.Meta)
@@ -700,7 +700,7 @@ func TestIndexUnmarkedWrite(t *testing.T) {
 // the old key under the new key's ETag.
 func TestIndexRootKeyIsTheIndexs(t *testing.T) {
 	x, _, _ := newIndexEnv(t)
-	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
 	stale, err := x.st.GetServeChannel(ctx, "acme", "prod") // read before the rotation
 	if err != nil {
 		t.Fatal(err)
@@ -756,7 +756,7 @@ func (panicSigner) Sign(context.Context, extfile.BodyHash) ([]byte, error) { pan
 // it are answered, and the next one starts again.
 func TestIndexFlightsSurviveAPanic(t *testing.T) {
 	x, _, _ := newIndexEnv(t)
-	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
 	sc, err := x.st.GetServeChannel(ctx, "acme", "prod")
 	if err != nil {
 		t.Fatal(err)
@@ -814,7 +814,7 @@ func TestIndexInfoRefusal(t *testing.T) {
 	x, idp, _ := newIndexEnv(t)
 	ev := &fakeEvents{}
 	x.h.o.Events = ev
-	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor", Private: true})
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor", Private: true})
 	tok := bearerHdr(idp.token(t, nil))
 	const p = "/acme/prod/tresor/1.0/v2.0.0/linux_amd64/tresor"
 	if g := x.do(t, "GET", p+".info.json", tok); g.status != 404 {
@@ -851,9 +851,9 @@ func TestIndexPartEqualsStaticTree(t *testing.T) {
 	x, _, _ := newIndexEnv(t)
 	// versions whose byte order is not their number order, one of them current
 	for i, v := range []string{"1.9", "1.10", "1.2"} {
-		x.add(t, ext(t, 2000, uint64(i+1), cpp(v)), release.AddOptions{Unchecked: true, Name: "tresor"})
+		x.add(t, ext(t, 2000, uint64(i+1), cpp(v)), addOpts{Name: "tresor"})
 	}
-	x.add(t, ext(t, 2000, 9, cpp("2.0")), release.AddOptions{Unchecked: true, Name: "acl"})
+	x.add(t, ext(t, 2000, 9, cpp("2.0")), addOpts{Name: "acl"})
 	x.meta("tresor", "A vault", nil)
 	// the tree: what the channel serves, file by file, at the paths it serves them
 	tree := t.TempDir()

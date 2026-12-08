@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
@@ -82,9 +81,9 @@ func report(version string) string {
 // report is counted per key, and a principal holding install makes one extension.use a day.
 func TestUsageReports(t *testing.T) {
 	en, idp, adm := authEnv(t, "https")
-	en.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	en.add(t, ext(t, 2000, 2, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor", Private: true})
-	en.add(t, ext(t, 2000, 3, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "secret", Private: true})
+	en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
+	en.add(t, ext(t, 2000, 2, cpp("1.1")), addOpts{Name: "tresor", Private: true})
+	en.add(t, ext(t, 2000, 3, cpp("1.0")), addOpts{Name: "secret", Private: true})
 	evs, u := &fakeEvents{}, &fakeUsage{counts: map[store.UsageKey]int64{}}
 	en.h.o.Events, en.h.o.Usage = evs, u
 	tok := idp.token(t, nil)
@@ -225,7 +224,7 @@ func TestUsageReports(t *testing.T) {
 // Over plain http a token is ignored: only public releases' reports.
 func TestUsageOverHTTP(t *testing.T) {
 	en, idp, adm := authEnv(t, "http")
-	en.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "secret", Private: true})
+	en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "secret", Private: true})
 	en.h.o.Usage = &fakeUsage{counts: map[store.UsageKey]int64{}}
 	if _, err := adm.AddGrant(ctx, admin, "acme", "subject:corp|alice", []string{"install"}, tenants.GrantOn{Package: "secret"}); err != nil {
 		t.Fatal(err)

@@ -36,8 +36,11 @@ nothing on it that it cannot verify against two values that come another way.
 | The plan (site to gateway) | `kista admin bundle plan` at the site | the gateway checks it |
 | A bundle (gateway to site), with the licences the plan asks for and its sources' revocations | `kista admin bundle export` | the import, with the pinned bundle key |
 
-A bundle carries each source's revoked releases (withdrawn, blocked or yanked on the gateway's
-channel) when the site's plan accepts them; a bundle-mode upstream whose switch is on applies them
+A bundle carries each source's revocations when the site's plan accepts them: for a source the
+gateway mirrors, its builds in the gateway's catalogue that are withdrawn, blocked, or covered by
+a revocation of their source the gateway applied (a channel's yank is none of them); for the
+gateway's own channel, its releases withdrawn, blocked or yanked there. A bundle-mode upstream whose
+switch is on applies them
 to what it took from that source, and an administrator at the site lifts each
 ([Revocations from a kista](../upstreams.md#revocations-from-a-kista)). A plan written by an older
 site does not accept them, and gets a bundle without them.
@@ -139,7 +142,7 @@ given the same trusted root.
 
 The gateway is a kista on the connected side that mirrors what the site needs. Its mirrors of
 DuckDB's core and community extensions must be **public**: a bundle never carries a private
-release of DuckDB's kinds. Here it mirrors DuckDB's `json` and `httpfs` core extensions:
+build of DuckDB's kinds. Here it mirrors DuckDB's `json` and `httpfs` core extensions:
 
 ```bash title="On the connected side (the gateway)" ci=connected
 ka migrate
@@ -148,7 +151,8 @@ ka channel create gw/core -kind signed
 ka version add $DUCKDB_VERSION -kind release
 ka channel versions gw/core -add $DUCKDB_VERSION
 ka key add gw/core -signer "$GATEWAY_SIGNER" -active
-ka upstream add gw core -kind duckdb-core -channel core -platforms $PLATFORM -extensions json,httpfs -public
+ka upstream add gw core -kind duckdb-core -platforms $PLATFORM -extensions json,httpfs -public
+ka channel follow gw/core upstream:core
 ```
 
 ## The bundle key
@@ -188,8 +192,9 @@ ka tenant create acme
 ka channel create acme/core -kind passthrough
 ka version add $DUCKDB_VERSION -kind release
 ka channel versions acme/core -add $DUCKDB_VERSION
-ka upstream add acme core -mode bundle -kind duckdb-core -channel core -platforms $PLATFORM \
+ka upstream add acme core -mode bundle -kind duckdb-core -platforms $PLATFORM \
   -extensions json,httpfs -public   # a passthrough channel's releases are public
+ka channel follow acme/core upstream:core
 ```
 
 ## The cycle
@@ -204,7 +209,11 @@ Each cycle carries a plan out and a bundle back.
    cp plan.json transfer/
    ```
 
-2. **Export**, on the gateway: `-sync` runs the gateway's mirrors first.
+2. **Export**, on the gateway: `-sync` runs the gateway's mirrors first. An export from a mirror
+   reads its builds in the gateway's catalogue, with the signatures their source made, whether a
+   channel places them or not (a channel's delay or `manual` rule holds nothing back from a
+   bundle); a withdrawn or blocked build, or one a revocation the gateway applied covers, stays
+   out, and a private one leaves only with `-private`.
 
    ```bash title="On the connected side (the gateway)" ci=connected
    ka bundle export gw -plan transfer/plan.json -key bundle-key.pem -o transfer/acme.kbundle -sync
@@ -244,9 +253,10 @@ site without a route to the issuer receives it in the bundle, beside the extensi
   private release's name only with `-private`. It prints each licence's name, holder and expiry.
   Its tenant holds them as any tenant does: imported by an administrator, or relayed from a
   credentialed upstream such as the issuer's.
-- **The import** takes each licence after the files, once however many sources carry it, into the
-  entry of **each** bundle-mode upstream of a carrying source that supplies the name and whose live
-  keys verify it (spec 0035). A licence an administrator imported at the site is never replaced by a
+- **The import** takes each licence after the files are in and the site's channels have placed
+  them, a single time however many sources carry it, into the entry of **each** bundle-mode
+  upstream of a carrying source that supplies the name (a build of it released in a channel at the
+  site) and whose live keys verify it (spec 0035). A licence an administrator imported at the site is never replaced by a
   bundle's, and a bundle removes no licence: one ends at its expiry plus grace. The import prints the
   licences stored, replaced, unchanged and refused, counted per target, with each refusal's reason
   ([Importing a bundle](../upstreams.md#importing-a-bundle)).

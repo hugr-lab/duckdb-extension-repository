@@ -13,7 +13,6 @@ import (
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
@@ -39,7 +38,7 @@ func TestStarMirror(t *testing.T) {
 	up := &upstream.Service{Store: bk.st, Releases: bk.rel, Blob: bk.blob, Fetch: eg, Authz: authz.ServerAdmin{}, MaxBody: 256 << 20,
 		MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
 	u, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + port + "/acme/prod",
-		Channel: "prod", Visibility: store.Public, Keys: []string{a.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
+		FollowIn: "prod", Visibility: store.Public, Keys: []string{a.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
 		Entries: []store.UpstreamEntry{{Name: "*"}}})
 	if err != nil || !u.RemoteKista {
 		t.Fatalf("B's mirror of A with *: %+v %v", u, err)
@@ -65,7 +64,7 @@ func TestStarMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := a.rel.Add(ctx, serveAdmin, "acme", "prod", bytes.NewReader(data), release.AddOptions{Name: demo}); err != nil {
+	if _, err := placeOwn(ctx, a.rel, "prod", bytes.NewReader(data), demo, false); err != nil {
 		t.Fatal(err)
 	}
 	if u := run(); !slices.Equal(u.Discovered, []string{demo}) {

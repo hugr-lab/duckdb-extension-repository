@@ -15,10 +15,10 @@ import (
 func TestAttachmentsOfAVersion(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
-		tn, ch := fixture(t, s)
+		tn, _ := fixture(t, s)
 		own := store.Publisher{TenantID: tn.ID, Name: "ci"}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &own) })
-		mirror := store.Upstream{TenantID: tn.ID, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example", ChannelID: ch.ID,
+		mirror := store.Upstream{TenantID: tn.ID, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example",
 			Mode: store.ModeMirror, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t", FetchMode: store.FetchEager}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &mirror) })
 		up := store.UpstreamSource(mirror.ID)

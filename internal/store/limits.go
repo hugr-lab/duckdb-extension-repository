@@ -486,7 +486,7 @@ func (t *Tx) keepRoom(ctx context.Context, buildID string) error {
 		return n > 0, err
 	}
 	if k, err := kept("b.id = ?", b.ID); err != nil || k {
-		return err // kept already (a placement, a promotion)
+		return err // kept already (a placement)
 	}
 	var growth int64
 	if k, err := kept("b.tenant_id = ? AND b.body_hash = ?", b.TenantID, b.BodyHash); err != nil {

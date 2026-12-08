@@ -64,13 +64,13 @@ func TestMigrationRemoveDistributors(t *testing.T) {
 		if tn, err := s.GetTenant(ctx, "acme"); err != nil || tn.ID != tid {
 			t.Fatalf("the tenant: %+v %v", tn, err)
 		}
-		// the publisher and the upstream from before, the publisher's hold kept; a publisher written since
+		// the publisher and the upstream from before; a publisher written since
 		inTx(t, s, func(tx *store.Tx) error {
 			if u, err := tx.GetUpstreamAt63(ctx, tid, "repo"); err != nil || u.ID != uid {
 				t.Errorf("the upstream from before: %+v %v", u, err)
 			}
 			p, err := tx.GetPublisher(ctx, tid, "enterest-ci")
-			if err == nil && (p.ID != pid || p.Hold != time.Minute) {
+			if err == nil && p.ID != pid {
 				t.Errorf("the publisher from before: %+v", p)
 			}
 			if err != nil {
@@ -80,9 +80,6 @@ func TestMigrationRemoveDistributors(t *testing.T) {
 		})
 		if ta, err := s.GetTenantAuth(ctx, tid); err != nil || len(ta.Publishers) != 2 {
 			t.Fatalf("the tenant's publishers: %+v %v", ta.Publishers, err)
-		}
-		if hold, err := s.SourceHold(ctx, store.PublisherSource(pid)); err != nil || hold != time.Minute {
-			t.Fatalf("its hold, without the tenant's minimum: %s %v", hold, err)
 		}
 		if err := store.CheckAs(ctx, s, 61); !errors.Is(err, store.ErrSchemaTooNew) {
 			t.Fatalf("a level-61 binary on a level-62 database: %v", err)

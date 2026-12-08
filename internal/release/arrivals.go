@@ -87,7 +87,7 @@ func (s *Service) placeArrivals(ctx context.Context, tenantID, channelID, source
 	f := store.DueFollow{TenantID: tenantID, ChannelID: channelID, Source: source, PackageType: ch.PackageType}
 	for _, name := range names {
 		r, ruled := sel[name]
-		if ruled && r.Source == source && r.Mode != store.RuleNone {
+		if ruled && r.Source == source {
 			res, err := s.placeRule(ctx, store.DueRule{TenantID: tenantID, ChannelID: channelID, Name: name, Source: source, Mode: r.Mode,
 				PackageType: ch.PackageType}, nil)
 			if err != nil {

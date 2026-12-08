@@ -158,8 +158,8 @@ per claim. An Entra groups overage is not resolved.
 | --- | --- | --- |
 | `install` | private releases on the DuckDB routes, and their rows in the index | yes |
 | `admin` | management of its resource: the tenant, a channel, an extension or an extension group | - |
-| `publish` | upload a build into a channel ([Publishing](publishing.md)) | **no** |
-| `promote` | release in a channel a build from another channel of the tenant; place by hand a version its previous channel in the order serves (spec 0053) | **no** |
+| `publish` | upload a build into the tenant's catalogue ([Publishing](publishing.md)); a grant naming a channel publishes nothing: publication is into the catalogue, which takes `publish` without a channel | **no** |
+| `promote` | place by hand in a channel a version of the catalogue: a channel administrator any version the channel serves, anyone else only a version live in the channel's previous channel of the order (spec 0053) | **no** |
 | `audit` | read the tenant's events and statistics, and its structure read-only ([below](#who-sees-what)); tenant-wide grants of every package type only; `whoami` answers it as `holds_audit` | yes, on a tenant-wide grant of every type |
 
 `publish` and `promote` are never implied by `admin`, so an administrator's install token cannot
@@ -209,7 +209,7 @@ Rules:
 - `audit` is granted on the tenant only, of every package type.
 - No name narrows a grant: `publish` and `promote` on a tenant, a channel or a group reach every
   name in their scope, DuckDB's core and community names among them. What holds a name in a channel
-  is the channel's [rule](catalogue.md#switch-a-names-source): a release from another source is refused, whatever
+  is the channel's [rule](catalogue.md#switch-a-names-source): a placement from another source is refused, whatever
   the grant.
 - An identical grant is not added twice. A tenant holds at most 1,000 grants by default (`limits.ceilings.grants`), both kinds counted.
 - A tenant administrator cannot remove the last tenant-wide `admin` grant (or an issuer record whose

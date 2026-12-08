@@ -42,16 +42,48 @@ func newPlacing(t *testing.T, en *env) placing {
 		pub: authz.Actor{Kind: authz.ActorPublisher, ID: "acme/ci", Tenant: "acme", Principals: auth.Principals{auth.PublisherKey(ci.ID): true}}}
 }
 
+// publish publishes a build of tresor into the catalogue as ci (spec 0053 phase 4d: the one
+// publication) and places its version in staging by hand, as an administrator.
 func (p placing) publish(t *testing.T, m extfile.Metadata) {
+	t.Helper()
+	p.publishWith(t, m, publish("tresor", m.ExtensionVersion, m.Platform))
+}
+
+func (p placing) publishWith(t *testing.T, m extfile.Metadata, o release.AddOptions) {
 	t.Helper()
 	entry := "tresor_duckdb_cpp_init"
 	if m.ABI == extfile.ABICStruct {
 		entry = "tresor_init_c_api"
 	}
-	if _, _, err := p.pubs.Add(ctx, p.pub, "acme", "staging", bytes.NewReader(built(t, m, entry)),
-		publish("tresor", m.ExtensionVersion, m.Platform)); err != nil {
+	if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, m, entry)), o); err != nil {
 		t.Fatalf("publish %s: %v", m.ExtensionVersion, err)
 	}
+	if _, _, err := p.rel.Place(ctx, admin, "acme", "staging", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: m.ExtensionVersion,
+		Private: o.Private}); err != nil {
+		t.Fatalf("place %s in staging: %v", m.ExtensionVersion, err)
+	}
+}
+
+// publishPlaced publishes a build into the catalogue as a publisher (spec 0053 phase 4d: the one
+// publication) and places its version in channel by hand, as an administrator: what a publication on
+// a channel's route did until then. It answers the build's release and whether it existed.
+func publishPlaced(t *testing.T, en *env, pubs *release.Service, a authz.Actor, channel string, file []byte, name, version string) (store.Release, bool, error) {
+	t.Helper()
+	b, _, err := pubs.AddToCatalogue(ctx, a, "acme", bytes.NewReader(file), publish(name, version, "linux_amd64"))
+	if err != nil {
+		return store.Release{}, false, err
+	}
+	label, err := en.st.SourceLabel(ctx, b.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, existed, err := en.rel.Place(ctx, admin, "acme", channel, name, release.PlaceOptions{Source: label, Version: version})
+	for _, r := range rs {
+		if r.BuildID == b.ID {
+			return r, existed, err
+		}
+	}
+	return store.Release{}, existed, err
 }
 
 // pass runs the placement pass over the due rules, or every rule.
@@ -212,7 +244,7 @@ func TestPlaceNeverTenant(t *testing.T) {
 				return err
 			})
 		}
-		if _, _, err := en.addTo(t, "prod", built(t, cpp("1.0"), "tresor_duckdb_cpp_init"), release.AddOptions{Name: "tresor"}); err != nil {
+		if _, _, err := en.addTo(t, "prod", built(t, cpp("1.0"), "tresor_duckdb_cpp_init"), release.AddedOptions{Name: "tresor"}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant", "manual"); err != nil {
@@ -223,7 +255,7 @@ func TestPlaceNeverTenant(t *testing.T) {
 		if _, err := p.rel.SetSource(ctx, admin, "acme", "staging", "tresor", "tenant", ""); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := en.addTo(t, "staging", built(t, m, "tresor_duckdb_cpp_init", "other"), release.AddOptions{Name: "tresor"}); err != nil {
+		if _, _, err := en.addTo(t, "staging", built(t, m, "tresor_duckdb_cpp_init", "other"), release.AddedOptions{Name: "tresor"}); err != nil {
 			t.Fatal(err)
 		}
 		p.pass(t, true)
@@ -315,7 +347,7 @@ func TestPlaceByHand(t *testing.T) {
 		}
 		tn, _ := p.st.GetTenant(ctx, "acme")
 		if evs, err := p.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "source.set"}); err != nil || len(evs) == 0 ||
-			evs[0].Subject != "channel:prod/ext:tresor" || !strings.Contains(evs[0].Data, `"arrival":false`) || !strings.Contains(evs[0].Data, `"mode":"manual"`) {
+			evs[0].Subject != "channel:prod/ext:tresor" || strings.Contains(evs[0].Data, `"arrival"`) || !strings.Contains(evs[0].Data, `"mode":"manual"`) {
 			t.Fatalf("the manual rule's event: %+v %v", evs, err)
 		}
 		if _, existed, err := place(&promoting, "1.0"); err != nil || !existed {
@@ -337,9 +369,7 @@ func TestPlaceByHand(t *testing.T) {
 		// places it public, as the previous channel serves it (as a promotion would)
 		o := publish("tresor", "1.5", "linux_amd64")
 		o.Private = true
-		if _, _, err := p.pubs.Add(ctx, p.pub, "acme", "staging", bytes.NewReader(built(t, cpp("1.5"), "tresor_duckdb_cpp_init")), o); err != nil {
-			t.Fatal(err)
-		}
+		p.publishWith(t, cpp("1.5"), o)
 		rels, err = p.rel.List(ctx, admin, "acme", "staging", "tresor")
 		if err != nil {
 			t.Fatal(err)
@@ -356,7 +386,7 @@ func TestPlaceByHand(t *testing.T) {
 		}
 		// the tenant's own upload into staging, which serves the name from ci: refused before its body is
 		// stored, so nothing lands
-		if _, _, err := en.addTo(t, "staging", built(t, cpp("3.0"), "tresor_duckdb_cpp_init"), release.AddOptions{Name: "tresor"}); !errors.Is(err, release.ErrOtherSource) {
+		if _, _, err := en.addTo(t, "staging", built(t, cpp("3.0"), "tresor_duckdb_cpp_init"), release.AddedOptions{Name: "tresor"}); !errors.Is(err, release.ErrOtherSource) {
 			t.Fatalf("the tenant's in staging: %v", err)
 		}
 		if vs, err := p.rel.CatalogueVersions(ctx, admin, "acme", pkgtype.DuckDBExtension, "tenant", "tresor"); !errors.Is(err, store.ErrNotFound) {

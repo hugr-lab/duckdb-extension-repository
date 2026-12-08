@@ -117,7 +117,7 @@ func TestTenantLimitsAPI(t *testing.T) {
 		t.Fatalf("the publishers used: %s", r.body)
 	}
 	if r := call(429, "POST", T+"/upstreams", ta,
-		`{"name":"core","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`); r.json(t)["limit"] != "upstreams" {
+		`{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`); r.json(t)["limit"] != "upstreams" {
 		t.Fatalf("an upstream past 0: %s", r.body)
 	}
 

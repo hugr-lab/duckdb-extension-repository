@@ -84,7 +84,7 @@ func TestUpstreamLazyFollow(t *testing.T) {
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler),
 		Config: upstream.Config{Interval: 6 * time.Hour}}
 	if _, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + srcPort + "/acme/prod",
-		Channel: "prod", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Private,
+		FollowIn: "prod", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Private,
 		FetchMode: store.FetchLazy, Entries: []store.UpstreamEntry{{Name: demo}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestBundleFollow(t *testing.T) {
 	}
 	gwUp := &upstream.Service{Store: gw.st, Releases: gw.rel, Blob: gw.blob, Fetch: eg, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	if _, err := gwUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: prefix, Channel: "prod",
+	if _, err := gwUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: prefix, FollowIn: "prod",
 		Keys: []string{srcFP}, Platforms: []string{b.platform}, Visibility: store.Public, Entries: []store.UpstreamEntry{{Name: name}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestBundleFollow(t *testing.T) {
 	}
 	siteUp := &upstream.Service{Store: site.st, Releases: site.rel, Blob: site.blob, Fetch: none, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	if _, err := siteUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: prefix, Channel: "prod",
+	if _, err := siteUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: prefix, FollowIn: "prod",
 		Mode: store.ModeBundle, Keys: []string{srcFP}, Platforms: []string{b.platform}, Visibility: store.Public,
 		Entries: []store.UpstreamEntry{{Name: name}}}); err != nil {
 		t.Fatal(err)

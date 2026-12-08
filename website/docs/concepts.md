@@ -57,7 +57,7 @@ Today the only type is `duckdb_extension`, so every package is a DuckDB extensio
 extension is used throughout. A later release adds other types (ADBC drivers). Every place that
 holds a name holds the pair (type, name): a grant on a name, a group's member, a licence, a
 catalogue entry. A channel serves one type, chosen when it is created
-(`duckdb_extension` by default) and never changed; a build is placed or promoted only into a
+(`duckdb_extension` by default) and never changed; a build is placed only into a
 channel of its type. The API names a type as `package_type` in bodies and `?type=` on the routes
 keyed by a name, both defaulting to `duckdb_extension` and left out of answers for it, so nothing
 changes for a client that does not name one. See [Access](access.md#package-types).
@@ -88,8 +88,8 @@ version, platform and name, one release is **current**: the one DuckDB gets on t
 (`INSTALL x FROM r`). Another version is reached with `INSTALL x FROM r VERSION '…'`.
 
 Versions are immutable: a released name, extension version, DuckDB version and platform never
-changes its body within its source, in any channel of the tenant (the tenant's own source, in each
-channel). A fix is a new version. Another source may release
+changes its body within its source, in the tenant's catalogue and any channel of the tenant. A fix
+is a new version. Another source may release
 the same version under another body, and a channel serves the source its administrator selected
 ([A name's source in a channel](upstreams.md#a-names-source-in-a-channel)), so switching the source
 can change the body a version installs. A **block** bans a body hash in every channel
@@ -97,18 +97,20 @@ of the tenant at once, for example after a CVE. See [Publishing](publishing.md).
 
 ## Publication and promotion
 
-**Publication** uploads a new build into a channel, usually `staging`. kista checks the footer
+**Publication** uploads a new build into the tenant's catalogue (spec 0053: never straight into a
+channel), where the channels whose rules or follows take its source place it. kista checks the footer
 against the declared extension version and platform (the footer carries no name), and checks that
 the binary exports the entry point DuckDB calls for the name it is published under. People publish with a token; CI publishes as a **publisher**,
 signing its requests with an SSH key registered in kista, from any forge's CI.
 
-**Promotion** releases a build that is already in one channel in another channel of the tenant,
-signed with the target channel's key. No body is uploaded again. Promotion needs `promote` on the
-name in the target channel and `publish` on the name in the source channel.
+**Promotion** places a version that is live in one channel (`staging`) in the next channel of the
+tenant's order (`prod`), signed with the target channel's key: a placement by hand from the
+catalogue, no body uploaded again. It needs `promote` on the name in the target channel (a channel
+administrator who holds `promote` places any version).
 
 No name is reserved: a grant reaches every name in its scope, the names DuckDB's repositories have
-among them. What holds a name in a channel is the channel's rule: a release from another source is
-refused. See [Publishing](publishing.md).
+among them. What holds a name in a channel is the channel's rule: a placement from another source
+is refused. See [Publishing](publishing.md).
 
 ## The catalogue
 
@@ -124,9 +126,8 @@ version a publisher published. See [The catalogue](catalogue.md).
 
 ## Upstreams
 
-An **upstream** is a source a tenant takes builds from, into its catalogue (spec 0053 phase 4b: the
-channel it is added in, its home channel, follows it, and any channel may take its builds by a rule
-or a follow): `duckdb-core`
+An **upstream** is a source a tenant takes builds from, into its catalogue (spec 0053: it is made
+in no channel, and any channel takes its builds by a rule or a follow): `duckdb-core`
 (`extensions.duckdb.org`), `duckdb-community` (`community-extensions.duckdb.org`), or `repository`
 (any DuckDB repository, such as another kista, with its keys pinned by fingerprint). It has an
 allowlist of names and platforms, and a mode:
@@ -186,7 +187,7 @@ channels and packages. The verbs are:
 | --- | --- |
 | `install` | download private releases |
 | `publish` | publish under a name (never implied by `admin`) |
-| `promote` | promote into a channel |
+| `promote` | place by hand into a channel, and promote from its previous channel (never implied by `admin`) |
 | `audit` | read the tenant's events |
 | `admin` | manage the tenant or channel; implies `audit` |
 
@@ -219,6 +220,6 @@ names, or relayed by an upstream into its own entry. A channel serves the licenc
 serves the extension from to the callers who may install it. See [Licensing](licensing.md).
 ## Events
 
-kista records what happens as **events**: installs, publications, promotions, key, grant and
+kista records what happens as **events**: installs, publications, placements, key, grant and
 upstream changes. A tenant reads its own events with `audit`; download statistics are counted per
 tenant. See [Observability](observability.md).

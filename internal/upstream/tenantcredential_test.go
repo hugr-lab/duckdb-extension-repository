@@ -167,7 +167,7 @@ func TestTenantCredentialUpstream(t *testing.T) {
 			cancel()
 			named := sp
 			named.Credential = "tenant:enterest"
-			if _, err := te.up.CheckSource(gone, "acme", named, store.ChannelSigned); err == nil || errors.Is(err, store.ErrInvalid) {
+			if _, err := te.up.CheckSource(gone, "acme", named); err == nil || errors.Is(err, store.ErrInvalid) {
 				t.Fatalf("a failed read at the check: %v", err)
 			}
 			// public, the setting off: an upstream's write refuses the credential
@@ -488,7 +488,7 @@ func TestTenantCredentialLazyRelay(t *testing.T) {
 			var relayLog strings.Builder
 			lic := &licenses.Service{Store: te.st, Authz: authz.ServerAdmin{}, Enabled: true, Fetch: te.up.Fetch, Credentials: te.res,
 				Interval: time.Hour, Log: slog.New(slog.NewTextHandler(&relayLog, nil))}
-			miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor",
+			miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: te.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor",
 				Principal: "user:alice", Lazy: true}
 			for want, fail := range map[string]func() (int, string, error){
 				"upstream.auth: the client is refused (client)": func() (int, string, error) { return 401, `{"error":"invalid_client"}`, nil },

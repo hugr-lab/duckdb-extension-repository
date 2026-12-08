@@ -75,7 +75,7 @@ func TestUpstreamLazy(t *testing.T) {
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler),
 		Config: upstream.Config{Interval: 6 * time.Hour}}
 	if _, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + srcPort + "/acme/prod",
-		Channel: "prod", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Private,
+		FollowIn: "prod", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Private,
 		FetchMode: store.FetchLazy, Entries: []store.UpstreamEntry{{Name: demo}, {Name: kdemo}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestUpstreamLazy(t *testing.T) {
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler),
 		Config: upstream.Config{Interval: 6 * time.Hour}}
 	if _, err := dup.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "dst", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + dstPort + "/acme/prod",
-		Channel: "prod", Credential: "dst", Keys: []string{dst.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
+		FollowIn: "prod", Credential: "dst", Keys: []string{dst.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
 		FetchMode: store.FetchLazy, Entries: []store.UpstreamEntry{{Name: kdemo, Eager: true}, {Name: demo}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestUpstreamLazy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if _, _, err := src.rel.Add(ctx, serveAdmin, "acme", "prod", f, release.AddOptions{Name: demo}); err != nil {
+	if _, err := placeOwn(ctx, src.rel, "prod", f, demo, false); err != nil {
 		t.Fatal(err)
 	}
 	u, err := up.Get(ctx, serveAdmin, "acme", "src")
@@ -236,7 +236,7 @@ func TestUpstreamLazyHostOff(t *testing.T) {
 			Config: upstream.Config{Interval: 6 * time.Hour}}
 	}
 	if _, err := service(client("localhost")).Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo,
-		Prefix: "http://localhost:" + srcPort + "/acme/prod", Channel: "prod", Keys: []string{src.activeKey(t).Fingerprint},
+		Prefix: "http://localhost:" + srcPort + "/acme/prod", FollowIn: "prod", Keys: []string{src.activeKey(t).Fingerprint},
 		Platforms: []string{b.platform}, Visibility: store.Private, FetchMode: store.FetchLazy,
 		Entries: []store.UpstreamEntry{{Name: demo}}}); err != nil {
 		t.Fatal(err)

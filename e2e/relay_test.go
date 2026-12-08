@@ -85,7 +85,7 @@ func TestSDKLicenseRelay(t *testing.T) {
 	up := &upstream.Service{Store: dst.st, Releases: dst.rel, Blob: dst.blob, Fetch: eg, Authz: authz.ServerAdmin{}, Credentials: credential.Configured(creds),
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
 	u, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + port + "/acme/prod",
-		Channel: "prod", Credential: "src", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
+		FollowIn: "prod", Credential: "src", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
 		Entries: []store.UpstreamEntry{{Name: "kista_demo"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +127,7 @@ func TestSDKLicenseRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	u2, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src-nightly", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + port + "/acme/prod",
-		Channel: "nightly", Credential: "src", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
+		FollowIn: "nightly", Credential: "src", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
 		Entries: []store.UpstreamEntry{{Name: "kista_demo"}}})
 	if err != nil {
 		t.Fatal(err)

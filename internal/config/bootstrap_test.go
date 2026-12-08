@@ -125,6 +125,11 @@ func TestBootstrapUpstreamsConfig(t *testing.T) {
 	repo := func(extra string) string {
 		return "    - { name: r, kind: repository, prefix: 'https://repo.example/acme/x', keys: [" + fp + "], channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }]" + extra + " }\n"
 	}
+	// spec 0053 phase 4d: two upstreams followed in one channel may list one name (each is its own
+	// source; the channel's first follow takes it)
+	if _, err := Load(write(t, sec(core+"    - { name: c2, kind: duckdb-core, channel: prod, platforms: [linux_arm64], extensions: [{ name: httpfs }] }\n")), nil); err != nil {
+		t.Fatalf("a name on two upstreams: %v", err)
+	}
 	for name, c := range map[string]struct{ file, want string }{
 		"no tenant":             {base + "bootstrap: { upstreams: [ { name: c, kind: duckdb-core } ] }\n", "needs a tenant"},
 		"a name twice":          {sec(core + core), `upstream "core" is listed twice`},
@@ -146,10 +151,8 @@ func TestBootstrapUpstreamsConfig(t *testing.T) {
 			"field core_extensions_commit not found"},
 		"an alias":                     {sec("    - { name: c, kind: duckdb-core, channel: prod, platforms: [linux_amd64], extensions: [{ name: postgres }] }\n"), "alias"},
 		"a star in a community mirror": {sec("    - { name: s, kind: duckdb-community, channel: prod, platforms: [linux_amd64], extensions: [{ name: '*' }] }\n"), "a repository mirror's of a kista channel"},
-		"a name on two upstreams": {sec(core + "    - { name: c2, kind: duckdb-core, channel: prod, platforms: [linux_arm64], extensions: [{ name: httpfs }] }\n"),
-			`extension of channel prod "httpfs" is listed twice`},
-		"a passthrough repository": {sec("    - { name: r, kind: repository, prefix: 'https://repo.example/x', keys: [" + fp + "], channel: core, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "duckdb-core upstreams only"},
-		"a private passthrough":    {sec("    - { name: c, kind: duckdb-core, channel: core, visibility: private, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "releases are public"},
+		"a passthrough repository":     {sec("    - { name: r, kind: repository, prefix: 'https://repo.example/x', keys: [" + fp + "], channel: core, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "duckdb-core upstreams only"},
+		"a private passthrough":        {sec("    - { name: c, kind: duckdb-core, channel: core, visibility: private, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "releases are public"},
 		// spec 0053: a passthrough channel is exactly one follow, of a duckdb-core upstream
 		"two passthrough upstreams": {sec("    - { name: c1, kind: duckdb-core, channel: core, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n" +
 			"    - { name: c2, kind: duckdb-core, channel: core, platforms: [linux_arm64], extensions: [{ name: json }] }\n"), "exactly one upstream"},
@@ -235,6 +238,10 @@ func TestBootstrapUpstreamsLimits(t *testing.T) {
 	if _, err := Load(write(t, sec("v1.4.1", "    - { name: c, kind: duckdb-core, mode: pull-through, channel: prod, platforms: [linux_amd64], extensions: [{ name: '*' }] }\n")), nil); err != nil {
 		t.Fatalf("a star on core: %v", err)
 	}
+	// spec 0053 phase 4d: two of them in one channel too
+	if _, err := Load(write(t, sec("v1.4.1", pull("a")+pull("b"))), nil); err != nil {
+		t.Fatalf("two stars in a channel: %v", err)
+	}
 	for name, c := range map[string]struct{ file, want string }{
 		"a bad visibility": {sec("v1.4.1", "    - { name: c, kind: duckdb-core, visibility: open, channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "visibility"},
 		"a bad kind":       {sec("v1.4.1", "    - { name: c, kind: duckdb, channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), ".kind must be"},
@@ -242,7 +249,6 @@ func TestBootstrapUpstreamsLimits(t *testing.T) {
 			`"httpfs" is listed twice`},
 		"pull-through on passthrough": {sec("v1.4.1", "    - { name: c, kind: duckdb-core, mode: pull-through, channel: core, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "mirrors only"},
 		"too many keys":               {sec("v1.4.1", "    - { name: r, kind: repository, prefix: 'https://repo.example/x', keys: ["+keys+"], channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "keys: at most"},
-		"two stars in a channel":      {sec("v1.4.1", pull("a")+pull("b")), `"*" is listed twice`},
 		"a star with versions":        {sec("v1.4.1", "    - { name: r, kind: repository, prefix: 'https://repo.example/x', keys: ["+fp+"], channel: prod, mode: pull-through, platforms: [linux_amd64], extensions: [{ name: '*', versions: [1.0.0] }] }\n"), "pull-through upstream's entry"},
 		"too many cells":              {sec(strings.Join(vs, ", "), many), "cells"},
 	} {

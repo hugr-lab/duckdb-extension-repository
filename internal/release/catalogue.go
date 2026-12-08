@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -21,11 +19,8 @@ type CatalogueEntry struct {
 	Source, Name string
 	Versions     []string
 	Rules        map[string]string // channel → mode
-	Held         []string          // the versions with a held build (spec 0033 phase A2), newest first
 	Revoked      []string          // the versions with a revoked build (spec 0033 phase A2), newest first
 	Withdrawn    []string          // the versions with a withdrawn build (spec 0033 phase B), newest first
-	// HeldUntil is each held version's end of hold: the latest of its builds held now (spec 0041)
-	HeldUntil map[string]time.Time
 	// Meta is the entry's metadata (spec 0036): its summary and icon; zero for none
 	Meta store.EntryMeta
 }
@@ -68,10 +63,6 @@ func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageT
 	if err != nil {
 		return nil, err
 	}
-	held, err := s.Store.HeldVersions(ctx, t.ID, packageType)
-	if err != nil {
-		return nil, err
-	}
 	revoked, err := s.Store.RevokedVersions(ctx, t.ID, packageType)
 	if err != nil {
 		return nil, err
@@ -92,12 +83,11 @@ func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageT
 		if source != "" && label != source || name != "" && k[1] != name {
 			continue
 		}
-		hv, rv, wv := slices.Collect(maps.Keys(held[k])), revoked[k], withdrawn[k]
-		for _, l := range [][]string{vs, hv, rv, wv} {
+		rv, wv := revoked[k], withdrawn[k]
+		for _, l := range [][]string{vs, rv, wv} {
 			slices.SortFunc(l, newestFirst)
 		}
-		e := &CatalogueEntry{Source: label, Name: k[1], Versions: vs, Rules: map[string]string{}, Held: hv, HeldUntil: held[k], Revoked: rv, Withdrawn: wv,
-			Meta: metas[k]}
+		e := &CatalogueEntry{Source: label, Name: k[1], Versions: vs, Rules: map[string]string{}, Revoked: rv, Withdrawn: wv, Meta: metas[k]}
 		byKey[k] = e
 		out = append(out, e)
 	}

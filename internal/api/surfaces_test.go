@@ -245,9 +245,9 @@ func TestPassthroughRoute(t *testing.T) {
 	ta := m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"
 	for _, u := range []string{
-		`{"name":"core","kind":"duckdb-core","channel":"staging","visibility":"public","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`,
-		`{"name":"shy","kind":"duckdb-core","channel":"staging","visibility":"private","platforms":["linux_amd64"],"extensions":[{"name":"icu"}]}`,
-		`{"name":"comm","kind":"duckdb-community","channel":"staging","visibility":"public","platforms":["linux_amd64"],"extensions":[{"name":"h3"}]}`,
+		`{"name":"core","kind":"duckdb-core","visibility":"public","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`,
+		`{"name":"shy","kind":"duckdb-core","visibility":"private","platforms":["linux_amd64"],"extensions":[{"name":"icu"}]}`,
+		`{"name":"comm","kind":"duckdb-community","visibility":"public","platforms":["linux_amd64"],"extensions":[{"name":"h3"}]}`,
 	} {
 		if r := m.call(t, "POST", T+"/upstreams", ta, u); r.status != 201 {
 			t.Fatalf("an upstream: %d %s", r.status, r.body)
@@ -295,7 +295,7 @@ func TestPassthroughRoute(t *testing.T) {
 	if r := m.call(t, "GET", T+"/channels/autoload/follows", ta, ""); r.status != 200 || json.Unmarshal(r.body, &list) != nil || len(list.Follows) != 0 {
 		t.Fatalf("no follow left: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "POST", T+"/upstreams", ta, `{"name":"core2","kind":"duckdb-core","channel":"staging","visibility":"public",`+
+	if r := m.call(t, "POST", T+"/upstreams", ta, `{"name":"core2","kind":"duckdb-core","visibility":"public",`+
 		`"platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 {
 		t.Fatalf("core2: %d %s", r.status, r.body)
 	}
@@ -329,7 +329,7 @@ func TestCellsOutcomeFilter(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
 	const U = "/api/v1/tenants/acme/upstreams"
-	if r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 {
+	if r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 {
 		t.Fatalf("an upstream: %d %s", r.status, r.body)
 	}
 	for _, o := range []string{"", "landed", "unchanged", "conflict", "missing", "rejected", "blocked", "failed", "not_asked"} {

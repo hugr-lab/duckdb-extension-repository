@@ -6,8 +6,10 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"io"
 	"log/slog"
@@ -32,6 +34,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/symbols"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/symbols/symtest"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
@@ -138,14 +142,47 @@ func mustDo(t *testing.T, f func() error) {
 	}
 }
 
-func (en *env) add(t *testing.T, file []byte, o release.AddOptions) store.Release {
+// addOpts are what add uploads and places.
+type addOpts struct {
+	Name                string
+	Private, NotCurrent bool
+}
+
+// add uploads the tenant's own build of a test file into the catalogue and places it in prod by hand
+// (spec 0053 phase 4d: catalogue add, then release place). Every build is checked: the file's body is
+// made an ELF exporting the name's entry point, its bytes kept as another export's name so distinct
+// files stay distinct bodies; the file served is that one (en.files).
+func (en *env) add(t *testing.T, file []byte, o addOpts) store.Release {
 	t.Helper()
-	r, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(file), o)
+	f, err := extfile.Open(bytes.NewReader(file), int64(len(file)), 1<<30)
 	if err != nil {
 		t.Fatal(err)
 	}
-	en.files[r.ID] = file
-	return r
+	m := f.Metadata
+	block, err := extfile.EncodeMetadata(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(file)
+	body := append(symtest.ELF(symbols.EntryPoint(o.Name, m.ABI.String(), m.CAPIVersion), "x"+hex.EncodeToString(sum[:8])), extfile.MetadataPrefix...)
+	body = append(append(body, block[:]...), make([]byte, extfile.SignatureSize)...)
+	b, _, err := en.rel.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(body), release.AddOptions{Name: o.Name, Private: o.Private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, _, err := en.rel.Place(ctx, admin, "acme", "prod", o.Name, release.PlaceOptions{Source: store.SourceTenant, Version: m.ExtensionVersion,
+		Private: o.Private, NotCurrent: o.NotCurrent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rs {
+		if r.BuildID == b.ID {
+			en.files[r.ID] = body
+			return r
+		}
+	}
+	t.Fatalf("%s %s: not placed", o.Name, m.ExtensionVersion)
+	return store.Release{}
 }
 
 type answer struct {
@@ -224,10 +261,10 @@ func (en *env) checkFile(t *testing.T, body []byte, gz bool, r store.Release) {
 
 func TestServe(t *testing.T) {
 	en := newEnv(t, Options{}, "https")
-	r10 := en.add(t, ext(t, 3<<20, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	r11 := en.add(t, ext(t, 4000, 2, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor", Private: true})
+	r10 := en.add(t, ext(t, 3<<20, 1, cpp("1.0")), addOpts{Name: "tresor"})
+	r11 := en.add(t, ext(t, 4000, 2, cpp("1.1")), addOpts{Name: "tresor", Private: true})
 	demo := en.add(t, ext(t, 5000, 3, extfile.Metadata{Platform: "linux_amd64", CAPIVersion: "v1.2.0", ExtensionVersion: "0.1", ABI: extfile.ABICStruct}),
-		release.AddOptions{Unchecked: true, Name: "demo"})
+		addOpts{Name: "demo"})
 
 	t.Run("gz, plain, head, ranges, etags", func(t *testing.T) {
 		a := en.do(t, "GET", flat+"tresor.duckdb_extension.gz", nil)
@@ -510,7 +547,7 @@ func pemEncode(typ string, der []byte) []byte {
 // The http scheme: no Vary on public answers, and the limits.
 func TestLimitsAndScheme(t *testing.T) {
 	en := newEnv(t, Options{MaxDownloads: 1, MaxDownloadsPerClient: 1, MinRate: 1024, WriteIdleTimeout: 10 * time.Second}, "http")
-	en.add(t, ext(t, 1000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	en.add(t, ext(t, 1000, 1, cpp("1.0")), addOpts{Name: "tresor"})
 	a := en.do(t, "GET", flat+"tresor.duckdb_extension.gz", nil)
 	if a.status != 200 || a.header.Get("Vary") != "" {
 		t.Fatalf("http: %d %v", a.status, a.header)
@@ -564,7 +601,7 @@ func TestClientAddr(t *testing.T) {
 // X-Forwarded-Proto.
 func TestListeners(t *testing.T) {
 	en := newEnv(t, Options{}, "https")
-	en.add(t, ext(t, 1000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	en.add(t, ext(t, 1000, 1, cpp("1.0")), addOpts{Name: "tresor"})
 	certFile, keyFile := selfSigned(t)
 	ln1, _ := net.Listen("tcp", "127.0.0.1:0")
 	ln2, _ := net.Listen("tcp", "127.0.0.1:0")

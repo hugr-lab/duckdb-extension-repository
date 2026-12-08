@@ -21,10 +21,9 @@ func (s *Service) ChannelHold(ctx context.Context, a authz.Actor, tenant, channe
 }
 
 // SetChannelHold sets a signed channel's hold, its delay (its administrators'): an automatic
-// placement into it (a rule's, a follow's, a mirror's run) waits until an entry's arrival plus the
-// delay, whatever the entry's own hold (spec 0053: the one delay); placing by hand and promoting do
-// not wait for it. A channel with a hold asks no lazy or pull-through upstream. It returns the hold
-// it had.
+// placement into it (a rule's, a follow's) waits until an entry's arrival plus the delay (spec 0053:
+// the one delay); placing by hand does not wait for it. A channel with a hold asks no lazy or
+// pull-through upstream. It returns the hold it had.
 func (s *Service) SetChannelHold(ctx context.Context, a authz.Actor, tenant, channel string, d time.Duration) (time.Duration, error) {
 	ch, err := s.mayAdminChannel(ctx, a, tenant, channel)
 	if err != nil {

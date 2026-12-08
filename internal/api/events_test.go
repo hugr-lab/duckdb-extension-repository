@@ -190,7 +190,9 @@ func TestEvents(t *testing.T) {
 	if got := actors("kind=grant.add&actor="+url.QueryEscape(evs[0].(map[string]any)["actor"].(string)), aud); len(got) == 0 {
 		t.Error("a principal's actor filters as recorded")
 	}
-	if g := m.call(t, "GET", "/api/v1/event-kinds", "", ""); g.status != 200 || !strings.Contains(string(g.body), `"release.promote"`) {
+	// spec 0053 phase 4d: a build reaches a channel by a placement only
+	if g := m.call(t, "GET", "/api/v1/event-kinds", "", ""); g.status != 200 || !strings.Contains(string(g.body), `"release.place"`) ||
+		strings.Contains(string(g.body), `"release.promote"`) || strings.Contains(string(g.body), `"release.publish"`) {
 		t.Errorf("the catalogue: %d", g.status)
 	}
 }

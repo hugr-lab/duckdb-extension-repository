@@ -27,6 +27,9 @@ type sourceJSON struct {
 	Waiting    string `json:"waiting,omitempty"`
 	WaitsUntil string `json:"waits_until,omitempty"`
 	WaitsFor   string `json:"waits_for,omitempty"` // the version waits_until is of
+	// spec 0053 phase 4d: the removed source the rule replaced, whose releases the channel serves
+	// until the rule's source has a current release of the name (current is its); omitted otherwise
+	Serving string `json:"serving,omitempty"`
 }
 
 func sourceOf(v release.SourceView, c caller) sourceJSON {
@@ -34,7 +37,7 @@ func sourceOf(v release.SourceView, c caller) sourceJSON {
 	if v.Source != "" {
 		o.SetBy, o.SetAt = createdBy(v.SetBy, c), timeOf(v.SetAt)
 		o.Mode, o.Current, o.Newest, o.Outcome = v.Mode, v.Current, v.Newest, v.Outcome
-		o.Waiting, o.WaitsUntil, o.WaitsFor = v.Waiting, timeOf(v.WaitsUntil), v.WaitsFor
+		o.Waiting, o.WaitsUntil, o.WaitsFor, o.Serving = v.Waiting, timeOf(v.WaitsUntil), v.WaitsFor, v.Serving
 		if v.Outcome != "" {
 			o.OutcomeAt = timeOf(v.OutcomeAt)
 		}
@@ -98,18 +101,13 @@ type followJSON struct {
 	Source string `json:"source"`
 	// Mode is the follow's (spec 0053): auto places each new version of the source's names, manual
 	// takes the names and leaves their versions to an administrator
-	Mode  string            `json:"mode"`
-	SetBy string            `json:"set_by"`
-	SetAt string            `json:"set_at"`
-	Skips map[string]string `json:"skips"` // the names the follow skips, each with the reason
+	Mode  string `json:"mode"`
+	SetBy string `json:"set_by"`
+	SetAt string `json:"set_at"`
 }
 
 func followOf(v release.FollowView, c caller) followJSON {
-	o := followJSON{Source: v.Source, Mode: v.Mode, SetBy: createdBy(v.SetBy, c), SetAt: timeOf(v.SetAt), Skips: v.Skips}
-	if o.Skips == nil {
-		o.Skips = map[string]string{}
-	}
-	return o
+	return followJSON{Source: v.Source, Mode: v.Mode, SetBy: createdBy(v.SetBy, c), SetAt: timeOf(v.SetAt)}
 }
 
 func (h *Handler) channelFollows(w http.ResponseWriter, r *http.Request, c caller, p params) {

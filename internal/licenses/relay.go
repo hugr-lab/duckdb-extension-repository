@@ -16,6 +16,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/license"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -278,12 +279,9 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 		if !relays(cur) || cur.State != u.State || cur.Prefix != u.Prefix || cur.Credential != u.Credential {
 			return ErrChanged
 		}
-		// spec 0034: a relay takes its upstream's type, its home channel's
-		home, err := tx.ChannelByID(ctx, cur.ChannelID)
-		if err != nil {
-			return err
-		}
-		typ := home.PackageType
+		// spec 0034: a relay takes its upstream's type: DuckDB extensions (spec 0053 phase 4d: an upstream
+		// has no home channel)
+		typ := pkgtype.DuckDBExtension
 		counts, refused = map[string]int{}, nil
 		keep := maps.Clone(newer)
 		for _, it := range ok {

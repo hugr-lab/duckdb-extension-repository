@@ -32,11 +32,16 @@ type Snapshot struct {
 	// build id (spec 0021; spec 0035); recording or dropping keys bumps release_version on the
 	// channels holding the build.
 	Kids map[string][]string
-	// Selected is the channel's source of each name (spec 0031); Releases holds the selected
-	// sources' releases only. A selection's change bumps release_version.
+	// Selected is the channel's source of each name (spec 0031), the rule's; Serving the source its
+	// releases of the name come from: the rule's, or the removed source the rule replaced until the
+	// rule's source has a current release of the name (spec 0053 phase 4d, store.Served).
+	// Releases holds the serving sources' releases only. A selection's change bumps release_version.
+	// Gone are the selected sources that were removed: their rules count as none.
 	Selected map[string]string
+	Serving  map[string]string
+	Gone     map[string]bool
 	// Revoked are the channel's revoked releases of every source (spec 0039: of a withdrawn build, or
-	// yanked), and Withdrawn the selected sources' releases of withdrawn builds: lists of their own,
+	// yanked), and Withdrawn the serving sources' releases of withdrawn builds: lists of their own,
 	// which only the routes showing them read (-/revocations, the index's withdrawn rows), so nothing
 	// serving or counting reads a withdrawn release. UpstreamBlocks are the upstreams' blocks of the
 	// bodies of the channel's releases, read when there is anything revoked.
@@ -330,7 +335,27 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 			}
 		}
 	}
-	rels = SelectedOnly(rels, selected)
+	// spec 0053 phase 4d (the owner's): a rule naming a removed source counts as none (Gone): a miss
+	// of the name goes to the channel's follows, and a follow takes the name. The removed source's
+	// releases are not given to it: the rule records the source it replaced, served (one source only)
+	// until the rule's source has a current release of the name.
+	labels, err := s.Store.SourceLabels(ctx, c.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	replaced, err := s.Store.ChannelReplaced(ctx, c.ID)
+	if err != nil {
+		return nil, err
+	}
+	gone := map[string]bool{}
+	serving := make(map[string]string, len(selected))
+	for n, src := range selected {
+		if _, live := labels[src]; !live {
+			gone[src] = true
+		}
+		serving[n] = store.Served(src, replaced[n], labels)
+	}
+	rels = SelectedOnly(rels, serving)
 	capis, err := s.Store.ChannelCAPIs(ctx, c.ID)
 	if err != nil {
 		return nil, err
@@ -342,7 +367,7 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 		}
 	}
 	snap := NewSnapshot(c, rels, capis, keys)
-	snap.Selected = selected
+	snap.Selected, snap.Serving, snap.Gone = selected, serving, gone
 	if snap.Blocked, err = s.Store.BlockedHashes(ctx, c.TenantID); err != nil {
 		return nil, err
 	}
@@ -355,7 +380,7 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 			withdrawn = append(withdrawn, r)
 		}
 	}
-	snap.Withdrawn = SelectedOnly(withdrawn, selected)
+	snap.Withdrawn = SelectedOnly(withdrawn, serving)
 	if len(snap.Revoked) > 0 {
 		if snap.UpstreamBlocks, err = s.Store.ChannelUpstreamBlocks(ctx, c.TenantID, c.ID); err != nil {
 			return nil, err
@@ -372,8 +397,8 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 	return snap, nil
 }
 
-// SelectedOnly keeps the releases of each name's selected source (spec 0031): a name without one
-// is served by nothing.
+// SelectedOnly keeps the releases of each name's selected source (spec 0031; spec 0053 phase 4d: the
+// serving source, Snapshot.Serving): a name without one is served by nothing.
 func SelectedOnly(rels []store.Candidate, selected map[string]string) []store.Candidate {
 	out := rels[:0:0]
 	for _, r := range rels {
@@ -386,8 +411,9 @@ func SelectedOnly(rels []store.Candidate, selected map[string]string) []store.Ca
 
 // PullThroughFor returns the pull-through upstream or lazy mirror a miss of the cell may be offered
 // to (spec 0009 phase 2, 0032), or nil. Spec 0053 phase 4b: the upstream the channel takes the name
-// from. With a rule of the name (with a mode), the upstream it names, when it lists the name, or
-// takes any by "*". Without one, the first upstream the channel follows that lists the name for the
+// from. With a rule of the name, the upstream it names, when it lists the name, or
+// takes any by "*". Without one (or with a removed source's: spec 0053 phase 4d, the owner's), the
+// first upstream the channel follows that lists the name for the
 // cell (its platform, and a DuckDB version of its matrix), eager or not: when that one does not ask
 // (an eager mirror, a paused upstream) nothing is offered; and when none lists it, the first followed
 // one whose "*" takes it (any name but an alias). The DuckDB version must be one the channel serves.
@@ -401,13 +427,13 @@ func (s *Snapshot) PullThroughFor(version, platform, name string) *store.PullThr
 		}
 		return nil
 	}
-	if src, ruled := s.Selected[name]; ruled {
+	if src, ruled := s.Selected[name]; ruled && !s.Gone[src] {
 		for i, p := range s.PullThrough {
 			if store.UpstreamSource(p.UpstreamID) == src && p.Ruled[name] && (p.Names[name] || p.Any && AnyTakes(s.Channel.PackageType, name)) {
 				return asks(i)
 			}
 		}
-		return nil // spec 0031: another source holds the name, or a rule without a mode
+		return nil // spec 0031: another source holds the name
 	}
 	for i, p := range s.PullThrough {
 		if p.Followed && p.Names[name] && p.Fetches(version, platform) {
@@ -434,7 +460,7 @@ type Miss struct {
 	Lazy                                                bool   // a lazy mirror's cell: an ask
 }
 
-// AnyTakes reports whether an upstream's "*" entry may take a name of packageType (its home
+// AnyTakes reports whether an upstream's "*" entry may take a name of packageType (the asking
 // channel's): any name but an alias.
 func AnyTakes(packageType, name string) bool {
 	return aliases.Canonical(packageType, name) == ""

@@ -18,9 +18,9 @@ import (
 func TestNamesRoute(t *testing.T) {
 	en, idp, adm := authEnv(t, "https")
 	tok := idp.token(t, nil)
-	en.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "acl"})
-	en.add(t, ext(t, 2000, 2, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor", Private: true})
-	yanked := en.add(t, ext(t, 2000, 3, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "gone"})
+	en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "acl"})
+	en.add(t, ext(t, 2000, 2, cpp("1.0")), addOpts{Name: "tresor", Private: true})
+	yanked := en.add(t, ext(t, 2000, 3, cpp("1.0")), addOpts{Name: "gone"})
 	if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "gone", yanked.ID, release.Yank, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestNamesRoute(t *testing.T) {
 		t.Fatalf("conditional: %d", a.status)
 	}
 	// a private name added moves no anonymous ETag: it hashes the public view only
-	en.add(t, ext(t, 2000, 4, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "hidden", Private: true})
+	en.add(t, ext(t, 2000, 4, cpp("1.0")), addOpts{Name: "hidden", Private: true})
 	if a := en.do(t, "GET", path, map[string]string{"If-None-Match": etag}); a.status != 304 {
 		t.Fatalf("a private name moved the anonymous ETag: %d", a.status)
 	}

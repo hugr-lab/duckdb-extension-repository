@@ -173,17 +173,14 @@ var catalogue = map[Kind][]string{
 	"publisher.remove":        {"name", "id", "purged", "kept"}, // spec 0053: the entries no release held, purged (how many), and those kept, revoked
 	"publisher.key.add":       {"publisher", "key", "fingerprint", "type", "title", "expires_at"},
 	"publisher.key.remove":    {"publisher", "key", "fingerprint", "type", "title", "purge_held", "purged", "kept"},
-	// releases
-	"release.add":     {"release", "name", "version", "platform", "slot", "body_hash", "visibility", "current"},
-	"release.publish": {"release", "name", "version", "platform", "slot", "body_hash", "visibility", "current", "provenance"},
-	"release.promote": {"releases", "name", "from_channel", "version", "provenance"},
-	"release.place":   {"releases", "name", "version", "source", "placed", "early"}, // spec 0033: by hand, auto or manual; early (A2)
+	// releases (spec 0053 phase 4d: a build reaches a channel by a placement only)
+	"release.place": {"releases", "name", "version", "source", "placed"}, // spec 0033: by hand, auto or manual
 	// spec 0053 phase 4b: an upstream's build says its upstream, url, key, trigger and bundle
-	"catalogue.arrival": {"build", "name", "version", "platform", "slot", "body_hash", "source", "visibility", "package_type", "available_at", "provenance",
+	"catalogue.arrival": {"build", "name", "version", "platform", "slot", "body_hash", "source", "visibility", "package_type", "provenance",
 		"upstream", "url", "key", "trigger", "bundle"},
 	"catalogue.purge": {"build", "name", "version", "platform", "slot", "body_hash", "package_type", "reason", "key"},
-	// spec 0033 phase A2: a source's hold (with how many held entries a raise held longer), or a channel's
-	"catalogue.hold": {"source", "channel", "hold", "before", "held"},
+	// spec 0033 phase A2: a channel's hold (spec 0053 phase 4d: a source's goes)
+	"catalogue.hold": {"channel", "hold", "before"},
 	// spec 0033 phase B: a version withdrawn from a publisher (how many of the tenant's channels it
 	// bumped)
 	"catalogue.withdrawn": {"source", "name", "version", "reason", "builds", "channels", "package_type"},
@@ -197,7 +194,8 @@ var catalogue = map[Kind][]string{
 		"docs", "homepage", "repository"},
 	// spec 0053: a follow's mode (and the one it had); a follow ended, and why when its source was
 	// removed (a passthrough channel then serves nothing); a name a follow loses to another rule (the
-	// winning source), told once per new build
+	// winning source), or does not take for its publisher's grants (no winner), told once per new build
+	// (spec 0053 phase 4d: an event, not a row)
 	"follow.set":        {"source", "mode", "before"},
 	"follow.clear":      {"source", "reason"},
 	"follow.skip":       {"source", "name", "reason", "winner", "package_type"},
@@ -221,7 +219,7 @@ var catalogue = map[Kind][]string{
 	"release.purge":     {"release", "name", "version", "platform", "slot", "body_hash", "reason", "pins_removed"},
 	"block.add":         {"body_hash", "reason"},
 	"block.remove":      {"body_hash"},
-	"upstream.add":      {"name", "kind", "prefix", "channel", "mode", "fetch", "visibility", "keys", "platforms", "extensions", "credential", "revocations", "duckdb_versions"},
+	"upstream.add":      {"name", "kind", "prefix", "mode", "fetch", "visibility", "keys", "platforms", "extensions", "credential", "revocations", "duckdb_versions"},
 	"upstream.remove":   {"name"},
 	"upstream.change":   {"name", "change", "value", "versions", "eager", "visibility", "state"},
 	"upstream.rejected": {"upstream", "duckdb_version", "platform", "name", "outcome"},
@@ -253,7 +251,7 @@ var catalogue = map[Kind][]string{
 	"bootstrap.accept": {"tenant", "digest", "previous"},
 	"bootstrap.rearm":  {"tenant", "digest"},
 	"bundle.export":    {"plan", "manifest", "manifest_sha256", "bundle_key", "counts"},
-	"source.set":       {"name", "source", "before", "arrival", "mode"},
+	"source.set":       {"name", "source", "before", "mode"},
 	"release.source":   {"release", "name", "before", "source"}, // written before spec 0033 (slots per source); kept for old events
 	"source.clear":     {"name", "before"},
 	"auth.failure":     {"reason", "route", "count"},
@@ -300,7 +298,7 @@ type KindInfo struct {
 func SubjectForm(k Kind) string {
 	const release = "channel:<channel>/ext:<name>/release:<id>"
 	switch k {
-	case "release.promote", "release.place", "extension.use", "source.set", "source.clear", "source.waiting",
+	case "release.place", "extension.use", "source.set", "source.clear", "source.waiting",
 		"release.retire", "retention.pin", "retention.unpin", "follow.skip":
 		return "channel:<channel>/ext:<name>"
 	case "retention.set": // spec 0042: the tenant's default, or a channel's own
@@ -331,7 +329,7 @@ func SubjectForm(k Kind) string {
 	case "bundle.reset", "license.sync":
 		return "upstream:<name>"
 	case "catalogue.hold":
-		return "upstream:<name>, publisher:<name> or channel:<channel>"
+		return "channel:<channel>"
 	}
 	if strings.HasPrefix(string(k), "publisher.key.") {
 		return "publisher:<name>/key:<id>"

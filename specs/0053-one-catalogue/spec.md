@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b and 4c implemented
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -626,15 +626,15 @@ marked *(review)*.
   naming it) has passed since it landed, then collected unless a release holds it.
 - *(review)* Accepted as built: the pull shares stay constants until 5a (in 5a's scope above).
 - **Left for later**:
-  - 4d: the home channel with the collision check of names listed by two upstreams made in one
-    channel (`collisions`, discovery's `ChannelNames`), an upstream made in a passthrough channel
-    (`CheckSource`'s block), the rule without a mode, source holds;
-  - 5a: succession (a removed upstream's rules taken by its successor), the shares as settings, the
-    own list as the server administrator's;
+  - 4d *(done, phase 4d)*: the home channel with the collision check of names listed by two
+    upstreams made in one channel (`collisions`, discovery's `ChannelNames`), an upstream made in a
+    passthrough channel (`CheckSource`'s block), the rule without a mode, source holds;
+  - 5a: succession (a removed upstream's rules taken by its successor) *(removed in phase 4d, the
+    owner's)*, the shares as settings, the own list as the server administrator's;
   - 6b: an upstream's revocations and `-/names` onto the index;
   - 6c: a bundle export from upstreams reads their home channels' releases (`exporter.upstream`): a
     build its home channel unfollowed, holds back or never placed is not exported from that
-    upstream; bundles carry the index.
+    upstream *(phase 4d, the owner's: it reads the catalogue)*; bundles carry the index.
 
 ### As built (phase 4c)
 
@@ -736,10 +736,101 @@ drafting within this spec) *(review)*, and after the pull request's review *(pos
   the kit at `9ce3966`, no `KISTA_CHANNEL`, a grant without a channel and a follow in its READMEs and
   `scripts/test-kista.sh` (kista at `fe6e841`), and DuckDB v2.0.1.
 - **Left for later**: 4d removes the channel's publication route, Promote's route and screens (the
-  console's **Promote…** then places from the previous channel); 5a the publisher's grants check
+  console's **Promote…** then places from the previous channel) *(done, phase 4d)*; 5a the publisher's grants check
   (keys bind the tenant); 5b: with the shared catalogue, a publication places at its arrival only in
   the publishing tenant's channels, and `placed` lists only those; other tenants' channels take it by
   the pass; 5c the bootstrap's rules and follows.
+
+### As built (phase 4d)
+
+The removal. A build reaches a channel by a rule (each with a mode: `auto`, `manual` or `follow`) or
+a follow, or by a placement by hand, which writes the name's `manual` rule where it has none; every
+source lands in the catalogue, and the channel's delay is the one delay. The inventory is what went,
+where it was, and what takes its place. *(drafting)* marks a choice the spec leaves open, made the
+simplest way for the owner's review.
+
+| Removed | Where it was | In its place |
+|---|---|---|
+| The home channel (`upstreams.channel_id`, its index and foreign key) | migration 0066; `upstream.Spec.Channel`, `store.Upstream.ChannelID`; the upstream's `channel` member (refused at its creation as an unknown field); `upstream add -channel`; `upstream.add`'s `channel`; the console's Home channel (New upstream, the list, the page) | a follow (`channel follow <t>/<c> upstream:<name>`, `PUT …/follows/upstream:<name>`, the channel's Sources tab). The bootstrap's `channel:` stays as sugar: the upstream and a follow there (`Spec.FollowIn`; a passthrough channel's one follow, `followPassthrough`) |
+| Collisions: a name two upstreams of one channel list, two `*` in a channel (`collisions`), discovery's `ChannelNames` | `internal/upstream` (add, entries, discovery), the bootstrap's check (`config`) | none: each upstream is its own source; in a channel that follows both, the first follow set takes the name (the precedence) |
+| `CheckSource`'s block of an upstream made in a passthrough channel | `internal/upstream` | the follow's checks (`store.PassthroughUpstream`): at a passthrough channel's creation, its follow again, the bootstrap's sugar |
+| Succession (spec 0031; 4b: at an upstream's add, an entry, a discovered name; 4c: a passthrough channel's follow; the copies of a removed upstream's builds, `TakeReleases`, `Build.Copied`, `Build.Legacy`) | `internal/upstream`, `internal/release` (`checkSource`, `followName`), `internal/store` | none *(owner)*: a rule naming a removed source counts as none: in precedence (the first follow set that offers the name takes it, set order; the pass's due follows in set order), in serving's pull-through (`PullThroughFor`, `channelTakes`: a lazy or pull-through follow is asked) and in placement (a follow writes its rule when it takes the name; a placement by hand the manual rule); a rule naming a removed source places nothing *(review)*: `placeRule` leaves its leftovers (a version within the delay, the rest of a held version) and `insert` refuses a rule's placement of one under the lock. Nothing is transferred: *(review)* the rule records the removed source it replaced (`channel_sources.replaced`, `replacedBy`), whose releases alone the channel serves (`Snapshot.Serving`, `store.Served`) while the rule's source has never had a current release of the name (one with a sequence number, in any state, or a purged one), its delay included; the source's first current release clears it for good (`ClearReplaced` in `insert`; a not-current placement does not, a private or one platform's does: per name) *(review)*, so a later yank, purge or withdrawal never brings the old source back; a rule replacing a source that never had one passes on the one it replaced, so only one removed source is ever served; a passthrough channel records none *(review)*. A follow taking a name renews the channel's snapshot *(review)*. The release list's `selected`, the withdrawn and purged rows, the info index and the sources view (`SourceView.Serving`, the API's `serving`, the CLI's last column `SERVING`, the console's Sources tab; `Current` the served source's) *(review)* follow the served source; licences stay the rule's source's, so none is served during a replacement (a removed source's keys count for nothing). The console's **Promote…** is disabled, saying why, for a removed source's releases *(review)*. A passthrough channel following again takes the names once its new upstream brings them |
+| `exporter.upstream`'s home channel | `internal/upstream/export.go` | the catalogue *(owner)*, until 6c reads the index: each cell from the upstream's own build its cell record holds (its original bytes and signature), no channel involved; a `conflict` cell's from the build the catalogue kept for the cell *(review, as before 4d)*: the newest of those that may leave (the cell record names no version; its error text is not read); rejected when private without `-private` (checked first *(review)*: a private upstream's cell with a record, then a private build, so nothing else of them is told), withdrawn, its body blocked in the tenant, or covered by an applied upstream revocation not lifted, each with its own words *(review)*; the bundle's revocations are those (blocks and applied upstream revocations of its builds), not a channel's yanks |
+| The rule without a mode (an arrival's) | `channel_sources.mode = ''`; `SetChannelSource`, `SourceTenant`; `waiting` and the tell skipping it; `source.set`'s `arrival` member | every rule has a mode. Migration 0066 *(review)*: `manual` where the rule names a removed source, or where the channel's releases of the name from its source all came by promotion or a placement by hand (a promotion gate stays a gate); else `follow` where the channel follows the rule's source, `auto` for a publisher's or an upstream's (the channel served what landed), `manual` for the tenant's. A new rule set without one is `manual` (a passthrough channel's `follow`); `RuleNone` stays only as "keep the mode" |
+| `release.Add` (an upload into a channel), `AddOptions.Unchecked` and `NotCurrent`; `release add` and `-unchecked`; the channel's publication route `POST …/channels/{c}/extensions/{ext}/releases` (`405` now) and its `current`; the events `release.add` and `release.publish` | `internal/release`, `internal/api` (`publishRelease`), `cmd/kista` | `AddToCatalogue` (`catalogue add`, `POST …/catalogue/extensions/{ext}/builds`, the kit's route), every build checked; then a rule, a follow, or a placement by hand (`release place`, the place route) |
+| `release.Promote` and `PromoteOptions`; `release promote`; `POST …/releases/promote`; the event `release.promote`; a promotion's `from_channel` provenance | `internal/release/publish.go`, `internal/api`, `cmd/kista` | the place route: a promote holder places what the channel's previous channel of the order serves (4a), a channel administrator any version; the console's **Promote…** (an extension's page in a channel, the entry's rules, the pipeline) is that control, with the source the channel serves the name from |
+| A publisher's signed request kept on releases (`releases.publisher_statement`, `publisher_signature`, spec 0023) | migration 0066 (the columns), `store.Release`, the release's answer members, the console's Signed request card | none *(review: the owner's "statements removed, trust the source")*: the build records the key (its provenance, `KeyID`), a placement who placed it |
+| Source holds: `upstreams.hold_seconds`, `publishers.hold_seconds`, `builds.available_at` (the build's copy of its source's hold) *(drafting: dropped with them)* | migration 0066; `SetHold`, `SetPublisherHold`, `HeldVersions`; `upstream hold`, `publisher hold`; `…/upstreams/{u}/hold`, `…/publishers/{p}/hold`; the `hold` members; a catalogue entry's `held` and `held_until`, a build's `held` state and `available_at`; `catalogue.arrival`'s `available_at`, `catalogue.hold`'s `source` and `held`; the console's Hold cards, the publisher list's column, held chips, the queue's source holds; a passthrough upstream's "no hold" check | the channel's hold, the one delay (automatic placements only) |
+| `early` | `PlaceOptions.Early`; `release place -early`; the place body's `early` (refused: an unknown field); `release.place`'s `early`; the console's early checkbox and **Place early…** | none: a placement by hand never waits. A revoked build is placed by no one *(drafting: before, a channel administrator's `early` placed one)*: a placement by hand skips the version's revoked builds and refuses only when none is left *(review)*, `ErrRevoked`, the problem type `revoked` (was `held`); an automatic placement within the delay is the pass's `errDelayed` |
+| `follow_skips` | migration 0066 (the table); `FollowSkips`, `FollowView.Skips`; the follows' `skips`; the console's Skipped column, the queue's **Names a follow skips**, the matrix's skipped cell | `follow.skip`, told once per new build (4a). A name a publisher's follow does not take for its grants is told too, without a winner *(drafting)* |
+| A channel's dismissal (of a follow's skip) | `decisions` (a `dismiss` with a channel: migration 0066 deletes them); `PUT …/decisions` (refused, `400`) | none: the tenant's dismissal (the channels taking a name) and the skips stay |
+
+- **The gate**: the kit and the template publish into the catalogue by default (4c's follow-ups,
+  done: extension-ci-tools#13, extension-template#5), so the channel's route can go.
+- **Migration `0066_remove_home_channel_and_holds`** (SQLite, PostgreSQL, SQL Server; `min_reader`
+  66): converts the rules without a mode, adds `channel_sources.replaced` *(review)*, deletes the
+  channel dismissals, drops `follow_skips` and the columns above. SQLite drops `ix_upstreams_channel` before its column; SQL Server finds the unnamed
+  foreign key by `sys.foreign_keys` (none found: it stops) and drops the default constraints of the
+  hold columns first. An upstream made in a channel has been followed there since 4a, so a former
+  home channel keeps following it. `TestMigrationRemoveHomeChannel` (three dialects) seeds a level-65
+  store and checks the drops, the conversions, reads and writes without the columns, and that a
+  level-65 binary stops.
+- **What the removal needed besides**: a publisher's documents (spec 0011) attach to a body it
+  published into the catalogue (`PublishedBy` reads builds, and releases a channel's publication
+  made before) and *(review)* that no other source of the tenant that still exists holds; the API and CLI tests build
+  checked files (`symtest.ELF`), as the catalogue checks every build. The release package's own
+  tests keep a test-only `AddPlaced` (`export_test.go`) *(review, not done)*: those tests check a
+  release's mechanics on bodies for platforms the checks cannot build (an ELF of x86-64 only) and
+  verify signatures over the bytes they wrote; rebuilding their bodies as checked ones broke nine of
+  them for no gain.
+- **Licence keys** *(review)*: a publisher's build's keys count once the build is released in a
+  channel of the tenant (`countedBuild`'s `releasedBuild`: its build in the catalogue alone makes no
+  key live, so a channel's delay covers a stolen publisher key, as a source's hold did); an
+  upstream's once it has landed in the catalogue (`upstreamAvailable`: its bytes verified by its
+  source's signature), until its upstream yanks it (an applied revocation) or blocks its body, or it
+  is purged for good and released nowhere (`neverPlaced`) *(review)*, in `LiveLicenseKeys` and the
+  keys listing. `SuppliedBy` takes an upstream's
+  build in the catalogue too, so the relay keeps a licence while the build waits for a delay or
+  after a yank, and a bundle's licences are taken at import whatever the site channel's delay
+  (the import still places its arrivals first).
+- **The review's other changes** *(review)*: the promotion route answers `405`; the console's
+  **Promote…** offers a target the caller administers or whose previous channel in the order is
+  this one (every target with promote when the order cannot be read), with the version's selected
+  source, live (active or deprecated) versions, and a 404 worded; a channel's Follow form suggests
+  the tenant's upstreams and publishers, and an upstream's page names the channels that follow it;
+  the bootstrap plans and makes an existing upstream's missing follow in the section's channel
+  (one that exists or one it makes in the same run), checked at plan time as `SetFollow` checks it
+  (`followRefusal`: the package type, a passthrough channel's one follow, `PassthroughUpstream`);
+  a removed CLI command or flag prints its replacement before the usage (a flag: an argument that
+  starts with `-`); removing a publisher renews the tenant's channels' snapshots, as an upstream's
+  removal does; dead code (the promotion
+  origin, a single release's answer, `FirstFollower`, `UpstreamRemoved`, a queue situation's
+  string form) and stale texts go.
+- **Tests moved, not dropped**: onto `catalogue add`/`AddToCatalogue` and `release place`/`Place`
+  (the CLI, the API, the release, upstream and serve packages, DuckDB at the pin), onto `FollowIn` and
+  `channel follow` for an upstream's channel, onto `follow.skip` events for a follow's losses, onto
+  the place route for a promotion (`TestPlacementAndBlocks`, `TestSignedReplayPromotionAttachment`,
+  the console's), onto the channel's delay for a hold (`TestChannelDelay` at the pin, `TestHoldRoutes`).
+  Deleted with their mechanism: the store's `TestMigrationHolds` (migration 0040's columns),
+  `TestHoldReadLocked` and `TestHeldUntil` (source holds); the release package's `TestPromote`
+  (`Promote`; the promote holder's placement is 4a's tests'), `TestPlaceEarly` (`early`),
+  `TestReleaseAfterRevocation` and `TestBuildCollectedDuringIntake` (a release written after its
+  build on the channel's route; the catalogue's route answers `401` for a key removed in flight, and
+  keeps a landed build from the collector), `TestTenantBytesLimitInFlight` (`Add`'s build in flight
+  before its release; an intake counts at its insert) and `TestNoTellWithoutMode`; the bootstrap's
+  refusal of two upstreams of one channel listing one name (now planned as made, and accepted by
+  `config`); the console's `promoteFrom` (the queue places), `MirrorHold` and the follow skip's
+  dismissal; *(owner)* succession's tests (`TestSuccessorCopy`, and in `internal/upstream`
+  `TestUpstreamSuccessionOtherBody`), the others turned to the new expectations
+  (`TestUpstreamAddedAgain`, `TestNoSuccessionByEntry`, `TestNoSuccessionByDiscovery`,
+  `TestUpstreamWithoutChannel`, the passthrough recovery), with the reviewers' probes as
+  `TestRemovedSourceFirstFollowWins` and `TestRemovedSourceLazyFollowAsked`, and the post-PR
+  review's as `TestRemovedSourcePlacesNothing`, `TestReplacedSourceServedOnce`,
+  `TestOneRemovedSourceServed`, `TestExportConflictKeptBody`, `TestBundleLicenceWithinDelay`,
+  `TestRelayKeepsLicenceAfterYank` and `TestRemovedCommandValues`, and the second post-PR review's
+  as `TestTakeNameRenewsSnapshot`, `TestNotCurrentKeepsReplacement`, `TestReplacedBy` and the
+  upstream revocations in `TestLiveKeysPerEntry`.
+
 
 ## Security
 
@@ -756,7 +847,11 @@ drafting within this spec) *(review)*, and after the pull request's review *(pos
 - **A follow trusts its source with any name.** Accepted: a channel that follows a whole source
   serves whatever that source names, `httpfs` included.
 - **A stolen publisher key.** Its builds reach other tenants' channels only through their
-  rules, after their delay, and are taken back once. Its metadata, icons and documents reach
+  rules, after their delay, and are taken back once. Its builds' licence keys count only once a
+  build is released in a channel (phase 4d), so the delay covers them too. An upstream's build's
+  keys count once it lands in the catalogue: its bytes are its source's, verified by the source's
+  signature at intake, so no stolen publisher key is involved; they stop counting once the
+  upstream yanks the build or blocks its body. Its metadata, icons and documents reach
   every tenant's catalogue view at once. Accepted; a server administrator corrects them.
 - **Residual leaks, accepted.** A lazy fetch's time tells whether another tenant asked first.
   A first install answers `200` or `503` by what the server already holds.
@@ -804,7 +899,7 @@ drafting within this spec) *(review)*, and after the pull request's review *(pos
 | 0022 | The kit publishes into the catalogue |
 | 0023 | One publisher per tenant: the tenant |
 | 0028, 0029, 0030, 0037 | Superseded |
-| 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go |
+| 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go; succession goes (phase 4d, the owner's: a removed source's rule counts as none) |
 | 0032 | Lazy fetches fill the catalogue, admitted per asking tenant |
 | 0034 | The eager matrix is the server's registered DuckDB versions, or the upstream's list |
 | 0035 | Phase 2 goes; `older` within an entry |

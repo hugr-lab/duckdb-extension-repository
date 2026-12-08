@@ -51,9 +51,9 @@ func TestNetworkIntake(t *testing.T) {
 	must(t, func() error { _, err := en.ks.Add(ctx, admin, "acme", "dw", "file:dw.pem", true); return err })
 	for _, sp := range []upstream.Spec{
 		// their own matrix, v1.4.1 (spec 0053 phase 4b: the server's is every registered version)
-		{Name: "core", Kind: store.UpstreamCore, Channel: "dw", Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "inet"}},
+		{Name: "core", Kind: store.UpstreamCore, FollowIn: "dw", Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "inet"}},
 			DuckDBVersions: []string{"v1.4.1"}},
-		{Name: "community", Kind: store.UpstreamCommunity, Channel: "dw", Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "h3"}},
+		{Name: "community", Kind: store.UpstreamCommunity, FollowIn: "dw", Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "h3"}},
 			DuckDBVersions: []string{"v1.4.1"}},
 	} {
 		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
@@ -68,7 +68,7 @@ func TestNetworkIntake(t *testing.T) {
 		_, err := en.ten.SetChannelVersions(ctx, admin, "acme", "mirror", []string{"v1.4.1"}, nil)
 		return err
 	})
-	if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "passthrough", Kind: store.UpstreamCore, Channel: "mirror",
+	if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "passthrough", Kind: store.UpstreamCore, FollowIn: "mirror", Visibility: store.Public,
 		Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "inet"}}, DuckDBVersions: []string{"v1.4.1"}}); err != nil {
 		t.Fatal(err)
 	}

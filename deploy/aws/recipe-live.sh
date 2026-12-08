@@ -340,8 +340,16 @@ check() {
 	[[ $(ka key list acme/prod) == *"aws:$key"* ]] || ka key add acme/prod -signer "aws:$key" -active
 	[[ $(ka version list) == *"$version"* ]] || ka version add "$version" -kind "$vkind"
 	ka channel versions acme/prod -add "$version" >/dev/null 2>&1 || true # already there on a second check
-	ka release add acme/prod - -name httpfs <"$duck/extensions/httpfs.duckdb_extension" || true
-	ka release add acme/prod - -name loadable_extension_demo -private <"$duck/extensions/loadable_extension_demo.duckdb_extension" || true
+	# place <name> [-private]: the tenant's own build into the catalogue, then placed by hand in prod
+	# (spec 0053 phase 4d: a build reaches a channel from the catalogue)
+	place() {
+		local f=$duck/extensions/$1.duckdb_extension
+		ka catalogue add acme - -name "$1" "${@:2}" <"$f" >/dev/null
+		ka release place acme/prod -name "$1" -source tenant \
+			-version "$("$work/kista" ext inspect "$f" | awk -F': *' '/^extension version/ {print $2}')" "${@:2}"
+	}
+	place httpfs || true # already there on a second check
+	place loadable_extension_demo -private || true
 	[[ $(ka issuer list acme) == *eks* ]] || ka issuer add acme -name eks -url "$(get issuer)"
 	kubectl -n "$ns" get serviceaccount alice >/dev/null 2>&1 || kubectl -n "$ns" create serviceaccount alice
 	[[ $(ka grant list acme) == *alice* ]] || ka grant add acme -principal "subject:eks|system:serviceaccount:$ns:alice" -verb install -channel prod
@@ -467,14 +475,18 @@ ecs_check() {
 	ok POST tenants/acme/issuers "$srv" -H "$json" -d "$(jq -cn --arg u "$(get issuer)" '{name: "eks", url: $u}')"
 	for g in ops:publish alice:install; do
 		ok POST tenants/acme/grants "$srv" -H "$json" -d "$(jq -cn --arg p "subject:eks|system:serviceaccount:$ns:${g%%:*}" \
-			--arg v "${g##*:}" '{principal: $p, verbs: [$v], channel: "prod"}')"
+			--arg v "${g##*:}" '{principal: $p, verbs: [$v]} + if $v == "install" then {channel: "prod"} else {} end')" # publish: tenant-wide (the catalogue's route)
 	done
 
 	step "publication through the load balancer: signed by KMS, stored in S3"
 	for ext in httpfs:public loadable_extension_demo:private; do
 		f=$duck/extensions/${ext%%:*}.duckdb_extension
-		ok POST "tenants/acme/channels/prod/extensions/${ext%%:*}/releases?version=$(field "$f" "extension version")&platform=$(field "$f" platform)&visibility=${ext##*:}" \
+		v=$(field "$f" "extension version")
+		# spec 0053 phase 4d: published into the catalogue (stored), then placed in prod (signed)
+		ok POST "tenants/acme/catalogue/extensions/${ext%%:*}/builds?version=$v&platform=$(field "$f" platform)&visibility=${ext##*:}" \
 			"$ten" -H 'Content-Type: application/octet-stream' --data-binary "@$f"
+		ok POST "tenants/acme/channels/prod/extensions/${ext%%:*}/releases/place" "$srv" -H "$json" \
+			-d "$(jq -cn --arg v "$v" '{source: "tenant", version: $v}')"
 	done
 	curl -sf "https://$ehost/acme/prod/.well-known/duckdb-extension-repo.json" >"$work/ecs-wellknown.json"
 	jq -r '.signature_keys[0]' "$work/ecs-wellknown.json" >"$work/ecs-channel.pem"

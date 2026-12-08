@@ -60,11 +60,10 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 			"VALUES (?, 'duckdb_extension', ?, 'geo', '1.0', 'CVE', 'os:1:t', ?)", []any{tid, "publisher:" + id("d"), now}},
 		{"INSERT INTO entry_meta (tenant_id, package_type, source, name, summary, icon_sha256, icon_width, icon_height, icon_bytes, set_by, set_at) " +
 			"VALUES (?, 'duckdb_extension', 'tenant', 'acl', 'Access control', ?, 64, 64, 100, 'os:1:t', ?)", []any{tid, hash, now}},
-		{"INSERT INTO channel_sources (channel_id, name, source, set_by, set_at) VALUES (?, 'json', 'tenant', 'os:1:t', ?)", []any{cid, now}},
+		{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, 'json', 'tenant', 'manual', 'os:1:t', ?)", []any{cid, now}},
 		{"INSERT INTO channel_follows (channel_id, source, set_by, set_at) VALUES (?, 'publisher:x', 'os:1:t', ?)", []any{cid, now}},
 		// spec 0050: a name an index change marked, which references the channel
 		{"INSERT INTO channel_info_names (channel_id, name, version) VALUES (?, 'acl', 1)", []any{cid}},
-		{"INSERT INTO follow_skips (channel_id, source, name, reason) VALUES (?, 'publisher:x', 'json', 'reserved')", []any{cid}},
 		// spec 0041: a channel's decision, which references the channel
 		{"INSERT INTO decisions (id, tenant_id, package_type, channel_id, kind, source, name, package_version, version, decided_by, decided_at) " +
 			"VALUES (?, ?, 'duckdb_extension', ?, 'skip', 'tenant', 'acl', '1.0', 1, 'os:1:t', ?)", []any{id("w"), tid, cid, now}},
@@ -77,8 +76,8 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 		{"INSERT INTO bundle_imports (id, tenant_id, manifest_id, manifest_created_at, manifest_sha256, exporter, bundle_key, dry_run, " +
 			"state, counts, started_at, actor) VALUES (?, ?, ?, ?, ?, '{}', ?, ?, 'done', '{}', ?, 'os:1:t')",
 			[]any{id("m"), tid, id("n"), now, hash, fp("d"), false, now}},
-		{"INSERT INTO upstreams (id, tenant_id, name, kind, channel_id, mode, visibility, state, version, request_dry_run, created_at, created_by) " +
-			"VALUES (?, ?, 'core', 'duckdb-core', ?, 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", []any{id("u"), tid, cid, false, now}},
+		{"INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, request_dry_run, created_at, created_by) " +
+			"VALUES (?, ?, 'core', 'duckdb-core', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", []any{id("u"), tid, false, now}},
 		{"INSERT INTO upstream_keys (upstream_id, fingerprint) VALUES (?, ?)", []any{id("u"), fp("c")}},
 		{"INSERT INTO upstream_platforms (upstream_id, platform) VALUES (?, 'linux_amd64')", []any{id("u")}},
 		{"INSERT INTO upstream_entries (upstream_id, name, eager) VALUES (?, 'json', ?)", []any{id("u"), false}},
@@ -153,7 +152,7 @@ func rowsOf(t *testing.T, s *store.Store, tenantID, channelID string) map[string
 			where = "upstream_id IN (SELECT id FROM upstreams WHERE tenant_id = ?)"
 		case "issuer_console_clients":
 			where = "issuer_id IN (SELECT id FROM issuers WHERE tenant_id = ?)"
-		case "release_signatures", "channel_duckdb_versions", "purged_slots", "channel_sources", "channel_follows", "follow_skips", "channel_next",
+		case "release_signatures", "channel_duckdb_versions", "purged_slots", "channel_sources", "channel_follows", "channel_next",
 			"retention_pins", "channel_info_names":
 			where, arg = "channel_id = ?", channelID
 		case "key_events":

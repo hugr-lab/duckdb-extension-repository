@@ -1,9 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
 // The catalogue as the tenant's home and the decision queue (spec 0041). e2e/run.sh set up nightly,
-// with a day's delay, following the publisher enterest-ci (which skips hello_acme, nightly's rule
-// naming the tenant for it: spec 0053), and the tenant's atlas 1.0 and 1.1 under a manual rule in
-// prod: 1.1 waits there.
+// with a day's delay, following the publisher enterest-ci (which loses hello_acme to nightly's rule
+// naming the tenant for it, spec 0053: an event, follow.skip), and the tenant's atlas 1.0 and 1.1
+// under a manual rule in prod: 1.1 waits there.
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
@@ -19,7 +19,7 @@ const nav = (page: Page, name: string | RegExp) => page.getByRole('navigation').
 const confirm = (page: Page, name: string) => page.getByRole('dialog').getByRole('button', { name, exact: true }).click()
 const queue = (page: Page) => nav(page, /^Needs a decision/)
 
-test("the home: the catalogue against the channels, a follow's skip in its column", async ({ page }) => {
+test('the home: the catalogue against the channels', async ({ page }) => {
   test.setTimeout(150_000)
   await signIn(page, '/ui/t/acme/', 'tom')
   // a tenant administrator's home is the catalogue
@@ -106,25 +106,15 @@ test('a name in no channel dismissed, the dismissal undone and made again', asyn
   await expect(maps).toHaveCount(0)
 })
 
-test("a follow's skip dismissed; a block says what its body is", async ({ page }) => {
-  test.setTimeout(150_000)
+test('a block says what its body is', async ({ page }) => {
   await signIn(page, '/ui/t/acme/', 'tom')
-  await queue(page).click()
-  // the follow's skip is listed after the placement pass's look at the follow (every minute)
-  const hello = page.getByRole('group', { name: 'hello_acme nightly actions' })
-  await expect(async () => {
-    await page.getByRole('button', { name: 'Refresh' }).click()
-    await expect(hello).toBeVisible({ timeout: 2_000 })
-  }).toPass({ timeout: 110_000 })
-  await hello.getByRole('button', { name: 'Dismiss' }).click()
-  await expect(hello).toHaveCount(0)
-  // a reload ends the session (it lives in memory): signed in again, the queue is read again
-  await page.reload()
-  await signIn(page, '/ui/t/acme/', 'tom')
+  // spec 0053 phase 4d: a follow's skip is an event, not a queue item (hello_acme waits in nightly
+  // under its manual rule, a decision of its own)
   await queue(page).click()
   await expect(page.getByRole('heading', { name: 'Needs a decision' })).toBeVisible()
   await expect(page.getByRole('group', { name: /actions$/ }).first()).toBeVisible()
-  await expect(hello).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: /^New versions under manual rules/ })).toBeVisible()
+  await expect(page.getByText('Names a follow skips')).toHaveCount(0)
 
   // atlas 1.0's body, from its entry's read, blocked: the block names it
   const read = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/tenants/acme/catalogue/tenant/extensions/atlas')

@@ -176,11 +176,7 @@ func TestPackageTypeRoutes(t *testing.T) {
 		t.Fatalf("the removal's member events: %q", removed)
 	}
 
-	// a promotion and a placement across types; an intake of a type this server reads nothing of
-	if r := m.call(t, "POST", "/api/v1/tenants/acme/channels/drivers/extensions/tresor/releases/promote", root,
-		`{"from_channel":"prod","version":"1.0"}`); r.status != 409 {
-		t.Fatalf("a promotion across types: %d %s", r.status, r.body)
-	}
+	// a placement across types; an intake of a type this server reads nothing of
 	if r := m.call(t, "POST", "/api/v1/tenants/acme/channels/prod/extensions/tresor/releases/place", root,
 		`{"source":"tenant","version":"1.0","package_type":"test_package"}`); r.status != 409 {
 		t.Fatalf("a placement across types: %d %s", r.status, r.body)

@@ -35,7 +35,7 @@ func (en *env) passthrough(t *testing.T, names ...string) *serve.Handler {
 	for _, n := range names {
 		entries = append(entries, store.UpstreamEntry{Name: n})
 	}
-	u, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, Channel: "mirror",
+	u, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "mirror", Visibility: store.Public,
 		Platforms: []string{"linux_amd64"}, Entries: entries})
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +130,7 @@ func TestPassthrough(t *testing.T) {
 		// spec 0052: the tenant's own json in a signed channel changes nothing here: a client names
 		// the repository it installs from
 		repl := signed(t, en.key, cpp("9.0", "v2.0.0"), 7, "json_duckdb_cpp_init")
-		if _, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(repl), release.AddOptions{Name: "json"}); err != nil {
+		if _, _, err := placeOwn(en.rel, "prod", repl, "json"); err != nil {
 			t.Fatal(err)
 		}
 		if code, body, _ := fetch(t, h, "GET", P); code != 200 || !bytes.Equal(body, file) {
@@ -158,7 +158,7 @@ func TestPassthroughBesideSigned(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		// the tenant's own httpfs, released before the passthrough upstream exists
 		own := signed(t, en.key, cpp("9.0", "v2.0.0"), 7, "httpfs_duckdb_cpp_init")
-		if _, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(own), release.AddOptions{Name: "httpfs"}); err != nil {
+		if _, _, err := placeOwn(en.rel, "prod", own, "httpfs"); err != nil {
 			t.Fatal(err)
 		}
 		duck := signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "httpfs_duckdb_cpp_init")
@@ -174,7 +174,7 @@ func TestPassthroughBesideSigned(t *testing.T) {
 		theirs.keys = []string{base64.StdEncoding.EncodeToString(der)}
 		theirs.put("v2.0.0", "linux_amd64", "httpfs", signed(t, other, cpp("1.0", "v2.0.0"), 3, "httpfs_duckdb_cpp_init"))
 		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "theirs", Kind: store.UpstreamRepo, Prefix: theirs.srv.URL,
-			Keys: []string{extfile.Fingerprint(&other.PublicKey)}, Channel: "other", Platforms: []string{"linux_amd64"},
+			Keys: []string{extfile.Fingerprint(&other.PublicKey)}, FollowIn: "other", Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "httpfs"}}}); err != nil {
 			t.Fatal(err)
 		}
@@ -192,7 +192,7 @@ func TestPassthroughBesideSigned(t *testing.T) {
 			t.Fatalf("DuckDB's httpfs from the passthrough channel: %d", code)
 		}
 		// asking for a private passthrough upstream is refused
-		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core2", Kind: store.UpstreamCore, Channel: "mirror",
+		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core2", Kind: store.UpstreamCore, FollowIn: "mirror",
 			Platforms: []string{"linux_amd64"}, Visibility: store.Private}); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("a private passthrough upstream: %v", err)
 		}
@@ -311,7 +311,7 @@ func TestPassthroughFollow(t *testing.T) {
 		if err != nil || len(fs) != 1 || fs[0].Source != "upstream:core" || fs[0].Mode != store.RuleAuto {
 			t.Fatalf("the passthrough channel's follow: %+v %v", fs, err)
 		}
-		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core2", Kind: store.UpstreamCore, Channel: "mirror",
+		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core2", Kind: store.UpstreamCore, FollowIn: "mirror", Visibility: store.Public,
 			Platforms: []string{"linux_amd64"}}); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "exactly one follow") {
 			t.Fatalf("a second upstream in a passthrough channel: %v", err)
 		}
@@ -360,7 +360,7 @@ func TestPassthroughFollow(t *testing.T) {
 		}
 		// a new duckdb-core upstream there is its follow, and serves what it brings (the removed one's
 		// release of the same body, taken over)
-		u, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core2", Kind: store.UpstreamCore, Channel: "mirror",
+		u, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core2", Kind: store.UpstreamCore, FollowIn: "mirror", Visibility: store.Public,
 			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "json"}}})
 		if err != nil {
 			t.Fatal(err)

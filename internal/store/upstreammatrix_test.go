@@ -20,10 +20,14 @@ func TestMigrationUpstreamFollows(t *testing.T) {
 		tn, ch := fixture(t, s)
 		var ids []string
 		for _, name := range []string{"core", "repo"} {
-			u := store.Upstream{TenantID: tn.ID, Name: name, Kind: store.UpstreamCore, ChannelID: ch.ID, Mode: store.ModeMirror,
-				FetchMode: store.FetchEager, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t"}
-			inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })
-			ids = append(ids, u.ID)
+			// as the schema at that level has it (a home channel: until migration 0066)
+			id := store.NewID()
+			if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, tenant_id, name, kind, channel_id, mode, visibility, state, version, "+
+				"request_dry_run, created_at, created_by) VALUES (?, ?, ?, 'duckdb-core', ?, 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
+				id, tn.ID, name, ch.ID, false, store.TimeArg(s, time.Now())); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, id)
 		}
 		inTx(t, s, func(tx *store.Tx) error {
 			_, _, err := tx.SetFollow(ctx, ch.ID, store.UpstreamSource(ids[1]), store.RuleManual, "os:1:t")
@@ -75,7 +79,7 @@ func TestMigrationUpstreamFollows(t *testing.T) {
 func TestMatrixVersions(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
-		tn, ch := fixture(t, s)
+		tn, _ := fixture(t, s)
 		inTx(t, s, func(tx *store.Tx) error {
 			for _, v := range []store.DuckDBVersion{{Name: "v2.1.0", Kind: "release"}, {Name: "v9.9.9-dev", Kind: "dev"}} {
 				if err := tx.AddDuckDBVersion(ctx, &v); err != nil {
@@ -90,7 +94,7 @@ func TestMatrixVersions(t *testing.T) {
 		}
 		registered := len(all) // the fixture's, and the two above
 		mk := func(name, kind string, own []string) store.Upstream {
-			u := store.Upstream{TenantID: tn.ID, Name: name, Kind: kind, Prefix: "https://r.example", ChannelID: ch.ID, Mode: store.ModeMirror,
+			u := store.Upstream{TenantID: tn.ID, Name: name, Kind: kind, Prefix: "https://r.example", Mode: store.ModeMirror,
 				FetchMode: store.FetchEager, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t",
 				Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "geo"}}, DuckDBVersions: own}
 			if kind != store.UpstreamRepo {
@@ -166,7 +170,7 @@ func TestArrivalReads(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		tn, ch := fixture(t, s)
-		u := store.Upstream{TenantID: tn.ID, Name: "core", Kind: store.UpstreamCore, ChannelID: ch.ID, Mode: store.ModeMirror,
+		u := store.Upstream{TenantID: tn.ID, Name: "core", Kind: store.UpstreamCore, Mode: store.ModeMirror,
 			FetchMode: store.FetchEager, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t"}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })
 		src := store.UpstreamSource(u.ID)

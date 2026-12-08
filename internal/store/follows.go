@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
@@ -53,8 +52,8 @@ func (t *Tx) SetFollow(ctx context.Context, channelID, source, mode, actor strin
 	return err == nil, "", t.s.mapErr(err, "follow")
 }
 
-// RemoveFollow stops a channel following a source, with its skipped names; the rules it wrote stay
-// (their mode follow then acts as manual). ErrNotFound when it did not follow it.
+// RemoveFollow stops a channel following a source; the rules it wrote stay (their mode follow then
+// acts as manual). ErrNotFound when it did not follow it.
 func (t *Tx) RemoveFollow(ctx context.Context, channelID, source string) error {
 	res, err := t.exec(ctx, "DELETE FROM channel_follows WHERE channel_id = ? AND source = ?", channelID, source)
 	if err != nil {
@@ -63,15 +62,13 @@ func (t *Tx) RemoveFollow(ctx context.Context, channelID, source string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	_, err = t.exec(ctx, "DELETE FROM follow_skips WHERE channel_id = ? AND source = ?", channelID, source)
-	return err
+	return nil
 }
 
-// dropFollows removes every follow of a source, with its skipped names, and the decisions on its
-// names (spec 0041): the source is gone. The rules they wrote stay (mode follow, acting as manual).
+// dropFollows removes every follow of a source, and the decisions on its names (spec 0041): the
+// source is gone. The rules they wrote stay (mode follow, acting as manual).
 func (t *Tx) dropFollows(ctx context.Context, source string) error {
-	for _, q := range []string{"DELETE FROM follow_skips WHERE source = ?", "DELETE FROM channel_follows WHERE source = ?",
-		"DELETE FROM decisions WHERE source = ?"} {
+	for _, q := range []string{"DELETE FROM channel_follows WHERE source = ?", "DELETE FROM decisions WHERE source = ?"} {
 		if _, err := t.exec(ctx, q, source); err != nil {
 			return err
 		}
@@ -207,21 +204,6 @@ func (s *Store) FollowMode(ctx context.Context, channelID, source string) (mode 
 	return mode, err
 }
 
-// FollowSkips are the names a follow skips, with the reason, by name.
-func (s *Store) FollowSkips(ctx context.Context, channelID, source string) (map[string]string, error) {
-	out := map[string]string{}
-	err := s.eachRow(ctx, "SELECT name, reason FROM follow_skips WHERE channel_id = ? AND source = ?", []any{channelID, source},
-		func(sc func(...any) error) error {
-			var n, r string
-			if err := sc(&n, &r); err != nil {
-				return err
-			}
-			out[n] = r
-			return nil
-		})
-	return out, err
-}
-
 // DueFollow is a follow the placement pass looks at, with its tenant and its channel's package type
 // (spec 0034: a follow takes its source's names of that type only), and when the pass last looked at
 // it (zero: never; spec 0053: a name it loses is told of once per new build).
@@ -246,7 +228,9 @@ JOIN tenants t ON t.id = c.tenant_id WHERE c.kind IN ('signed', 'passthrough') A
 		args = append(args, s.d.timeArg(s.Now()))
 	}
 	var out []DueFollow
-	err := s.eachRow(ctx, q+" ORDER BY c.tenant_id, f.channel_id, f.source", args, func(sc func(...any) error) error {
+	// a channel's follows in the order they were set: the first set takes a free name (spec 0053's
+	// precedence), so the pass looks at them in that order
+	err := s.eachRow(ctx, q+" ORDER BY c.tenant_id, f.channel_id, f.set_at, f.source", args, func(sc func(...any) error) error {
 		var f DueFollow
 		if err := sc(&f.TenantID, &f.ChannelID, &f.Source, &f.PackageType, scanTime{&f.CheckedAt}); err != nil {
 			return err
@@ -260,34 +244,15 @@ JOIN tenants t ON t.id = c.tenant_id WHERE c.kind IN ('signed', 'passthrough') A
 }
 
 // FollowLook records the placement pass's look at a follow, begun at start: when (builds made after
-// it are looked at next time) and the names it skipped, with the reason (transitional: the skip rows
-// go in spec 0053 phase 4d, a loss being an event, follow.skip). It is due no more, unless made due
-// since the look began (due_at after start: looked at again). A follow set again since the look began
-// is left alone.
-func (s *Store) FollowLook(ctx context.Context, f DueFollow, start, at time.Time, skips map[string]string) error {
+// it are looked at next time; spec 0053: a name it lost is an event, follow.skip, not a row). It is
+// due no more, unless made due since the look began (due_at after start: looked at again). A follow
+// set again since the look began is left alone.
+func (s *Store) FollowLook(ctx context.Context, f DueFollow, start, at time.Time) error {
 	return s.InTx(ctx, "", func(tx *Tx) error {
-		res, err := tx.exec(ctx, `UPDATE channel_follows SET checked_at = ?, due_at = CASE WHEN due_at > ? THEN due_at ELSE NULL END
+		_, err := tx.exec(ctx, `UPDATE channel_follows SET checked_at = ?, due_at = CASE WHEN due_at > ? THEN due_at ELSE NULL END
 WHERE channel_id = ? AND source = ? AND set_at <= ?`,
 			tx.s.d.timeArg(at), tx.s.d.timeArg(start), f.ChannelID, f.Source, tx.s.d.timeArg(start))
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return nil
-		}
-		if _, err := tx.exec(ctx, "DELETE FROM follow_skips WHERE channel_id = ? AND source = ?", f.ChannelID, f.Source); err != nil {
-			return err
-		}
-		for name, reason := range skips {
-			if len(reason) > 200 {
-				reason = strings.ToValidUTF8(reason[:200], "")
-			}
-			if _, err := tx.exec(ctx, "INSERT INTO follow_skips (channel_id, source, name, reason) VALUES (?, ?, ?, ?)",
-				f.ChannelID, f.Source, name, reason); err != nil {
-				return err
-			}
-		}
-		return nil
+		return err
 	})
 }
 

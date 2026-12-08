@@ -123,9 +123,6 @@ func upstreamArrival(ctx context.Context, tx *store.Tx, a authz.Actor, in Ingest
 	if in.Trigger != "" {
 		f["trigger"] = in.Trigger
 	}
-	if !bb.AvailableAt.IsZero() { // a source's hold (until spec 0053 phase 4d)
-		f["available_at"] = bb.AvailableAt
-	}
 	typedEvent(f, bb.PackageType)
 	return tx.Event(ctx, bb.TenantID, a.String(), "catalogue.arrival", "ext:"+bb.Name, f)
 }

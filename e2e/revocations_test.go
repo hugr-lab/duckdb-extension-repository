@@ -83,7 +83,7 @@ func TestUpstreamRevocations(t *testing.T) {
 		up := &upstream.Service{Store: k.st, Releases: k.rel, Blob: k.blob, Fetch: eg, Authz: authz.ServerAdmin{}, MaxBody: 256 << 20,
 			MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
 		if _, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + port + "/acme/prod",
-			Channel: "prod", Visibility: store.Public, Keys: []string{of.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
+			FollowIn: "prod", Visibility: store.Public, Keys: []string{of.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
 			Entries: []store.UpstreamEntry{{Name: demo}}, Revocations: revocations}); err != nil {
 			t.Fatal(err)
 		}
@@ -153,7 +153,7 @@ func TestUpstreamRevocations(t *testing.T) {
 	run(bUp) // a lifted yank is not applied again
 	mustServe(bk, "prod", true)
 
-	// B promotes it to nightly; C mirrors B's prod, the switch on
+	// B places it in nightly; C mirrors B's prod, the switch on
 	if _, err := bk.ten.CreateChannel(ctx, serveAdmin, "acme", "nightly", store.ChannelSigned, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,8 @@ func TestUpstreamRevocations(t *testing.T) {
 	if _, err := bk.keys.Add(ctx, serveAdmin, "acme", "nightly", "file:n.pem", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := bk.rel.Promote(ctx, serveAdmin, "acme", "nightly", demo, release.PromoteOptions{From: "prod", Version: version}); err != nil {
+	// placed by hand from the catalogue (spec 0053 phase 4d: what the promotion did)
+	if _, _, err := bk.rel.Place(ctx, serveAdmin, "acme", "nightly", demo, release.PlaceOptions{Source: "upstream:src", Version: version}); err != nil {
 		t.Fatal(err)
 	}
 	mustServe(bk, "nightly", true)

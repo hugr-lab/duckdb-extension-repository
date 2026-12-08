@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -154,18 +153,3 @@ func (b *hashedBody) Read(p []byte) (int, error) {
 }
 
 func (b *hashedBody) Close() error { return b.rc.Close() }
-
-// statement and signature are a signed request's, as they came, for the release's record.
-func (c caller) statement() string {
-	if c.signed == nil {
-		return ""
-	}
-	return string(c.signed.Statement.Raw)
-}
-
-func (c caller) signature() string {
-	if c.signed == nil {
-		return ""
-	}
-	return base64.StdEncoding.EncodeToString(c.signed.Signature)
-}

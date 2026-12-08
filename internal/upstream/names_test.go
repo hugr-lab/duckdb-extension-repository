@@ -1,7 +1,6 @@
 package upstream_test
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
@@ -25,9 +23,9 @@ func (en *env) discovered(t *testing.T) []string {
 
 // Spec 0039 PR 2: "*" on a mirror of a kista channel takes the names the remote's -/names lists,
 // DuckDB's among them (spec 0052), except what a pull-through "*" never takes (an alias, a bad
-// name) and names another upstream of the channel lists (a name another source of the tenant holds
-// is taken too, spec 0053 phase 4b: the channel's rule decides); they join the matrix as listed
-// names and are fetched.
+// name) and what it lists itself (a name another source of the tenant holds or another upstream lists
+// is taken too, spec 0053 phases 4b and 4d: the channel's rule decides); they join the matrix as
+// listed names and are fetched.
 // A failed or cut listing deletes nothing; a complete one removes a name that left, its releases
 // kept. "*" is refused on a mirror whose remote is not a kista, and its removal forgets the names.
 func TestDiscovery(t *testing.T) {
@@ -42,8 +40,7 @@ func TestDiscovery(t *testing.T) {
 			en.repo.put("v2.0.0", "linux_amd64", n, signed(t, en.key, cpp("1.0", "v2.0.0"), len(n), n+"_duckdb_cpp_init"))
 		}
 		// the tenant's own build of "own"; another upstream of the channel lists "other"
-		if _, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(signed(t, nil, cpp("1.0", "v2.0.0"), 9, "own_duckdb_cpp_init")),
-			release.AddOptions{Name: "own"}); err != nil {
+		if _, _, err := placeOwn(en.rel, "prod", signed(t, nil, cpp("1.0", "v2.0.0"), 9, "own_duckdb_cpp_init"), "own"); err != nil {
 			t.Fatal(err)
 		}
 		other := en.specOne(store.UpstreamEntry{Name: "other"})
@@ -59,10 +56,10 @@ func TestDiscovery(t *testing.T) {
 			t.Fatalf("add: %+v %v", u, err)
 		}
 		r := en.sync(t, false)
-		if r.Counts["discovered"] != 5 || r.Counts[store.CellLanded] != 3 || r.Counts[store.CellMissing] != 2 {
+		if r.Counts["discovered"] != 6 || r.Counts[store.CellLanded] != 3 || r.Counts[store.CellMissing] != 3 {
 			t.Fatalf("run: %+v", r)
 		}
-		if got := en.discovered(t); !slices.Equal(got, []string{"geo", "httpfs", "own", "tresor", "zzz"}) {
+		if got := en.discovered(t); !slices.Equal(got, []string{"geo", "httpfs", "other", "own", "tresor", "zzz"}) {
 			t.Fatalf("discovered: %v", got)
 		}
 		if rs := en.releases(t, "own"); len(rs) != 1 || rs[0].Source != store.SourceTenant {
@@ -77,19 +74,23 @@ func TestDiscovery(t *testing.T) {
 			var err error
 			cells, err = tx.TenantCells(ctx, en.tenantID(t), "")
 			return err
-		}); err != nil || cells != 5+1 {
+		}); err != nil || cells != 6+1 {
 			t.Fatalf("tenant cells: %d %v", cells, err)
 		}
-		// another upstream of the channel listing a discovered name is a collision
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "second", store.UpstreamEntry{Name: "geo"}); !errors.Is(err, upstream.ErrCollision) {
+		// another upstream listing a discovered name: no collision (spec 0053 phase 4d: a channel's rule
+		// decides)
+		if _, err := en.up.PutEntry(ctx, admin, "acme", "second", store.UpstreamEntry{Name: "geo"}); err != nil {
 			t.Fatalf("listing a discovered name: %v", err)
+		}
+		if err := en.up.RemoveEntry(ctx, admin, "acme", "second", "geo"); err != nil {
+			t.Fatal(err)
 		}
 
 		// a failed listing, and a cut one, delete nothing
 		en.repo.mu.Lock()
 		en.repo.namesStatus = http.StatusBadGateway
 		en.repo.mu.Unlock()
-		if r := en.sync(t, false); !hasProblem(r, "names") || !slices.Equal(en.discovered(t), []string{"geo", "httpfs", "own", "tresor", "zzz"}) {
+		if r := en.sync(t, false); !hasProblem(r, "names") || !slices.Equal(en.discovered(t), []string{"geo", "httpfs", "other", "own", "tresor", "zzz"}) {
 			t.Fatalf("a failed listing: %+v %v", r, en.discovered(t))
 		}
 		// a complete listing without geo removes it; its release stays

@@ -99,7 +99,7 @@ func Entry(kind, mode string, e *store.UpstreamEntry) error {
 		}
 		return nil
 	}
-	// an upstream's names are of its home channel's type, a DuckDB extension's (spec 0034: every upstream is one's)
+	// an upstream's names are DuckDB extensions (spec 0034: every upstream is one's)
 	if c := aliases.Canonical(pkgtype.DuckDBExtension, e.Name); c != "" {
 		return fmt.Errorf("%w: %q is an alias; DuckDB installs it as %q", store.ErrInvalid, e.Name, c)
 	}

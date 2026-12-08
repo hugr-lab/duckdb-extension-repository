@@ -170,8 +170,8 @@ func TestWithdrawNoDowngrade(t *testing.T) {
 	})
 }
 
-// Spec 0033 phase B (review): a promotion of a withdrawn entry's release into a channel holding the
-// same build already is refused, not answered as made.
+// Spec 0033 phase B (review): a placement of a withdrawn entry into a channel holding the same build
+// already is refused, not answered as made (spec 0053 phase 4d: promotion is a placement).
 func TestWithdrawnPromotion(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p, land := publisherPlacing(t, en)
@@ -181,14 +181,14 @@ func TestWithdrawnPromotion(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, _, err := p.rel.Promote(ctx, admin, "acme", "prod", "geo", release.PromoteOptions{From: "staging", Version: "1.0"}); err != nil {
-			t.Fatalf("before the withdrawal: %v", err)
+		if _, existed, err := p.rel.Place(ctx, admin, "acme", "prod", "geo", release.PlaceOptions{Source: "publisher:enterest-ci", Version: "1.0"}); err != nil || !existed {
+			t.Fatalf("before the withdrawal: %v %v", existed, err)
 		}
 		if _, err := p.rel.Withdraw(ctx, admin, "acme", "", "publisher:enterest-ci", "geo", "1.0", "CVE"); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := p.rel.Promote(ctx, admin, "acme", "prod", "geo", release.PromoteOptions{From: "staging", Version: "1.0"}); !errors.Is(err, store.ErrWithdrawn) {
-			t.Fatalf("a withdrawn release promoted: %v", err)
+		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "geo", release.PlaceOptions{Source: "publisher:enterest-ci", Version: "1.0"}); !errors.Is(err, store.ErrWithdrawn) {
+			t.Fatalf("a withdrawn release placed again: %v", err)
 		}
 	})
 }

@@ -45,10 +45,6 @@ func TestTenantBytesLimit(t *testing.T) {
 		if _, _, err := p.catalogueOnly(t, cpp("1.1")); !errors.As(err, &le) || le.Limit != store.LimitBytes {
 			t.Fatalf("a publication at a full tenant: %v", err)
 		}
-		if _, _, err := p.pubs.Add(ctx, p.pub, "acme", "staging", bytes.NewReader(built(t, cpp("1.1"), "tresor_duckdb_cpp_init")),
-			publish("tresor", "1.1", "linux_amd64")); !errors.Is(err, store.ErrTenantLimit) {
-			t.Fatalf("a publication into a channel at a full tenant: %v", err)
-		}
 		p.pubs.MaxEntries = 1 // the per-source cap exempts an administrator's add; the tenant limit does not
 		add := func(c []byte) error {
 			_, _, err := p.rel.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(c), release.AddOptions{Name: "tresor"})
@@ -126,42 +122,6 @@ func TestTenantBytesLimitIcons(t *testing.T) {
 		}
 		if _, err := rel.SetEntryMeta(ctx, admin, "acme", "", "publisher:enterest-ci", "geo", release.MetaWrite{Icon: big}); !errors.Is(err, store.ErrTenantLimit) {
 			t.Fatalf("another publisher's icon past the limit: %v", err)
-		}
-	})
-}
-
-// Spec 0038, regression: an intake's build is in flight between its insert and its release; a
-// second intake meanwhile does not take the room it needs. Exactly one of the two is kept, and the
-// tenant never holds more than its limit.
-func TestTenantBytesLimitInFlight(t *testing.T) {
-	each(t, func(t *testing.T, en *env) {
-		p := newPlacing(t, en)
-		p.publish(t, cpp("1.0"))
-		tn, _ := p.st.GetTenant(ctx, "acme")
-		used, _ := p.st.TenantBytes(ctx, tn.ID)
-		one := int64(len(built(t, cpp("1.1"), "tresor_duckdb_cpp_init")))
-		// room for one more body of about that size, not two
-		if _, _, err := p.ten.SetTenantLimits(ctx, admin, "acme", map[string]int64{store.LimitBytes: used + one + one/2}, ""); err != nil {
-			t.Fatal(err)
-		}
-		var second error
-		release.SetAfterBuild(p.pubs, func(store.Build) {
-			release.SetAfterBuild(p.pubs, nil)
-			_, _, second = p.pubs.Add(ctx, p.pub, "acme", "staging", bytes.NewReader(built(t, cpp("1.2"), "tresor_duckdb_cpp_init")),
-				publish("tresor", "1.2", "linux_amd64"))
-		})
-		_, _, first := p.pubs.Add(ctx, p.pub, "acme", "staging", bytes.NewReader(built(t, cpp("1.1"), "tresor_duckdb_cpp_init")),
-			publish("tresor", "1.1", "linux_amd64"))
-		if (first == nil) == (second == nil) {
-			t.Fatalf("both or neither kept: %v, %v", first, second)
-		}
-		for _, err := range []error{first, second} {
-			if err != nil && !errors.Is(err, store.ErrTenantLimit) {
-				t.Fatalf("refused otherwise: %v", err)
-			}
-		}
-		if now, _ := p.st.TenantBytes(ctx, tn.ID); now > used+one+one/2 {
-			t.Fatalf("past the limit: %d > %d", now, used+one+one/2)
 		}
 	})
 }

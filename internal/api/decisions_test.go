@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -66,7 +65,8 @@ func TestDecisionRoutes(t *testing.T) {
 		t.Fatalf("the tenant's dismissal: %s", r.body)
 	}
 	call(200, "PUT", T+"/decisions", ta, `{"kind":"dismiss","source":"tenant","name":"acl","situation":["prod","staging"]}`)
-	call(201, "PUT", T+"/decisions", ta, `{"kind":"dismiss","channel":"prod","source":"tenant","name":"acl","situation":"reserved"}`)
+	// a channel's dismissal (a follow's skip's) went with the skip rows (spec 0053 phase 4d)
+	call(400, "PUT", T+"/decisions", ta, `{"kind":"dismiss","channel":"prod","source":"tenant","name":"acl","situation":"reserved"}`)
 
 	// the checks
 	for body, want := range map[string]int{
@@ -76,7 +76,7 @@ func TestDecisionRoutes(t *testing.T) {
 		`{"kind":"skip","channel":"prod","source":"tenant","name":"acl","version":"1.0","situation":"x"}`:                   400,
 		`{"kind":"dismiss","channel":"prod","source":"tenant","name":"acl","version":"1.0","situation":"x"}`:                400,
 		`{"kind":"dismiss","channel":"prod","source":"tenant","name":"acl"}`:                                                400,
-		`{"kind":"dismiss","channel":"prod","source":"tenant","name":"acl","situation":["prod"]}`:                           400, // a follow skip's is a string
+		`{"kind":"dismiss","channel":"prod","source":"tenant","name":"acl","situation":["prod"]}`:                           400, // the tenant's names no channel
 		`{"kind":"dismiss","source":"tenant","name":"acl","situation":"reserved"}`:                                          400, // the tenant's is an array
 		`{"kind":"dismiss","source":"tenant","name":"acl","situation":["nope"]}`:                                            400, // not a channel
 		`{"kind":"dismiss","channel":"prod","source":"tenant","name":"acl","situation":"` + strings.Repeat("x", 401) + `"}`: 400,
@@ -101,26 +101,26 @@ func TestDecisionRoutes(t *testing.T) {
 		return out.Decisions
 	}
 	all := call(200, "GET", T+"/decisions", ta, "")
-	if ds := list(all); len(ds) != 3 || ds[0]["etag"] == nil || ds[1]["etag"] == nil || ds[2]["etag"] == nil {
+	if ds := list(all); len(ds) != 2 || ds[0]["etag"] == nil || ds[1]["etag"] == nil {
 		t.Fatalf("the decisions: %s", all.body)
 	}
 	if a := call(200, "GET", T+"/decisions", aud, ""); !bytes.Equal(a.body, all.body) {
 		t.Fatalf("an auditor's: %s", a.body)
 	}
-	if ds := list(call(200, "GET", T+"/decisions?channel=prod", ta, "")); len(ds) != 2 {
+	if ds := list(call(200, "GET", T+"/decisions?channel=prod", ta, "")); len(ds) != 1 {
 		t.Fatalf("prod's: %v", ds)
 	}
-	if ds := list(call(200, "GET", T+"/decisions?type=duckdb_extension", ta, "")); len(ds) != 3 {
+	if ds := list(call(200, "GET", T+"/decisions?type=duckdb_extension", ta, "")); len(ds) != 2 {
 		t.Fatalf("of the type: %v", ds)
 	}
 	call(404, "GET", T+"/decisions?channel=nope", ta, "")
-	first := call(200, "GET", T+"/decisions?limit=2", ta, "").json(t)
+	first := call(200, "GET", T+"/decisions?limit=1", ta, "").json(t)
 	next, _ := first["next"].(string)
-	if rest := list(call(200, "GET", T+"/decisions?limit=2&cursor="+url.QueryEscape(next), ta, "")); next == "" || len(rest) != 1 {
+	if rest := list(call(200, "GET", T+"/decisions?limit=1&cursor="+url.QueryEscape(next), ta, "")); next == "" || len(rest) != 1 {
 		t.Fatalf("paging: %v %v", first, rest)
 	}
 	// a channel's administrator reads its channel's, on the channel's route only, and writes nothing
-	if ds := list(call(200, "GET", T+"/channels/prod/decisions", carl, "")); len(ds) != 2 || ds[0]["channel"] != "prod" {
+	if ds := list(call(200, "GET", T+"/channels/prod/decisions", carl, "")); len(ds) != 1 || ds[0]["channel"] != "prod" {
 		t.Fatalf("prod's administrator: %v", ds)
 	}
 	if ds := list(call(200, "GET", T+"/channels/staging/decisions", ta, "")); len(ds) != 0 {
@@ -171,7 +171,7 @@ func TestDecisionRoutes(t *testing.T) {
 		}
 	}
 	if strings.Join(got, ", ") != "decision.set channel:prod/ext:acl skip, decision.set channel:prod/ext:acl skip, decision.set ext:acl dismiss, "+
-		"decision.set ext:acl dismiss, decision.set channel:prod/ext:acl dismiss, decision.clear channel:prod/ext:acl skip" {
+		"decision.set ext:acl dismiss, decision.clear channel:prod/ext:acl skip" {
 		t.Fatalf("the events: %v", got)
 	}
 }
@@ -293,8 +293,8 @@ func TestChannelAdminEvents(t *testing.T) {
 	}
 }
 
-// Spec 0041: held_until in the catalogue's list, waiting and waits_until on a rule, and what a
-// blocked body is.
+// Spec 0041: waiting and waits_until on a rule, and what a blocked body is (spec 0053 phase 4d: no
+// held_until, a source's hold gone).
 func TestCatalogueHomeReads(t *testing.T) {
 	m := newMgmt(t)
 	const T = "/api/v1/tenants/acme"
@@ -308,17 +308,13 @@ func TestCatalogueHomeReads(t *testing.T) {
 		return r
 	}
 	b := m.catalogueEntry(t, "tiles", "1.0")
-	held := m.catalogueEntry(t, "tiles", "1.1")
-	until := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
-	if err := store.ExecRaw(ctx, m.st, "UPDATE builds SET available_at = ? WHERE id = ?", store.TimeArg(m.st, until), held.ID); err != nil {
-		t.Fatal(err)
-	}
+	m.catalogueEntry(t, "tiles", "1.1")
 	es := call(200, "GET", T+"/catalogue?name=tiles", "").json(t)["entries"].([]any)
-	if e := es[0].(map[string]any); len(es) != 1 || e["held_until"].(map[string]any)["1.1"] != until.Format(time.RFC3339) {
-		t.Fatalf("held_until: %v", es)
+	if e := es[0].(map[string]any); len(es) != 1 || e["held_until"] != nil {
+		t.Fatalf("the entry: %v", es)
 	}
 	call(200, "PUT", T+"/channels/prod/sources/tiles", `{"source":"tenant","mode":"manual"}`)
-	if s := call(200, "GET", T+"/channels/prod/sources/tiles", "").json(t); s["waiting"] != "1.0" || s["waits_until"] != nil {
+	if s := call(200, "GET", T+"/channels/prod/sources/tiles", "").json(t); s["waiting"] != "1.1" || s["waits_until"] != nil {
 		t.Fatalf("a manual rule's waiting: %v", s)
 	}
 	// an auto rule whose candidate is within the channel's delay: waits_until, and it waits (spec 0053:
@@ -333,15 +329,12 @@ func TestCatalogueHomeReads(t *testing.T) {
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &geo) }); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ExecRaw(ctx, m.st, "UPDATE builds SET available_at = ? WHERE id = ?", store.TimeArg(m.st, until), geo.ID); err != nil {
-		t.Fatal(err)
-	}
 	call(200, "PUT", T+"/channels/prod/sources/geo", `{"source":"publisher:ci","mode":"auto"}`)
 	call(200, "PUT", T+"/channels/prod/hold", `{"hold":"3h"}`)
 	found := false
 	for _, x := range call(200, "GET", T+"/channels/prod/sources", "").json(t)["sources"].([]any) {
 		if s := x.(map[string]any); s["name"] == "geo" {
-			if found = true; s["waits_until"] == nil || s["waits_until"] == until.Format(time.RFC3339) || s["waits_for"] != "1.0" || s["waiting"] != "1.0" {
+			if found = true; s["waits_until"] == nil || s["waits_for"] != "1.0" || s["waiting"] != "1.0" {
 				t.Fatalf("an auto rule waiting for the channel's delay: %v", s)
 			}
 		}

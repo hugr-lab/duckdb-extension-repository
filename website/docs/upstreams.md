@@ -35,18 +35,16 @@ a request. The design reasoning is in
 | `pull-through` | never runs; a granted caller's miss on a DuckDB route fetches that one binary in the background |
 | `bundle` | never contacts its source: only bundle imports fill it, on an air-gapped site ([Bundle mode](#bundle-mode)) |
 
-An upstream is added in a channel, its **home channel**: that is an upstream and the channel's
-follow of it (`auto`), nothing more. Its runs, its lazy and pull-through fetches and its bundle
-imports land builds in the catalogue as its own source, never straight into a channel; every channel
-whose rule names the upstream, or that follows it, takes them as the rule says, the home channel
-among them while it follows the upstream (unfollowing it there leaves the upstream filling the
-catalogue for the others). A lazy or pull-through upstream is asked from any channel whose rule of
-the name names it, or that follows it. Bodies are stored once per storage domain. A name is on the
-allowlist of at most one upstream of a home channel; across upstreams, a channel's rules decide
-([precedence](catalogue.md#take-a-publishers-builds)). Until spec 0053 phase 4d removes it, the home
-channel is still recorded (`channel`), and an upstream is always added in one: `upstream add
--channel` and the home channel go in phase 4d, when an upstream fills the catalogue alone and every
-channel takes it by a follow or a rule.
+An upstream is made in no channel (spec 0053 phase 4d). Its runs, its lazy and pull-through fetches
+and its bundle imports land builds in the catalogue as its own source, never straight into a
+channel; every channel whose rule names the upstream, or that follows it, takes them as the rule
+says. A channel follows an upstream with `kista admin channel follow <tenant>/<channel>
+upstream:<name>`, `PUT …/channels/{c}/follows/upstream:<name>` or the channel's Sources tab in the
+console. A lazy or pull-through upstream is asked from any channel whose rule of the name names it,
+or that follows it. Bodies are stored once per storage domain. Two upstreams may list the same name:
+each is its own source, and a channel's rules decide
+([precedence](catalogue.md#take-a-publishers-builds): in a channel that follows both, the follow set
+first takes the name).
 
 ## What is fetched
 
@@ -135,26 +133,29 @@ A refused cell is logged and counted; it never stops the run. A cell that turns 
 ## Adding an upstream
 
 ```bash
-# DuckDB core extensions into a signed channel, private by default
+# DuckDB core extensions, private by default
 kista admin -config /etc/kista/kista.yaml upstream add acme core \
-  -kind duckdb-core -channel prod \
+  -kind duckdb-core \
   -platforms linux_amd64,linux_arm64,osx_arm64 \
   -extensions httpfs,spatial,postgres_scanner
 
 # a few community extensions, public
 kista admin -config /etc/kista/kista.yaml upstream add acme community \
-  -kind duckdb-community -channel prod -platforms linux_amd64 -extensions h3,prql -public
+  -kind duckdb-community -platforms linux_amd64 -extensions h3,prql -public
 
 # another kista's channel, its signing key pinned by fingerprint
 kista admin -config /etc/kista/kista.yaml upstream add acme hugr \
   -kind repository -prefix https://kista.hugr.example/hugr/prod \
-  -keys sha256:3f9a… -channel prod -platforms linux_amd64 -extensions tresor,hugr_node
+  -keys sha256:3f9a… -platforms linux_amd64 -extensions tresor,hugr_node
+
+# a signed channel takes their builds by following them
+kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:core
+kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:community
 ```
 
 | Flag | Field | Meaning |
 | --- | --- | --- |
 | `-kind` | `kind` | `duckdb-core`, `duckdb-community` or `repository` (fixed at creation) |
-| `-channel` | `channel` | its home channel, which follows it (fixed; goes in spec 0053 phase 4d) |
 | `-platforms` | `platforms` | at least one, in DuckDB's platform grammar |
 | `-extensions` | `extensions` | the allowlist; `*` for any name (pull-through), or every name a kista channel serves (a repository mirror of a kista: [`*` on a mirror of a kista](#on-a-mirror-of-a-kista)) |
 | `-prefix` | `prefix` | `repository` only: an `https://` URL with an optional port and path (fixed) |
@@ -172,12 +173,14 @@ Over the API, the same record is `POST /api/v1/tenants/{t}/upstreams` with a JSO
 {
   "name": "core",
   "kind": "duckdb-core",
-  "channel": "prod",
   "platforms": ["linux_amd64", "osx_arm64"],
   "extensions": [{"name": "httpfs"}, {"name": "spatial", "versions": []}],
   "visibility": "private"
 }
 ```
+
+The body takes no `channel` (`400`, an unknown member): a channel follows the upstream afterwards
+(`PUT …/channels/{c}/follows/upstream:core`).
 
 For a `repository` upstream, kista reads the upstream's `.well-known/duckdb-extension-repo.json` when
 the upstream is added and at the start of every run (not in [bundle mode](#bundle-mode), which reads
@@ -186,23 +189,28 @@ used. Adding an upstream whose file lists none of its pinned keys is `400`. A ro
 upstream is followed by pinning the new fingerprint, never automatically. On the upstream kista,
 `kista admin key list <tenant>/<channel>` shows each key's fingerprint.
 
-Adding an upstream or an entry whose name another source holds in its channel is allowed: its cells
+Adding an upstream or an entry whose name another source holds in a channel is allowed: its cells
 are fetched into the catalogue all the same, and the channel's rule of the name keeps it from the
 follow until the channel's administrator switches the name's source to the upstream
-([A name's source in a channel](#a-names-source-in-a-channel)). Adding it makes the channel follow it
-(a `follow.set` event); a rule of the channel naming a removed upstream, for a name it lists, becomes
-its own (below): when it is added, and later when an entry, or a name its `*` discovers, adds the
-name (until spec 0053 phase 5a).
+([A name's source in a channel](#a-names-source-in-a-channel)). A new upstream takes nothing
+from a removed one, when it is added or when it lists a name later: its runs land its own builds,
+and a channel that follows it takes a name whose rule names a removed source as a name without a
+rule (below); a channel's yanks and purges of the removed one's releases do not pass to it either
+(block a body to keep it out).
 
 ### From the bootstrap
 
 An install made from a template can make its channels' upstreams on its first start: the
 `bootstrap` section's `upstreams` take the fields of `upstream add`, and are checked, made and
 recorded once, with the rest of the section
-([configuration](configuration.md#bootstrap), spec 0024): `channel:` is its home channel, an upstream
-and that channel's `auto` follow of it, and `duckdb_versions:` its own list. A new mirror is due at
-once. Upstreams wanted later are added here, as above: the bootstrap is not a reconciler, and a
-restart does not make a home channel follow its upstream again once the follow was removed.
+([configuration](configuration.md#bootstrap), spec 0024): `channel:` is sugar for an upstream and
+that channel's `auto` follow of it (in a passthrough channel, its one follow), and
+`duckdb_versions:` its own list. An upstream that exists already and is the same is kept, and
+the section's channel, one that exists or one the section makes, follows it where it does not
+(planned as `follow <channel> upstream:<name>`, `create`, checked as `channel follow` checks it,
+and made). A new mirror is due at once. Upstreams wanted later are added here, as above:
+the bootstrap is not a reconciler, and a restart does not make a channel follow its upstream again
+once the follow was removed (only an apply does, after `-rearm` and with `-adopt`).
 
 ## Changing an upstream
 
@@ -229,8 +237,9 @@ The upstream's `ETag` moves with every change to it or its lists; a sync does no
 yank them if you want them gone); the channels that follow it stop following it (`follow.clear`);
 and it removes its cells, the relayed licences of its entry (each a `license.remove`, reason
 `upstream removed`; an import there stays, under the entry's id form; see [Licensing](licensing.md#a-licences-entry))
-and the licence keys it brought. An upstream added again
-is another entry: its relay supplies nothing until it has fetched builds itself.
+and the licence keys it brought. An upstream added again is another source and another entry: it
+takes none of the removed one's rules or releases, and its relay supplies a name only once a build
+of it the upstream fetched itself is in the catalogue.
 
 **Pausing** an upstream stops runs after the cell in progress, so nothing new arrives from it;
 narrowing an entry's `versions`, or making a mirror lazy, stops fetching what they leave out. None of
@@ -348,11 +357,8 @@ skipped). A run without room counts `skipped_at_limit` ([A run at a limit](#a-ru
 | `failed` | the fetch failed (network, size, rate, the upstream's `401`/`403`), the catalogue's use could not be read, or a [limit](#a-run-at-a-limit) refused it (the tenant's bytes, the source's full catalogue); retried by the next run |
 | `not_asked` | a lazy mirror's cell nobody asked for, of no eager entry, never fetched: listed only with `?outcome=not_asked`, never stored |
 
-Upgrading to schema 65 records a cell's older outcome as the catalogue's: one that said what a run did
-in the home channel (`released`, `yanked`, `retired`, `held`) is `unchanged`, and one that said
-another source held the name there (`shadowed`, `other_source`) is removed, fetched again by the next
-run. The filter takes the outcomes above only: another (an older one, or a dry run's `would_land`)
-is `400`, naming them (spec 0053 phase 4c), and so is `-outcome` before `upstream cells` prints.
+The filter takes the outcomes above only: another (an older one, or a dry run's `would_land`) is
+`400`, naming them (spec 0053 phase 4c), and so is `-outcome` before `upstream cells` prints.
 
 Cells that leave the matrix are removed by the next run; removing an entry or a platform removes
 its cells at once. A build of the upstream that no cell holds any more stays in the catalogue while
@@ -364,8 +370,8 @@ passed since it landed (so they can still place it); then the collector takes it
 No name is reserved, in the server or in a tenant: a name an upstream lists is not held for it.
 Which source a channel serves a name from is the name's source in the channel (below): the first
 rule written for the name (a follow's, a placement's, an administrator's) decides, and a release
-from another source is refused from then on. So a publisher with `publish` on the channel, or
-another follow, can take a name an upstream lists but has not fetched yet (a lazy mirror's or a
+from another source is refused from then on. So another follow, or a placement by hand of another
+source, can take a name an upstream lists but has not fetched yet (a lazy mirror's or a
 pull-through upstream's); the upstream still fetches it into the catalogue, and the channel serves it
 once an administrator switches the rule. A channel that must take a name from its upstream gets a
 rule for it beforehand. In the index, an upstream release
@@ -379,14 +385,15 @@ A channel serves each extension name from one **source** (spec 0031):
 | --- | --- |
 | `upstream:<name>` | mirrored by that upstream (a run, a lazy or pull-through fetch, a bundle import) and placed by the channel's rule |
 | `publisher:<name>` | published by a request signed with that publisher's key |
-| `tenant` | an administrator's `release add`, or a publication by a tenant principal |
+| `tenant` | an administrator's upload by hand (`catalogue add`), or a publication into the catalogue by a tenant principal, placed by hand |
 
-A promotion keeps the source of the release it promotes: a build a publisher published into
-`incoming` and an administrator promoted to `prod` is the publisher's in `prod` too.
+A placement keeps the source of the build it places: a build a publisher published into the
+catalogue, placed in `incoming` and then in `prod`, is the publisher's in `prod` too.
 
-- **The first release of a name sets its source** in the channel (an `source.set` event with
-  `arrival: true`).
-- **Another source's release does not land:** a publication, an `add` or a promotion is refused
+- **The first rule of a name sets its source** in the channel: a follow's (mode `follow`, a
+  `source.set` event of actor `system:placement`), a placement by hand's (`manual`) or an
+  administrator's.
+- **Another source's release does not land:** a placement by hand of another source is refused
   with `409` (problem type `…/source`, naming the source); a mirror still fetches the name into the
   catalogue, and the channel's follow of it loses the name; a channel never asks a lazy or
   pull-through upstream for it.
@@ -398,19 +405,40 @@ A promotion keeps the source of the release it promotes: a build a publisher pub
   `tenant`, any of its upstreams, a publisher, whether it has releases there yet or not. The new
   source's releases are served at once; with a mode, the rule places what the catalogue holds of it
   at the placement pass's next look, and a lazy or pull-through upstream is asked from then on. Switching back serves the first source's releases again. `-clear` (`DELETE`) removes the
-  source: nothing serves the name until its next release lands and sets it again.
+  source: nothing serves the name until a rule names a source again (a follow takes it, an
+  administrator sets one, or a placement by hand writes the `manual` rule).
 - **A slot is its source's:** two sources may release the same version of a name in one channel,
   even the same body; each release is its source's, and a switch serves the selected one's.
-- **A removed upstream's names pass to its successor:** an upstream added again in a channel (a new
-  upstream there) takes, when it is added, the names it lists whose rule names a removed upstream,
-  each rule's mode kept, with the removed one's releases of them in the channel: their states,
-  visibility and current choices stay, so a version an administrator yanked stays yanked (its
-  cell is then `unchanged`, and another body of that version a `conflict`). Nothing else falls back by itself: a yanked or blocked release of the selected source
-  leaves the name unserved until it is active again or the source is switched.
+- **A rule naming a removed source counts as none** (an upstream or a publisher removed): a miss
+  of the name is offered to the channel's lazy and pull-through follows, and the name goes to the
+  first follow set that offers it (one whose source has a build of it the channel can serve), whose
+  rule (mode `follow`) replaces the removed one's when it takes the name. A rule naming a removed
+  source places nothing: its leftover builds (a version waiting for the channel's delay, the rest of
+  a version the channel holds) stay in the catalogue. Nothing is transferred: the removed source's
+  releases keep their source. The new rule records the removed source it replaced, and the channel
+  serves that one source's releases (listed as `selected`; the sources listing names it as
+  `serving`, with its current version) while the rule's new source has never had a current release
+  of the name, also while its build waits for the channel's delay; the new source's first current
+  release ends that for good: a later yank, purge or withdrawal of it never brings the removed
+  source back. A not-current placement (`-not-current`) does not end it, and is not served
+  meanwhile; a private placement, or one platform's, does: the replacement is per name, not per
+  platform or visibility. Only one removed source is ever served: a rule replacing a source that
+  never had a current release passes on the one it replaced. A passthrough channel serves no
+  replaced source: it serves nothing of the names until its new upstream places them. No licence is
+  served during a replacement: licences follow the rule's source, and are served once it has a
+  release (a removed source's keys count for nothing). A placement by hand of the name writes its
+  `manual` rule, as where it had none. A new upstream, or one removed and added again (another
+  source), takes nothing when it is added or lists a name later: its run lands its own builds
+  (`landed`, not `unchanged`), and the channels that follow it take the names then. It carries none
+  of the removed one's yanks or purges either: a version a channel yanked or purged from the removed
+  upstream is placed again from the new one by its rules; block the body to keep it out. Nothing
+  else falls back by itself: a yanked or blocked release of the selected source leaves the name
+  unserved until it is active again or the source is switched.
 - **Listing:** `kista admin channel source <tenant>/<channel>` (or `GET …/sources`) shows each name,
-  its source, its rule's mode, the newest version of the source the channel holds and the newest in
-  the catalogue, who set it and when, the sources that have releases of it in the channel, and the
-  placement pass's last outcome.
+  its source, its rule's mode, the newest version of the served source the channel holds and the
+  newest in the catalogue, who set it and when, the sources that have releases of it in the
+  channel, the placement pass's last outcome, and (`SERVING`, its last column; `serving`) the
+  removed source the rule replaced while its releases are served.
 
 ## The catalogue and a channel's rules
 
@@ -418,8 +446,7 @@ Every build that arrives in a tenant, mirrored or published, is a build of its s
 tenant's **catalogue** (spec 0033), and channels may take it from there ([The catalogue](catalogue.md)
 walks through the common tasks and the console's screens). A version is immutable
 within its source in the whole tenant: another body of a version an upstream or a publisher has, or
-had once released, is refused in any channel or in the catalogue (`409`; a mirror's cell is
-`conflict`). The tenant's own source (`tenant`, everyone who may publish in it) keeps the rule per
+had once released, is refused (`409`; a mirror's cell is `conflict`). The tenant's own source (`tenant`, everyone who may publish in it) keeps the rule per
 channel. A build is kept while a release holds it, or while it waits as landed: a mirror's version
 while a cell of the upstream holds its body (or until the longest delay of the channels taking the
 upstream's builds, following it or with a rule naming it, has passed since it landed), or a build
@@ -427,7 +454,7 @@ published into the catalogue only,
 the three newest landed versions of each (source, name, platform, slot); the placement pass's
 hourly sweep leaves the others to the collector (spec 0016). A source's builds placed nowhere are
 bounded by `catalogue.max_entries` and `catalogue.max_bytes` ([configuration](configuration.md#catalogue));
-an administrator's add is not.
+an administrator's `catalogue add` is not.
 A channel takes from the catalogue by its **rule** for each name: the source above, and a **mode**
 an administrator gives it.
 
@@ -436,11 +463,12 @@ an administrator gives it.
 | `auto` | each new version of the source, per DuckDB version and platform it serves: the newest the cell has not had (a version yanked or purged there is not placed again, nor one older than what the cell had) |
 | `manual` | no new version by itself; the versions it holds are completed: a build of one for another DuckDB version or platform the channel serves, made later, is placed too |
 | `follow` | a rule a follow wrote (below): as the follow's mode (`auto` or `manual`) while the channel follows the source, as `manual` once it no longer does |
-| none | a rule an arrival wrote (a publisher's publication on a channel's route, a promotion): the channel serves what lands in it, as before; the placement pass leaves it alone. A mirror writes none (spec 0053 phase 4b): its home channel's follow writes the rules, and takes over one a mirror wrote before, of the same upstream, at its next look |
+
+Every rule has a mode.
 
 - **Choosing**: `kista admin channel source <tenant>/<channel> <name> -set <source> -mode auto`
   (or `-mode` alone to change the mode), or `PUT …/sources/{name}` with `{"source": "…", "mode":
-  "auto"}`. The tenant's own source (`tenant`) is never `auto`, and the placement pass never places
+  "auto"}`. A new rule set without a mode is `manual` (in a passthrough channel, `follow`). The tenant's own source (`tenant`) is never `auto`, and the placement pass never places
   from it: it is everyone who may publish in the tenant. A passthrough channel's rules name its one
   upstream; its follow writes them.
 - **Visibility**: a placement serves a build as its source gives it now, never wider: a mirror's as
@@ -461,35 +489,38 @@ an administrator gives it.
 - **Placing by hand**: `kista admin release place <tenant>/<channel> -name <name> -source <source>
   -version <v>`, or `POST …/channels/{c}/extensions/{ext}/releases/place` with `{"source": "…",
   "version": "…"}` (see [Publishing](publishing.md#placing-from-the-catalogue)). A placement by hand
-  is the manual rule (spec 0053): where the name has none, its release writes it. A holder of
+  is the manual rule (spec 0053): where the name has none, or one naming a removed source, its
+  release writes it. It skips the version's [revoked](#holds) builds, and is refused only when
+  nothing else of the version is left (`409`, problem type `…/revoked`). A holder of
   `promote` who does not administer the channel places only a version live in the channel's previous
   channel of the [order](administration/tenants-and-channels.md#the-channels-order), which must serve
   the name from that source, private where it is private there.
 - **Following a whole source**: `kista admin channel follow <tenant>/<channel> <source> [-mode
   auto|manual]`, or `PUT …/channels/{c}/follows/{source}` with an optional `{"mode": "auto"}` or
   `{"mode": "manual"}` (a channel administrator; an upstream or a publisher, never `tenant`; a
-  passthrough channel's one follow is its upstream's). An upstream added in a channel is
-  followed there from the start (spec 0053 phase 4b), and any other channel may follow it too: each
-  takes its builds as its own rules say. A follow has a mode as a rule has
+  passthrough channel's one follow is its upstream's). An upstream is in no channel (spec 0053
+  phase 4d): any channel may follow it, each taking its builds as its own rules say. A follow has a
+  mode as a rule has
   (spec 0053): `auto` (a new follow's default) places each new version, `manual` takes the names and
   leaves their versions to be placed by hand. The same command or `PUT` with another mode changes it
   (without one, a follow keeps its mode); the follow keeps its place in the order, and the placement
   pass looks at it and its rules again at once (`follow.set` with `mode` and `before`). The follows'
   answers, `channel follow`'s table and the console show each follow's mode. Every name of the
   source the channel has no rule for is taken, its rule written with
-  mode `follow` (a rule an arrival wrote for the source, with no mode, becomes the follow's), and
-  placed as the follow's mode says. Which source serves a name ([precedence](catalogue.md#take-a-publishers-builds)): a
+  mode `follow`, and placed as the follow's mode says. Which source serves a name ([precedence](catalogue.md#take-a-publishers-builds)): a
   name with a rule stays with the source its rule names, whoever wrote the rule (an administrator, a
-  placement by hand, an arrival, a follow): a follow of another source loses it, and no follow takes
-  it over. A name with no rule goes to the follow **set first** among those offering it: whose
+  placement by hand, a follow): a follow of another source loses it, and no follow takes
+  it over. A name with no rule, or whose rule names a removed source, goes to the follow **set
+  first** among those offering it: whose
   source has a build of it the channel can serve (it fits the channel's DuckDB versions, or its C
   API; checked, not withdrawn, revoked, blocked or purged); a follow offering nothing of it does not
   stand in the way of a later one.
-  Skipped, each listed with the reason (`kista admin channel follow <tenant>/<channel>`, `GET
-  …/follows[/{source}]`), refreshed at each look (a new build of the source, or hourly): a name
-  another rule wins (told once per new build as `follow.skip`); and, for a publisher, a name it may
-  not publish in the channel (a follow follows a source, not every grant anyone gives it). A rule
-  naming one takes it. A name whose rule is cleared is taken again at the follow's next look: a rule
+  A name a follow loses (another rule names another source) or does not take (for a publisher, a
+  name it may not publish there: a follow follows a source, not every grant anyone gives it) is
+  told once as the event `follow.skip` (`source`, `name`, `reason`, and `winner` when another source
+  wins), when its source brings a new build of it; it is not listed (the follows' answers have no
+  `skips`, and `channel follow`'s table no `SKIPPED`). A rule naming the follow's
+  source takes it. A name whose rule is cleared is taken again at the follow's next look: a rule
   naming another source keeps it out. `channel unfollow` (`DELETE`) places nothing more; what it
   placed stays, its rules completing the versions they hold. Removing the source removes its
   follows, each told as `follow.clear` with the reason.
@@ -508,59 +539,40 @@ an administrator gives it.
 
 ### Holds
 
-A channel's **hold** is its delay, the one delay an automatic placement waits for (spec 0053): time
-to look at a build, or to revoke a stolen key, before an automatic placement serves it. A source's
-hold delays no automatic placement any more; until spec 0053 phase 4d removes it, it holds the
-source's new versions from a placement by hand and a promotion, and lets revoking a key purge them.
+A channel's **hold** is its delay, the one delay (spec 0053): time to look at a build, or to revoke
+a stolen key, before an automatic placement serves it. A source has no hold, and a placement by
+hand never waits.
 
-- **A source's hold**, on a publisher or an eager mirror, `0` (none) by default: an entry arriving
-  from it is **held** until its arrival plus the hold, which a placement by hand and a promotion
-  wait for (an automatic placement does not). A lazy mirror and a pull-through upstream take
-  none (they fetch because someone is installing now), and neither does a bundle-mode upstream nor
-  a passthrough channel's upstream (`400`); a mirror with a hold is not made lazy. Raising a hold
-  holds the entries held now longer; lowering it shortens only the hold of what arrives from then on.
-  A tenant's administrators set it: `kista admin upstream hold <tenant> <name> <duration>` and
-  `kista admin publisher hold <tenant> <name> <duration>` (`24h`, `2d`; `0` for none), or `PUT
-  …/upstreams/{name}/hold` and `PUT …/publishers/{name}/hold` with `{"hold": "24h"}`. At most 90
-  days. An upstream removed and added again (its successor) starts with no hold: set it again.
 - **A channel's hold**, set by its administrators (`kista admin channel hold <tenant>/<channel>
-  <duration>`, `GET|PUT …/channels/{c}/hold`): an automatic placement into the channel (a rule's or
-  a follow's, an upstream's arrival's too) waits until an entry's arrival plus the channel's hold,
-  whatever the entry's own. Changing it applies at once, to the entries waiting
-  too: lowering it lets them in sooner (the channel's own choice). A channel with a hold asks no lazy
-  mirror or pull-through upstream (what they fetch would wait). A passthrough channel takes none.
+  <duration>`, `GET|PUT …/channels/{c}/hold` with `{"hold": "24h"}`; `0` for none): an automatic
+  placement into the channel (a rule's or a follow's, an upstream's or a publication's arrival's too)
+  waits until each build's arrival plus the channel's hold. Changing it applies at once, to the
+  entries waiting too: lowering it lets them in sooner (the channel's own choice). A channel with a
+  hold asks no lazy mirror or pull-through upstream (what they fetch would wait). A passthrough
+  channel takes none.
 - **What waits**: the placement pass places nothing within the channel's delay, and looks at a rule
   again when the first delay it waits for ends; then only a version newer than what the channel
   had, so an older version whose delay ends later does not overtake a newer one. A mirror's new
-  version waits in the catalogue (its cell `landed`) with the rule its channel's follow wrote, and
+  version waits in the catalogue (its cell `landed`) with the rule the channel's follow wrote, and
   the pass places it when the delay ends, whatever the cell holds by then (each version after its own
-  delay, older first).
-  Placing by hand and promoting refuse a held entry (`409`, problem type `…/held`), except a channel
-  administrator's placement with `early` (below).
-- **A publisher with a hold** publishes into the catalogue only: the channel's route refuses it
-  (`409`, `…/held`), and channels take its builds by their rules, after their own delays (see
-  [Publishing](publishing.md#holds-and-early-placement)).
-- **Placing early**: `kista admin release place … -early`, or `"early": true` in `…/releases/place`,
-  places a held version: a channel administrator's choice to take it sooner, recorded in its
-  `release.place` event (`early`). Anyone else is refused.
+  delay, older first). A placement by hand takes it at once.
 - **Revoking a key** with `kista admin publisher key remove … -purge-held` (`DELETE
   …/publishers/{name}/keys/{id}?purge_held=true`, a tenant administrator's) purges every entry
-  published with it that no release holds, whatever its hold (spec 0053), each with a
-  `catalogue.purge` event; removing the publisher purges every entry of it that no release holds,
-  whatever its hold. An entry already
+  published with it that no release holds (spec 0053), each with a `catalogue.purge` event; removing
+  the publisher purges every entry of it that no release holds. An entry already
   placed (by a rule, a follow or by hand) is kept, **revoked**: it stays where it is placed and is
-  still served there (block its body to stop that), but no rule, follow or promotion takes it again,
-  and a placement by hand only with `early`. The answer (`200`, `{"purged": […], "kept":
+  still served there (block its body to stop that), but no one places it again, by a rule, a follow
+  or by hand: a placement by hand of its version skips it, and is refused only when nothing else of
+  the version is left (`409`, problem type `…/revoked`). The answer (`200`, `{"purged": […], "kept":
   […]}`, each kept entry with how many of the tenant's channels hold it), the command's output and
   the removal's event (`purged`, `kept`) say what was purged and what was kept. A revoked entry is
-  its bytes' for good: publishing the same file again, even with a new key, finds it revoked (`409`
-  on a channel's route); a new version is needed, or a channel administrator places it early. An
-  upload in flight when its key or its publisher is removed is refused (`401`), on a channel's route
-  up to its release. A routine rotation, without `purge_held`, keeps everything (`204`).
-- **Reading**: an upstream's and a publisher's answers carry `hold` (omitted for none; `upstream
-  show`, `publisher list`); the catalogue lists each entry's `held` and `revoked` versions and shows
-  each build's `state` (`held` or `available`), held, its `available_at`, and revoked, its
-  `revoked_at` (`catalogue list`, `catalogue show`'s `HELD UNTIL` and `REVOKED`).
+  its bytes' for good: publishing the same file again, even with a new key, answers the revoked
+  build, placed nowhere; a new version is needed. An upload in flight when its key or its publisher
+  is removed is refused (`401`). A routine rotation, without `purge_held`, keeps everything (`204`).
+- **Reading**: the catalogue lists each entry's `revoked` versions and shows each build's `state`
+  (`available` or `withdrawn`) and, revoked, its `revoked_at` (`catalogue list`'s `REVOKED`,
+  `catalogue show`'s `REVOKED`); a rule's `waits_until` says when its next automatic placement can
+  happen while it waits for the channel's delay.
 
 ### Withdrawals
 
@@ -590,8 +602,8 @@ POST /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdr
   ([Revocations from a kista](#revocations-from-a-kista)).
   A placement racing the withdrawal reads the build under a lock the withdrawal waits for: it either
   sees it withdrawn, or commits its release before the withdrawal bumps its channel.
-- **Final.** A withdrawn build is never placed again (no rule, follow, promotion, nor by hand, even
-  `early`: `409`, `…/withdrawn`); its releases stay listed, `"withdrawn": true`, are never made
+- **Final.** A withdrawn build is never placed again (no rule, follow, nor by hand: `409`,
+  `…/withdrawn`); its releases stay listed, `"withdrawn": true`, are never made
   active, current or public again (`409`), and complete nothing (a `manual` rule holds no withdrawn
   version).
 - **No automatic downgrade** (the owner's decision): after a withdrawal an `auto` rule or a follow
@@ -603,7 +615,7 @@ POST /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdr
   builds and how many channels it bumped). The answer names the tenant, the version and the builds
   withdrawn; withdrawing again answers `"already": true`.
 - **Per source.** A withdrawal is the publisher's source's: the same body from another of the
-  tenant's sources (another publisher, an administrator's add) is the tenant's to serve, or to
+  tenant's sources (another publisher, an administrator's `catalogue add`) is the tenant's to serve, or to
   [block](publishing.md#blocking-a-body) for every source. A tenant administrator is refused (`404`):
   blocks and yanks are theirs.
 - **Naming the source**: `publisher:<name>`, a live publisher of the tenant (spec 0053: the
@@ -670,8 +682,8 @@ already it is a problem of every run, kept until it answers again.
 - a **withdrawal or block** becomes the **upstream's block** of the body: the body is refused from
   this upstream only (intake answers `blocked`; the tenant's own build of the same bytes, or another
   upstream's, is still taken), and every live release of this upstream's builds with that body is
-  yanked, in every channel, promoted copies included;
-- a **yank** yanks that build's releases in every channel, promoted copies included (spec 0053
+  yanked, in every channel;
+- a **yank** yanks that build's releases in every channel (spec 0053
   phase 4b: every channel takes the upstream's builds alike), and from then on no channel places the
   build, by a rule, a follow or by hand (a channel whose delay had not passed when it was yanked
   never takes it), until the yank is lifted.
@@ -717,14 +729,14 @@ and a bare `LOAD` trust DuckDB's core keys only; a re-signed file would not auto
 
 ```bash
 kista admin -config /etc/kista/kista.yaml version add v1.4.1 -kind release   # once per server
-kista admin -config /etc/kista/kista.yaml channel create acme/core -kind passthrough
-kista admin -config /etc/kista/kista.yaml channel versions acme/core -add v1.4.1
 kista admin -config /etc/kista/kista.yaml upstream add acme duckdb \
-  -kind duckdb-core -channel core -platforms linux_amd64 -extensions httpfs,spatial,iceberg -public
+  -kind duckdb-core -platforms linux_amd64 -extensions httpfs,spatial,iceberg -public
+kista admin -config /etc/kista/kista.yaml channel create acme/core -kind passthrough -upstream duckdb
+kista admin -config /etc/kista/kista.yaml channel versions acme/core -add v1.4.1
 ```
 
-A passthrough channel may also be created following a `duckdb-core` upstream that exists already,
-made in another channel (spec 0053 phase 4c): the upstream then fills the catalogue once for both.
+Another channel may follow the same upstream, a passthrough one or a signed one (spec 0053 phase
+4c): the upstream fills the catalogue once for all of them.
 
 ```bash
 kista admin -config /etc/kista/kista.yaml channel create acme/autoload -kind passthrough -upstream duckdb
@@ -734,33 +746,32 @@ kista admin -config /etc/kista/kista.yaml channel versions acme/autoload -add v1
 Over the API, `POST /api/v1/tenants/{t}/channels {"name": "autoload", "kind": "passthrough",
 "upstream": "duckdb"}` (a tenant administrator); the console's **New channel** offers the tenant's
 upstreams that fit. The upstream is checked there: `duckdb-core`, an eager mirror or a bundle-mode
-one, public, without a hold (`400` otherwise, and for `upstream` on a signed channel).
+one, public (`400` otherwise, and for `upstream` on a signed channel).
 
 ```sql
 SET autoinstall_extension_repository = 'http://kista.example.com/acme/core';
 ```
 
 - It is at most one follow, of a `duckdb-core` upstream (spec 0053): the mirror or bundle-mode
-  upstream made in it (until spec 0053 phase 4d, which removes the home channel), or the one named at
-  its creation, is its follow (`follow.set`, mode `auto`, never changed); the upstream's builds land
+  upstream named at its creation (or in the bootstrap, the upstream whose `channel:` it is) is its
+  follow (`follow.set`, mode `auto`, never changed); the upstream's builds land
   in the catalogue and
   the follow places them there, as any channel's (spec 0053 phase 4b), with DuckDB's signature, at
   once (it takes no delay). Community and repository binaries would never
   load from it; pull-through and a lazy mirror are refused (its callers carry no token), and so is
-  a second upstream in it, another follow, removing its follow, or a rule naming another source.
+  another follow, removing its follow, or a rule naming another source.
   Removing its upstream proceeds: the channel then follows nothing and serves nothing (fail
   closed); the event `follow.clear` in the tenant says so. A passthrough channel with no follow
   (none chosen at its creation, or its upstream removed) serves once it follows a `duckdb-core`
   upstream (spec 0053 phase 4c: `channel follow <tenant>/<channel> upstream:<name>`, `PUT
   …/follows/{source}`, or its Sources tab in the console, with the checks of its creation; a tenant
-  administrator's), or one is made in it. Its follow takes over a rule naming a removed upstream,
-  with the removed one's releases, for each name it takes: at once for the names its upstream lists,
-  and later for a name added to it. A rule an administrator points at the followed upstream keeps
-  mode `follow`: the follow places it.
+  administrator's). A rule naming the removed upstream counts as none: the follow takes each name
+  once its new upstream brings a build of it, and the channel serves nothing of the name until then.
+  A rule an administrator points at the followed upstream keeps mode `follow`: the follow places it.
 - Its releases are public and served without tokens, over `http` and `https`, `GET` and `HEAD`. A
   token is never looked at, and a miss is `404`. It has no keys and no `.well-known` file. Setting an
   upstream or a release of it private is refused.
-- Nothing is published or promoted into it.
+- Nothing is placed into it by hand: its one follow fills it.
 - DuckDB's built-in client speaks plain `http` only and follows no redirects, so an offline autoload
   starts from an `http://` repository; the listener must accept plain http (see
   [Configuration](configuration.md)).
@@ -790,21 +801,19 @@ statements were removed (spec 0053).
 every page, with the upstream's credential, and keeps a name when:
 
 - it is one a pull-through `*` would take: the name grammar, no alias;
-- no other upstream made in the same channel lists it (until spec 0053 phase 4d), and it is not one
-  of the upstream's own entries.
+- it is not one of the upstream's own entries.
 
-A name another source of the tenant holds (its own publications, a publisher's) is kept too (spec
-0053 phase 4b): it lands in the catalogue, and each channel's rule of the name decides what the
-channel serves. A discovered name whose rule in the home channel names a removed upstream becomes
-the upstream's, as an entry's does (succession, until spec 0053 phase 5a).
+Every name the source serves is taken (spec 0053 phase 4d): one another upstream lists, or another
+source of the tenant holds (its own publications, a publisher's), is kept too: it lands in the
+catalogue, and each channel's rule of the name decides what the channel serves (a rule naming a
+removed source counts as none: [A name's source in a channel](#a-names-source-in-a-channel)).
 
 The names kept fit a room: at most 1,000 by default (`limits.ceilings.discovered_names`), and no more than the [matrix limits](#what-is-fetched)
 hold beside the explicit entries and the tenant's other upstreams. The names already kept stay, new
 ones fill what is left by name, and the rest are a `names` problem. The room is decided when the
 names are read, and the run, the asks and the tenant's count of cells follow it. Discovered names
 take room first come and keep it: while they fill the caps, an explicit entry or a platform added to
-an upstream of the tenant is refused for the room, and another upstream of the channel cannot list a
-discovered name (a collision, "lists or discovered"). When the room shrinks (a DuckDB version added to
+an upstream of the tenant is refused for the room. When the room shrinks (a DuckDB version added to
 the upstream's matrix, say), the names last by name are forgotten, and their cells and asks deleted. Only a complete
 listing removes a name absent from it: a listing that failed or was cut keeps the names there are.
 A name that leaves the source keeps its releases, as a removed entry's do, and its cells go. A
@@ -819,7 +828,8 @@ Removing `*` forgets the discovered names (their releases stay).
 ```bash
 kista admin -config /etc/kista/kista.yaml upstream add acme enterest \
   -kind repository -prefix https://kista.example.com/acme-corp/prod -keys sha256:... \
-  -channel prod -platforms linux_amd64,osx_arm64 -extensions '*' -credential enterest
+  -platforms linux_amd64,osx_arm64 -extensions '*' -credential enterest
+kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:enterest
 kista admin -config /etc/kista/kista.yaml upstream names acme enterest
 ```
 
@@ -827,8 +837,9 @@ kista admin -config /etc/kista/kista.yaml upstream names acme enterest
 
 A `pull-through` upstream is not run. When a request on a DuckDB route of a signed channel misses,
 kista offers the cell to an in-memory queue, after the answer is decided, when (spec 0053 phase 4b)
-the channel's rule of the name, with a mode, names the upstream; or the channel has no rule of it and
-the upstream is the first it follows that lists the name for the cell, or, when none lists it, the
+the channel's rule of the name, with a mode, names the upstream; or the channel has no rule of it
+(or one naming a removed source) and the upstream is the first it follows that lists the name for
+the cell, or, when none lists it, the
 first whose `*` takes it (the first that lists it decides: when it does not ask, an eager mirror, a
 paused upstream, nothing is offered); and:
 
@@ -856,7 +867,8 @@ cells in the negative cache.
 
 ```bash
 kista admin -config /etc/kista/kista.yaml upstream add acme community-pt \
-  -kind duckdb-community -channel prod -platforms linux_amd64 -extensions '*' -mode pull-through
+  -kind duckdb-community -platforms linux_amd64 -extensions '*' -mode pull-through
+kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:community-pt
 ```
 
 ## Lazy mirrors
@@ -881,9 +893,10 @@ fetch holds at the time fails the export, to be run again.
 
 ```bash
 # DuckDB core extensions everyone may install, fetched when asked for; httpfs ahead of time
-kista admin -config /etc/kista/kista.yaml upstream add acme core -kind duckdb-core -channel prod \
+kista admin -config /etc/kista/kista.yaml upstream add acme core -kind duckdb-core \
   -platforms linux_amd64,linux_arm64,osx_arm64,windows_amd64 -extensions httpfs,spatial,postgres_scanner -fetch lazy
 kista admin -config /etc/kista/kista.yaml upstream extension add acme core httpfs -eager
+kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:core
 ```
 
 - **Switching.** `upstream fetch <tenant> <name> lazy` keeps the releases there are and records an
@@ -894,7 +907,6 @@ kista admin -config /etc/kista/kista.yaml upstream extension add acme core httpf
   (`kista/upstream/<id>/<version>/<platform>/<name>`) and skips, counting it `busy`, a cell another
   fetch holds.
 - A channel with a [hold](#holds) asks nothing of its lazy mirrors: what they fetch would wait.
-  A lazy mirror takes no hold, and a mirror with one is not made lazy.
 - Only a mirror takes a fetch mode, and a passthrough channel takes no lazy mirror (its requests
   carry no token, so no one could ask); a lazy mirror lists its names, or takes those its kista remote serves (`*`, as any mirror of a kista). The
   matrix limits count the whole matrix, lazy or not. Everything else is a mirror's: intake into the
@@ -911,8 +923,8 @@ lists its names.
 
 When a caller holding `install` on (channel, name) misses on a DuckDB route of a signed channel, and
 an active lazy mirror the channel takes the name from (its rule of the name, with a mode, names it;
-or it has no rule of the name and the mirror is the first upstream it follows that lists the name for
-the cell: spec 0053 phase 4b) lists the name for that platform and a DuckDB version of its matrix, kista records the ask (inserted when absent; its time renewed only when older than an hour, so retries
+or it has no rule of the name, or one naming a removed source, and the mirror is the first upstream
+it follows that lists the name for the cell: spec 0053 phase 4b) lists the name for that platform and a DuckDB version of its matrix, kista records the ask (inserted when absent; its time renewed only when older than an hour, so retries
 cost a read) and reads the cell's record and lease from the database, so every replica answers
 alike:
 
@@ -954,7 +966,7 @@ platforms: an eager mirror of a lazy channel asks for every cell of its matrix a
 ## Bundle mode
 
 A `bundle` upstream is for an air-gapped site. It is the same record as a mirror's (kind, prefix,
-pinned keys, channel, platforms, allowlist, visibility, state), but kista never contacts its source:
+pinned keys, platforms, allowlist, visibility, state), but kista never contacts its source:
 
 - it is never run, and `sync` is `409`;
 - a `repository` prefix is only the source's identity: its port is not checked against egress, and
@@ -964,8 +976,8 @@ pinned keys, channel, platforms, allowlist, visibility, state), but kista never 
 - a passthrough channel takes a `duckdb-core` one.
 
 An import fills the catalogue (spec 0053 phase 4b): each cell's build lands as the upstream's, and
-when the import ends the channels whose rule names the upstream, or that follow it (the channel it
-was made in, and any other), place what it brought, as the placement pass would.
+when the import ends the channels whose rule names the upstream, or that follow it, place what it
+brought, as the placement pass would.
 
 The site writes a plan (`kista admin bundle plan`): its bundle-mode upstreams' cells. A bundle
 carries no documents (spec 0053). A connected kista exports a bundle answering it
@@ -977,7 +989,8 @@ imported (`bundle_id`, `bundle_created_at`), over the API, in the console and in
 
 ```bash
 kista admin -config /etc/kista/kista.yaml upstream add acme core -mode bundle \
-  -kind duckdb-core -channel core -platforms linux_amd64 -extensions httpfs,spatial
+  -kind duckdb-core -platforms linux_amd64 -extensions httpfs,spatial
+kista admin -config /etc/kista/kista.yaml channel follow acme/core upstream:core
 ```
 
 ### Exporting a bundle
@@ -1002,48 +1015,58 @@ read. For each of the plan's sources:
 
 - **Where the files come from**: the tenant's active `mirror` or `pull-through` upstreams of the
   same source (the same kind and, for a repository, the same normalised prefix), the first by name
-  whose home channel holds a servable release of it for a cell (placed there by the channel's
-  follow of it). Until spec 0053 phase 6c makes a bundle carry the index, the export reads the home
-  channel only: a build its home channel unfollowed, holds back (its delay, a `manual` rule) or never
-  placed is not exported from that upstream, though other channels serve it; or, when none matches, for a repository prefix
+  whose build for a cell may leave; or, when none matches, for a repository prefix
   `<serve.public_url>/<tenant>/<channel>` (an https `public_url`), the tenant's own signed channel. A source with neither fails as a whole ("not mirrored here"), and so does one
   whose `.well-known` file lists none of the plan's pinned keys (fetched through egress as a
   mirror's key check fetches it; an own channel's is its own). A passthrough channel is never a
   source.
-- **The release decides**, not the cell record: each cell takes the release DuckDB would install
+- **From an upstream, the catalogue decides** (until spec 0053 phase 6c makes a bundle carry the
+  index), no channel involved: each cell takes the upstream's own build of the body its cell record
+  holds, with the original bytes and the signature its source made, whether a channel places it or
+  not; a `conflict` cell (the source rebuilt a version the catalogue holds) takes the newest build
+  the catalogue kept for the cell that may leave. A private upstream's cells, and a private build, leave only with `-private`, and nothing else
+  of them is told without it; a build is not exported when it is withdrawn, its body is blocked in
+  the tenant, or an applied (not lifted) revocation of the upstream's source covers it.
+- **From an own channel, the release decides**: each cell takes the release DuckDB would install
   from the channel now, among the plan's versions for the cell.
 
 | On the gateway | In the bundle |
 | --- | --- |
-| a servable release from this source | its file: the stored body with the signature its source made (an own channel: a signature by a key the plan pins, the serving key first) |
-| that release, whose body the site already holds (`body_hash` in the plan) | `unchanged`, no file |
-| yanked (a block too) or deprecated | `rejected`, "withdrawn on the exporting kista" |
-| a release of another origin (published, promoted, another source) | `rejected`, "not this source's build" |
-| private, without `-private <prefix>` | `rejected`, "private on the exporting kista" |
-| no release; the mirror refused the cell | `rejected`, with the mirror's reason |
-| no release; missing, or never asked by a pull-through upstream | `missing` |
-| releases, but none of the plan's versions for the cell | `missing`, "no release of the plan's versions on the exporting kista" |
+| an upstream's build of the cell's body (an own channel: a servable release) | its file: the stored body with the signature its source made (an own channel: a signature by a key the plan pins, the serving key first) |
+| that build or release, whose body the site already holds (`body_hash` in the plan) | `unchanged`, no file |
+| a private upstream's cell that has a record, or a private build, without `-private <prefix>` (checked first: nothing else of it is told) | `rejected`, "private on the exporting kista" |
+| an upstream's build withdrawn; an own channel's release yanked (a block too) or deprecated | `rejected`, "withdrawn on the exporting kista" |
+| an upstream's build whose body is blocked in the tenant | `rejected`, "blocked on the exporting kista" |
+| an upstream's build covered by an applied revocation of the upstream's source | `rejected`, "revoked by its source, applied on the exporting kista" |
+| the mirror refused the cell (rejected, blocked) | `rejected`, with the mirror's reason |
+| a `conflict` cell (the source rebuilt a version the catalogue holds) | the newest build the catalogue kept for the cell that may leave, as above |
+| the cell missing, or never asked by a pull-through upstream; its last fetch failed with no body held | `missing` |
+| a build of none of the plan's versions for the cell (an own channel: releases, but none of them) | `missing`, "no release of the plan's versions on the exporting kista" |
+| the cell's body not in the catalogue as the upstream's build | `missing`, "the body is not available on the exporting kista" |
 | a stored body that cannot be read (missing, or marked corrupt) | `rejected`, "the body is not available on the exporting kista" |
+| an upstream's build without the signature its source made | `rejected`, "no original signature on the exporting kista" |
 | an own channel's release without a signature by a key the plan pins | `rejected`, "no signature by a key the plan pins" |
-| outside every exporting upstream's home channel's DuckDB versions (until spec 0053 phase 6c), platforms or allowlist | `missing`, "outside the exporting matrix" |
+| outside every exporting upstream's DuckDB versions (its own list, or the server's), platforms or allowlist; an own channel's DuckDB versions | `missing`, "outside the exporting matrix" |
 
 Each file is checked as the import will check it (the signature with the plan's keys, the footer,
 the versions); a failure is `rejected`. Nothing is re-signed. A cell carries `fetched_at`, when the
 source last confirmed that body (the cell record's, kept fresh by unchanged runs; an own channel's
-release time), its ETag, and `authenticated` when its release came through a credential or is
-private on the gateway, so a release `-private` let out stays private at the site.
+release time), its ETag, and `authenticated` when its build came through a credential or is
+private on the gateway, so a build `-private` let out stays private at the site.
 
 **Revocations** (spec 0039). When the plan accepts them (`accepts_revocations`, written by plans
-from this release on), each source carries the revoked rows of the channel it is exported from (or
-of the matching upstreams' home channels), as that channel's `-/revocations` route would answer them
-in the export's view (private rows only with `-private`), at most 10,000, and the bundle is
+from this release on), each source carries its revoked rows of the plan's names in the export's
+view (private rows only with `-private`): an own channel's as its `-/revocations` route would answer
+them; an upstream source's, the upstreams' builds in the catalogue that are withdrawn, whose bodies
+the tenant blocked, or that an applied (not lifted) revocation of the upstream's source covers (a
+channel's yank is none of them). A source carries at most 10,000, and a bundle with any is
 `kista-bundle/v2`; a bundle without any stays `v1`. The import checks them (the source's names,
 their grammar, the order) and stores and applies them as
 [a pass does](#revocations-from-a-kista), never forgetting one.
 
-`-private <prefix>` (repeatable) names a repository source of the plan whose private releases may
-leave: a credentialed or private mirror's, or an own channel's. DuckDB's kinds take no `-private`:
-their private releases stay. `-sync` first runs the tenant's matching mirror-mode upstreams (a lazy
+`-private <prefix>` (repeatable) names a repository source of the plan whose private builds and
+releases may leave: a credentialed or private mirror's, or an own channel's. DuckDB's kinds take no
+`-private`: their private builds stay. `-sync` first runs the tenant's matching mirror-mode upstreams (a lazy
 one over the cells the plan asks of its source) and waits for them; a run that fails or an upstream paused meanwhile stops the export, with no bundle. The bundle is written to a temporary file beside `-o` and linked into
 place when complete, never over an existing file, readable by its owner only (`0600`: it is as
 sensitive as the plan; the directory's file system must support hard links), so an interrupted export leaves nothing; it streams the stored files, read once to hash
@@ -1159,9 +1182,9 @@ kista admin -config /etc/kista/kista.yaml bundle reset acme core   # clears the 
 `bundle reset` lets a target take bundles older than the last one it imported again: the recovery
 when a bundle carried a wrong `created_at`. It is audited (`bundle.reset`).
 
-**Licences** (spec 0021). After the files, when the bundle was read whole, the import takes each
-licence the bundle carries, reading it once (one carried by two sources is one licence, for the
-targets of both). A source the import takes no target of (`-upstream`) is passed over. For
+**Licences** (spec 0021). After the files, once the channels taking the targets' builds have placed
+what landed, and when the bundle was read whole, the import takes each licence the bundle carries,
+reading it once (one carried by two sources is one licence, for the targets of both). A source the import takes no target of (`-upstream`) is passed over. For
 each licence:
 
 - **The targets** (spec 0035): every bundle-mode upstream the licence's sources fill in this import
@@ -1170,7 +1193,8 @@ each licence:
   own entry. None: refused, `not_supplied` or `no_target`.
 - **The checks**: the licence is in force (`not_in_force`), of the name it is carried for
   (`ext_mismatch`), of the holder the plan named, when it is set (`holder_mismatch`), and signed with
-  a key live for the target's entry, as the bundle brought its builds (`kid_untrusted`)
+  a key live for the target's entry: declared by a build of it in the catalogue, as this import
+  lands them, whatever the site channels' delay (`kid_untrusted`)
   ([The keys a licence verifies against](licensing.md#the-keys-a-licence-verifies-against)).
   Each target is checked on its own: one may take the licence while another refuses it.
   Licensing off at the site refuses each (`off`).
@@ -1180,8 +1204,8 @@ each licence:
 - **No revocation.** A bundle may be partial: a licence it leaves out stays, and ends at its `exp`
   plus grace through the expiry pass. A bundle-mode upstream has no relay. Removing the upstream
   removes its licences.
-- **A dry run** stores nothing and counts what it would: it verifies against the keys recorded
-  before it, so a first import's licences need the real import.
+- **A dry run** stores nothing and counts what it would: it verifies against the keys live before
+  it (it places nothing), so a first import's licences need the real import.
 
 The command prints the licences' counts (`stored`, `replaced`, `unchanged`, `refused`, per target:
 a licence two targets take counts twice) and each refusal with its rule and reason, and exits `1` when the licences could not be stored at all. The
@@ -1192,7 +1216,7 @@ them under `licenses`, and the console shows them with the import.
 ETag and fetch time, the verifying key, `bundle` (the manifest's id) and `imported_at`. A cell the
 exporting side needed a credential for (`authenticated` in the manifest) is private, whatever the
 upstream's visibility, and its provenance records `credential: "bundle:<prefix>"`: it can be made
-public, or promoted as public, only while the upstream is public now **and** `upstreams.bundle_sources`
+public, or placed as public, only while the upstream is public now **and** `upstreams.bundle_sources`
 allows that source for the tenant ([Configuration](configuration.md); spec 0053: a mirror's build is
 as its upstream is now, and the bundle source's setting is a ceiling besides).
 
@@ -1314,7 +1338,8 @@ upstreams:
 kista admin -config /etc/kista/kista.yaml upstream credentials       # names, tenants, prefixes
 kista admin -config /etc/kista/kista.yaml upstream add acme hugr -kind repository \
   -prefix https://kista.hugr.example/hugr/prod -keys sha256:3f9a… \
-  -channel prod -platforms linux_amd64 -extensions tresor -credential hugr-acme
+  -platforms linux_amd64 -extensions tresor -credential hugr-acme
+kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:hugr
 ```
 
 - An upstream may name a credential only when its tenant is listed and its prefix starts with one of
@@ -1327,7 +1352,7 @@ kista admin -config /etc/kista/kista.yaml upstream add acme hugr -kind repositor
 - **Visibility**: a public upstream takes a server credential only when the credential sets
   `allow_public` (`400` otherwise; a tenant's credential follows
   [one server setting](#a-tenants-credentials) instead). Releases a credentialed upstream brings are private unless the credential, as
-  configured at the time, sets `allow_public`. Making such a release public, or promoting it as
+  configured at the time, sets `allow_public`. Making such a release public, or placing it as
   public, is refused unless the upstream is public now **and** the credential, as configured now,
   allows it (spec 0053: a mirror's build is as its upstream is now; `allow_public` is a ceiling).
 - **Failures**: the upstream's `401` or `403` is a `failed` cell with the detail
@@ -1360,7 +1385,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 curl -X POST -H "Authorization: Bearer $TOKEN" $T/credentials/enterest/check     # one token request, now
 kista admin -config /etc/kista/kista.yaml upstream add acme hugr -kind repository \
   -prefix https://enterest.example/acme/prod -keys sha256:3f9a… \
-  -channel prod -platforms linux_amd64 -extensions tresor -credential tenant:enterest
+  -platforms linux_amd64 -extensions tresor -credential tenant:enterest
+kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:hugr
 ```
 
 | Member | Rule |

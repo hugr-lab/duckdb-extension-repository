@@ -116,7 +116,7 @@ given at creation are one in the server's events, beside `tenant.create`.
   ([A run at a limit](../upstreams.md#a-run-at-a-limit)).
 - **The console's Limits page** shows the tenant's administrators what is set, what applies and
   what is used, read only.
-- **Lowering a limit removes nothing.** A tenant over a limit still reads, serves, promotes and
+- **Lowering a limit removes nothing.** A tenant over a limit still reads, serves, places and
   removes; only growth of that kind is refused until it is back under the limit.
 - **The configuration's [`limits:`](../configuration.md#limits)** are the default of a tenant
   without values of its own: a backstop, not a plan. A hosted service sets every tenant's values.
@@ -227,15 +227,15 @@ administrator only (see below).
 
 A channel serves one **package type**, set when it is created and never changed:
 `duckdb_extension` by default, the only type there is today (`-type` in the CLI, `"package_type"`
-in the API; a passthrough channel's is always `duckdb_extension`). Builds are placed, promoted and
+in the API; a passthrough channel's is always `duckdb_extension`). Builds are placed and
 followed into a channel of their own type only (another is `409`), and on a channel's routes a
 `?type=` other than the channel's is `400`. The channel lists show a channel's type only when it is
 not the default. See [Concepts](../concepts.md#packages-and-package-types).
 
 A signed channel may have a **hold**, its delay (`ka channel hold acme/prod 1d`, its
 administrators'; `0` for none): an automatic placement into it waits until an entry's arrival plus
-the delay, and it asks no lazy mirror. It is the one delay an automatic placement waits for (spec
-0053): a source's hold no longer delays one. See [Holds](../upstreams.md#holds).
+the delay, and it asks no lazy mirror. It is the one delay (spec 0053): a source has no hold, and a
+placement by hand never waits. See [Holds](../upstreams.md#holds).
 
 ### The channels' order
 
@@ -260,14 +260,12 @@ ka channel order acme -clear                   # clears it
 [API](../api.md#the-channels-order)).
 
 The [console](../console.md#screens) draws the order as a pipeline, puts the catalogue's columns in
-its sequence, and offers a promotion from the previous stage. kista reads it in one place (spec
+its sequence, and offers **Promote…** from the previous stage. kista reads it in one place (spec
 0053): a holder of `promote` on a name who does not administer the channel places by hand
-(`release place`) only a version live (active or deprecated) in the channel's previous channel;
-without a previous channel it places nothing (`404`). A channel's administrator places any
-available version, and a promotion (`release promote`) still names its source channel each time,
-with its rights (`publish` there, `promote` in the target), so a promotion out of order is allowed
-(promotion goes with spec 0053 phase 4d: placing by hand from the previous channel replaces it).
-Holds and serving read no order. Only the tenant's administrators set it (it spans channels); its
+(`release place`, or the console's **Promote…**) only a version live (active or deprecated) in the
+channel's previous channel, whose rule there names the same source; without a previous channel it
+places nothing (`404`). A channel's administrator who holds `promote` places any available version,
+in any order. Holds and serving read no order. Only the tenant's administrators set it (it spans channels); its
 auditors and the administrators of its channels of that type read it. The public channel lists do
 not show it.
 
@@ -277,7 +275,7 @@ not show it.
 | --- | --- | --- |
 | Serves | `body ‖ channel signature` | `body ‖ DuckDB's core signature`, byte-identical to `extensions.duckdb.org` |
 | Keys and `.well-known` | yes; DuckDB pins the keys at `CREATE EXTENSION REPOSITORY` | none; `.well-known` answers `404` |
-| Fed by | rules, follows and placements from the catalogue, `release add`, publication, promotion, upstreams of any kind | its one follow: one `duckdb-core` upstream |
+| Fed by | rules, follows and placements by hand from the catalogue, which publications and upstreams of any kind fill | its one follow: one `duckdb-core` upstream |
 | Private releases and grants | yes | no: every release is public, tokens are never looked at |
 | DuckDB clients | `INSTALL x FROM <repo>`, `LOAD x FROM <repo>` | `custom_extension_repository` and `autoinstall_extension_repository`, so DuckDB can autoload core extensions |
 
@@ -287,18 +285,17 @@ where `prod` is.
 
 **Passthrough channels** exist for autoloading. DuckDB treats those URLs as core-typed and checks
 them against its built-in core keys only, so only core extensions work there. A passthrough channel
-is at most one follow, of a `duckdb-core` upstream (spec 0053): the public upstream made in it, an
-eager mirror or a bundle-mode upstream (`upstream add … -channel <it>`, until spec 0053 phase 4d
-removes the home channel), or one that exists already named at its creation (`channel create
-<tenant>/<channel> -kind passthrough -upstream <name>`, or `"upstream"` in `POST …/channels`; spec
-0053 phase 4c), is its follow, and it has no delay. A second upstream there, another follow,
+is at most one follow, of a `duckdb-core` upstream (spec 0053): the public upstream, an eager
+mirror or a bundle-mode upstream, named at its creation (`channel create <tenant>/<channel> -kind
+passthrough -upstream <name>`, or `"upstream"` in `POST …/channels`; spec 0053 phase 4c), or by
+the bootstrap's `upstreams[].channel`, is its follow, and it has no delay. Another follow,
 removing its follow, or a rule naming another source are refused. Removing the upstream proceeds,
 and the channel then follows nothing and serves nothing (the event `follow.clear` in the tenant
 says so). A passthrough channel with no follow (none chosen at its creation, or its upstream
 removed) follows a fit `duckdb-core` upstream (`channel follow <tenant>/<channel> upstream:<name>`,
-`PUT …/follows/{source}` or its Sources tab; a tenant administrator's: spec 0053 phase 4c), or one
-made in it is its follow; its follow takes over a rule naming a removed upstream, with its releases,
-for each name it takes, then or when its upstream lists the name later. It serves every name its upstream brought,
+`PUT …/follows/{source}` or its Sources tab; a tenant administrator's: spec 0053 phase 4c). A rule
+naming the removed upstream counts as none: the follow takes each name once its new upstream brings
+a build of it, and the channel serves nothing of the name until then. It serves every name its upstream brought,
 whatever the tenant's signed channels hold: the tenant's own `httpfs` in a signed channel is
 installed by `INSTALL httpfs FROM <that channel>`, and autoloading takes DuckDB's from the
 passthrough channel. See [Upstreams](../upstreams.md).

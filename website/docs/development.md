@@ -398,7 +398,7 @@ Extension developers build and publish with hugr-lab's fork of DuckDB's extensio
 - **`scripts/kista_publish.py`**: publishes a distribution build into the tenant's catalogue, where
   the channels following the publisher place it (see [Publishing into the
   catalogue](publishing.md#publishing-into-the-catalogue); `--channel`, deprecated, takes a channel's
-  route, which spec 0053 phase 4d removes), prints where each build was placed, and sets the
+  route, which answers `405`), prints where each build was placed, and sets the
   entry's summary and icon (`--entry-summary`, `--icon`; and `_kista_publish.yml`'s
   `entry_summary`, `icon`); each request is signed with the publisher's SSH key
   ([Signed requests](publishing.md#signed-requests)); it needs only Python 3 and OpenSSH, so it runs

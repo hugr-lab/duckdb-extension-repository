@@ -154,12 +154,12 @@ kista keeps no second copy of a body. A body comes back only by uploading the sa
 1. find the bodies in `blob verify`'s output and their releases with
    `kista admin release list <tenant>/<channel>`;
 2. mark them with `blob verify -full -mark`, so they are served `503` rather than failing;
-3. add the same file again: `kista admin release add <tenant>/<channel> <file> -name <name>` (with
-   the same flags as the release), or let the publisher run again. When the body's record is marked,
+3. add the same file again: `kista admin catalogue add <tenant> <file> -name <name>` (with the same
+   `-private` as the build), or let the publisher run again. When the body's record is marked,
    adding the file uploads the stream again and clears the mark.
 
 A mirrored body is fetched again only when its upstream's copy changes, so repair it the same way
-with the upstream's file. A promotion reuses the stored body and uploads nothing.
+with the upstream's file. A placement in another channel reuses the stored body and uploads nothing.
 
 ## Restoring an older database: consequences
 

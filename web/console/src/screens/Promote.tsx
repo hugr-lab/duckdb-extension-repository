@@ -1,25 +1,31 @@
 import { useState } from 'react'
 import { Button, Confirm, ErrorBox, Field, Mono, Note } from '../components/ui'
-import { type Perms, useLoad, useTenant } from '../lib/context'
+import { useLoad, useTenant } from '../lib/context'
 import { useAction } from '../lib/action'
-import { type Client, seg } from '../lib/http'
+import { ApiError, type Client, seg } from '../lib/http'
+import { type OrderEdge, previousOf } from '../lib/order'
 import type { Release } from './types'
 
-// Promotion (spec 0008): releasing, in another signed channel, a version that is already in this
-// one, signed with that channel's key: promote on the name in the target, publish in the source.
+// Promote… (spec 0053 phase 4d: a placement by hand, the promotion route gone): placing, in another
+// signed channel, a version this one serves, from this channel's source of the name, signed with that
+// channel's key: promote on the name in the target. A holder of promote alone places only what the
+// target's previous channel in the order (spec 0043) serves, kista checks it; a channel administrator
+// of the target places any version of the catalogue.
 
 export interface Promoting {
   target: string
   version: string
-  /** private: only callers granted install (promotion never makes a private build public) */
+  /** the source the version is placed from: what this channel serves it from */
+  source: string
+  /** private: only callers granted install (a placement never makes a private build public) */
   narrow: boolean
   /** leave the target's current version as it is */
   notCurrent: boolean
 }
 
-/** The request body for POST …/channels/{target}/extensions/{ext}/releases/promote. */
-export function promoteBody(from: string, p: Promoting) {
-  const out: Record<string, unknown> = { from_channel: from, version: p.version }
+/** The request body for POST …/channels/{target}/extensions/{ext}/releases/place. */
+export function promoteBody(p: Promoting) {
+  const out: Record<string, unknown> = { source: p.source, version: p.version }
   if (p.narrow) out.visibility = 'private'
   if (p.notCurrent) out.current = false
   return out
@@ -32,24 +38,46 @@ interface ChannelRow {
 }
 
 /** The channels a version of ext may be promoted to from channel: the tenant's other signed
- * channels of the same package type where the caller may promote the name. */
-export function promoteTargets(channels: ChannelRow[], from: string, packageType: string | undefined, may: (c: string) => boolean) {
-  return channels.filter((c) => c.name !== from && c.kind === 'signed' && (c.package_type ?? '') === (packageType ?? '') && may(c.name)).map((c) => c.name)
+ * channels of the same package type where the caller may place the name (promote), and either
+ * administers (any version) or whose previous channel in the order is this one (what this channel
+ * serves). order null: the caller may not read the order (no auditor, no channel administrator),
+ * every channel where it holds promote is offered, and the API decides. */
+export function promoteTargets(channels: ChannelRow[], from: string, packageType: string | undefined, may: (c: string) => boolean,
+  admin: (c: string) => boolean, order: OrderEdge[] | null) {
+  return channels.filter((c) => c.name !== from && c.kind === 'signed' && (c.package_type ?? '') === (packageType ?? '') && may(c.name) &&
+    (order === null || admin(c.name) || previousOf(order, c.name) === from)).map((c) => c.name)
 }
 
 /** The distinct versions of releases, newest first (the API answers oldest first). */
-export function activeVersions(rs: Pick<Release, 'version'>[]) {
+export function liveVersions(rs: Pick<Release, 'version'>[]) {
   const out: string[] = []
   for (const r of [...rs].reverse()) if (!out.includes(r.version)) out.push(r.version)
   return out
 }
 
-/** Every active release of ext in channel: the API's pages followed to the end. */
-export async function allActive(client: Client, api: string, channel: string, ext: string) {
+type Served = Pick<Release, 'version' | 'source'> & { selected?: boolean }
+
+/** Whether a source is a removed one, as the API labels it ("upstream:(removed)"): nothing names it,
+ * so no one places its releases elsewhere (spec 0053 phase 4d). */
+export function removedSource(source?: string) {
+  return !!source && source.endsWith('(removed)')
+}
+
+/** The source a version of ext is placed from: the one this channel serves it from, as its newest
+ * live release of the version selected by the channel's rule says, else its newest release of the
+ * version, else the newest release's ('' for none). */
+export function sourceOf(rs: Served[], version: string) {
+  const newest = [...rs].reverse()
+  const pick = (xs: Served[]) => xs.find((r) => r.selected) ?? xs[0]
+  return (pick(newest.filter((r) => r.version === version)) ?? pick(newest))?.source ?? ''
+}
+
+/** Every release of ext in channel in a state: the API's pages followed to the end. */
+async function allIn(client: Client, api: string, channel: string, ext: string, state: string) {
   const out: Release[] = []
   let cursor = ''
   for (;;) {
-    const q = new URLSearchParams({ state: 'active', limit: '500' })
+    const q = new URLSearchParams({ state, limit: '500' })
     if (cursor) q.set('cursor', cursor)
     const r = await client.get<{ releases: Release[]; next?: string }>(`${api}/channels/${seg(channel)}/extensions/${seg(ext)}/releases?${q}`)
     out.push(...r.data.releases)
@@ -58,38 +86,69 @@ export async function allActive(client: Client, api: string, channel: string, ex
   }
 }
 
-/** Whether a promotion of ext from channel can be offered: publish on the name here (the API answers
- * 404 without it) and promote somewhere. */
-export function mayPromoteFrom(perms: Perms, channel: string, ext: string) {
-  return perms.mayPromoteAny && perms.mayPublish(channel, ext)
+/** Every live release of ext in channel, oldest first: the active and the deprecated (still served),
+ * a read of each (the API filters one state). */
+export async function allLive(client: Client, api: string, channel: string, ext: string) {
+  const [active, deprecated] = await Promise.all(['active', 'deprecated'].map((s) => allIn(client, api, channel, ext, s)))
+  const at = (r: Release) => Date.parse(r.created_at) || 0
+  return [...active, ...deprecated].sort((a, b) => at(a) - at(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+}
+
+/** The channels' order of a package type (spec 0043; '' the default), null when the caller may not
+ * read it: only auditors and channel administrators do, anyone else is refused. */
+export async function readOrder(client: Client, api: string, packageType = ''): Promise<OrderEdge[] | null> {
+  const q = packageType ? `?${new URLSearchParams({ type: packageType })}` : ''
+  try {
+    return (await client.get<{ order: OrderEdge[] }>(`${api}/channel-order${q}`)).data.order
+  } catch (e) {
+    if (e instanceof ApiError && [401, 403, 404].includes(e.status)) return null
+    throw e
+  }
 }
 
 /** A "Promote…" button and its dialog, on an extension's page in a channel. Nothing is read unless
- * the caller may promote from here. */
+ * the caller may promote somewhere (spec 0053 phase 4d: the place route takes nothing in the channel
+ * it places from). */
 export function PromoteButton({ channel, ext }: { channel: string; ext: string }) {
   const { perms } = useTenant()
-  if (!mayPromoteFrom(perms, channel, ext)) return null
+  if (!perms.mayPromoteAny) return null
   return <Promote channel={channel} ext={ext} />
 }
 
 function Promote({ channel, ext }: { channel: string; ext: string }) {
   const { client, api, perms } = useTenant()
-  const chans = useLoad(() => client.get<{ channels: ChannelRow[] }>(`${api}/channels`), [api])
-  const active = useLoad(() => allActive(client, api, channel, ext), [api, channel, ext])
-  const all = chans.data?.data.channels ?? []
+  // the channels, then the order of this channel's package type (where it is a signed one)
+  const chans = useLoad(async () => {
+    const channels = (await client.get<{ channels: ChannelRow[] }>(`${api}/channels`)).data.channels
+    const here = channels.find((c) => c.name === channel)
+    return { channels, order: here?.kind === 'signed' ? await readOrder(client, api, here.package_type) : null }
+  }, [api, channel])
+  const active = useLoad(() => allLive(client, api, channel, ext), [api, channel, ext])
+  const all = chans.data?.channels ?? []
   const here = all.find((c) => c.name === channel)
-  const targets = promoteTargets(all, channel, here?.package_type, (c) => perms.mayPromote(c, ext))
-  const versions = activeVersions(active.data ?? [])
+  const targets = promoteTargets(all, channel, here?.package_type, (c) => perms.mayPromote(c, ext), (c) => perms.channelAdmin(c),
+    chans.data?.order ?? null)
+  // a removed source's releases (a rule that replaced it serves them until its source places) are
+  // promoted by no one: their source cannot be named
+  const placeable = (active.data ?? []).filter((r) => !removedSource(r.source))
+  const versions = liveVersions(placeable)
   const [open, setOpen] = useState(false)
-  const [p, setP] = useState<Promoting>({ target: '', version: '', narrow: false, notCurrent: false })
+  const [p, setP] = useState<Promoting>({ target: '', version: '', source: '', narrow: false, notCurrent: false })
   const [done, setDone] = useState('')
   const { busy, failure, act } = useAction('The promotion')
   if (chans.error || active.error) return <ErrorBox error={chans.error ?? active.error} />
-  if (here?.kind !== 'signed' || targets.length === 0 || versions.length === 0) return null
+  if (here?.kind !== 'signed' || targets.length === 0 || (active.data ?? []).length === 0) return null
+  if (versions.length === 0) {
+    return (
+      <Button disabled title="this channel serves a removed source's releases of it: they are promoted from nowhere; promote once the rule's source has placed its own">
+        Promote…
+      </Button>
+    )
+  }
   const submit = (q: Promoting) => {
     setOpen(false)
     act(async () => {
-      setDone(await promote(client, api, ext, channel, q))
+      setDone(await promote(client, api, ext, channel, { ...q, source: sourceOf(placeable, q.version) }))
     })
   }
   return (
@@ -98,7 +157,7 @@ function Promote({ channel, ext }: { channel: string; ext: string }) {
         {done && <span className="text-[13px] text-ink-muted" role="status">{done}</span>}
         <Button disabled={busy} onClick={() => {
           setDone('')
-          setP({ target: targets[0], version: versions[0], narrow: false, notCurrent: false })
+          setP({ target: targets[0], version: versions[0], source: '', narrow: false, notCurrent: false })
           setOpen(true)
         }}>Promote…</Button>
       </span>
@@ -109,11 +168,24 @@ function Promote({ channel, ext }: { channel: string; ext: string }) {
   )
 }
 
-/** Promotes a version of ext from a channel (spec 0008's route), answering what happened in words. */
+/** Places a version of ext in the target from its source (the place route), answering what happened
+ * in words; from is the channel it is promoted from. A 404 is what a holder of promote alone learns
+ * of a placement it may not make, worded. */
 export async function promote(client: Client, api: string, ext: string, from: string, q: Promoting) {
-  const status = (await client.post(`${api}/channels/${seg(q.target)}/extensions/${seg(ext)}/releases/promote`, { body: promoteBody(from, q) })).status
+  let status: number
+  try {
+    status = (await client.post(`${api}/channels/${seg(q.target)}/extensions/${seg(ext)}/releases/place`, { body: promoteBody(q) })).status
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) throw new Error(notPlaced(ext, from, q))
+    throw e
+  }
   return status === 200 ? `${q.version} is in ${q.target} already` : `${q.version} promoted to ${q.target}`
 }
+
+/** A refused placement's words (spec 0053 phase 4d: the place route answers 404). */
+export const notPlaced = (ext: string, from: string, q: Pick<Promoting, 'target' | 'version' | 'source'>) =>
+  `${q.target} places only what its previous channel in the order serves: ${from} is not its previous channel, or does not serve ` +
+  `${ext} ${q.version} from ${q.source}; or you hold no promote on ${ext} in ${q.target}.`
 
 /** The promotion dialog (K4's): the target, the version, private and not current; from is the source
  * channel. The pipeline (spec 0043) opens it with its source and version filled in. */
@@ -125,8 +197,8 @@ export function PromoteDialog({ open, ext, from, targets, versions, p, setP, onS
   const submit = () => ready && onSubmit({ ...p, version: p.version.trim() })
   return (
     <Confirm open={open} title={`Promote ${ext} from ${from}`} confirm="Promote" disabled={!ready} onConfirm={submit} onClose={onClose}>
-      <p>Every active release of the version that <Mono>{from}</Mono> serves is released in the target, every platform and slot,
-        signed with its key: all or none.</p>
+      <p>Every build of the version from the source that <Mono>{from}</Mono> serves the name from is released in the target, every
+        platform and slot the target serves, signed with its key: all or none.</p>
       <Field label="To channel">
         <select className="field" value={p.target} onChange={(e) => setP({ ...p, target: e.target.value })}>
           {targets.map((c) => <option key={c}>{c}</option>)}
@@ -145,8 +217,8 @@ export function PromoteDialog({ open, ext, from, targets, versions, p, setP, onS
         <input type="checkbox" checked={p.notCurrent} onChange={(e) => setP({ ...p, notCurrent: e.target.checked })} /> not current: leave the target's
         current version as it is
       </label>
-      <Note>The visibility stays the source's unless private is asked: promotion never makes a private build public. The target must serve
-        each build's DuckDB version.</Note>
+      <Note>A holder of promote alone places only what the target's previous channel in the order serves, as private there as it is
+        there; a channel administrator of the target places any version. A placement never makes a private build public.</Note>
     </Confirm>
   )
 }

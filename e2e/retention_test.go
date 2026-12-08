@@ -26,7 +26,7 @@ func TestRetention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := k.rel.Add(ctx, serveAdmin, "acme", "prod", f, release.AddOptions{Name: demo}); err != nil {
+	if _, err := placeOwn(ctx, k.rel, "prod", f, demo, false); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()

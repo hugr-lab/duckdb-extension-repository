@@ -1,7 +1,6 @@
 package release_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -13,8 +12,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Spec 0031: a channel serves a name from one source. The first release sets it; another source's
-// release is refused, naming it; a promotion keeps its source; a switch serves the other source's
+// Spec 0031: a channel serves a name from one source. The first placement sets it (spec 0053: the
+// manual rule); another source's release is refused, naming it; a switch serves the other source's
 // releases at once; the same body brought by the name's source takes the slot's release.
 func TestSources(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
@@ -40,21 +39,21 @@ func TestSources(t *testing.T) {
 			}
 			return out
 		}
-		// a publisher's publication sets the name's source in staging
-		r1, _, err := pubs.Add(ctx, pub, "acme", "staging", bytes.NewReader(v1), publish("tresor", "1.0", "linux_amd64"))
+		// a publisher's build placed sets the name's source in staging
+		r1, _, err := publishPlaced(t, en, &pubs, pub, "staging", v1, "tresor", "1.0")
 		if err != nil || r1.Source != ci {
 			t.Fatalf("publish: %+v %v", r1, err)
 		}
 		// the tenant's release of the name is refused, naming the source
 		var se *release.SourceError
-		_, _, err = en.addTo(t, "staging", v2, release.AddOptions{Name: "tresor"})
+		_, _, err = en.addTo(t, "staging", v2, release.AddedOptions{Name: "tresor"})
 		if !errors.Is(err, release.ErrOtherSource) || !errors.As(err, &se) || !strings.HasPrefix(se.Source, "publisher:") {
 			t.Fatalf("another source: %v", err)
 		}
-		// a promotion keeps the source, and sets it in the target
-		rs, _, err := en.rel.Promote(ctx, admin, "acme", "prod", "tresor", release.PromoteOptions{From: "staging", Version: "1.0"})
+		// a placement in another channel sets the source there
+		rs, _, err := en.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.0"})
 		if err != nil || len(rs) != 1 || rs[0].Source != ci {
-			t.Fatalf("promote: %+v %v", rs, err)
+			t.Fatalf("place: %+v %v", rs, err)
 		}
 		if sel, _ := en.st.ChannelSources(ctx, channel(t, en).ID); sel["tresor"].Source != ci {
 			t.Fatalf("prod's source: %+v", sel)
@@ -68,7 +67,7 @@ func TestSources(t *testing.T) {
 		if got := served("staging"); len(got) != 0 {
 			t.Fatalf("served after the switch: %v", got)
 		}
-		if _, _, err := en.addTo(t, "staging", v2, release.AddOptions{Name: "tresor"}); err != nil {
+		if _, _, err := en.addTo(t, "staging", v2, release.AddedOptions{Name: "tresor"}); err != nil {
 			t.Fatal(err)
 		}
 		if got := served("staging"); strings.Join(got, " ") != "2.0@tenant" {
@@ -76,13 +75,13 @@ func TestSources(t *testing.T) {
 		}
 		// the same body as the publisher's, brought by the tenant: a release of the tenant's own, in the
 		// tenant's slot (spec 0033: a slot is a source's)
-		if r, existed, err := en.addTo(t, "staging", v1, release.AddOptions{Name: "tresor"}); err != nil || existed || r.Source != "tenant" {
+		if r, existed, err := en.addTo(t, "staging", v1, release.AddedOptions{Name: "tresor"}); err != nil || existed || r.Source != "tenant" {
 			t.Fatalf("the same body again: %+v %v %v", r, existed, err)
 		}
 		if got := served("staging"); strings.Join(got, " ") != "2.0@tenant 1.0@tenant" {
 			t.Fatalf("served: %v", got)
 		}
-		// cleared: nothing serves the name until the next release sets it again
+		// cleared: nothing serves the name until a placement sets it again
 		if err := en.rel.ClearSource(ctx, admin, "acme", "staging", "tresor"); err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +92,7 @@ func TestSources(t *testing.T) {
 			t.Fatalf("served without a source: %v", got)
 		}
 		v3 := built(t, cpp("3.0"), "tresor_duckdb_cpp_init")
-		if _, _, err := pubs.Add(ctx, pub, "acme", "staging", bytes.NewReader(v3), publish("tresor", "3.0", "linux_amd64")); err != nil {
+		if _, _, err := publishPlaced(t, en, &pubs, pub, "staging", v3, "tresor", "3.0"); err != nil {
 			t.Fatal(err)
 		}
 		// the publisher's releases are served again, its 1.0 among them
@@ -199,7 +198,7 @@ func TestSourcesPromotionAndClear(t *testing.T) {
 		pubs.Authz = allowAll{}
 		v1 := built(t, cpp("1.0"), "tresor_duckdb_cpp_init")
 		v2 := built(t, cpp("2.0"), "tresor_duckdb_cpp_init")
-		if _, _, err := en.addTo(t, "staging", v1, release.AddOptions{Name: "tresor"}); err != nil {
+		if _, _, err := en.addTo(t, "staging", v1, release.AddedOptions{Name: "tresor"}); err != nil {
 			t.Fatal(err)
 		}
 		if got := served("staging"); got != "1.0@tenant" {
@@ -212,7 +211,7 @@ func TestSourcesPromotionAndClear(t *testing.T) {
 		if got := served("staging"); got != "" {
 			t.Fatalf("served after the clear: %q", got)
 		}
-		if _, existed, err := en.addTo(t, "staging", v1, release.AddOptions{Name: "tresor"}); err != nil || !existed {
+		if _, existed, err := en.addTo(t, "staging", v1, release.AddedOptions{Name: "tresor"}); err != nil || !existed {
 			t.Fatalf("the same body again: %v %v", existed, err)
 		}
 		if got := served("staging"); got != "1.0@tenant" {
@@ -222,27 +221,28 @@ func TestSourcesPromotionAndClear(t *testing.T) {
 		if _, err := en.rel.SetSource(ctx, admin, "acme", "staging", "tresor", "publisher:ci", ""); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := pubs.Add(ctx, pa, "acme", "staging", bytes.NewReader(v2), publish("tresor", "2.0", "linux_amd64")); err != nil {
+		if _, _, err := publishPlaced(t, en, &pubs, pa, "staging", v2, "tresor", "2.0"); err != nil {
 			t.Fatal(err)
 		}
 		if got := served("staging"); got != "2.0@publisher:"+pub.ID {
 			t.Fatalf("served: %q", got)
 		}
-		if _, _, err := en.rel.Promote(ctx, admin, "acme", "prod", "tresor", release.PromoteOptions{From: "staging", Version: "1.0"}); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("a release the source channel does not serve, promoted: %v", err)
+		if _, _, err := en.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("a version the publisher never brought, placed: %v", err)
 		}
-		// prod's name is the tenant's: the publisher's 2.0 is refused there, naming the source
-		if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant", ""); err != nil {
-			t.Fatal(err)
+		// prod's name is the tenant's (spec 0053 phase 4d: a new rule set without a mode is manual): the
+		// publisher's 2.0 is refused there, naming the source
+		if v, err := en.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant", ""); err != nil || v.Mode != store.RuleManual {
+			t.Fatalf("a new rule without a mode: %+v %v", v, err)
 		}
-		_, _, err = en.rel.Promote(ctx, admin, "acme", "prod", "tresor", release.PromoteOptions{From: "staging", Version: "2.0"})
+		_, _, err = en.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "2.0"})
 		var se *release.SourceError
 		if !errors.As(err, &se) || se.Source != "tenant" {
-			t.Fatalf("a promotion under another source: %v", err)
+			t.Fatalf("a placement under another source: %v", err)
 		}
 		// the publisher brings the tenant's 1.0 body: a release of its own in its own slot (spec 0033),
 		// the tenant's left as it was
-		if r, existed, err := pubs.Add(ctx, pa, "acme", "staging", bytes.NewReader(v1), publish("tresor", "1.0", "linux_amd64")); err != nil || existed ||
+		if r, existed, err := publishPlaced(t, en, &pubs, pa, "staging", v1, "tresor", "1.0"); err != nil || existed ||
 			r.Source != "publisher:"+pub.ID {
 			t.Fatalf("the publisher's same body: %+v %v %v", r, existed, err)
 		}
@@ -256,7 +256,7 @@ func TestSourcesPromotionAndClear(t *testing.T) {
 	})
 }
 
-// Spec 0031: two sources' first releases of a name at once: one sets the source, the other is
+// Spec 0031: two sources' first placements of a name at once: one sets the source, the other is
 // refused. Both start together; only PostgreSQL and SQL Server really overlap the transactions
 // (SQLite serialises its writers).
 func TestSourceArrivalRace(t *testing.T) {
@@ -267,10 +267,10 @@ func TestSourceArrivalRace(t *testing.T) {
 		a := built(t, cpp("1.0"), "tresor_duckdb_cpp_init")
 		b := built(t, cpp("2.0"), "tresor_duckdb_cpp_init")
 		errs, start := make(chan error, 2), make(chan struct{})
-		go func() { <-start; _, _, err := en.add(t, a, release.AddOptions{Name: "tresor"}); errs <- err }()
+		go func() { <-start; _, _, err := en.add(t, a, release.AddedOptions{Name: "tresor"}); errs <- err }()
 		go func() {
 			<-start
-			_, _, err := pubs.Add(ctx, pub, "acme", "prod", bytes.NewReader(b), publish("tresor", "2.0", "linux_amd64"))
+			_, _, err := publishPlaced(t, en, &pubs, pub, "prod", b, "tresor", "2.0")
 			errs <- err
 		}()
 		close(start)
@@ -332,12 +332,12 @@ func TestSlotsPerSource(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		t1, _, err := en.add(t, mine, release.AddOptions{Name: "tresor"})
+		t1, _, err := en.add(t, mine, release.AddedOptions{Name: "tresor"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		switchTo("publisher:ci")
-		p1, existed, err := pubs.Add(ctx, pub, "acme", "prod", bytes.NewReader(theirs), publish("tresor", "1.0", "linux_amd64"))
+		p1, existed, err := publishPlaced(t, en, &pubs, pub, "prod", theirs, "tresor", "1.0")
 		if err != nil || existed || p1.Slot != t1.Slot || p1.BuildID == t1.BuildID {
 			t.Fatalf("the publisher's 1.0 beside the tenant's: %+v %v %v", p1, existed, err)
 		}
@@ -367,11 +367,11 @@ func TestSlotsPerSource(t *testing.T) {
 			t.Fatal(err)
 		}
 		switchTo("publisher:ci")
-		if _, _, err := pubs.Add(ctx, pub, "acme", "prod", bytes.NewReader(theirs), publish("tresor", "1.0", "linux_amd64")); !errors.Is(err, release.ErrSlot) {
+		if _, _, err := publishPlaced(t, en, &pubs, pub, "prod", theirs, "tresor", "1.0"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("the publisher's purged slot refilled: %v", err)
 		}
 		switchTo("tenant")
-		if r, existed, err := en.add(t, mine, release.AddOptions{Name: "tresor"}); err != nil || !existed || r.ID != t1.ID {
+		if r, existed, err := en.add(t, mine, release.AddedOptions{Name: "tresor"}); err != nil || !existed || r.ID != t1.ID {
 			t.Fatalf("the tenant's 1.0 again: %+v %v %v", r, existed, err)
 		}
 	})

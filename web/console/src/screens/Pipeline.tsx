@@ -88,8 +88,7 @@ export function stageWaits(stage: string, waits: Map<string, Waiting>, ds: Decis
   return out
 }
 
-/** A stage's rules counted by mode, as the console words a mode ("as it lands" for a rule an arrival
- * wrote). */
+/** A stage's rules counted by mode, as the console words a mode. */
 export function rulesByMode(ch: ChannelReads): string {
   const modes = new Map<string, number>()
   for (const r of ch.sources) {
@@ -273,15 +272,12 @@ function Panel({ stage, name, wait, onChanged, onClose, onDone }: {
   const { client, api, base, perms } = useTenant()
   const [promoting, setPromoting] = useState(false)
   const [skipping, setSkipping] = useState(false)
-  const [p, setP] = useState<Promoting>({ target: stage.name, version: wait.version, narrow: false, notCurrent: false })
+  const [p, setP] = useState<Promoting>({ target: stage.name, version: wait.version, source: wait.source, narrow: false, notCurrent: false })
   const { busy, failure, act } = useAction('It', onChanged)
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => ref.current?.focus(), [])
   const rule = stage.sources.find((r) => r.name === name && r.source)
-  const missing = [
-    !perms.mayPromote(stage.name, name) && `promote on ${name} in ${stage.name}`,
-    !perms.mayPublish(wait.from, name) && `publish on ${name} in ${wait.from}`,
-  ].filter((x): x is string => !!x)
+  const missing = [!perms.mayPromote(stage.name, name) && `promote on ${name} in ${stage.name}`].filter((x): x is string => !!x)
   const cells = wait.cells.filter((c) => c.version === wait.version)
   // the version's builds current in the waiting cells of the previous stage, each (platform, slot)
   // once, with a known body
@@ -314,7 +310,7 @@ function Panel({ stage, name, wait, onChanged, onClose, onDone }: {
         onClose={() => setPromoting(false)} onSubmit={(q) => {
           setPromoting(false)
           let what = ''
-          act(async () => { what = await promote(client, api, name, wait.from, q) }).then((ok) => ok && onDone(what))
+          act(async () => { what = await promote(client, api, name, wait.from, { ...q, source: wait.source }) }).then((ok) => ok && onDone(what))
         }} />
       <Confirm open={skipping} title={`Skip ${name} ${wait.version} in ${stage.name}?`} confirm="Skip" onClose={() => setSkipping(false)}
         onConfirm={() => {
@@ -386,8 +382,8 @@ export function OrderDialog({ open, channels: known, onClose, onSaved, reload }:
   }
   return (
     <Confirm open={open} title="The channels' order" confirm="Save" disabled={busy || !read || channels.length === 0} onConfirm={save} onClose={onClose}>
-      <p>Each channel names the channel a version goes to next, as nightly → staging → prod. The order is for the console only: the pipeline,
-        its columns and the source a promotion offers. kista places, promotes and serves as before.</p>
+      <p>Each channel names the channel a version goes to next, as nightly → staging → prod. kista reads it in one place: a holder of
+        promote on a name in a channel places only what the channel's previous one serves. Here it draws the pipeline and its columns.</p>
       {!read ? (failure == null && <Loading />) : (
         <div className="flex flex-col gap-2">
           {channels.map((c) => (

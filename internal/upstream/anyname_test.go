@@ -33,12 +33,11 @@ func TestPullThroughAnyName(t *testing.T) {
 		if _, err := en.up.Add(ctx, admin, "acme", second); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(signed(t, nil, cpp("1.0", "v2.0.0"), 9, "own_duckdb_cpp_init")),
-			release.AddOptions{Name: "own"}); err != nil {
+		if _, _, err := placeOwn(en.rel, "prod", signed(t, nil, cpp("1.0", "v2.0.0"), 9, "own_duckdb_cpp_init"), "own"); err != nil {
 			t.Fatal(err)
 		}
 		// "*" on a pull-through upstream of DuckDB's core repository, in a signed channel, as any other
-		core, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core-pull", Kind: store.UpstreamCore, Channel: "other",
+		core, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core-pull", Kind: store.UpstreamCore, FollowIn: "other",
 			Mode: store.ModePullThrough, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "*"}}})
 		if err != nil {
 			t.Fatalf("a pull-through * on a core upstream: %v", err)
@@ -61,7 +60,7 @@ func TestPullThroughAnyName(t *testing.T) {
 		en.up.Log = slog.New(slog.NewTextHandler(&logs, nil))
 		p := en.puller()
 		for _, n := range []string{"httpfs", "parquet"} {
-			p.Offer(release.Miss{TenantID: core.TenantID, UpstreamID: core.ID, ChannelID: core.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: n})
+			p.Offer(release.Miss{TenantID: core.TenantID, UpstreamID: core.ID, ChannelID: en.chID(t, "other"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: n})
 		}
 		p.Drain(ctx)
 		rs := en.releasesIn(t, "other", "httpfs")
@@ -140,13 +139,12 @@ func TestListedNameAndPublication(t *testing.T) {
 		rel.Authz = anyGrant{}
 		publish := func(channel, name string) error {
 			file := signed(t, en.key, cpp("2.0", "v2.0.0"), 5, name+"_duckdb_cpp_init")
-			_, _, err := rel.Add(ctx, admin, "acme", channel, bytes.NewReader(file),
-				release.AddOptions{Name: name, Publish: &release.Publication{Version: "2.0", Platform: "linux_amd64"}})
+			_, _, err := placeOwn(&rel, channel, file, name)
 			return err
 		}
 		ask := func(name string) {
 			p := en.puller()
-			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
+			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
 				Principal: "user:alice", Lazy: true})
 			p.Drain(ctx)
 		}

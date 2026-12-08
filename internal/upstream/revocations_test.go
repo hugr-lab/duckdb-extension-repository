@@ -1,7 +1,6 @@
 package upstream_test
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -154,7 +153,7 @@ func TestRevocationPass(t *testing.T) {
 		rels := map[string]store.Candidate{}
 		for _, r := range en.releases(t, "tresor") {
 			rels[r.PackageVersion] = r
-			if _, _, err := en.rel.Promote(ctx, admin, "acme", "other", "tresor", release.PromoteOptions{From: "prod", Release: r.ID}); err != nil {
+			if _, _, err := en.rel.Place(ctx, admin, "acme", "other", "tresor", release.PlaceOptions{Source: "upstream:acme-repo", Version: r.PackageVersion}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -382,7 +381,7 @@ func TestRevocationNarrowAndChain(t *testing.T) {
 			t.Fatalf("shown after the withdrawal: %+v", rows)
 		}
 		// the same bytes from the tenant's own source: taken and served
-		if _, _, err := en.rel.Add(ctx, admin, "acme", "other", bytes.NewReader(file), release.AddOptions{Name: "tresor", Unchecked: true}); err != nil {
+		if _, _, err := placeOwn(en.rel, "other", file, "tresor"); err != nil {
 			t.Fatalf("the tenant's own build of the bytes: %v", err)
 		}
 		if st := states(t, en, "other", "tresor"); st["1.0"] != store.ReleaseActive {
@@ -492,15 +491,19 @@ func TestRevocationReadBounds(t *testing.T) {
 	})
 }
 
-// Spec 0039: an export for a plan that accepts revocations carries the exporting channel's revoked
-// rows of the plan's names in a v2 manifest (private ones only with -private), and the site applies
-// them when its switch is on; a plan that does not accept them gets a v1 manifest without any.
+// Spec 0039: an export for a plan that accepts revocations carries the revoked rows of the plan's
+// names in a v2 manifest (spec 0053 phase 4d: of an upstream's builds in the catalogue; private ones
+// only with -private), and the site applies them when its switch is on; a plan that does not accept
+// them gets a v1 manifest without any.
 func TestExportRevocations(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
 			g := newGateway(t, e)
+			k := g.kista()
 			g.put(t, "tresor", "1.0", 1)
-			if _, err := g.up.Add(ctx, admin, "acme", g.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
+			sp := g.spec(store.UpstreamEntry{Name: "tresor"})
+			sp.Revocations = true
+			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
@@ -518,10 +521,11 @@ func TestExportRevocations(t *testing.T) {
 			if _, err := g.up.SetRevocations(ctx, admin, "site", "air", true, 0); err != nil {
 				t.Fatal(err)
 			}
-			// yanked at the exporting kista: carried, private, with -private only
+			// yanked by the source and applied at the exporting kista: carried, private, with -private only
 			rel := g.releases(t, "tresor")[0]
-			if _, err := g.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.Yank, 0); err != nil {
-				t.Fatal(err)
+			k.set(row(rel, store.RevokeYanked, "recalled"))
+			if r := g.sync(t, false); r.Counts["revoked"] != 1 {
+				t.Fatalf("the source's yank: %+v", r)
 			}
 			res, data := g.export(t, plan, upstream.ExportOptions{})
 			if m, _, _ := g.open(t, data); len(m.Sources[0].Revocations) != 0 || outcomes(res)["revocations"] != 0 {
@@ -530,7 +534,7 @@ func TestExportRevocations(t *testing.T) {
 			res, data = g.export(t, plan, upstream.ExportOptions{Private: []string{prefix}})
 			m, _, _ := g.open(t, data)
 			if m.Format != bundle.ManifestFormatV2 || len(m.Sources[0].Revocations) != 1 || m.Sources[0].Revocations[0].State != store.RevokeYanked ||
-				m.Sources[0].Revocations[0].BodyHash != rel.BodyHash || outcomes(res)["revocations"] != 1 {
+				m.Sources[0].Revocations[0].BodyHash != rel.BodyHash || m.Sources[0].Revocations[0].Reason != "recalled" || outcomes(res)["revocations"] != 1 {
 				t.Fatalf("revocations: %+v", m)
 			}
 			ir := g.importSite(t, data)

@@ -35,14 +35,35 @@ func splitKeySource(src string) (kind, id string, ok bool) {
 const sourceExists = `(k.source_kind = 'publisher' AND EXISTS (SELECT 1 FROM publishers sp WHERE sp.id = k.source_id)
 OR k.source_kind = 'upstream' AND EXISTS (SELECT 1 FROM upstreams su WHERE su.id = k.source_id))`
 
-// liveBuild is the condition that build b is live in its tenant (spec 0021): an active or
+// releasedBuild is the condition that build b is live in its tenant (spec 0021): an active or
 // deprecated release in a signed channel that serves its source for the name (spec 0031; another
 // source's releases stay stored, unserved), its body not blocked, and it not withdrawn (spec 0033
-// phase B: served nowhere); and k's source exists.
-const liveBuild = sourceExists + ` AND b.withdrawn_at IS NULL AND EXISTS (SELECT 1 FROM releases r JOIN channels c ON c.id = r.channel_id
+// phase B: served nowhere).
+const releasedBuild = `b.withdrawn_at IS NULL AND EXISTS (SELECT 1 FROM releases r JOIN channels c ON c.id = r.channel_id
 JOIN channel_sources cs ON cs.channel_id = r.channel_id AND cs.name = r.name AND cs.source = r.source
 WHERE r.build_id = b.id AND r.state IN ('active', 'deprecated') AND c.kind = 'signed')
 AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)`
+
+// upstreamAvailable is the condition that upstream build b is in the catalogue for placements (spec
+// 0053 phase 4d, post-PR review): neither withdrawn nor revoked, its body blocked neither in the
+// tenant nor by its upstream (whose id upstreamID names: an expression or "?"), and placed again by
+// someone (not neverPlaced: its upstream's applied yank, or purged for good and released nowhere).
+func upstreamAvailable(upstreamID string) string {
+	return `b.source LIKE 'upstream:%' AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
+AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)
+AND NOT EXISTS (SELECT 1 FROM upstream_blocks ub WHERE ub.upstream_id = ` + upstreamID + ` AND ub.body_hash = b.body_hash)
+AND NOT ` + neverPlaced
+}
+
+// countedBuild is the condition that build b's licence keys, as key row k records them, count (spec
+// 0053 phase 4d, post-PR review): a publisher's build once it is released (releasedBuild: a
+// channel's delay covers a stolen publisher key), an upstream's once it is in the catalogue
+// (upstreamAvailable: its bytes are the source's, by the source's signature). A record counts only
+// on its own source's build, so k's source is b's.
+var countedBuild = `((k.source_kind = 'upstream' AND ` + upstreamAvailable("k.source_id") + `) OR (k.source_kind = 'publisher' AND ` + releasedBuild + `))`
+
+// liveBuild is countedBuild, and key row k's source exists.
+var liveBuild = sourceExists + " AND " + countedBuild
 
 // RecordLicenseKeys records the keys of a build that a trusted source's intake carried, those not
 // recorded for that source yet. When it records any, it bumps the release version of each channel
@@ -120,12 +141,11 @@ func (t *Tx) bumpBuildChannels(ctx context.Context, q string, args ...any) error
 
 // LiveLicenseKeys are the live keys of a catalogue entry (spec 0035): of a package (type, name) of
 // one source, upstream:<id> or publisher:<id>, the keys that source recorded on its own builds of
-// the name, while it exists (spec 0021), from a live build (an active or deprecated release in a
-// signed channel that serves the build's source for the name, its body not blocked, not withdrawn;
-// a held build placed early is live), or from the source's newest available version of the name
-// in the catalogue (not held, withdrawn nor revoked, its body not blocked), so a licence is taken
-// before any placement. A record one source made on another source's build counts for neither. Any
-// other source (tenant) has none.
+// the name, while it exists (spec 0021), from the builds that count (countedBuild): a publisher's
+// released in a signed channel of the tenant that serves its source for the name (so a channel's
+// delay covers a stolen publisher key, as a source's hold did), an upstream's in the catalogue; their
+// bodies not blocked, not withdrawn. A record one source made on another source's build counts for
+// neither. Any other source (tenant) has none.
 func (t *Tx) LiveLicenseKeys(ctx context.Context, tenantID, packageType, name, source string) ([]LicenseKey, error) {
 	kind, id, ok := splitKeySource(source)
 	if !ok {
@@ -150,53 +170,6 @@ WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.source = ? AND
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// the source's newest available version, and the keys it recorded on its builds of it
-	type versionKey struct {
-		version  string
-		kid, pem sql.NullString
-	}
-	var vks []versionKey
-	rows, err = t.query(ctx, `SELECT b.package_version, k.kid, k.pem FROM builds b
-LEFT JOIN build_license_keys k ON k.build_id = b.id AND k.source_kind = ? AND k.source_id = ?
-WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.source = ? AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
-AND (b.available_at IS NULL OR b.available_at <= ?)
-AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)`,
-		kind, id, tenantID, packageType, name, source, t.s.d.timeArg(t.Now()))
-	if err != nil {
-		return nil, err
-	}
-	newest := ""
-	for rows.Next() {
-		var vk versionKey
-		if err := rows.Scan(&vk.version, &vk.kid, &vk.pem); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		vks = append(vks, vk)
-		if newest == "" || CompareVersions(vk.version, newest) > 0 {
-			newest = vk.version
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if newest != "" {
-		var exists int
-		// the source as it is now: a removed one's keys count for nothing
-		q := "SELECT COUNT(*) FROM upstreams WHERE id = ?"
-		if kind == KeySourcePublisher {
-			q = "SELECT COUNT(*) FROM publishers WHERE id = ?"
-		}
-		if err := t.queryRow(ctx, q, id).Scan(&exists); err != nil {
-			return nil, err
-		}
-		for _, vk := range vks {
-			if exists > 0 && vk.version == newest && vk.kid.Valid {
-				keys[vk.kid.String] = vk.pem.String
-			}
-		}
-	}
 	out := make([]LicenseKey, 0, len(keys))
 	for kid, pem := range keys {
 		out = append(out, LicenseKey{Kid: kid, PEM: pem})
@@ -207,18 +180,13 @@ AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.bod
 
 // SuppliedBy reports whether an upstream supplies a name of a type to its tenant (spec 0012: an
 // upstream hands out licences only for names it supplies; spec 0033 phase B: through the catalogue):
-// a build of the name the upstream brought since it was added (a successor's copies of a removed
-// upstream's builds are not its own), not withdrawn nor revoked, its body not blocked, that is
-// available in the catalogue or live in a channel that serves the upstream for the name.
+// a build of the name the upstream brought in the catalogue (upstreamAvailable: whatever a channel's
+// delay or a yank), not withdrawn, revoked or yanked by the upstream, its body blocked neither in the
+// tenant nor by the upstream.
 func (t *Tx) SuppliedBy(ctx context.Context, u Upstream, packageType, name string) (bool, error) {
 	var n int
 	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds b WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.source = ?
-AND b.created_at >= ? AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
-AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)
-AND (b.available_at IS NULL OR b.available_at <= ? OR EXISTS (SELECT 1 FROM releases r JOIN channels c ON c.id = r.channel_id
-	JOIN channel_sources cs ON cs.channel_id = r.channel_id AND cs.name = r.name AND cs.source = r.source
-	WHERE r.build_id = b.id AND r.state IN ('active', 'deprecated') AND c.kind = 'signed'))`,
-		u.TenantID, packageType, name, UpstreamSource(u.ID), t.s.d.timeArg(u.CreatedAt), t.s.d.timeArg(t.Now())).Scan(&n)
+AND `+upstreamAvailable("?"), u.TenantID, packageType, name, UpstreamSource(u.ID), u.ID).Scan(&n)
 	return n > 0, err
 }
 
@@ -230,7 +198,7 @@ type NameKey struct {
 }
 
 // KeySource is an entry a key is live for: its source by kind and name, and the number of the
-// entry's builds declaring the key that count (live, or of its newest available version).
+// entry's builds declaring the key that count (countedBuild).
 type KeySource struct {
 	Kind   string `json:"kind"`
 	Name   string `json:"name"`
@@ -255,7 +223,7 @@ func (s *Store) TenantLicenseKeys(ctx context.Context, tenantID, packageType, na
 
 func (t *Tx) tenantLicenseKeys(ctx context.Context, tenantID, packageType, name, source string) ([]NameKey, error) {
 	filter := ""
-	args := []any{tenantID, packageType, t.s.d.timeArg(t.Now())}
+	args := []any{tenantID, packageType}
 	if name != "" {
 		filter = " AND b.name = ?"
 		args = append(args, name)
@@ -264,57 +232,27 @@ func (t *Tx) tenantLicenseKeys(ctx context.Context, tenantID, packageType, name,
 		filter += " AND b.source = ?"
 		args = append(args, source)
 	}
-	// the newest available version of each (name, source) in the catalogue
-	newest := map[[2]string]string{}
-	rows, err := t.query(ctx, `SELECT b.name, b.source, b.package_version FROM builds b
-WHERE b.tenant_id = ? AND b.package_type = ? AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL AND (b.available_at IS NULL OR b.available_at <= ?)
-AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)`+filter+`
-GROUP BY b.name, b.source, b.package_version`, args...)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var n, src, v string
-		if err := rows.Scan(&n, &src, &v); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		k := [2]string{n, src}
-		if cur, ok := newest[k]; !ok || CompareVersions(v, cur) > 0 {
-			newest[k] = v
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
 	type rec struct {
-		name, kid, build, buildSource, version string
-		src                                    KeySource
-		srcID                                  string
-		live, avail                            bool
+		name, kid, build, buildSource string
+		src                           KeySource
+		srcID                         string
 	}
 	var recs []rec
-	rows, err = t.query(ctx, `SELECT b.name, k.kid, k.build_id, b.source, b.package_version, k.source_kind, k.source_id, `+keySourceName+`,
-CASE WHEN `+liveBuild+` THEN 1 ELSE 0 END,
-CASE WHEN b.withdrawn_at IS NULL AND b.revoked_at IS NULL AND (b.available_at IS NULL OR b.available_at <= ?)
-	AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash) THEN 1 ELSE 0 END
+	rows, err := t.query(ctx, `SELECT b.name, k.kid, k.build_id, b.source, k.source_kind, k.source_id, `+keySourceName+`
 FROM build_license_keys k JOIN builds b ON b.id = k.build_id
 LEFT JOIN publishers p ON k.source_kind = 'publisher' AND p.id = k.source_id
 LEFT JOIN upstreams u ON k.source_kind = 'upstream' AND u.id = k.source_id
-WHERE b.tenant_id = ? AND b.package_type = ? AND `+sourceExists+filter+`
-ORDER BY b.name, k.kid, k.source_kind, `+keySourceName+`, k.build_id`, append([]any{args[2], args[0], args[1]}, args[3:]...)...)
+WHERE b.tenant_id = ? AND b.package_type = ? AND `+liveBuild+filter+`
+ORDER BY b.name, k.kid, k.source_kind, `+keySourceName+`, k.build_id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var r rec
-		var live, avail int
-		if err := rows.Scan(&r.name, &r.kid, &r.build, &r.buildSource, &r.version, &r.src.Kind, &r.srcID, &r.src.Name, &live, &avail); err != nil {
+		if err := rows.Scan(&r.name, &r.kid, &r.build, &r.buildSource, &r.src.Kind, &r.srcID, &r.src.Name); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		r.live, r.avail = live == 1, avail == 1
 		recs = append(recs, r)
 	}
 	rows.Close()
@@ -326,10 +264,6 @@ ORDER BY b.name, k.kid, k.source_kind, `+keySourceName+`, k.build_id`, append([]
 	for _, r := range recs {
 		src := keySource(r.src.Kind, r.srcID)
 		if r.buildSource != src { // a record on another source's build counts for neither
-			continue
-		}
-		catalogue := r.avail && newest[[2]string{r.name, src}] == r.version // the source's newest available version
-		if !r.live && !catalogue {
 			continue
 		}
 		if len(out) == 0 || out[len(out)-1].Name != r.name || out[len(out)-1].Kid != r.kid {

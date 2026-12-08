@@ -64,7 +64,7 @@ func TestSDKLicenseBundle(t *testing.T) {
 	siteUp := &upstream.Service{Store: site.st, Releases: site.rel, Blob: site.blob, Fetch: none, Authz: authz.ServerAdmin{},
 		Licenses: site.licenses, MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
 	prefix := src.httpsURL()
-	if _, err := siteUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: prefix, Channel: "prod",
+	if _, err := siteUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: prefix, FollowIn: "prod",
 		Mode: store.ModeBundle, Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
 		Entries: []store.UpstreamEntry{{Name: "kista_demo"}}}); err != nil {
 		t.Fatal(err)

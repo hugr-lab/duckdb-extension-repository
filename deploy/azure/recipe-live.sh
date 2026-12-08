@@ -191,14 +191,20 @@ check() {
 	ok POST tenants/acme/channels/prod/keys "$srv" -H "$json" -d "$(jq -cn --arg s "$key" '{signer_ref: $s, active: true}')"
 	ok POST tenants/acme/issuers "$srv" -H "$json" -d "$(jq -cn --arg u "$(get iss)" '{name: "entra", url: $u}')"
 	for v in publish install; do
-		ok POST tenants/acme/grants "$srv" -H "$json" -d "$(jq -cn --arg p "$principal" --arg v "$v" '{principal: $p, verbs: [$v], channel: "prod"}')"
+		# publish: tenant-wide (the catalogue's route); install: in prod
+		ok POST tenants/acme/grants "$srv" -H "$json" -d "$(jq -cn --arg p "$principal" --arg v "$v" \
+			'{principal: $p, verbs: [$v]} + if $v == "install" then {channel: "prod"} else {} end')"
 	done
 
 	step "publication through the ingress: signed by Key Vault, stored in Blob Storage"
 	for ext in httpfs:public loadable_extension_demo:private; do
 		f=$duck/extensions/${ext%%:*}.duckdb_extension
-		ok POST "tenants/acme/channels/prod/extensions/${ext%%:*}/releases?version=$(field "$f" "extension version")&platform=$(field "$f" platform)&visibility=${ext##*:}" \
+		v=$(field "$f" "extension version")
+		# spec 0053 phase 4d: published into the catalogue (stored), then placed in prod (signed)
+		ok POST "tenants/acme/catalogue/extensions/${ext%%:*}/builds?version=$v&platform=$(field "$f" platform)&visibility=${ext##*:}" \
 			"$ten" -H 'Content-Type: application/octet-stream' --data-binary "@$f"
+		ok POST "tenants/acme/channels/prod/extensions/${ext%%:*}/releases/place" "$srv" -H "$json" \
+			-d "$(jq -cn --arg v "$v" '{source: "tenant", version: $v}')"
 	done
 	curl -sf "$url/acme/prod/.well-known/duckdb-extension-repo.json" >"$work/wellknown.json"
 	jq -r '.signature_keys[0]' "$work/wellknown.json" >"$work/channel.pem"

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
@@ -16,21 +17,24 @@ func TestMigrationCleanStore(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		for _, c := range []struct {
 			what string
-			seed func(tx *store.Tx, tn store.Tenant, ch store.Channel) error
+			seed func(s *store.Store, tn store.Tenant, ch store.Channel) error
 		}{
 			{"", nil},
-			{"an upstream", func(tx *store.Tx, tn store.Tenant, ch store.Channel) error {
-				u := store.Upstream{TenantID: tn.ID, Name: "core", Kind: store.UpstreamCore, ChannelID: ch.ID, Mode: store.ModeMirror,
-					FetchMode: store.FetchEager, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t"}
-				return tx.InsertUpstream(ctx, &u)
+			{"an upstream", func(s *store.Store, tn store.Tenant, ch store.Channel) error {
+				// as the schema at that level has it (a home channel: until migration 0066)
+				return store.ExecRaw(ctx, s, `INSERT INTO upstreams (id, tenant_id, name, kind, channel_id, mode, visibility, state, version,
+					request_dry_run, created_at, created_by) VALUES ('u0000000-0000-0000-0000-000000000000', ?, 'core', 'duckdb-core', ?,
+					'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')`, tn.ID, ch.ID, false, store.TimeArg(s, time.Now()))
 			}},
-			{"a publisher", func(tx *store.Tx, tn store.Tenant, _ store.Channel) error {
-				return tx.InsertPublisher(ctx, &store.Publisher{TenantID: tn.ID, Name: "ci"})
+			{"a publisher", func(s *store.Store, tn store.Tenant, _ store.Channel) error {
+				return s.InTx(ctx, "", func(tx *store.Tx) error {
+					return tx.InsertPublisher(ctx, &store.Publisher{TenantID: tn.ID, Name: "ci"})
+				})
 			}},
-			{"a build", func(tx *store.Tx, tn store.Tenant, _ store.Channel) error {
+			{"a build", func(s *store.Store, tn store.Tenant, _ store.Channel) error {
 				b := cppBuild(tn, "acl", "1.0", "a")
 				b.Source = store.SourceTenant
-				return tx.FindOrInsertBuild(ctx, &b)
+				return s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
 			}},
 		} {
 			s := e.Fresh(t, 1)[0]
@@ -40,7 +44,9 @@ func TestMigrationCleanStore(t *testing.T) {
 			tn, ch := fixture(t, s)
 			addKey(t, s, ch, "sha256:"+strings.Repeat("a", 64), store.KeyActive)
 			if c.seed != nil {
-				inTx(t, s, func(tx *store.Tx) error { return c.seed(tx, tn, ch) })
+				if err := c.seed(s, tn, ch); err != nil {
+					t.Fatal(err)
+				}
 			}
 			err := s.Migrate(ctx)
 			if c.seed == nil {

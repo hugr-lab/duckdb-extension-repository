@@ -9,9 +9,10 @@ import (
 	"time"
 )
 
-// Spec 0033 phase A2: holds on sources (a publisher, an eager mirror) and on channels.
+// Spec 0033 phase A2: a channel's hold (spec 0053: the one delay; a source's hold is removed in its
+// phase 4d).
 
-// MaxHold is the longest hold a source or a channel may have.
+// MaxHold is the longest hold a channel may have.
 var MaxHold = 90 * 24 * time.Hour
 
 // ValidHold says whether d is a hold: whole seconds, 0 (none) up to MaxHold.
@@ -29,32 +30,26 @@ func seconds(d time.Duration) int64 { return int64(d / time.Second) }
 // closed, a revoked key's upload reaches nothing).
 var ErrSourceGone = errors.New("store: the source is gone (its upstream, publisher or key was removed)")
 
-// SourceHold is a source's hold: a publisher's, or an eager mirror's (a lazy or pull-through
-// upstream fetches because someone is installing now, and takes none); 0 for the tenant's own source.
-// It reads the source's row with a shared lock held until commit, so a hold raised (RaiseHeld, after
-// the row's update) is never missed by a build inserted in the same transaction; a removed upstream
-// or publisher is ErrSourceGone (fail closed).
-func (t *Tx) SourceHold(ctx context.Context, source string) (time.Duration, error) {
-	var hold int64
+// SourceLive checks that a source an arrival names still exists (fail closed: a removed upstream or
+// publisher brings nothing; ErrSourceGone), reading its row with a shared lock held until commit,
+// which its removal waits for. The tenant's own source always does.
+func (t *Tx) SourceLive(ctx context.Context, source string) error {
+	var id string
 	var err error
 	switch {
 	case strings.HasPrefix(source, SourcePublisherPrefix):
-		err = t.queryRow(ctx, t.lockedRowQuery("SELECT hold_seconds FROM publishers", "id = ?", false),
-			strings.TrimPrefix(source, SourcePublisherPrefix)).Scan(&hold)
+		err = t.queryRow(ctx, t.lockedRowQuery("SELECT id FROM publishers", "id = ?", false),
+			strings.TrimPrefix(source, SourcePublisherPrefix)).Scan(&id)
 	case strings.HasPrefix(source, SourceUpstreamPrefix):
-		var mode, fetch string
-		err = t.queryRow(ctx, t.lockedRowQuery("SELECT hold_seconds, mode, fetch_mode FROM upstreams", "id = ?", false),
-			strings.TrimPrefix(source, SourceUpstreamPrefix)).Scan(&hold, &mode, &fetch)
-		if mode != ModeMirror || fetch != FetchEager {
-			hold = 0
-		}
+		err = t.queryRow(ctx, t.lockedRowQuery("SELECT id FROM upstreams", "id = ?", false),
+			strings.TrimPrefix(source, SourceUpstreamPrefix)).Scan(&id)
 	default:
-		return 0, nil
+		return nil
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("%w: %s", ErrSourceGone, source)
+		return fmt.Errorf("%w: %s", ErrSourceGone, source)
 	}
-	return time.Duration(hold) * time.Second, err
+	return err
 }
 
 // PublicationLive checks that a publication's publisher and the key that signed it (keyID, "" for
@@ -83,44 +78,6 @@ func (t *Tx) PublicationLive(ctx context.Context, source, keyID string) error {
 // spec 0017), which a publication's build transaction takes too (PublicationLive).
 func PublisherAuthLock(tenantID string) string { return "kista/tenant-auth/" + tenantID }
 
-// SourceHold reads a source's hold outside a transaction.
-func (s *Store) SourceHold(ctx context.Context, source string) (time.Duration, error) {
-	var d time.Duration
-	err := s.InTx(ctx, "", func(tx *Tx) error {
-		var err error
-		d, err = tx.SourceHold(ctx, source)
-		return err
-	})
-	return d, err
-}
-
-// SetUpstreamHold sets an upstream's hold (expected: its version, 0 for the one read).
-func (t *Tx) SetUpstreamHold(ctx context.Context, u *Upstream, d time.Duration, expected int64) error {
-	if err := ValidHold(d); err != nil {
-		return err
-	}
-	if expected == 0 {
-		expected = u.Version
-	}
-	return t.cas(ctx, "UPDATE upstreams SET hold_seconds = ?, version = version + 1 WHERE id = ? AND version = ?",
-		[]any{seconds(d), u.ID, expected}, func() { u.Hold, u.Version = d, expected+1 })
-}
-
-// SetPublisherHold sets a tenant's publisher's hold, and returns the publisher as it was.
-func (t *Tx) SetPublisherHold(ctx context.Context, tenantID, name string, d time.Duration) (Publisher, error) {
-	if err := ValidHold(d); err != nil {
-		return Publisher{}, err
-	}
-	p, err := t.GetPublisher(ctx, tenantID, name)
-	if err != nil {
-		return p, err
-	}
-	if _, err := t.exec(ctx, "UPDATE publishers SET hold_seconds = ? WHERE id = ?", seconds(d), p.ID); err != nil {
-		return p, err
-	}
-	return p, t.BumpAuth(ctx, tenantID) // the tenant's cached publishers carry it
-}
-
 // SetChannelHold sets a channel's hold and returns the one it had. The placement pass looks at the
 // channel's rules again (a shorter hold ends sooner), and its snapshot is renewed (a channel with a
 // hold asks no lazy or pull-through upstream). The caller holds the channel's lock.
@@ -144,56 +101,15 @@ func (t *Tx) SetChannelHold(ctx context.Context, channelID string, d time.Durati
 	return time.Duration(before) * time.Second, t.BumpReleaseVersion(ctx, channelID)
 }
 
-// RaiseHeld applies a raised hold to a tenant's entries of a source that are held now: each is held
-// until its arrival plus the hold, if that is later (spec 0033: lowering a hold releases nothing
-// already held). It returns how many entries it held longer.
-func (t *Tx) RaiseHeld(ctx context.Context, tenantID, source string, d time.Duration) (int, error) {
-	type held struct {
-		id      string
-		created time.Time
-		until   time.Time
-	}
-	var hs []held
-	now := t.Now()
-	rows, err := t.query(ctx, "SELECT id, created_at, available_at FROM builds WHERE tenant_id = ? AND source = ? AND available_at > ?",
-		tenantID, source, t.s.d.timeArg(now))
-	if err != nil {
-		return 0, err
-	}
-	for rows.Next() {
-		var h held
-		if err := rows.Scan(&h.id, scanTime{&h.created}, scanTime{&h.until}); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		hs = append(hs, h)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, h := range hs {
-		if until := h.created.Add(d); until.After(h.until) {
-			if _, err := t.exec(ctx, "UPDATE builds SET available_at = ? WHERE id = ?", t.s.d.timeArg(until), h.id); err != nil {
-				return n, err
-			}
-			n++
-		}
-	}
-	return n, nil
-}
-
-// BuildAvailability reads a build's arrival, when it becomes available (zero: on arrival) and when it
-// was revoked (zero: not), for the check a release insert makes under the channel lock; ErrBuildGone
-// when the collector removed it since the intake found it (spec 0016: the intake starts again).
-func (t *Tx) BuildAvailability(ctx context.Context, id string) (created, available, revoked time.Time, err error) {
-	err = t.queryRow(ctx, "SELECT created_at, available_at, revoked_at FROM builds WHERE id = ?", id).
-		Scan(scanTime{&created}, scanTime{&available}, scanTime{&revoked})
+// BuildAvailability reads a build's arrival and when it was revoked (zero: not), for the check a
+// release insert makes under the channel lock; ErrBuildGone when the collector removed it since the
+// intake found it (spec 0016: the intake starts again).
+func (t *Tx) BuildAvailability(ctx context.Context, id string) (created, revoked time.Time, err error) {
+	err = t.queryRow(ctx, "SELECT created_at, revoked_at FROM builds WHERE id = ?", id).Scan(scanTime{&created}, scanTime{&revoked})
 	if errors.Is(err, sql.ErrNoRows) {
-		return created, available, revoked, fmt.Errorf("%w: %s", ErrBuildGone, id)
+		return created, revoked, fmt.Errorf("%w: %s", ErrBuildGone, id)
 	}
-	return created, available, revoked, err
+	return created, revoked, err
 }
 
 // KeptEntry is an entry a purge kept (PurgeHeld): released, or released once, so it is marked revoked
@@ -204,12 +120,11 @@ type KeptEntry struct {
 }
 
 // PurgeHeld deletes, with their licence-key records, a tenant's entries of a publisher that no
-// release holds, whatever their hold (spec 0053: a source's hold delays no automatic placement, so it
-// is no longer what keeps a stolen key's builds out of channels): those published with one of its
-// keys when keyID is set (revoking a stolen key), every one otherwise (removing the publisher). An
-// entry released (by a rule, a follow or by hand), or released once, stays,
-// marked revoked: no rule, follow or promotion takes it again, only a channel administrator's early
-// placement; its body is to be blocked to stop serving it. It returns the entries it deleted and
+// release holds (spec 0053: a source's hold, removed in its phase 4d, is not what keeps a stolen
+// key's builds out of channels): those published with one of its keys when keyID is set (revoking a
+// stolen key), every one otherwise (removing the publisher). An entry released (by a rule, a follow
+// or by hand), or released once, stays, marked revoked: nothing places it again; its body is to be
+// blocked to stop serving it. It returns the entries it deleted and
 // those it kept. The caller holds the tenant's upstream lock (TenantUpstreamLock), which every
 // release into the tenant's signed channels takes: no placement releases an entry between the check
 // and the deletion.

@@ -88,7 +88,7 @@ func TestUpstreamReaders(t *testing.T) {
 			if err := svc.Remove(ctx, principal("aud"), "acme", "core", 0); !errors.Is(err, authz.ErrDenied) {
 				t.Errorf("an auditor removes an upstream: %v", err)
 			}
-			if _, err := svc.Add(ctx, principal("aud"), "acme", upstream.Spec{Name: "core", Kind: "duckdb-core", Channel: "prod"}); !errors.Is(err, authz.ErrDenied) {
+			if _, err := svc.Add(ctx, principal("aud"), "acme", upstream.Spec{Name: "core", Kind: "duckdb-core", FollowIn: "prod"}); !errors.Is(err, authz.ErrDenied) {
 				t.Errorf("an auditor adds an upstream: %v", err)
 			}
 			// PutEntry checks admin before it reads the upstream or asks its remote anything

@@ -270,8 +270,8 @@ func (s *Service) CreateChannel(ctx context.Context, a authz.Actor, tenant, name
 }
 
 // CreatePassthrough creates a passthrough channel that follows an upstream of the tenant (spec 0053
-// phase 4b: an upstream fills the catalogue, so a passthrough channel may follow one made in another
-// channel). Its one follow is checked here, at its creation: a duckdb-core upstream, an eager mirror
+// phase 4b: an upstream fills the catalogue; phase 4d: it has no home channel). Its one follow is
+// checked here, at its creation: a duckdb-core upstream, an eager mirror
 // or a bundle-mode one, public; the new channel has no delay. Its DuckDB versions are added after,
 // as any channel's. A tenant administrator's.
 func (s *Service) CreatePassthrough(ctx context.Context, a authz.Actor, tenant, name, upstream string) (store.Channel, error) {

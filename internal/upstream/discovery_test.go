@@ -1,7 +1,6 @@
 package upstream_test
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
 // Spec 0039 PR 2: discovered names fit the matrix's caps beside the explicit entries; the decision
@@ -57,7 +55,7 @@ func TestDiscoveryRoom(t *testing.T) {
 		}
 		// the tenant's other upstreams are not refused for what "*" left out
 		other := en.specOne(store.UpstreamEntry{Name: "geo"})
-		other.Name, other.Channel = "second", "other"
+		other.Name, other.FollowIn = "second", "other"
 		if _, err := en.up.Add(ctx, admin, "acme", other); err != nil {
 			t.Fatal(err)
 		}
@@ -87,8 +85,7 @@ func TestDiscoveryRefused(t *testing.T) {
 		en.up.Config.Interval = time.Hour // a run made due runs
 		tid := en.tenantID(t)
 		// a publisher's release of "dist"
-		if _, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(signed(t, nil, cpp("1.0", "v2.0.0"), 9, "dist_duckdb_cpp_init")),
-			release.AddOptions{Name: "dist"}); err != nil {
+		if _, _, err := placeOwn(en.rel, "prod", signed(t, nil, cpp("1.0", "v2.0.0"), 9, "dist_duckdb_cpp_init"), "dist"); err != nil {
 			t.Fatal(err)
 		}
 		for _, q := range []string{"UPDATE builds SET source = ? WHERE tenant_id = ? AND name = 'dist'",
@@ -109,11 +106,14 @@ func TestDiscoveryRefused(t *testing.T) {
 		if got := en.discovered(t); !slices.Equal(got, []string{"dist", "geo", "zzz"}) { // not the alias, nor its own entry
 			t.Fatalf("discovered: %v", got)
 		}
-		// "*" is one upstream's in a channel: another mirror's is refused, so none discovers a name first
+		// another mirror's "*" in the channel: no collision (spec 0053 phase 4d: a channel's rule decides)
 		other := en.specOne(store.UpstreamEntry{Name: "*"})
 		other.Name = "second"
-		if _, err := en.up.Add(ctx, admin, "acme", other); !errors.Is(err, upstream.ErrCollision) {
+		if _, err := en.up.Add(ctx, admin, "acme", other); err != nil {
 			t.Fatalf("a second *: %v", err)
+		}
+		if err := en.up.Remove(ctx, admin, "acme", "second", 0); err != nil {
+			t.Fatal(err)
 		}
 		// "geo" listed explicitly: its discovered row goes, the name counts once
 		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "geo"}); err != nil {
@@ -231,7 +231,7 @@ func TestDiscoveredIntake(t *testing.T) {
 		}
 		offer := func(name string) {
 			p := en.puller()
-			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
+			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
 				Principal: "user:alice", Lazy: true})
 			p.Drain(ctx)
 		}
@@ -247,8 +247,7 @@ func TestDiscoveredIntake(t *testing.T) {
 		// the tenant's own zed since, in another channel: a run's intake takes it into the catalogue all
 		// the same (the listing failing, the run keeps the names it has), and prod's follow, which takes
 		// any name (spec 0053), places it; other keeps the tenant's own
-		if _, _, err := en.rel.Add(ctx, admin, "acme", "other", bytes.NewReader(signed(t, nil, cpp("1.0", "v2.0.0"), 9, "zed_duckdb_cpp_init")),
-			release.AddOptions{Name: "zed"}); err != nil {
+		if _, _, err := placeOwn(en.rel, "other", signed(t, nil, cpp("1.0", "v2.0.0"), 9, "zed_duckdb_cpp_init"), "zed"); err != nil {
 			t.Fatal(err)
 		}
 		en.repo.mu.Lock()
