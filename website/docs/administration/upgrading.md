@@ -215,9 +215,9 @@ No migration. Phases 4a and 4b's mechanisms get their API, CLI and console; noth
 - **Move publishers to the catalogue's route now**: spec 0053 phase 4d removes the channel's
   publication route. For each publisher: grant `publish` on its names without a channel (a grant on
   a channel does not reach the catalogue's route), make the channels that took its builds follow it
-  (or give them rules naming it), and publish with `kista_publish.py --catalogue` (the extension
-  template's `catalogue: true`, its `uses:` and `ci_tools_version` moved to an extension-ci-tools
-  commit that has it). A channel with a delay places the build when the delay ends. Until phase
+  (or give them rules naming it), and publish with `kista_publish.py` from extension-ci-tools
+  `9ce3966` or later, which publishes into the catalogue by default (the extension template's
+  `distribution.yml` pins it, without `channel`). A channel with a delay places the build when the delay ends. Until phase
   4d, a grant without a channel also reaches every channel's publication route.
 - **The console** sets a follow's mode, creates a passthrough channel following a chosen upstream
   (and lets one whose upstream is gone follow another), and sets an upstream's own DuckDB versions; a
