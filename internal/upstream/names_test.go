@@ -62,7 +62,7 @@ func TestDiscovery(t *testing.T) {
 		if got := en.discovered(t); !slices.Equal(got, []string{"geo", "httpfs", "other", "own", "tresor", "zzz"}) {
 			t.Fatalf("discovered: %v", got)
 		}
-		if rs := en.releases(t, "own"); len(rs) != 1 || rs[0].Source != store.SourceTenant {
+		if rs := en.releases(t, "own"); len(rs) != 1 || rs[0].Source != en.own(t) {
 			t.Fatalf("own, the tenant's rule in prod: %+v", rs)
 		}
 		if len(en.releases(t, "geo")) != 1 || len(en.releases(t, "tresor")) != 1 || len(en.releases(t, "httpfs")) != 1 {

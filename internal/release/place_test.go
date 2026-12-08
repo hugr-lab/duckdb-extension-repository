@@ -3,13 +3,15 @@ package release_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
@@ -17,12 +19,14 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// placing is a tenant with a publisher (ci) publishing into staging, and a pass over every rule.
+// placing is a tenant publishing with one of its keys into staging (spec 0053 phase 5a-3: the
+// tenant's own source, tenant:acme), and a pass over every rule.
 type placing struct {
 	*env
-	pubs *release.Service
-	pub  authz.Actor
-	ci   store.Publisher
+	pubs     *release.Service
+	pub      authz.Actor // a publisher key's actor, publisher:acme
+	tenantID string
+	own      string // the tenant's own source, tenant:<id>
 }
 
 func newPlacing(t *testing.T, en *env) placing {
@@ -32,17 +36,12 @@ func newPlacing(t *testing.T, en *env) placing {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ci := store.Publisher{TenantID: prod.TenantID, Name: "ci"}
-	must(t, func() error {
-		return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &ci) })
-	})
 	pubs := *en.rel
 	pubs.Authz = allowAll{}
-	return placing{env: en, pubs: &pubs, ci: ci,
-		pub: authz.Actor{Kind: authz.ActorPublisher, ID: "acme/ci", Tenant: "acme", Principals: auth.Principals{auth.PublisherKey(ci.ID): true}}}
+	return placing{env: en, pubs: &pubs, pub: keyActor, tenantID: prod.TenantID, own: store.TenantSource(prod.TenantID)}
 }
 
-// publish publishes a build of tresor into the catalogue as ci (spec 0053 phase 4d: the one
+// publish publishes a build of tresor into the catalogue with the tenant's key (spec 0053 phase 4d: the one
 // publication) and places its version in staging by hand, as an administrator.
 func (p placing) publish(t *testing.T, m extfile.Metadata) {
 	t.Helper()
@@ -58,13 +57,13 @@ func (p placing) publishWith(t *testing.T, m extfile.Metadata, o release.AddOpti
 	if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, m, entry)), o); err != nil {
 		t.Fatalf("publish %s: %v", m.ExtensionVersion, err)
 	}
-	if _, _, err := p.rel.Place(ctx, admin, "acme", "staging", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: m.ExtensionVersion,
+	if _, _, err := p.rel.Place(ctx, admin, "acme", "staging", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: m.ExtensionVersion,
 		Private: o.Private}); err != nil {
 		t.Fatalf("place %s in staging: %v", m.ExtensionVersion, err)
 	}
 }
 
-// publishPlaced publishes a build into the catalogue as a publisher (spec 0053 phase 4d: the one
+// publishPlaced publishes a build into the catalogue as the actor a (spec 0053 phase 4d: the one
 // publication) and places its version in channel by hand, as an administrator: what a publication on
 // a channel's route did until then. It answers the build's release and whether it existed.
 func publishPlaced(t *testing.T, en *env, pubs *release.Service, a authz.Actor, channel string, file []byte, name, version string) (store.Release, bool, error) {
@@ -117,7 +116,7 @@ func TestPlaceAuto(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
 		p.publish(t, cpp("1.0"))
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "auto"); err != nil {
 			t.Fatal(err)
 		}
 		p.pass(t, false)
@@ -176,11 +175,11 @@ func TestPlaceManualCompletes(t *testing.T) {
 		})
 		p.publish(t, cpp("1.0"))
 		p.publish(t, cpp("1.1"))
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "manual"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "manual"); err != nil {
 			t.Fatal(err)
 		}
 		for _, v := range []string{"1.0", "1.1"} {
-			if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: v}); err != nil {
+			if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: v}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -229,9 +228,10 @@ func TestPlaceManualCompletes(t *testing.T) {
 	})
 }
 
-// Spec 0033: the tenant's own source is everyone who may publish in it: the pass never places from
-// it, so a grant on staging never reaches prod.
-func TestPlaceNeverTenant(t *testing.T) {
+// Spec 0053 phase 5a-3: the tenant's own source is the pass's as any source is (before, everyone
+// who may publish in it, never placed by the pass): its manual rule in prod completes the version it
+// holds with the build of it for another DuckDB version, arrived through staging.
+func TestPlaceTenantSource(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
 		must(t, func() error {
@@ -247,20 +247,20 @@ func TestPlaceNeverTenant(t *testing.T) {
 		if _, _, err := en.addTo(t, "prod", built(t, cpp("1.0"), "tresor_duckdb_cpp_init"), release.AddedOptions{Name: "tresor"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant", "manual"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "manual"); err != nil {
 			t.Fatal(err)
 		}
 		m := cpp("1.0")
 		m.DuckDBVersion = "v2.1.0"
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "staging", "tresor", "tenant", ""); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "staging", "tresor", "tenant:acme", ""); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := en.addTo(t, "staging", built(t, m, "tresor_duckdb_cpp_init", "other"), release.AddedOptions{Name: "tresor"}); err != nil {
 			t.Fatal(err)
 		}
 		p.pass(t, true)
-		if got := p.prod(t); got != "1.0@v2.0.0:active" {
-			t.Fatalf("the tenant's staging build reached prod: %q", got)
+		if got := p.prod(t); got != "1.0@v2.0.0:active 1.0@v2.1.0:active" {
+			t.Fatalf("the tenant's version completed in prod: %q", got)
 		}
 	})
 }
@@ -286,11 +286,11 @@ func (promoter) Allow(_ context.Context, _ authz.Actor, v authz.Verb, _ authz.Re
 func TestPlaceByHand(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
-		p.publish(t, cpp("1.0")) // ci's 1.0, active and public in staging
+		p.publish(t, cpp("1.0")) // the key's 1.0, active and public in staging
 		promoting := *p.rel
 		promoting.Authz = promoter{}
 		place := func(s *release.Service, v string) ([]store.Release, bool, error) {
-			return s.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: v})
+			return s.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: v})
 		}
 		if _, _, err := place(&promoting, "1.0"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a promote holder where prod has no previous channel: %v", err)
@@ -301,7 +301,7 @@ func TestPlaceByHand(t *testing.T) {
 		if _, _, err := promoting.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "upstream:nope", Version: "1.0"}); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a promote holder naming no source: %v", err)
 		}
-		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "9.9"}); !errors.Is(err, store.ErrNotFound) {
+		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "9.9"}); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a version the catalogue lacks: %v", err)
 		}
 		// 1.1 is in the catalogue only: not live in staging, so not the promote holder's to place
@@ -322,7 +322,7 @@ func TestPlaceByHand(t *testing.T) {
 			return err
 		})
 		en.addKey(t, "beta", "b.pem", true)
-		if _, _, err := p.rel.Place(ctx, admin, "acme", "beta", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.1"}); err != nil {
+		if _, _, err := p.rel.Place(ctx, admin, "acme", "beta", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.1"}); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := place(&promoting, "1.1"); !errors.Is(err, store.ErrNotFound) {
@@ -342,7 +342,7 @@ func TestPlaceByHand(t *testing.T) {
 			t.Fatalf("placed by a promote holder: %+v %v %v", rs, existed, err)
 		}
 		v, err := p.rel.Source(ctx, admin, "acme", "prod", "tresor")
-		if err != nil || v.Mode != "manual" || v.Source != "publisher:ci" {
+		if err != nil || v.Mode != "manual" || v.Source != "tenant:acme" {
 			t.Fatalf("the rule the placement wrote: %+v %v", v, err)
 		}
 		tn, _ := p.st.GetTenant(ctx, "acme")
@@ -359,13 +359,13 @@ func TestPlaceByHand(t *testing.T) {
 		}
 		// a version live in staging, withdrawn since: refused
 		p.publish(t, cpp("1.3"))
-		if _, err := p.rel.Withdraw(ctx, admin, "acme", "", "publisher:ci", "tresor", "1.3", "CVE"); err != nil {
+		if _, err := p.rel.Withdraw(ctx, admin, "acme", "", "tenant:acme", "tresor", "1.3", "CVE"); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := place(&promoting, "1.3"); !errors.Is(err, store.ErrWithdrawn) {
 			t.Fatalf("a promote holder placing a withdrawn version: %v", err)
 		}
-		// a publisher's private build (the tenant's own source), made public in staging: a promote holder
+		// a key's private build (the tenant's own source), made public in staging: a promote holder
 		// places it public, as the previous channel serves it (as a promotion would)
 		o := publish("tresor", "1.5", "linux_amd64")
 		o.Private = true
@@ -384,43 +384,94 @@ func TestPlaceByHand(t *testing.T) {
 		if rs, _, err := place(&promoting, "1.5"); err != nil || len(rs) != 1 || rs[0].Visibility != store.Public {
 			t.Fatalf("the tenant's private build, public in staging, placed by a promote holder: %+v %v", rs, err)
 		}
-		// the tenant's own upload into staging, which serves the name from ci: refused before its body is
-		// stored, so nothing lands
-		if _, _, err := en.addTo(t, "staging", built(t, cpp("3.0"), "tresor_duckdb_cpp_init"), release.AddedOptions{Name: "tresor"}); !errors.Is(err, release.ErrOtherSource) {
-			t.Fatalf("the tenant's in staging: %v", err)
+		// an upstream's build placed into staging, which serves the name from the tenant: refused
+		u := upstreamOf(t, en, "theirs")
+		landUpstream(t, en, u, "tresor", "3.0", "v2.0.0")
+		if _, _, err := p.rel.Place(ctx, admin, "acme", "staging", "tresor", release.PlaceOptions{Source: "upstream:theirs", Version: "3.0"}); !errors.Is(err, release.ErrOtherSource) {
+			t.Fatalf("the upstream's in staging: %v", err)
 		}
-		if vs, err := p.rel.CatalogueVersions(ctx, admin, "acme", pkgtype.DuckDBExtension, "tenant", "tresor"); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("the tenant's refused upload, in the catalogue: %+v %v", vs, err)
-		}
-		// staging switched to the tenant: ci's 1.4, live there, is no longer what staging serves
+		// staging switched to the upstream: the tenant's 1.4, live there, is no longer what staging serves
 		p.publish(t, cpp("1.4"))
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "staging", "tresor", "tenant", ""); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "staging", "tresor", "upstream:theirs", ""); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := place(&promoting, "1.4"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a promote holder placing what staging no longer serves: %v", err)
 		}
-		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant", Version: "1.0"}); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("the tenant's source has no build: %v", err)
-		}
-		// the tenant's source is never automatic
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant", "auto"); !errors.Is(err, store.ErrInvalid) {
-			t.Fatalf("an auto rule on the tenant: %v", err)
+		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "upstream:theirs", Version: "1.0"}); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("the upstream has no build of 1.0: %v", err)
 		}
 		// the catalogue: the entry, its versions, its builds and where they are released
-		es, err := p.rel.Catalogue(ctx, admin, "acme", pkgtype.DuckDBExtension, "publisher:ci", "tresor")
-		if err != nil || len(es) != 1 || es[0].Source != "publisher:ci" || strings.Join(es[0].Versions, " ") != "1.5 1.4 1.3 1.1 1.0" ||
+		es, err := p.rel.Catalogue(ctx, admin, "acme", pkgtype.DuckDBExtension, "tenant:acme", "tresor")
+		if err != nil || len(es) != 1 || es[0].Source != "tenant:acme" || strings.Join(es[0].Versions, " ") != "1.5 1.4 1.3 1.1 1.0" ||
 			es[0].Rules["prod"] != "manual" || es[0].Rules["staging"] != "" {
 			t.Fatalf("the catalogue: %+v %v", es, err)
 		}
-		vs, err := p.rel.CatalogueVersions(ctx, admin, "acme", pkgtype.DuckDBExtension, "publisher:ci", "tresor")
+		vs, err := p.rel.CatalogueVersions(ctx, admin, "acme", pkgtype.DuckDBExtension, "tenant:acme", "tresor")
 		if err != nil || len(vs) != 5 || vs[4].Version != "1.0" || len(vs[4].Builds) != 1 || len(vs[4].Builds[0].Placed) != 2 {
 			t.Fatalf("the entry: %+v %v", vs, err)
 		}
 	})
 }
 
-// authzOf is a publisher's actor, as its signed request makes it.
-func authzOf(p store.Publisher) authz.Actor {
-	return authz.Actor{Kind: authz.ActorPublisher, ID: "acme/" + p.Name, Tenant: "acme", Principals: auth.Principals{auth.PublisherKey(p.ID): true}}
+// keyActor is a publisher key's actor, as its signed request makes it (spec 0053 phase 5a-3: every
+// key of the tenant is one actor, publisher:acme).
+var keyActor = authz.Actor{Kind: authz.ActorPublisher, ID: "acme", Tenant: "acme"}
+
+// upstreamOf adds an upstream of the tenant (a second source, beside the tenant's own).
+func upstreamOf(t *testing.T, en *env, name string) store.Upstream {
+	t.Helper()
+	tn, err := en.st.GetTenant(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := store.Upstream{TenantID: tn.ID, Name: name, Kind: store.UpstreamRepo, Prefix: "https://" + name + ".example/acme/stable",
+		Mode: store.ModeMirror, FetchMode: store.FetchEager, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t"}
+	must(t, func() error {
+		return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })
+	})
+	return u
+}
+
+// landUpstream lands an upstream's build of a name's version for a DuckDB version in the catalogue,
+// its cell holding it: what a run brings (checked, public). Its body hash is the build's own.
+func landUpstream(t *testing.T, en *env, u store.Upstream, name, version, duckdb string) store.Build {
+	t.Helper()
+	sum := sha256.Sum256([]byte(u.ID + "/" + name + "/" + version + "/" + duckdb))
+	return landUpstreamBody(t, en, u, name, version, duckdb, hex.EncodeToString(sum[:]))
+}
+
+// landUpstreamBody is landUpstream with a given body (its hash).
+func landUpstreamBody(t *testing.T, en *env, u store.Upstream, name, version, duckdb, hash string) store.Build {
+	t.Helper()
+	b := store.Build{TenantID: u.TenantID, Source: store.UpstreamSource(u.ID), Name: name, PackageVersion: version, Platform: "linux_amd64",
+		ABI: store.ABICPP, DuckDBVersion: duckdb, BodyHash: hash, Origin: store.OriginUpstream, Visibility: store.Public,
+		Checked: true, CreatedBy: "system:upstream:acme/" + u.Name}
+	must(t, func() error {
+		return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+			if err := tx.FindOrInsertBuild(ctx, &b); err != nil {
+				return err
+			}
+			if err := tx.SetLanded(ctx, b.ID); err != nil {
+				return err
+			}
+			return tx.PutCell(ctx, store.UpstreamCell{UpstreamID: u.ID, DuckDBVersion: duckdb, Platform: "linux_amd64", Name: name,
+				BodyHash: hash, Outcome: store.CellLanded, FetchedAt: time.Now()})
+		})
+	})
+	return b
+}
+
+// bodyOf is a build's body hash.
+func bodyOf(t *testing.T, en *env, buildID string) string {
+	t.Helper()
+	var hash string
+	must(t, func() error {
+		return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+			b, err := tx.GetBuild(ctx, buildID)
+			hash = b.BodyHash
+			return err
+		})
+	})
+	return hash
 }

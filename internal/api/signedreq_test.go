@@ -14,7 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// pubSigner is a publisher key a test holds: the private half signs requests (spec 0023).
+// pubSigner is a tenant's publisher key a test holds: the private half signs requests (spec 0023).
 type pubSigner struct {
 	s       ssh.Signer
 	id, fp  string
@@ -37,14 +37,14 @@ func newSigner(t *testing.T) *pubSigner {
 		authKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s.PublicKey()))) + " ci"}
 }
 
-// addKey registers a new key on a publisher with token tok and returns its handle, which call and
-// upload take as a token.
-func (m *mgmt) addKey(t *testing.T, tok, tenant, publisher string) string {
+// addKey registers a new publisher key on a tenant with token tok (spec 0053 phase 5a-3: the
+// tenant's keys) and returns its handle, which call and upload take as a token.
+func (m *mgmt) addKey(t *testing.T, tok, tenant string) string {
 	t.Helper()
 	k := newSigner(t)
-	r := m.call(t, "POST", "/api/v1/tenants/"+tenant+"/publishers/"+publisher+"/keys", tok, `{"public_key":"`+k.authKey+`"}`)
+	r := m.call(t, "POST", "/api/v1/tenants/"+tenant+"/publisher-keys", tok, `{"public_key":"`+k.authKey+`"}`)
 	if r.status != 201 {
-		t.Fatalf("register a key on %s: %d %s", publisher, r.status, r.body)
+		t.Fatalf("register a key on %s: %d %s", tenant, r.status, r.body)
 	}
 	k.id = r.json(t)["id"].(string)
 	return m.hold(k)

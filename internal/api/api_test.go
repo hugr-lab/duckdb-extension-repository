@@ -102,7 +102,7 @@ func placeOwn(t *testing.T, rel *release.Service, channel string, file []byte, n
 	if err != nil {
 		return store.Release{}, err
 	}
-	rs, _, err := rel.Place(ctx, admin, "acme", channel, name, release.PlaceOptions{Source: store.SourceTenant, Version: b.PackageVersion,
+	rs, _, err := rel.Place(ctx, admin, "acme", channel, name, release.PlaceOptions{Source: "tenant:acme", Version: b.PackageVersion,
 		Private: private, NotCurrent: notCurrent})
 	for _, r := range rs {
 		if r.BuildID == b.ID {

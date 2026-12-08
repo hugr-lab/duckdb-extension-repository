@@ -396,12 +396,12 @@ Extension developers build and publish with hugr-lab's fork of DuckDB's extensio
 
 - **the C++ SDK** (`kista/sdk/cpp`): licences and usage reports ([Licensing](licensing.md#the-c-sdk));
 - **`scripts/kista_publish.py`**: publishes a distribution build into the tenant's catalogue, where
-  the channels following the publisher place it (see [Publishing into the
+  the channels following the tenant's own source place it (see [Publishing into the
   catalogue](publishing.md#publishing-into-the-catalogue); `--channel`, deprecated, takes a channel's
   route, which answers `405`), prints where each build was placed, and sets the
   entry's summary and icon (`--entry-summary`, `--icon`; and `_kista_publish.yml`'s
-  `entry_summary`, `icon`); each request is signed with the publisher's SSH key
-  ([Signed requests](publishing.md#signed-requests)); it needs only Python 3 and OpenSSH, so it runs
+  `entry_summary`, `icon`); each request is signed with one of the tenant's publisher keys, an SSH
+  key ([Signed requests](publishing.md#signed-requests)); it needs only Python 3 and OpenSSH, so it runs
   in any CI. **`_kista_publish.yml`** runs it from GitHub Actions, the key in the
   `KISTA_PUBLISHER_KEY` secret;
 - **`makefiles/kista.Makefile`**: the licence keys at build time.
@@ -438,16 +438,17 @@ run once:
   extension it also points `extension-ci-tools` at the fork.
 - **Both kinds.** `.github/workflows/distribution.yml` builds every platform of DuckDB's matrix. On a
   `v*` tag it publishes into the catalogue of the kista named by the repository's `KISTA_URL` and
-  `KISTA_TENANT` variables, signed with the publisher key in the `KISTA_PUBLISHER_KEY` secret. The
-  tenant's administrator grants the publisher `publish` on the extension's name without a channel
-  and makes the channels that should take it follow the publisher, each serving the DuckDB version:
-  see [Publishing into the catalogue](publishing.md#publishing-into-the-catalogue).
+  `KISTA_TENANT` variables, signed with the tenant's publisher key in the `KISTA_PUBLISHER_KEY`
+  secret. The tenant's administrator registers the key (`tenant publisher-key add`) and makes the
+  channels that should take the build follow the tenant's own source (`tenant:<tenant>`), each
+  serving the DuckDB version: see [Publishing into the
+  catalogue](publishing.md#publishing-into-the-catalogue).
 - **A licensed one** shows the SDK in use: `Register`, `Check`, `Limit` and `<name>_license()`.
   - Its `license-key.pem` starts as the SDK's test key.
   - A local build warns about it, and a tag build fails until the key is the issuer's public key.
 
-The extension's README covers the rest: making the publisher key and registering it, the grant and
-the follow, and updating DuckDB. The template's own CI publishes a copy of each kind to a kista built from
+The extension's README covers the rest: making the publisher key and registering it, the follow,
+and updating DuckDB. The template's own CI publishes a copy of each kind to a kista built from
 a pinned commit, then installs and loads both with DuckDB.
 
 ## The console

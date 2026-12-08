@@ -4,38 +4,24 @@ import (
 	"encoding/json"
 	"net/url"
 	"strings"
-
-	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Publication is a publisher's verified signed request (spec 0023): the publisher whose key
-// signed it, as its principal.
+// Publication is a verified signed request by one of a tenant's publisher keys (spec 0023; spec
+// 0053 phase 5a-3: the tenant's keys, no publisher's): it publishes as the tenant.
 type Publication struct {
-	Identity   Identity
-	Publishers []MatchedPublisher
-	Provider   string // "key"
+	Identity    Identity
+	Provider    string // "key"
+	KeyID       string // the key's id (spec 0033 phase A2: recorded on the builds it publishes)
+	Fingerprint string // the key's fingerprint
 }
 
-// MatchedPublisher is a publisher and the credential that matched.
-type MatchedPublisher struct {
-	Publisher  store.Publisher
-	Credential string // key:<fingerprint>
-	KeyID      string // the key's id (spec 0033 phase A2: recorded on the builds it publishes)
-}
-
-// PublisherKey is a publisher's principal.
-func PublisherKey(publisherID string) Key {
-	return Key{Kind: store.PrincipalPublisher, Value: publisherID}
-}
+// Credential is the publication's credential as its provenance records it: key:<fingerprint>.
+func (p Publication) Credential() string { return "key:" + p.Fingerprint }
 
 // Provenance is a publication's record (spec 0008, 0023): the actor, the provider and the
-// credentials. The statement and the signature are kept beside it, on the release.
+// credential.
 func (p Publication) Provenance(actor string) string {
-	creds := []string{}
-	for _, x := range p.Publishers {
-		creds = append(creds, x.Credential)
-	}
-	b, _ := json.Marshal(map[string]any{"actor": actor, "provider": p.Provider, "credentials": creds})
+	b, _ := json.Marshal(map[string]any{"actor": actor, "provider": p.Provider, "credentials": []string{p.Credential()}})
 	return string(b)
 }
 

@@ -2,63 +2,12 @@ package store_test
 
 import (
 	"errors"
-	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 )
-
-// Migration 0047 (spec 0038) on a level-46 database: a build's body_len is filled from its blob (none
-// without one), every tenant has no limits of its own, and a level-46 binary no longer runs here.
-func TestMigrationTenantLimits(t *testing.T) {
-	each(t, func(t *testing.T, e storetest.Engine) {
-		s := e.Fresh(t, 1)[0]
-		if err := store.MigrateTo(ctx, s, 46); err != nil {
-			t.Fatal(err)
-		}
-		now := store.TimeArg(s, time.Date(2026, 10, 30, 10, 0, 0, 0, time.UTC))
-		const tid = "t0000000-0000-0000-0000-000000000000"
-		blob := blobRec("a", "1", 2<<20)
-		if err := putBlob(t, s, &blob); err != nil {
-			t.Fatal(err)
-		}
-		build := func(id, hash string) []any {
-			return []any{"INSERT INTO builds (id, tenant_id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, origin, " +
-				"created_at, created_by, checked) VALUES (?, ?, 'tenant', ?, '1.0', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, 'admin', ?, 'os:1:t', ?)",
-				id, tid, "ext" + id[:1], strings.Repeat(hash, 64), now, true}
-		}
-		for _, q := range [][]any{
-			{"INSERT INTO tenants (id, name, display_name, state, storage_domain, created_at, version) VALUES (?, 'acme', '', 'active', 'default', ?, 1)", tid, now},
-			build("a0000000-0000-0000-0000-000000000000", "a"),
-			build("b0000000-0000-0000-0000-000000000000", "b"), // its blob is gone
-		} {
-			if err := store.ExecRaw(ctx, s, q[0].(string), q[1:]...); err != nil {
-				t.Fatalf("%s: %v", q[0], err)
-			}
-		}
-		if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
-			t.Fatal(err)
-		}
-		if n, err := store.CountRaw(ctx, s, "schema_migrations", "version = 47 AND min_reader = 47"); err != nil || n != 1 {
-			t.Fatalf("migration 0047 needs a reader at 47: %d %v", n, err)
-		}
-		if n, err := store.CountRaw(ctx, s, "builds", "body_len = 3145728"); err != nil || n != 1 {
-			t.Fatalf("the filled length: %d %v", n, err)
-		}
-		if n, err := store.CountRaw(ctx, s, "builds", "body_len IS NULL"); err != nil || n != 1 {
-			t.Fatalf("a build without its blob: %d %v", n, err)
-		}
-		if tn, err := s.GetTenant(ctx, "acme"); err != nil || tn.Limits != store.DefaultLimits() {
-			t.Fatalf("no limits of its own: %+v %v", tn.Limits, err)
-		}
-		if err := store.CheckAs(ctx, s, 46); !errors.Is(err, store.ErrSchemaTooNew) {
-			t.Fatalf("a level-46 binary on a level-47 database: %v", err)
-		}
-	})
-}
 
 // Spec 0038: a tenant's own value of its limit round-trips (default, unlimited, 0, a value), applies
 // over the server's default, and refuses growth past it with a LimitError (the limit before the

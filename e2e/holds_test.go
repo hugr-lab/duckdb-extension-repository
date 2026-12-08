@@ -15,7 +15,8 @@ import (
 )
 
 // Spec 0033 phase A2, spec 0053 (the one delay; phase 4d: a source's hold and a channel's publication
-// route go): a publisher publishes into the catalogue only; prod's delay holds an automatic placement:
+// route go): a key publishes into the catalogue only (spec 0053 phase 5a-3: the tenant's own source);
+// prod's delay holds an automatic placement:
 // DuckDB at the pin installs its build from prod only once prod's delay has passed and the placement
 // pass, woken by the delay's end, placed it by prod's auto rule; a build a channel administrator
 // places by hand within the delay is installed at once.
@@ -23,7 +24,7 @@ func TestChannelDelay(t *testing.T) {
 	b := needBuild(t)
 	k := startKista(t, b)
 	ctx := context.Background()
-	key := k.publisherKey(t, "held-ci") // publish on its names tenant-wide: what the catalogue's route takes
+	key := k.publisherKey(t, "held-ci")
 	if _, err := k.rel.SetChannelHold(ctx, serveAdmin, "acme", "prod", 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +36,7 @@ func TestChannelDelay(t *testing.T) {
 	if st := k.publishTo(t, "catalogue/extensions/"+demo+"/builds", demo, key, public); st != 201 {
 		t.Fatalf("into the catalogue: %d", st)
 	}
-	if _, err := k.rel.SetSource(ctx, serveAdmin, "acme", "prod", demo, "publisher:held-ci", store.RuleAuto); err != nil {
+	if _, err := k.rel.SetSource(ctx, serveAdmin, "acme", "prod", demo, ownLabel, store.RuleAuto); err != nil {
 		t.Fatal(err)
 	}
 	placer := &release.Placer{Service: k.rel, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}
@@ -76,7 +77,7 @@ func TestChannelDelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := release.PlaceOptions{Source: "publisher:held-ci", Version: ef.Metadata.ExtensionVersion}
+	o := release.PlaceOptions{Source: ownLabel, Version: ef.Metadata.ExtensionVersion}
 	if _, _, err := k.rel.Place(ctx, serveAdmin, "acme", "prod", "kista_demo", o); err != nil {
 		t.Fatalf("placed by hand within prod's delay: %v", err)
 	}

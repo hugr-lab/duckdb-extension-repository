@@ -321,7 +321,7 @@ func TestPassthroughFollow(t *testing.T) {
 		if _, err := en.rel.SetFollow(ctx, admin, "acme", "mirror", "upstream:core", store.RuleManual); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("changing a passthrough channel's follow: %v", err)
 		}
-		if _, err := en.rel.SetSource(ctx, admin, "acme", "mirror", "json", "tenant", ""); !errors.Is(err, store.ErrInvalid) {
+		if _, err := en.rel.SetSource(ctx, admin, "acme", "mirror", "json", ownLabel, ""); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("a passthrough channel's rule naming the tenant: %v", err)
 		}
 		if _, err := en.rel.SetSource(ctx, admin, "acme", "mirror", "json", "upstream:core", ""); err != nil {

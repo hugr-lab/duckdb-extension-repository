@@ -189,7 +189,7 @@ func (h *Handler) listAttachments(w http.ResponseWriter, r *http.Request, c call
 	}
 	all, err := h.o.Attachments.ListOf(r.Context(), a, p["t"], extOf(r, p), q.Get("source"), q.Get("version"))
 	if errors.Is(err, store.ErrNoSource) {
-		problem(w, http.StatusBadRequest, typeInvalid, "source is tenant, upstream:<name> or publisher:<name>, of this tenant")
+		problem(w, http.StatusBadRequest, typeInvalid, "source is tenant:<the tenant> or upstream:<name>, of this tenant")
 		return
 	}
 	if err != nil {

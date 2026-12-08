@@ -119,6 +119,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0065_upstream_matrix` | 65 | an upstream fills the catalogue, its matrix the server's DuckDB versions or its own list: an older replica would release a run's builds straight into the upstream's home channel, by that channel's DuckDB versions |
 | `0066_remove_home_channel_and_holds` | 66 | the home channel, source holds, follow skips, a release's publisher statement and the rule without a mode are dropped: an older replica reads and writes the dropped columns and table with every upstream, publisher and build (a home channel, holds, skip rows) and writes rules without a mode |
 | `0067_one_storage_domain` | 67 | one storage domain: a tenant's domain, `storage_domains` and the limits `bytes`, `upstreams` and `publishers` are dropped, the domain's pin kept with the deployment: an older replica reads the dropped columns with every tenant; it refuses a store with a tenant that is not deleted on another domain (start from a fresh store), and deletes a deleted tenant's blob rows of another domain |
+| `0068_tenant_keys` | 68 | the publishers become the tenant's keys: publishers, publisher grants and a key's publisher go, the tenant's own source is licensable and immutable per version: an older replica reads publishers and their grants; it refuses a store holding an upstream, a publisher, a build or a row naming a source (start from a fresh store) |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -183,7 +184,61 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 67)
+## Upgrading to the next release (schema 68)
+
+### The publishers become the tenant's keys (spec 0053, phase 5a-3)
+
+A tenant publishes as itself: what its CI publishes, what its principals holding `publish` publish
+and what its administrators add by hand are one source, the tenant's own, `tenant:<tenant>`, and CI
+signs with the tenant's **publisher keys** ([Publishing](../publishing.md#publisher-keys)).
+
+- **Check before the upgrade, with the old binary**: `kista admin upstream list <tenant>`,
+  `publisher list <tenant>` and `catalogue list <tenant>` for each tenant. Migration
+  `0068_tenant_keys` refuses a store that holds an upstream, a publisher, a build, or a row naming
+  a source (a channel's rule or follow, a decision, a purged slot, an entry's metadata, a licence, a
+  withdrawn version, download statistics of a source), naming the first and ending "start from a
+  fresh store"; it applies nothing. A store bootstrapped with `bootstrap.upstreams` is refused (its
+  upstreams); a bootstrapped store without upstreams (tenants, channels, keys, issuers, grants,
+  groups) passes. A store below level 67 is migrated to 67 first, then refused: restore the backup
+  taken before the upgrade to go back to the old binary, and follow "Starting from a fresh store" in
+  [phase 4a](#rules-and-follows-on-the-catalogue-spec-0053-phase-4a-a-fresh-store).
+- **Migration `0068_tenant_keys`** drops `publishers`, makes `publisher_keys` again without
+  `publisher_id` (a key is the tenant's; a fingerprint unique in the tenant), takes the kind
+  `publisher` and `publisher_id` from `grants` and `package_group_grants` (an issuer's grants and
+  the grants on extension groups are kept as they were; `issuer_id` is required), makes
+  `build_license_keys` again for the sources `tenant` and `upstream`, and makes `ux_builds_slot`
+  cover the tenant's own source. It raises **`min_reader` to 68**: stop every older replica first.
+- **Before the upgrade, remove from what you run:** `limits.ceilings.publishers` (an unknown key:
+  kista does not start; a tenant's keys are bounded by `limits.ceilings.publisher_keys`, now per
+  tenant), and every `publisher …` command and `/publishers` route from your scripts.
+- **After the upgrade**, register CI's keys on the tenant (`kista admin tenant publisher-key add
+  <tenant> <file.pub>`, `POST …/publisher-keys`, or the console's **Publisher keys**), and make the
+  channels that took a publisher follow the tenant's own source (`channel follow
+  <tenant>/<channel> tenant:<tenant>`) or name it in their rules.
+- **What changes:**
+  - **The source label.** The tenant's own source is `tenant:<tenant>` everywhere a source is named
+    or answered (rules, follows, placements, the catalogue, metadata, withdrawals, statistics,
+    licences: the entries `tenant:<tenant>` and `tenant-id:<id>`); the bare `tenant` and
+    `publisher:<name>` are refused (`400`).
+  - **A version is immutable in the tenant's own source**, as in every source: a second body of a
+    version is `409`, whichever channel the first one went to (before, the tenant's own source kept
+    its versions per channel).
+  - **The tenant's own source is a source as any other**: a channel follows it and takes its names
+    by `auto` rules (before, never), and what arrives from it, `catalogue add` included, is placed
+    at once by the channels that take it.
+  - **Licence keys**: every build of the tenant's own source records its key block, an
+    administrator's upload too, and a malformed one is refused (`400`, `license_keys`).
+  - **A key holds no grant** and publishes any name of the tenant: the actor of every key's request
+    is `publisher:<tenant>`, the key's id in the event's fields; `whoami` answers `{"tenant",
+    "source", "key"}`; a key no longer reads releases or places (`401`). A grant naming
+    `publisher:<name>` is refused (`400`). The publication's answer has no `publisher_id`.
+  - **Events**: `publisher.add` and `publisher.remove` go; `publisher.key.add` and
+    `publisher.key.remove` are the tenant's (subject `tenant:<name>`, no `publisher` member). A
+    `kind` filter naming a kind that went is `400`.
+  - **The developer kit**: `kista_publish.py` publishes as before; its `--check` and its
+    `--entry-summary` and `--icon` look for a publisher kista no longer has, and fail until the kit's
+    follow-up release: publish without them, and set an entry's metadata with `kista admin
+    catalogue meta` or the console meanwhile.
 
 ### One storage domain and the channels limit (spec 0053, phase 5a-2)
 
@@ -232,9 +287,9 @@ so the operator declares it:
 - **What replaces them.** Nothing bounds the bytes of a tenant's placed builds any more:
   `catalogue.max_bytes` bounds each source's backlog (its builds placed nowhere and its entries'
   icons) only. A tenant's upstreams and publishers are bounded by `limits.ceilings.upstreams` (100)
-  and `limits.ceilings.publishers` (200): the 101st upstream and the 201st publisher are refused
-  with `400` again, as before spec 0038, not `429 tenant-limit`, which is now the channels limit's
-  only. The tenant record, the console's Tenants list and `tenant list` no longer show a domain,
+  and `limits.ceilings.publishers` (200; removed with publishers in phase 5a-3, above): the 101st
+  upstream and the 201st publisher are refused with `400` again, as before spec 0038, not `429
+  tenant-limit`, which is now the channels limit's only. The tenant record, the console's Tenants list and `tenant list` no longer show a domain,
   and the console's Limits page shows channels only. The metric `kista.tenant.limit.refusals`
   counts `channels` only.
 
@@ -1337,7 +1392,7 @@ expected holder again).
 ### Publishers sign their requests (spec 0023)
 
 A publisher authenticates by requests signed with one of its developers' SSH keys. GitHub trusted
-publishing and API keys are removed. See [Publishers](../publishing.md#publishers).
+publishing and API keys are removed. See [Publisher keys](../publishing.md#publisher-keys).
 
 - **Migration `0028_publisher_keys`** drops the tables `publisher_github` and `api_keys`, adds
   `publisher_keys` and two release columns, and raises `min_reader` to 28: stop every older replica

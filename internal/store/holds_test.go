@@ -154,7 +154,7 @@ func TestDueRulesHolds(t *testing.T) {
 
 // Spec 0033 phase A2, spec 0053 phase 4a: revoking a key purges every entry it published that no
 // release holds (a stolen key's builds go); one released stays, revoked, and another key's stays;
-// removing the publisher purges every entry of it no release holds.
+// spec 0053 phase 5a-3: of the tenant's own source, an administrator's entry (no key) stays.
 func TestPurgeHeld(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -162,9 +162,7 @@ func TestPurgeHeld(t *testing.T) {
 		s.Now = func() time.Time { return clock }
 		tn, ch := fixture(t, s)
 		addKey(t, s, ch, "sha256:"+strings.Repeat("a", 64), store.KeyActive)
-		p := store.Publisher{TenantID: tn.ID, Name: "ci"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p) })
-		src := store.PublisherSource(p.ID)
+		src := store.TenantSource(tn.ID)
 		build := func(ver, hash, key string) store.Build {
 			b := cppBuild(tn, "geo", ver, hash)
 			b.Source, b.PublisherKeyID = src, key
@@ -182,11 +180,22 @@ func TestPurgeHeld(t *testing.T) {
 				Platform: "linux_amd64", Slot: released.Slot(), State: store.ReleaseActive, Visibility: store.Public, Origin: store.OriginPlacement}
 			return tx.InsertRelease(ctx, &r, "os:1:t")
 		})
+		read := func(id string) (b store.Build) {
+			inTx(t, s, func(tx *store.Tx) error {
+				var err error
+				b, err = tx.GetBuild(ctx, id)
+				if err != nil {
+					t.Errorf("%s: %v", id, err)
+				}
+				return nil
+			})
+			return b
+		}
 		purge := func(key string) ([]string, []store.KeptEntry) {
 			var ids []string
 			var kept []store.KeptEntry
 			inTx(t, s, func(tx *store.Tx) error {
-				bs, ks, err := tx.PurgeHeld(ctx, tn.ID, src, key)
+				bs, ks, err := tx.PurgeHeld(ctx, tn.ID, key)
 				for _, b := range bs {
 					ids = append(ids, b.ID)
 				}
@@ -202,20 +211,13 @@ func TestPurgeHeld(t *testing.T) {
 			t.Fatalf("the revoked key's entries: %v %+v", ids, kept)
 		}
 		clock = clock.Add(time.Minute)
-		if ids, kept := purge(""); len(ids) != 2 || ids[0] != availableK2.ID || ids[1] != heldK2.ID || len(kept) != 1 ||
-			!kept[0].RevokedAt.Equal(clock.Add(-time.Minute)) {
-			t.Fatalf("the publisher's entries: %v %+v", ids, kept)
+		if ids, kept := purge(k2); len(ids) != 2 || ids[0] != availableK2.ID || ids[1] != heldK2.ID || len(kept) != 0 {
+			t.Fatalf("the other key's entries: %v %+v", ids, kept)
 		}
-		read := func(id string) (b store.Build) {
-			inTx(t, s, func(tx *store.Tx) error {
-				var err error
-				b, err = tx.GetBuild(ctx, id)
-				if err != nil {
-					t.Errorf("%s: %v", id, err)
-				}
-				return nil
-			})
-			return b
+		// an administrator's entry (no key) is never a key's to purge
+		admin := build("2.0", "f", "")
+		if ids, kept := purge(k1); len(ids) != 0 || len(kept) != 1 || kept[0].ID != released.ID || read(admin.ID).ID != admin.ID {
+			t.Fatalf("again: %v %+v", ids, kept)
 		}
 		inTx(t, s, func(tx *store.Tx) error {
 			if _, err := tx.GetBuild(ctx, available.ID); !errors.Is(err, store.ErrNotFound) {
@@ -240,15 +242,15 @@ func TestPurgeHeld(t *testing.T) {
 	})
 }
 
-// Spec 0033 phase A2: an arrival from a removed source fails closed (a removed upstream or
-// publisher brings nothing), and a publication signed with a key removed meanwhile is refused.
+// Spec 0033 phase A2: an arrival from a removed source fails closed (a removed upstream brings
+// nothing), and a publication signed with a key removed meanwhile is refused (spec 0053 phase 5a-3:
+// on the key's id; the tenant's own source is always there).
 func TestSourceGone(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		tn, _ := fixture(t, s)
-		p := store.Publisher{TenantID: tn.ID, Name: "ci"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p) })
-		src := store.PublisherSource(p.ID)
+		k := testKey(tn.ID, 1)
+		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisherKey(ctx, &k) })
 		gone := func(source string) {
 			t.Helper()
 			b := cppBuild(tn, "geo", "1.0", "a")
@@ -260,24 +262,25 @@ func TestSourceGone(t *testing.T) {
 				t.Fatalf("%s live: %v", source, err)
 			}
 		}
-		gone(store.PublisherSource("00000000-0000-0000-0000-000000000000"))
 		gone(store.UpstreamSource("00000000-0000-0000-0000-000000000000"))
-		live := func(keyID string) error {
-			return s.InTx(ctx, store.PublisherAuthLock(tn.ID), func(tx *store.Tx) error { return tx.PublicationLive(ctx, src, keyID) })
-		}
-		if err := live(""); err != nil {
-			t.Fatalf("a live publisher: %v", err)
-		}
-		if err := live("k1000000-0000-0000-0000-000000000000"); !errors.Is(err, store.ErrSourceGone) {
-			t.Fatalf("a removed key: %v", err)
-		}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.PublicationLive(ctx, store.SourceTenant, "x") }); err != nil {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.SourceLive(ctx, store.TenantSource(tn.ID)) }); err != nil {
 			t.Fatalf("the tenant's own source: %v", err)
 		}
-		inTx(t, s, func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, "ci") })
-		if err := live(""); !errors.Is(err, store.ErrSourceGone) {
-			t.Fatalf("a removed publisher: %v", err)
+		live := func(keyID string) error {
+			return s.InTx(ctx, store.PublisherAuthLock(tn.ID), func(tx *store.Tx) error { return tx.PublicationLive(ctx, keyID) })
 		}
-		gone(src)
+		if err := live(""); err != nil {
+			t.Fatalf("no key: %v", err)
+		}
+		if err := live(k.ID); err != nil {
+			t.Fatalf("a live key: %v", err)
+		}
+		if err := live("k1000000-0000-0000-0000-000000000000"); !errors.Is(err, store.ErrSourceGone) {
+			t.Fatalf("an unknown key: %v", err)
+		}
+		inTx(t, s, func(tx *store.Tx) error { _, err := tx.DeletePublisherKey(ctx, tn.ID, k.ID); return err })
+		if err := live(k.ID); !errors.Is(err, store.ErrSourceGone) {
+			t.Fatalf("a removed key: %v", err)
+		}
 	})
 }

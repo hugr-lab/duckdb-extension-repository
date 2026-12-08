@@ -18,7 +18,7 @@ func TestEntryMetaSettings(t *testing.T) {
 		rel := en.rel
 		long, small := strings.Repeat("x", 161), newIcon(t, 32)
 		write := func(w release.MetaWrite) error {
-			_, err := rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "acl", w)
+			_, err := rel.SetEntryMeta(ctx, admin, "acme", "", "tenant:acme", "acl", w)
 			return err
 		}
 		if err := write(release.MetaWrite{Summary: &long}); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "at most 160") {
@@ -33,7 +33,7 @@ func TestEntryMetaSettings(t *testing.T) {
 		if err := write(release.MetaWrite{Summary: &longest, Icon: small}); err != nil {
 			t.Fatalf("under wider limits: %v", err)
 		}
-		v, err := rel.EntryMeta(ctx, admin, "acme", "", "tenant", "acl")
+		v, err := rel.EntryMeta(ctx, admin, "acme", "", "tenant:acme", "acl")
 		if err != nil || v.Summary != longest || v.IconWidth != 32 {
 			t.Fatalf("read back: %d characters, %dx%d, %v", len([]rune(v.Summary)), v.IconWidth, v.IconHeight, err)
 		}

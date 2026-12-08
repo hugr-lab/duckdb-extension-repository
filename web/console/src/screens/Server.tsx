@@ -189,7 +189,7 @@ function ServerTenantView({ t, client, root }: { t: string; client: Client; root
       </Confirm>
       <Confirm open={deleting} title={`Delete ${t}?`} confirm="Delete" danger disabled={typed !== t} onConfirm={remove}
         onClose={() => { setDeleting(false); setTyped('') }}>
-        <p>Its channels, keys, releases, grants, publishers, upstreams, documents and statistics are removed, and cannot be
+        <p>Its channels, keys, releases, grants, publisher keys, upstreams, documents and statistics are removed, and cannot be
           restored. Its name is never given to another tenant. Its events stay until their retention ends.</p>
         <p>Retire its keys in their key sources afterwards: the deletion's record lists them.</p>
         <label className="block">

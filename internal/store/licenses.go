@@ -17,7 +17,7 @@ const (
 )
 
 // License is a tenant's licence for a package (spec 0012; spec 0034: per type and name) in a
-// catalogue entry (spec 0035: Entry, the entry's source, upstream:<id> or publisher:<id>): its
+// catalogue entry (spec 0035: Entry, the entry's source, upstream:<id> or tenant:<id>): its
 // verified claims, and the token as received. Source is how it arrived.
 type License struct {
 	TenantID, PackageType, Name     string

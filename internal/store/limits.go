@@ -12,7 +12,8 @@ import (
 )
 
 // Spec 0038: a tenant's limits on what its administrators make it grow by: its channels (spec 0053
-// phase 5a-2: the limits bytes, upstreams and publishers went; their kinds keep their ceilings).
+// phase 5a-2: the limits bytes, upstreams and publishers went; upstreams and publisher keys keep
+// their ceilings).
 
 // The limits' names, as the API, the configuration and the refusals name them.
 const (

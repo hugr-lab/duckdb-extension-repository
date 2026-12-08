@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a planned, its pull requests 5a-1 (the settings) and 5a-2 (one storage domain and the limits) implemented
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a planned, its pull requests 5a-1 (the settings), 5a-2 (one storage domain and the limits) and 5a-3 (the publishers become the tenant's keys) implemented
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -961,7 +961,8 @@ below the migration they test *(coordinator, review)*.
    `catalogue.max_bytes` and `limits.ceilings.upstreams|publishers`, and the upgrade notes say how to
    check a store before upgrading and how the Azure template's bootstrap job takes `-accept`. No
    `deploy/` recipe, chart value, template or form names another domain or a removed limit.
-3. **5a-3, the publishers become the tenant's keys** (migration `0068_tenant_keys`). Precheck
+3. **5a-3, the publishers become the tenant's keys** (migration `0068_tenant_keys`): *implemented,
+   2026-12-08*. Precheck
    `liftClean` (a bootstrapped store with `bootstrap.upstreams` is refused: the upgrade notes say so).
    Schema: drops `publishers`; `publisher_keys` made again without `publisher_id` (the tenant;
    fingerprint unique per tenant); `grants` and `package_group_grants` lose `publisher_id`, its foreign
@@ -1003,7 +1004,50 @@ below the migration they test *(coordinator, review)*.
      `deployment/azure.md`, `deployment/air-gapped.md`, `backup-restore.md`, `storage.md`, `state.md`,
      `index.md`. Follow-ups, not a gate (both pin kista): extension-ci-tools' `kista_publish.py`
      (whoami's `source`; `--check` checks the key only) and the extension template's READMEs and test
-     script.
+     script. Speed *(coordinator, review)*: no new test waits out a real timeout (the store's clock or
+     a short setting instead); the `internal/upstream` shard is at its CI limit.
+   *As built*: `store.TenantSource(id)` (`tenant:<id>`) replaces `SourceTenant` and
+   `publisher:<id>`; `ValidSource` takes `tenant:<id>` and `upstream:<id>` only, the bare `tenant`
+   refused; `SourceLabels`, `SourceLabel` and `ResolveSource` name the tenant's own source
+   `tenant:<its name>` (another tenant's name is no source); `InsertRelease` defaults a release's
+   source to its tenant's. The key surface: `store.PublisherKey` without `PublisherID`,
+   `PublisherKeys(ctx, tenant)`, `DeletePublisherKey(ctx, tenant, id)`, `PublisherKeyByFingerprint`
+   answering the key alone, `MaxPublisherKeys` per tenant; `PurgeHeld(ctx, tenant, key)` purges one
+   key's entries of the tenant's source (an administrator's entry, no key, is never a key's);
+   `PublicationLive(ctx, key)`. `buildLocks` takes the tenant's auth lock for every build of its own
+   source *(drafting)*: a withdrawal of the tenant's own source takes it too, so an administrator's
+   upload racing a withdrawal is seen as a key's is. The actor `authz.Actor{Kind: ActorPublisher, ID:
+   <tenant>, Tenant: <tenant>}` holds no principal; `Grants.Allow` lets it `publish` any name of its
+   tenant and nothing else (no `promote`, no reads). `auth.Publication` is the key alone
+   (`KeyID`, `Fingerprint`). `release.Publication` loses `KeySources`; `tenantKeys` records a key
+   block for every build of the tenant's own source (`KeySourceTenant`), refusing a malformed one
+   whoever adds it. `followLimit` and the follow's grants check go; `PlaceBuild` places every source's
+   arrival, and *(drafting)* `kista admin catalogue add` calls it too, logging each placement. The
+   CLI: `tenant publisher-key add|list|remove`; every `publisher …` command exits `2` naming it.
+   `liftClean(migration)` drops `publishers` from its list after 0068. Migrations 0064's and 0066's
+   tests stay pinned below 68 (`TestMigrationCleanStore` at 63, `TestMigrationRemoveHomeChannel`
+   and `TestMigrationUpstreamFollows` at 66, their reads through today's code dropped); the 4a
+   tests pinned at 63 go, with `GetUpstreamAt63`; `TestMigrationEntryMetaLinks` stops at 67. New:
+   `TestMigrationTenantKeys` (three dialects: the issuer and group grants kept as they were, the
+   publisher kind, a grant without an issuer and a publisher's key record refused by the schema, a
+   second body of a tenant-source version refused by `ux_builds_slot`, `min_reader` 68),
+   `TestMigrationLiftClean` (each refusal, named; download statistics without a source pass),
+   `TestTenantKeyRecords`, `TestGrantsIssuerOnly`, `TestPublisherKeyActor` (authz: a key publishes
+   any name of any type in its tenant, nothing else), `TestTenantKeysRecorded` (a key's publication
+   and an administrator's upload record the key block, a malformed one refused for both, counted once
+   released). `catalogue.arrival` names the key's id (`key`) for a key's publication. The tests that
+   named a publisher move onto the tenant's keys and source: `TestSignedPublishing` (the routes a
+   key reaches and the `401`s elsewhere, whoami, every key `publisher:acme`, the key's id in the
+   events, `/publishers` `404`, a `publisher:` grant `400`), the auditor's reads of the keys, the
+   ceilings (`upstreams` and `publisher_keys` of 1). Where a test set the tenant against a publisher
+   (two own sources), an upstream is the second source; the cases with no meaning left go (a
+   publisher's grants narrowing a follow and its `follow.skip` without a winner, the tenant's source
+   refused a follow or an `auto` rule, a publisher's removal, a copycat publisher's licence entry), and
+   the inverted ones assert the new behaviour (the tenant's source followed and `auto`, placed at its
+   arrival, `source.waiting` told for it, a second body of its version `409`). The DuckDB cases
+   publish with a tenant key and follow `tenant:acme`; the console's Publishers screen is
+   **Publisher keys** (`PublisherKeys.tsx`) and its Playwright setup registers one key. No test
+   added waits out a real timeout (`internal/upstream`: 75 s on SQLite, 345 s on three engines).
 4. **5a-4, the sources and the catalogue lifted** (migration `0069_sources`). Precheck `liftClean`.
    Schema, three dialects, made again empty where the precheck guarantees it (no copy):
    - `sources (id, kind, name, removed_at, tenant_id)`: `kind` `upstream` or `tenant`;

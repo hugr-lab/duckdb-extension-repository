@@ -115,7 +115,7 @@ func TestEntryMetaLinks(t *testing.T) {
 		ic := newIcon(t, 64)
 		w := release.MetaWrite{Summary: str("Access control"), Icon: ic, Docs: str(" https://docs.example/acl "),
 			Homepage: str("https://acl.example"), Repository: str("https://github.com/acme/acl"), License: str(" Apache-2.0 ")}
-		v, err := rel.SetEntryMeta(ctx, tenantAdmin, "acme", "", "tenant", "acl", w)
+		v, err := rel.SetEntryMeta(ctx, tenantAdmin, "acme", "", "tenant:acme", "acl", w)
 		if err != nil || v.Docs != "https://docs.example/acl" || v.Homepage != "https://acl.example" ||
 			v.Repository != "https://github.com/acme/acl" || v.License != "Apache-2.0" || v.Summary != "Access control" || v.IconSHA256 == "" {
 			t.Fatalf("the first write: %+v %v", v, err)
@@ -135,7 +135,7 @@ func TestEntryMetaLinks(t *testing.T) {
 		// the same again: nothing changes, no event
 		keep := &release.IconInput{Keep: v.IconSHA256}
 		w.Icon = keep
-		again, err := rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "acl", w)
+		again, err := rel.SetEntryMeta(ctx, admin, "acme", "", "tenant:acme", "acl", w)
 		if err != nil || again.SetBy != v.SetBy || !again.SetAt.Equal(v.SetAt) || len(events()) != 1 {
 			t.Fatalf("the same write: %+v %v (%d events)", again, err, len(events()))
 		}
@@ -148,16 +148,16 @@ func TestEntryMetaLinks(t *testing.T) {
 		} {
 			before := len(events())
 			change(&w)
-			if _, err := rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "acl", w); err != nil || len(events()) != before+1 {
+			if _, err := rel.SetEntryMeta(ctx, admin, "acme", "", "tenant:acme", "acl", w); err != nil || len(events()) != before+1 {
 				t.Fatalf("%s changed: %v (%d events, %d before)", name, err, len(events()), before)
 			}
 		}
-		got, err := rel.EntryMeta(ctx, tenantAdmin, "acme", "", "tenant", "acl")
+		got, err := rel.EntryMeta(ctx, tenantAdmin, "acme", "", "tenant:acme", "acl")
 		if err != nil || got.Docs != "https://docs.example/acl/v2" || got.Homepage != "" || got.Repository != "https://github.com/acme/duckdb-acl" ||
 			got.License != "MIT" || got.IconSHA256 != v.IconSHA256 {
 			t.Fatalf("read back: %+v %v", got, err)
 		}
-		es, err := rel.Catalogue(ctx, admin, "acme", pkgtype.Default, "tenant", "acl")
+		es, err := rel.Catalogue(ctx, admin, "acme", pkgtype.Default, "tenant:acme", "acl")
 		if err != nil || len(es) != 1 || es[0].Meta.Docs != got.Docs || es[0].Meta.License != "MIT" || es[0].Meta.Repository != got.Repository {
 			t.Fatalf("the catalogue: %+v %v", es, err)
 		}
@@ -169,7 +169,7 @@ func TestEntryMetaLinks(t *testing.T) {
 		wide := release.MetaWrite{Summary: str(amp(1000)), License: str(amp(1000)), Icon: keep, Docs: str("https://d.example/" + amp(1982)),
 			Homepage: str("https://h.example/" + amp(1982)), Repository: str("https://r.example/" + amp(1982)),
 			SignedAt: time.Now().UTC().Add(time.Minute).Truncate(time.Second), BodySHA256: strings.Repeat("c", 64), KeyFingerprint: "sha256:" + strings.Repeat("f", 64)}
-		if v, err := rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "acl", wide); err != nil || len(v.Docs) != 2000 {
+		if v, err := rel.SetEntryMeta(ctx, admin, "acme", "", "tenant:acme", "acl", wide); err != nil || len(v.Docs) != 2000 {
 			t.Fatalf("the widest metadata: %d %v", len(v.Docs), err)
 		}
 		var last store.Event // the one event over its size
@@ -179,7 +179,7 @@ func TestEntryMetaLinks(t *testing.T) {
 			}
 		}
 		f = nil
-		if err := json.Unmarshal([]byte(last.Data), &f); err != nil || f["key"] != wide.KeyFingerprint || f["name"] != "acl" || f["source"] != "tenant" ||
+		if err := json.Unmarshal([]byte(last.Data), &f); err != nil || f["key"] != wide.KeyFingerprint || f["name"] != "acl" || f["source"] != "tenant:acme" ||
 			f["icon"] == nil {
 			t.Fatalf("the widest event lost who wrote it: %d bytes, %v %v", len(last.Data), f, err)
 		}
@@ -188,7 +188,7 @@ func TestEntryMetaLinks(t *testing.T) {
 		}
 		rel.Meta = limits
 		// a write that names none of them clears them: the request carries the whole metadata
-		v, err = rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "acl", release.MetaWrite{Summary: str("Access control"), Icon: keep})
+		v, err = rel.SetEntryMeta(ctx, admin, "acme", "", "tenant:acme", "acl", release.MetaWrite{Summary: str("Access control"), Icon: keep})
 		if err != nil || v.Docs != "" || v.Homepage != "" || v.Repository != "" || v.License != "" || v.Summary != "Access control" || v.IconSHA256 == "" {
 			t.Fatalf("cleared: %+v %v", v, err)
 		}
@@ -200,21 +200,21 @@ func TestEntryMetaLinks(t *testing.T) {
 			"license":    {License: str(strings.Repeat("x", 101))},
 			"a long url": {Docs: str("https://docs.example/" + strings.Repeat("p", 400))},
 		} {
-			if _, err := rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "acl", w); !errors.Is(err, store.ErrInvalid) {
+			if _, err := rel.SetEntryMeta(ctx, admin, "acme", "", "tenant:acme", "acl", w); !errors.Is(err, store.ErrInvalid) {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
-		if got, _ := rel.EntryMeta(ctx, admin, "acme", "", "tenant", "acl"); got.Summary != "Access control" || got.IconSHA256 == "" ||
+		if got, _ := rel.EntryMeta(ctx, admin, "acme", "", "tenant:acme", "acl"); got.Summary != "Access control" || got.IconSHA256 == "" ||
 			got.Docs != "" || got.Homepage != "" || got.Repository != "" || got.License != "" {
 			t.Fatalf("a refused write wrote: %+v", got)
 		}
-		// the rights are the route's: a publisher its own entry, never another source's
-		if v, err := rel.SetEntryMeta(ctx, p.pub, "acme", "", "publisher:ci", "tile", release.MetaWrite{License: str("MIT"),
+		// the rights are the route's: a key the tenant's own entries, never another source's
+		if v, err := rel.SetEntryMeta(ctx, p.pub, "acme", "", "tenant:acme", "tile", release.MetaWrite{License: str("MIT"),
 			Repository: str("https://github.com/acme/tile")}); err != nil || v.License != "MIT" || v.Repository != "https://github.com/acme/tile" {
-			t.Fatalf("a publisher's own entry: %+v %v", v, err)
+			t.Fatalf("a key's own entry: %+v %v", v, err)
 		}
-		if _, err := rel.SetEntryMeta(ctx, p.pub, "acme", "", "tenant", "acl", release.MetaWrite{License: str("MIT")}); err == nil {
-			t.Fatal("a publisher wrote the tenant's entry")
+		if _, err := rel.SetEntryMeta(ctx, p.pub, "acme", "", "upstream:theirs", "json", release.MetaWrite{License: str("MIT")}); err == nil {
+			t.Fatal("a key wrote an upstream's entry")
 		}
 	})
 }

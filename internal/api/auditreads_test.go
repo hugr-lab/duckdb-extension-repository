@@ -10,7 +10,8 @@ import (
 )
 
 // Spec 0040: a tenant-wide auditor reads the tenant's structure through the administrators' routes,
-// with their answers, and writes nothing; nobody else gains a read.
+// with their answers (spec 0053 phase 5a-3: the tenant's publisher keys among them), and writes
+// nothing; nobody else gains a read.
 func TestAuditReads(t *testing.T) {
 	m := newMgmt(t)
 	ta, sa := m.toks["tenant admin"], m.toks["server admin"]
@@ -33,16 +34,14 @@ func TestAuditReads(t *testing.T) {
 	call(201, "POST", T+"/grants", ta, `{"principal":"subject:corp|aud","verbs":["audit"]}`)
 	aud := tok("aud")
 
-	// the structure: groups (one with a member and its administrator), two publishers, one with keys
-	// a server administrator added, an upstream
+	// the structure: groups (one with a member and its administrator), two publisher keys, one a
+	// server administrator added, an upstream
 	call(201, "POST", T+"/extension-groups", ta, `{"name":"platform"}`)
 	call(201, "POST", T+"/extension-groups", ta, `{"name":"tools"}`)
 	call(200, "POST", T+"/extension-groups/platform/members", ta, `{"add":["acl"]}`)
 	gid := call(201, "POST", T+"/grants", ta, `{"principal":"subject:corp|gina","verbs":["admin"],"extension_group":"platform"}`).json(t)["id"].(string)
-	call(201, "POST", T+"/publishers", ta, `{"name":"own-ci"}`)
-	kid := call(201, "POST", T+"/publishers/own-ci/keys", ta, `{"public_key":"`+newSigner(t).authKey+`"}`).json(t)["id"].(string)
-	call(201, "POST", T+"/publishers", sa, `{"name":"enterest-ci"}`)
-	call(201, "POST", T+"/publishers/enterest-ci/keys", sa, `{"public_key":"`+newSigner(t).authKey+`"}`)
+	kid := call(201, "POST", T+"/publisher-keys", ta, `{"public_key":"`+newSigner(t).authKey+`"}`).json(t)["id"].(string)
+	sakid := call(201, "POST", T+"/publisher-keys", sa, `{"public_key":"`+newSigner(t).authKey+`"}`).json(t)["id"].(string)
 	call(201, "POST", T+"/upstreams", ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`)
 
 	// the issuer's id is the one a principal's created_by names; its console client, once set
@@ -65,8 +64,8 @@ func TestAuditReads(t *testing.T) {
 	// the administrators' answers, byte for byte, the group list's full view and ?extension= included
 	reads := []string{T + "/issuers", T + "/issuers/corp", T + "/audiences", T + "/grants", T + "/grants?extension=acl",
 		T + "/grants/" + gid, T + "/extension-groups", T + "/extension-groups?extension=acl", T + "/extension-groups/platform",
-		T + "/extension-groups/platform/members", T + "/publishers", T + "/publishers/own-ci", T + "/publishers/enterest-ci",
-		T + "/publishers/own-ci/keys", T + "/publishers/own-ci/keys/" + kid, T + "/upstreams", T + "/upstreams/core"}
+		T + "/extension-groups/platform/members", T + "/publisher-keys", T + "/publisher-keys/" + kid, T + "/publisher-keys/" + sakid,
+		T + "/upstreams", T + "/upstreams/core"}
 	for _, p := range reads {
 		a, b := call(200, "GET", p, aud, ""), call(200, "GET", p, ta, "")
 		if !bytes.Equal(a.body, b.body) || a.header.Get("ETag") != b.header.Get("ETag") {
@@ -76,8 +75,8 @@ func TestAuditReads(t *testing.T) {
 	if g := call(200, "GET", T+"/extension-groups", aud, "").json(t)["extension_groups"].([]any); len(g) != 2 || g[0].(map[string]any)["grants"] == nil {
 		t.Errorf("the full view: %v", g)
 	}
-	if p := call(200, "GET", T+"/publishers/enterest-ci", aud, "").json(t); p["created_by"] != "server" || len(p["keys"].([]any)) != 1 {
-		t.Errorf("a server administrator's publisher: %v", p)
+	if k := call(200, "GET", T+"/publisher-keys/"+sakid, aud, "").json(t); k["created_by"] != "server" {
+		t.Errorf("a server administrator's key: %v", k)
 	}
 	if strings.Contains(string(call(200, "GET", T+"/upstreams/core", aud, "").body), "token") {
 		t.Error("an upstream's answer names a token")
@@ -96,10 +95,8 @@ func TestAuditReads(t *testing.T) {
 		{"DELETE", T + "/extension-groups/tools", ""},
 		{"POST", T + "/extension-groups/platform/description", `{"description":"x"}`},
 		{"POST", T + "/extension-groups/platform/members", `{"add":["x"]}`},
-		{"POST", T + "/publishers", `{"name":"x"}`},
-		{"DELETE", T + "/publishers/own-ci", ""},
-		{"POST", T + "/publishers/own-ci/keys", `{"public_key":"` + newSigner(t).authKey + `"}`},
-		{"DELETE", T + "/publishers/own-ci/keys/" + kid, ""},
+		{"POST", T + "/publisher-keys", `{"public_key":"` + newSigner(t).authKey + `"}`},
+		{"DELETE", T + "/publisher-keys/" + kid, ""},
 		{"POST", T + "/upstreams/core/fetch", `{"fetch":"lazy"}`},
 		{"POST", T + "/upstreams/core/duckdb-versions", `{"duckdb_versions":[]}`},
 		{"POST", T + "/upstreams", `{"name":"x","kind":"duckdb-core","platforms":["linux_amd64"]}`},
@@ -121,7 +118,7 @@ func TestAuditReads(t *testing.T) {
 	unregister := pkgtype.RegisterForTest("test_package")
 	defer func() { unregister() }()
 	call(201, "POST", T+"/grants", ta, `{"principal":"subject:corp|dan","verbs":["admin"],"package_type":"test_package"}`)
-	for _, p := range []string{T + "/grants?type=test_package", T + "/extension-groups?type=test_package", T + "/publishers?type=test_package"} {
+	for _, p := range []string{T + "/grants?type=test_package", T + "/extension-groups?type=test_package", T + "/publisher-keys?type=test_package"} {
 		a, b := m.call(t, "GET", p, aud, ""), m.call(t, "GET", p, ta, "")
 		if a.status != b.status || !bytes.Equal(a.body, b.body) {
 			t.Errorf("%s: %d %s, an administrator's %d %s", p, a.status, a.body, b.status, b.body)
@@ -160,11 +157,11 @@ func TestAuditReads(t *testing.T) {
 		t.Errorf("a group administrator's list: %v", g)
 	}
 
-	// a suspended tenant's publishers: nobody's but a server administrator's
+	// a suspended tenant's publisher keys: nobody's but a server administrator's
 	call(200, "POST", T+"/suspend", sa, "", "If-Match", call(200, "GET", T, sa, "").header.Get("ETag"))
-	call(404, "GET", T+"/publishers", aud, "")
-	call(404, "GET", T+"/publishers/enterest-ci", aud, "")
-	call(200, "GET", T+"/publishers/enterest-ci", sa, "")
+	call(404, "GET", T+"/publisher-keys", aud, "")
+	call(404, "GET", T+"/publisher-keys/"+sakid, aud, "")
+	call(200, "GET", T+"/publisher-keys/"+sakid, sa, "")
 
 	// the console client removed: absent again
 	call(200, "POST", T+"/resume", sa, "", "If-Match", call(200, "GET", T, sa, "").header.Get("ETag"))

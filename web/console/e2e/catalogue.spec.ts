@@ -1,9 +1,10 @@
 import { expect, test, type Page } from '@playwright/test'
 
-// The catalogue and a channel's rules (spec 0033 phase C). e2e/run.sh set up a publisher,
-// enterest-ci, which published geo_tools 0.9 and 1.0 and a hello_acme of its own into the catalogue;
-// the channel nightly, with a day's delay, following it, and naming hello_acme from the tenant; the
-// tenant's maps 1.0 and 1.1 in the catalogue only.
+// The catalogue and a channel's rules (spec 0033 phase C). e2e/run.sh set up a publisher key of the
+// tenant's, ci, which published geo_tools 0.9 and 1.0 and hello_acme 2.0 into the catalogue as the
+// tenant (its own source, tenant:acme; spec 0053 phase 5a-3); the channel nightly, with a day's
+// delay, following the tenant's own source, with a manual rule for hello_acme; the tenant's maps 1.0
+// and 1.1 added by hand, placed in no channel.
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
@@ -19,13 +20,13 @@ const nav = (page: Page, name: string) => page.getByRole('navigation').getByRole
 const confirm = (page: Page, name: string) => page.getByRole('dialog').getByRole('button', { name, exact: true }).click()
 const version = (page: Page, v: string) => page.locator('section').filter({ has: page.getByRole('heading', { name: new RegExp(`^${v.replace('.', '\\.')} `) }) })
 
-test("the catalogue: a publisher's version withdrawn, one placed by hand within a channel's delay, a build purged", async ({ page }) => {
-  // a server administrator: it withdraws a publisher's version, and places (promote)
+test("the catalogue: a version of the tenant's withdrawn, one placed by hand within a channel's delay, a build purged", async ({ page }) => {
+  // a server administrator: it withdraws a version of the tenant's own source, and places (promote)
   await signIn(page, '/ui/server/', 'root')
   await page.getByRole('link', { name: 'acme', exact: true }).click()
   await nav(page, 'Catalogue').click()
   const geo = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'geo_tools', exact: true }) })
-  await expect(geo.getByText('publisher:enterest-ci')).toBeVisible()
+  await expect(geo.getByText('tenant:acme')).toBeVisible()
   await expect(geo.getByRole('cell').nth(1).getByText('1.0', { exact: true })).toBeVisible() // its versions, read
   await expect(geo.getByText('held')).toHaveCount(0) // spec 0053 phase 4d: no source's hold
   await geo.getByRole('link', { name: 'geo_tools' }).click()
@@ -46,7 +47,7 @@ test("the catalogue: a publisher's version withdrawn, one placed by hand within 
 
   // the tenant's maps 1.1, placed nowhere: purged
   await nav(page, 'Catalogue').click()
-  await page.getByLabel('source').selectOption('tenant')
+  await page.getByLabel('source').selectOption('tenant:acme')
   await page.getByRole('link', { name: 'maps', exact: true }).click()
   await version(page, '1.1').getByRole('button', { name: 'Purge…' }).click()
   await confirm(page, 'Purge')
@@ -59,7 +60,7 @@ test("a channel's rules: a mode changed, a follow, the hold", async ({ page }) =
   await signIn(page, '/ui/t/acme/', 'tom')
   await nav(page, 'Catalogue').click()
   const channels = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/tenants/acme/channels' && r.request().method() === 'GET')
-  await page.getByRole('row').filter({ hasText: 'publisher:enterest-ci' }).getByRole('link', { name: 'geo_tools', exact: true }).click()
+  await page.getByRole('row').filter({ hasText: 'tenant:acme' }).getByRole('link', { name: 'geo_tools', exact: true }).click()
   // the entry and the channels read, what the actions are offered by
   await expect(page.getByText('Taken by')).toBeVisible()
   await channels
@@ -71,7 +72,7 @@ test("a channel's rules: a mode changed, a follow, the hold", async ({ page }) =
   await page.getByRole('link', { name: 'nightly', exact: true }).click()
   await page.getByRole('button', { name: 'Sources' }).click()
   const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'geo_tools', exact: true }) })
-  await expect(row.getByRole('cell').nth(1)).toHaveText('publisher:enterest-ci')
+  await expect(row.getByRole('cell').nth(1)).toHaveText('tenant:acme')
   await expect(row.getByText('follow', { exact: true })).toBeVisible() // the follow's rule
   await expect(row.getByText('1.0', { exact: true })).toBeVisible() // placed by hand (the previous test)
   await page.getByRole('group', { name: 'geo_tools source actions' }).getByRole('button', { name: 'Change…' }).click()
@@ -82,13 +83,13 @@ test("a channel's rules: a mode changed, a follow, the hold", async ({ page }) =
   // the follow, unfollowed and followed again (a name it skips is an event, follow.skip: spec 0053
   // phase 4d)
   const follows = page.locator('section', { has: page.getByRole('heading', { name: 'Follows' }) })
-  const followed = follows.getByRole('row').filter({ hasText: 'publisher:enterest-ci' })
+  const followed = follows.getByRole('row').filter({ hasText: 'tenant:acme' })
   await expect(followed).toBeVisible()
   await expect(followed.getByText('a rule of the channel names another source')).toHaveCount(0)
   await followed.getByRole('button', { name: 'Unfollow…' }).click()
   await confirm(page, 'Unfollow')
   await expect(follows.getByText('Follows no source.')).toBeVisible()
-  await follows.getByLabel('Follow a source').fill('publisher:enterest-ci')
+  await follows.getByLabel('Follow a source').fill('tenant:acme')
   await follows.getByRole('button', { name: 'Follow', exact: true }).click()
   await expect(followed).toBeVisible()
 
@@ -104,8 +105,8 @@ test("a channel's rules: a mode changed, a follow, the hold", async ({ page }) =
   await expect(hold.getByText('24h', { exact: true })).toBeVisible()
 })
 
-test("an entry's icon and summary: a publisher's shown, the tenant's own edited", async ({ page }) => {
-  // e2e/run.sh: enterest-ci set geo_tools' icon and summary with a signed request (spec 0036)
+test("an entry's icon and summary: set by a publisher key, shown; another of the tenant's edited", async ({ page }) => {
+  // e2e/run.sh: the key ci set geo_tools' icon and summary with a signed request (spec 0036)
   await signIn(page, '/ui/t/acme/', 'tom')
   await nav(page, 'Catalogue').click()
   const geo = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'geo_tools', exact: true }) })
@@ -118,9 +119,9 @@ test("an entry's icon and summary: a publisher's shown, the tenant's own edited"
   await expect(geoTitle.locator('img')).toHaveAttribute('width', '64')
   await expect(geoTitle.locator('img')).toHaveAttribute('src', /^blob:/)
 
-  // the tenant's own maps: a summary and an icon
+  // the tenant's maps, added by hand: a summary and an icon
   await nav(page, 'Catalogue').click()
-  await page.getByLabel('source').selectOption('tenant')
+  await page.getByLabel('source').selectOption('tenant:acme')
   await page.getByRole('link', { name: 'maps', exact: true }).click()
   const mapsIcon = page.getByRole('heading', { name: 'maps', exact: true }).locator('img')
   await page.getByRole('button', { name: 'Edit…' }).click()

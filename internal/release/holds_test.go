@@ -15,7 +15,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
 // noAdmin allows every verb but admin: a holder of promote who administers no channel.
@@ -32,7 +31,7 @@ func (noAdmin) Allow(_ context.Context, _ authz.Actor, v authz.Verb, _ authz.Res
 // claim, which lasts until a deadline on the real clock, stays live.
 func pastClock() time.Time { return time.Now().UTC().Add(-12 * time.Hour).Truncate(time.Second) }
 
-// toCatalogue publishes a version of tresor into the catalogue only, as ci.
+// toCatalogue publishes a version of tresor into the catalogue only, with the tenant's key.
 func (p placing) toCatalogue(t *testing.T, m extfile.Metadata) store.Build {
 	t.Helper()
 	b, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, m, "tresor_duckdb_cpp_init")),
@@ -44,7 +43,7 @@ func (p placing) toCatalogue(t *testing.T, m extfile.Metadata) store.Build {
 }
 
 // Spec 0033 phase A2, spec 0053 (the one delay; phase 4d: a source's hold goes): an auto rule places
-// a publisher's entry; the channel's delay is what automatic placements wait for (the pass wakes when
+// a key's entry; the channel's delay is what automatic placements wait for (the pass wakes when
 // it ends), an older version whose delay ends later does not overtake a newer one, and a placement by
 // hand does not wait for it.
 func TestPlaceHolds(t *testing.T) {
@@ -53,7 +52,7 @@ func TestPlaceHolds(t *testing.T) {
 		en.st.Now = func() time.Time { return clock }
 		p := newPlacing(t, en)
 		p.toCatalogue(t, cpp("1.0"))
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "auto"); err != nil {
 			t.Fatal(err)
 		}
 		p.pass(t, false)
@@ -89,7 +88,7 @@ func TestPlaceHolds(t *testing.T) {
 		}
 		// a placement by hand, within the channel's delay
 		p.toCatalogue(t, cpp("1.3"))
-		if rs, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.3"}); err != nil || len(rs) != 1 {
+		if rs, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.3"}); err != nil || len(rs) != 1 {
 			t.Fatalf("placed by hand within the channel's delay: %+v %v", rs, err)
 		}
 	})
@@ -109,10 +108,10 @@ func (h *hookReader) Read(b []byte) (int, error) {
 	return h.r.Read(b)
 }
 
-// key adds a key to ci and returns its id.
+// key adds a publisher key to the tenant and returns its id.
 func (p placing) key(t *testing.T, n int) string {
 	t.Helper()
-	k := store.PublisherKey{TenantID: p.ci.TenantID, PublisherID: p.ci.ID, Type: "ssh-ed25519", PublicKey: fmt.Sprintf("ssh-ed25519 AAAA%d", n),
+	k := store.PublisherKey{TenantID: p.tenantID, Type: "ssh-ed25519", PublicKey: fmt.Sprintf("ssh-ed25519 AAAA%d", n),
 		Fingerprint: "SHA256:" + strings.Repeat(strconv.Itoa(n%10), 43)}
 	must(t, func() error {
 		return p.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisherKey(ctx, &k) })
@@ -120,41 +119,37 @@ func (p placing) key(t *testing.T, n int) string {
 	return k.ID
 }
 
-// revoke does what revoking ci's key with purge_held does in the store, under the locks the
-// tenant's administration takes (keyID "": removing ci), and returns the entries the purge kept.
+// revoke does what revoking one of the tenant's keys with purge_held does in the store, under the
+// locks the tenant's administration takes, and returns the entries the purge kept.
 func (p placing) revoke(t *testing.T, keyID string) []store.KeptEntry {
 	t.Helper()
 	var kept []store.KeptEntry
 	must(t, func() error {
-		return p.st.InTxLocks(ctx, []string{store.TenantUpstreamLock(p.ci.TenantID), store.PublisherAuthLock(p.ci.TenantID)}, func(tx *store.Tx) error {
-			var err error
-			if keyID != "" {
-				if _, err := tx.DeletePublisherKey(ctx, p.ci.ID, keyID); err != nil {
-					return err
-				}
-			}
-			if _, kept, err = tx.PurgeHeld(ctx, p.ci.TenantID, store.PublisherSource(p.ci.ID), keyID); err != nil || keyID != "" {
+		return p.st.InTxLocks(ctx, []string{store.TenantUpstreamLock(p.tenantID), store.PublisherAuthLock(p.tenantID)}, func(tx *store.Tx) error {
+			if _, err := tx.DeletePublisherKey(ctx, p.tenantID, keyID); err != nil {
 				return err
 			}
-			return tx.DeletePublisher(ctx, p.ci.TenantID, "ci")
+			var err error
+			_, kept, err = tx.PurgeHeld(ctx, p.tenantID, keyID)
+			return err
 		})
 	})
 	return kept
 }
 
-// Spec 0033 phase A2: an upload in flight when its key is revoked with purge_held, or its publisher
-// removed, lands nothing and reaches no channel (the build's transaction checks both under the
-// lock the removal takes).
+// Spec 0033 phase A2: an upload in flight when its key is revoked with purge_held, or removed
+// without, lands nothing and reaches no channel (the build's transaction checks the key under the
+// lock the removal takes; spec 0053 phase 5a-3: on the key's id).
 func TestHeldIntakeRevoked(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		clock := pastClock()
 		en.st.Now = func() time.Time { return clock }
 		p := newPlacing(t, en)
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "auto"); err != nil {
 			t.Fatal(err)
 		}
 		entries := func() int {
-			bs, err := p.st.SourceBuilds(ctx, p.ci.TenantID, "duckdb_extension", store.PublisherSource(p.ci.ID), "tresor")
+			bs, err := p.st.SourceBuilds(ctx, p.tenantID, "duckdb_extension", p.own, "tresor")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -171,11 +166,19 @@ func TestHeldIntakeRevoked(t *testing.T) {
 		if n := entries(); n != 0 {
 			t.Fatalf("entries after a revoked key's upload: %d", n)
 		}
-		// the publisher removed in flight
-		o.Publish.KeyID = p.key(t, 3)
-		hr = &hookReader{r: bytes.NewReader(built(t, cpp("1.0"), "tresor_duckdb_cpp_init")), once: func() { p.revoke(t, "") }}
+		// the key removed without purge_held in flight
+		k3 := p.key(t, 3)
+		o.Publish.KeyID = k3
+		hr = &hookReader{r: bytes.NewReader(built(t, cpp("1.0"), "tresor_duckdb_cpp_init")), once: func() {
+			must(t, func() error {
+				return p.st.InTxLocks(ctx, []string{store.PublisherAuthLock(p.tenantID)}, func(tx *store.Tx) error {
+					_, err := tx.DeletePublisherKey(ctx, p.tenantID, k3)
+					return err
+				})
+			})
+		}}
 		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", hr, o); !errors.Is(err, store.ErrSourceGone) {
-			t.Fatalf("the catalogue, the publisher removed in flight: %v", err)
+			t.Fatalf("the catalogue, the key removed in flight: %v", err)
 		}
 		clock = clock.Add(25 * time.Hour)
 		p.pass(t, true)
@@ -199,11 +202,11 @@ func TestRevokedEntry(t *testing.T) {
 		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, cpp("1.0"), "tresor_duckdb_cpp_init")), o); err != nil {
 			t.Fatal(err)
 		}
-		byHand := release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}
+		byHand := release.PlaceOptions{Source: "tenant:acme", Version: "1.0"}
 		if _, _, err := p.rel.Place(ctx, admin, "acme", "staging", "tresor", byHand); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "auto"); err != nil {
 			t.Fatal(err)
 		}
 		kept := p.revoke(t, k)
@@ -232,7 +235,7 @@ func TestRevokedEntry(t *testing.T) {
 		if _, _, err := holder.Place(ctx, admin, "acme", "prod", "tresor", byHand); !errors.Is(err, release.ErrRevoked) {
 			t.Fatalf("a revoked entry placed by a promote holder: %v", err)
 		}
-		es, err := p.rel.Catalogue(ctx, admin, "acme", "duckdb_extension", "publisher:ci", "tresor")
+		es, err := p.rel.Catalogue(ctx, admin, "acme", "duckdb_extension", "tenant:acme", "tresor")
 		if err != nil || len(es) != 1 || strings.Join(es[0].Revoked, " ") != "1.0" {
 			t.Fatalf("the catalogue: %+v %v", es, err)
 		}
@@ -256,7 +259,7 @@ func TestRevokedEntry(t *testing.T) {
 
 // Spec 0053 phase 4a: revoking a stolen key with purge_held: a build published with it that no
 // release holds is purged; one an auto rule placed is kept, revoked, and still served, until its body
-// is blocked. Removing the publisher purges every build of it no release holds.
+// is blocked (spec 0053 phase 5a-3: no publisher to remove; a key's revocation is the purge).
 func TestRevokeKeyWithoutHold(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
@@ -270,7 +273,7 @@ func TestRevokeKeyWithoutHold(t *testing.T) {
 			}
 			return b
 		}
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "auto"); err != nil {
 			t.Fatal(err)
 		}
 		placed := land("tresor", "1.0")
@@ -283,7 +286,7 @@ func TestRevokeKeyWithoutHold(t *testing.T) {
 		if len(kept) != 1 || kept[0].ID != placed.ID || kept[0].Channels != 1 || !kept[0].Revoked() {
 			t.Fatalf("kept: %+v", kept)
 		}
-		if vs, err := p.rel.CatalogueVersions(ctx, admin, "acme", "duckdb_extension", "publisher:ci", "geo"); !errors.Is(err, store.ErrNotFound) {
+		if vs, err := p.rel.CatalogueVersions(ctx, admin, "acme", "duckdb_extension", "tenant:acme", "geo"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("the build placed nowhere, after the revocation: %+v %v", vs, err)
 		}
 		ch, _ := p.st.GetChannel(ctx, "acme", "prod")
@@ -302,34 +305,6 @@ func TestRevokeKeyWithoutHold(t *testing.T) {
 		}
 		if serves() {
 			t.Fatal("the kept build served once its body is blocked")
-		}
-		// removing the publisher: its build of no key, placed nowhere, goes too
-		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, cpp("1.0"), "tiles_duckdb_cpp_init")),
-			publish("tiles", "1.0", "linux_amd64")); err != nil {
-			t.Fatal(err)
-		}
-		versions := func() map[string]int64 {
-			t.Helper()
-			out := map[string]int64{}
-			for _, name := range []string{"prod", "staging"} {
-				c, err := p.st.GetChannel(ctx, "acme", name)
-				if err != nil {
-					t.Fatal(err)
-				}
-				out[name] = c.ReleaseVersion
-			}
-			return out
-		}
-		before := versions()
-		hp, err := (&tenants.AuthAdmin{Store: p.st, Authz: authz.ServerAdmin{}}).RemovePublisher(ctx, admin, "acme", "ci")
-		if err != nil || len(hp.Purged) != 1 || hp.Purged[0].Name != "tiles" || len(hp.Kept) != 1 || hp.Kept[0].ID != placed.ID {
-			t.Fatalf("the publisher removed: %+v %v", hp, err)
-		}
-		// spec 0053 phase 4d (post-PR review): every channel's snapshot renewed, as an upstream's removal
-		for name, v := range versions() {
-			if v <= before[name] {
-				t.Errorf("%s's release version after the publisher's removal: %d, before %d", name, v, before[name])
-			}
 		}
 	})
 }

@@ -19,19 +19,18 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
 // Spec 0033 phase C: the spec's end to end with the pinned DuckDB. A tenant's repository upstream
-// (another kista) and a publisher both bring geo_tools (played by loadable_extension_demo: the pin
-// builds no geo_tools, and kista's file checks need the name's entry point), each its own body.
-// prod serves the upstream's by its home rule, nightly the publisher's by an auto rule once nightly's
-// delay has passed (spec 0053: the one delay); prod's follow of the publisher takes its other name
-// (kista_demo, the grants letting it publish every name) and lists geo_tools as skipped, prod's rule
-// for it winning (spec 0053: a named rule wins over a follow); a withdrawal (a server
-// administrator's, spec 0053) stops nightly's install at once, and a held version placed early is
-// installed there.
+// (another kista) and the tenant's own source (spec 0053 phase 5a-3: what its keys publish) both
+// bring geo_tools (played by loadable_extension_demo: the pin builds no geo_tools, and kista's file
+// checks need the name's entry point), each its own body. prod serves the upstream's by its home
+// rule, nightly the tenant's by an auto rule once nightly's delay has passed (spec 0053: the one
+// delay); prod's follow of the tenant's own source takes its other name (kista_demo: a key publishes
+// any name) and lists geo_tools as skipped, prod's rule for it winning (spec 0053: a named rule wins
+// over a follow); a withdrawal (a server administrator's, spec 0053) stops nightly's install at
+// once, and a held version placed early is installed there.
 func TestCatalogueSources(t *testing.T) {
 	b := needBuild(t)
 	ctx := context.Background()
@@ -74,22 +73,12 @@ func TestCatalogueSources(t *testing.T) {
 		t.Fatalf("the mirror run: %+v %v", cells, err)
 	}
 
-	// a publisher publishing every name; nightly with a delay of the server's smallest unit
-	adm := &tenants.AuthAdmin{Store: k.st, Authz: authz.ServerAdmin{}}
-	if _, err := adm.AddPublisher(ctx, serveAdmin, "acme", "enterest-ci"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:enterest-ci", []string{"publish"}, tenants.GrantOn{}); err != nil {
-		t.Fatal(err)
-	}
-	key := publisherSigner(t)
-	if _, err := adm.AddPublisherKey(ctx, serveAdmin, "acme", "enterest-ci", authorizedKey(key), time.Now().Add(24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	// one of the tenant's keys, publishing any name; nightly with a delay of the server's smallest unit
+	key := k.publisherKey(t, "enterest-ci")
 	if _, err := k.rel.SetChannelHold(ctx, serveAdmin, "acme", "nightly", time.Second); err != nil {
 		t.Fatal(err)
 	}
-	const pubSrc = "publisher:enterest-ci"
+	const pubSrc = ownLabel
 	if _, err := k.rel.SetSource(ctx, serveAdmin, "acme", "nightly", geo, pubSrc, store.RuleAuto); err != nil {
 		t.Fatal(err)
 	}
@@ -103,8 +92,8 @@ func TestCatalogueSources(t *testing.T) {
 	if st := k.publishFile(t, "catalogue/extensions/"+geo+"/builds", withVersion(t, b.extensions[geo], "e2e-pub"), key, public); st != 201 {
 		t.Fatalf("geo_tools into the catalogue: %d", st)
 	}
-	// the pass reads the tenant's grants, as kista serve's does: a follow takes a name its publisher
-	// may publish
+	// the pass under the API's authorizer, as kista serve's (spec 0053 phase 5a-3: a follow takes any
+	// name)
 	pass := *k.rel
 	pass.Authz = authz.Grants{Store: k.st, Auths: &auth.TenantAuths{Store: k.st}}
 	placer := &release.Placer{Service: &pass, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}
@@ -128,7 +117,7 @@ func TestCatalogueSources(t *testing.T) {
 		placer.Once(ctx, false)
 	}
 
-	// the right body each: the upstream's in prod, the publisher's in nightly
+	// the right body each: the upstream's in prod, the tenant's own in nightly
 	installed := func(channel string) any {
 		t.Helper()
 		res := newSession(t, b, nil).exec(
@@ -153,7 +142,7 @@ func TestCatalogueSources(t *testing.T) {
 		t.Fatalf("prod serves %v, not the upstream's %s", got, upstreams)
 	}
 	if got := installed("nightly"); got != "e2e-pub" {
-		t.Fatalf("nightly serves %v, not the publisher's", got)
+		t.Fatalf("nightly serves %v, not the tenant's own", got)
 	}
 	// prod's follow took kista_demo, and lost the name prod's rule serves from its upstream, told once
 	// (spec 0053 phase 4d: an event, not a row)

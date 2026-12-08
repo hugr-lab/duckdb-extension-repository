@@ -14,7 +14,7 @@ import (
 // and when it was made (minutes after a base); a cpp build for v2.0.0 unless changed.
 func rel(id, version string, minute int, seq int64) store.Candidate {
 	return store.Candidate{Release: store.Release{ID: id, Name: "tresor", PackageVersion: version, Platform: "linux_amd64", Slot: "v2.0.0",
-		State: store.ReleaseActive, Visibility: store.Public, Seq: seq, Source: "tenant",
+		State: store.ReleaseActive, Visibility: store.Public, Seq: seq, Source: "tenant:t",
 		CreatedAt: time.Date(2026, 11, 1, 10, minute, 0, 0, time.UTC)}, ABI: store.ABICPP, DuckDBVersion: "v2.0.0"}
 }
 
@@ -99,7 +99,7 @@ func TestRetentionComputation(t *testing.T) {
 	}
 	// the kept versions, newest first by first release: the newest N, then the current and the pins
 	_, kept, _ := release.Retire([]store.Candidate{rel("a", "1.0", 1, 9), rel("b", "1.1", 2, 2), rel("c", "1.2", 3, 3)}, lines2, nil, 1)
-	if got := strings.Join(kept["tenant/tresor@v2.0.0"], " "); got != "1.2 1.0" {
+	if got := strings.Join(kept["tenant:t/tresor@v2.0.0"], " "); got != "1.2 1.0" {
 		t.Fatalf("kept: %q", got)
 	}
 }

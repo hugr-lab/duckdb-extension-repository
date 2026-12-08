@@ -59,7 +59,7 @@ func (a *adminCmd) license(ctx context.Context, sub string, args []string) error
 	}
 	// spec 0035: every write names its entry, refused before any call without one
 	if (sub == "import" || sub == "remove" || sub == "public" || sub == "private") && *source == "" {
-		return fmt.Errorf("%w: license %s needs -source <entry> (upstream:<name>, publisher:<name>, upstream-id:<id> or publisher-id:<id>)",
+		return fmt.Errorf("%w: license %s needs -source <entry> (upstream:<name>, tenant:<tenant>, upstream-id:<id> or tenant-id:<id>)",
 			errUsage, sub)
 	}
 	switch {

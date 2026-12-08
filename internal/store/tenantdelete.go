@@ -273,7 +273,7 @@ var reapSteps = []reapStep{
 	{"package_group_grants", ofTenant, false}, {"package_group_members", ofTenant, false}, {"package_groups", ofTenant, false},
 	{"grants", ofTenant, false}, {"issuer_console_clients", "issuer_id IN (SELECT id FROM issuers WHERE tenant_id = ?)", false},
 	{"issuers", ofTenant, false},
-	{"publisher_keys", ofTenant, false}, {"publishers", ofTenant, false},
+	{"publisher_keys", ofTenant, false},
 	{"withdrawn_versions", ofTenant, false}, {"entry_meta", ofTenant, false}, // spec 0036: its icons go with the collector
 	{"license_syncs", ofTenant, false}, {"licenses", ofTenant, false},
 	{"upstream_revocations", ofTenant, false}, {"upstream_blocks", ofTenant, false}, {"upstream_yanks", ofTenant, false}, // spec 0039

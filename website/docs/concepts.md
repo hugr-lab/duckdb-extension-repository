@@ -16,20 +16,21 @@ flowchart TB
   tenant --> upstreams[Upstreams]
   tenant --> grants[Grants]
   tenant --> groups[Extension groups]
-  tenant --> publishers[Publishers]
+  tenant --> pkeys[Publisher keys]
   channels --> keys[Key set]
   channels --> releases[Releases]
   releases -- "a Build in a channel,<br/>signed by the channel" --> builds
   builds -- "body hash" --> blobs[(Bodies in the<br/>storage domain)]
   builds -- "body hash" --> attachments[Attachments]
   upstreams -- "bring builds into<br/>the catalogue" --> builds
-  publishers -- "publish builds" --> builds
+  pkeys -- "sign publications<br/>of the tenant's own builds" --> builds
 ```
 
 ## Tenants
 
 A **tenant** is a namespace, the unit of isolation: its own channels, issuers, grants, upstreams and
-publishers (every tenant's bodies are kept in the server's one storage domain). A self-hosted
+publisher keys (every tenant's bodies are kept in the server's one storage domain). A tenant
+publishes as itself: its builds are its own source, `tenant:<tenant>`. A self-hosted
 organisation usually has one tenant; a public service has many. Server administrators create
 tenants; a tenant administrator holds `admin` on the tenant. Tenant and channel names are public,
 because they are part of every URL.
@@ -71,7 +72,7 @@ key, and DuckDB pins them when the repository is created. A key is RSA-2048 and 
 development, HashiCorp Vault / OpenBao Transit, Azure Key Vault / Managed HSM, AWS KMS or Google
 Cloud KMS.
 
-A `staging` channel signs whatever a publisher uploads, so its key must never be trusted where the
+A `staging` channel signs whatever the tenant's keys publish, so its key must never be trusted where the
 `prod` key is. Rotation adds a key as trusted, makes it active, re-signs the releases and retires
 the old key once clients have reinstalled. See [Signing keys](signing-keys.md) and
 [Key rotation](administration/key-rotation.md).
@@ -101,8 +102,9 @@ of the tenant at once, for example after a CVE. See [Publishing](publishing.md).
 **Publication** uploads a new build into the tenant's catalogue (spec 0053: never straight into a
 channel), where the channels whose rules or follows take its source place it. kista checks the footer
 against the declared extension version and platform (the footer carries no name), and checks that
-the binary exports the entry point DuckDB calls for the name it is published under. People publish with a token; CI publishes as a **publisher**,
-signing its requests with an SSH key registered in kista, from any forge's CI.
+the binary exports the entry point DuckDB calls for the name it is published under. People publish
+with a token; CI signs its requests with one of the tenant's **publisher keys**, SSH keys
+registered on the tenant, from any forge's CI. Either way the build is the tenant's own source's.
 
 **Promotion** places a version that is live in one channel (`staging`) in the next channel of the
 tenant's order (`prod`), signed with the target channel's key: a placement by hand from the
@@ -116,14 +118,14 @@ is refused. See [Publishing](publishing.md).
 ## The catalogue
 
 Every build that arrives in a tenant, published or mirrored, lands in the tenant's **catalogue** as
-a build of its **source** (an upstream, a publisher, or the tenant itself), so two sources may bring
+a build of its **source** (an upstream, or the tenant itself), so two sources may bring
 the same name side by side. A channel serves each name from one source, and takes that source's
 versions from the catalogue by a **rule**: automatically, each new version (`auto`), or the versions
 an administrator places (`manual`; a placement by hand is the manual rule); a channel may also
 **follow** a whole source, in either mode. A rule of a name stays, whoever wrote it, and between two
 follows the one set first wins a name that has no rule. A channel may set a **hold**, its delay, so new versions reach it automatically
 only once it has passed (the one delay, spec 0053), and a server administrator may **withdraw** a
-version a publisher published. See [The catalogue](catalogue.md).
+version of the tenant's own source. See [The catalogue](catalogue.md).
 
 ## Upstreams
 
@@ -207,7 +209,7 @@ provider. See [Access](access.md).
 An **attachment** is a document about one body: an SBOM, a vulnerability report, a review, a
 provenance statement, a report or notes. It is bound to the body hash, so it never applies to
 another binary, and it is read only through a release the caller may see. Attachments come from the
-tenant itself: an administrator, or a publisher's CI. See [Attachments](attachments.md).
+tenant itself: an administrator, or its CI with a publisher key. See [Attachments](attachments.md).
 
 
 ## Licences

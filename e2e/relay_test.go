@@ -28,7 +28,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
-// Spec 0021: kista_demo, published to one kista by a marked publisher with a licence imported
+// Spec 0021: kista_demo, published to one kista with its key with a licence imported
 // there, is mirrored by a second kista, which records its key from the repository upstream and
 // relays the licence; the pinned DuckDB installs it from the second kista and is licensed there.
 // Spec 0035: a second upstream of the same remote mirrors it into another channel and relays the
@@ -43,7 +43,8 @@ func TestSDKLicenseRelay(t *testing.T) {
 	idp := &e2eIDP{key: idpKey}
 	setup := func(k *kista, aud, sub string) { t.Helper(); k.installer(t, idp, aud, sub) }
 
-	// the upstream: kista_demo from a marked publisher, and its licence
+	// the upstream: kista_demo published with its key (spec 0053 phase 5a-3: its own source), and its
+	// licence
 	src := startKistaLicensed(t, b, &auth.Verifier{Fetch: idp}, true)
 	setup(src, "api://kista-acme", "mirror")
 	if st := src.publish(t, "kista_demo", src.publisherKey(t, "issuer-ci")); st != 201 {
@@ -57,7 +58,7 @@ func TestSDKLicenseRelay(t *testing.T) {
 	tok := vectors.Sign(signKey, vectors.Header(signKey), fmt.Sprintf(`{"v":1,"iss":"https://issuer.example","jti":"lic-relay",`+
 		`"sub":"acme","holder":"Acme Test","ext":"kista_demo","plan":"pro","limits":{"max_attached_sources":5},"iat":%d,"exp":%d}`,
 		now-60, now+30*86400))
-	if _, err := src.licenses.Import(ctx, serveAdmin, "acme", "", "publisher:issuer-ci", tok, licenses.Create); err != nil {
+	if _, err := src.licenses.Import(ctx, serveAdmin, "acme", "", ownLabel, tok, licenses.Create); err != nil {
 		t.Fatal(err)
 	}
 

@@ -8,7 +8,8 @@ import (
 
 // Spec 0033: publishing into the catalogue only takes publish on the name tenant-wide (a channel's
 // grant does not reach it), answers the build (201, 200 for the same body), refuses current, and
-// another body of the version (409); a tenant administrator purges an entry no release holds.
+// another body of the version (409; spec 0053 phase 5a-3: the tenant's own source's too); a tenant
+// administrator purges an entry no release holds.
 func TestCatalogueRoutes(t *testing.T) {
 	m := newMgmt(t)
 	const P = "/api/v1/tenants/acme/catalogue/extensions/"
@@ -39,8 +40,8 @@ func TestCatalogueRoutes(t *testing.T) {
 	if r := m.upload(t, P+"newext"+q, tok("wide"), file); r.status != 200 {
 		t.Fatalf("again: %d %s", r.status, r.body)
 	}
-	// the tenant's own source keeps the version's rule per channel: another body lands beside it
-	if r := m.upload(t, P+"newext"+q, tok("wide"), built(t, "1.0", "newext_duckdb_cpp_init", "x")); r.status != 201 {
+	// spec 0053 phase 5a-3: the tenant's own source is one version, one body, as every source's
+	if r := m.upload(t, P+"newext"+q, tok("wide"), built(t, "1.0", "newext_duckdb_cpp_init", "x")); r.status != 409 {
 		t.Fatalf("another body from the tenant's source: %d %s", r.status, r.body)
 	}
 	const D = "/api/v1/tenants/acme/catalogue/builds/"

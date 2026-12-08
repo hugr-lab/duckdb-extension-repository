@@ -30,8 +30,9 @@ func iconBody(summary string, data []byte) string {
 }
 
 // Spec 0036 phase 1: the metadata and icon routes. Their access rule admits any verified caller of
-// the tenant, a signed request from any of its publishers included, and the service decides by the
-// entry's source; every refusal is a 404. A write replaces the whole metadata; the icon is served
+// the tenant, a signed request by any of its publisher keys included, and the service decides by the
+// entry's source (spec 0053 phase 5a-3: a key, the tenant's own source's entries, whichever key
+// published them); every refusal is a 404. A write replaces the whole metadata; the icon is served
 // with kista's own headers; the catalogue answers the metadata; the bounds, the body limit, stale
 // and changed writes and a full catalogue each have their answer.
 func TestEntryMetaRoutes(t *testing.T) {
@@ -47,12 +48,8 @@ func TestEntryMetaRoutes(t *testing.T) {
 		}
 		return r
 	}
-	ownID := call(201, "POST", T+"/publishers", ta, `{"name":"own-ci"}`).json(t)["id"].(string)
-	dist := call(201, "POST", T+"/publishers", sa, `{"name":"enterest-ci"}`).json(t)["id"].(string)
-	key := m.addKey(t, sa, "acme", "enterest-ci")
-	ownKey := m.addKey(t, sa, "acme", "own-ci")
-	call(201, "POST", T+"/grants", sa, `{"principal":"publisher:own-ci","verbs":["publish"]}`)
-	call(201, "POST", T+"/grants", sa, `{"principal":"publisher:enterest-ci","verbs":["publish"]}`)
+	key := m.addKey(t, sa, "acme")
+	ownKey := m.addKey(t, sa, "acme")
 	q := "?version=1.0&platform=linux_amd64"
 	for _, x := range []struct{ path, handle, name string }{
 		{T + "/catalogue/extensions/geo_tools/builds" + q, key, "geo_tools"},
@@ -62,9 +59,9 @@ func TestEntryMetaRoutes(t *testing.T) {
 			t.Fatalf("publish %s: %d %s", x.name, r.status, r.body)
 		}
 	}
-	own, geo := T+"/catalogue/publisher:own-ci/extensions/own_ext", T+"/catalogue/publisher:enterest-ci/extensions/geo_tools"
+	own, geo := T+"/catalogue/tenant:acme/extensions/own_ext", T+"/catalogue/tenant:acme/extensions/geo_tools"
 
-	// the tenant's own publisher, signed, its own entry: no set_by in its answer
+	// a key, signed, an entry of the tenant's own source: no set_by in its answer
 	// (spec 0050: with a link and the licence text, under the same signed-write rule)
 	r := call(200, "PUT", own+"/meta", ownKey, `{"summary":"Own tools","repository":"https://github.com/acme/own","license":"MIT"}`).json(t)
 	if r["summary"] != "Own tools" || r["icon"] != nil || r["set_by"] != nil || r["signed_at"] == nil ||
@@ -146,8 +143,8 @@ func TestEntryMetaRoutes(t *testing.T) {
 		t.Fatalf("a changed icon: %s", r.body)
 	}
 
-	// another publisher's entry (spec 0053: no publisher is a distributor's): the tenant's
-	// administrators and a server administrator write it, as its publisher does
+	// another key's entry: the tenant's administrators and a server administrator write it, as any of
+	// the tenant's keys does
 	call(200, "PUT", geo+"/meta", ta, `{"summary":"Restyled"}`)
 	if r := call(200, "PUT", geo+"/meta", sa, iconBody("Geometry", ic)).json(t); r["distributor"] != nil || r["set_by"] == nil {
 		t.Fatalf("a server administrator's write: %v", r)
@@ -159,14 +156,14 @@ func TestEntryMetaRoutes(t *testing.T) {
 		t.Fatalf("a request signed before the token's write: %d %s", r.status, r.body)
 	}
 	m.signers[key].at = time.Now().Add(2 * time.Second)
-	call(404, "PUT", T+"/catalogue/publisher-id:"+dist+"/extensions/geo_tools/meta", key, `{"summary":"x"}`) // spec 0053: no id form
+	call(404, "PUT", T+"/catalogue/tenant-id:"+m.tenantID(t)+"/extensions/geo_tools/meta", key, `{"summary":"x"}`) // spec 0053: no id form
 	call(200, "PUT", geo+"/meta", key, `{"summary":"Geometry tools"}`)
-	call(404, "PUT", own+"/meta", key, `{"summary":"x"}`)
-	call(404, "PUT", geo+"/meta", ownKey, `{"summary":"x"}`)
-	// the signer's own entry named by another source's label: refused, even where that label's
-	// source has no entry of the name
-	call(404, "PUT", T+"/catalogue/publisher:own-ci/extensions/geo_tools/meta", key, `{"summary":"x"}`)
-	call(404, "PUT", T+"/catalogue/tenant/extensions/geo_tools/meta", key, `{"summary":"x"}`)
+	// the tenant's entry named by another source's label: refused, even where that label's source
+	// has no entry of the name
+	m.repoUpstream(t, "repo")
+	for _, label := range []string{"upstream:repo", "tenant:other", "tenant", "publisher:own-ci"} {
+		call(404, "PUT", T+"/catalogue/"+label+"/extensions/geo_tools/meta", key, `{"summary":"x"}`)
+	}
 	if r := call(200, "GET", geo+"/meta", key, "").json(t); r["summary"] != "Geometry tools" || r["icon"] != nil || r["set_by"] != nil {
 		t.Fatalf("a signed read, the icon cleared by the write that named none: %v", r)
 	}
@@ -181,12 +178,12 @@ func TestEntryMetaRoutes(t *testing.T) {
 		t.Fatal("a signed icon read")
 	}
 	// refusals: unknown entries and sources, callers without rights, anonymous
-	call(404, "GET", T+"/catalogue/publisher:own-ci/extensions/nope/meta", ta, "")
+	call(404, "GET", T+"/catalogue/tenant:acme/extensions/nope/meta", ta, "")
 	call(404, "GET", T+"/catalogue/upstream:nope/extensions/own_ext/meta", ta, "")
 	call(404, "GET", own+"/meta", m.toks["no grants"], "")
 	call(404, "GET", own+"/meta", m.toks["server user"], "")
 	call(401, "GET", own+"/meta", "", "")
-	call(401, "GET", "/api/v1/tenants/other/catalogue/publisher:own-ci/extensions/own_ext/meta", ta, "") // not a token of that tenant
+	call(401, "GET", "/api/v1/tenants/other/catalogue/tenant:other/extensions/own_ext/meta", ta, "") // not a token of that tenant
 
 	// the bounds
 	for name, body := range map[string]string{
@@ -219,7 +216,7 @@ func TestEntryMetaRoutes(t *testing.T) {
 		t.Fatalf("over the body limit: %d %s", r.status, r.body)
 	}
 	// another route keeps 64 KiB
-	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"`+strings.Repeat("x", 70<<10)+`"}`); r.status != 413 ||
+	if r := m.call(t, "POST", T+"/publisher-keys", ta, `{"public_key":"`+strings.Repeat("x", 70<<10)+`"}`); r.status != 413 ||
 		!strings.Contains(string(r.body), "the body is at most 64 KiB") {
 		t.Fatalf("another route's limit: %d %s", r.status, r.body)
 	}
@@ -231,7 +228,7 @@ func TestEntryMetaRoutes(t *testing.T) {
 	}
 	m.signers[key].at = time.Now().Add(10 * time.Second) // past every signed write above
 
-	// a full catalogue: a publisher is bounded
+	// a full catalogue: a key is bounded
 	m.apiRel.MaxBytes = 1
 	if r := m.call(t, "PUT", geo+"/meta", key, iconBody("Geometry tools", pngIcon(t, 96))); r.status != 429 ||
 		!strings.Contains(string(r.body), "problem:catalogue-full") || r.header.Get("Retry-After") != "" {
@@ -252,7 +249,7 @@ func TestEntryMetaRoutes(t *testing.T) {
 		}
 	}
 	if geoEntry["distributor"] != nil || geoEntry["summary"] != "Geometry tools" || geoEntry["icon"] == nil {
-		t.Fatalf("the publisher's entry: %v", geoEntry)
+		t.Fatalf("a key's entry: %v", geoEntry)
 	}
 	if ownEntry["distributor"] != nil || ownEntry["summary"] != "Own" {
 		t.Fatalf("the tenant's entry: %v", ownEntry)
@@ -274,13 +271,13 @@ func TestEntryMetaRoutes(t *testing.T) {
 	// the actor's rate: a burst of one, then 429 with Retry-After; a write refused before its body is
 	// read takes none
 	m.apiH.SetMetaRate(0.001, 1)
-	call(404, "PUT", T+"/catalogue/publisher:own-ci/extensions/nope/meta", ta, `{"summary":"x"}`)
+	call(404, "PUT", T+"/catalogue/tenant:acme/extensions/nope/meta", ta, `{"summary":"x"}`)
 	call(200, "PUT", own+"/meta", ta, `{"summary":"Own"}`)
 	if r := m.call(t, "PUT", own+"/meta", ta, `{"summary":"Own"}`); r.status != 429 || r.header.Get("Retry-After") == "" ||
 		!strings.Contains(string(r.body), "problem:rate-limited") {
 		t.Fatalf("over the actor's rate: %d %s", r.status, r.body)
 	}
-	// a captured request replayed (stale) spends none of its publisher's rate
+	// a captured request replayed (stale) spends none of its key's rate
 	m.signers[key].at = time.Now().Add(-4 * time.Minute)
 	for range 3 {
 		call(409, "PUT", geo+"/meta", key, `{"summary":"replayed"}`)
@@ -297,7 +294,7 @@ func TestEntryMetaRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		return tx.PutEntryMeta(ctx, store.EntryMeta{TenantID: tn.ID, PackageType: "duckdb_extension", Source: "publisher:" + ownID,
+		return tx.PutEntryMeta(ctx, store.EntryMeta{TenantID: tn.ID, PackageType: "duckdb_extension", Source: store.TenantSource(tn.ID),
 			Name: "own_ext", IconSHA256: strings.Repeat("e", 64), IconWidth: 64, IconHeight: 64, IconBytes: 10, SetBy: "os:1:t",
 			SetAt: time.Now()})
 	}); err != nil {

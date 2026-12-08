@@ -52,7 +52,7 @@ func (x *indexEnv) meta(name, summary string, png []byte) string {
 	if png != nil {
 		w.Icon = &release.IconInput{ContentType: "image/png", Data: png}
 	}
-	v, err := x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", name, w)
+	v, err := x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant:acme", name, w)
 	if err != nil {
 		x.t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestIndex(t *testing.T) {
 	x.add(t, ext(t, 2000, 3, cpp("2.0")), addOpts{Name: "acl"})
 	x.add(t, ext(t, 2000, 4, cpp("1.0")), addOpts{Name: "hidden", Private: true})
 	summary, docs, icon := "A vault for secrets", "https://docs.example/tresor", pngIcon(t)
-	if _, err := x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "tresor", release.MetaWrite{Summary: &summary, Docs: &docs,
+	if _, err := x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant:acme", "tresor", release.MetaWrite{Summary: &summary, Docs: &docs,
 		Icon: &release.IconInput{ContentType: "image/png", Data: icon}}); err != nil {
 		t.Fatal(err)
 	}

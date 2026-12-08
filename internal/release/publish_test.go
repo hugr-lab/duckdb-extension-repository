@@ -7,7 +7,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -147,7 +146,7 @@ func TestBlock(t *testing.T) {
 			_, err := en.ten.SetChannelVersions(ctx, admin, "acme", "empty", []string{"v2.0.0"}, nil)
 			return err
 		})
-		if _, _, err := en.rel.Place(ctx, admin, "acme", "empty", "tresor", release.PlaceOptions{Source: "tenant", Version: "1.0"}); !errors.Is(err, release.ErrBlocked) {
+		if _, _, err := en.rel.Place(ctx, admin, "acme", "empty", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.0"}); !errors.Is(err, release.ErrBlocked) {
 			t.Fatalf("a blocked body placed: %v", err)
 		}
 		if _, existed, _ := en.rel.Block(ctx, admin, "acme", hash, "again"); !existed {
@@ -218,24 +217,20 @@ func TestBlockRace(t *testing.T) {
 }
 
 // Spec 0052: the channel's rule alone holds a name. With every call allowed (the authorizer's reach
-// of httpfs is authz's TestCovers and the API's TestPublication), a publication under httpfs lands in
-// the catalogue (spec 0053 phase 4d: the one publication), and placing it where the name has no rule
-// writes the rule naming its publisher; with a rule for another source a placement is refused,
-// whatever the grant (a name a lazy mirror lists: upstream's TestListedNameAndPublication).
+// of httpfs is authz's TestCovers and the API's TestPublication), a key's publication under httpfs
+// lands in the catalogue (spec 0053 phase 4d: the one publication), and placing it where the name has
+// no rule writes the rule naming the tenant's own source; with that rule, another source's placement
+// is refused (a name a lazy mirror lists: upstream's TestListedNameAndPublication), and an
+// administrator's upload, the same source (spec 0053 phase 5a-3), is placed.
 func TestPublishAnyName(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		p := newPlacing(t, en) // p.pubs allows every call: publishers holding a wide publish and promote
-		second := store.Publisher{TenantID: p.ci.TenantID, Name: "second"}
-		must(t, func() error {
-			return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &second) })
-		})
-		pub := func(a authz.Actor, channel, version string) error {
-			if _, _, err := p.pubs.AddToCatalogue(ctx, a, "acme", bytes.NewReader(built(t, cpp(version), "httpfs_duckdb_cpp_init")),
+		p := newPlacing(t, en) // p.pubs allows every call
+		pub := func(version string) error {
+			if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, cpp(version), "httpfs_duckdb_cpp_init")),
 				publish("httpfs", version, "linux_amd64")); err != nil {
 				return err
 			}
-			label := "publisher:" + strings.TrimPrefix(a.ID, "acme/")
-			_, _, err := p.pubs.Place(ctx, a, "acme", channel, "httpfs", release.PlaceOptions{Source: label, Version: version})
+			_, _, err := en.rel.Place(ctx, admin, "acme", "prod", "httpfs", release.PlaceOptions{Source: "tenant:acme", Version: version})
 			return err
 		}
 		rule := func(channel string) string {
@@ -246,24 +241,27 @@ func TestPublishAnyName(t *testing.T) {
 			}
 			return v.Source + "/" + v.Mode
 		}
-		if err := pub(p.pub, "prod", "1.0"); err != nil {
-			t.Fatalf("a wide-grant publication under httpfs, placed: %v", err)
+		if err := pub("1.0"); err != nil {
+			t.Fatalf("a key's publication under httpfs, placed: %v", err)
 		}
-		if got := rule("prod"); got != "publisher:ci/manual" {
+		if got := rule("prod"); got != "tenant:acme/manual" {
 			t.Fatalf("the rule the placement wrote: %q", got)
 		}
-		// another source under the name: refused by the channel's rule, whatever the grant
-		if err := pub(authzOf(second), "prod", "1.1"); !errors.Is(err, release.ErrOtherSource) || !strings.Contains(err.Error(), "publisher:ci") {
-			t.Fatalf("a second publisher under the name: %v", err)
+		// another source under the name: refused by the channel's rule
+		landUpstream(t, en, upstreamOf(t, en, "theirs"), "httpfs", "1.1", "v2.0.0")
+		if _, _, err := en.rel.Place(ctx, admin, "acme", "prod", "httpfs", release.PlaceOptions{Source: "upstream:theirs", Version: "1.1"}); !errors.Is(err, release.ErrOtherSource) ||
+			!strings.Contains(err.Error(), "tenant:acme") {
+			t.Fatalf("an upstream under the name: %v", err)
 		}
-		if _, _, err := en.addTo(t, "prod", built(t, cpp("1.2"), "httpfs_duckdb_cpp_init"), release.AddedOptions{Name: "httpfs"}); !errors.Is(err, release.ErrOtherSource) {
+		// an administrator's upload is the same source: placed
+		if _, _, err := en.addTo(t, "prod", built(t, cpp("1.2"), "httpfs_duckdb_cpp_init"), release.AddedOptions{Name: "httpfs"}); err != nil {
 			t.Fatalf("an administrator's upload placed under the name: %v", err)
 		}
-		if rs, _ := en.rel.List(ctx, admin, "acme", "prod", "httpfs"); len(rs) != 1 || rs[0].PackageVersion != "1.0" {
+		if rs, _ := en.rel.List(ctx, admin, "acme", "prod", "httpfs"); len(rs) != 2 || rs[0].PackageVersion != "1.2" || rs[1].PackageVersion != "1.0" {
 			t.Fatalf("released: %+v", rs)
 		}
-		// its own next version is placed
-		if err := pub(p.pub, "prod", "2.0"); err != nil {
+		// the key's next version is placed
+		if err := pub("2.0"); err != nil {
 			t.Fatalf("the rule's source, its next version: %v", err)
 		}
 	})

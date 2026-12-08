@@ -207,12 +207,12 @@ func TestRetiredIntake(t *testing.T) {
 			_, _, err := en.rel.Place(ctx, admin, "acme", "prod", "tresor", o)
 			return err
 		}
-		if err := place(release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}); err != nil {
+		if err := place(release.PlaceOptions{Source: "tenant:acme", Version: "1.0"}); err != nil {
 			t.Fatal(err)
 		}
 		prod := must2(en.st.ListReleases(ctx, mustChannel(t, en, "prod").ID, "tresor"))
 		en.retire(t, "prod", prod[0].ID)
-		if err := place(release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}); !errors.Is(err, release.ErrRetired) {
+		if err := place(release.PlaceOptions{Source: "tenant:acme", Version: "1.0"}); !errors.Is(err, release.ErrRetired) {
 			t.Fatalf("a placement by hand into a retired slot: %v", err)
 		}
 		// a promote holder places what is live in the previous channel: a retired release is not
@@ -228,7 +228,7 @@ func TestRetiredIntake(t *testing.T) {
 		en.retire(t, "staging", staged[0].ID)
 		promoting := *en.rel
 		promoting.Authz = promoter{}
-		if _, _, err := promoting.Place(ctx, admin, "acme", "empty", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}); !errors.Is(err, store.ErrNotFound) {
+		if _, _, err := promoting.Place(ctx, admin, "acme", "empty", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.0"}); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a promote holder placing a version retired in the previous channel: %v", err)
 		}
 		if _, err := en.rel.Apply(ctx, admin, "acme", "staging", "", staged[0].ID, release.Restore, 0); err != nil {
@@ -236,14 +236,14 @@ func TestRetiredIntake(t *testing.T) {
 		}
 
 		// an auto rule never places the retired version again; a manual one does not complete it
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "auto"); err != nil {
 			t.Fatal(err)
 		}
 		p.pass(t, true)
 		if got := p.prod(t); got != "1.0@v2.0.0:retired" {
 			t.Fatalf("auto placed a retired version again: %q", got)
 		}
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "manual"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "manual"); err != nil {
 			t.Fatal(err)
 		}
 		arm := extfile.Metadata{Platform: "linux_arm64", DuckDBVersion: "v2.0.0", ExtensionVersion: "1.0", ABI: extfile.ABICPP}

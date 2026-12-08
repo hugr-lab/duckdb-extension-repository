@@ -16,15 +16,14 @@ func TestAttachmentsOfAVersion(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		tn, _ := fixture(t, s)
-		own := store.Publisher{TenantID: tn.ID, Name: "ci"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &own) })
+		own := store.TenantSource(tn.ID)
 		mirror := store.Upstream{TenantID: tn.ID, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example",
 			Mode: store.ModeMirror, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t", FetchMode: store.FetchEager}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &mirror) })
 		up := store.UpstreamSource(mirror.ID)
 		h := func(c string) string { return strings.Repeat(c, 64) }
-		// landed catalogue builds: two versions from the upstream, one version from the publisher
-		for _, b := range []struct{ version, hash, source string }{{"1.0", "1", up}, {"2.0", "c", up}, {"1.0", "d", store.PublisherSource(own.ID)}} {
+		// landed catalogue builds: two versions from the upstream, one version of the tenant's own
+		for _, b := range []struct{ version, hash, source string }{{"1.0", "1", up}, {"2.0", "c", up}, {"1.0", "d", own}} {
 			x := cppBuild(tn, "up-released", b.version, b.hash)
 			x.Source = b.source
 			inTx(t, s, func(tx *store.Tx) error {
@@ -63,9 +62,9 @@ func TestAttachmentsOfAVersion(t *testing.T) {
 			{up, "", []string{"r-1.0", "r-2.0"}},
 			{"", "1.0", []string{"r-1.0", "r-own"}},
 			{up, "2.0", []string{"r-2.0"}},
-			{store.PublisherSource(own.ID), "1.0", []string{"r-own"}},
+			{own, "1.0", []string{"r-own"}},
 			{up, "3.0", nil},
-			{store.SourceTenant, "", nil},
+			{store.TenantSource("00000000-0000-0000-0000-000000000000"), "", nil},
 		} {
 			if got := titles(c.source, c.version); !slices.Equal(got, c.want) {
 				t.Errorf("source %q version %q: %v, want %v", c.source, c.version, got, c.want)

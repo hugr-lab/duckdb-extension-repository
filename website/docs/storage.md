@@ -359,7 +359,7 @@ There is no scheduled verification inside `kista serve`. A reasonable schedule: 
 a full pass monthly and after a storage incident or restore (with `-unmark` after a restore).
 
 **Repairing a body** is a new commit of it. Add the same file again (`kista admin catalogue add`, or
-the publisher's next run): when the body's record is marked, the stream is uploaded again and the
+CI's next publication): when the body's record is marked, the stream is uploaded again and the
 mark cleared. `kista admin release list` names the releases of a body.
 
 ## Garbage collection

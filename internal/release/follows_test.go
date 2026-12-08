@@ -2,7 +2,6 @@ package release_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -11,13 +10,11 @@ import (
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
-// land publishes a name's version into the catalogue only, as the publisher ci.
+// land publishes a name's version into the catalogue only, with the tenant's key (its own source).
 func (p placing) land(t *testing.T, name, version string) {
 	t.Helper()
 	if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, cpp(version), name+"_duckdb_cpp_init")),
@@ -41,20 +38,6 @@ func (p placing) names(t *testing.T) string {
 	return strings.Join(out, " ")
 }
 
-// publishes allows administrators as authz.ServerAdmin does, and a publisher the names it holds
-// publish on (in every channel).
-type publishes map[string]bool
-
-func (g publishes) Allow(ctx context.Context, a authz.Actor, v authz.Verb, r authz.Resource) error {
-	if a.Kind == authz.ActorPublisher {
-		if v == authz.VerbPublish && g[r.Package] {
-			return nil
-		}
-		return authz.ErrDenied
-	}
-	return authz.ServerAdmin{}.Allow(ctx, a, v, r)
-}
-
 // followSkips are the tenant's follow.skip events as "source name winner", oldest first.
 func (p placing) followSkips(t *testing.T) []string {
 	t.Helper()
@@ -75,50 +58,36 @@ func (p placing) followSkips(t *testing.T) []string {
 }
 
 // Spec 0033, spec 0053 phase 4a: a channel following a source takes any name of it the channel has
-// no rule for, each new version as it lands, and skips one the publisher may not publish in the
-// channel. Precedence: a rule of the name stays, whoever wrote it (an administrator, another follow):
-// a follow whose source it does not name loses the name; a loss and a skip are told once per new
-// build (follow.skip; spec 0053 phase 4d: an event, not a row); between two follows the first set wins
-// a name with no rule. Once removed, a follow places nothing more, and its rules keep completing the
-// versions they hold; a removed source's follows go with it.
+// no rule for, each new version as it lands (spec 0053 phase 5a-3: the tenant's own source is
+// followed as any source, and a follow takes every name: no grants check). Precedence: a rule of the
+// name stays, whoever wrote it (an administrator, another follow): a follow whose source it does not
+// name loses the name; a loss is told once per new build (follow.skip; spec 0053 phase 4d: an event,
+// not a row); between two follows the first set wins a name with no rule. Once removed, a follow
+// places nothing more, and its rules keep completing the versions they hold; a removed source's
+// follows go with it.
 func TestFollow(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		en.rel.Authz = publishes{"tresor": true, "geo": true, "shared": true, "named": true, "late": true}
 		p := newPlacing(t, en)
-		other := store.Publisher{TenantID: p.ci.TenantID, Name: "other"}
-		must(t, func() error {
-			return p.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &other) })
-		})
-		otherPub := *p.pubs
+		other := upstreamOf(t, en, "other")
 		byOther := func(name, version string) {
 			t.Helper()
-			if _, _, err := otherPub.AddToCatalogue(ctx, authzOf(other), "acme", bytes.NewReader(built(t, cpp(version), name+"_duckdb_cpp_init", "x")),
-				publish(name, version, "linux_amd64")); err != nil {
-				t.Fatal(err)
-			}
+			landUpstream(t, en, other, name, version, "v2.0.0")
 		}
-		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "tenant", ""); !errors.Is(err, store.ErrInvalid) {
-			t.Fatalf("following the tenant: %v", err)
-		}
-		if _, err := p.rel.SetFollow(ctx, admin, "acme", "mirror", "publisher:ci", ""); !errors.Is(err, store.ErrInvalid) {
+		if _, err := p.rel.SetFollow(ctx, admin, "acme", "mirror", "tenant:acme", ""); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("a passthrough channel following: %v", err)
 		}
-		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:ci", "follow"); !errors.Is(err, store.ErrInvalid) {
+		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "tenant:acme", "follow"); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("a follow's mode: %v", err)
 		}
 		for _, n := range []string{"tresor", "geo", "shared", "secret", "named"} {
 			p.land(t, n, "1.0")
 		}
-		// the tenant serves geo from its own source in staging: no limit in prod (a follow takes any name)
-		if _, _, err := en.addTo(t, "staging", built(t, cpp("0.1"), "geo_duckdb_cpp_init"), release.AddedOptions{Name: "geo"}); err != nil {
-			t.Fatal(err)
-		}
 		// a rule an administrator named in prod wins over the follow
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "named", "publisher:other", "manual"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "named", "upstream:other", "manual"); err != nil {
 			t.Fatal(err)
 		}
 		clock := en.st.Now
-		for i, src := range []string{"publisher:ci", "publisher:other"} { // ci set first, a second before
+		for i, src := range []string{"tenant:acme", "upstream:other"} { // the tenant set first, a second before
 			en.st.Now = func() time.Time { return clock().Add(time.Duration(i-1) * time.Second) }
 			if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", src, ""); err != nil {
 				t.Fatal(err)
@@ -126,48 +95,48 @@ func TestFollow(t *testing.T) {
 		}
 		en.st.Now = clock
 		byOther("shared", "2.0")
-		byOther("late", "1.0") // ci has no late yet: other's follow takes it
+		byOther("late", "1.0") // the tenant has no late yet: other's follow takes it
 		p.pass(t, false)
-		if got := p.names(t); got != "geo@1.0 shared@1.0 tresor@1.0 late@1.0" {
+		if got := p.names(t); got != "geo@1.0 secret@1.0 shared@1.0 tresor@1.0 late@1.0" {
 			t.Fatalf("after the first pass: %q", got)
 		}
-		if v, err := p.rel.Follow(ctx, admin, "acme", "prod", "publisher:ci"); err != nil || v.Mode != store.RuleAuto {
-			t.Fatalf("ci's follow: %+v %v", v, err)
+		if v, err := p.rel.Follow(ctx, admin, "acme", "prod", "tenant:acme"); err != nil || v.Mode != store.RuleAuto {
+			t.Fatalf("the tenant's follow: %+v %v", v, err)
 		}
-		if got := strings.Join(p.followSkips(t), ", "); got != "publisher:ci named publisher:other, publisher:ci secret , publisher:other shared publisher:ci" {
-			t.Fatalf("the losses and skips told: %q", got)
+		if got := strings.Join(p.followSkips(t), ", "); got != "tenant:acme named upstream:other, upstream:other shared tenant:acme" {
+			t.Fatalf("the losses told: %q", got)
 		}
-		if s, err := p.rel.Source(ctx, admin, "acme", "prod", "late"); err != nil || s.Source != "publisher:other" || s.Mode != store.RuleFollow {
+		if s, err := p.rel.Source(ctx, admin, "acme", "prod", "late"); err != nil || s.Source != "upstream:other" || s.Mode != store.RuleFollow {
 			t.Fatalf("late, the later follow's: %+v %v", s, err)
 		}
-		// a sweep with nothing new tells nothing again; ci's late does not take the name from the later
-		// follow's rule, which stays (spec 0053: no takeover)
+		// a sweep with nothing new tells nothing again; the tenant's late does not take the name from the
+		// later follow's rule, which stays (spec 0053: no takeover)
 		p.pass(t, true)
-		if n := len(p.followSkips(t)); n != 3 {
+		if n := len(p.followSkips(t)); n != 2 {
 			t.Fatalf("losses told again: %d", n)
 		}
 		p.land(t, "late", "1.1")
 		p.land(t, "tresor", "1.1")
 		p.pass(t, false)
-		if s, err := p.rel.Source(ctx, admin, "acme", "prod", "late"); err != nil || s.Source != "publisher:other" || s.Mode != store.RuleFollow {
+		if s, err := p.rel.Source(ctx, admin, "acme", "prod", "late"); err != nil || s.Source != "upstream:other" || s.Mode != store.RuleFollow {
 			t.Fatalf("late, still the later follow's: %+v %v", s, err)
 		}
-		if got := p.names(t); got != "geo@1.0 shared@1.0 tresor@1.0 late@1.0 tresor@1.1" {
+		if got := p.names(t); got != "geo@1.0 secret@1.0 shared@1.0 tresor@1.0 late@1.0 tresor@1.1" {
 			t.Fatalf("a new version, and a name kept: %q", got)
 		}
 		byOther("shared", "2.1") // a new build of a lost name: told again
 		byOther("late", "2.0")
 		p.pass(t, false)
-		if got := strings.Join(p.followSkips(t)[3:], ", "); got != "publisher:ci late publisher:other, publisher:other shared publisher:ci" {
+		if got := strings.Join(p.followSkips(t)[2:], ", "); got != "tenant:acme late upstream:other, upstream:other shared tenant:acme" {
 			t.Fatalf("the losses told for new builds: %q", got)
 		}
-		if err := p.rel.RemoveFollow(ctx, admin, "acme", "prod", "publisher:ci"); err != nil {
+		if err := p.rel.RemoveFollow(ctx, admin, "acme", "prod", "tenant:acme"); err != nil {
 			t.Fatal(err)
 		}
-		if err := p.rel.RemoveFollow(ctx, admin, "acme", "prod", "publisher:ci"); !errors.Is(err, store.ErrNotFound) {
+		if err := p.rel.RemoveFollow(ctx, admin, "acme", "prod", "tenant:acme"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("removed twice: %v", err)
 		}
-		if err := p.rel.RemoveFollow(ctx, admin, "acme", "prod", "publisher:other"); err != nil {
+		if err := p.rel.RemoveFollow(ctx, admin, "acme", "prod", "upstream:other"); err != nil {
 			t.Fatal(err)
 		}
 		// unfollowed: no new version, but the version held is completed (mode follow acts as manual)
@@ -187,24 +156,18 @@ func TestFollow(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.pass(t, true)
-		if got := p.names(t); got != "geo@1.0 shared@1.0 tresor@1.0 late@1.0 tresor@1.1 late@2.0 tresor@1.1" {
+		if got := p.names(t); got != "geo@1.0 secret@1.0 shared@1.0 tresor@1.0 late@1.0 tresor@1.1 late@2.0 tresor@1.1" {
 			t.Fatalf("after the follow was removed: %q", got)
 		}
 		// a removed source's follows go with it
-		if _, err := p.rel.SetFollow(ctx, admin, "acme", "staging", "publisher:other", ""); err != nil {
+		if _, err := p.rel.SetFollow(ctx, admin, "acme", "staging", "upstream:other", ""); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := (&tenants.AuthAdmin{Store: p.st, Authz: authz.ServerAdmin{}}).RemovePublisher(ctx, admin, "acme", "other"); err != nil {
-			t.Fatal(err)
-		}
+		must(t, func() error {
+			return p.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.DeleteUpstream(ctx, other, 0) })
+		})
 		if fs, err := p.rel.Follows(ctx, admin, "acme", "staging"); err != nil || len(fs) != 0 {
 			t.Fatalf("a removed source's follow: %+v %v", fs, err)
-		}
-		tn, _ := p.st.GetTenant(ctx, "acme")
-		evs, err := p.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "follow.clear"})
-		if err != nil || len(evs) == 0 || evs[0].Subject != "channel:staging" || !strings.Contains(evs[0].Data, `"source":"publisher:other"`) ||
-			!strings.Contains(evs[0].Data, `"reason":"the source was removed"`) {
-			t.Fatalf("the removed publisher's follow told: %+v %v", evs, err)
 		}
 	})
 }
@@ -218,13 +181,13 @@ func TestFollowMode(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		clock := pastClock()
 		en.st.Now = func() time.Time { return clock }
-		en.rel.Authz = publishes{"tresor": true, "geo": true}
+		en.rel.Authz = allowAll{}
 		p := newPlacing(t, en)
 		if _, err := p.rel.SetChannelHold(ctx, admin, "acme", "prod", time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		p.land(t, "tresor", "1.0")
-		if v, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:ci", store.RuleManual); err != nil || v.Mode != store.RuleManual {
+		if v, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "tenant:acme", store.RuleManual); err != nil || v.Mode != store.RuleManual {
 			t.Fatalf("a manual follow: %+v %v", v, err)
 		}
 		p.pass(t, false)
@@ -232,17 +195,17 @@ func TestFollowMode(t *testing.T) {
 			t.Fatalf("a manual follow placed: %q", got)
 		}
 		s, err := p.rel.Source(ctx, admin, "acme", "prod", "tresor")
-		if err != nil || s.Mode != store.RuleFollow || s.Source != "publisher:ci" || s.Waiting != "1.0" || !s.WaitsUntil.IsZero() {
+		if err != nil || s.Mode != store.RuleFollow || s.Source != "tenant:acme" || s.Waiting != "1.0" || !s.WaitsUntil.IsZero() {
 			t.Fatalf("the name a manual follow took: %+v %v", s, err)
 		}
 		p.pass(t, true) // the rule's own look tells of what waits
 		if got := strings.Join(p.waitingEvents(t), ", "); got != "tresor 1.0  follow" {
 			t.Fatalf("told: %q", got)
 		}
-		if v, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:ci", ""); err != nil || v.Mode != store.RuleManual {
+		if v, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "tenant:acme", ""); err != nil || v.Mode != store.RuleManual {
 			t.Fatalf("a follow set again without a mode keeps it: %+v %v", v, err)
 		}
-		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:ci", store.RuleAuto); err != nil {
+		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "tenant:acme", store.RuleAuto); err != nil {
 			t.Fatal(err)
 		}
 		// auto: what waits is placed once the channel's delay has passed (waits_until)
@@ -258,7 +221,7 @@ func TestFollowMode(t *testing.T) {
 		if got := p.names(t); got != "tresor@1.0" {
 			t.Fatalf("made auto: %q", got)
 		}
-		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:ci", store.RuleManual); err != nil {
+		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "tenant:acme", store.RuleManual); err != nil {
 			t.Fatal(err)
 		}
 		p.land(t, "tresor", "1.1")
@@ -281,39 +244,35 @@ func TestFollowMode(t *testing.T) {
 	})
 }
 
-// Spec 0033's grants check under the API's authorizer, the tenant's grants (as the placement pass
-// runs in kista serve): a follow of a publisher takes the name the publisher holds publish on, and
-// skips one it does not, told as follow.skip (spec 0053 phase 4d: an event, not a row).
+// Spec 0053 phase 5a-3: under the API's authorizer, the tenant's grants (as the placement pass runs
+// in kista serve), a follow of the tenant's own source takes every name: a publisher key publishes
+// any name, and no grants check limits a follow.
 func TestFollowUnderGrants(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
 		en.rel.Authz = authz.Grants{Store: en.st, Auths: &auth.TenantAuths{Store: en.st}}
-		must(t, func() error {
-			return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-				return tx.InsertGrant(ctx, &store.Grant{TenantID: p.ci.TenantID, Kind: store.PrincipalPublisher, PublisherID: p.ci.ID,
-					Package: "geo", PackageType: pkgtype.Default, Verbs: []string{store.VerbPublish}, CreatedBy: "os:1:t"})
-			})
-		})
-		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:ci", ""); err != nil {
+		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "tenant:acme", ""); err != nil {
 			t.Fatal(err)
 		}
-		p.land(t, "geo", "1.0")
-		p.land(t, "secret", "1.0")
+		keys := *en.rel // the key publishes under the same authorizer
+		for _, n := range []string{"geo", "secret"} {
+			if _, _, err := keys.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, cpp("1.0"), n+"_duckdb_cpp_init")),
+				publish(n, "1.0", "linux_amd64")); err != nil {
+				t.Fatalf("%s: %v", n, err)
+			}
+		}
 		p.pass(t, false)
-		if got := p.names(t); got != "geo@1.0" {
+		if got := p.names(t); got != "geo@1.0 secret@1.0" {
 			t.Fatalf("the follow took %q", got)
 		}
-		tn, _ := p.st.GetTenant(ctx, "acme")
-		evs, err := p.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "follow.skip", Limit: 10})
-		if err != nil || len(evs) != 1 || !strings.Contains(evs[0].Data, `"name":"secret"`) ||
-			!strings.Contains(evs[0].Data, "the publisher may not publish it") || strings.Contains(evs[0].Data, "winner") {
-			t.Fatalf("the follow's skip told: %+v %v", evs, err)
+		if skips := p.followSkips(t); len(skips) != 0 {
+			t.Fatalf("follow.skip: %v", skips)
 		}
 	})
 }
 
 // serves is what a channel's snapshot serves of a name on v2.0.0 linux_amd64, as source@version
-// (the publisher's name, or tenant), "" for nothing.
+// (names: a source's short name), "" for nothing.
 func (p placing) serves(t *testing.T, channel, name string, names map[string]string) string {
 	t.Helper()
 	ch, err := p.st.GetChannel(ctx, "acme", channel)
@@ -352,12 +311,12 @@ func (p placing) skipsIn(t *testing.T, channel string) []string {
 	return out
 }
 
-// precedence is a placing with a second publisher, other, and prod following ci (set first) and
-// other (set a second later), ci's follow in mode ciMode.
+// precedence is a placing with an upstream, other, and prod following the tenant's own source, ci
+// (set first), and other (set a second later), ci's follow in mode ciMode.
 type precedence struct {
 	placing
-	other  store.Publisher
-	byName map[string]string // a source → the publisher's name
+	other  store.Upstream
+	byName map[string]string // a source → its short name
 	clock  *time.Time
 }
 
@@ -367,31 +326,29 @@ func newPrecedence(t *testing.T, en *env, ciMode string) precedence {
 	en.st.Now = func() time.Time { return clock }
 	en.rel.Authz = allowAll{}
 	p := newPlacing(t, en)
-	other := store.Publisher{TenantID: p.ci.TenantID, Name: "other"}
-	must(t, func() error {
-		return p.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &other) })
-	})
-	if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:ci", ciMode); err != nil {
+	other := upstreamOf(t, en, "other")
+	if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "tenant:acme", ciMode); err != nil {
 		t.Fatal(err)
 	}
 	clock = clock.Add(time.Second)
-	if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:other", ""); err != nil {
+	if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "upstream:other", ""); err != nil {
 		t.Fatal(err)
 	}
 	return precedence{placing: p, other: other, clock: &clock,
-		byName: map[string]string{store.PublisherSource(p.ci.ID): "ci", store.PublisherSource(other.ID): "other"}}
+		byName: map[string]string{p.own: "ci", store.UpstreamSource(other.ID): "other"}}
 }
 
-// by lands a build of a name's version into the catalogue as ci or other (for a DuckDB version).
+// by lands a build of a name's version into the catalogue as ci (the tenant's key) or other (the
+// upstream), for a DuckDB version.
 func (pr precedence) by(t *testing.T, who, name, version, duckdb string) {
 	t.Helper()
+	if who == "other" {
+		landUpstream(t, pr.env, pr.other, name, version, duckdb)
+		return
+	}
 	m := cpp(version)
 	m.DuckDBVersion = duckdb
-	a := pr.pub
-	if who == "other" {
-		a = authzOf(pr.other)
-	}
-	if _, _, err := pr.pubs.AddToCatalogue(ctx, a, "acme", bytes.NewReader(built(t, m, name+"_duckdb_cpp_init", who)),
+	if _, _, err := pr.pubs.AddToCatalogue(ctx, pr.pub, "acme", bytes.NewReader(built(t, m, name+"_duckdb_cpp_init", who)),
 		publish(name, version, "linux_amd64")); err != nil {
 		t.Fatalf("%s's %s %s: %v", who, name, version, err)
 	}
@@ -412,7 +369,7 @@ func TestFollowPrecedence(t *testing.T) {
 			return err
 		})
 		// adm: an administrator's auto rule naming other
-		if _, err := pr.rel.SetSource(ctx, admin, "acme", "prod", "adm", "publisher:other", store.RuleAuto); err != nil {
+		if _, err := pr.rel.SetSource(ctx, admin, "acme", "prod", "adm", "upstream:other", store.RuleAuto); err != nil {
 			t.Fatal(err)
 		}
 		pr.by(t, "ci", "adm", "1.0", "v2.0.0")
@@ -426,7 +383,7 @@ func TestFollowPrecedence(t *testing.T) {
 		// blk: no rule, ci's build blocked in the tenant: other's is placed
 		pr.by(t, "ci", "blk", "1.0", "v2.0.0")
 		pr.by(t, "other", "blk", "1.0", "v2.0.0")
-		vs, err := pr.rel.CatalogueVersions(ctx, admin, "acme", "duckdb_extension", "publisher:ci", "blk")
+		vs, err := pr.rel.CatalogueVersions(ctx, admin, "acme", "duckdb_extension", "tenant:acme", "blk")
 		if err != nil || len(vs) != 1 {
 			t.Fatal(vs, err)
 		}
@@ -442,19 +399,19 @@ func TestFollowPrecedence(t *testing.T) {
 				t.Errorf("prod serves %s: %q, want %q", n, got, w)
 			}
 		}
-		if s, err := pr.rel.Source(ctx, admin, "acme", "prod", "adm"); err != nil || s.Mode != store.RuleAuto || s.Source != "publisher:other" {
+		if s, err := pr.rel.Source(ctx, admin, "acme", "prod", "adm"); err != nil || s.Mode != store.RuleAuto || s.Source != "upstream:other" {
 			t.Fatalf("the administrator's rule: %+v %v", s, err)
 		}
-		if s, err := pr.rel.Source(ctx, admin, "acme", "prod", "fit"); err != nil || s.Mode != store.RuleFollow || s.Source != "publisher:other" {
+		if s, err := pr.rel.Source(ctx, admin, "acme", "prod", "fit"); err != nil || s.Mode != store.RuleFollow || s.Source != "upstream:other" {
 			t.Fatalf("fit, the follow offering a build prod serves: %+v %v", s, err)
 		}
 		skips := strings.Join(pr.skipsIn(t, "prod"), ", ")
-		for _, s := range []string{"adm publisher:ci publisher:other", "both publisher:other publisher:ci"} {
+		for _, s := range []string{"adm tenant:acme upstream:other", "both upstream:other tenant:acme"} {
 			if !strings.Contains(skips, s) {
 				t.Errorf("follow.skip %q missing: %q", s, skips)
 			}
 		}
-		if strings.Contains(skips, "kept") || strings.Contains(skips, "fit publisher:other") || strings.Contains(skips, "blk publisher:other") ||
+		if strings.Contains(skips, "kept") || strings.Contains(skips, "fit upstream:other") || strings.Contains(skips, "blk upstream:other") ||
 			strings.Count(skips, ",")+1 > 4 {
 			t.Fatalf("follow.skip: %q", skips)
 		}
@@ -467,7 +424,7 @@ func TestFollowPrecedence(t *testing.T) {
 		if got := pr.serves(t, "prod", "kept", pr.byName); got != "other@1.1" {
 			t.Fatalf("prod serves kept: %q", got)
 		}
-		if skips := pr.skipsIn(t, "prod"); skips[len(skips)-1] != "kept publisher:ci publisher:other" {
+		if skips := pr.skipsIn(t, "prod"); skips[len(skips)-1] != "kept tenant:acme upstream:other" {
 			t.Fatalf("kept's loss: %q", skips)
 		}
 	})
@@ -524,7 +481,7 @@ func TestFollowPrecedenceManualDelay(t *testing.T) {
 		if got := pr.serves(t, "prod", "late", pr.byName) + " " + pr.serves(t, "prod", "both", pr.byName); got != "other@1.0 " {
 			t.Fatalf("after the delay: %q", got)
 		}
-		if s, err := pr.rel.Source(ctx, admin, "acme", "prod", "both"); err != nil || s.Source != "publisher:ci" || s.Waiting != "1.0" {
+		if s, err := pr.rel.Source(ctx, admin, "acme", "prod", "both"); err != nil || s.Source != "tenant:acme" || s.Waiting != "1.0" {
 			t.Fatalf("both, the earlier manual follow's: %+v %v", s, err)
 		}
 		*pr.clock = pr.clock.Add(time.Minute)
@@ -537,7 +494,7 @@ func TestFollowPrecedenceManualDelay(t *testing.T) {
 			t.Fatalf("late after ci brought it: %q", got)
 		}
 		skips := strings.Join(pr.skipsIn(t, "prod"), ", ")
-		if !strings.Contains(skips, "both publisher:other publisher:ci") || !strings.Contains(skips, "late publisher:ci publisher:other") {
+		if !strings.Contains(skips, "both upstream:other tenant:acme") || !strings.Contains(skips, "late tenant:acme upstream:other") {
 			t.Fatalf("follow.skip: %q", skips)
 		}
 	})

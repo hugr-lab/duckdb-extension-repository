@@ -114,21 +114,15 @@ func (t *Tx) EntryVersions(ctx context.Context, tenantID, packageType, source, n
 	return slices.Compact(vs), err
 }
 
-// LiveSource reads a tenant's source in a decision's transaction (spec 0041): whether its upstream or
-// publisher is there (the tenant's own always is), its row locked (shared) until commit, so a
-// removal of the source, which deletes its decisions after its row, waits for the decision and
-// deletes it too.
+// LiveSource reads a tenant's source in a decision's transaction (spec 0041): whether its upstream is
+// there (the tenant's own always is), its row locked (shared) until commit, so a removal of the
+// source, which deletes its decisions after its row, waits for the decision and deletes it too.
 func (t *Tx) LiveSource(ctx context.Context, tenantID, source string) (bool, error) {
-	table := ""
 	id, ok := strings.CutPrefix(source, SourceUpstreamPrefix)
-	if ok {
-		table = "upstreams"
-	} else if id, ok = strings.CutPrefix(source, SourcePublisherPrefix); ok {
-		table = "publishers"
-	} else {
-		return source == SourceTenant, nil
+	if !ok {
+		return source == TenantSource(tenantID), nil
 	}
-	ids, err := t.strings(ctx, t.lockedRowQuery("SELECT id FROM "+table, "id = ? AND tenant_id = ?", false), id, tenantID)
+	ids, err := t.strings(ctx, t.lockedRowQuery("SELECT id FROM upstreams", "id = ? AND tenant_id = ?", false), id, tenantID)
 	return len(ids) == 1, err
 }
 

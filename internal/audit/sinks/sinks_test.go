@@ -457,7 +457,7 @@ func TestRefusedBatchesAndMasking(t *testing.T) {
 		{"license-manager:ops|reconciler", "license.import", "license:tresor"},
 		{"distribution-admin:ops|enterest", "publisher.key.add", "publisher:enterest-ci/key:k1"},
 		{"principal:acme/i1|ann", "grant.remove", "grant:ann"},
-		{"publisher:acme/ci", "publisher.key.remove", "publisher:ci/key:k2"},
+		{"publisher:acme", "publisher.key.remove", "tenant:acme"}, // spec 0053 phase 5a-3: a key's actor, the tenant's subject
 	} {
 		if err := st.InTx(ctx, "", func(tx *store.Tx) error {
 			return tx.Event(audit.WithRequest(ctx, audit.Request{Client: "198.51.100.8", ActorName: "Someone"}), acme.ID,
@@ -493,7 +493,7 @@ func TestRefusedBatchesAndMasking(t *testing.T) {
 			if r.Actor != "server" || r.ActorName != "" || r.Client != "" {
 				t.Fatalf("an identity other than a principal's or a publisher's reached a tenant's sink: %+v", r)
 			}
-		case "grant:ann", "publisher:ci/key:k2":
+		case "grant:ann", "tenant:acme":
 			if !strings.HasPrefix(r.Actor, "principal:") && !strings.HasPrefix(r.Actor, "publisher:") || r.ActorName != "Someone" {
 				t.Fatalf("a principal's or a publisher's identity, masked: %+v", r)
 			}

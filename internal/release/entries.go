@@ -71,7 +71,7 @@ func (s *Service) sourceRoom(ctx context.Context, tenantID, source string, size 
 	}
 	if s.MaxBytes > 0 && bytes+size > s.MaxBytes {
 		return fmt.Errorf("%w (catalogue.max_bytes): the tenant's administrators place or purge its builds "+
-			"placed nowhere; its withdrawn builds count too and are never purged (a new publisher is the way out)", store.ErrCatalogueFull)
+			"placed nowhere; its withdrawn builds count too and are never purged", store.ErrCatalogueFull)
 	}
 	return nil
 }
@@ -137,7 +137,7 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 	if err != nil {
 		return store.Build{}, false, err
 	}
-	it := item{b: b, visibility: o.visibility(), origin: store.OriginAdmin, source: sourceOf(a)}
+	it := item{b: b, visibility: o.visibility(), origin: store.OriginAdmin, source: store.TenantSource(t.ID)}
 	it.b.Source = it.source
 	if p := o.Publish; p != nil {
 		if p.Version != b.PackageVersion || p.Platform != b.Platform {
@@ -146,9 +146,9 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 		}
 		it.origin, it.provenance = store.OriginPublication, p.Provenance
 		it.b.Origin, it.b.PublisherKeyID = store.OriginPublication, p.KeyID
-		if err := s.publisherKeys(ctx, a, res, p.KeySources, f, &it); err != nil {
-			return store.Build{}, false, err
-		}
+	}
+	if err := tenantKeys(f, t.ID, &it); err != nil {
+		return store.Build{}, false, err
 	}
 	if err := CheckFile(f, o.Name); err != nil { // every build is checked: an unchecked one nothing could place
 		return store.Build{}, false, err
@@ -222,12 +222,16 @@ func (s *Service) intake(ctx context.Context, sp *blob.Spool, it *item, size int
 }
 
 // arrivalEvent writes catalogue.arrival for a build that landed in the catalogue, by its source's
-// label.
+// label; a publisher key's publication names the key's id (spec 0053 phase 5a-3: every key of the
+// tenant is one actor, publisher:<tenant>).
 func arrivalEvent(ctx context.Context, tx *store.Tx, a authz.Actor, label string, it item, bb store.Build) error {
 	f := map[string]any{"build": bb.ID, "name": bb.Name, "version": bb.PackageVersion, "platform": bb.Platform,
 		"slot": bb.Slot(), "body_hash": bb.BodyHash, "source": label, "visibility": bb.Visibility}
 	if it.provenance != "" {
 		f["provenance"] = it.provenance
+	}
+	if it.b.PublisherKeyID != "" {
+		f["key"] = it.b.PublisherKeyID
 	}
 	typedEvent(f, bb.PackageType)
 	return tx.Event(ctx, bb.TenantID, a.String(), "catalogue.arrival", "ext:"+bb.Name, f)

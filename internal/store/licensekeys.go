@@ -9,30 +9,31 @@ import (
 
 // The trusted sources of a build's licence keys (spec 0021).
 const (
-	KeySourcePublisher = "publisher" // a publisher's publication
-	KeySourceUpstream  = "upstream"  // a repository upstream's fetch, or a bundle import through one
+	KeySourceTenant   = "tenant"   // the tenant's own build (spec 0053 phase 5a-3): its keys' publication or an administrator's upload
+	KeySourceUpstream = "upstream" // a repository upstream's fetch, or a bundle import through one
 )
 
 // LicenseKey is a licence key a build declares in its key block: its kid and its PEM.
 type LicenseKey struct{ Kid, PEM string }
 
-// keySource is the source a key record's (kind, id) is: upstream:<id> or publisher:<id>.
+// keySource is the source a key record's (kind, id) is: upstream:<id> or tenant:<id>.
 func keySource(kind, id string) string { return kind + ":" + id }
 
-// splitKeySource is keySource's inverse: false for a source no key record names (tenant).
+// splitKeySource is keySource's inverse: false for a source no key record names.
 func splitKeySource(src string) (kind, id string, ok bool) {
 	if id, ok := strings.CutPrefix(src, SourceUpstreamPrefix); ok {
 		return KeySourceUpstream, id, true
 	}
-	if id, ok := strings.CutPrefix(src, SourcePublisherPrefix); ok {
-		return KeySourcePublisher, id, true
+	if id, ok := strings.CutPrefix(src, SourceTenantPrefix); ok {
+		return KeySourceTenant, id, true
 	}
 	return "", "", false
 }
 
 // sourceExists is the condition that key row k's source still exists: a key recorded by an intake
-// that raced its source's removal counts for nothing.
-const sourceExists = `(k.source_kind = 'publisher' AND EXISTS (SELECT 1 FROM publishers sp WHERE sp.id = k.source_id)
+// that raced its source's removal counts for nothing; a tenant's own source is there while the
+// tenant is not being deleted (spec 0053 phase 5a-3).
+const sourceExists = `(k.source_kind = 'tenant' AND EXISTS (SELECT 1 FROM tenants sx WHERE sx.id = k.source_id AND sx.deleting_at IS NULL)
 OR k.source_kind = 'upstream' AND EXISTS (SELECT 1 FROM upstreams su WHERE su.id = k.source_id))`
 
 // releasedBuild is the condition that build b is live in its tenant (spec 0021): an active or
@@ -56,11 +57,11 @@ AND NOT ` + neverPlaced
 }
 
 // countedBuild is the condition that build b's licence keys, as key row k records them, count (spec
-// 0053 phase 4d, post-PR review): a publisher's build once it is released (releasedBuild: a
-// channel's delay covers a stolen publisher key), an upstream's once it is in the catalogue
-// (upstreamAvailable: its bytes are the source's, by the source's signature). A record counts only
-// on its own source's build, so k's source is b's.
-var countedBuild = `((k.source_kind = 'upstream' AND ` + upstreamAvailable("k.source_id") + `) OR (k.source_kind = 'publisher' AND ` + releasedBuild + `))`
+// 0053 phase 4d, post-PR review): the tenant's own build once it is released (releasedBuild: a
+// channel's delay covers a stolen publisher key; spec 0053 phase 5a-3), an upstream's once it is in
+// the catalogue (upstreamAvailable: its bytes are the source's, by the source's signature). A record
+// counts only on its own source's build, so k's source is b's.
+var countedBuild = `((k.source_kind = 'upstream' AND ` + upstreamAvailable("k.source_id") + `) OR (k.source_kind = 'tenant' AND ` + releasedBuild + `))`
 
 // liveBuild is countedBuild, and key row k's source exists.
 var liveBuild = sourceExists + " AND " + countedBuild
@@ -72,11 +73,11 @@ func (t *Tx) RecordLicenseKeys(ctx context.Context, tenantID, buildID, kind, sou
 	if len(keys) == 0 {
 		return false, nil
 	}
-	// the source as it is now: a publisher or an upstream removed since the intake began records
-	// nothing
+	// the source as it is now: an upstream removed, or a tenant being deleted, since the intake began
+	// records nothing
 	q := "SELECT COUNT(*) FROM upstreams WHERE id = ?"
-	if kind == KeySourcePublisher {
-		q = "SELECT COUNT(*) FROM publishers WHERE id = ?"
+	if kind == KeySourceTenant {
+		q = "SELECT COUNT(*) FROM tenants WHERE id = ? AND deleting_at IS NULL"
 	}
 	var n int
 	if err := t.queryRow(ctx, q, sourceID).Scan(&n); err != nil || n == 0 {
@@ -140,12 +141,12 @@ func (t *Tx) bumpBuildChannels(ctx context.Context, q string, args ...any) error
 }
 
 // LiveLicenseKeys are the live keys of a catalogue entry (spec 0035): of a package (type, name) of
-// one source, upstream:<id> or publisher:<id>, the keys that source recorded on its own builds of
-// the name, while it exists (spec 0021), from the builds that count (countedBuild): a publisher's
+// one source, upstream:<id> or tenant:<id>, the keys that source recorded on its own builds of the
+// name, while it exists (spec 0021), from the builds that count (countedBuild): the tenant's own
 // released in a signed channel of the tenant that serves its source for the name (so a channel's
 // delay covers a stolen publisher key, as a source's hold did), an upstream's in the catalogue; their
 // bodies not blocked, not withdrawn. A record one source made on another source's build counts for
-// neither. Any other source (tenant) has none.
+// neither.
 func (t *Tx) LiveLicenseKeys(ctx context.Context, tenantID, packageType, name, source string) ([]LicenseKey, error) {
 	kind, id, ok := splitKeySource(source)
 	if !ok {
@@ -203,11 +204,11 @@ type KeySource struct {
 	Kind   string `json:"kind"`
 	Name   string `json:"name"`
 	Builds int    `json:"builds"`
-	// Source is the entry's source as stored: upstream:<id> or publisher:<id>
+	// Source is the entry's source as stored: upstream:<id> or tenant:<id>
 	Source string `json:"-"`
 }
 
-const keySourceName = "COALESCE(p.name, u.name, k.source_id)"
+const keySourceName = "COALESCE(st.name, u.name, k.source_id)"
 
 // TenantLicenseKeys lists the live keys of a tenant's packages of a type (of one name, or of all:
 // name ""), by name and kid, with the entries for which each is live (of one source, or of all:
@@ -240,7 +241,7 @@ func (t *Tx) tenantLicenseKeys(ctx context.Context, tenantID, packageType, name,
 	var recs []rec
 	rows, err := t.query(ctx, `SELECT b.name, k.kid, k.build_id, b.source, k.source_kind, k.source_id, `+keySourceName+`
 FROM build_license_keys k JOIN builds b ON b.id = k.build_id
-LEFT JOIN publishers p ON k.source_kind = 'publisher' AND p.id = k.source_id
+LEFT JOIN tenants st ON k.source_kind = 'tenant' AND st.id = k.source_id
 LEFT JOIN upstreams u ON k.source_kind = 'upstream' AND u.id = k.source_id
 WHERE b.tenant_id = ? AND b.package_type = ? AND `+liveBuild+filter+`
 ORDER BY b.name, k.kid, k.source_kind, `+keySourceName+`, k.build_id`, args...)

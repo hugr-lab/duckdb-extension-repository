@@ -16,9 +16,8 @@ func TestDueFollows(t *testing.T) {
 		clock := time.Now().UTC().Truncate(time.Second)
 		s.Now = func() time.Time { return clock }
 		tn, ch := fullTenant(t, s, "acme", "1")
-		p := store.Publisher{TenantID: tn.ID, Name: "dist"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p) })
-		src := store.PublisherSource(p.ID)
+		u := testUpstream(t, s, tn, "dist")
+		src := store.UpstreamSource(u.ID)
 		build := func(ver, hash string) {
 			b := cppBuild(tn, "geo", ver, hash)
 			b.Source = src
@@ -57,7 +56,7 @@ func TestDueFollows(t *testing.T) {
 		if due() != 1 {
 			t.Fatal("an older look recorded")
 		}
-		inTx(t, s, func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, "dist") })
+		removeUpstream(t, s, u)
 		if mode, err := s.FollowMode(ctx, ch.ID, src); err != nil || mode != "" {
 			t.Fatalf("a removed source's follow: %q %v", mode, err)
 		}
@@ -76,9 +75,7 @@ func TestFollowModes(t *testing.T) {
 		tn, ch := fullTenant(t, s, "acme", "1")
 		var srcs []string
 		for _, n := range []string{"b-dist", "a-dist"} {
-			p := store.Publisher{TenantID: tn.ID, Name: n}
-			inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p) })
-			srcs = append(srcs, store.PublisherSource(p.ID))
+			srcs = append(srcs, store.UpstreamSource(testUpstream(t, s, tn, n).ID))
 		}
 		set := func(src, mode string) (bool, string) {
 			t.Helper()

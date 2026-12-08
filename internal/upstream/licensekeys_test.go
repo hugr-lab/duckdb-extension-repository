@@ -110,8 +110,8 @@ func TestRelayLicenseKeys(t *testing.T) {
 			en.sync(t, false)
 			svc := &licenses.Service{Store: en.st, Authz: authz.ServerAdmin{}, Enabled: true, Fetch: en.up.Fetch,
 				Credentials: en.up.Credentials, Interval: time.Hour, Log: slog.New(slog.DiscardHandler)}
-			// plain's key comes from a publisher, not from the upstream
-			if _, err := storetest.LicenseKey(ctx, en.st, en.tenantID(t), "plain", store.KeySourcePublisher, "plain-ci", &lic.key.PublicKey); err != nil {
+			// plain's key comes from the tenant's own source (spec 0053 phase 5a-3), not from the upstream
+			if _, err := storetest.LicenseKey(ctx, en.st, en.tenantID(t), "plain", store.KeySourceTenant, "", &lic.key.PublicKey); err != nil {
 				t.Fatal(err)
 			}
 			now := en.st.Now().Unix()
@@ -131,7 +131,7 @@ func TestRelayLicenseKeys(t *testing.T) {
 			if _, err := nameLicense(ctx, en.st, en.tenantID(t), pkgtype.DuckDBExtension, "tresor"); err != nil {
 				t.Fatalf("the relayed licence was removed: %v", err)
 			}
-			if _, err := svc.Import(ctx, admin, "acme", "", "publisher:plain-ci", lic.sign("plain", "max", now, now+86400), licenses.Create); !errors.Is(err, license.ErrUntrustedKey) {
+			if _, err := svc.Import(ctx, admin, "acme", "", ownLabel, lic.sign("plain", "max", now, now+86400), licenses.Create); !errors.Is(err, license.ErrUntrustedKey) {
 				t.Fatalf("an import with a refused key: %v", err)
 			}
 		})

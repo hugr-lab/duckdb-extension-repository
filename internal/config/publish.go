@@ -35,6 +35,6 @@ func validatePublish(bad func(string, ...any), c Config) {
 	}
 	if p.Providers != nil {
 		bad("publish.providers: trusted publishing was removed (spec 0023); publishers sign their requests with keys " +
-			"(kista admin publisher key add)")
+			"(kista admin tenant publisher-key add)")
 	}
 }

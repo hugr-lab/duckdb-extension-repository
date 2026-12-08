@@ -28,24 +28,27 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// publisherKey adds the publisher name to acme with publish tenant-wide (what the catalogue's route
-// takes) and returns a key of it (spec 0023); its publications record their builds' licence keys
-// (spec 0021; spec 0053: every publisher's).
-func (k *kista) publisherKey(t *testing.T, name string) ssh.Signer {
+// ownLabel is acme's own source as answers and callers name it (spec 0053 phase 5a-3: what its keys
+// publish, and its administrators' adds).
+const ownLabel = "tenant:acme"
+
+// publisherKey adds a publisher key to acme, titled title, and returns it (spec 0023; spec 0053
+// phase 5a-3: the tenant's key, holding no grant: it publishes any name as the tenant, and its
+// publications record their builds' licence keys for the tenant's own source).
+func (k *kista) publisherKey(t *testing.T, title string) ssh.Signer {
 	t.Helper()
-	ctx := context.Background()
-	adm := &tenants.AuthAdmin{Store: k.st, Authz: authz.ServerAdmin{}}
-	if _, err := adm.AddPublisher(ctx, serveAdmin, "acme", name); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:"+name, []string{"publish"}, tenants.GrantOn{}); err != nil {
-		t.Fatal(err)
-	}
 	key := publisherSigner(t)
-	if _, err := adm.AddPublisherKey(ctx, serveAdmin, "acme", name, authorizedKey(key), time.Now().Add(24*time.Hour)); err != nil {
+	k.addPublisherKey(t, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey())))+" "+title)
+	return key
+}
+
+// addPublisherKey registers an OpenSSH line as one of acme's publisher keys, expiring in a day.
+func (k *kista) addPublisherKey(t *testing.T, line string) {
+	t.Helper()
+	adm := &tenants.AuthAdmin{Store: k.st, Authz: authz.ServerAdmin{}}
+	if _, err := adm.AddPublisherKey(context.Background(), serveAdmin, "acme", line, time.Now().Add(24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	return key
 }
 
 // publisherSigner is a new Ed25519 publisher key.
@@ -81,8 +84,8 @@ func signRequest(t *testing.T, req *http.Request, s ssh.Signer, body []byte) {
 }
 
 // publish posts a built extension into acme's catalogue (spec 0008; spec 0053 phase 4d: the one
-// publication route), signed with a publisher's key (spec 0023), private, and places it in prod by
-// hand, as its publication on prod's route did: the catalogue's answer when it refused, else the
+// publication route), signed with one of acme's publisher keys (spec 0023), private, and places it
+// in prod by hand, as its publication on prod's route did: the catalogue's answer when it refused, else the
 // placement's (201, 200 for one made before, 409 for a name prod serves from another source).
 func (k *kista) publish(t *testing.T, name string, key ssh.Signer) int {
 	t.Helper()
@@ -130,7 +133,7 @@ func footerOf(t *testing.T, path string) extfile.Metadata {
 }
 
 // publishTo posts a built extension to a publication route under acme (route: the path after
-// /api/v1/tenants/acme/), signed with a publisher's key, with its version and platform and the
+// /api/v1/tenants/acme/), signed with one of acme's publisher keys, with its version and platform and the
 // extra parameters, and returns the answer's status.
 func (k *kista) publishTo(t *testing.T, route, name string, key ssh.Signer, extra url.Values) int {
 	t.Helper()
@@ -189,7 +192,8 @@ func (k *kista) publishAnswer(t *testing.T, tenant, route, path string, key ssh.
 
 // Spec 0023: the publishing page's commands, run as written against kista with OpenSSH and curl:
 // whoami, then a publication into the catalogue (spec 0053 phase 4c: the developer kit's route),
-// both signed with ssh-keygen; prod follows the publisher, so its answer says prod placed it.
+// both signed with ssh-keygen with one of the tenant's keys; prod follows the tenant's own source
+// (spec 0053 phase 5a-3), so its answer says prod placed it.
 // Skipped without bash, ssh-keygen or curl.
 func TestPublishRecipe(t *testing.T) {
 	b := needBuild(t)
@@ -208,17 +212,8 @@ func TestPublishRecipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	adm := &tenants.AuthAdmin{Store: k.st, Authz: authz.ServerAdmin{}}
-	if _, err := adm.AddPublisher(ctx, serveAdmin, "acme", "doc-ci"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:doc-ci", []string{"publish"}, tenants.GrantOn{Package: "kista_demo"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := adm.AddPublisherKey(ctx, serveAdmin, "acme", "doc-ci", string(pub), time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "prod", "publisher:doc-ci", ""); err != nil {
+	k.addPublisherKey(t, string(pub))
+	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "prod", ownLabel, ""); err != nil {
 		t.Fatal(err)
 	}
 	// the page's block, pointed at this kista and the demo
@@ -260,7 +255,7 @@ func TestPublishRecipe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the page's commands: %v\n%s", err, out)
 	}
-	if !strings.Contains(string(out), `"publisher":"doc-ci"`) || !strings.Contains(string(out), `"origin":"publication"`) ||
+	if !strings.Contains(string(out), `"source":"tenant:acme"`) || !strings.Contains(string(out), `"origin":"publication"`) ||
 		!strings.Contains(string(out), `"placed":[{"channel":"prod","state":"active"}]`) {
 		t.Fatalf("whoami and the publication: %s", out)
 	}

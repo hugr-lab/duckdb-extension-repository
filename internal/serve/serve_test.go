@@ -170,7 +170,7 @@ func (en *env) add(t *testing.T, file []byte, o addOpts) store.Release {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs, _, err := en.rel.Place(ctx, admin, "acme", "prod", o.Name, release.PlaceOptions{Source: store.SourceTenant, Version: m.ExtensionVersion,
+	rs, _, err := en.rel.Place(ctx, admin, "acme", "prod", o.Name, release.PlaceOptions{Source: "tenant:acme", Version: m.ExtensionVersion,
 		Private: o.Private, NotCurrent: o.NotCurrent})
 	if err != nil {
 		t.Fatal(err)

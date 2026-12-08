@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
@@ -79,9 +78,6 @@ type catalogueBuildJSON struct {
 	WithdrawnReason string `json:"withdrawn_reason,omitempty"`
 	// Placed is where it is released
 	Placed []store.Placed `json:"placed"`
-	// PublisherID names the publisher that published, in a catalogue-only publication's answer (spec
-	// 0037); omitted for a tenant principal's publication
-	PublisherID string `json:"publisher_id,omitempty"`
 }
 
 func (h *Handler) catalogueEntry(w http.ResponseWriter, r *http.Request, c caller, p params) {
@@ -166,8 +162,8 @@ func (h *Handler) placeRelease(w http.ResponseWriter, r *http.Request, c caller,
 // source as answers name it, and where it is released once the channels taking the source placed it.
 type publishedJSON struct {
 	catalogueBuildJSON
-	// Source is publisher:<name>, or tenant for a tenant principal's publication; omitted when it
-	// could not be read
+	// Source is the tenant's own, tenant:<its name> (spec 0053 phase 5a-3: a key's publication and a
+	// principal's alike); omitted when it could not be read
 	Source string `json:"source,omitempty"`
 	// Placed is every channel the build is released in once its placements completed (none: no
 	// channel takes it now); omitted when a placement failed or could not be read, which the
@@ -177,9 +173,9 @@ type publishedJSON struct {
 
 // publishToCatalogue publishes into the tenant's catalogue (spec 0033): publish on the name
 // tenant-wide. It is the developer kit's route (spec 0053 phase 4c; phase 4d: the one publication
-// route): a publisher's build is placed at once by the channels whose rules or follows take its
-// source, as an upstream's arrivals are (the tenant's own build is placed by hand only), after the
-// upload slot is released; the answer says where it is released.
+// route): the build is placed at once by the channels whose rules or follows take the tenant's own
+// source, as an upstream's arrivals are (spec 0053 phase 5a-3), after the upload slot is released;
+// the answer says where it is released.
 func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	u, ok := h.readUpload(w, r, c)
 	if !ok {
@@ -189,8 +185,7 @@ func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c c
 	a, _ := c.actor()
 	b, existed, err := h.o.Releases.AddToCatalogue(r.Context(), a, p["t"], u.body, release.AddOptions{
 		Name: p["ext"], PackageType: reqType(r), Private: u.private, NoWait: true,
-		Publish: &release.Publication{Version: u.version, Platform: u.platform, Provenance: provenance(a, c), KeySources: keySources(c),
-			KeyID: keyID(c)},
+		Publish: &release.Publication{Version: u.version, Platform: u.platform, Provenance: provenance(a, c), KeyID: keyID(c)},
 	})
 	u.done() // the body is read and landed: placing holds no upload slot
 	if err != nil {
@@ -202,9 +197,6 @@ func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c c
 		code = http.StatusOK
 	}
 	out := publishedJSON{catalogueBuildJSON: catalogueBuildOf(b, nil)}
-	if id, ok := strings.CutPrefix(b.Source, store.SourcePublisherPrefix); ok {
-		out.PublisherID = id // spec 0037: the publisher that published
-	}
 	if label, err := h.o.Store.SourceLabel(r.Context(), b.Source); err != nil {
 		h.o.Log.Warn("api: a publication's source", "tenant", b.TenantID, "build", b.ID, "err", err)
 	} else {

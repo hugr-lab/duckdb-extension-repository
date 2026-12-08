@@ -178,11 +178,11 @@ func TestPackageTypeRoutes(t *testing.T) {
 
 	// a placement across types; an intake of a type this server reads nothing of
 	if r := m.call(t, "POST", "/api/v1/tenants/acme/channels/prod/extensions/tresor/releases/place", root,
-		`{"source":"tenant","version":"1.0","package_type":"test_package"}`); r.status != 409 {
+		`{"source":"tenant:acme","version":"1.0","package_type":"test_package"}`); r.status != 409 {
 		t.Fatalf("a placement across types: %d %s", r.status, r.body)
 	}
 	if r := m.call(t, "POST", "/api/v1/tenants/acme/channels/prod/extensions/tresor/releases/place", root,
-		`{"source":"tenant","version":"1.0","package_type":"nope"}`); r.status != 400 {
+		`{"source":"tenant:acme","version":"1.0","package_type":"nope"}`); r.status != 400 {
 		t.Fatalf("a placement of an unknown type: %d %s", r.status, r.body)
 	}
 	file := built(t, "1.0", "newext_duckdb_cpp_init")

@@ -285,7 +285,7 @@ See [Tenants and channels](tenants-and-channels.md) and
 | --- | --- | --- |
 | `channel create <tenant>/<channel> -kind signed` or `-kind passthrough [-upstream <name>]` `[-type <package type>]` | creates a channel; its kind and its [package type](../concepts.md#packages-and-package-types) (`duckdb_extension` by default; a passthrough channel's) never change; `channel list` shows a type that is not the default after the kind (`signed/<type>`). `-upstream` (spec 0053 phase 4c): a passthrough channel created following an existing `duckdb-core` upstream, an eager mirror or a bundle-mode one, public ([Passthrough channels](../upstreams.md#passthrough-channels)) | |
 | `channel versions <tenant>/<channel> [-add <v>]... [-remove <v>]...` | changes the DuckDB versions the channel serves; without flags, lists them | the channel's versions, one per line |
-| `channel source <tenant>/<channel> [<name> [-set <source>] [-mode auto\|manual] \| -clear]` | a name's source in the channel ([spec 0031](../upstreams.md#a-names-source-in-a-channel)): `tenant`, `upstream:<name>` or `publisher:<name>`, and its rule's mode ([spec 0033](../upstreams.md#the-catalogue-and-a-channels-rules)); `-mode` alone changes the mode; a new rule set without `-mode` is `manual` (spec 0053 phase 4d: every rule has a mode; in a passthrough channel `follow`); `-clear` removes it | each name, its source, mode, the version held and the newest in the catalogue, who set it and when, the sources with releases of it, the last outcome, and `SERVING` (the last column): the removed source the rule replaced while its releases are served (spec 0053 phase 4d) |
+| `channel source <tenant>/<channel> [<name> [-set <source>] [-mode auto\|manual] \| -clear]` | a name's source in the channel ([spec 0031](../upstreams.md#a-names-source-in-a-channel)): `tenant:<tenant>` (the tenant's own) or `upstream:<name>`, and its rule's mode ([spec 0033](../upstreams.md#the-catalogue-and-a-channels-rules)); `-mode` alone changes the mode; a new rule set without `-mode` is `manual` (spec 0053 phase 4d: every rule has a mode; in a passthrough channel `follow`); `-clear` removes it | each name, its source, mode, the version held and the newest in the catalogue, who set it and when, the sources with releases of it, the last outcome, and `SERVING` (the last column): the removed source the rule replaced while its releases are served (spec 0053 phase 4d) |
 | `channel follow <tenant>/<channel> [<source> [-mode auto\|manual]]` | follows a whole source ([spec 0033](../upstreams.md#the-catalogue-and-a-channels-rules)): its names the channel has no rule for (or one naming a removed source) are taken, each new version placed (`auto`, a new follow's default) or left to be placed by hand (`manual`); `-mode` on a source followed already changes its mode (spec 0053 phase 4c), none keeps it; a passthrough channel's one follow is never changed, but a passthrough channel with no follow (none chosen at its creation, or its upstream removed) follows a fit `duckdb-core` upstream (without `-mode`), taking each name once that upstream brings a build of it; without a source, lists the follows; a channel follows an upstream this way (an upstream is made in no channel) | `SOURCE`, `MODE`, `SET BY`, `SET AT` (a name a follow loses is the event `follow.skip`, `events list -kind follow.skip`) |
 | `channel unfollow <tenant>/<channel> <source>` | stops following it; what it placed stays, its rules keep the versions they hold | |
 | `channel hold <tenant>/<channel> [<duration>]` | the channel's [hold](../upstreams.md#holds), its delay: an automatic placement waits until an entry's arrival plus it, the one delay it waits for (spec 0053) (`24h`, `2d`; `0` for none); without a duration, shows it | the hold |
@@ -305,10 +305,10 @@ See [Tenants and channels](tenants-and-channels.md) and
 | --- | --- | --- |
 | `catalogue list <tenant> [-source <source>] [-name <name>]` | the tenant's [catalogue](../upstreams.md#the-catalogue-and-a-channels-rules) | `SOURCE`, `NAME`, `VERSIONS` (newest first), `RULES` (channel=mode), `REVOKED` (the versions a purge kept, revoked), `WITHDRAWN` (the versions withdrawn) |
 | `catalogue show <tenant> <source> <name>` | an entry's builds | `VERSION`, `PLATFORM`, `SLOT`, `BODY`, `VISIBILITY`, `ORIGIN`, `CREATED`, `RELEASED IN`, `REVOKED`, `WITHDRAWN` (when, and the reason), `ID` (the build's, for `catalogue purge`); after the table, `summary:` and `icon: <sha256> <width>x<height>` (`-` for none, spec 0036) |
-| `catalogue add <tenant> <file\|-> -name <name> [-private]` | puts the tenant's own build into the catalogue (source `tenant`; the file checks always run: spec 0008), placed nowhere until placed by hand (`release place … -source tenant`) | the build's id |
+| `catalogue add <tenant> <file\|-> -name <name> [-private]` | puts the tenant's own build into the catalogue (source `tenant:<tenant>`; the file checks always run: spec 0008; its key block's licence keys are recorded), placed at once by the channels whose rules or follows take the tenant's source; anywhere else by hand (`release place … -source tenant:<tenant>`) | the build's id; on standard error, `placed in <channel> (<state>)` per placement |
 | `catalogue list\|show\|add … -type <package type>` | the catalogue of a [package type](../concepts.md#packages-and-package-types) (`duckdb_extension` by default; this server reads DuckDB extensions only) | |
 | `catalogue purge <tenant> <build-id>` | deletes a build that was never released; its slot is free again (never a withdrawn one) | |
-| `catalogue withdraw <tenant> publisher:<name> <name> <version> -reason <text> [-type <package type>]` | [withdraws](../upstreams.md#withdrawals) a version of a publisher, whether it holds builds of it or not: served nowhere in the tenant from then on, for good | on standard error, `admin catalogue withdraw … (<n> entries) by …`, or `the version was withdrawn already` |
+| `catalogue withdraw <tenant> tenant:<tenant> <name> <version> -reason <text> [-type <package type>]` | [withdraws](../upstreams.md#withdrawals) a version of the tenant's own source, whether it holds builds of it or not: served nowhere in the tenant from then on, for good | on standard error, `admin catalogue withdraw … (<n> entries) by …`, or `the version was withdrawn already` |
 | `catalogue meta <tenant> <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>] [-repository <url>] [-license <text>] [-clear-summary] [-clear-icon] [-clear-docs] [-clear-homepage] [-clear-repository] [-clear-license] [-type <package type>]` | an entry's [metadata](../catalogue.md#give-an-entry-an-icon-and-a-summary): its icon and summary (spec 0036), its links and licence text (spec 0050), a server administrator's: without a flag, printed; with one, the current metadata read and the whole of it written, a member not named keeping its value (the icon by its hash); a member's flag and its `-clear-…` together are a usage error. It reads, then writes: only the icon is guarded by its hash (`409` when it changed), so a change of a text member made by someone else between the two is overwritten | `summary: <text>`, `icon: <sha256> <width>x<height>`, `docs: <url>`, `homepage: <url>`, `repository: <url>`, `license: <text>` (`-` for none), `set: <when> by <actor>`; a write logs `admin catalogue meta …` on standard error |
 
 ## Channel keys
@@ -357,7 +357,7 @@ place` it (or let a rule or a follow take it). A removed command or flag exits `
 line naming its replacement before the usage: `release add` (`catalogue add`, then `release
 place`), `release promote` (`release place`), `upstream hold` and `publisher hold` (`channel
 hold`), `release place -early` (a placement by hand never waits), `upstream add -channel`
-(`channel follow`). Details are in [Publishing](../publishing.md).
+(`channel follow`), every `publisher …` command (`tenant publisher-key add|list|remove`). Details are in [Publishing](../publishing.md).
 
 ## Blocks
 
@@ -393,7 +393,8 @@ hold`), `release place -early` (a placement by hand never waits), `upstream add 
 | `-max-lifetime` | the longest `exp - iat` accepted (default 24h, at most 7 days) |
 
 A principal is `subject:<issuer>|<value>`, `role:<issuer>|<value>`, `group:<issuer>|<value>`,
-`client:<issuer>|<value>`, `issuer:<issuer>` or `publisher:<name>`. Verbs are `install`, `admin`,
+`client:<issuer>|<value>` or `issuer:<issuer>` (a publisher key takes no grant). Verbs are
+`install`, `admin`,
 `publish`, `promote` and `audit`. Quote principals in the shell: `|` is a pipe. See
 [Access](../access.md).
 
@@ -409,16 +410,13 @@ A principal is `subject:<issuer>|<value>`, `role:<issuer>|<value>`, `group:<issu
 | `extension-group members <tenant> <group>` | `NAME`, `ADDED`, `BY`; a member of another type than `duckdb_extension` as `<type>:<name>` |
 | `extension-group members <tenant> <group> [-add a,b] [-remove c] [-type <t>]` | changes members, names of `-type` (`duckdb_extension` by default); removals run first |
 
-## Publishers
+## Publisher keys
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `publisher add <tenant> <name>`, `publisher remove <tenant> <name>` | an identity that only publishes (into the catalogue) and places; its publications record their builds' licence keys (spec 0021); removing it purges every build of it that no release holds (spec 0053) | `remove`: `purged N builds no release held`, and the kept ones (revoked, still served: block them) with their channels |
-| `publisher list <tenant>` | `PUBLISHER`, `ID`, `KEY`, `FINGERPRINT`, `TITLE` | |
-| `publisher show <tenant> <name>` | a publisher: `name`, `id` (spec 0037), `created`, `created by`, `keys` (how many) | |
-| `publisher key add <tenant> <name> <file.pub or -> [-expires <days>d or <RFC 3339 time>]` | registers a public SSH key (`ssh-ed25519` or `ecdsa-sha2-nistp256`) the publisher signs its requests with (spec 0023); an expiry within `limits.ceilings.publisher_key_lifetime` (a year by default), or none | the key id |
-| `publisher key list <tenant> <name>` | `ID`, `FINGERPRINT`, `TYPE`, `TITLE`, `EXPIRES`, `LAST USED`, `CREATED`, `BY` | |
-| `publisher key remove <tenant> <name> <key id> [-purge-held]` | removes it: it stops at once; `-purge-held` purges the builds it published that no release holds (spec 0053), and prints how many and those it kept, revoked (already placed, still served: block their bodies) | `purged N builds no release held`, the kept ones with their channels |
+| `tenant publisher-key add <tenant> <file.pub or -> [-expires <days>d or <RFC 3339 time>]` | registers a public SSH key (`ssh-ed25519` or `ecdsa-sha2-nistp256`) on the tenant: a request it signs publishes as the tenant (spec 0023; spec 0053); an expiry within `limits.ceilings.publisher_key_lifetime` (a year by default), or none; at most `limits.ceilings.publisher_keys` keys a tenant | the key id |
+| `tenant publisher-key list <tenant>` | `ID`, `FINGERPRINT`, `TYPE`, `TITLE`, `EXPIRES`, `LAST USED`, `CREATED`, `BY` | |
+| `tenant publisher-key remove <tenant> <key id> [-purge-held]` | removes it: it stops at once; `-purge-held` purges the builds it published that no release holds (spec 0053), and prints how many and those it kept, revoked (already placed, still served: block their bodies) | `purged N builds no release held`, the kept ones with their channels |
 
 See [Publishing](../publishing.md).
 
@@ -471,11 +469,11 @@ See [Attachments](../attachments.md).
 
 | Command | What it does |
 | --- | --- |
-| `license keys <tenant> [<name>] [-source <s>]` | `NAME`, `KEY`, `SOURCES`: the tenant's live licence keys, each with the entries it is live for, each entry with its builds declaring it (`publisher:acme-ci (builds 2)`): what an import into each accepts (spec 0035); `-source` lists one entry's |
+| `license keys <tenant> [<name>] [-source <s>]` | `NAME`, `KEY`, `SOURCES`: the tenant's live licence keys, each with the entries it is live for, each entry with its builds declaring it (`tenant:acme (builds 2)`): what an import into each accepts (spec 0035); `-source` lists one entry's |
 | `license list <tenant> [-source <s>]` | `NAME`, `ENTRY`, `PLAN`, `HOLDER`, `STATUS`, `EXPIRES`, `SOURCE`, `VISIBILITY`: `ENTRY` is the licence's catalogue entry, by its source, `SOURCE` how it arrived; `-source` lists one entry's |
 | `license show <tenant> <name> [-source <s>]` | a licence's claims, limits and state (`entry:` its entry); `-source` where the extension has licences in several entries |
 | `license token <tenant> <name> [-source <s>]` | the licence as received |
-| `license import <tenant> <file or -> -source <s> [-replace]` | stores a licence under the extension it names, in the entry `-source` names (`upstream:<name>`, `publisher:<name>`, `upstream-id:<id>`, `publisher-id:<id>`), verified against that entry's live keys; `-replace` replaces the one stored there; a refusal names its rule (`kid_untrusted`, `older` for a licence older than the one its entry holds from its issuer for its holder, …); the commands on a tenant's licences take `-type <package type>` (`duckdb_extension` by default: a licence is per type and name) |
+| `license import <tenant> <file or -> -source <s> [-replace]` | stores a licence under the extension it names, in the entry `-source` names (`upstream:<name>`, `tenant:<tenant>`, `upstream-id:<id>`, `tenant-id:<id>`), verified against that entry's live keys; `-replace` replaces the one stored there; a refusal names its rule (`kid_untrusted`, `older` for a licence older than the one its entry holds from its issuer for its holder, …); the commands on a tenant's licences take `-type <package type>` (`duckdb_extension` by default: a licence is per type and name) |
 | `license remove`, `public`, `private` `<tenant> <name> -source <s>` | `-source` names the licence's entry (`remove` also takes a removed source's id form); the writes refuse to run without it, before any call (spec 0035) |
 | `license verify <file or -> -key <pem>` | checks a licence offline against the key given, and prints its claims and status |
 

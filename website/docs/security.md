@@ -32,7 +32,7 @@ channel's `.well-known/duckdb-extension-repo.json`, and checks the signature on 
   and a switch of the source, an administrator's act, is the one way the body behind a version
   changes.
 - **Separate keys per channel.** A key belongs to one channel; one fingerprint exists once per
-  server. A `staging` channel that signs whatever a publisher uploads must not share keys with
+  server. A `staging` channel that signs whatever the tenant's keys upload must not share keys with
   `prod`.
 - **Revocation.** A yanked binary stays loadable where it is installed, because the client trusts
   the key. Only retiring the key (after rotating to a new one) revokes it everywhere. See
@@ -66,7 +66,7 @@ spooled locally, verified, and the same spool is committed, with no second fetch
   (its builds placed nowhere, up to `catalogue.max_bytes`), and what they bring lands there for
   every channel taking the upstream.
 
-A build that fails any check is rejected: a publisher gets an error answer, and an upstream run
+A build that fails any check is rejected: a publication gets an error answer, and an upstream run
 records the rejection as an `upstream.rejected` event.
 
 ## Who can take a name in a channel
@@ -95,8 +95,8 @@ is held.
   - a **follow** takes every name of its source the channel has no rule for (spec 0053: any name;
     a rule of the name stays, and between two follows the one set first wins a name with no rule),
     each version once the channel's delay has passed. A follow is the tenant's consent to a source, not to a name: a
-    tenant that follows a publisher gets that publisher's `httpfs` wherever the channel has no rule
-    for `httpfs`;
+    channel that follows the tenant's own source gets whatever its keys publish, its `httpfs`
+    included, wherever the channel has no rule for `httpfs`;
   - `*` on a pull-through upstream takes any name no upstream the channel follows lists when its
     fetch starts, and `*` on a mirror of a kista channel every name the source serves, which a
     channel following the mirror takes as any follow does; a name listed after that is settled by
@@ -258,11 +258,14 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
   holder is refused on every path (spec 0037, within the entry since spec 0053). The rule stops
   replays (a remote restored from a backup, a bundle imported again) but not a writer who may
   remove the newer licence first; short licence lifetimes remain the real control.
-- **Publishers** sign each request with their developer's SSH key (spec 0023). kista stores only
-  public keys, so a copy of its database cannot publish. A signature binds the method, the path and
-  query, the body's SHA-256 and a time within five minutes, so a captured request cannot be sent
+- **Publisher keys**: CI signs each request with one of the tenant's SSH keys (spec 0023; spec
+  0053: the tenant's keys, which hold no grant and publish any name of the tenant). kista stores
+  only public keys, so a copy of its database cannot publish. A signature binds the method, the path
+  and query, the body's SHA-256 and a time within five minutes, so a captured request cannot be sent
   elsewhere or with another body; the body is checked before anything is written. Signed requests
-  are accepted only on the publishers' routes.
+  are accepted only on the routes a key reaches: a publication, the tenant's entries' metadata and
+  icons, an attachment, `whoami`. A channel that follows the tenant's own source places what any of
+  its keys publishes after the channel's delay: the time to revoke a stolen key with `purge_held`.
 - **DuckDB clients** send the token from an http secret. Its `SCOPE` must end with a slash
   (`https://host/acme/prod/`): DuckDB matches scopes by string prefix, so without the slash the
   token would also be sent to `https://host/acme/prod2/`.
@@ -410,7 +413,7 @@ whose size must be the header's. It is served with kista's own type, `nosniff`, 
 sandbox`, `inline` and `same-origin`, after the caller is authorized and the entry found, checked
 against its hash; the console shows it from a `blob:` URL of a fixed type. The summary is plain text
 on one line, without control, format, separator or invisible filler characters, and the console
-never makes it markup or a link. A publisher writes only its own entries; a tenant's administrators
+never makes it markup or a link. A publisher key writes only the tenant's own entries; a tenant's administrators
 the tenant's sources. A captured signed write never undoes a newer one (`409 stale`). Every write
 is a `catalogue.meta` event naming the actor kind and the signing key, to alert on.
 
@@ -419,7 +422,8 @@ is a `catalogue.meta` event naming the actor kind and the signing key, to alert 
 [Attachments](attachments.md) are documents about a body (SBOM, vulnerability scan, review,
 provenance, report). They are shown only through a release the reader may see, are served as data
 with `nosniff` and a sandboxing content security policy, and record who stands behind them: a
-publisher's self-assessment is labelled as such. kista takes a document on its source's word: it
+publication's self-assessment (a publisher key's, or a principal's holding `publish`) is labelled
+as such. kista takes a document on its source's word: it
 carries no signed statement, and none travels between kistas or in a bundle (spec 0053 removed the
 feed, its statements and attestation keys).
 
@@ -515,7 +519,7 @@ send events to a store the database administrators do not control. See
 | Not trusted | How it is checked |
 | --- | --- |
 | Upstream repositories | signatures against pinned keys, footers, entry points, size limits |
-| Publishers' uploads | footers, entry points, grants, the channel's rule for the name |
+| Publications (the tenant's keys, principals holding `publish`) | footers, entry points, the channel's rule for the name, a principal's grants |
 | The object store | chunk digests and content hashes in the database |
 | Tenants' issuer records and upstream prefixes | the egress guard; with `egress.hosts_enforce`, the host list too |
 | Bundles and their media | pinned bundle keys, then every file against the pinned source keys, freshness per upstream and cell |

@@ -15,34 +15,22 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Spec 0023: a tenant administrator registers a publisher's public SSH key; requests signed with
-// it publish (into the catalogue) and place (spec 0053 phase 4d: what a promotion did), read what the
-// publisher may place, and do nothing else.
+// Spec 0023, spec 0053 phase 5a-3: a tenant administrator registers the tenant's public SSH keys
+// (publisher keys, no publisher's); a request one of them signs publishes as the tenant, any name,
+// into its own source (tenant:<name>), and reaches only the publication's routes: the catalogue's
+// publication, an entry's metadata and icon, a document's upload and whoami. It reads no release and
+// places nothing; a publisher: principal is no grant's.
 func TestSignedPublishing(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"
 
-	// the publisher, its grants (by the tenant administrator, over the API)
-	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"acl-ci"}`); r.status != 201 || r.header.Get("Location") != T+"/publishers/acl-ci" {
-		t.Fatalf("add publisher: %d %s", r.status, r.body)
+	// no publishers: their routes are gone, and a publisher: principal is refused
+	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"acl-ci"}`); r.status != 404 {
+		t.Errorf("a publisher: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"acl-ci"}`); r.status != 409 {
-		t.Errorf("the same publisher: %d", r.status)
-	}
-	for name, tc := range map[string]struct {
-		body string
-		want int
-	}{
-		"publish on the name":  {`{"principal":"publisher:acl-ci","verbs":["publish"],"extension":"newext"}`, 201},
-		"promote to prod":      {`{"principal":"publisher:acl-ci","verbs":["promote"],"channel":"prod","extension":"newext"}`, 201},
-		"install is refused":   {`{"principal":"publisher:acl-ci","verbs":["install"]}`, 400},
-		"admin is refused":     {`{"principal":"publisher:acl-ci","verbs":["admin"]}`, 400},
-		"an unknown publisher": {`{"principal":"publisher:nope","verbs":["publish"]}`, 400},
-	} {
-		if r := m.call(t, "POST", T+"/grants", ta, tc.body); r.status != tc.want {
-			t.Errorf("%s: %d %s", name, r.status, r.body)
-		}
+	if r := m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:acl-ci","verbs":["publish"],"extension":"newext"}`); r.status != 400 {
+		t.Errorf("a publisher grant: %d %s", r.status, r.body)
 	}
 	// keys: an OpenSSH line of an Ed25519 or ECDSA P-256 key, unique in the tenant, expiring within a year
 	k := newSigner(t)
@@ -53,26 +41,31 @@ func TestSignedPublishing(t *testing.T) {
 		"over a year": `{"public_key":"` + k.authKey + `","expires_at":"` + time.Now().Add(400*24*time.Hour).UTC().Format(time.RFC3339) + `"}`,
 		"not a time":  `{"public_key":"` + k.authKey + `","expires_at":"soon"}`,
 	} {
-		if r := m.call(t, "POST", T+"/publishers/acl-ci/keys", ta, body); r.status != 400 {
+		if r := m.call(t, "POST", T+"/publisher-keys", ta, body); r.status != 400 {
 			t.Errorf("%s: %d %s", name, r.status, r.body)
 		}
 	}
-	r := m.call(t, "POST", T+"/publishers/acl-ci/keys", ta, `{"public_key":"`+k.authKey+`"}`)
+	r := m.call(t, "POST", T+"/publisher-keys", ta, `{"public_key":"`+k.authKey+`"}`)
 	if r.status != 201 || r.json(t)["fingerprint"] != k.fp || r.json(t)["title"] != "ci" || r.json(t)["type"] != "ssh-ed25519" ||
-		!strings.HasPrefix(r.header.Get("Location"), T+"/publishers/acl-ci/keys/") {
+		!strings.HasPrefix(r.header.Get("Location"), T+"/publisher-keys/") {
 		t.Fatalf("add key: %d %s", r.status, r.body)
 	}
 	k.id = r.json(t)["id"].(string)
 	ci := m.hold(k)
-	m.call(t, "POST", T+"/publishers", ta, `{"name":"zz-ci"}`)
-	if r := m.call(t, "POST", T+"/publishers/zz-ci/keys", ta, `{"public_key":"`+k.authKey+`"}`); r.status != 409 {
-		t.Errorf("the same key on another publisher: %d %s", r.status, r.body)
+	if r := m.call(t, "POST", T+"/publisher-keys", ta, `{"public_key":"`+k.authKey+`"}`); r.status != 409 {
+		t.Errorf("the same key again: %d %s", r.status, r.body)
 	}
-	if g := m.call(t, "GET", T+"/publishers/acl-ci/keys/"+k.id, ta, ""); g.status != 200 || g.json(t)["public_key"] == nil {
+	if g := m.call(t, "GET", T+"/publisher-keys/"+k.id, ta, ""); g.status != 200 || g.json(t)["public_key"] == nil {
 		t.Errorf("get key: %d %s", g.status, g.body)
 	}
-	if g := m.call(t, "GET", T+"/publishers/acl-ci", ta, "").json(t); len(g["keys"].([]any)) != 1 {
-		t.Errorf("the publisher's keys: %v", g)
+	if g := m.call(t, "GET", T+"/publisher-keys", ta, "").json(t); len(g["keys"].([]any)) != 1 {
+		t.Errorf("the tenant's keys: %v", g)
+	}
+	// the key's event targets the tenant, naming the key
+	evs := m.call(t, "GET", T+"/events?kind=publisher.key.add", ta, "").json(t)["events"].([]any)
+	if ev := evs[0].(map[string]any); len(evs) != 1 || ev["subject"] != "tenant:acme" || ev["data"].(map[string]any)["key"] != k.id ||
+		ev["data"].(map[string]any)["fingerprint"] != k.fp {
+		t.Errorf("the key's event: %v", evs)
 	}
 	// an issuer record cannot take GitHub Actions' URL
 	if r := m.call(t, "POST", T+"/issuers", ta, `{"name":"gh","url":"`+auth.GitHubActionsIssuer+`","required_claims":{"repository_owner_id":"10"}}`); r.status != 400 ||
@@ -83,19 +76,30 @@ func TestSignedPublishing(t *testing.T) {
 	C := T + "/catalogue/extensions/newext/builds?version=1.0&platform=linux_amd64"
 	file := built(t, "1.0", "newext_duckdb_cpp_init")
 	r = m.upload(t, C, ci, file)
-	if r.status != 201 || r.json(t)["source"] != "publisher:acl-ci" {
+	if r.status != 201 || r.json(t)["source"] != "tenant:acme" || r.json(t)["publisher_id"] != nil {
 		t.Fatalf("publish by a signed request: %d %s", r.status, r.body)
 	}
 	// the same request again (a replay, or a retry) is the existing build
 	if r := m.upload(t, C, ci, file); r.status != 200 {
 		t.Errorf("the same publication again: %d %s", r.status, r.body)
 	}
-	// placed in staging, prod's previous channel, by an administrator: the release says its
-	// publication's key (to an administrator)
-	if r := m.call(t, "PUT", T+"/channel-order", ta, `{"order":[{"channel":"staging","next":"prod"}]}`); r.status != 200 {
-		t.Fatalf("the order: %d %s", r.status, r.body)
+	// any name of the tenant: a key holds no grant, and needs none
+	if r := m.upload(t, T+"/catalogue/extensions/otherext/builds?version=1.1&platform=linux_amd64", ci,
+		built(t, "1.1", "otherext_duckdb_cpp_init")); r.status != 201 {
+		t.Errorf("publishing another name: %d %s", r.status, r.body)
 	}
-	body := `{"source":"publisher:acl-ci","version":"1.0"}`
+	// every key is one actor, the tenant's publisher; the arrival names the key's id
+	byKey := 0
+	for _, e := range m.call(t, "GET", T+"/events?kind=catalogue.arrival", ta, "").json(t)["events"].([]any) {
+		if e.(map[string]any)["actor"] == "publisher:acme" && e.(map[string]any)["data"].(map[string]any)["key"] == k.id {
+			byKey++
+		}
+	}
+	if byKey != 2 {
+		t.Errorf("the arrivals by the key: %d", byKey)
+	}
+	// placed in staging by an administrator: the release says its publication's key (to an administrator)
+	body := `{"source":"tenant:acme","version":"1.0"}`
 	r = m.call(t, "POST", T+"/channels/staging/extensions/newext/releases/place", m.toks["server admin"], body)
 	if r.status != 201 {
 		t.Fatalf("placed in staging: %d %s", r.status, r.body)
@@ -103,32 +107,47 @@ func TestSignedPublishing(t *testing.T) {
 	sr := r.json(t)["releases"].([]any)[0].(map[string]any)
 	adm := m.call(t, "GET", T+"/channels/staging/extensions/newext/releases/"+sr["id"].(string), ta, "").json(t)
 	if prov, _ := adm["provenance"].(map[string]any); prov["provider"] != "key" || len(prov["credentials"].([]any)) != 1 ||
-		prov["credentials"].([]any)[0] != "key:"+k.fp {
+		prov["credentials"].([]any)[0] != "key:"+k.fp || prov["actor"] != "publisher:acme" {
 		t.Errorf("the publication's provenance: %v", adm)
 	}
-	// it places what staging serves, and reads what it may place
-	S := T + "/channels/prod/extensions/newext/releases"
-	r = m.call(t, "POST", S+"/place", ci, body)
-	if r.status != 201 {
-		t.Fatalf("place by a signed request: %d %s", r.status, r.body)
-	}
-	pr := r.json(t)["releases"].([]any)[0].(map[string]any)
-	if pp, _ := pr["provenance"].(map[string]any); pp["placed"] != "hand" || pp["provider"] != "key" || pp["actor"] != nil {
-		t.Errorf("a placement's provenance (to the publisher: no actor): %v", pr)
-	}
-	if got := m.call(t, "GET", S, ci, "").json(t)["releases"].([]any); len(got) != 1 {
-		t.Errorf("the publisher's release list: %v", got)
-	}
+	// whoami: the tenant, the source it publishes into, the key
 	w := m.call(t, "GET", T+"/whoami", ci, "").json(t)
-	if pubs, _ := w["publishers"].([]any); w["provider"] != "key" || len(pubs) != 1 || len(w["grants"].([]any)) != 2 ||
-		pubs[0].(map[string]any)["credential"] != "key:"+k.fp {
+	if key, _ := w["key"].(map[string]any); w["tenant"] != "acme" || w["source"] != "tenant:acme" || key["id"] != k.id ||
+		key["fingerprint"] != k.fp || len(w) != 3 {
 		t.Errorf("whoami: %v", w)
 	}
-	// nothing else: management is not for it, nor a route without a tenant; the index is the public view
-	for _, path := range []string{T + "/grants", T + "/publishers", "/api/v1/tenants"} {
-		if r := m.call(t, "GET", path, ci, ""); r.status != 401 {
-			t.Errorf("%s: %d", path, r.status)
+	// the entry's metadata and icon, and a document, are its routes (the service decides by the source)
+	E := T + "/catalogue/tenant:acme/extensions/newext"
+	if r := m.call(t, "PUT", E+"/meta", ci, `{"summary":"New"}`); r.status != 200 {
+		t.Errorf("the metadata's write: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "GET", E+"/meta", ci, ""); r.status != 200 || r.json(t)["summary"] != "New" {
+		t.Errorf("the metadata's read: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "GET", E+"/icon", ci, ""); r.status != 404 || strings.Contains(string(r.body), "unauthorized") {
+		t.Errorf("the icon (none): %d %s", r.status, r.body)
+	}
+	// nothing else: no release read, no placement, no management, no route without a tenant; the
+	// index is the public view
+	S := T + "/channels/prod/extensions/newext/releases"
+	for _, c := range [][2]string{{"GET", S}, {"GET", S + "/" + sr["id"].(string)}, {"POST", S + "/place"}, {"GET", T + "/grants"},
+		{"GET", T + "/publisher-keys"}, {"GET", T + "/catalogue"}, {"GET", "/api/v1/tenants"}} {
+		b := ""
+		if c[0] == "POST" {
+			b = body
 		}
+		if r := m.call(t, c[0], c[1], ci, b); r.status != 401 {
+			t.Errorf("%s %s: %d %s", c[0], c[1], r.status, r.body)
+		}
+	}
+	m.events.Close(ctx) // auth.failure is the asynchronous writer's
+	tn, err := m.st.GetTenant(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evs, err := m.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "auth.failure"}); err != nil || len(evs) == 0 ||
+		!strings.Contains(evs[0].Data, `"reason":"publisher_route"`) {
+		t.Errorf("the refusals' reason: %+v %v", evs, err)
 	}
 	if r := m.call(t, "GET", T+"/channels/prod/extensions", ci, ""); r.status != 200 || r.header.Get("Cache-Control") != "public, no-cache" {
 		t.Errorf("the index: %d %v", r.status, r.header)
@@ -136,36 +155,32 @@ func TestSignedPublishing(t *testing.T) {
 	if r := m.call(t, "DELETE", T+"/channels/prod/extensions/newext/releases/x", ci, "", "If-Match", "*"); r.status != 401 {
 		t.Errorf("purge: %d", r.status)
 	}
-	if r := m.upload(t, T+"/catalogue/extensions/otherext/builds?version=1.1&platform=linux_amd64", ci,
-		built(t, "1.1", "otherext_duckdb_cpp_init")); r.status != 404 {
-		t.Errorf("publishing where it holds no publish: %d", r.status)
-	}
 	// another tenant does not know the key
 	if r := m.call(t, "GET", "/api/v1/tenants/other/whoami", ci, ""); r.status != 401 {
 		t.Errorf("another tenant: %d", r.status)
 	}
 	// rotation: a second key works beside the first; removing the first stops it at once
-	ci2 := m.addKey(t, ta, "acme", "acl-ci")
-	if r := m.call(t, "GET", S, ci2, ""); r.status != 200 {
+	ci2 := m.addKey(t, ta, "acme")
+	if r := m.call(t, "GET", T+"/whoami", ci2, ""); r.status != 200 {
 		t.Errorf("the second key: %d", r.status)
 	}
-	if r := m.call(t, "DELETE", T+"/publishers/acl-ci/keys/"+k.id, ta, ""); r.status != 204 {
+	if r := m.call(t, "DELETE", T+"/publisher-keys/"+k.id, ta, ""); r.status != 204 {
 		t.Fatalf("remove key: %d", r.status)
 	}
-	if r := m.call(t, "GET", S, ci, ""); r.status != 401 || !strings.Contains(string(r.body), k.fp) {
+	if r := m.call(t, "GET", T+"/whoami", ci, ""); r.status != 401 || !strings.Contains(string(r.body), k.fp) {
 		t.Errorf("a removed key: %d %s", r.status, r.body)
 	}
-	// a removed publisher's keys stop at once, and its grants go
-	// spec 0053: the answer says what it purged (every build of it no release holds) and kept
-	if r := m.call(t, "DELETE", T+"/publishers/acl-ci", ta, ""); r.status != 200 || !strings.Contains(string(r.body), `"purged":[`) ||
-		!strings.Contains(string(r.body), `"kept":[`) {
-		t.Fatalf("remove publisher: %d %s", r.status, r.body)
+	evs = m.call(t, "GET", T+"/events?kind=publisher.key.remove", ta, "").json(t)["events"].([]any)
+	if ev := evs[0].(map[string]any); len(evs) != 1 || ev["subject"] != "tenant:acme" || ev["data"].(map[string]any)["key"] != k.id ||
+		ev["data"].(map[string]any)["purge_held"] != false {
+		t.Errorf("the removal's event: %v", evs)
 	}
-	if r := m.call(t, "GET", S, ci2, ""); r.status != 401 {
-		t.Errorf("after the publisher's removal: %d", r.status)
+	// another tenant's key id is not found under this one
+	if r := m.call(t, "DELETE", "/api/v1/tenants/other/publisher-keys/"+m.signers[ci2].id, m.toks["other admin"], ""); r.status != 404 {
+		t.Errorf("a key under another tenant: %d %s", r.status, r.body)
 	}
-	if got := m.call(t, "GET", T+"/grants?principal=publisher:acl-ci", ta, "").json(t)["grants"].([]any); len(got) != 0 {
-		t.Errorf("a removed publisher's grants: %v", got)
+	if r := m.call(t, "GET", T+"/whoami", ci2, ""); r.status != 200 {
+		t.Errorf("the second key after the first's removal: %d", r.status)
 	}
 }
 
@@ -176,12 +191,9 @@ func TestSignedRefusals(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"
-	m.call(t, "POST", T+"/publishers", ta, `{"name":"ext-ci"}`)
-	m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:ext-ci","verbs":["publish"],"channel":"staging"}`) // reads staging
-	m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:ext-ci","verbs":["publish"],"extension":"newext"}`)
-	ci := m.addKey(t, ta, "acme", "ext-ci")
+	ci := m.addKey(t, ta, "acme")
 	k := m.signers[ci]
-	S := T + "/channels/staging/extensions/newext/releases"
+	S := T + "/whoami" // a key's GET route (spec 0053 phase 5a-3: it reads no release)
 	C := T + "/catalogue/extensions/newext/builds"
 	pub := C + "?version=1.0&platform=linux_amd64"
 	file := built(t, "1.0", "newext_duckdb_cpp_init")
@@ -218,7 +230,7 @@ func TestSignedRefusals(t *testing.T) {
 		detail       string
 	}{
 		// each would be accepted were the check missing: the request itself is a valid one
-		"another path":       {"GET", S, nil, signedFor("GET", T+"/whoami", nil), 400, "path"},
+		"another path":       {"GET", S, nil, signedFor("GET", S+"?again", nil), 400, "path"},
 		"another method":     {"GET", S, nil, signedFor("POST", S, nil), 400, "method"},
 		"HEAD for GET":       {"HEAD", S, nil, getHdr, 400, "method"},
 		"another order":      {"POST", C + "?platform=linux_amd64&version=1.0", file, pubHdr, 400, "path"},
@@ -273,19 +285,12 @@ func TestSignedRefusals(t *testing.T) {
 		t.Errorf("an unknown key: %d", r.status)
 	}
 	exp := newSigner(t)
-	var pubID string
-	ps, _ := m.adm.ListPublishers(context.Background(), admin, "acme")
-	for _, p := range ps {
-		if p.Name == "ext-ci" {
-			pubID = p.ID
-		}
-	}
 	tn, err := m.st.GetTenant(context.Background(), "acme")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := m.st.InTx(context.Background(), "", func(tx *store.Tx) error {
-		return tx.InsertPublisherKey(context.Background(), &store.PublisherKey{TenantID: tn.ID, PublisherID: pubID, Type: "ssh-ed25519",
+		return tx.InsertPublisherKey(context.Background(), &store.PublisherKey{TenantID: tn.ID, Type: "ssh-ed25519",
 			PublicKey: strings.TrimSuffix(exp.authKey, " ci"), Fingerprint: exp.fp, ExpiresAt: time.Now().Add(-time.Minute), CreatedBy: "test"})
 	}); err != nil {
 		t.Fatal(err)
@@ -301,8 +306,9 @@ func TestSignedRefusals(t *testing.T) {
 	if r, a := m.call(t, "GET", aclPath, "kista_0a1b2c3d_aaaa", ""), m.call(t, "GET", aclPath, "", ""); r.status != a.status {
 		t.Errorf("a retired API key on a DuckDB route: %d, anonymous: %d", r.status, a.status)
 	}
-	// the removed routes
-	for _, path := range []string{T + "/publishers/ext-ci/github", T + "/publishers/ext-ci/github/x"} {
+	// the removed routes (spec 0053 phase 5a-3: a publisher's too)
+	for _, path := range []string{T + "/publishers/ext-ci/github", T + "/publishers/ext-ci/github/x", T + "/publishers", T + "/publishers/ext-ci",
+		T + "/publishers/ext-ci/keys"} {
 		if r := m.call(t, "GET", path, ta, ""); r.status != 404 {
 			t.Errorf("%s: %d", path, r.status)
 		}
@@ -317,19 +323,14 @@ func (w *watchReader) Read(p []byte) (int, error) {
 	return 0, io.EOF
 }
 
-// Spec 0023: the same headers sent again (a replay within the five minutes) change nothing; a
-// placement's (spec 0053 phase 4d: what a promotion did) and an attachment's bodies are checked as a
-// publication's.
+// Spec 0023: the same headers sent again (a replay within the five minutes) change nothing; an
+// attachment's body is checked as a publication's. Spec 0053 phase 5a-3: a key places nothing (what
+// a promotion did is a promote holder's placement, never a key's).
 func TestSignedReplayPromotionAttachment(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"
-	m.call(t, "POST", T+"/publishers", ta, `{"name":"ext-ci"}`)
-	m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:ext-ci","verbs":["promote"],"channel":"prod","extension":"newext"}`)
-	// publications and attachments are an extension's, in every channel: a grant without a channel
-	// (spec 0011)
-	m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:ext-ci","verbs":["publish"],"extension":"newext"}`)
-	k := m.signers[m.addKey(t, ta, "acme", "ext-ci")]
+	k := m.signers[m.addKey(t, ta, "acme")]
 	S := T + "/channels/staging/extensions/newext/releases"
 	C := T + "/catalogue/extensions/newext/builds"
 	signedReq := func(method, path, ctype string, body []byte, hdr []string) resp {
@@ -357,7 +358,7 @@ func TestSignedReplayPromotionAttachment(t *testing.T) {
 		return []string{auth.StatementHeader, base64.StdEncoding.EncodeToString(st), auth.SignatureHeader, base64.StdEncoding.EncodeToString(sig)}
 	}
 	entry := func() string {
-		return string(m.call(t, "GET", T+"/catalogue/publisher:ext-ci/extensions/newext", ta, "").body)
+		return string(m.call(t, "GET", T+"/catalogue/tenant:acme/extensions/newext", ta, "").body)
 	}
 	// the same headers twice: 201, then the existing build, changing nothing
 	f10 := built(t, "1.0", "newext_duckdb_cpp_init")
@@ -380,26 +381,18 @@ func TestSignedReplayPromotionAttachment(t *testing.T) {
 		t.Fatalf("the order: %d %s", r.status, r.body)
 	}
 	for _, v := range []string{"1.0", "1.1"} {
-		if r := m.call(t, "POST", S+"/place", m.toks["server admin"], `{"source":"publisher:ext-ci","version":"`+v+`"}`); r.status != 201 {
+		if r := m.call(t, "POST", S+"/place", m.toks["server admin"], `{"source":"tenant:acme","version":"`+v+`"}`); r.status != 201 {
 			t.Fatalf("%s placed in staging: %d %s", v, r.status, r.body)
 		}
 	}
-	// a placement: its JSON is the signed body
+	// a placement by a key: refused, whatever its body, nothing placed
 	P := T + "/channels/prod/extensions/newext/releases/place"
-	signed10 := []byte(`{"source":"publisher:ext-ci","version":"1.0"}`)
-	h := headersOf("POST", P, signed10)
-	if r := signedReq("POST", P, "application/json", []byte(`{"source":"publisher:ext-ci","version":"1.1"}`), h); r.status != 400 ||
-		!strings.Contains(string(r.body), "not the signed one") {
-		t.Fatalf("a placement of another version: %d %s", r.status, r.body)
+	signed10 := []byte(`{"source":"tenant:acme","version":"1.0"}`)
+	if r := signedReq("POST", P, "application/json", signed10, headersOf("POST", P, signed10)); r.status != 401 {
+		t.Fatalf("a key's placement: %d %s", r.status, r.body)
 	}
 	if got := m.call(t, "GET", T+"/channels/prod/extensions/newext/releases", ta, "").json(t)["releases"].([]any); len(got) != 0 {
-		t.Fatalf("placed with a body that is not the signed one: %v", got)
-	}
-	if r := signedReq("POST", P, "application/json", signed10, h); r.status != 201 {
-		t.Fatalf("place: %d %s", r.status, r.body)
-	}
-	if r := signedReq("POST", P, "application/json", signed10, h); r.status != 200 {
-		t.Fatalf("the placement's headers again: %d %s", r.status, r.body)
+		t.Fatalf("placed by a key: %v", got)
 	}
 	// an attachment: the document is the signed body
 	var body string

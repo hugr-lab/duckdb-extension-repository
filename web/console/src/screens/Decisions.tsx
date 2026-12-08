@@ -207,7 +207,7 @@ function ItemActions({ item: i, reads, busy, onDecide, onChanged }: { item: Item
       {i.group === 'manual' && <Take item={i} />}
       {(i.group === 'manual' || i.group === 'nochannel') && <Button disabled={busy} onClick={onDecide}>{i.group === 'manual' ? 'Skip' : 'Dismiss'}</Button>}
       {/* a named rule of the name, auto (spec 0053 phase 4c: under a manual follow, the follow stays manual) */}
-      {i.group === 'manual' && i.source !== 'tenant' && perms.channelAdmin(i.channel) && (
+      {i.group === 'manual' && perms.channelAdmin(i.channel) && (
         <Button disabled={changing} onClick={() => setMode('auto')}>Make {i.name} auto in {i.channel}</Button>
       )}
       {i.group === 'manual' && i.mode === 'follow' && perms.channelAdmin(i.channel) && (

@@ -41,27 +41,26 @@ itself. It **records** a build's keys only when a trusted source brought the bod
 
 | Source | When |
 | --- | --- |
-| a publisher that holds `publish` on the name by its own grants | its publication carries the body, including a body already released |
+| the tenant itself (`tenant:<tenant>`) | every build of its own source carries the body: a publication by one of its keys or by a principal holding `publish`, and `catalogue add`, a body already released included |
 | a `repository` upstream | a mirror run or a pull-through downloads the body, or a bundle import brings it |
 
-Nothing else records keys: DuckDB's core and community upstreams, a principal, `catalogue add`, and
-an upstream run that gets a `304` (it does not read the body). A key whose source is gone counts for
-nothing. Every publisher is a source of its own entries' keys (spec 0053: the licence-key mark is
-gone); a key it records counts only for its own [entry](#a-licences-entry). See
-[Publishing](publishing.md#sources-of-licence-keys).
+Nothing else records keys: DuckDB's core and community upstreams, and an upstream run that gets a
+`304` (it does not read the body). A key whose source is gone counts for nothing. The tenant's
+keys count only for its own [entry](#a-licences-entry), `tenant:<tenant>` (spec 0053: the
+licence-key mark is gone). See [Publishing](publishing.md#sources-of-licence-keys).
 
-- **A malformed key block** in a publication is refused (`400`, `license_keys`).
-- **Removing a source** (the publisher, or the upstream) drops the keys it brought.
+- **A malformed key block** in a build of the tenant's own source is refused (`400`, `license_keys`).
+- **Removing a source** (an upstream) drops the keys it brought; a tenant being deleted brings none.
 
 A key is **live** for a [catalogue entry](upstreams.md#the-catalogue-and-a-channels-rules) (a
 source's builds of an extension in the tenant) when that source recorded it on **its own** builds
 of the extension, while the source exists, and a build that **counts** declares it, its body not
 blocked, not withdrawn:
 
-- a **publisher's** build counts once it is released: a release that is `active` or `deprecated`,
-  in a signed channel of the tenant that serves the extension from that publisher. Its build in the
-  catalogue alone makes no key live: a licence is accepted once a channel has released a build
-  declaring its key, so a channel's delay also covers a stolen publisher key;
+- the **tenant's own** build counts once it is released: a release that is `active` or
+  `deprecated`, in a signed channel of the tenant that serves the extension from the tenant's own
+  source. Its build in the catalogue alone makes no key live: a licence is accepted once a channel
+  has released a build declaring its key, so a channel's delay also covers a stolen publisher key;
 - an **upstream's** build counts once it has landed in the catalogue: its bytes are its source's,
   verified by the source's signature at intake, whatever a channel's delay, rule or yank; not once
   it is revoked, yanked by its upstream (an applied revocation, not lifted), its body blocked by its
@@ -75,15 +74,15 @@ that key out (a rotation). A key in `licenses.refuse_keys` counts nowhere.
 ### A licence's entry
 
 A licence belongs to a **catalogue entry**: the tenant, the package type, the source and the name.
-Each entry holds at most one. One tenant may hold two `geo_pro` entries: `publisher:geo-ci` with a
-licence its administrator imports, and `upstream:org` with none, or with its own licence relayed from
-`org`.
+Each entry holds at most one. One tenant may hold two `geo_pro` entries: `tenant:acme` (its own)
+with a licence its administrator imports, and `upstream:org` with none, or with its own licence
+relayed from `org`.
 
 - **Every write names the entry**: an import, a removal, `…/public` and `…/private` take
   `?source=` (`-source` on the CLI), `400` without it. The forms are `upstream:<name>`,
-  `publisher:<name>`, `upstream-id:<id>` and `publisher-id:<id>`. The entry must be a live upstream
-  or publisher of the tenant whose builds can declare keys: an unknown, removed or malformed source,
-  `tenant`, or a DuckDB core or community upstream answers `400` naming why. A removal also takes
+  `tenant:<the tenant's name>`, `upstream-id:<id>` and `tenant-id:<id>`. The entry must be a live
+  upstream of the tenant, or the tenant itself, whose builds can declare keys: an unknown, removed or
+  malformed source, or a DuckDB core or community upstream answers `400` naming why. A removal also takes
   the id form of a removed source whose entry still holds a licence.
 - **Only that entry's keys count**: an import or a relay verifies the licence against the keys live
   for its entry, and a channel serves the licence of the entry it serves the name from. No other
@@ -101,10 +100,10 @@ licence its administrator imports, and `upstream:org` with none, or with its own
 `kista admin license keys <tenant> [<name>] [-source <s>]` and
 `GET /api/v1/tenants/{t}/license-keys[/{name}][?source=]` list exactly what an import's key check
 would accept at that moment: per name and key, the entries it is live for, each with the number of
-its builds that count declaring it (a publisher's build in the catalogue alone is not listed). A key
+its builds that count declaring it (the tenant's own build in the catalogue alone is not listed). A key
 listed for several entries is declared by several sources. Keys the server refuses are left out. With
 `?source=`, one entry's keys: an empty list when it has none, `400` as for a write (an unknown,
-removed or malformed source, `tenant`, a DuckDB core or community upstream). Being listed means the
+removed or malformed source, a DuckDB core or community upstream). Being listed means the
 key check passes; being in force and `If-Match` are checked separately.
 
 The query's `?source=` names a licence's entry; the licence's own `source` field says how it
@@ -129,15 +128,15 @@ at start; the next release refuses it.
 
 ## Licences in a tenant
 
-A tenant holds one licence per [entry](#a-licences-entry), so a publisher's `h3` and an upstream's
-`h3` can each have a licence of their own. A licence is per package too (its type and
+A tenant holds one licence per [entry](#a-licences-entry), so its own `h3` and an upstream's `h3`
+can each have a licence of their own. A licence is per package too (its type and
 name, spec 0034), all of type `duckdb_extension` today: a channel serves only its own type's
 licences, a key is live per (type, name, kid), and the licence routes and commands take `?type=` /
 `-type` (`duckdb_extension` by default; an import stores the licence under that type, a relay under
 its upstream's).
 
-A licence's entry shows as `entry` in the API (`upstream:<name>`, `publisher:<name>`, or a removed
-source's `upstream-id:<id>` or `publisher-id:<id>`); `source` stays how it arrived (`import` or
+A licence's entry shows as `entry` in the API (`upstream:<name>`, `tenant:<tenant>`, or a removed
+source's `upstream-id:<id>`); `source` stays how it arrived (`import` or
 `upstream`), and `upstream` names the relaying upstream. Reads keep `?source=` optional:
 `GET …/licenses/{name}` and `license show|token` act on the name's only licence without it, and
 answer `409` naming the entries when there are several; `GET …/licenses?source=` and `license list
@@ -146,8 +145,8 @@ answer `409` naming the entries when there are several; `GET …/licenses?source
 **An administrator's import**, for a licence received by other means:
 
 ```bash
-kista admin license import acme tresor.lic -source publisher:acme-ci             # a new licence
-kista admin license import acme tresor.lic -source publisher:acme-ci -replace    # replaces the one stored there
+kista admin license import acme tresor.lic -source tenant:acme             # a new licence
+kista admin license import acme tresor.lic -source tenant:acme -replace    # replaces the one stored there
 ```
 
 Over the API the token is the body of `POST /api/v1/tenants/{t}/licenses?source=<entry>`; replacing

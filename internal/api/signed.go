@@ -76,7 +76,8 @@ func (f *signedFailure) write(w http.ResponseWriter) {
 
 // identifySigned verifies a signed request against the tenant's publisher keys: signed-at within
 // five minutes, a key of the tenant that has not expired, the signature by that key. The caller is
-// the key's publisher, issued at signed-at (spec 0006's freshness).
+// the tenant's publisher (spec 0053 phase 5a-3: every key of the tenant is one), issued at signed-at
+// (spec 0006's freshness).
 func (h *Handler) identifySigned(ctx context.Context, t store.Tenant, sr auth.SignedRequest) (caller, error) {
 	c := caller{tenant: t}
 	now := h.o.Now()
@@ -86,7 +87,7 @@ func (h *Handler) identifySigned(ctx context.Context, t store.Tenant, sr auth.Si
 	if d := now.Sub(sr.Statement.SignedAt); d > signedSkew || d < -signedSkew {
 		return fail("signed_stale")
 	}
-	k, p, err := h.o.Store.PublisherKeyByFingerprint(ctx, t.ID, sr.Fingerprint)
+	k, err := h.o.Store.PublisherKeyByFingerprint(ctx, t.ID, sr.Fingerprint)
 	if errors.Is(err, store.ErrNotFound) {
 		return fail("signed_key")
 	}
@@ -112,10 +113,11 @@ func (h *Handler) identifySigned(ctx context.Context, t store.Tenant, sr auth.Si
 	if err != nil {
 		return c, err
 	}
-	id := auth.Identity{Principals: auth.Principals{auth.PublisherKey(p.ID): true}, IssuedAt: sr.Statement.SignedAt}
+	// spec 0053 phase 5a-3: a key holds no grant: its caller has no principals, the actor is the
+	// tenant's publisher (publisher:<tenant>)
+	id := auth.Identity{Principals: auth.Principals{}, IssuedAt: sr.Statement.SignedAt}
 	c.principals, c.ta, c.id, c.verified = id.Principals, ta, id, true
-	c.pub = &auth.Publication{Identity: id, Provider: "key",
-		Publishers: []auth.MatchedPublisher{{Publisher: p, Credential: "key:" + sr.Fingerprint, KeyID: k.ID}}}
+	c.pub = &auth.Publication{Identity: id, Provider: "key", KeyID: k.ID, Fingerprint: k.Fingerprint}
 	c.signed = &sr
 	return c, nil
 }

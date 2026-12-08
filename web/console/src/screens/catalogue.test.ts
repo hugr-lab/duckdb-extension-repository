@@ -23,12 +23,12 @@ describe('catalogue', () => {
     expect(modeWords('auto')).toBe('auto')
     expect(modeWords('follow', 'manual')).toBe('follow (manual)')
     const p = { channel: 'prod', version: '1.0', narrow: false, notCurrent: false }
-    expect(placeBody('publisher:ci', p)).toEqual({ source: 'publisher:ci', version: '1.0' })
-    expect(placeBody('tenant', { ...p, narrow: true, notCurrent: true }))
-      .toEqual({ source: 'tenant', version: '1.0', visibility: 'private', current: false })
+    expect(placeBody('upstream:org', p)).toEqual({ source: 'upstream:org', version: '1.0' })
+    expect(placeBody('tenant:acme', { ...p, narrow: true, notCurrent: true }))
+      .toEqual({ source: 'tenant:acme', version: '1.0', visibility: 'private', current: false })
   })
   it('keeps the colon of a source and the plus of a version in a path: the API refuses escaped paths', () => {
-    expect(sourceSeg('publisher:enterest-ci')).toBe('publisher:enterest-ci')
+    expect(sourceSeg('tenant:acme')).toBe('tenant:acme')
     expect(versionSeg('1.0.0+build.7')).toBe('1.0.0+build.7')
   })
   it('places only with promote, which admin does not imply', () => {
@@ -70,13 +70,15 @@ describe('catalogue', () => {
     expect(newer({ current: '1.1' })).toBe(false)
   })
   it("says what a change without a mode leaves, as the server does, and never starts from a removed source", () => {
-    expect(keptMode({ source: '', mode: '' }, 'tenant')).toBe('manual (a new rule)')
-    expect(keptMode({ source: 'publisher:ci', mode: 'auto' }, 'tenant')).toMatch(/^manual/)
-    expect(keptMode({ source: 'publisher:ci', mode: 'follow' }, 'upstream:org')).toMatch(/^manual/)
-    expect(keptMode({ source: 'publisher:ci', mode: 'follow' }, 'publisher:ci')).toBe('keep it (follow)')
-    expect(keptMode({ source: 'upstream:org', mode: 'manual' }, 'tenant')).toBe('keep it (manual)')
-    expect(changeTo({ name: 'x', source: 'upstream:(removed)', available: { 'publisher:ci': 1 } })).toBe('publisher:ci')
-    expect(changeTo({ name: 'x', source: 'upstream:org', available: {} })).toBe('upstream:org')
+    expect(keptMode({ source: '', mode: '' }, 'tenant:acme')).toBe('manual (a new rule)')
+    // spec 0053 phase 5a-3: the tenant's own source keeps an automatic rule, as any source does
+    expect(keptMode({ source: 'upstream:org', mode: 'auto' }, 'tenant:acme')).toBe('keep it (auto)')
+    expect(keptMode({ source: 'tenant:acme', mode: 'follow' }, 'upstream:org')).toMatch(/^manual/)
+    expect(keptMode({ source: 'tenant:acme', mode: 'follow' }, 'tenant:acme')).toBe('keep it (follow)')
+    expect(keptMode({ source: 'upstream:org', mode: 'manual' }, 'tenant:acme')).toBe('keep it (manual)')
+    expect(changeTo({ name: 'x', source: 'upstream:(removed)', available: { 'upstream:org': 1 } }, 'tenant:acme')).toBe('upstream:org')
+    expect(changeTo({ name: 'x', source: 'upstream:(removed)', available: {} }, 'tenant:acme')).toBe('tenant:acme')
+    expect(changeTo({ name: 'x', source: 'upstream:org', available: {} }, 'tenant:acme')).toBe('upstream:org')
   })
   it('counts a reason in bytes', () => {
     expect(utf8Bytes('CVE')).toBe(3)

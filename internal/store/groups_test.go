@@ -17,13 +17,9 @@ func TestPackageGroups(t *testing.T) {
 		s := e.Open(t)
 		tn, ch := fixture(t, s)
 		is := store.Issuer{TenantID: tn.ID, Name: "corp", URL: "https://idp.example", CreatedBy: "os:1:t"}
-		pub := store.Publisher{TenantID: tn.ID, Name: "ci", CreatedBy: "os:1:t"}
 		g := store.PackageGroup{TenantID: tn.ID, Name: "platform", Description: "hugr", CreatedBy: "os:1:t"}
 		inTx(t, s, func(tx *store.Tx) error {
 			if err := tx.InsertIssuer(ctx, &is); err != nil {
-				return err
-			}
-			if err := tx.InsertPublisher(ctx, &pub); err != nil {
 				return err
 			}
 			return tx.InsertPackageGroup(ctx, &g)
@@ -89,7 +85,7 @@ func TestPackageGroups(t *testing.T) {
 		}
 		other := store.Grant{TenantID: tn.ID, IssuerID: is.ID, Kind: store.PrincipalRole, Value: "team", Verbs: []string{"install"}}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertGrant(ctx, &other) }) // the same principal tenant-wide: another grant
-		pg := store.Grant{TenantID: tn.ID, Kind: store.PrincipalPublisher, PublisherID: pub.ID, PackageGroupID: g.ID,
+		pg := store.Grant{TenantID: tn.ID, IssuerID: is.ID, Kind: store.PrincipalClient, Value: "ci", PackageGroupID: g.ID,
 			Verbs: []string{"publish"}, CreatedBy: "os:1:t"}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertGrant(ctx, &pg) })
 		for name, bad := range map[string]store.Grant{
@@ -145,8 +141,7 @@ func TestPackageGroups(t *testing.T) {
 		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.DeleteGrant(ctx, tn.ID, admin.ID) }); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a removed grant: %v", err)
 		}
-		// removing the publisher, then the issuer, removes their grants on groups too
-		inTx(t, s, func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, "ci") })
+		// removing the issuer removes its grants on groups too
 		inTx(t, s, func(tx *store.Tx) error {
 			if granted, err := tx.GroupGranted(ctx, g); err != nil || !granted {
 				return fmt.Errorf("granted %v %w", granted, err)

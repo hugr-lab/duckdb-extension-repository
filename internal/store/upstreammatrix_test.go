@@ -10,7 +10,7 @@ import (
 )
 
 // Spec 0053 phase 4b: migration 0065 makes the channel each upstream was made in follow it (auto), as
-// adding one does now; a follow there already is kept as it is.
+// adding one does now; a follow there already is kept as it is. Pinned at 66 (spec 0053 phase 5a-3).
 func TestMigrationUpstreamFollows(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Fresh(t, 1)[0]
@@ -43,7 +43,7 @@ func TestMigrationUpstreamFollows(t *testing.T) {
 			}
 			return nil
 		})
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, 66); err != nil { // spec 0053 phase 5a-3: 0068 refuses a store holding upstreams
 			t.Fatal(err)
 		}
 		outcomes := map[string]int{}

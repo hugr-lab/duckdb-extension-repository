@@ -48,8 +48,8 @@ func TestByHost(t *testing.T) {
 	k.release("httpfs", release.AddOptions{})
 	k.release("loadable_extension_demo", release.AddOptions{})
 	capi := k.release("demo_capi", release.AddOptions{Private: true})
-	// kista_demo, the SDK's licensed test extension, from a publisher marked as a source of licence
-	// keys, and a licence for it (as TestSDKLicense)
+	// kista_demo, the SDK's licensed test extension, published with one of the tenant's keys (spec 0053
+	// phase 5a-3: its own source records the keys), and a licence for it (as TestSDKLicense)
 	if st := k.publish(t, "kista_demo", k.publisherKey(t, "ci")); st != 201 {
 		t.Fatalf("publishing kista_demo: %d", st)
 	}
@@ -60,7 +60,7 @@ func TestByHost(t *testing.T) {
 	now := time.Now().Unix()
 	lic := vectors.Sign(signKey, vectors.Header(signKey), fmt.Sprintf(`{"v":1,"iss":"https://issuer.example","jti":"lic-pro","sub":"acme",`+
 		`"holder":"Acme Test","ext":"kista_demo","plan":"pro","limits":{"max_attached_sources":5},"iat":%d,"exp":%d}`, now-60, now+30*86400))
-	if _, err := k.licenses.Import(ctx, serveAdmin, "acme", "", "publisher:ci", lic, licenses.Create); err != nil {
+	if _, err := k.licenses.Import(ctx, serveAdmin, "acme", "", ownLabel, lic, licenses.Create); err != nil {
 		t.Fatal(err)
 	}
 	active := k.activeKey(t)

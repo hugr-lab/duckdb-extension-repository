@@ -141,8 +141,6 @@ func validateAuth(bad func(string, ...any), c Config) {
 			bad("auth.server_admins[%d]: %q is kind:issuer|value", i, s)
 		case kind == store.PrincipalIssuer:
 			bad("auth.server_admins[%d]: issuer: is refused (every account of the issuer would be an administrator)", i)
-		case kind == store.PrincipalPublisher:
-			bad("auth.server_admins[%d]: publisher: is refused (a tenant's publisher, not a principal of a server issuer)", i)
 		case !known:
 			bad("auth.server_admins[%d]: %s is not a server issuer", i, issuer)
 		case claimOf[kind] != nil:

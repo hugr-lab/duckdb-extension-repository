@@ -13,8 +13,7 @@ import (
 type Ceilings struct {
 	Channels             int
 	Upstreams            int
-	Publishers           int
-	PublisherKeys        int // per publisher, expired ones included
+	PublisherKeys        int // per tenant, expired ones included (spec 0053 phase 5a-3: a tenant's keys)
 	SigningKeys          int // non-retired keys per set: a channel's keys, a tenant's client keys
 	Issuers              int
 	Grants               int
@@ -40,7 +39,7 @@ type Ceilings struct {
 // DefaultCeilings are the ceilings a configuration that sets none has.
 func DefaultCeilings() Ceilings {
 	return Ceilings{
-		Channels: 1000, Upstreams: 100, Publishers: 200, PublisherKeys: 10,
+		Channels: 1000, Upstreams: 100, PublisherKeys: 10,
 		SigningKeys: 16, Issuers: 16, Grants: 1000, PackageGroups: 100, GroupMembers: 1000,
 		TenantGroupMembers: 10000, Blocks: 10000,
 		Attachments: 100000, AttachmentHeads: 20, UpstreamEntries: 1000, EntryVersions: 100,
@@ -81,7 +80,7 @@ func (c *Ceilings) counts() []struct {
 		name string
 		v    *int
 	}{
-		{"channels", &c.Channels}, {"upstreams", &c.Upstreams}, {"publishers", &c.Publishers}, {"publisher_keys", &c.PublisherKeys},
+		{"channels", &c.Channels}, {"upstreams", &c.Upstreams}, {"publisher_keys", &c.PublisherKeys},
 		{"signing_keys", &c.SigningKeys}, {"issuers", &c.Issuers}, {"grants", &c.Grants},
 		{"package_groups", &c.PackageGroups}, {"group_members", &c.GroupMembers},
 		{"tenant_group_members", &c.TenantGroupMembers}, {"blocks", &c.Blocks}, {"attachments", &c.Attachments},
@@ -100,7 +99,7 @@ func SetCeilings(c Ceilings) {
 	if c == CurrentCeilings() {
 		return
 	}
-	MaxChannels, MaxUpstreams, MaxPublishers = c.Channels, c.Upstreams, c.Publishers
+	MaxChannels, MaxUpstreams = c.Channels, c.Upstreams
 	MaxPublisherKeys, MaxSigningKeys, MaxIssuers, MaxGrants = c.PublisherKeys, c.SigningKeys, c.Issuers, c.Grants
 	MaxPackageGroups, MaxGroupMembers, MaxTenantMembers = c.PackageGroups, c.GroupMembers, c.TenantGroupMembers
 	MaxBlocks = c.Blocks
@@ -114,7 +113,7 @@ func SetCeilings(c Ceilings) {
 // CurrentCeilings are the ceilings in force.
 func CurrentCeilings() Ceilings {
 	return Ceilings{
-		Channels: MaxChannels, Upstreams: MaxUpstreams, Publishers: MaxPublishers, PublisherKeys: MaxPublisherKeys,
+		Channels: MaxChannels, Upstreams: MaxUpstreams, PublisherKeys: MaxPublisherKeys,
 		SigningKeys: MaxSigningKeys, Issuers: MaxIssuers, Grants: MaxGrants, PackageGroups: MaxPackageGroups,
 		GroupMembers: MaxGroupMembers, TenantGroupMembers: MaxTenantMembers, Blocks: MaxBlocks, Attachments: MaxTenantAttachments,
 		AttachmentHeads: MaxAttachmentHeads, UpstreamEntries: MaxUpstreamEntries,

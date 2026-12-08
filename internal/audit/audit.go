@@ -169,10 +169,11 @@ var catalogue = map[Kind][]string{
 	"extension_group.remove":  {"name", "description", "members"},
 	"extension_group.change":  {"description"},
 	"extension_group.members": {"added", "removed", "package_type"},
-	"publisher.add":           {"name", "id"},                   // spec 0037: its id
-	"publisher.remove":        {"name", "id", "purged", "kept"}, // spec 0053: the entries no release held, purged (how many), and those kept, revoked
-	"publisher.key.add":       {"publisher", "key", "fingerprint", "type", "title", "expires_at"},
-	"publisher.key.remove":    {"publisher", "key", "fingerprint", "type", "title", "purge_held", "purged", "kept"},
+	// spec 0053 phase 5a-3: the tenant's publisher keys (publisher.add and publisher.remove went with
+	// publishers); a removal with purge_held: the entries no release held, purged (how many), and those
+	// kept, revoked
+	"publisher.key.add":    {"key", "fingerprint", "type", "title", "expires_at"},
+	"publisher.key.remove": {"key", "fingerprint", "type", "title", "purge_held", "purged", "kept"},
 	// releases (spec 0053 phase 4d: a build reaches a channel by a placement only)
 	"release.place": {"releases", "name", "version", "source", "placed"}, // spec 0033: by hand, auto or manual
 	// spec 0053 phase 4b: an upstream's build says its upstream, url, key, trigger and bundle
@@ -181,8 +182,8 @@ var catalogue = map[Kind][]string{
 	"catalogue.purge": {"build", "name", "version", "platform", "slot", "body_hash", "package_type", "reason", "key"},
 	// spec 0033 phase A2: a channel's hold (spec 0053 phase 4d: a source's goes)
 	"catalogue.hold": {"channel", "hold", "before"},
-	// spec 0033 phase B: a version withdrawn from a publisher (how many of the tenant's channels it
-	// bumped)
+	// spec 0033 phase B: a version withdrawn from the tenant's own source (spec 0053 phase 5a-3; how
+	// many of the tenant's channels it bumped)
 	"catalogue.withdrawn": {"source", "name", "version", "reason", "builds", "channels", "package_type"},
 	// spec 0036: an entry's metadata written (the new summary, "" cleared; the icons' hashes, "" for
 	// none; spec 0050: the new links and licence text, "" for none; a signed write's key
@@ -194,8 +195,7 @@ var catalogue = map[Kind][]string{
 		"docs", "homepage", "repository"},
 	// spec 0053: a follow's mode (and the one it had); a follow ended, and why when its source was
 	// removed (a passthrough channel then serves nothing); a name a follow loses to another rule (the
-	// winning source), or does not take for its publisher's grants (no winner), told once per new build
-	// (spec 0053 phase 4d: an event, not a row)
+	// winning source), told once per new build (spec 0053 phase 4d: an event, not a row)
 	"follow.set":        {"source", "mode", "before"},
 	"follow.clear":      {"source", "reason"},
 	"follow.skip":       {"source", "name", "reason", "winner", "package_type"},
@@ -324,20 +324,18 @@ func SubjectForm(k Kind) string {
 	case "auth.failure", "authz.refused", "request.failed":
 		return "route:<route>"
 	case "bundle.import", "bundle.export", "bundle.upload", "bundle.upload_complete", "bundle.upload_abort", "bundle.upload_fail",
-		"bundle.upload_expire", "bootstrap.apply", "bootstrap.accept", "bootstrap.rearm":
+		"bundle.upload_expire", "bootstrap.apply", "bootstrap.accept", "bootstrap.rearm",
+		"publisher.key.add", "publisher.key.remove": // spec 0053 phase 5a-3: the tenant's keys
 		return "tenant:<name>"
 	case "bundle.reset", "license.sync":
 		return "upstream:<name>"
 	case "catalogue.hold":
 		return "channel:<channel>"
 	}
-	if strings.HasPrefix(string(k), "publisher.key.") {
-		return "publisher:<name>/key:<id>"
-	}
 	prefix, _, _ := strings.Cut(string(k), ".")
 	return map[string]string{"tenant": "tenant:<name>", "audience": "tenant:<name>", "version": "version:<name>",
 		"channel": "channel:<channel>", "key": "channel:<channel>/key:<id>", "issuer": "issuer:<name>", "grant": "grant:<id>",
-		"publisher": "publisher:<name>", "release": release, "block": "block:<body hash>", "upstream": "upstream:<name>",
+		"release": release, "block": "block:<body hash>", "upstream": "upstream:<name>",
 		"extension_group": "extension-group:<name>", "attachment": "ext:<name>/attachment:<id>",
 		"client_key": "client-key:<id>", "credential": "credential:<name>", "license": "license:<name>", "catalogue": "ext:<name>",
 		"follow": "channel:<channel>"}[prefix]
@@ -349,7 +347,8 @@ func SubjectForm(k Kind) string {
 var ServingKinds = []Kind{"install", "extension.use"}
 
 // The actors MaskActor shows as recorded: these exactly, and those with these prefixes (a
-// principal's, a publisher's, kista's own). The store's filter of masked actors reads them too.
+// principal's, a publisher key's (publisher:<tenant>), kista's own). The store's filter of masked
+// actors reads them too.
 var (
 	UnmaskedActors   = []string{"", "anonymous"}
 	UnmaskedPrefixes = []string{"principal:", "publisher:", "system:"}

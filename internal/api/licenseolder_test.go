@@ -21,8 +21,8 @@ func TestLicenceOlder(t *testing.T) {
 	m := newMgmt(t)
 	tom := m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"
-	const CI = T + "/licenses?source=publisher:ci"
-	const L = T + "/licenses/tresor?source=publisher:ci"
+	const CI = T + "/licenses?source=tenant:acme" // spec 0053 phase 5a-3: the tenant's own entry
+	const L = T + "/licenses/tresor?source=tenant:acme"
 	tid := m.tenantID(t)
 	now := time.Now().Unix()
 	lic := func(plan string, iat int64) string {
@@ -60,33 +60,27 @@ func TestLicenceOlder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	kid, err := storetest.LicenseKey(ctx, m.st, tid, "tresor", store.KeySourcePublisher, "ci", &m.licKey.PublicKey)
+	kid, err := storetest.LicenseKey(ctx, m.st, tid, "tresor", store.KeySourceTenant, "", &m.licKey.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var twin store.Publisher
-	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		twin = store.Publisher{TenantID: tid, Name: "twin", CreatedBy: "os:1:t"}
-		return tx.InsertPublisher(ctx, &twin)
-	}); err != nil {
-		t.Fatal(err)
-	}
+	twin := m.repoUpstream(t, "twin")
 
 	// refused on an import and on a replacement, before the stored licence is compared
 	etag := call(201, "POST", CI, lic("pro", now-60)).header.Get("ETag")
-	older(m.call(t, "POST", CI, tom, lic("old", now-120)), "publisher:ci")
-	older(m.call(t, "POST", CI, tom, lic("old", now-120), "If-Match", etag), "publisher:ci")
+	older(m.call(t, "POST", CI, tom, lic("old", now-120)), "tenant:acme")
+	older(m.call(t, "POST", CI, tom, lic("old", now-120), "If-Match", etag), "tenant:acme")
 	// an equal iat is not older
 	etag = call(200, "POST", CI, lic("pro", now-60), "If-Match", etag).header.Get("ETag")
 	// a later licence in another entry is not compared
-	put(store.PublisherSource(twin.ID), "twin", kid, now-10, now+86400)
+	put(store.UpstreamSource(twin), "twin", kid, now-10, now+86400)
 	call(200, "POST", CI, lic("pro2", now-50), "If-Match", etag)
 	// a later licence in the entry past its grace counts no more
-	put(store.PublisherSource(m.ciID(t)), "past", kid, now-30, now-1)
+	put(store.TenantSource(tid), "past", kid, now-30, now-1)
 	call(200, "POST", CI, lic("after-past", now-40), "If-Match", "*")
 	// a later licence in the entry under a refused key counts no more
-	put(store.PublisherSource(m.ciID(t)), "refused-key", "kid-refused", now-20, now+86400)
-	older(m.call(t, "POST", CI, tom, lic("under-refused", now-25), "If-Match", "*"), "publisher:ci")
+	put(store.TenantSource(tid), "refused-key", "kid-refused", now-20, now+86400)
+	older(m.call(t, "POST", CI, tom, lic("under-refused", now-25), "If-Match", "*"), "tenant:acme")
 	m.lic.Refuse = map[string]bool{"kid-refused": true}
 	t.Cleanup(func() { m.lic.Refuse = nil })
 	if r := call(200, "POST", CI, lic("under-refused", now-25), "If-Match", "*"); r.json(t)["plan"] != "under-refused" {
@@ -95,18 +89,4 @@ func TestLicenceOlder(t *testing.T) {
 	if r := call(200, "GET", L, ""); r.json(t)["plan"] != "under-refused" {
 		t.Fatalf("the entry's licence: %s", r.body)
 	}
-}
-
-// ciID is the publisher ci's id in acme.
-func (m *mgmt) ciID(t *testing.T) string {
-	t.Helper()
-	var id string
-	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		p, err := tx.GetPublisher(ctx, m.tenantID(t), "ci")
-		id = p.ID
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return id
 }

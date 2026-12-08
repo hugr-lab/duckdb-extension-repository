@@ -266,11 +266,12 @@ func TestAPIItemThenInstall(t *testing.T) {
 	mustFail(t, res[6], "failed to install")
 }
 
-// Spec 0008 (spec 0053 phase 4d: into the catalogue, then placed): CI publishes through the API, an
-// administrator places the version in staging, a release manager holding promote on prod places it
-// there from staging, its previous channel, and DuckDB installs and loads it; a name another source
-// holds in a channel is refused there whatever the grant (spec 0052); a binary under another name is
-// refused; a block stops installs.
+// Spec 0008 (spec 0053 phase 4d: into the catalogue, then placed): CI publishes through the API with
+// one of the tenant's keys (spec 0053 phase 5a-3), an administrator places the version in staging, a
+// release manager holding promote on prod places it there from staging, its previous channel, and
+// DuckDB installs and loads it; a principal holding publish publishes into the same source, the
+// tenant's own (spec 0053 phase 5a-3); a key places nothing; a binary under another name is refused;
+// a block stops installs.
 func TestPublishPromoteInstall(t *testing.T) {
 	b := needBuild(t)
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
@@ -295,15 +296,9 @@ func TestPublishPromoteInstall(t *testing.T) {
 	if _, err := k.keys.Add(ctx, serveAdmin, "acme", "staging", "file:s.pem", true); err != nil {
 		t.Fatal(err)
 	}
-	// CI is a publisher that signs its requests with its key (spec 0023)
-	if _, err := adm.AddPublisher(ctx, serveAdmin, "acme", "ci"); err != nil {
-		t.Fatal(err)
-	}
+	// CI signs its requests with one of the tenant's keys (spec 0023; spec 0053 phase 5a-3: no grant)
 	ci := publisherSigner(t)
-	if _, err := adm.AddPublisherKey(ctx, serveAdmin, "acme", "ci", authorizedKey(ci), time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:ci", []string{"publish"}, tenants.GrantOn{}); err != nil { // tenant-wide
+	if _, err := adm.AddPublisherKey(ctx, serveAdmin, "acme", authorizedKey(ci), time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := k.ten.SetChannelOrder(ctx, serveAdmin, "acme", "", []store.OrderEdge{{Channel: "staging", Next: "prod"}}, ""); err != nil {
@@ -362,32 +357,34 @@ func TestPublishPromoteInstall(t *testing.T) {
 	place := func(sub, channel, name, body string) (int, map[string]any) {
 		return call("POST", "/api/v1/tenants/acme/channels/"+channel+"/extensions/"+name+"/releases/place", sub, "application/json", []byte(body))
 	}
-	if st, m := place("tom", "staging", "loadable_extension_demo", `{"source":"publisher:ci","version":"default-version"}`); st != 201 {
+	// a key places nothing (spec 0053 phase 5a-3: it only publishes)
+	if st, m := place("ci", "staging", "loadable_extension_demo", `{"source":"tenant:acme","version":"default-version"}`); st != 401 {
+		t.Fatalf("a key's placement: %d %v", st, m)
+	}
+	if st, m := place("tom", "staging", "loadable_extension_demo", `{"source":"tenant:acme","version":"default-version"}`); st != 201 {
 		t.Fatalf("placed in staging: %d %v", st, m)
 	}
-	// spec 0052: demo_capi, a name DuckDB's sources have, is published like any other name; placed in
-	// staging from ci, staging's rule then refuses the tenant's own body of it (another source)
+	// spec 0052: demo_capi, a name DuckDB's sources have, is published like any other name; a principal
+	// holding publish publishing the same file brings the same build, of the same source (spec 0053
+	// phase 5a-3: the tenant's own)
 	capi := file("demo_capi")
 	f, err := extfile.Open(bytes.NewReader(capi), int64(len(capi)), 1<<30)
 	if err != nil {
 		t.Fatal(err)
 	}
 	capiPath := C + "demo_capi/builds?version=" + f.Metadata.ExtensionVersion + "&platform=" + b.platform + "&visibility=public"
-	if st, m := call("POST", capiPath, "ci", "application/octet-stream", capi); st != 201 || m["shadows"] != nil {
+	if st, m := call("POST", capiPath, "ci", "application/octet-stream", capi); st != 201 || m["shadows"] != nil || m["source"] != "tenant:acme" {
 		t.Fatalf("demo_capi from ci: %d %v", st, m)
 	}
-	if st, m := call("POST", capiPath, "cw", "application/octet-stream", capi); st != 201 || m["source"] != "tenant" {
-		t.Fatalf("demo_capi from the tenant: %d %v", st, m)
+	if st, m := call("POST", capiPath, "cw", "application/octet-stream", capi); st != 200 || m["source"] != "tenant:acme" {
+		t.Fatalf("demo_capi from a principal holding publish: %d %v", st, m)
 	}
 	capiBody := `{"source":"%s","version":"` + f.Metadata.ExtensionVersion + `"}`
-	if st, m := place("tom", "staging", "demo_capi", fmt.Sprintf(capiBody, "publisher:ci")); st != 201 {
-		t.Fatalf("demo_capi from ci in staging: %d %v", st, m)
-	}
-	if st, m := place("tom", "staging", "demo_capi", fmt.Sprintf(capiBody, "tenant")); st != 409 || m["type"] != "urn:kista:problem:source" {
-		t.Fatalf("demo_capi from the tenant in staging, under another source's name: %d %v", st, m)
+	if st, m := place("tom", "staging", "demo_capi", fmt.Sprintf(capiBody, "tenant:acme")); st != 201 {
+		t.Fatalf("demo_capi in staging: %d %v", st, m)
 	}
 	// the release manager places the version in prod, as staging serves it
-	st, m := place("rm", "prod", "loadable_extension_demo", `{"source":"publisher:ci","version":"default-version"}`)
+	st, m := place("rm", "prod", "loadable_extension_demo", `{"source":"tenant:acme","version":"default-version"}`)
 	if st != 201 {
 		t.Fatalf("placed in prod: %d %v", st, m)
 	}

@@ -100,7 +100,7 @@ func TestInfoVersion(t *testing.T) {
 			}
 		}
 
-		meta := store.EntryMeta{TenantID: tn.ID, PackageType: pkgtype.DuckDBExtension, Source: store.SourceTenant, Name: "tresor",
+		meta := store.EntryMeta{TenantID: tn.ID, PackageType: pkgtype.DuckDBExtension, Source: store.TenantSource(tn.ID), Name: "tresor",
 			Summary: "A vault", SetBy: "os:1:t", SetAt: time.Now().UTC().Truncate(time.Microsecond)}
 		step("an entry's metadata", []string{"tresor"}, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, meta) })
 		step("a name marked alone", []string{"acl"}, func(tx *store.Tx) error {

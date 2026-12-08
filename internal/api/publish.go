@@ -178,28 +178,15 @@ func (h *Handler) readUpload(w http.ResponseWriter, r *http.Request, c caller) (
 	return u, true
 }
 
-// keyID is the id of the publisher's key that signed the request, "" for another caller.
+// keyID is the id of the tenant's publisher key that signed the request, "" for another caller.
 func keyID(c caller) string {
-	if c.pub == nil || len(c.pub.Publishers) == 0 {
+	if c.pub == nil {
 		return ""
 	}
-	return c.pub.Publishers[0].KeyID
+	return c.pub.KeyID
 }
 
-// keySources are the ids of the caller's matched publishers, sources of licence keys (spec 0021;
-// spec 0053: every publisher).
-func keySources(c caller) []string {
-	if c.pub == nil {
-		return nil
-	}
-	var out []string
-	for _, m := range c.pub.Publishers {
-		out = append(out, m.Publisher.ID)
-	}
-	return out
-}
-
-// provenance of a publication: the actor, and a publisher's credential (spec 0008, 0023).
+// provenance of a publication: the actor, and a publisher key's credential (spec 0008, 0023).
 func provenance(a authz.Actor, c caller) string {
 	if c.pub != nil {
 		return c.pub.Provenance(a.String())

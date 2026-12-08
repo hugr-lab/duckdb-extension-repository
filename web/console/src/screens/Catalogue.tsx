@@ -14,7 +14,7 @@ import { Reports } from './Reports'
 import { followWords, holdWords, type SourceRow } from './Sources'
 
 // The catalogue (spec 0033): every build that arrives in a tenant, mirrored or published, lands
-// there as a build of its source (an upstream, a publisher, the tenant), names side by side; a
+// there as a build of its source (an upstream, or the tenant's own: tenant:<name>), names side by side; a
 // channel takes from it by its rules, and its administrators place versions by hand. Revoked and
 // withdrawn versions are the server's states: the console only shows them.
 
@@ -632,8 +632,7 @@ function CellView({ cell, name, channel, onRule }: { cell: Cell; name: string; c
 }
 
 /** A rule for a name in a channel, from a source (spec 0033), set from the catalogue's matrix or
- * the queue: PUT …/sources/{name}. The channel is given, or chosen among channels. The tenant's own
- * source is never automatic. */
+ * the queue: PUT …/sources/{name}. The channel is given, or chosen among channels. */
 export function RuleDialog(props: {
   open: boolean
   channel: string
@@ -683,9 +682,9 @@ export function RuleDialog(props: {
           </select>
         </Field>
       )}
-      <Field label="Mode" hint="the tenant's own source is never automatic: it is everyone who may publish in the tenant">
+      <Field label="Mode">
         <select className="field" value={mode} onChange={(e) => setMode(e.target.value)} data-autofocus>
-          <option value="auto" disabled={props.source === 'tenant'}>auto</option>
+          <option value="auto">auto</option>
           <option value="manual">manual</option>
         </select>
       </Field>
@@ -824,7 +823,7 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
             const choices = [...new Set([...sources, ...(rules[c]?.source ? [rules[c]!.source] : [])])].sort()
             return (
               <select aria-label={`${c} takes it from`} className="field py-1 font-mono text-[13px]" value={d.source} disabled={!perms.channelAdmin(c)}
-                onChange={(e) => setDrafts({ ...drafts, [c]: { source: e.target.value, mode: e.target.value === 'tenant' && d.mode === 'auto' ? 'manual' : d.mode } })}>
+                onChange={(e) => setDrafts({ ...drafts, [c]: { source: e.target.value, mode: d.mode } })}>
                 {!rules[c] && <option value="">no rule</option>}
                 {choices.map((s) => <option key={s} value={s} disabled={removedSource(s)}>{s}</option>)}
               </select>
@@ -836,7 +835,7 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
               <select aria-label={`${c} rule's mode`} className="field py-1 text-[13px]" value={d.mode} disabled={!perms.channelAdmin(c) || !d.source}
                 onChange={(e) => setDrafts({ ...drafts, [c]: { ...d, mode: e.target.value } })}>
                 {d.mode !== 'auto' && d.mode !== 'manual' && <option value={d.mode}>{modeWords(d.mode)}</option>}
-                <option value="auto" disabled={d.source === 'tenant'}>auto</option>
+                <option value="auto">auto</option>
                 <option value="manual">manual</option>
               </select>
             )
@@ -874,8 +873,8 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
 }
 
 /** A source's builds of a name: its versions with their builds and where each is placed; placing a
- * version, withdrawing a publisher's version (a server administrator), purging a build placed
- * nowhere; its licence. */
+ * version, withdrawing a version of the tenant's own source (a server administrator), purging a build
+ * placed nowhere; its licence. */
 function SourceSection({ entry: e, many, targets, onChanged }: { entry: CatalogueEntry; many: boolean; targets: string[]; onChanged: () => void }) {
   const { client, api, perms } = useTenant()
   const { source, name } = e
@@ -915,7 +914,7 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
               actions={(
                 <span role="group" aria-label={actions(v.version)} className="flex gap-1.5">
                   {st === 'available' && targets.length > 0 && <Button disabled={busy} onClick={() => setPlacing(v.version)}>Place…</Button>}
-                  {st !== 'withdrawn' && perms.server && source.startsWith('publisher:') && !removedSource(source) && (
+                  {st !== 'withdrawn' && perms.server && source.startsWith('tenant:') && !removedSource(source) && (
                     <Button tone="danger-outline" disabled={busy} onClick={() => { setReason(''); setWithdrawing(v.version) }}>Withdraw…</Button>
                   )}
                 </span>
@@ -994,7 +993,7 @@ export function SourceLicence({ source, name }: { source: string; name: string }
   const { client, api } = useTenant()
   const list = useLoad(() => client.get<{ licenses: { name: string; entry: string; plan: string; holder?: string; holder_id: string; expires_at: string; status: string; visibility: string }[] }>(`${api}/licenses`), [api])
   // the licence keys the entry's live builds declare (spec 0035): what an import into it accepts
-  const keys = useLoad(() => (removedSource(source) || source === 'tenant' ? Promise.resolve(null)
+  const keys = useLoad(() => (removedSource(source) ? Promise.resolve(null)
     : client.get<{ names: { name: string; keys: { kid: string; sources: { builds: number }[] }[] }[] }>(
       `${api}/license-keys/${seg(name)}?${new URLSearchParams({ source })}`)), [api, name, source])
   if (list.error) return <ErrorBox error={list.error} />

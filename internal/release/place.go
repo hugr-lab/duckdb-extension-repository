@@ -22,7 +22,7 @@ import (
 var placer = authz.Actor{Kind: authz.ActorSystem, ID: "placement"}
 
 // PlaceOptions name what to place by hand: a version of the name from a source of the tenant (as
-// answers name it: tenant, upstream:<name>, publisher:<name>).
+// answers name it: tenant:<the tenant's name>, upstream:<name>).
 type PlaceOptions struct {
 	Source, Version string
 	// PackageType is the build's type a caller names ("": the channel's); another type than the
@@ -74,7 +74,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 	case errors.Is(err, store.ErrNoSource) && !admin:
 		return nil, false, missing
 	case errors.Is(err, store.ErrNoSource):
-		return nil, false, fmt.Errorf("%w: %q is not a source of the tenant (tenant, upstream:<an upstream>, publisher:<a publisher>)",
+		return nil, false, fmt.Errorf("%w: %q is not a source of the tenant (tenant:<the tenant>, upstream:<an upstream>)",
 			store.ErrInvalid, o.Source)
 	case err != nil:
 		return nil, false, err

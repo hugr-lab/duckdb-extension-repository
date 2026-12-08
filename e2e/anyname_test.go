@@ -6,21 +6,21 @@ import (
 	"testing"
 )
 
-// Spec 0052: no name is reserved. A publisher with publish tenant-wide, naming no extension,
-// publishes a build under httpfs, a name DuckDB's core repository has, placed in prod (spec 0053
-// phase 4d: into the catalogue, then by hand); DuckDB installs and loads it FROM the channel, under
-// the channel's key. A second publisher with the same wide grant is refused in prod under the name:
-// the channel's rule, which the first placement wrote, holds it.
+// Spec 0052: no name is reserved. A publisher key (spec 0053 phase 5a-3: the tenant's, holding no
+// grant: it publishes any name) publishes a build under httpfs, a name DuckDB's core repository has,
+// placed in prod (spec 0053 phase 4d: into the catalogue, then by hand); DuckDB installs and loads it
+// FROM the channel, under the channel's key. Another key of the tenant publishing it is the same
+// source and the same build: found in the catalogue, placed already.
 func TestWideGrantPublishesAnyName(t *testing.T) {
 	b := needBuild(t)
 	k := startKista(t, b)
 	public := url.Values{"visibility": {"public"}}
-	first := k.publisherKey(t, "wide-ci") // publish tenant-wide, no extension named
+	first := k.publisherKey(t, "wide-ci")
 	if st := k.publishPlaced(t, "httpfs", first, public); st != 201 {
 		t.Fatalf("httpfs under a wide grant: %d", st)
 	}
 	v, err := k.rel.Source(context.Background(), serveAdmin, "acme", "prod", "httpfs")
-	if err != nil || v.Source != "publisher:wide-ci" {
+	if err != nil || v.Source != ownLabel {
 		t.Fatalf("the rule the placement wrote: %+v %v", v, err)
 	}
 	res := newSession(t, b, nil).exec(
@@ -35,7 +35,7 @@ func TestWideGrantPublishesAnyName(t *testing.T) {
 		t.Fatalf("httpfs not loaded: %v", res[3].Rows)
 	}
 	second := k.publisherKey(t, "other-ci")
-	if st := k.publishPlaced(t, "httpfs", second, public); st != 409 {
-		t.Fatalf("a second publisher under the name: %d", st)
+	if st := k.publishPlaced(t, "httpfs", second, public); st != 200 {
+		t.Fatalf("another key of the tenant under the name: %d", st)
 	}
 }

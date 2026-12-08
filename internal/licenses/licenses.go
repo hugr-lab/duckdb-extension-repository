@@ -84,7 +84,7 @@ type View struct {
 	PackageType string `json:"package_type,omitempty"`
 	Name        string `json:"name"`
 	// Entry is the licence's catalogue entry (spec 0035), by its source: upstream:<name>,
-	// publisher:<name>, or a removed one's upstream-id:<id> or publisher-id:<id>.
+	// tenant:<name>, or a removed one's upstream-id:<id> or tenant-id:<id>.
 	Entry      string            `json:"entry"`
 	ID         string            `json:"id"`
 	Issuer     string            `json:"issuer"`
@@ -109,8 +109,8 @@ type View struct {
 func seconds(n int64) string { return time.Unix(n, 0).UTC().Format(time.RFC3339) }
 
 // labels names entries by their sources as the licence routes do (spec 0033 phase B; spec 0035): a
-// live upstream's or publisher's as spec 0031 does (upstream:<name>, publisher:<name>), a removed
-// one's by its id (upstream-id:<id>, publisher-id:<id>).
+// live upstream's or the tenant's as spec 0031 does (upstream:<name>, tenant:<name>), a removed
+// one's by its id (upstream-id:<id>, tenant-id:<id>).
 type labels map[string]string
 
 func (s *Service) labels(ctx context.Context, tenantID string) (labels, error) {
@@ -124,9 +124,9 @@ func (lb labels) of(src string) string {
 	return idLabel(src)
 }
 
-// idLabel is a source by its id: upstream-id:<id>, publisher-id:<id>.
+// idLabel is a source by its id: upstream-id:<id>, tenant-id:<id>.
 func idLabel(src string) string {
-	if kind, id, ok := strings.Cut(src, ":"); ok && (kind == store.KeySourceUpstream || kind == store.KeySourcePublisher) {
+	if kind, id, ok := strings.Cut(src, ":"); ok && (kind == store.KeySourceUpstream || kind == store.KeySourceTenant) {
 		return kind + "-id:" + id
 	}
 	return src
@@ -353,10 +353,11 @@ func (s *Service) verifyIn(ctx context.Context, tx *store.Tx, tenantID, packageT
 	return s.verify(tok, keys, " from "+label)
 }
 
-// entry reads the catalogue entry a caller names by its source (spec 0035): a live upstream or
-// publisher of the tenant whose builds can declare licence keys (upstream:<name>, publisher:<name>,
-// upstream-id:<id>, publisher-id:<id>). With removed set (a removal), the id form of a removed
-// source names its entry too, live false. Anything else is invalid, naming why.
+// entry reads the catalogue entry a caller names by its source (spec 0035): a live upstream of the
+// tenant, or the tenant itself (spec 0053 phase 5a-3), whose builds can declare licence keys
+// (upstream:<name>, tenant:<the tenant's name>, upstream-id:<id>, tenant-id:<id>). With removed set (a
+// removal), the id form of a removed source names its entry too, live false. Anything else is
+// invalid, naming why.
 func (s *Service) entry(ctx context.Context, tenantID, label string, removed bool) (src string, live bool, err error) {
 	invalid := func(why string) (string, bool, error) {
 		return "", false, fmt.Errorf("%w: ?source= %s", store.ErrInvalid, why)
@@ -364,11 +365,9 @@ func (s *Service) entry(ctx context.Context, tenantID, label string, removed boo
 	idForm := false
 	switch label {
 	case "":
-		return invalid("names the licence's entry: upstream:<name>, publisher:<name>, upstream-id:<id> or publisher-id:<id>")
-	case store.SourceTenant:
-		return invalid("tenant: the tenant's own builds declare no licence keys, so its entries carry no licence")
+		return invalid("names the licence's entry: upstream:<name>, tenant:<the tenant's name>, upstream-id:<id> or tenant-id:<id>")
 	}
-	for _, kind := range []string{store.KeySourceUpstream, store.KeySourcePublisher} {
+	for _, kind := range []string{store.KeySourceUpstream, store.KeySourceTenant} {
 		if id, ok := strings.CutPrefix(label, kind+"-id:"); ok {
 			if src, idForm = kind+":"+id, true; !store.ValidLicenseEntry(src) {
 				return invalid(fmt.Sprintf("%q is malformed", label))
@@ -376,11 +375,11 @@ func (s *Service) entry(ctx context.Context, tenantID, label string, removed boo
 		}
 	}
 	if !idForm {
-		if !strings.HasPrefix(label, store.SourceUpstreamPrefix) && !strings.HasPrefix(label, store.SourcePublisherPrefix) {
-			return invalid(fmt.Sprintf("%q is malformed: upstream:<name>, publisher:<name>, upstream-id:<id> or publisher-id:<id>", label))
+		if !strings.HasPrefix(label, store.SourceUpstreamPrefix) && !strings.HasPrefix(label, store.SourceTenantPrefix) {
+			return invalid(fmt.Sprintf("%q is malformed: upstream:<name>, tenant:<the tenant's name>, upstream-id:<id> or tenant-id:<id>", label))
 		}
 		if src, err = s.Store.ResolveSource(ctx, tenantID, label); errors.Is(err, store.ErrNoSource) {
-			return invalid(fmt.Sprintf("%q is no upstream or publisher of the tenant", label))
+			return invalid(fmt.Sprintf("%q is no upstream of the tenant, nor the tenant", label))
 		} else if err != nil {
 			return "", false, err
 		}
@@ -392,9 +391,9 @@ func (s *Service) entry(ctx context.Context, tenantID, label string, removed boo
 	case !live && removed && idForm:
 		return src, false, nil
 	case !live && idForm:
-		return invalid(fmt.Sprintf("%q is removed, or no upstream or publisher of the tenant", label))
+		return invalid(fmt.Sprintf("%q is removed, or no upstream of the tenant, nor the tenant", label))
 	case !live:
-		return invalid(fmt.Sprintf("%q is no upstream or publisher of the tenant", label))
+		return invalid(fmt.Sprintf("%q is no upstream of the tenant, nor the tenant", label))
 	case kind != "" && kind != store.UpstreamRepo:
 		return invalid(fmt.Sprintf("%q is a DuckDB %s upstream: it declares no licence keys, so its entries carry no licence", label,
 			strings.TrimPrefix(kind, "duckdb-")))

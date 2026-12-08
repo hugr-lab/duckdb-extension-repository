@@ -37,6 +37,7 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 	hash := strings.Repeat(n, 64)
 	sig := make([]byte, 256)
 	tid, cid := tn.ID, ch.ID
+	own := store.TenantSource(tid) // spec 0053 phase 5a-3: the tenant's own source
 	for _, q := range []struct {
 		sql  string
 		args []any
@@ -45,28 +46,28 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 		{"INSERT INTO channel_duckdb_versions (channel_id, duckdb_version_id) VALUES (?, ?)", []any{cid, id("v")}},
 		{"INSERT INTO key_events (id, key_id, to_state, actor, forced, at) VALUES (?, ?, 'active', 'os:1:t', ?, ?)", []any{id("e"), key.ID, false, now}},
 		{"INSERT INTO builds (id, tenant_id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, origin, created_at, created_by, checked) " +
-			"VALUES (?, ?, 'tenant', 'acl', '1.0', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, 'admin', ?, 'os:1:t', ?)", []any{id("b"), tid, hash, now, true}},
-		{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, created_at, " +
-			"created_by, state_changed_at, state_changed_by, version, origin) VALUES (?, ?, ?, ?, 'acl', '1.0', 'linux_amd64', 'v2.0.0', 'active', " +
-			"'public', 1, ?, 'os:1:t', ?, 'os:1:t', 1, 'admin')", []any{id("r"), tid, cid, id("b"), now, now}},
+			"VALUES (?, ?, ?, 'acl', '1.0', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, 'admin', ?, 'os:1:t', ?)", []any{id("b"), tid, own, hash, now, true}},
+		{"INSERT INTO releases (id, tenant_id, channel_id, build_id, source, name, package_version, platform, slot, state, visibility, seq, created_at, " +
+			"created_by, state_changed_at, state_changed_by, version, origin) VALUES (?, ?, ?, ?, ?, 'acl', '1.0', 'linux_amd64', 'v2.0.0', 'active', " +
+			"'public', 1, ?, 'os:1:t', ?, 'os:1:t', 1, 'admin')", []any{id("r"), tid, cid, id("b"), own, now, now}},
 		{"INSERT INTO build_license_keys (tenant_id, build_id, kid, pem, source_kind, source_id, recorded_at) VALUES (?, ?, ?, 'pem', 'upstream', ?, ?)",
 			[]any{tid, id("b"), "sha256:" + hash, id("u"), now}},
 		{"INSERT INTO release_signatures (release_id, channel_id, key_id, signature, created_at) VALUES (?, ?, ?, ?, ?)", []any{id("r"), cid, key.ID, sig, now}},
 		{"UPDATE channels SET serving_key_id = ? WHERE id = ?", []any{key.ID, cid}},
 		{"INSERT INTO purged_slots (channel_id, source, name, package_version, platform, slot, abi, body_hash, seq, release_id, purged_at) " +
-			"VALUES (?, 'tenant', 'old', '0.1', 'linux_amd64', 'v2.0.0', 'cpp', ?, 1, ?, ?)", []any{cid, hash, id("q"), now}},
+			"VALUES (?, ?, 'old', '0.1', 'linux_amd64', 'v2.0.0', 'cpp', ?, 1, ?, ?)", []any{cid, own, hash, id("q"), now}},
 		{"INSERT INTO blocks (tenant_id, body_hash, reason, created_at, created_by) VALUES (?, ?, 'CVE', ?, 'os:1:t')", []any{tid, hash, now}},
 		{"INSERT INTO withdrawn_versions (tenant_id, package_type, source, name, package_version, reason, withdrawn_by, withdrawn_at) " +
-			"VALUES (?, 'duckdb_extension', ?, 'geo', '1.0', 'CVE', 'os:1:t', ?)", []any{tid, "publisher:" + id("d"), now}},
+			"VALUES (?, 'duckdb_extension', ?, 'geo', '1.0', 'CVE', 'os:1:t', ?)", []any{tid, own, now}},
 		{"INSERT INTO entry_meta (tenant_id, package_type, source, name, summary, icon_sha256, icon_width, icon_height, icon_bytes, set_by, set_at) " +
-			"VALUES (?, 'duckdb_extension', 'tenant', 'acl', 'Access control', ?, 64, 64, 100, 'os:1:t', ?)", []any{tid, hash, now}},
-		{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, 'json', 'tenant', 'manual', 'os:1:t', ?)", []any{cid, now}},
-		{"INSERT INTO channel_follows (channel_id, source, set_by, set_at) VALUES (?, 'publisher:x', 'os:1:t', ?)", []any{cid, now}},
+			"VALUES (?, 'duckdb_extension', ?, 'acl', 'Access control', ?, 64, 64, 100, 'os:1:t', ?)", []any{tid, own, hash, now}},
+		{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, 'json', ?, 'manual', 'os:1:t', ?)", []any{cid, own, now}},
+		{"INSERT INTO channel_follows (channel_id, source, set_by, set_at) VALUES (?, ?, 'os:1:t', ?)", []any{cid, "upstream:" + id("u"), now}},
 		// spec 0050: a name an index change marked, which references the channel
 		{"INSERT INTO channel_info_names (channel_id, name, version) VALUES (?, 'acl', 1)", []any{cid}},
 		// spec 0041: a channel's decision, which references the channel
 		{"INSERT INTO decisions (id, tenant_id, package_type, channel_id, kind, source, name, package_version, version, decided_by, decided_at) " +
-			"VALUES (?, ?, 'duckdb_extension', ?, 'skip', 'tenant', 'acl', '1.0', 1, 'os:1:t', ?)", []any{id("w"), tid, cid, now}},
+			"VALUES (?, ?, 'duckdb_extension', ?, 'skip', ?, 'acl', '1.0', 1, 'os:1:t', ?)", []any{id("w"), tid, cid, own, now}},
 		// spec 0043: the channels' order, which references channels twice (here one channel as its own
 		// next: the service never writes it, the schema takes it)
 		{"INSERT INTO channel_next (channel_id, next_channel_id, set_by, set_at) VALUES (?, ?, 'os:1:t', ?)", []any{cid, cid, now}},
@@ -101,9 +102,8 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 			"grace_until, source, upstream_id, visibility, actor, updated_at, version, entry_source) VALUES (?, 'json', 'l1', 'https://i.example', 'acme', '', " +
 			"'pro', 't', ?, 1, 2, 3, 'upstream', ?, 'private', 'system:licenses', ?, 1, ?)", []any{tid, fp("l"), id("u"), now, "upstream:" + id("u")}},
 		{"INSERT INTO license_syncs (upstream_id, tenant_id, last_run_at, last_result) VALUES (?, ?, ?, '{}')", []any{id("u"), tid, now}},
-		{"INSERT INTO publishers (id, tenant_id, name, created_at, created_by) VALUES (?, ?, 'ci', ?, 'os:1:t')", []any{id("p"), tid, now}},
-		{"INSERT INTO publisher_keys (id, tenant_id, publisher_id, type, public_key, fingerprint, title, created_at, created_by) " +
-			"VALUES (?, ?, ?, 'ssh-ed25519', 'ssh-ed25519 AAAA', ?, '', ?, 'os:1:t')", []any{id("k"), tid, id("p"), "SHA256:" + hash[:43], now}},
+		{"INSERT INTO publisher_keys (id, tenant_id, type, public_key, fingerprint, title, created_at, created_by) " +
+			"VALUES (?, ?, 'ssh-ed25519', 'ssh-ed25519 AAAA', ?, '', ?, 'os:1:t')", []any{id("k"), tid, "SHA256:" + hash[:43], now}},
 		{"INSERT INTO issuers (id, tenant_id, name, url, algorithms, required_claims, roles_claim, groups_claim, client_claim, max_token_lifetime, " +
 			"created_at, created_by) VALUES (?, ?, 'corp', 'https://idp.example', '[]', '{}', '', '', '', 3600, ?, 'os:1:t')", []any{id("i"), tid, now}},
 		{"INSERT INTO issuer_console_clients (issuer_id, client_id, scopes, audience_parameter, audience, created_at, created_by) " +

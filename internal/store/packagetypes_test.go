@@ -3,10 +3,8 @@ package store_test
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -16,149 +14,6 @@ import (
 // testType is a second package type, registered by the tests that need one (spec 0034: two names
 // of one spelling in two types never collide).
 const testType = "test_package"
-
-// Migration 0039 (spec 0034 phase 2) gives every key that holds a name its package type: on a
-// populated database at level 38, every row is duckdb_extension (a grant without a name "*"), is
-// read back through the store, and the new keys take the same name in another type.
-func TestMigrationPackageTypes(t *testing.T) {
-	each(t, func(t *testing.T, e storetest.Engine) {
-		s := e.Fresh(t, 1)[0]
-		if err := store.MigrateTo(ctx, s, 38); err != nil {
-			t.Fatal(err)
-		}
-		now := store.TimeArg(s, time.Date(2026, 10, 24, 10, 0, 0, 0, time.UTC))
-		id := func(k string) string { return k + "0000000-0000-0000-0000-000000000000" }
-		hash := func(c string) string { return strings.Repeat(c, 64) }
-		const tid = "t0000000-0000-0000-0000-000000000000"
-		cid := id("c")
-		exec := func(qs ...[]any) {
-			t.Helper()
-			for _, q := range qs {
-				if err := store.ExecRaw(ctx, s, q[0].(string), q[1:]...); err != nil {
-					t.Fatalf("%s: %v", q[0], err)
-				}
-			}
-		}
-		exec(
-			[]any{"INSERT INTO tenants (id, name, display_name, state, created_at, version) VALUES (?, 'acme', '', 'active', ?, 1)", tid, now},
-			[]any{"INSERT INTO channels (id, tenant_id, name, kind, created_at, version, release_version) VALUES (?, ?, 'prod', 'signed', ?, 1, 1)", cid, tid, now},
-			[]any{"INSERT INTO issuers (id, tenant_id, name, url, algorithms, required_claims, roles_claim, groups_claim, client_claim, max_token_lifetime, " +
-				"created_at, created_by) VALUES (?, ?, 'corp', 'https://idp.example', '[]', '{}', '[]', '[]', '[]', 3600, ?, 'os:1:t')", id("i"), tid, now},
-			// grants: on a name in a channel, on the channel, and on the tenant
-			[]any{"INSERT INTO grants (id, tenant_id, issuer_id, kind, value, channel_id, package, verbs, created_at, created_by) " +
-				"VALUES (?, ?, ?, 'role', 'dev', ?, 'acl', 'install', ?, 'os:1:t')", id("1"), tid, id("i"), cid, now},
-			[]any{"INSERT INTO grants (id, tenant_id, issuer_id, kind, value, channel_id, verbs, created_at, created_by) " +
-				"VALUES (?, ?, ?, 'role', 'ops', ?, 'admin', ?, 'os:1:t')", id("2"), tid, id("i"), cid, now},
-			[]any{"INSERT INTO grants (id, tenant_id, issuer_id, kind, value, verbs, created_at, created_by) " +
-				"VALUES (?, ?, ?, 'role', 'admin', 'admin', ?, 'os:1:t')", id("3"), tid, id("i"), now},
-			// a group and its member
-			[]any{"INSERT INTO package_groups (id, tenant_id, name, description, version, created_at, created_by) " +
-				"VALUES (?, ?, 'platform', '', 1, ?, 'os:1:t')", id("g"), tid, now},
-			[]any{"INSERT INTO package_group_members (group_id, tenant_id, package, added_at, added_by) VALUES (?, ?, 'acl', ?, 'os:1:t')", id("g"), tid, now},
-			// a server reservation and a tenant's (dropped since: migrations 0046 and 0061), a licence, a build
-			[]any{"INSERT INTO reserved_names (name, kind, added_at) VALUES ('kista_x', 'core', ?)", now},
-			[]any{"INSERT INTO reserved_name_sources (name, source, added_at) VALUES ('kista_x', 'admin:os:1:t', ?)", now},
-			[]any{"INSERT INTO tenant_reserved_names (tenant_id, name, holder, added_at, added_by) VALUES (?, 'held', 'enterest', ?, 'os:1:t')", tid, now},
-			[]any{"INSERT INTO licenses (tenant_id, name, license_id, issuer, holder_id, holder, plan_name, token, key_fp, issued_at, expires_at, " +
-				"grace_until, source, visibility, actor, updated_at, version) VALUES (?, 'tresor', 'l1', 'https://issuer.example', 'acme', 'Acme', " +
-				"'pro', 't.tresor', 'kid', 1, 4102444800, 4103049600, 'import', 'private', 'os:1:t', ?, 1)", tid, now},
-			[]any{"INSERT INTO builds (id, tenant_id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, origin, " +
-				"created_at, created_by, checked) VALUES (?, ?, 'publisher:p', 'acl', '1.2.3', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, " +
-				"'publication', ?, 'os:1:t', ?)", id("b"), tid, hash("1"), now, true},
-			// rows referencing the build: its release and a licence key it declares (SQLite rebuilds
-			// builds, and neither may go with it)
-			[]any{"INSERT INTO releases (id, tenant_id, channel_id, build_id, source, name, package_version, platform, slot, state, visibility, seq, " +
-				"created_at, created_by, state_changed_at, state_changed_by, version, origin) VALUES (?, ?, ?, ?, 'publisher:p', 'acl', '1.2.3', " +
-				"'linux_amd64', 'v2.0.0', 'active', 'public', 1, ?, 'os:1:t', ?, 'os:1:t', 1, 'publication')", id("r"), tid, cid, id("b"), now, now},
-			[]any{"INSERT INTO build_license_keys (tenant_id, build_id, kid, pem, source_kind, source_id, recorded_at) " +
-				"VALUES (?, ?, 'kid1', 'pem', 'publisher', ?, ?)", tid, id("b"), id("p"), now},
-		)
-		// migration 0042 finds no source for the licence's key, and 0043 drops a licence of none
-		// (spec 0035): it is given its entry in between
-		if err := store.MigrateTo(ctx, s, 42); err != nil {
-			t.Fatal(err)
-		}
-		exec([]any{"UPDATE licenses SET owner_source = 'publisher:p'"})
-		if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
-			t.Fatal(err)
-		}
-
-		if ch, err := s.GetChannel(ctx, "acme", "prod"); err != nil || ch.PackageType != pkgtype.DuckDBExtension {
-			t.Fatalf("the channel: %+v %v", ch, err)
-		}
-		a, err := s.GetTenantAuth(ctx, tid)
-		if err != nil {
-			t.Fatal(err)
-		}
-		types := map[string]string{}
-		for _, g := range a.Grants {
-			types[g.ID] = g.PackageType
-		}
-		if len(types) != 3 || types[id("1")] != pkgtype.DuckDBExtension || types[id("2")] != pkgtype.Any || types[id("3")] != pkgtype.Any {
-			t.Fatalf("the grants' types: %v", types)
-		}
-		inTx(t, s, func(tx *store.Tx) error {
-			if n, err := tx.TenantAdminGrants(ctx, tid); err != nil || n != 1 {
-				t.Errorf("tenant admin grants %d %v", n, err)
-			}
-			return nil
-		})
-		if ms, err := s.GroupMembers(ctx, id("g")); err != nil || len(ms) != 1 || ms[0].PackageType != pkgtype.DuckDBExtension || ms[0].Name != "acl" {
-			t.Fatalf("members: %+v %v", ms, err)
-		}
-		if l, err := nameLicense(ctx, s, tid, pkgtype.DuckDBExtension, "tresor"); err != nil || l.LicenseID != "l1" || l.PackageType != pkgtype.DuckDBExtension {
-			t.Fatalf("the licence: %+v %v", l, err)
-		}
-		inTx(t, s, func(tx *store.Tx) error {
-			b, err := tx.GetBuild(ctx, id("b"))
-			if err != nil || b.PackageType != pkgtype.DuckDBExtension || b.Slot() != "v2.0.0" {
-				t.Errorf("the build: %+v %v", b, err)
-			}
-			if kids, err := store.QueryStrings(ctx, tx, "SELECT kid FROM build_license_keys WHERE build_id = ?", id("b")); err != nil ||
-				!slices.Equal(kids, []string{"kid1"}) {
-				t.Errorf("the build's licence keys: %v %v", kids, err)
-			}
-			return nil
-		})
-		if rs, err := s.ListReleases(ctx, cid, "acl"); err != nil || len(rs) != 1 || rs[0].ID != id("r") || rs[0].BuildID != id("b") {
-			t.Fatalf("the build's release: %+v %v", rs, err)
-		}
-
-		// a grant that names a package never holds "*"
-		if err := store.ExecRaw(ctx, s, "INSERT INTO grants (id, tenant_id, issuer_id, kind, value, package_type, package, verbs, created_at, created_by) "+
-			"VALUES (?, ?, ?, 'role', 'x', '*', 'acl', 'install', ?, 'os:1:t')", id("4"), tid, id("i"), now); err == nil {
-			t.Fatal(`a named grant of "*" was stored`)
-		}
-		// the new keys take the same name in another type: a build of the same source, name and body,
-		// its slot, a licence, a member
-		exec(
-			[]any{"INSERT INTO builds (id, tenant_id, package_type, source, name, package_version, platform, abi, duckdb_version, slot, " +
-				"body_hash, origin, created_at, created_by, checked) VALUES (?, ?, 'other_type', 'publisher:p', 'acl', '1.2.3', 'linux_amd64', " +
-				"'cpp', 'v2.0.0', 'v2.0.0', ?, 'publication', ?, 'os:1:t', ?)", id("d"), tid, hash("1"), now, true},
-			[]any{"INSERT INTO licenses (tenant_id, package_type, name, license_id, issuer, holder_id, holder, plan_name, token, key_fp, issued_at, " +
-				"expires_at, grace_until, source, visibility, actor, updated_at, version, entry_source) VALUES (?, 'other_type', 'tresor', 'l2', " +
-				"'https://issuer.example', 'acme', 'Acme', 'pro', 't.x', 'kid', 1, 4102444800, 4103049600, 'import', 'private', 'os:1:t', ?, 1, 'publisher:p')", tid, now},
-			[]any{"INSERT INTO package_group_members (group_id, tenant_id, package_type, package, added_at, added_by) VALUES (?, ?, 'other_type', 'acl', ?, 'os:1:t')",
-				id("g"), tid, now},
-		)
-		// within a type the slot holds one body
-		if err := store.ExecRaw(ctx, s, "INSERT INTO builds (id, tenant_id, package_type, source, name, package_version, platform, abi, "+
-			"duckdb_version, slot, body_hash, origin, created_at, created_by, checked) VALUES (?, ?, 'other_type', 'publisher:p', 'acl', "+
-			"'1.2.3', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, 'publication', ?, 'os:1:t', ?)", id("e"), tid, hash("2"), now, true); err == nil {
-			t.Fatal("a second body in a type's slot was stored")
-		}
-		// a type this binary does not know is read as nothing: the rows above stay unseen
-		if ms, err := s.GroupMembers(ctx, id("g")); err != nil || len(ms) != 1 {
-			t.Fatalf("members with an unknown type's: %+v %v", ms, err)
-		}
-		if gr, err := s.GetPackageGroup(ctx, tid, "platform"); err != nil || gr.Members != 1 {
-			t.Fatalf("the member count with an unknown type's: %+v %v", gr, err)
-		}
-		if l, err := nameLicense(ctx, s, tid, pkgtype.DuckDBExtension, "tresor"); err != nil || l.LicenseID != "l1" {
-			t.Fatalf("the licence: %+v %v", l, err)
-		}
-	})
-}
 
 // A second package type (spec 0034): the same name in two types never collides in the catalogue,
 // its slots, the licences or the groups, and grants and channels keep to their
@@ -189,9 +44,7 @@ func TestPackageTypes(t *testing.T) {
 		}
 
 		// the catalogue: one source's build of one name and body in each type, and their slots
-		pub := store.Publisher{TenantID: tn.ID, Name: "p"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &pub) })
-		psrc := store.PublisherSource(pub.ID)
+		psrc := store.TenantSource(tn.ID)
 		build := func(typ, body string) store.Build {
 			b := cppBuild(tn, "snowflake", "1.0.0", body)
 			b.PackageType, b.Source, b.Origin = typ, psrc, store.OriginPublication
@@ -209,9 +62,7 @@ func TestPackageTypes(t *testing.T) {
 			t.Fatalf("the slot within a type: %v", err)
 		}
 		other := cppBuild(tn, "snowflake", "1.0.0", "3")
-		q := store.Publisher{TenantID: tn.ID, Name: "q"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &q) })
-		other.PackageType, other.Source, other.Origin = "", store.PublisherSource(q.ID), store.OriginPublication
+		other.PackageType, other.Source, other.Origin = "", store.UpstreamSource(testUpstream(t, s, tn, "q").ID), store.OriginUpstream
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &other) })
 		for typ, want := range map[string]string{pkgtype.DuckDBExtension: x.ID, testType: y.ID} {
 			bs, err := s.SourceBuilds(ctx, tn.ID, typ, psrc, "snowflake")

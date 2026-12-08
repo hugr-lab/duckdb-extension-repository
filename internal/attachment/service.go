@@ -198,7 +198,7 @@ func (s *Service) List(ctx context.Context, a authz.Actor, tenant string, pkg pk
 }
 
 // ListOf is List narrowed to the bodies of the extension's builds of one source, as a caller names
-// it (tenant, upstream:<name>, publisher:<name>; "": any), and of one package version ("": any):
+// it (tenant:<the tenant's name>, upstream:<name>; "": any), and of one package version ("": any):
 // the documents about a version that waits for a decision (spec 0045).
 func (s *Service) ListOf(ctx context.Context, a authz.Actor, tenant string, pkg pkgtype.Key, source, version string) ([]store.Attachment, error) {
 	t, err := s.reader(ctx, a, tenant, pkg)

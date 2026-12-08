@@ -90,8 +90,8 @@ describe('entry metadata', () => {
     expect(atob(base64Of(big)).length).toBe(200_000)
   })
   it("never offers to edit a removed source's entry, nor to a caller who is no tenant administrator", () => {
-    expect(mayEditMeta({ source: 'publisher:ci' }, true)).toBe(true)
-    expect(mayEditMeta({ source: 'publisher:ci' }, false)).toBe(false)
+    expect(mayEditMeta({ source: 'tenant:acme' }, true)).toBe(true)
+    expect(mayEditMeta({ source: 'tenant:acme' }, false)).toBe(false)
     expect(mayEditMeta({ source: 'upstream:(removed)' }, true)).toBe(false)
     expect(mayEditMeta(undefined, true)).toBe(false)
   })

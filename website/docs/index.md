@@ -26,7 +26,7 @@ LOAD my_ext FROM corp;
 - **Passes core extensions through** unchanged in a passthrough channel, byte-identical to
   `extensions.duckdb.org`, so DuckDB can still autoload them from your own server.
 - **Publishes** your own extension builds into the tenant's catalogue, from the command line, the
-  HTTP API or CI of any forge (signed with the publisher's SSH key), from which signed channels take
+  HTTP API or CI of any forge (signed with one of the tenant's publisher keys), from which signed channels take
   them, and **promotes** a tested build from one channel to the next.
 - Serves **public and private** extensions. A public release is served to anyone; a private one only
   to a caller with a Bearer token from one of the tenant's issuers and an `install` grant. Nothing

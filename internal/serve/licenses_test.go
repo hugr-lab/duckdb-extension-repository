@@ -19,7 +19,8 @@ import (
 )
 
 // licenseEnv is an env with licensing on, and sign, which signs a licence for a name with the
-// vectors' test key after recording that key on the name's builds (spec 0021).
+// vectors' test key after recording that key on the name's builds as the tenant's own source's
+// (spec 0021; spec 0053 phase 5a-3: the tenant's entry is tenant:<its name>).
 func licenseEnv(t *testing.T, scheme string) (*env, *fakeIDP, *tenants.AuthAdmin, *licenses.Service, func(ext string) string) {
 	t.Helper()
 	en, idp, adm := authEnv(t, scheme)
@@ -36,7 +37,7 @@ func licenseEnv(t *testing.T, scheme string) (*env, *fakeIDP, *tenants.AuthAdmin
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := storetest.LicenseKey(ctx, en.st, tn.ID, ext, store.KeySourcePublisher, "ci", &k.PublicKey); err != nil {
+		if _, err := storetest.LicenseKey(ctx, en.st, tn.ID, ext, store.KeySourceTenant, "", &k.PublicKey); err != nil {
 			t.Fatal(err)
 		}
 		now := time.Now().Unix()
@@ -44,6 +45,36 @@ func licenseEnv(t *testing.T, scheme string) (*env, *fakeIDP, *tenants.AuthAdmin
 			`{"v":1,"iss":"https://issuer.example","jti":"lic-%d","sub":"acme","ext":%q,"plan":"pro","iat":%d,"exp":%d}`, n, ext, now-60, now+86400))
 	}
 	return en, idp, adm, svc, sign
+}
+
+// ownEntry is the tenant's own entry as the licence routes name it.
+const ownEntry = "tenant:acme"
+
+// toUpstream makes a release's build an upstream's (spec 0053 phase 5a-3: the tenant is one source,
+// so another entry is an upstream's): an upstream of that name is made, the build and its releases
+// become its, and prod's rule of the name names it. It returns the upstream's id.
+func toUpstream(t *testing.T, en *env, name string, r store.Release) string {
+	t.Helper()
+	tn, err := en.st.GetTenant(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := store.NewID()
+	src := store.UpstreamSource(id)
+	for _, q := range [][]any{
+		{"INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, request_dry_run, created_at, created_by) " +
+			"VALUES (?, ?, ?, 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", id, tn.ID, name, false, store.TimeArg(en.st, time.Now())},
+		{"UPDATE builds SET source = ? WHERE id = ?", src, r.BuildID},
+		{"UPDATE releases SET source = ? WHERE build_id = ?", src, r.BuildID},
+	} {
+		if err := store.ExecRaw(ctx, en.st, q[0].(string), q[1:]...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", r.Name, "upstream:"+name, ""); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 // Spec 0012: the licence routes decide as the binary routes do, and answer a caller who may not
@@ -55,7 +86,7 @@ func TestLicenseRoutes(t *testing.T) {
 	en.add(t, ext(t, 2000, 3, cpp("1.0")), addOpts{Name: "nolic"})
 	tresorTok, secretTok := sign("tresor"), sign("secret")
 	for _, tok := range []string{tresorTok, secretTok} {
-		if _, err := svc.Import(ctx, admin, "acme", "", "publisher:ci", tok, licenses.Create); err != nil {
+		if _, err := svc.Import(ctx, admin, "acme", "", ownEntry, tok, licenses.Create); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -110,7 +141,7 @@ func TestLicenseRoutes(t *testing.T) {
 
 	// a public licence: to whoever is served a public release of the name, and only then
 	for _, name := range []string{"tresor", "secret"} {
-		if _, err := svc.SetVisibility(ctx, admin, "acme", "", name, "publisher:ci", store.Public, 0); err != nil {
+		if _, err := svc.SetVisibility(ctx, admin, "acme", "", name, ownEntry, store.Public, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -148,15 +179,13 @@ func TestLicenseRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	same("no live build declares the key", get(lic+"tresor", bearerHdr(tok)), get(binMiss, bearerHdr(tok)))
-	// spec 0035: a channel serves the licence of the entry it serves the name from: the tenant's own
-	// 1.1, even with the publisher's record of the key on it, gets none of the publisher's licence
-	if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "tresor", store.SourceTenant, ""); err != nil {
-		t.Fatal(err)
-	}
-	en.add(t, ext(t, 2000, 4, cpp("1.1")), addOpts{Name: "tresor"})
+	// spec 0035: a channel serves the licence of the entry it serves the name from: an upstream's 1.1
+	// (spec 0053 phase 5a-3: another entry is an upstream's), even with the tenant's record of the key
+	// on it, gets none of the tenant's licence
+	other := en.add(t, ext(t, 2000, 4, cpp("1.1")), addOpts{Name: "tresor"})
+	toUpstream(t, en, "mirror", other)
 	if err := store.ExecRaw(ctx, en.st, `INSERT INTO build_license_keys (tenant_id, build_id, kid, pem, source_kind, source_id, recorded_at)
-SELECT b.tenant_id, b.id, k.kid, k.pem, k.source_kind, k.source_id, k.recorded_at FROM builds b JOIN build_license_keys k ON k.tenant_id = b.tenant_id
-WHERE b.name = 'tresor' AND b.source = 'tenant' AND k.build_id = ?`, tresor.BuildID); err != nil {
+SELECT tenant_id, ?, kid, pem, source_kind, source_id, recorded_at FROM build_license_keys WHERE build_id = ?`, other.BuildID, tresor.BuildID); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.ExecRaw(ctx, en.st, "UPDATE channels SET release_version = release_version + 1"); err != nil {
@@ -183,7 +212,7 @@ WHERE b.name = 'tresor' AND b.source = 'tenant' AND k.build_id = ?`, tresor.Buil
 func TestLicenseOverHTTP(t *testing.T) {
 	en, idp, adm, svc, sign := licenseEnv(t, "http")
 	en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
-	if _, err := svc.Import(ctx, admin, "acme", "", "publisher:ci", sign("tresor"), licenses.Create); err != nil {
+	if _, err := svc.Import(ctx, admin, "acme", "", ownEntry, sign("tresor"), licenses.Create); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := adm.AddGrant(ctx, admin, "acme", "subject:corp|alice", []string{"install"}, tenants.GrantOn{Package: "tresor"}); err != nil {
@@ -192,7 +221,7 @@ func TestLicenseOverHTTP(t *testing.T) {
 	if c := en.do(t, "GET", "/acme/prod/-/licenses/tresor", bearerHdr(idp.token(t, nil))); c.status != 401 {
 		t.Fatalf("a private licence over http with a token: %d", c.status)
 	}
-	if _, err := svc.SetVisibility(ctx, admin, "acme", "", "tresor", "publisher:ci", store.Public, 0); err != nil {
+	if _, err := svc.SetVisibility(ctx, admin, "acme", "", "tresor", ownEntry, store.Public, 0); err != nil {
 		t.Fatal(err)
 	}
 	if c := en.do(t, "GET", "/acme/prod/-/licenses/tresor", nil); c.status != 200 {
@@ -200,29 +229,24 @@ func TestLicenseOverHTTP(t *testing.T) {
 	}
 }
 
-// Spec 0035: one name from two entries that declare the same key: the channel serves the licence of
-// the entry it serves the name from, and a switch of its rule switches the answer, both ways.
+// Spec 0035: one name from two entries that declare the same key, the tenant's own and an upstream's
+// copy (spec 0053 phase 5a-3): the channel serves the licence of the entry it serves the name from,
+// and a switch of its rule switches the answer, both ways.
 func TestLicenseEntrySwitch(t *testing.T) {
 	en, idp, adm, svc, sign := licenseEnv(t, "https")
 	en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
-	tok := sign("tresor") // the key recorded on ci's 1.0
-	if _, err := svc.Import(ctx, admin, "acme", "", "publisher:ci", tok, licenses.Create); err != nil {
+	tok := sign("tresor") // the key recorded on the tenant's 1.0
+	if _, err := svc.Import(ctx, admin, "acme", "", ownEntry, tok, licenses.Create); err != nil {
 		t.Fatal(err)
 	}
-	// a copy's 1.1, declaring the same key, and prod's rule naming the copy
-	if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "tresor", store.SourceTenant, ""); err != nil {
+	// an upstream's copy 1.1, declaring the same key as its own, and prod's rule naming the copy
+	copied := en.add(t, ext(t, 2000, 2, cpp("1.1")), addOpts{Name: "tresor"})
+	uid := toUpstream(t, en, "copy", copied)
+	if err := store.ExecRaw(ctx, en.st, `INSERT INTO build_license_keys (tenant_id, build_id, kid, pem, source_kind, source_id, recorded_at)
+SELECT tenant_id, ?, kid, pem, 'upstream', ?, recorded_at FROM build_license_keys WHERE build_id <> ?`, copied.BuildID, uid, copied.BuildID); err != nil {
 		t.Fatal(err)
 	}
-	en.add(t, ext(t, 2000, 2, cpp("1.1")), addOpts{Name: "tresor"})
-	tn, err := en.st.GetTenant(ctx, "acme")
-	if err != nil {
-		t.Fatal(err)
-	}
-	k, err := vectors.LoadKey("../license/testdata", vectors.TrustedKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := storetest.LicenseKey(ctx, en.st, tn.ID, "tresor", store.KeySourcePublisher, "copy", &k.PublicKey); err != nil {
+	if err := store.ExecRaw(ctx, en.st, "UPDATE channels SET release_version = release_version + 1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := adm.AddGrant(ctx, admin, "acme", "subject:corp|alice", []string{"install"}, tenants.GrantOn{Package: "tresor"}); err != nil {
@@ -239,13 +263,13 @@ func TestLicenseEntrySwitch(t *testing.T) {
 		}
 	}
 	missing("the copy's entry, unlicensed")
-	if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", ""); err != nil {
+	if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "tresor", ownEntry, ""); err != nil {
 		t.Fatal(err)
 	}
 	if a := get(); a.status != 200 || string(a.body) != tok {
 		t.Fatalf("switched to the licensed entry: %d %q", a.status, a.body)
 	}
-	if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:copy", ""); err != nil {
+	if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "upstream:copy", ""); err != nil {
 		t.Fatal(err)
 	}
 	missing("switched back")

@@ -11,26 +11,26 @@ const b64 = (s: string) => btoa(s).replace(/\+/g, '-').replace(/\//g, '_').repla
 const token = `${b64('{"alg":"RS256","kid":"sha256:aa"}')}.${b64('{"ext":"tresor","plan":"pro"}')}.sig`
 const keys = (...names: string[]): NameKeys[] => [{ name: 'tresor', keys: [{ kid: 'sha256:aa', sources: names.map((n) => {
   const [kind, name] = n.split(':')
-  return { kind: kind as 'publisher' | 'upstream', name, builds: 1 }
+  return { kind: kind as 'tenant' | 'upstream', name, builds: 1 }
 }) }] }]
 
 describe('importEntry', () => {
   const tenantEntry = (listed: KeySource[], choice: string, typed: string) => importEntry(listed, choice, typed)
   const listed = (...names: string[]) => keys(...names)[0].keys[0].sources
   it('preselects only the one entry listed, never one among several', () => {
-    expect(tenantEntry(listed('publisher:ci'), '', '')).toEqual({ entry: 'publisher:ci', bad: '' })
-    expect(tenantEntry(listed('publisher:ci', 'upstream:org'), '', '')).toEqual({ entry: '', bad: '' })
-    expect(tenantEntry(listed('publisher:ci', 'upstream:org'), 'upstream:org', '')).toEqual({ entry: 'upstream:org', bad: '' })
+    expect(tenantEntry(listed('tenant:acme'), '', '')).toEqual({ entry: 'tenant:acme', bad: '' })
+    expect(tenantEntry(listed('tenant:acme', 'upstream:org'), '', '')).toEqual({ entry: '', bad: '' })
+    expect(tenantEntry(listed('tenant:acme', 'upstream:org'), 'upstream:org', '')).toEqual({ entry: 'upstream:org', bad: '' })
   })
   it('drops a choice no longer listed, taking nothing in its place', () => {
-    expect(tenantEntry(listed('publisher:ci', 'upstream:org'), 'upstream:gone', '')).toEqual({ entry: '', bad: '' })
-    expect(tenantEntry(listed('publisher:ci'), 'upstream:gone', '')).toEqual({ entry: '', bad: '' })
+    expect(tenantEntry(listed('tenant:acme', 'upstream:org'), 'upstream:gone', '')).toEqual({ entry: '', bad: '' })
+    expect(tenantEntry(listed('tenant:acme'), 'upstream:gone', '')).toEqual({ entry: '', bad: '' })
   })
   it('takes the typed entry, by its source name', () => {
-    expect(tenantEntry(listed('publisher:ci'), 'other', ' upstream:org ')).toEqual({ entry: 'upstream:org', bad: '' })
-    expect(tenantEntry([], '', 'publisher:x')).toEqual({ entry: 'publisher:x', bad: '' })
-    expect(tenantEntry([], '', 'publisher-id:0190').entry).toBe('')
-    expect(tenantEntry([], '', 'publisher-id:0190').bad).toContain('upstream:<name> or publisher:<name>')
+    expect(tenantEntry(listed('tenant:acme'), 'other', ' upstream:org ')).toEqual({ entry: 'upstream:org', bad: '' })
+    expect(tenantEntry([], '', 'tenant:x')).toEqual({ entry: 'tenant:x', bad: '' })
+    expect(tenantEntry([], '', 'tenant-id:0190').entry).toBe('')
+    expect(tenantEntry([], '', 'tenant-id:0190').bad).toContain('upstream:<name> or tenant:<name>')
     expect(tenantEntry([], '', '')).toEqual({ entry: '', bad: '' })
   })
 })
@@ -55,7 +55,7 @@ describe('Import', () => {
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       const u = new URL(input)
       calls.push({ method: init?.method ?? 'GET', path: u.pathname + u.search, ifMatch: new Headers(init?.headers).get('If-Match') })
-      return new Response(JSON.stringify({ name: 'tresor', entry: 'publisher:ci', etag: '"v2"' }), { status: 201 })
+      return new Response(JSON.stringify({ name: 'tresor', entry: 'tenant:acme', etag: '"v2"' }), { status: 201 })
     }))
     return calls
   }
@@ -71,11 +71,11 @@ describe('Import', () => {
   it('lists two entries, preselects neither, and sends the one chosen', async () => {
     const calls = api()
     const onImported = vi.fn()
-    render(<Import client={client()} api="/tenants/acme" licenses={[]} keys={keys('publisher:enterest-ci', 'upstream:org')} keysLoading={false}
+    render(<Import client={client()} api="/tenants/acme" licenses={[]} keys={keys('tenant:acme', 'upstream:org')} keysLoading={false}
       onImported={onImported} onStale={vi.fn()} />)
     await pickFile()
     const radios = screen.getAllByRole('radio') as HTMLInputElement[]
-    expect(radios.map((r) => [r.value, r.checked])).toEqual([['publisher:enterest-ci', false], ['upstream:org', false], ['other', false]])
+    expect(radios.map((r) => [r.value, r.checked])).toEqual([['tenant:acme', false], ['upstream:org', false], ['other', false]])
     expect(screen.getByRole('radiogroup', { name: /several declare its key/ })).toBeTruthy()
     expect(importButton().disabled).toBe(true)
     fireEvent.click(screen.getByRole('radio', { name: /upstream:org/ }))
@@ -86,16 +86,16 @@ describe('Import', () => {
 
   it('preselects the only entry listed, and replaces its licence with If-Match after a confirmation', async () => {
     const calls = api()
-    const stored = { name: 'tresor', entry: 'publisher:ci', etag: '"v7"', source: 'import' } as License
-    render(<Import client={client()} api="/tenants/acme" licenses={[stored]} keys={keys('publisher:ci')} keysLoading={false}
+    const stored = { name: 'tresor', entry: 'tenant:acme', etag: '"v7"', source: 'import' } as License
+    render(<Import client={client()} api="/tenants/acme" licenses={[stored]} keys={keys('tenant:acme')} keysLoading={false}
       onImported={vi.fn()} onStale={vi.fn()} />)
     await pickFile()
-    expect((screen.getByRole('radio', { name: /publisher:ci/ }) as HTMLInputElement).checked).toBe(true)
-    expect(screen.getByText(/It replaces the licence stored for tresor in publisher:ci/)).toBeTruthy()
+    expect((screen.getByRole('radio', { name: /tenant:acme/ }) as HTMLInputElement).checked).toBe(true)
+    expect(screen.getByText(/It replaces the licence stored for tresor in tenant:acme/)).toBeTruthy()
     fireEvent.click(importButton())
     fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
     await waitFor(() => expect(calls).toHaveLength(1))
-    expect(calls[0]).toEqual({ method: 'POST', path: '/api/v1/tenants/acme/licenses?source=publisher%3Aci', ifMatch: '"v7"' })
+    expect(calls[0]).toEqual({ method: 'POST', path: '/api/v1/tenants/acme/licenses?source=tenant%3Aacme', ifMatch: '"v7"' })
   })
 
   it('with no entry listed, sends the one typed; an id form is refused before any call', async () => {
@@ -104,13 +104,13 @@ describe('Import', () => {
     await pickFile()
     expect(screen.getByText(/No entry's live builds declare this licence's key/)).toBeTruthy()
     const input = screen.getByLabelText('Into the entry')
-    fireEvent.change(input, { target: { value: 'publisher-id:0190' } })
+    fireEvent.change(input, { target: { value: 'tenant-id:0190' } })
     expect(screen.getByText(/Name the entry by its source/)).toBeTruthy()
     expect(importButton().disabled).toBe(true)
-    fireEvent.change(input, { target: { value: 'publisher:enterest-ci' } })
+    fireEvent.change(input, { target: { value: 'tenant:acme' } })
     fireEvent.click(importButton())
     await waitFor(() => expect(calls).toHaveLength(1))
-    expect(calls[0].path).toBe('/api/v1/tenants/acme/licenses?source=publisher%3Aenterest-ci')
+    expect(calls[0].path).toBe('/api/v1/tenants/acme/licenses?source=tenant%3Aacme')
   })
 
   it('waits for the keys before saying none is listed', async () => {

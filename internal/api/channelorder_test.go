@@ -133,10 +133,9 @@ func TestChannelOrderRoutes(t *testing.T) {
 			t.Errorf("%s writes: %d %s", who, r.status, r.body)
 		}
 	}
-	// a publisher's signed request is not a token here, as on every management route that admits no
-	// publisher (spec 0041's decisions answer it the same)
-	call(201, "POST", T+"/publishers", ta, `{"name":"ci"}`)
-	pub := m.addKey(t, ta, "acme", "ci")
+	// a publisher key's signed request is not a token here, as on every management route that admits
+	// no key (spec 0041's decisions answer it the same)
+	pub := m.addKey(t, ta, "acme")
 	for _, method := range []string{"GET", "PUT"} {
 		if r := m.call(t, method, T+"/channel-order", pub, ""); r.status != 401 {
 			t.Errorf("a publisher's %s: %d %s", method, r.status, r.body)

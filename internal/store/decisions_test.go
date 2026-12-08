@@ -30,9 +30,8 @@ func TestDecisions(t *testing.T) {
 			}
 		}
 		tn, ch := fixture(t, s)
-		p := store.Publisher{TenantID: tn.ID, Name: "ci"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p) })
-		pub := store.PublisherSource(p.ID)
+		u := testUpstream(t, s, tn, "repo")
+		pub := store.UpstreamSource(u.ID)
 		set := func(d store.Decision) (store.Decision, store.Decision, bool) {
 			t.Helper()
 			d.TenantID, d.PackageType, d.DecidedBy = tn.ID, "duckdb_extension", "os:1:t"
@@ -111,7 +110,7 @@ func TestDecisions(t *testing.T) {
 			t.Fatalf("the replaced decision rolled back with it: %d %v", n, err)
 		}
 
-		// the collector's last build of (publisher, geo) takes geo's decisions; acl's stay
+		// the collector's last build of (upstream, geo) takes geo's decisions; acl's stay
 		b := cppBuild(tn, "geo", "1.0", "a")
 		b.Source = pub
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
@@ -138,7 +137,7 @@ func TestDecisions(t *testing.T) {
 			t.Fatalf("geo's decision after a purge of its last build: %d %v", n, err)
 		}
 		// a removed source takes its decisions
-		inTx(t, s, func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, "ci") })
+		removeUpstream(t, s, u)
 		if n, err := store.CountRaw(ctx, s, "decisions", "tenant_id = ?", tn.ID); err != nil || n != 0 {
 			t.Fatalf("the decisions of a removed source: %d %v", n, err)
 		}
@@ -152,7 +151,7 @@ func TestTellWaiting(t *testing.T) {
 		s := e.Open(t)
 		clock := time.Now().UTC().Truncate(time.Second)
 		s.Now = func() time.Time { return clock }
-		_, ch := fixture(t, s)
+		tn, ch := fixture(t, s)
 		setRule := func(source, mode string) {
 			t.Helper()
 			inTx(t, s, func(tx *store.Tx) error {
@@ -182,9 +181,9 @@ func TestTellWaiting(t *testing.T) {
 			}
 			return ok
 		}
-		setRule("tenant", store.RuleManual)
+		setRule(store.TenantSource(tn.ID), store.RuleManual)
 		clock = clock.Add(time.Second)
-		r := store.DueRule{ChannelID: ch.ID, Name: "acl", Source: "tenant", Mode: store.RuleManual}
+		r := store.DueRule{ChannelID: ch.ID, Name: "acl", Source: store.TenantSource(tn.ID), Mode: store.RuleManual}
 		if !tell(r, "1.0") || told() != "1.0" {
 			t.Fatalf("the first tell: %q", told())
 		}
@@ -197,17 +196,17 @@ func TestTellWaiting(t *testing.T) {
 		}
 		// a mode change clears it; a look begun before the change tells nothing
 		clock = clock.Add(time.Second)
-		setRule("tenant", store.RuleAuto)
+		setRule(store.TenantSource(tn.ID), store.RuleAuto)
 		if told() != "" {
 			t.Fatalf("after a mode change: %q", told())
 		}
-		setRule("tenant", store.RuleManual)
-		if ok, err := s.TellWaiting(ctx, store.DueRule{ChannelID: ch.ID, Name: "acl", Source: "tenant", Mode: store.RuleManual}, clock.Add(-time.Second),
+		setRule(store.TenantSource(tn.ID), store.RuleManual)
+		if ok, err := s.TellWaiting(ctx, store.DueRule{ChannelID: ch.ID, Name: "acl", Source: store.TenantSource(tn.ID), Mode: store.RuleManual}, clock.Add(-time.Second),
 			"1.1", func(*store.Tx) error { return nil }); err != nil || ok {
 			t.Fatalf("a look begun before the rule changed told: %v %v", ok, err)
 		}
 		clock = clock.Add(time.Second)
-		if !tell(store.DueRule{ChannelID: ch.ID, Name: "acl", Source: "tenant", Mode: store.RuleManual}, "1.1") {
+		if !tell(store.DueRule{ChannelID: ch.ID, Name: "acl", Source: store.TenantSource(tn.ID), Mode: store.RuleManual}, "1.1") {
 			t.Fatal("after a mode change and back, no tell")
 		}
 		// a source change clears it too
@@ -225,9 +224,8 @@ func TestBlockedBuilds(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		tn, _ := fixture(t, s)
-		p := store.Publisher{TenantID: tn.ID, Name: "ci"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p) })
-		for _, src := range []string{store.SourceTenant, store.PublisherSource(p.ID)} {
+		u := testUpstream(t, s, tn, "repo")
+		for _, src := range []string{store.TenantSource(tn.ID), store.UpstreamSource(u.ID)} {
 			b := cppBuild(tn, "tresor", "1.3.0", "a")
 			b.Source = src
 			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
@@ -257,9 +255,8 @@ func TestDecisionWriteRaces(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		tn, ch := fixture(t, s)
-		p := store.Publisher{TenantID: tn.ID, Name: "ci"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p) })
-		pub := store.PublisherSource(p.ID)
+		u := testUpstream(t, s, tn, "repo")
+		pub := store.UpstreamSource(u.ID)
 		b := cppBuild(tn, "geo", "1.0", "a")
 		b.Source = pub
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
@@ -309,11 +306,11 @@ func TestDecisionWriteRaces(t *testing.T) {
 		write("tiles", func(tx *store.Tx) error {
 			live, err := tx.LiveSource(ctx, tn.ID, pub)
 			if err == nil && !live {
-				t.Fatal("the publisher is not live")
+				t.Fatal("the upstream is not live")
 			}
 			return err
 		}, func() error {
-			return s.InTx(ctx, "", func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, "ci") })
+			return s.InTx(ctx, "", func(tx *store.Tx) error { return tx.DeleteUpstream(ctx, u, 0) })
 		})
 		if n, err := store.CountRaw(ctx, s, "decisions", "source = ?", pub); err != nil || n != 0 {
 			t.Fatalf("a decision outlived its source: %d %v", n, err)
@@ -329,14 +326,14 @@ func TestChannelRuleReads(t *testing.T) {
 		tn, ch := fixture(t, s)
 		for _, n := range []string{"json", "acl"} {
 			b := cppBuild(tn, n, "1.0", map[string]string{"json": "a", "acl": "b"}[n])
-			b.Source = store.SourceTenant
+			b.Source = store.TenantSource(tn.ID)
 			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
 		}
 		inTx(t, s, func(tx *store.Tx) error {
-			if _, err := tx.SetChannelRule(ctx, ch.ID, "json", store.SourceTenant, store.RuleManual, "os:1:t"); err != nil {
+			if _, err := tx.SetChannelRule(ctx, ch.ID, "json", store.TenantSource(tn.ID), store.RuleManual, "os:1:t"); err != nil {
 				return err
 			}
-			_, err := tx.SetChannelRule(ctx, ch.ID, "acl", store.SourceTenant, store.RuleManual, "os:1:t")
+			_, err := tx.SetChannelRule(ctx, ch.ID, "acl", store.TenantSource(tn.ID), store.RuleManual, "os:1:t")
 			return err
 		})
 		for _, name := range []string{"", "acl", "json"} {
@@ -344,10 +341,10 @@ func TestChannelRuleReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bs, _ := rr.Of(store.SourceTenant, "json"); (name == "acl") != (len(bs) == 0) {
+			if bs, _ := rr.Of(store.TenantSource(tn.ID), "json"); (name == "acl") != (len(bs) == 0) {
 				t.Fatalf("%q: json's rule's builds: %v", name, bs)
 			}
-			if bs, _ := rr.Of(store.SourceTenant, "acl"); (name == "json") != (len(bs) == 0) {
+			if bs, _ := rr.Of(store.TenantSource(tn.ID), "acl"); (name == "json") != (len(bs) == 0) {
 				t.Fatalf("%q: acl's rule's builds: %v", name, bs)
 			}
 		}

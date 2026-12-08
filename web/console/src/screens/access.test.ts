@@ -21,7 +21,7 @@ describe('principalKind', () => {
     expect(principalKind('subject:kc|eve')).toBe('a person')
     expect(principalKind('client:kc|node')).toBe('a service')
     expect(principalKind('role:kc|team')).toBe('a role')
-    expect(principalKind('publisher:ci')).toBe('a publisher')
+    expect(principalKind('publisher:ci')).toBe('publisher') // spec 0053 phase 5a-3: no such principal; the kind as typed
   })
 })
 
@@ -44,7 +44,7 @@ describe('the grant form', () => {
     // spec 0053: the verb feed went with the feed
     for (const t of ['extension_group', 'extension', 'channel', 'tenant'] as const) expect(offeredVerbs(t, 'role:kc|t')).not.toContain('feed')
     expect(offeredVerbs('tenant', 'issuer:kc')).toEqual(['install'])
-    expect(offeredVerbs('channel', 'publisher:ci', ['publish', 'promote'])).toEqual(['publish', 'promote'])
+    expect(offeredVerbs('channel', 'client:kc|ci', ['publish', 'promote'])).toEqual(['publish', 'promote'])
   })
   it('words a string with no kind', () => {
     expect(principalKind('foo')).toMatch(/not a principal/)

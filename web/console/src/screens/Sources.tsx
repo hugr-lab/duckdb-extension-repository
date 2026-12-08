@@ -3,14 +3,14 @@ import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, No
 import { useAction } from '../lib/action'
 import { useLoad, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
-import { type Client, seg, sourceSeg } from '../lib/http'
+import { type Client, ownSource, seg, sourceSeg } from '../lib/http'
 import { PlaceDialog, compareVersions, modeWords, placeBody, removedSource } from './Catalogue'
 import { passthroughUpstreams } from './Channels'
 import { HoldForm } from './Holds'
 import type { Upstream } from './Upstreams'
 
 // A channel's rules (specs 0031, 0033): the channel serves each extension name from one source (an
-// upstream, a publisher, the tenant), and takes that source's versions from the tenant's catalogue
+// upstream, or the tenant's own source, tenant:<name>), and takes that source's versions from the tenant's catalogue
 // by the rule's mode: auto, each new version once the channel's hold (its delay) has passed; manual,
 // the versions placed by hand (a placement by hand writes it); follow, a rule a follow of the whole
 // source wrote, as the follow's mode (spec 0053: auto or manual; phase 4d: every rule has a mode). A
@@ -47,9 +47,10 @@ export interface FollowRow {
   set_at: string
 }
 
-/** The sources a switch may name: those with releases of the name here, the current one, the tenant. */
-export function sourceChoices(r: SourceRow): string[] {
-  const all = new Set([...Object.keys(r.available), 'tenant'])
+/** The sources a switch may name: those with releases of the name here, the current one, the
+ * tenant's own (own). */
+export function sourceChoices(r: SourceRow, own: string): string[] {
+  const all = new Set([...Object.keys(r.available), own])
   if (r.source) all.add(r.source)
   return [...all].filter((s) => !s.endsWith('(removed)')).sort()
 }
@@ -61,21 +62,19 @@ export function newer(r: Pick<SourceRow, 'current' | 'newest'>) {
 }
 
 /** The source a Change… starts from: the rule's, unless a removed one's (not a source to name). */
-export function changeTo(r: SourceRow) {
-  return r.source && !removedSource(r.source) ? r.source : (sourceChoices(r).find((s) => s !== 'tenant') ?? 'tenant')
+export function changeTo(r: SourceRow, own: string) {
+  return r.source && !removedSource(r.source) ? r.source : (sourceChoices(r, own).find((s) => s !== own) ?? own)
 }
 
 /** What a change without a mode leaves the rule with, as the server decides it (SetSource): a new rule
- * is manual, a follow's rule moved to another source and an auto rule moved to the tenant become
- * manual, any other keeps its mode. */
+ * is manual, a follow's rule moved to another source becomes manual, any other keeps its mode. */
 export function keptMode(r: Pick<SourceRow, 'source' | 'mode'>, to: string) {
   if (!r.source) return 'manual (a new rule)'
-  if (to === 'tenant' && r.mode === 'auto') return 'manual (the tenant is never automatic)'
   if (r.mode === 'follow' && to !== r.source) return "manual (a follow's rule moved to another source)"
   return `keep it (${modeWords(r.mode)})`
 }
 
-/** A follow in words, its mode after the source when manual: "upstream:core", "publisher:ci (manual)". */
+/** A follow in words, its mode after the source when manual: "upstream:core", "tenant:acme (manual)". */
 export function followWords(f: Pick<FollowRow, 'source' | 'mode'>) {
   return f.mode === 'manual' ? `${f.source} (manual)` : f.source
 }
@@ -86,17 +85,14 @@ export function followBody(mode: string) {
 }
 
 /** The sources a tenant administrator is offered to follow (spec 0053 phase 4d: an upstream is in no
- * channel, a channel follows it): the tenant's upstreams and publishers, as upstream:<name> and
- * publisher:<name>; a passthrough channel's, the upstreams it may follow. The tenant's own source is
- * never followed. */
-export async function followChoices(client: Client, api: string, passthrough: boolean): Promise<string[]> {
-  const [ups, pubs] = await Promise.all([
-    client.get<{ upstreams: Upstream[] }>(`${api}/upstreams?limit=500`).then((r) => r.data.upstreams),
-    passthrough ? Promise.resolve([]) : client.get<{ publishers: { name: string }[] }>(`${api}/publishers?limit=500`).then((r) => r.data.publishers),
-  ])
+ * channel, a channel follows it): the tenant's upstreams, as upstream:<name>, and its own source
+ * (own, tenant:<name>: spec 0053 phase 5a-3, its keys' publications and its administrators' builds);
+ * a passthrough channel's, the upstreams it may follow. */
+export async function followChoices(client: Client, api: string, passthrough: boolean, own: string): Promise<string[]> {
+  const ups = await client.get<{ upstreams: Upstream[] }>(`${api}/upstreams?limit=500`).then((r) => r.data.upstreams)
   return [
     ...(passthrough ? passthroughUpstreams(ups) : ups.map((u) => u.name)).map((n) => `upstream:${n}`),
-    ...pubs.map((p) => `publisher:${p.name}`),
+    ...(passthrough ? [] : [own]),
   ].sort()
 }
 
@@ -114,7 +110,8 @@ export function holdInput(s: string) {
 }
 
 export function Sources({ channel, kind }: { channel: string; kind?: string }) {
-  const { client, api, perms } = useTenant()
+  const { client, api, perms, tenant } = useTenant()
+  const own = ownSource(tenant)
   const signed = kind === 'signed'
   const passthrough = kind === 'passthrough'
   // the channel's follows: their card, and the mode a follow's rule acts as (spec 0053)
@@ -147,11 +144,11 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
     if (r && to) act(() => client.put(`${path}/${seg(r.name)}`, { body: mode ? { source: to, mode } : { source: to } })).then(done)
   }
   // the sources the channel's rules and releases name, offered to follow
-  const known = [...new Set(all.flatMap((r) => [r.source, ...Object.keys(r.available)]))].filter((s) => s && s !== 'tenant' && !s.endsWith('(removed)')).sort()
+  const known = [...new Set(all.flatMap((r) => [r.source, ...Object.keys(r.available)]))].filter((s) => s && !s.endsWith('(removed)')).sort()
   return (
     <>
       <Note>
-        The channel serves each extension from one source: an upstream, a publisher, or the tenant. Its rule takes that source's versions
+        The channel serves each extension from one source: an upstream, or the tenant's own (<Mono>{own}</Mono>). Its rule takes that source's versions
         from the catalogue: <b>auto</b> each new version once the channel's hold (its delay) has passed, <b>manual</b> the versions placed by hand
         (and their later builds; a placement by hand writes it), <b>follow</b> as its follow's mode while the channel follows the source.
         Other sources' releases stay stored and unserved; switching serves the new source's at once.
@@ -207,7 +204,7 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
             ) : '')],
             ['', (r) => (
               <span role="group" aria-label={`${r.name} source actions`} className="flex gap-1.5">
-                <Button disabled={busy} onClick={() => { setChanging(r); setMode(''); setTo(changeTo(r)) }}>Change…</Button>
+                <Button disabled={busy} onClick={() => { setChanging(r); setMode(''); setTo(changeTo(r, own)) }}>Change…</Button>
                 {signed && r.source && perms.mayPromote(channel, r.name) && <Button disabled={busy} onClick={() => setPlacing(r)}>Place…</Button>}
                 {r.source && <Button disabled={busy} onClick={() => setClearing(r.name)}>Clear…</Button>}
               </span>
@@ -220,19 +217,19 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
         onConfirm={doChange}
         onClose={() => setChanging(null)}>
         <p>Only the chosen source's releases of <Mono>{changing?.name}</Mono> are served in <Mono>{channel}</Mono>. A source of the
-          tenant without releases here yet is named as <Mono>upstream:&lt;name&gt;</Mono> or <Mono>publisher:&lt;name&gt;</Mono>.</p>
+          tenant without releases here yet is named as <Mono>upstream:&lt;name&gt;</Mono>, or <Mono>{own}</Mono> for its own.</p>
         <Field label="Source">
-          <input className="field font-mono" list="source-choices" value={to} onChange={(e) => { const t = e.target.value.trim(); setTo(t); if (t === 'tenant' && mode === 'auto') setMode('') }} data-autofocus
+          <input className="field font-mono" list="source-choices" value={to} onChange={(e) => setTo(e.target.value.trim())} data-autofocus
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); doChange() } }} />
         </Field>
         <datalist id="source-choices">
-          {changing && sourceChoices(changing).map((s) => <option key={s} value={s} />)}
+          {changing && sourceChoices(changing, own).map((s) => <option key={s} value={s} />)}
         </datalist>
         {signed && (
-          <Field label="Mode" hint="the tenant's own source is never automatic: it is everyone who may publish in the tenant">
+          <Field label="Mode">
             <select className="field" value={mode} onChange={(e) => setMode(e.target.value)}>
               <option value="">{changing ? keptMode(changing, to) : ''}</option>
-              <option value="auto" disabled={to === 'tenant'}>auto</option>
+              <option value="auto">auto</option>
               <option value="manual">manual</option>
             </select>
           </Field>
@@ -290,11 +287,12 @@ export function keptFollowWords(followed?: string) {
 function Follows({ channel, known, follows: list, onChanged, fixed }: {
   channel: string; known: string[]; follows: Loaded<FollowRow[]>; onChanged: () => void; fixed: boolean
 }) {
-  const { client, api, perms } = useTenant()
+  const { client, api, perms, tenant } = useTenant()
   const home = useHome()
   const path = `${api}/channels/${seg(channel)}/follows`
+  const own = ownSource(tenant)
   // the tenant's sources suggested, read for a tenant administrator only (they read the lists)
-  const offered = useLoad(() => (perms.tenantAdmin ? followChoices(client, api, fixed) : Promise.resolve([])), [api, fixed, perms.tenantAdmin])
+  const offered = useLoad(() => (perms.tenantAdmin ? followChoices(client, api, fixed, own) : Promise.resolve([])), [api, fixed, perms.tenantAdmin, own])
   const choices = [...new Set([...known, ...(offered.data ?? [])])].sort()
   const [source, setSource] = useState('')
   const [mode, setMode] = useState('')
@@ -352,7 +350,7 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
               }
             })
           }}>
-            <Field label="Follow a source" hint={fixed ? 'upstream:<name> of a public DuckDB core upstream' : 'upstream:<name> or publisher:<name>; never the tenant'}>
+            <Field label="Follow a source" hint={fixed ? 'upstream:<name> of a public DuckDB core upstream' : `upstream:<name>, or ${own} for the tenant's own`}>
               <input className="field font-mono" list="follow-choices" required value={source} onChange={(e) => setSource(e.target.value)} />
             </Field>
             <datalist id="follow-choices">{choices.map((s) => <option key={s} value={s} />)}</datalist>

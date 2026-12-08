@@ -284,7 +284,7 @@ func placeOwn(ctx context.Context, rel *release.Service, channel string, r io.Re
 	if err != nil {
 		return store.Release{}, err
 	}
-	rs, _, err := rel.Place(ctx, serveAdmin, "acme", channel, name, release.PlaceOptions{Source: store.SourceTenant, Version: b.PackageVersion,
+	rs, _, err := rel.Place(ctx, serveAdmin, "acme", channel, name, release.PlaceOptions{Source: ownLabel, Version: b.PackageVersion,
 		Private: private})
 	for _, x := range rs {
 		if x.BuildID == b.ID {

@@ -466,11 +466,8 @@ func withStoreLogin(l store.Login, g telemetry.Gauges) telemetry.Gauges {
 	return g
 }
 
-// placementPass is the placement pass (spec 0033): what the channels' rules take from the catalogue.
-// It reads the tenants' grants as the API does: a follow of a publisher takes only the names the
-// publisher holds publish on in the channel (spec 0033's grants check, which stays until the publish
-// grants go, spec 0053 phase 5a). Under the server administrator's authorizer, which allows no
-// publisher, a follow of a publisher would take no name.
+// placementPass is the placement pass (spec 0033): what the channels' rules take from the catalogue,
+// under the API's authorizer (spec 0053 phase 5a-3: a follow takes any name, no grants checked).
 func placementPass(svc *Services, grants authz.Grants, holder string, log *slog.Logger) *release.Placer {
 	return &release.Placer{Service: svc.WithAuthz(grants).Releases, Holder: holder, Log: log}
 }

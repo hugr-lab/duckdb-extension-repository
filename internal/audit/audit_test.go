@@ -63,6 +63,7 @@ func TestMaskActor(t *testing.T) {
 		{"principal:acme/0190f3a2-0000-7000-8000-000000000001|ann", false},
 		{"principal:acme/0190f3a2-0000-7000-8000-000000000001|client:cid", false},
 		{"principal:acme/0190f3a2-0000-7000-8000-000000000001|sub:client:x", false},
+		{"publisher:acme", false}, // spec 0053 phase 5a-3: every key of the tenant
 		{"publisher:acme/ci", false},
 		{"system:upstream:acme/core", false},
 		{"system:placement", false},

@@ -7,14 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
 // promoteOnly allows promote and nothing else: a promote holder who administers no channel.
@@ -27,7 +25,8 @@ func (promoteOnly) Allow(_ context.Context, _ authz.Actor, v authz.Verb, _ authz
 	return authz.ErrDenied
 }
 
-// Spec 0053 phase 4a with the pinned DuckDB: nightly follows a publisher in manual mode, which takes
+// Spec 0053 phase 4a with the pinned DuckDB: nightly follows the tenant's own source (spec 0053 phase
+// 5a-3: what its keys publish) in manual mode, which takes
 // its name and places nothing (DuckDB finds nothing to install) until the follow is made auto and the
 // pass places the build; then, nightly being prod's previous channel in the order (spec 0043), a
 // promote holder places what nightly serves into prod by hand (the manual rule, none set before),
@@ -49,15 +48,15 @@ func TestRulesAndFollows(t *testing.T) {
 	if _, err := k.keys.Add(ctx, serveAdmin, "acme", "nightly", "file:n.pem", true); err != nil {
 		t.Fatal(err)
 	}
-	key := k.publisherKey(t, "ci") // publish tenant-wide
-	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "nightly", "publisher:ci", store.RuleManual); err != nil {
+	key := k.publisherKey(t, "ci") // any name, as the tenant
+	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "nightly", ownLabel, store.RuleManual); err != nil {
 		t.Fatal(err)
 	}
 	if st := k.publishTo(t, "catalogue/extensions/"+demo+"/builds", demo, key, url.Values{"visibility": {"public"}}); st != 201 {
 		t.Fatalf("into the catalogue: %d", st)
 	}
-	// the pass reads the tenant's grants, as kista serve's does: a follow takes a name its publisher
-	// may publish
+	// the pass under the API's authorizer, as kista serve's (spec 0053 phase 5a-3: a follow takes any
+	// name)
 	pass := *k.rel
 	pass.Authz = authz.Grants{Store: k.st, Auths: &auth.TenantAuths{Store: k.st}}
 	placer := &release.Placer{Service: &pass, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}
@@ -78,7 +77,7 @@ func TestRulesAndFollows(t *testing.T) {
 	}
 
 	// auto: the pass places it
-	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "nightly", "publisher:ci", store.RuleAuto); err != nil {
+	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "nightly", ownLabel, store.RuleAuto); err != nil {
 		t.Fatal(err)
 	}
 	placer.Once(ctx, false)
@@ -90,7 +89,7 @@ func TestRulesAndFollows(t *testing.T) {
 	}
 	holder := *k.rel
 	holder.Authz = promoteOnly{}
-	rs, _, err := holder.Place(ctx, serveAdmin, "acme", "prod", demo, release.PlaceOptions{Source: "publisher:ci", Version: v.Waiting})
+	rs, _, err := holder.Place(ctx, serveAdmin, "acme", "prod", demo, release.PlaceOptions{Source: ownLabel, Version: v.Waiting})
 	if err != nil || len(rs) != 1 {
 		t.Fatalf("placed by a promote holder: %+v %v", rs, err)
 	}
@@ -100,36 +99,26 @@ func TestRulesAndFollows(t *testing.T) {
 	mustOK(t, install("prod"))
 }
 
-// Spec 0053 phase 4c with the pinned DuckDB: the developer kit's route. A publisher, granted publish
-// on its name tenant-wide, publishes into the catalogue with a signed request, naming no channel;
-// lab, which follows the publisher, places the build at its arrival (no placement pass runs here),
-// and DuckDB installs it from lab. prod, which neither follows the publisher nor has a rule for the
-// name, serves nothing of it.
+// Spec 0053 phase 4c with the pinned DuckDB: the developer kit's route. One of the tenant's keys
+// (spec 0053 phase 5a-3: no grant) publishes into the catalogue with a signed request, naming no
+// channel; lab, which follows the tenant's own source, places the build at its arrival (no placement
+// pass runs here), and DuckDB installs it from lab. prod, which neither follows the source nor has a
+// rule for the name, serves nothing of it.
 func TestKitCatalogueRoute(t *testing.T) {
 	b := needBuild(t)
 	k := startKista(t, b)
 	ctx := context.Background()
 	const demo = "loadable_extension_demo"
 	labPEM := k.channel(t, "lab")
-	adm := &tenants.AuthAdmin{Store: k.st, Authz: authz.ServerAdmin{}}
-	if _, err := adm.AddPublisher(ctx, serveAdmin, "acme", "kit-ci"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:kit-ci", []string{"publish"}, tenants.GrantOn{Package: demo}); err != nil {
-		t.Fatal(err)
-	}
-	key := publisherSigner(t)
-	if _, err := adm.AddPublisherKey(ctx, serveAdmin, "acme", "kit-ci", authorizedKey(key), time.Now().Add(24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "lab", "publisher:kit-ci", ""); err != nil {
+	key := k.publisherKey(t, "kit-ci")
+	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "lab", ownLabel, ""); err != nil {
 		t.Fatal(err)
 	}
 	if st := k.publishTo(t, "catalogue/extensions/"+demo+"/builds", demo, key, url.Values{"visibility": {"public"}}); st != 201 {
 		t.Fatalf("into the catalogue: %d", st)
 	}
 	rs, err := k.rel.List(ctx, serveAdmin, "acme", "lab", demo)
-	if err != nil || len(rs) != 1 || !strings.HasPrefix(rs[0].Source, store.SourcePublisherPrefix) {
+	if err != nil || len(rs) != 1 || !strings.HasPrefix(rs[0].Source, store.SourceTenantPrefix) {
 		t.Fatalf("lab's release at the arrival: %+v %v", rs, err)
 	}
 	mustOK(t, newSession(t, b, nil).exec(createRepo("r", "http://"+k.addr+"/acme/lab", labPEM),

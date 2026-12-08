@@ -569,14 +569,14 @@ func TestIndexFreshEqualsLongLived(t *testing.T) {
 	x.add(t, ext(t, 2000, 3, cpp("2.0")), addOpts{Name: "acl"})
 	check("a private release and another name")
 	summary, docs := "A vault", "https://docs.example/tresor"
-	_, err := x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "tresor", release.MetaWrite{Summary: &summary})
+	_, err := x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant:acme", "tresor", release.MetaWrite{Summary: &summary})
 	must(err)
 	check("a summary")
-	_, err = x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "tresor", release.MetaWrite{Summary: &summary, Docs: &docs,
+	_, err = x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant:acme", "tresor", release.MetaWrite{Summary: &summary, Docs: &docs,
 		Icon: &release.IconInput{ContentType: "image/png", Data: pngIcon(t)}})
 	must(err)
 	check("an icon and a link")
-	_, err = x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "tresor", release.MetaWrite{Docs: &docs})
+	_, err = x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant:acme", "tresor", release.MetaWrite{Docs: &docs})
 	must(err)
 	check("the summary and the icon cleared")
 	x.meta("acl", "Access control", pngIcon(t))
@@ -597,7 +597,7 @@ func TestIndexFreshEqualsLongLived(t *testing.T) {
 	check("a release after the metadata")
 	must(x.rel.ClearSource(ctx, admin, "acme", "prod", "tresor"))
 	check("a name's source cleared")
-	_, err = x.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant", "")
+	_, err = x.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "")
 	must(err)
 	check("a name's source selected again")
 	_, _, err = x.rel.Block(ctx, admin, "acme", candidate(t, x.env, r10).BodyHash, "malware")
@@ -674,7 +674,7 @@ func TestIndexUnmarkedWrite(t *testing.T) {
 	x, _, _ := newIndexEnv(t)
 	x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
 	summary := "A vault"
-	if _, err := x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "tresor", release.MetaWrite{Summary: &summary}); err != nil {
+	if _, err := x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant:acme", "tresor", release.MetaWrite{Summary: &summary}); err != nil {
 		t.Fatal(err)
 	}
 	_, root := x.root(nil)

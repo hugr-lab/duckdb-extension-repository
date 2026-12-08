@@ -19,10 +19,7 @@ func TestFollowModeRoute(t *testing.T) {
 	m := newMgmt(t)
 	ta, carl := m.toks["tenant admin"], m.toks["channel adm"]
 	const T = "/api/v1/tenants/acme"
-	const F = T + "/channels/prod/follows/publisher:ci"
-	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"ci"}`); r.status != 201 {
-		t.Fatalf("a publisher: %d %s", r.status, r.body)
-	}
+	const F = T + "/channels/prod/follows/tenant:acme" // spec 0053 phase 5a-3: the tenant's own source is followed
 	mode := func(r resp) any { return r.json(t)["mode"] }
 	if r := m.call(t, "PUT", F, carl, ""); r.status != 200 || mode(r) != "auto" {
 		t.Fatalf("a follow without a body: %d %s", r.status, r.body)
@@ -52,7 +49,7 @@ func TestFollowModeRoute(t *testing.T) {
 		}
 	}
 	// a new follow made manual at once
-	if r := m.call(t, "PUT", T+"/channels/staging/follows/publisher:ci", ta, `{"mode":"manual"}`); r.status != 200 || mode(r) != "manual" {
+	if r := m.call(t, "PUT", T+"/channels/staging/follows/tenant:acme", ta, `{"mode":"manual"}`); r.status != 200 || mode(r) != "manual" {
 		t.Fatalf("a new manual follow: %d %s", r.status, r.body)
 	}
 	// the channel's administrators only
@@ -73,28 +70,23 @@ func TestFollowModeRoute(t *testing.T) {
 	}
 }
 
-// Spec 0053 phase 4c: the developer kit's route. A publisher's signed publication into the
-// catalogue is placed at once by the channels whose rules or follows take the publisher, as an
-// upstream's arrivals are: an auto follow places it (one release.place, by the placement pass's
-// actor, and one source.set per channel taking the name), a manual follow and a channel whose delay
-// has not passed do not. The answer names the source and lists where the build is released; the
-// same body again answers the build as it is and writes no event. A channel whose placement fails
-// leaves placed out (the pass finishes it). A grant on a channel alone does not reach the route; a
-// tenant principal's build is placed by hand only.
+// Spec 0053 phase 4c: the developer kit's route. A key's signed publication into the catalogue is
+// placed at once by the channels whose rules or follows take its source (spec 0053 phase 5a-3: the
+// tenant's own, tenant:<name>), as an upstream's arrivals are: an auto follow places it (one
+// release.place, by the placement pass's actor, and one source.set per channel taking the name), a
+// manual follow and a channel whose delay has not passed do not. The answer names the source and
+// lists where the build is released; the same body again answers the build as it is and writes no
+// event. A channel whose placement fails leaves placed out (the pass finishes it). A grant on a
+// channel alone does not reach the route; a tenant principal's publication is the same source, placed
+// at its arrival as a key's.
 func TestCatalogueRoutePlaces(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"
-	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"ci"}`); r.status != 201 {
-		t.Fatalf("a publisher: %d %s", r.status, r.body)
-	}
-	ci := m.addKey(t, ta, "acme", "ci")
-	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "publisher:ci", []string{"publish"}, tenants.GrantOn{Package: "newext"}); err != nil {
-		t.Fatal(err)
-	}
+	ci := m.addKey(t, ta, "acme")
 	for c, body := range map[string]string{"prod": ``, "staging": `{"mode":"manual"}`} {
-		if r := m.call(t, "PUT", T+"/channels/"+c+"/follows/publisher:ci", ta, body); r.status != 200 {
-			t.Fatalf("%s follows the publisher: %d %s", c, r.status, r.body)
+		if r := m.call(t, "PUT", T+"/channels/"+c+"/follows/tenant:acme", ta, body); r.status != 200 {
+			t.Fatalf("%s follows the tenant's own source: %d %s", c, r.status, r.body)
 		}
 	}
 	q := "?version=1.0&platform=linux_amd64&visibility=public"
@@ -134,7 +126,7 @@ func TestCatalogueRoutePlaces(t *testing.T) {
 		return slices.DeleteFunc(evs.Events, func(e event) bool { return !strings.HasSuffix(e.Subject, "/ext:newext") })
 	}
 	r := m.upload(t, T+"/catalogue/extensions/newext/builds"+q, ci, file)
-	if a := read(r); r.status != 201 || placedIn(a) != "prod:active" || a.Source != "publisher:ci" || r.json(t)["publisher_id"] == nil {
+	if a := read(r); r.status != 201 || placedIn(a) != "prod:active" || a.Source != "tenant:acme" || r.json(t)["publisher_id"] != nil {
 		t.Fatalf("into the catalogue, placed by prod's auto follow only: %d %s", r.status, r.body)
 	}
 	places, sets := events("release.place"), events("source.set")
@@ -146,7 +138,7 @@ func TestCatalogueRoutePlaces(t *testing.T) {
 		t.Fatalf("source.set, one per channel taking the name: %+v", sets)
 	}
 	rels := m.call(t, "GET", T+"/channels/prod/extensions/newext/releases", ta, "")
-	if rels.status != 200 || !strings.Contains(string(rels.body), `"source":"publisher:ci"`) || !strings.Contains(string(rels.body), `"version":"1.0"`) {
+	if rels.status != 200 || !strings.Contains(string(rels.body), `"source":"tenant:acme"`) || !strings.Contains(string(rels.body), `"version":"1.0"`) {
 		t.Fatalf("prod's release: %d %s", rels.status, rels.body)
 	}
 	if r := m.call(t, "GET", T+"/channels/staging/sources/newext", ta, ""); r.status != 200 || r.json(t)["mode"] != "follow" ||
@@ -169,35 +161,35 @@ func TestCatalogueRoutePlaces(t *testing.T) {
 	if r.status != 201 || placedIn(read(r)) != "" {
 		t.Fatalf("1.1 within prod's delay: %d %s", r.status, r.body)
 	}
-	// a channel following the publisher whose placement fails (no key): placed is left out
+	// a channel following the source whose placement fails (no key): placed is left out
 	if _, err := m.env.ten.CreateChannel(ctx, admin, "acme", "nokey", store.ChannelSigned, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.env.ten.SetChannelVersions(ctx, admin, "acme", "nokey", []string{"v2.0.0"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if r := m.call(t, "PUT", T+"/channels/nokey/follows/publisher:ci", ta, ""); r.status != 200 {
-		t.Fatalf("nokey follows the publisher: %d %s", r.status, r.body)
+	if r := m.call(t, "PUT", T+"/channels/nokey/follows/tenant:acme", ta, ""); r.status != 200 {
+		t.Fatalf("nokey follows the tenant's own source: %d %s", r.status, r.body)
 	}
 	r = m.upload(t, T+"/catalogue/extensions/newext/builds?version=1.2&platform=linux_amd64&visibility=public", ci,
 		built(t, "1.2", "newext_duckdb_cpp_init"))
-	if a := read(r); r.status != 201 || a.Placed != nil || a.Source != "publisher:ci" {
+	if a := read(r); r.status != 201 || a.Placed != nil || a.Source != "tenant:acme" {
 		t.Fatalf("a failing channel's placement: %d %s", r.status, r.body)
 	}
-	// a publish grant on a channel does not reach the catalogue's route
-	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"chan-ci"}`); r.status != 201 {
-		t.Fatalf("a publisher: %d %s", r.status, r.body)
+	if r := m.call(t, "DELETE", T+"/channels/nokey/follows/tenant:acme", ta, ""); r.status != 204 {
+		t.Fatalf("nokey unfollows: %d %s", r.status, r.body)
 	}
-	chanCI := m.addKey(t, ta, "acme", "chan-ci")
-	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "publisher:chan-ci", []string{"publish"}, tenants.GrantOn{Channel: "prod"}); err != nil {
+	// a publish grant on a channel does not reach the catalogue's route
+	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|chan", []string{"publish"}, tenants.GrantOn{Channel: "prod"}); err != nil {
 		t.Fatal(err)
 	}
-	if r := m.upload(t, T+"/catalogue/extensions/other_ext/builds"+q, chanCI, built(t, "1.0", "other_ext_duckdb_cpp_init")); r.status != 404 {
+	chanTok := m.keys.sign(t, idpURL, map[string]any{"sub": "chan", "aud": publicURL + "/acme"})
+	if r := m.upload(t, T+"/catalogue/extensions/other_ext/builds"+q, chanTok, built(t, "1.0", "other_ext_duckdb_cpp_init")); r.status != 404 {
 		t.Fatalf("a channel's grant on the catalogue's route: %d %s", r.status, r.body)
 	}
-	// the tenant's own build is placed by hand only: 1.0 placed by hand into prod (its manual rule),
-	// then 1.0 for another DuckDB version prod serves is not completed at its arrival (the pass does it;
-	// prod without a delay, which would hold a completion back)
+	// a tenant principal's publication is the tenant's own source too: prod's auto follow places it at
+	// its arrival, and a build of the version for another DuckDB version prod serves is completed at
+	// its arrival (prod without a delay, which would hold it back)
 	if r := m.call(t, "PUT", T+"/channels/prod/hold", ta, `{"hold":"0s"}`); r.status != 200 {
 		t.Fatalf("prod's hold: %d %s", r.status, r.body)
 	}
@@ -205,12 +197,8 @@ func TestCatalogueRoutePlaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = m.upload(t, T+"/catalogue/extensions/own_ext/builds"+q, ta, built(t, "1.0", "own_ext_duckdb_cpp_init"))
-	if a := read(r); r.status != 201 || placedIn(a) != "" || a.Source != "tenant" {
+	if a := read(r); r.status != 201 || placedIn(a) != "prod:active" || a.Source != "tenant:acme" {
 		t.Fatalf("the tenant's own build: %d %s", r.status, r.body)
-	}
-	if r := m.call(t, "POST", T+"/channels/prod/extensions/own_ext/releases/place", m.toks["server admin"],
-		`{"source":"tenant","version":"1.0"}`); r.status != 201 {
-		t.Fatalf("1.0 placed by hand: %d %s", r.status, r.body)
 	}
 	if _, err := m.env.ten.AddVersion(ctx, admin, "v2.1.0", "release", []string{"v1.5.6", "v2.0.0"}); err != nil {
 		t.Fatal(err)
@@ -219,7 +207,7 @@ func TestCatalogueRoutePlaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = m.upload(t, T+"/catalogue/extensions/own_ext/builds"+q, ta, builtOn(t, "1.0", "v2.1.0", "own_ext_duckdb_cpp_init"))
-	if a := read(r); r.status != 201 || placedIn(a) != "" || a.Source != "tenant" {
+	if a := read(r); r.status != 201 || placedIn(a) != "prod:active" || a.Source != "tenant:acme" {
 		t.Fatalf("the tenant's own build for v2.1.0, completed at its arrival: %d %s", r.status, r.body)
 	}
 }

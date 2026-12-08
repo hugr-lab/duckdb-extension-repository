@@ -22,9 +22,9 @@ type Withdrawal struct {
 	Already                               bool
 }
 
-// Withdraw withdraws a version of a name from a publisher's source (named publisher:<name>) in a
-// tenant, with a reason (spec 0033 phase B): a server administrator's (spec 0053: a source's
-// take-back is server-wide). In one transaction the version is withdrawn for good from the source,
+// Withdraw withdraws a version of a name from the tenant's own source (named tenant:<its name>; spec
+// 0053 phase 5a-3, a publisher's before), with a reason (spec 0033 phase B): a server administrator's
+// (spec 0053: a source's take-back is server-wide). In one transaction the version is withdrawn for good from the source,
 // whether it holds entries of it or not (none arrives again), its entries become withdrawn and every
 // channel of the tenant holding a release of them gets its release version bumped; such a release
 // is served nowhere from then on and never made active again. The tenant's administrators are told
@@ -49,12 +49,12 @@ func (s *Service) Withdraw(ctx context.Context, a authz.Actor, tenant, packageTy
 	if err := ValidName(name); err != nil {
 		return Withdrawal{}, err
 	}
-	if !strings.HasPrefix(source, store.SourcePublisherPrefix) {
-		return Withdrawal{}, fmt.Errorf("%w: a withdrawal names a publisher: publisher:<name>", store.ErrInvalid)
+	if !strings.HasPrefix(source, store.SourceTenantPrefix) {
+		return Withdrawal{}, fmt.Errorf("%w: a withdrawal names the tenant's own source: tenant:<the tenant's name>", store.ErrInvalid)
 	}
 	src, err := s.Store.ResolveSource(ctx, t.ID, source)
 	if errors.Is(err, store.ErrNoSource) {
-		return Withdrawal{}, fmt.Errorf("%w: no publisher %q in the tenant", store.ErrNotFound, source)
+		return Withdrawal{}, fmt.Errorf("%w: %q is not the tenant's own source", store.ErrNotFound, source)
 	}
 	if err != nil {
 		return Withdrawal{}, err
@@ -62,8 +62,9 @@ func (s *Service) Withdraw(ctx context.Context, a authz.Actor, tenant, packageTy
 	out := Withdrawal{Tenant: t.Name, Source: source, Name: name, Version: version, Reason: reason, PackageType: packageType}
 	// the tenant's upstream lock: every release into its signed channels takes it, so no placement
 	// commits between the withdrawal's update and its read of the channels (the entry's row lock, which
-	// a placement reads with, makes it so too); then its auth lock, which a publication's build
-	// transaction takes, so no build of the version lands unseen (the order of the purging removals)
+	// a placement reads with, makes it so too); then its auth lock, which every build transaction of
+	// the tenant's own source takes (buildLocks), so no build of the version lands unseen (the order of
+	// the purging removals)
 	err = s.Store.InTenantTx(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID), store.PublisherAuthLock(t.ID)}, func(tx *store.Tx) error {
 		w, already, err := tx.Withdraw(ctx, t.ID, packageType, src, name, version, reason, a.String())
 		if err != nil {

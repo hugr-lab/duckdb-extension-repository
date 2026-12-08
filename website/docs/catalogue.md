@@ -6,8 +6,8 @@ title: The catalogue
 
 Every build that arrives in a tenant (a publication, a mirror's run, a pull-through or lazy fetch, a
 bundle import, an administrator's `catalogue add`) lands in the tenant's **catalogue** first, as a build of its
-**source**. Names may coincide: DuckDB's community `h3`, a publisher's `h3` and the tenant's own
-`h3` are three entries side by side. A channel serves each name from one source, and **takes** that
+**source**. Names may coincide: DuckDB's community `h3`, another repository's `h3` and the tenant's
+own `h3` are three entries side by side. A channel serves each name from one source, and **takes** that
 source's versions from the catalogue by its administrators' rules. The catalogue itself is never
 served to DuckDB.
 
@@ -21,12 +21,12 @@ This page walks through what a tenant's administrators do with it. The reference
 
 | Part | What it is |
 | --- | --- |
-| **Source** | where a build came from: `upstream:<name>` (a mirror of DuckDB's core or community repository, another repository, a bundle's), `publisher:<name>` (the tenant's CI), or `tenant` (its administrators' adds and its principals' publications). |
+| **Source** | where a build came from: `upstream:<name>` (a mirror of DuckDB's core or community repository, another repository, a bundle's), or `tenant:<tenant>`, the tenant itself (what its CI publishes with its publisher keys, its principals' publications and its administrators' adds: one source). |
 | **Entry** | a build of a source: name, version, platform, DuckDB version or C API, verified once, at arrival, against its source's signature. A version is immutable within its source in the whole tenant. |
 | **Rule** | a channel's choice for a name: the source it serves it from, and a mode (below). |
 | **Follow** | a channel taking a whole source: every name of it the channel has no rule for, in a mode as a rule's (`auto` by default, or `manual`). |
 | **Delay** | the channel's hold: how long its automatic placements wait after a build's arrival. The one delay (spec 0053): a source has no hold, and a placement by hand never waits. |
-| **Withdrawal** | a server administrator taking back a version a publisher published: served nowhere in the tenant from then on. |
+| **Withdrawal** | a server administrator taking back a version of the tenant's own source: served nowhere in the tenant from then on. |
 | **Metadata** | an entry's icon (a small square PNG) and summary (one line of plain text), the same for every version: [below](#give-an-entry-an-icon-and-a-summary). |
 
 A rule's mode says what the channel takes:
@@ -42,17 +42,15 @@ Every rule has a mode (spec 0053 phase 4d): a new rule set without one is `manua
 A placement by hand is the manual rule: placing a version where the name has no rule writes its
 `manual` rule.
 
-The tenant's own source, `tenant`, is never `auto` and never followed: it is everyone who may
-publish in the tenant, so taking it automatically would let a grant on `dev` reach `prod`.
+The tenant's own source, `tenant:<tenant>`, is a source as any other: a channel follows it or takes
+its names by `auto` or `manual` rules, and what arrives from it is placed at once by the channels
+that take it, after each one's delay. A channel taking it automatically places whatever the
+tenant's keys and principals publish: give `prod` a delay, or `manual` rules, and let a promote
+holder move tested versions from `staging`.
 
 A version in the catalogue is **available**, **revoked** (its publisher key revoked with
-`purge_held`, or its publisher removed, after it was released: it stays where it is, but no one
-places it again) or **withdrawn** (by a server administrator, with a reason: served nowhere).
-
-The tenant's own source arrives in the catalogue only: an administrator's upload by hand
-(`catalogue add`, or a tenant principal's publication into the catalogue) lands the build as source
-`tenant`, placed nowhere; `release place … -source tenant` places it, writing the name's `manual`
-rule where it has none.
+`purge_held` after it was released: it stays where it is, but no one places it again) or
+**withdrawn** (by a server administrator, with a reason: served nowhere).
 
 ## Common tasks
 
@@ -79,17 +77,20 @@ fetches on a miss in any channel whose rule of the name (with a mode) names it, 
 channel has no rule of (or one naming a removed source), that follows it as the first upstream
 listing the name.
 
-### Take a publisher's builds
+### Take the tenant's own builds
 
-A publisher publishes into the catalogue (the [developer kit's
-route](publishing.md#publishing-into-the-catalogue), the one publication route) and reaches no
-channel by itself. A channel takes its builds by a rule per name, or by following it;
-what it publishes is placed at once by the channels that take it so, after each one's delay:
+The tenant's CI publishes into the catalogue with its [publisher
+keys](publishing.md#publisher-keys) (the [developer kit's
+route](publishing.md#publishing-into-the-catalogue), the one publication route), and its
+administrators add builds by hand (`catalogue add`): both land as the tenant's own source,
+`tenant:acme`, and reach no channel by themselves. A channel takes them by a rule per name, or by
+following the source; what arrives is placed at once by the channels that take it so, after each
+one's delay:
 
 ```bash
-kista admin channel source acme/prod geo_tools -set publisher:geo-ci -mode auto
-kista admin channel follow acme/nightly publisher:geo-ci                  # auto, a new follow's default
-kista admin channel follow acme/staging publisher:geo-ci -mode manual
+kista admin channel source acme/prod geo_tools -set tenant:acme -mode auto
+kista admin channel follow acme/nightly tenant:acme                  # auto, a new follow's default
+kista admin channel follow acme/staging tenant:acme -mode manual
 kista admin channel follow acme/nightly          # the follows and their modes
 ```
 
@@ -98,8 +99,7 @@ places each new version, `manual` takes the names (their rules, mode `follow`) a
 version to an administrator, who places it by hand. The mode is set when the source is followed and
 changed later, the follow keeping its place: `channel follow … -mode`, `PUT …/follows/{source}`
 with `{"mode": …}`, or the console's **Follow mode** and **Make manual…** / **Make auto…** (spec
-0053 phase 4c). A follow of a publisher takes only
-the names the publisher may publish in the channel. Which rule wins a name (spec 0053):
+0053 phase 4c). Which rule wins a name (spec 0053):
 
 - **a rule of the name stays**, whoever wrote it (an administrator, a placement by hand, another
   follow): a follow whose source it names leaves it as it is, and a follow whose source it does not
@@ -110,7 +110,7 @@ the names the publisher may publish in the channel. Which rule wins a name (spec
   offering nothing of the name the channel can serve neither takes it nor stands in the way of a
   later follow that does. Adding a DuckDB version or a C API maximum to the channel makes its
   follows look again at the next pass;
-- **a rule naming a removed source counts as none** (an upstream or a publisher removed): the name
+- **a rule naming a removed source counts as none** (an upstream removed): the name
   goes to the first follow set that offers it, whose rule replaces the removed one's when it takes
   the name, and a placement by hand writes its `manual` rule. Nothing is transferred: the removed
   source's releases keep their source, and the channel serves them until the new source has a
@@ -118,9 +118,9 @@ the names the publisher may publish in the channel. Which rule wins a name (spec
   again, takes nothing from the removed one: its runs land its own builds, and the channels that
   follow it take the names then.
 
-A name a follow loses, or does not take (a publisher's name it may not publish there), is told once
-as the event `follow.skip` (`source`, `name`, `reason`, and `winner` when another source wins) when
-its source brings a new build of it; it is not listed (spec 0053 phase 4d). A channel that must take
+A name a follow loses is told once as the event `follow.skip` (`source`, `name`, `reason`, and the
+`winner`, the source that wins) when its source brings a new build of it; it is not listed (spec 0053
+phase 4d). A channel that must take
 a name from one source gets a [rule](#switch-a-names-source) for it beforehand.
 
 ### Choose versions by hand
@@ -130,7 +130,7 @@ Give the name a `manual` rule and place the version you want:
 ```bash
 kista admin channel source acme/prod geo_tools -mode manual
 kista admin channel source acme/prod              # each name's current and newest version
-kista admin release place acme/prod -name geo_tools -source publisher:geo-ci -version 1.4.0
+kista admin release place acme/prod -name geo_tools -source tenant:acme -version 1.4.0
 ```
 
 Placing needs `promote` on the name in the channel, which `admin` does not imply. A placement by hand
@@ -215,16 +215,16 @@ kista admin channel hold acme/prod 2d
 A channel's delay applies to its automatic placements only, and changing it applies at once. A
 source has no hold, and a placement by hand never waits.
 
-**A stolen key.** Removing a publisher's key with `-purge-held` (`?purge_held=true`) purges every
-build published with it that no release holds; removing the publisher purges every build of it that
-no release holds. A build already placed (by a rule, a follow or by hand) stays where it is,
+**A stolen key.** Removing one of the tenant's publisher keys with `-purge-held`
+(`?purge_held=true`) purges every build published with it that no release holds. A build already
+placed (by a rule, a follow or by hand) stays where it is,
 revoked: no one places it again, but it is still served there. **Block its body** (`kista admin block add`) to stop serving it. A channel's
 delay is the time to do so before an automatic placement serves a stolen key's build.
 
 ### Visibility
 
-A release is public only if its build is, unless the build's source is the tenant itself (its own
-source and its publishers): the tenant may release its own private build as public. A mirror's build
+A release is public only if its build is, unless the build's source is the tenant itself: the
+tenant may release its own private build as public. A mirror's build
 is as its upstream is now: private while the upstream is private (or removed), public once it is
 made public. The credential or the bundle it came through is a ceiling besides: without
 `allow_public`, its releases stay private whatever the upstream says. Making a release private no
@@ -234,7 +234,7 @@ longer makes its build private (spec 0053): another channel may still take the b
 
 ```bash
 kista admin catalogue list acme -name maps
-kista admin catalogue show acme tenant maps       # each build's id, state and where it is released
+kista admin catalogue show acme tenant:acme maps   # each build's id, state and where it is released
 kista admin catalogue purge acme <build id>
 ```
 
@@ -244,12 +244,12 @@ it). A withdrawn build is never purged.
 **Room.** Each source's builds placed nowhere are bounded by `catalogue.max_bytes` (`429`,
 `catalogue-full`); purging a build placed nowhere frees its room at once.
 
-### Withdraw a publisher's version
+### Withdraw a version of the tenant's own
 
 A server administrator, never a tenant administrator:
 
 ```bash
-kista admin catalogue withdraw acme publisher:geo-ci geo_tools 1.4.0 -reason "CVE-2026-0001"
+kista admin catalogue withdraw acme tenant:acme geo_tools 1.4.0 -reason "CVE-2026-0001"
 ```
 
 Every channel of the tenant stops serving it at once, and no build of the version arrives from that
@@ -268,16 +268,16 @@ Who sets them:
 
 | Source | Who writes the metadata |
 | --- | --- |
-| any of the tenant's (an upstream, a publisher, `tenant`) | a tenant-wide administrator, or a server administrator |
-| any publisher's own entries | the publisher itself, by a [signed request](publishing.md#an-entrys-icon-and-summary) |
+| any of the tenant's (an upstream, `tenant:<tenant>`) | a tenant-wide administrator, or a server administrator |
+| the tenant's own entries (`tenant:<tenant>`) | any of its publisher keys, by a [signed request](publishing.md#an-entrys-icon-and-summary) |
 
 ```bash
-kista admin catalogue meta acme tenant maps                    # the metadata, and who set it
-kista admin catalogue meta acme tenant maps -summary "Vector tiles for the maps team" -icon maps.png
-kista admin catalogue meta acme tenant maps -clear-icon        # the summary stays
-kista admin catalogue meta acme tenant maps -docs https://docs.example/maps \
+kista admin catalogue meta acme tenant:acme maps                    # the metadata, and who set it
+kista admin catalogue meta acme tenant:acme maps -summary "Vector tiles for the maps team" -icon maps.png
+kista admin catalogue meta acme tenant:acme maps -clear-icon        # the summary stays
+kista admin catalogue meta acme tenant:acme maps -docs https://docs.example/maps \
   -repository https://github.com/acme/maps -license "Apache-2.0"
-kista admin catalogue meta acme tenant maps -clear-docs        # the other members stay
+kista admin catalogue meta acme tenant:acme maps -clear-docs        # the other members stay
 ```
 
 A member not named keeps its value (`-summary`, `-icon`, `-docs`, `-homepage`, `-repository`,
@@ -295,7 +295,7 @@ The lengths and the icon's bounds below are the defaults of the
 - **The icon** is a square PNG, 64 to 512 pixels a side, at most 256 KiB, without text, Exif,
   colour-profile or animation chunks ([the rules](publishing.md#an-entrys-icon-and-summary)). It is
   kept as sent in the storage domain and counts toward its source's
-  `catalogue.max_bytes`: a publisher's write beyond it is refused (`429`,
+  `catalogue.max_bytes`: a publisher key's write beyond it is refused (`429`,
   `catalogue-full`); a tenant's or a server administrator's is not bounded.
 - **The links** (`docs`, `homepage`, `repository`) are absolute `https` URLs without credentials,
   at most 400 bytes each, written in ASCII: anything else is percent-encoded, and an
@@ -325,7 +325,8 @@ The lengths and the icon's bounds below are the defaults of the
   state (withdrawn and why, revoked), visibility and the channels it is placed in. **Place…**
   places an available version into a signed channel where the caller holds `promote` on the name
   (privately, or not current); **Purge…** deletes a build placed
-  nowhere; a server administrator withdraws a publisher's version with **Withdraw…** and a reason.
+  nowhere; a server administrator withdraws a version of the tenant's own with **Withdraw…** and a
+  reason.
 - A channel's **Sources** tab (its administrators) shows each name's source, the rule's mode, the
   version the channel holds and what waits (`waiting`, and `waits_until` while the channel's delay
   lasts), and the placement pass's last outcome;

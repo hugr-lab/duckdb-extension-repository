@@ -22,15 +22,15 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 )
 
-// Spec 0035: licences per catalogue entry, on one engine (the store suite covers the three). A
-// publisher and a pull-through "*" upstream of one name: the publisher's licence imports into its
-// entry, named, with no other act; a write names its entry, which must declare the key; the keys
-// listing is what an import accepts (an available build's); a copied key under another source gets
-// nothing and takes nothing; a mirror relays into its own entry beside the publisher's licence, a
-// second upstream of the remote into its own, each storing its copy and
-// revoking only its own; an import is replaced by a relayed licence of its key that lasts longer,
-// then governed by the relay; removals keep imports under the id form, and a successor starts with
-// nothing.
+// Spec 0035: licences per catalogue entry, on one engine (the store suite covers the three). The
+// tenant's own source (spec 0053 phase 5a-3: what its keys publish) and a pull-through "*" upstream
+// of one name: the tenant's licence imports into its own entry, named, with no other act; a write
+// names its entry, which must declare the key; the keys listing is what an import accepts (an
+// available build's); a mirror relays into its own entry beside the tenant's licence, a second
+// upstream of the remote into its own, each storing its copy and revoking only its own; an import is
+// replaced by a relayed licence of its key that lasts longer, then governed by the relay; removals
+// keep imports under the id form, and a successor starts with nothing; the tenant's entry is named
+// by its id form too.
 func TestLicenseSources(t *testing.T) {
 	en, tokenFile := privateEnv(t, storetest.Engines(t)[0])
 	// a store clock half a day back: moved forward by hours, a blob commit's claim (until a deadline
@@ -74,21 +74,14 @@ func TestLicenseSources(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// publishers declaring tresor's key on builds of their own: the issuer's (the genuine product),
-	// released in other, and a copycat's, in the catalogue only
-	publisher := func(name string) store.Publisher {
-		t.Helper()
-		p := store.Publisher{TenantID: tid, Name: name, CreatedBy: "os:1:t"}
-		must(t, func() error {
-			return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p) })
-		})
-		return p
-	}
+	// the tenant's own builds declaring tresor's key (the issuer's genuine product, published with
+	// one of its keys), released in other
+	ps, pl := store.TenantSource(tid), ownLabel
 	n := 0
-	build := func(p store.Publisher, name string, ch *store.Channel) store.Build {
+	build := func(name string, ch *store.Channel) store.Build {
 		t.Helper()
 		n++
-		b := store.Build{TenantID: tid, Source: store.PublisherSource(p.ID), Name: name, PackageVersion: fmt.Sprintf("1.%d", n),
+		b := store.Build{TenantID: tid, Source: ps, Name: name, PackageVersion: fmt.Sprintf("1.%d", n),
 			Platform: "linux_amd64", ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: fmt.Sprintf("%064x", 1000+n),
 			Origin: store.OriginPublication, CreatedBy: "os:1:t", Checked: true}
 		must(t, func() error {
@@ -96,7 +89,7 @@ func TestLicenseSources(t *testing.T) {
 		})
 		must(t, func() error {
 			return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-				if _, err := tx.RecordLicenseKeys(ctx, tid, b.ID, store.KeySourcePublisher, p.ID, []store.LicenseKey{{Kid: kid, PEM: pemKey}}); err != nil {
+				if _, err := tx.RecordLicenseKeys(ctx, tid, b.ID, store.KeySourceTenant, tid, []store.LicenseKey{{Kid: kid, PEM: pemKey}}); err != nil {
 					return err
 				}
 				if ch == nil {
@@ -113,10 +106,7 @@ func TestLicenseSources(t *testing.T) {
 		})
 		return b
 	}
-	pub, copycat := publisher("enterest-ci"), publisher("copycat")
-	ps, cs := store.PublisherSource(pub.ID), store.PublisherSource(copycat.ID)
-	build(pub, "tresor", &other)
-	copied := build(copycat, "tresor", nil)
+	build("tresor", &other)
 	// served is what a channel serving tresor from an entry serves: the entry's licence (Serve), while
 	// a live build of the entry declares its key (the route's own check, against its snapshot)
 	served := func(src string) string {
@@ -153,7 +143,7 @@ func TestLicenseSources(t *testing.T) {
 
 	// a write names its entry, which must be a live source that can carry a licence
 	bought := lic.sign("tresor", "ent", now-60, now+30*day)
-	for _, bad := range []string{"", "tenant", "upstream:nope", "publisher-id:", "x"} {
+	for _, bad := range []string{"", "tenant", "upstream:nope", "tenant:other", "tenant-id:", "publisher:ci", "publisher-id:x", "x"} {
 		if _, err := svc.Import(ctx, admin, "acme", "", bad, bought, licenses.Create); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("an import into %q: %v", bad, err)
 		}
@@ -163,21 +153,16 @@ func TestLicenseSources(t *testing.T) {
 		!strings.Contains(err.Error(), "upstream:pt") {
 		t.Fatalf("an import into an entry without the key: %v", err)
 	}
-	// the regression case: the issuer's licence imports into its publisher's entry beside a
+	// the regression case: the issuer's licence imports into the tenant's own entry beside a
 	// pull-through "*" upstream, with no other act
-	v, err := svc.Import(ctx, admin, "acme", "", "publisher:enterest-ci", bought, licenses.Create)
-	if err != nil || v.Entry != "publisher:enterest-ci" || !v.Created {
-		t.Fatalf("the publisher's licence: %+v %v", v, err)
+	v, err := svc.Import(ctx, admin, "acme", "", pl, bought, licenses.Create)
+	if err != nil || v.Entry != pl || !v.Created {
+		t.Fatalf("the tenant's licence: %+v %v", v, err)
 	}
 	if served(ps) != bought {
-		t.Fatal("the publisher's entry serves its licence")
+		t.Fatal("the tenant's entry serves its licence")
 	}
-	// a copied key gets nothing, and takes nothing from the genuine entry; the keys listing shows
-	// the kid live for every entry with a released build declaring it (spec 0053 phase 4d: the copy's
-	// is in the catalogue only)
-	if served(cs) != "" || served(ps) != bought {
-		t.Fatalf("the copy's %q, the publisher's %q", served(cs), served(ps))
-	}
+	// the keys listing shows the kid live for every entry with a build declaring it that counts
 	keys := func(name, source string) string {
 		t.Helper()
 		nks, err := svc.LicenseKeys(ctx, admin, "acme", "", name, source)
@@ -194,38 +179,38 @@ func TestLicenseSources(t *testing.T) {
 		}
 		return strings.Join(out, ",")
 	}
-	if got := keys("tresor", ""); got != "publisher:enterest-ci=1,upstream:acme-repo=1" {
+	if got := keys("tresor", ""); got != "tenant:acme=1,upstream:acme-repo=1" {
 		t.Fatalf("tresor's keys: %q", got)
 	}
 
 	// the listing matches what an import accepts (spec 0053 phase 4d): a build in the catalogue only
 	// counts for nothing, so a channel's delay covers a stolen key; released, its key is live
-	geo := build(pub, "geo", nil)
+	geo := build("geo", nil)
 	geoLic := lic.sign("geo", "pro", now-60, now+30*day)
-	if got := keys("geo", "publisher:enterest-ci"); got != "" {
+	if got := keys("geo", pl); got != "" {
 		t.Fatalf("in the catalogue only, listed: %q", got)
 	}
-	if _, err := svc.Import(ctx, admin, "acme", "", "publisher:enterest-ci", geoLic, licenses.Create); rule(err) != license.RuleKeyUntrusted {
+	if _, err := svc.Import(ctx, admin, "acme", "", pl, geoLic, licenses.Create); rule(err) != license.RuleKeyUntrusted {
 		t.Fatalf("an import against a key of a build in the catalogue only: %v", err)
 	}
-	if _, _, err := en.rel.Place(ctx, admin, "acme", "prod", "geo", release.PlaceOptions{Source: "publisher:enterest-ci", Version: geo.PackageVersion}); err != nil {
+	if _, _, err := en.rel.Place(ctx, admin, "acme", "prod", "geo", release.PlaceOptions{Source: pl, Version: geo.PackageVersion}); err != nil {
 		t.Fatal(err)
 	}
-	if got := keys("geo", "publisher:enterest-ci"); got != "publisher:enterest-ci=1" {
+	if got := keys("geo", pl); got != "tenant:acme=1" {
 		t.Fatalf("released, not listed: %q", got)
 	}
-	if _, err := svc.Import(ctx, admin, "acme", "", "publisher:enterest-ci", geoLic, licenses.Create); err != nil {
+	if _, err := svc.Import(ctx, admin, "acme", "", pl, geoLic, licenses.Create); err != nil {
 		t.Fatalf("an import against a released build's key: %v", err)
 	}
 
-	// the mirror relays into its own entry, beside the publisher's licence of the same key
+	// the mirror relays into its own entry, beside the tenant's licence of the same key
 	relayed := lic.sign("tresor", "pro", now-60, now+30*day)
 	en.answer(t, relayed)
 	if res, err := svc.RunUpstream(ctx, u.ID); err != nil || res.Counts["stored"] != 1 || len(res.Refused) != 0 {
 		t.Fatalf("the relay: %+v %v", res, err)
 	}
-	if served(us) != relayed || served(ps) != bought || served(cs) != "" {
-		t.Fatalf("after the relay: the mirror's %q, the publisher's %q, the copy's %q", served(us), served(ps), served(cs))
+	if served(us) != relayed || served(ps) != bought {
+		t.Fatalf("after the relay: the mirror's %q, the tenant's %q", served(us), served(ps))
 	}
 
 	// a second upstream of the remote, followed in its own channel: its relay stores its own copy (its
@@ -370,54 +355,18 @@ func TestLicenseSources(t *testing.T) {
 	if err := svc.Remove(ctx, admin, "acme", "", "tresor", gone, 0); err != nil {
 		t.Fatalf("removing a removed upstream's import: %v", err)
 	}
-	// a removed publisher's import: kept, served nowhere (its keys are gone), deletable by its id form;
-	// its build released in a channel of its own first (spec 0053 phase 4d: what makes its key live)
-	must(t, func() error {
-		ch, err := en.ten.CreateChannel(ctx, admin, "acme", "copies", store.ChannelSigned, "")
-		if err != nil {
-			return err
-		}
-		return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-			r := store.Release{TenantID: tid, ChannelID: ch.ID, BuildID: copied.ID, Name: "tresor", Source: copied.Source, PackageVersion: copied.PackageVersion,
-				Platform: "linux_amd64", Slot: copied.Slot(), State: store.ReleaseActive, Visibility: store.Public, Origin: store.OriginPlacement}
-			if err := tx.InsertRelease(ctx, &r, "os:1:t"); err != nil {
-				return err
-			}
-			_, err := tx.SetChannelRule(ctx, ch.ID, "tresor", copied.Source, store.RuleManual, "os:1:t")
-			return err
-		})
-	})
-	if v, err := svc.Import(ctx, admin, "acme", "", "publisher:copycat", bought, licenses.Create); err != nil || v.Entry != "publisher:copycat" {
-		t.Fatalf("the organisation's purchase in the copier's entry: %+v %v", v, err)
-	}
-	must(t, func() error {
-		return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tid, "copycat") })
-	})
-	gone = "publisher-id:" + copycat.ID
-	if vs, err := svc.List(ctx, admin, "acme", "", gone); err != nil || len(vs) != 1 || served(cs) != "" {
-		t.Fatalf("a removed publisher's import: %+v %v", vs, err)
-	}
-	if got := keys("tresor", ""); got != "publisher:enterest-ci=1" {
+	// nothing passed to another entry: the tenant's licences are as they were
+	if got := keys("tresor", ""); got != "tenant:acme=1" {
 		t.Fatalf("after the removals, tresor's keys: %q", got)
 	}
-	if err := svc.Remove(ctx, admin, "acme", "", "tresor", gone, 0); err != nil {
-		t.Fatalf("removing a removed publisher's import: %v", err)
-	}
-	if err := svc.Remove(ctx, admin, "acme", "", "tresor", gone, 0); !errors.Is(err, store.ErrInvalid) {
-		t.Fatalf("a removed publisher's entry without a licence: %v", err)
-	}
-	// nothing passed to another entry: the publisher's licence is as it was
 	if vs, err := svc.List(ctx, admin, "acme", "", ""); err != nil || len(vs) != 2 || served(ps) != bought {
 		t.Fatalf("the licences left: %+v %v", vs, err)
 	}
-	// the publisher removed: its licence is removed by the id form, and changed by none
-	must(t, func() error {
-		return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tid, "enterest-ci") })
-	})
-	if _, err := svc.SetVisibility(ctx, admin, "acme", "", "tresor", "publisher-id:"+pub.ID, store.Private, 0); !errors.Is(err, store.ErrInvalid) {
-		t.Fatalf("a change in a removed publisher's entry: %v", err)
+	// the tenant's entry by its id form, as by its label
+	if v, err := svc.Get(ctx, admin, "acme", "", "tresor", "tenant-id:"+tid); err != nil || v.Entry != pl || v.Plan != "ent" {
+		t.Fatalf("the tenant's licence by its id form: %+v %v", v, err)
 	}
-	if err := svc.Remove(ctx, admin, "acme", "", "tresor", "publisher-id:"+pub.ID, 0); err != nil {
-		t.Fatalf("a removal from a removed publisher's entry: %v", err)
+	if err := svc.Remove(ctx, admin, "acme", "", "tresor", "tenant-id:"+tid, 0); err != nil || served(ps) != "" {
+		t.Fatalf("a removal by the tenant's id form: %v", err)
 	}
 }

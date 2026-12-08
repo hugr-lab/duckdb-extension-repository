@@ -286,12 +286,11 @@ func (s *Service) Source(ctx context.Context, a authz.Actor, tenant, channel, na
 	return SourceView{}, fmt.Errorf("%w: no source or release of %s in the channel", store.ErrNotFound, name)
 }
 
-// SetSource selects the source a channel serves a name from (tenant, upstream:<name> or
-// publisher:<name> of the tenant), whether it has releases there yet
-// or not: its stored releases are served at once, the others' stay stored and unserved. mode is
-// the rule's (spec 0033: auto or manual; "" keeps it, manual for a new rule: spec 0053 phase 4d, a
-// rule always has a mode); the placement pass places what the rule takes. The tenant's own source
-// takes manual rules only.
+// SetSource selects the source a channel serves a name from (tenant:<the tenant's name> or
+// upstream:<name> of the tenant), whether it has releases there yet or not: its stored releases are
+// served at once, the others' stay stored and unserved. mode is the rule's (spec 0033: auto or
+// manual; "" keeps it, manual for a new rule: spec 0053 phase 4d, a rule always has a mode); the
+// placement pass places what the rule takes (spec 0053 phase 5a-3: the tenant's own source's too).
 func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel, name, label, mode string) (SourceView, error) {
 	ch, err := s.mayAdminChannel(ctx, a, tenant, channel)
 	if err != nil {
@@ -308,12 +307,9 @@ func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel,
 			return SourceView{}, fmt.Errorf("%w: a %s channel's rules take no mode: its mirrors fill it", store.ErrInvalid, ch.Kind)
 		}
 	}
-	if label == store.SourceTenant && mode == store.RuleAuto {
-		return SourceView{}, fmt.Errorf("%w: the tenant's own source is everyone who may publish in it: its rules are not automatic", store.ErrInvalid)
-	}
 	src, err := s.Store.ResolveSource(ctx, ch.TenantID, label)
 	if errors.Is(err, store.ErrNoSource) {
-		return SourceView{}, fmt.Errorf("%w: %q is not a source of the tenant (tenant, upstream:<an upstream>, publisher:<a publisher>)",
+		return SourceView{}, fmt.Errorf("%w: %q is not a source of the tenant (tenant:<the tenant>, upstream:<an upstream>)",
 			store.ErrInvalid, label)
 	}
 	if err != nil {
@@ -326,7 +322,7 @@ func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel,
 		if _, err := tx.GetChannel(ctx, tenant, channel); err != nil { // a deleting tenant's refuses (spec 0019)
 			return err
 		}
-		// the source read outside: still there under the lock (an upstream or publisher removed since)
+		// the source read outside: still there under the lock (an upstream removed since)
 		if label, err := tx.SourceLabel(ctx, src); err != nil {
 			return err
 		} else if strings.HasSuffix(label, "(removed)") {
@@ -351,8 +347,6 @@ func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel,
 				mode = store.RuleFollow // spec 0053 phase 4c (review): its one follow's rule, which places it
 			case !had:
 				mode = store.RuleManual // spec 0053 phase 4d: a new rule has a mode
-			case src == store.SourceTenant && cur.Mode == store.RuleAuto:
-				mode = store.RuleManual // a rule turned to the tenant is never automatic
 			case cur.Mode == store.RuleFollow && cur.Source != src:
 				mode = store.RuleManual // a follow's rule moved to another source is the administrator's now
 			}

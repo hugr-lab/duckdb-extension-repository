@@ -23,9 +23,7 @@ func TestWithdraw(t *testing.T) {
 		tn, ch := fixture(t, s)
 		other := store.Channel{TenantID: tn.ID, Name: "dev", Kind: store.ChannelSigned}
 		inTx(t, s, func(tx *store.Tx) error { return tx.CreateChannel(ctx, &other) })
-		p := store.Publisher{TenantID: tn.ID, Name: "enterest-ci"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p) })
-		src := store.PublisherSource(p.ID)
+		src := store.TenantSource(tn.ID)
 		build := func(ver, hash, platform string) store.Build {
 			b := cppBuild(tn, "geo", ver, hash)
 			b.Source, b.Platform, b.Origin = src, platform, store.OriginPublication
@@ -148,14 +146,17 @@ func TestWithdraw(t *testing.T) {
 		if n, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 2*(3<<20) {
 			t.Fatalf("the source's usage: %d %v", n, err)
 		}
-		// a publisher's purge (spec 0053: every entry no release holds) leaves a withdrawn one, and keeps
-		// a released one
-		held := build("1.2", "e", "linux_amd64")
+		// a key's purge (spec 0053: every entry it published that no release holds) leaves a withdrawn
+		// one, and keeps a released one
+		const key = "k1000000-0000-0000-0000-000000000000"
+		held := cppBuild(tn, "geo", "1.2", "e")
+		held.Source, held.Origin, held.PublisherKeyID = src, store.OriginPublication, key
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &held) })
 		if _, _, err := withdraw("1.2", "bad"); err != nil {
 			t.Fatal(err)
 		}
 		inTx(t, s, func(tx *store.Tx) error {
-			bs, kept, err := tx.PurgeHeld(ctx, tn.ID, src, "")
+			bs, kept, err := tx.PurgeHeld(ctx, tn.ID, key)
 			if err == nil && len(bs) != 0 {
 				t.Errorf("purged %+v", bs)
 			}
@@ -180,9 +181,7 @@ func TestWithdrawRace(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		tn, ch := fixture(t, s)
-		p := store.Publisher{TenantID: tn.ID, Name: "enterest-ci"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p) })
-		src := store.PublisherSource(p.ID)
+		src := store.TenantSource(tn.ID)
 		build := func(ver, hash string) store.Build {
 			b := cppBuild(tn, "geo", ver, hash)
 			b.Source, b.Origin = src, store.OriginPublication

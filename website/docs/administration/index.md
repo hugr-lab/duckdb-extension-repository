@@ -20,7 +20,7 @@ the order of the first day's setup. The pages below go into each task:
 | Role | Who | Acts through | May do |
 | --- | --- | --- | --- |
 | **Server administrator** | whoever runs `kista admin` as the service's OS user; or a principal listed in `auth.server_admins`, with a token from a server issuer (`auth.server_issuers`) carrying a server audience | the CLI; the API and the console with a server token | everything, in every tenant |
-| **Tenant administrator** | a principal of one of the tenant's issuers holding a tenant-wide `admin` grant | the API and the console with a tenant token | the tenant's issuers, grants, extension groups, publishers, upstreams, channels and releases |
+| **Tenant administrator** | a principal of one of the tenant's issuers holding a tenant-wide `admin` grant | the API and the console with a tenant token | the tenant's issuers, grants, extension groups, publisher keys, upstreams, channels and releases |
 | **Channel administrator** | `admin` granted on one channel | the API and the console | that channel's DuckDB versions, key activation and retirement, releases |
 | **Extension administrator** | `admin` granted on one extension or extension group (in a channel or all) | the API and the console | that extension's releases; its attachments with a grant in every channel |
 | **Auditor** | the `audit` verb on the tenant | the API and the console | reading the tenant's events, statistics and attachments |
@@ -61,14 +61,14 @@ its own.
 | Releases: yank, deprecate, current, visibility, purge | `release` | extension admin | yes |
 | Place a version from the catalogue (and promote it from the previous channel) | `release place` | the `promote` verb (without channel admin, only what the previous channel of the order serves) | yes (**Place…**, **Promote…**) |
 | Read the catalogue | `catalogue list`, `catalogue show` | tenant admin | no |
-| Add to or purge from the catalogue | `catalogue add`, `catalogue purge` | tenant admin (over the API, a publication into the catalogue takes `publish` tenant-wide) | no |
+| Add to or purge from the catalogue | `catalogue add`, `catalogue purge` | tenant admin (over the API, a publication into the catalogue takes one of the tenant's publisher keys, or `publish` tenant-wide) | no |
 | Blocks | `block` | tenant admin | yes |
 | Issuers, console clients, grants, extension groups | `issuer`, `grant`, `extension-group` | tenant admin | yes |
-| Publishers and their keys | `publisher` | tenant admin | yes |
+| The tenant's publisher keys | `tenant publisher-key` | tenant admin | yes |
 | Upstreams | `upstream` | tenant admin | yes |
 | A name's source in a channel | `channel source` | channel admin | yes |
 | Follow a whole source (an upstream too: it is made in no channel, spec 0053 phase 4d) | `channel follow`, `channel unfollow` | channel admin | yes (a channel's Sources tab) |
-| Attachments | `attachment` | extension admin, publishers (SBOM and provenance); `readers`: tenant admin | yes |
+| Attachments | `attachment` | extension admin, the tenant's publisher keys and holders of `publish` (SBOM and provenance); `readers`: tenant admin | yes |
 | Events | `events list` | tenant admins and auditors; server events for server admins | yes |
 
 ## Day-one setup
@@ -111,7 +111,7 @@ flowchart TD
     canonical audience, `grant add -verb admin` for the tenant's administrators, and
     `issuer console` for the console's sign-in.
 11. **Start** `kista serve` and check `/readyz`.
-12. **Fill the channels**: `catalogue add` and `release place`, publishers ([Publishing](../publishing.md)),
+12. **Fill the channels**: `catalogue add` and `release place`, the tenant's publisher keys and a follow of `tenant:<tenant>` ([Publishing](../publishing.md)),
     upstreams and the channels' follows of them ([Upstreams](../upstreams.md)); grants for `install` on private extensions
     ([Access](../access.md)).
 

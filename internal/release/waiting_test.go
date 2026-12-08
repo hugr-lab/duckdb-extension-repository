@@ -15,7 +15,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// toCat publishes a version of a name into the catalogue only, as ci.
+// toCat publishes a version of a name into the catalogue only, with the tenant's key.
 func (p placing) toCat(t *testing.T, name string, m extfile.Metadata) store.Build {
 	t.Helper()
 	entry := name + "_duckdb_cpp_init"
@@ -43,7 +43,7 @@ func (p placing) view(t *testing.T, name string) release.SourceView {
 // waitingEvents are the tenant's source.waiting events, oldest first, as name version current mode.
 func (p placing) waitingEvents(t *testing.T) []string {
 	t.Helper()
-	evs, err := p.st.ListEvents(ctx, p.ci.TenantID, store.EventFilter{Kind: "source.waiting", Ascending: true, Limit: 100})
+	evs, err := p.st.ListEvents(ctx, p.tenantID, store.EventFilter{Kind: "source.waiting", Ascending: true, Limit: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func (p placing) waitingEvents(t *testing.T) []string {
 		if err := json.Unmarshal([]byte(e.Data), &d); err != nil {
 			t.Fatal(err)
 		}
-		if e.Actor != "system:placement" || d.Source != "publisher:ci" {
+		if e.Actor != "system:placement" || d.Source != "tenant:acme" {
 			t.Fatalf("an event: %+v", e)
 		}
 		out = append(out, strings.TrimPrefix(e.Subject, "channel:prod/ext:")+" "+d.Version+" "+d.Current+" "+d.Mode)
@@ -71,13 +71,13 @@ func TestWaiting(t *testing.T) {
 		en.st.Now = func() time.Time { return clock }
 		p := newPlacing(t, en)
 		p.toCat(t, "tresor", cpp("1.0"))
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "manual"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "manual"); err != nil {
 			t.Fatal(err)
 		}
 		if v := p.view(t, "tresor"); v.Waiting != "1.0" || !v.WaitsUntil.IsZero() {
 			t.Fatalf("a manual rule's waiting version: %+v", v)
 		}
-		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}); err != nil {
+		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.0"}); err != nil {
 			t.Fatal(err)
 		}
 		if v := p.view(t, "tresor"); v.Waiting != "" {
@@ -99,7 +99,7 @@ func TestWaiting(t *testing.T) {
 		if v := p.view(t, "tresor"); v.Waiting != "1.2" {
 			t.Fatalf("1.2: %+v", v)
 		}
-		rels, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.2"})
+		rels, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.2"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -122,7 +122,7 @@ func TestWaiting(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := p.toCat(t, "tresor", cpp("1.3"))
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "auto"); err != nil {
 			t.Fatal(err)
 		}
 		if v := p.view(t, "tresor"); v.Waiting != "1.3" || !v.WaitsUntil.Equal(b.CreatedAt.Add(3*time.Hour)) || v.WaitsFor != "1.3" {
@@ -143,11 +143,11 @@ func TestWaiting(t *testing.T) {
 		}
 		// a blocked body does not wait
 		p.toCat(t, "tresor", cpp("1.4"))
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "manual"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "manual"); err != nil {
 			t.Fatal(err)
 		}
 		clock = clock.Add(4 * time.Hour)
-		vs, err := p.rel.CatalogueVersions(ctx, admin, "acme", "duckdb_extension", "publisher:ci", "tresor")
+		vs, err := p.rel.CatalogueVersions(ctx, admin, "acme", "duckdb_extension", "tenant:acme", "tresor")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -169,7 +169,7 @@ func TestSourceWaiting(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		clock := pastClock()
 		en.st.Now = func() time.Time { return clock }
-		en.rel.Authz = publishes{"tresor": true, "geo": true, "tiles": true} // a follow takes the names ci may publish
+		en.rel.Authz = allowAll{}
 		p := newPlacing(t, en)
 		want := func(what string, events ...string) {
 			t.Helper()
@@ -178,14 +178,14 @@ func TestSourceWaiting(t *testing.T) {
 			}
 		}
 		p.toCat(t, "tresor", cpp("1.0"))
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "manual"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "manual"); err != nil {
 			t.Fatal(err)
 		}
 		p.pass(t, false)
 		want("a manual rule", "tresor 1.0  manual")
 		p.pass(t, true)
 		want("a second look", "tresor 1.0  manual")
-		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}); err != nil {
+		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.0"}); err != nil {
 			t.Fatal(err)
 		}
 		p.toCat(t, "tresor", cpp("1.1"))
@@ -196,7 +196,7 @@ func TestSourceWaiting(t *testing.T) {
 		want("another newer version", "tresor 1.0  manual", "tresor 1.1 1.0 manual", "tresor 1.2 1.0 manual")
 		// a mode change and back tells again
 		for _, mode := range []string{"auto", "manual"} {
-			if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", mode); err != nil {
+			if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", mode); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -209,7 +209,7 @@ func TestSourceWaiting(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.toCat(t, "geo", cpp("1.0"))
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "geo", "publisher:ci", "auto"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "geo", "tenant:acme", "auto"); err != nil {
 			t.Fatal(err)
 		}
 		p.pass(t, true)
@@ -223,7 +223,7 @@ func TestSourceWaiting(t *testing.T) {
 
 		// a follow's rule: auto while the channel follows (no tell), manual once it does not
 		p.toCat(t, "tiles", cpp("1.0"))
-		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "publisher:ci", ""); err != nil {
+		if _, err := p.rel.SetFollow(ctx, admin, "acme", "prod", "tenant:acme", ""); err != nil {
 			t.Fatal(err)
 		}
 		p.pass(t, false)
@@ -232,7 +232,7 @@ func TestSourceWaiting(t *testing.T) {
 		}
 		p.toCat(t, "tiles", cpp("1.1"))
 		clock = clock.Add(time.Minute)
-		if err := p.rel.RemoveFollow(ctx, admin, "acme", "prod", "publisher:ci"); err != nil {
+		if err := p.rel.RemoveFollow(ctx, admin, "acme", "prod", "tenant:acme"); err != nil {
 			t.Fatal(err)
 		}
 		p.pass(t, true)
@@ -274,8 +274,8 @@ func TestSourceWaiting(t *testing.T) {
 	})
 }
 
-// Spec 0041: the tenant's own source is never the pass's: what waits under its rule is in the
-// sources answer, and no event tells of it.
+// Spec 0041, spec 0053 phase 5a-3: the tenant's own source is the pass's as any source is: what waits
+// under its manual rule is in the sources answer, and an event tells of it once.
 func TestWaitingTenant(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
@@ -283,15 +283,16 @@ func TestWaitingTenant(t *testing.T) {
 			release.AddOptions{Name: "acl"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "acl", "tenant", "manual"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "acl", "tenant:acme", "manual"); err != nil {
 			t.Fatal(err)
 		}
 		p.pass(t, true)
 		if v := p.view(t, "acl"); v.Waiting != "1.0" {
 			t.Fatalf("the tenant's waiting version: %+v", v)
 		}
-		if evs := p.waitingEvents(t); len(evs) != 0 {
-			t.Fatalf("a tell for the tenant's source: %v", evs)
+		p.pass(t, true)
+		if got := strings.Join(p.waitingEvents(t), ", "); got != "acl 1.0  manual" {
+			t.Fatalf("the tell for the tenant's source: %q", got)
 		}
 	})
 }
@@ -303,10 +304,10 @@ func TestWaitingHeldVersion(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
 		p.toCat(t, "tresor", cpp("1.0"))
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "manual"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "manual"); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}); err != nil {
+		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.0"}); err != nil {
 			t.Fatal(err)
 		}
 		mac := cpp("1.0")
@@ -342,7 +343,7 @@ func TestWaitingBlockedAuto(t *testing.T) {
 		if _, _, err := p.rel.Block(ctx, admin, "acme", newest.BodyHash, "CVE"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "manual"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "manual"); err != nil {
 			t.Fatal(err)
 		}
 		if v := p.view(t, "tresor"); v.Waiting != "1.1" {
@@ -352,7 +353,7 @@ func TestWaitingBlockedAuto(t *testing.T) {
 		if _, err := p.rel.SetChannelHold(ctx, admin, "acme", "prod", 3*time.Hour); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "auto"); err != nil {
 			t.Fatal(err)
 		}
 		if v := p.view(t, "tresor"); v.Waiting != "" {
@@ -375,13 +376,13 @@ func TestWaitingShadowedAuto(t *testing.T) {
 		if _, err := p.rel.SetChannelHold(ctx, admin, "acme", "prod", 3*time.Hour); err != nil { // the pass places nothing meanwhile
 			t.Fatal(err)
 		}
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "auto"); err != nil {
 			t.Fatal(err)
 		}
 		if v := p.view(t, "tresor"); v.Waiting != "" {
 			t.Fatalf("an auto rule past a blocked C API build shadowing an older one: %+v", v)
 		}
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "manual"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "manual"); err != nil {
 			t.Fatal(err)
 		}
 		if v := p.view(t, "tresor"); v.Waiting != "1.1" {
@@ -411,7 +412,7 @@ func TestSourcesStatements(t *testing.T) {
 				publish(name, "1.0", "linux_amd64")); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", name, "publisher:ci", "manual"); err != nil {
+			if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", name, "tenant:acme", "manual"); err != nil {
 				t.Fatal(err)
 			}
 		}

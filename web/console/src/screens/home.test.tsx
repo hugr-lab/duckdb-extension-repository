@@ -41,7 +41,7 @@ const entry = (source: string, name: string, more: Partial<CatalogueEntry> = {})
 
 const channel = (name: string, more: Partial<ChannelReads> = {}): ChannelReads => ({ name, hold: '0s', follows: [], sources: [], ...more })
 
-const decision = (d: Partial<Decision>): Decision => ({ id: 'd1', kind: 'skip', source: 'publisher:ci', name: 'acl', decided_by: 'x', decided_at: '', etag: '"v1"', ...d })
+const decision = (d: Partial<Decision>): Decision => ({ id: 'd1', kind: 'skip', source: 'upstream:ci', name: 'acl', decided_by: 'x', decided_at: '', etag: '"v1"', ...d })
 
 // prod: acl manual with 0.4.0 waiting, geo auto waiting for prod's delay, h3 from another source;
 // nightly follows ci; a failed placement of maps; the catalogue: acl, geo (taken by prod only), maps
@@ -49,23 +49,23 @@ const decision = (d: Partial<Decision>): Decision => ({ id: 'd1', kind: 'skip', 
 function reads(decisions: Decision[] = []): HomeReads {
   return {
     entries: [
-      entry('publisher:ci', 'acl', { rules: { prod: 'manual', nightly: 'follow' } }),
-      entry('publisher:ci', 'geo', { rules: { prod: 'auto' } }),
-      entry('tenant', 'maps'),
+      entry('upstream:ci', 'acl', { rules: { prod: 'manual', nightly: 'follow' } }),
+      entry('upstream:ci', 'geo', { rules: { prod: 'auto' } }),
+      entry('tenant:acme', 'maps'),
       entry('upstream:(removed)', 'old'),
     ],
     channels: [
       channel('nightly', {
-        follows: [{ source: 'publisher:ci', set_by: 'x', set_at: '' }],
-        sources: [{ name: 'acl', source: 'publisher:ci', mode: 'follow', current: '0.3.0', available: {} }],
+        follows: [{ source: 'upstream:ci', set_by: 'x', set_at: '' }],
+        sources: [{ name: 'acl', source: 'upstream:ci', mode: 'follow', current: '0.3.0', available: {} }],
       }),
       channel('prod', {
         hold: '24h0m0s',
         sources: [
-          { name: 'acl', source: 'publisher:ci', mode: 'manual', current: '0.3.0', waiting: '0.4.0', available: {} },
-          { name: 'geo', source: 'publisher:ci', mode: 'auto', waits_until: hours(3), available: {} },
+          { name: 'acl', source: 'upstream:ci', mode: 'manual', current: '0.3.0', waiting: '0.4.0', available: {} },
+          { name: 'geo', source: 'upstream:ci', mode: 'auto', waits_until: hours(3), available: {} },
           { name: 'h3', source: 'upstream:community', mode: 'auto', available: {} },
-          { name: 'maps', source: 'tenant', mode: 'manual', outcome: '1.0 linux_amd64 v2.0.0: the body is blocked in this tenant', available: {} },
+          { name: 'maps', source: 'tenant:acme', mode: 'manual', outcome: '1.0 linux_amd64 v2.0.0: the body is blocked in this tenant', available: {} },
         ],
       }),
     ],
@@ -78,19 +78,19 @@ describe('the matrix', () => {
   it("shows a channel's rule, what waits less a skip, another source's rule and nothing", () => {
     const r = reads()
     const [nightly, prod] = r.channels
-    expect(cellOf(entry('publisher:ci', 'acl'), prod, [])).toEqual({ kind: 'rule', mode: 'manual', current: '0.3.0', waiting: '0.4.0', waitsUntil: undefined, outcome: undefined })
-    expect(cellOf(entry('publisher:ci', 'acl'), prod, [decision({ channel: 'prod', version: '0.4.0' })])).toMatchObject({ kind: 'rule', waiting: undefined })
-    expect(cellOf(entry('publisher:ci', 'h3'), prod, [])).toEqual({ kind: 'other', source: 'upstream:community' })
-    expect(cellOf(entry('publisher:ci', 'hello'), nightly, [])).toEqual({ kind: 'none' }) // spec 0053 phase 4d: a follow's skip is an event
-    expect(cellOf(entry('tenant', 'zzz'), nightly, [])).toEqual({ kind: 'none' })
+    expect(cellOf(entry('upstream:ci', 'acl'), prod, [])).toEqual({ kind: 'rule', mode: 'manual', current: '0.3.0', waiting: '0.4.0', waitsUntil: undefined, outcome: undefined })
+    expect(cellOf(entry('upstream:ci', 'acl'), prod, [decision({ channel: 'prod', version: '0.4.0' })])).toMatchObject({ kind: 'rule', waiting: undefined })
+    expect(cellOf(entry('upstream:ci', 'h3'), prod, [])).toEqual({ kind: 'other', source: 'upstream:community' })
+    expect(cellOf(entry('upstream:ci', 'hello'), nightly, [])).toEqual({ kind: 'none' }) // spec 0053 phase 4d: a follow's skip is an event
+    expect(cellOf(entry('tenant:acme', 'zzz'), nightly, [])).toEqual({ kind: 'none' })
   })
 
   it('lists the changes a rule editor saves, one per changed channel', () => {
-    const rules = { prod: { source: 'publisher:ci', mode: 'manual' }, nightly: undefined, dev: { source: 'tenant', mode: 'manual' } }
-    expect(ruleChanges(rules, { prod: { source: 'publisher:ci', mode: 'auto' }, nightly: { source: '', mode: '' }, dev: { source: 'tenant', mode: 'manual' } }))
-      .toEqual([{ channel: 'prod', body: { source: 'publisher:ci', mode: 'auto' }, from: 'publisher:ci manual', to: 'publisher:ci auto' }])
-    expect(ruleChanges(rules, { nightly: { source: 'publisher:ci', mode: '' } }))
-      .toEqual([{ channel: 'nightly', body: { source: 'publisher:ci' }, from: 'no rule', to: 'publisher:ci manual' }])
+    const rules = { prod: { source: 'upstream:ci', mode: 'manual' }, nightly: undefined, dev: { source: 'tenant:acme', mode: 'manual' } }
+    expect(ruleChanges(rules, { prod: { source: 'upstream:ci', mode: 'auto' }, nightly: { source: '', mode: '' }, dev: { source: 'tenant:acme', mode: 'manual' } }))
+      .toEqual([{ channel: 'prod', body: { source: 'upstream:ci', mode: 'auto' }, from: 'upstream:ci manual', to: 'upstream:ci auto' }])
+    expect(ruleChanges(rules, { nightly: { source: 'upstream:ci', mode: '' } }))
+      .toEqual([{ channel: 'nightly', body: { source: 'upstream:ci' }, from: 'no rule', to: 'upstream:ci manual' }])
   })
 })
 
@@ -138,8 +138,8 @@ describe('the queue', () => {
 
   it("writes Skip as the waiting version, Dismiss as the situation", () => {
     const items = queue(reads(), now)
-    expect(decisionBody(items.find((i) => i.group === 'manual')!)).toEqual({ kind: 'skip', channel: 'prod', source: 'publisher:ci', name: 'acl', version: '0.4.0' })
-    expect(decisionBody(items.find((i) => i.group === 'nochannel' && i.name === 'geo')!)).toEqual({ kind: 'dismiss', source: 'publisher:ci', name: 'geo', situation: ['prod'] })
+    expect(decisionBody(items.find((i) => i.group === 'manual')!)).toEqual({ kind: 'skip', channel: 'prod', source: 'upstream:ci', name: 'acl', version: '0.4.0' })
+    expect(decisionBody(items.find((i) => i.group === 'nochannel' && i.name === 'geo')!)).toEqual({ kind: 'dismiss', source: 'upstream:ci', name: 'geo', situation: ['prod'] })
     expect(decisionBody(items.find((i) => i.group === 'failed')!)).toBeNull()
   })
 
@@ -180,8 +180,8 @@ describe('the home', () => {
     expect(kindParam(['release.*'], 'release.yank')).toBe('release.*')
     expect(kindParam(['release.*'], 'block.add')).toBe('release.*,block.add')
     expect(kindParam([], '')).toBe('')
-    expect(whatItIs([{ source: 'publisher:ci', name: 'tresor', version: '1.3.0', platform: 'linux_amd64', slot: 'v2.0.0' },
-      { source: 'tenant', name: 'tresor', version: '1.3.0', platform: 'linux_amd64', slot: 'v2.0.0' }])).toBe('tresor 1.3.0, linux_amd64, publisher:ci (+1)')
+    expect(whatItIs([{ source: 'upstream:ci', name: 'tresor', version: '1.3.0', platform: 'linux_amd64', slot: 'v2.0.0' },
+      { source: 'tenant:acme', name: 'tresor', version: '1.3.0', platform: 'linux_amd64', slot: 'v2.0.0' }])).toBe('tresor 1.3.0, linux_amd64, upstream:ci (+1)')
     expect(whatItIs([])).toBe('')
   })
 })
@@ -240,7 +240,7 @@ describe('the pages', () => {
     const row = (await screen.findByRole('link', { name: 'acl' })).closest('tr')!
     expect(within(row).getByText('→ waits')).toBeTruthy()
     expect(within(row).getByText('0.4.0')).toBeTruthy()
-    expect(screen.getByText(/follows publisher:ci · hold none/)).toBeTruthy()
+    expect(screen.getByText(/follows upstream:ci · hold none/)).toBeTruthy()
     expect(screen.getByRole('link', { name: /decisions wait/ })).toBeTruthy()
     const maps = screen.getByRole('link', { name: 'maps' }).closest('tr')!
     expect(within(maps).getAllByRole('button', { name: /^Add a rule for maps in / }).map((b) => b.getAttribute('aria-label')))
@@ -251,7 +251,7 @@ describe('the pages', () => {
     expect(screen.getByText(/new versions under manual rules 1, holds ending within a day 1/)).toBeTruthy()
   })
 
-  // spec 0053 phase 4c (review): nightly follows publisher:ci manually, and 0.4.0 waits under acl's follow rule there
+  // spec 0053 phase 4c (review): nightly follows upstream:ci manually, and 0.4.0 waits under acl's follow rule there
   const manualFollow = () => {
     const r = reads()
     const nightly = r.channels[0]
@@ -264,7 +264,7 @@ describe('the pages', () => {
     api(manualFollow())
     home(<Catalogue />)
     const row = (await screen.findByRole('link', { name: 'acl' })).closest('tr')!
-    expect(screen.getByText(/follows publisher:ci \(manual\) · hold none/)).toBeTruthy()
+    expect(screen.getByText(/follows upstream:ci \(manual\) · hold none/)).toBeTruthy()
     expect(within(row).getByText('follow (manual)')).toBeTruthy()
   })
 
@@ -272,11 +272,11 @@ describe('the pages', () => {
     const calls = api(manualFollow())
     home(<Decisions />)
     const acl = await screen.findByRole('group', { name: 'acl nightly actions' })
-    expect((acl.closest('tr') as HTMLElement).textContent).toContain("0.4.0 waits in nightly (it serves 0.3.0) under publisher:ci's manual follow")
+    expect((acl.closest('tr') as HTMLElement).textContent).toContain("0.4.0 waits in nightly (it serves 0.3.0) under upstream:ci's manual follow")
     expect(within(acl).getByRole('link', { name: 'The follows of nightly' }).getAttribute('href')).toBe('/t/acme/channels/nightly?tab=sources')
     fireEvent.click(within(acl).getByRole('button', { name: 'Make acl auto in nightly' }))
     await waitFor(() => expect(calls.some((c) => c.method === 'PUT' && c.path === '/channels/nightly/sources/acl')).toBe(true))
-    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ source: 'publisher:ci', mode: 'auto' })
+    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ source: 'upstream:ci', mode: 'auto' })
   })
 
   it('skips a waiting version as a decision, and undoes it with its ETag', async () => {
@@ -286,7 +286,7 @@ describe('the pages', () => {
     expect(within(acl).queryByRole('button', { name: /Promote|Place/ })).toBeNull() // no promote: never offered
     fireEvent.click(within(acl).getByRole('button', { name: 'Skip' }))
     await waitFor(() => expect(screen.queryByRole('group', { name: 'acl prod actions' })).toBeNull())
-    expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ path: '/decisions', body: { kind: 'skip', channel: 'prod', source: 'publisher:ci', name: 'acl', version: '0.4.0' } })
+    expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ path: '/decisions', body: { kind: 'skip', channel: 'prod', source: 'upstream:ci', name: 'acl', version: '0.4.0' } })
     fireEvent.click(screen.getByRole('button', { name: 'Undo (1)' }))
     await screen.findByRole('group', { name: 'acl prod actions' })
     const del = calls.find((c) => c.method === 'DELETE')!
@@ -350,13 +350,13 @@ describe('the pages', () => {
   it("shows an entry's links and licence text; Edit starts from the metadata and the bounds the API answers then (spec 0050)", async () => {
     const r = reads()
     // the page's copy: read when the page opened
-    r.entries = [entry('tenant', 'maps', { docs: 'https://docs.example/maps', repository: 'https://github.com/acme/maps', license: 'Apache-2.0' })]
+    r.entries = [entry('tenant:acme', 'maps', { docs: 'https://docs.example/maps', repository: 'https://github.com/acme/maps', license: 'Apache-2.0' })]
     api(r)
     const inner = globalThis.fetch
     let metaReads = 0
     const puts: unknown[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
-      if (!new URL(input).pathname.endsWith('/catalogue/tenant/extensions/maps/meta')) return inner(input, init)
+      if (!new URL(input).pathname.endsWith('/catalogue/tenant:acme/extensions/maps/meta')) return inner(input, init)
       if (init?.method === 'PUT') {
         puts.push(JSON.parse(init.body as string))
         // the first write meets an icon someone replaced meanwhile; the second goes through
@@ -364,7 +364,7 @@ describe('the pages', () => {
       }
       metaReads++
       // someone else set the homepage since the page was read; the server's settings are not the defaults
-      return json({ source: 'tenant', name: 'maps', summary: null, icon: { sha256: (metaReads === 1 ? 'aa' : 'bb').repeat(32), width: 64, height: 64 },
+      return json({ source: 'tenant:acme', name: 'maps', summary: null, icon: { sha256: (metaReads === 1 ? 'aa' : 'bb').repeat(32), width: 64, height: 64 },
         docs: 'https://docs.example/maps', homepage: 'https://maps.example', repository: 'https://github.com/acme/maps', license: 'Apache-2.0',
         limits: { summary_max: 300, license_max: 50, url_max: 200, icon_max_size: 1 << 20, icon_min_side: 32, icon_max_side: 1024 } })
     }))
@@ -377,7 +377,7 @@ describe('the pages', () => {
           </HomeProvider>
         </TenantContext.Provider>
       </MemoryRouter>)
-    const docs = await screen.findByRole('link', { name: 'Docs of maps from tenant (opens in a new tab)' })
+    const docs = await screen.findByRole('link', { name: 'Docs of maps from tenant:acme (opens in a new tab)' })
     expect([docs.textContent, docs.getAttribute('href'), docs.getAttribute('rel'), docs.getAttribute('target')])
       .toEqual(['Docs', 'https://docs.example/maps', 'noopener noreferrer', '_blank'])
     expect(screen.getByText('docs.example')).toBeTruthy() // the host, beside the link

@@ -7,10 +7,11 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
-// Spec 0037 PR 1: the answers name a publisher by its id: every publisher answer, a signed whoami,
-// a catalogue-only publication (the publisher that published, omitted for a tenant principal's
-// publication), and the publisher.add and publisher.remove events. Spec 0053 phase 2: no answer names
-// a distributor.
+// Spec 0037 PR 1 named a publisher by its id in its answers, a signed whoami, a publication and its
+// events; spec 0053 phase 5a-3 removes publishers: a key's publication and a tenant principal's are
+// both the tenant's own source (tenant:acme), no answer names a publisher, its id or a distributor,
+// and the event kinds publisher.add and publisher.remove are no kind any more (a filter of them is
+// 400).
 func TestPublisherIDs(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
@@ -23,49 +24,38 @@ func TestPublisherIDs(t *testing.T) {
 		}
 		return r
 	}
-	idOf := func(r resp) string {
+	clean := func(r resp, what string) {
 		t.Helper()
-		id, _ := r.json(t)["id"].(string)
-		if id == "" || strings.Contains(string(r.body), "distributor") || strings.Contains(string(r.body), "license_keys") {
-			t.Fatalf("no id, or a removed member: %s", r.body)
+		for _, member := range []string{"publisher", "distributor", "license_keys"} {
+			if strings.Contains(string(r.body), member) {
+				t.Fatalf("%s names %s: %s", what, member, r.body)
+			}
 		}
-		return id
 	}
+	call(404, "GET", T+"/publishers", ta, "")
+	ownKey := m.addKey(t, ta, "acme")
+	clean(call(200, "GET", T+"/whoami", ownKey, ""), "a signed whoami")
 
-	own := idOf(call(201, "POST", T+"/publishers", ta, `{"name":"own-ci"}`))
-	if r := call(200, "GET", T+"/publishers/own-ci", ta, ""); idOf(r) != own || strings.Contains(string(r.body), `"hold"`) {
-		t.Fatalf("the publisher's id: %s", r.body)
-	}
-	if r := call(200, "GET", T+"/publishers", ta, ""); !strings.Contains(string(r.body), `"id":"`+own+`"`) {
-		t.Fatalf("the list: %s", r.body)
-	}
-	// a signed whoami: the publisher with its id
-	ownKey := m.addKey(t, ta, "acme", "own-ci")
-	ps := call(200, "GET", T+"/whoami", ownKey, "").json(t)["publishers"].([]any)
-	if p := ps[0].(map[string]any); len(ps) != 1 || p["id"] != own || p["publisher"] != "own-ci" || p["distributor"] != nil {
-		t.Fatalf("the publisher's whoami: %v", ps)
-	}
-
-	// a catalogue-only publication names the publisher that published; a tenant principal's does not
 	q := "?version=1.0&platform=linux_amd64"
-	call(201, "POST", T+"/grants", ta, `{"principal":"publisher:own-ci","verbs":["publish"]}`)
-	if b := m.upload(t, T+"/catalogue/extensions/own_ext/builds"+q, ownKey, built(t, "1.0", "own_ext_duckdb_cpp_init")).json(t); b["publisher_id"] != own ||
-		b["distributor"] != nil {
-		t.Fatalf("the publisher's publication: %v", b)
+	r := m.upload(t, T+"/catalogue/extensions/own_ext/builds"+q, ownKey, built(t, "1.0", "own_ext_duckdb_cpp_init"))
+	if r.status != 201 || r.json(t)["source"] != "tenant:acme" {
+		t.Fatalf("a key's publication: %d %s", r.status, r.body)
 	}
+	clean(r, "a key's publication")
 	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|tom", []string{"publish"}, tenants.GrantOn{}); err != nil {
 		t.Fatal(err)
 	}
-	if r := m.upload(t, T+"/catalogue/extensions/tom_ext/builds"+q, ta, built(t, "1.0", "tom_ext_duckdb_cpp_init")); r.status != 201 ||
-		strings.Contains(string(r.body), "publisher_id") || strings.Contains(string(r.body), "distributor") {
+	r = m.upload(t, T+"/catalogue/extensions/tom_ext/builds"+q, ta, built(t, "1.0", "tom_ext_duckdb_cpp_init"))
+	if r.status != 201 || r.json(t)["source"] != "tenant:acme" {
 		t.Fatalf("a tenant principal's publication: %d %s", r.status, r.body)
 	}
+	clean(r, "a tenant principal's publication")
 
-	// the events carry the id
-	call(200, "DELETE", T+"/publishers/own-ci", ta, "")
 	for _, kind := range []string{"publisher.add", "publisher.remove"} {
-		if r := call(200, "GET", T+"/events?kind="+kind, ta, ""); !strings.Contains(string(r.body), `"id":"`+own+`"`) {
-			t.Fatalf("%s: %s", kind, r.body)
-		}
+		call(400, "GET", T+"/events?kind="+kind, ta, "")
+	}
+	if r := call(200, "GET", "/api/v1/event-kinds", "", ""); strings.Contains(string(r.body), `"publisher.add"`) ||
+		strings.Contains(string(r.body), `"publisher.remove"`) || !strings.Contains(string(r.body), `"publisher.key.add"`) {
+		t.Fatalf("the event kinds: %s", r.body)
 	}
 }

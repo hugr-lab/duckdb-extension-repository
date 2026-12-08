@@ -63,8 +63,8 @@ func ParseCAPI(s string) (CAPI, error) {
 	return CAPI{a, b, c}, nil
 }
 
-// Build is a body as a named extension in a tenant, from a source (spec 0033: upstream:<id>,
-// publisher:<id> or tenant, as a release's).
+// Build is a body as a named extension in a tenant, from a source (spec 0033: upstream:<id> or the
+// tenant itself, tenant:<id>, as a release's).
 type Build struct {
 	ID, TenantID, Source, Name, PackageVersion, Platform, ABI string
 	// PackageType is the build's type (spec 0034): its identity and its slot are within the type.
@@ -84,15 +84,15 @@ type Build struct {
 	Visibility, Provenance string
 	// Inserted is set by FindOrInsertBuild when it inserted the build (not found it).
 	Inserted bool
-	// PublisherKeyID is the publisher's key a publication was signed with (spec 0023): revoking it with
-	// purge_held purges the entries it published that no release holds (spec 0053). "": none.
+	// PublisherKeyID is the tenant's publisher key a publication was signed with (spec 0023; spec 0053
+	// phase 5a-3): revoking it with purge_held purges the entries it published that no release holds
+	// (spec 0053). "": none.
 	PublisherKeyID string
 	// Landed is a build kept in the catalogue placed nowhere (spec 0033), as read.
 	Landed bool
-	// RevokedAt is when the publisher key that published an entry was revoked with purge_held, or its
-	// publisher removed, after it was released (spec 0053): the purge kept it, still served where it
-	// is until its body is blocked, and never placed again (phase 4d: by hand neither). Zero: not
-	// revoked.
+	// RevokedAt is when the publisher key that published an entry was revoked with purge_held after it
+	// was released (spec 0053): the purge kept it, still served where it is until its body is
+	// blocked, and never placed again (phase 4d: by hand neither). Zero: not revoked.
 	RevokedAt time.Time
 	// WithdrawnAt is when a server administrator withdrew it, with the reason
 	// (spec 0033 phase B): served nowhere, never placed again, its body never arriving again in its
@@ -121,7 +121,7 @@ type Release struct {
 	CreatedBy, StateChangedBy            string
 	Version                              int64
 	Origin                               string // placement (spec 0033) | upstream (spec 0009); admin, publication, promotion (spec 0008) until spec 0053 phase 4d
-	// Source is whose release it is (spec 0031): upstream:<id>, publisher:<id> or tenant, its
+	// Source is whose release it is (spec 0031): upstream:<id> or tenant:<id>, its
 	// build's (spec 0033). Set at insert,
 	// never changed: a slot is a source's.
 	Source     string
@@ -210,7 +210,7 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
 		return err // spec 0019: no Build for a tenant whose deletion started
 	}
 	if b.Source == "" {
-		b.Source = SourceTenant
+		b.Source = TenantSource(b.TenantID)
 	}
 	if b.Visibility == "" {
 		b.Visibility = Private
@@ -228,8 +228,9 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
 		return fmt.Errorf("%w: package type %q", ErrInvalid, b.PackageType)
 	}
 	// spec 0033 phase B: no build of a version withdrawn from its source arrives again (a withdrawal
-	// takes the tenant's auth lock, which a publication's build transaction takes: one sees the other)
-	if strings.HasPrefix(b.Source, SourcePublisherPrefix) {
+	// takes the tenant's auth lock, which a key's publication's build transaction takes: one sees the
+	// other; spec 0053 phase 5a-3: the tenant's own source)
+	if TenantOwnSource(b.Source) {
 		if w, err := t.VersionWithdrawn(ctx, b.TenantID, b.PackageType, b.Source, b.Name, b.PackageVersion); err != nil {
 			return err
 		} else if w {
@@ -273,7 +274,7 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
 	if err := t.SlotTaken(ctx, *b); err != nil {
 		return err
 	}
-	// the source is read with a lock (fail closed: a removed upstream or publisher brings nothing)
+	// the source is read with a lock (fail closed: a removed upstream brings nothing)
 	if err := t.SourceLive(ctx, b.Source); err != nil {
 		return err
 	}
@@ -462,7 +463,7 @@ func (t *Tx) InsertRelease(ctx context.Context, r *Release, actor string) error 
 		r.Origin = OriginAdmin
 	}
 	if r.Source == "" {
-		r.Source = SourceTenant
+		r.Source = TenantSource(r.TenantID)
 	}
 	if !ValidSource(r.Source) {
 		return fmt.Errorf("%w: source %q", ErrInvalid, r.Source)

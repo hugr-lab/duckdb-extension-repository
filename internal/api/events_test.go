@@ -24,10 +24,10 @@ func TestEvents(t *testing.T) {
 		t.Fatalf("grant audit: %d %s", r.status, r.body)
 	}
 	for name, body := range map[string]string{
-		"audit on a channel":       `{"principal":"subject:corp|x","verbs":["audit"],"channel":"prod"}`,
-		"audit on an extension":    `{"principal":"subject:corp|x","verbs":["audit"],"extension":"acl"}`,
-		"audit issuer-wide":        `{"principal":"issuer:corp","verbs":["audit"]}`,
-		"audit for a publisher ci": `{"principal":"publisher:nope","verbs":["audit"]}`,
+		"audit on a channel":    `{"principal":"subject:corp|x","verbs":["audit"],"channel":"prod"}`,
+		"audit on an extension": `{"principal":"subject:corp|x","verbs":["audit"],"extension":"acl"}`,
+		"audit issuer-wide":     `{"principal":"issuer:corp","verbs":["audit"]}`,
+		"a publisher principal": `{"principal":"publisher:nope","verbs":["audit"]}`,
 	} {
 		if r := m.call(t, "POST", T+"/grants", ta, body); r.status != 400 {
 			t.Errorf("%s: %d %s", name, r.status, r.body)
@@ -136,8 +136,8 @@ func TestEvents(t *testing.T) {
 			map[string]any{"name": "tresor"}); err != nil {
 			return err
 		}
-		return tx.Event(rq, m.tenantID(t), "distribution-admin:ops|enterest", "publisher.key.add", "publisher:enterest-ci/key:k1",
-			map[string]any{"publisher": "enterest-ci"})
+		return tx.Event(rq, m.tenantID(t), "distribution-admin:ops|enterest", "publisher.key.add", "tenant:acme",
+			map[string]any{"key": "k1"})
 	}); err != nil {
 		t.Fatal(err)
 	}

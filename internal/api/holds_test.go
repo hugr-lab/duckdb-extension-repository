@@ -10,8 +10,9 @@ import (
 
 // Spec 0033 phase A2, spec 0053 phase 4d: a channel's administrators set its channel's hold (the one
 // delay); a source's hold is gone: an upstream's and a publisher's hold routes are unknown, a
-// publication into the catalogue is available at once; revoking a publisher's key with purge_held
-// purges what no release holds.
+// publication into the catalogue is available at once; revoking a publisher key with purge_held
+// purges what it published that no release holds (spec 0053 phase 5a-3: the tenant's key, its
+// entries of the tenant's own source; an administrator's entry stays).
 func TestHoldRoutes(t *testing.T) {
 	m := newMgmt(t)
 	ta, carl := m.toks["tenant admin"], m.toks["channel adm"]
@@ -45,14 +46,8 @@ func TestHoldRoutes(t *testing.T) {
 	if r := m.call(t, "PUT", T+"/channels/prod/hold", carl, `{"hold":"0"}`); r.status != 200 || r.json(t)["hold"] != "0s" {
 		t.Fatalf("no hold: %d %s", r.status, r.body)
 	}
-	// a publisher: no hold; its publication is available at once
-	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"ci"}`); r.status != 201 {
-		t.Fatalf("a publisher: %d %s", r.status, r.body)
-	}
-	ci := m.addKey(t, ta, "acme", "ci")
-	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "publisher:ci", []string{"publish"}, tenants.GrantOn{Package: "newext"}); err != nil {
-		t.Fatal(err)
-	}
+	// a key: no hold; its publication is available at once
+	ci := m.addKey(t, ta, "acme")
 	if r := m.call(t, "PUT", T+"/publishers/ci/hold", ta, `{"hold":"1h"}`); r.status != 404 {
 		t.Fatalf("a publisher's hold: %d %s", r.status, r.body)
 	}
@@ -72,22 +67,24 @@ func TestHoldRoutes(t *testing.T) {
 	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|carl", []string{"promote"}, tenants.GrantOn{Channel: "prod"}); err != nil {
 		t.Fatal(err)
 	}
-	if r := m.call(t, "POST", P, carl, `{"source":"publisher:ci","version":"1.0","early":true}`); r.status != 400 {
+	if r := m.call(t, "POST", P, carl, `{"source":"tenant:acme","version":"1.0","early":true}`); r.status != 400 {
 		t.Fatalf("early: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "POST", P, carl, `{"source":"publisher:ci","version":"1.0"}`); r.status != 201 {
+	if r := m.call(t, "POST", P, carl, `{"source":"tenant:acme","version":"1.0"}`); r.status != 201 {
 		t.Fatalf("placed: %d %s", r.status, r.body)
 	}
-	// revoking the key with purge_held purges what it published that no release holds (spec 0053)
+	// revoking the key with purge_held purges what it published that no release holds (spec 0053);
+	// an administrator's entry of the same source, placed nowhere, stays
 	if r := m.upload(t, T+"/catalogue/extensions/newext/builds?version=1.1&platform=linux_amd64", ci, built(t, "1.1", "newext_duckdb_cpp_init")); r.status != 201 {
 		t.Fatalf("1.1: %d %s", r.status, r.body)
 	}
+	own := m.catalogueEntry(t, "newext", "1.2")
 	key := m.signers[ci].id
-	if r := m.call(t, "DELETE", T+"/publishers/ci/keys/"+key+"?purge_held=maybe", ta, ""); r.status != 400 {
+	if r := m.call(t, "DELETE", T+"/publisher-keys/"+key+"?purge_held=maybe", ta, ""); r.status != 400 {
 		t.Fatalf("purge_held=maybe: %d %s", r.status, r.body)
 	}
 	// the answer lists what it purged, and the entry placed it kept, revoked, with its channels
-	r = m.call(t, "DELETE", T+"/publishers/ci/keys/"+key+"?purge_held=true", ta, "")
+	r = m.call(t, "DELETE", T+"/publisher-keys/"+key+"?purge_held=true", ta, "")
 	var purge struct {
 		Purged []struct{ Build, Version string } `json:"purged"`
 		Kept   []struct {
@@ -99,17 +96,19 @@ func TestHoldRoutes(t *testing.T) {
 		len(purge.Kept) != 1 || purge.Kept[0].Build != id || purge.Kept[0].Channels != 1 {
 		t.Fatalf("revoked: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "GET", T+"/catalogue/publisher:ci/extensions/newext", ta, ""); strings.Contains(string(r.body), `"1.1"`) ||
-		!strings.Contains(string(r.body), id) || !strings.Contains(string(r.body), `"revoked_at"`) {
+	if r := m.call(t, "GET", T+"/catalogue/tenant:acme/extensions/newext", ta, ""); strings.Contains(string(r.body), `"1.1"`) ||
+		!strings.Contains(string(r.body), id) || !strings.Contains(string(r.body), `"revoked_at"`) || !strings.Contains(string(r.body), own.ID) {
 		t.Fatalf("after the purge: %s", r.body)
 	}
 	if r := m.call(t, "GET", T+"/catalogue?name=newext", ta, ""); !strings.Contains(string(r.body), `"revoked":["1.0"]`) {
 		t.Fatalf("the catalogue after the purge: %s", r.body)
 	}
-	if r := m.call(t, "GET", T+"/events?kind=publisher.key.remove", ta, ""); !strings.Contains(string(r.body), id) {
+	if r := m.call(t, "GET", T+"/events?kind=publisher.key.remove", ta, ""); !strings.Contains(string(r.body), id) ||
+		!strings.Contains(string(r.body), `"subject":"tenant:acme"`) || !strings.Contains(string(r.body), `"key":"`+key+`"`) {
 		t.Fatalf("the key's removal event, with the entry kept: %s", r.body)
 	}
-	if r := m.call(t, "GET", T+"/events?kind=catalogue.purge", ta, ""); !strings.Contains(string(r.body), "publisher.key.remove") {
+	if r := m.call(t, "GET", T+"/events?kind=catalogue.purge", ta, ""); !strings.Contains(string(r.body), "publisher.key.remove") ||
+		!strings.Contains(string(r.body), `"key":"`+key+`"`) {
 		t.Fatalf("the purge's event: %s", r.body)
 	}
 }
