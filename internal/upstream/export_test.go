@@ -330,13 +330,17 @@ func TestExport(t *testing.T) {
 	}
 }
 
-// Spec 0014: the release decides, not the cell record: yanks, deprecations, blocks and a release
-// made current after the run; another origin's release; the mirror's refusals; filters.
+// Spec 0014, spec 0053 phase 4d: an upstream's cells decide, by its builds in the catalogue, not a
+// channel's releases: a channel's yank, deprecation, current release or rule of another source
+// changes nothing; a body blocked in the tenant and the upstream's applied revocation reject the
+// build and are carried as revoked rows; the mirror's refusals; filters; an upstream no channel
+// follows exports as any, private only with -private.
 func TestExportOutcomes(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
 			g := newGateway(t, e)
-			names := []string{"yanked", "deprecated", "blocked", "older", "wrongkey", "replaced", "filtered", "only"}
+			k := g.kista()
+			names := []string{"yanked", "deprecated", "blocked", "revoked", "older", "wrongkey", "replaced", "filtered", "only"}
 			for i, n := range names {
 				g.put(t, n, "1.0", i+1)
 			}
@@ -347,12 +351,12 @@ func TestExportOutcomes(t *testing.T) {
 				entries = append(entries, store.UpstreamEntry{Name: n})
 			}
 			sp := g.spec(entries...)
-			sp.Visibility = store.Public
+			sp.Visibility, sp.Revocations = store.Public, true
 			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
 				t.Fatal(err)
 			}
-			// a second mirror of the source, into another channel: it alone lists "only", and holds
-			// "older" at 1.1 where acme-repo, first by name, serves 1.0
+			// a second mirror of the source, followed in another channel: it alone lists "only", and
+			// holds "older" at 1.1 as acme-repo, first by name, does
 			b := g.spec(store.UpstreamEntry{Name: "older"}, store.UpstreamEntry{Name: "only"})
 			b.Name, b.FollowIn, b.Visibility = "b-repo", "other", store.Public
 			if _, err := g.up.Add(ctx, admin, "acme", b); err != nil {
@@ -365,11 +369,10 @@ func TestExportOutcomes(t *testing.T) {
 				t.Fatal(err)
 			}
 			g.run.Once(ctx)
-			// a third mirror of the source that no channel follows (spec 0053 phase 4d: no home channel;
-			// until phase 6c an export reads the channel that has followed an upstream the longest)
+			// a third mirror of the source that no channel follows, private
 			g.put(t, "free", "1.0", 30)
 			c := g.spec(store.UpstreamEntry{Name: "free"})
-			c.Name, c.FollowIn, c.Visibility = "c-repo", "", store.Public
+			c.Name, c.FollowIn, c.Visibility = "c-repo", "", store.Private
 			if _, err := g.up.Add(ctx, admin, "acme", c); err != nil {
 				t.Fatal(err)
 			}
@@ -383,13 +386,19 @@ func TestExportOutcomes(t *testing.T) {
 			if _, err := g.up.Add(ctx, admin, "acme", pt); err != nil {
 				t.Fatal(err)
 			}
+			// the source yanks "revoked": applied here (spec 0039)
+			k.set(row(g.releases(t, "revoked")[0], store.RevokeYanked, "recalled"))
+			if r := g.sync(t, false); r.Counts["revoked"] != 1 {
+				t.Fatalf("the source's yank: %+v", r)
+			}
 			id := func(name string) string { return g.releases(t, name)[0].ID }
 			for name, c := range map[string]release.Change{"yanked": release.Yank, "deprecated": release.Deprecate} {
 				if _, err := g.rel.Apply(ctx, admin, "acme", "prod", name, id(name), c, 0); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if _, _, err := g.rel.Block(ctx, admin, "acme", g.releases(t, "blocked")[0].BodyHash, "bad"); err != nil {
+			blocked := g.releases(t, "blocked")[0].BodyHash
+			if _, _, err := g.rel.Block(ctx, admin, "acme", blocked, "bad"); err != nil {
 				t.Fatal(err)
 			}
 			rs := g.releases(t, "older")
@@ -413,18 +422,19 @@ func TestExportOutcomes(t *testing.T) {
 				}
 			}
 			res, data := g.export(t, plan, upstream.ExportOptions{})
-			_, cells, files := g.open(t, data)
+			m, cells, files := g.open(t, data)
 			want := map[string][2]string{
-				"yanked":     {bundle.Rejected, "withdrawn on the exporting kista"},
-				"deprecated": {bundle.Rejected, "withdrawn on the exporting kista"},
+				"yanked":     {bundle.Fetched, ""},
+				"deprecated": {bundle.Fetched, ""},
 				"blocked":    {bundle.Rejected, "withdrawn on the exporting kista"},
+				"revoked":    {bundle.Rejected, "withdrawn on the exporting kista"},
 				"older":      {bundle.Fetched, ""},
 				"wrongkey":   {bundle.Rejected, g.cell(t, "wrongkey").Detail},
-				"replaced":   {bundle.Rejected, "not this source's build"},
+				"replaced":   {bundle.Fetched, ""},
 				"filtered":   {bundle.Missing, "no release of the plan's versions on the exporting kista"},
 				"lazy":       {bundle.Missing, "never fetched by pull-through"},
 				"only":       {bundle.Fetched, ""},
-				"free":       {bundle.Missing, "no channel on the exporting kista follows the upstream"},
+				"free":       {bundle.Rejected, "private on the exporting kista"},
 			}
 			for name, w := range want {
 				if c := cells[name]; c.Outcome != w[0] || c.Detail != w[1] {
@@ -434,17 +444,10 @@ func TestExportOutcomes(t *testing.T) {
 			if g.cell(t, "wrongkey").Outcome != store.CellRejected {
 				t.Fatalf("the mirror did not refuse wrongkey: %+v", g.cell(t, "wrongkey"))
 			}
-			// the release made current is the one DuckDB installs: 1.0, not the newer cell record's
-			if !bytes.Equal(files[cells["older"].File], g.files["older@1.0"]) {
-				t.Error("older: not the current release's file")
-			}
-			// the cell record holds 1.1 now: 1.0 is dated by its own fetch, with no ETag
-			var prov struct {
-				FetchedAt time.Time `json:"fetched_at"`
-			}
-			_ = json.Unmarshal([]byte(v10.Provenance), &prov)
-			if c := cells["older"]; c.ETag != "" || !c.FetchedAt.Equal(prov.FetchedAt) || c.FetchedAt.Equal(g.cell(t, "older").FetchedAt) {
-				t.Errorf("older: fetched_at %s etag %q, the release's %s", c.FetchedAt, c.ETag, prov.FetchedAt)
+			// the body the cell record holds, 1.1, not the channel's current release, dated by the record
+			if rec, c := g.cell(t, "older"), cells["older"]; !bytes.Equal(files[c.File], g.files["older@1.1"]) ||
+				!c.FetchedAt.Equal(rec.FetchedAt) || c.ETag != rec.ETag || c.BodyHash != rec.BodyHash {
+				t.Errorf("older: %+v, the record %+v", c, rec)
 			}
 			if !bytes.Equal(files[cells["only"].File], g.files["only@1.0"]) || res.Sources[0].From != "upstreams acme-repo,b-repo,c-repo,pt" {
 				t.Errorf("only, from the second mirror: %+v", res.Sources[0])
@@ -453,15 +456,91 @@ func TestExportOutcomes(t *testing.T) {
 				t.Fatalf("failed: %+v", res)
 			}
 			if cells["older"].Authenticated {
-				t.Error("a public release of a mirror without a credential is authenticated")
+				t.Error("a public build of a mirror without a credential is authenticated")
 			}
-			// a release private on the gateway that -private lets out stays private at the site
-			if _, err := g.rel.Apply(ctx, admin, "acme", "prod", "older", v10.ID, release.SetPrivate, 0); err != nil {
+			// the revoked rows: the tenant's block and the source's yank, not a channel's yank
+			rv := map[string]bundle.Revocation{}
+			for _, r := range m.Sources[0].Revocations {
+				rv[r.Name] = r
+			}
+			if len(rv) != 2 || rv["blocked"].State != store.RevokeBlocked || rv["blocked"].BodyHash != blocked ||
+				rv["revoked"].State != store.RevokeYanked || rv["revoked"].Reason != "recalled" || m.Format != bundle.ManifestFormatV2 {
+				t.Errorf("revocations: %+v", m.Sources[0].Revocations)
+			}
+			// a build private on the gateway that -private lets out stays private at the site
+			_, data = g.export(t, plan, upstream.ExportOptions{Private: []string{plan.Sources[0].Prefix}})
+			if _, cells, files := g.open(t, data); cells["free"].Outcome != bundle.Fetched || !cells["free"].Authenticated ||
+				!bytes.Equal(files[cells["free"].File], g.files["free@1.0"]) {
+				t.Errorf("a private build: %+v", cells["free"])
+			}
+		})
+	}
+}
+
+// Spec 0053 phase 4d: an export from an upstream reads its builds in the catalogue, no channel
+// involved: an upstream no channel follows exports its fetched cells, each the source's file (its body
+// and original signature), and its revoked builds, a body blocked in the tenant (its cell rejected).
+func TestExportUnfollowed(t *testing.T) {
+	for _, e := range storetest.Engines(t) {
+		t.Run(e.Name, func(t *testing.T) {
+			g := newGateway(t, e)
+			g.put(t, "tresor", "1.0", 1)
+			g.put(t, "acl", "1.0", 2)
+			sp := g.spec(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "acl"})
+			sp.FollowIn, sp.Visibility = "", store.Public
+			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
 				t.Fatal(err)
 			}
-			_, data = g.export(t, plan, upstream.ExportOptions{Private: []string{plan.Sources[0].Prefix}})
-			if _, cells, _ := g.open(t, data); cells["older"].Outcome != bundle.Fetched || !cells["older"].Authenticated {
-				t.Errorf("a private release: %+v", cells["older"])
+			if r := g.sync(t, false); r.Counts[store.CellLanded] != 2 {
+				t.Fatalf("the run: %+v", r)
+			}
+			for _, ch := range []string{"prod", "other"} {
+				if rs := g.releasesIn(t, ch, "tresor"); len(rs) != 0 {
+					t.Fatalf("placed in %s: %+v", ch, rs)
+				}
+			}
+			g.air(t, "tresor", "acl")
+			plan := g.plan(t)
+			res, data := g.export(t, plan, upstream.ExportOptions{})
+			if c := outcomes(res); c[bundle.Fetched] != 2 || res.Files != 2 || res.Failed() || res.Sources[0].From != "upstreams acme-repo" {
+				t.Fatalf("the export: %+v", res)
+			}
+			m, cells, files := g.open(t, data)
+			for _, name := range []string{"tresor", "acl"} {
+				f := files[cells[name].File]
+				if !bytes.Equal(f, g.files[name+"@1.0"]) {
+					t.Errorf("%s: the file is not the source's", name)
+				}
+				ef, err := extfile.Open(bytes.NewReader(f), int64(len(f)), 1<<30)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := extfile.Verify(ef.Hash, ef.Signature, []*rsa.PublicKey{&g.key.PublicKey}); !ok {
+					t.Errorf("%s: the file does not verify with the source's key", name)
+				}
+			}
+			if m.Format != bundle.ManifestFormat || len(m.Sources[0].Revocations) != 0 {
+				t.Fatalf("nothing revoked: %+v", m)
+			}
+			// the site takes the bundle
+			if tr := target(t, g.importSite(t, data), "air"); tr.Result.Counts[store.CellLanded] != 2 {
+				t.Fatalf("the import: %+v", tr)
+			}
+
+			// a body blocked in the tenant: its cell rejected, its build a revoked row
+			hash := g.cell(t, "acl").BodyHash
+			if _, _, err := g.rel.Block(ctx, admin, "acme", hash, "bad"); err != nil {
+				t.Fatal(err)
+			}
+			res, data = g.export(t, plan, upstream.ExportOptions{})
+			m, cells, _ = g.open(t, data)
+			if c := cells["acl"]; c.Outcome != bundle.Rejected || c.Detail != "withdrawn on the exporting kista" || cells["tresor"].Outcome != bundle.Fetched {
+				t.Fatalf("the cells after the block: %+v", cells)
+			}
+			rv := m.Sources[0].Revocations
+			if m.Format != bundle.ManifestFormatV2 || len(rv) != 1 || rv[0].Name != "acl" || rv[0].Version != "1.0" || rv[0].Platform != "linux_amd64" ||
+				rv[0].BodyHash != hash || rv[0].State != store.RevokeBlocked || outcomes(res)["revocations"] != 1 {
+				t.Fatalf("revocations: %+v", rv)
 			}
 		})
 	}

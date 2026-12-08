@@ -491,15 +491,19 @@ func TestRevocationReadBounds(t *testing.T) {
 	})
 }
 
-// Spec 0039: an export for a plan that accepts revocations carries the exporting channel's revoked
-// rows of the plan's names in a v2 manifest (private ones only with -private), and the site applies
-// them when its switch is on; a plan that does not accept them gets a v1 manifest without any.
+// Spec 0039: an export for a plan that accepts revocations carries the revoked rows of the plan's
+// names in a v2 manifest (spec 0053 phase 4d: of an upstream's builds in the catalogue; private ones
+// only with -private), and the site applies them when its switch is on; a plan that does not accept
+// them gets a v1 manifest without any.
 func TestExportRevocations(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
 			g := newGateway(t, e)
+			k := g.kista()
 			g.put(t, "tresor", "1.0", 1)
-			if _, err := g.up.Add(ctx, admin, "acme", g.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
+			sp := g.spec(store.UpstreamEntry{Name: "tresor"})
+			sp.Revocations = true
+			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
@@ -517,10 +521,11 @@ func TestExportRevocations(t *testing.T) {
 			if _, err := g.up.SetRevocations(ctx, admin, "site", "air", true, 0); err != nil {
 				t.Fatal(err)
 			}
-			// yanked at the exporting kista: carried, private, with -private only
+			// yanked by the source and applied at the exporting kista: carried, private, with -private only
 			rel := g.releases(t, "tresor")[0]
-			if _, err := g.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.Yank, 0); err != nil {
-				t.Fatal(err)
+			k.set(row(rel, store.RevokeYanked, "recalled"))
+			if r := g.sync(t, false); r.Counts["revoked"] != 1 {
+				t.Fatalf("the source's yank: %+v", r)
 			}
 			res, data := g.export(t, plan, upstream.ExportOptions{})
 			if m, _, _ := g.open(t, data); len(m.Sources[0].Revocations) != 0 || outcomes(res)["revocations"] != 0 {
@@ -529,7 +534,7 @@ func TestExportRevocations(t *testing.T) {
 			res, data = g.export(t, plan, upstream.ExportOptions{Private: []string{prefix}})
 			m, _, _ := g.open(t, data)
 			if m.Format != bundle.ManifestFormatV2 || len(m.Sources[0].Revocations) != 1 || m.Sources[0].Revocations[0].State != store.RevokeYanked ||
-				m.Sources[0].Revocations[0].BodyHash != rel.BodyHash || outcomes(res)["revocations"] != 1 {
+				m.Sources[0].Revocations[0].BodyHash != rel.BodyHash || m.Sources[0].Revocations[0].Reason != "recalled" || outcomes(res)["revocations"] != 1 {
 				t.Fatalf("revocations: %+v", m)
 			}
 			ir := g.importSite(t, data)
