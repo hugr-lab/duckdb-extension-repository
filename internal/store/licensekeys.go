@@ -44,8 +44,19 @@ JOIN channel_sources cs ON cs.channel_id = r.channel_id AND cs.name = r.name AND
 WHERE r.build_id = b.id AND r.state IN ('active', 'deprecated') AND c.kind = 'signed')
 AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)`
 
-// liveBuild is releasedBuild, and key row k's source exists.
-const liveBuild = sourceExists + " AND " + releasedBuild
+// availableBuild is the condition that build b is in the catalogue for placements: neither withdrawn
+// nor revoked, its body not blocked.
+const availableBuild = `b.withdrawn_at IS NULL AND b.revoked_at IS NULL
+AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)`
+
+// countedBuild is the condition that build b's licence keys count (spec 0053 phase 4d, post-PR
+// review): a publisher's build once it is released (releasedBuild: a channel's delay covers a stolen
+// publisher key), an upstream's once it is in the catalogue (availableBuild: its bytes are the
+// source's, by the source's signature).
+const countedBuild = `((b.source LIKE 'upstream:%' AND ` + availableBuild + `) OR (` + releasedBuild + `))`
+
+// liveBuild is countedBuild, and key row k's source exists.
+const liveBuild = sourceExists + " AND " + countedBuild
 
 // RecordLicenseKeys records the keys of a build that a trusted source's intake carried, those not
 // recorded for that source yet. When it records any, it bumps the release version of each channel
@@ -123,11 +134,11 @@ func (t *Tx) bumpBuildChannels(ctx context.Context, q string, args ...any) error
 
 // LiveLicenseKeys are the live keys of a catalogue entry (spec 0035): of a package (type, name) of
 // one source, upstream:<id> or publisher:<id>, the keys that source recorded on its own builds of
-// the name, while it exists (spec 0021), from a live build only: an active or deprecated release in
-// a signed channel of the tenant that serves the build's source for the name, its body not blocked,
-// not withdrawn (spec 0053 phase 4d: a build in the catalogue alone counts for nothing, so a
-// channel's delay covers a stolen publisher key, as a source's hold did). A record one source made on
-// another source's build counts for neither. Any other source (tenant) has none.
+// the name, while it exists (spec 0021), from the builds that count (countedBuild): a publisher's
+// released in a signed channel of the tenant that serves its source for the name (so a channel's
+// delay covers a stolen publisher key, as a source's hold did), an upstream's in the catalogue; their
+// bodies not blocked, not withdrawn. A record one source made on another source's build counts for
+// neither. Any other source (tenant) has none.
 func (t *Tx) LiveLicenseKeys(ctx context.Context, tenantID, packageType, name, source string) ([]LicenseKey, error) {
 	kind, id, ok := splitKeySource(source)
 	if !ok {
@@ -162,12 +173,12 @@ WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.source = ? AND
 
 // SuppliedBy reports whether an upstream supplies a name of a type to its tenant (spec 0012: an
 // upstream hands out licences only for names it supplies; spec 0033 phase B: through the catalogue):
-// a build of the name the upstream brought, released in a channel of the tenant (spec 0053 phase 4d:
-// a live build, as LiveLicenseKeys counts), not revoked.
+// a build of the name the upstream brought in the catalogue (countedBuild: whatever a channel's
+// delay or a yank), not withdrawn nor revoked, its body not blocked.
 func (t *Tx) SuppliedBy(ctx context.Context, u Upstream, packageType, name string) (bool, error) {
 	var n int
 	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds b WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.source = ?
-AND b.revoked_at IS NULL AND `+releasedBuild, u.TenantID, packageType, name, UpstreamSource(u.ID)).Scan(&n)
+AND `+availableBuild, u.TenantID, packageType, name, UpstreamSource(u.ID)).Scan(&n)
 	return n > 0, err
 }
 
@@ -179,7 +190,7 @@ type NameKey struct {
 }
 
 // KeySource is an entry a key is live for: its source by kind and name, and the number of the
-// entry's live builds declaring the key.
+// entry's builds declaring the key that count (countedBuild).
 type KeySource struct {
 	Kind   string `json:"kind"`
 	Name   string `json:"name"`

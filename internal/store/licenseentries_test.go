@@ -156,9 +156,10 @@ func TestMigrationLicenseEntries(t *testing.T) {
 }
 
 // Spec 0035: the live keys of an entry are those its source recorded on its own builds of the name
-// released in a channel (spec 0053 phase 4d: a build in the catalogue alone counts for nothing);
-// never a withdrawn or blocked build's, another source's build's, or a removed source's. A revoked
-// build still released (served until its body is blocked) still counts.
+// that count (spec 0053 phase 4d, post-PR review): a publisher's released in a channel, an upstream's
+// in the catalogue; never a withdrawn or blocked build's, another source's build's, or a removed
+// source's. A publisher's revoked build still released (served until its body is blocked) still
+// counts.
 func TestLiveKeysPerEntry(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -251,11 +252,11 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			t.Fatalf("the publisher's own: %q %q", live("geo", ps), listed("geo"))
 		}
 
-		// an upstream's own build: placed only
+		// an upstream's own build: in the catalogue, placed or not
 		mirrored := build(us, "json")
 		record(mirrored, us, "3")
-		if live("json", us)+listed("json") != "" {
-			t.Fatalf("a build in the catalogue only: %q %q", live("json", us), listed("json"))
+		if live("json", us) != "3" || listed("json") != "3@upstream" {
+			t.Fatalf("an upstream's build in the catalogue: %q %q", live("json", us), listed("json"))
 		}
 		place(mirrored)
 		if live("json", us) != "3" || listed("json") != "3@upstream" {

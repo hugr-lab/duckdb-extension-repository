@@ -95,13 +95,13 @@ func TestLicenseKeys(t *testing.T) {
 			t.Fatal("no keys recorded something")
 		}
 
-		// live: an active release in a signed channel, of the source's own build; u1's k1 is on
-		// p1's build, and its own build is in a passthrough channel only (spec 0053 phase 4d: a build
-		// in the catalogue alone counts for nothing)
+		// live: a publisher's build released in a signed channel, an upstream's in the catalogue (spec
+		// 0053 phase 4d, post-PR review: its bytes are the source's); u1's k1 is on p1's build, and its
+		// own build is in a passthrough channel only
 		if got := live(ps); got != "1:pem-1,2:pem-2" {
 			t.Fatalf("p1's live keys: %q", got)
 		}
-		if got := live(us); got != "" {
+		if got := live(us); got != "2:pem-2" {
 			t.Fatalf("u1's live keys: %q", got)
 		}
 		if got := live(store.SourceTenant); got != "" {
@@ -144,10 +144,10 @@ func TestLicenseKeys(t *testing.T) {
 			}
 			return strings.Join(out, "; ")
 		}
-		if got := keys("", ""); got != "tresor/1 publisher:p1=1; tresor/2 publisher:p1=1" {
+		if got := keys("", ""); got != "tresor/1 publisher:p1=1; tresor/2 publisher:p1=1,upstream:u1=1" {
 			t.Fatalf("tenant keys: %q", got)
 		}
-		if got := keys("", us); got != "" {
+		if got := keys("", us); got != "tresor/2 upstream:u1=1" {
 			t.Fatalf("u1's keys: %q", got)
 		}
 		if got := keys("other", ""); got != "" {
