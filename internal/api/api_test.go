@@ -15,7 +15,6 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
-	mrand "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -80,21 +79,6 @@ func (f *fakeIDP) token(t *testing.T, sub string) string {
 	d := sha256.Sum256([]byte(input))
 	sig, _ := rsa.SignPKCS1v15(rand.Reader, f.key, crypto.SHA256, d[:])
 	return input + "." + b64u(sig)
-}
-
-func ext(t *testing.T, seed uint64, m extfile.Metadata) []byte {
-	t.Helper()
-	r := mrand.New(mrand.NewPCG(seed, seed))
-	b := make([]byte, 3000)
-	for i := range b {
-		b[i] = byte(r.Uint32())
-	}
-	block, err := extfile.EncodeMetadata(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b = append(append(b, extfile.MetadataPrefix...), block[:]...)
-	return append(b, make([]byte, extfile.SignatureSize)...)
 }
 
 // checked is a test file that passes spec 0008's checks for name: an ELF exporting the name's entry

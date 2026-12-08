@@ -977,25 +977,8 @@ func (v *visibilities) of(ctx context.Context, source string) (string, error) {
 	return vis, nil
 }
 
-// credentialAllows reports whether a private upstream's credential, or a bundle import's
-// pseudo-credential, allows the releases it brought to be public now ("": none came so).
-func (s *Service) credentialAllows(tenant, credential string) bool {
-	return credential != "" && s.MayPublish != nil && s.MayPublish(tenant, credential)
-}
-
 func releaseSubject(c store.Channel, r store.Release) string {
 	return "channel:" + c.Name + "/ext:" + r.Name + "/release:" + r.ID
-}
-
-// releaseFields are a release's facts in its events (spec 0010); provenance, which a caller
-// controls, is one string.
-func releaseFields(r store.Release, b store.Build, provenance bool) map[string]any {
-	f := map[string]any{"release": r.ID, "name": r.Name, "version": r.PackageVersion, "platform": r.Platform, "slot": r.Slot,
-		"body_hash": b.BodyHash, "visibility": r.Visibility, "current": r.Seq != 0}
-	if provenance && r.Provenance != "" {
-		f["provenance"] = r.Provenance
-	}
-	return f
 }
 
 // buildLocks are the locks a build's transaction takes: a publisher's publication takes the tenant's
