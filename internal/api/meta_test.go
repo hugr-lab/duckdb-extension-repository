@@ -259,12 +259,13 @@ func TestEntryMetaRoutes(t *testing.T) {
 	}
 	call(401, "GET", geo, key, "") // spec 0053: no signed catalogue read
 
-	// the events: the kind is listed; a signed write names its key
+	// the events: the kind is listed; a signed write names its key, by its id and fingerprint
 	if r := call(200, "GET", "/api/v1/event-kinds", "", ""); !strings.Contains(string(r.body), "catalogue.meta") {
 		t.Fatal("event-kinds without catalogue.meta")
 	}
 	evs := call(200, "GET", T+"/events?kind=catalogue.meta", ta, "")
-	if !strings.Contains(string(evs.body), `"key":"`+m.signers[key].fp+`"`) {
+	if !strings.Contains(string(evs.body), `"key":"`+m.signers[key].id+`"`) ||
+		!strings.Contains(string(evs.body), `"fingerprint":"`+m.signers[key].fp+`"`) {
 		t.Fatalf("the events: %s", evs.body)
 	}
 
@@ -286,6 +287,9 @@ func TestEntryMetaRoutes(t *testing.T) {
 	call(200, "PUT", geo+"/meta", key, `{"summary":"Geometry tools"}`)
 	m.signers[key].at = time.Now().Add(4*time.Minute + time.Second)
 	call(429, "PUT", geo+"/meta", key, `{"summary":"Geometry tools, again"}`)
+	// every key acts as publisher:acme, each with a rate of its own (spec 0053 phase 5a-3)
+	m.signers[ownKey].at = time.Now().Add(4 * time.Minute)
+	call(200, "PUT", own+"/meta", ownKey, `{"summary":"Own tools"}`)
 	m.apiH.SetMetaRate(1e6, 1e6)
 
 	// a row whose object is missing: the icon is not found (and logged), never served
@@ -305,7 +309,7 @@ func TestEntryMetaRoutes(t *testing.T) {
 	// a stale request is a refused event (written by the asynchronous writer, flushed by its close)
 	m.events.Close(ctx)
 	if evs := call(200, "GET", T+"/events?kind=catalogue.meta&outcome=refused", ta, ""); !strings.Contains(string(evs.body), `"reason":"stale"`) ||
-		!strings.Contains(string(evs.body), `"key":"`+m.signers[key].fp+`"`) {
+		!strings.Contains(string(evs.body), `"key":"`+m.signers[key].id+`"`) || !strings.Contains(string(evs.body), `"fingerprint":"`+m.signers[key].fp+`"`) {
 		t.Fatalf("the stale write's event: %s", evs.body)
 	}
 }

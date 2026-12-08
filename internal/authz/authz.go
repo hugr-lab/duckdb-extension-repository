@@ -101,7 +101,7 @@ func (ServerAdmin) Allow(_ context.Context, a Actor, _ Verb, _ Resource) error {
 // Grants is the API's authorizer: OS and server actors (a server administrator; the API makes
 // server actors of administrators only) are allowed everything; a principal actor what its grants
 // in its own tenant allow; a publisher actor (one of the tenant's keys, spec 0053 phase 5a-3: it
-// holds no grant) publish in its own tenant, any name, and nothing else.
+// holds no grant) publish into its own tenant's catalogue, any name, and nothing else.
 type Grants struct {
 	Store *store.Store
 	Auths *auth.TenantAuths
@@ -114,7 +114,8 @@ func (g Grants) Allow(ctx context.Context, a Actor, verb Verb, r Resource) error
 		return nil
 	case ActorPrincipal:
 	case ActorPublisher:
-		if verb != VerbPublish || r.Tenant == "" || r.Tenant != a.Tenant {
+		// into the catalogue only: never a channel's resource (a placement is an administrator's)
+		if verb != VerbPublish || r.Tenant == "" || r.Tenant != a.Tenant || r.Channel != "" {
 			return ErrDenied
 		}
 		return nil

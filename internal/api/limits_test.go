@@ -164,10 +164,10 @@ func TestLoweredCeilings(t *testing.T) {
 
 // Spec 0053 phase 5a-2: the upstreams a tenant holds are bounded by the server's ceiling only
 // (limits.ceilings.upstreams; the tenant limits are gone), and (phase 5a-3) its publisher keys by
-// limits.ceilings.publisher_keys, per tenant, expired ones included: under a ceiling of 1 the second
-// add is refused 400, not 429 tenant-limit, while another tenant still adds its first key. Not
+// limits.ceilings.publisher_keys, per tenant, expired ones not counted: under a ceiling of 1 the
+// second add is refused 400, not 429 tenant-limit, while another tenant still adds its first key. Not
 // parallel: the ceilings are the process's.
-func TestUpstreamPublisherCeilings(t *testing.T) {
+func TestUpstreamAndKeyCeilings(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"

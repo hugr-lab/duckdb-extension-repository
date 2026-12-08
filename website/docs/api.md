@@ -33,7 +33,7 @@ tokens, so there is no CSRF surface.
 | --- | --- |
 | A **tenant token**: issued by one of the tenant's issuer records, for one of its audiences | that tenant's routes, `/api/v1/tenants/{t}/…` |
 | A **server token**: issued by a server issuer (`auth.server_issuers`), for a server audience | routes without a tenant; on tenant routes a server administrator acts with every right ([Access](access.md)) |
-| A **signed request**: `Kista-Statement` and `Kista-Signature`, signed with one of the tenant's [publisher keys](publishing.md#publisher-keys), no `Authorization` | its tenant's `whoami`, the publication (into the catalogue) and attachment routes, and the tenant's own entries' metadata and icon (`PUT`, `GET …/meta`, `GET …/icon`, spec 0036) only; elsewhere `401` |
+| A **signed request**: `Kista-Statement` and `Kista-Signature`, signed with one of the tenant's [publisher keys](publishing.md#publisher-keys), no `Authorization` | its tenant's `whoami`, the publication (into the catalogue) and attachment routes, and the tenant's own entries' metadata and icon (`PUT`, `GET …/meta`, `GET …/icon`, spec 0036); on another public route it is anonymous (the public view); elsewhere `401` |
 
 Server and tenant audiences are disjoint, so a token is one or the other. See [Access](access.md)
 for issuers, principals and grants, and [Publishing](publishing.md#signed-requests) for signed requests.
@@ -441,11 +441,11 @@ A licence is answered as its claims and state (`name`, `entry`, `id`, `issuer`, 
 `holder`, `plan`, `versions`, `limits`, `issued_at`, `expires_at`, `grace_until`, `key`, `source`,
 `upstream`, `visibility`, `status`, `etag`), never with the token. A tenant holds a licence per
 catalogue entry (spec 0035): `entry` is the licence's entry, by its source (`upstream:<name>`,
-`tenant:<tenant>`, or a removed one's `upstream-id:<id>`), and `source` how
+`tenant:<tenant>`, or a removed upstream's `upstream-id:<id>`), and `source` how
 it arrived (`import` or `upstream`): the query's `?source=` names the entry, the answer's `source`
 is how the licence arrived. Every write (the import, `DELETE`, `…/public`, `…/private`)
-**requires** `?source=` naming the entry (`upstream:<name>`, `tenant:<tenant>`, `upstream-id:<id>`,
-`tenant-id:<id>`), given once: `400` without it or given twice, and `400` naming why for
+**requires** `?source=` naming the entry (`upstream:<name>`, `tenant:<tenant>`,
+`upstream-id:<id>`), given once: `400` without it or given twice, and `400` naming why for
 a malformed form, a source that is no upstream of the tenant nor the tenant, a removed
 source, or a DuckDB core or community upstream; `DELETE` also takes the id form of a removed source
 whose entry still holds a licence (`400` when it holds none, `404` for a live entry without one).
@@ -500,7 +500,7 @@ See [Access](access.md).
 
 | Route | Who |
 | --- | --- |
-| `GET, POST tenants/{t}/extensions/{ext}/attachments` | extension admin, auditor (`GET`); `POST` also the tenant's publisher keys and holders of `publish`. `GET` takes `body_hash`, `kind` (`sbom`, `vulnerabilities`, `review`, `provenance`, `notes`, `report`), `origin`, and `source`, `version`, `head=true` (the chain heads held about a source's version) |
+| `GET, POST tenants/{t}/extensions/{ext}/attachments` | extension admin, auditor (`GET`); `POST` also the tenant's publisher keys (an SBOM or provenance; a key removed while its attachment is in flight fails it, `401`) and holders of `publish`. `GET` takes `body_hash`, `kind` (`sbom`, `vulnerabilities`, `review`, `provenance`, `notes`, `report`), `origin`, and `source`, `version`, `head=true` (the chain heads held about a source's version) |
 | `GET, DELETE …/attachments/{id}`; `GET …/attachments/{id}/content` | extension admin, auditor (`GET`) |
 | `POST …/attachments/{id}/readers`, `/administrators` | tenant admin |
 | `GET tenants/{t}/blocks/{hash}/attachments`; `DELETE …/attachments/{id}` | tenant admin |

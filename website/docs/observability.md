@@ -28,7 +28,7 @@ Each event has these fields:
 | `at` | when it happened (UTC) |
 | `kind`, `v` | the kind from the catalogue below, and the catalogue's version (1) |
 | `outcome` | `ok`, `refused` (a `401`, or a `404` that stands for forbidden) or `failed` (a `5xx`, a storage pass that failed or found damage, a failing sink) |
-| `actor` | who: `principal:<tenant>/<issuer id>\|<sub>`, `server:<issuer>\|<sub>`, `os:<uid>:<user>` (the CLI), `publisher:<tenant>` (any of the tenant's publisher keys), `system:<what>`, `anonymous`. `<sub>` is the token's bare `sub`; `client:<id>` for a token without one, and `sub:<sub>` only when the `sub` itself begins with `client:` or `sub:` |
+| `actor` | who: `principal:<tenant>/<issuer id>\|<sub>`, `server:<issuer>\|<sub>`, `os:<uid>:<user>` (the CLI), `publisher:<tenant>` (any of the tenant's publisher keys: the event's `key` and `fingerprint` name the key where a key acted), `system:<what>`, `anonymous`. `<sub>` is the token's bare `sub`; `client:<id>` for a token without one, and `sub:<sub>` only when the `sub` itself begins with `client:` or `sub:` |
 | `actor_name` | a token's `name`, `preferred_username` or `email` claim, for display |
 | `subject` | the resource as a path, such as `channel:prod/ext:acl/release:<id>` |
 | `data` | the kind's fields only, at most 16 KiB (a larger one is cut and marked `"truncated": true`) |
@@ -88,11 +88,11 @@ are all the kinds in `internal/audit`:
 | | `license.change` | `license:<name>` | `name`, `license`, `visibility`, `source` |
 | | `license.remove` | `license:<name>` | `name`, `license`, `reason` (`admin`, `revoked`, `expired`, `upstream removed`), `source` |
 | | `license.sync` | `upstream:<name>` | `upstream`, `counts`, `error`, `refused` (the system's relay run into its upstream's own entry) |
-| Releases | `catalogue.arrival` | `ext:<name>` | `build`, `name`, `version`, `platform`, `slot`, `body_hash`, `source`, `visibility`, `provenance` (a publisher key's publication: the key's fingerprint, `key:<fingerprint>`), `key` (a publisher key's publication: the key's id): a build of the tenant's own source, published into the catalogue or added by hand (`catalogue add`; spec 0033; spec 0053: the channels taking the tenant's source place it at once, each a `release.place` of actor `system:placement`); an upstream's build (spec 0053 phase 4b: its runs, lazy and pull-through fetches and bundle imports fill the catalogue) carries `upstream`, `url`, `key`, `bundle` (an import's manifest) and `trigger` (`run`; `sync`, a bundle export's `-sync` too; or `ask`: a caller's miss, pull-through or a lazy mirror's first request; none on a bundle import) instead of `provenance`, its placements being `release.place` events |
-| | `catalogue.purge` | `ext:<name>` | `build`, `name`, `version`, `platform`, `slot`, `body_hash`, `reason` and `key` (an entry purged with its key, `publisher.key.remove`): an entry purged from the catalogue |
+| Releases | `catalogue.arrival` | `ext:<name>` | `build`, `name`, `version`, `platform`, `slot`, `body_hash`, `source`, `visibility`, `provenance` (the build's [provenance](#provenance): a publisher key's publication `{"actor": "publisher:<tenant>", "provider": "key", "credentials": ["key:<fingerprint>"]}`, a principal's `{"actor": …}`, none for `catalogue add`), `key` and `fingerprint` (a publisher key's publication: the key's id and fingerprint): a build of the tenant's own source, published into the catalogue or added by hand (`catalogue add`; spec 0033; spec 0053: the channels taking the tenant's source place it at once, each a `release.place` of actor `system:placement`); an upstream's build (spec 0053 phase 4b: its runs, lazy and pull-through fetches and bundle imports fill the catalogue) carries `upstream`, `url`, `upstream_key` (the fingerprint of the upstream key that verified the file), `bundle` (an import's manifest) and `trigger` (`run`; `sync`, a bundle export's `-sync` too; or `ask`: a caller's miss, pull-through or a lazy mirror's first request; none on a bundle import) instead of `provenance`, its placements being `release.place` events |
+| | `catalogue.purge` | `ext:<name>` | `build`, `name`, `version`, `platform`, `slot`, `body_hash`, `reason`, and `key` (the removed publisher key's id, when its `purge_held` purged the entry, `publisher.key.remove`): an entry purged from the catalogue |
 | | `catalogue.hold` | `channel:<channel>` | `channel`, `hold`, `before`: a channel's hold, its delay, set (spec 0033; spec 0053 phase 4d: a source has no hold) |
 | | `catalogue.withdrawn` | `ext:<name>` | `source`, `name`, `version`, `reason`, `builds`, `channels` (how many of the tenant's channels it bumped), `package_type`: a version of the tenant's own source withdrawn, served nowhere (spec 0033) |
-| | `catalogue.meta` | `ext:<name>` | `source`, `name`, `summary` (the new text, `""` when cleared), `icon` and `icon_before` (the icons' hashes, `""` for none), `docs`, `homepage`, `repository`, `license` (the new values, `""` for none; spec 0050; a link over 400 bytes is cut in the event and ends in `…`: the entry holds it whole), `key` (a signed write's key fingerprint), `package_type`: an entry's [metadata](catalogue.md#give-an-entry-an-icon-and-a-summary) written; the same metadata again writes none (spec 0036). A write refused as `stale`, or failed after its icon was uploaded, is the same kind with the outcome `refused` or `failed`, a `reason` and a `count` (the refusals coalesced) |
+| | `catalogue.meta` | `ext:<name>` | `source`, `name`, `summary` (the new text, `""` when cleared), `icon` and `icon_before` (the icons' hashes, `""` for none), `docs`, `homepage`, `repository`, `license` (the new values, `""` for none; spec 0050; a link over 400 bytes is cut in the event and ends in `…`: the entry holds it whole), `key` and `fingerprint` (a publisher key's write: the key's id and fingerprint), `package_type`: an entry's [metadata](catalogue.md#give-an-entry-an-icon-and-a-summary) written; the same metadata again writes none (spec 0036). A write refused as `stale`, or failed after its icon was uploaded, is the same kind with the outcome `refused` or `failed`, a `reason` and a `count` (the refusals coalesced) |
 | | `follow.set`, `follow.clear` | `channel:<channel>` | `source`: a channel follows a whole source, or no longer does (spec 0033); `follow.set`'s `mode` (`auto` or `manual`) and, for a follow whose mode changed, `before` (spec 0053); `follow.clear`'s `reason` when its source was removed (a passthrough channel then serves nothing, spec 0053) |
 | | `follow.skip` | `channel:<channel>/ext:<name>` | `source`, `name`, `reason`, `winner` (the source whose rule or follow wins the name), `package_type` when not the default: a name a follow loses to another rule, told once per new build of it from the follow's source (spec 0053; phase 4d: the event alone, no longer listed on the follow), actor `system:placement` |
 | | `release.place` | `channel:<channel>/ext:<name>` | `releases`, `name`, `version`, `source`, `placed` (`hand`, or the rule's mode `auto` or `manual`: the placement pass, actor `system:placement`) (spec 0033): every release a channel gets, since spec 0053 phase 4d removed `release.add`, `release.publish` and `release.promote` |
@@ -124,7 +124,7 @@ are all the kinds in `internal/audit`:
 | | `source.set` | `channel:<channel>/ext:<name>` | `name`, `source`, `before` (`""`: none; `upstream:(removed)` when a follow or a placement by hand replaced a removed source's rule), `mode` (the rule's after an administrator's switch, spec 0033; `follow` when a follow took the name, actor `system:placement`; `manual` for a placement by hand writing the name's rule with its release, spec 0053); sources as `tenant:<tenant>`, `upstream:<name>` (spec 0031) |
 | | `source.clear` | `channel:<channel>/ext:<name>` | `name`, `before` |
 | | `release.source` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `name`, `before`, `source`: written before slots had a source (spec 0033): the name's source brought a body the slot held from another source, and took its release |
-| Attachments and keys | `attachment.add` | `ext:<name>/attachment:<id>` | `body_hash`, `kind`, `origin`, `size` |
+| Attachments and keys | `attachment.add` | `ext:<name>/attachment:<id>` | `body_hash`, `kind`, `origin`, `size`, and `key` and `fingerprint` (a publisher key's attachment: the key's id and fingerprint) |
 | | `attachment.change` | `ext:<name>/attachment:<id>` | `body_hash`, `kind`, `origin`, `change` |
 | | `attachment.remove` | `ext:<name>/attachment:<id>` | `body_hash`, `kind`, `origin`, `size` |
 | | `client_key.add` | `client-key:<id>` | `key`, `fingerprint`, `scheme`, `protection` (the source's tier); never the signer reference (spec 0049) |
@@ -190,6 +190,22 @@ Notes on some kinds:
   under a tombstone during the week after it were removed, which should never happen. Server
   administrators still read a deleted tenant's events, with `kista admin events list <tenant>`
   or the API, until `events.retention` removes them.
+
+### Provenance
+
+A build's provenance, which `catalogue.arrival` carries and a release shows its administrators
+([Provenance in the index](publishing.md#provenance-in-the-index)), is a JSON object:
+
+| Build | Members |
+| --- | --- |
+| a publisher key's publication | `actor` (`publisher:<tenant>`), `provider` (`key`), `credentials` (`["key:<fingerprint>"]`) |
+| a principal's publication | `actor` |
+| an administrator's `catalogue add` | none |
+| an upstream's | `upstream` (its name), `kind`, `url`, `etag`, `key` (the fingerprint of the upstream key that verified the file), `fetched_at`; a bundle import's also `bundle` and `imported_at`; `credential` when one fetched it |
+
+A release adds who placed it and how: `placed_by` (the actor) and `placed` (`hand`, `auto` or
+`manual`); a provenance that would exceed 4000 bytes keeps those two and the build's `credential`
+only.
 
 ### Reading events
 

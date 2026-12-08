@@ -381,14 +381,24 @@ type caller struct {
 	verified   bool                // a valid token (server or tenant)
 	server     bool                // a valid server token
 	admin      bool                // a server administrator's
-	pub        *auth.Publication   // a publisher's credential (spec 0008)
-	signed     *auth.SignedRequest // a publisher's signed request (spec 0023)
+	pub        *auth.Publication   // a publisher key's credential (spec 0023; spec 0053 phase 5a-3)
+	signed     *auth.SignedRequest // a publisher key's signed request (spec 0023)
 }
 
 func (c caller) anonymous() bool { return !c.verified }
 
 // held is what the caller's principals hold in the tenant (none for a caller without principals).
 func (c caller) held() auth.Held { return auth.HeldBy(c.principals, c.ta) }
+
+// shareName names whose shares a request spends (the upload slots, the metadata write rate): its
+// actor's, and a publisher key's own (spec 0053 phase 5a-3: every key acts as publisher:<tenant>,
+// one busy key does not hold up another).
+func (c caller) shareName(a authz.Actor) string {
+	if c.pub != nil && c.pub.KeyID != "" {
+		return a.String() + "/" + c.pub.KeyID
+	}
+	return a.String()
+}
 
 // actor is the caller as the services see it; false for a caller with no rights to act on anything
 // (anonymous, a server token that is not an administrator's).
@@ -528,7 +538,8 @@ var routes []route
 var readers = []authz.Verb{authz.VerbAdmin, authz.VerbPublish, authz.VerbPromote}
 
 // attachmentReaders may reach the extension's attachment routes (spec 0011; the service decides
-// exactly), attachmentWriters may attach (publishers attach an SBOM or provenance).
+// exactly), attachmentWriters may attach (a holder of publish, or a publisher key, attaches an SBOM or
+// provenance).
 var (
 	attachmentReaders = []authz.Verb{authz.VerbAdmin, authz.VerbAudit}
 	attachmentWriters = []authz.Verb{authz.VerbAdmin, authz.VerbPublish}
@@ -645,8 +656,9 @@ func init() {
 		{"tenants/{t}/channels/{c}/duckdb-versions/{v}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).removeChannelVersion)}},
 		// spec 0033: the tenant's catalogue, read by its administrators
 		{"tenants/{t}/catalogue", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogue)}},
-		// publishing into the catalogue only: publish on the name tenant-wide (a publisher's signed
-		// request); before the entry's route, which an extension named "extensions" would match
+		// publishing into the catalogue only: publish on the name tenant-wide (a principal's, or a
+		// publisher key's signed request); before the entry's route, which an extension named
+		// "extensions" would match
 		{"tenants/{t}/catalogue/extensions/{ext}/builds", map[string]rule{
 			http.MethodPost: {access: pathVerbs, verbs: []authz.Verb{authz.VerbPublish}, manage: true, raw: true, publishers: true,
 				handle: (*Handler).publishToCatalogue}}},
@@ -660,8 +672,8 @@ func init() {
 			http.MethodPut: {access: tenantCaller, manage: true, body: true, publishers: true, handle: (*Handler).setEntryMeta}}},
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}/icon", map[string]rule{
 			http.MethodGet: {access: tenantCaller, manage: true, publishers: true, handle: (*Handler).entryIcon}}},
-		// spec 0033 phase B: withdrawing a version of a publisher (server administrators; spec 0053: a
-		// source's take-back is server-wide)
+		// spec 0033 phase B: withdrawing a version of the tenant's own source (server administrators;
+		// spec 0053: a source's take-back is server-wide)
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw", map[string]rule{
 			http.MethodPost: mb(serverAdmin, (*Handler).withdraw)}},
 		// spec 0031: a name's source in a channel ({name}, not {ext}: a channel's administrators)

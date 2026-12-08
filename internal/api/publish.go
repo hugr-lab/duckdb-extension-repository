@@ -37,13 +37,13 @@ func (h *Handler) publishErr(w http.ResponseWriter, err error, bodyRef bool) {
 		problem(w, http.StatusBadRequest, typeInvalid, "the file is not a DuckDB extension: "+publicMessage(err))
 	case errors.Is(err, release.ErrLicenseKeys):
 		problem(w, http.StatusBadRequest, typeInvalid, "the file's licence key block is malformed (license_keys): "+
-			"a publisher publishes only builds whose keys kista reads (kista ext inspect)")
+			"only builds whose keys kista reads are published (kista ext inspect)")
 	case errors.Is(err, release.ErrOtherSource):
 		// spec 0031: the caller may place here, so it learns the name's source
 		problem(w, http.StatusConflict, typeSource, publicRefusal(err))
 	case errors.Is(err, store.ErrSourceGone):
-		// spec 0033 phase A2: the publisher, or the key that signed the request, was removed while the
-		// upload was in flight; it fails as a revoked key's request does
+		// spec 0033 phase A2: the key that signed the request was removed while the upload was in
+		// flight; it fails as a revoked key's request does
 		unauthorized(w)
 	case errors.Is(err, release.ErrRevoked):
 		// spec 0053 phase 4d: a revoked entry placed (nothing places it again)
@@ -166,7 +166,7 @@ func (h *Handler) readUpload(w http.ResponseWriter, r *http.Request, c caller) (
 		return upload{}, false
 	}
 	a, _ := c.actor()
-	done, ok := h.slot(w, a.String(), c.tenant.ID)
+	done, ok := h.slot(w, c.shareName(a), c.tenant.ID)
 	if !ok {
 		return upload{}, false
 	}
@@ -184,6 +184,14 @@ func keyID(c caller) string {
 		return ""
 	}
 	return c.pub.KeyID
+}
+
+// keyFingerprint is that key's fingerprint, "" for another caller.
+func keyFingerprint(c caller) string {
+	if c.pub == nil {
+		return ""
+	}
+	return c.pub.Fingerprint
 }
 
 // provenance of a publication: the actor, and a publisher key's credential (spec 0008, 0023).
@@ -227,7 +235,7 @@ func (h *Handler) answerReleases(w http.ResponseWriter, r *http.Request, c calle
 }
 
 // isAdmin reports whether the caller administers the path's extension (it then sees who changed
-// releases; publishers do not).
+// releases; holders of publish or promote do not).
 func (h *Handler) isAdmin(r *http.Request, c caller, p params) bool {
 	a, ok := c.actor()
 	if !ok {

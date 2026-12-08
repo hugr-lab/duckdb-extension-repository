@@ -91,7 +91,7 @@ func TestSignedPublishing(t *testing.T) {
 	// every key is one actor, the tenant's publisher; the arrival names the key's id
 	byKey := 0
 	for _, e := range m.call(t, "GET", T+"/events?kind=catalogue.arrival", ta, "").json(t)["events"].([]any) {
-		if e.(map[string]any)["actor"] == "publisher:acme" && e.(map[string]any)["data"].(map[string]any)["key"] == k.id {
+		if d := e.(map[string]any)["data"].(map[string]any); e.(map[string]any)["actor"] == "publisher:acme" && d["key"] == k.id && d["fingerprint"] == k.fp {
 			byKey++
 		}
 	}

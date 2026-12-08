@@ -34,8 +34,8 @@ var (
 	// ErrPackageType is a build placed or followed into a channel of another
 	// package type (spec 0034), or an intake of a type this server has none for.
 	ErrPackageType = errors.New("release: the channel serves another package type")
-	// ErrRevoked is a revoked entry placed (spec 0053: its key revoked with purge_held, or its
-	// publisher removed, after it was released; phase 4d: nothing places it again).
+	// ErrRevoked is a revoked entry placed (spec 0053: its publisher key removed with purge_held after
+	// it was released; phase 4d: nothing places it again).
 	ErrRevoked = errors.New("release: revoked")
 	// errDelayed is an automatic placement within the channel's delay (spec 0053: the one delay):
 	// the placement pass looks again when it ends.
@@ -169,8 +169,8 @@ type Publication struct {
 	Provenance        string // JSON, recorded on the build
 	// KeyID is the tenant's publisher key that signed the request (spec 0023), recorded on a new build:
 	// revoking it with purge_held purges the entries it published that no release holds (spec 0053).
-	// "": none.
-	KeyID string
+	// "": none. catalogue.arrival names it, with its KeyFingerprint.
+	KeyID, KeyFingerprint string
 }
 
 func (o AddOptions) visibility() string {
@@ -186,6 +186,8 @@ type item struct {
 	visibility         string
 	notCurrent         bool
 	origin, provenance string
+	// keyFingerprint is the publisher key's fingerprint of a key's publication (catalogue.arrival)
+	keyFingerprint string
 	// source is whose release it is (spec 0031): the channel takes it only from the name's source
 	source          string
 	originSignature []byte // an upstream release's (spec 0009)
@@ -656,8 +658,8 @@ func newerLive(ctx context.Context, tx *store.Tx, channelID string, capis map[st
 	return false, nil
 }
 
-// heldNow refuses an item's entry when it is revoked (spec 0053: its key was revoked with purge_held,
-// or its publisher removed, after it was released; phase 4d: nothing places it again), or, for an
+// heldNow refuses an item's entry when it is revoked (spec 0053: its publisher key was removed with
+// purge_held after it was released; phase 4d: nothing places it again), or, for an
 // automatic placement, within the channel's delay (spec 0053: the one delay), read under the channel
 // lock.
 func heldNow(ctx context.Context, tx *store.Tx, c store.Channel, it item) error {
@@ -742,7 +744,8 @@ func (s *Service) channelByID(ctx context.Context, id string) (store.Channel, er
 }
 
 // List lists a channel's releases (optionally of one name: an administrator of that extension may,
-// and its publishers, spec 0008), newest first.
+// and the principals holding publish or promote on it, spec 0008; never a publisher key), newest
+// first.
 func (s *Service) List(ctx context.Context, a authz.Actor, tenant, channel, name string) ([]store.Candidate, error) {
 	if err := s.mayRead(ctx, a, tenant, channel, name); err != nil {
 		return nil, err
@@ -754,7 +757,8 @@ func (s *Service) List(ctx context.Context, a authz.Actor, tenant, channel, name
 	return s.Store.ListReleases(ctx, ch.ID, name)
 }
 
-// mayRead allows an extension's administrators and, for one name, its publishers.
+// mayRead allows an extension's administrators and, for one name, the principals holding publish or
+// promote on it.
 func (s *Service) mayRead(ctx context.Context, a authz.Actor, tenant, channel, name string) error {
 	res := authz.Resource{Tenant: tenant, Channel: channel, Package: name}
 	err := s.Authz.Allow(ctx, a, authz.VerbAdmin, res)

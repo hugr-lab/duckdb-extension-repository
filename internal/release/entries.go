@@ -71,7 +71,8 @@ func (s *Service) sourceRoom(ctx context.Context, tenantID, source string, size 
 	}
 	if s.MaxBytes > 0 && bytes+size > s.MaxBytes {
 		return fmt.Errorf("%w (catalogue.max_bytes): the tenant's administrators place or purge its builds "+
-			"placed nowhere; its withdrawn builds count too and are never purged", store.ErrCatalogueFull)
+			"placed nowhere, or a server administrator raises catalogue.max_bytes; its withdrawn builds count too and are never purged",
+			store.ErrCatalogueFull)
 	}
 	return nil
 }
@@ -145,7 +146,7 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 				store.ErrInvalid, b.PackageVersion, b.Platform, p.Version, p.Platform)
 		}
 		it.origin, it.provenance = store.OriginPublication, p.Provenance
-		it.b.Origin, it.b.PublisherKeyID = store.OriginPublication, p.KeyID
+		it.b.Origin, it.b.PublisherKeyID, it.keyFingerprint = store.OriginPublication, p.KeyID, p.KeyFingerprint
 	}
 	if err := tenantKeys(f, t.ID, &it); err != nil {
 		return store.Build{}, false, err
@@ -231,7 +232,7 @@ func arrivalEvent(ctx context.Context, tx *store.Tx, a authz.Actor, label string
 		f["provenance"] = it.provenance
 	}
 	if it.b.PublisherKeyID != "" {
-		f["key"] = it.b.PublisherKeyID
+		f["key"], f["fingerprint"] = it.b.PublisherKeyID, it.keyFingerprint
 	}
 	typedEvent(f, bb.PackageType)
 	return tx.Event(ctx, bb.TenantID, a.String(), "catalogue.arrival", "ext:"+bb.Name, f)
@@ -258,8 +259,8 @@ func (s *Service) PurgeEntry(ctx context.Context, a authz.Actor, tenant, id stri
 	return b, err
 }
 
-// TrimLanded lets the collector take landed builds the catalogue keeps no more: of a publisher or the
-// tenant, those older than the catalogue.keep_landed newest landed versions of their (source, name,
+// TrimLanded lets the collector take landed builds the catalogue keeps no more: of the tenant's own
+// source, those older than the catalogue.keep_landed newest landed versions of their (source, name,
 // platform, slot); of a mirror, those its cell no longer holds (the cell moved on to another body, or
 // the upstream is gone). It returns how many.
 func (s *Service) TrimLanded(ctx context.Context) (int, error) {

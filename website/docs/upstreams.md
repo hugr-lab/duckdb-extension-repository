@@ -108,7 +108,8 @@ A cell's binary is taken into the catalogue only if every step passes:
    another body (among the upstream's builds, or a slot purged in a channel) is a `conflict`: versions
    are immutable within a source, so the version stays as it is.
 7. The body is committed and kept in the catalogue (`landed`), with origin `upstream`, a
-   `catalogue.arrival` event naming the upstream, URL, verifying key and what made the fetch. The
+   `catalogue.arrival` event naming the upstream, URL, verifying key (`upstream_key`, its
+   fingerprint) and what made the fetch. The
    upstream's original signature is kept with it (a passthrough channel serves that one; a signed
    channel serves its own), and the provenance records the upstream, kind, URL, ETag, verifying key,
    fetch time and credential.
@@ -627,7 +628,9 @@ POST /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdr
   show`'s `WITHDRAWN`); `release list` shows such a release's state with `(withdrawn)`. A withdrawn
   build, released or not, counts in its source's `catalogue.max_bytes`:
   its body is kept with it, and it is never purged, so a source full of withdrawn builds stays full
-  (`429`, which says so).
+  (`429`, which says so): purge the source's other builds placed nowhere, or have the server
+  administrator raise `catalogue.max_bytes` (every source's). An administrator's `catalogue add`
+  is not bounded by it.
 
 ## Revocations from a kista
 

@@ -302,9 +302,16 @@ func TestEntryMetaStale(t *testing.T) {
 		rel := en.rel
 		t0 := time.Now().UTC().Truncate(time.Second)
 		body := func(c string) string { return strings.Repeat(c, 64) }
+		tn, _ := en.st.GetTenant(ctx, "acme")
+		k := store.PublisherKey{TenantID: tn.ID, Type: "ssh-ed25519", PublicKey: "ssh-ed25519 AAAA",
+			Fingerprint: "SHA256:" + strings.Repeat("k", 43), CreatedBy: "os:1:t"}
+		must(t, func() error {
+			return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisherKey(ctx, &k) })
+		})
+		keyID := k.ID
 		signed := func(at time.Time, b, summary string) error {
 			_, err := rel.SetEntryMeta(ctx, key, "acme", "", "tenant:acme", "geo",
-				release.MetaWrite{Summary: str(summary), SignedAt: at, BodySHA256: b, KeyFingerprint: "SHA256:k"})
+				release.MetaWrite{Summary: str(summary), SignedAt: at, BodySHA256: b, KeyID: keyID, KeyFingerprint: "SHA256:k"})
 			return err
 		}
 		must(t, func() error { return signed(t0, body("a"), "one") })
@@ -335,10 +342,9 @@ func TestEntryMetaStale(t *testing.T) {
 		if !m.SignedAt.Equal(t0.Add(time.Minute)) || m.SignedBody != "" || m.Summary != "two" || m.SetBy != tenantAdmin.String() {
 			t.Fatalf("after a token's write: %+v", m)
 		}
-		// the event names the signing key
-		tn, _ := en.st.GetTenant(ctx, "acme")
+		// the event names the signing key, by its id and fingerprint
 		evs, _ := en.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "catalogue.meta", Limit: 10})
-		if len(evs) != 2 || !strings.Contains(evs[len(evs)-1].Data+evs[0].Data, `"key":"SHA256:k"`) {
+		if all := evs[len(evs)-1].Data + evs[0].Data; len(evs) != 2 || !strings.Contains(all, `"key":"`+keyID+`"`) || !strings.Contains(all, `"fingerprint":"SHA256:k"`) {
 			t.Fatalf("the events: %+v", evs)
 		}
 		// a revoked key: nothing is written

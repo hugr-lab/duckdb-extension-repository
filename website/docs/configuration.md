@@ -505,7 +505,7 @@ Publication limits. The whole block is file-only. See
 
 | Setting | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `publish.max_per_principal` | integer | `2` | Uploads at once per principal; `1..64`, not above `max_per_tenant` (each at its default when left out: `max_per_principal: 16` alone is refused, as is `max_per_tenant: 1` alone). |
+| `publish.max_per_principal` | integer | `2` | Uploads at once per principal (each publisher key is one; an attachment takes one too); `1..64`, not above `max_per_tenant` (each at its default when left out: `max_per_principal: 16` alone is refused, as is `max_per_tenant: 1` alone). |
 | `publish.max_per_tenant` | integer | `8` | Uploads at once per tenant; `1..256`. |
 | `publish.providers` | | | Removed with trusted publishing (spec 0023): a configuration that sets it, even to `[]`, is refused. CI signs its requests with one of the tenant's publisher keys. |
 
@@ -743,7 +743,7 @@ limits:
   ceilings:
     channels: 1000             # per tenant
     upstreams: 100
-    publisher_keys: 10         # per tenant, expired ones included
+    publisher_keys: 100        # per tenant, expired ones not counted
     signing_keys: 16           # non-retired keys per set: a channel's keys; a tenant's client keys
     issuers: 16
     grants: 1000

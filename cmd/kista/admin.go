@@ -215,12 +215,12 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   has licences in several (spec 0035)
   license import <tenant> <file|-> -source s [-replace] [-type t]   store a licence (a compact JWS) under the
                                                   extension it names, in the catalogue entry -source names
-                                                  (upstream:<name>, tenant:<tenant>, upstream-id:<id>,
-                                                  tenant-id:<id>), verified against that entry's live keys;
+                                                  (upstream:<name>, tenant:<tenant> or a removed
+                                                  upstream's upstream-id:<id>), verified against that entry's live keys;
                                                   -replace replaces the licence stored there; -type: its
                                                   package type (spec 0034), duckdb_extension by default
   license remove|public|private <tenant> <name> -source s [-type t]   -source: the licence's entry (a removed
-                                                  source's id form for remove)
+                                                  upstream's id form for remove)
   license verify <file|-> -key <pem>              check a licence offline against a public key
   events list [-server] [-kind <k>] [-subject <prefix>] [-actor <a>] [-since <RFC 3339>] [-limit <n>]
               [-follow] [-format table|jsonl] [<tenant>]          the event buffer (spec 0010), newest first
@@ -364,6 +364,10 @@ func flags(fs *flag.FlagSet, args []string) ([]string, error) {
 // removedCommand names what replaces a command or a flag spec 0053 phases 4d and 5a removed (a usage
 // error, that line first); "" when args name none.
 func removedCommand(args []string) string {
+	if len(args) == 1 && args[0] == "publisher" { // spec 0053 phase 5a-3
+		return "publisher was removed (spec 0053 phase 5a): the tenant publishes as itself; its keys are " +
+			"tenant publisher-key add|list|remove <tenant>"
+	}
 	if len(args) < 2 {
 		return ""
 	}

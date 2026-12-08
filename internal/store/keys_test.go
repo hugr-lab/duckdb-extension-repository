@@ -35,7 +35,7 @@ func testKey(tenantID string, i int) store.PublisherKey {
 
 // Spec 0053 phase 5a-3: a tenant's publisher keys, no publisher's: read back by fingerprint within
 // the tenant, a fingerprint unique in the tenant (not across tenants), at most MaxPublisherKeys a
-// tenant (limits.ceilings.publisher_keys), expired ones included; a key is removed by the tenant
+// tenant (limits.ceilings.publisher_keys), expired ones not counted; a key is removed by the tenant
 // that holds it only.
 func TestTenantKeyRecords(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
@@ -84,11 +84,17 @@ func TestTenantKeyRecords(t *testing.T) {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
-		// at most MaxPublisherKeys a tenant, expired ones included (the first one counts)
+		// at most MaxPublisherKeys unexpired keys a tenant (the first one counts); an expired key does
+		// not count, so a tenant at the ceiling rotates
+		defer func(n int) { store.MaxPublisherKeys = n }(store.MaxPublisherKeys)
+		store.MaxPublisherKeys = 4
+		expired := testKey(tn.ID, 99)
+		expired.ExpiresAt = s.Now().Add(-time.Hour)
+		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisherKey(ctx, &expired) })
 		for i := range store.MaxPublisherKeys - 1 {
 			n := testKey(tn.ID, 100+i)
-			if i%2 == 0 {
-				n.ExpiresAt = time.Now().Add(-time.Hour)
+			if i == 0 {
+				n.ExpiresAt = s.Now().Add(time.Hour) // not yet expired: it counts
 			}
 			inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisherKey(ctx, &n) })
 		}
@@ -96,7 +102,7 @@ func TestTenantKeyRecords(t *testing.T) {
 		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisherKey(ctx, &over) }); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("a key past the ceiling: %v", err)
 		}
-		if ks, err := s.PublisherKeys(ctx, tn.ID); err != nil || len(ks) != store.MaxPublisherKeys || ks[0].ID != k.ID {
+		if ks, err := s.PublisherKeys(ctx, tn.ID); err != nil || len(ks) != store.MaxPublisherKeys+1 || ks[0].ID != k.ID {
 			t.Fatalf("keys: %d %v", len(ks), err)
 		}
 		inTx(t, s, func(tx *store.Tx) error { _, err := tx.DeletePublisherKey(ctx, tn.ID, k.ID); return err })

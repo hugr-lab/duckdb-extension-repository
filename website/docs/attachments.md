@@ -200,7 +200,9 @@ bytes.
   body that one of its own publications brought into the tenant (a build it published into the
   catalogue, or a release a channel publication made before) and that no other source of the tenant
   holds: a body an upstream also has takes documents of origin `tenant` only (a removed source's
-  leftover builds hold nothing here).
+  leftover builds hold nothing here). A key removed while its attachment is in flight fails it
+  (`401`), and the document is not stored; a key's attachment takes one of its upload slots
+  (`publish.max_per_principal`).
 - Removing: a tenant administrator, or the extension's administrator with no channel scope.
 - Making a document `readers` or `administrators`: tenant administrators.
 
@@ -297,4 +299,4 @@ The block is file-only: there are no `KISTA_ATTACHMENTS_*` variables. See
 
 | Kind | Subject | When |
 | --- | --- | --- |
-| `attachment.add`, `attachment.change`, `attachment.remove` | `ext:<name>/attachment:<id>`; `block:<body hash>/attachment:<id>` for a removal through a block | a document attached, its visibility changed, removed |
+| `attachment.add`, `attachment.change`, `attachment.remove` | `ext:<name>/attachment:<id>`; `block:<body hash>/attachment:<id>` for a removal through a block | a document attached (a publisher key's names the key: `key`, its id, and `fingerprint`), its visibility changed, removed |

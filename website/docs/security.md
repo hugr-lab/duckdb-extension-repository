@@ -264,8 +264,25 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
   and query, the body's SHA-256 and a time within five minutes, so a captured request cannot be sent
   elsewhere or with another body; the body is checked before anything is written. Signed requests
   are accepted only on the routes a key reaches: a publication, the tenant's entries' metadata and
-  icons, an attachment, `whoami`. A channel that follows the tenant's own source places what any of
-  its keys publishes after the channel's delay: the time to revoke a stolen key with `purge_held`.
+  icons, an attachment, `whoami`; never a channel's. A channel that follows the tenant's own source
+  places what any of its keys publishes after the channel's delay: the time to revoke a stolen key
+  with `purge_held`.
+- **A stolen publisher key reaches the whole of the tenant's own source**, `tenant:<tenant>`, which
+  its CI, its principals holding `publish` and its administrators' `catalogue add` share: it
+  publishes any name, DuckDB core names (`httpfs`, `json`, …) included, which every channel
+  following the source, or holding an `auto` rule of it, places after the channel's delay; it
+  writes every entry's metadata of the source (icon, summary, links, licence text), an
+  administrator's upload's too; it attaches SBOMs and provenance to the bodies the tenant's keys
+  published, and supersedes their documents; the licence keys its builds declare count for the
+  source's entry once a build is released; its uploads fill the source's `catalogue.max_bytes`
+  (further publications `429` until room is made) and push the source's older versions out of
+  `catalogue.keep_landed`. Remove it with `purge_held` (what no release holds goes; what is placed
+  stays, revoked, never placed again), block its bodies, and have a server administrator withdraw
+  its versions. A principal's `publish` reaches as far: what it publishes is placed by the same follows
+  and `auto` rules, without `promote`. Keys are not narrowed to names or channels; the channels
+  are: a production channel follows `tenant:<tenant>` in `manual` mode (or with a
+  [delay](catalogue.md#hold)), `auto` is for development and staging, and a separate trust boundary
+  is a separate tenant ([Publisher keys](publishing.md#publisher-keys)).
 - **DuckDB clients** send the token from an http secret. Its `SCOPE` must end with a slash
   (`https://host/acme/prod/`): DuckDB matches scopes by string prefix, so without the slash the
   token would also be sent to `https://host/acme/prod2/`.
@@ -413,9 +430,10 @@ whose size must be the header's. It is served with kista's own type, `nosniff`, 
 sandbox`, `inline` and `same-origin`, after the caller is authorized and the entry found, checked
 against its hash; the console shows it from a `blob:` URL of a fixed type. The summary is plain text
 on one line, without control, format, separator or invisible filler characters, and the console
-never makes it markup or a link. A publisher key writes only the tenant's own entries; a tenant's administrators
-the tenant's sources. A captured signed write never undoes a newer one (`409 stale`). Every write
-is a `catalogue.meta` event naming the actor kind and the signing key, to alert on.
+never makes it markup or a link. A publisher key writes the entries of the tenant's own source only
+(an administrator's upload's too); the tenant's administrators write every source's. A captured
+signed write never undoes a newer one (`409 stale`). Every write is a `catalogue.meta` event naming
+the actor and, for a key's, the key's id and fingerprint, to alert on.
 
 ## Attachments
 

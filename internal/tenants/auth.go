@@ -86,8 +86,8 @@ func (s *AuthAdmin) AddIssuer(ctx context.Context, a authz.Actor, tenant string,
 		return store.Issuer{}, err
 	}
 	if auth.RefusedIssuer(is.URL) {
-		return store.Issuer{}, fmt.Errorf("%w: %s is a CI token issuer's: it issues tokens to any workflow for any audience; a publisher signs its "+
-			"requests with a key instead (spec 0023)", store.ErrInvalid, is.URL)
+		return store.Issuer{}, fmt.Errorf("%w: %s is a CI token issuer's: it issues tokens to any workflow for any audience; CI signs its "+
+			"requests with one of the tenant's publisher keys instead (spec 0023; kista admin tenant publisher-key add)", store.ErrInvalid, is.URL)
 	}
 	jwksURI, err := s.IssuerJWKS(ctx, tenant, is)
 	if err != nil {

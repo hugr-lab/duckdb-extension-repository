@@ -116,8 +116,8 @@ func (h *Handler) metaErr(w http.ResponseWriter, r *http.Request, c caller, p pa
 			return
 		}
 		f := map[string]any{"source": p["source"], "name": p["ext"], "reason": reason}
-		if c.signed != nil {
-			f["key"] = c.signed.Fingerprint
+		if c.pub != nil {
+			f["key"], f["fingerprint"] = c.pub.KeyID, c.pub.Fingerprint
 		}
 		if t := shownType(reqType(r)); t != "" {
 			f["package_type"] = t
@@ -240,7 +240,7 @@ func (h *Handler) setEntryMeta(w http.ResponseWriter, r *http.Request, c caller,
 	// checks (stale among them): a captured request replayed, or a refused write, takes none. A
 	// server administrator has a rate per tenant.
 	mw.Admit = func() error {
-		if !h.metaLimiter.allow(p["t"] + " " + a.String()) {
+		if !h.metaLimiter.allow(p["t"] + " " + c.shareName(a)) {
 			return errMetaRate
 		}
 		return nil

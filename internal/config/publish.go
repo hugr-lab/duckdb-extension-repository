@@ -34,7 +34,7 @@ func validatePublish(bad func(string, ...any), c Config) {
 		bad("publish.max_per_principal (%d) cannot exceed publish.max_per_tenant (%d)", perPrincipal, perTenant)
 	}
 	if p.Providers != nil {
-		bad("publish.providers: trusted publishing was removed (spec 0023); publishers sign their requests with keys " +
+		bad("publish.providers: trusted publishing was removed (spec 0023); CI signs its requests with the tenant's publisher keys " +
 			"(kista admin tenant publisher-key add)")
 	}
 }

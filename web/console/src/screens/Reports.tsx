@@ -66,7 +66,8 @@ export function stale(a: Attachment, now = Date.now()) {
 
 const origins: Record<string, string> = { tenant: 'the tenant', publisher: 'a publisher' }
 
-/** Who stands behind a document: the tenant, or a publisher. */
+/** Who stands behind a document: the tenant (its administrators), or a publisher (one of its publisher
+ * keys, or a principal holding publish). */
 export function originText(a: Pick<Attachment, 'origin' | 'attached_by'>) {
   return `${origins[a.origin] ?? a.origin}${a.attached_by ? ` (${a.attached_by})` : ''}`
 }

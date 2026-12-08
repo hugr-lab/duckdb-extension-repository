@@ -162,7 +162,7 @@ var catalogue = map[Kind][]string{
 	"audience.remove":         {"audience"},
 	"grant.add":               {"principal", "verbs", "channel", "extension", "extension_group", "package_type"},
 	"grant.remove":            {"principal", "verbs", "channel", "extension", "extension_group", "package_type"},
-	"attachment.add":          {"body_hash", "kind", "origin", "size"},
+	"attachment.add":          {"body_hash", "kind", "origin", "size", "key", "fingerprint"}, // a publisher key's: its id and fingerprint
 	"attachment.remove":       {"body_hash", "kind", "origin", "size"},
 	"attachment.change":       {"body_hash", "kind", "origin", "change"},
 	"extension_group.add":     {"name", "description"},
@@ -176,9 +176,11 @@ var catalogue = map[Kind][]string{
 	"publisher.key.remove": {"key", "fingerprint", "type", "title", "purge_held", "purged", "kept"},
 	// releases (spec 0053 phase 4d: a build reaches a channel by a placement only)
 	"release.place": {"releases", "name", "version", "source", "placed"}, // spec 0033: by hand, auto or manual
-	// spec 0053 phase 4b: an upstream's build says its upstream, url, key, trigger and bundle
+	// spec 0053 phase 4b: an upstream's build says its upstream, url, the key that verified it
+	// (upstream_key), trigger and bundle; phase 5a-3: a publisher key's publication, the key's id and
+	// fingerprint (an event's key is always a key's id)
 	"catalogue.arrival": {"build", "name", "version", "platform", "slot", "body_hash", "source", "visibility", "package_type", "provenance",
-		"upstream", "url", "key", "trigger", "bundle"},
+		"key", "fingerprint", "upstream", "url", "upstream_key", "trigger", "bundle"},
 	"catalogue.purge": {"build", "name", "version", "platform", "slot", "body_hash", "package_type", "reason", "key"},
 	// spec 0033 phase A2: a channel's hold (spec 0053 phase 4d: a source's goes)
 	"catalogue.hold": {"channel", "hold", "before"},
@@ -186,12 +188,12 @@ var catalogue = map[Kind][]string{
 	// many of the tenant's channels it bumped)
 	"catalogue.withdrawn": {"source", "name", "version", "reason", "builds", "channels", "package_type"},
 	// spec 0036: an entry's metadata written (the new summary, "" cleared; the icons' hashes, "" for
-	// none; spec 0050: the new links and licence text, "" for none; a signed write's key
+	// none; spec 0050: the new links and licence text, "" for none; a signed write's key, its id and
 	// fingerprint); refused as stale, or failed after its icon was
 	// uploaded, with the reason and how many such (the asynchronous writer's count)
 	// the members that identify the write come first: an event over MaxData keeps its first fields,
 	// and must not lose key or package_type to long text
-	"catalogue.meta": {"source", "name", "key", "package_type", "reason", "count", "icon", "icon_before", "summary", "license",
+	"catalogue.meta": {"source", "name", "key", "fingerprint", "package_type", "reason", "count", "icon", "icon_before", "summary", "license",
 		"docs", "homepage", "repository"},
 	// spec 0053: a follow's mode (and the one it had); a follow ended, and why when its source was
 	// removed (a passthrough channel then serves nothing); a name a follow loses to another rule (the

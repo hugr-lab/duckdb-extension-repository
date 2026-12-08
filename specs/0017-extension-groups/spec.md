@@ -2,6 +2,7 @@
 
 - **Status**: implemented (accepted 2026-10-11)
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: a group's `publish` and `promote` reach every member.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-3): the publishers become the tenant's keys: a grant on a group names an issuer's principal only (migration 0068 drops the kind `publisher` and `publisher_id` from `package_group_grants`; `issuer_id` is required); a publisher key holds no grant, so a group's `publish` and `promote` are principals', and "one publisher per group" no longer applies.
 - **Date**: 2026-10-10
 - **Author**: vgsml, Claude
 

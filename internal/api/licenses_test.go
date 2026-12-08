@@ -60,7 +60,7 @@ func TestLicenseRoutes(t *testing.T) {
 		!strings.Contains(string(r.body), "upstream:other") {
 		t.Fatalf("an import into an entry with no key: %d %s", r.status, r.body)
 	}
-	for _, bad := range []string{"tenant", "tenant:other", "publisher:nope", "upstream-id:", "nonsense"} {
+	for _, bad := range []string{"tenant", "tenant:other", "publisher:nope", "upstream-id:", "tenant-id:" + m.tenantID(t), "nonsense"} {
 		if r := m.call(t, "POST", T+"?source="+bad, tom, pro); r.status != 400 || !strings.Contains(string(r.body), "?source=") {
 			t.Fatalf("an import into %s: %d %s", bad, r.status, r.body)
 		}
@@ -191,8 +191,13 @@ func TestLicenseRoutes(t *testing.T) {
 		!strings.Contains(fmt.Sprint(r.json(t)["detail"]), "several entries: tenant:acme, upstream:other; name one with ?source=") {
 		t.Fatalf("a name in two entries: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "GET", T+"/tresor?source=tenant-id:"+m.tenantID(t), tom, ""); r.status != 200 || r.json(t)["entry"] != "tenant:acme" {
-		t.Fatalf("by the id form: %d %s", r.status, r.body)
+	if r := m.call(t, "GET", T+"/tresor?source=tenant:acme", tom, ""); r.status != 200 || r.json(t)["entry"] != "tenant:acme" {
+		t.Fatalf("by the entry: %d %s", r.status, r.body)
+	}
+	// the tenant's own entry has no id form (spec 0053 phase 5a-3: only a removed upstream's): it names
+	// no licence
+	if r := m.call(t, "GET", T+"/tresor?source=tenant-id:"+m.tenantID(t), tom, ""); r.status != 404 {
+		t.Fatalf("by a tenant-id form: %d %s", r.status, r.body)
 	}
 	// a write without its entry: 400, whatever the name holds
 	for _, c := range []struct{ method, path string }{{"DELETE", T + "/tresor"}, {"POST", T + "/tresor/public"}, {"POST", T + "/tresor/private"}} {

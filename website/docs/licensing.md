@@ -80,7 +80,7 @@ relayed from `org`.
 
 - **Every write names the entry**: an import, a removal, `…/public` and `…/private` take
   `?source=` (`-source` on the CLI), `400` without it. The forms are `upstream:<name>`,
-  `tenant:<the tenant's name>`, `upstream-id:<id>` and `tenant-id:<id>`. The entry must be a live
+  `tenant:<the tenant's name>` and `upstream-id:<id>`. The entry must be a live
   upstream of the tenant, or the tenant itself, whose builds can declare keys: an unknown, removed or
   malformed source, or a DuckDB core or community upstream answers `400` naming why. A removal also takes
   the id form of a removed source whose entry still holds a licence.

@@ -983,12 +983,14 @@ below the migration they test *(coordinator, review)*.
      not deleting; the licences service, CLI and console take it as an entry. Specs 0021 and 0035 get
      their notes.
    - **A key** holds no grant and only publishes (Q8): the actor of its request is `publisher:<tenant>`,
-     the same for every key, the key's id in the event's fields *(coordinator, review)*; it reaches
+     the same for every key, the key's id (`key`) and `fingerprint` in the events of what it did
+     *(coordinator, review)*; it reaches
      `POST …/catalogue/extensions/{ext}/builds`, the metadata's `GET` and `PUT`, the icon's `GET`,
      `POST …/extensions/{ext}/attachments` and whoami; the release reads and the place route drop
      `publishers: true` (no `promote`). A document supersedes and attaches within the tenant's source,
-     whatever key wrote it. `buildLocks` and `PublicationLive` key on the key's id. `purge_held` on a
-     key's removal stays until 5b's `take_back_since`.
+     whatever key wrote it. Every build of the tenant's own source takes the tenant's auth lock
+     (`buildLocks`, which a key's removal and a withdrawal take too), and `PublicationLive` checks
+     the signing key by its id. `purge_held` on a key's removal stays until 5b's `take_back_since`.
    - **Surfaces**: `…/tenants/{t}/publisher-keys` and `kista admin tenant publisher-key add|list|remove`
      (the removed `publisher` commands print it); the event kinds `publisher.add` and
      `publisher.remove` go, the keys' events target the tenant; the auditor reads the keys; the
@@ -1015,14 +1017,14 @@ below the migration they test *(coordinator, review)*.
    answering the key alone, `MaxPublisherKeys` per tenant; `PurgeHeld(ctx, tenant, key)` purges one
    key's entries of the tenant's source (an administrator's entry, no key, is never a key's);
    `PublicationLive(ctx, key)`. `buildLocks` takes the tenant's auth lock for every build of its own
-   source *(drafting)*: a withdrawal of the tenant's own source takes it too, so an administrator's
+   source: a withdrawal of the tenant's own source takes it too, so an administrator's
    upload racing a withdrawal is seen as a key's is. The actor `authz.Actor{Kind: ActorPublisher, ID:
    <tenant>, Tenant: <tenant>}` holds no principal; `Grants.Allow` lets it `publish` any name of its
-   tenant and nothing else (no `promote`, no reads). `auth.Publication` is the key alone
+   tenant and nothing else (no `promote`, no reads, nothing on a channel). `auth.Publication` is the key alone
    (`KeyID`, `Fingerprint`). `release.Publication` loses `KeySources`; `tenantKeys` records a key
    block for every build of the tenant's own source (`KeySourceTenant`), refusing a malformed one
    whoever adds it. `followLimit` and the follow's grants check go; `PlaceBuild` places every source's
-   arrival, and *(drafting)* `kista admin catalogue add` calls it too, logging each placement. The
+   arrival, and `kista admin catalogue add` calls it too, logging each placement. The
    CLI: `tenant publisher-key add|list|remove`; every `publisher …` command exits `2` naming it.
    `liftClean(migration)` drops `publishers` from its list after 0068. Migrations 0064's and 0066's
    tests stay pinned below 68 (`TestMigrationCleanStore` at 63, `TestMigrationRemoveHomeChannel`
@@ -1048,6 +1050,21 @@ below the migration they test *(coordinator, review)*.
    publish with a tenant key and follow `tenant:acme`; the console's Publishers screen is
    **Publisher keys** (`PublisherKeys.tsx`) and its Playwright setup registers one key. No test
    added waits out a real timeout (`internal/upstream`: 75 s on SQLite, 345 s on three engines).
+   The review's fixes *(coordinator, review)*: a key's attachment checks the key live in its
+   transaction (`PublicationLive` under the tenant's auth lock: a key removed in flight is `401`);
+   each key has its own upload slots and metadata write rate (keyed `publisher:<tenant>/<key id>`,
+   the actor unchanged); the event member `key` is a publisher key's id wherever a key acted, with
+   `fingerprint` (`catalogue.arrival`, `catalogue.meta`, `attachment.add`; `catalogue.purge`'s is
+   the removed key's), and an upstream's arrival names the key that verified its file
+   `upstream_key`; `Grants.Allow` denies a key any channel-scoped resource;
+   `limits.ceilings.publisher_keys` is 100 by default and counts unexpired keys only, so a rotation
+   never waits for a removal; the licence entry form `tenant-id:<id>` goes (it only aliased
+   `tenant:<name>`); the placement pass asks no authorizer; a bare `kista admin publisher` and a
+   `publisher:` principal name `tenant publisher-key add`; the cloud and kind recipes place from
+   `tenant:acme`. Tests: `TestKeyAttachmentRemovedInFlight`, `TestKeysUploadSlots` (and the
+   metadata rate per key in `TestEntryMetaRoutes`), `TestPublisherPrincipalRefused`, the flipped
+   channel row of `TestPublisherKeyActor`, the unexpired count in `TestTenantKeyRecords`;
+   `TestUpstreamPublisherCeilings` is `TestUpstreamAndKeyCeilings`.
 4. **5a-4, the sources and the catalogue lifted** (migration `0069_sources`). Precheck `liftClean`.
    Schema, three dialects, made again empty where the precheck guarantees it (no copy):
    - `sources (id, kind, name, removed_at, tenant_id)`: `kind` `upstream` or `tenant`;

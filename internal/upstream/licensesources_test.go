@@ -143,7 +143,7 @@ func TestLicenseSources(t *testing.T) {
 
 	// a write names its entry, which must be a live source that can carry a licence
 	bought := lic.sign("tresor", "ent", now-60, now+30*day)
-	for _, bad := range []string{"", "tenant", "upstream:nope", "tenant:other", "tenant-id:", "publisher:ci", "publisher-id:x", "x"} {
+	for _, bad := range []string{"", "tenant", "upstream:nope", "tenant:other", "tenant-id:", "tenant-id:" + tid, "publisher:ci", "publisher-id:x", "x"} {
 		if _, err := svc.Import(ctx, admin, "acme", "", bad, bought, licenses.Create); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("an import into %q: %v", bad, err)
 		}
@@ -362,11 +362,17 @@ func TestLicenseSources(t *testing.T) {
 	if vs, err := svc.List(ctx, admin, "acme", "", ""); err != nil || len(vs) != 2 || served(ps) != bought {
 		t.Fatalf("the licences left: %+v %v", vs, err)
 	}
-	// the tenant's entry by its id form, as by its label
-	if v, err := svc.Get(ctx, admin, "acme", "", "tresor", "tenant-id:"+tid); err != nil || v.Entry != pl || v.Plan != "ent" {
-		t.Fatalf("the tenant's licence by its id form: %+v %v", v, err)
+	// the tenant's entry has no id form (spec 0053 phase 5a-3: only a removed upstream's): by its label
+	if _, err := svc.Get(ctx, admin, "acme", "", "tresor", "tenant-id:"+tid); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the tenant's licence by an id form: %v", err)
 	}
-	if err := svc.Remove(ctx, admin, "acme", "", "tresor", "tenant-id:"+tid, 0); err != nil || served(ps) != "" {
-		t.Fatalf("a removal by the tenant's id form: %v", err)
+	if err := svc.Remove(ctx, admin, "acme", "", "tresor", "tenant-id:"+tid, 0); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("a removal by an id form of the tenant: %v", err)
+	}
+	if v, err := svc.Get(ctx, admin, "acme", "", "tresor", pl); err != nil || v.Entry != pl || v.Plan != "ent" {
+		t.Fatalf("the tenant's licence: %+v %v", v, err)
+	}
+	if err := svc.Remove(ctx, admin, "acme", "", "tresor", pl, 0); err != nil || served(ps) != "" {
+		t.Fatalf("a removal of the tenant's licence: %v", err)
 	}
 }

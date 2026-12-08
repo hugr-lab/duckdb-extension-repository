@@ -204,7 +204,7 @@ check() {
 		ok POST "tenants/acme/catalogue/extensions/${ext%%:*}/builds?version=$v&platform=$(field "$f" platform)&visibility=${ext##*:}" \
 			"$ten" -H 'Content-Type: application/octet-stream' --data-binary "@$f"
 		ok POST "tenants/acme/channels/prod/extensions/${ext%%:*}/releases/place" "$srv" -H "$json" \
-			-d "$(jq -cn --arg v "$v" '{source: "tenant", version: $v}')"
+			-d "$(jq -cn --arg v "$v" '{source: "tenant:acme", version: $v}')"
 	done
 	curl -sf "$url/acme/prod/.well-known/duckdb-extension-repo.json" >"$work/wellknown.json"
 	jq -r '.signature_keys[0]' "$work/wellknown.json" >"$work/channel.pem"

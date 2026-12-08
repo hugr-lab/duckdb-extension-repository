@@ -305,7 +305,7 @@ See [Tenants and channels](tenants-and-channels.md) and
 | --- | --- | --- |
 | `catalogue list <tenant> [-source <source>] [-name <name>]` | the tenant's [catalogue](../upstreams.md#the-catalogue-and-a-channels-rules) | `SOURCE`, `NAME`, `VERSIONS` (newest first), `RULES` (channel=mode), `REVOKED` (the versions a purge kept, revoked), `WITHDRAWN` (the versions withdrawn) |
 | `catalogue show <tenant> <source> <name>` | an entry's builds | `VERSION`, `PLATFORM`, `SLOT`, `BODY`, `VISIBILITY`, `ORIGIN`, `CREATED`, `RELEASED IN`, `REVOKED`, `WITHDRAWN` (when, and the reason), `ID` (the build's, for `catalogue purge`); after the table, `summary:` and `icon: <sha256> <width>x<height>` (`-` for none, spec 0036) |
-| `catalogue add <tenant> <file\|-> -name <name> [-private]` | puts the tenant's own build into the catalogue (source `tenant:<tenant>`; the file checks always run: spec 0008; its key block's licence keys are recorded), placed at once by the channels whose rules or follows take the tenant's source; anywhere else by hand (`release place … -source tenant:<tenant>`) | the build's id; on standard error, `placed in <channel> (<state>)` per placement |
+| `catalogue add <tenant> <file\|-> -name <name> [-private]` | puts the tenant's own build into the catalogue (source `tenant:<tenant>`; the file checks always run: spec 0008; its key block's licence keys are recorded), placed at once by the channels whose rules or follows take the tenant's source; anywhere else by hand (`release place … -source tenant:<tenant>`) | the build's id; on standard error, `admin catalogue add <tenant> <name> <version> <platform> <slot> by <actor>` (or `the catalogue already holds the build`), then `admin placed in <channel> (<state>) by <actor>` per placement; a placement that fails prints `placing it: <error> (the placement pass finishes it)` and the command still exits `0` |
 | `catalogue list\|show\|add … -type <package type>` | the catalogue of a [package type](../concepts.md#packages-and-package-types) (`duckdb_extension` by default; this server reads DuckDB extensions only) | |
 | `catalogue purge <tenant> <build-id>` | deletes a build that was never released; its slot is free again (never a withdrawn one) | |
 | `catalogue withdraw <tenant> tenant:<tenant> <name> <version> -reason <text> [-type <package type>]` | [withdraws](../upstreams.md#withdrawals) a version of the tenant's own source, whether it holds builds of it or not: served nowhere in the tenant from then on, for good | on standard error, `admin catalogue withdraw … (<n> entries) by …`, or `the version was withdrawn already` |
@@ -357,7 +357,7 @@ place` it (or let a rule or a follow take it). A removed command or flag exits `
 line naming its replacement before the usage: `release add` (`catalogue add`, then `release
 place`), `release promote` (`release place`), `upstream hold` and `publisher hold` (`channel
 hold`), `release place -early` (a placement by hand never waits), `upstream add -channel`
-(`channel follow`), every `publisher …` command (`tenant publisher-key add|list|remove`). Details are in [Publishing](../publishing.md).
+(`channel follow`), `publisher` and every `publisher …` command (`tenant publisher-key add|list|remove`). Details are in [Publishing](../publishing.md).
 
 ## Blocks
 
@@ -376,7 +376,7 @@ hold`), `release place -early` (a placement by hand never waits), `upstream add 
 | `issuer remove <tenant> <name>` | removes the record and its grants | |
 | `issuer console <tenant> <name> -client-id <id> [-scopes a,b] [-audience <a>] [-audience-parameter <p>]` | sets the administration console's public client at that issuer; scopes default to the console's defaults and must include `openid` | |
 | `issuer console <tenant> <name> -remove` | removes it | |
-| `grant add <tenant> -principal <principal> -verb <verb> [-verb ...] [-channel <c>] [-extension <x> or -extension-group <g>] [-type <t>]` | adds a grant; `-type` is its [package type](../access.md#package-types) (with an extension, `duckdb_extension` by default; without one, `*`, every type) | the grant id |
+| `grant add <tenant> -principal <principal> -verb <verb> [-verb ...] [-channel <c>] [-extension <x> or -extension-group <g>] [-type <t>]` | adds a grant; `-type` is its [package type](../access.md#package-types) (with an extension, `duckdb_extension` by default; without one, `*`, every type); a `publisher:<name>` principal is refused, naming `tenant publisher-key add` (a key holds no grant) | the grant id |
 | `grant list <tenant> [-extension-group <g>] [-extension <x> [-type <t>]]` | `ID`, `PRINCIPAL`, `VERBS`, `CHANNEL`, `EXTENSION`; with `-extension`, the grants that reach that extension (of `-type`); a grant's type shows before its extension when it is not the default (`<type>:<name>`, `<type>:*`) | |
 | `grant remove <tenant> <grant id>` | removes a grant | |
 
@@ -414,7 +414,7 @@ A principal is `subject:<issuer>|<value>`, `role:<issuer>|<value>`, `group:<issu
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `tenant publisher-key add <tenant> <file.pub or -> [-expires <days>d or <RFC 3339 time>]` | registers a public SSH key (`ssh-ed25519` or `ecdsa-sha2-nistp256`) on the tenant: a request it signs publishes as the tenant (spec 0023; spec 0053); an expiry within `limits.ceilings.publisher_key_lifetime` (a year by default), or none; at most `limits.ceilings.publisher_keys` keys a tenant | the key id |
+| `tenant publisher-key add <tenant> <file.pub or -> [-expires <days>d or <RFC 3339 time>]` | registers a public SSH key (`ssh-ed25519` or `ecdsa-sha2-nistp256`) on the tenant: a request it signs publishes as the tenant (spec 0023; spec 0053); an expiry within `limits.ceilings.publisher_key_lifetime` (a year by default), or none; at most `limits.ceilings.publisher_keys` unexpired keys a tenant (100 by default) | the key id |
 | `tenant publisher-key list <tenant>` | `ID`, `FINGERPRINT`, `TYPE`, `TITLE`, `EXPIRES`, `LAST USED`, `CREATED`, `BY` | |
 | `tenant publisher-key remove <tenant> <key id> [-purge-held]` | removes it: it stops at once; `-purge-held` purges the builds it published that no release holds (spec 0053), and prints how many and those it kept, revoked (already placed, still served: block their bodies) | `purged N builds no release held`, the kept ones with their channels |
 
@@ -473,7 +473,7 @@ See [Attachments](../attachments.md).
 | `license list <tenant> [-source <s>]` | `NAME`, `ENTRY`, `PLAN`, `HOLDER`, `STATUS`, `EXPIRES`, `SOURCE`, `VISIBILITY`: `ENTRY` is the licence's catalogue entry, by its source, `SOURCE` how it arrived; `-source` lists one entry's |
 | `license show <tenant> <name> [-source <s>]` | a licence's claims, limits and state (`entry:` its entry); `-source` where the extension has licences in several entries |
 | `license token <tenant> <name> [-source <s>]` | the licence as received |
-| `license import <tenant> <file or -> -source <s> [-replace]` | stores a licence under the extension it names, in the entry `-source` names (`upstream:<name>`, `tenant:<tenant>`, `upstream-id:<id>`, `tenant-id:<id>`), verified against that entry's live keys; `-replace` replaces the one stored there; a refusal names its rule (`kid_untrusted`, `older` for a licence older than the one its entry holds from its issuer for its holder, …); the commands on a tenant's licences take `-type <package type>` (`duckdb_extension` by default: a licence is per type and name) |
+| `license import <tenant> <file or -> -source <s> [-replace]` | stores a licence under the extension it names, in the entry `-source` names (`upstream:<name>`, `tenant:<tenant>`, `upstream-id:<id>`), verified against that entry's live keys; `-replace` replaces the one stored there; a refusal names its rule (`kid_untrusted`, `older` for a licence older than the one its entry holds from its issuer for its holder, …); the commands on a tenant's licences take `-type <package type>` (`duckdb_extension` by default: a licence is per type and name) |
 | `license remove`, `public`, `private` `<tenant> <name> -source <s>` | `-source` names the licence's entry (`remove` also takes a removed source's id form); the writes refuse to run without it, before any call (spec 0035) |
 | `license verify <file or -> -key <pem>` | checks a licence offline against the key given, and prints its claims and status |
 

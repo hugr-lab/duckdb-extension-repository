@@ -944,6 +944,12 @@ func TestRemovedCommandValues(t *testing.T) {
 			t.Errorf("%v not refused", args)
 		}
 	}
+	// spec 0053 phase 5a-3: publisher, with or without a subcommand, names the tenant's keys
+	for _, args := range [][]string{{"publisher"}, {"publisher", "list", "acme"}} {
+		if why := removedCommand(args); !strings.Contains(why, "tenant publisher-key add|list|remove") {
+			t.Errorf("%v: %q", args, why)
+		}
+	}
 	// the removed limits name what replaces them
 	if why := removedCommand([]string{"tenant", "limits", "acme", "-upstreams", "3"}); !strings.Contains(why, "catalogue.max_bytes") ||
 		!strings.Contains(why, "limits.ceilings.upstreams") || !strings.Contains(why, "limits.ceilings.publisher_keys") {

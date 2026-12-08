@@ -45,12 +45,12 @@ func (t *Tx) SourceLive(ctx context.Context, source string) error {
 	return err
 }
 
-// PublicationLive checks that the publisher key that signed a publication (keyID, "" for none: not
-// a key's) still exists, reading its row with a shared lock held until commit, which removing the
-// key waits for (spec 0033 phase A2; spec 0053 phase 5a-3: on the key's id): the publication's build
-// transaction (which also holds the tenant's auth lock, PublisherAuthLock) and its release's insert
-// both check, so an upload in flight when its key is revoked is refused (ErrSourceGone) instead of
-// landing, or being released, after the removal.
+// PublicationLive checks that the publisher key that signed a write (keyID, "" for none: not a
+// key's) still exists, reading its row with a shared lock held until commit, which removing the key
+// waits for (spec 0033 phase A2; spec 0053 phase 5a-3: on the key's id): a publication's build
+// transaction, a metadata write's and an attachment's check it, each holding the tenant's auth lock
+// (PublisherAuthLock) that removing a key takes, so a write in flight when its key is removed is
+// refused (ErrSourceGone) instead of landing after the removal.
 func (t *Tx) PublicationLive(ctx context.Context, keyID string) error {
 	if keyID == "" {
 		return nil
@@ -64,7 +64,8 @@ func (t *Tx) PublicationLive(ctx context.Context, keyID string) error {
 }
 
 // PublisherAuthLock is the lock that orders a tenant's publisher keys and grants (their changes,
-// spec 0017), which a publication's build transaction takes too (PublicationLive).
+// spec 0017), which every build transaction of the tenant's own source, a withdrawal, and a key's
+// metadata write and attachment take too (PublicationLive).
 func PublisherAuthLock(tenantID string) string { return "kista/tenant-auth/" + tenantID }
 
 // SetChannelHold sets a channel's hold and returns the one it had. The placement pass looks at the

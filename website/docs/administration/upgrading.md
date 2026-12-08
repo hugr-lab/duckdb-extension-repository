@@ -24,7 +24,7 @@ itself, and what a later release may change, is in [Compatibility](../compatibil
   replicas starting together never apply one twice.
 - Applied migrations are recorded in the table `schema_migrations` (`version`, `name`,
   `min_reader`, `applied_at`).
-- A binary's **schema level** is the number of migrations it carries. The next release carries 67; v0.1.0 to v0.1.3 carry 28.
+- A binary's **schema level** is the number of migrations it carries. The next release carries 68; v0.1.0 to v0.1.3 carry 28.
 
 ### Who migrates: `store.migrate`
 
@@ -192,16 +192,44 @@ A tenant publishes as itself: what its CI publishes, what its principals holding
 and what its administrators add by hand are one source, the tenant's own, `tenant:<tenant>`, and CI
 signs with the tenant's **publisher keys** ([Publishing](../publishing.md#publisher-keys)).
 
-- **Check before the upgrade, with the old binary**: `kista admin upstream list <tenant>`,
-  `publisher list <tenant>` and `catalogue list <tenant>` for each tenant. Migration
-  `0068_tenant_keys` refuses a store that holds an upstream, a publisher, a build, or a row naming
-  a source (a channel's rule or follow, a decision, a purged slot, an entry's metadata, a licence, a
-  withdrawn version, download statistics of a source), naming the first and ending "start from a
-  fresh store"; it applies nothing. A store bootstrapped with `bootstrap.upstreams` is refused (its
-  upstreams); a bootstrapped store without upstreams (tenants, channels, keys, issuers, grants,
-  groups) passes. A store below level 67 is migrated to 67 first, then refused: restore the backup
-  taken before the upgrade to go back to the old binary, and follow "Starting from a fresh store" in
-  [phase 4a](#rules-and-follows-on-the-catalogue-spec-0053-phase-4a-a-fresh-store).
+- **Check before the upgrade, with the old binary**: migration `0068_tenant_keys` refuses a store
+  that holds an upstream, a publisher, a build, or a row naming a source (a channel's rule or
+  follow, a decision, a purged slot, an entry's metadata, a licence, a withdrawn version, download
+  statistics of a source), naming the first and ending "start from a fresh store"; it applies
+  nothing. A store bootstrapped with `bootstrap.upstreams` is refused (its upstreams); a
+  bootstrapped store without upstreams (tenants, channels, keys, issuers, grants, groups) passes.
+  For each tenant, `kista admin upstream list <tenant>`, `publisher list <tenant>`, `catalogue list
+  <tenant>` (its builds, and its `WITHDRAWN` versions), `license list <tenant>`, and for each of its
+  channels `channel source <tenant>/<channel>` (rules) and `channel follow <tenant>/<channel>`
+  (follows) must list nothing. The whole check, decisions, purged slots, entries' metadata and
+  download statistics included, is one query with the database's own client (`sqlite3`, `psql`,
+  `sqlcmd`): every row must be `0`.
+
+  ```sql
+  SELECT 'upstreams' AS what, COUNT(*) AS n FROM upstreams
+  UNION ALL SELECT 'publishers', COUNT(*) FROM publishers
+  UNION ALL SELECT 'builds', COUNT(*) FROM builds
+  UNION ALL SELECT 'channel_sources', COUNT(*) FROM channel_sources
+  UNION ALL SELECT 'channel_follows', COUNT(*) FROM channel_follows
+  UNION ALL SELECT 'decisions', COUNT(*) FROM decisions
+  UNION ALL SELECT 'purged_slots', COUNT(*) FROM purged_slots
+  UNION ALL SELECT 'entry_meta', COUNT(*) FROM entry_meta
+  UNION ALL SELECT 'licenses', COUNT(*) FROM licenses
+  UNION ALL SELECT 'withdrawn_versions', COUNT(*) FROM withdrawn_versions
+  UNION ALL SELECT 'download_counts', COUNT(*) FROM download_counts WHERE source <> ''
+  UNION ALL SELECT 'download_installers', COUNT(*) FROM download_installers WHERE source <> '';
+  ```
+
+  A store below level 67 is migrated to 67 first, then refused: restore the backup taken before
+  the upgrade to go back to the old binary.
+- **Starting from a fresh store**, when the migration refuses yours: follow "Starting from a fresh
+  store" in [phase 4a](#rules-and-follows-on-the-catalogue-spec-0053-phase-4a-a-fresh-store), with
+  what the old store's publishers held mapped so: each publisher's keys are registered on the
+  tenant (`tenant publisher-key add`); a rule or a follow of `publisher:<name>` becomes one of
+  `tenant:<tenant>`; a grant to `publisher:<name>` is not made again (a key needs none); a licence
+  in `publisher:<name>`'s entry is imported into `tenant:<tenant>`'s. The publishers' builds are one
+  source now, so two publishers' bodies of one version cannot both come back: the second is refused
+  (`409`); publish a new version instead.
 - **Migration `0068_tenant_keys`** drops `publishers`, makes `publisher_keys` again without
   `publisher_id` (a key is the tenant's; a fingerprint unique in the tenant), takes the kind
   `publisher` and `publisher_id` from `grants` and `package_group_grants` (an issuer's grants and
@@ -209,36 +237,50 @@ signs with the tenant's **publisher keys** ([Publishing](../publishing.md#publis
   `build_license_keys` again for the sources `tenant` and `upstream`, and makes `ux_builds_slot`
   cover the tenant's own source. It raises **`min_reader` to 68**: stop every older replica first.
 - **Before the upgrade, remove from what you run:** `limits.ceilings.publishers` (an unknown key:
-  kista does not start; a tenant's keys are bounded by `limits.ceilings.publisher_keys`, now per
-  tenant), and every `publisher …` command and `/publishers` route from your scripts.
+  kista does not start), and every `publisher …` command and `/publishers` route from your
+  scripts. `limits.ceilings.publisher_keys` now bounds a tenant's keys: 100 by default, expired keys
+  not counted (before: 10 a publisher, expired ones counted); a value of your own is per tenant
+  now.
 - **After the upgrade**, register CI's keys on the tenant (`kista admin tenant publisher-key add
   <tenant> <file.pub>`, `POST …/publisher-keys`, or the console's **Publisher keys**), and make the
-  channels that took a publisher follow the tenant's own source (`channel follow
+  channels that should take CI's builds follow the tenant's own source (`channel follow
   <tenant>/<channel> tenant:<tenant>`) or name it in their rules.
 - **What changes:**
   - **The source label.** The tenant's own source is `tenant:<tenant>` everywhere a source is named
     or answered (rules, follows, placements, the catalogue, metadata, withdrawals, statistics,
-    licences: the entries `tenant:<tenant>` and `tenant-id:<id>`); the bare `tenant` and
-    `publisher:<name>` are refused (`400`).
+    licences: the entry `tenant:<tenant>`); the bare `tenant`, `publisher:<name>` and the licence
+    entry form `publisher-id:<id>` are refused (`400`).
   - **A version is immutable in the tenant's own source**, as in every source: a second body of a
     version is `409`, whichever channel the first one went to (before, the tenant's own source kept
     its versions per channel).
   - **The tenant's own source is a source as any other**: a channel follows it and takes its names
     by `auto` rules (before, never), and what arrives from it, `catalogue add` included, is placed
-    at once by the channels that take it.
+    at once by the channels that take it. What a principal holding `publish` publishes is that
+    source too, so it is placed by those follows and `auto` rules without `promote` (before, a
+    tenant principal's publication was placed by hand only).
   - **Licence keys**: every build of the tenant's own source records its key block, an
     administrator's upload too, and a malformed one is refused (`400`, `license_keys`).
   - **A key holds no grant** and publishes any name of the tenant: the actor of every key's request
-    is `publisher:<tenant>`, the key's id in the event's fields; `whoami` answers `{"tenant",
-    "source", "key"}`; a key no longer reads releases or places (`401`). A grant naming
-    `publisher:<name>` is refused (`400`). The publication's answer has no `publisher_id`.
+    is `publisher:<tenant>`; `whoami` answers `{"tenant", "source", "key"}`; a key no longer reads
+    releases or places, nor reaches anything on a channel (`401`). A grant naming `publisher:<name>`
+    is refused (`400`). The publication's answer has no `publisher_id`. Each key has its own upload
+    slots (`publish.max_per_principal`) and its own metadata write rate. A key removed while its
+    attachment is in flight fails it (`401`), as a publication and a metadata write already did.
   - **Events**: `publisher.add` and `publisher.remove` go; `publisher.key.add` and
     `publisher.key.remove` are the tenant's (subject `tenant:<name>`, no `publisher` member). A
-    `kind` filter naming a kind that went is `400`.
-  - **The developer kit**: `kista_publish.py` publishes as before; its `--check` and its
-    `--entry-summary` and `--icon` look for a publisher kista no longer has, and fail until the kit's
-    follow-up release: publish without them, and set an entry's metadata with `kista admin
-    catalogue meta` or the console meanwhile.
+    `kind` filter naming a kind that went is `400`. The member `key` is a publisher key's id
+    wherever a key acted, with `fingerprint` beside it: `catalogue.arrival` and `attachment.add`
+    gain them for a key's publication and attachment, and `catalogue.meta`'s `key` is the key's id
+    (before: its fingerprint); `catalogue.purge`'s `key` is the removed key's. An upstream's
+    `catalogue.arrival` names the key that verified its file `upstream_key` (before: `key`). Alerts
+    that read these members change with them.
+  - **The developer kit**: with its current release, `kista_publish.py --check` fails (it looks in
+    `whoami` for a publisher's grants, which a key's `whoami` does not answer), so
+    `_kista_publish.yml`, which runs it first, and the extension template publish nothing; its
+    `--entry-summary` and `--icon` stop before the upload. A direct `kista_publish.py` run without
+    those three flags publishes. The kit's next release reads both `whoami` shapes: move the
+    workflow's pin to it; set an entry's metadata with `kista admin catalogue meta` or the console
+    meanwhile.
 
 ### One storage domain and the channels limit (spec 0053, phase 5a-2)
 
@@ -616,12 +658,16 @@ No migration. Phases 4a and 4b's mechanisms get their API, CLI and console; noth
      … -signer <the same reference> -active`): the key pair is the same, so the keys DuckDB clients
      pinned stay valid. Register the client keys by their references and the tenant credentials
      again.
-  7. Make the upstreams, the publishers with their keys, the grants the bootstrap does not carry, the
-     rules, follows and channel delays again.
+  7. Make the upstreams, the grants the bootstrap does not carry, the rules, follows and channel
+     delays again, and register CI's keys: from schema 68 every publisher's keys are the tenant's
+     (`tenant publisher-key add`), a rule or a follow of `publisher:<name>` is one of
+     `tenant:<tenant>`, and no grant names `publisher:<name>`
+     ([schema 68](#the-publishers-become-the-tenants-keys-spec-0053-phase-5a-3)); below it, the
+     publishers with their keys.
   8. Apply the blocks and the withdrawals again (`block add`, `catalogue withdraw`: a version is
      withdrawn whether its builds have come back or not), before any build returns.
-  9. Bring the builds back: the mirrors' runs fetch theirs; the publishers' CI publishes again; the
-     tenant's own uploads (`release add`, `catalogue add`; `release add` removed in phase 4d:
+  9. Bring the builds back: the mirrors' runs fetch theirs; CI publishes again (from schema 68 into
+     the tenant's one source: a second body of a version is `409`); the tenant's own uploads (`release add`, `catalogue add`; `release add` removed in phase 4d:
      `catalogue add`, then `release place`) and bundle imports are uploaded again.
   10. Import the licences again (`license import`).
 - **What changes.**

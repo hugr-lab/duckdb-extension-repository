@@ -79,7 +79,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	} else {
 		for _, r := range issuerRecs {
 			if auth.RefusedIssuer(r[2]) {
-				log.Warn("serve: an issuer record has a CI token issuer's URL (GitHub Actions, GitHub Enterprise) and is not used; a publisher signs its requests with a key (spec 0023)",
+				log.Warn("serve: an issuer record has a CI token issuer's URL (GitHub Actions, GitHub Enterprise) and is not used; CI signs its requests with one of the tenant's publisher keys (spec 0023)",
 					"tenant_id", r[0], "issuer", r[1], "url", r[2])
 			}
 		}
@@ -309,7 +309,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if !svc.Licenses.Enabled {
 		log.Info("serve: licensing off (licenses.enabled: false)")
 	}
-	placer := placementPass(svc, grants, host+"/"+store.NewID(), log)
+	placer := placementPass(svc, host+"/"+store.NewID(), log)
 	wg.Add(1)
 	go func() { defer wg.Done(); placer.Run(bg) }()
 	// the retention pass (spec 0042): the channels' rules retire old versions and purge them after a grace
@@ -466,10 +466,10 @@ func withStoreLogin(l store.Login, g telemetry.Gauges) telemetry.Gauges {
 	return g
 }
 
-// placementPass is the placement pass (spec 0033): what the channels' rules take from the catalogue,
-// under the API's authorizer (spec 0053 phase 5a-3: a follow takes any name, no grants checked).
-func placementPass(svc *Services, grants authz.Grants, holder string, log *slog.Logger) *release.Placer {
-	return &release.Placer{Service: svc.WithAuthz(grants).Releases, Holder: holder, Log: log}
+// placementPass is the placement pass (spec 0033): what the channels' rules and follows take from the
+// catalogue. It asks no authorizer (spec 0053 phase 5a-3: a follow takes any name, no grants read).
+func placementPass(svc *Services, holder string, log *slog.Logger) *release.Placer {
+	return &release.Placer{Service: svc.Releases, Holder: holder, Log: log}
 }
 
 // PullLimits are the puller's shares from upstreams: (spec 0053 phase 5a: upstreams.pull_* and

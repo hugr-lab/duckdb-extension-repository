@@ -168,7 +168,8 @@ func TestEntryMetaLinks(t *testing.T) {
 		amp := func(n int) string { return strings.Repeat("&", n) } // six bytes each in the event's JSON
 		wide := release.MetaWrite{Summary: str(amp(1000)), License: str(amp(1000)), Icon: keep, Docs: str("https://d.example/" + amp(1982)),
 			Homepage: str("https://h.example/" + amp(1982)), Repository: str("https://r.example/" + amp(1982)),
-			SignedAt: time.Now().UTC().Add(time.Minute).Truncate(time.Second), BodySHA256: strings.Repeat("c", 64), KeyFingerprint: "sha256:" + strings.Repeat("f", 64)}
+			SignedAt: time.Now().UTC().Add(time.Minute).Truncate(time.Second), BodySHA256: strings.Repeat("c", 64), KeyID: store.NewID(),
+			KeyFingerprint: "SHA256:" + strings.Repeat("f", 43)}
 		if v, err := rel.SetEntryMeta(ctx, admin, "acme", "", "tenant:acme", "acl", wide); err != nil || len(v.Docs) != 2000 {
 			t.Fatalf("the widest metadata: %d %v", len(v.Docs), err)
 		}
@@ -179,7 +180,7 @@ func TestEntryMetaLinks(t *testing.T) {
 			}
 		}
 		f = nil
-		if err := json.Unmarshal([]byte(last.Data), &f); err != nil || f["key"] != wide.KeyFingerprint || f["name"] != "acl" || f["source"] != "tenant:acme" ||
+		if err := json.Unmarshal([]byte(last.Data), &f); err != nil || f["key"] != wide.KeyID || f["fingerprint"] != wide.KeyFingerprint || f["name"] != "acl" || f["source"] != "tenant:acme" ||
 			f["icon"] == nil {
 			t.Fatalf("the widest event lost who wrote it: %d bytes, %v %v", len(last.Data), f, err)
 		}

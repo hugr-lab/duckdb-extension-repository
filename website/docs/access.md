@@ -147,7 +147,7 @@ A valid token yields principals, namespaced by the issuer record's name:
 
 A request signed with one of the tenant's [publisher keys](publishing.md#publisher-keys) has no
 principal and takes no grant: it publishes as the tenant. A grant naming `publisher:<name>` is
-refused (`400`).
+refused (`400`; `grant add` names `tenant publisher-key add` instead).
 
 Claim values must be strings without control or format characters, at most 256 bytes each and 256
 per claim. An Entra groups overage is not resolved.
@@ -161,7 +161,7 @@ per claim. An Entra groups overage is not resolved.
 | --- | --- | --- |
 | `install` | private releases on the DuckDB routes, and their rows in the index | yes |
 | `admin` | management of its resource: the tenant, a channel, an extension or an extension group | - |
-| `publish` | upload a build into the tenant's catalogue ([Publishing](publishing.md)); a grant naming a channel publishes nothing: publication is into the catalogue, which takes `publish` without a channel | **no** |
+| `publish` | upload a build into the tenant's catalogue ([Publishing](publishing.md)), as the tenant's own source (`tenant:<tenant>`, the one its publisher keys and its administrators' adds land in), which every channel following that source or holding an `auto` rule of the name places without `promote`; a grant naming a channel publishes nothing: publication is into the catalogue, which takes `publish` without a channel | **no** |
 | `promote` | place by hand in a channel a version of the catalogue: a channel administrator any version the channel serves, anyone else only a version live in the channel's previous channel of the order (spec 0053) | **no** |
 | `audit` | read the tenant's events and statistics, and its structure read-only ([below](#who-sees-what)); tenant-wide grants of every package type only; `whoami` answers it as `holds_audit` | yes, on a tenant-wide grant of every type |
 
@@ -329,8 +329,8 @@ gets `404`. See [HTTP API](api.md).
 - `created_by`, and an event's `actor`, take these forms for a tenant's readers:
   `principal:<tenant>/<issuer id>|<sub>` (the token's bare `sub`; `client:<id>` for a token without
   a `sub`; `sub:<sub>` only when the `sub` itself begins with `client:` or `sub:`; the issuer
-  record's `id` is in its answer), `publisher:<tenant>` (any of its publisher keys: the key's id is
-  in the event's fields), `system:<what>`, `anonymous` (an
+  record's `id` is in its answer), `publisher:<tenant>` (any of its publisher keys: the event's `key`
+  and `fingerprint` name the key, [Observability](observability.md#event-kinds)), `system:<what>`, `anonymous` (an
   event of an unauthenticated request), and, masked, `server` (any other actor: a server
   administrator's, the CLI's). Only a server administrator sees who those were: to a tenant's reader
   the events' `actor=server` filter matches every masked actor, and a masked actor's own form is

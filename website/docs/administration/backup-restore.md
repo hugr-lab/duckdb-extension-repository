@@ -158,7 +158,11 @@ kista keeps no second copy of a body. A body comes back only by uploading the sa
    adding the file uploads the stream again and clears the mark.
 
 A mirrored body is fetched again only when its upstream's copy changes, so repair it the same way
-with the upstream's file. A placement in another channel reuses the stored body and uploads nothing.
+with the upstream's file. That add lands a second build of the body in the tenant's own source
+(`tenant:<tenant>`), which the channels following that source, or holding an `auto` rule of the
+name, place at once: purge it afterwards (`kista admin catalogue purge <tenant> <build id>`, the id
+the add printed; a release a channel made of it is purged first, `release yank` then `release
+purge`). A placement in another channel reuses the stored body and uploads nothing.
 
 ## Restoring an older database: consequences
 

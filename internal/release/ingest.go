@@ -111,12 +111,13 @@ func (s *Service) Ingest(ctx context.Context, a authz.Actor, t store.Tenant, sp 
 }
 
 // upstreamArrival writes catalogue.arrival for an upstream's build that landed in the catalogue
-// (spec 0053 phase 4b), with the upstream's facts: its name, the file's url, the key that verified,
-// what made the fetch, and a bundle import's manifest id.
+// (spec 0053 phase 4b), with the upstream's facts: its name, the file's url, the key that verified
+// (upstream_key: an event's key is a publisher key's id, spec 0053 phase 5a-3), what made the fetch,
+// and a bundle import's manifest id.
 func upstreamArrival(ctx context.Context, tx *store.Tx, a authz.Actor, in Ingest, key string, bb store.Build) error {
 	f := map[string]any{"build": bb.ID, "name": bb.Name, "version": bb.PackageVersion, "platform": bb.Platform,
 		"slot": bb.Slot(), "body_hash": bb.BodyHash, "source": store.SourceUpstreamPrefix + in.Upstream, "visibility": bb.Visibility,
-		"upstream": in.Upstream, "url": in.URL, "key": key}
+		"upstream": in.Upstream, "url": in.URL, "upstream_key": key}
 	if in.Bundle != "" {
 		f["bundle"] = in.Bundle
 	}

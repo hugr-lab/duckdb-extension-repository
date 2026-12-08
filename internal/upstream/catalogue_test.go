@@ -66,7 +66,8 @@ func TestRunFillsCatalogue(t *testing.T) {
 		}
 		var f map[string]any
 		if err := json.Unmarshal([]byte(evs[0].Data), &f); err != nil || f["upstream"] != "acme-repo" || f["source"] != "upstream:acme-repo" ||
-			f["trigger"] != "sync" || f["key"] == "" || !strings.HasSuffix(f["url"].(string), "/v2.0.0/linux_amd64/acl.duckdb_extension.gz") {
+			f["trigger"] != "sync" || f["upstream_key"] == "" || f["upstream_key"] == nil || f["key"] != nil ||
+			!strings.HasSuffix(f["url"].(string), "/v2.0.0/linux_amd64/acl.duckdb_extension.gz") {
 			t.Fatalf("the arrival's fields: %v %v", f, err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellUnchanged] != 1 {

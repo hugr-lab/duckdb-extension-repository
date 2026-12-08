@@ -161,8 +161,8 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 	}
 	if len(items) == 0 {
 		if revoked {
-			return nil, false, fmt.Errorf("%w: every build of %s %s from %s the channel serves was revoked (its publisher key revoked with "+
-				"purge_held, or its publisher removed, after it was released); nothing places it again", ErrRevoked, name, o.Version, o.Source)
+			return nil, false, fmt.Errorf("%w: every build of %s %s from %s the channel serves was revoked (its publisher key removed with "+
+				"purge_held after it was released); nothing places it again", ErrRevoked, name, o.Version, o.Source)
 		}
 		if !admin {
 			return nil, false, missing
@@ -243,7 +243,7 @@ type served struct {
 }
 
 // versionOrder orders a source's versions, older first, for channel cells (at; none: across every
-// cell). A publisher's and the tenant's are ordered by their strings (CompareVersions), wherever. An
+// cell). The tenant's own are ordered by their strings (CompareVersions), wherever. An
 // upstream's are not (spec 0053 phase 4b): core and community versions are often commit hashes, which
 // kista does not order. What the upstream serves now is the newer, per cell: for a channel cell
 // (DuckDB version, platform), the version whose body the upstream's own cell of that DuckDB version

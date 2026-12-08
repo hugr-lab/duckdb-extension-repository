@@ -88,7 +88,7 @@ following the source; what arrives is placed at once by the channels that take i
 one's delay:
 
 ```bash
-kista admin channel source acme/prod geo_tools -set tenant:acme -mode auto
+kista admin channel source acme/prod geo_tools -set tenant:acme -mode manual
 kista admin channel follow acme/nightly tenant:acme                  # auto, a new follow's default
 kista admin channel follow acme/staging tenant:acme -mode manual
 kista admin channel follow acme/nightly          # the follows and their modes

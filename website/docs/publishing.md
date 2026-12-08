@@ -138,6 +138,9 @@ install them. Aliases are `duckdb_extension`'s: a package of another
 publication is into the catalogue, which takes `publish` without a channel. The console's grant
 form (**Access**) says so when `publish` names a channel. A placement is into a `signed` channel of
 the tenant; nothing is placed by hand into a passthrough channel. A publisher key holds no grant.
+What a key, a principal holding `publish` and an administrator's `catalogue add` bring is one
+source, `tenant:<tenant>`: every channel following it, or holding an `auto` rule of the name, places
+it after the channel's delay, without `promote`.
 
 A person's token used to publish, place or block must be fresh: issued within
 `auth.admin_token_max_age` (default 1h), with a `sub` or client claim naming the writer. A DuckDB
@@ -216,7 +219,8 @@ a body the source has already is no new entry and always passes.
 
 **Limits.** The upload must arrive at no less than `serve.min_rate` (default 16 KiB/s) and within
 `Content-Length / min_rate` plus a minute. At most `publish.max_per_principal` uploads run at once
-per caller and `publish.max_per_tenant` per tenant, and uploads leave one of `blob.max_ingests` free
+per caller (each publisher key is a caller of its own; an attachment takes one too) and
+`publish.max_per_tenant` per tenant, and uploads leave one of `blob.max_ingests` free
 for the CLI and upstream intake. The counters are per replica.
 
 ```yaml title="kista.yaml"
@@ -443,8 +447,8 @@ build of the name and type from the source), answers `404`. A signed `GET` names
 - **The body** is at most the largest icon in base64 and 64 KiB: about 405 KiB with the default
   256 KiB icon (`413`, "the body is at most 405 KiB"); every other management route keeps 64 KiB.
   The caller is authorized before the body is read.
-- **The rate**: a caller's metadata writes in a tenant are limited, on each replica, to one a
-  second in bursts of ten (`429`, type `rate-limited`, with `Retry-After`), beside the API's
+- **The rate**: a caller's metadata writes in a tenant (each publisher key's its own) are limited,
+  on each replica, to one a second in bursts of ten (`429`, type `rate-limited`, with `Retry-After`), beside the API's
   per-client rate. A write spends it only once its body is the signed one and it passed its checks:
   a captured request replayed (`stale`) spends none.
 - **The byte cap**: the icon counts toward the source's `catalogue.max_bytes` with its builds placed
@@ -496,10 +500,11 @@ reads the metadata, checks the values against the `limits` it answers, merges wh
 icon kept by its hash), sends back the links and the licence text as it read them, and writes only a
 change; an empty value clears that field. `_kista_publish.yml` passes its `entry_summary` and
 `icon` inputs (an empty input leaves the field as it is). The entry is the tenant's own,
-`tenant:<tenant>`, as the publication's answer names it (`source`); the kit names the entry it
-writes by a publisher that kista no longer has (spec 0053 phase 5a-3), so until its follow-up
-release it cannot set them: set them with `kista admin catalogue meta`, the console, or the request
-above.
+`tenant:<tenant>`, as the publication's answer names it (`source`). The kit's current release
+stops before the upload when given `--entry-summary` or `--icon`: it looks for the entry's
+publisher in `whoami`, which a key's `whoami` does not answer; its next release, which reads both
+`whoami` shapes, sets them. Until then set them with `kista admin catalogue meta`, the console, or
+the request above.
 
 ## Changing a release
 
@@ -564,16 +569,27 @@ A tenant **publishes as itself**: its builds are the tenant's own source, `tenan
 signs its requests with one of the tenant's **publisher keys**, SSH keys whose public half a tenant
 administrator registers on the tenant, like an SSH key on GitHub: CI on GitHub, GitLab, Gitea or
 anywhere else publishes the same way, and kista holds no secret that publishes. A key holds no
-grant: whatever it signs acts as `publisher:<tenant>`, the same actor for every key of the tenant,
-and the key's id is in the event's fields (`catalogue.arrival`'s `key`).
+grant: whatever it signs acts as `publisher:<tenant>`, the same actor for every key of the tenant.
+An event of what a key did names it, its id `key` and its `fingerprint` (`catalogue.arrival`,
+`catalogue.meta`, `attachment.add`; `catalogue.purge` names the removed key whose `purge_held`
+purged the entry). Each key has its own upload slots (`publish.max_per_principal`, its attachments
+included) and its own rate of metadata writes, so one busy key does not stop another.
 
 What a key's signed request may do: publish any name into the catalogue
 ([above](#publishing-into-the-catalogue)), read and write the metadata of the tenant's own entries
 ([An entry's icon and summary](#an-entrys-icon-and-summary)), read an entry's icon, add an SBOM or
 provenance to a body the tenant published into the catalogue and that no other source of the tenant
 holds (see [Attachments](attachments.md)), and `GET …/whoami`, which answers `{"tenant", "source":
-"tenant:<tenant>", "key": {"id", "fingerprint"}}`. Nothing else: no install, no placement, no
-release reads (`401`), no management.
+"tenant:<tenant>", "key": {"id", "fingerprint"}}`. Nothing else: no install, nothing on a channel
+(no placement, no release reads: `401`), no management. A key removed while its publication,
+attachment or metadata write is in flight fails it (`401`), and nothing it sent lands.
+
+**Every key publishes every name of the tenant**: a key is not limited to an extension or a
+channel, so what keeps a stolen or mistaken key's build out of production is how the channels take
+the tenant's source. Recommended: a production channel follows `tenant:<tenant>` in `manual` mode
+(an administrator places each version) or with a [delay](catalogue.md#hold) long enough to remove a
+stolen key with `purge_held`; `auto` is for development and staging channels. Builds that must not
+share a trust boundary (another team, another customer) belong in separate tenants.
 
 ```bash
 # the developer: a key for CI (the private half becomes a CI secret)
@@ -604,7 +620,8 @@ tenant.
   it. A fingerprint is unique in a tenant (`409`); the same key may also be another tenant's.
 - **Expiry** is optional: `-expires` takes `<days>d` or an RFC 3339 time, within the server's limit (`limits.ceilings.publisher_key_lifetime`, a year by default); over the
   API, `expires_at` in RFC 3339. A year is recommended. An expired key verifies nothing.
-- **A tenant holds at most 10 keys** by default (`limits.ceilings.publisher_keys`), expired ones included.
+- **A tenant holds at most 100 keys** by default (`limits.ceilings.publisher_keys`), expired ones
+  not counted: a rotation never waits for an old key's removal.
 - **Removing a key** stops it at once: keys are looked up on every request, never cached.
 
 **Rotation**: register the new key, replace the CI secret, watch the old key's `last_used_at` stop
@@ -649,11 +666,11 @@ ssh-keygen -Y sign -f publisher_key -n kista-request@v1 < statement > statement.
 | Answer | When |
 | --- | --- |
 | `400` | the headers or the statement are malformed; the signature is malformed, of a key type kista does not take, or not in the namespace `kista-request@v1` or with a hash other than `sha256` and `sha512`; `method` or `path` is not this request's; a request carries both a signature and `Authorization`; the body's SHA-256 is not the statement's (checked as it is read, before anything is written) |
-| `401` | `signed-at` is more than five minutes from kista's clock; the key is not one of the tenant's, or it expired; the signature does not verify |
-| `401` | a route a key does not reach (a placement, a release read, management) |
+| `401` | `signed-at` is more than five minutes from kista's clock; the key is not one of the tenant's, or it expired; the signature does not verify; a route a key does not reach (a channel's: a placement, a release read; management); the key removed while the request was in flight |
 
-A `401` names the key's fingerprint that kista found and kista's clock, so a wrong key and a skewed
-clock can be told apart; it does not say which check failed. A client sending `Expect:
+A `401` of a failed check names the key's fingerprint that kista found and kista's clock, so a
+wrong key and a skewed clock can be told apart; it does not say which check failed. A route a key
+does not reach, and a key removed in flight, answer a bare `401`. A client sending `Expect:
 100-continue` gets its `401` or `404` before the file.
 
 A captured request can be replayed only within its five minutes, to the same path, with the same
@@ -717,14 +734,17 @@ build of a distribution: it reads each build's version and platform from its foo
 builds (refused, above), signs each request, and retries a `429`, a `408`, a `5xx` or a broken
 connection, signing again; it stops on a `429` typed `catalogue-full`
 ([above](#publishing-over-the-api)), which clears only when room is made. Its `--check` signs a
-`whoami` first; it looks for a publisher's grants there, which a key no longer has (spec 0053
-phase 5a-3), so until the kit's follow-up release it fails: publish without it. It publishes [into the
+`whoami` first and looks for a publisher's grants there, which a key's `whoami` does not answer:
+with the kit's current release `--check` fails, so `_kista_publish.yml` and the extension
+template, which run it, publish nothing until the kit's next release, which reads both `whoami`
+shapes. A direct `kista_publish.py` run without `--check`, `--entry-summary` and `--icon`
+publishes. It publishes [into the
 catalogue](#publishing-into-the-catalogue) (its default since extension-ci-tools `9ce3966`; the one
 route: `--channel`, deprecated, takes the channel's route, which answers `405`) and prints where
 each build was placed (the answer's `placed`): in which channels, in none yet (no channel follows the tenant's source, a `manual` follow, a delay, a DuckDB version the channel
 does not serve), or left to the placement pass. The job succeeds even when no channel places a
 build: read its summary. `--entry-summary` and `--icon` set the entry's [summary and
-icon](#an-entrys-icon-and-summary) (not until its follow-up, above). It
+icon](#an-entrys-icon-and-summary) (from the kit's next release, above). It
 needs only Python 3 and OpenSSH, so it also runs in another CI: see the fork's
 [KISTA.md](https://github.com/hugr-lab/extension-ci-tools/blob/main/KISTA.md).
 
@@ -755,8 +775,10 @@ trusted source brings the build. The tenant itself is one: its keys count for it
 
 Every release has an `origin`: `placement` (from the catalogue, spec 0033) or `upstream` (a
 mirror's, also when placed from the catalogue); a release made before spec 0053 phase 4d may say
-`admin` (the CLI's add), `publication` or `promotion`. Its `provenance` (the actor, a publisher
-key, who placed it and how; for an older promotion, the source channel and release) is shown to the
+`admin` (the CLI's add), `publication` or `promotion`. Its `provenance` (its build's: the actor and
+a publisher key's fingerprint, or the upstream's fetch; with who placed it and how, as
+[Observability](observability.md#provenance) lists; for an older promotion, the source channel and
+release) is shown to the
 extension's administrators and to holders of `publish` or `promote` covering it. Who made the
 release is shown to administrators only.
 

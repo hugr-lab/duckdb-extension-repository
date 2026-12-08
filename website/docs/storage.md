@@ -360,7 +360,10 @@ a full pass monthly and after a storage incident or restore (with `-unmark` afte
 
 **Repairing a body** is a new commit of it. Add the same file again (`kista admin catalogue add`, or
 CI's next publication): when the body's record is marked, the stream is uploaded again and the
-mark cleared. `kista admin release list` names the releases of a body.
+mark cleared. `kista admin release list` names the releases of a body. A mirrored body added so
+lands a build of the tenant's own source too, which the channels taking that source may place:
+purge it afterwards (`catalogue purge`; [Repairing a missing or corrupt
+body](administration/backup-restore.md#repairing-a-missing-or-corrupt-body)).
 
 ## Garbage collection
 

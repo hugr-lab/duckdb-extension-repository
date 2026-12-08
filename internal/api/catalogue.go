@@ -69,8 +69,8 @@ type catalogueBuildJSON struct {
 	CreatedAt     string `json:"created_at"`
 	// State is available or withdrawn (spec 0033 phase B)
 	State string `json:"state"`
-	// RevokedAt: when a purge kept it, revoked (spec 0053: its publisher key revoked with purge_held,
-	// or its publisher removed, after it was released); omitted for none
+	// RevokedAt: when a purge kept it, revoked (spec 0053: its publisher key removed with purge_held
+	// after it was released); omitted for none
 	RevokedAt string `json:"revoked_at,omitempty"`
 	// WithdrawnAt and WithdrawnReason: when and why it was withdrawn (spec 0033 phase B); omitted for
 	// none
@@ -185,7 +185,8 @@ func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c c
 	a, _ := c.actor()
 	b, existed, err := h.o.Releases.AddToCatalogue(r.Context(), a, p["t"], u.body, release.AddOptions{
 		Name: p["ext"], PackageType: reqType(r), Private: u.private, NoWait: true,
-		Publish: &release.Publication{Version: u.version, Platform: u.platform, Provenance: provenance(a, c), KeyID: keyID(c)},
+		Publish: &release.Publication{Version: u.version, Platform: u.platform, Provenance: provenance(a, c), KeyID: keyID(c),
+			KeyFingerprint: keyFingerprint(c)},
 	})
 	u.done() // the body is read and landed: placing holds no upload slot
 	if err != nil {
@@ -211,8 +212,8 @@ func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c c
 	reply(w, r, code, out, "", noStore)
 }
 
-// withdraw withdraws a version of a name from a publisher's source in the tenant (spec 0033 phase
-// B): POST …/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw {"reason": …}, a server
+// withdraw withdraws a version of a name from the tenant's own source (spec 0033 phase B; spec 0053
+// phase 5a-3): POST …/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw {"reason": …}, a server
 // administrator's. The answer names the tenant, the version and the entries withdrawn.
 func (h *Handler) withdraw(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	var in struct {

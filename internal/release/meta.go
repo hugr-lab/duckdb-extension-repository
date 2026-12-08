@@ -558,8 +558,8 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 		}
 		f := map[string]any{"source": x.label, "name": x.name, "summary": next.Summary, "icon": next.IconSHA256, "icon_before": cur.IconSHA256,
 			"docs": eventLink(next.Docs), "homepage": eventLink(next.Homepage), "repository": eventLink(next.Repository), "license": next.License}
-		if w.KeyFingerprint != "" {
-			f["key"] = w.KeyFingerprint
+		if w.KeyID != "" {
+			f["key"], f["fingerprint"] = w.KeyID, w.KeyFingerprint
 		}
 		return tx.Event(ctx, x.t.ID, a.String(), "catalogue.meta", "ext:"+x.name, typedEvent(f, x.typ))
 	})
