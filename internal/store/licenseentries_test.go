@@ -156,8 +156,8 @@ func TestMigrationLicenseEntries(t *testing.T) {
 }
 
 // Spec 0035: the live keys of an entry are those its source recorded on its own builds of the name:
-// live (placed early included) or of its newest available version; never a held, revoked,
-// withdrawn or blocked build's, another source's build's, or a removed source's.
+// live or of its newest available version; never a revoked, withdrawn or blocked build's, another
+// source's build's, or a removed source's.
 func TestLiveKeysPerEntry(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -169,24 +169,19 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			return tx.InsertPublisher(ctx, &p)
 		})
 		uid := store.NewID()
-		if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, tenant_id, name, kind, channel_id, mode, visibility, state, version, "+
-			"request_dry_run, created_at, created_by) VALUES (?, ?, 'u', 'repository', ?, 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
-			uid, tn.ID, prod.ID, false, store.TimeArg(s, clock)); err != nil {
+		if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, "+
+			"request_dry_run, created_at, created_by) VALUES (?, ?, 'u', 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
+			uid, tn.ID, false, store.TimeArg(s, clock)); err != nil {
 			t.Fatal(err)
 		}
 		ps, us := store.PublisherSource(p.ID), store.UpstreamSource(uid)
 		n := 0
-		build := func(src, name string, held time.Duration) store.Build {
+		build := func(src, name string) store.Build {
 			t.Helper()
 			n++
 			b := cppBuild(tn, name, fmt.Sprintf("1.%d", n), fmt.Sprintf("%x", n%16))
 			b.Source, b.BodyHash = src, fmt.Sprintf("%064x", n)
 			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
-			if held > 0 {
-				if err := store.ExecRaw(ctx, s, "UPDATE builds SET available_at = ? WHERE id = ?", store.TimeArg(s, clock.Add(held)), b.ID); err != nil {
-					t.Fatal(err)
-				}
-			}
 			return b
 		}
 		key := func(k string) store.LicenseKey {
@@ -229,7 +224,7 @@ func TestLiveKeysPerEntry(t *testing.T) {
 		}
 
 		// own builds only: the upstream's record on the publisher's build counts for neither
-		geo := build(ps, "geo", 0)
+		geo := build(ps, "geo")
 		record(geo, us, "1")
 		if live("geo", ps)+live("geo", us)+listed("geo") != "" {
 			t.Fatalf("a record on another source's build: %q %q %q", live("geo", ps), live("geo", us), listed("geo"))
@@ -239,31 +234,24 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			t.Fatalf("the publisher's own: %q %q", live("geo", ps), listed("geo"))
 		}
 
-		// held: nothing; placed early: live; its hold ended: of its newest available version
-		held := build(us, "held", time.Hour)
-		record(held, us, "3")
-		if live("held", us)+listed("held") != "" {
-			t.Fatalf("a held build's: %q %q", live("held", us), listed("held"))
+		// an upstream's own build: of its newest available version, placed or not (spec 0053 phase 4d:
+		// no source's hold keeps it back)
+		mirrored := build(us, "json")
+		record(mirrored, us, "3")
+		if live("json", us) != "3" || listed("json") != "3@upstream" {
+			t.Fatalf("an available build's: %q %q", live("json", us), listed("json"))
 		}
-		r := store.Release{TenantID: tn.ID, ChannelID: prod.ID, BuildID: held.ID, Name: "held", Source: us, PackageVersion: held.PackageVersion,
-			Platform: held.Platform, Slot: held.Slot(), State: store.ReleaseActive, Visibility: store.Private}
+		r := store.Release{TenantID: tn.ID, ChannelID: prod.ID, BuildID: mirrored.ID, Name: "json", Source: us, PackageVersion: mirrored.PackageVersion,
+			Platform: mirrored.Platform, Slot: mirrored.Slot(), State: store.ReleaseActive, Visibility: store.Private}
 		inTx(t, s, func(tx *store.Tx) error {
 			if err := tx.InsertRelease(ctx, &r, "os:1:t"); err != nil {
 				return err
 			}
-			_, err := tx.SetChannelSource(ctx, prod.ID, "held", us, "os:1:t")
+			_, err := tx.SetChannelRule(ctx, prod.ID, "json", us, store.RuleManual, "os:1:t")
 			return err
 		})
-		if live("held", us) != "3" || listed("held") != "3@upstream" {
-			t.Fatalf("placed early: %q %q", live("held", us), listed("held"))
-		}
-		inTx(t, s, func(tx *store.Tx) error { return tx.SetReleaseState(ctx, &r, store.ReleaseYanked, "os:1:t") })
-		if live("held", us) != "" {
-			t.Fatalf("yanked while held: %q", live("held", us))
-		}
-		clock = clock.Add(2 * time.Hour)
-		if live("held", us) != "3" || listed("held") != "3@upstream" {
-			t.Fatalf("after the hold: %q %q", live("held", us), listed("held"))
+		if live("json", us) != "3" || listed("json") != "3@upstream" {
+			t.Fatalf("placed: %q %q", live("json", us), listed("json"))
 		}
 
 		// revoked, withdrawn, blocked: the newest available version is the one before, or none
@@ -273,7 +261,7 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			{"blocked", ""},
 		} {
 			k := fmt.Sprintf("%d", 4+i)
-			b := build(ps, c.name, 0)
+			b := build(ps, c.name)
 			record(b, ps, k)
 			if live(c.name, ps) != k {
 				t.Fatalf("%s before: %q", c.name, live(c.name, ps))
@@ -296,8 +284,8 @@ func TestLiveKeysPerEntry(t *testing.T) {
 		if err := store.ExecRaw(ctx, s, "DELETE FROM upstreams WHERE id = ?", uid); err != nil {
 			t.Fatal(err)
 		}
-		if live("held", us)+listed("held") != "" {
-			t.Fatalf("a removed source's: %q %q", live("held", us), listed("held"))
+		if live("json", us)+listed("json") != "" {
+			t.Fatalf("a removed source's: %q %q", live("json", us), listed("json"))
 		}
 	})
 }

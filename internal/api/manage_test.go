@@ -747,7 +747,7 @@ func TestDistributorLayerRemoved(t *testing.T) {
 	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"ci"}`); r.status != 201 {
 		t.Fatalf("a publisher: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "POST", T+"/upstreams", ta, `{"name":"core","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"]}`); r.status != 201 {
+	if r := m.call(t, "POST", T+"/upstreams", ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"]}`); r.status != 201 {
 		t.Fatalf("an upstream: %d %s", r.status, r.body)
 	}
 	for _, c := range [][3]string{

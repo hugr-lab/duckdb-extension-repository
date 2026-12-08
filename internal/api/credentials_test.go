@@ -275,10 +275,9 @@ func TestCredentialRoutes(t *testing.T) {
 
 	// an upstream names the credential: read back as used_by, and the removal is refused naming it
 	acme, _ := m.st.GetTenant(ctx, "acme")
-	chn, _ := m.st.GetChannel(ctx, "acme", "staging")
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
 		for _, name := range []string{"mirror", "quiet"} {
-			u := store.Upstream{TenantID: acme.ID, Name: name, Kind: store.UpstreamRepo, Prefix: "https://source.example/acme/" + name, ChannelID: chn.ID,
+			u := store.Upstream{TenantID: acme.ID, Name: name, Kind: store.UpstreamRepo, Prefix: "https://source.example/acme/" + name,
 				Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: "tenant:enterest"}
 			if err := tx.InsertUpstream(ctx, &u); err != nil {
 				return err

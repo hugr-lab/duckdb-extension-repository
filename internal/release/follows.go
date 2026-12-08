@@ -19,13 +19,12 @@ import (
 // Spec 0033: a channel following a whole source.
 
 // FollowView is a follow as answers show it: its source, its mode (spec 0053: auto or manual), who
-// set it and when, and the names it skips, each with the reason.
+// set it and when (spec 0053 phase 4d: a name it loses is an event, follow.skip, not a row).
 type FollowView struct {
 	Source string
 	Mode   string
 	SetBy  string
 	SetAt  time.Time
-	Skips  map[string]string
 }
 
 // Follows lists a channel's follows (its administrators').
@@ -44,11 +43,7 @@ func (s *Service) Follows(ctx context.Context, a authz.Actor, tenant, channel st
 	}
 	out := make([]FollowView, 0, len(fs))
 	for _, f := range fs {
-		skips, err := s.Store.FollowSkips(ctx, ch.ID, f.Source)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, FollowView{Source: store.Label(labels, f.Source), Mode: f.Mode, SetBy: f.SetBy, SetAt: f.SetAt, Skips: skips})
+		out = append(out, FollowView{Source: store.Label(labels, f.Source), Mode: f.Mode, SetBy: f.SetBy, SetAt: f.SetAt})
 	}
 	return out, nil
 }
@@ -71,7 +66,8 @@ func (s *Service) Follow(ctx context.Context, a authz.Actor, tenant, channel, la
 // the tenant's own, which is everyone who may publish in it), in a mode (spec 0053: auto, the
 // default, places each new version of the source's names; manual takes the names and leaves their
 // versions to an administrator; "" keeps a follow's mode). The placement pass takes its names. A
-// passthrough channel's one follow is its upstream's (spec 0053), never set here.
+// new follow of an upstream takes over the channel's rules of the names it lists that name a removed
+// upstream (Succeed). A passthrough channel's one follow is followPassthrough's.
 func (s *Service) SetFollow(ctx context.Context, a authz.Actor, tenant, channel, label, mode string) (FollowView, error) {
 	ch, err := s.mayAdminChannel(ctx, a, tenant, channel)
 	if err != nil {
@@ -104,11 +100,17 @@ func (s *Service) SetFollow(ctx context.Context, a authz.Actor, tenant, channel,
 	if err := s.sourceOfType(ctx, ch, src, label); err != nil {
 		return FollowView{}, err
 	}
-	if err := s.Store.InTx(ctx, lockKey(ch.ID), func(tx *store.Tx) error {
-		if _, err := tx.GetChannel(ctx, tenant, channel); err != nil { // a deleting tenant's refuses (spec 0019)
+	locks := []string{lockKey(ch.ID)}
+	upstreamID, isUpstream := strings.CutPrefix(src, store.SourceUpstreamPrefix)
+	if isUpstream { // its succession takes the tenant's upstream lock first, as a placement does
+		locks = []string{store.TenantUpstreamLock(ch.TenantID), lockKey(ch.ID)}
+	}
+	if err := s.Store.InTxLocks(ctx, locks, func(tx *store.Tx) error {
+		c, err := tx.GetChannel(ctx, tenant, channel) // a deleting tenant's refuses (spec 0019)
+		if err != nil {
 			return err
 		}
-		created, before, err := tx.SetFollow(ctx, ch.ID, src, mode, a.String())
+		created, before, err := tx.SetFollow(ctx, c.ID, src, mode, a.String())
 		if err != nil || !created && (mode == store.RuleNone || mode == before) {
 			return err
 		}
@@ -116,11 +118,20 @@ func (s *Service) SetFollow(ctx context.Context, a authz.Actor, tenant, channel,
 		if !created {
 			f["before"] = before
 		}
-		if err := tx.Event(ctx, ch.TenantID, a.String(), "follow.set", "channel:"+ch.Name, f); err != nil {
+		if err := tx.Event(ctx, c.TenantID, a.String(), "follow.set", "channel:"+c.Name, f); err != nil {
 			return err
 		}
+		if created && isUpstream {
+			u, err := tx.GetUpstreamByID(ctx, upstreamID)
+			if err != nil {
+				return err
+			}
+			if _, err := Succeed(ctx, tx, a, c, src, ListedNames(u)); err != nil {
+				return err
+			}
+		}
 		// spec 0053 phase 4b: serving asks the lazy and pull-through upstreams the channel follows
-		return tx.BumpReleaseVersion(ctx, ch.ID)
+		return tx.BumpReleaseVersion(ctx, c.ID)
 	}); err != nil {
 		return FollowView{}, err
 	}
@@ -129,12 +140,11 @@ func (s *Service) SetFollow(ctx context.Context, a authz.Actor, tenant, channel,
 
 // followPassthrough makes a passthrough channel with no follow (none chosen at its creation, or its
 // upstream removed) follow a duckdb-core upstream (spec 0053 phase 4c, review), a tenant
-// administrator's, with tenants.CreatePassthrough's checks of
-// the upstream (store.PassthroughUpstream), under the tenant's upstream lock a change of the upstream
-// takes: its one follow, auto. The channel's rules of names the upstream lists that name a removed
-// upstream become its (mode follow), with the removed one's releases, as an upstream made in the
-// channel takes them over. A channel that follows an upstream already is refused: its follow is
-// never changed.
+// administrator's, with tenants.CreatePassthrough's checks of the upstream
+// (store.PassthroughUpstream), under the tenant's upstream lock a change of the upstream takes: its
+// one follow, auto. The channel's rules of names the upstream lists that name a removed upstream
+// become its (mode follow), with the removed one's releases (Succeed). A channel that follows an
+// upstream already is refused: its follow is never changed.
 func (s *Service) followPassthrough(ctx context.Context, a authz.Actor, ch store.Channel, tenant, channel, label, mode string) error {
 	// choosing a passthrough channel's upstream is a tenant administrator's, as at its creation
 	// (spec 0053 phase 4c, review): never its channel's administrators alone
@@ -177,36 +187,105 @@ func (s *Service) followPassthrough(ctx context.Context, a authz.Actor, ch store
 			map[string]any{"source": label, "mode": store.RuleAuto}); err != nil {
 			return err
 		}
-		for _, e := range u.Entries {
-			r, ok, err := tx.ChannelSourceOf(ctx, c.ID, e.Name)
-			if err != nil {
-				return err
-			}
-			if !ok || r.Source == src {
-				continue
-			}
-			if removed, err := tx.UpstreamRemoved(ctx, r.Source); err != nil {
-				return err
-			} else if !removed {
-				continue
-			}
-			before, err := tx.SourceLabel(ctx, r.Source)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.SetChannelRule(ctx, c.ID, e.Name, src, store.RuleFollow, a.String()); err != nil {
-				return err
-			}
-			if _, err := tx.TakeReleases(ctx, c.ID, e.Name, r.Source, src); err != nil {
-				return err
-			}
-			if err := tx.Event(ctx, c.TenantID, a.String(), "source.set", "channel:"+c.Name+"/ext:"+e.Name,
-				map[string]any{"name": e.Name, "source": label, "before": before, "arrival": false, "mode": store.RuleFollow}); err != nil {
-				return err
-			}
+		if _, err := Succeed(ctx, tx, a, c, src, ListedNames(u)); err != nil {
+			return err
 		}
 		return tx.BumpReleaseVersion(ctx, c.ID)
 	})
+}
+
+// ListedNames are the names an upstream lists or discovered (spec 0039), "*" not one: those whose
+// rules naming a removed upstream it takes over (Succeed).
+func ListedNames(u store.Upstream) []string {
+	var out []string
+	for _, e := range u.Names() {
+		if e.Name != "*" {
+			out = append(out, e.Name)
+		}
+	}
+	return out
+}
+
+// Succeed makes a channel's rules of names that name a removed upstream the rules of src, an
+// upstream the channel follows (spec 0031's succession, until spec 0053 phase 5a; phase 4d: in each
+// channel that follows it, an upstream having no home channel): each rule's mode kept (an
+// administrator's auto or manual), but in a passthrough channel, whose rules are its follow's (mode
+// follow), with the removed one's releases, yanks and purged slots of the name (TakeReleases). Each
+// is a source.set. The caller holds the tenant's upstream lock and the channel's, and renews the
+// channel's snapshot; it reports whether a rule changed.
+func Succeed(ctx context.Context, tx *store.Tx, a authz.Actor, c store.Channel, src string, names []string) (bool, error) {
+	label, err := tx.SourceLabel(ctx, src)
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	for _, name := range names {
+		r, ok, err := tx.ChannelSourceOf(ctx, c.ID, name)
+		if err != nil {
+			return changed, err
+		}
+		if !ok || r.Source == src {
+			continue
+		}
+		if removed, err := tx.UpstreamRemoved(ctx, r.Source); err != nil {
+			return changed, err
+		} else if !removed {
+			continue // another live source's rule wins over the follow (spec 0053's precedence)
+		}
+		before, err := tx.SourceLabel(ctx, r.Source)
+		if err != nil {
+			return changed, err
+		}
+		mode := r.Mode
+		if c.Kind == store.ChannelPassthrough {
+			mode = store.RuleFollow
+		}
+		if _, err := tx.SetChannelRule(ctx, c.ID, name, src, mode, a.String()); err != nil {
+			return changed, err
+		}
+		if _, err := tx.TakeReleases(ctx, c.ID, name, r.Source, src); err != nil {
+			return changed, err
+		}
+		changed = true
+		if err := tx.Event(ctx, c.TenantID, a.String(), "source.set", "channel:"+c.Name+"/ext:"+name,
+			map[string]any{"name": name, "source": label, "before": before, "arrival": false, "mode": mode}); err != nil {
+			return changed, err
+		}
+	}
+	return changed, nil
+}
+
+// SucceedInFollowers is Succeed in every channel that follows an upstream (src), each in its own
+// transaction under the tenant's upstream lock and the channel's: names the upstream took after its
+// follows were set (an entry added, a name its "*" discovered). A channel that stopped following it
+// meanwhile is left alone.
+func (s *Service) SucceedInFollowers(ctx context.Context, a authz.Actor, tenantID, src string, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	var chs []store.Channel
+	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+		var err error
+		chs, err = tx.Followers(ctx, src)
+		return err
+	}); err != nil {
+		return err
+	}
+	for _, c := range chs {
+		if err := s.Store.InTxLocks(ctx, []string{store.TenantUpstreamLock(tenantID), lockKey(c.ID)}, func(tx *store.Tx) error {
+			if mode, err := tx.FollowModeTx(ctx, c.ID, src); err != nil || mode == store.RuleNone {
+				return err
+			}
+			changed, err := Succeed(ctx, tx, a, c, src, names)
+			if err != nil || !changed {
+				return err
+			}
+			return tx.BumpReleaseVersion(ctx, c.ID)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RemoveFollow stops a channel following a source: nothing more is placed by it; what it placed
@@ -262,26 +341,27 @@ type followLook struct {
 }
 
 // FollowLoss is a name a follow does not take because another rule wins it (spec 0053's
-// precedence): told once, as an event (follow.skip), when the follow's source brings a build of it
-// the follow's last look did not see.
+// precedence), or because its publisher may not publish it in the channel (Winner ""): told once, as
+// an event (follow.skip), when the follow's source brings a build of it the follow's last look did
+// not see.
 type FollowLoss struct {
 	Name, Reason, Winner string
 }
 
 // PlaceFollow takes, for a follow, every name of its source the channel has no rule for (spec 0033):
-// it writes the name's rule (mode follow) and places as its mode says (spec 0053: auto, or manual);
-// a rule an arrival wrote for the same source becomes the follow's. Precedence (spec 0053): a rule of
-// the name stays, whoever wrote it: a follow whose source it names leaves it as it is, and one whose
-// source it does not name loses the name; a name with no rule goes to the first set of the follows
-// that offer it (a build of it the channel can serve), writing its rule. A follow takes any name; for a publisher, only one it may publish in the
-// channel (spec 0033's grants check, until spec 0053 phase 5a). It returns how many builds it placed,
-// the names it skipped with the reason, and the first failure's text; a failure on one name does not
-// stop the others. A name lost is told once as follow.skip (FollowLoss), when the source brought a
-// build of it since the follow's last look.
-func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func(context.Context) error) (int, map[string]string, string, error) {
+// it writes the name's rule (mode follow) and places as its mode says (spec 0053: auto, or manual).
+// Precedence (spec 0053): a rule of the name stays, whoever wrote it: a follow whose source it names
+// leaves it as it is, and one whose source it does not name loses the name, unless it names a removed
+// upstream (taken over, takeRemoved); a name with no rule goes to the first set of the follows that
+// offer it (a build of it the channel can serve), writing its rule. A follow takes any name; for a
+// publisher, only one it may publish in the channel (spec 0033's grants check, until spec 0053 phase
+// 5a). It returns how many builds it placed and the first failure's text; a failure on one name does
+// not stop the others. A name lost or skipped is told once as follow.skip (FollowLoss), when the
+// source brought a build of it since the follow's last look.
+func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func(context.Context) error) (int, string, error) {
 	lk, ok, err := s.followLook(ctx, f)
 	if err != nil || !ok {
-		return 0, nil, "", err
+		return 0, "", err
 	}
 	names := []string{}
 	for n, srcs := range lk.byName {
@@ -292,13 +372,12 @@ func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func
 	slices.Sort(names)
 	sel, err := s.Store.ChannelSources(ctx, f.ChannelID)
 	if err != nil {
-		return 0, nil, "", err
+		return 0, "", err
 	}
 	fresh, err := s.Store.SourceNamesSince(ctx, f.TenantID, lk.channel.PackageType, f.Source, f.CheckedAt.Add(placeSkew))
 	if err != nil {
-		return 0, nil, "", err
+		return 0, "", err
 	}
-	skips := map[string]string{}
 	var lost []FollowLoss
 	placed, failure := 0, ""
 	fail := func(name string, err error) {
@@ -309,28 +388,26 @@ func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func
 	for i, name := range names {
 		if renew != nil && i%50 == 0 {
 			if err := renew(ctx); err != nil {
-				return placed, skips, failure, err
+				return placed, failure, err
 			}
 		}
 		r, ruled := sel[name]
 		start := s.Store.Now()
 		res, taken, loss, skip, err := s.followName(ctx, lk, f, name, r, ruled, renew)
 		if errors.Is(err, errLeaseLost) {
-			return placed, skips, failure, err
+			return placed, failure, err
 		}
 		if err != nil {
 			fail(name, err)
 			continue
 		}
+		if skip != "" {
+			loss = FollowLoss{Name: name, Reason: skip}
+		}
 		if loss.Reason != "" {
-			skips[name] = loss.Reason
 			if f.CheckedAt.IsZero() || fresh[name] {
 				lost = append(lost, loss)
 			}
-			continue
-		}
-		if skip != "" {
-			skips[name] = skip
 			continue
 		}
 		if !taken {
@@ -347,14 +424,18 @@ func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func
 		}
 	}
 	for _, l := range lost {
+		f := map[string]any{"source": lk.label, "name": l.Name, "reason": l.Reason}
+		if l.Winner != "" {
+			f["winner"] = l.Winner
+		}
 		if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
-			return tx.Event(ctx, f.TenantID, placer.String(), "follow.skip", "channel:"+lk.channel.Name+"/ext:"+l.Name,
-				typedEvent(map[string]any{"source": lk.label, "name": l.Name, "reason": l.Reason, "winner": l.Winner}, lk.channel.PackageType))
+			return tx.Event(ctx, lk.tenant.ID, placer.String(), "follow.skip", "channel:"+lk.channel.Name+"/ext:"+l.Name,
+				typedEvent(f, lk.channel.PackageType))
 		}); err != nil {
 			fail(l.Name, err)
 		}
 	}
-	return placed, skips, failure, nil
+	return placed, failure, nil
 }
 
 // followName is a follow's look at one name its source has builds of (PlaceFollow's, and an
@@ -364,16 +445,18 @@ func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func
 // for the name (ruled: it has one); a rule of the follow's source places by itself, untaken.
 func (s *Service) followName(ctx context.Context, lk followLook, f store.DueFollow, name string, r store.ChannelSource, ruled bool,
 	renew func(context.Context) error) (res lookResult, taken bool, loss FollowLoss, skip string, err error) {
-	// spec 0053 phase 4c (post-PR review): a passthrough channel's one follow takes over a rule naming
-	// a removed upstream when it takes the name (one its upstream lists then, or later), with the
-	// removed one's releases, as an upstream made in the channel would; then places it by that rule
-	if ruled && r.Source != f.Source && lk.channel.Kind == store.ChannelPassthrough {
-		took, err := s.takeRemoved(ctx, lk, f, name, r.Source)
+	// spec 0053 phase 4c (post-PR review; phase 4d: in every channel, an upstream having no home
+	// channel to succeed in): a follow of an upstream takes over a rule naming a removed upstream when
+	// it takes the name, with the removed one's releases (spec 0031's succession); then places it by
+	// that rule
+	if _, live := lk.labels[r.Source]; ruled && !live && strings.HasPrefix(r.Source, store.SourceUpstreamPrefix) &&
+		strings.HasPrefix(f.Source, store.SourceUpstreamPrefix) {
+		mode, err := s.takeRemoved(ctx, lk, f, name, r.Source)
 		if err != nil {
 			return lookResult{}, false, FollowLoss{}, "", err
 		}
-		if took {
-			rule := store.DueRule{TenantID: f.TenantID, ChannelID: f.ChannelID, Name: name, Source: f.Source, Mode: store.RuleFollow,
+		if mode != store.RuleNone {
+			rule := store.DueRule{TenantID: f.TenantID, ChannelID: f.ChannelID, Name: name, Source: f.Source, Mode: mode,
 				PackageType: lk.channel.PackageType}
 			res, err = s.placeRule(ctx, rule, renew)
 			return res, true, FollowLoss{}, "", err
@@ -383,7 +466,7 @@ func (s *Service) followName(ctx context.Context, lk followLook, f store.DueFoll
 	if err != nil || loss.Reason != "" || !take {
 		return lookResult{}, false, loss, "", err // !take: nothing of it the channel can serve yet, taken when there is
 	}
-	if ruled && r.Source == f.Source && r.Mode != store.RuleNone {
+	if ruled && r.Source == f.Source {
 		return lookResult{}, false, FollowLoss{}, "", nil // its rule places it (the follow's, or one an administrator set)
 	}
 	if skip, err = s.followLimit(ctx, lk, f.Source, name); err != nil || skip != "" {
@@ -533,55 +616,46 @@ func (s *Service) followLimit(ctx context.Context, lk followLook, source, name s
 	return "", nil
 }
 
-// takeRemoved makes a passthrough channel's rule of a name that names a removed upstream its follow's
-// (mode follow), with the removed upstream's releases, yanks and purged slots of the name
-// (TakeReleases), under the tenant's upstream lock and the channel's, checking again that the channel
-// still follows the source and the rule still names the removed upstream (spec 0053 phase 4c,
-// review). It reports whether it did.
-func (s *Service) takeRemoved(ctx context.Context, lk followLook, f store.DueFollow, name, removed string) (bool, error) {
-	took := false
+// takeRemoved is Succeed of one name at a follow's look (spec 0053 phase 4c, review; phase 4d: in
+// every channel): under the tenant's upstream lock and the channel's, checking again that the channel
+// still follows the source and the rule still names the removed upstream. It answers the rule's
+// mode, RuleNone when it took nothing.
+func (s *Service) takeRemoved(ctx context.Context, lk followLook, f store.DueFollow, name, removed string) (string, error) {
+	took := store.RuleNone
 	err := s.Store.InTxLocks(ctx, []string{store.TenantUpstreamLock(f.TenantID), lockKey(f.ChannelID)}, func(tx *store.Tx) error {
 		if mode, err := tx.FollowModeTx(ctx, f.ChannelID, f.Source); err != nil || mode == store.RuleNone {
 			return err
 		}
-		cur, had, err := tx.ChannelSourceOf(ctx, f.ChannelID, name)
-		if err != nil || !had || cur.Source != removed {
+		if cur, had, err := tx.ChannelSourceOf(ctx, f.ChannelID, name); err != nil || !had || cur.Source != removed {
 			return err
 		}
-		if gone, err := tx.UpstreamRemoved(ctx, cur.Source); err != nil || !gone {
+		changed, err := Succeed(ctx, tx, placer, lk.channel, f.Source, []string{name})
+		if err != nil || !changed {
 			return err
 		}
-		before, err := tx.SourceLabel(ctx, cur.Source)
+		cur, _, err := tx.ChannelSourceOf(ctx, f.ChannelID, name)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.SetChannelRule(ctx, f.ChannelID, name, f.Source, store.RuleFollow, placer.String()); err != nil {
-			return err
-		}
-		if _, err := tx.TakeReleases(ctx, f.ChannelID, name, cur.Source, f.Source); err != nil {
-			return err
-		}
-		took = true
-		if err := tx.Event(ctx, f.TenantID, placer.String(), "source.set", "channel:"+lk.channel.Name+"/ext:"+name,
-			map[string]any{"name": name, "source": lk.label, "before": before, "arrival": false, "mode": store.RuleFollow}); err != nil {
-			return err
-		}
+		took = cur.Mode
 		return tx.BumpReleaseVersion(ctx, f.ChannelID)
 	})
-	return took, err
+	if err != nil {
+		return store.RuleNone, err
+	}
+	return took, nil
 }
 
 // takeName writes a name's follow rule under the channel lock, checking again that the channel
-// still follows the source and the name is still free: no rule, or one an arrival wrote for the same
-// source, which becomes the follow's (spec 0053: a rule stays; nothing else is taken over).
+// still follows the source and the name is still free: no rule (spec 0053: a rule stays; nothing but
+// a removed upstream's is taken over, takeRemoved).
 func (s *Service) takeName(ctx context.Context, lk followLook, f store.DueFollow, name string) (bool, error) {
 	wrote := false
 	err := s.Store.InTx(ctx, lockKey(f.ChannelID), func(tx *store.Tx) error {
 		if mode, err := tx.FollowModeTx(ctx, f.ChannelID, f.Source); err != nil || mode == store.RuleNone {
 			return err
 		}
-		cur, had, err := tx.ChannelSourceOf(ctx, f.ChannelID, name)
-		if err != nil || had && (cur.Source != f.Source || cur.Mode != store.RuleNone) {
+		if _, had, err := tx.ChannelSourceOf(ctx, f.ChannelID, name); err != nil || had {
 			return err
 		}
 		if _, err := tx.SetChannelRule(ctx, f.ChannelID, name, f.Source, store.RuleFollow, placer.String()); err != nil {
@@ -589,7 +663,7 @@ func (s *Service) takeName(ctx context.Context, lk followLook, f store.DueFollow
 		}
 		wrote = true
 		return tx.Event(ctx, f.TenantID, placer.String(), "source.set", "channel:"+lk.channel.Name+"/ext:"+name,
-			map[string]any{"name": name, "source": lk.label, "before": "", "arrival": !had, "mode": store.RuleFollow})
+			map[string]any{"name": name, "source": lk.label, "before": "", "arrival": true, "mode": store.RuleFollow})
 	})
 	return wrote, err
 }

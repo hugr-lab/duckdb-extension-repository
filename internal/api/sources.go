@@ -98,18 +98,13 @@ type followJSON struct {
 	Source string `json:"source"`
 	// Mode is the follow's (spec 0053): auto places each new version of the source's names, manual
 	// takes the names and leaves their versions to an administrator
-	Mode  string            `json:"mode"`
-	SetBy string            `json:"set_by"`
-	SetAt string            `json:"set_at"`
-	Skips map[string]string `json:"skips"` // the names the follow skips, each with the reason
+	Mode  string `json:"mode"`
+	SetBy string `json:"set_by"`
+	SetAt string `json:"set_at"`
 }
 
 func followOf(v release.FollowView, c caller) followJSON {
-	o := followJSON{Source: v.Source, Mode: v.Mode, SetBy: createdBy(v.SetBy, c), SetAt: timeOf(v.SetAt), Skips: v.Skips}
-	if o.Skips == nil {
-		o.Skips = map[string]string{}
-	}
-	return o
+	return followJSON{Source: v.Source, Mode: v.Mode, SetBy: createdBy(v.SetBy, c), SetAt: timeOf(v.SetAt)}
 }
 
 func (h *Handler) channelFollows(w http.ResponseWriter, r *http.Request, c caller, p params) {

@@ -1,7 +1,6 @@
 package upstream_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/rsa"
 	"encoding/json"
@@ -253,7 +252,7 @@ func TestLicenseRelay(t *testing.T) {
 			// a promotion keeps the name supplied: the build is the upstream's, whatever its mirror
 			// channel holds now
 			rs := en.releases(t, "tresor")
-			if _, _, err := en.rel.Promote(ctx, admin, "acme", "other", "tresor", release.PromoteOptions{From: "prod", Release: rs[0].ID}); err != nil {
+			if _, _, err := en.rel.Place(ctx, admin, "acme", "other", "tresor", release.PlaceOptions{Source: "upstream:acme-repo", Version: rs[0].PackageVersion}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "", rs[0].ID, release.Yank, 0); err != nil {
@@ -346,8 +345,8 @@ func TestLicenseImport(t *testing.T) {
 				!strings.Contains(err.Error(), "no live build of tresor from publisher:p declares a licence key") {
 				t.Fatalf("no keys: %v", err)
 			}
-			if _, _, err := en.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(signedWith(t, nil, cpp("1.0", "v2.0.0"), lic.block,
-				"tresor_duckdb_cpp_init")), release.AddOptions{Name: "tresor"}); err != nil {
+			if _, _, err := placeOwn(en.rel, "prod", signedWith(t, nil, cpp("1.0", "v2.0.0"), lic.block,
+				"tresor_duckdb_cpp_init"), "tresor"); err != nil {
 				t.Fatal(err)
 			}
 			// an administrator's add is no trusted source: still no key

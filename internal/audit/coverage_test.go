@@ -87,7 +87,6 @@ var writes = map[string]map[string][]audit.Kind{
 		"RemoveAudience": {"audience.remove"}, "AddGrant": {"grant.add"}, "RemoveGrant": {"grant.remove"},
 		"AddPublisher": {"publisher.add"}, "RemovePublisher": {"publisher.remove", "catalogue.purge", "follow.clear"},
 		"AddPublisherKey": {"publisher.key.add"}, "RemovePublisherKey": {"publisher.key.remove", "catalogue.purge"},
-		"SetPublisherHold": {"catalogue.hold"},
 		"SetConsoleClient": {"issuer.console.set"}, "RemoveConsoleClient": {"issuer.console.remove"}, "ConsoleIssuers": nil, "IssuerConsoleClients": nil,
 		"ReadIssuers": nil, "ReadAudiences": nil, "ReadGrants": nil, "ReadPublishers": nil, "ReadPublisherKeys": nil, "ReadTenantPublisherKeys": nil,
 		"ListIssuers": nil, "ListAudiences": nil, "ListGrants": nil, "ListPublishers": nil, "ListPublisherKeys": nil, "TenantPublisherKeys": nil,
@@ -110,9 +109,6 @@ var writes = map[string]map[string][]audit.Kind{
 		"List": nil, "Get": nil, "Check": nil,
 	},
 	"release.Service": {
-		// spec 0035 phase 2: a public release, or a rule, of an entry holding a licence warns
-		"Add":       {"release.add", "release.publish", "source.set", "catalogue.arrival"},
-		"Promote":   {"release.promote", "source.set"},
 		"SetSource": {"source.set"}, "ClearSource": {"source.clear"}, "Sources": nil, "Source": nil, "Apply": {"release.yank",
 			"release.deprecate", "release.activate", "release.current", "release.public", "release.private", "release.restore"},
 		"Block": {"block.add"}, "Unblock": {"block.remove"}, "Ingest": {"catalogue.arrival"}, "Resign": {"key.resign"},
@@ -122,11 +118,12 @@ var writes = map[string]map[string][]audit.Kind{
 		"Place":     {"release.place", "source.set"},
 		"PlaceRule": {"release.place"}, "Catalogue": nil,
 		"CatalogueVersions": nil, "NewBodyRoom": nil, "AddToCatalogue": {"catalogue.arrival"}, "PurgeEntry": {"catalogue.purge"}, "TrimLanded": nil,
-		"SetFollow": {"follow.set", "source.set"} /* spec 0053 phase 4c: a passthrough channel's rules taken over */, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
-		"PlaceFollow":    {"source.set", "release.place", "follow.skip"},
-		"PlaceArrivals":  {"source.set", "release.place"}, // spec 0053 phase 4b: a source's arrivals placed by the channels' rules
-		"PlaceBuild":     {"source.set", "release.place"}, // spec 0053 phase 4c: a publication's, placed at once
-		"SetChannelHold": {"catalogue.hold"}, "ChannelHold": nil,
+		"SetFollow": {"follow.set", "source.set"} /* spec 0053 phase 4c, 4d: a removed upstream's rules taken over */, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
+		"SucceedInFollowers": {"source.set"}, // spec 0053 phase 4d: a name an upstream lists later, in the channels following it
+		"PlaceFollow":        {"source.set", "release.place", "follow.skip"},
+		"PlaceArrivals":      {"source.set", "release.place"}, // spec 0053 phase 4b: a source's arrivals placed by the channels' rules
+		"PlaceBuild":         {"source.set", "release.place"}, // spec 0053 phase 4c: a publication's, placed at once
+		"SetChannelHold":     {"catalogue.hold"}, "ChannelHold": nil,
 		"Withdraw":     {"catalogue.withdrawn"},
 		"SetEntryMeta": {"catalogue.meta"}, "EntryMeta": nil, "EntryIcon": nil, "MayWriteEntryMeta": nil, // spec 0036
 		// spec 0039: an upstream's block, yank and lift write their events in the upstream service's act
@@ -143,7 +140,6 @@ var writes = map[string]map[string][]audit.Kind{
 		"SetCredential":     {"upstream.change"},
 		"SetFetchMode":      {"upstream.change"},
 		"SetDuckDBVersions": {"upstream.change"}, // spec 0053 phase 4b: its own matrix
-		"SetHold":           {"catalogue.hold"},
 		"RunUpstream":       {"upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected", "upstream.revocation"},
 		"Import":            {"bundle.import", "upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected", "upstream.revocation"},
 		// spec 0039: the switch, the stored revocations, a lift
@@ -438,27 +434,31 @@ func TestCoverage(t *testing.T) {
 		return err
 	}), "publisher.key.add")
 	en.expect("tenants.AuthAdmin.RemovePublisherKey", do(func() error { _, err := en.adm.RemovePublisherKey(rctx, admin, "acme", "ci", pubKey, true); return err }), "publisher.key.remove")
-	en.expect("tenants.AuthAdmin.SetPublisherHold", do(func() error {
-		_, err := en.adm.SetPublisherHold(rctx, admin, "acme", "ci", 24*time.Hour)
-		return err
-	}), "catalogue.hold")
 	en.expect("tenants.AuthAdmin.RemovePublisher", do(func() error { _, err := en.adm.RemovePublisher(rctx, admin, "acme", "ci"); return err }), "publisher.remove")
 	// releases
-	var relID string
-	en.expect("release.Service.Add", do(func() error {
-		r, _, err := en.rel.Add(rctx, admin, "acme", "staging", bytes.NewReader(ext(t, nil, "tresor", "1.0")), release.AddOptions{Name: "tresor"})
-		relID = r.ID
+	// spec 0053 phase 4d: an upload lands in the catalogue, a placement by hand releases it (the first
+	// of a name writes its rule)
+	en.expect("release.Service.AddToCatalogue", do(func() error {
+		_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "tresor", "1.0")), release.AddOptions{Name: "tresor"})
 		return err
-	}), "catalogue.arrival", "source.set", "release.add") // spec 0031: the first release of a name sets its source; spec 0053: the tenant's upload lands in the catalogue
-	en.expect("release.Service.Add", do(func() error {
-		_, _, err := en.rel.Add(rctx, admin, "acme", "staging", bytes.NewReader(ext(t, nil, "acl", "1.0")),
+	}), "catalogue.arrival")
+	var relID string
+	en.expect("release.Service.Place", do(func() error {
+		rs, _, err := en.rel.Place(rctx, admin, "acme", "staging", "tresor", release.PlaceOptions{Source: "tenant", Version: "1.0"})
+		if err == nil {
+			relID = rs[0].ID
+		}
+		return err
+	}), "source.set", "release.place")
+	en.expect("release.Service.AddToCatalogue", do(func() error {
+		_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "acl", "1.0")),
 			release.AddOptions{Name: "acl", Publish: &release.Publication{Version: "1.0", Platform: "linux_amd64", Provenance: `{"run":"7"}`}})
 		return err
-	}), "catalogue.arrival", "source.set", "release.publish")
-	en.expect("release.Service.Promote", do(func() error {
-		_, _, err := en.rel.Promote(rctx, admin, "acme", "prod", "tresor", release.PromoteOptions{From: "staging", Version: "1.0"})
+	}), "catalogue.arrival")
+	en.expect("release.Service.Place", do(func() error {
+		_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant", Version: "1.0"})
 		return err
-	}), "source.set", "release.promote")
+	}), "source.set", "release.place")
 	// spec 0033: a version placed by hand from the catalogue, then a newer one by the pass
 	en.expect("release.Service.Place", do(func() error {
 		_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "acl", release.PlaceOptions{Source: "tenant", Version: "1.0"})
@@ -475,10 +475,10 @@ func TestCoverage(t *testing.T) {
 	en.expect("release.Service.ClearDecision", do(func() error {
 		return en.rel.ClearDecision(rctx, admin, "acme", decision.ID, decision.Version)
 	}), "decision.clear")
-	en.expect("release.Service.Add", do(func() error {
-		_, _, err := en.rel.Add(rctx, admin, "acme", "staging", bytes.NewReader(ext(t, nil, "acl", "2.0")), release.AddOptions{Name: "acl"})
+	en.expect("release.Service.AddToCatalogue", do(func() error {
+		_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "acl", "2.0")), release.AddOptions{Name: "acl"})
 		return err
-	}), "catalogue.arrival", "release.add")
+	}), "catalogue.arrival")
 	en.expect("release.Service.PlaceRule", do(func() error {
 		prod, err := st.GetChannel(ctx, "acme", "prod")
 		if err != nil {
@@ -527,7 +527,7 @@ func TestCoverage(t *testing.T) {
 		}
 		follower := *en.rel // the publisher's grants as they would allow the name
 		follower.Authz = allowEverything{}
-		_, _, _, err = follower.PlaceFollow(rctx, store.DueFollow{TenantID: prod.TenantID, ChannelID: prod.ID, Source: dist}, nil)
+		_, _, err = follower.PlaceFollow(rctx, store.DueFollow{TenantID: prod.TenantID, ChannelID: prod.ID, Source: dist}, nil)
 		return err
 	}), "source.set", "release.place")
 	en.expect("release.Service.RemoveFollow", do(func() error { return en.rel.RemoveFollow(rctx, admin, "acme", "prod", "publisher:dist") }),
@@ -611,12 +611,16 @@ func TestCoverage(t *testing.T) {
 	// spec 0042: retention: the tenant's default and a channel's own, a pin and its removal, the pass
 	// (retiring, then purging past a grace of 0), the line act, and the reads
 	for i, v := range []string{"1.0", "2.0", "3.0"} {
-		kinds := []audit.Kind{"catalogue.arrival", "release.add"}
+		kinds := []audit.Kind{"release.place"}
 		if i == 0 {
 			kinds = append(kinds, "source.set")
 		}
-		en.expect("release.Service.Add", do(func() error {
-			_, _, err := en.rel.Add(rctx, admin, "acme", "prod", bytes.NewReader(ext(t, nil, "geo", v)), release.AddOptions{Name: "geo"})
+		en.expect("release.Service.AddToCatalogue", do(func() error {
+			_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "geo", v)), release.AddOptions{Name: "geo"})
+			return err
+		}), "catalogue.arrival")
+		en.expect("release.Service.Place", do(func() error {
+			_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "geo", release.PlaceOptions{Source: "tenant", Version: v})
 			return err
 		}), kinds...)
 	}
@@ -660,13 +664,17 @@ func TestCoverage(t *testing.T) {
 	en.expect("release.Service.Resign", do(func() error { _, _, err := en.rel.Resign(rctx, prod.ID, nil); return err }), "key.resign")
 	en.expect("keys.Service.Retire", do(func() error { _, err := en.ks.Retire(rctx, admin, "acme", "prod", keyIDs[0], 0, false); return err }), "key.retire")
 	// spec 0052: a release under a name DuckDB has records nothing more than any other
-	en.expect("release.Service.Add", do(func() error {
-		_, _, err := en.rel.Add(rctx, admin, "acme", "prod", bytes.NewReader(ext(t, nil, "json", "9.0")), release.AddOptions{Name: "json"})
+	en.expect("release.Service.AddToCatalogue", do(func() error {
+		_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "json", "9.0")), release.AddOptions{Name: "json"})
 		return err
-	}), "catalogue.arrival", "source.set", "release.add")
+	}), "catalogue.arrival")
+	en.expect("release.Service.Place", do(func() error {
+		_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "json", release.PlaceOptions{Source: "tenant", Version: "9.0"})
+		return err
+	}), "source.set", "release.place")
 	// upstreams
 	en.expect("upstream.Service.Add", do(func() error {
-		_, err := en.up.Add(rctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, Channel: "staging",
+		_, err := en.up.Add(rctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "staging",
 			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "parquet"}}})
 		return err
 	}), "follow.set", "upstream.add") // spec 0053 phase 4b: an upstream made in a channel is followed there
@@ -698,16 +706,12 @@ func TestCoverage(t *testing.T) {
 	}
 	en.expect("upstream.Service.Add", do(func() error {
 		_, err := en.up.Add(rctx, admin, "acme", upstream.Spec{Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://repo.example",
-			Channel: "prod", Keys: []string{repoFingerprint}, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "zzz"}}})
+			FollowIn: "prod", Keys: []string{repoFingerprint}, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "zzz"}}})
 		return err
 	}), "follow.set", "upstream.add") // spec 0053 phase 4b: an upstream made in a channel is followed there
 	other := "sha256:" + strings.Repeat("ab", 32)
 	en.expect("upstream.Service.AddKey", do(func() error { return en.up.AddKey(rctx, admin, "acme", "repo", other) }), "upstream.change")
 	en.expect("upstream.Service.RemoveKey", do(func() error { return en.up.RemoveKey(rctx, admin, "acme", "repo", other) }), "upstream.change")
-	en.expect("upstream.Service.SetHold", do(func() error {
-		_, err := en.up.SetHold(rctx, admin, "acme", "repo", time.Hour, 0)
-		return err
-	}), "catalogue.hold")
 	creds, err := credential.New([]config.Credential{{Name: "repo-token", Tenants: []string{"acme"}, Prefixes: []string{"https://repo.example"},
 		Kind: "token_file", TokenFile: "/nonexistent"}}, credential.Deps{})
 	if err != nil {
@@ -745,7 +749,7 @@ func TestCoverage(t *testing.T) {
 		"license.remove")
 	en.expect("upstream.Service.Add", do(func() error {
 		_, err := en.up.Add(rctx, admin, "acme", upstream.Spec{Name: "offline", Kind: store.UpstreamCore, Mode: store.ModeBundle, Visibility: store.Public,
-			Channel: "staging", Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "inet"}}})
+			FollowIn: "staging", Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "inet"}}})
 		return err
 	}), "follow.set", "upstream.add") // spec 0053 phase 4b: an upstream made in a channel is followed there
 	en.expect("upstream.Service.ResetBundle", do(func() error { _, err := en.up.ResetBundle(rctx, admin, "acme", "offline"); return err }),
@@ -896,7 +900,10 @@ func TestCoverage(t *testing.T) {
 	elsewhere := map[string]bool{"release.Service.Ingest": true, "upstream.Service.RunUpstream": true,
 		"release.Service.PlaceArrivals": true, // spec 0053 phase 4b: a run's, a fetch's or an import's placements
 		"release.Service.PlaceBuild":    true, // spec 0053 phase 4c: a publication's placements, in internal/api's tests
-		"upstream.Service.Import":       true, "upstream.Service.Export": true,
+		// spec 0053 phase 4d: a name an upstream lists later, taken over in the channels following it, in
+		// internal/upstream's TestUpstreamWithoutChannel
+		"release.Service.SucceedInFollowers": true,
+		"upstream.Service.Import":            true, "upstream.Service.Export": true,
 		"upstream.Service.CreateUpload": true, "upstream.Service.CompleteUpload": true, "upstream.Service.AbortUpload": true,
 		// the relay and the expiry pass: in internal/upstream's licence tests
 		"licenses.Service.RunUpstream": true, "licenses.Service.ExpireOnce": true,

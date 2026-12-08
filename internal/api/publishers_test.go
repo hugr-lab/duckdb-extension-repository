@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"fmt"
 	"io"
 	"net/http/httptest"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +16,8 @@ import (
 )
 
 // Spec 0023: a tenant administrator registers a publisher's public SSH key; requests signed with
-// it publish and promote, read what the publisher may promote, and do nothing else.
+// it publish (into the catalogue) and place (spec 0053 phase 4d: what a promotion did), read what the
+// publisher may place, and do nothing else.
 func TestSignedPublishing(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
@@ -35,7 +34,7 @@ func TestSignedPublishing(t *testing.T) {
 		body string
 		want int
 	}{
-		"publish on staging":   {`{"principal":"publisher:acl-ci","verbs":["publish"],"channel":"staging","extension":"newext"}`, 201},
+		"publish on the name":  {`{"principal":"publisher:acl-ci","verbs":["publish"],"extension":"newext"}`, 201},
 		"promote to prod":      {`{"principal":"publisher:acl-ci","verbs":["promote"],"channel":"prod","extension":"newext"}`, 201},
 		"install is refused":   {`{"principal":"publisher:acl-ci","verbs":["install"]}`, 400},
 		"admin is refused":     {`{"principal":"publisher:acl-ci","verbs":["admin"]}`, 400},
@@ -81,52 +80,44 @@ func TestSignedPublishing(t *testing.T) {
 		t.Errorf("an issuer record at GitHub's URL: %d %s", r.status, r.body)
 	}
 
-	S := T + "/channels/staging/extensions/newext/releases"
+	C := T + "/catalogue/extensions/newext/builds?version=1.0&platform=linux_amd64"
 	file := built(t, "1.0", "newext_duckdb_cpp_init")
-	r = m.upload(t, S+"?version=1.0&platform=linux_amd64", ci, file)
-	if r.status != 201 {
+	r = m.upload(t, C, ci, file)
+	if r.status != 201 || r.json(t)["source"] != "publisher:acl-ci" {
 		t.Fatalf("publish by a signed request: %d %s", r.status, r.body)
 	}
-	rel := r.json(t)
-	prov, _ := rel["provenance"].(map[string]any)
-	if prov["provider"] != "key" || prov["actor"] != nil || len(prov["credentials"].([]any)) != 1 || prov["credentials"].([]any)[0] != "key:"+k.fp {
-		t.Errorf("the publication's provenance (to the publisher: no actor): %v", prov)
-	}
-	// the signed request is kept, and verifies with the key (administrators see it, not publishers)
-	if rel["publisher_statement"] != nil {
-		t.Errorf("the publisher sees its signed request: %v", rel)
-	}
-	adm := m.call(t, "GET", S+"/"+rel["id"].(string), ta, "").json(t)
-	st, _ := adm["publisher_statement"].(string)
-	sig, _ := base64.StdEncoding.DecodeString(adm["publisher_signature"].(string))
-	if !strings.Contains(st, "path "+S+"?version=1.0&platform=linux_amd64\n") {
-		t.Errorf("the statement kept: %q", st)
-	}
-	if sr, err := auth.ParseSignedRequest(base64.StdEncoding.EncodeToString([]byte(st)), base64.StdEncoding.EncodeToString(sig)); err != nil ||
-		sr.Verify(k.s.PublicKey().Marshal()) != nil {
-		t.Errorf("the signature kept: %v", err)
-	}
-	// a tenant administrator sees who published it
-	if g := m.call(t, "GET", S+"/"+rel["id"].(string), ta, "").json(t); g["created_by"] != "publisher:acme/acl-ci" {
-		t.Errorf("created_by for the administrator: %v", g["created_by"])
-	}
-	// the same request again (a replay, or a retry) is the existing release
-	if r := m.upload(t, S+"?version=1.0&platform=linux_amd64", ci, file); r.status != 200 {
+	// the same request again (a replay, or a retry) is the existing build
+	if r := m.upload(t, C, ci, file); r.status != 200 {
 		t.Errorf("the same publication again: %d %s", r.status, r.body)
 	}
-	// it reads what it may promote, and promotes
-	if got := m.call(t, "GET", S, ci, "").json(t)["releases"].([]any); len(got) != 1 {
-		t.Errorf("the publisher's release list: %v", got)
+	// placed in staging, prod's previous channel, by an administrator: the release says its
+	// publication's key (to an administrator)
+	if r := m.call(t, "PUT", T+"/channel-order", ta, `{"order":[{"channel":"staging","next":"prod"}]}`); r.status != 200 {
+		t.Fatalf("the order: %d %s", r.status, r.body)
 	}
-	r = m.call(t, "POST", T+"/channels/prod/extensions/newext/releases/promote", ci, `{"from_channel":"staging","version":"1.0"}`)
+	body := `{"source":"publisher:acl-ci","version":"1.0"}`
+	r = m.call(t, "POST", T+"/channels/staging/extensions/newext/releases/place", m.toks["server admin"], body)
 	if r.status != 201 {
-		t.Fatalf("promote by a signed request: %d %s", r.status, r.body)
+		t.Fatalf("placed in staging: %d %s", r.status, r.body)
+	}
+	sr := r.json(t)["releases"].([]any)[0].(map[string]any)
+	adm := m.call(t, "GET", T+"/channels/staging/extensions/newext/releases/"+sr["id"].(string), ta, "").json(t)
+	if prov, _ := adm["provenance"].(map[string]any); prov["provider"] != "key" || len(prov["credentials"].([]any)) != 1 ||
+		prov["credentials"].([]any)[0] != "key:"+k.fp {
+		t.Errorf("the publication's provenance: %v", adm)
+	}
+	// it places what staging serves, and reads what it may place
+	S := T + "/channels/prod/extensions/newext/releases"
+	r = m.call(t, "POST", S+"/place", ci, body)
+	if r.status != 201 {
+		t.Fatalf("place by a signed request: %d %s", r.status, r.body)
 	}
 	pr := r.json(t)["releases"].([]any)[0].(map[string]any)
-	pa := m.call(t, "GET", T+"/channels/prod/extensions/newext/releases/"+pr["id"].(string), ta, "").json(t)
-	if pp, _ := pr["provenance"].(map[string]any); pp["from_channel"] != "staging" || pp["provider"] != "key" ||
-		!strings.Contains(fmt.Sprint(pa["publisher_statement"]), "/releases/promote\n") {
-		t.Errorf("a promotion's provenance and statement: %v", pr)
+	if pp, _ := pr["provenance"].(map[string]any); pp["placed"] != "hand" || pp["provider"] != "key" || pp["actor"] != nil {
+		t.Errorf("a placement's provenance (to the publisher: no actor): %v", pr)
+	}
+	if got := m.call(t, "GET", S, ci, "").json(t)["releases"].([]any); len(got) != 1 {
+		t.Errorf("the publisher's release list: %v", got)
 	}
 	w := m.call(t, "GET", T+"/whoami", ci, "").json(t)
 	if pubs, _ := w["publishers"].([]any); w["provider"] != "key" || len(pubs) != 1 || len(w["grants"].([]any)) != 2 ||
@@ -145,8 +136,8 @@ func TestSignedPublishing(t *testing.T) {
 	if r := m.call(t, "DELETE", T+"/channels/prod/extensions/newext/releases/x", ci, "", "If-Match", "*"); r.status != 401 {
 		t.Errorf("purge: %d", r.status)
 	}
-	if r := m.upload(t, T+"/channels/prod/extensions/newext/releases?version=1.1&platform=linux_amd64", ci,
-		built(t, "1.1", "newext_duckdb_cpp_init")); r.status != 404 {
+	if r := m.upload(t, T+"/catalogue/extensions/otherext/builds?version=1.1&platform=linux_amd64", ci,
+		built(t, "1.1", "otherext_duckdb_cpp_init")); r.status != 404 {
 		t.Errorf("publishing where it holds no publish: %d", r.status)
 	}
 	// another tenant does not know the key
@@ -186,11 +177,13 @@ func TestSignedRefusals(t *testing.T) {
 	ta := m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"
 	m.call(t, "POST", T+"/publishers", ta, `{"name":"ext-ci"}`)
-	m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:ext-ci","verbs":["publish"],"channel":"staging"}`)
+	m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:ext-ci","verbs":["publish"],"channel":"staging"}`) // reads staging
+	m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:ext-ci","verbs":["publish"],"extension":"newext"}`)
 	ci := m.addKey(t, ta, "acme", "ext-ci")
 	k := m.signers[ci]
 	S := T + "/channels/staging/extensions/newext/releases"
-	pub := S + "?version=1.0&platform=linux_amd64"
+	C := T + "/catalogue/extensions/newext/builds"
+	pub := C + "?version=1.0&platform=linux_amd64"
 	file := built(t, "1.0", "newext_duckdb_cpp_init")
 
 	// headers signed for one request, sent with another
@@ -228,7 +221,7 @@ func TestSignedRefusals(t *testing.T) {
 		"another path":       {"GET", S, nil, signedFor("GET", T+"/whoami", nil), 400, "path"},
 		"another method":     {"GET", S, nil, signedFor("POST", S, nil), 400, "method"},
 		"HEAD for GET":       {"HEAD", S, nil, getHdr, 400, "method"},
-		"another order":      {"POST", S + "?platform=linux_amd64&version=1.0", file, pubHdr, 400, "path"},
+		"another order":      {"POST", C + "?platform=linux_amd64&version=1.0", file, pubHdr, 400, "path"},
 		"another body":       {"POST", pub, other, pubHdr, 400, "not the signed one"},
 		"no body":            {"POST", pub, nil, pubHdr, 400, "not the signed one"},
 		"no signature":       {"GET", S, nil, getHdr[:2], 400, "once each"},
@@ -254,8 +247,8 @@ func TestSignedRefusals(t *testing.T) {
 		t.Errorf("a GET with a body's hash: %d", r.status)
 	}
 	// nothing was written by the bodies that were not the signed ones
-	if got := m.call(t, "GET", S, ta, "").json(t)["releases"].([]any); len(got) != 0 {
-		t.Fatalf("a release from a body that is not the signed one: %v", got)
+	if got := m.call(t, "GET", T+"/catalogue?name=newext", ta, "").json(t)["entries"].([]any); len(got) != 0 {
+		t.Fatalf("a build from a body that is not the signed one: %v", got)
 	}
 	// Expect: 100-continue: a refused request is answered before its body is read
 	read := &watchReader{}
@@ -325,18 +318,20 @@ func (w *watchReader) Read(p []byte) (int, error) {
 }
 
 // Spec 0023: the same headers sent again (a replay within the five minutes) change nothing; a
-// promotion's and an attachment's bodies are checked as a publication's.
+// placement's (spec 0053 phase 4d: what a promotion did) and an attachment's bodies are checked as a
+// publication's.
 func TestSignedReplayPromotionAttachment(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"
 	m.call(t, "POST", T+"/publishers", ta, `{"name":"ext-ci"}`)
-	m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:ext-ci","verbs":["publish"],"channel":"staging"}`)
 	m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:ext-ci","verbs":["promote"],"channel":"prod","extension":"newext"}`)
-	// attachments are an extension's, in every channel: a grant without a channel (spec 0011)
+	// publications and attachments are an extension's, in every channel: a grant without a channel
+	// (spec 0011)
 	m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:ext-ci","verbs":["publish"],"extension":"newext"}`)
 	k := m.signers[m.addKey(t, ta, "acme", "ext-ci")]
 	S := T + "/channels/staging/extensions/newext/releases"
+	C := T + "/catalogue/extensions/newext/builds"
 	signedReq := func(method, path, ctype string, body []byte, hdr []string) resp {
 		req := httptest.NewRequest(method, path, bytes.NewReader(body))
 		req.Header.Set("Content-Type", ctype)
@@ -361,55 +356,50 @@ func TestSignedReplayPromotionAttachment(t *testing.T) {
 		sig, _ := auth.SignStatement(k.s, st)
 		return []string{auth.StatementHeader, base64.StdEncoding.EncodeToString(st), auth.SignatureHeader, base64.StdEncoding.EncodeToString(sig)}
 	}
-	seqs := func() string {
-		var out []string
-		for _, x := range m.call(t, "GET", S, ta, "").json(t)["releases"].([]any) {
-			r := x.(map[string]any)
-			out = append(out, fmt.Sprint(r["version"], ":", r["seq"]))
-		}
-		sort.Strings(out)
-		return strings.Join(out, ",")
+	entry := func() string {
+		return string(m.call(t, "GET", T+"/catalogue/publisher:ext-ci/extensions/newext", ta, "").body)
 	}
-	// the same headers twice: 201, then the existing release, changing nothing (current included)
+	// the same headers twice: 201, then the existing build, changing nothing
 	f10 := built(t, "1.0", "newext_duckdb_cpp_init")
-	h10 := headersOf("POST", S+"?version=1.0&platform=linux_amd64", f10)
-	if r := signedReq("POST", S+"?version=1.0&platform=linux_amd64", "application/octet-stream", f10, h10); r.status != 201 {
+	h10 := headersOf("POST", C+"?version=1.0&platform=linux_amd64", f10)
+	if r := signedReq("POST", C+"?version=1.0&platform=linux_amd64", "application/octet-stream", f10, h10); r.status != 201 {
 		t.Fatalf("publish 1.0: %d %s", r.status, r.body)
 	}
-	if r := signedReq("POST", S+"?version=1.1&platform=linux_amd64", "application/octet-stream", built(t, "1.1", "newext_duckdb_cpp_init"), nil); r.status != 201 {
+	if r := signedReq("POST", C+"?version=1.1&platform=linux_amd64", "application/octet-stream", built(t, "1.1", "newext_duckdb_cpp_init"), nil); r.status != 201 {
 		t.Fatalf("publish 1.1: %d %s", r.status, r.body)
 	}
-	before := seqs()
-	if r := signedReq("POST", S+"?version=1.0&platform=linux_amd64", "application/octet-stream", f10, h10); r.status != 200 {
+	before := entry()
+	if r := signedReq("POST", C+"?version=1.0&platform=linux_amd64", "application/octet-stream", f10, h10); r.status != 200 {
 		t.Fatalf("the same headers again: %d %s", r.status, r.body)
 	}
-	if after := seqs(); after != before {
-		t.Fatalf("a replay changed the channel: %s, then %s", before, after)
+	if after := entry(); after != before {
+		t.Fatalf("a replay changed the catalogue: %s, then %s", before, after)
 	}
-	// a promotion: its JSON is the signed body
-	P := T + "/channels/prod/extensions/newext/releases/promote"
-	signed10 := []byte(`{"from_channel":"staging","version":"1.0"}`)
+	// staging, prod's previous channel, serves both versions
+	if r := m.call(t, "PUT", T+"/channel-order", ta, `{"order":[{"channel":"staging","next":"prod"}]}`); r.status != 200 {
+		t.Fatalf("the order: %d %s", r.status, r.body)
+	}
+	for _, v := range []string{"1.0", "1.1"} {
+		if r := m.call(t, "POST", S+"/place", m.toks["server admin"], `{"source":"publisher:ext-ci","version":"`+v+`"}`); r.status != 201 {
+			t.Fatalf("%s placed in staging: %d %s", v, r.status, r.body)
+		}
+	}
+	// a placement: its JSON is the signed body
+	P := T + "/channels/prod/extensions/newext/releases/place"
+	signed10 := []byte(`{"source":"publisher:ext-ci","version":"1.0"}`)
 	h := headersOf("POST", P, signed10)
-	if r := signedReq("POST", P, "application/json", []byte(`{"from_channel":"staging","version":"1.1"}`), h); r.status != 400 ||
+	if r := signedReq("POST", P, "application/json", []byte(`{"source":"publisher:ext-ci","version":"1.1"}`), h); r.status != 400 ||
 		!strings.Contains(string(r.body), "not the signed one") {
-		t.Fatalf("a promotion of another version: %d %s", r.status, r.body)
+		t.Fatalf("a placement of another version: %d %s", r.status, r.body)
 	}
 	if got := m.call(t, "GET", T+"/channels/prod/extensions/newext/releases", ta, "").json(t)["releases"].([]any); len(got) != 0 {
-		t.Fatalf("promoted with a body that is not the signed one: %v", got)
+		t.Fatalf("placed with a body that is not the signed one: %v", got)
 	}
 	if r := signedReq("POST", P, "application/json", signed10, h); r.status != 201 {
-		t.Fatalf("promote: %d %s", r.status, r.body)
+		t.Fatalf("place: %d %s", r.status, r.body)
 	}
 	if r := signedReq("POST", P, "application/json", signed10, h); r.status != 200 {
-		t.Fatalf("the promotion's headers again: %d %s", r.status, r.body)
-	}
-	// the signed request is the administrators' to see, not another publisher's
-	rel := m.call(t, "GET", T+"/channels/prod/extensions/newext/releases", ta, "").json(t)["releases"].([]any)[0].(map[string]any)
-	if rel["publisher_statement"] == nil {
-		t.Fatalf("the administrator does not see the signed request: %v", rel)
-	}
-	if got := m.call(t, "GET", S, m.hold(k), "").json(t)["releases"].([]any)[0].(map[string]any); got["publisher_statement"] != nil {
-		t.Fatalf("a publisher sees the signed request: %v", got)
+		t.Fatalf("the placement's headers again: %d %s", r.status, r.body)
 	}
 	// an attachment: the document is the signed body
 	var body string

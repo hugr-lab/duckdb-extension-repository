@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/license"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -139,16 +140,13 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 				if cur.Mode != store.ModeBundle || cur.State != store.UpstreamActive {
 					continue
 				}
-				home, err := tx.ChannelByID(ctx, cur.ChannelID) // spec 0034: the upstream's type, its home channel's
-				if err != nil {
-					return err
-				}
-				supplied, err := tx.SuppliedBy(ctx, cur, home.PackageType, name)
+				// spec 0034: the upstream's type, DuckDB extensions (spec 0053 phase 4d: no home channel)
+				supplied, err := tx.SuppliedBy(ctx, cur, pkgtype.DuckDBExtension, name)
 				if err != nil {
 					return err
 				}
 				if supplied {
-					targets, types = append(targets, cur), append(types, home.PackageType)
+					targets, types = append(targets, cur), append(types, pkgtype.DuckDBExtension)
 				}
 			}
 			if len(targets) == 0 {

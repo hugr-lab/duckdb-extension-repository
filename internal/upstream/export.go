@@ -99,6 +99,7 @@ const (
 	whyOtherSource = "not this source's build"
 	whyPullThrough = "never fetched by pull-through"
 	whyMatrix      = "outside the exporting matrix"
+	whyUnfollowed  = "no channel on the exporting kista follows the upstream"
 	whyPrivate     = "private on the exporting kista"
 	whyNoOrigin    = "no original signature on the exporting kista"
 	whyNoBody      = "the body is not available on the exporting kista"
@@ -140,7 +141,8 @@ func (src *xsource) entries(name string) []string {
 // revocations are the source's exporting channel's revoked rows of the plan's names (spec 0039), as
 // its -/revocations route shows them, in the export's view (private rows only where -private covers
 // the source), at most bundle.MaxRevocations (and how many rows were left out over it): its own
-// channel's, or its upstreams' home channels'.
+// channel's, or the channels its upstreams are exported from (spec 0053 phase 4d: each one's first
+// follower).
 func (src *xsource) revocations() ([]bundle.Revocation, int) {
 	names := map[string]bool{}
 	for _, pc := range src.plan.Cells {
@@ -152,7 +154,9 @@ func (src *xsource) revocations() ([]bundle.Revocation, int) {
 		snaps = append(snaps, src.ch.snap)
 	}
 	for _, xu := range src.ups {
-		snaps = append(snaps, xu.snap)
+		if xu.snap != nil {
+			snaps = append(snaps, xu.snap)
+		}
 	}
 	seen := map[[4]string]int{}
 	left := map[[4]string]bool{}
@@ -615,26 +619,32 @@ func (x *exporter) source(ctx context.Context, src *xsource, ups []store.Upstrea
 	return nil
 }
 
-// upstream reads an exporting upstream's channel snapshot (its home channel's, until spec 0053 phase
-// 6c: a bundle carries the index) and cell records, once per export.
+// upstream reads an exporting upstream's channel snapshot and cell records, once per export: the
+// snapshot of the channel that has followed it the longest (spec 0053 phase 4d: an upstream has no
+// home channel; until phase 6c, when a bundle carries the index), none when no channel follows it.
 func (x *exporter) upstream(ctx context.Context, u store.Upstream) (*xupstream, error) {
 	if xu := x.ups[u.ID]; xu != nil {
 		return xu, nil
 	}
-	sc, err := x.s.Store.ServeChannelByID(ctx, u.ChannelID)
-	if err != nil {
-		return nil, err
-	}
-	snap, err := x.snaps.Get(ctx, sc.Channel)
-	if err != nil {
-		return nil, err
-	}
-	xu := &xupstream{u: u, snap: snap}
+	xu := &xupstream{u: u}
+	var ch store.Channel
+	var followed bool
 	if err := x.s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+		var err error
+		if ch, followed, err = tx.FirstFollower(ctx, store.UpstreamSource(u.ID)); err != nil {
+			return err
+		}
 		xu.cells, err = tx.Cells(ctx, u.ID)
 		return err
 	}); err != nil {
 		return nil, err
+	}
+	if followed {
+		snap, err := x.snaps.Get(ctx, ch)
+		if err != nil {
+			return nil, err
+		}
+		xu.snap = snap
 	}
 	x.ups[u.ID] = xu
 	return xu, nil
@@ -715,11 +725,16 @@ func (x *exporter) fromUpstreams(ctx context.Context, src *xsource, pc bundle.Pl
 
 func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream, pc bundle.PlanCell) (bundle.Cell, *xfile, error) {
 	u := xu.u
-	_, served := xu.snap.CAPIs[pc.DuckDBVersion]
 	_, listed := u.Entry(pc.Name) // listed, or discovered by a mirror's "*" (spec 0039)
-	if !served || !slices.Contains(u.Platforms, pc.Platform) || !listed && !slices.ContainsFunc(u.Entries, func(e store.UpstreamEntry) bool {
+	if !slices.Contains(u.Platforms, pc.Platform) || !listed && !slices.ContainsFunc(u.Entries, func(e store.UpstreamEntry) bool {
 		return e.Name == "*" && u.Mode == store.ModePullThrough
 	}) {
+		return missing(whyMatrix), nil, nil
+	}
+	if xu.snap == nil {
+		return missing(whyUnfollowed), nil, nil
+	}
+	if _, served := xu.snap.CAPIs[pc.DuckDBVersion]; !served {
 		return missing(whyMatrix), nil, nil
 	}
 	key := [3]string{pc.DuckDBVersion, pc.Platform, pc.Name}

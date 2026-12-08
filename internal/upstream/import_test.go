@@ -133,7 +133,7 @@ func (bu *bundler) make(cells []bcell, edit func(*bundle.Manifest)) ([]byte, str
 }
 
 func (en *env) bundleSpec(name string, entries ...string) upstream.Spec {
-	sp := upstream.Spec{Name: name, Kind: store.UpstreamRepo, Prefix: bundlePrefix, Channel: "prod", Mode: store.ModeBundle,
+	sp := upstream.Spec{Name: name, Kind: store.UpstreamRepo, Prefix: bundlePrefix, FollowIn: "prod", Mode: store.ModeBundle,
 		Visibility: store.Public, Keys: []string{en.fp}, Platforms: []string{"linux_amd64"},
 		DuckDBVersions: []string{"v2.0.0"}} // spec 0053 phase 4b: its own matrix (the server registers v2.1.0 too)
 	for _, e := range entries {
@@ -515,10 +515,10 @@ func TestImportSelection(t *testing.T) {
 		}
 		en.bundleUpstream(t, "air", "x")
 		sp := en.bundleSpec("air2", "x")
-		sp.Channel = "other"
+		sp.FollowIn = "other"
 		must(t, func() error { _, err := en.up.Add(ctx, admin, "acme", sp); return err })
 		paused := en.bundleSpec("air3", "y")
-		paused.Channel = "other"
+		paused.FollowIn = "other"
 		u, err := en.up.Add(ctx, admin, "acme", paused)
 		if err != nil {
 			t.Fatal(err)
@@ -558,7 +558,7 @@ func TestImportSelection(t *testing.T) {
 			return err
 		})
 		must(t, func() error {
-			_, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, Channel: "mirror",
+			_, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "mirror", Visibility: store.Public,
 				Mode: store.ModeBundle, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "json"}}})
 			return err
 		})

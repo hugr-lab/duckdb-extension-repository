@@ -48,9 +48,11 @@ func (m *mgmt) upload(t *testing.T, path, token string, file []byte, hdr ...stri
 	return resp{rec.Code, rec.Header(), rec.Body.Bytes()}
 }
 
+// Spec 0053 phase 4d: publication is into the catalogue only; a channel's publication route is
+// gone (405). The catalogue route takes publish on the name tenant-wide.
 func TestPublication(t *testing.T) {
 	m := newMgmt(t)
-	const P = "/api/v1/tenants/acme/channels/prod/extensions/"
+	const P = "/api/v1/tenants/acme/catalogue/extensions/"
 	grant := func(sub, verb, channel, ext string) {
 		if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|"+sub, []string{verb}, tenants.GrantOn{Channel: channel, Package: ext}); err != nil {
 			t.Fatal(err)
@@ -59,12 +61,16 @@ func TestPublication(t *testing.T) {
 	tok := func(sub string) string {
 		return m.keys.sign(t, idpURL, map[string]any{"sub": sub, "aud": publicURL + "/acme"})
 	}
-	grant("pat", "publish", "prod", "newext") // one extension in one channel
-	grant("cora", "publish", "prod", "")      // channel-wide
-	grant("hana", "publish", "", "httpfs")    // a name DuckDB has, named
+	grant("pat", "publish", "", "newext")  // one extension
+	grant("cora", "publish", "", "")       // tenant-wide
+	grant("hana", "publish", "", "httpfs") // a name DuckDB has, named
 	file := built(t, "1.0", "newext_duckdb_cpp_init")
-	q := "/releases?version=1.0&platform=linux_amd64"
+	q := "/builds?version=1.0&platform=linux_amd64"
 
+	// the channel's publication route is gone
+	if r := m.upload(t, "/api/v1/tenants/acme/channels/prod/extensions/newext/releases?version=1.0&platform=linux_amd64", tok("pat"), file); r.status != 405 {
+		t.Errorf("a channel's publication route: %d %s", r.status, r.body)
+	}
 	// who: publish on the name; an administrator without the verb is not enough
 	for caller, want := range map[string]int{"": 401, "tom": 404, "ivan": 404, "carl": 404, "eve": 404} {
 		token := ""
@@ -82,15 +88,14 @@ func TestPublication(t *testing.T) {
 		want int
 	}{
 		"unknown parameter": {P + "newext" + q + "&x=1", nil, 400},
-		"no version":        {P + "newext/releases?platform=linux_amd64", nil, 400},
+		"no version":        {P + "newext/builds?platform=linux_amd64", nil, 400},
 		"bad visibility":    {P + "newext" + q + "&visibility=world", nil, 400},
 		"media type":        {P + "newext" + q, []string{"Content-Type", "application/json"}, 415},
 		"no length":         {P + "newext" + q, []string{"Content-Length", "-1"}, 411},
 		"too large":         {P + "newext" + q, []string{"Content-Length", strconv.Itoa(2 << 30)}, 413},
-		"declared version":  {P + "newext/releases?version=9.9&platform=linux_amd64", nil, 400},
-		"declared platform": {P + "newext/releases?version=1.0&platform=linux_arm64", nil, 400},
+		"declared version":  {P + "newext/builds?version=9.9&platform=linux_amd64", nil, 400},
+		"declared platform": {P + "newext/builds?version=1.0&platform=linux_arm64", nil, 400},
 		"another extension": {P + "otherext" + q, nil, 404}, // pat's grant names newext
-		"another channel":   {"/api/v1/tenants/acme/channels/staging/extensions/newext" + q, nil, 404},
 	} {
 		if r := m.upload(t, tc.path, tok("pat"), file, tc.hdr...); r.status != tc.want {
 			t.Errorf("%s: %d, want %d: %s", name, r.status, tc.want, r.body)
@@ -102,24 +107,17 @@ func TestPublication(t *testing.T) {
 		t.Errorf("another binary: %d %s", r.status, r.body)
 	}
 
-	// published: 201, private by default, Location readable by the publisher (without who changed it)
+	// published: 201, private by default, a publication
 	r := m.upload(t, P+"newext"+q, tok("pat"), file)
-	if r.status != 201 || r.header.Get("Location") == "" {
+	if r.status != 201 {
 		t.Fatalf("publish: %d %s", r.status, r.body)
 	}
-	rel := r.json(t)
-	if rel["visibility"] != "private" || rel["origin"] != "publication" || rel["created_by"] != nil || rel["provenance"] == nil {
-		t.Fatalf("the release: %v", rel)
+	b := r.json(t)
+	if b["visibility"] != "private" || b["origin"] != "publication" || b["source"] != "tenant" {
+		t.Fatalf("the build: %v", b)
 	}
-	if g := m.call(t, "GET", r.header.Get("Location"), tok("pat"), ""); g.status != 200 {
-		t.Fatalf("read back: %d", g.status)
-	}
-	if again := m.upload(t, P+"newext"+q, tok("pat"), file); again.status != 200 || again.json(t)["id"] != rel["id"] {
+	if again := m.upload(t, P+"newext"+q, tok("pat"), file); again.status != 200 || again.json(t)["id"] != b["id"] {
 		t.Fatalf("publish again: %d %s", again.status, again.body)
-	}
-	// other choices for the same slot
-	if r := m.upload(t, P+"newext"+q+"&visibility=public", tok("pat"), file); r.status != 409 {
-		t.Errorf("other choices: %d %s", r.status, r.body)
 	}
 	// a stale token does not publish
 	stale := m.keys.sign(t, idpURL, map[string]any{"sub": "pat", "aud": publicURL + "/acme", "iat": time.Now().Add(-2 * time.Hour).Unix()})
@@ -127,34 +125,42 @@ func TestPublication(t *testing.T) {
 		t.Errorf("stale: %d", r.status)
 	}
 
-	// spec 0052: no name narrows a grant: a channel-wide publish reaches httpfs, as a grant naming it
+	// spec 0052: no name narrows a grant: a tenant-wide publish reaches httpfs, as a grant naming it
 	hf := built(t, "1.0", "httpfs_duckdb_cpp_init")
-	r = m.upload(t, P+"httpfs"+q+"&visibility=public", tok("cora"), hf)
-	if r.status != 201 || strings.Contains(string(r.body), "shadows") {
-		t.Fatalf("httpfs with a channel-wide grant: %d %s", r.status, r.body)
+	if r := m.upload(t, P+"httpfs"+q+"&visibility=public", tok("cora"), hf); r.status != 201 || strings.Contains(string(r.body), "shadows") {
+		t.Fatalf("httpfs with a tenant-wide grant: %d %s", r.status, r.body)
 	}
 	if r := m.upload(t, P+"httpfs"+strings.Replace(q, "1.0", "1.1", 1), tok("hana"), built(t, "1.1", "httpfs_duckdb_cpp_init")); r.status != 201 {
 		t.Errorf("httpfs with a grant naming it: %d %s", r.status, r.body)
 	}
+	// a placement likewise (spec 0053 phase 4d: what a promotion did): a channel-wide promote on prod
+	// places httpfs as staging, prod's previous channel, serves it
+	ta := m.toks["tenant admin"]
+	if r := m.call(t, "PUT", "/api/v1/tenants/acme/channel-order", ta, `{"order":[{"channel":"staging","next":"prod"}]}`); r.status != 200 {
+		t.Fatalf("the order: %d %s", r.status, r.body)
+	}
+	const SP, PP = "/api/v1/tenants/acme/channels/staging/extensions/httpfs/releases/place", "/api/v1/tenants/acme/channels/prod/extensions/httpfs/releases/place"
+	body := `{"source":"tenant","version":"1.0"}`
+	if r := m.call(t, "POST", SP, m.toks["server admin"], body); r.status != 201 {
+		t.Fatalf("httpfs placed in staging: %d %s", r.status, r.body)
+	}
+	grant("pro", "promote", "prod", "")
+	grant("prx", "promote", "staging", "") // promote on another channel
+	if r := m.call(t, "POST", PP, tok("prx"), body); r.status != 404 {
+		t.Errorf("a placement of httpfs without promote on prod: %d", r.status)
+	}
+	if r := m.call(t, "POST", PP, tok("pro"), body); r.status != 201 || strings.Contains(string(r.body), "shadows") {
+		t.Errorf("a channel-wide placement of httpfs: %d %s", r.status, r.body)
+	}
 	ix := m.call(t, "GET", "/api/v1/tenants/acme/channels/prod/extensions/httpfs", "", "")
-	if row := ix.json(t)["releases"].([]any)[0].(map[string]any); row["origin"] != "publication" || strings.Contains(string(ix.body), "shadows") {
+	if row := ix.json(t)["releases"].([]any)[0].(map[string]any); row["origin"] != "placement" || strings.Contains(string(ix.body), "shadows") {
 		t.Errorf("httpfs in the index: %s", ix.body)
-	}
-	// a promotion likewise: channel-wide grants on both sides
-	grant("pro", "promote", "staging", "")
-	grant("pro", "publish", "prod", "")
-	grant("prx", "promote", "staging", "") // promote without publish on the source
-	body := `{"from_channel":"prod","version":"1.0"}`
-	const SP = "/api/v1/tenants/acme/channels/staging/extensions/httpfs/releases/promote"
-	if r := m.call(t, "POST", SP, tok("prx"), body); r.status != 404 {
-		t.Errorf("a promote of httpfs without publish on its source: %d", r.status)
-	}
-	if r := m.call(t, "POST", SP, tok("pro"), body); r.status != 201 || strings.Contains(string(r.body), "shadows") {
-		t.Errorf("a channel-wide promote of httpfs: %d %s", r.status, r.body)
 	}
 }
 
-func TestPromotionAndBlocks(t *testing.T) {
+// Spec 0053 phase 4d: a promote holder places, by the place route, a version its channel's previous
+// channel serves (what a promotion did); a block yanks both channels' releases and refuses the body.
+func TestPlacementAndBlocks(t *testing.T) {
 	m := newMgmt(t)
 	grant := func(sub, verb, channel, ext string) {
 		if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|"+sub, []string{verb}, tenants.GrantOn{Channel: channel, Package: ext}); err != nil {
@@ -164,46 +170,63 @@ func TestPromotionAndBlocks(t *testing.T) {
 	tok := func(sub string) string {
 		return m.keys.sign(t, idpURL, map[string]any{"sub": sub, "aud": publicURL + "/acme"})
 	}
-	grant("ci", "publish", "staging", "newext")
+	ta := m.toks["tenant admin"]
+	grant("ci", "publish", "", "newext")
 	grant("rm", "promote", "prod", "newext")
-	grant("rm", "publish", "staging", "newext")
-	grant("rp", "promote", "prod", "newext") // promote without publish on the source
+	grant("rp", "promote", "staging", "newext") // promote, not on prod
 	file := built(t, "1.0", "newext_duckdb_cpp_init")
-	S := "/api/v1/tenants/acme/channels/staging/extensions/newext/releases"
-	r := m.upload(t, S+"?version=1.0&platform=linux_amd64&visibility=public", tok("ci"), file)
+	const C = "/api/v1/tenants/acme/catalogue/extensions/newext/builds"
+	r := m.upload(t, C+"?version=1.0&platform=linux_amd64&visibility=public", tok("ci"), file)
 	if r.status != 201 {
-		t.Fatalf("publish to staging: %d %s", r.status, r.body)
+		t.Fatalf("publish: %d %s", r.status, r.body)
 	}
 	hash := r.json(t)["body_hash"].(string)
-	// the release manager finds it, then promotes the version
-	if got := m.call(t, "GET", S, tok("rm"), "").json(t)["releases"].([]any); len(got) != 1 {
-		t.Fatalf("staging releases for rm: %v", got)
+	const PR = "/api/v1/tenants/acme/channels/prod/extensions/newext/releases/place"
+	body := `{"source":"tenant","version":"1.0"}`
+	if r := m.call(t, "POST", PR, tok("rm"), body); r.status != 404 { // no order: prod has no previous channel
+		t.Errorf("a placement without a previous channel: %d %s", r.status, r.body)
 	}
-	const PR = "/api/v1/tenants/acme/channels/prod/extensions/newext/releases/promote"
-	if r := m.call(t, "POST", PR, tok("rp"), `{"from_channel":"staging","version":"1.0"}`); r.status != 404 {
-		t.Errorf("promote without publish on the source: %d %s", r.status, r.body)
+	if r := m.call(t, "PUT", "/api/v1/tenants/acme/channel-order", ta, `{"order":[{"channel":"staging","next":"prod"}]}`); r.status != 200 {
+		t.Fatalf("the order: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "POST", PR, tok("ci"), `{"from_channel":"staging","version":"1.0"}`); r.status != 404 {
-		t.Errorf("promote without promote: %d", r.status)
+	if r := m.call(t, "POST", PR, tok("rm"), body); r.status != 404 { // staging does not serve it
+		t.Errorf("a placement of what staging does not serve: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "POST", PR, tok("rm"), `{"from_channel":"staging","version":"1.0","visibility":"public"}`); r.status != 400 {
+	if r := m.call(t, "POST", "/api/v1/tenants/acme/channels/staging/extensions/newext/releases/place", m.toks["server admin"], body); r.status != 201 {
+		t.Fatalf("placed in staging: %d %s", r.status, r.body)
+	}
+	// staging's index shows it to anyone; the release manager places the version
+	if got := m.call(t, "GET", "/api/v1/tenants/acme/channels/staging/extensions/newext", "", "").json(t)["releases"].([]any); len(got) != 1 {
+		t.Fatalf("staging's index: %v", got)
+	}
+	if r := m.call(t, "POST", PR, tok("rp"), body); r.status != 404 {
+		t.Errorf("place without promote on prod: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "POST", PR, tok("ci"), body); r.status != 404 {
+		t.Errorf("place without promote: %d", r.status)
+	}
+	if r := m.call(t, "POST", PR, tok("rm"), `{"source":"tenant","version":"1.0","visibility":"public"}`); r.status != 400 {
 		t.Errorf("widening visibility: %d", r.status)
 	}
-	r = m.call(t, "POST", PR, tok("rm"), `{"from_channel":"staging","version":"1.0"}`)
+	if r := m.call(t, "POST", "/api/v1/tenants/acme/channels/prod/extensions/newext/releases/promote", tok("rm"),
+		`{"from_channel":"staging","version":"1.0"}`); r.status != 404 && r.status != 405 {
+		t.Errorf("the promotion route: %d", r.status)
+	}
+	r = m.call(t, "POST", PR, tok("rm"), body)
 	if r.status != 201 {
-		t.Fatalf("promote: %d %s", r.status, r.body)
+		t.Fatalf("placed: %d %s", r.status, r.body)
 	}
 	rels := r.json(t)["releases"].([]any)
-	if len(rels) != 1 || rels[0].(map[string]any)["origin"] != "promotion" || rels[0].(map[string]any)["visibility"] != "public" {
-		t.Fatalf("promoted: %v", rels)
+	if len(rels) != 1 || rels[0].(map[string]any)["origin"] != "placement" || rels[0].(map[string]any)["visibility"] != "public" {
+		t.Fatalf("placed: %v", rels)
 	}
-	if r := m.call(t, "POST", PR, tok("rm"), `{"from_channel":"staging","version":"1.0"}`); r.status != 200 {
-		t.Errorf("promote again: %d", r.status)
+	if r := m.call(t, "POST", PR, tok("rm"), body); r.status != 200 {
+		t.Errorf("placed again: %d", r.status)
 	}
 	// the index: origin for everyone, provenance for the extension's publishers
 	idx := "/api/v1/tenants/acme/channels/prod/extensions/newext"
 	row := m.call(t, "GET", idx, "", "").json(t)["releases"].([]any)[0].(map[string]any)
-	if row["origin"] != "promotion" || row["provenance"] != nil {
+	if row["origin"] != "placement" || row["provenance"] != nil {
 		t.Errorf("anonymous row: %v", row)
 	}
 	if row := m.call(t, "GET", idx, tok("rm"), "").json(t)["releases"].([]any)[0].(map[string]any); row["provenance"] == nil {
@@ -211,7 +234,6 @@ func TestPromotionAndBlocks(t *testing.T) {
 	}
 
 	// block: the tenant administrator bans the body; both channels' releases are yanked
-	ta := m.toks["tenant admin"]
 	const B = "/api/v1/tenants/acme/blocks"
 	if r := m.call(t, "POST", B, tok("rm"), `{"body_hash":"`+hash+`","reason":"x"}`); r.status != 404 {
 		t.Errorf("block by a publisher: %d", r.status)
@@ -224,7 +246,7 @@ func TestPromotionAndBlocks(t *testing.T) {
 	if row["state"] != "yanked" || row["blocked"] != true {
 		t.Errorf("blocked row: %v", row)
 	}
-	if r := m.upload(t, S+"?version=1.0&platform=linux_amd64", tok("ci"), file); r.status != 409 {
+	if r := m.upload(t, C+"?version=1.0&platform=linux_amd64", tok("ci"), file); r.status != 409 {
 		t.Errorf("publishing a blocked body: %d %s", r.status, r.body)
 	}
 	if got := m.call(t, "GET", B, ta, "").json(t)["blocks"].([]any); len(got) != 1 {
@@ -244,16 +266,16 @@ func TestPromotionAndBlocks(t *testing.T) {
 // Uploads run at most publish.max_per_principal at once per principal.
 func TestUploadConcurrency(t *testing.T) {
 	m := newMgmt(t)
-	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|pat", []string{"publish"}, tenants.GrantOn{Channel: "prod"}); err != nil {
+	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|pat", []string{"publish"}, tenants.GrantOn{}); err != nil {
 		t.Fatal(err)
 	}
 	tok := m.keys.sign(t, idpURL, map[string]any{"sub": "pat", "aud": publicURL + "/acme"})
-	const P = "/api/v1/tenants/acme/channels/prod/extensions/"
+	const P = "/api/v1/tenants/acme/catalogue/extensions/"
 	pr, pw := io.Pipe()
 	done := make(chan int)
 	started := make(chan struct{}, 1) // buffered: the reader may signal before the test waits
 	go func() {
-		req := httptest.NewRequest("POST", P+"a1/releases?version=1.0&platform=linux_amd64", io.TeeReader(pr, notify{started}))
+		req := httptest.NewRequest("POST", P+"a1/builds?version=1.0&platform=linux_amd64", io.TeeReader(pr, notify{started}))
 		req.ContentLength = 4096
 		req.Header.Set("Content-Type", "application/octet-stream")
 		req.Header.Set("Authorization", "Bearer "+tok)
@@ -267,7 +289,7 @@ func TestUploadConcurrency(t *testing.T) {
 	pr2, pw2 := io.Pipe()
 	started2 := make(chan struct{}, 1)
 	go func() {
-		req := httptest.NewRequest("POST", P+"a2/releases?version=1.0&platform=linux_amd64", io.TeeReader(pr2, notify{started2}))
+		req := httptest.NewRequest("POST", P+"a2/builds?version=1.0&platform=linux_amd64", io.TeeReader(pr2, notify{started2}))
 		req.ContentLength = 4096
 		req.Header.Set("Content-Type", "application/octet-stream")
 		req.Header.Set("Authorization", "Bearer "+tok)
@@ -278,7 +300,7 @@ func TestUploadConcurrency(t *testing.T) {
 	_, _ = pw2.Write([]byte{1})
 	<-started2
 	// two uploads hold pat's slots: a third answers 429
-	if r := m.upload(t, P+"a3/releases?version=1.0&platform=linux_amd64", tok, built(t, "1.0", "a3_duckdb_cpp_init")); r.status != http.StatusTooManyRequests ||
+	if r := m.upload(t, P+"a3/builds?version=1.0&platform=linux_amd64", tok, built(t, "1.0", "a3_duckdb_cpp_init")); r.status != http.StatusTooManyRequests ||
 		r.header.Get("Retry-After") != "5" || r.json(t)["type"] != "urn:kista:problem:upload-slots" {
 		t.Errorf("a third upload: %d", r.status)
 	}

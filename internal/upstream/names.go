@@ -90,12 +90,13 @@ func (s *Service) readNames(ctx context.Context, tenant string, u store.Upstream
 }
 
 // discover reads a "*" mirror's names from its kista remote and keeps those its "*" takes (spec
-// 0039): a name that passes a pull-through "*"'s checks (the grammar, not an alias) and that no other
-// upstream of the home channel lists or discovered first (until spec 0053 phase 4d); a name another
-// source of the tenant holds is kept (spec 0053 phase 4b: each channel's rule decides); at most
+// 0039): a name that passes a pull-through "*"'s checks (the grammar, not an alias) and that it does
+// not list itself; a name another source of the tenant holds is kept (spec 0053 phase 4b: each
+// channel's rule decides; phase 4d: another upstream listing it too, as well); at most
 // MaxDiscoveredNames, by name. Only a complete listing within the cap removes names absent from it.
-// A name newly kept succeeds a removed upstream's rule of it in the home channel (spec 0031, until
-// spec 0053 phase 5a). A change renews the tenant's snapshots. It answers the upstream as it is then.
+// A name newly kept succeeds a removed upstream's rule of it in the channels that follow the mirror
+// (spec 0031, until spec 0053 phase 5a). A change renews the tenant's snapshots. It answers the
+// upstream as it is then.
 func (s *Service) discover(ctx context.Context, a authz.Actor, tenant string, u store.Upstream, res *Result) (store.Upstream, error) {
 	problem := func(detail string) {
 		if len(res.Problems) < maxProblems {
@@ -112,9 +113,9 @@ func (s *Service) discover(ctx context.Context, a authz.Actor, tenant string, u 
 			return u, nil
 		}
 	}
-	var names []string
+	var names, kept []string
 	var over, room int
-	err := s.Store.InTenantTx(ctx, u.TenantID, homeLocks(u), func(tx *store.Tx) error {
+	err := s.Store.InTenantTx(ctx, u.TenantID, []string{store.TenantUpstreamLock(u.TenantID)}, func(tx *store.Tx) error {
 		cur, err := tx.GetUpstreamByID(ctx, u.ID)
 		if err != nil {
 			return err
@@ -123,18 +124,13 @@ func (s *Service) discover(ctx context.Context, a authz.Actor, tenant string, u 
 			u = cur
 			return nil
 		}
-		// TODO(spec 0053 phase 4d): names another upstream of the home channel lists, with the home channel
-		listed, found, err := tx.ChannelNames(ctx, cur.ChannelID, cur.ID)
-		if err != nil {
-			return err
-		}
 		// spec 0053 phase 4b: a name another source of the tenant holds is kept too: a follow takes any
 		// name, and a channel's rule decides
-		names, over = nil, 0
+		names, kept, over = nil, nil, 0
 		taken := map[string]bool{}
 		for _, n := range got.names {
 			if taken[n] || release.ValidName(n) != nil || !release.AnyTakes(pkgtype.DuckDBExtension, n) ||
-				listed[n] || found[n] || slices.ContainsFunc(cur.Entries, func(e store.UpstreamEntry) bool { return e.Name == n }) {
+				slices.ContainsFunc(cur.Entries, func(e store.UpstreamEntry) bool { return e.Name == n }) {
 				continue
 			}
 			taken[n] = true
@@ -159,18 +155,17 @@ func (s *Service) discover(ctx context.Context, a authz.Actor, tenant string, u 
 		if u, err = tx.GetUpstreamByID(ctx, cur.ID); err != nil {
 			return err
 		}
-		var kept []string // the names it discovered now: each may succeed a removed upstream (spec 0031)
-		for _, n := range u.Discovered {
+		for _, n := range u.Discovered { // the names it discovered now: each may succeed a removed upstream (spec 0031)
 			if !slices.Contains(cur.Discovered, n) {
 				kept = append(kept, n)
 			}
 		}
-		if err := succeed(ctx, tx, a, u, kept); err != nil {
-			return err
-		}
 		return bumpTenant(ctx, tx, cur.TenantID)
 	})
 	if err != nil {
+		return u, err
+	}
+	if err := s.Releases.SucceedInFollowers(ctx, a, u.TenantID, store.UpstreamSource(u.ID), kept); err != nil {
 		return u, err
 	}
 	if over > 0 {

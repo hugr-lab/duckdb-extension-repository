@@ -23,9 +23,9 @@ func TestLicenseKeys(t *testing.T) {
 		p1 := store.Publisher{TenantID: tn.ID, Name: "p1", CreatedBy: "os:1:t"}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p1) })
 		u1 := store.NewID()
-		if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, tenant_id, name, kind, channel_id, mode, visibility, state, version, "+
-			"request_dry_run, created_at, created_by) VALUES (?, ?, 'u1', 'repository', ?, 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
-			u1, tn.ID, prod.ID, false, store.TimeArg(s, s.Now())); err != nil {
+		if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, "+
+			"request_dry_run, created_at, created_by) VALUES (?, ?, 'u1', 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
+			u1, tn.ID, false, store.TimeArg(s, s.Now())); err != nil {
 			t.Fatal(err)
 		}
 		ps, us := store.PublisherSource(p1.ID), store.UpstreamSource(u1)
@@ -42,7 +42,7 @@ func TestLicenseKeys(t *testing.T) {
 				if err := tx.InsertRelease(ctx, &r, "os:1:t"); err != nil {
 					return err
 				}
-				_, err := tx.SetChannelSource(ctx, ch.ID, b.Name, src, "os:1:t") // the channel serves it (spec 0031)
+				_, err := tx.SetChannelRule(ctx, ch.ID, b.Name, src, store.RuleManual, "os:1:t") // the channel serves it (spec 0031)
 				return err
 			})
 			return b, r
@@ -110,7 +110,7 @@ func TestLicenseKeys(t *testing.T) {
 		// a channel that serves the name from another source does not make the build live; the
 		// source's newest available version still counts
 		inTx(t, s, func(tx *store.Tx) error {
-			_, err := tx.SetChannelSource(ctx, prod.ID, "tresor", us, "os:1:t")
+			_, err := tx.SetChannelRule(ctx, prod.ID, "tresor", us, store.RuleManual, "os:1:t")
 			return err
 		})
 		b3 := cppBuild(tn, "tresor", "2.0", "c") // p1's newer version, without keys
@@ -120,7 +120,7 @@ func TestLicenseKeys(t *testing.T) {
 			t.Fatalf("live keys of a source the channel does not serve, its newest version declaring none: %q", got)
 		}
 		inTx(t, s, func(tx *store.Tx) error {
-			_, err := tx.SetChannelSource(ctx, prod.ID, "tresor", ps, "os:1:t")
+			_, err := tx.SetChannelRule(ctx, prod.ID, "tresor", ps, store.RuleManual, "os:1:t")
 			return err
 		})
 		// spec 0035: the listing is LiveLicenseKeys of every entry, each with its builds; u1's record of

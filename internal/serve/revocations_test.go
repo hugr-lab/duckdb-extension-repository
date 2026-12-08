@@ -19,9 +19,9 @@ import (
 func TestRevocationsRoute(t *testing.T) {
 	en, idp, adm := authEnv(t, "https")
 	tok := idp.token(t, nil)
-	pub := en.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	priv := en.add(t, ext(t, 2000, 2, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor", Private: true})
-	en.add(t, ext(t, 2000, 3, cpp("2.0")), release.AddOptions{Unchecked: true, Name: "acl"})
+	pub := en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
+	priv := en.add(t, ext(t, 2000, 2, cpp("1.1")), addOpts{Name: "tresor", Private: true})
+	en.add(t, ext(t, 2000, 3, cpp("2.0")), addOpts{Name: "acl"})
 	for _, r := range []store.Release{pub, priv} {
 		if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "tresor", r.ID, release.Yank, 0); err != nil {
 			t.Fatal(err)
@@ -50,7 +50,7 @@ func TestRevocationsRoute(t *testing.T) {
 		t.Fatalf("conditional: %d", a.status)
 	}
 	// a private row added moves no anonymous ETag: it hashes the public view only
-	hidden := en.add(t, ext(t, 2000, 4, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "hidden", Private: true})
+	hidden := en.add(t, ext(t, 2000, 4, cpp("1.0")), addOpts{Name: "hidden", Private: true})
 	if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "hidden", hidden.ID, release.Yank, 0); err != nil {
 		t.Fatal(err)
 	}

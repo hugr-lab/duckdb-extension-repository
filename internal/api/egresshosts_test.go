@@ -59,7 +59,7 @@ func TestEgressHostsAPI(t *testing.T) {
 	tom := m.toks["tenant admin"]
 	key := `"keys":["sha256:` + strings.Repeat("1", 64) + `"]`
 	upstream := func(name, kind, prefix, mode string) string {
-		b := `{"name":"` + name + `","kind":"` + kind + `","channel":"prod","platforms":["linux_amd64"],"extensions":[{"name":"x"}]`
+		b := `{"name":"` + name + `","kind":"` + kind + `","platforms":["linux_amd64"],"extensions":[{"name":"x"}]`
 		if prefix != "" {
 			b += `,"prefix":"` + prefix + `",` + key
 		}

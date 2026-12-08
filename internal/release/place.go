@@ -30,9 +30,6 @@ type PlaceOptions struct {
 	PackageType string
 	Private     bool // narrow the visibility (a placement never widens it)
 	NotCurrent  bool
-	// Early places a held entry (spec 0033 phase A2): a channel administrator's choice to take a
-	// version sooner, audited (release.place's early); anyone else is refused.
-	Early bool
 }
 
 // Place releases a source's builds of a version of name, those the channel serves, into a signed
@@ -41,8 +38,8 @@ type PlaceOptions struct {
 // with the release, where it has none. A channel administrator may place any checked build of the
 // catalogue; anyone else (a promote holder) only builds live (active or deprecated) in the channel's
 // previous channel of the order (spec 0043), which must serve the name from the source, private
-// where they are private there, and learns nothing else (404). A held entry is placed only early, by a
-// channel administrator (spec 0033 phase A2).
+// where they are private there, and learns nothing else (404): spec 0053 phase 4d, what a promotion
+// did. A revoked entry is placed by no one.
 func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, name string, o PlaceOptions) ([]store.Release, bool, error) {
 	res := authz.Resource{Tenant: tenant, Channel: channel, Package: name}
 	if err := s.Authz.Allow(ctx, a, authz.VerbPromote, res); err != nil {
@@ -56,9 +53,6 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		admin = false
 	} else if err != nil {
 		return nil, false, err
-	}
-	if o.Early && !admin {
-		return nil, false, fmt.Errorf("%w: early is a channel administrator's", authz.ErrDenied)
 	}
 	missing := fmt.Errorf("%w: release", store.ErrNotFound) // what a non-administrator learns
 	sc, err := s.Store.GetServeChannel(ctx, tenant, channel)
@@ -95,7 +89,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		if prev == "" {
 			return nil, false, missing
 		}
-		// what the previous channel serves: its source for the name (as a promotion takes it)
+		// what the previous channel serves: its source for the name
 		sel, err := s.Store.ChannelSources(ctx, prevID)
 		if err != nil {
 			return nil, false, err
@@ -121,7 +115,6 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		return nil, false, err
 	}
 	var items []item
-	now, early := s.Store.Now(), false
 	for _, b := range builds {
 		if b.PackageVersion != o.Version || servable(capis, b) != nil || never[b.ID] {
 			continue
@@ -143,16 +136,9 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		if b.Withdrawn() { // spec 0033 phase B: early or not; checked again under the channel lock
 			return nil, false, fmt.Errorf("%w: %s %s %s from %s", store.ErrWithdrawn, b.Name, b.PackageVersion, b.Platform, o.Source)
 		}
-		if b.Held(now) || b.Revoked() { // spec 0033 phase A2: checked again under the channel lock
-			if !o.Early {
-				if b.Revoked() {
-					return nil, false, fmt.Errorf("%w: %s %s %s was revoked (its publisher key revoked with purge_held, or its publisher removed, after it was released); "+
-						"a channel administrator places it early (early)", ErrHeld, b.Name, b.PackageVersion, b.Platform)
-				}
-				return nil, false, fmt.Errorf("%w: %s %s %s is held until %s; a channel administrator places it early (early)", ErrHeld,
-					b.Name, b.PackageVersion, b.Platform, b.AvailableAt.UTC().Format(time.RFC3339))
-			}
-			early = true
+		if b.Revoked() { // spec 0033 phase A2: checked again under the channel lock
+			return nil, false, fmt.Errorf("%w: %s %s %s was revoked (its publisher key revoked with purge_held, or its publisher removed, after it was released); "+
+				"nothing places it again", ErrHeld, b.Name, b.PackageVersion, b.Platform)
 		}
 		sv, err := vis.of(ctx, src)
 		if err != nil {
@@ -169,7 +155,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 			}
 		}
 		it := s.placement(tenant, b, src, base, a, "hand", o.Private)
-		it.notCurrent, it.early, it.hand = o.NotCurrent, o.Early, true
+		it.notCurrent, it.hand = o.NotCurrent, true
 		items = append(items, it)
 	}
 	if len(items) == 0 {
@@ -178,7 +164,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		}
 		return nil, false, fmt.Errorf("%w: no build of %s %s from %s that the channel serves", store.ErrNotFound, name, o.Version, o.Source)
 	}
-	return s.insert(ctx, a, ch.ID, items, placeEvent(ctx, name, o.Source, "hand", early))
+	return s.insert(ctx, a, ch.ID, items, placeEvent(ctx, name, o.Source, "hand"))
 }
 
 // liveIn reports whether a build is live (an active or deprecated release) in a channel (spec 0053:
@@ -221,17 +207,14 @@ func (s *Service) placement(tenant string, b store.Build, source, base string, a
 	return it
 }
 
-// placeEvent writes release.place; early says a held entry was placed early (spec 0033 phase A2).
-func placeEvent(ctx context.Context, name, source, how string, early bool) eventFn {
+// placeEvent writes release.place.
+func placeEvent(ctx context.Context, name, source, how string) eventFn {
 	return func(tx *store.Tx, c store.Channel, made []store.Release) error {
 		ids := make([]string, len(made))
 		for i, r := range made {
 			ids[i] = r.ID
 		}
 		f := map[string]any{"releases": ids, "name": name, "version": made[0].PackageVersion, "source": source, "placed": how}
-		if early {
-			f["early"] = true
-		}
 		return tx.Event(ctx, c.TenantID, made[0].CreatedBy, "release.place", "channel:"+c.Name+"/ext:"+name, f)
 	}
 }
@@ -472,7 +455,7 @@ func lookOf(ch store.Channel, source string, capis map[string][]store.CAPI, buil
 		if !b.Checked || servable(capis, b) != nil || never[b.ID] || lk.sv.had[[3]string{b.PackageVersion, b.Platform, b.Slot()}] {
 			continue
 		}
-		if b.Revoked() || b.Withdrawn() { // spec 0033: revoked, only a channel administrator places it (early); withdrawn, no one
+		if b.Revoked() || b.Withdrawn() { // spec 0033: revoked or withdrawn, no one places it
 			continue
 		}
 		lk.cands = append(lk.cands, candidate{b: b, at: b.DelayedIn(ch.Hold), newer: newer(b.PackageVersion, lk.sv.cells(b), lk.sv.newest, order)})
@@ -501,13 +484,12 @@ func (s *Service) blockedNow(tenantID string) blockedFn {
 // placing automatically (auto) it is what the next look places, once the channel's delay has passed
 // (spec 0053: the one delay; WaitsUntil says when): per platform and slot the newest candidate, so
 // a blocked newest one, which the pass tries all the same (its refusal is the rule's outcome), leaves
-// that slot nothing waiting. Under a manual rule it is what an administrator may place by hand: an
-// entry its source holds is not (it takes early until spec 0053 phase 4d), and an administrator may
-// take an older one.
-func waitingOf(ctx context.Context, source string, lk ruleLook, now time.Time, auto bool, blocked blockedFn) (string, error) {
+// that slot nothing waiting. Under a manual rule it is what an administrator may place by hand (an
+// administrator may take an older one).
+func waitingOf(ctx context.Context, source string, lk ruleLook, auto bool, blocked blockedFn) (string, error) {
 	var cands []store.Build
 	for _, c := range lk.cands {
-		if c.newer && (auto || !c.b.Held(now)) && !lk.sv.held[c.b.PackageVersion] {
+		if c.newer && !lk.sv.held[c.b.PackageVersion] {
 			cands = append(cands, c.b)
 		}
 	}
@@ -632,9 +614,9 @@ func (s *Service) tellWaiting(ctx context.Context, r store.DueRule, start time.T
 // have or had; for both modes, a build of a version the channel holds (an active release of the
 // source) in a slot it lacks, not current where a newer version serves and private where the version
 // is. Never a build whose slot has or had the version (a yanked or purged one stays out), nor one
-// purged for good, nor one within the channel's delay (spec 0053: the one delay; its source's hold
-// delays no automatic placement), nor one revoked. Each build is placed on its own, renewing the caller's lease first; it returns how many
-// were placed and the first failure's text ("" for none).
+// purged for good, nor one within the channel's delay (spec 0053: the one delay), nor one revoked.
+// Each build is placed on its own, renewing the caller's lease first; it returns how many were placed
+// and the first failure's text ("" for none).
 func (s *Service) PlaceRule(ctx context.Context, r store.DueRule, renew func(context.Context) error) (int, string, error) {
 	res, err := s.placeRule(ctx, r, renew)
 	return res.placed, res.failure, err
@@ -652,14 +634,9 @@ type lookResult struct {
 	order            versionOrder // the source's (tellWaiting compares the version it last told of)
 }
 
-// placeRule is PlaceRule, with the rest of its look (lookResult). A rule without a mode (an
-// arrival's on a channel's route, until spec 0053 phase 4d) places nothing: the channel serves what
-// lands in it.
+// placeRule is PlaceRule, with the rest of its look (lookResult).
 func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(context.Context) error) (lookResult, error) {
 	how := r.Mode
-	if r.Mode == store.RuleNone {
-		return lookResult{}, nil
-	}
 	if r.Mode == store.RuleFollow { // a follow's rule: as the follow's mode (spec 0053), manual once the channel no longer follows
 		mode, err := s.Store.FollowMode(ctx, r.ChannelID, r.Source)
 		if err != nil {
@@ -701,20 +678,13 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 	}
 	sv := lk.sv
 	var items []item
-	var due time.Time                   // when the first hold this look waits for ends
+	var due time.Time                   // when the first delay this look waits for ends
 	best := map[[2]string]store.Build{} // (platform, slot) → the newest new version
 	for _, c := range lk.cands {
 		b := c.b
-		// spec 0041: under a manual rule a newer version starts waiting for an administrator when its
-		// source's hold ends (a placement by hand takes early before), and the pass looks again then to
-		// tell of it
-		if r.Mode == store.RuleManual && c.newer && b.Held(now) {
-			due = earliest(due, b.AvailableAt)
-		}
-		// spec 0053: an entry within the channel's delay (the one delay; a source's hold delays no
-		// automatic placement) waits, and the pass looks again when the first delay ends; then only a
-		// version newer than what the channel had, so an older version whose delay ends later does not
-		// overtake a newer one
+		// spec 0053: an entry within the channel's delay (the one delay) waits, and the pass looks again
+		// when the first delay ends; then only a version newer than what the channel had, so an older
+		// version whose delay ends later does not overtake a newer one
 		if c.at.After(now) {
 			due = earliest(due, c.at)
 			continue
@@ -768,7 +738,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 	})
 	res := lookResult{current: lk.current, order: lk.order}
 	if r.Mode == store.RuleManual {
-		if res.waiting, err = waitingOf(ctx, r.Source, lk, now, false, s.blockedNow(r.TenantID)); err != nil {
+		if res.waiting, err = waitingOf(ctx, r.Source, lk, false, s.blockedNow(r.TenantID)); err != nil {
 			return lookResult{}, err
 		}
 	}
@@ -782,9 +752,9 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 				return res, err
 			}
 		}
-		_, existed, err := s.insert(ctx, placer, r.ChannelID, []item{it}, placeEvent(ctx, r.Name, label, how, false))
+		_, existed, err := s.insert(ctx, placer, r.ChannelID, []item{it}, placeEvent(ctx, r.Name, label, how))
 		switch {
-		// a hold raised since the read, or (spec 0053 phase 4c) a newer version placed since the look:
+		// a delay raised since the read, or (spec 0053 phase 4c) a newer version placed since the look:
 		// looked at again shortly (a held version it completes is then placed not current)
 		case errors.Is(err, ErrHeld), errors.Is(err, errSuperseded):
 			if soon := s.Store.Now().Add(time.Minute); due.IsZero() || soon.Before(due) {
@@ -905,7 +875,7 @@ func (p *Placer) channel(ctx context.Context, channelID string, follows []store.
 			return // the lease was lost: another replica goes on
 		}
 		start := p.Service.Store.Now()
-		placed, skips, failure, err := p.Service.PlaceFollow(ctx, f, renew)
+		placed, failure, err := p.Service.PlaceFollow(ctx, f, renew)
 		if errors.Is(err, errLeaseLost) {
 			return
 		}
@@ -916,7 +886,7 @@ func (p *Placer) channel(ctx context.Context, channelID string, follows []store.
 		if placed > 0 || failure != "" {
 			p.Log.Info("release: placed a follow's names", "channel", channelID, "source", f.Source, "placed", placed, "failure", failure)
 		}
-		if err := p.Service.Store.FollowLook(ctx, f, start, start.Add(-placeSkew), skips); err != nil {
+		if err := p.Service.Store.FollowLook(ctx, f, start, start.Add(-placeSkew)); err != nil {
 			p.Log.Error("release: recording a follow's look", "channel", channelID, "source", f.Source, "error", err)
 		}
 	}

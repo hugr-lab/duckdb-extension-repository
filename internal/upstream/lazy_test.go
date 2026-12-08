@@ -145,13 +145,15 @@ func TestLazyRun(t *testing.T) {
 		if _, ok := en.asks(t, u)[[3]string{"v2.1.0", "linux_amd64", "c"}]; ok {
 			t.Fatal("an ask outlived its entry")
 		}
+		// a channel dropping a DuckDB version leaves the asks (spec 0053 phase 4d: the matrix is the
+		// server's or the upstream's own; an ask goes when its version leaves the matrix)
 		en.ask(t, u, "v2.1.0", "linux_amd64", "b")
 		must(t, func() error {
 			_, err := en.ten.SetChannelVersions(ctx, admin, "acme", "prod", nil, []string{"v2.1.0"})
 			return err
 		})
-		if got := en.asks(t, u); len(got) != 1 {
-			t.Fatalf("asks after the version went: %v", got)
+		if got := en.asks(t, u); len(got) != 2 {
+			t.Fatalf("asks after the channel dropped the version: %v", got)
 		}
 	})
 }
@@ -246,7 +248,7 @@ func TestFetchModes(t *testing.T) {
 		if _, err := en.up.SetFetchMode(ctx, admin, "acme", "pt", store.FetchLazy, 0); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("a pull-through turning lazy: %v", err)
 		}
-		core := upstream.Spec{Name: "core", Kind: store.UpstreamCore, Channel: "mirror", Visibility: store.Public, Platforms: []string{"linux_amd64"},
+		core := upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "mirror", Visibility: store.Public, Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "json"}}, FetchMode: store.FetchLazy}
 		if _, err := en.up.Add(ctx, admin, "acme", core); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("a lazy mirror in a passthrough channel: %v", err)
@@ -407,7 +409,7 @@ func TestLazyAsk(t *testing.T) {
 			t.Fatalf("the snapshot's lazy mirror: %+v", pt)
 		}
 		miss := func(name string) release.Miss {
-			return release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
+			return release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
 				Principal: "user:alice", Lazy: true}
 		}
 		a, b := en.puller(), en.puller()
@@ -476,7 +478,7 @@ func TestLazyAsk(t *testing.T) {
 		}
 		// a cell nothing fetched is coming for two minutes after its ask; a plain request after them
 		// opens them again (it is offered again), a versioned one does not
-		b21 := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.1.0", Platform: "linux_amd64", Name: "b",
+		b21 := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.1.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true}
 		if coming, _ := a.Ask(ctx, false, b21); coming {
 			t.Fatal("a versioned ask is never coming")
@@ -525,13 +527,13 @@ func TestCallerShare(t *testing.T) {
 		u := lazySetup(t, en)
 		p := en.puller()
 		for i := range 10 {
-			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
+			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
 				Name: fmt.Sprintf("n%d", i), Principal: "client:downstream", Lazy: true})
 		}
 		if q := p.Queued(); q != 8 {
 			t.Fatalf("queued: %d", q)
 		}
-		p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
+		p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true})
 		if q := p.Queued(); q != 9 {
 			t.Fatalf("another caller's miss: %d queued", q)
@@ -541,7 +543,7 @@ func TestCallerShare(t *testing.T) {
 		}
 		// pull-through misses take the share too (not counted as asks)
 		for i := range 9 {
-			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
+			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
 				Name: fmt.Sprintf("p%d", i), Principal: "client:other"})
 		}
 		if q := p.Queued(); q != 17 {

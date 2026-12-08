@@ -698,18 +698,15 @@ func init() {
 		{"tenants/{t}/channels/{c}/keys/{id}/activate", map[string]rule{http.MethodPost: m(pathAdmin, (*Handler).activateKey)}},
 		{"tenants/{t}/channels/{c}/keys/{id}/retire", map[string]rule{http.MethodPost: m(pathAdmin, (*Handler).retireKey)}},
 		{"tenants/{t}/channels/{c}/releases", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).channelReleases)}},
-		// spec 0008: publication, promotion; the extension's release reads are open to publishers
+		// spec 0008: the extension's release reads are open to publishers (spec 0053 phase 4d: publication
+		// is into the catalogue only, promotion a placement)
 		{"tenants/{t}/channels/{c}/extensions/{ext}/releases", map[string]rule{
-			http.MethodGet: {access: pathVerbs, verbs: readers, manage: true, publishers: true, handle: (*Handler).extReleases},
-			http.MethodPost: {access: pathVerbs, verbs: []authz.Verb{authz.VerbPublish}, manage: true, raw: true, publishers: true,
-				handle: (*Handler).publishRelease}}},
-		// spec 0033: placing a catalogue build by hand (promote on the name, as a promotion)
+			http.MethodGet: {access: pathVerbs, verbs: readers, manage: true, publishers: true, handle: (*Handler).extReleases}}},
+		// spec 0033: placing a catalogue build by hand (promote on the name; spec 0053: a promote holder
+		// places what the previous channel of the order serves)
 		{"tenants/{t}/channels/{c}/extensions/{ext}/releases/place", map[string]rule{
 			http.MethodPost: {access: pathVerbs, verbs: []authz.Verb{authz.VerbPromote}, manage: true, body: true, publishers: true,
 				handle: (*Handler).placeRelease}}},
-		{"tenants/{t}/channels/{c}/extensions/{ext}/releases/promote", map[string]rule{
-			http.MethodPost: {access: pathVerbs, verbs: []authz.Verb{authz.VerbPromote}, manage: true, body: true, publishers: true,
-				handle: (*Handler).promoteRelease}}},
 		{"tenants/{t}/channels/{c}/extensions/{ext}/releases/{id}", map[string]rule{
 			http.MethodGet: {access: pathVerbs, verbs: readers, manage: true, publishers: true, handle: (*Handler).getRelease},
 			// spec 0016 phase 2: purging a yanked release
@@ -742,8 +739,6 @@ func init() {
 			http.MethodPost: mb(pathAdmin, (*Handler).addPublisher)}},
 		{"tenants/{t}/publishers/{name}", map[string]rule{http.MethodGet: audited((*Handler).getPublisher),
 			http.MethodDelete: m(pathAdmin, (*Handler).removePublisher)}},
-		// spec 0033 phase A2: a publisher's hold (the tenant's administrators')
-		{"tenants/{t}/publishers/{name}/hold", map[string]rule{http.MethodPut: mb(pathAdmin, (*Handler).setPublisherHold)}},
 		// spec 0023: a publisher's public SSH keys
 		{"tenants/{t}/publishers/{name}/keys", map[string]rule{http.MethodGet: audited((*Handler).listPublisherKeys),
 			http.MethodPost: mb(pathAdmin, (*Handler).addPublisherKey)}},
@@ -770,8 +765,6 @@ func init() {
 		{"tenants/{t}/upstreams/{name}/fetch", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).setFetch)}},
 		// spec 0053 phase 4b: its own matrix's DuckDB versions
 		{"tenants/{t}/upstreams/{name}/duckdb-versions", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).setDuckDBVersions)}},
-		// spec 0033 phase A2: an eager mirror's hold
-		{"tenants/{t}/upstreams/{name}/hold", map[string]rule{http.MethodPut: mb(pathAdmin, (*Handler).setUpstreamHold)}},
 		// spec 0039: the switch applying a kista remote's revocations, those stored, an administrator's lift
 		{"tenants/{t}/upstreams/{name}/revocations", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).upstreamRevocations),
 			http.MethodPost: mb(pathAdmin, (*Handler).setRevocations)}},
@@ -1135,8 +1128,9 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 			return caller{}, false
 		}
 	}
-	// spec 0034: on a channel's routes and an upstream's the type is the channel's; a ?type= that
-	// differs is refused (once the caller may see the route)
+	// spec 0034: on a channel's routes the type is the channel's, on an upstream's DuckDB extensions
+	// (spec 0053 phase 4d: it has no home channel); a ?type= that differs is refused (once the caller
+	// may see the route)
 	if typeNamed && onTenant && h.o.Store != nil {
 		var cur string
 		var err error
@@ -1144,7 +1138,7 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 		case p["c"] != "":
 			cur, err = h.o.Store.ChannelType(ctx, c.tenant.ID, p["c"])
 		case p["name"] != "" && strings.HasPrefix(rt.pattern, "tenants/{t}/upstreams/{name}"):
-			cur, err = h.o.Store.UpstreamChannelType(ctx, c.tenant.ID, p["name"])
+			cur, err = h.o.Store.UpstreamType(ctx, c.tenant.ID, p["name"])
 		}
 		switch {
 		case errors.Is(err, store.ErrNotFound): // the route answers it
@@ -1152,10 +1146,10 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 			h.fail(w, err)
 			return caller{}, false
 		case cur != "" && !pkgtype.Known(cur):
-			notFound(w) // a channel (an upstream's home) of a type this server does not know: none (fail closed)
+			notFound(w) // a channel of a type this server does not know: none (fail closed)
 			return caller{}, false
 		case cur != "" && cur != typ:
-			problem(w, http.StatusBadRequest, typeInvalid, "the type is the channel's ("+cur+"), not "+typ)
+			problem(w, http.StatusBadRequest, typeInvalid, "the type is "+cur+", not "+typ)
 			return caller{}, false
 		}
 	}

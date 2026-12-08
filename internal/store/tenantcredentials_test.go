@@ -131,7 +131,7 @@ func TestTenantCredentials(t *testing.T) {
 			t.Fatal(err)
 		}
 		up := func(tenantID, channelID, name, cred, mode string) {
-			u := store.Upstream{TenantID: tenantID, Name: name, Kind: store.UpstreamRepo, Prefix: "https://source.example/" + name, ChannelID: channelID,
+			u := store.Upstream{TenantID: tenantID, Name: name, Kind: store.UpstreamRepo, Prefix: "https://source.example/" + name,
 				Mode: mode, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: cred,
 				Keys: []string{"sha256:" + strings.Repeat("a", 64)}, Platforms: []string{"linux_amd64"}}
 			inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })

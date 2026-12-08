@@ -266,7 +266,7 @@ func TestLazyAskAtTenantLimit(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		u := lazySetup(t, en)
 		en.setBytes(t, 0)
-		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
+		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true}
 		p := en.puller()
 		if coming, err := p.Ask(ctx, true, miss); err != nil || !coming {
@@ -313,7 +313,7 @@ func TestPullAtTenantLimit(t *testing.T) {
 		en.setBytes(t, 0)
 		p := en.puller()
 		p.NegativeTTL = time.Nanosecond
-		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor"}
+		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor"}
 		p.Offer(miss)
 		p.Drain(ctx)
 		if g := en.gets("tresor"); g != 0 || len(en.releases(t, "tresor")) != 0 {

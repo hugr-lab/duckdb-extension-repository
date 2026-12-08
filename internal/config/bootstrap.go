@@ -552,8 +552,6 @@ func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(wh
 				bad("%s.extensions: %q is listed twice", where, e.Name)
 			}
 			names[e.Name] = true
-			// one source decides a name in a channel ("*" included: two would collide)
-			once("extension of channel "+u.Channel, e.Name)
 		}
 		if kind == store.ChannelPassthrough {
 			// spec 0053: a passthrough channel is exactly one follow, of a duckdb-core upstream

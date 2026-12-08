@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"time"
@@ -32,14 +31,12 @@ var (
 	// ErrOtherSource is a release of a name another source holds in the channel (spec 0031); the
 	// error is a *SourceError, which names the source.
 	ErrOtherSource = errors.New("release: another source holds the name in this channel")
-	// ErrPackageType is a build released, placed, promoted or followed into a channel of another
+	// ErrPackageType is a build placed or followed into a channel of another
 	// package type (spec 0034), or an intake of a type this server has none for.
 	ErrPackageType = errors.New("release: the channel serves another package type")
-	// ErrHeld is a held entry placed by hand or promoted into a channel (spec 0033 phase A2), which a
-	// channel administrator places early, or an automatic placement within the channel's delay (spec
-	// 0053: the one delay); and a publisher with a hold publishing on a channel's route, which
-	// publishes into the catalogue, its builds reaching channels by their rules after each channel's
-	// delay (until spec 0053 phase 4d).
+	// ErrHeld is an automatic placement within the channel's delay (spec 0053: the one delay), or a
+	// revoked entry placed (spec 0053: its key revoked with purge_held, or its publisher removed, after
+	// it was released; phase 4d: nothing places it again).
 	ErrHeld = errors.New("release: held")
 	// ErrUsage is a catalogue's use that could not be read for an intake's room (spec 0038): the
 	// intake is refused as an error, never as the file's fault (an upstream's cell is failed).
@@ -87,7 +84,7 @@ func sourceOf(a authz.Actor) string {
 }
 
 // checkSource refuses a release of a name another source holds in the channel (spec 0031). A
-// mirrored release (mirror: an upstream's intake, not a promotion) succeeds a removed upstream: it
+// mirrored release (mirror: an upstream's build) succeeds a removed upstream: it
 // returns the removed one's source, which the caller moves to the upstream. selected says the name
 // has a source the release keeps.
 func checkSource(ctx context.Context, tx *store.Tx, channelID, name, source string, mirror bool) (selected bool, succeeds string, err error) {
@@ -145,7 +142,6 @@ type Service struct {
 	// none), what a channel's next run is reckoned from.
 	RetentionInterval time.Duration
 
-	afterBuild       func(store.Build)           // tests: between finding the Build and inserting the release
 	beforeResign     func([]store.Release)       // tests: between reading a re-sign batch and inserting it
 	beforeMetaCommit func()                      // tests: between a metadata write's checks (and upload) and its transaction
 	beforeTell       func() error                // tests: before a tell's transaction (spec 0041); an error fails the tell
@@ -154,7 +150,7 @@ type Service struct {
 }
 
 // CredentialOf is the private upstream credential a release came through (its provenance's
-// "credential", carried by promotion), "" for none.
+// "credential", carried by a placement, and by a promotion until spec 0053 phase 4d), "" for none.
 func CredentialOf(r store.Release) string {
 	if r.Origin != store.OriginUpstream && r.Origin != store.OriginPromotion && r.Origin != store.OriginPlacement || r.Provenance == "" {
 		return ""
@@ -171,19 +167,16 @@ func lockKey(channelID string) string { return "kista/channel/" + channelID }
 // ChannelLock is a channel's lock, which every release into it takes.
 func ChannelLock(channelID string) string { return lockKey(channelID) }
 
-// AddOptions are the choices of an add or a publication.
+// AddOptions are the choices of an upload into the catalogue (spec 0033): the tenant's own, or a
+// publication.
 type AddOptions struct {
 	Name string
 	// PackageType is the type a publication into the catalogue names (spec 0034: ?type=, "": the
-	// default); a channel's add takes the channel's.
+	// default).
 	PackageType string
 	Private     bool
-	NotCurrent  bool
-	// Unchecked skips spec 0008's file checks (prefix, format, entry point): the CLI's operator
-	// vouches for the body. Never set over the API.
-	Unchecked bool
 	// Publish, when set, makes this a publication (spec 0008): the caller needs publish on the name,
-	// the declared version and platform must be the footer's, and the checks always run.
+	// the declared version and platform must be the footer's.
 	Publish *Publication
 	// NoWait fails with blob.ErrBusy instead of waiting for an ingest slot.
 	NoWait bool
@@ -192,9 +185,7 @@ type AddOptions struct {
 // Publication is what a publisher declares about an upload.
 type Publication struct {
 	Version, Platform string
-	Provenance        string // JSON, recorded on the release
-	// Statement and Signature are the publisher's signed request (spec 0023), recorded on the release.
-	Statement, Signature string
+	Provenance        string // JSON, recorded on the build
 	// KeySources are the ids of the matched publishers, sources of licence keys (spec 0021; spec
 	// 0053: every publisher). Those that hold publish on the name themselves record the build's keys.
 	KeySources []string
@@ -210,190 +201,6 @@ func (o AddOptions) visibility() string {
 	return store.Public
 }
 
-// Add puts a built extension into a signed channel: spool, check, commit, sign, release. It returns
-// the release and whether it already existed (the same body in the same slot with the same choices).
-func (s *Service) Add(ctx context.Context, a authz.Actor, tenant, channel string, r io.Reader, o AddOptions) (store.Release, bool, error) {
-	res := authz.Resource{Tenant: tenant, Channel: channel}
-	verb := authz.VerbAdmin
-	if o.Publish != nil {
-		o.Unchecked = false
-		verb = authz.VerbPublish
-		res = authz.Resource{Tenant: tenant, Channel: channel, Package: o.Name}
-	}
-	if err := s.Authz.Allow(ctx, a, verb, res); err != nil {
-		return store.Release{}, false, err
-	}
-	if o.Publish != nil { // spec 0033 phase A2: a publisher with a hold publishes into the catalogue
-		if hold, err := s.Store.SourceHold(ctx, sourceOf(a)); err != nil {
-			return store.Release{}, false, err
-		} else if hold > 0 {
-			return store.Release{}, false, fmt.Errorf("%w: the publisher has a hold (%s): it publishes into the catalogue "+
-				"(POST /api/v1/tenants/%s/catalogue/extensions/%s/builds), and channels take its builds by their rules after each channel's delay",
-				ErrHeld, hold, tenant, o.Name)
-		}
-	}
-	sc, err := s.Store.GetServeChannel(ctx, tenant, channel)
-	if err != nil {
-		return store.Release{}, false, err
-	}
-	ch := sc.Channel
-	if ch.Kind != store.ChannelSigned {
-		return store.Release{}, false, fmt.Errorf("%w: a %s channel is fed by upstreams (spec 0009)", ErrState, ch.Kind)
-	}
-	if ch.PackageType != pkgtype.DuckDBExtension { // the intake reads DuckDB extensions (spec 0008)
-		return store.Release{}, false, fmt.Errorf("%w: the channel serves %s; this server takes DuckDB extensions only", ErrPackageType, ch.PackageType)
-	}
-	if _, err := activeKey(ctx, s.Store, ch.ID); err != nil {
-		return store.Release{}, false, err
-	}
-	spool := s.Blob.Spool
-	if o.NoWait {
-		spool = s.Blob.SpoolNoWait
-	}
-	sp, err := spool(ctx, sc.Tenant.StorageDomain, r)
-	if err != nil {
-		return store.Release{}, false, err
-	}
-	defer sp.Close()
-	b, err := BuildFrom(sp.File(), sc.Tenant.ID, o.Name, a.String())
-	if err != nil {
-		return store.Release{}, false, err
-	}
-	it := item{b: b, visibility: o.visibility(), notCurrent: o.NotCurrent, origin: store.OriginAdmin, source: sourceOf(a)}
-	it.b.Source = it.source
-	if p := o.Publish; p != nil {
-		if p.Version != b.PackageVersion || p.Platform != b.Platform {
-			return store.Release{}, false, fmt.Errorf("%w: the file's footer says version %q, platform %q; the request says %q, %q",
-				store.ErrInvalid, b.PackageVersion, b.Platform, p.Version, p.Platform)
-		}
-		it.origin, it.provenance, it.statement, it.signature = store.OriginPublication, p.Provenance, p.Statement, p.Signature
-		it.b.Origin, it.b.PublisherKeyID = store.OriginPublication, p.KeyID
-		it.publication, it.keyID = true, p.KeyID
-		if err := s.publisherKeys(ctx, a, res, p.KeySources, sp.File(), &it); err != nil {
-			return store.Release{}, false, err
-		}
-	}
-	if !o.Unchecked {
-		if err := CheckFile(sp.File(), o.Name); err != nil {
-			return store.Release{}, false, err
-		}
-		it.b.Checked = true
-	}
-	if blocked, err := s.Store.Blocked(ctx, sc.Tenant.ID, b.BodyHash); err != nil || blocked {
-		if err == nil {
-			err = ErrBlocked
-		}
-		return store.Release{}, false, err
-	}
-	// check the slot before storing a body that would be refused
-	var existing *store.Release
-	selected := false // the name has a source the release keeps (spec 0031)
-	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
-		var err error
-		if selected, _, err = checkSource(ctx, tx, ch.ID, b.Name, it.source, false); err != nil {
-			return err
-		}
-		cands, err := tx.SlotCandidates(ctx, ch.ID, it.source, b.Name, b.PackageVersion, b.Platform)
-		if err != nil {
-			return err
-		}
-		existing, err = checkSlot(cands, it)
-		return err
-	}); err != nil {
-		return store.Release{}, false, err
-	}
-	// a name without a source goes through the insert, which sets it (spec 0031)
-	if existing != nil && selected {
-		// a body marked corrupt (spec 0005, 0018) is uploaded again: adding the same file repairs it
-		if rec, err := s.Store.GetBlob(ctx, sc.Tenant.StorageDomain, b.BodyHash); err == nil && !rec.CorruptAt.IsZero() {
-			cctx, cancel := context.WithTimeout(ctx, blob.IntakeDeadline)
-			_, err := sp.Commit(cctx)
-			cancel()
-			if err != nil {
-				return store.Release{}, false, err
-			}
-		}
-		// publishing the same body with the checks marks its Build checked, and a publication records
-		// its keys (spec 0021)
-		// a publication finding its release still needs its publisher and key (spec 0033 phase A2; a
-		// publication is always checked)
-		if it.b.Checked || len(it.keySources) > 0 {
-			bb := it.b
-			keys, err := s.buildLocks(ctx, bb)
-			if err != nil {
-				return store.Release{}, false, err
-			}
-			if err := s.Store.InTxLocks(ctx, keys, func(tx *store.Tx) error {
-				if it.publication {
-					if err := tx.PublicationLive(ctx, it.source, it.keyID); err != nil {
-						return err
-					}
-				}
-				if err := tx.FindOrInsertBuild(ctx, &bb); err != nil {
-					return err
-				}
-				return recordKeys(ctx, tx, bb, it)
-			}); err != nil {
-				return store.Release{}, false, err
-			}
-		}
-		return *existing, true, nil
-	}
-	// the channel must serve the build before its body is stored (re-checked under the lock)
-	capis, err := s.Store.ChannelCAPIs(ctx, ch.ID)
-	if err != nil {
-		return store.Release{}, false, err
-	}
-	if err := servable(capis, b); err != nil {
-		return store.Release{}, false, err
-	}
-	if err := s.Store.SlotTaken(ctx, it.b); err != nil { // spec 0033: before the body is stored
-		return store.Release{}, false, slotErr(it.origin, err)
-	}
-	if err := s.room(ctx, it.b, sp.File().BodySize, o.Publish == nil); err != nil { // spec 0033: the source's catalogue
-		return store.Release{}, false, err
-	}
-	kind := audit.Kind("release.add")
-	if it.origin == store.OriginPublication {
-		kind = "release.publish"
-	}
-	event := func(it item) eventFn {
-		return func(tx *store.Tx, c store.Channel, made []store.Release) error {
-			r := made[0]
-			f := releaseFields(r, it.b, kind == "release.publish")
-			return tx.Event(ctx, c.TenantID, a.String(), kind, releaseSubject(c, r), f)
-		}
-	}
-	if it.source == store.SourceTenant {
-		// transitional until spec 0053 phase 4d removes Add into a channel.
-		// spec 0053: the tenant's own source arrives in the catalogue only. An upload by hand lands
-		// there (and stays, should its release be refused under the channel's lock; the checks above
-		// refuse before anything is stored), and its release into the channel is a placement by hand:
-		// the manual rule, where the name has none.
-		if err := s.land(ctx, sp, &it, func(tx *store.Tx, bb store.Build, inserted bool) error {
-			if !inserted {
-				return nil
-			}
-			return arrivalEvent(ctx, tx, a, store.SourceTenant, it, bb)
-		}); err != nil {
-			return store.Release{}, false, slotErr(it.origin, err)
-		}
-		it.hand = true
-		rs, existed, err := s.insert(ctx, a, ch.ID, []item{it}, event(it))
-		if err != nil {
-			return store.Release{}, false, slotErr(it.origin, err)
-		}
-		return rs[0], existed, nil
-	}
-	rs, existed, err := s.commitAndRelease(ctx, sp, &it, func(ctx context.Context, it item) ([]store.Release, bool, error) {
-		return s.insert(ctx, a, ch.ID, []item{it}, event(it))
-	})
-	if err != nil {
-		return store.Release{}, false, err
-	}
-	return rs[0], existed, nil
-}
-
 // item is one release to insert: a Build and the release's choices.
 type item struct {
 	b                  store.Build
@@ -401,35 +208,18 @@ type item struct {
 	notCurrent         bool
 	origin, provenance string
 	// source is whose release it is (spec 0031): the channel takes it only from the name's source
-	source string
-	// statement and signature are a publisher's signed request (spec 0023)
-	statement, signature string
-	originSignature      []byte // an upstream release's (spec 0009)
+	source          string
+	originSignature []byte // an upstream release's (spec 0009)
 	// keys are the build's licence keys, recorded for each of keySources, of kind keyKind (spec 0021)
 	keys       []store.LicenseKey
 	keyKind    string
 	keySources []string
-	// publication is a publisher's publication on a channel's route, signed with keyID ("": none):
-	// insert checks under its locks that the publisher and the key still exist (spec 0033 phase A2:
-	// a key revoked, or a publisher removed, while the request was in flight releases nothing).
-	publication bool
-	keyID       string
-	// auto is an automatic placement (spec 0033: a rule's, a follow's, a mirror's run): it waits for
-	// the channel's delay (spec 0053: the one delay). early places a held entry (a channel
-	// administrator's, audited); insert refuses a held entry under the channel lock otherwise.
-	auto, early bool
-	// hand is a placement by hand (spec 0053): the first arrival of its name writes the manual rule,
-	// not a rule without a mode.
+	// auto is an automatic placement (spec 0033: a rule's, a follow's): it waits for the channel's
+	// delay (spec 0053: the one delay).
+	auto bool
+	// hand is a placement by hand (spec 0053): where its name has no rule, it writes the manual rule.
+	// Any other placement is a rule's, and places nothing where the rule is gone.
 	hand bool
-}
-
-// arrivalMode is the mode of the rule an item's release writes when its name has none (spec 0053:
-// a placement by hand is the manual rule).
-func (it item) arrivalMode() string {
-	if it.hand {
-		return store.RuleManual
-	}
-	return store.RuleNone
 }
 
 // checkUpstreamSlot finds an upstream item's slot (spec 0009): the release of the same body in any
@@ -682,7 +472,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					return err
 				}
 				// spec 0039: nor a body its upstream blocked, from that upstream (a placement or a
-				// promotion of its build too: the block serves it nowhere)
+				// placement of its build: the block serves it nowhere)
 				if id, ok := strings.CutPrefix(it.source, store.SourceUpstreamPrefix); ok {
 					if blocked, err := tx.UpstreamBlocked(ctx, id, b.BodyHash); err != nil || blocked {
 						if err == nil {
@@ -699,20 +489,14 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					}
 				}
 				upstream := it.origin == store.OriginUpstream
-				// spec 0033 phase A2: a publication's publisher and key, read with shared row locks a removal
-				// waits for
-				if it.publication {
-					if err := tx.PublicationLive(ctx, it.source, it.keyID); err != nil {
-						return err
-					}
-				}
-				// spec 0031: only the name's source in the channel lands; the first sets it, and an
-				// upstream succeeds a removed one
+				// spec 0031: only the name's source in the channel lands; a placement by hand sets it
+				// where the name has none (spec 0053: the manual rule), and an upstream succeeds a
+				// removed one
 				selected, succeeds, err := checkSource(ctx, tx, channelID, b.Name, it.source, upstream)
 				if err != nil {
 					return err
 				}
-				if succeeds != "" {
+				if succeeds != "" { // the rule's mode kept
 					if err := setSource(ctx, tx, a, c, b.Name, it.source, succeeds, store.RuleNone); err != nil {
 						return err
 					}
@@ -721,6 +505,9 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 						return err
 					}
 					selected = true
+				}
+				if !selected && !it.hand {
+					return fmt.Errorf("%w: the channel has no rule of %s any more", ErrState, b.Name)
 				}
 				if it.b.Source != it.source {
 					return fmt.Errorf("release: a build of %s released as %s's", it.b.Source, it.source)
@@ -745,8 +532,8 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					return err
 				}
 				if ex != nil {
-					if !selected { // spec 0031: the same body arriving again sets a cleared source
-						if err := setSource(ctx, tx, a, c, b.Name, it.source, "", it.arrivalMode()); err != nil {
+					if !selected { // spec 0031: the same body placed again by hand sets a cleared source
+						if err := setSource(ctx, tx, a, c, b.Name, it.source, "", store.RuleManual); err != nil {
 							return err
 						}
 						bump = true
@@ -784,15 +571,12 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 						it.visibility = store.Private
 					}
 				}
-				if !it.early { // spec 0033 phase A2: a held entry reaches no channel
-					if err := heldNow(ctx, tx, c, it); err != nil {
-						return err
-					}
+				if err := heldNow(ctx, tx, c, it); err != nil { // spec 0033 phase A2
+					return err
 				}
 				r := store.Release{TenantID: b.TenantID, ChannelID: channelID, BuildID: b.ID, Name: b.Name, Source: it.source,
 					PackageVersion: b.PackageVersion, Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive,
-					Visibility: it.visibility, Origin: it.origin, Provenance: it.provenance, OriginSignature: it.originSignature,
-					PublisherStatement: it.statement, PublisherSignature: it.signature}
+					Visibility: it.visibility, Origin: it.origin, Provenance: it.provenance, OriginSignature: it.originSignature}
 				if !it.notCurrent {
 					if r.Seq, err = tx.NextSeq(ctx, channelID); err != nil {
 						return err
@@ -809,7 +593,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					}
 				}
 				if !selected {
-					if err := setSource(ctx, tx, a, c, b.Name, it.source, "", it.arrivalMode()); err != nil {
+					if err := setSource(ctx, tx, a, c, b.Name, it.source, "", store.RuleManual); err != nil {
 						return err
 					}
 				}
@@ -889,39 +673,39 @@ func newerLive(ctx context.Context, tx *store.Tx, channelID string, capis map[st
 	return false, nil
 }
 
-// heldNow refuses an item's entry when it is held now, or revoked (spec 0053: its key was revoked
-// with purge_held, or its publisher removed, after it was released), read under the
-// channel lock (a hold raised meanwhile counts). An automatic placement waits for the channel's
-// delay only (spec 0053: the one delay); anything else for the entry's source's hold, until spec
-// 0053 phase 4d removes it.
+// heldNow refuses an item's entry when it is revoked (spec 0053: its key was revoked with purge_held,
+// or its publisher removed, after it was released; phase 4d: nothing places it again), or, for an
+// automatic placement, within the channel's delay (spec 0053: the one delay), read under the channel
+// lock.
 func heldNow(ctx context.Context, tx *store.Tx, c store.Channel, it item) error {
-	created, available, revoked, err := tx.BuildAvailability(ctx, it.b.ID)
+	created, revoked, err := tx.BuildAvailability(ctx, it.b.ID)
 	if err != nil {
 		return err
 	}
 	if !revoked.IsZero() {
 		return fmt.Errorf("%w: %s %s %s was revoked (its publisher key revoked with purge_held, or its publisher removed, after it was released); "+
-			"only a channel administrator places it (early)", ErrHeld, it.b.Name, it.b.PackageVersion, it.b.Platform)
+			"nothing places it again", ErrHeld, it.b.Name, it.b.PackageVersion, it.b.Platform)
 	}
-	b := store.Build{CreatedAt: created, AvailableAt: available}
-	at := b.AvailableAt
-	if it.auto {
-		at = b.DelayedIn(c.Hold)
+	if !it.auto {
+		return nil
 	}
-	if at.After(tx.Now()) {
+	if at := (store.Build{CreatedAt: created}).DelayedIn(c.Hold); at.After(tx.Now()) {
 		return fmt.Errorf("%w: %s %s %s is held until %s", ErrHeld, it.b.Name, it.b.PackageVersion, it.b.Platform, at.UTC().Format(time.RFC3339))
 	}
 	return nil
 }
 
-// setSource sets a name's source in a channel with its first release (spec 0031): an arrival's (a
-// rule without a mode, spec 0033: the channel serves what lands; its event says arrival), or a
-// placement by hand's (spec 0053: mode manual, the placer's choice, not an arrival), or an upstream
-// succeeding a removed one (before: its source; the rule's mode kept, mode RuleNone). The event names
-// the sources as answers do.
+// setSource sets a name's source in a channel with its first release (spec 0031): a placement by
+// hand's (spec 0053: mode manual, the placer's choice), or an upstream succeeding a removed one
+// (before: its source; the rule's mode kept, mode RuleNone). The event names the sources as answers
+// do, and the rule's mode.
 func setSource(ctx context.Context, tx *store.Tx, a authz.Actor, c store.Channel, name, source, before, mode string) error {
-	if _, err := tx.SetChannelRule(ctx, c.ID, name, source, mode, a.String()); err != nil {
+	prev, err := tx.SetChannelRule(ctx, c.ID, name, source, mode, a.String())
+	if err != nil {
 		return err
+	}
+	if mode == store.RuleNone {
+		mode = prev.Mode
 	}
 	label, err := tx.SourceLabel(ctx, source)
 	if err != nil {
@@ -932,10 +716,7 @@ func setSource(ctx context.Context, tx *store.Tx, a authz.Actor, c store.Channel
 			return err
 		}
 	}
-	f := map[string]any{"name": name, "source": label, "before": before, "arrival": mode == store.RuleNone}
-	if mode != store.RuleNone {
-		f["mode"] = mode
-	}
+	f := map[string]any{"name": name, "source": label, "before": before, "arrival": false, "mode": mode}
 	return tx.Event(ctx, c.TenantID, a.String(), "source.set", "channel:"+c.Name+"/ext:"+name, f)
 }
 
@@ -1215,50 +996,6 @@ func releaseFields(r store.Release, b store.Build, provenance bool) map[string]a
 		f["provenance"] = r.Provenance
 	}
 	return f
-}
-
-// commitAndRelease commits a spooled body, finds or inserts its Build and inserts its release, all
-// under the intake deadline (spec 0016: what the intake touched stays live that long); a Build the
-// collector removed in between starts it again from the commit, once.
-func (s *Service) commitAndRelease(ctx context.Context, sp *blob.Spool, it *item,
-	ins func(ctx context.Context, it item) ([]store.Release, bool, error)) ([]store.Release, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, blob.IntakeDeadline)
-	defer cancel()
-	for attempt := 0; ; attempt++ {
-		if _, err := sp.Commit(ctx); err != nil {
-			return nil, false, err
-		}
-		// two intakes of one body race on the build's insert; the loser finds the winner's build
-		for try := 0; ; try++ {
-			bb := it.b
-			bb.Visibility, bb.Provenance = it.visibility, it.provenance // spec 0033: as its arrival made its release
-			keys, err := s.buildLocks(ctx, bb)
-			if err != nil {
-				return nil, false, err
-			}
-			err = s.Store.InTxLocks(ctx, keys, func(tx *store.Tx) error {
-				if err := tx.PublicationLive(ctx, bb.Source, bb.PublisherKeyID); err != nil {
-					return err
-				}
-				return tx.FindOrInsertBuild(ctx, &bb)
-			})
-			if err == nil {
-				it.b = bb
-				break
-			}
-			if !errors.Is(err, store.ErrExists) || try > 0 {
-				return nil, false, slotErr(it.origin, err) // spec 0033: the source's slot holds another body
-			}
-		}
-		if s.afterBuild != nil {
-			s.afterBuild(it.b)
-		}
-		rs, existed, err := ins(ctx, *it)
-		if errors.Is(err, store.ErrBuildGone) && attempt == 0 {
-			continue
-		}
-		return rs, existed, slotErr(it.origin, err)
-	}
 }
 
 // buildLocks are the locks a build's transaction takes: a publisher's publication takes the tenant's

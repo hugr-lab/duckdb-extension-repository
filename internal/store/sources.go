@@ -4,16 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 )
 
 // Spec 0031: a name's source in a channel.
 
 // Sources of releases.
 const (
-	// SourceTenant: an administrator's add, or a publication or promotion by a tenant principal.
+	// SourceTenant: an administrator's upload into the catalogue, or a tenant principal's publication.
 	SourceTenant = "tenant"
 	// SourceUpstreamPrefix and SourcePublisherPrefix take the upstream's or the publisher's id; an
 	// upstream source without an id is a removed upstream's.
@@ -52,9 +55,10 @@ func PublisherSource(publisherID string) string { return SourcePublisherPrefix +
 
 // Rule modes (spec 0033), an administrator's: auto places each new version of the rule's source the
 // channel serves; manual places none, but completes the versions the channel holds (their builds
-// that arrive later). A rule an arrival wrote has none (RuleNone): the channel serves what lands in
-// it, and the placement pass leaves it alone. A follow writes RuleFollow: auto while the channel
-// follows the source, manual once it no longer does.
+// that arrive later). A follow writes RuleFollow: auto while the channel follows the source, manual
+// once it no longer does. Every rule has a mode (spec 0053 phase 4d: the rule without one, an
+// arrival's on a channel's route, is removed with that route). RuleNone is no mode where one is
+// optional: a follow's mode kept, a rule's mode kept, or a channel that does not follow a source.
 const (
 	RuleNone   = ""
 	RuleAuto   = "auto"
@@ -94,17 +98,10 @@ func (t *Tx) ChannelSourceOf(ctx context.Context, channelID, name string) (Chann
 	return c, err == nil, err
 }
 
-// SetChannelSource sets a channel's source for a name, keeping its mode (a new rule has none), and
-// returns the source it had ("": none). The caller holds the channel's lock.
-func (t *Tx) SetChannelSource(ctx context.Context, channelID, name, source, actor string) (string, error) {
-	before, err := t.SetChannelRule(ctx, channelID, name, source, "", actor)
-	return before.Source, err
-}
-
-// SetChannelRule sets a channel's rule for a name: its source and mode ("": the rule's mode, none
-// for a new one), and returns the rule it had (Source "": none). A changed source or mode is looked
-// at again by the placement pass, and tells of what waits under it afresh (spec 0041: told_version
-// cleared); an unchanged rule is left as it is. The caller holds the channel's lock.
+// SetChannelRule sets a channel's rule for a name: its source and mode (RuleNone: the rule's mode,
+// which a new rule must name), and returns the rule it had (Source "": none). A changed source or
+// mode is looked at again by the placement pass, and tells of what waits under it afresh (spec 0041:
+// told_version cleared); an unchanged rule is left as it is. The caller holds the channel's lock.
 func (t *Tx) SetChannelRule(ctx context.Context, channelID, name, source, mode, actor string) (ChannelSource, error) {
 	if !ValidSource(source) || mode != RuleNone && mode != RuleAuto && mode != RuleManual && mode != RuleFollow {
 		return ChannelSource{}, ErrInvalid
@@ -113,7 +110,10 @@ func (t *Tx) SetChannelRule(ctx context.Context, channelID, name, source, mode, 
 	if err != nil {
 		return ChannelSource{}, err
 	}
-	if mode == RuleNone && had {
+	if mode == RuleNone {
+		if !had {
+			return ChannelSource{}, fmt.Errorf("%w: a new rule names its mode", ErrInvalid)
+		}
 		mode = before.Mode
 	}
 	if had && before.Source == source && before.Mode == mode {
@@ -313,25 +313,23 @@ func (s *Store) SourceLabel(ctx context.Context, source string) (label string, e
 // ErrNoSource: the source named is not one of the tenant's (an upstream, a publisher, the tenant).
 var ErrNoSource = errors.New("store: no such source for the channel")
 
-// SourceType is the package type a source's names are of (spec 0034): an upstream's home channel's;
-// "" for a source of any type (the tenant, a publisher) or an upstream removed.
+// SourceType is the package type a source's names are of (spec 0034): an upstream's are DuckDB
+// extensions (spec 0053 phase 4d: it has no home channel; every source kista fetches from serves
+// DuckDB extensions); "" for a source of any type (the tenant, a publisher) or an upstream removed.
 func (s *Store) SourceType(ctx context.Context, source string) (string, error) {
 	id, ok := strings.CutPrefix(source, SourceUpstreamPrefix)
 	if !ok {
 		return "", nil
 	}
-	var t string
-	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT c.package_type FROM upstreams u JOIN channels c ON c.id = u.channel_id WHERE u.id = ?"),
-		id).Scan(&t)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+	var n int
+	if err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT COUNT(*) FROM upstreams WHERE id = ?"), id).Scan(&n); err != nil || n == 0 {
+		return "", err
 	}
-	return t, err
+	return pkgtype.DuckDBExtension, nil
 }
 
 // ResolveSource reads a source as a caller names it (tenant, upstream:<name>, publisher:<name>)
-// into the stored form: an upstream or a publisher of the tenant (an upstream of another channel
-// is the source of the mirrored releases promoted from it).
+// into the stored form: an upstream or a publisher of the tenant.
 func (s *Store) ResolveSource(ctx context.Context, tenantID, label string) (string, error) {
 	if label == SourceTenant {
 		return SourceTenant, nil

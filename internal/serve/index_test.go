@@ -142,10 +142,10 @@ func pngIcon(t *testing.T) []byte {
 func TestIndex(t *testing.T) {
 	x, idp, adm := newIndexEnv(t)
 	tok := bearerHdr(idp.token(t, nil))
-	pub := x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	x.add(t, ext(t, 2000, 2, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor", Private: true})
-	x.add(t, ext(t, 2000, 3, cpp("2.0")), release.AddOptions{Unchecked: true, Name: "acl"})
-	x.add(t, ext(t, 2000, 4, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "hidden", Private: true})
+	pub := x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
+	x.add(t, ext(t, 2000, 2, cpp("1.1")), addOpts{Name: "tresor", Private: true})
+	x.add(t, ext(t, 2000, 3, cpp("2.0")), addOpts{Name: "acl"})
+	x.add(t, ext(t, 2000, 4, cpp("1.0")), addOpts{Name: "hidden", Private: true})
 	summary, docs, icon := "A vault for secrets", "https://docs.example/tresor", pngIcon(t)
 	if _, err := x.rel.SetEntryMeta(ctx, admin, "acme", "", "tenant", "tresor", release.MetaWrite{Summary: &summary, Docs: &docs,
 		Icon: &release.IconInput{ContentType: "image/png", Data: icon}}); err != nil {
@@ -327,8 +327,8 @@ func TestIndex(t *testing.T) {
 // snapshot; a revocation is a row of the name's part, and the build leaves its builds.
 func TestIndexMoves(t *testing.T) {
 	x, _, _ := newIndexEnv(t)
-	r10 := x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	x.add(t, ext(t, 2000, 2, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	r10 := x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
+	x.add(t, ext(t, 2000, 2, cpp("1.1")), addOpts{Name: "tresor"})
 	channel := func() store.Channel {
 		t.Helper()
 		c, err := x.st.GetChannel(ctx, "acme", "prod")
@@ -396,9 +396,9 @@ func TestIndexMoves(t *testing.T) {
 func TestIndexSuspended(t *testing.T) {
 	x, idp, adm := newIndexEnv(t)
 	tok := bearerHdr(idp.token(t, nil))
-	r10 := x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	x.add(t, ext(t, 2000, 2, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	x.add(t, ext(t, 2000, 3, cpp("2.0")), release.AddOptions{Unchecked: true, Name: "acl"})
+	r10 := x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
+	x.add(t, ext(t, 2000, 2, cpp("1.1")), addOpts{Name: "tresor"})
+	x.add(t, ext(t, 2000, 3, cpp("2.0")), addOpts{Name: "acl"})
 	x.meta("tresor", "A vault", pngIcon(t))
 	if _, err := x.rel.Apply(ctx, admin, "acme", "prod", "tresor", r10.ID, release.Yank, 0); err != nil {
 		t.Fatal(err)
@@ -448,8 +448,8 @@ func TestIndexSuspended(t *testing.T) {
 // the least used dropped; a signer that is down answers an error and keeps nothing broken.
 func TestIndexRootSigning(t *testing.T) {
 	x, idp, adm := newIndexEnv(t)
-	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	x.add(t, ext(t, 2000, 2, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "acl", Private: true})
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
+	x.add(t, ext(t, 2000, 2, cpp("1.0")), addOpts{Name: "acl", Private: true})
 	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 	x.st.Now = func() time.Time { return now }
 	first, r1 := x.root(nil)
@@ -521,7 +521,7 @@ func TestIndexRootSigning(t *testing.T) {
 
 	// info.root_cache full: of two tokens' views the least recently used goes, and is signed again
 	// when asked; the public view's root is kept with the channel's index, outside that cache
-	x.add(t, ext(t, 2000, 3, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "hidden", Private: true})
+	x.add(t, ext(t, 2000, 3, cpp("1.0")), addOpts{Name: "hidden", Private: true})
 	for who, name := range map[string]string{"alice": "acl", "bob": "hidden"} {
 		if _, err := adm.AddGrant(ctx, admin, "acme", "subject:corp|"+who, []string{"install"}, tenants.GrantOn{Package: name}); err != nil {
 			t.Fatal(err)
@@ -565,8 +565,8 @@ func TestIndexPartRefused(t *testing.T) {
 	x, _, _ := newIndexEnv(t)
 	ev := &fakeEvents{}
 	x.h.o.Events = ev
-	x.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	x.add(t, ext(t, 2000, 3, cpp("2.0")), release.AddOptions{Unchecked: true, Name: "acl"})
+	x.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
+	x.add(t, ext(t, 2000, 3, cpp("2.0")), addOpts{Name: "acl"})
 	x.meta("tresor", "A vault", nil)
 	_, root := x.root(nil)
 	if root.Partial || len(ev.events) != 0 {

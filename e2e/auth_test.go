@@ -249,7 +249,8 @@ func TestAPIItemThenInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if _, _, err := k.rel.Add(ctx, serveAdmin, "acme", "prod", f, release.AddOptions{Name: "loadable_extension_demo", Private: true}); !errors.Is(err, release.ErrSlot) {
+	// its build is never placed again (spec 0053 phase 4d: placed by hand, nothing of it is found)
+	if _, err := placeOwn(ctx, k.rel, "prod", f, "loadable_extension_demo", true); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("a purged slot refilled: %v", err)
 	}
 	res = newSession(t, b, nil).exec(

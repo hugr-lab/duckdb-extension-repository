@@ -182,7 +182,7 @@ func (en *tenv) add(t *testing.T, sp credential.Spec) credential.View {
 // upstream records an upstream of acme naming a credential.
 func (en *tenv) upstream(t *testing.T, name, cred string) {
 	t.Helper()
-	u := store.Upstream{TenantID: en.acme.ID, Name: name, Kind: store.UpstreamRepo, Prefix: prefix + "/" + name, ChannelID: en.channel.ID,
+	u := store.Upstream{TenantID: en.acme.ID, Name: name, Kind: store.UpstreamRepo, Prefix: prefix + "/" + name,
 		Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: cred,
 		Keys: []string{"sha256:" + strings.Repeat("a", 64)}, Platforms: []string{"linux_amd64"}}
 	if err := en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) }); err != nil {

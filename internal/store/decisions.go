@@ -12,8 +12,9 @@ import (
 // Spec 0041: the administrators' decisions on the decision queue, kept so every administrator sees
 // the same queue.
 
-// Decision kinds: a skip of a waiting version (a channel's), a dismissal keyed to its situation (a
-// follow's skip reason, a channel's; the channels taking a name, the tenant's).
+// Decision kinds: a skip of a waiting version (a channel's), a dismissal keyed to its situation (the
+// channels taking a name, the tenant's; spec 0053 phase 4d: a channel's, of a follow's skip, goes
+// with the skip rows).
 const (
 	DecisionSkip    = "skip"
 	DecisionDismiss = "dismiss"

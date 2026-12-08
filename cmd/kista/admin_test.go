@@ -26,6 +26,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/symbols/symtest"
 )
 
 // TestAdminCLI drives kista admin end to end on SQLite.
@@ -35,7 +36,7 @@ const publisherKeyLine = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIvmAKxjbOkVN7MhsY
 
 // tenantCredentialInUse writes a credential of the tenant and an upstream that names it, straight
 // in the store (spec 0049: the CLI writes no credential, and an upstream's add reads its source).
-func tenantCredentialInUse(t *testing.T, db, tenant, channel string) {
+func tenantCredentialInUse(t *testing.T, db, tenant string) {
 	t.Helper()
 	ctx := context.Background()
 	st, err := store.OpenSQLite(ctx, db)
@@ -44,10 +45,6 @@ func tenantCredentialInUse(t *testing.T, db, tenant, channel string) {
 	}
 	defer st.Close()
 	tn, err := st.GetTenant(ctx, tenant)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ch, err := st.GetChannel(ctx, tenant, channel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +58,7 @@ func tenantCredentialInUse(t *testing.T, db, tenant, channel string) {
 		if err := tx.InsertTenantCredential(ctx, &c, "os:1:t"); err != nil {
 			return err
 		}
-		u := store.Upstream{TenantID: tn.ID, Name: "private-mirror", Kind: store.UpstreamRepo, Prefix: "https://source.example/acme/prod", ChannelID: ch.ID,
+		u := store.Upstream{TenantID: tn.ID, Name: "private-mirror", Kind: store.UpstreamRepo, Prefix: "https://source.example/acme/prod",
 			Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: "tenant:enterest"}
 		return tx.InsertUpstream(ctx, &u)
 	}); err != nil {
@@ -205,24 +202,35 @@ func TestAdminCLI(t *testing.T) {
 		t.Fatalf("key check: %q", got)
 	}
 	run(1, "key", "check", "-signer", "nope:x")
-	// releases: add from a file, list, change; key resign after an activation
+	// releases (spec 0053 phase 4d): an upload into the catalogue, placed by hand; listed, changed; key
+	// resign after an activation
 	file := filepath.Join(dir, "tresor.duckdb_extension")
 	block, err := extfile.EncodeMetadata(extfile.Metadata{Platform: "linux_amd64", DuckDBVersion: "v2.0.0", ExtensionVersion: "1.0", ABI: extfile.ABICPP})
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := append(append(bytes.Repeat([]byte{1}, 5000), extfile.MetadataPrefix...), block[:]...)
+	body := append(append(symtest.ELF("tresor_duckdb_cpp_init"), extfile.MetadataPrefix...), block[:]...)
 	if err := os.WriteFile(file, append(body, make([]byte, extfile.SignatureSize)...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	run(1, "release", "add", "acme/prod", file, "-name", "tresor") // not a binary: spec 0008's checks refuse it
-	rid := strings.TrimSpace(run(0, "release", "add", "acme/prod", file, "-name", "tresor", "-unchecked"))
-	if again := strings.TrimSpace(run(0, "release", "add", "acme/prod", file, "-name", "tresor", "-unchecked")); again != rid {
-		t.Fatalf("re-add: %q vs %q", again, rid)
+	junk := filepath.Join(dir, "junk.duckdb_extension")
+	junkBody := append(append(bytes.Repeat([]byte{1}, 5000), extfile.MetadataPrefix...), block[:]...)
+	if err := os.WriteFile(junk, append(junkBody, make([]byte, extfile.SignatureSize)...), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	run(1, "release", "add", "acme/prod", file, "-name", "postgres", "-unchecked") // an alias DuckDB never requests
-	run(2, "release", "add", "acme/prod", file)                                    // no -name
-	// spec 0031: the release set tresor's source; set, shown, cleared
+	run(2, "release", "add", "acme/prod", file, "-name", "tresor")                                      // removed: catalogue add, then release place
+	run(2, "release", "promote", "acme/prod", "-name", "tresor", "-from", "staging", "-version", "1.0") // removed: release place
+	run(1, "catalogue", "add", "acme", junk, "-name", "tresor")                                         // not a binary: spec 0008's checks refuse it
+	bid := strings.TrimSpace(run(0, "catalogue", "add", "acme", file, "-name", "tresor"))
+	if again := strings.TrimSpace(run(0, "catalogue", "add", "acme", file, "-name", "tresor")); again != bid {
+		t.Fatalf("re-add: %q vs %q", again, bid)
+	}
+	run(1, "catalogue", "add", "acme", file, "-name", "postgres") // an alias DuckDB never requests
+	rid := strings.TrimSpace(run(0, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant", "-version", "1.0"))
+	if again := strings.TrimSpace(run(0, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant", "-version", "1.0")); again != rid {
+		t.Fatalf("placed again: %q vs %q", again, rid)
+	}
+	// spec 0031: the placement set tresor's source (spec 0053: the manual rule); set, shown, cleared
 	if got := run(0, "channel", "source", "acme/prod"); !strings.Contains(got, "tresor") || !strings.Contains(got, "tenant=1") {
 		t.Fatalf("channel source: %q", got)
 	}
@@ -315,12 +323,11 @@ func TestAdminCLI(t *testing.T) {
 	run(2, "catalogue", "list", "acme", "-summary", "x")                                       // meta's flag
 	run(1, "catalogue", "meta", "acme", "tenant", "nothere")
 	run(1, "catalogue", "meta", "acme", "tenant", "tresor", "-summary", "two\nlines")
-	run(1, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant", "-version", "1.0") // added unchecked
-	run(1, "catalogue", "add", "acme", file, "-name", "tresor")                                        // not a binary: the checks refuse it
-	run(2, "catalogue", "add", "acme", file)                                                           // no -name
+	run(2, "catalogue", "add", "acme", file) // no -name
 	run(1, "catalogue", "purge", "acme", "nothere")
-	// -early (spec 0033 phase A2) changes nothing for a build added unchecked
-	run(1, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant", "-version", "1.0", "-early")
+	run(1, "catalogue", "purge", "acme", bid) // a release holds it
+	// -early goes with a source's hold (spec 0053 phase 4d)
+	run(2, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant", "-version", "1.0", "-early")
 
 	run(1, "channel", "follow", "acme/prod", "tenant") // the tenant's own source is not followed
 	if got := run(0, "channel", "follow", "acme/prod"); !strings.Contains(got, "SOURCE") {
@@ -335,7 +342,7 @@ func TestAdminCLI(t *testing.T) {
 	}
 	run(2, "channel", "hold", "acme/prod", "x")
 	run(0, "channel", "hold", "acme/prod", "0")
-	run(2, "release", "list", "acme/prod", "-early") // -early is place's
+	run(2, "release", "list", "acme/prod", "-type", "duckdb_extension") // -type is place's
 	run(2, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant")
 	if got := run(0, "release", "list", "acme/prod"); !strings.Contains(got, rid) || !strings.Contains(got, "public") {
 		t.Fatalf("release list: %q", got)
@@ -406,7 +413,6 @@ func TestAdminCLI(t *testing.T) {
 	run(1, "client-key", "retire", "acme", fp2) // retired already
 	run(0, "attachment", "remove", "acme", "tresor", aid)
 	run(1, "attachment", "show", "acme", "tresor", aid)
-	run(1, "release", "promote", "acme/prod", "-name", "tresor", "-from", "prod", "-version", "1.0") // to itself
 	run(0, "release", "yank", "acme/prod", rid)
 	run(1, "release", "yank", "acme/prod", rid)
 	// blocks
@@ -436,19 +442,20 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "channel", "order", "acme"); strings.Contains(got, "->") {
 		t.Fatalf("a cleared order: %q", got)
 	}
-	run(1, "release", "add", "acme/staging", file, "-name", "tresor", "-unchecked")                   // blocked (a fresh slot)
-	run(1, "release", "promote", "acme/staging", "-name", "tresor", "-from", "prod", "-release", rid) // unchecked and yanked
+	run(1, "release", "place", "acme/staging", "-name", "tresor", "-source", "tenant", "-version", "1.0") // blocked
 	// spec 0016 phase 2: a yanked release purged; its slot stays taken
 	run(1, "release", "purge", "acme/prod", rid) // gc.interval 0: replicas may not all keep purged slots
 	run(0, "release", "purge", "acme/prod", rid, "-force")
 	run(1, "release", "purge", "acme/prod", rid, "-force")
 	run(0, "block", "remove", "acme", f.Hash.String())
-	run(1, "release", "add", "acme/prod", file, "-name", "tresor", "-unchecked") // unblocked: the purged slot refuses it
-	// upstreams (spec 0009)
-	run(0, "upstream", "add", "acme", "core", "-kind", "duckdb-core", "-channel", "staging", "-platforms", "linux_amd64,osx_arm64",
-		"-extensions", "json,parquet")
-	run(1, "upstream", "add", "acme", "bad", "-kind", "duckdb-core", "-channel", "staging", "-platforms", "linux_amd64", "-extensions", "postgres")
-	run(1, "upstream", "add", "acme", "bad", "-kind", "repository", "-channel", "staging", "-platforms", "linux_amd64")
+	run(1, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant", "-version", "1.0") // unblocked: the purged slot refuses it
+	// upstreams (spec 0009; spec 0053 phase 4d: made without a channel, which follows it)
+	run(2, "upstream", "add", "acme", "core", "-kind", "duckdb-core", "-channel", "staging", "-platforms", "linux_amd64",
+		"-extensions", "json,parquet") // -channel removed: channel follow
+	run(0, "upstream", "add", "acme", "core", "-kind", "duckdb-core", "-platforms", "linux_amd64,osx_arm64", "-extensions", "json,parquet")
+	run(0, "channel", "follow", "acme/staging", "upstream:core")
+	run(1, "upstream", "add", "acme", "bad", "-kind", "duckdb-core", "-platforms", "linux_amd64", "-extensions", "postgres")
+	run(1, "upstream", "add", "acme", "bad", "-kind", "repository", "-platforms", "linux_amd64")
 	run(0, "upstream", "extension", "add", "acme", "core", "httpfs", "-versions", "abc,def")
 	run(2, "upstream", "platform", "add", "acme", "core", "linux_arm64", "-versions", "x")
 	run(0, "upstream", "platform", "remove", "acme", "core", "osx_arm64")
@@ -471,21 +478,13 @@ func TestAdminCLI(t *testing.T) {
 	run(2, "upstream", "cells", "acme", "core", "-outcome", "would_land") // a dry run's count
 	run(1, "upstream", "cells", "acme", "nope")                           // an unknown upstream fails, before any table
 	run(1, "upstream", "cells", "nope", "core")
-	// an eager mirror's hold (spec 0033 phase A2): a mirror with one is not made lazy
-	run(0, "upstream", "hold", "acme", "core", "2d")
-	if got := run(0, "upstream", "show", "acme", "core"); !strings.Contains(got, "hold: 48h0m0s") {
-		t.Fatalf("upstream show with a hold: %q", got)
-	}
-	run(2, "upstream", "hold", "acme", "core", "soon")
-	run(1, "upstream", "hold", "acme", "core", "100d") // more than a hold may be
-	run(1, "upstream", "fetch", "acme", "core", "lazy")
-	run(0, "upstream", "hold", "acme", "core", "0")
+	run(2, "upstream", "hold", "acme", "core", "2d") // removed: the channel's hold (spec 0053 phase 4d)
 	// the operator's list (spec 0049): the configured credentials, then the tenants' own credentials
 	// that upstreams name, each upstream with its licence relay
 	if got := run(0, "upstream", "credentials"); !strings.Contains(got, "NAME") || strings.Contains(got, "TOKEN HOST") {
 		t.Fatalf("upstream credentials without a tenant credential in use: %q", got)
 	}
-	tenantCredentialInUse(t, filepath.Join(dir, "k.db"), "acme", "staging")
+	tenantCredentialInUse(t, filepath.Join(dir, "k.db"), "acme")
 	listed := run(0, "upstream", "credentials")
 	var line []string
 	for _, l := range strings.Split(listed, "\n") {
@@ -511,7 +510,6 @@ func TestAdminCLI(t *testing.T) {
 	}
 	// lazy mirrors (spec 0032)
 	run(0, "upstream", "fetch", "acme", "core", "lazy")
-	run(1, "upstream", "hold", "acme", "core", "1h") // a lazy mirror takes none
 	run(1, "upstream", "fetch", "acme", "core", "sometimes")
 	run(0, "upstream", "extension", "add", "acme", "core", "json", "-eager")
 	run(2, "upstream", "extension", "add", "acme", "core", "icu", "-allow-reserved") // spec 0052: an unknown flag
@@ -524,7 +522,7 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "upstream", "cells", "acme", "core", "-outcome", "not_asked"); !strings.Contains(got, "parquet") || strings.Contains(got, "json") {
 		t.Fatalf("not_asked: %q", got)
 	}
-	run(1, "upstream", "add", "acme", "lazypt", "-kind", "duckdb-community", "-channel", "staging", "-platforms", "linux_amd64",
+	run(1, "upstream", "add", "acme", "lazypt", "-kind", "duckdb-community", "-platforms", "linux_amd64",
 		"-extensions", "h3", "-mode", "pull-through", "-fetch", "lazy")
 	// events (spec 0010)
 	if got := run(0, "events", "list", "acme", "-subject", "upstream:co"); !strings.Contains(got, "upstream.add") || strings.Contains(got, "block.add") {
@@ -536,14 +534,14 @@ func TestAdminCLI(t *testing.T) {
 	run(2, "events", "list")
 	run(2, "events", "list", "-server", "acme")
 	run(1, "events", "list", "nope")
-	run(0, "upstream", "add", "acme", "pull", "-kind", "duckdb-community", "-channel", "staging", "-platforms", "linux_amd64",
+	run(0, "upstream", "add", "acme", "pull", "-kind", "duckdb-community", "-platforms", "linux_amd64",
 		"-extensions", "*", "-mode", "pull-through")
 	run(1, "upstream", "sync", "acme", "pull")
 	run(0, "upstream", "remove", "acme", "core")
 	run(1, "upstream", "show", "acme", "core")
 	// spec 0053 phase 4c: a passthrough channel created following an existing duckdb-core upstream:
 	// public, eager or bundle-mode; -upstream is a passthrough channel's
-	run(0, "upstream", "add", "acme", "pcore", "-kind", "duckdb-core", "-channel", "staging", "-platforms", "linux_amd64",
+	run(0, "upstream", "add", "acme", "pcore", "-kind", "duckdb-core", "-platforms", "linux_amd64",
 		"-extensions", "json", "-mode", "bundle")
 	run(1, "channel", "create", "acme/autoload", "-kind", "passthrough", "-upstream", "pcore") // private
 	run(1, "channel", "create", "acme/autoload", "-kind", "passthrough", "-upstream", "nope")
@@ -563,7 +561,7 @@ func TestAdminCLI(t *testing.T) {
 		t.Fatalf("a removed upstream's follow: %q", got)
 	}
 	// without its upstream, it follows another public core upstream again; then its follow is fixed
-	run(0, "upstream", "add", "acme", "pcore2", "-kind", "duckdb-core", "-channel", "staging", "-platforms", "linux_amd64",
+	run(0, "upstream", "add", "acme", "pcore2", "-kind", "duckdb-core", "-platforms", "linux_amd64",
 		"-extensions", "json", "-mode", "bundle", "-public")
 	if got := run(0, "channel", "follow", "acme/autoload", "upstream:pcore2"); !strings.Contains(got, "upstream:pcore2  auto") {
 		t.Fatalf("the passthrough channel follows again: %q", got)
@@ -634,12 +632,11 @@ func TestAdminCLI(t *testing.T) {
 	}
 	run(1, "publisher", "show", "acme", "nobody")
 	run(2, "publisher", "show", "acme")
-	// a publisher's hold (spec 0033 phase A2); revoking a key purges its unreleased builds (spec 0053)
-	run(0, "publisher", "hold", "acme", "acl-ci", "36h")
-	if got := run(0, "publisher", "list", "acme"); !strings.Contains(got, "36h0m0s") {
-		t.Fatalf("publisher list with a hold: %q", got)
+	// revoking a key purges its unreleased builds (spec 0053; phase 4d: a publisher's hold goes)
+	run(2, "publisher", "hold", "acme", "acl-ci", "36h")
+	if got := run(0, "publisher", "list", "acme"); strings.Contains(got, "HOLD") {
+		t.Fatalf("publisher list with a hold column: %q", got)
 	}
-	run(2, "publisher", "hold", "acme", "acl-ci")
 	run(2, "publisher", "key", "list", "acme", "acl-ci", "-purge-held")
 	if got := run(0, "publisher", "key", "remove", "acme", "acl-ci", keyID, "-purge-held"); !strings.Contains(got, "purged 0 builds no release held") {
 		t.Fatalf("a key removed with -purge-held: %q", got)
@@ -687,13 +684,11 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "catalogue", "show", "acme", "publisher:enterest-ci", "geo"); !strings.Contains(got, "CVE-2026-0001") {
 		t.Fatalf("catalogue show with a withdrawn version: %q", got)
 	}
-	// spec 0041: a held version with its end of hold
-	run(0, "publisher", "hold", "acme", "plain-ci", "2h")
+	// spec 0053 phase 4d: no held version (no source's hold)
 	withdrawable(t, filepath.Join(dir, "k.db"), "acme", "plain-ci", "tiles", "0.5")
-	if got := run(0, "catalogue", "list", "acme", "-name", "tiles"); !strings.Contains(got, "0.5(until 20") {
-		t.Fatalf("catalogue list with a held version: %q", got)
+	if got := run(0, "catalogue", "list", "acme", "-name", "tiles"); strings.Contains(got, "HELD") || !strings.Contains(got, "0.5") {
+		t.Fatalf("catalogue list: %q", got)
 	}
-	run(0, "publisher", "hold", "acme", "plain-ci", "0")
 	if got := run(0, "grant", "list", "acme"); strings.Contains(got, "publisher:acl-ci") {
 		t.Fatalf("a removed publisher's grant: %q", got)
 	}

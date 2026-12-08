@@ -27,8 +27,8 @@ var errChannelsMoved = errors.New("the tenant's channels changed")
 const maxChannelAttempts = 3
 
 // allChannels runs fn under the tenant's upstream lock and every channel's lock of the tenant (a
-// promotion or placement into any of them is ordered against what fn does; a channel's creation
-// takes the upstream lock too), in one transaction.
+// placement into any of them is ordered against what fn does; a channel's creation takes the
+// upstream lock too), in one transaction.
 func (s *Service) allChannels(ctx context.Context, tenantID string, fn func(tx *store.Tx) error) error {
 	for range maxChannelAttempts {
 		ids, err := s.Store.TenantChannelIDs(ctx, tenantID)
@@ -65,11 +65,11 @@ type UpstreamBlockItem struct {
 // UpstreamBlocks applies an upstream's withdrawals and blocks of bodies (spec 0039, decisions A and
 // D), all in one transaction under every channel's lock: for each item Check lets apply, the block
 // is recorded (from then on the body is refused from that upstream, under each channel's lock, as
-// blocks are), each live release of the upstream's builds with that body (in its home channel, and
-// the copies promoted or placed elsewhere; one query across the tenant) is yanked and recorded so a
-// lift restores it, and every channel showing a release of the body is bumped when the block is new
-// or changed (its -/revocations rows changed). The same bytes from any other source stay. It answers
-// which items were applied; one failing fails them all.
+// blocks are), each live release of the upstream's builds with that body (in every channel, one
+// query across the tenant) is yanked and recorded so a lift restores it, and every channel showing a
+// release of the body is bumped when the block is new or changed (its -/revocations rows changed).
+// The same bytes from any other source stay. It answers which items were applied; one failing fails
+// them all.
 func (s *Service) UpstreamBlocks(ctx context.Context, a authz.Actor, tenantID, upstreamID string, items []UpstreamBlockItem) ([]bool, error) {
 	for _, it := range items {
 		if it.State != store.RevokeWithdrawn && it.State != store.RevokeBlocked {
@@ -115,7 +115,7 @@ func (s *Service) UpstreamBlocks(ctx context.Context, a authz.Actor, tenantID, u
 
 // UpstreamYank applies an upstream's yank of a build (spec 0039, decision C; spec 0053 phase 4b: an
 // upstream fills the catalogue, and every channel takes its builds alike): its live releases in every
-// channel of the tenant, placed by a rule, a follow or by hand, promoted copies included, are yanked
+// channel of the tenant, placed by a rule, a follow or by hand, are yanked
 // and recorded, in one transaction under the tenant's upstream lock and every channel's, as its
 // blocks are; from then on no channel places the build (store.NeverPlaced, and insert refuses it)
 // until a lift. Until spec 0053 phase 6b reworks revocations onto the index.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/symbols/symtest"
 )
 
 // Spec 0042 from the CLI: the tenant's and a channel's rules (a flag left out keeps its field,
@@ -49,13 +51,14 @@ func TestAdminRetention(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body := append(append(bytes.Repeat([]byte{byte(i + 1)}, 3000), extfile.MetadataPrefix...), block[:]...)
+		body := append(append(symtest.ELF("geo_duckdb_cpp_init", fmt.Sprintf("pad%d", i)), extfile.MetadataPrefix...), block[:]...)
 		if err := os.WriteFile(file, append(body, make([]byte, extfile.SignatureSize)...), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		run(0, "catalogue", "add", "acme", file, "-name", "geo")
 		var out, errw bytes.Buffer
-		if code := admin([]string{"-config", cfg, "release", "add", "acme/prod", file, "-name", "geo", "-unchecked"}, nil, &out, &errw); code != 0 {
-			t.Fatalf("release add: %s", errw.String())
+		if code := admin([]string{"-config", cfg, "release", "place", "acme/prod", "-name", "geo", "-source", "tenant", "-version", v}, nil, &out, &errw); code != 0 {
+			t.Fatalf("release place: %s", errw.String())
 		}
 		ids = append(ids, strings.TrimSpace(out.String()))
 	}

@@ -23,18 +23,15 @@ type DueRule struct {
 	Told string
 }
 
-// DueRules lists the rules with a mode, of signed and passthrough channels of active tenants (spec
-// 0053 phase 4b: a passthrough channel's one follow places too), that the placement pass should look
-// at: every one (sweep), or those whose source has a build of the name made since the pass last
-// looked (or never looked), or whose hold the pass waits for has ended (spec 0033 phase A2). A rule
-// of the tenant's own source is never the pass's: it is everyone who may publish in the tenant. A
-// rule without a mode is never the pass's (an arrival's on a channel's route: the channel serves
-// what lands in it).
+// DueRules lists the rules of signed and passthrough channels of active tenants (spec 0053 phase 4b:
+// a passthrough channel's one follow places too), that the placement pass should look at: every one
+// (sweep), or those whose source has a build of the name made since the pass last looked (or never
+// looked), or whose channel's delay the pass waits for has ended (spec 0033 phase A2). A rule of the
+// tenant's own source is never the pass's: it is everyone who may publish in the tenant.
 func (s *Store) DueRules(ctx context.Context, sweep bool) ([]DueRule, error) {
 	q := `SELECT c.tenant_id, cs.channel_id, cs.name, cs.source, cs.mode, c.package_type, cs.told_version FROM channel_sources cs
 JOIN channels c ON c.id = cs.channel_id JOIN tenants t ON t.id = c.tenant_id
-WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL AND cs.source <> 'tenant'
-	AND cs.mode IN ('auto', 'manual', 'follow')`
+WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL AND cs.source <> 'tenant'`
 	var args []any
 	if !sweep {
 		q += ` AND (cs.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = c.tenant_id AND b.package_type = c.package_type
@@ -211,10 +208,9 @@ func (rr RuleReads) Of(source, name string) ([]Build, []Candidate) {
 	return rr.Builds[[2]string{source, name}], rels
 }
 
-// ChannelRuleReads reads, for a channel's rules with a mode (of one name, or every name: ""), the
-// catalogue builds of each rule's (source, name), those purged for good, and the releases and purged
-// slots of those names in the channel: four statements, however many rules. A rule without a mode
-// (an arrival's: a mirror's names in its own channel) waits for nothing, and is not read.
+// ChannelRuleReads reads, for a channel's rules (of one name, or every name: ""), the catalogue
+// builds of each rule's (source, name), those purged for good, and the releases and purged slots of
+// those names in the channel: four statements, however many rules.
 func (s *Store) ChannelRuleReads(ctx context.Context, ch Channel, name string) (RuleReads, error) {
 	rr := RuleReads{Builds: map[[2]string][]Build{}, NeverPlaced: map[string]bool{}, Releases: map[[2]string][]Candidate{}, Slots: map[string][]Candidate{},
 		Cells: map[[2]string]map[[2]string]string{}}
@@ -223,7 +219,7 @@ func (s *Store) ChannelRuleReads(ctx context.Context, ch Channel, name string) (
 		of, args = " AND cs.name = ?", append(args, name)
 	}
 	rules := ` FROM builds b JOIN channel_sources cs ON cs.source = b.source AND cs.name = b.name
-WHERE cs.channel_id = ? AND cs.mode <> '' AND b.tenant_id = ? AND b.package_type = ?` + of
+WHERE cs.channel_id = ? AND b.tenant_id = ? AND b.package_type = ?` + of
 	if err := s.eachRow(ctx, "SELECT "+prefixed("b.", buildCols)+rules+" ORDER BY b.created_at, b.id", args, func(sc func(...any) error) error {
 		b, err := scanBuild(rowScanner(sc))
 		if err == nil {
@@ -242,8 +238,8 @@ WHERE cs.channel_id = ? AND cs.mode <> '' AND b.tenant_id = ? AND b.package_type
 	}); err != nil {
 		return rr, err
 	}
-	// the names of the channel's rules with a mode only
-	on, rargs := " AND r.name IN (SELECT cs.name FROM channel_sources cs WHERE cs.channel_id = r.channel_id AND cs.mode <> '')", []any{ch.ID}
+	// the names of the channel's rules only
+	on, rargs := " AND r.name IN (SELECT cs.name FROM channel_sources cs WHERE cs.channel_id = r.channel_id)", []any{ch.ID}
 	if name != "" {
 		on, rargs = on+" AND r.name = ?", append(rargs, name)
 	}
@@ -445,29 +441,6 @@ GROUP BY source, name, package_version ORDER BY MIN(created_at), package_version
 	return out, err
 }
 
-// HeldVersions are a tenant's catalogue of a type's held versions (spec 0033 phase A2): those of each
-// (source, name) with a build held now, each with the latest end of hold of its builds held now, the
-// moment it leaves held (spec 0041: held_until).
-func (s *Store) HeldVersions(ctx context.Context, tenantID, packageType string) (map[[2]string]map[string]time.Time, error) {
-	out := map[[2]string]map[string]time.Time{}
-	err := s.eachRow(ctx, `SELECT source, name, package_version, MAX(available_at) FROM builds WHERE tenant_id = ? AND package_type = ?
-AND available_at > ? GROUP BY source, name, package_version`, []any{tenantID, packageType, s.d.timeArg(s.Now())},
-		func(sc func(...any) error) error {
-			var src, name, v string
-			var until time.Time
-			if err := sc(&src, &name, &v, scanTime{&until}); err != nil {
-				return err
-			}
-			k := [2]string{src, name}
-			if out[k] == nil {
-				out[k] = map[string]time.Time{}
-			}
-			out[k][v] = until
-			return nil
-		})
-	return out, err
-}
-
 // RevokedVersions are a tenant's catalogue of a type's revoked versions (spec 0033 phase A2): those of
 // each (source, name) with a revoked build.
 func (s *Store) RevokedVersions(ctx context.Context, tenantID, packageType string) (map[[2]string][]string, error) {
@@ -587,19 +560,19 @@ AND (b.withdrawn_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM releases r WHERE r.
 }
 
 // LandedBuild is a build landed in the catalogue without a release (TrimLanded's reads), with its
-// arrival and when it becomes available (zero: on arrival).
+// arrival.
 type LandedBuild struct {
 	ID, TenantID, PackageType, Source, Name, Version, Platform, Slot, BodyHash string
-	CreatedAt, AvailableAt                                                     time.Time
+	CreatedAt                                                                  time.Time
 }
 
-const landedCols = "id, tenant_id, package_type, source, name, package_version, platform, slot, body_hash, created_at, available_at"
+const landedCols = "id, tenant_id, package_type, source, name, package_version, platform, slot, body_hash, created_at"
 
 func scanLanded(out *[]LandedBuild) func(sc func(...any) error) error {
 	return func(sc func(...any) error) error {
 		var b LandedBuild
 		if err := sc(&b.ID, &b.TenantID, &b.PackageType, &b.Source, &b.Name, &b.Version, &b.Platform, &b.Slot, &b.BodyHash,
-			scanTime{&b.CreatedAt}, scanTime{&b.AvailableAt}); err != nil {
+			scanTime{&b.CreatedAt}); err != nil {
 			return err
 		}
 		*out = append(*out, b)
@@ -626,11 +599,10 @@ SELECT 1 FROM builds o WHERE o.landed = ? AND o.withdrawn_at IS NULL AND o.tenan
 }
 
 // StaleMirrorLanded lists a mirror's landed builds whose cell holds another body now (the cell moved
-// on), or whose upstream is gone; of the registered types only. A build still held is kept, whatever
-// its cell holds now: within the delay of a channel that takes its upstream's builds (spec 0053 phase
-// 4b: one following the upstream, or with a rule naming it), for the placement pass to place when it
-// ends, or held by its upstream's hold, which no longer delays the pass (spec 0053), kept the longer
-// conservatively until source holds go in its phase 4d.
+// on), or whose upstream is gone; of the registered types only. A build still within the delay of a
+// channel that takes its upstream's builds (spec 0053 phase 4b: one following the upstream, or with a
+// rule naming it) is kept, whatever its cell holds now, for the placement pass to place when the delay
+// ends.
 func (s *Store) StaleMirrorLanded(ctx context.Context) ([]LandedBuild, error) {
 	var out []LandedBuild
 	err := s.eachRow(ctx, "SELECT "+landedCols+" FROM builds b WHERE landed = ? AND source LIKE 'upstream:%'", []any{true}, scanLanded(&out))
@@ -660,8 +632,8 @@ WHERE c.id IN (SELECT f.channel_id FROM channel_follows f WHERE f.source = ?) OR
 			}
 			holds[b.Source] = h
 		}
-		if h != nil && (Build{CreatedAt: b.CreatedAt, AvailableAt: b.AvailableAt}).AvailableIn(*h).After(now) {
-			continue // held: the pass places it in the channels taking it when the delay ends
+		if h != nil && b.CreatedAt.Add(*h).After(now) {
+			continue // within a delay: the pass places it in the channels taking it when the delay ends
 		}
 		var n int
 		if err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT COUNT(*) FROM upstream_cells WHERE upstream_id = ? AND name = ? AND body_hash = ?"),

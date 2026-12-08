@@ -15,6 +15,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/symbols/symtest"
 )
 
 // Spec 0012: kista admin license, with the vectors' test-only key declared by a build of the name
@@ -71,11 +72,12 @@ func TestAdminLicense(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := append(append(bytes.Repeat([]byte{1}, 5000), extfile.MetadataPrefix...), block[:]...)
+	body := append(append(symtest.ELF("tresor_duckdb_cpp_init"), extfile.MetadataPrefix...), block[:]...)
 	if err := os.WriteFile(file, append(body, make([]byte, extfile.SignatureSize)...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	run(0, "", "release", "add", "acme/prod", file, "-name", "tresor", "-unchecked")
+	run(0, "", "catalogue", "add", "acme", file, "-name", "tresor")
+	run(0, "", "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant", "-version", "1.0")
 	lic := filepath.Join(dir, "tresor.lic")
 	_ = os.WriteFile(lic, []byte(sign("pro")+"\n"), 0o600)
 	run(0, "", "publisher", "add", "acme", "ci")

@@ -10,61 +10,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 )
 
-// Spec 0041: each held version's end of hold is the latest of its builds held now; one whose hold
-// ended leaves it; a raised hold moves it.
-func TestHeldUntil(t *testing.T) {
-	each(t, func(t *testing.T, e storetest.Engine) {
-		s := e.Open(t)
-		clock := time.Now().UTC().Truncate(time.Second)
-		s.Now = func() time.Time { return clock }
-		tn, _ := fixture(t, s)
-		p := store.Publisher{TenantID: tn.ID, Name: "ci"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p) })
-		inTx(t, s, func(tx *store.Tx) error { _, err := tx.SetPublisherHold(ctx, tn.ID, "ci", time.Hour); return err })
-		pub := store.PublisherSource(p.ID)
-		build := func(ver, platform, hash string) store.Build {
-			b := cppBuild(tn, "geo", ver, hash)
-			b.Source, b.Platform = pub, platform
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
-			return b
-		}
-		first := build("1.0", "linux_amd64", "a")
-		clock = clock.Add(10 * time.Minute)
-		second := build("1.0", "osx_arm64", "b")
-		until := func() map[string]time.Time {
-			t.Helper()
-			hv, err := s.HeldVersions(ctx, tn.ID, "duckdb_extension")
-			if err != nil {
-				t.Fatal(err)
-			}
-			return hv[[2]string{pub, "geo"}]
-		}
-		if u := until(); len(u) != 1 || !u["1.0"].Equal(second.AvailableAt) {
-			t.Fatalf("two builds of one version, one held longer: %v (%s %s)", u, first.AvailableAt, second.AvailableAt)
-		}
-		// the first build's hold ended: the version is still held, until the second's ends
-		clock = first.AvailableAt.Add(time.Second)
-		if u := until(); !u["1.0"].Equal(second.AvailableAt) {
-			t.Fatalf("one hold ended: %v", u)
-		}
-		// a raised hold holds the second longer
-		inTx(t, s, func(tx *store.Tx) error {
-			if _, err := tx.SetPublisherHold(ctx, tn.ID, "ci", 3*time.Hour); err != nil {
-				return err
-			}
-			_, err := tx.RaiseHeld(ctx, tn.ID, pub, 3*time.Hour)
-			return err
-		})
-		if u := until(); !u["1.0"].Equal(second.CreatedAt.Add(3 * time.Hour)) {
-			t.Fatalf("a raised hold: %v", u)
-		}
-		clock = second.CreatedAt.Add(3*time.Hour + time.Second)
-		if u := until(); len(u) != 0 {
-			t.Fatalf("every hold ended: %v", u)
-		}
-	})
-}
-
 // Spec 0041: one decision per (scope, kind, source, name), a later one replacing it with its row
 // version moving on; a channel's and the tenant's decision of one name both kept; an Undo at a stale
 // row version refused; decisions deleted with their source, and with the last build of their
@@ -376,8 +321,8 @@ func TestDecisionWriteRaces(t *testing.T) {
 	})
 }
 
-// Spec 0041: a channel's rule reads take its rules with a mode only: a rule an arrival wrote (a
-// mirror's names in its own channel) waits for nothing, and its builds are not read.
+// Spec 0041: a channel's rule reads take its rules (of one name, or every name), each rule's builds
+// read under its (source, name) (spec 0053 phase 4d: every rule has a mode).
 func TestChannelRuleReads(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -388,7 +333,7 @@ func TestChannelRuleReads(t *testing.T) {
 			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
 		}
 		inTx(t, s, func(tx *store.Tx) error {
-			if _, err := tx.SetChannelSource(ctx, ch.ID, "json", store.SourceTenant, "os:1:t"); err != nil { // no mode
+			if _, err := tx.SetChannelRule(ctx, ch.ID, "json", store.SourceTenant, store.RuleManual, "os:1:t"); err != nil {
 				return err
 			}
 			_, err := tx.SetChannelRule(ctx, ch.ID, "acl", store.SourceTenant, store.RuleManual, "os:1:t")
@@ -399,12 +344,11 @@ func TestChannelRuleReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			builds, rels := rr.Of(store.SourceTenant, "json")
-			if len(builds) != 0 || len(rels) != 0 {
-				t.Fatalf("%q: a rule without a mode read: %v %v", name, builds, rels)
+			if bs, _ := rr.Of(store.SourceTenant, "json"); (name == "acl") != (len(bs) == 0) {
+				t.Fatalf("%q: json's rule's builds: %v", name, bs)
 			}
 			if bs, _ := rr.Of(store.SourceTenant, "acl"); (name == "json") != (len(bs) == 0) {
-				t.Fatalf("%q: the manual rule's builds: %v", name, bs)
+				t.Fatalf("%q: acl's rule's builds: %v", name, bs)
 			}
 		}
 	})

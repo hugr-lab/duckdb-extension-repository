@@ -18,11 +18,11 @@ import (
 // who set it and when, and the sources that have releases of the name in the channel, each with
 // its count. Spec 0033: the rule's mode, the newest version of the source the channel holds
 // (Current, an active or deprecated release) and the newest available in the catalogue (Newest: a
-// version with a held build is not, phase A2, nor one withdrawn, phase B, nor one revoked, which the
-// pass never places either, phase C), and the placement pass's last outcome. Spec 0041: what waits
-// under a rule with a mode (Waiting: the newest version it could take that the channel has not had,
-// as the pass's candidates), and, under a rule placing automatically, when its next placement can
-// happen while it waits for a hold (WaitsUntil, zero for none).
+// version withdrawn is not, phase B, nor one revoked, which the pass never places either, phase C),
+// and the placement pass's last outcome. Spec 0041: what waits under the rule (Waiting: the newest
+// version it could take that the channel has not had, as the pass's candidates), and, under a rule
+// placing automatically, when its next placement can happen while it waits for the channel's delay
+// (WaitsUntil, zero for none).
 type SourceView struct {
 	Name      string
 	Source    string
@@ -49,7 +49,7 @@ func (s *Service) mayAdminChannel(ctx context.Context, a authz.Actor, tenant, ch
 }
 
 // sourceOfType refuses a rule or a follow of a channel on a source of another package type (spec
-// 0034: an upstream's names are of its home channel's type; 409).
+// 0034: an upstream's names are DuckDB extensions; 409).
 func (s *Service) sourceOfType(ctx context.Context, ch store.Channel, src, label string) error {
 	t, err := s.Store.SourceType(ctx, src)
 	if err != nil || t == "" || t == ch.PackageType {
@@ -83,10 +83,6 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 		return nil, err
 	}
 	catalogue, err := s.Store.SourceVersions(ctx, ch.TenantID, ch.PackageType)
-	if err != nil {
-		return nil, err
-	}
-	held, err := s.Store.HeldVersions(ctx, ch.TenantID, ch.PackageType)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +138,7 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 			k := [2]string{x.Source, n}
 			order := orderFor(x.Source, n)
 			for _, ver := range catalogue[k] {
-				if _, h := held[k][ver]; h || slices.Contains(withdrawn[k], ver) || slices.Contains(revoked[k], ver) {
+				if slices.Contains(withdrawn[k], ver) || slices.Contains(revoked[k], ver) {
 					continue
 				}
 				if v.Newest == "" || order(nil, ver, v.Newest) > 0 {
@@ -153,7 +149,7 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 		for src, k := range avail[n] {
 			v.Available[store.Label(labels, src)] += k
 		}
-		if x, ok := sel[n]; ok && x.Mode != store.RuleNone {
+		if x, ok := sel[n]; ok {
 			if err := w.of(ctx, x, &v); err != nil {
 				return nil, err
 			}
@@ -165,8 +161,8 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 }
 
 // sourceOrder is a source's versionOrder from its versions in the order they arrived (SourceVersions),
-// for a name no rule with a mode looks at: an upstream's by arrival, any other's by their strings
-// (spec 0053 phase 4b).
+// for a name of which the rule's source has no build: an upstream's by arrival, any other's by their
+// strings (spec 0053 phase 4b).
 func sourceOrder(source string, arrived []string) versionOrder {
 	if !strings.HasPrefix(source, store.SourceUpstreamPrefix) {
 		return byStrings
@@ -230,7 +226,7 @@ func (w *waits) of(ctx context.Context, rule store.ChannelSource, v *SourceView)
 	lk := lookOf(w.ch, rule.Source, w.capis, builds, w.reads.NeverPlaced, rels, w.reads.Cells[[2]string{rule.Source, rule.Name}])
 	auto := rule.Mode == store.RuleAuto || rule.Mode == store.RuleFollow && w.following[rule.Source]
 	var err error
-	if v.Waiting, err = waitingOf(ctx, rule.Source, lk, w.now, auto, w.isBlocked); err != nil {
+	if v.Waiting, err = waitingOf(ctx, rule.Source, lk, auto, w.isBlocked); err != nil {
 		return err
 	}
 	if auto {
@@ -276,8 +272,9 @@ func (s *Service) Source(ctx context.Context, a authz.Actor, tenant, channel, na
 // SetSource selects the source a channel serves a name from (tenant, upstream:<name> or
 // publisher:<name> of the tenant), whether it has releases there yet
 // or not: its stored releases are served at once, the others' stay stored and unserved. mode is
-// the rule's (spec 0033: auto or manual; "" keeps it, none for a new rule); the placement pass
-// places what the rule takes. The tenant's own source takes manual rules only.
+// the rule's (spec 0033: auto or manual; "" keeps it, manual for a new rule: spec 0053 phase 4d, a
+// rule always has a mode); the placement pass places what the rule takes. The tenant's own source
+// takes manual rules only.
 func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel, name, label, mode string) (SourceView, error) {
 	ch, err := s.mayAdminChannel(ctx, a, tenant, channel)
 	if err != nil {
@@ -328,13 +325,15 @@ func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel,
 			}
 		}
 		if mode == store.RuleNone {
-			cur, _, err := tx.ChannelSourceOf(ctx, ch.ID, name)
+			cur, had, err := tx.ChannelSourceOf(ctx, ch.ID, name)
 			if err != nil {
 				return err
 			}
 			switch {
 			case ch.Kind == store.ChannelPassthrough:
 				mode = store.RuleFollow // spec 0053 phase 4c (review): its one follow's rule, which places it
+			case !had:
+				mode = store.RuleManual // spec 0053 phase 4d: a new rule has a mode
 			case src == store.SourceTenant && cur.Mode == store.RuleAuto:
 				mode = store.RuleManual // a rule turned to the tenant is never automatic
 			case cur.Mode == store.RuleFollow && cur.Source != src:
@@ -371,8 +370,9 @@ func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel,
 	return s.Source(ctx, a, tenant, channel, name)
 }
 
-// ClearSource removes a name's source in a channel: nothing serves the name until the next
-// release of it lands and sets it again.
+// ClearSource removes a name's source in a channel: nothing serves the name until a rule names a
+// source again (a follow takes it, an administrator sets one, or a placement by hand writes the
+// manual rule).
 func (s *Service) ClearSource(ctx context.Context, a authz.Actor, tenant, channel, name string) error {
 	ch, err := s.mayAdminChannel(ctx, a, tenant, channel)
 	if err != nil {

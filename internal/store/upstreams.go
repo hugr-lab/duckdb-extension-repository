@@ -54,22 +54,19 @@ var (
 )
 
 // Upstream is a source a tenant mirrors from into its catalogue (spec 0053 phase 4b: channels take
-// its builds by their rules and follows; the channel it was made in, its home, follows it).
+// its builds by their rules and follows; phase 4d: it has no home channel).
 type Upstream struct {
-	ID, TenantID, Name, Kind, Prefix, ChannelID string
-	Mode, Visibility, State                     string
-	Version                                     int64
-	RequestedAt                                 time.Time // zero: no run requested
-	RequestDryRun                               bool
-	NextRunAt, LastRunAt                        time.Time
-	LastRun                                     string // JSON
-	CreatedAt                                   time.Time
-	CreatedBy                                   string
-	Credential                                  string // a configured credential's name (spec 0009 phase 3), or tenant:<name> (spec 0049); "": none
-	FetchMode                                   string // FetchEager or FetchLazy (spec 0032)
-	// Hold is an eager mirror's hold (spec 0033): an entry its runs bring is held until its arrival
-	// plus the hold; 0 for none. A lazy or pull-through upstream has none.
-	Hold time.Duration
+	ID, TenantID, Name, Kind, Prefix string
+	Mode, Visibility, State          string
+	Version                          int64
+	RequestedAt                      time.Time // zero: no run requested
+	RequestDryRun                    bool
+	NextRunAt, LastRunAt             time.Time
+	LastRun                          string // JSON
+	CreatedAt                        time.Time
+	CreatedBy                        string
+	Credential                       string // a configured credential's name (spec 0009 phase 3), or tenant:<name> (spec 0049); "": none
+	FetchMode                        string // FetchEager or FetchLazy (spec 0032)
 	// RemoteKista says a repository upstream's remote answered kista's revocations route (spec
 	// 0039); Revocations applies what the remote revoked (switched on by the tenant's
 	// administrators); RevocationsETag is the route's first page's ETag at the last pass.
@@ -157,19 +154,18 @@ type UpstreamCell struct {
 // in a tenant (spec 0009); it is taken before any channel lock.
 func TenantUpstreamLock(tenantID string) string { return "kista/tenant-upstreams/" + tenantID }
 
-const upstreamCols = `id, tenant_id, name, kind, prefix, channel_id, mode, visibility, state, version, requested_at,
+const upstreamCols = `id, tenant_id, name, kind, prefix, mode, visibility, state, version, requested_at,
 request_dry_run, next_run_at, last_run_at, last_run, created_at, created_by, credential, bundle_id, bundle_created_at,
-bundle_manifest_sha256, fetch_mode, hold_seconds, remote_kista, revocations, revocations_etag`
+bundle_manifest_sha256, fetch_mode, remote_kista, revocations, revocations_etag`
 
 func scanUpstream(r interface{ Scan(...any) error }) (Upstream, error) {
 	var u Upstream
 	var prefix, lastRun, cred, bundleID, bundleSHA, revETag sql.NullString
-	var hold int64
-	err := r.Scan(&u.ID, &u.TenantID, &u.Name, &u.Kind, &prefix, &u.ChannelID, &u.Mode, &u.Visibility, &u.State, &u.Version,
+	err := r.Scan(&u.ID, &u.TenantID, &u.Name, &u.Kind, &prefix, &u.Mode, &u.Visibility, &u.State, &u.Version,
 		scanTime{&u.RequestedAt}, &u.RequestDryRun, scanTime{&u.NextRunAt}, scanTime{&u.LastRunAt}, &lastRun,
-		scanTime{&u.CreatedAt}, &u.CreatedBy, &cred, &bundleID, scanTime{&u.BundleCreatedAt}, &bundleSHA, &u.FetchMode, &hold,
+		scanTime{&u.CreatedAt}, &u.CreatedBy, &cred, &bundleID, scanTime{&u.BundleCreatedAt}, &bundleSHA, &u.FetchMode,
 		&u.RemoteKista, &u.Revocations, &revETag)
-	u.Hold, u.RevocationsETag = time.Duration(hold)*time.Second, revETag.String
+	u.RevocationsETag = revETag.String
 	u.Prefix, u.LastRun, u.Credential = prefix.String, lastRun.String, cred.String
 	u.BundleID, u.BundleManifestSHA256 = bundleID.String, bundleSHA.String
 	return u, err
@@ -202,10 +198,10 @@ func (t *Tx) InsertUpstream(ctx context.Context, u *Upstream) error {
 	if u.FetchMode == "" {
 		u.FetchMode = FetchEager
 	}
-	_, err := t.exec(ctx, "INSERT INTO upstreams ("+upstreamCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		u.ID, u.TenantID, u.Name, u.Kind, nullable(u.Prefix), u.ChannelID, u.Mode, u.Visibility, u.State, u.Version,
+	_, err := t.exec(ctx, "INSERT INTO upstreams ("+upstreamCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		u.ID, u.TenantID, u.Name, u.Kind, nullable(u.Prefix), u.Mode, u.Visibility, u.State, u.Version,
 		t.s.d.nullTimeArg(u.RequestedAt), u.RequestDryRun, t.s.d.nullTimeArg(u.NextRunAt), nil, nil,
-		t.s.d.timeArg(u.CreatedAt), u.CreatedBy, nullable(u.Credential), nil, nil, nil, u.FetchMode, int64(u.Hold/time.Second),
+		t.s.d.timeArg(u.CreatedAt), u.CreatedBy, nullable(u.Credential), nil, nil, nil, u.FetchMode,
 		u.RemoteKista, u.Revocations, nullable(u.RevocationsETag))
 	if err := t.s.mapErr(err, "upstream "+u.Name); err != nil {
 		return err
@@ -654,44 +650,6 @@ func (t *Tx) deleteOne(ctx context.Context, q, what string, args ...any) error {
 	return nil
 }
 
-// ChannelEntryOwner returns the name of another upstream of the channel that lists name, or one that
-// discovered it (spec 0039), or "".
-func (t *Tx) ChannelEntryOwner(ctx context.Context, channelID, name, exceptUpstreamID string) (string, error) {
-	var owner sql.NullString
-	err := t.queryRow(ctx, `SELECT MIN(u.name) FROM upstream_entries e JOIN upstreams u ON u.id = e.upstream_id
-WHERE u.channel_id = ? AND e.name = ? AND u.id <> ?`, channelID, name, exceptUpstreamID).Scan(&owner)
-	if err != nil || owner.String != "" {
-		return owner.String, err
-	}
-	err = t.queryRow(ctx, `SELECT MIN(u.name) FROM upstream_names d JOIN upstreams u ON u.id = d.upstream_id
-WHERE u.channel_id = ? AND d.name = ? AND u.id <> ?`, channelID, name, exceptUpstreamID).Scan(&owner)
-	return owner.String, err
-}
-
-// ChannelNames are the names the channel's upstreams other than exceptUpstreamID list explicitly
-// ("*" not one), and those they discovered (spec 0039).
-func (t *Tx) ChannelNames(ctx context.Context, channelID, exceptUpstreamID string) (listed, discovered map[string]bool, err error) {
-	listed, discovered = map[string]bool{}, map[string]bool{}
-	names, err := t.strings(ctx, `SELECT DISTINCT e.name FROM upstream_entries e JOIN upstreams u ON u.id = e.upstream_id
-WHERE u.channel_id = ? AND u.id <> ?`, channelID, exceptUpstreamID)
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, n := range names {
-		if n != "*" {
-			listed[n] = true
-		}
-	}
-	if names, err = t.strings(ctx, `SELECT DISTINCT d.name FROM upstream_names d JOIN upstreams u ON u.id = d.upstream_id
-WHERE u.channel_id = ? AND u.id <> ?`, channelID, exceptUpstreamID); err != nil {
-		return nil, nil, err
-	}
-	for _, n := range names {
-		discovered[n] = true
-	}
-	return listed, discovered, nil
-}
-
 // matrixCount is, in a statement over upstreams u, how many DuckDB versions u's matrix has (spec
 // 0053 phase 4b, MatrixVersions): its own list's, or the DuckDB versions registered on the server.
 const matrixCount = `(CASE WHEN EXISTS (SELECT 1 FROM upstream_duckdb_versions o WHERE o.upstream_id = u.id)
@@ -1124,7 +1082,7 @@ func (t *Tx) TenantChannelIDs(ctx context.Context, tenantID string) ([]string, e
 // PullThrough is what serving needs about an upstream a channel takes names from, to offer a miss to
 // a pull-through upstream (spec 0009 phase 2) or a lazy mirror (spec 0032), decided without the
 // database (it is part of the channel's snapshot). Spec 0053 phase 4b: an upstream fills the
-// catalogue, and a channel asks one it follows, or one a rule of the channel (with a mode) names.
+// catalogue, and a channel asks one it follows, or one a rule of the channel names.
 type PullThrough struct {
 	UpstreamID, TenantID string
 	Platforms, Names     map[string]bool
@@ -1152,7 +1110,7 @@ func (p PullThrough) Fetches(version, platform string) bool {
 
 // ChannelPullThrough reads the upstreams a channel takes names from (spec 0053 phase 4b): those it
 // follows, in the follows' order (the first set first), then the active pull-through upstreams and
-// lazy mirrors only a rule of the channel with a mode names; and every name an upstream the channel
+// lazy mirrors only a rule of the channel names; and every name an upstream the channel
 // follows lists or discovered (an explicit entry wins over "*"). A channel with a hold asks none
 // (spec 0033: what they fetch would wait for the hold).
 func (s *Store) ChannelPullThrough(ctx context.Context, channelID string) ([]PullThrough, map[string]bool, error) {
@@ -1168,8 +1126,8 @@ func (s *Store) ChannelPullThrough(ctx context.Context, channelID string) ([]Pul
 		if err != nil {
 			return err
 		}
-		ruled := map[string]map[string]bool{} // source → the names its rules with a mode name
-		rows, err := tx.query(ctx, "SELECT source, name FROM channel_sources WHERE channel_id = ? AND source LIKE ? AND mode <> ''",
+		ruled := map[string]map[string]bool{} // source → the names its rules name
+		rows, err := tx.query(ctx, "SELECT source, name FROM channel_sources WHERE channel_id = ? AND source LIKE ?",
 			channelID, SourceUpstreamPrefix+"%")
 		if err != nil {
 			return err
@@ -1288,7 +1246,7 @@ func (t *Tx) UpstreamVisibility(ctx context.Context, id string) (vis string, ok 
 // PassthroughUpstream checks that an upstream may be a passthrough channel's one follow (spec 0053):
 // a duckdb-core upstream (DuckDB checks a core-typed repository against its core keys only), an eager
 // mirror or a bundle-mode one (a passthrough channel's callers carry no token: none would ask a lazy
-// mirror or a pull-through upstream), public, without a hold (the rule upstream.SetHold keeps).
+// mirror or a pull-through upstream), public.
 func PassthroughUpstream(u Upstream) error {
 	switch {
 	case u.Kind != UpstreamCore:
@@ -1297,8 +1255,6 @@ func PassthroughUpstream(u Upstream) error {
 		return fmt.Errorf("%w: a passthrough channel follows an eager mirror or a bundle-mode upstream: its requests carry no token, so no one could ask", ErrInvalid)
 	case u.Visibility != Public:
 		return fmt.Errorf("%w: a passthrough channel's releases are public: its upstream must be", ErrInvalid)
-	case u.Hold > 0:
-		return fmt.Errorf("%w: a passthrough channel's upstream takes no hold", ErrInvalid)
 	}
 	return nil
 }

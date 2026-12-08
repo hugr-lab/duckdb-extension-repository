@@ -46,7 +46,7 @@ func TestUpstreamNames(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		u := store.Upstream{TenantID: tid, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example", ChannelID: cid,
+		u := store.Upstream{TenantID: tid, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example",
 			Mode: store.ModeMirror, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t", FetchMode: store.FetchLazy,
 			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "*"}}}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })

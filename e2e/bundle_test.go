@@ -46,7 +46,7 @@ func TestBundleAirGapped(t *testing.T) {
 	}
 	gwUp := &upstream.Service{Store: gw.st, Releases: gw.rel, Blob: gw.blob, Fetch: eg, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	if _, err := gwUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: prefix, Channel: "prod",
+	if _, err := gwUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: prefix, FollowIn: "prod",
 		Keys: []string{srcFP}, Platforms: []string{b.platform}, Visibility: store.Public, Entries: []store.UpstreamEntry{{Name: name}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestBundleAirGapped(t *testing.T) {
 	}
 	siteUp := &upstream.Service{Store: site.st, Releases: site.rel, Blob: site.blob, Fetch: none, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	if _, err := siteUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: prefix, Channel: "prod",
+	if _, err := siteUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: prefix, FollowIn: "prod",
 		Mode: store.ModeBundle, Keys: []string{srcFP}, Platforms: []string{b.platform}, Visibility: store.Public,
 		Entries: []store.UpstreamEntry{{Name: name}}}); err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestBundleAirGapped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := src.rel.Add(ctx, serveAdmin, "acme", "prod", f, release.AddOptions{Name: name}); err != nil {
+	if _, err := placeOwn(ctx, src.rel, "prod", f, name, false); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()

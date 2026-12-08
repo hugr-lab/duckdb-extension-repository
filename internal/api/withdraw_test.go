@@ -98,7 +98,7 @@ func TestWithdrawRoute(t *testing.T) {
 
 	// never current, placed or purged again; its body never arrives again
 	problem(m.call(t, "POST", T+"/channels/prod/extensions/geo_tools/releases/"+rel["id"].(string)+"/current", ta, "", "If-Match", "*"), "made current")
-	problem(m.call(t, "POST", T+"/channels/staging/extensions/geo_tools/releases/place", sa, `{"source":"publisher:ci","version":"1.0","early":true}`),
+	problem(m.call(t, "POST", T+"/channels/staging/extensions/geo_tools/releases/place", sa, `{"source":"publisher:ci","version":"1.0"}`),
 		"placed again")
 	problem(m.call(t, "DELETE", T+"/catalogue/builds/"+build, ta, ""), "purged")
 	problem(m.upload(t, T+"/catalogue/extensions/geo_tools/builds"+q, key, geo), "the body again")

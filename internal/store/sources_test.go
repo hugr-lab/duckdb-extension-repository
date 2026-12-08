@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -116,14 +117,22 @@ func TestChannelSources(t *testing.T) {
 			}
 		}
 		inTx(t, s, func(tx *store.Tx) error {
-			before, err := tx.SetChannelSource(ctx, ch.ID, "acl", "upstream:"+up, "os:1:t")
-			if err != nil || before != "" {
-				t.Fatalf("set: %q %v", before, err)
+			// spec 0053 phase 4d: a new rule names its mode
+			if _, err := tx.SetChannelRule(ctx, ch.ID, "acl", "upstream:"+up, store.RuleNone, "os:1:t"); !errors.Is(err, store.ErrInvalid) {
+				t.Fatalf("a new rule without a mode: %v", err)
 			}
-			if before, err = tx.SetChannelSource(ctx, ch.ID, "acl", "tenant", "os:1:t"); err != nil || before != "upstream:"+up {
-				t.Fatalf("switch: %q %v", before, err)
+			before, err := tx.SetChannelRule(ctx, ch.ID, "acl", "upstream:"+up, store.RuleAuto, "os:1:t")
+			if err != nil || before.Source != "" {
+				t.Fatalf("set: %q %v", before.Source, err)
 			}
-			if _, err := tx.SetChannelSource(ctx, ch.ID, "acl", "bogus", "os:1:t"); err == nil {
+			// RuleNone keeps the rule's mode
+			if before, err = tx.SetChannelRule(ctx, ch.ID, "acl", "tenant", store.RuleNone, "os:1:t"); err != nil || before.Source != "upstream:"+up {
+				t.Fatalf("switch: %q %v", before.Source, err)
+			}
+			if cur, _, err := tx.ChannelSourceOf(ctx, ch.ID, "acl"); err != nil || cur.Mode != store.RuleAuto {
+				t.Fatalf("the mode kept: %+v %v", cur, err)
+			}
+			if _, err := tx.SetChannelRule(ctx, ch.ID, "acl", "bogus", store.RuleManual, "os:1:t"); err == nil {
 				t.Fatal("a bogus source")
 			}
 			if removed, err := tx.UpstreamRemoved(ctx, "upstream:"+up); err != nil || removed {

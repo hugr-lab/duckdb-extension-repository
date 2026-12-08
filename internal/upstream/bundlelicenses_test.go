@@ -136,7 +136,7 @@ func TestBundleLicenses(t *testing.T) {
 			}
 			must(t, func() error { _, err := g.ks.Add(ctx, admin, "site", "staging", "file:site2.pem", true); return err })
 			sp2 := g.bundleSpec("air2", "tresor")
-			sp2.Prefix, sp2.Channel = g.repo.srv.URL, "staging"
+			sp2.Prefix, sp2.FollowIn = g.repo.srv.URL, "staging"
 			air2, err := g.up.Add(ctx, admin, "site", sp2)
 			if err != nil {
 				t.Fatal(err)

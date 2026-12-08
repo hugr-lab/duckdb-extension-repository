@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
@@ -20,13 +19,8 @@ type catalogueEntryJSON struct {
 	Name        string            `json:"name"`
 	Versions    []string          `json:"versions"` // newest first
 	Rules       map[string]string `json:"rules"`    // the channels whose rule takes the source, with its mode
-	// Held are the versions with a held build (spec 0033 phase A2), newest first; omitted for none
-	Held []string `json:"held,omitempty"`
-	// HeldUntil is each held version's end of hold, the moment it leaves held (spec 0041); omitted
-	// for none
-	HeldUntil map[string]string `json:"held_until,omitempty"`
 	// Revoked are the versions with a revoked build (spec 0033 phase A2: kept by a purge, placed
-	// automatically nowhere), newest first; omitted for none
+	// nowhere), newest first; omitted for none
 	Revoked []string `json:"revoked,omitempty"`
 	// Withdrawn are the versions with a withdrawn build (spec 0033 phase B: served nowhere), newest
 	// first; omitted for none
@@ -53,15 +47,9 @@ func (h *Handler) catalogue(w http.ResponseWriter, r *http.Request, c caller, p 
 	out := []catalogueEntryJSON{}
 	for _, e := range es {
 		ej := catalogueEntryJSON{PackageType: shownType(reqType(r)), Source: e.Source, Name: e.Name, Versions: e.Versions, Rules: e.Rules,
-			Held: e.Held, Revoked: e.Revoked, Withdrawn: e.Withdrawn,
+			Revoked: e.Revoked, Withdrawn: e.Withdrawn,
 			Summary: e.Meta.Summary, Icon: iconOf(e.Meta), Docs: e.Meta.Docs, Homepage: e.Meta.Homepage, Repository: e.Meta.Repository,
 			License: e.Meta.License}
-		for v, at := range e.HeldUntil {
-			if ej.HeldUntil == nil {
-				ej.HeldUntil = map[string]string{}
-			}
-			ej.HeldUntil[v] = timeOf(at)
-		}
 		out = append(out, ej)
 	}
 	reply(w, r, http.StatusOK, map[string]any{"entries": out}, "", noStore)
@@ -80,10 +68,8 @@ type catalogueBuildJSON struct {
 	Origin        string `json:"origin"`
 	Checked       bool   `json:"checked"`
 	CreatedAt     string `json:"created_at"`
-	// State is held, available or withdrawn (spec 0033 phases A2 and B); AvailableAt, a held build's
-	// end of hold
-	State       string `json:"state"`
-	AvailableAt string `json:"available_at,omitempty"`
+	// State is available or withdrawn (spec 0033 phase B)
+	State string `json:"state"`
 	// RevokedAt: when a purge kept it, revoked (spec 0053: its publisher key revoked with purge_held,
 	// or its publisher removed, after it was released); omitted for none
 	RevokedAt string `json:"revoked_at,omitempty"`
@@ -113,7 +99,7 @@ func (h *Handler) catalogueEntry(w http.ResponseWriter, r *http.Request, c calle
 	for _, v := range vs {
 		vj := versionJSON{Version: v.Version, Builds: []catalogueBuildJSON{}}
 		for _, b := range v.Builds {
-			vj.Builds = append(vj.Builds, catalogueBuildOf(b.Build, b.Placed, h.o.Store.Now()))
+			vj.Builds = append(vj.Builds, catalogueBuildOf(b.Build, b.Placed))
 		}
 		out = append(out, vj)
 	}
@@ -149,8 +135,6 @@ func (h *Handler) placeRelease(w http.ResponseWriter, r *http.Request, c caller,
 		// PackageType is the build's type ("": the channel's); another type than the channel's is
 		// refused (spec 0034: 409)
 		PackageType string `json:"package_type"`
-		// Early places a held entry (spec 0033 phase A2): a channel administrator's, audited
-		Early bool `json:"early"`
 	}
 	if !body(w, r, &in, maxBody) {
 		return
@@ -159,7 +143,7 @@ func (h *Handler) placeRelease(w http.ResponseWriter, r *http.Request, c caller,
 		problem(w, http.StatusBadRequest, typeInvalid, "package_type is a package type this server knows")
 		return
 	}
-	o := release.PlaceOptions{Source: in.Source, Version: in.Version, PackageType: in.PackageType, Early: in.Early}
+	o := release.PlaceOptions{Source: in.Source, Version: in.Version, PackageType: in.PackageType}
 	switch in.Visibility {
 	case "":
 	case store.Private:
@@ -192,12 +176,12 @@ type publishedJSON struct {
 }
 
 // publishToCatalogue publishes into the tenant's catalogue (spec 0033): publish on the name
-// tenant-wide, the same request as a channel's publication without "current". It is the developer
-// kit's route (spec 0053 phase 4c): a publisher's build is placed at once by the channels whose rules
-// or follows take its source, as an upstream's arrivals are (the tenant's own build is placed by hand
-// only), after the upload slot is released; the answer says where it is released.
+// tenant-wide. It is the developer kit's route (spec 0053 phase 4c; phase 4d: the one publication
+// route): a publisher's build is placed at once by the channels whose rules or follows take its
+// source, as an upstream's arrivals are (the tenant's own build is placed by hand only), after the
+// upload slot is released; the answer says where it is released.
 func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	u, ok := h.readUpload(w, r, c, false)
+	u, ok := h.readUpload(w, r, c)
 	if !ok {
 		return
 	}
@@ -206,7 +190,7 @@ func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c c
 	b, existed, err := h.o.Releases.AddToCatalogue(r.Context(), a, p["t"], u.body, release.AddOptions{
 		Name: p["ext"], PackageType: reqType(r), Private: u.private, NoWait: true,
 		Publish: &release.Publication{Version: u.version, Platform: u.platform, Provenance: provenance(a, c), KeySources: keySources(c),
-			Statement: c.statement(), Signature: c.signature(), KeyID: keyID(c)},
+			KeyID: keyID(c)},
 	})
 	u.done() // the body is read and landed: placing holds no upload slot
 	if err != nil {
@@ -217,7 +201,7 @@ func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c c
 	if existed {
 		code = http.StatusOK
 	}
-	out := publishedJSON{catalogueBuildJSON: catalogueBuildOf(b, nil, h.o.Store.Now())}
+	out := publishedJSON{catalogueBuildJSON: catalogueBuildOf(b, nil)}
 	if id, ok := strings.CutPrefix(b.Source, store.SourcePublisherPrefix); ok {
 		out.PublisherID = id // spec 0037: the publisher that published
 	}
@@ -285,13 +269,10 @@ func (h *Handler) purgeEntry(w http.ResponseWriter, r *http.Request, c caller, p
 // catalogueBuildOf is a build as the catalogue answers it. Its visibility is the stored one, as its
 // arrival gave it (spec 0053: a mirror's build is placed and released as its upstream is now, which
 // its upstream's answer says; the catalogue does not compute it).
-func catalogueBuildOf(b store.Build, placed []store.Placed, now time.Time) catalogueBuildJSON {
+func catalogueBuildOf(b store.Build, placed []store.Placed) catalogueBuildJSON {
 	bj := catalogueBuildJSON{PackageType: shownType(b.PackageType), ID: b.ID, Platform: b.Platform, Slot: b.Slot(), ABI: b.ABI, DuckDBVersion: b.DuckDBVersion,
 		BodyHash: b.BodyHash, Visibility: b.Visibility, Origin: b.Origin, Checked: b.Checked, CreatedAt: timeOf(b.CreatedAt), Placed: placed,
 		State: "available"}
-	if b.Held(now) {
-		bj.State, bj.AvailableAt = "held", timeOf(b.AvailableAt)
-	}
 	if b.Revoked() {
 		bj.RevokedAt = timeOf(b.RevokedAt)
 	}

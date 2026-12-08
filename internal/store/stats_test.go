@@ -131,7 +131,7 @@ func TestDownloadCountsConcurrent(t *testing.T) {
 func TestMetricsQueries(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
-		tn, ch := fixture(t, s)
+		tn, _ := fixture(t, s)
 		if m, err := s.PendingCounts(ctx, map[string]int{"a": 1 << 3}); err != nil || m["a"] != 0 {
 			t.Fatalf("empty pending: %v %v", m, err)
 		}
@@ -152,7 +152,7 @@ func TestMetricsQueries(t *testing.T) {
 		if err != nil || m["a"] != 3 || m["b"] != 3 || m["c"] != 0 || m["d"] != 0 {
 			t.Fatalf("pending: %v %v", m, err)
 		}
-		u := store.Upstream{TenantID: tn.ID, Name: "core", Kind: store.UpstreamCore, ChannelID: ch.ID, Mode: store.ModeMirror,
+		u := store.Upstream{TenantID: tn.ID, Name: "core", Kind: store.UpstreamCore, Mode: store.ModeMirror,
 			Visibility: "public", State: store.UpstreamActive}
 		if err := s.InTx(ctx, "", func(tx *store.Tx) error {
 			if err := tx.InsertUpstream(ctx, &u); err != nil {

@@ -2,13 +2,104 @@ package release
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"slices"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// SetAfterBuild sets a hook run between finding an intake's Build and inserting its release.
-func SetAfterBuild(s *Service, f func(store.Build)) { s.afterBuild = f }
+// AddedOptions are AddPlaced's choices.
+type AddedOptions struct {
+	Name                           string
+	Private, NotCurrent, Unchecked bool
+}
+
+// AddPlaced puts a test's build into a signed channel as the tenant's own source: landed in the
+// catalogue, then placed by hand (spec 0053: the manual rule where the name has none), which is what
+// release add did until spec 0053 phase 4d removed it. It is for the tests of what a release is (its
+// slot, signatures, keys, states, serving), whose bodies are random bytes with a footer: Unchecked
+// marks such a body checked without spec 0008's file checks. It refuses before anything is stored
+// what the channel's slot refuses. It returns the release and whether it existed.
+func AddPlaced(ctx context.Context, s *Service, a authz.Actor, tenant, channel string, r io.Reader, o AddedOptions) (store.Release, bool, error) {
+	sc, err := s.Store.GetServeChannel(ctx, tenant, channel)
+	if err != nil {
+		return store.Release{}, false, err
+	}
+	ch := sc.Channel
+	if ch.Kind != store.ChannelSigned {
+		return store.Release{}, false, fmt.Errorf("%w: placement is into a signed channel", ErrState)
+	}
+	sp, err := s.Blob.Spool(ctx, sc.Tenant.StorageDomain, r)
+	if err != nil {
+		return store.Release{}, false, err
+	}
+	defer sp.Close()
+	b, err := BuildFrom(sp.File(), sc.Tenant.ID, o.Name, a.String())
+	if err != nil {
+		return store.Release{}, false, err
+	}
+	vis := store.Public
+	if o.Private {
+		vis = store.Private
+	}
+	it := item{b: b, visibility: vis, notCurrent: o.NotCurrent, origin: store.OriginAdmin, source: sourceOf(a), hand: true}
+	it.b.Source = it.source
+	if !o.Unchecked {
+		if err := CheckFile(sp.File(), o.Name); err != nil {
+			return store.Release{}, false, err
+		}
+	}
+	it.b.Checked = true
+	if blocked, err := s.Store.Blocked(ctx, sc.Tenant.ID, b.BodyHash); err != nil || blocked {
+		if err == nil {
+			err = ErrBlocked
+		}
+		return store.Release{}, false, err
+	}
+	var existing *store.Release
+	selected := false // the name has a rule the release keeps
+	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+		var err error
+		if selected, _, err = checkSource(ctx, tx, ch.ID, b.Name, it.source, false); err != nil {
+			return err
+		}
+		cands, err := tx.SlotCandidates(ctx, ch.ID, it.source, b.Name, b.PackageVersion, b.Platform)
+		if err != nil {
+			return err
+		}
+		existing, err = checkSlot(cands, it)
+		return err
+	}); err != nil {
+		return store.Release{}, false, err
+	}
+	capis, err := s.Store.ChannelCAPIs(ctx, ch.ID)
+	if err != nil {
+		return store.Release{}, false, err
+	}
+	if existing == nil {
+		if err := servable(capis, b); err != nil {
+			return store.Release{}, false, err
+		}
+	}
+	if err := s.land(ctx, sp, &it, func(tx *store.Tx, bb store.Build, inserted bool) error {
+		if !inserted {
+			return nil
+		}
+		return arrivalEvent(ctx, tx, a, store.SourceTenant, it, bb)
+	}); err != nil {
+		return store.Release{}, false, slotErr(it.origin, err)
+	}
+	if existing != nil && selected {
+		return *existing, true, nil
+	}
+	rs, existed, err := s.insert(ctx, a, ch.ID, []item{it}, placeEvent(ctx, b.Name, store.SourceTenant, "hand"))
+	if err != nil {
+		return store.Release{}, false, err
+	}
+	return rs[0], existed, nil
+}
 
 // SetBeforeResign sets a hook run between reading a re-sign batch and inserting its signatures.
 func SetBeforeResign(s *Service, f func([]store.Release)) { s.beforeResign = f }

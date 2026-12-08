@@ -43,7 +43,7 @@ func TestAuditReads(t *testing.T) {
 	kid := call(201, "POST", T+"/publishers/own-ci/keys", ta, `{"public_key":"`+newSigner(t).authKey+`"}`).json(t)["id"].(string)
 	call(201, "POST", T+"/publishers", sa, `{"name":"enterest-ci"}`)
 	call(201, "POST", T+"/publishers/enterest-ci/keys", sa, `{"public_key":"`+newSigner(t).authKey+`"}`)
-	call(201, "POST", T+"/upstreams", ta, `{"name":"core","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`)
+	call(201, "POST", T+"/upstreams", ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`)
 
 	// the issuer's id is the one a principal's created_by names; its console client, once set
 	is := call(200, "GET", T+"/issuers/corp", aud, "")
@@ -100,11 +100,9 @@ func TestAuditReads(t *testing.T) {
 		{"DELETE", T + "/publishers/own-ci", ""},
 		{"POST", T + "/publishers/own-ci/keys", `{"public_key":"` + newSigner(t).authKey + `"}`},
 		{"DELETE", T + "/publishers/own-ci/keys/" + kid, ""},
-		{"PUT", T + "/publishers/own-ci/hold", `{"hold":"1h"}`},
 		{"POST", T + "/upstreams/core/fetch", `{"fetch":"lazy"}`},
 		{"POST", T + "/upstreams/core/duckdb-versions", `{"duckdb_versions":[]}`},
-		{"PUT", T + "/upstreams/core/hold", `{"hold":"1h"}`},
-		{"POST", T + "/upstreams", `{"name":"x","kind":"duckdb-core","channel":"prod","platforms":["linux_amd64"]}`},
+		{"POST", T + "/upstreams", `{"name":"x","kind":"duckdb-core","platforms":["linux_amd64"]}`},
 		{"DELETE", T + "/upstreams/core", ""},
 		{"POST", T + "/upstreams/core/pause", ""},
 		{"GET", T + "/grants/principals", ""},

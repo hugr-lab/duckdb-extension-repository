@@ -65,7 +65,7 @@ func TestArrivalRaceUpstreamOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 		u := store.Upstream{TenantID: prod.TenantID, Name: "theirs", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/stable",
-			ChannelID: prod.ID, Mode: store.ModeMirror, FetchMode: store.FetchEager, Visibility: store.Public, State: store.UpstreamActive,
+			Mode: store.ModeMirror, FetchMode: store.FetchEager, Visibility: store.Public, State: store.UpstreamActive,
 			CreatedBy: "os:1:t"}
 		must(t, func() error {
 			return p.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })

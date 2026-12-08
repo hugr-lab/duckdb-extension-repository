@@ -43,7 +43,7 @@ func TestUpstreamMirror(t *testing.T) {
 	}
 	up := &upstream.Service{Store: dst.st, Releases: dst.rel, Blob: dst.blob, Fetch: eg, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	spec := upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + port + "/acme/prod", Channel: "prod",
+	spec := upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + port + "/acme/prod", FollowIn: "prod",
 		Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Public,
 		Entries: []store.UpstreamEntry{{Name: "loadable_extension_demo"}}}
 	// the deployment's own host is refused
@@ -178,7 +178,7 @@ func TestUpstreamPrivate(t *testing.T) {
 	}
 	up := &upstream.Service{Store: dst.st, Releases: dst.rel, Blob: dst.blob, Fetch: eg, Authz: authz.ServerAdmin{}, Credentials: credential.Configured(creds),
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	spec := upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: prefix, Channel: "prod", Credential: "src",
+	spec := upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: prefix, FollowIn: "prod", Credential: "src",
 		Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
 		Entries: []store.UpstreamEntry{{Name: "loadable_extension_demo"}}}
 	if _, err := up.Add(ctx, serveAdmin, "acme", spec); err != nil {
@@ -250,7 +250,7 @@ func TestUpstreamSources(t *testing.T) {
 	up := &upstream.Service{Store: dst.st, Releases: dst.rel, Blob: dst.blob, Fetch: eg, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
 	if _, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + port + "/acme/prod",
-		Channel: "prod", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Public,
+		FollowIn: "prod", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Public,
 		Entries: []store.UpstreamEntry{{Name: name}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestUpstreamSources(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer f.Close()
-		_, _, err = dst.rel.Add(ctx, serveAdmin, "acme", "prod", f, release.AddOptions{Name: name})
+		_, err = placeOwn(ctx, dst.rel, "prod", f, name, false)
 		return err
 	}
 	if err := add(); !errors.Is(err, release.ErrOtherSource) {

@@ -5,7 +5,6 @@
 package upstream
 
 import (
-	"cmp"
 	"context"
 	"crypto/rsa"
 	"encoding/json"
@@ -41,9 +40,6 @@ const (
 var (
 	// ErrNoKeys is a repository whose .well-known file lists none of the pinned fingerprints.
 	ErrNoKeys = errors.New("upstream: the repository lists none of the pinned keys")
-	// ErrCollision is an allowlist name another upstream of the channel lists, or a replacement
-	// holds in the channel (409).
-	ErrCollision = errors.New("upstream")
 	// ErrPullThrough is a run asked of a pull-through upstream, which fetches on a miss (409).
 	ErrPullThrough = errors.New("upstream: a pull-through upstream fetches on a miss, not in runs")
 	// ErrBundle is a run asked of a bundle-mode upstream, which only bundle imports fill (409).
@@ -117,9 +113,13 @@ type Logger interface {
 
 // Spec is what an administrator gives to add an upstream.
 type Spec struct {
-	Name, Kind, Prefix, Channel, Mode, Visibility string
-	Credential                                    string // a configured credential's name (phase 3), or tenant:<name> (spec 0049)
-	FetchMode                                     string // a mirror's: eager (the default) or lazy (spec 0032)
+	Name, Kind, Prefix, Mode, Visibility string
+	// FollowIn is the bootstrap's sugar (spec 0053 phase 4b: its upstreams[].channel): a channel that
+	// follows the upstream (auto), made with it. An upstream has no home channel (phase 4d): the API and
+	// the CLI make one without, and channels follow it.
+	FollowIn   string
+	Credential string // a configured credential's name (phase 3), or tenant:<name> (spec 0049)
+	FetchMode  string // a mirror's: eager (the default) or lazy (spec 0032)
 	// Revocations applies the remote's revocations (spec 0039): a repository mirror of a kista, or a
 	// bundle-mode upstream.
 	Revocations     bool
@@ -148,18 +148,17 @@ func (s *Service) readTenant(ctx context.Context, a authz.Actor, name string) (s
 	return s.Store.GetTenant(ctx, name)
 }
 
-// CheckSource makes Add's checks of the upstream itself, for a channel of channelKind in tenant:
-// its fields, the passthrough rules, its credential, and a repository's .well-known read through
-// egress with a pinned key among its keys. With a configured credential it reads nothing of the
-// store, so the bootstrap checks an upstream of a tenant or channel it has not made yet (spec 0024;
-// a bootstrap upstream names configured credentials only). A tenant's credential (tenant:<name>,
-// spec 0049) is a row: it is read here, and again by Add inside its locked transaction. The answer
-// is the upstream as Add would record it (defaulted, normalised), without ids.
-func (s *Service) CheckSource(ctx context.Context, tenant string, sp Spec, channelKind string) (store.Upstream, error) {
+// CheckSource makes Add's checks of the upstream itself, in tenant: its fields, its credential, and a
+// repository's .well-known read through egress with a pinned key among its keys. With a configured
+// credential it reads nothing of the store, so the bootstrap checks an upstream of a tenant it has not
+// made yet (spec 0024; a bootstrap upstream names configured credentials only). A tenant's credential
+// (tenant:<name>, spec 0049) is a row: it is read here, and again by Add inside its locked
+// transaction. The answer is the upstream as Add would record it (defaulted, normalised), without
+// ids. A passthrough channel's checks are its follow's (store.PassthroughUpstream).
+func (s *Service) CheckSource(ctx context.Context, tenant string, sp Spec) (store.Upstream, error) {
 	if sp.Mode == "" {
 		sp.Mode = store.ModeMirror
 	}
-	askedPrivate := sp.Visibility == store.Private
 	if sp.Visibility == "" {
 		sp.Visibility = store.Private
 	}
@@ -222,22 +221,6 @@ func (s *Service) CheckSource(ctx context.Context, tenant string, sp Spec, chann
 	}
 	u.Keys, u.Platforms, u.Entries = upspec.Dedup(sp.Keys), upspec.Dedup(sp.Platforms), entries
 	u.DuckDBVersions = upspec.Dedup(sp.DuckDBVersions)
-	if channelKind == store.ChannelPassthrough { // made in one: until spec 0053 phase 4d (tenants.passthroughUpstream then)
-		// DuckDB checks a core-typed repository against its core keys only: nothing else would load
-		if u.Kind != store.UpstreamCore {
-			return u, fmt.Errorf("%w: a passthrough channel takes duckdb-core upstreams only", store.ErrInvalid)
-		}
-		if u.Mode == store.ModePullThrough { // its callers carry no token: nothing would ever pull
-			return u, fmt.Errorf("%w: a passthrough channel takes no pull-through upstream", store.ErrInvalid)
-		}
-		if u.FetchMode == store.FetchLazy { // nor would anyone ask (spec 0032)
-			return u, errPassthroughLazy
-		}
-		if askedPrivate {
-			return u, fmt.Errorf("%w: a passthrough channel's releases are public", store.ErrInvalid)
-		}
-		u.Visibility = store.Public // public by nature
-	}
 	if sp.Credential != "" {
 		if u.Mode == store.ModeBundle { // it contacts no source; the exporting side authenticates (spec 0014)
 			return u, errBundleCredential
@@ -303,13 +286,10 @@ var errPassthroughLazy = fmt.Errorf("%w: a passthrough channel takes no lazy mir
 // 5xx or 429 (a bootstrap tries again; spec 0024).
 var ErrSourceFetch = errors.New("upstream: the source cannot be read for now")
 
-// Add creates an upstream (spec 0009) and makes the channel it names follow it (spec 0053 phase 4b:
-// an upstream fills the catalogue; "made in a channel" is an upstream and a follow there, auto). A
-// repository's .well-known file must list a pinned key; a name another upstream of the channel lists
-// is refused. A name another source holds in the channel is fetched into the catalogue all the same:
-// the channel's rule of it wins over the follow (spec 0053's precedence). The channel's rules of the
-// names it lists that name a removed upstream become its own, with their releases (spec 0031: it
-// succeeds the removed one).
+// Add creates an upstream (spec 0009): it fills the catalogue, and channels take its builds by their
+// rules and follows (spec 0053; phase 4d: it has no home channel). A repository's .well-known file
+// must list a pinned key. sp.FollowIn, the bootstrap's sugar, makes that channel follow it (auto), in
+// the same transaction, with a follow's checks (a passthrough channel's included) and succession.
 func (s *Service) Add(ctx context.Context, a authz.Actor, tenant string, sp Spec) (store.Upstream, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
@@ -319,15 +299,16 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant string, sp Spec
 	if err != nil {
 		return u, err
 	}
-	err = s.Store.InTenantTxForUpdate(ctx, t.ID, homeLocks(u), func(tx *store.Tx) error {
-		if err := s.insert(ctx, tx, a, t, &u, sp.Channel); err != nil {
-			return err
+	locks := []string{store.TenantUpstreamLock(t.ID)}
+	if sp.FollowIn != "" {
+		ch, err := s.Store.GetChannel(ctx, t.Name, sp.FollowIn)
+		if err != nil {
+			return u, err
 		}
-		names := make([]string, 0, len(u.Entries))
-		for _, e := range u.Entries {
-			names = append(names, e.Name)
-		}
-		if err := succeed(ctx, tx, a, u, names); err != nil {
+		locks = append(locks, release.ChannelLock(ch.ID)) // after the upstream lock, as a placement takes them
+	}
+	err = s.Store.InTenantTxForUpdate(ctx, t.ID, locks, func(tx *store.Tx) error {
+		if err := s.insert(ctx, tx, a, t, &u, sp.FollowIn); err != nil {
 			return err
 		}
 		return bumpTenant(ctx, tx, t.ID)
@@ -335,72 +316,10 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant string, sp Spec
 	return u, err
 }
 
-// homeLocks are the locks a change that may succeed a removed upstream in an upstream's home channel
-// takes (succeed): the tenant's upstream lock, then the channel's, as a placement takes them.
-func homeLocks(u store.Upstream) []string {
-	return []string{store.TenantUpstreamLock(u.TenantID), release.ChannelLock(u.ChannelID)}
-}
-
-// succeed makes the home channel's rules of names an upstream takes that name a removed upstream the
-// new upstream's (spec 0031; spec 0053 phase 4b: when it takes the name, before it brings anything:
-// its creation, an entry added, a name its "*" discovered), each rule's mode kept (an arrival's
-// without one becomes the follow's), with the removed one's releases, yanks and purged slots of the
-// name (TakeReleases): a version an administrator yanked stays yanked. Until spec 0053 phase 5a, when
-// a removed source's rules go. The caller holds homeLocks and renews the tenant's snapshots.
-func succeed(ctx context.Context, tx *store.Tx, a authz.Actor, u store.Upstream, names []string) error {
-	ch, err := tx.ChannelByID(ctx, u.ChannelID)
-	if err != nil {
-		return err
-	}
-	src := store.UpstreamSource(u.ID)
-	for _, name := range names {
-		r, ok, err := tx.ChannelSourceOf(ctx, ch.ID, name)
-		if err != nil {
-			return err
-		}
-		if name == "*" || !ok || r.Source == src {
-			continue
-		}
-		removed, err := tx.UpstreamRemoved(ctx, r.Source)
-		if err != nil {
-			return err
-		}
-		if !removed {
-			continue // another live source's rule wins over the follow (spec 0053's precedence)
-		}
-		before, err := tx.SourceLabel(ctx, r.Source)
-		if err != nil {
-			return err
-		}
-		mode := cmp.Or(r.Mode, store.RuleFollow)
-		if _, err := tx.SetChannelRule(ctx, ch.ID, name, src, mode, a.String()); err != nil {
-			return err
-		}
-		if _, err := tx.TakeReleases(ctx, ch.ID, name, r.Source, src); err != nil {
-			return err
-		}
-		if err := tx.Event(ctx, u.TenantID, a.String(), "source.set", "channel:"+ch.Name+"/ext:"+name,
-			map[string]any{"name": name, "source": store.SourceUpstreamPrefix + u.Name, "before": before, "arrival": false, "mode": mode}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// prepareAdd makes the checks of the upstream itself (CheckSource) for its channel in tenant t.
+// prepareAdd makes the checks of the upstream itself (CheckSource) in tenant t.
 func (s *Service) prepareAdd(ctx context.Context, a authz.Actor, t store.Tenant, sp Spec) (store.Upstream, error) {
-	sc, err := s.Store.GetServeChannel(ctx, t.Name, sp.Channel)
-	if err != nil {
-		return store.Upstream{}, err
-	}
-	// spec 0034: an upstream's names are of its home channel's type, and every source kista fetches
-	// from (DuckDB's repositories, a remote channel) serves DuckDB extensions today
-	if sc.Channel.PackageType != pkgtype.DuckDBExtension {
-		return store.Upstream{}, fmt.Errorf("%w: the channel serves %s; an upstream fetches DuckDB extensions", store.ErrInvalid,
-			sc.Channel.PackageType)
-	}
-	u, err := s.CheckSource(ctx, t.Name, sp, sc.Channel.Kind)
-	u.TenantID, u.CreatedBy, u.ChannelID = t.ID, a.String(), sc.Channel.ID
+	u, err := s.CheckSource(ctx, t.Name, sp)
+	u.TenantID, u.CreatedBy = t.ID, a.String()
 	return u, err
 }
 
@@ -422,7 +341,7 @@ func (s *Service) CheckAddAll(ctx context.Context, a authz.Actor, tenant string,
 	failed := -1
 	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
 		for i := range us {
-			if err := s.insert(ctx, tx, a, t, &us[i], sps[i].Channel); err != nil {
+			if err := s.insert(ctx, tx, a, t, &us[i], sps[i].FollowIn); err != nil {
 				failed = i
 				return err
 			}
@@ -438,9 +357,10 @@ func (s *Service) CheckAddAll(ctx context.Context, a authz.Actor, tenant string,
 // errPlanned rolls CheckAddAll's transaction back.
 var errPlanned = errors.New("upstream: planned, not added")
 
-// insert records an upstream under the tenant's upstream lock: a name not taken, no collision in its
-// channel, its event, and the limits.
-func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t store.Tenant, u *store.Upstream, channel string) error {
+// insert records an upstream under the tenant's upstream lock: a name not taken, its event, and the
+// limits; followIn ("": none), the bootstrap's sugar, follows it (the caller holds that channel's
+// lock too).
+func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t store.Tenant, u *store.Upstream, followIn string) error {
 	if _, err := tx.GetUpstream(ctx, t.ID, u.Name); err == nil {
 		return fmt.Errorf("%w: upstream %s", store.ErrExists, u.Name)
 	} else if !errors.Is(err, store.ErrNotFound) {
@@ -450,9 +370,6 @@ func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t sto
 	for i, e := range u.Entries {
 		names[i] = e.Name
 	}
-	if err := s.collisions(ctx, tx, *u, names); err != nil {
-		return err
-	}
 	// spec 0049: a tenant's credential is a row, so CheckSource's check, made before this transaction,
 	// is made again in it, under the lock a credential's removal takes: no removal passes between the
 	// check and the insert, and a later credential of the name is not adopted
@@ -461,41 +378,13 @@ func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t sto
 			return err
 		}
 	}
-	// spec 0053: a passthrough channel is one follow of a duckdb-core upstream (CheckSource: eager,
-	// public; the channel takes no delay): the upstream made there is it, and a second is refused
-	ch, err := tx.ChannelByID(ctx, u.ChannelID)
-	if err != nil {
-		return err
-	}
-	var follows []store.Follow
-	if ch.Kind == store.ChannelPassthrough {
-		if follows, err = tx.FollowsTx(ctx, ch.ID); err != nil {
-			return err
-		}
-		if len(follows) > 0 {
-			label, err := tx.SourceLabel(ctx, follows[0].Source)
-			if err != nil {
-				return err
-			}
-			return fmt.Errorf("%w: a passthrough channel has exactly one follow, of a duckdb-core upstream: %s follows %s", store.ErrInvalid,
-				ch.Name, label)
-		}
-	}
 	if err := registered(ctx, tx, *u, u.DuckDBVersions); err != nil { // spec 0053 phase 4b: its own matrix
 		return err
 	}
 	if err := tx.InsertUpstream(ctx, u); err != nil {
 		return err
 	}
-	// spec 0053 phase 4b: the channel it is made in follows it (a passthrough channel's one follow)
-	if _, _, err := tx.SetFollow(ctx, ch.ID, store.UpstreamSource(u.ID), store.RuleAuto, a.String()); err != nil {
-		return err
-	}
-	if err := tx.Event(ctx, t.ID, a.String(), "follow.set", "channel:"+ch.Name,
-		map[string]any{"source": store.SourceUpstreamPrefix + u.Name, "mode": store.RuleAuto}); err != nil {
-		return err
-	}
-	f := map[string]any{"name": u.Name, "kind": u.Kind, "prefix": u.Prefix, "channel": channel, "mode": u.Mode, "visibility": u.Visibility,
+	f := map[string]any{"name": u.Name, "kind": u.Kind, "prefix": u.Prefix, "mode": u.Mode, "visibility": u.Visibility,
 		"keys": u.Keys, "platforms": u.Platforms, "extensions": names, "credential": u.Credential}
 	if u.Mode == store.ModeMirror {
 		f["fetch"] = u.FetchMode
@@ -509,7 +398,59 @@ func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t sto
 	if err := tx.Event(ctx, t.ID, a.String(), "upstream.add", "upstream:"+u.Name, f); err != nil {
 		return err
 	}
-	return s.checkCells(ctx, tx, *u)
+	if err := s.checkCells(ctx, tx, *u); err != nil {
+		return err
+	}
+	if followIn != "" {
+		return followUpstream(ctx, tx, a, t, *u, followIn)
+	}
+	return nil
+}
+
+// followUpstream is the bootstrap's sugar (spec 0053 phase 4b: an upstream made in a channel is an upstream
+// and that channel's follow, auto): the channel follows the new upstream, with a follow's checks (its
+// package type; a passthrough channel's one follow, store.PassthroughUpstream), and takes over its
+// rules naming a removed upstream (release.Succeed). The caller holds the channel's lock.
+func followUpstream(ctx context.Context, tx *store.Tx, a authz.Actor, t store.Tenant, u store.Upstream, channel string) error {
+	ch, err := tx.GetChannel(ctx, t.Name, channel)
+	if err != nil {
+		return err
+	}
+	// spec 0034: an upstream's names are DuckDB extensions, as every source kista fetches from serves
+	if ch.PackageType != pkgtype.DuckDBExtension {
+		return fmt.Errorf("%w: the channel %s serves %s; an upstream fetches DuckDB extensions", store.ErrInvalid, ch.Name, ch.PackageType)
+	}
+	switch ch.Kind {
+	case store.ChannelPassthrough: // spec 0053: one follow, of an eager, public duckdb-core upstream
+		follows, err := tx.FollowsTx(ctx, ch.ID)
+		if err != nil {
+			return err
+		}
+		if len(follows) > 0 {
+			label, err := tx.SourceLabel(ctx, follows[0].Source)
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("%w: a passthrough channel has exactly one follow, of a duckdb-core upstream: %s follows %s", store.ErrInvalid,
+				ch.Name, label)
+		}
+		if err := store.PassthroughUpstream(u); err != nil {
+			return err
+		}
+	case store.ChannelSigned:
+	default:
+		return fmt.Errorf("%w: a %s channel follows nothing", store.ErrInvalid, ch.Kind)
+	}
+	src := store.UpstreamSource(u.ID)
+	if _, _, err := tx.SetFollow(ctx, ch.ID, src, store.RuleAuto, a.String()); err != nil {
+		return err
+	}
+	if err := tx.Event(ctx, t.ID, a.String(), "follow.set", "channel:"+ch.Name,
+		map[string]any{"source": store.SourceUpstreamPrefix + u.Name, "mode": store.RuleAuto}); err != nil {
+		return err
+	}
+	_, err = release.Succeed(ctx, tx, a, ch, src, release.ListedNames(u))
+	return err
 }
 
 // registered checks that each of an upstream's own DuckDB versions is registered on the server, and
@@ -614,9 +555,6 @@ func (s *Service) SetFetchMode(ctx context.Context, a authz.Actor, tenant, name,
 				}
 				return err
 			}
-			if u.Hold > 0 { // spec 0033: a lazy mirror fetches because someone is installing now
-				return fmt.Errorf("%w: the mirror has a hold; a lazy mirror takes none (set its hold to 0 first)", store.ErrInvalid)
-			}
 		}
 		was := u.FetchMode
 		if err := tx.SetUpstreamFetchMode(ctx, u, mode, expected); err != nil {
@@ -632,54 +570,6 @@ func (s *Service) SetFetchMode(ctx context.Context, a authz.Actor, tenant, name,
 	})
 }
 
-// SetHold sets an eager mirror's hold (spec 0033 phase A2; expected: its version, 0 for any): an
-// entry its runs bring is held until its arrival plus the hold from a placement by hand (early) and a
-// promotion; automatic placements, its home channel's follow's included, wait for each channel's delay
-// instead (spec 0053: the one delay; source holds go in its phase 4d). Raising it applies to the
-// entries held now; lowering it, to those arriving from then on. A lazy or pull-through upstream
-// takes none (it fetches because someone is installing now), nor one a passthrough channel follows.
-// A tenant administrator's.
-func (s *Service) SetHold(ctx context.Context, a authz.Actor, tenant, name string, d time.Duration, expected int64) (store.Upstream, error) {
-	t, err := s.tenant(ctx, a, tenant)
-	if err != nil {
-		return store.Upstream{}, err
-	}
-	if err := store.ValidHold(d); err != nil {
-		return store.Upstream{}, err
-	}
-	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
-		u, err := tx.GetUpstream(ctx, t.ID, name)
-		if err != nil {
-			return err
-		}
-		if u.Mode != store.ModeMirror || u.FetchMode != store.FetchEager {
-			return fmt.Errorf("%w: a hold is an eager mirror's; a lazy or pull-through upstream, or a bundle's, takes none", store.ErrInvalid)
-		}
-		if pt, err := passthroughFollows(ctx, tx, u); err != nil || pt {
-			if err == nil {
-				err = fmt.Errorf("%w: a passthrough channel's upstream takes no hold", store.ErrInvalid)
-			}
-			return err
-		}
-		before := u.Hold
-		if err := tx.SetUpstreamHold(ctx, &u, d, expected); err != nil {
-			return err
-		}
-		held := 0
-		if d > before {
-			if held, err = tx.RaiseHeld(ctx, t.ID, store.UpstreamSource(u.ID), d); err != nil {
-				return err
-			}
-		}
-		return tx.Event(ctx, t.ID, a.String(), "catalogue.hold", "upstream:"+u.Name,
-			map[string]any{"source": "upstream:" + u.Name, "hold": d.String(), "before": before.String(), "held": held})
-	})
-	if err != nil {
-		return store.Upstream{}, err
-	}
-	return s.Get(ctx, a, tenant, name)
-}
-
 // passthroughFollows reports whether a passthrough channel follows an upstream (spec 0053: its one
 // follow, the channel it was made in or one created to follow it): a tenant-side change that breaks
 // what the channel's creation checked is refused.
@@ -689,26 +579,6 @@ func passthroughFollows(ctx context.Context, tx *store.Tx, u store.Upstream) (bo
 		return false, err
 	}
 	return slices.ContainsFunc(chs, func(c store.Channel) bool { return c.Kind == store.ChannelPassthrough }), nil
-}
-
-// collisions refuses names another upstream of the channel lists, under the tenant's upstream lock
-// (until spec 0053 phase 4d removes the home channel). A name another source holds in the channel is
-// not refused: its cells land in the catalogue, and the channel's rule of the name decides.
-func (s *Service) collisions(ctx context.Context, tx *store.Tx, u store.Upstream, names []string) error {
-	var taken []string
-	for _, n := range names {
-		owner, err := tx.ChannelEntryOwner(ctx, u.ChannelID, n, u.ID)
-		if err != nil {
-			return err
-		}
-		if owner != "" {
-			taken = append(taken, n+" ("+owner+")")
-		}
-	}
-	if len(taken) > 0 {
-		return fmt.Errorf("%w: another upstream of the channel lists or discovered %s", ErrCollision, strings.Join(taken, ", "))
-	}
-	return nil
 }
 
 // checkCells enforces the matrix caps for an upstream as stored in tx.
@@ -883,7 +753,7 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, name string
 		for _, ch := range followers {
 			reason := "the source was removed"
 			if ch.Kind == store.ChannelPassthrough {
-				reason = "its upstream was removed: the passthrough channel serves nothing until a duckdb-core upstream is made in it"
+				reason = "its upstream was removed: the passthrough channel serves nothing until it follows another duckdb-core upstream"
 				if err := tx.BumpReleaseVersion(ctx, ch.ID); err != nil {
 					return err
 				}
@@ -951,12 +821,8 @@ func (s *Service) PutEntry(ctx context.Context, a authz.Actor, tenant, name stri
 			}
 		}
 	}
-	home, err := s.Get(ctx, a, tenant, name) // its home channel's lock: a new name may succeed a removed upstream there
-	if err != nil {
-		return false, err
-	}
 	created := false
-	_, err = s.change(ctx, a, tenant, name, "extension.put", map[string]any{"value": e.Name, "versions": e.Versions, "eager": e.Eager}, func(tx *store.Tx, u *store.Upstream) error {
+	u, err := s.change(ctx, a, tenant, name, "extension.put", map[string]any{"value": e.Name, "versions": e.Versions, "eager": e.Eager}, func(tx *store.Tx, u *store.Upstream) error {
 		if err := upspec.Entry(u.Kind, u.Mode, &e); err != nil {
 			return err
 		}
@@ -972,25 +838,20 @@ func (s *Service) PutEntry(ctx context.Context, a authz.Actor, tenant, name stri
 			}
 		}
 		created = !slices.ContainsFunc(u.Entries, func(x store.UpstreamEntry) bool { return x.Name == e.Name })
-		if created {
-			if err := s.collisions(ctx, tx, *u, []string{e.Name}); err != nil {
-				return err
-			}
-		}
 		if err := tx.PutUpstreamEntry(ctx, u.ID, e); err != nil {
 			return err
-		}
-		if created { // spec 0031: the name passes to it from a removed upstream (until spec 0053 phase 5a)
-			if err := succeed(ctx, tx, a, *u, []string{e.Name}); err != nil {
-				return err
-			}
 		}
 		if err := tx.MakeDue(ctx, u.ID); err != nil {
 			return err
 		}
 		return s.checkCells(ctx, tx, *u)
-	}, release.ChannelLock(home.ChannelID))
-	return created, err
+	})
+	if err != nil || !created || e.Name == "*" {
+		return created, err
+	}
+	// spec 0031: the name passes to it from a removed upstream in the channels that follow it (until
+	// spec 0053 phase 5a)
+	return created, s.Releases.SucceedInFollowers(ctx, a, u.TenantID, store.UpstreamSource(u.ID), []string{e.Name})
 }
 
 // RemoveEntry removes an allowlist entry; its cells go with the next run.

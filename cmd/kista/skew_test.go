@@ -193,8 +193,9 @@ func TestSkew(t *testing.T) {
 	admin(0, "channel", "create", "acme/prod", "-kind", "signed")
 	admin(0, "channel", "versions", "acme/prod", "-add", "v2.0.0")
 	admin(0, "key", "add", "acme/prod", "-signer", "file:a.pem", "-active")
-	admin(0, "upstream", "add", "acme", "air", "-kind", "repository", "-mode", "bundle", "-channel", "prod",
+	admin(0, "upstream", "add", "acme", "air", "-kind", "repository", "-mode", "bundle",
 		"-platforms", "linux_amd64", "-extensions", "x,y", "-prefix", p.Sources[0].Prefix, "-keys", p.Sources[0].Keys[0], "-revocations")
+	admin(0, "channel", "follow", "acme/prod", "upstream:air")
 
 	// a bundle over bundles.max_size is not read past it, whatever its entries are; under the
 	// default it is read

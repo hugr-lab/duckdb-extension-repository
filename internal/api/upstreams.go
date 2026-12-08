@@ -25,10 +25,8 @@ type upstreamJSON struct {
 	Name       string          `json:"name"`
 	Kind       string          `json:"kind"`
 	Prefix     string          `json:"prefix,omitempty"`
-	Channel    string          `json:"channel"`
 	Mode       string          `json:"mode"`
 	Fetch      string          `json:"fetch,omitempty"` // a mirror's: eager | lazy (spec 0032)
-	Hold       string          `json:"hold,omitempty"`  // an eager mirror's hold (spec 0033), omitted for none
 	Visibility string          `json:"visibility"`
 	State      string          `json:"state"`
 	Run        string          `json:"run"` // idle | requested | dry_run_requested | running
@@ -68,12 +66,12 @@ type cellJSON struct {
 	FetchedAt     string `json:"fetched_at"`
 }
 
-func (h *Handler) upstreamOf(u store.Upstream, channels map[string]string, c caller) upstreamJSON {
-	o := upstreamJSON{Name: u.Name, Kind: u.Kind, Prefix: u.Prefix, Channel: channels[u.ChannelID], Mode: u.Mode,
+func (h *Handler) upstreamOf(u store.Upstream, c caller) upstreamJSON {
+	o := upstreamJSON{Name: u.Name, Kind: u.Kind, Prefix: u.Prefix, Mode: u.Mode,
 		Visibility: u.Visibility, State: u.State, Run: "idle", Keys: nonNil(u.Keys), Platforms: nonNil(u.Platforms),
 		Extensions: []entryJSON{}, LastRunAt: timeOf(u.LastRunAt), CreatedAt: timeOf(u.CreatedAt),
 		CreatedBy: createdBy(u.CreatedBy, c), Credential: u.Credential, BundleID: u.BundleID,
-		BundleCreatedAt: timeOf(u.BundleCreatedAt), BundleManifest: u.BundleManifestSHA256, ETag: versionTag(u.Version), Hold: holdOf(u.Hold),
+		BundleCreatedAt: timeOf(u.BundleCreatedAt), BundleManifest: u.BundleManifestSHA256, ETag: versionTag(u.Version),
 		RemoteKista: u.RemoteKista, Revocations: u.Revocations, DuckDBVersions: u.DuckDBVersions}
 	if u.Mode == store.ModeMirror {
 		o.Fetch = u.FetchMode
@@ -100,24 +98,10 @@ func (h *Handler) upstreamOf(u store.Upstream, channels map[string]string, c cal
 	return o
 }
 
-// channelNames maps a tenant's channel ids to names.
-func (h *Handler) channelNames(w http.ResponseWriter, r *http.Request, tenant string) (map[string]string, bool) {
-	chs, err := h.o.Store.ListChannels(r.Context(), tenant)
-	if err != nil {
-		h.fail(w, err)
-		return nil, false
-	}
-	m := map[string]string{}
-	for _, ch := range chs {
-		m[ch.ID] = ch.Name
-	}
-	return m, true
-}
-
 // upstreamErr maps the upstream service's refusals before the common mapping.
 func (h *Handler) upstreamErr(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, upstream.ErrCollision), errors.Is(err, upstream.ErrPaused), errors.Is(err, upstream.ErrPullThrough),
+	case errors.Is(err, upstream.ErrPaused), errors.Is(err, upstream.ErrPullThrough),
 		errors.Is(err, upstream.ErrBundle), errors.Is(err, upstream.ErrNotLiftable):
 		problem(w, http.StatusConflict, typeConflict, publicRefusal(err))
 	case errors.Is(err, upstream.ErrNoKeys):
@@ -134,11 +118,7 @@ func (h *Handler) running(r *http.Request, id string) bool {
 }
 
 func (h *Handler) replyUpstream(w http.ResponseWriter, r *http.Request, c caller, p params, u store.Upstream, status int) {
-	chs, ok := h.channelNames(w, r, p["t"])
-	if !ok {
-		return
-	}
-	o := h.upstreamOf(u, chs, c)
+	o := h.upstreamOf(u, c)
 	if h.running(r, u.ID) {
 		o.Run = "running"
 	}
@@ -160,14 +140,10 @@ func (h *Handler) listUpstreams(w http.ResponseWriter, r *http.Request, c caller
 		h.upstreamErr(w, err)
 		return
 	}
-	chs, ok := h.channelNames(w, r, p["t"])
-	if !ok {
-		return
-	}
 	us, next := paged(us, func(x store.Upstream) string { return x.Name }, limit, after)
 	out := []upstreamJSON{}
 	for _, u := range us {
-		o := h.upstreamOf(u, chs, c)
+		o := h.upstreamOf(u, c)
 		if h.running(r, u.ID) {
 			o.Run = "running"
 		}
@@ -181,7 +157,6 @@ func (h *Handler) addUpstream(w http.ResponseWriter, r *http.Request, c caller, 
 		Name        string      `json:"name"`
 		Kind        string      `json:"kind"`
 		Prefix      string      `json:"prefix"`
-		Channel     string      `json:"channel"`
 		Mode        string      `json:"mode"`
 		Fetch       string      `json:"fetch"`
 		Visibility  string      `json:"visibility"`
@@ -196,7 +171,7 @@ func (h *Handler) addUpstream(w http.ResponseWriter, r *http.Request, c caller, 
 	if !body(w, r, &in, maxBody) {
 		return
 	}
-	sp := upstream.Spec{Name: in.Name, Kind: in.Kind, Prefix: in.Prefix, Channel: in.Channel, Mode: in.Mode,
+	sp := upstream.Spec{Name: in.Name, Kind: in.Kind, Prefix: in.Prefix, Mode: in.Mode,
 		Visibility: in.Visibility, Keys: in.Keys, Platforms: in.Platforms, Credential: in.Credential, FetchMode: in.Fetch,
 		Revocations: in.Revocations, DuckDBVersions: in.DuckDBVersions}
 	for _, e := range in.Extensions {
@@ -204,10 +179,6 @@ func (h *Handler) addUpstream(w http.ResponseWriter, r *http.Request, c caller, 
 	}
 	a, _ := c.actor()
 	u, err := h.o.Upstreams.Add(r.Context(), a, p["t"], sp)
-	if errors.Is(err, store.ErrNotFound) {
-		problem(w, http.StatusBadRequest, typeInvalid, "the channel does not exist")
-		return
-	}
 	if err != nil {
 		h.upstreamErr(w, err)
 		return
@@ -283,11 +254,7 @@ func (h *Handler) listEntries(w http.ResponseWriter, r *http.Request, c caller, 
 		h.upstreamErr(w, err)
 		return
 	}
-	chs, ok := h.channelNames(w, r, p["t"])
-	if !ok {
-		return
-	}
-	es := slices.DeleteFunc(h.upstreamOf(u, chs, c).Extensions, func(e entryJSON) bool { return !strings.HasPrefix(e.Name, prefix) })
+	es := slices.DeleteFunc(h.upstreamOf(u, c).Extensions, func(e entryJSON) bool { return !strings.HasPrefix(e.Name, prefix) })
 	es, next := paged(es, func(e entryJSON) string { return e.Name }, limit, after)
 	reply(w, r, http.StatusOK, list("extensions", es, next), "", noStore)
 }

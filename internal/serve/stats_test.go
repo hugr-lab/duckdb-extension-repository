@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/telemetry"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
@@ -65,8 +64,8 @@ func TestDownloadsAndInstalls(t *testing.T) {
 	en, idp, adm := authEnv(t, "https")
 	evs, cnt := &fakeEvents{}, &fakeCounter{counts: map[store.DownloadKey]int64{}}
 	en.h.o.Events, en.h.o.Downloads = evs, cnt
-	pub := en.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
-	priv := en.add(t, ext(t, 2000, 2, cpp("1.1")), release.AddOptions{Unchecked: true, Name: "tresor", Private: true})
+	pub := en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
+	priv := en.add(t, ext(t, 2000, 2, cpp("1.1")), addOpts{Name: "tresor", Private: true})
 	// spec 0036 phase 2: the releases are a publisher's (their source as a publication sets it)
 	const pubSource = "publisher:p1"
 	for _, q := range [][]any{{"UPDATE releases SET source = ? WHERE id IN (?, ?)", pubSource, pub.ID, priv.ID},
@@ -193,7 +192,7 @@ func TestRequestMetrics(t *testing.T) {
 	en := newEnv(t, Options{}, "https")
 	fm, cnt := &fakeMetrics{}, &fakeCounter{counts: map[store.DownloadKey]int64{}}
 	en.h.o.Metrics, en.h.o.Downloads = fm, cnt
-	en.add(t, ext(t, 2000, 1, cpp("1.0")), release.AddOptions{Unchecked: true, Name: "tresor"})
+	en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
 	const path = "/acme/prod/tresor/1.0/v2.0.0/linux_amd64/tresor.duckdb_extension.gz"
 	en.do(t, "GET", "/healthz", nil)
 	en.do(t, "GET", path, nil)

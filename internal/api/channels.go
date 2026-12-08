@@ -443,7 +443,8 @@ func releaseView(x store.Candidate, c caller, admin bool, src *sourcesOf) releas
 	if admin {
 		o.CreatedBy, o.StateChangedBy = createdBy(x.CreatedBy, c), createdBy(x.StateChangedBy, c)
 		// administrators only, as who made it: another publisher of the channel could otherwise
-		// replay a promotion's signed request within its five minutes (spec 0023)
+		// replay a signed request recorded on a release within its five minutes (spec 0023; recorded
+		// until spec 0053 phase 4d)
 		o.PublisherStatement, o.PublisherSignature = x.PublisherStatement, x.PublisherSignature
 	}
 	if x.CAPI != nil {

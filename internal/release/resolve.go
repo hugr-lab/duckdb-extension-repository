@@ -407,7 +407,7 @@ func (s *Snapshot) PullThroughFor(version, platform, name string) *store.PullThr
 				return asks(i)
 			}
 		}
-		return nil // spec 0031: another source holds the name, or a rule without a mode
+		return nil // spec 0031: another source holds the name
 	}
 	for i, p := range s.PullThrough {
 		if p.Followed && p.Names[name] && p.Fetches(version, platform) {

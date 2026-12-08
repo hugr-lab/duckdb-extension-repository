@@ -373,8 +373,8 @@ const blockBatch = 100
 
 // applyRevocations applies an upstream's stored revocations that are due (spec 0039), or, the switch
 // off, counts them and says so in one problem (the cells' problems keep their room). Yanks are
-// applied one by one (the home channel's lock); withdrawals and blocks in batches, each one
-// transaction under every channel's lock.
+// applied one by one; withdrawals and blocks in batches; each one transaction under every channel's
+// lock (spec 0053 phase 4b).
 func (s *Service) applyRevocations(ctx context.Context, u store.Upstream, a authz.Actor, res *Result, problem func(name, platform, detail string)) {
 	stored, err := s.Store.UpstreamRevocations(ctx, u.ID)
 	if err != nil {

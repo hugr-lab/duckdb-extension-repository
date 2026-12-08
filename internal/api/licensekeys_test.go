@@ -44,7 +44,7 @@ func TestLicenseKeySources(t *testing.T) {
 		if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"`+name+`"}`); r.status != 201 {
 			t.Fatalf("publisher %s: %d %s", name, r.status, r.body)
 		}
-		if r := m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:`+name+`","verbs":["publish"],"channel":"prod"}`); r.status != 201 {
+		if r := m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:`+name+`","verbs":["publish"],"extension":"newext"}`); r.status != 201 {
 			t.Fatalf("grant: %d %s", r.status, r.body)
 		}
 	}
@@ -56,7 +56,7 @@ func TestLicenseKeySources(t *testing.T) {
 		}
 		return fmt.Sprint(r.json(t)["names"])
 	}
-	const P = T + "/channels/prod/extensions/"
+	const P = T + "/catalogue/extensions/" // spec 0053 phase 4d: the one publication route
 	publisher("issuer-ci")
 	issuer := m.addKey(t, ta, "acme", "issuer-ci")
 
@@ -72,27 +72,19 @@ func TestLicenseKeySources(t *testing.T) {
 
 	// a malformed block is refused; a sound one records the key
 	twoBlocks := append(append([]byte{}, block...), append([]byte("x"), block[:len(block)-12]...)...)
-	if r := m.upload(t, P+"newext/releases?version=1.1&platform=linux_amd64", issuer, keyed(t, "1.1", twoBlocks, "newext_duckdb_cpp_init")); r.status != 400 ||
+	if r := m.upload(t, P+"newext/builds?version=1.1&platform=linux_amd64", issuer, keyed(t, "1.1", twoBlocks, "newext_duckdb_cpp_init")); r.status != 400 ||
 		!strings.Contains(string(r.body), "license_keys") {
 		t.Fatalf("a malformed block: %d %s", r.status, r.body)
 	}
-	// on the catalogue's route too
-	if r := m.call(t, "POST", T+"/grants", ta, `{"principal":"publisher:issuer-ci","verbs":["publish"],"extension":"newext"}`); r.status != 201 {
-		t.Fatalf("grant on the name: %d %s", r.status, r.body)
-	}
-	if r := m.upload(t, T+"/catalogue/extensions/newext/builds?version=1.1&platform=linux_amd64", issuer,
-		keyed(t, "1.1", twoBlocks, "newext_duckdb_cpp_init")); r.status != 400 || !strings.Contains(string(r.body), "license_keys") {
-		t.Fatalf("a malformed block into the catalogue: %d %s", r.status, r.body)
-	}
 	// a keyed body that is not the signed one records nothing, and releases nothing
-	if r := m.uploadSignedFor(t, P+"newext/releases?version=1.2&platform=linux_amd64", issuer, keyed(t, "1.2", nil, "newext_duckdb_cpp_init"),
+	if r := m.uploadSignedFor(t, P+"newext/builds?version=1.2&platform=linux_amd64", issuer, keyed(t, "1.2", nil, "newext_duckdb_cpp_init"),
 		keyed(t, "1.2", block, "newext_duckdb_cpp_init")); r.status != 400 || !strings.Contains(string(r.body), "not the signed one") {
 		t.Fatalf("a body that is not the signed one: %d %s", r.status, r.body)
 	}
 	if got := keys(); got != "[]" {
 		t.Fatalf("keys from a body that is not the signed one: %s", got)
 	}
-	if r := m.upload(t, P+"newext/releases?version=1.0&platform=linux_amd64", issuer, keyed(t, "1.0", block, "newext_duckdb_cpp_init")); r.status != 201 {
+	if r := m.upload(t, P+"newext/builds?version=1.0&platform=linux_amd64", issuer, keyed(t, "1.0", block, "newext_duckdb_cpp_init")); r.status != 201 {
 		t.Fatalf("a publication: %d %s", r.status, r.body)
 	}
 	if got := keys(); !strings.Contains(got, "newext") || !strings.Contains(got, kid) || !strings.Contains(got, "issuer-ci") {

@@ -80,7 +80,7 @@ func TestEgressHostsAdd(t *testing.T) {
 }
 
 func upstreamSpec(kind string) (sp upstream.Spec) {
-	sp.Name, sp.Kind, sp.Channel, sp.Platforms = kind, kind, "prod", []string{"linux_amd64"}
+	sp.Name, sp.Kind, sp.FollowIn, sp.Platforms = kind, kind, "prod", []string{"linux_amd64"}
 	sp.Entries = []store.UpstreamEntry{{Name: map[string]string{store.UpstreamCore: "inet", store.UpstreamCommunity: "h3"}[kind]}}
 	return sp
 }
@@ -140,7 +140,7 @@ func TestEgressHostsLazyAndPullThrough(t *testing.T) {
 		}
 		en.up.Hosts = hostsClient(t, "other.example")
 		asked := en.repo.total()
-		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: u.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
+		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true}
 		p := en.puller()
 		if coming, err := p.Ask(ctx, true, miss); err != nil || !coming {
@@ -155,7 +155,7 @@ func TestEgressHostsLazyAndPullThrough(t *testing.T) {
 			t.Fatalf("an ask after the refusal is answered as any (404): %v %v", coming, err)
 		}
 
-		pm := release.Miss{TenantID: pt.TenantID, UpstreamID: pt.ID, ChannelID: pt.ChannelID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor",
+		pm := release.Miss{TenantID: pt.TenantID, UpstreamID: pt.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor",
 			Principal: "user:alice"}
 		p.Offer(pm)
 		p.Drain(ctx)

@@ -16,7 +16,7 @@ func TestOlderThanSourceRecords(t *testing.T) {
 	tn, _ := m.st.GetTenant(ctx, "acme")
 	// an upstream
 	const U = T + "/upstreams"
-	if r := m.call(t, "POST", U, tom, `{"name":"core","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 ||
+	if r := m.call(t, "POST", U, tom, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 ||
 		r.json(t)["older_than_source"] != nil {
 		t.Fatalf("add an upstream: %d %s", r.status, r.body)
 	}

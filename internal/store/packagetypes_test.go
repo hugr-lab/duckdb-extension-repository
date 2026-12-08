@@ -323,7 +323,7 @@ func TestPackageTypes(t *testing.T) {
 		more := cppBuild(tn, "snowflake", "1.1.0", "5")
 		more.PackageType, more.Source, more.Origin = testType, psrc, store.OriginPublication
 		mirrored := cppBuild(tn, "snowflake", "1.0.0", "6")
-		gone := store.Upstream{TenantID: tn.ID, Name: "gone", Kind: store.UpstreamRepo, Prefix: "https://r.example", ChannelID: ch.ID,
+		gone := store.Upstream{TenantID: tn.ID, Name: "gone", Kind: store.UpstreamRepo, Prefix: "https://r.example",
 			Mode: store.ModeMirror, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t", FetchMode: store.FetchEager}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &gone) })
 		mirrored.PackageType, mirrored.Source, mirrored.Origin = testType, store.UpstreamSource(gone.ID), store.OriginUpstream

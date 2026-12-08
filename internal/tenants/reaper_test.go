@@ -51,9 +51,9 @@ func TestDeleteAndReap(t *testing.T) {
 				t.Fatalf("before the settle period: %v", err)
 			}
 			// an upstream run of the tenant holding its lease: the pass waits
-			if err := store.ExecRaw(ctx, st, "INSERT INTO upstreams (id, tenant_id, name, kind, prefix, channel_id, mode, visibility, state, version, "+
-				"request_dry_run, created_at, created_by) VALUES ('u1', ?, 'u', 'repository', 'https://src.example', ?, 'mirror', 'public', 'active', 1, ?, ?, 'os')",
-				tn.ID, d.ChannelIDs[0], false, store.TimeArg(st, st.Now())); err != nil {
+			if err := store.ExecRaw(ctx, st, "INSERT INTO upstreams (id, tenant_id, name, kind, prefix, mode, visibility, state, version, "+
+				"request_dry_run, created_at, created_by) VALUES ('u1', ?, 'u', 'repository', 'https://src.example', 'mirror', 'public', 'active', 1, ?, ?, 'os')",
+				tn.ID, false, store.TimeArg(st, st.Now())); err != nil {
 				t.Fatal(err)
 			}
 			if held, err := st.AcquireLease(ctx, "kista/upstream/u1", "a run", time.Minute); err != nil || !held {

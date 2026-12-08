@@ -130,12 +130,18 @@ func TestAttachments(t *testing.T) {
 			t.Fatalf("a head removed as superseded: %v %v", ok, err)
 		}
 
-		// the publisher check: a publication's release by that actor
+		// the publisher check: a publication's release by that actor (a channel's publication, before
+		// spec 0053 phase 4d), or a build it published into the catalogue
 		r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: b.ID, Name: b.Name, PackageVersion: b.PackageVersion, Platform: b.Platform,
 			Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public, Seq: 1, Origin: store.OriginPublication}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertRelease(ctx, &r, "publisher:acme/ci") })
+		cat := store.Publisher{TenantID: tn.ID, Name: "cat", CreatedBy: "os:1:t"}
+		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &cat) })
+		pb := cppBuild(tn, "tresor", "1.0", "a")
+		pb.Source, pb.Origin, pb.CreatedBy = store.PublisherSource(cat.ID), store.OriginPublication, "publisher:acme/cat"
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &pb) })
 		inTx(t, s, func(tx *store.Tx) error {
-			for actor, want := range map[string]bool{"publisher:acme/ci": true, "publisher:acme/other": false} {
+			for actor, want := range map[string]bool{"publisher:acme/ci": true, "publisher:acme/cat": true, "publisher:acme/other": false} {
 				if ok, err := tx.PublishedBy(ctx, tn.ID, pkgtype.DuckDBExtension, "tresor", b.BodyHash, actor); err != nil || ok != want {
 					t.Errorf("%s: %v %v", actor, ok, err)
 				}
@@ -156,8 +162,10 @@ func TestAttachments(t *testing.T) {
 		if err := store.ExecRaw(ctx, s, "DELETE FROM releases WHERE build_id = ?", b.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.ExecRaw(ctx, s, "DELETE FROM builds WHERE id = ?", b.ID); err != nil {
-			t.Fatal(err)
+		for _, id := range []string{b.ID, pb.ID} {
+			if err := store.ExecRaw(ctx, s, "DELETE FROM builds WHERE id = ?", id); err != nil {
+				t.Fatal(err)
+			}
 		}
 		inTx(t, s, func(tx *store.Tx) error {
 			return tx.InsertBlock(ctx, &store.Block{TenantID: tn.ID, BodyHash: b.BodyHash, Reason: "cve", CreatedBy: "os:1:t"})

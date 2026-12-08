@@ -1,7 +1,6 @@
 package upstream_test
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -154,7 +153,7 @@ func TestRevocationPass(t *testing.T) {
 		rels := map[string]store.Candidate{}
 		for _, r := range en.releases(t, "tresor") {
 			rels[r.PackageVersion] = r
-			if _, _, err := en.rel.Promote(ctx, admin, "acme", "other", "tresor", release.PromoteOptions{From: "prod", Release: r.ID}); err != nil {
+			if _, _, err := en.rel.Place(ctx, admin, "acme", "other", "tresor", release.PlaceOptions{Source: "upstream:acme-repo", Version: r.PackageVersion}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -382,7 +381,7 @@ func TestRevocationNarrowAndChain(t *testing.T) {
 			t.Fatalf("shown after the withdrawal: %+v", rows)
 		}
 		// the same bytes from the tenant's own source: taken and served
-		if _, _, err := en.rel.Add(ctx, admin, "acme", "other", bytes.NewReader(file), release.AddOptions{Name: "tresor", Unchecked: true}); err != nil {
+		if _, _, err := placeOwn(en.rel, "other", file, "tresor"); err != nil {
 			t.Fatalf("the tenant's own build of the bytes: %v", err)
 		}
 		if st := states(t, en, "other", "tresor"); st["1.0"] != store.ReleaseActive {

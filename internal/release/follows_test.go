@@ -75,15 +75,15 @@ func (p placing) followSkips(t *testing.T) []string {
 }
 
 // Spec 0033, spec 0053 phase 4a: a channel following a source takes any name of it the channel has
-// no rule for, each new version as it lands, a rule an arrival wrote for the source included, and
-// skips one the publisher may not publish in the channel. Precedence: a rule of the name stays,
-// whoever wrote it (an administrator, an arrival, another follow): a follow whose source it does not
-// name loses the name, told once per new build (follow.skip); between two follows the first set wins
+// no rule for, each new version as it lands, and skips one the publisher may not publish in the
+// channel. Precedence: a rule of the name stays, whoever wrote it (an administrator, another follow):
+// a follow whose source it does not name loses the name; a loss and a skip are told once per new
+// build (follow.skip; spec 0053 phase 4d: an event, not a row); between two follows the first set wins
 // a name with no rule. Once removed, a follow places nothing more, and its rules keep completing the
 // versions they hold; a removed source's follows go with it.
 func TestFollow(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		en.rel.Authz = publishes{"tresor": true, "geo": true, "shared": true, "arrived": true, "named": true, "late": true}
+		en.rel.Authz = publishes{"tresor": true, "geo": true, "shared": true, "named": true, "late": true}
 		p := newPlacing(t, en)
 		other := store.Publisher{TenantID: p.ci.TenantID, Name: "other"}
 		must(t, func() error {
@@ -109,14 +109,8 @@ func TestFollow(t *testing.T) {
 		for _, n := range []string{"tresor", "geo", "shared", "secret", "named"} {
 			p.land(t, n, "1.0")
 		}
-		// a publication of ci's straight into prod: its rule has no mode, the follow takes it over
-		if _, _, err := p.pubs.Add(ctx, p.pub, "acme", "prod", bytes.NewReader(built(t, cpp("0.9"), "arrived_duckdb_cpp_init")),
-			publish("arrived", "0.9", "linux_amd64")); err != nil {
-			t.Fatal(err)
-		}
-		p.land(t, "arrived", "1.0")
 		// the tenant serves geo from its own source in staging: no limit in prod (a follow takes any name)
-		if _, _, err := en.addTo(t, "staging", built(t, cpp("0.1"), "geo_duckdb_cpp_init"), release.AddOptions{Name: "geo"}); err != nil {
+		if _, _, err := en.addTo(t, "staging", built(t, cpp("0.1"), "geo_duckdb_cpp_init"), release.AddedOptions{Name: "geo"}); err != nil {
 			t.Fatal(err)
 		}
 		// a rule an administrator named in prod wins over the follow
@@ -134,24 +128,14 @@ func TestFollow(t *testing.T) {
 		byOther("shared", "2.0")
 		byOther("late", "1.0") // ci has no late yet: other's follow takes it
 		p.pass(t, false)
-		if got := p.names(t); got != "arrived@0.9 arrived@1.0 geo@1.0 shared@1.0 tresor@1.0 late@1.0" {
+		if got := p.names(t); got != "geo@1.0 shared@1.0 tresor@1.0 late@1.0" {
 			t.Fatalf("after the first pass: %q", got)
 		}
-		v, err := p.rel.Follow(ctx, admin, "acme", "prod", "publisher:ci")
-		if err != nil || v.Mode != store.RuleAuto || len(v.Skips) != 2 || v.Skips["named"] != "a rule of the channel names another source" ||
-			!strings.HasPrefix(v.Skips["secret"], "the publisher may not publish it") {
-			t.Fatalf("ci's skips: %+v %v", v, err)
+		if v, err := p.rel.Follow(ctx, admin, "acme", "prod", "publisher:ci"); err != nil || v.Mode != store.RuleAuto {
+			t.Fatalf("ci's follow: %+v %v", v, err)
 		}
-		v, err = p.rel.Follow(ctx, admin, "acme", "prod", "publisher:other")
-		if err != nil || len(v.Skips) != 1 || v.Skips["shared"] != "a rule of the channel names another source" {
-			t.Fatalf("other's skips: %+v %v", v, err)
-		}
-		if got := strings.Join(p.followSkips(t), ", "); got != "publisher:ci named publisher:other, publisher:other shared publisher:ci" {
-			t.Fatalf("the losses told: %q", got)
-		}
-		s, err := p.rel.Source(ctx, admin, "acme", "prod", "arrived")
-		if err != nil || s.Mode != store.RuleFollow {
-			t.Fatalf("the arrival's rule, taken over: %+v %v", s, err)
+		if got := strings.Join(p.followSkips(t), ", "); got != "publisher:ci named publisher:other, publisher:ci secret , publisher:other shared publisher:ci" {
+			t.Fatalf("the losses and skips told: %q", got)
 		}
 		if s, err := p.rel.Source(ctx, admin, "acme", "prod", "late"); err != nil || s.Source != "publisher:other" || s.Mode != store.RuleFollow {
 			t.Fatalf("late, the later follow's: %+v %v", s, err)
@@ -159,7 +143,7 @@ func TestFollow(t *testing.T) {
 		// a sweep with nothing new tells nothing again; ci's late does not take the name from the later
 		// follow's rule, which stays (spec 0053: no takeover)
 		p.pass(t, true)
-		if n := len(p.followSkips(t)); n != 2 {
+		if n := len(p.followSkips(t)); n != 3 {
 			t.Fatalf("losses told again: %d", n)
 		}
 		p.land(t, "late", "1.1")
@@ -168,13 +152,13 @@ func TestFollow(t *testing.T) {
 		if s, err := p.rel.Source(ctx, admin, "acme", "prod", "late"); err != nil || s.Source != "publisher:other" || s.Mode != store.RuleFollow {
 			t.Fatalf("late, still the later follow's: %+v %v", s, err)
 		}
-		if got := p.names(t); got != "arrived@0.9 arrived@1.0 geo@1.0 shared@1.0 tresor@1.0 late@1.0 tresor@1.1" {
+		if got := p.names(t); got != "geo@1.0 shared@1.0 tresor@1.0 late@1.0 tresor@1.1" {
 			t.Fatalf("a new version, and a name kept: %q", got)
 		}
 		byOther("shared", "2.1") // a new build of a lost name: told again
 		byOther("late", "2.0")
 		p.pass(t, false)
-		if got := strings.Join(p.followSkips(t)[2:], ", "); got != "publisher:ci late publisher:other, publisher:other shared publisher:ci" {
+		if got := strings.Join(p.followSkips(t)[3:], ", "); got != "publisher:ci late publisher:other, publisher:other shared publisher:ci" {
 			t.Fatalf("the losses told for new builds: %q", got)
 		}
 		if err := p.rel.RemoveFollow(ctx, admin, "acme", "prod", "publisher:ci"); err != nil {
@@ -203,7 +187,7 @@ func TestFollow(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.pass(t, true)
-		if got := p.names(t); got != "arrived@0.9 arrived@1.0 geo@1.0 shared@1.0 tresor@1.0 late@1.0 tresor@1.1 late@2.0 tresor@1.1" {
+		if got := p.names(t); got != "geo@1.0 shared@1.0 tresor@1.0 late@1.0 tresor@1.1 late@2.0 tresor@1.1" {
 			t.Fatalf("after the follow was removed: %q", got)
 		}
 		// a removed source's follows go with it
@@ -299,7 +283,7 @@ func TestFollowMode(t *testing.T) {
 
 // Spec 0033's grants check under the API's authorizer, the tenant's grants (as the placement pass
 // runs in kista serve): a follow of a publisher takes the name the publisher holds publish on, and
-// skips one it does not.
+// skips one it does not, told as follow.skip (spec 0053 phase 4d: an event, not a row).
 func TestFollowUnderGrants(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
@@ -319,9 +303,11 @@ func TestFollowUnderGrants(t *testing.T) {
 		if got := p.names(t); got != "geo@1.0" {
 			t.Fatalf("the follow took %q", got)
 		}
-		v, err := p.rel.Follow(ctx, admin, "acme", "prod", "publisher:ci")
-		if err != nil || len(v.Skips) != 1 || !strings.HasPrefix(v.Skips["secret"], "the publisher may not publish it") {
-			t.Fatalf("the follow's skips: %+v %v", v, err)
+		tn, _ := p.st.GetTenant(ctx, "acme")
+		evs, err := p.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "follow.skip", Limit: 10})
+		if err != nil || len(evs) != 1 || !strings.Contains(evs[0].Data, `"name":"secret"`) ||
+			!strings.Contains(evs[0].Data, "the publisher may not publish it") || strings.Contains(evs[0].Data, "winner") {
+			t.Fatalf("the follow's skip told: %+v %v", evs, err)
 		}
 	})
 }
@@ -412,8 +398,7 @@ func (pr precedence) by(t *testing.T, who, name, version, duckdb string) {
 }
 
 // Spec 0053 phase 4a, the precedence decided after review: a rule of a name stays, whoever wrote it.
-// An arrival's rule of a later follow's source becomes that follow's, the earlier follow offering the
-// name losing it; an administrator's rule naming the later follow's source stays as it is; a name
+// An administrator's rule naming the later follow's source stays as it is; a name
 // the later follow took first stays its own when the earlier follow's source brings it, even builds
 // the channel cannot serve; a name with no rule goes to the follow set first among those offering it
 // (a build of it the channel can serve): an earlier follow whose builds do not fit the channel
@@ -426,13 +411,6 @@ func TestFollowPrecedence(t *testing.T) {
 			_, err := pr.ten.AddVersion(ctx, admin, "v2.1.0", "release", []string{"v1.5.6", "v2.0.0"})
 			return err
 		})
-		// arr: other's publication straight into prod (an arrival's rule of other's source)
-		if _, _, err := pr.pubs.Add(ctx, authzOf(pr.other), "acme", "prod", bytes.NewReader(built(t, cpp("0.9"), "arr_duckdb_cpp_init", "other")),
-			publish("arr", "0.9", "linux_amd64")); err != nil {
-			t.Fatal(err)
-		}
-		pr.by(t, "ci", "arr", "1.0", "v2.0.0")
-		pr.by(t, "other", "arr", "1.1", "v2.0.0")
 		// adm: an administrator's auto rule naming other
 		if _, err := pr.rel.SetSource(ctx, admin, "acme", "prod", "adm", "publisher:other", store.RuleAuto); err != nil {
 			t.Fatal(err)
@@ -458,7 +436,7 @@ func TestFollowPrecedence(t *testing.T) {
 		// kept: other's first; ci's (another DuckDB version) comes later
 		pr.by(t, "other", "kept", "1.0", "v2.0.0")
 		pr.pass(t, false)
-		want := map[string]string{"arr": "other@1.1", "adm": "other@2.0", "both": "ci@1.0", "fit": "other@1.0", "blk": "other@1.0", "kept": "other@1.0"}
+		want := map[string]string{"adm": "other@2.0", "both": "ci@1.0", "fit": "other@1.0", "blk": "other@1.0", "kept": "other@1.0"}
 		for n, w := range want {
 			if got := pr.serves(t, "prod", n, pr.byName); got != w {
 				t.Errorf("prod serves %s: %q, want %q", n, got, w)
@@ -467,20 +445,17 @@ func TestFollowPrecedence(t *testing.T) {
 		if s, err := pr.rel.Source(ctx, admin, "acme", "prod", "adm"); err != nil || s.Mode != store.RuleAuto || s.Source != "publisher:other" {
 			t.Fatalf("the administrator's rule: %+v %v", s, err)
 		}
-		if s, err := pr.rel.Source(ctx, admin, "acme", "prod", "arr"); err != nil || s.Mode != store.RuleFollow || s.Source != "publisher:other" {
-			t.Fatalf("the arrival's rule, the later follow's: %+v %v", s, err)
-		}
 		if s, err := pr.rel.Source(ctx, admin, "acme", "prod", "fit"); err != nil || s.Mode != store.RuleFollow || s.Source != "publisher:other" {
 			t.Fatalf("fit, the follow offering a build prod serves: %+v %v", s, err)
 		}
 		skips := strings.Join(pr.skipsIn(t, "prod"), ", ")
-		for _, s := range []string{"arr publisher:ci publisher:other", "adm publisher:ci publisher:other", "both publisher:other publisher:ci"} {
+		for _, s := range []string{"adm publisher:ci publisher:other", "both publisher:other publisher:ci"} {
 			if !strings.Contains(skips, s) {
 				t.Errorf("follow.skip %q missing: %q", s, skips)
 			}
 		}
 		if strings.Contains(skips, "kept") || strings.Contains(skips, "fit publisher:other") || strings.Contains(skips, "blk publisher:other") ||
-			strings.Count(skips, ",")+1 > 5 {
+			strings.Count(skips, ",")+1 > 4 {
 			t.Fatalf("follow.skip: %q", skips)
 		}
 		// ci brings kept (a build prod cannot serve, then one it can): other's rule stays, and serves

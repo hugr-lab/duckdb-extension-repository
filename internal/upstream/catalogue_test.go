@@ -117,7 +117,7 @@ func TestMatrixServer(t *testing.T) {
 		}
 		// its own list: one version, registered on the server; an unregistered one is refused
 		own := en.spec(store.UpstreamEntry{Name: "geo"})
-		own.Name, own.Channel, own.DuckDBVersions = "own", "other", []string{"v9.9.9"}
+		own.Name, own.FollowIn, own.DuckDBVersions = "own", "other", []string{"v9.9.9"}
 		if _, err := en.up.Add(ctx, admin, "acme", own); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "not registered") {
 			t.Fatalf("an unregistered version: %v", err)
 		}
@@ -248,30 +248,25 @@ func TestCreatePassthrough(t *testing.T) {
 		en.repo.put("v2.0.0", "linux_amd64", "json", file)
 		h := en.passthrough(t, "json") // core, made in the passthrough channel mirror
 		// a lazy core mirror, and a private one, made in prod
-		lazy := upstream.Spec{Name: "lazy", Kind: store.UpstreamCore, Channel: "prod", Platforms: []string{"linux_amd64"},
+		lazy := upstream.Spec{Name: "lazy", Kind: store.UpstreamCore, FollowIn: "prod", Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "json"}}, FetchMode: store.FetchLazy, Visibility: store.Public}
-		priv := upstream.Spec{Name: "priv", Kind: store.UpstreamCore, Channel: "prod", Platforms: []string{"linux_amd64"},
+		priv := upstream.Spec{Name: "priv", Kind: store.UpstreamCore, FollowIn: "prod", Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "inet"}}}
-		pub := upstream.Spec{Name: "pub", Kind: store.UpstreamCore, Channel: "prod", Platforms: []string{"linux_amd64"},
+		pub := upstream.Spec{Name: "pub", Kind: store.UpstreamCore, FollowIn: "prod", Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "parquet"}}, Visibility: store.Public, DuckDBVersions: []string{"v2.0.0"}}
-		comm := upstream.Spec{Name: "comm", Kind: store.UpstreamCommunity, Channel: "other", Platforms: []string{"linux_amd64"},
+		comm := upstream.Spec{Name: "comm", Kind: store.UpstreamCommunity, FollowIn: "other", Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "h3"}}, Visibility: store.Public}
-		pt := upstream.Spec{Name: "pt", Kind: store.UpstreamCore, Channel: "other", Platforms: []string{"linux_amd64"},
+		pt := upstream.Spec{Name: "pt", Kind: store.UpstreamCore, FollowIn: "other", Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "*"}}, Mode: store.ModePullThrough, Visibility: store.Public}
-		held := upstream.Spec{Name: "held", Kind: store.UpstreamCore, Channel: "other", Platforms: []string{"linux_amd64"},
-			Entries: []store.UpstreamEntry{{Name: "inet"}}, Visibility: store.Public}
 		repo := en.spec(store.UpstreamEntry{Name: "acl"})
-		repo.Channel, repo.Visibility = "other", store.Public
-		for _, sp := range []upstream.Spec{lazy, priv, pub, comm, pt, held, repo} {
+		repo.FollowIn, repo.Visibility = "other", store.Public
+		for _, sp := range []upstream.Spec{lazy, priv, pub, comm, pt, repo} {
 			if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if _, err := en.up.SetHold(ctx, admin, "acme", "held", time.Hour, 0); err != nil {
-			t.Fatal(err)
-		}
 		for name, want := range map[string]string{"lazy": "eager mirror", "priv": "public", "acme-nope": "not one of", "comm": "duckdb-core",
-			"pt": "eager mirror", "held": "no hold", "acme-repo": "duckdb-core"} {
+			"pt": "eager mirror", "acme-repo": "duckdb-core"} {
 			if _, err := en.ten.CreatePassthrough(ctx, admin, "acme", "auto-"+name, name); !errors.Is(err, store.ErrInvalid) ||
 				!strings.Contains(err.Error(), want) {
 				t.Fatalf("a passthrough channel following %s: %v", name, err)
@@ -407,7 +402,7 @@ func TestAddVersionAtCaps(t *testing.T) {
 		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
 			t.Fatal(err)
 		}
-		core := upstream.Spec{Name: "core", Kind: store.UpstreamCore, Channel: "prod", Platforms: []string{"linux_amd64"},
+		core := upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "prod", Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "json"}}}
 		if _, err := en.up.Add(ctx, admin, "acme", core); err != nil {
 			t.Fatal(err)
@@ -593,7 +588,7 @@ func TestPassthroughPlacedByPass(t *testing.T) {
 		file := signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "json_duckdb_cpp_init")
 		en.repo.put("v2.0.0", "linux_amd64", "json", file)
 		h := en.passthrough(t) // DuckDB's core repository is the fake one; core is made in mirror, listing nothing
-		pub := upstream.Spec{Name: "pub", Kind: store.UpstreamCore, Channel: "prod", Platforms: []string{"linux_amd64"},
+		pub := upstream.Spec{Name: "pub", Kind: store.UpstreamCore, FollowIn: "prod", Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "json"}}, Visibility: store.Public}
 		if _, err := en.up.Add(ctx, admin, "acme", pub); err != nil {
 			t.Fatal(err)
@@ -636,7 +631,7 @@ func TestLazyAskPlacesOnNotModified(t *testing.T) {
 				Name: "b", Lazy: true}
 		}
 		p := en.puller()
-		p.Offer(miss(u.ChannelID, u.TenantID))
+		p.Offer(miss(en.chID(t, "prod"), u.TenantID))
 		p.Drain(ctx)
 		if rs := en.channelReleases(t, "prod", "b"); len(rs) != 1 {
 			t.Fatalf("prod after its ask: %+v", rs)
@@ -704,7 +699,7 @@ func TestLazyAskPlacesOnNotModified(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cm = miss(u.ChannelID, beta.ID)
+		cm = miss(en.chID(t, "prod"), beta.ID)
 		cm.Name = "c"
 		p.Offer(cm)
 		p.Drain(ctx)
@@ -791,7 +786,7 @@ func TestUpstreamOrderPerCell(t *testing.T) {
 func TestAskPastAnEagerFollow(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		early := en.spec(store.UpstreamEntry{Name: "b"})
-		early.Name, early.Channel, early.DuckDBVersions = "early", "other", []string{"v2.0.0"}
+		early.Name, early.FollowIn, early.DuckDBVersions = "early", "other", []string{"v2.0.0"}
 		if _, err := en.up.Add(ctx, admin, "acme", early); err != nil {
 			t.Fatal(err)
 		}
@@ -840,7 +835,7 @@ func TestOwnListDevelopmentBuild(t *testing.T) {
 			_, err := en.ten.AddVersion(ctx, admin, dev, "dev", nil)
 			return err
 		})
-		core := upstream.Spec{Name: "core", Kind: store.UpstreamCore, Channel: "other", Platforms: []string{"linux_amd64"},
+		core := upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "other", Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "json"}}, DuckDBVersions: []string{"v2.0.0", dev}}
 		if _, err := en.up.Add(ctx, admin, "acme", core); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "development build") {
 			t.Fatalf("a core upstream's development build: %v", err)
@@ -870,7 +865,7 @@ func TestPassthroughRecoveryLaterNames(t *testing.T) {
 		file := signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "json_duckdb_cpp_init")
 		en.repo.put("v2.0.0", "linux_amd64", "json", file)
 		h := en.passthrough(t, "json")
-		pub := upstream.Spec{Name: "pub", Kind: store.UpstreamCore, Channel: "prod", Platforms: []string{"linux_amd64"},
+		pub := upstream.Spec{Name: "pub", Kind: store.UpstreamCore, FollowIn: "prod", Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "parquet"}, {Name: "inet"}}, Visibility: store.Public, DuckDBVersions: []string{"v2.0.0"}}
 		if _, err := en.up.Add(ctx, admin, "acme", pub); err != nil {
 			t.Fatal(err)
@@ -908,7 +903,7 @@ func TestPassthroughRecoveryLaterNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		// pub2 lists json only; the channel follows it
-		pub2 := upstream.Spec{Name: "pub2", Kind: store.UpstreamCore, Channel: "other", Platforms: []string{"linux_amd64"},
+		pub2 := upstream.Spec{Name: "pub2", Kind: store.UpstreamCore, FollowIn: "other", Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "json"}}, Visibility: store.Public, DuckDBVersions: []string{"v2.0.0"}}
 		if _, err := en.up.Add(ctx, admin, "acme", pub2); err != nil {
 			t.Fatal(err)

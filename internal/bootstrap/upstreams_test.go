@@ -269,19 +269,16 @@ func TestBootstrapUpstreamsExisting(t *testing.T) {
 			changed := en.withUpstreams(t, src, fp)
 			changed.Upstreams[1].Extensions[0].Versions = []string{"2.0.0"}
 			refused(changed, "vendor", "allowlist entry acl")
-			// a name another upstream of the channel lists
+			// spec 0053 phase 4d: a name another upstream the channel follows lists is no collision (each
+			// upstream is its own source; the channel's first follow takes it): planned as made
 			taken := en.withUpstreams(t, src, fp)
 			taken.Upstreams = append(taken.Upstreams, config.BootstrapUpstream{Name: "core2", Kind: store.UpstreamCore, Channel: "prod",
 				Platforms: []string{"linux_arm64"}, Extensions: []config.BootstrapUpstreamEntry{{Name: "httpfs"}}})
-			refused(taken, "core2", "httpfs")
-			// two of the section's that collide with each other: the second is refused, neither made
-			pair := en.withUpstreams(t, src, fp)
-			pair.Upstreams = append(pair.Upstreams,
-				config.BootstrapUpstream{Name: "json-a", Kind: store.UpstreamCore, Channel: "prod", Platforms: []string{"linux_amd64"},
-					Extensions: []config.BootstrapUpstreamEntry{{Name: "json"}}},
-				config.BootstrapUpstream{Name: "json-b", Kind: store.UpstreamCore, Channel: "prod", Platforms: []string{"linux_amd64"},
-					Extensions: []config.BootstrapUpstreamEntry{{Name: "json"}}})
-			refused(pair, "json-b", "json")
+			dry := adopt
+			dry.DryRun = true
+			if res, err := bootstrap.Run(ctx, en.d, taken, dry); err != nil || planned(res.Plan, "upstream", "core2") != bootstrap.Create {
+				t.Fatalf("core2: %v %v", err, res.Plan.Items)
+			}
 			// without -adopt: a new upstream in a tenant the bootstrap did not make (it was re-armed)
 			more := en.withUpstreams(t, src, fp)
 			more.Upstreams = append(more.Upstreams, config.BootstrapUpstream{Name: "json", Kind: store.UpstreamCore, Channel: "prod",

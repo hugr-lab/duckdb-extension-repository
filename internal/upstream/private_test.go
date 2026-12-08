@@ -240,7 +240,7 @@ func TestPrivateUpstreamRules(t *testing.T) {
 			// promotion carries the credential
 			// (the release is public now, allowed then; the credential no longer allows it: the
 			// promotion is private)
-			made, _, err := en.rel.Promote(ctx, admin, "acme", "other", "tresor", release.PromoteOptions{From: "prod", Release: rel.ID})
+			made, _, err := en.rel.Place(ctx, admin, "acme", "other", "tresor", release.PlaceOptions{Source: "upstream:acme-repo", Version: rel.PackageVersion})
 			if err != nil || len(made) != 1 || release.CredentialOf(made[0]) != "open" || made[0].Visibility != store.Private {
 				t.Fatalf("promoted: %+v %v", made, err)
 			}

@@ -17,7 +17,7 @@ func TestUpstreams(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
 	const U = "/api/v1/tenants/acme/upstreams"
-	core := `{"name":"core","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`
+	core := `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`
 	// who: tenant administrators; others get 404, anonymous 401
 	for who, want := range map[string]int{"anonymous": 401, "no grants": 404, "install": 404, "ext admin": 404, "channel adm": 404,
 		"other admin": 401} {
@@ -29,7 +29,7 @@ func TestUpstreams(t *testing.T) {
 	if r.status != 201 || r.header.Get("Location") != U+"/core" || r.header.Get("ETag") != `"v1"` {
 		t.Fatalf("add: %d %s %v", r.status, r.body, r.header)
 	}
-	if u := r.json(t); u["channel"] != "staging" || u["visibility"] != "private" || u["run"] != "idle" || u["prefix"] != nil {
+	if u := r.json(t); u["channel"] != nil || u["hold"] != nil || u["visibility"] != "private" || u["run"] != "idle" || u["prefix"] != nil {
 		t.Errorf("the upstream: %v", u)
 	}
 	for name, tc := range map[string]struct {
@@ -37,19 +37,22 @@ func TestUpstreams(t *testing.T) {
 		want int
 	}{
 		"the same name":    {core, 409},
-		"an alias":         {`{"name":"x","kind":"duckdb-core","channel":"prod","platforms":["linux_amd64"],"extensions":[{"name":"postgres"}]}`, 400},
-		"a name on two":    {`{"name":"x","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`, 409},
-		"no channel":       {`{"name":"x","kind":"duckdb-core","channel":"nope","platforms":["linux_amd64"]}`, 400},
-		"a kind":           {`{"name":"x","kind":"enterest","channel":"prod","platforms":["linux_amd64"]}`, 400},
-		"an unknown field": {`{"name":"x","kind":"duckdb-core","channel":"prod","platforms":["linux_amd64"],"bogus":1}`, 400},
+		"an alias":         {`{"name":"x","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"postgres"}]}`, 400},
+		"a channel":        {`{"name":"x","kind":"duckdb-core","channel":"prod","platforms":["linux_amd64"]}`, 400}, // spec 0053 phase 4d: no member
+		"a hold":           {`{"name":"x","kind":"duckdb-core","hold":"1h","platforms":["linux_amd64"]}`, 400},
+		"a kind":           {`{"name":"x","kind":"enterest","platforms":["linux_amd64"]}`, 400},
+		"an unknown field": {`{"name":"x","kind":"duckdb-core","platforms":["linux_amd64"],"bogus":1}`, 400},
 	} {
 		if r := m.call(t, "POST", U, ta, tc.body); r.status != tc.want {
 			t.Errorf("%s: %d %s", name, r.status, r.body)
 		}
 	}
-	// the collision names the names
-	if r := m.call(t, "POST", U, ta, `{"name":"x","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`); !strings.Contains(string(r.body), "tresor") {
-		t.Errorf("a collision's message: %s", r.body)
+	// spec 0053 phase 4d: each upstream is its own source; two list one name
+	if r := m.call(t, "POST", U, ta, `{"name":"twin","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`); r.status != 201 {
+		t.Errorf("a name on two: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "DELETE", U+"/twin", ta, "", "If-Match", "*"); r.status != 204 && r.status != 200 {
+		t.Errorf("the twin removed: %d %s", r.status, r.body)
 	}
 	// spec 0052: an index row carries no shadows label
 	ix := m.call(t, "GET", "/api/v1/tenants/acme/channels/prod/extensions/tresor", ta, "")
@@ -171,11 +174,11 @@ func TestUpstreamRevocations(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
 	const U = "/api/v1/tenants/acme/upstreams"
-	if _, err := m.ups.Add(ctx, admin, "acme", upstream.Spec{Name: "air", Kind: store.UpstreamCommunity, Channel: "prod",
+	if _, err := m.ups.Add(ctx, admin, "acme", upstream.Spec{Name: "air", Kind: store.UpstreamCommunity, FollowIn: "prod",
 		Mode: store.ModeBundle, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "x"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 {
+	if r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 {
 		t.Fatalf("core: %d %s", r.status, r.body)
 	}
 	r := m.call(t, "GET", U+"/air/revocations", ta, "")
@@ -266,7 +269,7 @@ func TestUpstreamNames(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
 	const U = "/api/v1/tenants/acme/upstreams"
-	if r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 {
+	if r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 {
 		t.Fatalf("core: %d %s", r.status, r.body)
 	}
 	if r := m.call(t, "GET", U+"/core", ta, ""); r.status != 200 || r.json(t)["discovered"] != nil {
@@ -311,7 +314,7 @@ func TestUpstreamNames(t *testing.T) {
 // caller holding install, on the flat path; the answer is the same.
 func TestPullThroughOffers(t *testing.T) {
 	m := newMgmt(t)
-	if _, err := m.ups.Add(ctx, admin, "acme", upstream.Spec{Name: "pull", Kind: store.UpstreamCommunity, Channel: "prod",
+	if _, err := m.ups.Add(ctx, admin, "acme", upstream.Spec{Name: "pull", Kind: store.UpstreamCommunity, FollowIn: "prod",
 		Mode: store.ModePullThrough, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "*"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +337,7 @@ func TestPullThroughOffers(t *testing.T) {
 		t.Errorf("sync a pull-through upstream: %d", r.status)
 	}
 	// nor is a bundle-mode one (spec 0014)
-	if _, err := m.ups.Add(ctx, admin, "acme", upstream.Spec{Name: "air", Kind: store.UpstreamCommunity, Channel: "prod",
+	if _, err := m.ups.Add(ctx, admin, "acme", upstream.Spec{Name: "air", Kind: store.UpstreamCommunity, FollowIn: "prod",
 		Mode: store.ModeBundle, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "x"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -388,10 +391,10 @@ func TestUpstreamCredentials(t *testing.T) {
 	}
 	const U = "/api/v1/tenants/acme/upstreams"
 	ta := m.toks["tenant admin"]
-	if r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"],"credential":"sub"}`); r.status != 400 {
+	if r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"credential":"sub"}`); r.status != 400 {
 		t.Fatalf("a credential on DuckDB's core: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"]}`); r.status != 201 {
+	if r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"]}`); r.status != 201 {
 		t.Fatalf("add: %d %s", r.status, r.body)
 	}
 	for body, want := range map[string]int{`{"credential":"sub"}`: 400, `{}`: 400, `{"credential":""}`: 200} {
@@ -406,13 +409,9 @@ func TestUpstreamCredentials(t *testing.T) {
 func TestUpstreamKeyPath(t *testing.T) {
 	m := newMgmt(t)
 	acme, _ := m.st.GetTenant(ctx, "acme")
-	ch, err := m.st.GetChannel(ctx, "acme", "staging")
-	if err != nil {
-		t.Fatal(err)
-	}
 	k1, k2 := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		u := store.Upstream{TenantID: acme.ID, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/", ChannelID: ch.ID,
+		u := store.Upstream{TenantID: acme.ID, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/",
 			Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t"}
 		if err := tx.InsertUpstream(ctx, &u); err != nil {
 			return err
@@ -440,9 +439,8 @@ func TestUpstreamKeyPath(t *testing.T) {
 func TestUpstreamFetch(t *testing.T) {
 	m := newMgmt(t)
 	acme, _ := m.st.GetTenant(ctx, "acme")
-	ch, _ := m.st.GetChannel(ctx, "acme", "staging")
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		u := store.Upstream{TenantID: acme.ID, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/", ChannelID: ch.ID,
+		u := store.Upstream{TenantID: acme.ID, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/",
 			Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t",
 			Platforms: []string{"linux_amd64", "osx_arm64"}, Entries: []store.UpstreamEntry{{Name: "acl"}}}
 		return tx.InsertUpstream(ctx, &u)
@@ -501,10 +499,11 @@ func TestUpstreamFetch(t *testing.T) {
 		!got.Extensions[1].Eager {
 		t.Fatalf("entries: %+v %v", got, err)
 	}
-	// not_asked: acl's cells (tresor is eager), on both platforms and every DuckDB version
-	versions, _ := m.st.ChannelVersions(ctx, ch.ID)
+	// not_asked: acl's cells (tresor is eager), on both platforms and every DuckDB version of its matrix
+	// (spec 0053 phase 4b: the server's)
+	versions, _ := m.st.ListDuckDBVersions(ctx)
 	if len(versions) == 0 {
-		t.Fatal("staging serves no DuckDB version")
+		t.Fatal("no DuckDB version registered")
 	}
 	var cells struct {
 		Cells []map[string]any `json:"cells"`
@@ -522,15 +521,15 @@ func TestUpstreamFetch(t *testing.T) {
 	}
 	// added lazy; a pull-through takes no fetch mode and shows none
 	const L = "/api/v1/tenants/acme/upstreams"
-	if r := m.call(t, "POST", L, ta, `{"name":"core","kind":"duckdb-core","channel":"staging","platforms":["linux_amd64"],
+	if r := m.call(t, "POST", L, ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],
 		"extensions":[{"name":"json","eager":true}],"fetch":"lazy"}`); r.status != 201 || r.json(t)["fetch"] != "lazy" {
 		t.Fatalf("a lazy mirror: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "POST", L, ta, `{"name":"pt","kind":"duckdb-community","channel":"staging","platforms":["linux_amd64"],
+	if r := m.call(t, "POST", L, ta, `{"name":"pt","kind":"duckdb-community","platforms":["linux_amd64"],
 		"extensions":[{"name":"h3"}],"mode":"pull-through","fetch":"lazy"}`); r.status != 400 {
 		t.Fatalf("a lazy pull-through: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "POST", L, ta, `{"name":"pt","kind":"duckdb-community","channel":"staging","platforms":["linux_amd64"],
+	if r := m.call(t, "POST", L, ta, `{"name":"pt","kind":"duckdb-community","platforms":["linux_amd64"],
 		"extensions":[{"name":"h3"}],"mode":"pull-through"}`); r.status != 201 || r.json(t)["fetch"] != nil {
 		t.Fatalf("a pull-through: %d %s", r.status, r.body)
 	}
@@ -541,7 +540,7 @@ func TestUpstreamFetch(t *testing.T) {
 // callers without the grant ask nothing and get today's answers.
 func TestLazyFirstRequest(t *testing.T) {
 	m := newMgmt(t)
-	if _, err := m.ups.Add(ctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, Channel: "prod", FetchMode: store.FetchLazy,
+	if _, err := m.ups.Add(ctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "prod", FetchMode: store.FetchLazy,
 		Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "spatial"}}}); err != nil {
 		t.Fatal(err)
 	}

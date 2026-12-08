@@ -31,8 +31,6 @@ type publisherJSON struct {
 	CreatedAt string             `json:"created_at"`
 	CreatedBy string             `json:"created_by"`
 	Keys      []publisherKeyJSON `json:"keys"`
-	// Hold: its hold (spec 0033), omitted for none
-	Hold string `json:"hold,omitempty"`
 }
 
 func publisherKeyOf(k store.PublisherKey, c caller) publisherKeyJSON {
@@ -41,8 +39,7 @@ func publisherKeyOf(k store.PublisherKey, c caller) publisherKeyJSON {
 }
 
 func publisherOf(p store.Publisher, keys []store.PublisherKey, c caller) publisherJSON {
-	o := publisherJSON{ID: p.ID, Name: p.Name, CreatedAt: timeOf(p.CreatedAt), CreatedBy: createdBy(p.CreatedBy, c), Keys: []publisherKeyJSON{},
-		Hold: holdOf(p.Hold)}
+	o := publisherJSON{ID: p.ID, Name: p.Name, CreatedAt: timeOf(p.CreatedAt), CreatedBy: createdBy(p.CreatedBy, c), Keys: []publisherKeyJSON{}}
 	for _, k := range keys {
 		o.Keys = append(o.Keys, publisherKeyOf(k, c))
 	}

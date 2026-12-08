@@ -13,7 +13,7 @@ import (
 func TestEgressHostReads(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
-		tn, ch := fixture(t, s)
+		tn, _ := fixture(t, s)
 		inTx(t, s, func(tx *store.Tx) error {
 			for _, is := range []store.Issuer{{Name: "a", URL: "https://idp.example", JWKSURI: "https://keys.example/jwks"}, {Name: "b", URL: "https://b.example"}} {
 				is.TenantID, is.Algorithms, is.CreatedBy = tn.ID, []string{"RS256"}, "os:1:t"
@@ -23,7 +23,7 @@ func TestEgressHostReads(t *testing.T) {
 			}
 			for _, u := range []store.Upstream{{Name: "core", Kind: store.UpstreamCore, Mode: store.ModeMirror},
 				{Name: "air", Kind: store.UpstreamRepo, Prefix: "https://air.example/x", Mode: store.ModeBundle}} {
-				u.TenantID, u.ChannelID, u.Visibility, u.State, u.CreatedBy = tn.ID, ch.ID, store.Private, store.UpstreamActive, "os:1:t"
+				u.TenantID, u.Visibility, u.State, u.CreatedBy = tn.ID, store.Private, store.UpstreamActive, "os:1:t"
 				if err := tx.InsertUpstream(ctx, &u); err != nil {
 					return err
 				}

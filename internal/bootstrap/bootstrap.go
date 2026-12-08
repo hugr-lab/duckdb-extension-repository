@@ -950,27 +950,25 @@ func tenantID(ctx context.Context, d Deps, name string) string {
 	return t.ID
 }
 
-// upstreamSpec is a section's upstream as upstream add takes it.
+// upstreamSpec is a section's upstream as upstream add takes it: its channel, the sugar for that
+// channel's follow (spec 0053 phase 4b; phase 4d: an upstream has no home channel).
 func upstreamSpec(u config.BootstrapUpstream) upstream.Spec {
-	return upstream.Spec{Name: u.Name, Kind: u.Kind, Prefix: u.Prefix, Channel: u.Channel, Mode: u.Mode,
+	return upstream.Spec{Name: u.Name, Kind: u.Kind, Prefix: u.Prefix, FollowIn: u.Channel, Mode: u.Mode,
 		Visibility: u.Visibility, Credential: u.Credential, FetchMode: u.Fetch, Keys: u.Keys, Platforms: u.Platforms, Entries: u.StoreEntries(),
 		DuckDBVersions: u.DuckDBVersions}
 }
 
-// checkUpstreams plans the section's upstreams (spec 0024): one that exists is the same or refused;
-// an absent one is checked as upstream add checks it, its source's .well-known read, so a refusal is
-// found before any write. In a channel that exists, against what it holds, all of them together
-// (CheckAddAll); in one the bootstrap is to make, the upstream itself (CheckSource), its collisions
-// and limits having been checked at load. A source not reachable for now is
+// checkUpstreams plans the section's upstreams (spec 0024): one that exists is the same or refused
+// (its channel's follow is the administrators' once made: spec 0053 phase 4d); an absent one is
+// checked as upstream add checks it, its source's .well-known read, so a refusal is found before any
+// write. Followed in a channel that exists, against what it holds, all of them together
+// (CheckAddAll); in one the bootstrap is to make, the upstream itself (CheckSource), a passthrough
+// channel's rules and the limits having been checked at load. A source not reachable for now is
 // upstream.ErrSourceFetch, which the bootstrap tries again.
 func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, tenantExists, readSources bool,
 	item func(kind, name string, a Action, detail string, args ...any)) error {
 	if len(b.Upstreams) == 0 {
 		return nil
-	}
-	kinds := map[string]string{}
-	for _, ch := range b.Channels {
-		kinds[ch.Name] = ch.Kind
 	}
 	var tenantID string
 	if tenantExists {
@@ -991,7 +989,7 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 			sc, err := d.Store.GetServeChannel(ctx, b.Tenant.Name, ub.Channel)
 			switch {
 			case err == nil:
-				chID, kinds[ub.Channel] = sc.Channel.ID, sc.Channel.Kind
+				chID = sc.Channel.ID
 			case !errors.Is(err, store.ErrNotFound):
 				return err
 			}
@@ -1010,7 +1008,7 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 			}
 		}
 		if cur != nil {
-			if why := upstreamDiff(*cur, ub, chID); why != "" {
+			if why := upstreamDiff(*cur, ub); why != "" {
 				item("upstream", ub.Name, Refused, "its %s differs", why)
 			} else {
 				item("upstream", ub.Name, Same, "")
@@ -1053,7 +1051,7 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 			inChannels = append(inChannels, ub)
 			continue
 		}
-		_, err := d.Upstreams.CheckSource(ctx, b.Tenant.Name, sp, kinds[ub.Channel])
+		_, err := d.Upstreams.CheckSource(ctx, b.Tenant.Name, sp)
 		if err := classify(err, ub, item); err != nil {
 			return err
 		}
@@ -1111,7 +1109,7 @@ func classify(err error, ub config.BootstrapUpstream, item func(kind, name strin
 		item("upstream", name, Create, "%s %s", ub.Kind, ub.Channel)
 	case errors.Is(err, upstream.ErrSourceFetch):
 		return err
-	case errors.Is(err, store.ErrInvalid), errors.Is(err, upstream.ErrCollision), errors.Is(err, store.ErrExists),
+	case errors.Is(err, store.ErrInvalid), errors.Is(err, store.ErrExists),
 		errors.Is(err, upstream.ErrNoKeys), errors.Is(err, store.ErrNotFound), errors.Is(err, egress.ErrHostNotAllowed):
 		item("upstream", name, Refused, "%v", err)
 	default:
@@ -1122,15 +1120,14 @@ func classify(err error, ub config.BootstrapUpstream, item func(kind, name strin
 
 // upstreamDiff names the first field an existing upstream has otherwise than the section's
 // (defaulted, so normalised as upstream add normalises it); more keys, platforms or entries than the
-// section lists are the administrator's.
-func upstreamDiff(cur store.Upstream, want config.BootstrapUpstream, channelID string) string {
+// section lists are the administrator's, and so are the channels following it (spec 0053 phase 4d:
+// it has no home channel; the section's channel is its follow, made with it).
+func upstreamDiff(cur store.Upstream, want config.BootstrapUpstream) string {
 	switch {
 	case cur.Kind != want.Kind:
 		return "kind"
 	case cur.Prefix != want.Prefix:
 		return "prefix"
-	case channelID == "" || cur.ChannelID != channelID:
-		return "channel"
 	case cur.Mode != want.Mode:
 		return "mode"
 	case cur.Mode == store.ModeMirror && cur.FetchMode != cmp.Or(want.Fetch, store.FetchEager):

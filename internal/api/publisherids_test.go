@@ -33,13 +33,8 @@ func TestPublisherIDs(t *testing.T) {
 	}
 
 	own := idOf(call(201, "POST", T+"/publishers", ta, `{"name":"own-ci"}`))
-	for _, r := range []resp{
-		call(200, "GET", T+"/publishers/own-ci", ta, ""),
-		call(200, "PUT", T+"/publishers/own-ci/hold", ta, `{"hold":"0s"}`),
-	} {
-		if idOf(r) != own {
-			t.Fatalf("the publisher's id: %s", r.body)
-		}
+	if r := call(200, "GET", T+"/publishers/own-ci", ta, ""); idOf(r) != own || strings.Contains(string(r.body), `"hold"`) {
+		t.Fatalf("the publisher's id: %s", r.body)
 	}
 	if r := call(200, "GET", T+"/publishers", ta, ""); !strings.Contains(string(r.body), `"id":"`+own+`"`) {
 		t.Fatalf("the list: %s", r.body)

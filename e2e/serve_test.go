@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -268,12 +269,32 @@ func (k *kista) release(name string, o release.AddOptions) store.Release {
 		k.t.Fatal(err)
 	}
 	defer f.Close()
-	o.Name = name
-	r, _, err := k.rel.Add(context.Background(), serveAdmin, "acme", "prod", f, o)
+	r, err := placeOwn(context.Background(), k.rel, "prod", f, name, o.Private)
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	return r
+}
+
+// placeOwn uploads the tenant's own build into the catalogue and places its version in a channel of
+// acme by hand (spec 0053 phase 4d: catalogue add, then release place), answering the build's
+// release.
+func placeOwn(ctx context.Context, rel *release.Service, channel string, r io.Reader, name string, private bool) (store.Release, error) {
+	b, _, err := rel.AddToCatalogue(ctx, serveAdmin, "acme", r, release.AddOptions{Name: name, Private: private})
+	if err != nil {
+		return store.Release{}, err
+	}
+	rs, _, err := rel.Place(ctx, serveAdmin, "acme", channel, name, release.PlaceOptions{Source: store.SourceTenant, Version: b.PackageVersion,
+		Private: private})
+	for _, x := range rs {
+		if x.BuildID == b.ID {
+			return x, nil
+		}
+	}
+	if err == nil {
+		err = fmt.Errorf("%s %s: not placed", name, b.PackageVersion)
+	}
+	return store.Release{}, err
 }
 
 func (k *kista) pem(t *testing.T, key store.Key) string {

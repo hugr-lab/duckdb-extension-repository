@@ -354,7 +354,7 @@ func TestExportOutcomes(t *testing.T) {
 			// a second mirror of the source, into another channel: it alone lists "only", and holds
 			// "older" at 1.1 where acme-repo, first by name, serves 1.0
 			b := g.spec(store.UpstreamEntry{Name: "older"}, store.UpstreamEntry{Name: "only"})
-			b.Name, b.Channel, b.Visibility = "b-repo", "other", store.Public
+			b.Name, b.FollowIn, b.Visibility = "b-repo", "other", store.Public
 			if _, err := g.up.Add(ctx, admin, "acme", b); err != nil {
 				t.Fatal(err)
 			}
@@ -365,9 +365,21 @@ func TestExportOutcomes(t *testing.T) {
 				t.Fatal(err)
 			}
 			g.run.Once(ctx)
+			// a third mirror of the source that no channel follows (spec 0053 phase 4d: no home channel;
+			// until phase 6c an export reads the channel that has followed an upstream the longest)
+			g.put(t, "free", "1.0", 30)
+			c := g.spec(store.UpstreamEntry{Name: "free"})
+			c.Name, c.FollowIn, c.Visibility = "c-repo", "", store.Public
+			if _, err := g.up.Add(ctx, admin, "acme", c); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := g.up.Sync(ctx, admin, "acme", "c-repo", false); err != nil {
+				t.Fatal(err)
+			}
+			g.run.Once(ctx)
 			// a pull-through upstream of the same source never asked for "lazy"
 			pt := g.spec(store.UpstreamEntry{Name: "*"})
-			pt.Name, pt.Channel, pt.Mode, pt.Visibility = "pt", "other", store.ModePullThrough, store.Public
+			pt.Name, pt.FollowIn, pt.Mode, pt.Visibility = "pt", "other", store.ModePullThrough, store.Public
 			if _, err := g.up.Add(ctx, admin, "acme", pt); err != nil {
 				t.Fatal(err)
 			}
@@ -390,10 +402,10 @@ func TestExportOutcomes(t *testing.T) {
 				t.Fatal(err)
 			}
 			repl := signed(t, nil, cpp("9.0", "v2.0.0"), 60, "replaced_duckdb_cpp_init")
-			if _, _, err := g.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(repl), release.AddOptions{Name: "replaced"}); err != nil {
+			if _, _, err := placeOwn(g.rel, "prod", repl, "replaced"); err != nil {
 				t.Fatal(err)
 			}
-			g.air(t, append(names, "lazy")...)
+			g.air(t, append(names, "lazy", "free")...)
 			plan := g.plan(t)
 			for i, c := range plan.Sources[0].Cells {
 				if c.Name == "filtered" {
@@ -412,6 +424,7 @@ func TestExportOutcomes(t *testing.T) {
 				"filtered":   {bundle.Missing, "no release of the plan's versions on the exporting kista"},
 				"lazy":       {bundle.Missing, "never fetched by pull-through"},
 				"only":       {bundle.Fetched, ""},
+				"free":       {bundle.Missing, "no channel on the exporting kista follows the upstream"},
 			}
 			for name, w := range want {
 				if c := cells[name]; c.Outcome != w[0] || c.Detail != w[1] {
@@ -433,7 +446,7 @@ func TestExportOutcomes(t *testing.T) {
 			if c := cells["older"]; c.ETag != "" || !c.FetchedAt.Equal(prov.FetchedAt) || c.FetchedAt.Equal(g.cell(t, "older").FetchedAt) {
 				t.Errorf("older: fetched_at %s etag %q, the release's %s", c.FetchedAt, c.ETag, prov.FetchedAt)
 			}
-			if !bytes.Equal(files[cells["only"].File], g.files["only@1.0"]) || res.Sources[0].From != "upstreams acme-repo,b-repo,pt" {
+			if !bytes.Equal(files[cells["only"].File], g.files["only@1.0"]) || res.Sources[0].From != "upstreams acme-repo,b-repo,c-repo,pt" {
 				t.Errorf("only, from the second mirror: %+v", res.Sources[0])
 			}
 			if res.Failed() {
@@ -588,7 +601,7 @@ func TestExportChecks(t *testing.T) {
 			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := g.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, Channel: "other", Visibility: store.Public,
+			if _, err := g.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "other", Visibility: store.Public,
 				Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "httpfs"}}}); err != nil {
 				t.Fatal(err)
 			}

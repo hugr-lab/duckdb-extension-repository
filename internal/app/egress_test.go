@@ -143,7 +143,7 @@ func TestWarnEgressHosts(t *testing.T) {
 		}
 		ids[name] = tn.ID
 	}
-	ch, err := ten.CreateChannel(ctx, admin, "acme", "prod", store.ChannelSigned, "")
+	_, err = ten.CreateChannel(ctx, admin, "acme", "prod", store.ChannelSigned, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestWarnEgressHosts(t *testing.T) {
 	issuer("beta", "a", "https://idp.unlisted", "")
 	upstream := func(name, kind, prefix, mode string) {
 		in("acme", func(tx *store.Tx) error {
-			return tx.InsertUpstream(ctx, &store.Upstream{TenantID: ids["acme"], Name: name, Kind: kind, Prefix: prefix, ChannelID: ch.ID,
+			return tx.InsertUpstream(ctx, &store.Upstream{TenantID: ids["acme"], Name: name, Kind: kind, Prefix: prefix,
 				Mode: mode, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "t"})
 		})
 	}

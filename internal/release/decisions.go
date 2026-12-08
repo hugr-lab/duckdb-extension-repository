@@ -18,8 +18,8 @@ import (
 // follow, grant or serving answer.
 
 // DecisionInput is a decision as a tenant administrator writes it: a skip of a channel's waiting
-// version, a dismissal of a channel's follow skip (Situation: its reason, a JSON string), or a
-// dismissal of the tenant's (Situation: the channels whose rules take the name, a JSON array).
+// version, or a dismissal of the tenant's (Situation: the channels whose rules take the name, a JSON
+// array). Spec 0053 phase 4d: a channel's dismissal, of a follow's skip, goes with the skip rows.
 type DecisionInput struct {
 	Kind, Channel string
 	Source, Name  string // the source as answers name it
@@ -27,9 +27,6 @@ type DecisionInput struct {
 	Situation     json.RawMessage
 	PackageType   string // the tenant's decision's type ("": the default); a channel's is the channel's
 }
-
-// maxSkipReason bounds a follow skip's reason a dismissal names: the bytes follow_skips keeps.
-const maxSkipReason = 400
 
 // DecisionView is a decision with its source as answers name it.
 type DecisionView struct {
@@ -74,10 +71,10 @@ func (s *Service) SetDecision(ctx context.Context, a authz.Actor, tenant string,
 		}
 		d.PackageVersion = in.Version
 	case store.DecisionDismiss:
-		if in.Version != "" || len(in.Situation) == 0 {
-			return DecisionView{}, false, fmt.Errorf("%w: a dismissal names its situation, and no version", store.ErrInvalid)
+		if ch.ID != "" || in.Version != "" || len(in.Situation) == 0 {
+			return DecisionView{}, false, fmt.Errorf("%w: a dismissal is the tenant's: it names its situation, and no channel or version", store.ErrInvalid)
 		}
-		if d.Situation, err = s.situation(ctx, tenant, ch.ID != "", in.Situation); err != nil {
+		if d.Situation, err = s.situation(ctx, tenant, in.Situation); err != nil {
 			return DecisionView{}, false, err
 		}
 	default:
@@ -140,20 +137,10 @@ func decided(d store.Decision) any {
 	return json.RawMessage(d.Situation)
 }
 
-// situation checks a dismissal's situation and answers its canonical JSON text: for a channel's (a
-// follow's skip) a JSON string of at most maxSkipReason bytes; for the tenant's, a JSON array of the
+// situation checks a dismissal's situation and answers its canonical JSON text: a JSON array of the
 // tenant's channel names, sorted bytewise and without duplicates.
-func (s *Service) situation(ctx context.Context, tenant string, channel bool, raw json.RawMessage) (string, error) {
+func (s *Service) situation(ctx context.Context, tenant string, raw json.RawMessage) (string, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
-	if channel {
-		var reason string
-		if err := dec.Decode(&reason); err != nil || dec.More() || reason == "" || len(reason) > maxSkipReason {
-			return "", fmt.Errorf("%w: a channel's dismissal's situation is the follow's skip reason, a JSON string of 1 to %d bytes",
-				store.ErrInvalid, maxSkipReason)
-		}
-		b, err := json.Marshal(reason)
-		return string(b), err
-	}
 	var names []string
 	if err := dec.Decode(&names); err != nil || dec.More() || names == nil {
 		return "", fmt.Errorf("%w: the tenant's dismissal's situation is the channels taking the name, a JSON array of channel names", store.ErrInvalid)

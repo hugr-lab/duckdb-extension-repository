@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/info"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 )
 
 // Spec 0050: the index answer of an extension carries the entry's effective metadata, as the name's
@@ -17,8 +16,7 @@ func TestIndexMeta(t *testing.T) {
 	ta := m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"
 	for name, private := range map[string]bool{"shown": false, "hidden": true} {
-		if _, _, err := m.rel.Add(ctx, admin, "acme", "prod", bytes.NewReader(built(t, "1.0", name+"_duckdb_cpp_init")),
-			release.AddOptions{Name: name, Private: private}); err != nil {
+		if _, err := placeOwn(t, m.rel, "prod", built(t, "1.0", name+"_duckdb_cpp_init"), name, private, false); err != nil {
 			t.Fatal(err)
 		}
 	}

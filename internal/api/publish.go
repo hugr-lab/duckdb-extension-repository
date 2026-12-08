@@ -17,9 +17,9 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Spec 0008: publication, promotion and blocks.
+// Spec 0008: publication (spec 0053 phase 4d: into the catalogue only), placement and blocks.
 
-// publishErr maps a publication's or promotion's errors.
+// publishErr maps a publication's or a placement's errors.
 func (h *Handler) publishErr(w http.ResponseWriter, err error, bodyRef bool) {
 	switch {
 	case errors.Is(err, errBodyNotSigned):
@@ -39,14 +39,14 @@ func (h *Handler) publishErr(w http.ResponseWriter, err error, bodyRef bool) {
 		problem(w, http.StatusBadRequest, typeInvalid, "the file's licence key block is malformed (license_keys): "+
 			"a publisher publishes only builds whose keys kista reads (kista ext inspect)")
 	case errors.Is(err, release.ErrOtherSource):
-		// spec 0031: the caller may publish or promote here, so it learns the name's source
+		// spec 0031: the caller may place here, so it learns the name's source
 		problem(w, http.StatusConflict, typeSource, publicRefusal(err))
 	case errors.Is(err, store.ErrSourceGone):
 		// spec 0033 phase A2: the publisher, or the key that signed the request, was removed while the
 		// upload was in flight; it fails as a revoked key's request does
 		unauthorized(w)
 	case errors.Is(err, release.ErrHeld):
-		// spec 0033 phase A2: a held entry, or a publisher with a hold on a channel's route
+		// spec 0033 phase A2: a revoked entry, or an automatic placement within the channel's delay
 		problem(w, http.StatusConflict, typeHeld, publicRefusal(err))
 	case errors.Is(err, release.ErrBlocked):
 		problem(w, http.StatusConflict, typeConflict, "the body is blocked in this tenant")
@@ -122,28 +122,23 @@ func (rr *rateReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-var publishParams = map[string]bool{"version": true, "platform": true, "visibility": true, "current": true, "type": true}
+var publishParams = map[string]bool{"version": true, "platform": true, "visibility": true, "type": true}
 
 // upload is a publication's request: what its parameters say, and its body read at the server's
 // least rate, holding an upload slot until done (once: later calls do nothing).
 type upload struct {
-	version, platform   string
-	private, notCurrent bool
-	body                io.Reader
-	done                func()
+	version, platform string
+	private           bool
+	body              io.Reader
+	done              func()
 }
 
 // readUpload checks a publication's parameters and headers and takes an upload slot, or answers.
-// current is whether the route takes "current" (a channel's).
-func (h *Handler) readUpload(w http.ResponseWriter, r *http.Request, c caller, current bool) (upload, bool) {
+func (h *Handler) readUpload(w http.ResponseWriter, r *http.Request, c caller) (upload, bool) {
 	q := r.URL.Query()
 	for k, vs := range q {
-		if !publishParams[k] || k == "current" && !current || len(vs) != 1 {
-			msg := "the parameters are version, platform, visibility, current and type, once each"
-			if !current {
-				msg = "the parameters are version, platform, visibility and type, once each"
-			}
-			problem(w, http.StatusBadRequest, typeInvalid, msg)
+		if !publishParams[k] || len(vs) != 1 {
+			problem(w, http.StatusBadRequest, typeInvalid, "the parameters are version, platform, visibility and type, once each")
 			return upload{}, false
 		}
 	}
@@ -158,14 +153,6 @@ func (h *Handler) readUpload(w http.ResponseWriter, r *http.Request, c caller, c
 		u.private = false
 	default:
 		problem(w, http.StatusBadRequest, typeInvalid, "visibility is public or private")
-		return upload{}, false
-	}
-	switch q.Get("current") {
-	case "", "true":
-	case "false":
-		u.notCurrent = true
-	default:
-		problem(w, http.StatusBadRequest, typeInvalid, "current is true or false")
 		return upload{}, false
 	}
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/octet-stream" {
@@ -191,25 +178,6 @@ func (h *Handler) readUpload(w http.ResponseWriter, r *http.Request, c caller, c
 		rate: float64(h.o.MinRate), end: now.Add(time.Minute + time.Duration(float64(r.ContentLength)/float64(h.o.MinRate)*float64(time.Second)))}
 	u.done = sync.OnceFunc(done)
 	return u, true
-}
-
-func (h *Handler) publishRelease(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	u, ok := h.readUpload(w, r, c, true)
-	if !ok {
-		return
-	}
-	defer u.done()
-	a, _ := c.actor()
-	rel, existed, err := h.o.Releases.Add(r.Context(), a, p["t"], p["c"], u.body, release.AddOptions{
-		Name: p["ext"], Private: u.private, NotCurrent: u.notCurrent, NoWait: true,
-		Publish: &release.Publication{Version: u.version, Platform: u.platform, Provenance: provenance(a, c), KeySources: keySources(c),
-			Statement: c.statement(), Signature: c.signature(), KeyID: keyID(c)},
-	})
-	if err != nil {
-		h.publishErr(w, err, false)
-		return
-	}
-	h.answerReleases(w, r, c, p, []store.Release{rel}, existed, true)
 }
 
 // keyID is the id of the publisher's key that signed the request, "" for another caller.
@@ -240,39 +208,6 @@ func provenance(a authz.Actor, c caller) string {
 	}
 	b, _ := json.Marshal(map[string]string{"actor": a.String()})
 	return string(b)
-}
-
-func (h *Handler) promoteRelease(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	var in struct {
-		From       string `json:"from_channel"`
-		Release    string `json:"release"`
-		Version    string `json:"version"`
-		Visibility string `json:"visibility"`
-		Current    *bool  `json:"current"`
-	}
-	if !body(w, r, &in, maxBody) {
-		return
-	}
-	o := release.PromoteOptions{From: in.From, Release: in.Release, Version: in.Version}
-	switch in.Visibility {
-	case "":
-	case store.Private:
-		o.Private = true
-	default:
-		problem(w, http.StatusBadRequest, typeInvalid, "visibility can only be narrowed to private; a promotion keeps the source's")
-		return
-	}
-	o.NotCurrent = in.Current != nil && !*in.Current
-	a, _ := c.actor()
-	if c.pub != nil { // a publisher's promotion records its credential and signed request too
-		o.Provenance, o.Statement, o.Signature = c.pub.Provenance(a.String()), c.statement(), c.signature()
-	}
-	rels, existed, err := h.o.Releases.Promote(r.Context(), a, p["t"], p["c"], p["ext"], o)
-	if err != nil {
-		h.publishErr(w, err, false) // a source the caller may not publish from is as missing: 404
-		return
-	}
-	h.answerReleases(w, r, c, p, rels, existed, len(rels) == 1 && in.Release != "")
 }
 
 // answerReleases answers created (201) or existing (200) releases in the management shape; one

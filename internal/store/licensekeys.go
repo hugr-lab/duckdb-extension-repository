@@ -121,9 +121,9 @@ func (t *Tx) bumpBuildChannels(ctx context.Context, q string, args ...any) error
 // LiveLicenseKeys are the live keys of a catalogue entry (spec 0035): of a package (type, name) of
 // one source, upstream:<id> or publisher:<id>, the keys that source recorded on its own builds of
 // the name, while it exists (spec 0021), from a live build (an active or deprecated release in a
-// signed channel that serves the build's source for the name, its body not blocked, not withdrawn;
-// a held build placed early is live), or from the source's newest available version of the name
-// in the catalogue (not held, withdrawn nor revoked, its body not blocked), so a licence is taken
+// signed channel that serves the build's source for the name, its body not blocked, not withdrawn),
+// or from the source's newest available version of the name in the catalogue (neither withdrawn nor
+// revoked, its body not blocked), so a licence is taken
 // before any placement. A record one source made on another source's build counts for neither. Any
 // other source (tenant) has none.
 func (t *Tx) LiveLicenseKeys(ctx context.Context, tenantID, packageType, name, source string) ([]LicenseKey, error) {
@@ -159,9 +159,8 @@ WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.source = ? AND
 	rows, err = t.query(ctx, `SELECT b.package_version, k.kid, k.pem FROM builds b
 LEFT JOIN build_license_keys k ON k.build_id = b.id AND k.source_kind = ? AND k.source_id = ?
 WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.source = ? AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
-AND (b.available_at IS NULL OR b.available_at <= ?)
 AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)`,
-		kind, id, tenantID, packageType, name, source, t.s.d.timeArg(t.Now()))
+		kind, id, tenantID, packageType, name, source)
 	if err != nil {
 		return nil, err
 	}
@@ -208,17 +207,13 @@ AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.bod
 // SuppliedBy reports whether an upstream supplies a name of a type to its tenant (spec 0012: an
 // upstream hands out licences only for names it supplies; spec 0033 phase B: through the catalogue):
 // a build of the name the upstream brought since it was added (a successor's copies of a removed
-// upstream's builds are not its own), not withdrawn nor revoked, its body not blocked, that is
-// available in the catalogue or live in a channel that serves the upstream for the name.
+// upstream's builds are not its own), not withdrawn nor revoked, its body not blocked.
 func (t *Tx) SuppliedBy(ctx context.Context, u Upstream, packageType, name string) (bool, error) {
 	var n int
 	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds b WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.source = ?
 AND b.created_at >= ? AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
-AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)
-AND (b.available_at IS NULL OR b.available_at <= ? OR EXISTS (SELECT 1 FROM releases r JOIN channels c ON c.id = r.channel_id
-	JOIN channel_sources cs ON cs.channel_id = r.channel_id AND cs.name = r.name AND cs.source = r.source
-	WHERE r.build_id = b.id AND r.state IN ('active', 'deprecated') AND c.kind = 'signed'))`,
-		u.TenantID, packageType, name, UpstreamSource(u.ID), t.s.d.timeArg(u.CreatedAt), t.s.d.timeArg(t.Now())).Scan(&n)
+AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)`,
+		u.TenantID, packageType, name, UpstreamSource(u.ID), t.s.d.timeArg(u.CreatedAt)).Scan(&n)
 	return n > 0, err
 }
 
@@ -255,7 +250,7 @@ func (s *Store) TenantLicenseKeys(ctx context.Context, tenantID, packageType, na
 
 func (t *Tx) tenantLicenseKeys(ctx context.Context, tenantID, packageType, name, source string) ([]NameKey, error) {
 	filter := ""
-	args := []any{tenantID, packageType, t.s.d.timeArg(t.Now())}
+	args := []any{tenantID, packageType}
 	if name != "" {
 		filter = " AND b.name = ?"
 		args = append(args, name)
@@ -267,7 +262,7 @@ func (t *Tx) tenantLicenseKeys(ctx context.Context, tenantID, packageType, name,
 	// the newest available version of each (name, source) in the catalogue
 	newest := map[[2]string]string{}
 	rows, err := t.query(ctx, `SELECT b.name, b.source, b.package_version FROM builds b
-WHERE b.tenant_id = ? AND b.package_type = ? AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL AND (b.available_at IS NULL OR b.available_at <= ?)
+WHERE b.tenant_id = ? AND b.package_type = ? AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
 AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)`+filter+`
 GROUP BY b.name, b.source, b.package_version`, args...)
 	if err != nil {
@@ -297,13 +292,13 @@ GROUP BY b.name, b.source, b.package_version`, args...)
 	var recs []rec
 	rows, err = t.query(ctx, `SELECT b.name, k.kid, k.build_id, b.source, b.package_version, k.source_kind, k.source_id, `+keySourceName+`,
 CASE WHEN `+liveBuild+` THEN 1 ELSE 0 END,
-CASE WHEN b.withdrawn_at IS NULL AND b.revoked_at IS NULL AND (b.available_at IS NULL OR b.available_at <= ?)
+CASE WHEN b.withdrawn_at IS NULL AND b.revoked_at IS NULL
 	AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash) THEN 1 ELSE 0 END
 FROM build_license_keys k JOIN builds b ON b.id = k.build_id
 LEFT JOIN publishers p ON k.source_kind = 'publisher' AND p.id = k.source_id
 LEFT JOIN upstreams u ON k.source_kind = 'upstream' AND u.id = k.source_id
 WHERE b.tenant_id = ? AND b.package_type = ? AND `+sourceExists+filter+`
-ORDER BY b.name, k.kid, k.source_kind, `+keySourceName+`, k.build_id`, append([]any{args[2], args[0], args[1]}, args[3:]...)...)
+ORDER BY b.name, k.kid, k.source_kind, `+keySourceName+`, k.build_id`, args...)
 	if err != nil {
 		return nil, err
 	}

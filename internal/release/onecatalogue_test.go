@@ -40,7 +40,7 @@ func TestPublicRule(t *testing.T) {
 		}
 		// an upstream's private build (a private mirror's), placed into prod: private, as its build
 		u := store.Upstream{TenantID: prod.TenantID, Name: "theirs", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/stable",
-			ChannelID: prod.ID, Mode: store.ModeMirror, FetchMode: store.FetchEager, Visibility: store.Private, State: store.UpstreamActive,
+			Mode: store.ModeMirror, FetchMode: store.FetchEager, Visibility: store.Private, State: store.UpstreamActive,
 			CreatedBy: "os:1:t"}
 		b := store.Build{TenantID: prod.TenantID, Source: store.UpstreamSource(u.ID), Name: "json", PackageVersion: "1.0", Platform: "linux_amd64",
 			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("c", 64), Origin: store.OriginUpstream, Visibility: store.Private,
@@ -125,45 +125,61 @@ func TestPublicRule(t *testing.T) {
 }
 
 // Spec 0053 phase 4a: the tenant's own source arrives in the catalogue only. An administrator's
-// upload by hand into a channel lands in the catalogue (catalogue.arrival) and its release is a
-// placement by hand: the manual rule where the name has none, never a rule without a mode; the same
-// body again is the release it has.
+// upload by hand lands in the catalogue (catalogue.arrival), and its placement by hand writes the
+// manual rule where the name has none (phase 4d: catalogue add, then release place); the same body
+// again is the build and the release it has.
 func TestTenantUploadByHand(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		file := built(t, cpp("1.0"), "tresor_duckdb_cpp_init")
-		r, existed, err := en.add(t, file, release.AddOptions{Name: "tresor"})
+		upload := func(file []byte, name string) (store.Release, bool, error) {
+			t.Helper()
+			b, _, err := en.rel.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(file), release.AddOptions{Name: name})
+			if err != nil {
+				return store.Release{}, false, err
+			}
+			rs, existed, err := en.rel.Place(ctx, admin, "acme", "prod", name, release.PlaceOptions{Source: "tenant", Version: b.PackageVersion})
+			if err != nil || len(rs) != 1 {
+				return store.Release{}, existed, err
+			}
+			return rs[0], existed, nil
+		}
+		r, existed, err := upload(file, "tresor")
 		if err != nil || existed || r.Source != store.SourceTenant {
 			t.Fatalf("an upload by hand: %+v %v %v", r, existed, err)
 		}
 		v, err := en.rel.Source(ctx, admin, "acme", "prod", "tresor")
 		if err != nil || v.Source != store.SourceTenant || v.Mode != store.RuleManual {
-			t.Fatalf("the rule an upload by hand wrote: %+v %v", v, err)
+			t.Fatalf("the rule a placement by hand wrote: %+v %v", v, err)
 		}
 		vs, err := en.rel.CatalogueVersions(ctx, admin, "acme", pkgtype.DuckDBExtension, "tenant", "tresor")
 		if err != nil || len(vs) != 1 || len(vs[0].Builds) != 1 || len(vs[0].Builds[0].Placed) != 1 {
 			t.Fatalf("the upload in the catalogue: %+v %v", vs, err)
 		}
 		tn, _ := en.st.GetTenant(ctx, "acme")
-		for kind, want := range map[string]int{"catalogue.arrival": 1, "release.add": 1} {
+		for kind, want := range map[string]int{"catalogue.arrival": 1, "release.place": 1} {
 			evs, err := en.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: kind})
 			if err != nil || len(evs) != want {
 				t.Fatalf("%s: %+v %v", kind, evs, err)
 			}
 		}
-		if again, existed, err := en.add(t, file, release.AddOptions{Name: "tresor"}); err != nil || !existed || again.ID != r.ID {
+		if again, existed, err := upload(file, "tresor"); err != nil || !existed || again.ID != r.ID {
 			t.Fatalf("the same body again: %+v %v %v", again, existed, err)
 		}
 		if evs, err := en.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "catalogue.arrival"}); err != nil || len(evs) != 1 {
 			t.Fatalf("an arrival told again: %+v %v", evs, err)
 		}
-		// a name whose rule an administrator set keeps it
+		// a name whose rule an administrator set keeps it (spec 0053 phase 4d: a new rule set without a
+		// mode is manual)
+		if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "acl", "tenant", store.RuleAuto); !errors.Is(err, store.ErrInvalid) {
+			t.Fatalf("the tenant's own source, automatic: %v", err)
+		}
 		if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "acl", "tenant", ""); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := en.add(t, built(t, cpp("1.0"), "acl_duckdb_cpp_init"), release.AddOptions{Name: "acl"}); err != nil {
+		if _, _, err := upload(built(t, cpp("1.0"), "acl_duckdb_cpp_init"), "acl"); err != nil {
 			t.Fatal(err)
 		}
-		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "acl"); err != nil || v.Mode != store.RuleNone {
+		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "acl"); err != nil || v.Mode != store.RuleManual || v.SetBy != admin.String() {
 			t.Fatalf("a rule set before: %+v %v", v, err)
 		}
 	})

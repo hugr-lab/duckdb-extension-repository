@@ -39,14 +39,11 @@ func TestDueFollows(t *testing.T) {
 		f := store.DueFollow{TenantID: tn.ID, ChannelID: ch.ID, Source: src}
 		clock = clock.Add(time.Minute)
 		look := clock
-		if err := s.FollowLook(ctx, f, look, look, map[string]string{"x": "reserved"}); err != nil {
+		if err := s.FollowLook(ctx, f, look, look); err != nil {
 			t.Fatal(err)
 		}
 		if due() != 0 {
 			t.Fatal("due after its look")
-		}
-		if skips, err := s.FollowSkips(ctx, ch.ID, src); err != nil || skips["x"] != "reserved" {
-			t.Fatalf("skips: %v %v", skips, err)
 		}
 		clock = clock.Add(time.Minute)
 		build("1.1", "b")
@@ -54,7 +51,7 @@ func TestDueFollows(t *testing.T) {
 			t.Fatal("not due after a new build")
 		}
 		// a look begun before the follow was set (again) is not recorded
-		if err := s.FollowLook(ctx, f, look.Add(-time.Hour), look.Add(time.Hour), nil); err != nil {
+		if err := s.FollowLook(ctx, f, look.Add(-time.Hour), look.Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		if due() != 1 {
@@ -139,7 +136,7 @@ func TestFollowModes(t *testing.T) {
 		})
 		f := store.DueFollow{TenantID: tn.ID, ChannelID: ch.ID, Source: srcs[0]}
 		clock = clock.Add(time.Minute)
-		if err := s.FollowLook(ctx, f, clock, clock, nil); err != nil {
+		if err := s.FollowLook(ctx, f, clock, clock); err != nil {
 			t.Fatal(err)
 		}
 		rules, err := s.DueRules(ctx, false)
@@ -194,13 +191,13 @@ func TestFollowModes(t *testing.T) {
 		}
 		// its look clears the due; one begun before it was made due does not
 		f0 := store.DueFollow{TenantID: tn.ID, ChannelID: ch.ID, Source: srcs[0]}
-		if err := s.FollowLook(ctx, f0, clock.Add(-time.Second), clock, nil); err != nil {
+		if err := s.FollowLook(ctx, f0, clock.Add(-time.Second), clock); err != nil {
 			t.Fatal(err)
 		}
 		if fs, err := s.DueFollows(ctx, false); err != nil || len(fs) != 1 {
 			t.Fatalf("a look begun before the due cleared it: %+v %v", fs, err)
 		}
-		if err := s.FollowLook(ctx, f0, clock, clock, nil); err != nil {
+		if err := s.FollowLook(ctx, f0, clock, clock); err != nil {
 			t.Fatal(err)
 		}
 		if fs, err := s.DueFollows(ctx, false); err != nil || len(fs) != 0 {
@@ -222,7 +219,7 @@ func TestFollowModes(t *testing.T) {
 		// and a C API maximum added to a DuckDB version it serves
 		clock = clock.Add(time.Minute)
 		for _, f := range fs {
-			if err := s.FollowLook(ctx, f, clock, clock, nil); err != nil {
+			if err := s.FollowLook(ctx, f, clock, clock); err != nil {
 				t.Fatal(err)
 			}
 		}

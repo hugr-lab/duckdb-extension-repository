@@ -100,7 +100,7 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   -type: the package type it serves, never changed (spec 0034;
                                                   default duckdb_extension, a passthrough channel's); -upstream:
                                                   the duckdb-core upstream a passthrough channel follows (spec 0053:
-                                                  an eager mirror or a bundle-mode one, public, without a hold)
+                                                  an eager mirror or a bundle-mode one, public)
   channel versions <tenant>/<channel> [-add v]... [-remove v]...
   channel source <tenant>/<channel> [<name> [-set <source>] [-mode auto|manual] | -clear]
                                                   a name's source in the channel (spec 0031): tenant,
@@ -142,7 +142,6 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   key retire <tenant>/<channel> <key-id|fingerprint> [-force]
   key events <tenant>/<channel>
   key resign <tenant>/<channel>                   sign releases with the active key; move the serving key
-  release add <tenant>/<channel> <file|-> -name <name> [-private] [-not-current] [-unchecked]
   release list <tenant>/<channel> [-name <name>]
   release yank|deprecate|activate|current|public|private <tenant>/<channel> <release-id>
   release restore <tenant>/<channel> <release-id>   a retired release back to its state before (spec 0042):
@@ -150,12 +149,10 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                   (channel pin, a channel administrator's act)
   release purge <tenant>/<channel> <release-id> [-force]
                   delete a yanked or retired release for good; its slot stays taken (-force while gc.interval is 0)
-  release promote <tenant>/<channel> -name <name> -from <channel> (-release <id> | -version <v>)
-                  [-private] [-not-current]               release Builds of another channel here
-  release place <tenant>/<channel> -name <name> -source <source> -version <v> [-private] [-not-current] [-type t] [-early]
-                  place a version's builds from the catalogue (spec 0033); later builds of it follow
-                  (-type: the builds' package type, the channel's when left out; another is refused;
-                  -early: a held version, a channel administrator's choice, audited)
+  release place <tenant>/<channel> -name <name> -source <source> -version <v> [-private] [-not-current] [-type t]
+                  place a version's builds from the catalogue (spec 0033; spec 0053: the name's rule is
+                  manual where it had none); later builds of it follow (-type: the builds' package type,
+                  the channel's when left out; another is refused)
   catalogue list <tenant> [-source <source>] [-name <name>] [-type t]
                                                   the tenant's catalogue: each source's names and versions,
                                                   and the channels whose rule takes them (spec 0033)
@@ -177,7 +174,7 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   writes the whole metadata: a text member someone
                                                   else changed between the two is overwritten (only
                                                   the icon is guarded, by its hash)
-  publisher add|remove <tenant> <name>          an identity that only publishes and promotes; its
+  publisher add|remove <tenant> <name>          an identity that only publishes (into the catalogue) and places; its
                                                   publications record their builds' licence keys (spec 0021);
                                                   remove purges every build of it no release holds, and
                                                   keeps those placed, revoked (spec 0053)
@@ -189,11 +186,9 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   publisher key list <tenant> <name>
   publisher key remove <tenant> <name> <key-id> [-purge-held]
                                                   -purge-held: purge the builds it published that no release
-                                                  holds, whatever their hold (a stolen key; spec 0053); those
-                                                  placed are kept, revoked: block their bodies
-  publisher hold <tenant> <name> <duration>       the publisher's hold (spec 0033): its entries are held this
-                                                  long and it publishes into the catalogue only (24h, 2d; 0 for none)
-  upstream add <tenant> <name> -kind duckdb-core|duckdb-community|repository -channel <channel>
+                                                  holds (a stolen key; spec 0053); those placed are kept,
+                                                  revoked: block their bodies
+  upstream add <tenant> <name> -kind duckdb-core|duckdb-community|repository
                -platforms <p,...> [-extensions <name,...|*>] [-prefix <https://...> -keys <sha256:...,...>] [-public]
                [-mode mirror|pull-through|bundle] [-fetch eager|lazy] [-credential <name>] [-revocations]
                [-duckdb-versions <v,...>]   its matrix's DuckDB versions (spec 0053: default the server's registered ones)
@@ -205,8 +200,6 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   upstream names <tenant> <name>                  the names a mirror's "*" took from its kista remote (spec 0039)
   upstream fetch <tenant> <name> eager|lazy       a mirror's fetch mode (spec 0032): lazy fetches the cells asked for
                                                   and its eager entries; sync fetches the whole matrix
-  upstream hold <tenant> <name> <duration>        an eager mirror's hold (spec 0033): its entries are held this long
-                                                  before a channel takes them (24h, 2d; 0 for none)
   upstream credential <tenant> <name> <credential|->   a private upstream's credential: a configured name, or
                                                   tenant:<name> for one of the tenant's own (- clears it)
   upstream credentials                            the configured credentials (names, tenants, prefixes), then the
@@ -792,14 +785,6 @@ func parseHold(s string) (time.Duration, error) {
 	return d, nil
 }
 
-// holdText shows a hold in a table or a show: "-" for none.
-func holdText(d time.Duration) string {
-	if d <= 0 {
-		return "-"
-	}
-	return d.String()
-}
-
 // typedKind is a channel's kind, with its package type when it is not the default (spec 0034).
 func typedKind(c store.Channel) string {
 	if c.PackageType != pkgtype.Default {
@@ -975,16 +960,12 @@ func (a *adminCmd) release(ctx context.Context, sub string, args []string) error
 	name := fs.String("name", "", "")
 	private := fs.Bool("private", false, "")
 	notCurrent := fs.Bool("not-current", false, "")
-	unchecked := fs.Bool("unchecked", false, "")
-	from := fs.String("from", "", "")
 	source := fs.String("source", "", "")
-	relID := fs.String("release", "", "")
 	version := fs.String("version", "", "")
 	force := fs.Bool("force", false, "")
-	ptype := fs.String("type", "", "")   // spec 0034: a placement's builds' package type ("": the channel's)
-	early := fs.Bool("early", false, "") // spec 0033: place a held version
+	ptype := fs.String("type", "", "") // spec 0034: a placement's builds' package type ("": the channel's)
 	pos, err := flags(fs, args)
-	if err != nil || len(pos) == 0 || (*ptype != "" || *early) && sub != "place" {
+	if err != nil || len(pos) == 0 || *ptype != "" && sub != "place" {
 		return errUsage
 	}
 	if *ptype != "" {
@@ -997,33 +978,6 @@ func (a *adminCmd) release(ctx context.Context, sub string, args []string) error
 		return err
 	}
 	switch {
-	case sub == "add" && len(pos) == 2 && *name != "":
-		in := a.in
-		if pos[1] != "-" {
-			f, err := os.Open(pos[1])
-			if err != nil {
-				return err
-			}
-			defer f.Close()
-			in = f
-		}
-		svc, err := app.BlobService(ctx, a.cfg, a.svc.Store, slog.New(slog.NewTextHandler(a.errw, &slog.HandlerOptions{Level: slog.LevelWarn})))
-		if err != nil {
-			return err
-		}
-		defer func() { _ = svc.Close() }()
-		a.svc.WithBlob(svc)
-		r, existed, err := a.svc.Releases.Add(ctx, a.actor, t, c, in, release.AddOptions{Name: *name, Private: *private,
-			NotCurrent: *notCurrent, Unchecked: *unchecked})
-		if err != nil {
-			return err
-		}
-		if existed {
-			fmt.Fprintln(a.errw, "the release already exists")
-		} else {
-			a.logf("release add %s/%s %s %s %s %s", t, c, r.Name, r.PackageVersion, r.Platform, r.Slot)
-		}
-		fmt.Fprintln(a.out, r.ID)
 	case sub == "list" && len(pos) == 1:
 		rs, err := a.svc.Releases.List(ctx, a.actor, t, c, *name)
 		if err != nil {
@@ -1043,22 +997,9 @@ func (a *adminCmd) release(ctx context.Context, sub string, args []string) error
 					state, r.Visibility, seq, ts(r.CreatedAt))
 			}
 		})
-	case sub == "promote" && len(pos) == 1 && *name != "" && *from != "":
-		rs, existed, err := a.svc.Releases.Promote(ctx, a.actor, t, c, *name, release.PromoteOptions{From: *from,
-			Release: *relID, Version: *version, Private: *private, NotCurrent: *notCurrent})
-		if err != nil {
-			return err
-		}
-		if existed {
-			fmt.Fprintln(a.errw, "the releases already exist")
-		}
-		for _, r := range rs {
-			a.logf("release promote %s/%s -> %s/%s %s %s %s %s", t, *from, t, c, r.Name, r.PackageVersion, r.Platform, r.Slot)
-			fmt.Fprintln(a.out, r.ID)
-		}
 	case sub == "place" && len(pos) == 1 && *name != "" && *source != "" && *version != "":
 		rs, existed, err := a.svc.Releases.Place(ctx, a.actor, t, c, *name, release.PlaceOptions{Source: *source, Version: *version,
-			PackageType: *ptype, Private: *private, NotCurrent: *notCurrent, Early: *early})
+			PackageType: *ptype, Private: *private, NotCurrent: *notCurrent})
 		if err != nil {
 			return err
 		}
@@ -1583,15 +1524,6 @@ func (a *adminCmd) publisher(ctx context.Context, sub string, args []string) err
 		}
 		a.logf("publisher remove %s %s", pos[0], pos[1])
 		a.purged(hp) // spec 0053: what its removal purged and kept
-	case sub == "hold" && len(pos) == 3:
-		d, err := parseHold(pos[2])
-		if err != nil {
-			return err
-		}
-		if _, err := a.svc.Auth.SetPublisherHold(ctx, a.actor, pos[0], pos[1], d); err != nil {
-			return err
-		}
-		a.logf("publisher hold %s %s %s", pos[0], pos[1], d)
 	case sub == "list" && len(pos) == 1:
 		ps, err := a.svc.Auth.ListPublishers(ctx, a.actor, pos[0])
 		if err != nil {
@@ -1601,13 +1533,13 @@ func (a *adminCmd) publisher(ctx context.Context, sub string, args []string) err
 		if err != nil {
 			return err
 		}
-		a.table("PUBLISHER\tID\tKEY\tFINGERPRINT\tTITLE\tHOLD", func(w io.Writer) {
+		a.table("PUBLISHER\tID\tKEY\tFINGERPRINT\tTITLE", func(w io.Writer) {
 			for _, p := range ps {
 				if len(keys[p.ID]) == 0 {
-					fmt.Fprintf(w, "%s\t%s\t-\t\t\t%s\n", p.Name, p.ID, holdText(p.Hold))
+					fmt.Fprintf(w, "%s\t%s\t-\t\t\n", p.Name, p.ID)
 				}
 				for _, k := range keys[p.ID] {
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.ID, k.ID, k.Fingerprint, k.Title, holdText(p.Hold))
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", p.Name, p.ID, k.ID, k.Fingerprint, k.Title)
 				}
 			}
 		})
@@ -1630,7 +1562,6 @@ func (a *adminCmd) publisher(ctx context.Context, sub string, args []string) err
 		line("id", p.ID)
 		line("created", ts(p.CreatedAt))
 		line("created by", p.CreatedBy)
-		line("hold", holdText(p.Hold))
 		line("keys", strconv.Itoa(len(keys)))
 	default:
 		return errUsage
@@ -1746,7 +1677,6 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 	}
 	fs := flag.NewFlagSet("upstream", flag.ContinueOnError)
 	kind := fs.String("kind", "", "")
-	channel := fs.String("channel", "", "")
 	platforms := fs.String("platforms", "", "")
 	extensions := fs.String("extensions", "", "")
 	prefix := fs.String("prefix", "", "")
@@ -1769,9 +1699,6 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 			u.Visibility, strings.Join(u.Platforms, ","))
 		if u.Mode == store.ModeMirror {
 			fmt.Fprintf(a.out, "fetch: %s\n", u.FetchMode)
-		}
-		if u.Hold > 0 {
-			fmt.Fprintf(a.out, "hold: %s\n", u.Hold)
 		}
 		if u.Prefix != "" {
 			fmt.Fprintf(a.out, "prefix: %s\nkeys: %s\n", u.Prefix, strings.Join(u.Keys, ","))
@@ -1806,7 +1733,7 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 	}
 	switch {
 	case sub == "add" && len(pos) == 2:
-		sp := upstream.Spec{Name: pos[1], Kind: *kind, Channel: *channel, Prefix: *prefix, Keys: commaList(*keys),
+		sp := upstream.Spec{Name: pos[1], Kind: *kind, Prefix: *prefix, Keys: commaList(*keys),
 			Platforms: commaList(*platforms), Visibility: store.Private, Mode: *mode, Credential: *cred, FetchMode: *fetch,
 			Revocations: *revocations, DuckDBVersions: commaList(*duckdbVersions)}
 		if *public {
@@ -1819,7 +1746,7 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		if err != nil {
 			return err
 		}
-		a.logf("upstream add %s %s (%s, channel %s)", pos[0], u.Name, u.Kind, *channel)
+		a.logf("upstream add %s %s (%s)", pos[0], u.Name, u.Kind)
 	case sub == "list" && len(pos) == 1:
 		us, err := a.svc.Upstreams.List(ctx, a.actor, pos[0])
 		if err != nil {
@@ -1918,15 +1845,6 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 			return err
 		}
 		a.logf("upstream revocation lift %s %s %s: %d releases restored", pos[1], pos[2], pos[3], n)
-	case sub == "hold" && len(pos) == 3:
-		d, err := parseHold(pos[2])
-		if err != nil {
-			return err
-		}
-		if _, err := a.svc.Upstreams.SetHold(ctx, a.actor, pos[0], pos[1], d, 0); err != nil {
-			return err
-		}
-		a.logf("upstream hold %s %s %s", pos[0], pos[1], d)
 	case sub == "credentials" && len(pos) == 0:
 		a.table("NAME\tKIND\tTENANTS\tPREFIXES\tPUBLIC", func(w io.Writer) {
 			for _, i := range a.svc.Upstreams.Credentials.Infos() {
@@ -2818,19 +2736,15 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		if err != nil {
 			return err
 		}
-		a.table("SOURCE\tNAME\tVERSIONS\tRULES\tHELD\tREVOKED\tWITHDRAWN", func(w io.Writer) {
+		a.table("SOURCE\tNAME\tVERSIONS\tRULES\tREVOKED\tWITHDRAWN", func(w io.Writer) {
 			for _, e := range es {
 				var rules []string
 				for ch, mode := range e.Rules {
 					rules = append(rules, ch+"="+mode)
 				}
 				slices.Sort(rules)
-				var held []string // spec 0041: each held version with its end of hold
-				for _, v := range e.Held {
-					held = append(held, v+"(until "+ts(e.HeldUntil[v])+")")
-				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.Source, e.Name, strings.Join(e.Versions, " "), dash(strings.Join(rules, " ")),
-					dash(strings.Join(held, " ")), dash(strings.Join(e.Revoked, " ")), dash(strings.Join(e.Withdrawn, " ")))
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", e.Source, e.Name, strings.Join(e.Versions, " "), dash(strings.Join(rules, " ")),
+					dash(strings.Join(e.Revoked, " ")), dash(strings.Join(e.Withdrawn, " ")))
 			}
 		})
 	case sub == "show" && len(pos) == 3:
@@ -2842,27 +2756,23 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		if err != nil {
 			return err
 		}
-		now := a.svc.Store.Now()
 		// the build's id last: what catalogue purge takes
-		a.table("VERSION\tPLATFORM\tSLOT\tBODY\tVISIBILITY\tORIGIN\tCREATED\tRELEASED IN\tHELD UNTIL\tREVOKED\tWITHDRAWN\tID", func(w io.Writer) {
+		a.table("VERSION\tPLATFORM\tSLOT\tBODY\tVISIBILITY\tORIGIN\tCREATED\tRELEASED IN\tREVOKED\tWITHDRAWN\tID", func(w io.Writer) {
 			for _, v := range vs {
 				for _, b := range v.Builds {
 					var in []string
 					for _, p := range b.Placed {
 						in = append(in, p.Channel+"("+p.State+")")
 					}
-					held, revoked, withdrawn := "-", "-", "-"
-					if b.Held(now) {
-						held = ts(b.AvailableAt)
-					}
+					revoked, withdrawn := "-", "-"
 					if b.Revoked() {
 						revoked = ts(b.RevokedAt)
 					}
 					if b.Withdrawn() {
 						withdrawn = ts(b.WithdrawnAt) + " " + b.WithdrawnReason
 					}
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Version, b.Platform, b.Slot(), b.BodyHash[:12], b.Visibility,
-						b.Origin, ts(b.CreatedAt), dash(strings.Join(in, " ")), held, revoked, withdrawn, b.ID)
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Version, b.Platform, b.Slot(), b.BodyHash[:12], b.Visibility,
+						b.Origin, ts(b.CreatedAt), dash(strings.Join(in, " ")), revoked, withdrawn, b.ID)
 				}
 			}
 		})
@@ -3032,14 +2942,10 @@ func (a *adminCmd) channelFollow(ctx context.Context, sub string, pos []string, 
 			return err
 		}
 	}
-	a.table("SOURCE\tMODE\tSET BY\tSET AT\tSKIPPED", func(w io.Writer) {
+	// spec 0053 phase 4d: a name a follow loses is an event (follow.skip, events list), not a column
+	a.table("SOURCE\tMODE\tSET BY\tSET AT", func(w io.Writer) {
 		for _, v := range vs {
-			var skips []string
-			for n, r := range v.Skips {
-				skips = append(skips, n+" ("+r+")")
-			}
-			slices.Sort(skips)
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", v.Source, v.Mode, v.SetBy, ts(v.SetAt), dash(strings.Join(skips, "; ")))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", v.Source, v.Mode, v.SetBy, ts(v.SetAt))
 		}
 	})
 	return nil
