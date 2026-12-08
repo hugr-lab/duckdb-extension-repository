@@ -467,7 +467,8 @@ func TestAdminCLI(t *testing.T) {
 	}
 	run(0, "upstream", "cells", "acme", "core")
 	run(0, "upstream", "cells", "acme", "core", "-outcome", "landed")
-	run(1, "upstream", "cells", "acme", "core", "-outcome", "released") // spec 0053 phase 4c: no cell records it
+	run(2, "upstream", "cells", "acme", "core", "-outcome", "released")   // spec 0053 phase 4c: no cell records it
+	run(2, "upstream", "cells", "acme", "core", "-outcome", "would_land") // a dry run's count
 	// an eager mirror's hold (spec 0033 phase A2): a mirror with one is not made lazy
 	run(0, "upstream", "hold", "acme", "core", "2d")
 	if got := run(0, "upstream", "show", "acme", "core"); !strings.Contains(got, "hold: 48h0m0s") {
@@ -547,6 +548,9 @@ func TestAdminCLI(t *testing.T) {
 	run(2, "channel", "create", "acme/autoload", "-kind", "signed", "-upstream", "pcore")
 	run(0, "upstream", "public", "acme", "pcore")
 	run(0, "channel", "create", "acme/autoload", "-kind", "passthrough", "-upstream", "pcore")
+	run(2, "channel", "create", "acme/autoload3", "-kind", "passthrough", "-upstream", "pcore", "-type", "test_package")
+	run(0, "channel", "create", "acme/autoload2", "-kind", "passthrough", "-upstream", "pcore", "-type", "duckdb_extension")
+	run(2, "channel", "list", "acme", "-upstream", "pcore") // create's flag
 	if got := run(0, "channel", "follow", "acme/autoload"); !strings.Contains(got, "upstream:pcore  auto") {
 		t.Fatalf("the passthrough channel's follow: %q", got)
 	}
@@ -556,6 +560,14 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "channel", "follow", "acme/autoload"); strings.Contains(got, "pcore") {
 		t.Fatalf("a removed upstream's follow: %q", got)
 	}
+	// without its upstream, it follows another public core upstream again; then its follow is fixed
+	run(0, "upstream", "add", "acme", "pcore2", "-kind", "duckdb-core", "-channel", "staging", "-platforms", "linux_amd64",
+		"-extensions", "json", "-mode", "bundle", "-public")
+	if got := run(0, "channel", "follow", "acme/autoload", "upstream:pcore2"); !strings.Contains(got, "upstream:pcore2  auto") {
+		t.Fatalf("the passthrough channel follows again: %q", got)
+	}
+	run(1, "channel", "follow", "acme/autoload", "upstream:pcore2")
+	run(0, "upstream", "remove", "acme", "pcore2")
 	run(1, "block", "remove", "acme", f.Hash.String())
 	// issuers, audiences, grants (an explicit JWKS URI: no discovery from the test)
 	run(0, "issuer", "add", "acme", "-name", "corp", "-url", "https://login.example/t1/v2.0",

@@ -76,16 +76,31 @@ func namesIn(column string, names []string, args []any) (string, []any) {
 // SourceBuilds lists a tenant's builds of a package (type, name) from a source: its catalogue
 // entries.
 func (s *Store) SourceBuilds(ctx context.Context, tenantID, packageType, source, name string) ([]Build, error) {
+	return sourceBuilds(ctx, s.query, tenantID, packageType, source, name)
+}
+
+// SourceBuilds is Store.SourceBuilds in the transaction (spec 0053 phase 4c: what orders an
+// upstream's versions, read again under a channel's lock).
+func (t *Tx) SourceBuilds(ctx context.Context, tenantID, packageType, source, name string) ([]Build, error) {
+	return sourceBuilds(ctx, t.query, tenantID, packageType, source, name)
+}
+
+func sourceBuilds(ctx context.Context, query queryFn, tenantID, packageType, source, name string) ([]Build, error) {
+	rows, err := query(ctx, "SELECT "+buildCols+" FROM builds WHERE tenant_id = ? AND package_type = ? AND source = ? AND name = ? ORDER BY created_at, id",
+		tenantID, packageType, source, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	var out []Build
-	err := s.eachRow(ctx, "SELECT "+buildCols+" FROM builds WHERE tenant_id = ? AND package_type = ? AND source = ? AND name = ? ORDER BY created_at, id",
-		[]any{tenantID, packageType, source, name}, func(sc func(...any) error) error {
-			b, err := scanBuild(rowScanner(sc))
-			if err == nil {
-				out = append(out, b)
-			}
-			return err
-		})
-	return out, err
+	for rows.Next() {
+		b, err := scanBuild(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
 }
 
 // rowScanner adapts eachRow's scan function to scanBuild's.
@@ -151,23 +166,36 @@ type RuleReads struct {
 // cell's by its (DuckDB version, platform) (spec 0053 phase 4b: what orders an upstream's versions,
 // per channel cell).
 func (s *Store) CellBodies(ctx context.Context, upstreamID, name string) (map[string]map[[2]string]string, error) {
+	return cellBodies(ctx, s.query, upstreamID, name)
+}
+
+// CellBodies is Store.CellBodies in the transaction.
+func (t *Tx) CellBodies(ctx context.Context, upstreamID, name string) (map[string]map[[2]string]string, error) {
+	return cellBodies(ctx, t.query, upstreamID, name)
+}
+
+func cellBodies(ctx context.Context, query queryFn, upstreamID, name string) (map[string]map[[2]string]string, error) {
 	q, args := "SELECT name, duckdb_version, platform, body_hash FROM upstream_cells WHERE upstream_id = ? AND body_hash IS NOT NULL", []any{upstreamID}
 	if name != "" {
 		q, args = q+" AND name = ?", append(args, name)
 	}
+	rows, err := query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	out := map[string]map[[2]string]string{}
-	err := s.eachRow(ctx, q, args, func(sc func(...any) error) error {
+	for rows.Next() {
 		var n, v, p, h string
-		if err := sc(&n, &v, &p, &h); err != nil {
-			return err
+		if err := rows.Scan(&n, &v, &p, &h); err != nil {
+			return nil, err
 		}
 		if out[n] == nil {
 			out[n] = map[[2]string]string{}
 		}
 		out[n][[2]string{v, p}] = h
-		return nil
-	})
-	return out, err
+	}
+	return out, rows.Err()
 }
 
 // Of are a (source, name)'s builds, and its releases and purged slots in the channel, as
@@ -491,6 +519,23 @@ type Placed struct {
 	Channel    string `json:"channel"`
 	State      string `json:"state"`
 	Visibility string `json:"-"`
+}
+
+// PlacementsOf lists where one of a tenant's builds is released, by channel name (spec 0053 phase
+// 4c: a publication's answer).
+func (s *Store) PlacementsOf(ctx context.Context, tenantID, buildID string) ([]Placed, error) {
+	out := []Placed{}
+	err := s.eachRow(ctx, `SELECT c.name, r.state, r.visibility FROM releases r JOIN channels c ON c.id = r.channel_id
+WHERE r.tenant_id = ? AND r.build_id = ? ORDER BY c.name`, []any{tenantID, buildID},
+		func(sc func(...any) error) error {
+			var p Placed
+			if err := sc(&p.Channel, &p.State, &p.Visibility); err != nil {
+				return err
+			}
+			out = append(out, p)
+			return nil
+		})
+	return out, err
 }
 
 // BuildPlacements lists where a tenant's builds of a package (type, name) from a source are

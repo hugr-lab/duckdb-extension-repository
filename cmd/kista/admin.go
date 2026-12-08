@@ -158,7 +158,8 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   and the channels whose rule takes them (spec 0033)
   catalogue show <tenant> <source> <name> [-type t]   an entry's versions, builds and where each is released
   catalogue add <tenant> <file|-> -name <name> [-private] [-type t]
-                                                  put a build into the catalogue only, placed nowhere
+                                                  put the tenant's own build into the catalogue (source tenant):
+                                                  placed nowhere until placed by hand (release place)
   catalogue purge <tenant> <build-id>             delete a build no release holds; its slot is free again
   catalogue withdraw <tenant> publisher:<name> <name> <version> -reason <text> [-type t]
                                                   withdraw a version of a publisher (spec 0033): served nowhere
@@ -683,7 +684,10 @@ func (a *adminCmd) channel(ctx context.Context, sub string, args []string) error
 	set := fs.String("set", "", "")
 	mode := fs.String("mode", "", "")
 	clear := fs.Bool("clear", false, "")
-	up := fs.String("upstream", "", "") // spec 0053 phase 4c: the duckdb-core upstream a passthrough channel follows
+	up := new(string)
+	if sub == "create" { // spec 0053 phase 4c: the duckdb-core upstream a passthrough channel follows
+		fs.StringVar(up, "upstream", "", "")
+	}
 	pos, err := flags(fs, args)
 	if err != nil {
 		return err
@@ -718,7 +722,7 @@ func (a *adminCmd) channel(ctx context.Context, sub string, args []string) error
 			return err
 		}
 		a.logf("channel hold %s/%s %s", t, c, d)
-	case sub == "create" && len(pos) == 1 && (*up == "" || *kind == store.ChannelPassthrough && *ptype == ""):
+	case sub == "create" && len(pos) == 1 && (*up == "" || *kind == store.ChannelPassthrough && (*ptype == "" || *ptype == pkgtype.DuckDBExtension)):
 		t, c, err := splitPath(pos[0])
 		if err != nil {
 			return err
@@ -1998,8 +2002,8 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 	case sub == "cells" && len(pos) == 2:
 		var after [3]string
 		// spec 0053 phase 4c: an outcome no cell records is refused before the table
-		if _, err := a.svc.Upstreams.Cells(ctx, a.actor, pos[0], pos[1], *outcome, after, 1); err != nil {
-			return err
+		if *outcome != "" && !upstream.CellOutcome(*outcome) {
+			return fmt.Errorf("%w: -outcome is one of %s", errUsage, strings.Join(append(upstream.CellOutcomes(), upstream.NotAsked), ", "))
 		}
 		a.table("DUCKDB\tPLATFORM\tNAME\tOUTCOME\tFETCHED\tDETAIL", func(w io.Writer) {
 			for {
@@ -2791,11 +2795,6 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 			fmt.Fprintln(a.errw, "the catalogue already holds the build")
 		} else {
 			a.logf("catalogue add %s %s %s %s %s", pos[0], b.Name, b.PackageVersion, b.Platform, b.Slot())
-		}
-		// spec 0053 phase 4c: the channels whose rules take the source place it at once; a failure
-		// leaves it to the placement pass
-		if _, err := a.svc.Releases.PlaceBuild(ctx, b); err != nil {
-			fmt.Fprintf(a.errw, "kista admin: WARNING: placing the build: %v (the placement pass places it)\n", err)
 		}
 		fmt.Fprintln(a.out, b.ID)
 	case sub == "purge" && len(pos) == 2:

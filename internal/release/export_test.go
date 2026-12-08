@@ -87,3 +87,19 @@ func Retire(rels []store.Candidate, capis map[string][]store.CAPI, pins []store.
 	slices.Sort(retired)
 	return retired, kept, keptBy
 }
+
+// SetBeforeInsert sets a hook run between a rule's look and its inserts (spec 0053 phase 4c), with
+// the rule's name and the versions the look chose.
+func SetBeforeInsert(s *Service, f func(name string, versions []string)) {
+	if f == nil {
+		s.beforeInsert = nil
+		return
+	}
+	s.beforeInsert = func(r store.DueRule, items []item) {
+		var vs []string
+		for _, it := range items {
+			vs = append(vs, it.b.PackageVersion)
+		}
+		f(r.Name, vs)
+	}
+}

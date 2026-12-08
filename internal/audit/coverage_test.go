@@ -122,7 +122,7 @@ var writes = map[string]map[string][]audit.Kind{
 		"Place":     {"release.place", "source.set"},
 		"PlaceRule": {"release.place"}, "Catalogue": nil,
 		"CatalogueVersions": nil, "NewBodyRoom": nil, "AddToCatalogue": {"catalogue.arrival"}, "PurgeEntry": {"catalogue.purge"}, "TrimLanded": nil,
-		"SetFollow": {"follow.set"}, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
+		"SetFollow": {"follow.set", "source.set"} /* spec 0053 phase 4c: a passthrough channel's rules taken over */, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
 		"PlaceFollow":    {"source.set", "release.place", "follow.skip"},
 		"PlaceArrivals":  {"source.set", "release.place"}, // spec 0053 phase 4b: a source's arrivals placed by the channels' rules
 		"PlaceBuild":     {"source.set", "release.place"}, // spec 0053 phase 4c: a publication's, placed at once

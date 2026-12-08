@@ -2,9 +2,11 @@ package api_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
@@ -71,9 +73,12 @@ func TestFollowModeRoute(t *testing.T) {
 
 // Spec 0053 phase 4c: the developer kit's route. A publisher's signed publication into the
 // catalogue is placed at once by the channels whose rules or follows take the publisher, as an
-// upstream's arrivals are: an auto follow places it, a manual follow and a channel whose delay has
-// not passed do not; the answer says where it is released. The same body again answers the build
-// as it is. A grant on a channel alone does not reach the catalogue's route.
+// upstream's arrivals are: an auto follow places it (one release.place, by the placement pass's
+// actor, and one source.set per channel taking the name), a manual follow and a channel whose delay
+// has not passed do not. The answer names the source and lists where the build is released; the
+// same body again answers the build as it is and writes no event. A channel whose placement fails
+// leaves placed out (the pass finishes it). A grant on a channel alone does not reach the route; a
+// tenant principal's build is placed by hand only.
 func TestCatalogueRoutePlaces(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
@@ -92,23 +97,51 @@ func TestCatalogueRoutePlaces(t *testing.T) {
 	}
 	q := "?version=1.0&platform=linux_amd64&visibility=public"
 	file := built(t, "1.0", "newext_duckdb_cpp_init")
-	placedIn := func(r resp) []string {
+	type answer struct {
+		Source string                             `json:"source"`
+		Placed *[]struct{ Channel, State string } `json:"placed"`
+	}
+	read := func(r resp) answer {
 		t.Helper()
-		var b struct {
-			Placed []struct{ Channel, State string } `json:"placed"`
-		}
-		if err := json.Unmarshal(r.body, &b); err != nil {
+		var a answer
+		if err := json.Unmarshal(r.body, &a); err != nil {
 			t.Fatalf("not a build: %s", r.body)
 		}
+		return a
+	}
+	placedIn := func(a answer) string {
+		if a.Placed == nil {
+			return "(absent)"
+		}
 		var out []string
-		for _, p := range b.Placed {
+		for _, p := range *a.Placed {
 			out = append(out, p.Channel+":"+p.State)
 		}
-		return out
+		return strings.Join(out, ",")
+	}
+	type event struct {
+		Actor, Subject string
+	}
+	events := func(kind string) []event { // of newext, in a channel
+		t.Helper()
+		var evs struct{ Events []event }
+		if r := m.call(t, "GET", T+"/events?kind="+kind+"&subject=channel:", m.toks["server admin"], ""); r.status != 200 ||
+			json.Unmarshal(r.body, &evs) != nil {
+			t.Fatalf("events: %d %s", r.status, r.body)
+		}
+		return slices.DeleteFunc(evs.Events, func(e event) bool { return !strings.HasSuffix(e.Subject, "/ext:newext") })
 	}
 	r := m.upload(t, T+"/catalogue/extensions/newext/builds"+q, ci, file)
-	if r.status != 201 || strings.Join(placedIn(r), ",") != "prod:active" || r.json(t)["publisher_id"] == nil {
+	if a := read(r); r.status != 201 || placedIn(a) != "prod:active" || a.Source != "publisher:ci" || r.json(t)["publisher_id"] == nil {
 		t.Fatalf("into the catalogue, placed by prod's auto follow only: %d %s", r.status, r.body)
+	}
+	places, sets := events("release.place"), events("source.set")
+	if len(places) != 1 || places[0].Actor != "system:placement" || places[0].Subject != "channel:prod/ext:newext" {
+		t.Fatalf("release.place: %+v", places)
+	}
+	if len(sets) != 2 || !slices.ContainsFunc(sets, func(e event) bool { return e.Subject == "channel:prod/ext:newext" }) ||
+		!slices.ContainsFunc(sets, func(e event) bool { return e.Subject == "channel:staging/ext:newext" }) {
+		t.Fatalf("source.set, one per channel taking the name: %+v", sets)
 	}
 	rels := m.call(t, "GET", T+"/channels/prod/extensions/newext/releases", ta, "")
 	if rels.status != 200 || !strings.Contains(string(rels.body), `"source":"publisher:ci"`) || !strings.Contains(string(rels.body), `"version":"1.0"`) {
@@ -118,18 +151,36 @@ func TestCatalogueRoutePlaces(t *testing.T) {
 		r.json(t)["current"] != nil {
 		t.Fatalf("staging's manual follow takes the name, places no version: %d %s", r.status, r.body)
 	}
-	// the same body again: the build as it is
-	if r := m.upload(t, T+"/catalogue/extensions/newext/builds"+q, ci, file); r.status != 200 || strings.Join(placedIn(r), ",") != "prod:active" {
+	// the same body again: the build as it is, no event
+	if r := m.upload(t, T+"/catalogue/extensions/newext/builds"+q, ci, file); r.status != 200 || placedIn(read(r)) != "prod:active" {
 		t.Fatalf("the same body again: %d %s", r.status, r.body)
 	}
-	// prod with a delay: 1.1 waits for it
+	if len(events("release.place")) != 1 || len(events("source.set")) != 2 {
+		t.Fatal("the same body again wrote events")
+	}
+	// prod with a delay: 1.1 waits for it, placed nowhere yet
 	if r := m.call(t, "PUT", T+"/channels/prod/hold", ta, `{"hold":"1h"}`); r.status != 200 {
 		t.Fatalf("prod's hold: %d %s", r.status, r.body)
 	}
 	r = m.upload(t, T+"/catalogue/extensions/newext/builds?version=1.1&platform=linux_amd64&visibility=public", ci,
 		built(t, "1.1", "newext_duckdb_cpp_init"))
-	if r.status != 201 || len(placedIn(r)) != 0 {
+	if r.status != 201 || placedIn(read(r)) != "" {
 		t.Fatalf("1.1 within prod's delay: %d %s", r.status, r.body)
+	}
+	// a channel following the publisher whose placement fails (no key): placed is left out
+	if _, err := m.env.ten.CreateChannel(ctx, admin, "acme", "nokey", store.ChannelSigned, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.env.ten.SetChannelVersions(ctx, admin, "acme", "nokey", []string{"v2.0.0"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r := m.call(t, "PUT", T+"/channels/nokey/follows/publisher:ci", ta, ""); r.status != 200 {
+		t.Fatalf("nokey follows the publisher: %d %s", r.status, r.body)
+	}
+	r = m.upload(t, T+"/catalogue/extensions/newext/builds?version=1.2&platform=linux_amd64&visibility=public", ci,
+		built(t, "1.2", "newext_duckdb_cpp_init"))
+	if a := read(r); r.status != 201 || a.Placed != nil || a.Source != "publisher:ci" {
+		t.Fatalf("a failing channel's placement: %d %s", r.status, r.body)
 	}
 	// a publish grant on a channel does not reach the catalogue's route
 	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"chan-ci"}`); r.status != 201 {
@@ -142,11 +193,23 @@ func TestCatalogueRoutePlaces(t *testing.T) {
 	if r := m.upload(t, T+"/catalogue/extensions/other_ext/builds"+q, chanCI, built(t, "1.0", "other_ext_duckdb_cpp_init")); r.status != 404 {
 		t.Fatalf("a channel's grant on the catalogue's route: %d %s", r.status, r.body)
 	}
+	// the tenant's own build is placed by hand only: a manual rule of the tenant takes nothing new
+	if r := m.call(t, "PUT", T+"/channels/prod/sources/own_ext", ta, `{"source":"tenant","mode":"manual"}`); r.status != 200 {
+		t.Fatalf("a rule of the tenant: %d %s", r.status, r.body)
+	}
+	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|tom", []string{"publish"}, tenants.GrantOn{Package: "own_ext"}); err != nil {
+		t.Fatal(err)
+	}
+	r = m.upload(t, T+"/catalogue/extensions/own_ext/builds"+q, ta, built(t, "1.0", "own_ext_duckdb_cpp_init"))
+	if a := read(r); r.status != 201 || placedIn(a) != "" || a.Source != "tenant" {
+		t.Fatalf("the tenant's own build: %d %s", r.status, r.body)
+	}
 }
 
 // Spec 0053 phase 4c: a passthrough channel created following an existing duckdb-core upstream
 // (tenants.CreatePassthrough's route): its one follow is the upstream's, auto; the checks of the
 // upstream refuse a private one, another kind, an unknown one; upstream is a passthrough channel's.
+// Its upstream removed (review), it follows a fit one again, with the same checks.
 func TestPassthroughRoute(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
@@ -194,6 +257,28 @@ func TestPassthroughRoute(t *testing.T) {
 	}
 	if r := m.call(t, "DELETE", T+"/channels/autoload/follows/upstream:core", ta, ""); r.status != 400 {
 		t.Fatalf("a passthrough channel's follow removed: %d %s", r.status, r.body)
+	}
+	// its upstream removed, it follows none; it may follow a fit upstream again, auto, then it is fixed
+	if r := m.call(t, "DELETE", T+"/upstreams/core", ta, "", "If-Match", "*"); r.status != 204 {
+		t.Fatalf("core removed: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "GET", T+"/channels/autoload/follows", ta, ""); r.status != 200 || json.Unmarshal(r.body, &list) != nil || len(list.Follows) != 0 {
+		t.Fatalf("no follow left: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "POST", T+"/upstreams", ta, `{"name":"core2","kind":"duckdb-core","channel":"staging","visibility":"public",`+
+		`"platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 {
+		t.Fatalf("core2: %d %s", r.status, r.body)
+	}
+	for path, body := range map[string]string{"upstream:shy": "", "upstream:comm": "", "upstream:core2": `{"mode":"manual"}`} {
+		if r := m.call(t, "PUT", T+"/channels/autoload/follows/"+path, ta, body); r.status != 400 {
+			t.Errorf("following %s %s: %d %s", path, body, r.status, r.body)
+		}
+	}
+	if r := m.call(t, "PUT", T+"/channels/autoload/follows/upstream:core2", ta, ""); r.status != 200 || r.json(t)["mode"] != "auto" {
+		t.Fatalf("following core2: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "PUT", T+"/channels/autoload/follows/upstream:core2", ta, ""); r.status != 400 {
+		t.Fatalf("its follow set again: %d %s", r.status, r.body)
 	}
 }
 

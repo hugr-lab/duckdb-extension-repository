@@ -138,7 +138,7 @@ func TestKitCatalogueRoute(t *testing.T) {
 	}
 	mustOK(t, newSession(t, b, nil).exec(createRepo("r", "http://"+k.addr+"/acme/lab", labPEM),
 		"INSTALL "+demo+" FROM r", "LOAD "+demo+" FROM r", "SELECT test_alias_hello()"))
-	if res := newSession(t, b, nil).exec(createRepo("r", k.httpURL(), k.pem(t, k.activeKey(t))), "INSTALL "+demo+" FROM r"); res[1].OK {
-		t.Fatal("prod, following nothing, served the publisher's build")
-	}
+	res := newSession(t, b, nil).exec(createRepo("r", k.httpURL(), k.pem(t, k.activeKey(t))), "INSTALL "+demo+" FROM r")
+	mustOK(t, res[:1])
+	mustFail(t, res[1], "failed to download") // prod, following nothing, serves nothing of it
 }

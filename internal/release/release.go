@@ -145,11 +145,12 @@ type Service struct {
 	// none), what a channel's next run is reckoned from.
 	RetentionInterval time.Duration
 
-	afterBuild       func(store.Build)     // tests: between finding the Build and inserting the release
-	beforeResign     func([]store.Release) // tests: between reading a re-sign batch and inserting it
-	beforeMetaCommit func()                // tests: between a metadata write's checks (and upload) and its transaction
-	beforeTell       func() error          // tests: before a tell's transaction (spec 0041); an error fails the tell
-	beforeRetire     func()                // tests: between the retention pass's look and a retirement's transaction
+	afterBuild       func(store.Build)           // tests: between finding the Build and inserting the release
+	beforeResign     func([]store.Release)       // tests: between reading a re-sign batch and inserting it
+	beforeMetaCommit func()                      // tests: between a metadata write's checks (and upload) and its transaction
+	beforeTell       func() error                // tests: before a tell's transaction (spec 0041); an error fails the tell
+	beforeRetire     func()                      // tests: between the retention pass's look and a retirement's transaction
+	beforeInsert     func(store.DueRule, []item) // tests: between a rule's look and its inserts (spec 0053 phase 4c)
 }
 
 // CredentialOf is the private upstream credential a release came through (its provenance's
@@ -757,6 +758,17 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				if err := servable(capis, b); err != nil {
 					return err
 				}
+				// spec 0053 phase 4c (review): an automatic placement made current is checked again
+				// under the channel's lock against what the source serves now: when a newer version of
+				// the source is live in one of its cells (placed since the look, by a concurrent arrival
+				// or pass), it is not made, as a look now would never place it
+				if it.auto && !it.notCurrent {
+					if superseded, err := newerLive(ctx, tx, channelID, capis, it); err != nil {
+						return err
+					} else if superseded {
+						return fmt.Errorf("%w: %s %s %s", errSuperseded, b.Name, b.PackageVersion, b.Platform)
+					}
+				}
 				// spec 0053: a mirror's release is public only while its upstream is, read again under the
 				// tenant's upstream lock its visibility change takes (a passthrough channel's upstream is
 				// public by nature)
@@ -841,6 +853,40 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 		return out, existing == len(items), nil
 	}
 	return nil, false, errors.New("release: the channel's keys kept changing; try again")
+}
+
+// errSuperseded refuses an automatic placement made current when a newer version of its source is
+// live in one of its cells (spec 0053 phase 4c, review): placed since the look that chose it. The
+// placement pass and arrivals take it as nothing placed.
+var errSuperseded = errors.New("release: a newer version of the source is live in the channel")
+
+// newerLive reports, in the transaction holding the channel's lock, whether a version of the item's
+// source newer than the item's, in the source's order (an upstream's read again here: its cells and
+// arrivals), is live (an active release) in a cell of the channel the item's build serves.
+func newerLive(ctx context.Context, tx *store.Tx, channelID string, capis map[string][]store.CAPI, it item) (bool, error) {
+	rels, err := tx.SourceReleases(ctx, channelID, it.source, it.b.Name)
+	if err != nil || len(rels) == 0 {
+		return false, err
+	}
+	order := versionOrder(byStrings)
+	if id, ok := strings.CutPrefix(it.source, store.SourceUpstreamPrefix); ok {
+		builds, err := tx.SourceBuilds(ctx, it.b.TenantID, it.b.PackageType, it.source, it.b.Name)
+		if err != nil {
+			return false, err
+		}
+		cells, err := tx.CellBodies(ctx, id, it.b.Name)
+		if err != nil {
+			return false, err
+		}
+		order = orderOf(it.source, builds, cells[it.b.Name])
+	}
+	sv := newServed(rels, capis, order)
+	for _, k := range sv.cells(it.b) {
+		if v, ok := sv.live[k]; ok && order([]cell{k}, v, it.b.PackageVersion) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // heldNow refuses an item's entry when it is held now, or revoked (spec 0053: its key was revoked

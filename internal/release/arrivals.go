@@ -48,18 +48,19 @@ func (s *Service) PlaceArrivals(ctx context.Context, tenantID, source string, na
 	return first
 }
 
-// PlaceBuild places a build that a publication or an administrator's add just landed in the
-// catalogue (spec 0053 phase 4c: the developer kit publishes into the catalogue, and the channels
-// whose rules or follows take its source place it at once, as an upstream's arrivals are), then
-// answers where the build is released. A failed placement is returned besides the placements read
-// (the build landed: the pass catches up); a failed read answers none.
+// PlaceBuild places a publisher's build that a publication just landed in the catalogue (spec 0053
+// phase 4c: the developer kit publishes into the catalogue, and the channels whose rules or follows
+// take its source place it at once, as an upstream's arrivals are), then answers every channel the
+// build is released in. The tenant's own build is placed by hand only (spec 0053 phase 4a): nothing
+// is placed for it. An error says a placement failed (the placement pass finishes it) or the
+// placements could not be read; then no placements are answered.
 func (s *Service) PlaceBuild(ctx context.Context, b store.Build) ([]store.Placed, error) {
-	placeErr := s.PlaceArrivals(ctx, b.TenantID, b.Source, []string{b.Name}, "")
-	placed, err := s.Store.BuildPlacements(ctx, b.TenantID, b.PackageType, b.Source, b.Name)
-	if err != nil {
-		return nil, errors.Join(placeErr, err)
+	if b.Source != store.SourceTenant {
+		if err := s.PlaceArrivals(ctx, b.TenantID, b.Source, []string{b.Name}, ""); err != nil {
+			return nil, err
+		}
 	}
-	return placed[b.ID], placeErr
+	return s.Store.PlacementsOf(ctx, b.TenantID, b.ID)
 }
 
 // placeArrivals is PlaceArrivals in one channel.

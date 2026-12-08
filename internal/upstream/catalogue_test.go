@@ -309,6 +309,37 @@ func TestCreatePassthrough(t *testing.T) {
 		if code != 200 || string(body) != string(pq) {
 			t.Fatalf("the passthrough channel serves %d (%d bytes)", code, len(body))
 		}
+		// spec 0053 phase 4c (review): pub removed, the channel serves nothing and follows nothing;
+		// it follows another public core mirror again, which takes over the names it lists with their
+		// releases (served again at once); a second follow, a manual one, a private upstream refused
+		if err := en.up.Remove(ctx, admin, "acme", "pub", 0); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, _ := fetch(t, h, "GET", "/acme/autoload/v2.0.0/linux_amd64/parquet.duckdb_extension"); code != 404 {
+			t.Fatalf("a passthrough channel without its upstream serves %d", code)
+		}
+		pub2 := pub
+		pub2.Name = "pub2"
+		if _, err := en.up.Add(ctx, admin, "acme", pub2); err != nil {
+			t.Fatal(err)
+		}
+		for src, mode := range map[string]string{"upstream:priv": "", "upstream:pub2": store.RuleManual, "publisher:nope": ""} {
+			if _, err := en.rel.SetFollow(ctx, admin, "acme", "autoload", src, mode); !errors.Is(err, store.ErrInvalid) {
+				t.Fatalf("a passthrough channel following %s %q: %v", src, mode, err)
+			}
+		}
+		if v, err := en.rel.SetFollow(ctx, admin, "acme", "autoload", "upstream:pub2", ""); err != nil || v.Mode != store.RuleAuto {
+			t.Fatalf("following pub2: %+v %v", v, err)
+		}
+		if code, body, _ := fetch(t, h, "GET", "/acme/autoload/v2.0.0/linux_amd64/parquet.duckdb_extension"); code != 200 || string(body) != string(pq) {
+			t.Fatalf("pub2 took over parquet: %d (%d bytes)", code, len(body))
+		}
+		if v, err := en.rel.Source(ctx, admin, "acme", "autoload", "parquet"); err != nil || v.Source != "upstream:pub2" || v.Mode != store.RuleFollow {
+			t.Fatalf("parquet's rule: %+v %v", v, err)
+		}
+		if _, err := en.rel.SetFollow(ctx, admin, "acme", "autoload", "upstream:pub2", ""); !errors.Is(err, store.ErrInvalid) {
+			t.Fatalf("its follow set again: %v", err)
+		}
 	})
 }
 

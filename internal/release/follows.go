@@ -83,7 +83,10 @@ func (s *Service) SetFollow(ctx context.Context, a authz.Actor, tenant, channel,
 		}
 	}
 	if ch.Kind == store.ChannelPassthrough {
-		return FollowView{}, fmt.Errorf("%w: a passthrough channel has exactly one follow, of its duckdb-core upstream", store.ErrInvalid)
+		if err := s.followPassthrough(ctx, a, ch, tenant, channel, label, mode); err != nil {
+			return FollowView{}, err
+		}
+		return s.Follow(ctx, a, tenant, channel, label)
 	}
 	if ch.Kind != store.ChannelSigned {
 		return FollowView{}, fmt.Errorf("%w: a %s channel follows nothing", store.ErrInvalid, ch.Kind)
@@ -122,6 +125,82 @@ func (s *Service) SetFollow(ctx context.Context, a authz.Actor, tenant, channel,
 		return FollowView{}, err
 	}
 	return s.Follow(ctx, a, tenant, channel, label)
+}
+
+// followPassthrough makes a passthrough channel with no follow (its upstream was removed) follow a
+// duckdb-core upstream again (spec 0053 phase 4c, review), with tenants.CreatePassthrough's checks of
+// the upstream (store.PassthroughUpstream), under the tenant's upstream lock a change of the upstream
+// takes: its one follow, auto. The channel's rules of names the upstream lists that name a removed
+// upstream become its (mode follow), with the removed one's releases, as an upstream made in the
+// channel takes them over. A channel that follows an upstream already is refused: its follow is
+// never changed.
+func (s *Service) followPassthrough(ctx context.Context, a authz.Actor, ch store.Channel, tenant, channel, label, mode string) error {
+	if mode == store.RuleManual {
+		return fmt.Errorf("%w: a passthrough channel's one follow is auto", store.ErrInvalid)
+	}
+	src, err := s.Store.ResolveSource(ctx, ch.TenantID, label)
+	id, isUpstream := strings.CutPrefix(src, store.SourceUpstreamPrefix)
+	switch {
+	case errors.Is(err, store.ErrNoSource) || err == nil && !isUpstream:
+		return fmt.Errorf("%w: %q is not an upstream of the tenant: a passthrough channel follows a duckdb-core upstream", store.ErrInvalid, label)
+	case err != nil:
+		return err
+	}
+	return s.Store.InTxLocks(ctx, []string{store.TenantUpstreamLock(ch.TenantID), lockKey(ch.ID)}, func(tx *store.Tx) error {
+		c, err := tx.GetChannel(ctx, tenant, channel) // a deleting tenant's refuses (spec 0019)
+		if err != nil {
+			return err
+		}
+		if fs, err := tx.FollowsTx(ctx, c.ID); err != nil {
+			return err
+		} else if len(fs) > 0 {
+			return fmt.Errorf("%w: a passthrough channel has exactly one follow, of its duckdb-core upstream: "+
+				"removing the upstream, or the channel, ends it", store.ErrInvalid)
+		}
+		u, err := tx.GetUpstreamByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := store.PassthroughUpstream(u); err != nil {
+			return err
+		}
+		if _, _, err := tx.SetFollow(ctx, c.ID, src, store.RuleAuto, a.String()); err != nil {
+			return err
+		}
+		if err := tx.Event(ctx, c.TenantID, a.String(), "follow.set", "channel:"+c.Name,
+			map[string]any{"source": label, "mode": store.RuleAuto}); err != nil {
+			return err
+		}
+		for _, e := range u.Entries {
+			r, ok, err := tx.ChannelSourceOf(ctx, c.ID, e.Name)
+			if err != nil {
+				return err
+			}
+			if !ok || r.Source == src {
+				continue
+			}
+			if removed, err := tx.UpstreamRemoved(ctx, r.Source); err != nil {
+				return err
+			} else if !removed {
+				continue
+			}
+			before, err := tx.SourceLabel(ctx, r.Source)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.SetChannelRule(ctx, c.ID, e.Name, src, store.RuleFollow, a.String()); err != nil {
+				return err
+			}
+			if _, err := tx.TakeReleases(ctx, c.ID, e.Name, r.Source, src); err != nil {
+				return err
+			}
+			if err := tx.Event(ctx, c.TenantID, a.String(), "source.set", "channel:"+c.Name+"/ext:"+e.Name,
+				map[string]any{"name": e.Name, "source": label, "before": before, "arrival": false, "mode": store.RuleFollow}); err != nil {
+				return err
+			}
+		}
+		return tx.BumpReleaseVersion(ctx, c.ID)
+	})
 }
 
 // RemoveFollow stops a channel following a source: nothing more is placed by it; what it placed

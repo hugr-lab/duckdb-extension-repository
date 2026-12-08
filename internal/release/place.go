@@ -772,6 +772,9 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 			return lookResult{}, err
 		}
 	}
+	if s.beforeInsert != nil {
+		s.beforeInsert(r, items)
+	}
 	for _, it := range items {
 		if renew != nil {
 			if err := renew(ctx); err != nil {
@@ -781,7 +784,9 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 		}
 		_, existed, err := s.insert(ctx, placer, r.ChannelID, []item{it}, placeEvent(ctx, r.Name, label, how, false))
 		switch {
-		case errors.Is(err, ErrHeld): // a hold raised since the read: looked at again shortly
+		// a hold raised since the read, or (spec 0053 phase 4c) a newer version placed since the look:
+		// looked at again shortly (a held version it completes is then placed not current)
+		case errors.Is(err, ErrHeld), errors.Is(err, errSuperseded):
 			if soon := s.Store.Now().Add(time.Minute); due.IsZero() || soon.Before(due) {
 				due = soon
 			}
