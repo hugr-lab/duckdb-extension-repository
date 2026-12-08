@@ -933,3 +933,21 @@ func TestAdminTenantDeleteShortMinimum(t *testing.T) {
 		t.Errorf("tenant.delete records the minimum applied: %q", got)
 	}
 }
+
+// Spec 0053 phase 4d (post-PR review): a removed flag is an argument that starts with "-"; a value
+// named like one is no flag.
+func TestRemovedCommandValues(t *testing.T) {
+	for _, args := range [][]string{
+		{"release", "place", "acme/prod", "-name", "early", "-source", "tenant", "-version", "1.0"},
+		{"upstream", "add", "acme", "channel", "-kind", "duckdb-core", "-platforms", "linux_amd64"},
+	} {
+		if why := removedCommand(args); why != "" {
+			t.Errorf("%v refused as removed: %s", args, why)
+		}
+	}
+	for _, args := range [][]string{{"release", "place", "acme/prod", "--early"}, {"upstream", "add", "acme", "x", "-channel=prod"}} {
+		if removedCommand(args) == "" {
+			t.Errorf("%v not refused", args)
+		}
+	}
+}

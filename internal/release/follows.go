@@ -240,11 +240,11 @@ type FollowLoss struct {
 // PlaceFollow takes, for a follow, every name of its source the channel has no rule for (spec 0033):
 // it writes the name's rule (mode follow) and places as its mode says (spec 0053: auto, or manual).
 // Precedence (spec 0053): a rule of the name stays, whoever wrote it: a follow whose source it names
-// leaves it as it is, and one whose source it does not name loses the name, unless it names a removed
-// upstream (taken over, takeRemoved); a name with no rule goes to the first set of the follows that
-// offer it (a build of it the channel can serve), writing its rule. A follow takes any name; for a
-// publisher, only one it may publish in the channel (spec 0033's grants check, until spec 0053 phase
-// 5a). It returns how many builds it placed and the first failure's text; a failure on one name does
+// leaves it as it is, and one whose source it does not name loses the name; a rule naming a removed
+// source counts as none (spec 0053 phase 4d, the owner's); a name with no rule goes to the first set
+// of the follows that offer it (a build of it the channel can serve), writing its rule. A follow
+// takes any name; for a publisher, only one it may publish in the channel (spec 0033's grants check,
+// until spec 0053 phase 5a). It returns how many builds it placed and the first failure's text; a failure on one name does
 // not stop the others. A name lost or skipped is told once as follow.skip (FollowLoss), when the
 // source brought a build of it since the follow's last look.
 func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func(context.Context) error) (int, string, error) {

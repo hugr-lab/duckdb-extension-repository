@@ -383,8 +383,11 @@ func removedCommand(args []string) string {
 	case "upstream hold", "publisher hold":
 		return args[0] + " hold was removed (spec 0053 phase 4d): channel hold <tenant>/<channel> <duration>, the one delay"
 	}
-	flag := func(name string) bool {
+	flag := func(name string) bool { // a flag only: an argument that starts with "-" (a value may be "early")
 		return slices.ContainsFunc(args[2:], func(f string) bool {
+			if !strings.HasPrefix(f, "-") {
+				return false
+			}
 			f = strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-")
 			return f == name || strings.HasPrefix(f, name+"=")
 		})
