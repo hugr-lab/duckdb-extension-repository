@@ -49,11 +49,7 @@ func TestRulesAndFollows(t *testing.T) {
 	if _, err := k.keys.Add(ctx, serveAdmin, "acme", "nightly", "file:n.pem", true); err != nil {
 		t.Fatal(err)
 	}
-	key := k.publisherKey(t, "ci")
-	adm := &tenants.AuthAdmin{Store: k.st, Authz: authz.ServerAdmin{}}
-	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:ci", []string{"publish"}, tenants.GrantOn{}); err != nil {
-		t.Fatal(err)
-	}
+	key := k.publisherKey(t, "ci") // publish tenant-wide
 	if _, err := k.rel.SetFollow(ctx, serveAdmin, "acme", "nightly", "publisher:ci", store.RuleManual); err != nil {
 		t.Fatal(err)
 	}

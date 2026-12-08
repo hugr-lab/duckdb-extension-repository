@@ -166,13 +166,8 @@ func TestUpstreamRevocations(t *testing.T) {
 	if _, err := bk.keys.Add(ctx, serveAdmin, "acme", "nightly", "file:n.pem", true); err != nil {
 		t.Fatal(err)
 	}
-	bsrc, err := bUp.Get(ctx, serveAdmin, "acme", "src")
-	if err != nil {
-		t.Fatal(err)
-	}
 	// placed by hand from the catalogue (spec 0053 phase 4d: what the promotion did)
-	if _, _, err := bk.rel.Place(ctx, serveAdmin, "acme", "nightly", demo, release.PlaceOptions{Source: store.UpstreamSource(bsrc.ID),
-		Version: version}); err != nil {
+	if _, _, err := bk.rel.Place(ctx, serveAdmin, "acme", "nightly", demo, release.PlaceOptions{Source: "upstream:src", Version: version}); err != nil {
 		t.Fatal(err)
 	}
 	mustServe(bk, "nightly", true)

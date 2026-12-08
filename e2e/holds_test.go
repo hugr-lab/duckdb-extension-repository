@@ -9,11 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
 // Spec 0033 phase A2, spec 0053 (the one delay; phase 4d: a source's hold and a channel's publication
@@ -25,17 +23,12 @@ func TestChannelDelay(t *testing.T) {
 	b := needBuild(t)
 	k := startKista(t, b)
 	ctx := context.Background()
-	adm := &tenants.AuthAdmin{Store: k.st, Authz: authz.ServerAdmin{}}
-	key := k.publisherKey(t, "held-ci")
-	// publish on its names tenant-wide: what the catalogue's route takes
-	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:held-ci", []string{"publish"}, tenants.GrantOn{}); err != nil {
-		t.Fatal(err)
-	}
+	key := k.publisherKey(t, "held-ci") // publish on its names tenant-wide: what the catalogue's route takes
 	if _, err := k.rel.SetChannelHold(ctx, serveAdmin, "acme", "prod", 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	const demo = "loadable_extension_demo"
-	if st := k.publish(t, demo, key); st != 405 {
+	if st := k.publishTo(t, "channels/prod/extensions/"+demo+"/releases", demo, key, nil); st != 405 {
 		t.Fatalf("a publication on prod's route: %d", st)
 	}
 	public := url.Values{"visibility": {"public"}}

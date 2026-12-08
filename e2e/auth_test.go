@@ -266,10 +266,11 @@ func TestAPIItemThenInstall(t *testing.T) {
 	mustFail(t, res[6], "failed to install")
 }
 
-// Spec 0008: CI publishes into staging through the API, a release manager promotes the version to
-// prod, DuckDB installs and loads it; a name another source holds in a channel is refused there
-// whatever the grant (spec 0052); a binary under
-// another name is refused; a block stops installs.
+// Spec 0008 (spec 0053 phase 4d: into the catalogue, then placed): CI publishes through the API, an
+// administrator places the version in staging, a release manager holding promote on prod places it
+// there from staging, its previous channel, and DuckDB installs and loads it; a name another source
+// holds in a channel is refused there whatever the grant (spec 0052); a binary under another name is
+// refused; a block stops installs.
 func TestPublishPromoteInstall(t *testing.T) {
 	b := needBuild(t)
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
@@ -302,19 +303,17 @@ func TestPublishPromoteInstall(t *testing.T) {
 	if _, err := adm.AddPublisherKey(ctx, serveAdmin, "acme", "ci", authorizedKey(ci), time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, g := range []struct{ principal, verb, channel, ext string }{
-		{"publisher:ci", "publish", "staging", ""},          // channel-wide: not demo_capi, a core name
-		{"publisher:ci", "publish", "staging", "demo_capi"}, // named
-	} {
-		if _, err := adm.AddGrant(ctx, serveAdmin, "acme", g.principal, []string{g.verb}, tenants.GrantOn{Channel: g.channel, Package: g.ext}); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:ci", []string{"publish"}, tenants.GrantOn{}); err != nil { // tenant-wide
+		t.Fatal(err)
+	}
+	if _, err := k.ten.SetChannelOrder(ctx, serveAdmin, "acme", "", []store.OrderEdge{{Channel: "staging", Next: "prod"}}, ""); err != nil {
+		t.Fatal(err)
 	}
 	for _, g := range []struct{ sub, verb, channel, ext string }{
-		{"cw", "publish", "staging", ""}, // channel-wide only
+		{"cw", "publish", "", ""}, // a tenant principal: the source tenant
 		{"rm", "promote", "prod", "loadable_extension_demo"},
-		{"rm", "publish", "staging", "loadable_extension_demo"},
 		{"tom", "admin", "", ""},
+		{"tom", "promote", "", ""},
 	} {
 		if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "subject:corp|"+g.sub, []string{g.verb}, tenants.GrantOn{Channel: g.channel, Package: g.ext}); err != nil {
 			t.Fatal(err)
@@ -350,36 +349,47 @@ func TestPublishPromoteInstall(t *testing.T) {
 		}
 		return data
 	}
-	q := "/releases?version=default-version&platform=" + b.platform + "&visibility=public"
-	S := "/api/v1/tenants/acme/channels/staging/extensions/"
-	if st, m := call("POST", S+"loadable_extension_demo"+q, "ci", "application/octet-stream", file("loadable_extension_demo")); st != 201 {
+	q := "/builds?version=default-version&platform=" + b.platform + "&visibility=public"
+	C := "/api/v1/tenants/acme/catalogue/extensions/"
+	if st, m := call("POST", C+"loadable_extension_demo"+q, "ci", "application/octet-stream", file("loadable_extension_demo")); st != 201 {
 		t.Fatalf("publish: %d %v", st, m)
 	}
 	// the demo's binary under another name: its entry point is not that name's
-	if st, m := call("POST", S+"other_ext"+q, "ci", "application/octet-stream", file("loadable_extension_demo")); st != 400 ||
+	if st, m := call("POST", C+"other_ext"+q, "ci", "application/octet-stream", file("loadable_extension_demo")); st != 400 ||
 		!strings.Contains(fmt.Sprint(m["detail"]), "entry point") {
 		t.Fatalf("another name: %d %v", st, m)
 	}
-	// spec 0052: demo_capi, a name DuckDB's sources have, is published under a grant like any other
-	// name; the channel-wide grant reaches it too, and is refused by the channel's rule alone (its
-	// principal is another source)
+	place := func(sub, channel, name, body string) (int, map[string]any) {
+		return call("POST", "/api/v1/tenants/acme/channels/"+channel+"/extensions/"+name+"/releases/place", sub, "application/json", []byte(body))
+	}
+	if st, m := place("tom", "staging", "loadable_extension_demo", `{"source":"publisher:ci","version":"default-version"}`); st != 201 {
+		t.Fatalf("placed in staging: %d %v", st, m)
+	}
+	// spec 0052: demo_capi, a name DuckDB's sources have, is published like any other name; placed in
+	// staging from ci, staging's rule then refuses the tenant's own body of it (another source)
 	capi := file("demo_capi")
 	f, err := extfile.Open(bytes.NewReader(capi), int64(len(capi)), 1<<30)
 	if err != nil {
 		t.Fatal(err)
 	}
-	capiPath := S + "demo_capi/releases?version=" + f.Metadata.ExtensionVersion + "&platform=" + b.platform + "&visibility=public"
+	capiPath := C + "demo_capi/builds?version=" + f.Metadata.ExtensionVersion + "&platform=" + b.platform + "&visibility=public"
 	if st, m := call("POST", capiPath, "ci", "application/octet-stream", capi); st != 201 || m["shadows"] != nil {
-		t.Fatalf("demo_capi with a named grant: %d %v", st, m)
+		t.Fatalf("demo_capi from ci: %d %v", st, m)
 	}
-	if st, m := call("POST", capiPath, "cw", "application/octet-stream", capi); st != 409 || m["type"] != "urn:kista:problem:source" {
-		t.Fatalf("demo_capi with a channel-wide grant, under another source's name: %d %v", st, m)
+	if st, m := call("POST", capiPath, "cw", "application/octet-stream", capi); st != 201 || m["source"] != "tenant" {
+		t.Fatalf("demo_capi from the tenant: %d %v", st, m)
 	}
-	// promote the version to prod
-	st, m := call("POST", "/api/v1/tenants/acme/channels/prod/extensions/loadable_extension_demo/releases/promote", "rm",
-		"application/json", []byte(`{"from_channel":"staging","version":"default-version"}`))
+	capiBody := `{"source":"%s","version":"` + f.Metadata.ExtensionVersion + `"}`
+	if st, m := place("tom", "staging", "demo_capi", fmt.Sprintf(capiBody, "publisher:ci")); st != 201 {
+		t.Fatalf("demo_capi from ci in staging: %d %v", st, m)
+	}
+	if st, m := place("tom", "staging", "demo_capi", fmt.Sprintf(capiBody, "tenant")); st != 409 || m["type"] != "urn:kista:problem:source" {
+		t.Fatalf("demo_capi from the tenant in staging, under another source's name: %d %v", st, m)
+	}
+	// the release manager places the version in prod, as staging serves it
+	st, m := place("rm", "prod", "loadable_extension_demo", `{"source":"publisher:ci","version":"default-version"}`)
 	if st != 201 {
-		t.Fatalf("promote: %d %v", st, m)
+		t.Fatalf("placed in prod: %d %v", st, m)
 	}
 	hash := m["releases"].([]any)[0].(map[string]any)["body_hash"].(string)
 	pemKey := k.pem(t, k.activeKey(t))

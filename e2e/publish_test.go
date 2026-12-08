@@ -8,6 +8,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -21,13 +23,14 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 	"golang.org/x/crypto/ssh"
 )
 
-// publisherKey adds the publisher name to acme with publish on prod and returns a key of it (spec
-// 0023); its publications record their builds' licence keys (spec 0021; spec 0053: every
-// publisher's).
+// publisherKey adds the publisher name to acme with publish tenant-wide (what the catalogue's route
+// takes) and returns a key of it (spec 0023); its publications record their builds' licence keys
+// (spec 0021; spec 0053: every publisher's).
 func (k *kista) publisherKey(t *testing.T, name string) ssh.Signer {
 	t.Helper()
 	ctx := context.Background()
@@ -35,7 +38,7 @@ func (k *kista) publisherKey(t *testing.T, name string) ssh.Signer {
 	if _, err := adm.AddPublisher(ctx, serveAdmin, "acme", name); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:"+name, []string{"publish"}, tenants.GrantOn{Channel: "prod"}); err != nil {
+	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:"+name, []string{"publish"}, tenants.GrantOn{}); err != nil {
 		t.Fatal(err)
 	}
 	key := publisherSigner(t)
@@ -77,11 +80,53 @@ func signRequest(t *testing.T, req *http.Request, s ssh.Signer, body []byte) {
 	req.Header.Set(auth.SignatureHeader, base64.StdEncoding.EncodeToString(sig))
 }
 
-// publish posts a built extension to acme/prod's publication route (spec 0008), signed with a
-// publisher's key (spec 0023), private, and returns the answer's status.
+// publish posts a built extension into acme's catalogue (spec 0008; spec 0053 phase 4d: the one
+// publication route), signed with a publisher's key (spec 0023), private, and places it in prod by
+// hand, as its publication on prod's route did: the catalogue's answer when it refused, else the
+// placement's (201, 200 for one made before, 409 for a name prod serves from another source).
 func (k *kista) publish(t *testing.T, name string, key ssh.Signer) int {
 	t.Helper()
-	return k.publishTo(t, "channels/prod/extensions/"+name+"/releases", name, key, nil)
+	return k.publishPlaced(t, name, key, nil)
+}
+
+// publishPlaced is publish with the publication's extra parameters.
+func (k *kista) publishPlaced(t *testing.T, name string, key ssh.Signer, extra url.Values) int {
+	t.Helper()
+	st, body := k.publishAnswer(t, "acme", "catalogue/extensions/"+name+"/builds", k.b.extensions[name], key, extra)
+	if st != 201 && st != 200 {
+		return st
+	}
+	var b struct {
+		Source string `json:"source"`
+	}
+	if err := json.Unmarshal(body, &b); err != nil || b.Source == "" {
+		t.Fatalf("the publication's answer: %s %v", body, err)
+	}
+	_, existed, err := k.rel.Place(context.Background(), serveAdmin, "acme", "prod", name, release.PlaceOptions{Source: b.Source,
+		Version: footerOf(t, k.b.extensions[name]).ExtensionVersion})
+	switch {
+	case errors.Is(err, release.ErrOtherSource):
+		return 409
+	case err != nil:
+		t.Fatalf("placing %s in prod: %v", name, err)
+	case existed:
+		return 200
+	}
+	return 201
+}
+
+// footerOf is an extension file's metadata.
+func footerOf(t *testing.T, path string) extfile.Metadata {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ef, err := extfile.Open(bytes.NewReader(data), int64(len(data)), 1<<30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ef.Metadata
 }
 
 // publishTo posts a built extension to a publication route under acme (route: the path after
@@ -100,6 +145,13 @@ func (k *kista) publishFile(t *testing.T, route, path string, key ssh.Signer, ex
 
 // publishFileIn is publishFile into another tenant (route: the path after /api/v1/tenants/<tenant>/).
 func (k *kista) publishFileIn(t *testing.T, tenant, route, path string, key ssh.Signer, extra url.Values) int {
+	t.Helper()
+	st, _ := k.publishAnswer(t, tenant, route, path, key, extra)
+	return st
+}
+
+// publishAnswer is publishFileIn answering the body too.
+func (k *kista) publishAnswer(t *testing.T, tenant, route, path string, key ssh.Signer, extra url.Values) (int, []byte) {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -132,7 +184,7 @@ func (k *kista) publishFileIn(t *testing.T, tenant, route, path string, key ssh.
 	if resp.StatusCode >= 300 {
 		t.Logf("publish %s to %s: %d %s", filepath.Base(path), route, resp.StatusCode, b)
 	}
-	return resp.StatusCode
+	return resp.StatusCode, b
 }
 
 // Spec 0023: the publishing page's commands, run as written against kista with OpenSSH and curl:
