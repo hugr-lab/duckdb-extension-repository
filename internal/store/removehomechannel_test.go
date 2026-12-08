@@ -14,16 +14,16 @@ import (
 // home channel and a hold, a publisher with a hold, a build held into the future, a follow's skip
 // rows, rules without a mode (of a followed source, of a passthrough channel, of a publisher, of an
 // upstream not followed, of a removed upstream, of the tenant), a release with a publisher's signed
-// request, releases that came by promotion, and decisions: the home channel, the holds, the build's
-// availability, the skip rows and the signed request are gone; a rule without a mode becomes manual
-// where it names a removed source or the channel's releases of the name from the source all came by
-// promotion (a promotion gate stays a gate), else its follow's where the channel follows its source,
-// auto for a publisher or an upstream (the channel served what landed), manual for the tenant; rules
-// replace no removed source (replaced ""); a channel's dismissal (of a follow's skip) goes, the
-// tenant's and a skip stay; the rows
-// are read and written without the dropped columns, the converted rules act (the pass's due rules,
-// a lazy mirror asked for a followed name, a manual rule telling what waits), and a level-65 binary
-// no longer runs here (min_reader 66).
+// request, releases that came by promotion or placement, and decisions: the home channel, the holds,
+// the build's availability, the skip rows and the signed request are gone; a rule without a mode
+// becomes manual where it names a removed source or the channel's releases of the name from the
+// source all came by promotion or a placement by hand (a promotion gate stays a gate), else its
+// follow's where the channel follows its source, auto for a publisher or an upstream (the channel
+// served what landed), manual for the tenant; rules replace no removed source (replaced ""); a
+// channel's dismissal (of a follow's skip) goes, the tenant's and a skip stay; the rows are read and
+// written without the dropped columns, the converted rules act (the pass's due rules, a lazy mirror
+// asked for a followed name, a manual rule telling what waits), and a level-65 binary no longer runs
+// here (min_reader 66).
 func TestMigrationRemoveHomeChannel(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Fresh(t, 1)[0]
@@ -76,6 +76,21 @@ func TestMigrationRemoveHomeChannel(t *testing.T) {
 				"created_by, state_changed_at, state_changed_by, version, origin, source) VALUES (?, ?, ?, ?, " +
 				"'both', '1.1', 'linux_amd64', 'v2.0.0', 'active', 'public', 3, ?, 'os:1:t', ?, 'os:1:t', 1, 'publication', ?)",
 				id("j"), tid, prod, id("b"), now, now, pub},
+			// a name placed by hand only, and one by a promotion and a placement: gates too
+			{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, 'hand', ?, '', 'os:1:t', ?)", prod, pub, now},
+			{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, 'mixed', ?, '', 'os:1:t', ?)", prod, pub, now},
+			{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, created_at, " +
+				"created_by, state_changed_at, state_changed_by, version, origin, source) VALUES (?, ?, ?, ?, " +
+				"'hand', '1.0', 'linux_amd64', 'v2.0.0', 'active', 'public', 4, ?, 'os:1:t', ?, 'os:1:t', 1, 'placement', ?)",
+				id("l"), tid, prod, id("b"), now, now, pub},
+			{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, created_at, " +
+				"created_by, state_changed_at, state_changed_by, version, origin, source) VALUES (?, ?, ?, ?, " +
+				"'mixed', '1.0', 'linux_amd64', 'v2.0.0', 'active', 'public', 5, ?, 'os:1:t', ?, 'os:1:t', 1, 'promotion', ?)",
+				id("m"), tid, prod, id("b"), now, now, pub},
+			{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, created_at, " +
+				"created_by, state_changed_at, state_changed_by, version, origin, source) VALUES (?, ?, ?, ?, " +
+				"'mixed', '1.1', 'linux_amd64', 'v2.0.0', 'active', 'public', 6, ?, 'os:1:t', ?, 'os:1:t', 1, 'placement', ?)",
+				id("n"), tid, prod, id("b"), now, now, pub},
 			{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, created_at, " +
 				"created_by, state_changed_at, state_changed_by, version, origin, source, publisher_statement, publisher_signature) VALUES (?, ?, ?, ?, " +
 				"'geo', '1.0', 'linux_amd64', 'v2.0.0', 'active', 'public', 1, ?, 'os:1:t', ?, 'os:1:t', 1, 'publication', ?, 'kista-request v1', 'c2ln')",
@@ -109,7 +124,8 @@ func TestMigrationRemoveHomeChannel(t *testing.T) {
 		}
 		modes := map[[2]string]string{{prod, "json"}: store.RuleFollow, {prod, "acl"}: store.RuleAuto, {dev, "geo"}: store.RuleAuto,
 			{dev, "tile"}: store.RuleAuto, {core, "json"}: store.RuleFollow, {dev, "old"}: store.RuleManual, {dev, "maps"}: store.RuleManual,
-			{dev, "lost"}: store.RuleManual, {prod, "gate"}: store.RuleManual, {prod, "both"}: store.RuleAuto}
+			{dev, "lost"}: store.RuleManual, {prod, "gate"}: store.RuleManual, {prod, "both"}: store.RuleAuto, {prod, "hand"}: store.RuleManual,
+			{prod, "mixed"}: store.RuleManual}
 		for k, want := range modes {
 			cs, err := s.ChannelSources(ctx, k[0], k[1])
 			if err != nil || cs[k[1]].Mode != want {

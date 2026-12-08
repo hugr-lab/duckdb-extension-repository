@@ -3,8 +3,8 @@
 -- promotion, source holds and follow skip rows are removed. An upstream fills the catalogue only and
 -- has no home channel: channels follow it. A rule always has a mode: one without (an arrival's on a
 -- channel's route, or a promotion's) becomes manual where it names a removed source, or where the
--- channel's releases of the name from the source all came by promotion (a promotion gate stays a
--- gate); else its follow's where the channel follows its source, auto for a publisher or an upstream
+-- channel's releases of the name from the source all came by promotion or a placement by hand (a
+-- promotion gate stays a gate); else its follow's where the channel follows its source, auto for a publisher or an upstream
 -- (the channel served what landed), manual for the tenant (never automatic). A rule records the
 -- removed source it replaced (replaced), whose releases the channel serves until the rule's source
 -- has one of its own. A publisher's signed request kept on a release goes (the owner's: statements
@@ -17,9 +17,9 @@ UPDATE channel_sources SET mode = CASE
 	WHEN source LIKE 'upstream:%' AND NOT EXISTS (SELECT 1 FROM upstreams u WHERE channel_sources.source = 'upstream:' + u.id)
 		OR source LIKE 'publisher:%' AND NOT EXISTS (SELECT 1 FROM publishers p WHERE channel_sources.source = 'publisher:' + p.id) THEN 'manual'
 	WHEN EXISTS (SELECT 1 FROM releases r WHERE r.channel_id = channel_sources.channel_id AND r.name = channel_sources.name
-		AND r.source = channel_sources.source AND r.origin = 'promotion')
+		AND r.source = channel_sources.source AND r.origin IN ('promotion', 'placement'))
 		AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.channel_id = channel_sources.channel_id AND r.name = channel_sources.name
-		AND r.source = channel_sources.source AND r.origin <> 'promotion') THEN 'manual'
+		AND r.source = channel_sources.source AND r.origin NOT IN ('promotion', 'placement')) THEN 'manual'
 	WHEN EXISTS (SELECT 1 FROM channel_follows f
 	WHERE f.channel_id = channel_sources.channel_id AND f.source = channel_sources.source) THEN 'follow'
 	WHEN source = 'tenant' THEN 'manual' ELSE 'auto' END
