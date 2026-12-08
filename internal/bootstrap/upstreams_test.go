@@ -175,8 +175,35 @@ func TestBootstrapUpstreams(t *testing.T) {
 				planned(res.Plan, "follow", vendor.Channel+" upstream:vendor") != bootstrap.Create || planned(res.Plan, "follow", "prod upstream:core") != "" {
 				t.Fatalf("re-armed: %+v %v", res.Plan.Items, err)
 			}
-			if got := follows(ups[slices.IndexFunc(ups, func(u store.Upstream) bool { return u.Name == "vendor" })], vendor.Channel); got != store.RuleAuto {
+			vu := ups[slices.IndexFunc(ups, func(u store.Upstream) bool { return u.Name == "vendor" })]
+			if got := follows(vu, vendor.Channel); got != store.RuleAuto {
 				t.Fatalf("vendor's follow made again: %q", got)
+			}
+
+			// spec 0053 phase 4d (post-PR review): the follow is checked at plan time, as SetFollow checks
+			// it: a passthrough channel that exists follows no repository upstream (a loaded section naming
+			// it is refused at load too: the plan checks the channel as it is)
+			vi := slices.IndexFunc(b.Upstreams, func(u config.BootstrapUpstream) bool { return u.Name == "vendor" })
+			if _, err := en.d.Tenants.CreateChannel(ctx, authz.OSActor(), "acme", "pt", store.ChannelPassthrough, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := bootstrap.Rearm(ctx, en.d, authz.OSActor()); err != nil {
+				t.Fatal(err)
+			}
+			b.Upstreams[vi].Channel = "pt"
+			res, err = bootstrap.Run(ctx, en.d, b, bootstrap.Options{Actor: authz.OSActor(), Holder: "cli", Adopt: true, Retry: 1})
+			if !errors.Is(err, bootstrap.ErrRefused) || !strings.Contains(err.Error(), "duckdb-core") {
+				t.Fatalf("a passthrough channel following a repository upstream: %v", err)
+			}
+			// and the follow is planned and made in a channel the section makes in the same run
+			b.Channels = append(b.Channels, config.BootstrapChannel{Name: "stage", Kind: store.ChannelSigned, Versions: []string{"v1.4.1"}, Key: "file:other.pem"})
+			b.Upstreams[vi].Channel = "stage"
+			res, err = bootstrap.Run(ctx, en.d, b, bootstrap.Options{Actor: authz.OSActor(), Holder: "cli", Adopt: true, Retry: 1})
+			if err != nil || planned(res.Plan, "channel", "stage") != bootstrap.Create || planned(res.Plan, "follow", "stage upstream:vendor") != bootstrap.Create {
+				t.Fatalf("a channel the section makes: %+v %v", res.Plan.Items, err)
+			}
+			if got := follows(vu, "stage"); got != store.RuleAuto {
+				t.Fatalf("stage's follow of vendor: %q", got)
 			}
 		})
 	}

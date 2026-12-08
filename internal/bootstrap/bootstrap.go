@@ -27,6 +27,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
@@ -963,6 +964,29 @@ func followKey(u config.BootstrapUpstream) string {
 	return u.Channel + " " + store.SourceUpstreamPrefix + u.Name
 }
 
+// followRefusal is why a channel (its kind, package type and number of follows) may not follow an
+// upstream that exists, as release.Service.SetFollow refuses it ("": it may): a signed channel of
+// another package type; a passthrough channel with a follow already, or an upstream that is not a
+// passthrough channel's (store.PassthroughUpstream); a channel of another kind.
+func followRefusal(kind, packageType string, follows int, u store.Upstream) string {
+	switch kind {
+	case store.ChannelSigned:
+		if packageType != pkgtype.DuckDBExtension {
+			return fmt.Sprintf("the channel serves %s, an upstream brings %s", packageType, pkgtype.DuckDBExtension)
+		}
+	case store.ChannelPassthrough:
+		if follows > 0 {
+			return "a passthrough channel has exactly one follow, of its duckdb-core upstream"
+		}
+		if err := store.PassthroughUpstream(u); err != nil {
+			return err.Error()
+		}
+	default:
+		return "a " + kind + " channel follows nothing"
+	}
+	return ""
+}
+
 // upstreamSpec is a section's upstream as upstream add takes it: its channel, the sugar for that
 // channel's follow (spec 0053 phase 4b; phase 4d: an upstream has no home channel).
 func upstreamSpec(u config.BootstrapUpstream) upstream.Spec {
@@ -999,11 +1023,12 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 	for _, ub := range b.Upstreams {
 		sp := upstreamSpec(ub)
 		var chID string
+		var ch store.Channel
 		if tenantExists {
 			sc, err := d.Store.GetServeChannel(ctx, b.Tenant.Name, ub.Channel)
 			switch {
 			case err == nil:
-				chID = sc.Channel.ID
+				chID, ch = sc.Channel.ID, sc.Channel
 			case !errors.Is(err, store.ErrNotFound):
 				return err
 			}
@@ -1029,15 +1054,31 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 			item("upstream", ub.Name, Same, "")
 			// spec 0053 phase 4d (review): the section's channel follows it, the sugar's follow made
 			// where it is missing (a follow is the channel's administrators' once made: one removed since
-			// is made again only by an applied section)
+			// is made again only by an applied section), in a channel that exists or one the section
+			// makes in the same run; checked here as SetFollow checks it
+			why := ""
 			if chID != "" {
 				mode, err := d.Store.FollowMode(ctx, chID, store.UpstreamSource(cur.ID))
+				if err != nil || mode != store.RuleNone {
+					if err != nil {
+						return err
+					}
+					continue
+				}
+				fs, err := d.Store.Follows(ctx, chID)
 				if err != nil {
 					return err
 				}
-				if mode == store.RuleNone {
-					item("follow", followKey(ub), Create, "")
-				}
+				why = followRefusal(ch.Kind, ch.PackageType, len(fs), *cur)
+			} else if i := slices.IndexFunc(b.Channels, func(c config.BootstrapChannel) bool { return c.Name == ub.Channel }); i >= 0 {
+				why = followRefusal(cmp.Or(b.Channels[i].Kind, store.ChannelSigned), pkgtype.DuckDBExtension, 0, *cur)
+			} else {
+				why = "the channel " + ub.Channel + " neither exists nor is the section's"
+			}
+			if why != "" {
+				item("follow", followKey(ub), Refused, "%s", why)
+			} else {
+				item("follow", followKey(ub), Create, "")
 			}
 			continue
 		}
