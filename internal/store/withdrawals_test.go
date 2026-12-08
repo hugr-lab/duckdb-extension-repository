@@ -135,7 +135,7 @@ func TestWithdraw(t *testing.T) {
 			}
 		}
 		// never collected; counted in the source's caps, released or not
-		if dead, err := s.DeadBuilds(ctx, "default", clock.Add(time.Hour), "", 100); err != nil || len(dead) != 0 {
+		if dead, err := s.DeadBuilds(ctx, clock.Add(time.Hour), "", 100); err != nil || len(dead) != 0 {
 			t.Fatalf("dead builds: %v %v", dead, err)
 		}
 		// the withdrawn bodies count, released (a) or not (b); a released one not withdrawn (c) does not

@@ -85,7 +85,7 @@ type Puller struct {
 
 // Lazy asks' outcomes (spec 0032 metrics): recorded or renewed, answered 503 (the build is coming),
 // fetched (a new build landed in the catalogue, spec 0053 phase 4b), dropped (the queue, a share or
-// the tenant's limits).
+// the tenant's fetches at once or a minute).
 const (
 	AskRecorded = "recorded"
 	Ask503      = "answered_503"

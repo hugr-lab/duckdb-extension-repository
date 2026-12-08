@@ -125,14 +125,6 @@ func BlobService(ctx context.Context, cfg config.Config, st *store.Store, log *s
 		closeStores(domains)
 		return nil, err
 	}
-	missing, err := svc.MissingDomains(ctx)
-	if err != nil {
-		_ = svc.Close()
-		return nil, err
-	}
-	for _, t := range missing {
-		log.Error("blob: a tenant's storage domain is not configured; it is served nothing", "tenant", t)
-	}
 	return svc, nil
 }
 

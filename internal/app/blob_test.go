@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
 func TestBlobService(t *testing.T) {
@@ -33,11 +32,6 @@ func TestBlobService(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if err := st.InTx(ctx, "", func(tx *store.Tx) error {
-		return tx.CreateTenant(ctx, &store.Tenant{Name: "acme-cn", StorageDomain: "cn"})
-	}); err != nil {
-		t.Fatal(err)
-	}
 	svc, err := BlobService(ctx, cfg, st, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -51,9 +45,6 @@ func TestBlobService(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, p)); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if m, _ := svc.MissingDomains(ctx); len(m) != 1 || m[0] != "acme-cn" {
-		t.Fatalf("missing %v", m)
 	}
 }
 

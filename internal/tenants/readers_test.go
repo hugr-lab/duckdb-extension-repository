@@ -21,8 +21,8 @@ func TestStructureReaders(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
 			st := e.Open(t)
-			svc := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, HasDomain: func(d string) bool { return d == "default" }}
-			tn, err := svc.CreateTenant(ctx, osAdmin, "acme", "", "")
+			svc := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}}
+			tn, err := svc.CreateTenant(ctx, osAdmin, "acme", "")
 			if err != nil {
 				t.Fatal(err)
 			}

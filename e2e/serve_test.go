@@ -180,14 +180,14 @@ func startKistaOpts(t *testing.T, b *build, opts kistaOpts) *kista {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { bs.Close() })
-	ten := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, HasDomain: func(d string) bool { return d == "default" }}
+	ten := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}}
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	_, err = ten.CreateTenant(ctx, serveAdmin, "acme", "", "")
+	_, err = ten.CreateTenant(ctx, serveAdmin, "acme", "")
 	must(err)
 	kind := "dev"
 	if isRelease(b.versionDir) {

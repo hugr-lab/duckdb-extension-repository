@@ -113,11 +113,11 @@ func TestAttachments(t *testing.T) {
 			}
 			return m
 		}
-		if old, err := s.SupersededBefore(ctx, "default", time.Now().Add(-time.Hour), 100); err != nil || ids(old)[c1.ID] {
+		if old, err := s.SupersededBefore(ctx, time.Now().Add(-time.Hour), 100); err != nil || ids(old)[c1.ID] {
 			t.Fatalf("superseded an hour ago: %v %v", ids(old), err)
 		}
 		later := time.Now().Add(time.Hour)
-		if old, err := s.SupersededBefore(ctx, "default", later, 100); err != nil || !ids(old)[c1.ID] || ids(old)[c3.ID] {
+		if old, err := s.SupersededBefore(ctx, later, 100); err != nil || !ids(old)[c1.ID] || ids(old)[c3.ID] {
 			t.Fatalf("superseded before an hour from now: %v %v", ids(old), err)
 		}
 		if ok, err := s.RemoveSuperseded(ctx, c1, later); err != nil || !ok {
@@ -175,7 +175,7 @@ func TestAttachments(t *testing.T) {
 		}
 
 		// the collector: nothing while a Build holds the body; everything once it is gone, unless blocked
-		if gone, _ := s.AttachmentsOfGoneBodies(ctx, "default", 100); len(gone) != 0 {
+		if gone, _ := s.AttachmentsOfGoneBodies(ctx, 100); len(gone) != 0 {
 			t.Fatalf("gone while held: %d", len(gone))
 		}
 		if err := store.ExecRaw(ctx, s, "DELETE FROM releases WHERE build_id = ?", b.ID); err != nil {
@@ -189,13 +189,13 @@ func TestAttachments(t *testing.T) {
 		inTx(t, s, func(tx *store.Tx) error {
 			return tx.InsertBlock(ctx, &store.Block{TenantID: tn.ID, BodyHash: b.BodyHash, Reason: "cve", CreatedBy: "os:1:t"})
 		})
-		if gone, _ := s.AttachmentsOfGoneBodies(ctx, "default", 100); len(gone) != 0 {
+		if gone, _ := s.AttachmentsOfGoneBodies(ctx, 100); len(gone) != 0 {
 			t.Fatalf("a blocked body's documents gone: %d", len(gone))
 		}
 		if err := store.ExecRaw(ctx, s, "DELETE FROM blocks WHERE body_hash = ?", b.BodyHash); err != nil {
 			t.Fatal(err)
 		}
-		gone, err := s.AttachmentsOfGoneBodies(ctx, "default", 100)
+		gone, err := s.AttachmentsOfGoneBodies(ctx, 100)
 		if err != nil || len(gone) == 0 {
 			t.Fatalf("gone: %d %v", len(gone), err)
 		}

@@ -17,35 +17,26 @@ import (
 type Service struct {
 	Store *store.Store
 	Authz authz.Authorizer
-	// HasDomain reports whether a storage domain is configured (spec 0005).
-	HasDomain func(string) bool
 }
 
-// CreateTenant creates a tenant (server-wide action) in a storage domain (empty: the default one),
-// which must be configured and never changes.
-func (s *Service) CreateTenant(ctx context.Context, a authz.Actor, name, displayName, domain string) (store.Tenant, error) {
-	return s.CreateTenantWithLimits(ctx, a, name, displayName, domain, nil)
+// CreateTenant creates a tenant (server-wide action).
+func (s *Service) CreateTenant(ctx context.Context, a authz.Actor, name, displayName string) (store.Tenant, error) {
+	return s.CreateTenantWithLimits(ctx, a, name, displayName, nil)
 }
 
 // CreateTenantWithLimits is CreateTenant setting the tenant's own values of the limits named in
 // limits in the creating transaction (spec 0038: recorded as tenant.limits beside tenant.create).
-func (s *Service) CreateTenantWithLimits(ctx context.Context, a authz.Actor, name, displayName, domain string,
+func (s *Service) CreateTenantWithLimits(ctx context.Context, a authz.Actor, name, displayName string,
 	limits map[string]int64) (store.Tenant, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
 		return store.Tenant{}, err
 	}
-	if domain == "" {
-		domain = store.DefaultDomain
-	}
-	if s.HasDomain == nil || !s.HasDomain(domain) {
-		return store.Tenant{}, fmt.Errorf("%w: storage domain %q is not configured", store.ErrInvalid, domain)
-	}
-	t := store.Tenant{Name: name, DisplayName: displayName, StorageDomain: domain}
+	t := store.Tenant{Name: name, DisplayName: displayName}
 	err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
 		if err := tx.CreateTenant(ctx, &t); err != nil {
 			return err
 		}
-		fields := map[string]any{"name": t.Name, "display_name": t.DisplayName, "storage_domain": t.StorageDomain}
+		fields := map[string]any{"name": t.Name, "display_name": t.DisplayName}
 		if err := tx.Event(ctx, "", a.String(), "tenant.create", "tenant:"+t.Name, fields); err != nil {
 			return err
 		}

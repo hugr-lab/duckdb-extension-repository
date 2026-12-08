@@ -717,7 +717,7 @@ func TestLazyAskPlacesOnNotModified(t *testing.T) {
 			t.Fatal("fetched for a channel whose rule names another source")
 		}
 		// another tenant's miss of the upstream's cell: nothing fetched
-		beta, err := en.ten.CreateTenant(ctx, admin, "beta", "", "")
+		beta, err := en.ten.CreateTenant(ctx, admin, "beta", "")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -31,7 +31,7 @@ func AddPlaced(ctx context.Context, s *Service, a authz.Actor, tenant, channel s
 	if ch.Kind != store.ChannelSigned {
 		return store.Release{}, false, fmt.Errorf("%w: placement is into a signed channel", ErrState)
 	}
-	sp, err := s.Blob.Spool(ctx, sc.Tenant.StorageDomain, r)
+	sp, err := s.Blob.Spool(ctx, store.DefaultDomain, r)
 	if err != nil {
 		return store.Release{}, false, err
 	}

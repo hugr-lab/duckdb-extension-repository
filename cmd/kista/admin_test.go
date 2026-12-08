@@ -135,8 +135,8 @@ func TestAdminCLI(t *testing.T) {
 	run(0, "migrate")
 	run(0, "check")
 	run(0, "tenant", "create", "acme", "-display-name", "Acme")
-	run(1, "tenant", "create", "acme-cn", "-domain", "cn") // not configured
-	if got := run(0, "tenant", "list"); !strings.Contains(got, "acme") || !strings.Contains(got, "default") || strings.Contains(got, "acme-cn") {
+	run(2, "tenant", "create", "acme-cn", "-domain", "default") // spec 0053 phase 5a-2: one storage domain
+	if got := run(0, "tenant", "list"); !strings.Contains(got, "acme") || strings.Contains(got, "DOMAIN") || strings.Contains(got, "acme-cn") {
 		t.Fatalf("tenant list: %q", got)
 	}
 	// spec 0052: a version is registered with its kind and its C APIs; the commands and flags of
@@ -156,21 +156,21 @@ func TestAdminCLI(t *testing.T) {
 	}
 	// spec 0037: tenant reservations are gone
 	run(2, "tenant-reserved", "list", "acme")
-	// spec 0038: the tenant's limits, read and set; a flag left out unchanged, an empty one refused
-	if got := run(0, "tenant", "limits", "acme"); !strings.Contains(got, "bytes       default  unlimited") ||
-		!strings.Contains(got, "channels    default  1000") {
+	// spec 0038: the tenant's limit, read and set; an empty value refused; spec 0053 phase 5a-2:
+	// channels is the one limit
+	if got := run(0, "tenant", "limits", "acme"); !strings.Contains(got, "channels  default  1000") || strings.Contains(got, "bytes") {
 		t.Fatalf("the limits: %q", got)
 	}
-	run(0, "tenant", "limits", "acme", "-bytes", "1GiB", "-channels", "20")
+	run(0, "tenant", "limits", "acme", "-channels", "20")
 	run(0, "tenant", "limits", "acme", "-channels", "unlimited")
-	if got := run(0, "tenant", "limits", "acme"); !strings.Contains(got, "bytes       1073741824  1073741824") ||
-		!strings.Contains(got, "channels    unlimited   1000") {
+	if got := run(0, "tenant", "limits", "acme"); !strings.Contains(got, "channels  unlimited  1000") {
 		t.Fatalf("the limits set: %q", got)
 	}
-	run(2, "tenant", "limits", "acme", "-bytes", "")
+	run(2, "tenant", "limits", "acme", "-channels", "")
 	run(1, "tenant", "limits", "acme", "-channels", "1001") // past the ceiling
-	run(1, "tenant", "limits", "acme", "-upstreams", "many")
-	run(0, "tenant", "limits", "acme", "-bytes", "default")
+	run(2, "tenant", "limits", "acme", "-bytes", "1GiB")
+	run(2, "tenant", "limits", "acme", "-upstreams", "3")
+	run(0, "tenant", "limits", "acme", "-channels", "default")
 	run(0, "version", "c-api", "v2.0.0", "-c-api", "v2.0.0")
 	run(1, "version", "c-api", "v2.0.0", "-c-api", "v2.1.0") // a major is never changed
 	if got := run(0, "version", "list"); !strings.Contains(got, "v1.5.6 v2.0.0") {
@@ -772,9 +772,9 @@ func TestAdminCLI(t *testing.T) {
 	}
 	run(1, "blob", "gc", "-apply")
 	run(0, "blob", "gc", "-apply", "-force")
-	run(1, "blob", "gc", "-domain", "nowhere")
+	run(2, "blob", "gc", "-domain", "default")
 	// verifying stored bodies (spec 0018): clean, then an object gone, found and marked
-	if got := run(0, "blob", "verify", "-full", "-domain", "default"); !strings.Contains(got, "DOMAIN") || !strings.Contains(got, "default") {
+	if got := run(0, "blob", "verify", "-full"); !strings.Contains(got, "DOMAIN") || !strings.Contains(got, "default") {
 		t.Fatalf("blob verify: %q", got)
 	}
 	streams, err := filepath.Glob(filepath.Join(dir, "blobs", "streams", "*"))
@@ -795,7 +795,7 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "events", "list", "-server", "-kind", "storage.verify"); !strings.Contains(got, "storage.verify") {
 		t.Fatalf("no storage.verify event: %q", got)
 	}
-	run(1, "blob", "verify", "-domain", "nowhere")
+	run(2, "blob", "verify", "-domain", "default")
 	run(2, "blob", "verify", "extra")
 	run(1, "key", "add", "acme/prod", "-signer", "file:../escape.pem")
 	run(2, "nonsense")
@@ -945,7 +945,9 @@ func TestRemovedCommandValues(t *testing.T) {
 			t.Errorf("%v refused as removed: %s", args, why)
 		}
 	}
-	for _, args := range [][]string{{"release", "place", "acme/prod", "--early"}, {"upstream", "add", "acme", "x", "-channel=prod"}} {
+	for _, args := range [][]string{{"release", "place", "acme/prod", "--early"}, {"upstream", "add", "acme", "x", "-channel=prod"},
+		{"tenant", "create", "acme", "-domain", "default"}, {"blob", "gc", "-domain=default"}, {"blob", "verify", "--domain", "default"},
+		{"tenant", "limits", "acme", "-bytes", "1GiB"}, {"tenant", "limits", "acme", "-publishers=1"}} {
 		if removedCommand(args) == "" {
 			t.Errorf("%v not refused", args)
 		}

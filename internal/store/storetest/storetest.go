@@ -259,7 +259,7 @@ func Reset(ctx context.Context, st *store.Store) error {
 	}
 	for _, table := range []string{"events", "event_pruned", "event_sinks", "download_counts", "download_installers", "usage_counts", "usage_users", "purged_slots", "license_syncs", "licenses", "upstream_revocations", "upstream_blocks", "upstream_yanks", "upstream_names", "upstream_asks", "upstream_cells", "upstream_versions", "upstream_entries", "upstream_platforms", "upstream_keys", "upstreams", "bundle_upload_chunks", "bundle_uploads", "bundle_imports", "blocks", "attachments", "package_group_grants", "package_group_members", "package_groups", "grants", "publisher_keys", "publishers", "withdrawn_versions", "entry_meta", "icon_claims", "icon_tombstones", "issuers", "tenant_audiences", "decisions", "channel_next", "retention_pins", "channel_sources", "channel_follows", "channel_info_names", "release_signatures", "releases", "build_license_keys", "builds", "key_events", "channel_keys", "tenant_credentials", "client_keys",
 		"key_fingerprints", "channel_duckdb_versions", "duckdb_version_c_apis", "channels", "duckdb_versions",
-		"tenant_deletions", "tenants", "blobs", "storage_domains", "deployment", "leases", "bootstrap"} {
+		"tenant_deletions", "tenants", "blobs", "deployment", "leases", "bootstrap"} {
 		if err := store.ExecRaw(ctx, st, "DELETE FROM "+table); err != nil {
 			return err
 		}

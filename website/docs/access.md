@@ -303,7 +303,7 @@ gets `404`. See [HTTP API](api.md).
 - Management answers that the caller may not see are `404`, the same as for a resource that does not
   exist.
 - A tenant administrator sees `created_by: server` for records a server administrator or the CLI
-  made, and no infrastructure details (signer references, storage domains).
+  made, and no infrastructure details (signer references).
 - A holder of `audit` on the tenant (an auditor; a tenant-wide `admin` of every type implies it)
   reads, read-only and with the administrators' answers, the tenant's structure: `GET` on
   `issuers`, `issuers/{name}`, `audiences`, `grants`, `grants/{id}`, `extension-groups` (every

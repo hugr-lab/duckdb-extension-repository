@@ -138,7 +138,9 @@ func TestBlobs(t *testing.T) {
 	})
 }
 
-func TestStorageDomainsAndDeployment(t *testing.T) {
+// The deployment's id, made once, and its blob pin (spec 0053 phase 5a-2: the one domain's store,
+// kept with the deployment): read back, pinned once.
+func TestDeploymentAndBlobPin(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		var id1, id2 string
@@ -153,46 +155,29 @@ func TestStorageDomainsAndDeployment(t *testing.T) {
 		if err != nil || id1 == "" || id1 != id2 {
 			t.Fatalf("deployment id: %q %q %v", id1, id2, err)
 		}
-		d := store.StorageDomain{Name: "eu", Kind: "s3", StoreID: strings.Repeat("f", 64)}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.PinStorageDomain(ctx, &d) }); err != nil {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error {
+			_, err := tx.GetBlobPin(ctx)
+			return err
+		}); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("no pin yet: %v", err)
+		}
+		pin := store.BlobPin{Kind: "s3", StoreID: strings.Repeat("f", 64)}
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.PinBlob(ctx, pin) }); err != nil {
 			t.Fatal(err)
 		}
-		err = s.InTx(ctx, "", func(tx *store.Tx) error {
-			got, err := tx.GetStorageDomain(ctx, "eu")
-			if err == nil && (got.StoreID != d.StoreID || got.Kind != "s3") {
-				t.Errorf("domain: %+v", got)
-			}
-			if _, err := tx.GetStorageDomain(ctx, "us"); !errors.Is(err, store.ErrNotFound) {
-				t.Errorf("missing domain: %v", err)
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error {
+			got, err := tx.GetBlobPin(ctx)
+			if err == nil && got != pin {
+				t.Errorf("pin: %+v", got)
 			}
 			return err
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.PinStorageDomain(ctx, &d) }); !errors.Is(err, store.ErrExists) {
-			t.Fatalf("pinning twice: %v", err)
-		}
-
-		tn := store.Tenant{Name: "acme"}
-		cn := store.Tenant{Name: "acme-cn", StorageDomain: "cn"}
-		bad := store.Tenant{Name: "bad", StorageDomain: "CN"}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error {
-			if err := tx.CreateTenant(ctx, &tn); err != nil {
-				return err
-			}
-			return tx.CreateTenant(ctx, &cn)
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.CreateTenant(ctx, &bad) }); !errors.Is(err, store.ErrInvalid) {
-			t.Fatalf("invalid domain: %v", err)
-		}
-		if got, _ := s.GetTenant(ctx, "acme"); got.StorageDomain != store.DefaultDomain {
-			t.Fatalf("default domain: %q", got.StorageDomain)
-		}
-		if got, _ := s.GetTenant(ctx, "acme-cn"); got.StorageDomain != "cn" {
-			t.Fatalf("domain: %q", got.StorageDomain)
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error {
+			return tx.PinBlob(ctx, store.BlobPin{Kind: "fs", StoreID: strings.Repeat("e", 64)})
+		}); !errors.Is(err, store.ErrExists) {
+			t.Fatalf("pinning twice: %v", err)
 		}
 	})
 }

@@ -437,8 +437,8 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 			item("tenant", tb.Name, Refused, "it is deleting or deleted: its name is kept for good")
 		case t.State != store.TenantActive:
 			item("tenant", tb.Name, Refused, "it is %s", t.State)
-		case t.DisplayName != tb.DisplayName || t.StorageDomain != tb.Domain:
-			item("tenant", tb.Name, Refused, "its display name or domain differs (%q, %s)", t.DisplayName, t.StorageDomain)
+		case t.DisplayName != tb.DisplayName:
+			item("tenant", tb.Name, Refused, "its display name differs (%q)", t.DisplayName)
 		default:
 			item("tenant", tb.Name, Same, "")
 		}
@@ -766,7 +766,7 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 	}
 	if p.action("tenant", tb.Name) == Create {
 		// spec 0038: with its limits, in the creating transaction
-		if _, err := d.Tenants.CreateTenantWithLimits(ctx, a, tb.Name, tb.DisplayName, tb.Domain, limits); err != nil {
+		if _, err := d.Tenants.CreateTenantWithLimits(ctx, a, tb.Name, tb.DisplayName, limits); err != nil {
 			return res, err
 		}
 		made("tenant", tb.Name)

@@ -74,7 +74,7 @@ flowchart LR
 
 - The **metadata database** holds tenants, channels, keys, builds, releases, grants, events and
   signatures. See [State](state.md).
-- **Blob storage** holds each extension body once per storage domain, precompressed. Each 1 MiB
+- **Blob storage** holds each extension body once, in the one storage domain, precompressed. Each 1 MiB
   chunk is checked against a digest recorded at intake as it is served. See [Storage](storage.md).
 - **Key sources** hold the channel signing keys; a private key in a vault or HSM never leaves it
   (a key file, for development, is read by kista itself).

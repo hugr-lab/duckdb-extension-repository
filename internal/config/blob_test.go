@@ -12,9 +12,6 @@ blob:
       kind: s3
       s3: { endpoint: "https://s3.eu-north-1.amazonaws.com", bucket: kista-bodies, prefix: prod/, region: eu-north-1,
             lookup: dns, sse: kms, kms_key_id: alias/kista, access_key_file: /run/secrets/a, secret_key_file: /run/secrets/s }
-    - name: local
-      kind: fs
-      fs: { root: /data/blobs }
   spool_dir: /var/spool/kista
   max_body: 512MiB
   max_ingests: 2
@@ -25,7 +22,7 @@ func TestBlob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.BlobDomains()) != 2 || !cfg.HasBlobDomain("local") || cfg.HasBlobDomain("cn") || cfg.SpoolDir() != "/var/spool/kista" {
+	if len(cfg.BlobDomains()) != 1 || cfg.BlobDomains()[0].Kind != "s3" || cfg.SpoolDir() != "/var/spool/kista" {
 		t.Fatalf("%+v", cfg.Blob)
 	}
 	if mb, mi := cfg.BlobLimits(); mb != 512<<20 || mi != 2 {
@@ -61,12 +58,10 @@ func TestBlobRefused(t *testing.T) {
 	ok := `endpoint: "https://e.example", bucket: kista, region: auto, lookup: path, sse: none, access_key_file: /a, secret_key_file: /s`
 	cases := map[string]struct{ file, want string }{
 		"from env":           {base, ""},
-		"bad name":           {dom("    - { name: Default, kind: fs, fs: { root: /a } }\n"), "name must match"},
-		"twice":              {dom("    - { name: a, kind: fs, fs: { root: /a } }\n    - { name: a, kind: fs, fs: { root: /b } }\n"), "defined twice"},
-		"relative root":      {dom("    - { name: a, kind: fs, fs: { root: a } }\n"), "clean absolute"},
-		"two blocks":         {dom("    - { name: a, kind: fs, fs: { root: /a }, s3: {} }\n"), "exactly one block"},
-		"fs overlap":         {dom("    - { name: a, kind: fs, fs: { root: /a } }\n    - { name: b, kind: fs, fs: { root: /a/b } }\n"), "share a store"},
-		"s3 overlap":         {dom("    - { name: a, kind: s3, s3: { " + ok + " } }\n    - { name: b, kind: s3, s3: { " + ok + ", prefix: x/ } }\n"), "share a store"},
+		"another name":       {dom("    - { name: eu, kind: fs, fs: { root: /a } }\n"), `one storage domain, named "default"`},
+		"two domains":        {dom("    - { name: default, kind: fs, fs: { root: /a } }\n    - { name: eu, kind: fs, fs: { root: /b } }\n"), "one storage domain"},
+		"relative root":      {dom("    - { name: default, kind: fs, fs: { root: a } }\n"), "clean absolute"},
+		"two blocks":         {dom("    - { name: default, kind: fs, fs: { root: /a }, s3: {} }\n"), "exactly one block"},
 		"http":               {s3(strings.Replace(ok, "https://e.example", "http://e.example", 1)), "plain http only on loopback"},
 		"http loopback prod": {s3(strings.Replace(ok, "https://e.example", "http://127.0.0.1:9000", 1)), "plain http only on loopback"},
 		"endpoint path":      {s3(strings.Replace(ok, "https://e.example", "https://e.example/x", 1)), "scheme://host"},
@@ -85,7 +80,6 @@ func TestBlobRefused(t *testing.T) {
 		"relative spool":     {base + "blob: { spool_dir: spool }\n", "spool_dir"},
 		"fs timeout":         {dom("    - { name: default, kind: fs, fs: { root: /a }, timeout: 10s }\n"), "remote stores only"},
 		"s3 timeout":         {dom("    - { name: default, kind: s3, timeout: 1h, s3: { " + ok + " } }\n"), "1s..5m"},
-		"no default":         {dom("    - { name: eu, kind: fs, fs: { root: /a } }\n"), "must include"},
 		"dotted dns https":   {s3(strings.Replace(strings.Replace(ok, "bucket: kista", "bucket: a.b.c", 1), "lookup: path", "lookup: dns", 1)), "dots"},
 		"ip bucket":          {s3(strings.Replace(ok, "bucket: kista", "bucket: 10.0.0.1", 1)), "bucket"},
 		"relative ca":        {s3(ok + ", ca_file: ca.pem"), "ca_file"},
@@ -149,19 +143,11 @@ func TestAzureBlob(t *testing.T) {
 		"sas query":         {devDom(strings.Replace(azurite, "devstoreaccount1\"", "devstoreaccount1?sig=x\"", 1)), "loopback"},
 		"connection string": {dom(ok + ", connection_string: x"), "connection_string"},
 		"sas token":         {dom(ok + ", sas_token: x"), "sas_token"},
-		"overlap": {base + "blob:\n  domains:\n    - { name: default, kind: azureblob, azureblob: { " + ok + " } }\n" +
-			"    - { name: b, kind: azureblob, azureblob: { " + strings.Replace(ok, "prod/", "prod/x/", 1) + " } }\n", "share a store"},
 	}
 	for name, c := range cases {
 		if _, err := Load(write(t, c.file), nil); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: got %v, want %q", name, err, c.want)
 		}
-	}
-	// one account name in two clouds is two stores
-	two := base + "blob:\n  domains:\n    - { name: default, kind: azureblob, azureblob: { " + ok + " } }\n" +
-		"    - { name: b, kind: azureblob, azureblob: { " + strings.Replace(ok, "cloud: china", "cloud: public", 1) + " } }\n"
-	if _, err := Load(write(t, two), nil); err != nil {
-		t.Fatalf("one account name in two clouds: %v", err)
 	}
 }
 

@@ -601,7 +601,7 @@ func (s *Service) file(ctx context.Context, a authz.Actor, t store.Tenant, it bu
 		pw.CloseWithError(err)
 		done <- inflated{n, sum, err}
 	}()
-	sp, err := s.Blob.Spool(ctx, t.StorageDomain, pr)
+	sp, err := s.Blob.Spool(ctx, store.DefaultDomain, pr)
 	pr.CloseWithError(errSpoolStopped) // the inflater never blocks on a spool that stopped reading
 	inf := <-done
 	if sp != nil {

@@ -41,7 +41,7 @@ channel; every channel whose rule names the upstream, or that follows it, takes 
 says. A channel follows an upstream with `kista admin channel follow <tenant>/<channel>
 upstream:<name>`, `PUT …/channels/{c}/follows/upstream:<name>` or the channel's Sources tab in the
 console. A lazy or pull-through upstream is asked from any channel whose rule of the name names it,
-or that follows it. Bodies are stored once per storage domain. Two upstreams may list the same name:
+or that follows it. Bodies are stored once. Two upstreams may list the same name:
 each is its own source, and a channel's rules decide
 ([precedence](catalogue.md#take-a-publishers-builds): in a channel that follows both, the follow set
 first takes the name).
@@ -280,30 +280,25 @@ theirs; change them per release (see [Publishing](publishing.md#changing-a-relea
 
 ### A run at a limit
 
-A tenant's [bytes limit](administration/tenants-and-channels.md#limits) and its source's
-[full catalogue](#the-catalogue-and-a-channels-rules) (`catalogue.max_bytes`) are not the file's
-fault, and neither clears within a run (spec 0038). A run
-reads the tenant's use and the catalogue once when it starts. Without room (the tenant uses its
-whole bytes limit or the catalogue is full at the start, or a cell was refused by either since):
+An upstream's [full catalogue](#the-catalogue-and-a-channels-rules) (`catalogue.max_bytes`) is not
+the file's fault, and does not clear within a run (spec 0038). A run reads the catalogue's use once
+when it starts. Without room (the catalogue is full at the start, or a cell was refused by it
+since):
 
 - **a cell whose record holds no body** (never fetched, `missing`, or refused: a refusal took
   none, nor did a conflict) is skipped without a request, its record left as it is, and counted
   `skipped_at_limit`;
 - **a cell that holds a body** runs as ever: conditionally with its ETag (a `304` costs nothing),
-  or unconditionally without one; a body the tenant has passes (a yank kept, a changed ETag), and a
+  or unconditionally without one; a body the source has passes (a yank kept, a changed ETag), and a
   new body is refused after its download;
 - **a refused cell** is `failed` (not `rejected`, so no `upstream.rejected` event), its detail naming
-  the limit or the cap, among the run's problems; a failed cell keeps the body and the ETag it held.
+  the cap, among the run's problems; a failed cell keeps the body and the ETag it held.
 
 A run in which a cell was refused ends with `error` "the run failed: …": failed, not interrupted,
 so it is not retried after 5 minutes, and its next run comes at its usual time. A run that only
 skipped cells did not fail. A dry run skips and decides the same way. The cells come once there is
-room:
-
-- **the tenant's bytes limit**: a server administrator raises it, or the tenant's administrators
-  purge builds placed nowhere (a purged release's build stops counting at once);
-- **a full catalogue**: the tenant's administrators place or purge the source's builds placed
-  nowhere, or the operator raises `catalogue.max_bytes`.
+room: the tenant's administrators place or purge the source's builds placed nowhere, or the
+operator raises `catalogue.max_bytes` (spec 0053 phase 5a-2: the tenant's bytes limit is gone).
 
 A pull-through fetch and a lazy mirror's first request check the same before the download; a cell
 skipped or refused so is answered as a failed fetch and not fetched again within

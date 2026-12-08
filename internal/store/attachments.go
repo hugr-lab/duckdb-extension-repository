@@ -242,13 +242,13 @@ func (t *Tx) RemoveAttachment(ctx context.Context, a Attachment) error {
 	return t.cas(ctx, "DELETE FROM attachments WHERE id = ?", []any{a.ID}, func() {})
 }
 
-// SupersededBefore lists up to limit documents of a domain's tenants superseded before a time (spec
-// 0011: superseded versions older than a year are collected).
-func (s *Store) SupersededBefore(ctx context.Context, domain string, before time.Time, limit int) ([]Attachment, error) {
-	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a JOIN tenants t ON t.id = a.tenant_id
-WHERE t.storage_domain = ? AND EXISTS (SELECT 1 FROM attachments n WHERE n.tenant_id = a.tenant_id
+// SupersededBefore lists up to limit documents superseded before a time (spec 0011: superseded
+// versions older than a year are collected).
+func (s *Store) SupersededBefore(ctx context.Context, before time.Time, limit int) ([]Attachment, error) {
+	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a
+WHERE EXISTS (SELECT 1 FROM attachments n WHERE n.tenant_id = a.tenant_id
 AND n.supersedes = a.id AND n.created_at < ?) ORDER BY a.id`+s.limit(limit),
-		domain, s.d.timeArg(before))
+		s.d.timeArg(before))
 }
 
 // RemoveSuperseded removes a document the collector found superseded before a time, if it still is.
@@ -277,13 +277,12 @@ func (s *Store) RemoveSuperseded(ctx context.Context, a Attachment, before time.
 	return ok, err
 }
 
-// AttachmentsOfGoneBodies lists up to limit documents of a domain's tenants whose body the tenant no
-// longer holds (no Build) and has not blocked (spec 0011: they go with the last Build, but stay with
-// a block).
-func (s *Store) AttachmentsOfGoneBodies(ctx context.Context, domain string, limit int) ([]Attachment, error) {
-	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a JOIN tenants t ON t.id = a.tenant_id
-WHERE t.storage_domain = ? AND NOT EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = a.tenant_id AND b.body_hash = a.body_hash)
-AND NOT EXISTS (SELECT 1 FROM blocks k WHERE k.tenant_id = a.tenant_id AND k.body_hash = a.body_hash) ORDER BY a.id`+s.limit(limit), domain)
+// AttachmentsOfGoneBodies lists up to limit documents whose body their tenant no longer holds (no
+// Build) and has not blocked (spec 0011: they go with the last Build, but stay with a block).
+func (s *Store) AttachmentsOfGoneBodies(ctx context.Context, limit int) ([]Attachment, error) {
+	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a
+WHERE NOT EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = a.tenant_id AND b.body_hash = a.body_hash)
+AND NOT EXISTS (SELECT 1 FROM blocks k WHERE k.tenant_id = a.tenant_id AND k.body_hash = a.body_hash) ORDER BY a.id`+s.limit(limit))
 }
 
 // DeleteAttachmentRecord deletes a record the collector found orphaned, if its body is still gone.

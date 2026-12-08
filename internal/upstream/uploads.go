@@ -220,7 +220,7 @@ func (s *Service) PutUploadChunk(ctx context.Context, a authz.Actor, tenant, id 
 		}
 		uploadsInFlight.Unlock()
 	}()
-	key, err := s.Blob.PutChunk(ctx, t.StorageDomain, r, length, digest)
+	key, err := s.Blob.PutChunk(ctx, store.DefaultDomain, r, length, digest)
 	if errors.Is(err, blob.ErrBusy) {
 		return ErrIngestBusy
 	}
@@ -233,7 +233,7 @@ func (s *Service) PutUploadChunk(ctx context.Context, a authz.Actor, tenant, id 
 		return err
 	})
 	if err != nil || outcome != store.ChunkStored {
-		_ = s.Blob.DeleteChunk(context.WithoutCancel(ctx), t.StorageDomain, key)
+		_ = s.Blob.DeleteChunk(context.WithoutCancel(ctx), store.DefaultDomain, key)
 	}
 	switch {
 	case err != nil:
@@ -478,7 +478,7 @@ func (r *UploadRunner) importUpload(ctx context.Context, t store.Tenant, u store
 		return store.UploadFailed, "storage", ""
 	}
 	if u.SHA256 != "" {
-		cr := &chunkReader{ctx: ctx, s: s, domain: t.StorageDomain, chunks: chunks}
+		cr := &chunkReader{ctx: ctx, s: s, domain: store.DefaultDomain, chunks: chunks}
 		h := sha256.New()
 		_, err := io.Copy(h, cr)
 		cr.Close()
@@ -501,7 +501,7 @@ func (r *UploadRunner) importUpload(ctx context.Context, t store.Tenant, u store
 		return store.UploadFailed, "refused", ""
 	}
 	actor := authz.Actor{Kind: authz.ActorKind(kind), ID: id}
-	cr := &chunkReader{ctx: ctx, s: s, domain: t.StorageDomain, chunks: chunks}
+	cr := &chunkReader{ctx: ctx, s: s, domain: store.DefaultDomain, chunks: chunks}
 	defer cr.Close()
 	var keys []string
 	if r.BundleKeys != nil {

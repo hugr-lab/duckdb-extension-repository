@@ -4,7 +4,7 @@ title: Tenants and channels
 
 # Tenants and channels
 
-A **tenant** is an organisation's space: its channels, its issuers and grants, its storage domain.
+A **tenant** is an organisation's space: its channels, its issuers and grants.
 A **channel** is one DuckDB repository inside a tenant, served at
 `https://<host>/<tenant>/<channel>`. This page sets them up with `kista admin`; the same steps exist
 in the [HTTP API](../api.md) and the [console](../console.md) where noted. The model is in
@@ -54,72 +54,46 @@ server view).
 
 ```bash
 ka tenant create acme -display-name "Acme Corp"
-ka tenant create acme-cn -display-name "Acme China" -domain cn
 ka tenant list
 ```
 
 `tenant create` prints the new tenant's id. Only server administrators create tenants.
 
-### Storage domains
-
-A tenant's extension bodies live in one **storage domain**, a named store configured under
-`blob.domains` (see [Storage](../storage.md)). Without `-domain` the tenant lives in `default`,
-which every configuration has. The domain:
-
-- must be configured when the tenant is created (otherwise the command fails);
-- never changes afterwards; there is no command to move a tenant between domains;
-- keeps tenants apart for data residency: deduplication of identical bodies happens only inside a
-  domain.
-
-At startup, and with `ka blob check`, kista lists tenants whose domain is no longer configured
-(a deleted tenant's is not listed).
-Such a tenant is served nothing; it never falls back to another domain.
-
-Domain names follow `[a-z][a-z0-9-]{0,15}`. The domain is shown to server administrators only.
+Every tenant's bodies live in the one storage domain, `default` ([Storage](../storage.md)); a
+tenant has no domain of its own (spec 0053 phase 5a-2).
 
 ### Limits
 
-A server administrator limits what a tenant's own administrators, publishers and upstreams can
-make it grow by (spec 0038): four limits, each a number, `0` (none at all) or `unlimited`.
-
-| Limit | Counts | Ceiling |
-| --- | --- | --- |
-| `bytes` | the tenant's own catalogue bytes (below) | none |
-| `channels` | its channels | 1000 |
-| `upstreams` | its upstreams | 100 |
-| `publishers` | its publishers | 200 |
+A server administrator limits how many channels a tenant's administrators can make (spec 0038): the
+limit `channels`, a number up to its ceiling (1000), `0` (none at all) or `unlimited` (the ceiling).
+Spec 0053 phase 5a-2 removed the limits `bytes`, `upstreams` and `publishers`: a source's bytes are
+bounded by [`catalogue.max_bytes`](../configuration.md#catalogue), and a tenant's upstreams and
+publishers by their [ceilings](../configuration.md#limitsceilings).
 
 ```bash
-ka tenant limits acme                                   # what is set, in force and used
-ka tenant limits acme -bytes 50GiB -channels 20         # set those named; the others unchanged
-ka tenant limits acme -upstreams default                # the configuration's limits: again
+ka tenant limits acme                  # what is set, in force and used
+ka tenant limits acme -channels 20     # set it
+ka tenant limits acme -channels default # the configuration's limits: again
 ```
 
 Over the API, `GET /api/v1/tenants/{t}/limits` (the tenant's administrators and server
-administrators) answers each limit's `set` (a number, `"unlimited"` or `"default"`), `limit` (the
-value in force; `null` for unlimited bytes) and `used`; `PUT` (server administrators only) takes the
-limits it names, and `POST /api/v1/tenants` takes them as `limits` at creation. Each change is a
-`tenant.limits` event in the tenant's audit, with each limit's value before and after; the limits
-given at creation are one in the server's events, beside `tenant.create`.
+administrators) answers the limit's `set` (a number, `"unlimited"` or `"default"`), `limit` (the
+value in force) and `used`; `PUT` (server administrators only) takes it, and `POST /api/v1/tenants`
+takes it as `limits` at creation. Each change is a `tenant.limits` event in the tenant's audit, with
+the value before and after; the limit given at creation is one in the server's events, beside
+`tenant.create`.
 
-- **What bytes count.** Each distinct body of the tenant's builds that the collector keeps (placed in
-  a channel, landed in the catalogue, or withdrawn) once, whatever source holds it, mirrors
-  included; and the icons of its entries that still have such a build. A purged release's build no
-  longer counts at once, before the collector removes it.
-- **Who is checked.** Everyone who makes the tenant grow: its administrators, its publishers, a
-  server administrator's call, its upstreams' runs and lazy fetches. Only a bundle import and the
-  bootstrap are counted but never refused. A server administrator who needs more raises the limit.
+- **Who is checked.** The tenant's administrators and a server administrator's call; the bootstrap
+  is counted but never refused. A server administrator who needs more raises the limit.
 - **A refusal** is `429` with the problem type `tenant-limit` and a `limit` member naming the limit,
   without `Retry-After`: it clears as the tenant frees room or its limit is raised. kista's clients
-  never retry it. An upstream run without room skips the cells that hold no body, and a run in which
-  a cell is refused ends failed, its next run at the usual time
-  ([A run at a limit](../upstreams.md#a-run-at-a-limit)).
+  never retry it.
 - **The console's Limits page** shows the tenant's administrators what is set, what applies and
   what is used, read only.
-- **Lowering a limit removes nothing.** A tenant over a limit still reads, serves, places and
-  removes; only growth of that kind is refused until it is back under the limit.
-- **The configuration's [`limits:`](../configuration.md#limits)** are the default of a tenant
-  without values of its own: a backstop, not a plan. A hosted service sets every tenant's values.
+- **Lowering a limit removes nothing.** A tenant over its limit still reads, serves, places and
+  removes; only a new channel is refused until it is back under the limit.
+- **The configuration's [`limits:`](../configuration.md#limits)** is the default of a tenant
+  without a value of its own: a backstop, not a plan. A hosted service sets every tenant's value.
 
 ### Suspending a tenant
 
@@ -172,7 +146,7 @@ shows as `deleting`.
 started before it are done), `kista serve` removes the tenant's rows in small batches in the
 background, one replica at a time. A pass that fails or is interrupted is resumed later (after 1
 minute, doubling up to 1 hour). When nothing is left it writes the **tombstone**: the tenant's row
-stays with its id, name, storage domain and dates, its display name is cleared, and its state shows
+stays with its id, name and dates, its display name is cleared, and its state shows
 as `deleted`. A replica reaps only while the database's schema is exactly its own version.
 
 ```bash
@@ -186,14 +160,11 @@ ka tenant reap acme -force             # skip the settle period: only when nothi
 for a server where no `kista serve` and no other command is running, such as a SQLite store stopped
 for maintenance.
 
-A tombstone's storage domain must stay configured until the [storage collector](../storage.md) has
-removed its bodies: the collector only runs over configured domains.
-
 #### What is kept, and for how long
 
 | What | Where | How long |
 | --- | --- | --- |
-| The tombstone: id, name, storage domain, created, suspended, deleting and deleted times | `tenants` | forever: the name is never reused |
+| The tombstone: id, name, created, suspended, deleting and deleted times | `tenants` | forever: the name is never reused |
 | The deletion record: who started it, the former channel ids, the keys to retire (kind, id, fingerprint, signer reference) | `tenant_deletions` | forever; server administrators only |
 | Assigned audiences | `tenant_audiences` | forever: another tenant cannot take them and accept tokens minted for this one |
 | Key fingerprints | `key_fingerprints` | forever: a key that signed for this tenant never signs for another |

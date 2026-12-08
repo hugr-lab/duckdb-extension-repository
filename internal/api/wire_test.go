@@ -222,7 +222,7 @@ func (k *wireKista) tenant(name string) {
 			k.t.Fatal(err)
 		}
 	}
-	_, err := ten.CreateTenant(ctx, admin, name, "", "")
+	_, err := ten.CreateTenant(ctx, admin, name, "")
 	fail(err)
 	_, err = ten.CreateChannel(ctx, admin, name, "prod", store.ChannelSigned, "")
 	fail(err)

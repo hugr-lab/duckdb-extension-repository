@@ -483,9 +483,8 @@ func (h *Handler) binary(w http.ResponseWriter, r *http.Request, rt route) {
 		return
 	}
 	// after the decision: conditions of the tenant or the body
-	domain := sc.Tenant.StorageDomain
-	if !h.blob.HasDomain(domain) || (*h.publicDomains.Load())[domain] {
-		h.log.Error("serve: the tenant's storage domain is not configured or is public", "tenant", sc.Tenant.Name, "domain", domain)
+	if (*h.publicDomains.Load())[store.DefaultDomain] {
+		h.log.Error("serve: the storage domain is public", "tenant", sc.Tenant.Name, "domain", store.DefaultDomain)
 		plain(w, http.StatusServiceUnavailable, body503)
 		return
 	}
@@ -494,7 +493,7 @@ func (h *Handler) binary(w http.ResponseWriter, r *http.Request, rt route) {
 		h.fail(w, err)
 		return
 	}
-	rec, err := h.blob.Record(ctx, domain, bh)
+	rec, err := h.blob.Record(ctx, store.DefaultDomain, bh)
 	if err != nil {
 		h.fail(w, err)
 		return

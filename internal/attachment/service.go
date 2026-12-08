@@ -134,7 +134,7 @@ func (s *Service) Attach(ctx context.Context, a authz.Actor, tenant string, pkg 
 		Size: int64(len(in.Content)), ContentHash: blob.ContentHash(in.Content), Summary: summary, Origin: origin,
 		AttachedBy: a.String(), Visibility: store.VisibleAdministrators, Supersedes: in.Supersedes}
 	// the object first: a record never names a missing object; an object without a record is collected
-	if err := s.Blob.PutAttachment(ctx, t.StorageDomain, rec.ID, in.Content); err != nil {
+	if err := s.Blob.PutAttachment(ctx, store.DefaultDomain, rec.ID, in.Content); err != nil {
 		return store.Attachment{}, err
 	}
 	err = s.Store.InTenantTx(ctx, t.ID, []string{lock(t)}, func(tx *store.Tx) error {
@@ -167,7 +167,7 @@ func (s *Service) Attach(ctx context.Context, a authz.Actor, tenant string, pkg 
 		if errors.Is(err, store.ErrInvalid) || errors.Is(err, store.ErrNotFound) {
 			ctx := context.WithoutCancel(ctx)
 			if _, gerr := s.Store.GetAttachment(ctx, t.ID, rec.ID); errors.Is(gerr, store.ErrNotFound) {
-				_ = s.Blob.DeleteAttachment(ctx, t.StorageDomain, rec.ID)
+				_ = s.Blob.DeleteAttachment(ctx, store.DefaultDomain, rec.ID)
 			}
 		}
 		return store.Attachment{}, err
@@ -260,13 +260,13 @@ func (s *Service) Content(ctx context.Context, a authz.Actor, tenant string, pkg
 	if err != nil {
 		return err
 	}
-	return s.Blob.ReadAttachment(ctx, t.StorageDomain, rec.ID, rec.ContentHash, rec.Size, func(b []byte) error { return use(rec, b) })
+	return s.Blob.ReadAttachment(ctx, store.DefaultDomain, rec.ID, rec.ContentHash, rec.Size, func(b []byte) error { return use(rec, b) })
 }
 
 // ReadContent hands a document's content to use, for the index, whose caller the API has already
 // checked may read it.
 func (s *Service) ReadContent(ctx context.Context, t store.Tenant, rec store.Attachment, use func([]byte) error) error {
-	return s.Blob.ReadAttachment(ctx, t.StorageDomain, rec.ID, rec.ContentHash, rec.Size, use)
+	return s.Blob.ReadAttachment(ctx, store.DefaultDomain, rec.ID, rec.ContentHash, rec.Size, use)
 }
 
 // SetVisibility changes a document's visibility: a tenant administrator's (expected: its version, 0
@@ -345,7 +345,7 @@ func (s *Service) remove(ctx context.Context, a authz.Actor, t store.Tenant, sub
 		return err
 	}
 	// the object after the record: an object without a record is collected anyway
-	return s.Blob.DeleteAttachment(ctx, t.StorageDomain, rec.ID)
+	return s.Blob.DeleteAttachment(ctx, store.DefaultDomain, rec.ID)
 }
 
 // BlockedDocuments lists the documents of a blocked body (a tenant administrator's: its Builds may

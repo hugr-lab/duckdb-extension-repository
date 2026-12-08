@@ -125,10 +125,10 @@ const Version = 1
 // (Data refuses it), so secrets cannot by construction.
 var catalogue = map[Kind][]string{
 	// tenants and server
-	"tenant.create": {"name", "display_name", "storage_domain"},
+	"tenant.create": {"name", "display_name"},
 	// a change of its limits (spec 0038): for each changed, its stored value before and after and the
 	// value in force after
-	"tenant.limits":  {"bytes", "channels", "upstreams", "publishers"},
+	"tenant.limits":  {"channels"},
 	"tenant.suspend": {},
 	"tenant.resume":  {},
 	"tenant.delete":  {"channels", "suspended_at", "keys", "min_suspended"},

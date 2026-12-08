@@ -34,21 +34,30 @@ func StreamLock(domain, stream string) string { return "kista/blob/" + domain + 
 type objects struct {
 	claims, tombstones, col string
 	lock                    func(domain, hash string) string
-	// count counts the rows that reference an object (the domain and the hash its arguments); refs
-	// selects the hashes the rows reference among a list (the domain, then the list: %s)
+	// count counts the rows that reference an object (the hash its argument, after the domain when
+	// byDomain); refs selects the hashes the rows reference among a list (%s; after the domain when
+	// byDomain)
 	count, refs string
+	byDomain    bool
 }
 
 var (
 	streamObjects = objects{claims: "blob_claims", tombstones: "blob_tombstones", col: "stream_hash", lock: StreamLock,
 		count: "SELECT COUNT(*) FROM blobs WHERE domain = ? AND stream_hash = ?",
-		refs:  "SELECT stream_hash FROM blobs WHERE domain = ? AND stream_hash IN (%s)"}
-	// an icon is referenced by the entries' metadata of the domain's tenants
+		refs:  "SELECT stream_hash FROM blobs WHERE domain = ? AND stream_hash IN (%s)", byDomain: true}
+	// an icon is referenced by the entries' metadata, all of it in the one domain (spec 0053 phase 5a-2)
 	iconObjects = objects{claims: "icon_claims", tombstones: "icon_tombstones", col: "sha256", lock: IconLock,
-		count: "SELECT COUNT(*) FROM entry_meta m JOIN tenants t ON t.id = m.tenant_id WHERE t.storage_domain = ? AND m.icon_sha256 = ?",
-		refs: "SELECT m.icon_sha256 FROM entry_meta m JOIN tenants t ON t.id = m.tenant_id " +
-			"WHERE t.storage_domain = ? AND m.icon_sha256 IN (%s)"}
+		count: "SELECT COUNT(*) FROM entry_meta m WHERE m.icon_sha256 = ?",
+		refs:  "SELECT m.icon_sha256 FROM entry_meta m WHERE m.icon_sha256 IN (%s)"}
 )
+
+// refArgs are the arguments of k's count or refs before the hashes: the domain when byDomain.
+func (k objects) refArgs(domain string) []any {
+	if k.byDomain {
+		return []any{domain}
+	}
+	return nil
+}
 
 // IconLock is the store lock of an icon in a domain (spec 0036).
 func IconLock(domain, sha256 string) string { return "kista/blob/" + domain + "/icon/" + sha256 }
@@ -183,8 +192,9 @@ func (s *Store) CommitBlob(ctx context.Context, b *Blob, claimID string) error {
 // referenced reports whether a row references an object or a live claim holds it.
 func (t *Tx) referenced(ctx context.Context, k objects, domain, hash string) (bool, error) {
 	var n int
+	args := append(k.refArgs(domain), hash, domain, hash, t.s.d.timeArg(t.Now()))
 	err := t.queryRow(ctx, "SELECT ("+k.count+") + (SELECT COUNT(*) FROM "+k.claims+" WHERE domain = ? AND "+k.col+" = ? AND expires_at > ?)",
-		domain, hash, domain, hash, t.s.d.timeArg(t.Now())).Scan(&n)
+		args...).Scan(&n)
 	return n > 0, err
 }
 
@@ -231,13 +241,12 @@ func (o Objects) Mark(ctx context.Context, domain, hash string) (bool, error) {
 // withdrawn one for good (spec 0033 phase B: its record keeps its body from arriving again).
 const buildDead = "b.used_at < ? AND b.landed = ? AND b.withdrawn_at IS NULL AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)"
 
-// FillUsedAt sets used_at of the domain's Builds that have none (inserted by a replica older than
-// migration 0013 that was still running) to their created_at, so the collector can age them.
-func (s *Store) FillUsedAt(ctx context.Context, domain string) (int, error) {
+// FillUsedAt sets used_at of the Builds that have none (inserted by a replica older than migration
+// 0013 that was still running) to their created_at, so the collector can age them.
+func (s *Store) FillUsedAt(ctx context.Context) (int, error) {
 	n := 0
 	err := s.tx(ctx, nil, func(t *Tx) error {
-		res, err := t.exec(ctx, "UPDATE builds SET used_at = created_at WHERE used_at IS NULL AND "+
-			"tenant_id IN (SELECT id FROM tenants WHERE storage_domain = ?)", domain)
+		res, err := t.exec(ctx, "UPDATE builds SET used_at = created_at WHERE used_at IS NULL")
 		if err != nil {
 			return err
 		}
@@ -248,19 +257,14 @@ func (s *Store) FillUsedAt(ctx context.Context, domain string) (int, error) {
 	return n, err
 }
 
-// FillBodyLen sets body_len of the domain's Builds that have none (inserted by a replica older than
-// migration 0047 that was still running) from their blobs (spec 0038: a tenant's bytes count such a
-// row as 0 until then); a row whose blob is gone keeps none. Domain "" is every domain's (kista
-// serve's start, for a server whose collector does not run).
-func (s *Store) FillBodyLen(ctx context.Context, domain string) (int, error) {
+// FillBodyLen sets body_len of the Builds that have none (inserted by a replica older than migration
+// 0047 that was still running) from their blobs; a row whose blob is gone keeps none.
+func (s *Store) FillBodyLen(ctx context.Context) (int, error) {
 	n := 0
-	blob := "SELECT bl.body_len FROM blobs bl JOIN tenants t ON bl.domain = t.storage_domain WHERE t.id = builds.tenant_id AND bl.body_hash = builds.body_hash"
-	q, args := "UPDATE builds SET body_len = ("+blob+") WHERE body_len IS NULL AND EXISTS ("+blob+")", []any{}
-	if domain != "" {
-		q, args = q+" AND tenant_id IN (SELECT id FROM tenants WHERE storage_domain = ?)", []any{domain}
-	}
+	blob := "SELECT bl.body_len FROM blobs bl WHERE bl.domain = ? AND bl.body_hash = builds.body_hash"
+	q := "UPDATE builds SET body_len = (" + blob + ") WHERE body_len IS NULL AND EXISTS (" + blob + ")"
 	err := s.tx(ctx, nil, func(t *Tx) error {
-		res, err := t.exec(ctx, q, args...)
+		res, err := t.exec(ctx, q, DefaultDomain, DefaultDomain)
 		if err != nil {
 			return err
 		}
@@ -271,12 +275,12 @@ func (s *Store) FillBodyLen(ctx context.Context, domain string) (int, error) {
 	return n, err
 }
 
-// DeadBuilds lists up to limit Builds of a domain's tenants, after the id after, that no release
-// references and that were not used since cutoff.
-func (s *Store) DeadBuilds(ctx context.Context, domain string, cutoff time.Time, after string, limit int) ([]string, error) {
-	q := "SELECT b.id FROM builds b JOIN tenants t ON t.id = b.tenant_id WHERE t.storage_domain = ? AND b.id > ? AND " + buildDead + " ORDER BY b.id"
+// DeadBuilds lists up to limit Builds, after the id after, that no release references and that were
+// not used since cutoff.
+func (s *Store) DeadBuilds(ctx context.Context, cutoff time.Time, after string, limit int) ([]string, error) {
+	q := "SELECT b.id FROM builds b WHERE b.id > ? AND " + buildDead + " ORDER BY b.id"
 	var out []string
-	err := s.eachRow(ctx, q+s.limit(limit), []any{domain, after, s.d.timeArg(cutoff), false}, func(sc func(...any) error) error {
+	err := s.eachRow(ctx, q+s.limit(limit), []any{after, s.d.timeArg(cutoff), false}, func(sc func(...any) error) error {
 		var id string
 		if err := sc(&id); err != nil {
 			return err
@@ -328,8 +332,9 @@ func (s *Store) DeleteBuild(ctx context.Context, id string, cutoff time.Time) (b
 	return deleted, err
 }
 
-// noBuild is the condition of a body row no Build of the domain's tenants references.
-const noBuild = "NOT EXISTS (SELECT 1 FROM builds b JOIN tenants t ON t.id = b.tenant_id WHERE b.body_hash = bl.body_hash AND t.storage_domain = bl.domain)"
+// noBuild is the condition of a body row no Build references (every build's body is in the one
+// domain, spec 0053 phase 5a-2).
+const noBuild = "NOT EXISTS (SELECT 1 FROM builds b WHERE b.body_hash = bl.body_hash)"
 
 // DeadBody is a body row the collector may delete.
 type DeadBody struct{ BodyHash, StreamHash string }
@@ -360,7 +365,7 @@ func (s *Store) DeleteBody(ctx context.Context, domain string, d DeadBody, cutof
 		deleted = false
 		now := tx.s.d.timeArg(tx.Now())
 		res, err := tx.exec(ctx, "DELETE FROM blobs WHERE domain = ? AND body_hash = ? AND stream_hash = ? AND committed_at < ? AND "+
-			"NOT EXISTS (SELECT 1 FROM builds b JOIN tenants t ON t.id = b.tenant_id WHERE b.body_hash = blobs.body_hash AND t.storage_domain = blobs.domain) AND "+
+			"NOT EXISTS (SELECT 1 FROM builds b WHERE b.body_hash = blobs.body_hash) AND "+
 			"NOT EXISTS (SELECT 1 FROM blob_claims c WHERE c.domain = blobs.domain AND c.stream_hash = blobs.stream_hash AND c.expires_at > ?)",
 			domain, d.BodyHash, d.StreamHash, tx.s.d.timeArg(cutoff), now)
 		if err != nil {
@@ -388,15 +393,18 @@ func (o Objects) Unreferenced(ctx context.Context, domain string, hashes []strin
 	for start := 0; start < len(hashes); start += 200 {
 		batch := hashes[start:min(start+200, len(hashes))]
 		ph := strings.TrimSuffix(strings.Repeat("?, ", len(batch)), ", ")
-		args := []any{domain}
+		var hs []any
 		for _, h := range batch {
-			args = append(args, h)
+			hs = append(hs, h)
 		}
-		for _, q := range []string{
-			fmt.Sprintf(k.refs, ph),
-			"SELECT " + k.col + " FROM " + k.tombstones + " WHERE domain = ? AND " + k.col + " IN (" + ph + ")",
+		for _, q := range []struct {
+			query string
+			args  []any
+		}{
+			{fmt.Sprintf(k.refs, ph), append(k.refArgs(domain), hs...)},
+			{"SELECT " + k.col + " FROM " + k.tombstones + " WHERE domain = ? AND " + k.col + " IN (" + ph + ")", append([]any{domain}, hs...)},
 		} {
-			if err := o.s.eachRow(ctx, q, args, func(sc func(...any) error) error {
+			if err := o.s.eachRow(ctx, q.query, q.args, func(sc func(...any) error) error {
 				var h string
 				if err := sc(&h); err != nil {
 					return err

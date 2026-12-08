@@ -1,31 +1,23 @@
 import { Empty, ErrorBox, Loading, Mono, Note, PageTitle, Table } from '../components/ui'
 import { useLoad, useTenant } from '../lib/context'
-import { sizeText } from '../lib/size'
 
 // A tenant's limits (spec 0038), read only: for each, what is set, what applies and what is used. A
 // server administrator sets them with the CLI or the API; growth past one is refused (429
-// tenant-limit), nothing that exists is removed.
+// tenant-limit), nothing that exists is removed. Spec 0053 phase 5a-2: channels is the one limit.
 
-/** One limit as GET …/limits answers it: set is "default", "unlimited" or a number; limit is null
- * for unlimited bytes. */
+/** One limit as GET …/limits answers it: set is "default", "unlimited" or a number; limit is the
+ * number in force (an unlimited count is its ceiling). */
 export interface Limit {
   set: string | number
-  limit: number | null
+  limit: number
   used: number
 }
 
-const names: [string, string][] = [['bytes', 'Bytes'], ['channels', 'Channels'], ['upstreams', 'Upstreams'], ['publishers', 'Publishers']]
+const names: [string, string][] = [['channels', 'Channels']]
 
-/** A limit's value as it reads: bytes as a size, null as unlimited. */
-export function limitText(name: string, v: string | number | null): string {
-  if (v === null || v === 'unlimited') return 'unlimited'
-  if (typeof v === 'string') return v
-  return name === 'bytes' ? sizeText(v) : String(v)
-}
-
-/** A byte figure exactly, for a title (a rounded size may read as the limit while short of it). */
-function exact(name: string, v: number | null): string | undefined {
-  return name === 'bytes' && v !== null ? `${v.toLocaleString('en')} bytes` : undefined
+/** A limit's value as it reads. */
+export function limitText(v: string | number): string {
+  return String(v)
 }
 
 export function Limits() {
@@ -41,16 +33,15 @@ export function Limits() {
         <>
           <Table rows={rows} rowKey={(r) => r.n} columns={[
             ['Limit', (r) => r.label],
-            ['Used', (r) => <span title={exact(r.n, r.used)}><Mono>{limitText(r.n, r.used)}</Mono></span>],
+            ['Used', (r) => <Mono>{limitText(r.used)}</Mono>],
             ['Applies', (r) => (
-              <span title={exact(r.n, r.limit)} className={r.limit !== null && r.used >= r.limit ? 'font-semibold text-danger' : undefined}>
-                <Mono>{limitText(r.n, r.limit)}</Mono>{r.limit !== null && r.used >= r.limit ? ' (reached)' : ''}
+              <span className={r.used >= r.limit ? 'font-semibold text-danger' : undefined}>
+                <Mono>{limitText(r.limit)}</Mono>{r.used >= r.limit ? ' (reached)' : ''}
               </span>
             )],
-            ['Set', (r) => <Mono>{limitText(r.n, r.set)}</Mono>],
+            ['Set', (r) => <Mono>{limitText(r.set)}</Mono>],
           ]} />
-          <Note>A limit reached refuses growth of its kind (a new channel, upstream or publisher; a new body); a lowered limit removes
-            nothing. Bytes count each body the tenant's own sources keep once, and their icons.</Note>
+          <Note>A limit reached refuses growth of its kind (a new channel); a lowered limit removes nothing.</Note>
         </>
       )}
     </>

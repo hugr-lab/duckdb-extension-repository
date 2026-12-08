@@ -394,9 +394,11 @@ client to listed host names, wildcard subdomains and IP literals:
 
 The object store is not trusted. Every chunk of a body is checked against a digest held in the
 database before it is sent; a mismatch aborts the response and marks the body. Attachment contents
-are checked against their hash on every read. Storage domains are pinned to their stores and marked
+are checked against their hash on every read. The storage domain is pinned to its store and marked
 with the deployment; kista refuses to start on a store that is readable anonymously. A bucket
-writer can deny service, not substitute a body. See [Storage](storage.md).
+writer can deny service, not substitute a body. Every tenant's bodies share the one store (spec
+0053: no storage isolation between tenants; a body several hold is stored once, and an upload is
+always written, so it tells nothing about what another tenant stored). See [Storage](storage.md).
 
 ## Entries' icons and summaries
 

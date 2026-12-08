@@ -83,7 +83,7 @@ func newEnv(t *testing.T, e storetest.Engine) *env {
 	az := authz.ServerAdmin{}
 	idp := &fakeIDP{key: k}
 	return &env{st: st, dir: dir, idp: idp, d: bootstrap.Deps{Store: st,
-		Tenants: &tenants.Service{Store: st, Authz: az, HasDomain: func(d string) bool { return d == "default" }},
+		Tenants: &tenants.Service{Store: st, Authz: az},
 		Auth:    &tenants.AuthAdmin{Store: st, Authz: az, Fetch: idp, PublicURL: "https://kista.example"},
 		Keys: &keys.Service{Store: st, Authz: az, Signers: purposeFiles{Resolver: signer.Resolver{FileDir: dir, AllowFile: true},
 			purposes: map[string]string{"file:a.pem": keysource.PurposeChannel, "file:client.pem": keysource.PurposeClientAssertion}}},
@@ -295,8 +295,9 @@ func TestBootstrapDigestPackageTypes(t *testing.T) {
 	b.Grants = append(b.Grants, config.BootstrapGrant{Principal: "role:entra|ops", Verbs: []string{"install"}, Channel: "prod"},
 		config.BootstrapGrant{Principal: "role:entra|dev", Verbs: []string{"publish", "promote"}, Extension: "tresor"})
 	// origin/main's Digest of this section (its versions without core_extensions: spec 0052; without an
-	// attestation key: spec 0053)
-	const before = "8f23265fb0ad093ec438d9aa0f5680e946e51229f3ff72df820f3d027149fc0e"
+	// attestation key: spec 0053; without the tenant's storage domain: spec 0053 phase 5a-2, a moved
+	// digest an applied section takes with kista admin bootstrap -accept)
+	const before = "b2e65f0f22d1d5661dbba8da07fd2b92c205fad1a8d0c3ad7a6adad72f7e67a2"
 	d, js, err := bootstrap.Digest(b)
 	if err != nil || d != before || strings.Contains(js, "package_type") {
 		t.Fatalf("the digest moved: %s %v\n%s", d, err, js)
@@ -356,17 +357,17 @@ func TestBootstrapRefuses(t *testing.T) {
 				setup func(t *testing.T, en *env, b *config.Bootstrap)
 			}{
 				{"another display name", func(t *testing.T, en *env, b *config.Bootstrap) {
-					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Other", ""); return err })
+					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Other"); return err })
 				}},
 				{"a suspended tenant", func(t *testing.T, en *env, b *config.Bootstrap) {
-					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme", ""); return err })
+					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme"); return err })
 					must(t, func() error {
 						_, err := en.d.Tenants.SetTenantState(ctx, cli, "acme", store.TenantSuspended, 0)
 						return err
 					})
 				}},
 				{"an audience of another tenant", func(t *testing.T, en *env, b *config.Bootstrap) {
-					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "other", "", ""); return err })
+					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "other", ""); return err })
 					must(t, func() error { return en.d.Auth.AddAudience(ctx, cli, "other", "api://kista-acme") })
 				}},
 				{"a version of another kind", func(t *testing.T, en *env, b *config.Bootstrap) {
@@ -376,7 +377,7 @@ func TestBootstrapRefuses(t *testing.T) {
 					})
 				}},
 				{"a key another channel holds", func(t *testing.T, en *env, b *config.Bootstrap) {
-					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "other", "", ""); return err })
+					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "other", ""); return err })
 					must(t, func() error {
 						_, err := en.d.Tenants.CreateChannel(ctx, cli, "other", "prod", store.ChannelSigned, "")
 						return err
@@ -384,7 +385,7 @@ func TestBootstrapRefuses(t *testing.T) {
 					must(t, func() error { _, err := en.d.Keys.Add(ctx, cli, "other", "prod", "file:a.pem", true); return err })
 				}},
 				{"a channel with another key", func(t *testing.T, en *env, b *config.Bootstrap) {
-					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme", ""); return err })
+					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme"); return err })
 					must(t, func() error {
 						_, err := en.d.Tenants.CreateChannel(ctx, cli, "acme", "prod", store.ChannelSigned, "")
 						return err
@@ -393,11 +394,11 @@ func TestBootstrapRefuses(t *testing.T) {
 				}},
 				// spec 0049: the client key
 				{"a client key another tenant holds", func(t *testing.T, en *env, b *config.Bootstrap) {
-					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "other", "", ""); return err })
+					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "other", ""); return err })
 					must(t, func() error { _, err := en.d.Keys.AddClient(ctx, cli, "other", "file:client.pem"); return err })
 				}},
 				{"a client key that was retired", func(t *testing.T, en *env, b *config.Bootstrap) {
-					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme", ""); return err })
+					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme"); return err })
 					must(t, func() error {
 						k, err := en.d.Keys.AddClient(ctx, cli, "acme", "file:client.pem")
 						if err != nil {
@@ -413,7 +414,7 @@ func TestBootstrapRefuses(t *testing.T) {
 					one.SigningKeys = 1
 					store.SetCeilings(one)
 					t.Cleanup(func() { store.SetCeilings(was) })
-					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme", ""); return err })
+					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme"); return err })
 					must(t, func() error { _, err := en.d.Keys.AddClient(ctx, cli, "acme", "file:other.pem"); return err })
 				}},
 				{"a client key that is a channel's key", func(t *testing.T, en *env, b *config.Bootstrap) {
@@ -421,7 +422,7 @@ func TestBootstrapRefuses(t *testing.T) {
 					b.ClientKey = "file:same.pem"
 				}},
 				{"an issuer whose required claims differ", func(t *testing.T, en *env, b *config.Bootstrap) {
-					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme", ""); return err })
+					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme"); return err })
 					is, _ := b.Issuer.IssuerRecord()
 					is.RequiredClaims = map[string]string{}
 					must(t, func() error { _, err := en.d.Auth.AddIssuer(ctx, cli, "acme", is); return err })
@@ -456,7 +457,7 @@ func TestBootstrapAdopts(t *testing.T) {
 		t.Run(e.Name, func(t *testing.T) {
 			en := newEnv(t, e)
 			cli := authz.OSActor()
-			must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme", ""); return err })
+			must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme"); return err })
 			b := section()
 			if _, err := bootstrap.Run(ctx, en.d, b, serveOpts); !errors.Is(err, bootstrap.ErrRefused) {
 				t.Fatalf("serve created in an existing tenant: %v", err)
@@ -685,20 +686,20 @@ func TestBootstrapLimits(t *testing.T) {
 		t.Run(e.Name, func(t *testing.T) {
 			en := newEnv(t, e)
 			b := section()
-			b.Tenant.Limits = &config.Limits{Bytes: "10GiB", Channels: "0"}
+			b.Tenant.Limits = &config.Limits{Channels: "0"}
 			p, err := bootstrap.Check(ctx, en.d, b, serveOpts)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if i := slices.IndexFunc(p.Items, func(i bootstrap.Item) bool { return i.Kind == "limits" }); i < 0 ||
-				p.Items[i].Action != bootstrap.Create || p.Items[i].Detail != "bytes 10737418240, channels 0" {
+				p.Items[i].Action != bootstrap.Create || p.Items[i].Detail != "channels 0" {
 				t.Fatalf("the plan: %+v", p.Items)
 			}
 			if res, err := bootstrap.Run(ctx, en.d, b, serveOpts); err != nil || !res.Applied {
 				t.Fatalf("apply: %+v %v", res, err)
 			}
 			tn, err := en.st.GetTenant(ctx, "acme")
-			if err != nil || tn.Limits != (store.Limits{Bytes: 10 << 30, Channels: 0, Upstreams: store.LimitDefault, Publishers: store.LimitDefault}) {
+			if err != nil || tn.Limits != (store.Limits{Channels: 0}) {
 				t.Fatalf("the limits: %+v %v", tn.Limits, err)
 			}
 			if _, err := en.st.GetChannel(ctx, "acme", "prod"); err != nil {
@@ -716,7 +717,7 @@ func TestBootstrapLimits(t *testing.T) {
 				p.Items[i].Action != bootstrap.Add || p.Items[i].Detail != "channels 5" {
 				t.Fatalf("a changed limit: %+v", p.Items)
 			}
-			b.Tenant.Limits = &config.Limits{Bytes: "10GiB"}
+			b.Tenant.Limits = &config.Limits{Channels: "0"}
 			p, _ = bootstrap.Check(ctx, en.d, b, serveOpts)
 			if i := slices.IndexFunc(p.Items, func(i bootstrap.Item) bool { return i.Kind == "limits" }); i < 0 || p.Items[i].Action != bootstrap.Same {
 				t.Fatalf("the same limits: %+v", p.Items)

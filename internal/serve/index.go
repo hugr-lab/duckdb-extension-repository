@@ -420,9 +420,8 @@ func (h *Handler) artifact(w http.ResponseWriter, r *http.Request, rt route) {
 		notFound(w)
 		return
 	}
-	domain := sc.Tenant.StorageDomain
-	if !h.blob.HasDomain(domain) || (*h.publicDomains.Load())[domain] {
-		h.log.Error("serve: the tenant's storage domain is not configured or is public", "tenant", sc.Tenant.Name, "domain", domain)
+	if (*h.publicDomains.Load())[store.DefaultDomain] {
+		h.log.Error("serve: the storage domain is public", "tenant", sc.Tenant.Name, "domain", store.DefaultDomain)
 		plain(w, http.StatusServiceUnavailable, body503)
 		return
 	}
@@ -450,7 +449,7 @@ func (h *Handler) artifact(w http.ResponseWriter, r *http.Request, rt route) {
 		defer release()
 		// the icon is taken out of the store whole (it is at most metadata.icon_max_size) before
 		// anything is sent: a slow reader holds a download slot, and nothing of the store
-		if body, err = h.blob.ReadIcon(ctx, domain, a.SHA256, a.Size); err != nil {
+		if body, err = h.blob.ReadIcon(ctx, store.DefaultDomain, a.SHA256, a.Size); err != nil {
 			hd.Del("ETag")
 			h.fail(w, err)
 			return

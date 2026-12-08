@@ -134,10 +134,10 @@ func TestWarnEgressHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	admin := authz.Actor{Kind: authz.ActorOS, ID: "1:t"}
-	ten := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, HasDomain: func(d string) bool { return d == "default" }}
+	ten := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}}
 	ids := map[string]string{}
 	for _, name := range []string{"acme", "beta"} {
-		tn, err := ten.CreateTenant(ctx, admin, name, "", "")
+		tn, err := ten.CreateTenant(ctx, admin, name, "")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -52,6 +52,32 @@ var ErrNotClean = errors.New("start from a fresh store")
 // that changes meaning refuses a store it cannot convert (spec 0053).
 var prechecks = map[int]func(ctx context.Context, tx *Tx) error{
 	64: cleanStore, // spec 0053 phase 4a
+	67: oneDomain,  // spec 0053 phase 5a-2
+}
+
+// oneDomain refuses a store that keeps anything in a storage domain other than the default one (spec
+// 0053 phase 5a-2: one domain): a tenant that is not deleted living on another domain, or a row of
+// the blob tables of another domain. A deleted tenant's domain may have left the configuration: its
+// rows are gone.
+func oneDomain(ctx context.Context, tx *Tx) error {
+	var n int
+	if err := tx.queryRow(ctx, "SELECT COUNT(*) FROM tenants WHERE deleted_at IS NULL AND storage_domain <> ?", DefaultDomain).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return fmt.Errorf("the store holds a tenant on a storage domain other than %q, which this migration does not move (spec 0053: one storage domain): %w",
+			DefaultDomain, ErrNotClean)
+	}
+	for _, table := range []string{"blobs", "blob_claims", "blob_tombstones", "icon_claims", "icon_tombstones"} {
+		if err := tx.queryRow(ctx, "SELECT COUNT(*) FROM "+table+" WHERE domain <> ?", DefaultDomain).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("the store holds %s rows of a storage domain other than %q, which this migration does not move (spec 0053: one storage domain): %w",
+				table, DefaultDomain, ErrNotClean)
+		}
+	}
+	return nil
 }
 
 // cleanStore refuses a store that holds any upstream, publisher or build (spec 0053: a freshly

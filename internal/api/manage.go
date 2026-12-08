@@ -336,15 +336,14 @@ func (h *Handler) addCAPI(w http.ResponseWriter, r *http.Request, c caller, p pa
 // --- tenants ---
 
 type tenantOut struct {
-	Name          string       `json:"name"`
-	DisplayName   string       `json:"display_name,omitempty"`
-	State         string       `json:"state"`                    // active, suspended, deleting or deleted (spec 0019)
-	StorageDomain string       `json:"storage_domain,omitempty"` // server administrators only
-	CreatedAt     string       `json:"created_at"`
-	SuspendedAt   string       `json:"suspended_at,omitempty"`
-	DeletableAt   string       `json:"deletable_at,omitempty"` // server administrators only
-	Deletion      *deletionOut `json:"deletion,omitempty"`     // server administrators only
-	ETag          string       `json:"etag"`
+	Name        string       `json:"name"`
+	DisplayName string       `json:"display_name,omitempty"`
+	State       string       `json:"state"` // active, suspended, deleting or deleted (spec 0019)
+	CreatedAt   string       `json:"created_at"`
+	SuspendedAt string       `json:"suspended_at,omitempty"`
+	DeletableAt string       `json:"deletable_at,omitempty"` // server administrators only
+	Deletion    *deletionOut `json:"deletion,omitempty"`     // server administrators only
+	ETag        string       `json:"etag"`
 }
 
 type deletionOut struct {
@@ -384,13 +383,9 @@ func (h *Handler) withDeletion(o tenantOut, t store.Tenant, d *store.Deletion, c
 
 func versionTag(v int64) string { return `"v` + strconv.FormatInt(v, 10) + `"` }
 
-func tenantOf(t store.Tenant, c caller) tenantOut {
-	o := tenantOut{Name: t.Name, DisplayName: t.DisplayName, State: t.Phase(), CreatedAt: t.CreatedAt.UTC().Format(time.RFC3339),
+func tenantOf(t store.Tenant) tenantOut {
+	return tenantOut{Name: t.Name, DisplayName: t.DisplayName, State: t.Phase(), CreatedAt: t.CreatedAt.UTC().Format(time.RFC3339),
 		SuspendedAt: rfc3339(t.SuspendedAt), ETag: versionTag(t.Version)}
-	if c.admin {
-		o.StorageDomain = t.StorageDomain
-	}
-	return o
 }
 
 func (h *Handler) listTenants(w http.ResponseWriter, r *http.Request, c caller, _ params) {
@@ -412,16 +407,15 @@ func (h *Handler) listTenants(w http.ResponseWriter, r *http.Request, c caller, 
 	ts, next := paged(ts, func(t store.Tenant) string { return t.Name }, limit, after)
 	out := []tenantOut{}
 	for _, t := range ts {
-		out = append(out, h.withDeletion(tenantOf(t, c), t, nil, c))
+		out = append(out, h.withDeletion(tenantOf(t), t, nil, c))
 	}
 	reply(w, r, http.StatusOK, list("tenants", out, next), "", noStore)
 }
 
 func (h *Handler) createTenant(w http.ResponseWriter, r *http.Request, c caller, _ params) {
 	var in struct {
-		Name          string `json:"name"`
-		DisplayName   string `json:"display_name"`
-		StorageDomain string `json:"storage_domain"`
+		Name        string `json:"name"`
+		DisplayName string `json:"display_name"`
 		// Limits are the tenant's own limits, as a PUT of its limits takes them (spec 0038)
 		Limits map[string]json.RawMessage `json:"limits"`
 	}
@@ -434,12 +428,12 @@ func (h *Handler) createTenant(w http.ResponseWriter, r *http.Request, c caller,
 		return
 	}
 	a, _ := c.actor()
-	t, err := h.o.Tenants.CreateTenantWithLimits(r.Context(), a, in.Name, in.DisplayName, in.StorageDomain, limits)
+	t, err := h.o.Tenants.CreateTenantWithLimits(r.Context(), a, in.Name, in.DisplayName, limits)
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
 	}
-	created(w, r, "/api/v1/tenants/"+esc(t.Name), tenantOf(t, c), versionTag(t.Version))
+	created(w, r, "/api/v1/tenants/"+esc(t.Name), tenantOf(t), versionTag(t.Version))
 }
 
 func (h *Handler) getTenant(w http.ResponseWriter, r *http.Request, c caller, p params) {
@@ -450,7 +444,7 @@ func (h *Handler) getTenant(w http.ResponseWriter, r *http.Request, c caller, p 
 			h.serviceErr(w, err, false)
 			return
 		}
-		reply(w, r, http.StatusOK, h.withDeletion(tenantOf(t, c), t, d, c), versionTag(t.Version), noStore)
+		reply(w, r, http.StatusOK, h.withDeletion(tenantOf(t), t, d, c), versionTag(t.Version), noStore)
 		return
 	}
 	t, err := h.o.Tenants.GetTenant(r.Context(), a, p["t"])
@@ -458,7 +452,7 @@ func (h *Handler) getTenant(w http.ResponseWriter, r *http.Request, c caller, p 
 		h.serviceErr(w, err, false)
 		return
 	}
-	reply(w, r, http.StatusOK, tenantOf(t, c), versionTag(t.Version), noStore)
+	reply(w, r, http.StatusOK, tenantOf(t), versionTag(t.Version), noStore)
 }
 
 // deleteTenant starts a suspended tenant's deletion (spec 0019): an exact If-Match, 202 while the
@@ -483,7 +477,7 @@ func (h *Handler) deleteTenant(w http.ResponseWriter, r *http.Request, c caller,
 		h.serviceErr(w, err, false)
 		return
 	}
-	reply(w, r, http.StatusAccepted, h.withDeletion(tenantOf(t, c), t, &d, c), versionTag(t.Version), noStore)
+	reply(w, r, http.StatusAccepted, h.withDeletion(tenantOf(t), t, &d, c), versionTag(t.Version), noStore)
 }
 
 func (h *Handler) suspend(w http.ResponseWriter, r *http.Request, c caller, p params) {
@@ -522,7 +516,7 @@ func (h *Handler) setTenantState(w http.ResponseWriter, r *http.Request, c calle
 		h.serviceErr(w, err, false)
 		return
 	}
-	reply(w, r, http.StatusOK, h.withDeletion(tenantOf(t, c), t, nil, c), versionTag(t.Version), noStore)
+	reply(w, r, http.StatusOK, h.withDeletion(tenantOf(t), t, nil, c), versionTag(t.Version), noStore)
 }
 
 // --- audiences ---

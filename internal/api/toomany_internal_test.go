@@ -32,8 +32,8 @@ func TestTooManyTypes(t *testing.T) {
 			h.publishErr(w, fmt.Errorf("%w (catalogue.max_bytes)", store.ErrCatalogueFull), false)
 		}},
 		// spec 0038: a tenant limit, raisable or at its ceiling
-		{"a tenant's bytes limit", "tenant-limit", "", func(w http.ResponseWriter) {
-			h.publishErr(w, fmt.Errorf("x: %w", store.LimitRefused(store.LimitBytes, 1<<30)), false)
+		{"a tenant's channels limit", "tenant-limit", "", func(w http.ResponseWriter) {
+			h.serviceErr(w, store.LimitRefused(store.LimitChannels, 3), false)
 		}},
 		{"a tenant at the channels' ceiling", "tenant-limit", "", func(w http.ResponseWriter) {
 			h.serviceErr(w, store.LimitRefused(store.LimitChannels, int64(store.MaxChannels)), false)
@@ -58,15 +58,15 @@ func TestTenantLimitProblem(t *testing.T) {
 		err  error
 		want string
 	}{
-		{store.LimitRefused(store.LimitPublishers, 3), "a server administrator can raise it"},
-		{store.LimitRefused(store.LimitPublishers, int64(store.MaxPublishers)), "the most publishers kista allows"},
+		{store.LimitRefused(store.LimitChannels, 3), "a server administrator can raise it"},
+		{store.LimitRefused(store.LimitChannels, int64(store.MaxChannels)), "the most channels kista allows"},
 	} {
 		rec := httptest.NewRecorder()
 		if !limitProblem(rec, c.err) {
 			t.Fatal("not a limit's refusal")
 		}
 		var p struct{ Type, Detail, Limit string }
-		if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || p.Limit != "publishers" || !strings.Contains(p.Detail, c.want) {
+		if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || p.Limit != "channels" || !strings.Contains(p.Detail, c.want) {
 			t.Errorf("%v: %s", c.err, rec.Body)
 		}
 	}

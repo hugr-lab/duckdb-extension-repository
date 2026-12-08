@@ -21,7 +21,6 @@ export interface Tenant {
   name: string
   display_name?: string
   state: 'active' | 'suspended' | 'deleting' | 'deleted'
-  storage_domain?: string
   created_at: string
   suspended_at?: string
   deletable_at?: string
@@ -76,7 +75,7 @@ export function Server({ client, root }: { client: Client; root: string }) {
 
 function NewTenant({ client, root }: { client: Client; root: string }) {
   const nav = useNavigate()
-  const [f, setF] = useState({ name: '', display_name: '', storage_domain: '' })
+  const [f, setF] = useState({ name: '', display_name: '' })
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<unknown>(null)
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value })
@@ -96,10 +95,9 @@ function NewTenant({ client, root }: { client: Client; root: string }) {
   return (
     <Card title="New tenant">
       <form className="flex flex-col gap-4" onSubmit={submit}>
-        <div className="grid grid-cols-3 gap-4">
+        <div className="grid grid-cols-2 gap-4">
           <Field label="Name" hint="its path: /acme/…, lowercase letters, digits and -"><input className="field font-mono" required pattern="[a-z0-9][a-z0-9-]{0,62}" value={f.name} onChange={set('name')} /></Field>
           <Field label="Display name"><input className="field" maxLength={200} value={f.display_name} onChange={set('display_name')} /></Field>
-          <Field label="Storage domain" hint="empty: the default one"><input className="field font-mono" value={f.storage_domain} onChange={set('storage_domain')} /></Field>
         </div>
         {failure != null && <ErrorBox error={failure} />}
         <div><Button type="submit" tone="brand" disabled={busy}>Create</Button></div>
@@ -131,7 +129,6 @@ function Tenants({ client, root }: { client: Client; root: string }) {
             ['Tenant', (t) => <Link className="font-mono font-medium no-underline" to={`${root}/tenants/${seg(t.name)}`}>{t.name}</Link>],
             ['Name', (t) => t.display_name ?? ''],
             ['State', (t) => <Badge>{t.state}</Badge>],
-            ['Storage domain', (t) => <span className="font-mono text-[13px] text-ink-muted">{t.storage_domain ?? ''}</span>],
             ['Created', (t) => when(t.created_at)],
           ]}
         />

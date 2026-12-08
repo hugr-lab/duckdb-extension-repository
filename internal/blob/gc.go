@@ -241,16 +241,16 @@ func (c *Collector) release(ctx context.Context, domain string) {
 // builds deletes Builds no release references, unused for the grace.
 func (c *Collector) builds(ctx context.Context, domain string, cutoff time.Time, r *Result) error {
 	if !r.DryRun {
-		if _, err := c.Service.st.FillUsedAt(ctx, domain); err != nil {
+		if _, err := c.Service.st.FillUsedAt(ctx); err != nil {
 			return err
 		}
-		if _, err := c.Service.st.FillBodyLen(ctx, domain); err != nil { // spec 0038
+		if _, err := c.Service.st.FillBodyLen(ctx); err != nil {
 			return err
 		}
 	}
 	after := ""
 	for {
-		ids, err := c.Service.st.DeadBuilds(ctx, domain, cutoff, after, gcBatch)
+		ids, err := c.Service.st.DeadBuilds(ctx, cutoff, after, gcBatch)
 		if err != nil || len(ids) == 0 {
 			return err
 		}

@@ -285,7 +285,7 @@ func TestRevocationPass(t *testing.T) {
 }
 
 // Spec 0039: the pass pages, paces a 429, stores nothing on a dry run, and runs before the cells
-// whatever follows (a tenant at its bytes limit); a remote that is no kista is refused the switch,
+// whatever follows (the source's full catalogue); a remote that is no kista is refused the switch,
 // and one that stops answering while switched on is a problem that keeps its state.
 func TestRevocationRemote(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
@@ -312,10 +312,8 @@ func TestRevocationRemote(t *testing.T) {
 		if err != nil || !u.RemoteKista || !u.Revocations {
 			t.Fatalf("the switch: %+v %v", u, err)
 		}
-		// at the tenant's bytes limit the pass still runs first
-		if _, _, err := en.ten.SetTenantLimits(ctx, admin, "acme", map[string]int64{store.LimitBytes: 0}, ""); err != nil {
-			t.Fatal(err)
-		}
+		// at the source's full catalogue the pass still runs first
+		en.fillCatalogue(t, u, 1000)
 		reads := k.reads
 		if r := en.sync(t, false); r.Counts["revoked"] != 1 || k.reads != reads+2 {
 			t.Fatalf("paged and paced: %+v (reads %d)", r, k.reads-reads)

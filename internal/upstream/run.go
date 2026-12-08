@@ -223,8 +223,7 @@ var ErrNotDue = errors.New("upstream: not due")
 var errFailed = errors.New("the run failed")
 
 // bodyRoom is a run's (or a lazy fetch's) room for new bodies (spec 0038). Without room (the
-// tenant uses its whole bytes limit or the upstream's catalogue is full when it starts, or a cell
-// was refused by either since), a cell whose record holds no body (see holds) is skipped without a
+// upstream's catalogue is full when it starts, or a cell was refused by it since), a cell whose record holds no body (see holds) is skipped without a
 // request; a cell that holds a body runs as ever, and room decides its body.
 type bodyRoom struct {
 	mu    sync.Mutex
@@ -258,8 +257,8 @@ func (r *bodyRoom) refuse(err error) {
 	}
 }
 
-// newBodyRoom is the room a run or a lazy fetch starts with: none when the tenant uses all of its
-// bytes limit or the upstream's catalogue is full.
+// newBodyRoom is the room a run or a lazy fetch starts with: none when the upstream's catalogue is
+// full (catalogue.max_bytes).
 func (s *Service) newBodyRoom(ctx context.Context, u store.Upstream) (*bodyRoom, error) {
 	r := &bodyRoom{}
 	switch err := s.Releases.NewBodyRoom(ctx, u.TenantID, store.UpstreamSource(u.ID)); {
@@ -282,11 +281,9 @@ func holds(c store.UpstreamCell) bool {
 	return c.BodyHash != "" && c.Outcome != store.CellConflict && (conditional[c.Outcome] || c.Outcome == store.CellFailed)
 }
 
-// isRoomRefusal reports a refusal for room (spec 0038): the tenant's limit, the source's full
-// catalogue. Neither is the file's fault, and neither clears within a run.
-func isRoomRefusal(err error) bool {
-	return errors.Is(err, store.ErrTenantLimit) || errors.Is(err, store.ErrCatalogueFull)
-}
+// isRoomRefusal reports a refusal for room (spec 0038): the source's full catalogue (spec 0033). It
+// is not the file's fault, and does not clear within a run.
+func isRoomRefusal(err error) bool { return errors.Is(err, store.ErrCatalogueFull) }
 
 type cell struct{ version, platform, name string }
 
@@ -426,7 +423,7 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 	pu, _ := url.Parse(base)
 	g := s.gates()
 	hostGate := g.host(pu.Host, s.Config.maxPerHost())
-	// spec 0038: the tenant's use is read once here; the first refusal in a cell stops new downloads
+	// spec 0038: the catalogue's use is read once here; the first refusal in a cell stops new downloads
 	room, err := s.newBodyRoom(ctx, u)
 	if err != nil {
 		return err
@@ -644,7 +641,7 @@ const (
 
 // cell fetches and takes in one cell into the tenant's catalogue (spec 0053 phase 4b: channels take
 // it by their rules), and returns its record. room is the run's room for new bodies (spec 0038): a
-// cell meeting the tenant's limit or the source's full catalogue refuses it.
+// cell meeting the source's full catalogue refuses it.
 func (s *Service) cell(ctx context.Context, a authz.Actor, t store.Tenant, u store.Upstream, e store.UpstreamEntry,
 	keys []*rsa.PublicKey, base string, hostGate chan struct{}, c cell, prev store.UpstreamCell, dryRun bool, trigger string,
 	room *bodyRoom, rc *runCredential) store.UpstreamCell {
@@ -777,7 +774,7 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, t store.Tenant, u sto
 		return fail(store.CellFailed, err)
 	}
 	defer func() { <-g.ingest }()
-	sp, err := s.Blob.Spool(ctx, t.StorageDomain, body)
+	sp, err := s.Blob.Spool(ctx, store.DefaultDomain, body)
 	if err != nil {
 		if isIOError(err) && !errors.Is(err, blob.ErrRead) || ctx.Err() != nil {
 			return fail(store.CellFailed, err) // the spool's disk, or the run stopping

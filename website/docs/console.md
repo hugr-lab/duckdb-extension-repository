@@ -176,7 +176,7 @@ the server's administration or another tenant (each scope signs in on its own).
 | **Publishers** | tenant administrators | publishers, their keys (the public SSH keys their CI signs with: register, remove, last used), and what they may publish: **Grant** gives `publish` and `promote`, and says that a channel-scoped `publish` publishes nothing (publication is into the catalogue, which takes `publish` without a channel). A publisher's page shows its `id` (spec 0037) |
 | **Blocks** | tenant administrators | block a body by its hash with a reason (its releases are yanked in every channel); unblock; **What it is**: the tenant's catalogue builds of the body (spec 0041), "nothing in the catalogue" for one it holds nothing of |
 | **Licences** | tenant administrators | the tenant's licences, each with its catalogue **Entry** (spec 0035) (expiring within 30 days flagged); a licence's claims and limits; import a file into an entry: the dialog reads the file's extension and key, lists the entries whose live keys include it, each with its kind, preselects one only when it is the only one, and lets another be named (kista's `400 kid_untrusted` is shown); the licence stored in that entry is replaced after a confirmation; public or private, remove; each relaying upstream's last run, refusals and **Sync now**; the licence keys of the tenant's live builds, each with its entries and their builds, with a licence that no live build of its entry declares flagged. See [Licensing](licensing.md) |
-| **Limits** | tenant administrators | the tenant's [limits](administration/tenants-and-channels.md#limits) (spec 0038), read only: for bytes, channels, upstreams and publishers, what is used, what applies (a reached limit marked) and what is set (`default`, `unlimited` or a value). A server administrator sets them with the CLI or the API |
+| **Limits** | tenant administrators | the tenant's [limit](administration/tenants-and-channels.md#limits) (spec 0038), read only: for channels, what is used, what applies (a reached limit marked) and what is set (`default`, `unlimited` or a value). A server administrator sets it with the CLI or the API |
 | **Events** | auditors | the tenant's events with the API's filters, the kinds' families as chips (`release.*`, a list of them sent as one `kind`), and an event's detail |
 | **Statistics** | administrators, auditors | **Downloads**: per day over 7, 30 or 90 days, and by extension, version or platform; **Usage**: the users per day, and users and events by day, extension or version, with use without a valid licence apart; within the caller's grants |
 
@@ -251,7 +251,7 @@ The server scope adds:
 
 | Section | What it does |
 | --- | --- |
-| **Tenants** | every tenant but deleted ones (name, state, storage domain); create, suspend, resume, delete; open a tenant with every right |
+| **Tenants** | every tenant but deleted ones (name, state); create, suspend, resume, delete; open a tenant with every right |
 | **DuckDB versions** | list and add DuckDB versions with their maximum C API per major; add a C API |
 | **Credentials** | the configured upstream credentials: name, kind, the tenants that may use each, its prefixes, whether its releases may be public; never their settings |
 | **Server events** | the server's own events |

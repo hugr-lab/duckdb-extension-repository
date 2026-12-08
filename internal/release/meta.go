@@ -342,7 +342,7 @@ func (s *Service) EntryIcon(ctx context.Context, a authz.Actor, tenant, packageT
 	if !ok || m.IconSHA256 == "" {
 		return nil, fmt.Errorf("%w: the entry has no icon", store.ErrNotFound)
 	}
-	return s.Blob.ReadIcon(ctx, x.t.StorageDomain, m.IconSHA256, m.IconBytes)
+	return s.Blob.ReadIcon(ctx, store.DefaultDomain, m.IconSHA256, m.IconBytes)
 }
 
 // MayWriteEntryMeta reports whether a caller may write an entry's metadata (the checks
@@ -420,7 +420,7 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 	if data != nil && blob.ContentHash(data) == cur.IconSHA256 {
 		// not uploaded again while its object is there and matches; a missing or changed one is
 		// uploaded again below (the write repairs it), so a row never stands without its object
-		switch _, err := s.Blob.ReadIcon(ctx, x.t.StorageDomain, cur.IconSHA256, cur.IconBytes); {
+		switch _, err := s.Blob.ReadIcon(ctx, store.DefaultDomain, cur.IconSHA256, cur.IconBytes); {
 		case err == nil:
 			keep, data, derived = cur.IconSHA256, nil, true
 		case !errors.Is(err, blob.ErrCorrupt):
@@ -463,13 +463,8 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 				"hold as many bytes as it may", store.ErrCatalogueFull)
 		}
 	}
-	// spec 0038: the tenant's bytes limit, for every writer, before anything is uploaded; checked again
-	// in the row's transaction
-	if err := s.Store.BytesRoom(ctx, x.t.ID, "", int64(len(data))-cur.IconBytes); err != nil {
-		return EntryMetaView{}, err
-	}
 	for attempt := 0; ; attempt++ {
-		sha, claim, err := s.Blob.PutIcon(ctx, x.t.StorageDomain, data)
+		sha, claim, err := s.Blob.PutIcon(ctx, store.DefaultDomain, data)
 		if err != nil {
 			return EntryMetaView{}, err
 		}
@@ -478,7 +473,7 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 			continue // claim again, upload again
 		}
 		if err != nil {
-			_ = s.Blob.ReleaseIcon(context.WithoutCancel(ctx), x.t.StorageDomain, sha, claim)
+			_ = s.Blob.ReleaseIcon(context.WithoutCancel(ctx), store.DefaultDomain, sha, claim)
 			err = &UploadedError{Err: err}
 		}
 		return v, err
@@ -501,12 +496,7 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 	}
 	locks := []string{store.PublisherAuthLock(x.t.ID)}
 	if sha != "" {
-		locks = append(locks, store.IconLock(x.t.StorageDomain, sha))
-		bytes, err := s.Store.BytesLocks(ctx, x.t.ID) // spec 0038: last
-		if err != nil {
-			return EntryMetaView{}, err
-		}
-		locks = append(locks, bytes...)
+		locks = append(locks, store.IconLock(store.DefaultDomain, sha))
 	}
 	var out EntryMetaView
 	err := s.Store.InTenantTx(ctx, x.t.ID, locks, func(tx *store.Tx) error {
@@ -535,10 +525,7 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 		case keep != "":
 			next.IconSHA256, next.IconWidth, next.IconHeight, next.IconBytes = cur.IconSHA256, cur.IconWidth, cur.IconHeight, cur.IconBytes
 		case sha != "":
-			if err := tx.BytesRoom(ctx, x.t.ID, "", size-cur.IconBytes); err != nil { // spec 0038
-				return err
-			}
-			if err := tx.CommitIcon(ctx, x.t.StorageDomain, sha, claim); err != nil {
+			if err := tx.CommitIcon(ctx, store.DefaultDomain, sha, claim); err != nil {
 				return err
 			}
 			next.IconSHA256, next.IconWidth, next.IconHeight, next.IconBytes = sha, info.Width, info.Height, size

@@ -310,7 +310,7 @@ Where extension bodies are stored. The whole block is file-only. See [Storage](s
 
 | Setting | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `blob.domains` | list | one `fs` domain named `default` at `/var/lib/kista/blobs` | Named stores. When set, it must include `default`. |
+| `blob.domains` | list | one `fs` domain named `default` at `/var/lib/kista/blobs` | The one storage domain, named `default`, for every tenant (spec 0053): a list of one. |
 | `blob.spool_dir` | absolute path | `/var/lib/kista/spool` | Local scratch for uploads and downloads; one per replica. |
 | `blob.max_body` | size | `1GiB` | The largest body accepted; at most `4GiB`. |
 | `blob.max_ingests` | integer | `4` | Bodies taken in at once; `1..256`. |
@@ -319,7 +319,7 @@ Each domain:
 
 | Setting | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `name` | string | required | `[a-z][a-z0-9-]{0,15}`, unique. Tenants choose a domain at creation; `default` otherwise. |
+| `name` | string | required | `default`. |
 | `kind` | `fs`, `s3`, `azureblob`, `gcs` | required | Exactly one block matching `kind`. |
 | `timeout` | duration | `30s` | Remote stores only: connect, headers and idle reads/writes; `1s..5m`. |
 | `fs.root` | absolute path | required | A clean absolute directory (a local disk or a mounted volume). |
@@ -348,9 +348,6 @@ Each domain:
 | `gcs.principal` | service account email | none | As in `gcpkms`. Required outside dev. |
 | `gcs.credentials_file` | absolute path | none | As in `gcpkms`. Absent: the metadata server. |
 | `gcs.endpoint_url` | URL | none | fake-gcs-server only: dev only, on loopback, without `credentials_file`. |
-
-Two domains may not share a store (an overlapping `fs.root`, or the same bucket or container with
-overlapping prefixes): one's garbage collection would delete the other's objects.
 
 ## serve
 
@@ -648,8 +645,8 @@ File-only. See [The catalogue](upstreams.md#the-catalogue-and-a-channels-rules).
 | `catalogue.keep_landed` | integer | `3` | How many versions of a name a publisher or the tenant keeps landed (in the catalogue, placed nowhere), the newest of each platform and slot; the placement pass's hourly sweep leaves older ones to the [collector](storage.md#garbage-collection). Lowering it is one-way: the next sweep unlands the older versions, and raising it again does not bring them back. A mirror's landed builds follow its cells instead. `1..1000`. |
 | `catalogue.max_bytes` | size | `100GiB` | The bodies of a source's builds placed nowhere, with its entries' icons; `1GiB..1PiB`. A new build beyond it is refused (`429` `catalogue-full` for a publication, without `Retry-After`; a mirror's cell `failed`) until some are placed or purged; an administrator's add is not bounded. |
 
-Beside this per-source cap, each tenant has [limits](administration/tenants-and-channels.md#limits)
-on its own bytes as a whole (spec 0038); a refusal names its own type (`tenant-limit`).
+This per-source cap is the only bound on bytes (spec 0053 phase 5a-2: the tenant's bytes limit is
+gone).
 
 ## metadata
 
@@ -709,32 +706,28 @@ is that 4 MiB.
 
 ## limits
 
-A tenant's default limits (spec 0038): what a tenant without values of its own may make its
-catalogue grow by, and how many channels, upstreams and publishers of its own it holds. File-only.
-A server administrator sets a tenant's own values over the API or the CLI (see
-[Limits](administration/tenants-and-channels.md#limits)); they replace these.
+A tenant's default limit (spec 0038): how many channels a tenant without a value of its own holds
+(spec 0053 phase 5a-2: the limits `bytes`, `upstreams` and `publishers` are gone; a file that sets
+one is refused). File-only. A server administrator sets a tenant's own value over the API or the CLI
+(see [Limits](administration/tenants-and-channels.md#limits)); it replaces this one.
 
 ```yaml
 limits:
-  bytes: unlimited     # its own catalogue bytes: a size (50GiB), 0 (none) or unlimited
   channels: unlimited  # a number up to its ceiling (1000 by default), 0 (none) or unlimited (the ceiling)
-  upstreams: unlimited # up to its ceiling (100)
-  publishers: unlimited # up to its ceiling (200)
 ```
 
 | Setting | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `limits.bytes` | size, `0` or `unlimited` | `unlimited` | The tenant's own catalogue bytes: each distinct body of its kept builds, and its entries' icons. |
 | `limits.channels` | number, `0` or `unlimited` | `unlimited` (the ceiling) | Its channels. |
-| `limits.upstreams` | number, `0` or `unlimited` | `unlimited` (the ceiling) | Its upstreams. |
-| `limits.publishers` | number, `0` or `unlimited` | `unlimited` (the ceiling) | Its publishers. |
 
 :::warning `0` means none here
 Unlike kista's other settings, where `0` means "the default", a limit of `0` allows **no** growth
-of that kind at all. Leave a key out, or write `unlimited`, for no limit.
+of that kind at all. Leave the key out, or write `unlimited`, for no limit but the ceiling.
 :::
 
 - A count above its ceiling, or a value that is none of these, refuses to start.
+- The kinds whose limits went keep their ceilings: a tenant holds at most `limits.ceilings.upstreams`
+  upstreams and `limits.ceilings.publishers` publishers.
 - **A backstop, not a plan.** A change here changes every tenant without values of its own, across
   every replica as it restarts, and writes no event. A hosted service puts explicit values on each
   tenant instead (`POST /api/v1/tenants` takes them).
@@ -895,9 +888,8 @@ bootstrap:
   tenant:
     name: acme
     display_name: Acme
-    domain: default                      # a blob domain; default: default
     audiences: [api://kista-acme]        # as tenant audience add
-    limits: { bytes: 50GiB, channels: 20 }   # optional, its own limits (spec 0038); those named are set
+    limits: { channels: 20 }             # optional, its own limit (spec 0038)
   channels:
     - name: prod
       kind: signed                       # signed (needs key) or passthrough
@@ -1010,7 +1002,6 @@ bootstrap:
     reference, an upstream, or a name within an upstream (spec 0053 phase 4d: two upstreams of one
     channel may list one name, and two of them may take `*`: each is its own source, the follow set
     first taking the name);
-  - the domain must be a configured blob domain;
   - an audience may be neither under `serve.public_url` nor a server audience;
   - the issuer passes the checks of `issuer add` (https, `max_lifetime` within 1m to 7d);
   - with `egress.hosts_enforce`, the issuer's URL and explicit `jwks_uri`, and each upstream's
@@ -1097,7 +1088,7 @@ signers:
 
 blob:
   domains:
-    - name: default                # required whenever domains are listed
+    - name: default                # the one domain
       kind: s3
       s3:
         endpoint: https://s3.eu-central-1.amazonaws.com

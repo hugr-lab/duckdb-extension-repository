@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a planned, its first pull request (5a-1, the settings) implemented
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a planned, its pull requests 5a-1 (the settings) and 5a-2 (one storage domain and the limits) implemented
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -902,7 +902,8 @@ below the migration they test *(coordinator, review)*.
    share is bound alone by a test (a fresh `Puller` per limit, `admit` internally); the byte tests set
    `max_bytes` to the backlog's bodies, so the backlog counts, and the administrator's add is tested on
    the bounded service.
-2. **5a-2, one storage domain and the limits** (migration `0067_one_storage_domain`). Precheck: a
+2. **5a-2, one storage domain and the limits** (migration `0067_one_storage_domain`): *implemented,
+   2026-12-08*. Precheck: a
    tenant with `deleted_at` null whose domain is not `default`, or a row of `blobs`, `blob_claims`,
    `blob_tombstones`, `icon_claims`, `icon_tombstones` of another domain. It copies the `default`
    domain's pin (kind, store id) into `deployment`, inserting the row if there is none (Q7), then
@@ -924,6 +925,22 @@ below the migration they test *(coordinator, review)*.
    digest (`kista admin bootstrap -accept`). Docs: `storage.md`, `configuration.md`,
    `tenants-and-channels.md`, `commands.md`, `api.md`, `console.md`, `security.md` (storage isolation
    goes), `backup-restore.md`, `upgrading.md`.
+   *As built* *(drafting)*: the blob package keeps its domain argument, always `default`
+   (`store.DefaultDomain`); its service takes one domain, named `default`, its pin read and written in
+   `deployment` (`GetBlobPin`, `PinBlob`); the configuration's overlap checks between domains, the
+   missing-domain report (`MissingDomains`, `blob check`'s tenant lines) and the tenant's domain in
+   serving go, serving refusing a body only while the domain is found public. The collector's reads of
+   builds, icons, attachments and upload chunks name no domain. With the bytes limit go its locks,
+   its room checks on every intake and icon, the `tenant-limit` branches of the publication and
+   metadata answers, and the start-up fill of builds' lengths (`FillBodyLen` stays the collector's
+   until 5a-4). The limits' ETag is `"l<channels>"`. A bootstrap section's digest moves with this
+   version (`Defaulted` filled the domain in): every applied one takes `-accept`. The converted tests
+   are `TestLazyAskAtFullCatalogue`, `TestPullAtFullCatalogue` and `TestRunAtLimitKeepsBodies` (with
+   `TestRevocationRemote`'s run at a full catalogue), a full catalogue made by an entry's icon where no
+   build is placed nowhere; new: `TestMigrationOneStorageDomain` (three dialects: the pin moved, a
+   deployment row made with it, the columns gone, `channels` kept, a deleted tenant of another domain
+   passing, both refusals with nothing applied) and `TestDeploymentAndBlobPin`. No `deploy/` recipe,
+   chart value, template or form names another domain or a removed limit.
 3. **5a-3, the publishers become the tenant's keys** (migration `0068_tenant_keys`). Precheck
    `liftClean` (a bootstrapped store with `bootstrap.upstreams` is refused: the upgrade notes say so).
    Schema: drops `publishers`; `publisher_keys` made again without `publisher_id` (the tenant;

@@ -32,8 +32,6 @@ const maxAttempts = 8
 type Tx struct {
 	s  *Store
 	tx *sql.Tx
-	// keys are the lock keys it holds (spec 0038: the tenant's bytes lock, taken late)
-	keys []string
 }
 
 func (t *Tx) exec(ctx context.Context, q string, args ...any) (sql.Result, error) {
@@ -127,7 +125,7 @@ func (s *Store) once(ctx context.Context, lockKeys []string, fn func(*Tx) error)
 			return err
 		}
 	}
-	tx := &Tx{s: s, tx: sqlTx, keys: lockKeys}
+	tx := &Tx{s: s, tx: sqlTx}
 	if err = fn(tx); err != nil {
 		return err
 	}

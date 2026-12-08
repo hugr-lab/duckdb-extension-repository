@@ -95,12 +95,12 @@ func (s *Service) DeleteChunk(ctx context.Context, domain, key string) error {
 func (c *Collector) bundleUploads(ctx context.Context, d Domain, cutoff time.Time, r *Result) error {
 	st := c.Service.st
 	if !r.DryRun && c.UploadTTL > 0 {
-		if _, err := st.ExpireUploads(ctx, d.Name, st.Now(), c.UploadTTL, c.UploadMaxAge); err != nil {
+		if _, err := st.ExpireUploads(ctx, st.Now(), c.UploadTTL, c.UploadMaxAge); err != nil {
 			return err
 		}
 	}
 	for {
-		done, err := st.DoneChunks(ctx, d.Name, 500)
+		done, err := st.DoneChunks(ctx, 500)
 		if err != nil || len(done) == 0 {
 			return c.orphanChunks(ctx, d, cutoff, r, err)
 		}

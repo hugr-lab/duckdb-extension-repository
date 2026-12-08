@@ -80,7 +80,7 @@ func (s *Service) DeleteAttachment(ctx context.Context, domain, id string) error
 func (c *Collector) attachments(ctx context.Context, d Domain, cutoff time.Time, r *Result) error {
 	st := c.Service.st
 	for {
-		gone, err := st.AttachmentsOfGoneBodies(ctx, d.Name, gcBatch)
+		gone, err := st.AttachmentsOfGoneBodies(ctx, gcBatch)
 		if err != nil || len(gone) == 0 {
 			if err != nil {
 				return err
@@ -116,7 +116,7 @@ func (c *Collector) attachments(ctx context.Context, d Domain, cutoff time.Time,
 	}
 	// superseded versions older than a year go (spec 0011), a page a pass
 	year := st.Now().AddDate(-1, 0, 0)
-	superseded, err := st.SupersededBefore(ctx, d.Name, year, gcBatch)
+	superseded, err := st.SupersededBefore(ctx, year, gcBatch)
 	if err != nil {
 		return err
 	}

@@ -179,12 +179,6 @@ func TestIconObjects(t *testing.T) {
 		if err != nil || len(un) != 1 || un[0] != gone {
 			t.Fatalf("unreferenced: %v %v", un, err)
 		}
-		if un, _ := icons.Unreferenced(ctx, "other", []string{used}); len(un) != 1 {
-			t.Fatalf("another domain's tenants reference nothing here: %v", un)
-		}
-		if ok, err := icons.Mark(ctx, "other", used); err != nil || !ok {
-			t.Fatalf("an icon of the same hash in another domain is not marked: %v %v", ok, err)
-		}
 		if ok, err := icons.Mark(ctx, "default", used); err != nil || ok {
 			t.Fatalf("a referenced icon marked: %v %v", ok, err)
 		}

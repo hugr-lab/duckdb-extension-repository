@@ -9,7 +9,8 @@ import (
 	"time"
 )
 
-// DefaultDomain is the storage domain of tenants created without one.
+// DefaultDomain is the one storage domain (spec 0053 phase 5a-2): every body, icon, document and
+// upload chunk is stored in it.
 const DefaultDomain = "default"
 
 var domainRule = regexp.MustCompile(`^[a-z][a-z0-9-]{0,15}$`)
@@ -171,29 +172,37 @@ func (t *Tx) PutBlob(ctx context.Context, b *Blob) error {
 	return err
 }
 
-// StorageDomain is a domain pinned to its store.
-type StorageDomain struct {
-	Name, Kind, StoreID string
-	CreatedAt           time.Time
+// BlobPin is the blob store the deployment first used (spec 0005; spec 0053 phase 5a-2: the one
+// domain's, kept with the deployment): its kind and its store's id.
+type BlobPin struct{ Kind, StoreID string }
+
+// GetBlobPin reads the deployment's blob pin; ErrNotFound before the first pin (the deployment row
+// exists: DeploymentID makes it first).
+func (t *Tx) GetBlobPin(ctx context.Context) (BlobPin, error) {
+	var kind, id sql.NullString
+	err := t.queryRow(ctx, "SELECT blob_kind, blob_store_id FROM deployment WHERE one = 1").Scan(&kind, &id)
+	if err == nil && (!kind.Valid || !id.Valid) {
+		err = sql.ErrNoRows
+	}
+	return BlobPin{Kind: kind.String, StoreID: id.String}, notFound(err, "the blob store's pin")
 }
 
-// GetStorageDomain reads a pinned domain.
-func (t *Tx) GetStorageDomain(ctx context.Context, name string) (StorageDomain, error) {
-	var d StorageDomain
-	err := t.queryRow(ctx, "SELECT name, kind, store_id, created_at FROM storage_domains WHERE name = ?", name).
-		Scan(&d.Name, &d.Kind, &d.StoreID, scanTime{&d.CreatedAt})
-	return d, notFound(err, "storage domain "+name)
-}
-
-// PinStorageDomain inserts a domain's pin.
-func (t *Tx) PinStorageDomain(ctx context.Context, d *StorageDomain) error {
-	if err := ValidDomain(d.Name); err != nil {
+// PinBlob records the deployment's blob pin, once: a pin present already is ErrExists.
+func (t *Tx) PinBlob(ctx context.Context, p BlobPin) error {
+	if p.Kind == "" || p.StoreID == "" {
+		return fmt.Errorf("%w: a blob pin names its kind and store", ErrInvalid)
+	}
+	res, err := t.exec(ctx, "UPDATE deployment SET blob_kind = ?, blob_store_id = ? WHERE one = 1 AND blob_store_id IS NULL", p.Kind, p.StoreID)
+	if err != nil {
 		return err
 	}
-	d.CreatedAt = t.Now()
-	_, err := t.exec(ctx, "INSERT INTO storage_domains (name, kind, store_id, created_at) VALUES (?, ?, ?, ?)",
-		d.Name, d.Kind, d.StoreID, t.s.d.timeArg(d.CreatedAt))
-	return t.s.mapErr(err, "storage domain "+d.Name)
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		if err == nil {
+			err = fmt.Errorf("%w: the blob store's pin", ErrExists)
+		}
+		return err
+	}
+	return nil
 }
 
 // DeploymentID returns this deployment's id, creating it on first use.

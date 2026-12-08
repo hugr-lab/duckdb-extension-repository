@@ -288,12 +288,12 @@ func newEnvWith(t *testing.T, e storetest.Engine, maxBody int64, ec egress.Confi
 	en := &env{blob: bs, blobDir: blobDir, ks: ks, dir: dir, st: st, repo: newRepo(t), key: k, fp: extfile.Fingerprint(&k.PublicKey)}
 	en.repo.keys = []string{base64.StdEncoding.EncodeToString(der)}
 	en.rel = &release.Service{Store: st, Blob: bs, Signers: ks, Authz: authz.ServerAdmin{}}
-	en.ten = &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, HasDomain: func(d string) bool { return d == "default" }}
+	en.ten = &tenants.Service{Store: st, Authz: authz.ServerAdmin{}}
 	// TempDir does not exist: a run creates it, as kista admin bundle export -sync needs
 	en.up = &upstream.Service{Store: st, Releases: en.rel, Blob: bs, Fetch: eg, Authz: authz.ServerAdmin{},
 		MaxBody: maxBody, MaxIngests: 4, TempDir: filepath.Join(t.TempDir(), "spool", "upstream"), Log: slog.New(slog.DiscardHandler)}
 	en.run = &upstream.Runner{Service: en.up, Holder: "test", Log: slog.New(slog.DiscardHandler)}
-	must(t, func() error { _, err := en.ten.CreateTenant(ctx, admin, "acme", "", ""); return err })
+	must(t, func() error { _, err := en.ten.CreateTenant(ctx, admin, "acme", ""); return err })
 	must(t, func() error {
 		_, err := en.ten.AddVersion(ctx, admin, "v2.0.0", "release", []string{"v1.5.6", "v2.0.0"})
 		return err
@@ -1307,7 +1307,7 @@ func TestUpstreamManualLands(t *testing.T) {
 		if rs, err := en.st.ListReleases(ctx, ch.ID, "acl"); err != nil || len(rs) != 1 || rs[0].PackageVersion != "1.0" {
 			t.Fatalf("placed under a manual rule: %+v %v", rs, err)
 		}
-		dead, err := en.st.DeadBuilds(ctx, "default", time.Now().Add(time.Hour), "", 100)
+		dead, err := en.st.DeadBuilds(ctx, time.Now().Add(time.Hour), "", 100)
 		if err != nil || len(dead) != 0 {
 			t.Fatalf("a landed build collectable: %v %v", dead, err)
 		}

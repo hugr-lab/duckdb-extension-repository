@@ -51,13 +51,8 @@ func slotErr(origin string, err error) error {
 // room refuses a new build of a source whose catalogue backlog (builds placed nowhere) holds as
 // many bytes as it may (catalogue.max_bytes); a body the source has already is no new entry, and an
 // administrator's add is not bounded. The use is read outside any lock: concurrent intakes may pass
-// it together (bounded by the upload slots). The tenant's bytes limit comes first, for an
-// administrator's add too (spec 0038): an early refusal before the body is stored, which the build's
-// insert makes again under the tenant's bytes lock.
+// it together (bounded by the upload slots).
 func (s *Service) room(ctx context.Context, b store.Build, size int64, admin bool) error {
-	if err := s.Store.BytesRoom(ctx, b.TenantID, b.BodyHash, size); err != nil {
-		return usageErr(err)
-	}
 	if admin || s.MaxBytes <= 0 {
 		return nil
 	}
@@ -83,20 +78,17 @@ func (s *Service) sourceRoom(ctx context.Context, tenantID, source string, size 
 
 // usageErr is a room check's error: a refusal as it is, a use that could not be read as ErrUsage.
 func usageErr(err error) error {
-	if err == nil || errors.Is(err, store.ErrTenantLimit) || errors.Is(err, store.ErrCatalogueFull) {
+	if err == nil || errors.Is(err, store.ErrCatalogueFull) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrUsage, err)
 }
 
 // NewBodyRoom refuses a new body for a source before its download (spec 0038: an upstream's cell),
-// when the tenant uses all of its bytes limit or the source's catalogue backlog is full (spec 0033).
-// It cannot tell a body the tenant has already, which room passes after the download: a caller
-// asks it only for a cell that would bring a new body.
+// when the source's catalogue backlog is full (spec 0033). It cannot tell a body the source has
+// already, which room passes after the download: a caller asks it only for a cell that would bring
+// a new body.
 func (s *Service) NewBodyRoom(ctx context.Context, tenantID, source string) error {
-	if err := s.Store.BytesRoom(ctx, tenantID, "", 1); err != nil {
-		return usageErr(err)
-	}
 	if s.MaxBytes <= 0 {
 		return nil
 	}
@@ -135,7 +127,7 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 	if o.NoWait {
 		spool = s.Blob.SpoolNoWait
 	}
-	sp, err := spool(ctx, t.StorageDomain, r)
+	sp, err := spool(ctx, store.DefaultDomain, r)
 	if err != nil {
 		return store.Build{}, false, err
 	}
@@ -213,8 +205,6 @@ func (s *Service) intake(ctx context.Context, sp *blob.Spool, it *item, size int
 		if err := s.room(ctx, b, size, admin); err != nil {
 			return false, err
 		}
-	} else if err := s.Store.BytesRoom(ctx, b.TenantID, b.BodyHash, size); err != nil {
-		return existed, usageErr(err)
 	}
 	if dry {
 		return existed, nil

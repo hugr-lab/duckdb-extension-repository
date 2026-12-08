@@ -72,8 +72,8 @@ type Build struct {
 	DuckDBVersion    string // cpp, c_struct_unstable
 	CAPI             *CAPI  // c_struct
 	BodyHash, Origin string
-	// BodyLen is the body's length (spec 0038: a tenant's bytes); 0 for a row an older replica
-	// inserted, until the collector fills it
+	// BodyLen is the body's length (a retention plan's bytes); 0 for a row an older replica inserted,
+	// until the collector fills it
 	BodyLen         int64
 	OriginSignature []byte
 	Checked         bool // passed spec 0008's file checks; set once, never cleared
@@ -278,10 +278,6 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
 		return err
 	}
 	b.RevokedAt = time.Time{}
-	// spec 0038: a new body of the tenant's own source within its bytes limit
-	if err := t.BytesRoom(ctx, b.TenantID, b.BodyHash, max(b.BodyLen, 1)); err != nil {
-		return err
-	}
 	b.Landed = false
 	b.WithdrawnAt, b.WithdrawnReason = time.Time{}, ""
 	var bodyLen any // NULL when unknown: the collector fills it (FillBodyLen)
@@ -473,9 +469,6 @@ func (t *Tx) InsertRelease(ctx context.Context, r *Release, actor string) error 
 	}
 	if len(r.Provenance) > 4000 {
 		return fmt.Errorf("%w: provenance is too long", ErrInvalid)
-	}
-	if err := t.keepRoom(ctx, r.BuildID); err != nil { // spec 0038: kept within the tenant's bytes limit
-		return err
 	}
 	_, err := t.exec(ctx, `INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state,
 visibility, seq, created_at, created_by, state_changed_at, state_changed_by, version, origin, provenance, origin_signature,
@@ -696,10 +689,10 @@ func (s *Store) GetServeChannel(ctx context.Context, tenant, channel string) (Se
 	var serving sql.NullString
 	var hold int64
 	t, c := &sc.Tenant, &sc.Channel
-	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT t.id, t.name, t.state, t.storage_domain, t.auth_version, c.id, c.tenant_id,
+	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT t.id, t.name, t.state, t.auth_version, c.id, c.tenant_id,
 c.name, c.kind, c.version, c.serving_key_id, c.release_version, c.package_type, c.hold_seconds, c.info_version
 FROM channels c JOIN tenants t ON t.id = c.tenant_id
-WHERE t.name = ? AND c.name = ? AND t.deleting_at IS NULL`), tenant, channel).Scan(&t.ID, &t.Name, &t.State, &t.StorageDomain, &t.AuthVersion, &c.ID, &c.TenantID,
+WHERE t.name = ? AND c.name = ? AND t.deleting_at IS NULL`), tenant, channel).Scan(&t.ID, &t.Name, &t.State, &t.AuthVersion, &c.ID, &c.TenantID,
 		&c.Name, &c.Kind, &c.Version, &serving, &c.ReleaseVersion, &c.PackageType, &hold, &c.InfoVersion)
 	c.ServingKeyID, c.Hold = serving.String, time.Duration(hold)*time.Second
 	if err == nil && !pkgtype.Known(c.PackageType) {
