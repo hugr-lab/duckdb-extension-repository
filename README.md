@@ -31,4 +31,7 @@ grants for private extensions (spec 0006). See `specs/`. Enterest is the hosted 
 
 Documentation: https://hugr-lab.github.io/duckdb-extension-repository/ (the source is in `website/`).
 
+Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md) - issues first for larger changes, and every commit signed
+off (DCO).
+
 Licensed under the Apache License, Version 2.0.

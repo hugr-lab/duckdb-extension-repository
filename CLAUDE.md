@@ -43,3 +43,5 @@ and the DuckDB behaviour the design relies on (with source locations on the duck
 - Everything in the repository and on GitHub is in English: code, comments, specs, commit
   messages, issues, PRs and reviews.
 - Personal, untracked instructions go in `CLAUDE.local.md` (gitignored).
+- Contributions: the DCO check (`.github/workflows/dco.yml`, `CONTRIBUTING.md`) fails an outside PR whose commits
+  lack `Signed-off-by`; the maintainer's and bots' PRs are exempt.
