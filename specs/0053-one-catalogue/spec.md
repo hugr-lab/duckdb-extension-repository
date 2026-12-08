@@ -831,6 +831,207 @@ simplest way for the owner's review.
   as `TestTakeNameRenewsSnapshot`, `TestNotCurrentKeepsReplacement`, `TestReplacedBy` and the
   upstream revocations in `TestLiveKeysPerEntry`.
 
+### Plan (phase 5a)
+
+*(drafting, 2026-12-08, checked at `97077a1`; for the owner's review before any code.)* The questions
+at the end go to the owner; each names the choice this plan takes until answered.
+
+**What the Delivery row and the Data model ask of 5a, and what cannot land without 5b.** The Data
+model drops `tenant_id` in 5a from `upstreams` and its children, `bundle_*`, `attachments` and
+`tenant_credentials` (into `credentials`), and drops `client_keys`; the services that stop reading
+those columns are 5b's ("upstreams and credentials at the server", "documents and visibility",
+"server licence rows", "the relay and the revocations read … reworked onto server rows and
+`taken_back`"). An upstream's tenant is read today by: the upstream routes' grants
+(`tenants/{t}/upstreams…`); its events and its run's actor (`upstream:<tenant>/<name>`); the tenant's
+upstream lock; its credential (`tenant:<name>` resolves in its tenant, signed with that tenant's
+`client_keys` row; `upstreams.credentials[].tenants`, `bundle_keys`, `bundle_sources` name tenants);
+the licence relay, which writes licences into that tenant (`license_syncs.tenant_id`); its
+revocations, applied as the tenant's blocks and yanks (`upstream_revocations`, `upstream_blocks`,
+`upstream_yanks`, each with `tenant_id`); the cells caps (`tenant_cells`). With `tenant_id` gone and
+those services unchanged, there is no tenant to authorize, to relay licences into or to apply a
+revocation in: an interim design would be needed for each, which this plan does not invent. Likewise
+dropping `client_keys` leaves every credential without the key that signs its assertion until 5b's
+server client key. `attachments` is listed in both 5a ("Become the server's") and 5b ("`attachments`
+(5b) drops `tenant_id`, …"). **So 5a lifts the catalogue proper and the sources; the upstream family,
+bundles, credentials (with `client_keys`) and attachments lift in 5b, in the pull request that moves
+their services** (Q1). In 5a nothing changes in who sees or does what, but the publishers (below):
+every per-tenant service reads the server's rows through the tenant's sources.
+
+**The publishers.** The spec's order: 5a drops `publishers` ("keys bind the tenant"); 5b brings "a
+tenant as a source" (the tenant's catalogue routes, whoami's source and key, take-back) and "the
+`publishers.tenant_keys` setting"; 5c "API, CLI, console, docs". The drop is consistent with 5b: the
+setting only gates who adds a key, and 5b's routes are additions. It is not consistent with "5a is the
+store, `main` works": the publisher routes (`tenants/{t}/publishers…`), `kista admin publisher`, the
+console's Publishers screen, whoami's answer to a signed request, the `publisher:` grants and
+`followLimit` all read `publishers`. Deferring the drop to 5b would need a third clean-store check
+(`publisher:<id>` builds cannot be merged into one tenant source without guessing: two publishers'
+bodies of one slot conflict). **So 5a drops `publishers` and carries the keys' smallest surface:**
+`…/tenants/{t}/publisher-keys` (the spec's route), `kista admin tenant publisher-key`, the console's
+keys list in place of Publishers, whoami's `{"tenant","source","key"}`; the publisher add, list and
+remove go (Q2). `client_keys` and credentials: see above (5b).
+
+**Pull requests.** Four, in this order; each with its migration where the schema changes (`min_reader`
+its number), its three reviews and its docs; `main` builds and works after each. The DuckDB cases at
+the pin run after each; 5a-3 moves the publisher cases, the others change nothing DuckDB sees.
+Every migration of 5a that changes meaning carries the same precheck, `liftClean` (Q3): the 4a check
+(any upstream, publisher or build) and any row naming a source (`channel_sources`, `channel_follows`,
+`decisions`, `purged_slots`, `entry_meta`, `licenses`, `withdrawn_versions`, `download_counts` and
+`download_installers` with a source; the tables of these that exist at its level), naming the first,
+"start from a fresh store"; a freshly bootstrapped store, its tenants, channels, keys, issuers, grants
+and groups, passes (Q4).
+
+1. **5a-1, settings** (no migration; about +250 −120). `upstreams.pull_queue` (256),
+   `upstreams.pull_queued_share` (32 per tenant), `upstreams.pull_caller_share` (8 per caller),
+   `upstreams.pull_per_tenant` (4 at once), `upstreams.pull_per_minute` (60 a tenant), each at least
+   1, read by the `Puller` (the constants `pull*` go; admission stays per asking tenant, which in 5a is
+   still the upstream's own) (Q5). `catalogue.keep_landed` (3, 1..1000) replaces `KeepLanded` with
+   its meaning unchanged; `catalogue.max_entries` goes (a strict file refuses the key);
+   `catalogue.max_bytes` keeps its meaning, a source's backlog (Q6). Docs: `configuration.md`
+   (`upstreams`, `catalogue`), `upstreams.md` (pull-through and lazy admission), `catalogue.md`,
+   `upgrading.md`.
+2. **5a-2, one storage domain and the limits** (migration `0067_one_storage_domain`; about +450
+   −1,300). Precheck: a tenant not deleted whose domain is not `default`, or a row of `blobs`,
+   `blob_claims`, `blob_tombstones`, `icon_claims`, `icon_tombstones` of another domain. Drops
+   `storage_domains` (Q7), `tenants.storage_domain`, `limit_bytes`, `limit_upstreams`,
+   `limit_publishers` (SQL Server: their default constraints first). The blob tables keep `domain`,
+   always `default`. `blob.domains` holds exactly one domain, named `default` (every `deploy/` recipe
+   names it so; 5c may reshape the key). Gone: the tenant's domain (store, `CreateTenant`, the
+   bootstrap's `tenant.domain`, the API's `storage_domain`, `tenant create -domain`, `blob verify|gc
+   -domain`, the console's field and column, `tenant.create`'s field); the limits `bytes`, `upstreams`,
+   `publishers` (store, `limits:` and the bootstrap's, the API, `tenant limits`, `Limits.tsx`;
+   `TenantBytes`, the bytes locks and room); an upstream's and a publisher's count meets its ceiling
+   (`limits.ceilings.upstreams`, `.publishers`) until 5b and 5a-3. The collector's domain joins through
+   `tenants` go. Docs: `storage.md`, `configuration.md`, `tenants-and-channels.md`, `commands.md`,
+   `api.md`, `console.md`, `security.md` (storage isolation goes), `backup-restore.md`,
+   `upgrading.md`.
+3. **5a-3, the publishers become the tenant's keys** (migration `0068_tenant_keys`; about +900
+   −1,700, most test lines moved). Precheck `liftClean`. Drops `publishers`; `publisher_keys` is made
+   again without `publisher_id` (tenant, fingerprint unique per tenant); `grants` and
+   `package_group_grants` lose `publisher_id`, its foreign key and checks and the kind `publisher`
+   (`issuer_id` not null; SQLite rebuilds both with the rows, `foreign_keys_off`; PostgreSQL drops the
+   column and replaces the kind check; SQL Server drops the constraints by name or by
+   `sys.check_constraints`/`sys.foreign_keys`, as 0066); `ux_builds_slot` covers the tenant's source
+   (its `source <> 'tenant'` filter goes); `build_license_keys.source_kind` is `tenant` or `upstream`.
+   Code: a signed request's key identifies its tenant; the actor `publisher:<tenant>/key:<id>` holds
+   `publish` on every package of its tenant without a grant, and nothing else (no `promote`: the place
+   route no longer admits keys) (Q8); a key's build and an administrator's upload are one source,
+   `tenant`, followable, with `auto` rules, placed at its arrival (`PlaceBuild`), every build's key
+   block recorded (Q9); `followLimit` and its `follow.skip` without a winner go; `Withdraw` names the
+   tenant's source; `purge_held` on a key's removal stays until 5b's `take_back_since`. Surfaces: the
+   routes above, `tenant publisher-key add|list|remove` (the removed `publisher` commands print it),
+   the grants API and console refuse a `publisher:` principal, the ceiling `publishers` goes
+   (`publisher_keys` stays). E2E: `TestKitCatalogueRoute`, `TestPublishRecipe` and the other publisher
+   cases onto a tenant key and a follow of `tenant`. Docs: `publishing.md` (its CI recipe),
+   `access.md`, `security.md`, `concepts.md`, `catalogue.md`, `licensing.md`, `attachments.md`,
+   `observability.md`, `api.md`, `commands.md`, `console.md`, `configuration.md`, `development.md`,
+   `tenants-and-channels.md`, `upgrading.md`. Follow-ups, not a gate (both pin kista):
+   extension-ci-tools' `kista_publish.py` (it reads whoami's `publishers` and checks a `publish`
+   grant: read `source`, check the key only) and the extension template's READMEs and test script.
+4. **5a-4, the sources and the catalogue lifted** (migration `0069_sources`; about +1,500 −2,000, of
+   which about 1,400 migration-test lines). Precheck `liftClean`. Schema, three dialects, made again
+   empty where the precheck guarantees it (no copy):
+   - `sources (id, kind, name, removed_at)`: `kind` `upstream` or `tenant`; `ux_sources_live` unique on
+     `(kind, name)` where `removed_at` is null (SQLite and PostgreSQL partial, SQL Server filtered). A
+     source's id is its tenant's or upstream's id (Q10). The migration writes one row per tenant
+     (`removed_at` its `deleting_at`); a tenant's creation writes its row; an upstream's add writes
+     its row (upstream names unique among live sources, server-wide); the upstream's removal marks it
+     and deletes the upstream as today; a tenant's deletion marks it at its start (Q11).
+   - `builds`: no `tenant_id`, `legacy_duplicate`, `UNIQUE (id, tenant_id)`, `ix_builds_tenant_body`;
+     `ux_builds_source` on `(package_type, source, name, body_hash)`, `ux_builds_slot` on
+     `(package_type, source, name, package_version, platform, slot)` unfiltered, the other indexes
+     without `tenant_id`.
+   - `build_license_keys` and `entry_meta` (key `(package_type, source, name)`): no `tenant_id`.
+   - `releases` keeps `tenant_id` (the channel's), its foreign key to `builds` by `build_id` alone;
+     `release_signatures` made again with it.
+   - Stored labels: `upstream:<id>` and `tenant:<id>` in the text columns that hold a source today
+     (Q12); `tenant` and `upstream:` without an id are no longer valid.
+   Code: `Build.TenantID`, `EntryMeta.TenantID`, `LandedBuild.TenantID` go; `SourceTenant` becomes the
+   tenant's `tenant:<id>`; every builds or `entry_meta` statement that names a source drops `tenant_id`
+   (source ids are the server's); reads by name (the catalogue's list, `SourceVersions`, the arrivals,
+   the metadata list, live licence keys) and `ResolveSource`, `LiveSource`, `SourceLabels` take the
+   tenant's sources: `tenant:<its id>` and its upstreams (until 5b). The API, the CLI and the console
+   name the tenant's source `tenant:<name>`, and a rule or a follow names it so; a removed source stays
+   `upstream:(removed)` until 5c (Q13). The collector is
+   server-wide (no `tenants` join; `DeleteBuild` drops the entry's decisions in every tenant once no
+   build of it is left; `FillUsedAt` and `FillBodyLen` go: no replica below 69 runs). The trim groups by
+   source. The reaper: `builds`, `build_license_keys` and `entry_meta` leave `reapSteps`; reaping a
+   tenant's upstreams marks their sources removed; its source row, builds and bodies stay
+   (`TestReapCompleteness`: `builds`, `build_license_keys`, `entry_meta`, `sources` global). Docs:
+   `catalogue.md`, `upstreams.md`, `tenants-and-channels.md`, `storage.md`, `api.md`, `commands.md`,
+   `console.md`, `upgrading.md`.
+
+**What a tenant's deletion removes after 5a**: every per-tenant table of the Data model, and until 5b
+also its upstreams with their children, revocations, blocks, yanks and licence syncs, its bundle
+uploads and imports, credentials and client keys, attachments, licences, withdrawals; never a build, a
+body or its source's row (marked removed). Its own builds stay in the catalogue, unreachable to any
+tenant until 5b and purgeable by a server administrator only from 5c's server routes: accepted.
+
+**Between 5a and 5b.** The server's rows in 5a are `sources`, `builds`, `build_license_keys` and
+`entry_meta`. Every route stays under `tenants/{t}/…` with the tenant's grants; a tenant names, reads
+and acts on only its own sources (`tenant:<its id>`, its upstreams), so no row of another tenant is
+reachable. Upstream names are unique server-wide, so a tenant may be refused a name another tenant's
+upstream holds: the Security section accepts every source's name as seen. What stops working: a key's
+`promote` (a CI that promoted with a publisher's grant places no more), `publisher:` sources and
+principals, and the developer kit's whoami-based steps until its follow-up.
+
+**Tests that move.** The 4a migration tests pinned at `LastBeforeClean` (63) go with 5a's check, as
+4a said: `TestMigration20KeepsUpstreamChildren`, `TestMigrationLicenseEntries`,
+`TestMigrationTenantLimits`, `TestMigrationPackageNames`, `TestMigrationPackageTypes`,
+`TestMigrationPublisherKeys`, `TestMigrationRemoveReserved`, `TestMigrationRemoveDistributors`,
+`TestMigrationRetired`, `TestMigrationChannelSources`, `TestMigrationBuildSources`,
+`TestMigrationRuleModes`, `TestMigrationCatalogueSlots` (about 1,130 lines) with `GetUpstreamAt63`;
+by the same rule `TestMigrationUpstreamFollows` and `TestMigrationRemoveHomeChannel` (they migrate a
+store holding upstreams past 66; about 240 lines). `TestMigrationCleanStore` stays (0064's check); the
+other migration tests that reach the latest level are run against `liftClean` and pinned or kept.
+New: `TestMigrationLiftClean` (each of 0068's and 0069's refusals, a bootstrapped store passing with
+its tenants' sources), the domain refusal, sources' names among live rows, the reaper's kept rows, the
+collector server-wide. The `tenant_id` lines in tests (185 now; the spec's 617 was counted at
+`2de5c59`): about 95 in the deleted migration tests, 42 in the reaper's (its builds and metadata move
+to the kept rows), 46 elsewhere (12 on builds, metadata and releases, dropped; the rest on tables that
+stay a tenant's); `TenantID` on build literals and helpers (about 30) goes; the 1,200 test lines naming
+a publisher move onto tenant keys in 5a-3.
+
+**5b grows by**: the upstream family (`upstreams`, its children, `upstream_duckdb_versions`, the own
+list as the server administrator's: 4b's "5a" item), `bundle_*`, `tenant_credentials` into
+`credentials` with `client_keys` dropped, and `attachments`; its migration carries `liftClean` too
+(upstream names and credential names per tenant cannot be merged server-wide without guessing).
+
+**Questions for the owner** (the choice taken until answered, then the alternative):
+
+1. The upstream family, bundles, credentials, `client_keys` and attachments lift in 5b with their
+   services. *Alternative*: lift them in 5a, which moves 5b's upstream, credential, relay and
+   revocation services into 5a.
+2. 5a drops `publishers` and carries the keys' routes, CLI, console list and whoami. *Alternative*:
+   the drop moves to 5b with a third clean-store check.
+3. One precheck for every 5a migration that changes meaning, so 5a is four pull requests with three
+   "start from a fresh store" migrations (0067's is the domain's). *Alternative*: one migration and
+   one pull request for 5a (about +3,100 −5,100).
+4. The precheck refuses rows naming a source besides upstreams, publishers and builds. *Alternative*:
+   convert `tenant` to `tenant:<id>` and delete rows naming a removed source.
+5. The shares' names and defaults above; `maxNegative` (10,000 cells remembered) stays a constant.
+   *Alternative*: a setting too.
+6. `catalogue.max_bytes` stays a source's backlog in 5a; "the trim applies to upstream sources only"
+   and eviction under `max_bytes` are 5b's "build's lifetime". *Alternative*: the trim's scope in 5a;
+   or `max_bytes` the whole catalogue's.
+7. `storage_domains` goes with its pin of the store's id, as the Data model says. *Alternative*: keep
+   one pin for `default` (a column of `deployment`).
+8. A key holds `publish` on its tenant without a grant and nothing else; the verb `publish` stays for
+   tenant principals' token uploads until 5b. *Alternative*: the verb goes in 5a and an upload by token
+   needs `admin`.
+9. An administrator's upload and a key's build are one source, so a follow of the tenant places an
+   upload by hand, as the Decisions say ("an upload by hand is a publication by that tenant").
+   *Alternative*: an upload by hand stays placed by hand only (4a), the follow taking keys' builds.
+10. A source's id is its tenant's or upstream's id. *Alternative*: an id of its own and a column on
+    `tenants` and `upstreams`.
+11. A tenant's source is marked removed when its deletion starts (it publishes nothing from then on).
+    *Alternative*: at its tombstone.
+12. Sources stay text labels with the id (`tenant:<id>`) in today's columns, without a foreign key.
+    *Alternative*: `source_id` columns with a foreign key to `sources`, which the new 5b tables use.
+13. A removed source is answered `upstream:(removed)` until 5c. *Alternative*: its tombstone's name in
+    5a.
+14. Tenant names stay unique forever (spec 0019: a prefix DuckDB clients trusted never serves another
+    tenant), stricter than "unique among live tenants". *Alternative*: a deleted tenant's name is
+    reused, a new source.
 
 ## Security
 
