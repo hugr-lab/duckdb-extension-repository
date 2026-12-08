@@ -44,7 +44,9 @@ catalogue for the others). A lazy or pull-through upstream is asked from any cha
 the name names it, or that follows it. Bodies are stored once per storage domain. A name is on the
 allowlist of at most one upstream of a home channel; across upstreams, a channel's rules decide
 ([precedence](catalogue.md#take-a-publishers-builds)). Until spec 0053 phase 4d removes it, the home
-channel is still recorded (`channel`), and an upstream is always added in one.
+channel is still recorded (`channel`), and an upstream is always added in one: `upstream add
+-channel` and the home channel go in phase 4d, when an upstream fills the catalogue alone and every
+channel takes it by a follow or a rule.
 
 ## What is fetched
 
@@ -152,7 +154,7 @@ kista admin -config /etc/kista/kista.yaml upstream add acme hugr \
 | Flag | Field | Meaning |
 | --- | --- | --- |
 | `-kind` | `kind` | `duckdb-core`, `duckdb-community` or `repository` (fixed at creation) |
-| `-channel` | `channel` | its home channel, which follows it (fixed) |
+| `-channel` | `channel` | its home channel, which follows it (fixed; goes in spec 0053 phase 4d) |
 | `-platforms` | `platforms` | at least one, in DuckDB's platform grammar |
 | `-extensions` | `extensions` | the allowlist; `*` for any name (pull-through), or every name a kista channel serves (a repository mirror of a kista: [`*` on a mirror of a kista](#on-a-mirror-of-a-kista)) |
 | `-prefix` | `prefix` | `repository` only: an `https://` URL with an optional port and path (fixed) |
@@ -496,8 +498,9 @@ an administrator gives it.
   (tenant administrators).
 - **Publishing into the catalogue only**: `POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/builds`
   (see [Publishing](publishing.md#publishing-into-the-catalogue)), or `kista admin catalogue add`.
-  What lands is placed at once by the channels whose rules or follows take its source (spec 0053
-  phase 4c), as an upstream's arrivals are; the answer's `placed` lists where.
+  A publisher's build is placed at once by the tenant's channels whose rules or follows take the
+  publisher (spec 0053 phase 4c), as an upstream's arrivals are; the answer's `placed` lists where.
+  The tenant's own build is placed by hand only.
 - **Purging an entry**: `kista admin catalogue purge <tenant> <build-id>` or `DELETE
   /api/v1/tenants/{t}/catalogue/builds/{id}` (tenant administrators) deletes a build that was never released (`409` otherwise); since
   no one could have installed it, its slot is free again, and a mirror's cell that landed it fetches
@@ -725,6 +728,7 @@ made in another channel (spec 0053 phase 4c): the upstream then fills the catalo
 
 ```bash
 kista admin -config /etc/kista/kista.yaml channel create acme/autoload -kind passthrough -upstream duckdb
+kista admin -config /etc/kista/kista.yaml channel versions acme/autoload -add v1.4.1
 ```
 
 Over the API, `POST /api/v1/tenants/{t}/channels {"name": "autoload", "kind": "passthrough",
@@ -736,16 +740,20 @@ one, public, without a hold (`400` otherwise, and for `upstream` on a signed cha
 SET autoinstall_extension_repository = 'http://kista.example.com/acme/core';
 ```
 
-- It is exactly one follow, of a `duckdb-core` upstream (spec 0053): the mirror or bundle-mode
-  upstream made in it, or the one named at its creation, is its follow (`follow.set`, mode `auto`,
-  never changed); the upstream's builds land in the catalogue and
+- It is at most one follow, of a `duckdb-core` upstream (spec 0053): the mirror or bundle-mode
+  upstream made in it (until spec 0053 phase 4d, which removes the home channel), or the one named at
+  its creation, is its follow (`follow.set`, mode `auto`, never changed); the upstream's builds land
+  in the catalogue and
   the follow places them there, as any channel's (spec 0053 phase 4b), with DuckDB's signature, at
   once (it takes no delay). Community and repository binaries would never
   load from it; pull-through and a lazy mirror are refused (its callers carry no token), and so is
   a second upstream in it, another follow, removing its follow, or a rule naming another source.
-  Removing its upstream proceeds: the channel then serves nothing (fail closed) until a
-  `duckdb-core` upstream is made in it again, which takes over the removed one's releases; the
-  event `follow.clear` in the tenant says so.
+  Removing its upstream proceeds: the channel then follows nothing and serves nothing (fail
+  closed); the event `follow.clear` in the tenant says so. It serves again once it follows a
+  `duckdb-core` upstream again (spec 0053 phase 4c: `channel follow <tenant>/<channel>
+  upstream:<name>`, `PUT …/follows/{source}`, or its Sources tab in the console, with the checks of
+  its creation), or one is made in it, which takes over the removed one's rules and releases of the
+  names it lists.
 - Its releases are public and served without tokens, over `http` and `https`, `GET` and `HEAD`. A
   token is never looked at, and a miss is `404`. It has no keys and no `.well-known` file. Setting an
   upstream or a release of it private is refused.

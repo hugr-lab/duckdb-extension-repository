@@ -195,25 +195,32 @@ No migration. Phases 4a and 4b's mechanisms get their API, CLI and console; noth
 - **A passthrough channel following an existing upstream.** `POST …/channels` takes `upstream` with
   `kind: passthrough` (the CLI's `channel create … -kind passthrough -upstream <name>`): the
   `duckdb-core` upstream, made in another channel, is its one follow. `upstream` on a signed
-  channel is `400`.
+  channel is `400`. A passthrough channel whose upstream was removed follows nothing, and may follow
+  a fit upstream again (`PUT …/follows/{source}`, `channel follow`), which takes over the removed
+  upstream's rules and releases of the names it lists; with a follow, `PUT` on it stays `400`.
 - **The cells filter** refuses an outcome no cell records (`400`, naming the outcomes), where it
   answered an empty list: a script still asking for `released`, `yanked`, `retired`, `held`,
-  `shadowed` or `other_source` fails loudly now. `upstream cells -outcome` refuses it before its
-  table.
+  `shadowed`, `other_source` or a dry run's `would_land` fails loudly now. `upstream cells -outcome`
+  refuses it before its table (exit 2).
 - **The catalogue's publication places at once.** `POST …/catalogue/extensions/{ext}/builds` lands
-  the build, then the channels whose rules or follows take its source place it, as an upstream's
-  arrivals are (each after its delay; a `manual` rule or follow leaves the version waiting), and the
-  answer's `placed` lists where it is released (it was always `[]`). The answer comes after those
-  placements. `catalogue add` completes the versions a `manual` rule holds the same way. A script
-  that placed by hand after publishing into a following channel finds the version placed (`200`).
+  a publisher's build, then the tenant's channels whose rules or follows take the publisher place
+  it, as an upstream's arrivals are (each after its delay; a `manual` rule or follow leaves the
+  version waiting); a tenant principal's build is placed by hand only, as before. The answer comes
+  after those placements (the upload slot is released first) and adds `source` (`publisher:<name>`,
+  the entry its metadata is written to) and `placed`, every channel the build is released in (it
+  was always `[]`), now **left out** when a placement failed or could not be read (the placement
+  pass finishes it). A script that placed by hand after publishing into a following channel finds
+  the version placed (`200`).
 - **Move publishers to the catalogue's route now**: spec 0053 phase 4d removes the channel's
   publication route. For each publisher: grant `publish` on its names without a channel (a grant on
   a channel does not reach the catalogue's route), make the channels that took its builds follow it
   (or give them rules naming it), and publish with `kista_publish.py --catalogue` (the extension
-  template's `catalogue: true`). A channel with a delay places the build when the delay ends.
-- **The console** sets a follow's mode, creates a passthrough channel following a chosen upstream,
-  sets an upstream's own DuckDB versions, and offers **Place…** on an extension's page to a holder
-  of `promote` on it; a `manual` follow's rules are in **Needs a decision** like a `manual` rule's.
+  template's `catalogue: true`, its `uses:` and `ci_tools_version` moved to an extension-ci-tools
+  commit that has it). A channel with a delay places the build when the delay ends. Until phase
+  4d, a grant without a channel also reaches every channel's publication route.
+- **The console** sets a follow's mode, creates a passthrough channel following a chosen upstream
+  (and lets one whose upstream is gone follow another), and sets an upstream's own DuckDB versions; a
+  `manual` follow's rules are in **Needs a decision** like a `manual` rule's, named so.
 
 ### Upstreams fill the catalogue (spec 0053, phase 4b)
 

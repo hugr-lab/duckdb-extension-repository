@@ -438,8 +438,12 @@ run once:
 - **Both kinds.** `.github/workflows/distribution.yml` builds every platform of DuckDB's matrix. On a
   `v*` tag it publishes to the kista named by the repository's `KISTA_URL`, `KISTA_TENANT` and
   `KISTA_CHANNEL` variables, signed with the publisher key in the `KISTA_PUBLISHER_KEY` secret.
-  Until the template publishes into the catalogue by default, pass the publication job
-  `catalogue: true` instead of a channel, and let the channels follow the publisher.
+  Until the template publishes into the catalogue by default, move its `uses:
+  hugr-lab/extension-ci-tools/.github/workflows/_kista_publish.yml@<commit>` and `ci_tools_version`
+  pins to an extension-ci-tools commit that has `catalogue` (the template's pin predates it), pass the
+  publication job `catalogue: true` instead of a channel, grant the publisher `publish` on its names
+  without a channel, and make the channels follow it: see [Publishing into the
+  catalogue](publishing.md#publishing-into-the-catalogue).
 - **A licensed one** shows the SDK in use: `Register`, `Check`, `Limit` and `<name>_license()`.
   - Its `license-key.pem` starts as the SDK's test key.
   - A local build warns about it, and a tag build fails until the key is the issuer's public key.

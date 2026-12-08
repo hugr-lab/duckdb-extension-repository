@@ -297,13 +297,14 @@ when spec 0053 phase 4d removes the channel's route.
 POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/builds?version=&platform=[&visibility=]
 ```
 
-The build lands as its source's (the publisher, or `tenant` for a tenant principal), and the
-channels whose rules or follows take that source **place it at once**, as an upstream's arrivals
-are: an `auto` rule or follow once the channel's delay has passed (a channel with a delay places it
-when the delay ends, by the placement pass), a `manual` one no new version by itself (it waits for an
-administrator, who places it by hand; the versions it holds are completed). A channel that takes nothing from the source serves nothing
-of it. A placement that fails leaves the build in the catalogue for the pass; the publication
-succeeds all the same.
+A publisher's build lands as its source's, and the tenant's channels whose rules or follows take
+that publisher **place it at once**, as an upstream's arrivals are: an `auto` rule or follow once
+the channel's delay has passed (a channel with a delay places it when the delay ends, by the
+placement pass), a `manual` one no new version by itself (it waits for an administrator, who places
+it by hand; the versions it holds are completed). A channel that takes nothing from the publisher
+serves nothing of it. A placement that fails leaves the build in the catalogue for the placement
+pass, which finishes it; the publication succeeds all the same. A tenant principal's build (source
+`tenant`) is placed by hand only, as an administrator's upload is: nothing places it at its arrival.
 
 The request is a channel's publication's, without `current`: the body is the file, a publisher
 signs it as any request (the signed statement is checked, not recorded on the build: a later
@@ -316,19 +317,29 @@ registered on the server, rather than served by a channel (a C API build's is no
 `publish` on the extension tenant-wide: a grant on a channel does not reach it. The same body
 again answers the build as it is, whatever `visibility` asks. The answer is the build (`201`, or
 `200` when the source has the body already): `{"id", "platform", "slot", "abi", "duckdb_version", "c_api", "body_hash", "visibility",
-"origin", "checked", "created_at", "state", "available_at", "placed", "publisher_id"}` (`placed`:
-where it is released once the channels placed it, `[{"channel", "state"}]`; `state` is `held` until `available_at` when the
-publisher has a [hold](#holds-and-early-placement), else `available`; `publisher_id` names the
-publisher that published, spec 0037, and is left out for a tenant principal's publication). The CLI's form is
-`kista admin catalogue add <tenant> <file|-> -name <name> [-private]` (a tenant administrator's,
-source `tenant`; the channels' `manual` rules of the name complete the versions they hold).
+"origin", "checked", "created_at", "state", "available_at", "source", "placed", "publisher_id"}`:
+- `source` is the build's source as kista names it, `publisher:<name>` (the entry an [icon and a
+  summary](#an-entrys-icon-and-summary) are written to: no `whoami` needed), or `tenant`;
+- `placed` is every channel the build is released in once its placements completed,
+  `[{"channel", "state"}]`, `[]` when no channel takes it now; it is **left out** when a placement
+  failed or the placements could not be read (the placement pass finishes it): a client then reads
+  where it is from the catalogue (`GET …/catalogue/{source}/extensions/{ext}`, a tenant
+  administrator's) or the channels' releases;
+- `state` is `held` until `available_at` when the publisher has a [hold](#holds-and-early-placement),
+  else `available`; `publisher_id` names the publisher that published (spec 0037), left out for a
+  tenant principal's publication.
+
+The CLI's form is `kista admin catalogue add <tenant> <file|-> -name <name> [-private]` (a tenant
+administrator's, source `tenant`: placed nowhere until placed by hand).
 
 **Moving a publisher to the catalogue's route.** Grant it `publish` on its names without a channel
 (`grant add <tenant> -principal publisher:<name> -verb publish -extension <name>`, or an extension
 group), make the channels that should take its builds follow it (`channel follow <tenant>/<channel>
 publisher:<name>`, `auto` or `manual`) or give them a rule of each name naming it, then publish with
 the route above (`kista_publish.py --catalogue`, below). A channel's delay is then the time to look
-at a build, or to revoke a stolen key, before it is served there.
+at a build, or to revoke a stolen key, before it is served there. Until spec 0053 phase 4d removes
+it, a grant without a channel also reaches every channel's publication route: a publisher granted
+so may still publish straight into a channel.
 
 The catalogue is per [package type](concepts.md#packages-and-package-types): a publication into it
 names its type in the query (`?type=`, `duckdb_extension` by default), which a publisher's signed
@@ -657,7 +668,7 @@ The **statement** names the request exactly: five lines, each ending in LF.
 ```text
 kista-request v1
 method POST
-path /api/v1/tenants/acme/channels/staging/extensions/acl/releases?version=1.4.0&platform=linux_amd64
+path /api/v1/tenants/acme/catalogue/extensions/acl/builds?version=1.4.0&platform=linux_amd64
 sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
 signed-at 2026-10-19T12:00:00Z
 ```
@@ -758,7 +769,8 @@ so only, and spec 0053 phase 4d removes the channel's route that `--channel` tak
 needs only Python 3 and OpenSSH, so it also runs in another CI: see the fork's
 [KISTA.md](https://github.com/hugr-lab/extension-ci-tools/blob/main/KISTA.md).
 
-The release keeps the statement and the signature as they came (`publisher_statement`,
+A publication on a channel's route (until spec 0053 phase 4d) keeps the statement and the signature on
+its release as they came (`publisher_statement`,
 `publisher_signature` in its management answer, for the extension's administrators), and its
 provenance records the credential, `key:<fingerprint>`. The signature carries the public key, so who
 asked for this body at this path can be checked after the key is removed.
