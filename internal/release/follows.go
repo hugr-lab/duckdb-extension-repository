@@ -517,6 +517,11 @@ func (s *Service) takeName(ctx context.Context, lk followLook, f store.DueFollow
 		if _, err := tx.SetChannelRule(ctx, f.ChannelID, name, f.Source, store.RuleFollow, placer.String()); err != nil {
 			return err
 		}
+		// what the channel serves of the name may change (spec 0053 phase 4d, post-PR review: the
+		// source the rule replaced, or none), so its snapshot is renewed
+		if err := tx.BumpReleaseVersion(ctx, f.ChannelID); err != nil {
+			return err
+		}
 		wrote = true
 		return tx.Event(ctx, f.TenantID, placer.String(), "source.set", "channel:"+lk.channel.Name+"/ext:"+name,
 			map[string]any{"name": name, "source": lk.label, "before": before, "mode": store.RuleFollow})

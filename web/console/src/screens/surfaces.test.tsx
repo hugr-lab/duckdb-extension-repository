@@ -92,6 +92,17 @@ describe("a follow's mode", () => {
     return calls
   }
 
+  // spec 0053 phase 4d: a rule that replaced a removed source shows the source still served
+  it('shows the removed source a rule replaced, served until its source places', async () => {
+    api((c) => (c.path.endsWith('/follows') ? json({ follows: [] }) : c.path.endsWith('/hold') ? json({ hold: '0s' })
+      : json({ sources: [{ name: 'acl', source: 'upstream:b-repo', mode: 'follow', current: '1.0', serving: 'upstream:(removed)',
+        available: { 'upstream:(removed)': 1 } }] })))
+    tenant(<Sources channel="nightly" kind="signed" />)
+    const row = await screen.findByRole('row', { name: /acl/ })
+    expect(within(row).getByText(/serving/).textContent).toContain('upstream:(removed)')
+    expect(within(row).getByText('1.0')).toBeTruthy()
+  })
+
   it('is shown, and changed in its row', async () => {
     const calls = sources([{ source: 'publisher:ci', mode: 'manual', set_by: 'x', set_at: '' }])
     const card = (await screen.findByRole('heading', { name: 'Follows' })).closest('section')!

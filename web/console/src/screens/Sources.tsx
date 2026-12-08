@@ -34,6 +34,9 @@ export interface SourceRow {
   waits_until?: string
   /** spec 0041: the version waits_until is of */
   waits_for?: string
+  /** spec 0053 phase 4d: the removed source the rule replaced, served (current is its) until the
+   * rule's source has a current release of the name */
+  serving?: string
 }
 
 export interface FollowRow {
@@ -167,7 +170,16 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
           rowKey={(r) => r.name}
           columns={[
             ['Extension', (r) => <Mono>{r.name}</Mono>],
-            ['Source', (r) => (r.source ? <span className="whitespace-nowrap"><Mono>{r.source}</Mono></span> : <span className="text-ink-muted">none: nothing is served</span>)],
+            ['Source', (r) => (r.source ? (
+              <span className="flex flex-wrap items-center gap-1">
+                <span className="whitespace-nowrap"><Mono>{r.source}</Mono></span>
+                {r.serving && (
+                  <span className="chip bg-warning-soft text-warning" title="the removed source this rule replaced: its releases are served until the rule's source has a current release here">
+                    serving&nbsp;<Mono>{r.serving}</Mono>
+                  </span>
+                )}
+              </span>
+            ) : <span className="text-ink-muted">none: nothing is served</span>)],
             ...(signed ? [['Mode', (r: SourceRow) => (r.source ? <Badge>{modeWords(r.mode, followOf(r.source))}</Badge> : '')] as [string, (r: SourceRow) => React.ReactNode]] : []),
             ['Versions', (r) => (
               <span className="flex flex-wrap items-center gap-1">
@@ -181,7 +193,7 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
             ['Releases by source', (r) => (
               <span className="flex flex-wrap gap-1">
                 {Object.entries(r.available).sort().map(([s, n]) => (
-                  <span key={s} className={`chip ${s === r.source ? 'bg-success-soft text-ink' : 'bg-surface-soft text-ink-muted'}`}>
+                  <span key={s} className={`chip ${s === (r.serving ?? r.source) ? 'bg-success-soft text-ink' : 'bg-surface-soft text-ink-muted'}`}>
                     <Mono>{s}</Mono>&nbsp;{n}
                   </span>
                 ))}

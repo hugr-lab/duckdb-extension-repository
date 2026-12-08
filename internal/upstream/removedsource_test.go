@@ -120,6 +120,11 @@ func TestReplacedSourceServedOnce(t *testing.T) {
 		if len(rs) != 1 || !selectedIn(t, en, rs[0].ID) {
 			t.Fatalf("r's 1.0 not listed as selected: %+v", rs)
 		}
+		// the sources view tells the removed source served, and its current version
+		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "acl"); err != nil || v.Serving != "upstream:(removed)" || v.Current != "1.0" ||
+			v.Source != "upstream:b-repo" {
+			t.Fatalf("the sources view while r's 1.0 is served: %+v %v", v, err)
+		}
 		// b's first release: r's is served no more
 		placed, _, err := en.rel.Place(ctx, admin, "acme", "prod", "acl", release.PlaceOptions{Source: "upstream:b-repo", Version: "2.0"})
 		if err != nil || len(placed) != 1 {
@@ -130,6 +135,9 @@ func TestReplacedSourceServedOnce(t *testing.T) {
 		}
 		if selectedIn(t, en, rs[0].ID) {
 			t.Fatal("r's 1.0 still listed as selected")
+		}
+		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "acl"); err != nil || v.Serving != "" || v.Current != "2.0" {
+			t.Fatalf("the sources view once b's 2.0 is served: %+v %v", v, err)
 		}
 		if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "acl", placed[0].ID, release.Yank, 0); err != nil {
 			t.Fatal(err)
@@ -205,6 +213,96 @@ func TestOneRemovedSourceServed(t *testing.T) {
 		}
 		if c := snap.Versioned("v2.0.0", "linux_amd64", "acl", "2.0", release.Everything); c == nil || c.Source != store.UpstreamSource(r2.ID) {
 			t.Fatalf("r2's 2.0 not served: %+v", c)
+		}
+	})
+}
+
+// Spec 0053 phase 4d (post-PR review): a follow taking a removed source's name renews the channel's
+// snapshot: a snapshot cached before serves the follow's own release at once, not the removed
+// source's.
+func TestTakeNameRenewsSnapshot(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
+		addUp(t, en, "f-repo", "prod", nil, store.UpstreamEntry{Name: "acl", Versions: []string{"1.0"}})
+		syncUp(t, en, "f-repo")
+		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("2.0", "v2.0.0"), 2, "acl_duckdb_cpp_init"))
+		addUp(t, en, "r-repo", "", nil, store.UpstreamEntry{Name: "acl"})
+		syncUp(t, en, "r-repo")
+		if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "acl", "upstream:r-repo", store.RuleAuto); err != nil {
+			t.Fatal(err)
+		}
+		placePass(en)
+		snaps := &release.Snapshots{Store: en.st}
+		served := func() string {
+			t.Helper()
+			c, err := en.st.GetChannel(ctx, "acme", "prod")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := snaps.Get(ctx, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if x := s.Flat("v2.0.0", "linux_amd64", "acl", release.Everything); x != nil {
+				return x.PackageVersion
+			}
+			return ""
+		}
+		if v := served(); v != "2.0" {
+			t.Fatalf("r's 2.0 not served: %q", v)
+		}
+		if err := en.up.Remove(ctx, admin, "acme", "r-repo", 0); err != nil {
+			t.Fatal(err)
+		}
+		if v := served(); v != "2.0" {
+			t.Fatalf("after r's removal: %q", v)
+		}
+		// f's follow takes acl back; f had a current release, so nothing of r's is served
+		syncUp(t, en, "f-repo")
+		placePass(en)
+		if v := served(); v != "1.0" {
+			t.Fatalf("the cached snapshot after f took the name: %q, want f's 1.0", v)
+		}
+	})
+}
+
+// Spec 0053 phase 4d (post-PR review): only the new source's first current release ends a
+// replacement; a not-current placement leaves the removed source's release served.
+func TestNotCurrentKeepsReplacement(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
+		addUp(t, en, "r-repo", "prod", nil, store.UpstreamEntry{Name: "acl"})
+		syncUp(t, en, "r-repo")
+		if err := en.up.Remove(ctx, admin, "acme", "r-repo", 0); err != nil {
+			t.Fatal(err)
+		}
+		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("2.0", "v2.0.0"), 2, "acl_duckdb_cpp_init"))
+		b := addUp(t, en, "b-repo", "", nil, store.UpstreamEntry{Name: "acl"})
+		if _, err := en.rel.SetFollow(ctx, admin, "acme", "prod", "upstream:b-repo", store.RuleManual); err != nil {
+			t.Fatal(err)
+		}
+		syncUp(t, en, "b-repo")
+		placePass(en)
+		if c := servedAcl(t, en); c == nil || c.PackageVersion != "1.0" {
+			t.Fatalf("r's 1.0 not served: %+v", c)
+		}
+		if _, _, err := en.rel.Place(ctx, admin, "acme", "prod", "acl", release.PlaceOptions{Source: "upstream:b-repo", Version: "2.0", NotCurrent: true}); err != nil {
+			t.Fatal(err)
+		}
+		if c := servedAcl(t, en); c == nil || c.PackageVersion != "1.0" {
+			t.Fatalf("a not-current placement ended the replacement: %+v", c)
+		}
+		if rep, err := en.st.ChannelReplaced(ctx, en.chID(t, "prod")); err != nil || rep["acl"] == "" {
+			t.Fatalf("the replacement after a not-current placement: %v %v", rep, err)
+		}
+		// b's current release ends it
+		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("2.1", "v2.0.0"), 3, "acl_duckdb_cpp_init"))
+		syncUp(t, en, "b-repo")
+		if _, _, err := en.rel.Place(ctx, admin, "acme", "prod", "acl", release.PlaceOptions{Source: "upstream:b-repo", Version: "2.1"}); err != nil {
+			t.Fatal(err)
+		}
+		if c := servedAcl(t, en); c == nil || c.Source != store.UpstreamSource(b.ID) || c.PackageVersion != "2.1" {
+			t.Fatalf("b's current 2.1 not served: %+v", c)
 		}
 	})
 }

@@ -92,8 +92,8 @@ func Served(source, replaced string, labels map[string]string) string {
 
 // ChannelReplaced are the removed sources a channel's rules replaced, by name (spec 0053 phase 4d,
 // post-PR review: channel_sources.replaced): the channel serves that source's releases of the name,
-// and no other source's, until the rule's source has a release of the name; its first one clears
-// it for good (ClearReplaced).
+// and no other source's, until the rule's source has a current release of the name; its first one
+// clears it for good (ClearReplaced).
 func (s *Store) ChannelReplaced(ctx context.Context, channelID string) (map[string]string, error) {
 	rows, err := s.db.QueryContext(ctx, s.d.rebind("SELECT name, replaced FROM channel_sources WHERE channel_id = ? AND replaced <> ''"), channelID)
 	if err != nil {
@@ -111,8 +111,9 @@ func (s *Store) ChannelReplaced(ctx context.Context, channelID string) (map[stri
 	return out, rows.Err()
 }
 
-// ClearReplaced ends a rule's replacement for good (ChannelReplaced): a release of the name from the
-// rule's source was made. The caller holds the channel's lock.
+// ClearReplaced ends a rule's replacement for good (ChannelReplaced): a current release of the name
+// from the rule's source was made (a not-current one does not end it). The caller holds the
+// channel's lock.
 func (t *Tx) ClearReplaced(ctx context.Context, channelID, name, source string) error {
 	_, err := t.exec(ctx, "UPDATE channel_sources SET replaced = '' WHERE channel_id = ? AND name = ? AND source = ? AND replaced <> ''",
 		channelID, name, source)
@@ -182,10 +183,18 @@ outcome_at = NULL, due_at = NULL, told_version = NULL, replaced = ? WHERE channe
 
 // replacedBy is the removed source a rule replaces when its source changes from before's (spec 0053
 // phase 4d, post-PR review): the one the rule served until then, before's own (when removed, with a
-// release of the name in the channel) or the one before replaced (before's source never had a
-// release); none when the new source has had a release of the name in the channel. Only one removed
-// source is ever served.
+// current release of the name in the channel) or the one before replaced (before's source never had
+// one); none when the new source has had a current release of the name in the channel, and none in
+// a passthrough channel (it serves nothing of the names until its new upstream places them). Only
+// one removed source is ever served.
 func (t *Tx) replacedBy(ctx context.Context, channelID, name, source string, before ChannelSource) (string, error) {
+	var tenantID, kind string
+	if err := t.queryRow(ctx, "SELECT tenant_id, kind FROM channels WHERE id = ?", channelID).Scan(&tenantID, &kind); err != nil {
+		return "", err
+	}
+	if kind == ChannelPassthrough {
+		return "", nil
+	}
 	if had, err := t.hadRelease(ctx, channelID, name, source); err != nil || had {
 		return "", err
 	}
@@ -196,10 +205,6 @@ func (t *Tx) replacedBy(ctx context.Context, channelID, name, source string, bef
 	if cur != "" {
 		return cur, nil
 	}
-	var tenantID string
-	if err := t.queryRow(ctx, "SELECT tenant_id FROM channels WHERE id = ?", channelID).Scan(&tenantID); err != nil {
-		return "", err
-	}
 	if live, err := t.LiveSource(ctx, tenantID, before.Source); err != nil || live {
 		return "", err
 	}
@@ -209,12 +214,13 @@ func (t *Tx) replacedBy(ctx context.Context, channelID, name, source string, bef
 	return before.Source, nil
 }
 
-// hadRelease reports whether a source has, or had, a release of a name in a channel: one in any
-// state, or a purged one (its slot stays taken).
+// hadRelease reports whether a source has, or had, a current release of a name in a channel (one
+// placed current, with a sequence number: a not-current placement is not): one in any state, or a
+// purged one (its slot stays taken).
 func (t *Tx) hadRelease(ctx context.Context, channelID, name, source string) (bool, error) {
 	var n int
-	err := t.queryRow(ctx, `SELECT (SELECT COUNT(*) FROM releases WHERE channel_id = ? AND name = ? AND source = ?)
-+ (SELECT COUNT(*) FROM purged_slots WHERE channel_id = ? AND name = ? AND source = ?)`,
+	err := t.queryRow(ctx, `SELECT (SELECT COUNT(*) FROM releases WHERE channel_id = ? AND name = ? AND source = ? AND seq IS NOT NULL)
++ (SELECT COUNT(*) FROM purged_slots WHERE channel_id = ? AND name = ? AND source = ? AND seq IS NOT NULL)`,
 		channelID, name, source, channelID, name, source).Scan(&n)
 	return n > 0, err
 }

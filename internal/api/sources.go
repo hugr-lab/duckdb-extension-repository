@@ -27,6 +27,9 @@ type sourceJSON struct {
 	Waiting    string `json:"waiting,omitempty"`
 	WaitsUntil string `json:"waits_until,omitempty"`
 	WaitsFor   string `json:"waits_for,omitempty"` // the version waits_until is of
+	// spec 0053 phase 4d: the removed source the rule replaced, whose releases the channel serves
+	// until the rule's source has a current release of the name (current is its); omitted otherwise
+	Serving string `json:"serving,omitempty"`
 }
 
 func sourceOf(v release.SourceView, c caller) sourceJSON {
@@ -34,7 +37,7 @@ func sourceOf(v release.SourceView, c caller) sourceJSON {
 	if v.Source != "" {
 		o.SetBy, o.SetAt = createdBy(v.SetBy, c), timeOf(v.SetAt)
 		o.Mode, o.Current, o.Newest, o.Outcome = v.Mode, v.Current, v.Newest, v.Outcome
-		o.Waiting, o.WaitsUntil, o.WaitsFor = v.Waiting, timeOf(v.WaitsUntil), v.WaitsFor
+		o.Waiting, o.WaitsUntil, o.WaitsFor, o.Serving = v.Waiting, timeOf(v.WaitsUntil), v.WaitsFor, v.Serving
 		if v.Outcome != "" {
 			o.OutcomeAt = timeOf(v.OutcomeAt)
 		}

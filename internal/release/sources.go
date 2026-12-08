@@ -38,6 +38,10 @@ type SourceView struct {
 	Waiting    string
 	WaitsUntil time.Time
 	WaitsFor   string // the version WaitsUntil is of
+	// Serving is the removed source the rule replaced, whose releases the channel serves until the
+	// rule's source has a current release of the name (spec 0053 phase 4d, store.Served), by its
+	// label; "" when the rule's source is served. Current is the served source's.
+	Serving string
 }
 
 // mayAdminChannel allows a channel's administrators (admin on the channel; tenant administrators).
@@ -82,6 +86,14 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 	if err != nil {
 		return nil, err
 	}
+	replaced, err := s.Store.ChannelReplaced(ctx, ch.ID)
+	if err != nil {
+		return nil, err
+	}
+	served := make(map[string]string, len(sel)) // the source each name's releases are served from
+	for n, x := range sel {
+		served[n] = store.Served(x.Source, replaced[n], labels)
+	}
 	catalogue, err := s.Store.SourceVersions(ctx, ch.TenantID, ch.PackageType)
 	if err != nil {
 		return nil, err
@@ -110,9 +122,9 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 		}
 		return sourceOrder(source, catalogue[k])
 	}
-	current := map[string]string{} // the newest version of the selected source the channel holds
+	current := map[string]string{} // the newest version of the served source the channel holds
 	for _, r := range rels {
-		if r.Source != sel[r.Name].Source || r.State != store.ReleaseActive && r.State != store.ReleaseDeprecated || r.Withdrawn {
+		if src, ok := served[r.Name]; !ok || r.Source != src || r.State != store.ReleaseActive && r.State != store.ReleaseDeprecated || r.Withdrawn {
 			continue
 		}
 		if v, ok := current[r.Name]; !ok || orderFor(r.Source, r.Name)(nil, r.PackageVersion, v) > 0 {
@@ -135,6 +147,9 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 		if x, ok := sel[n]; ok {
 			v.Source, v.SetBy, v.SetAt = store.Label(labels, x.Source), x.SetBy, x.SetAt
 			v.Mode, v.Outcome, v.OutcomeAt, v.Current = x.Mode, x.Outcome, x.OutcomeAt, current[n]
+			if served[n] != x.Source {
+				v.Serving = store.Label(labels, served[n])
+			}
 			k := [2]string{x.Source, n}
 			order := orderFor(x.Source, n)
 			for _, ver := range catalogue[k] {

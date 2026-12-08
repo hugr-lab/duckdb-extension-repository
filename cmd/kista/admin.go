@@ -872,7 +872,7 @@ func (a *adminCmd) channelSource(ctx context.Context, pos []string, set, mode st
 		}
 		vs = []release.SourceView{v}
 	}
-	a.table("NAME\tSOURCE\tMODE\tCURRENT\tNEWEST\tSET BY\tSET AT\tRELEASES BY SOURCE\tLAST OUTCOME", func(w io.Writer) {
+	a.table("NAME\tSOURCE\tMODE\tCURRENT\tNEWEST\tSET BY\tSET AT\tRELEASES BY SOURCE\tLAST OUTCOME\tSERVING", func(w io.Writer) {
 		for _, v := range vs {
 			src, by, at := v.Source, v.SetBy, ts(v.SetAt)
 			if src == "" {
@@ -883,8 +883,9 @@ func (a *adminCmd) channelSource(ctx context.Context, pos []string, set, mode st
 				avail = append(avail, fmt.Sprintf("%s=%d", s, n))
 			}
 			slices.Sort(avail)
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, src, dash(v.Mode), dash(v.Current), dash(v.Newest), by, at,
-				strings.Join(avail, " "), dash(v.Outcome))
+			// SERVING: the removed source the rule replaced, served until the rule's source has a current release
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, src, dash(v.Mode), dash(v.Current), dash(v.Newest), by, at,
+				strings.Join(avail, " "), dash(v.Outcome), dash(v.Serving))
 		}
 	})
 	return nil
