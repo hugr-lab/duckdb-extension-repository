@@ -674,10 +674,9 @@ does not settle, taken as the simplest consistent with it, are marked *(drafting
   in a signed channel, administrator or not; the source is typed or picked from the channel's
   releases of the name (its served source first): a promote holder may read neither the order nor
   the previous channel's releases. kista decides (a non-administrator: a version live in the
-  previous channel, else `404`). The Channels list stays an administrator's: a holder of `promote` alone
-  reaches the page by its address. The console's
-  **Promote…** stays a promotion (spec 0008's route) until 4d removes the route and makes Promote a
-  placement.
+  previous channel, else `404`). The Channels list stays an administrator's: a holder of `promote`
+  alone reaches the page by its address. The console's **Promote…** stays a promotion (spec 0008's
+  route) until 4d removes the route and makes Promote a placement.
 - *(drafting)* **The bootstrap** gets no new field: its passthrough channel stays an upstream made in
   it (`upstreams[].channel:`, its follow since 4a), and a follow's mode or a passthrough channel
   following an upstream made elsewhere are 5c's, when the bootstrap is rewritten as rules and
