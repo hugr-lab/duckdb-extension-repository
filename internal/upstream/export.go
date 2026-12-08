@@ -97,6 +97,8 @@ var (
 // The export's reasons for cells it does not export.
 const (
 	whyWithdrawn   = "withdrawn on the exporting kista"
+	whyBlocked     = "blocked on the exporting kista"
+	whyRevokedUp   = "revoked by its source, applied on the exporting kista"
 	whyPullThrough = "never fetched by pull-through"
 	whyMatrix      = "outside the exporting matrix"
 	whyPrivate     = "private on the exporting kista"
@@ -795,32 +797,49 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 		return missing(whyMatrix), nil, nil
 	}
 	rec, ok := xu.cells[[3]string{pc.DuckDBVersion, pc.Platform, pc.Name}]
+	var b store.Build
+	found := false
 	switch {
 	case !ok && u.Mode == store.ModePullThrough:
 		return missing(whyPullThrough), nil, nil
 	case !ok:
 		return missing(""), nil, nil
+	case rec.Outcome == store.CellConflict:
+		// another body of a version the catalogue holds: the cell exports the body the catalogue kept
+		// for it, the upstream's build that serves the cell (post-PR review: as before phase 4d)
+		var err error
+		if b, found, err = x.kept(ctx, u, pc); err != nil {
+			return bundle.Cell{}, nil, err
+		}
+		if !found {
+			return rejected(cmpOr(rec.Detail, rec.Outcome)), nil, nil
+		}
 	case refusal[rec.Outcome]:
 		return rejected(cmpOr(rec.Detail, rec.Outcome)), nil, nil
 	case !holds(rec) && rec.Outcome == store.CellFailed:
 		return missing("the last fetch failed"), nil, nil // the fetch's own error stays on the exporting side
 	case !holds(rec):
 		return missing(rec.Detail), nil, nil
-	}
-	b, found, err := x.s.Store.BuildOf(ctx, x.t.ID, pkgtype.DuckDBExtension, store.UpstreamSource(u.ID), pc.Name, rec.BodyHash)
-	if err != nil {
-		return bundle.Cell{}, nil, err
+	default:
+		var err error
+		if b, found, err = x.s.Store.BuildOf(ctx, x.t.ID, pkgtype.DuckDBExtension, store.UpstreamSource(u.ID), pc.Name, rec.BodyHash); err != nil {
+			return bundle.Cell{}, nil, err
+		}
 	}
 	_, revoked := xu.revoked[b.ID]
 	switch {
 	case !found:
 		return missing(whyNoBody), nil, nil
+	case !src.private && b.Visibility != store.Public: // private first (post-PR review): nothing else of it is told
+		return rejected(whyPrivate), nil, nil
 	case len(pc.Versions) > 0 && !slices.Contains(pc.Versions, b.PackageVersion):
 		return missing(whyVersions), nil, nil
-	case b.Withdrawn() || x.blocked[b.BodyHash] || revoked:
+	case b.Withdrawn():
 		return rejected(whyWithdrawn), nil, nil
-	case !src.private && b.Visibility != store.Public:
-		return rejected(whyPrivate), nil, nil
+	case x.blocked[b.BodyHash]:
+		return rejected(whyBlocked), nil, nil
+	case revoked:
+		return rejected(whyRevokedUp), nil, nil
 	}
 	var prov struct {
 		Credential string `json:"credential"`
@@ -833,7 +852,7 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 	// fetched_at is when the source last confirmed this body for the cell: the cell record when it took
 	// the body (unchanged runs keep it fresh), else when the build was fetched. A failed fetch keeps the
 	// body the cell held (spec 0038) but confirmed nothing.
-	if conditional[rec.Outcome] && !rec.FetchedAt.IsZero() {
+	if conditional[rec.Outcome] && rec.Outcome != store.CellConflict && !rec.FetchedAt.IsZero() { // a conflict's record is of the other body
 		c.FetchedAt, c.ETag = rec.FetchedAt, bundle.Text(rec.ETag, bundle.MaxETag)
 	} else if ft, err := time.Parse(time.RFC3339, prov.FetchedAt); err == nil {
 		c.FetchedAt = ft
@@ -849,6 +868,31 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 		return rejected(whyNoOrigin), nil, nil
 	}
 	return x.file(ctx, c, b.BodyHash, b.OriginSignature)
+}
+
+// kept is the upstream's build the catalogue kept for a cell: of its name and platform, serving the
+// cell's DuckDB version, the newest landed (a conflict cell's: another body of a version it holds).
+func (x *exporter) kept(ctx context.Context, u store.Upstream, pc bundle.PlanCell) (store.Build, bool, error) {
+	bs, err := x.s.Store.SourceBuilds(ctx, x.t.ID, pkgtype.DuckDBExtension, store.UpstreamSource(u.ID), pc.Name)
+	if err != nil {
+		return store.Build{}, false, err
+	}
+	capis, err := x.s.Store.DuckDBVersionCAPIs(ctx, pc.DuckDBVersion)
+	if err != nil {
+		return store.Build{}, false, err
+	}
+	var out store.Build
+	found := false
+	for _, b := range bs {
+		c := store.Candidate{ABI: b.ABI, DuckDBVersion: b.DuckDBVersion, CAPI: b.CAPI}
+		if b.Platform != pc.Platform || !release.Serves(&c, pc.DuckDBVersion, map[string][]store.CAPI{pc.DuckDBVersion: capis}) {
+			continue
+		}
+		if !found || b.CreatedAt.After(out.CreatedAt) {
+			out, found = b, true
+		}
+	}
+	return out, found, nil
 }
 
 // fromChannel takes a cell from an own signed channel: its servable release with a signature by a

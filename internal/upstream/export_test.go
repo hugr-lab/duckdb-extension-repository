@@ -426,8 +426,8 @@ func TestExportOutcomes(t *testing.T) {
 			want := map[string][2]string{
 				"yanked":     {bundle.Fetched, ""},
 				"deprecated": {bundle.Fetched, ""},
-				"blocked":    {bundle.Rejected, "withdrawn on the exporting kista"},
-				"revoked":    {bundle.Rejected, "withdrawn on the exporting kista"},
+				"blocked":    {bundle.Rejected, "blocked on the exporting kista"},
+				"revoked":    {bundle.Rejected, "revoked by its source, applied on the exporting kista"},
 				"older":      {bundle.Fetched, ""},
 				"wrongkey":   {bundle.Rejected, g.cell(t, "wrongkey").Detail},
 				"replaced":   {bundle.Fetched, ""},
@@ -534,7 +534,7 @@ func TestExportUnfollowed(t *testing.T) {
 			}
 			res, data = g.export(t, plan, upstream.ExportOptions{})
 			m, cells, _ = g.open(t, data)
-			if c := cells["acl"]; c.Outcome != bundle.Rejected || c.Detail != "withdrawn on the exporting kista" || cells["tresor"].Outcome != bundle.Fetched {
+			if c := cells["acl"]; c.Outcome != bundle.Rejected || c.Detail != "blocked on the exporting kista" || cells["tresor"].Outcome != bundle.Fetched {
 				t.Fatalf("the cells after the block: %+v", cells)
 			}
 			rv := m.Sources[0].Revocations
@@ -735,4 +735,33 @@ func (g *gateway) releasesPrefix(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return u.Prefix
+}
+
+// Spec 0053 phase 4d (post-PR review): a conflict cell (the source rebuilt a version the catalogue
+// holds) exports the body the catalogue kept for it, as before phase 4d, not a refusal.
+func TestExportConflictKeptBody(t *testing.T) {
+	for _, e := range storetest.Engines(t)[:1] {
+		t.Run(e.Name, func(t *testing.T) {
+			g := newGateway(t, e)
+			g.put(t, "acl", "1.0", 1)
+			sp := g.spec(store.UpstreamEntry{Name: "acl"})
+			sp.Visibility = store.Public
+			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
+				t.Fatal(err)
+			}
+			g.sync(t, false)
+			first := g.cell(t, "acl").BodyHash
+			g.put(t, "acl", "1.0", 2) // the source rebuilt 1.0: another body
+			g.sync(t, false)
+			if c := g.cell(t, "acl"); c.Outcome != store.CellConflict {
+				t.Fatalf("the cell: %+v", c)
+			}
+			g.air(t, "acl")
+			_, data := g.export(t, g.plan(t), upstream.ExportOptions{})
+			_, cells, _ := g.open(t, data)
+			if c := cells["acl"]; c.Outcome != bundle.Fetched || c.BodyHash != first || c.ETag != "" {
+				t.Fatalf("acl exported as %+v, want the kept body %s", c, first[:8])
+			}
+		})
+	}
 }
