@@ -263,6 +263,47 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			t.Fatalf("placed: %q %q", live("json", us), listed("json"))
 		}
 
+		// spec 0053 phase 4d (post-PR review): an upstream's build its upstream yanked (an applied
+		// revocation) or whose body it blocked counts for nothing, nor supplies the name
+		supplied := func(name string) bool {
+			t.Helper()
+			var ok bool
+			inTx(t, s, func(tx *store.Tx) (err error) {
+				u, err := tx.GetUpstreamByID(ctx, uid)
+				if err != nil {
+					return err
+				}
+				ok, err = tx.SuppliedBy(ctx, u, pkgtype.DuckDBExtension, name)
+				return err
+			})
+			return ok
+		}
+		yanked := build(us, "yanked")
+		record(yanked, us, "a")
+		ublocked := build(us, "ublocked")
+		record(ublocked, us, "b")
+		for _, b := range []store.Build{yanked, ublocked} {
+			if live(b.Name, us) == "" || !supplied(b.Name) {
+				t.Fatalf("%s before: %q %v", b.Name, live(b.Name, us), supplied(b.Name))
+			}
+		}
+		if err := store.ExecRaw(ctx, s, "INSERT INTO upstream_revocations (upstream_id, build_id, tenant_id, body_hash, name, package_version, "+
+			"platform, state, reason, seen_at, applied_state, applied_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'yanked', 'compromised', ?, 'yanked', ?)",
+			uid, yanked.ID, tn.ID, yanked.BodyHash, yanked.Name, yanked.PackageVersion, yanked.Platform, store.TimeArg(s, clock),
+			store.TimeArg(s, clock)); err != nil {
+			t.Fatal(err)
+		}
+		inTx(t, s, func(tx *store.Tx) error {
+			_, err := tx.PutUpstreamBlock(ctx, store.UpstreamBlock{UpstreamID: uid, BodyHash: ublocked.BodyHash, TenantID: tn.ID,
+				State: store.RevokeBlocked, Reason: "bad"})
+			return err
+		})
+		for _, b := range []store.Build{yanked, ublocked} {
+			if live(b.Name, us) != "" || listed(b.Name) != "" || supplied(b.Name) {
+				t.Fatalf("%s after its upstream's revocation: %q %q %v", b.Name, live(b.Name, us), listed(b.Name), supplied(b.Name))
+			}
+		}
+
 		// withdrawn, blocked: none; revoked and still released: still live
 		for i, c := range []struct{ name, set string }{
 			{"revoked", "UPDATE builds SET revoked_at = ? WHERE id = ?"},
@@ -290,9 +331,13 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			}
 		}
 
-		// a removed source: its keys count for nothing, recorded or not
-		if err := store.ExecRaw(ctx, s, "DELETE FROM upstreams WHERE id = ?", uid); err != nil {
-			t.Fatal(err)
+		// a removed source: its keys count for nothing, recorded or not (its revocations and blocks go
+		// with it, as an upstream's removal deletes them)
+		for _, q := range []string{"DELETE FROM upstream_revocations WHERE upstream_id = ?", "DELETE FROM upstream_blocks WHERE upstream_id = ?",
+			"DELETE FROM upstreams WHERE id = ?"} {
+			if err := store.ExecRaw(ctx, s, q, uid); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if live("json", us)+listed("json") != "" {
 			t.Fatalf("a removed source's: %q %q", live("json", us), listed("json"))

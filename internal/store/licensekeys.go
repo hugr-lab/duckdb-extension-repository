@@ -44,19 +44,26 @@ JOIN channel_sources cs ON cs.channel_id = r.channel_id AND cs.name = r.name AND
 WHERE r.build_id = b.id AND r.state IN ('active', 'deprecated') AND c.kind = 'signed')
 AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)`
 
-// availableBuild is the condition that build b is in the catalogue for placements: neither withdrawn
-// nor revoked, its body not blocked.
-const availableBuild = `b.withdrawn_at IS NULL AND b.revoked_at IS NULL
-AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)`
+// upstreamAvailable is the condition that upstream build b is in the catalogue for placements (spec
+// 0053 phase 4d, post-PR review): neither withdrawn nor revoked, its body blocked neither in the
+// tenant nor by its upstream (whose id upstreamID names: an expression or "?"), and placed again by
+// someone (not neverPlaced: its upstream's applied yank, or purged for good and released nowhere).
+func upstreamAvailable(upstreamID string) string {
+	return `b.source LIKE 'upstream:%' AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
+AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)
+AND NOT EXISTS (SELECT 1 FROM upstream_blocks ub WHERE ub.upstream_id = ` + upstreamID + ` AND ub.body_hash = b.body_hash)
+AND NOT ` + neverPlaced
+}
 
-// countedBuild is the condition that build b's licence keys count (spec 0053 phase 4d, post-PR
-// review): a publisher's build once it is released (releasedBuild: a channel's delay covers a stolen
-// publisher key), an upstream's once it is in the catalogue (availableBuild: its bytes are the
-// source's, by the source's signature).
-const countedBuild = `((b.source LIKE 'upstream:%' AND ` + availableBuild + `) OR (` + releasedBuild + `))`
+// countedBuild is the condition that build b's licence keys, as key row k records them, count (spec
+// 0053 phase 4d, post-PR review): a publisher's build once it is released (releasedBuild: a
+// channel's delay covers a stolen publisher key), an upstream's once it is in the catalogue
+// (upstreamAvailable: its bytes are the source's, by the source's signature). A record counts only
+// on its own source's build, so k's source is b's.
+var countedBuild = `((k.source_kind = 'upstream' AND ` + upstreamAvailable("k.source_id") + `) OR (k.source_kind = 'publisher' AND ` + releasedBuild + `))`
 
 // liveBuild is countedBuild, and key row k's source exists.
-const liveBuild = sourceExists + " AND " + countedBuild
+var liveBuild = sourceExists + " AND " + countedBuild
 
 // RecordLicenseKeys records the keys of a build that a trusted source's intake carried, those not
 // recorded for that source yet. When it records any, it bumps the release version of each channel
@@ -173,12 +180,13 @@ WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.source = ? AND
 
 // SuppliedBy reports whether an upstream supplies a name of a type to its tenant (spec 0012: an
 // upstream hands out licences only for names it supplies; spec 0033 phase B: through the catalogue):
-// a build of the name the upstream brought in the catalogue (countedBuild: whatever a channel's
-// delay or a yank), not withdrawn nor revoked, its body not blocked.
+// a build of the name the upstream brought in the catalogue (upstreamAvailable: whatever a channel's
+// delay or a yank), not withdrawn, revoked or yanked by the upstream, its body blocked neither in the
+// tenant nor by the upstream.
 func (t *Tx) SuppliedBy(ctx context.Context, u Upstream, packageType, name string) (bool, error) {
 	var n int
 	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds b WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.source = ?
-AND `+availableBuild, u.TenantID, packageType, name, UpstreamSource(u.ID)).Scan(&n)
+AND `+upstreamAvailable("?"), u.TenantID, packageType, name, UpstreamSource(u.ID), u.ID).Scan(&n)
 	return n > 0, err
 }
 
