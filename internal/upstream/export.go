@@ -804,11 +804,15 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 		return missing(whyPullThrough), nil, nil
 	case !ok:
 		return missing(""), nil, nil
+	case !src.private && u.Visibility != store.Public:
+		// private first (post-PR review): a private upstream's cells leave only with -private, and
+		// nothing else of what it fetched is told without it (its records' refusals neither)
+		return rejected(whyPrivate), nil, nil
 	case rec.Outcome == store.CellConflict:
 		// another body of a version the catalogue holds: the cell exports the body the catalogue kept
 		// for it, the upstream's build that serves the cell (post-PR review: as before phase 4d)
 		var err error
-		if b, found, err = x.kept(ctx, u, pc); err != nil {
+		if b, found, err = x.kept(ctx, src, xu, pc, rec); err != nil {
 			return bundle.Cell{}, nil, err
 		}
 		if !found {
@@ -830,7 +834,7 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 	switch {
 	case !found:
 		return missing(whyNoBody), nil, nil
-	case !src.private && b.Visibility != store.Public: // private first (post-PR review): nothing else of it is told
+	case !src.private && b.Visibility != store.Public: // a private build: nothing else of it is told either
 		return rejected(whyPrivate), nil, nil
 	case len(pc.Versions) > 0 && !slices.Contains(pc.Versions, b.PackageVersion):
 		return missing(whyVersions), nil, nil
@@ -870,10 +874,12 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 	return x.file(ctx, c, b.BodyHash, b.OriginSignature)
 }
 
-// kept is the upstream's build the catalogue kept for a cell: of its name and platform, serving the
-// cell's DuckDB version, the newest landed (a conflict cell's: another body of a version it holds).
-func (x *exporter) kept(ctx context.Context, u store.Upstream, pc bundle.PlanCell) (store.Build, bool, error) {
-	bs, err := x.s.Store.SourceBuilds(ctx, x.t.ID, pkgtype.DuckDBExtension, store.UpstreamSource(u.ID), pc.Name)
+// kept is the upstream's build the catalogue kept for a conflict cell (another body of a version it
+// holds): among its builds of the cell's name and platform serving the cell's DuckDB version that may
+// leave (not withdrawn, blocked or revoked by the upstream, public unless -private, of the plan's
+// versions), the one of the version the conflict names (conflictVersion), else the newest landed.
+func (x *exporter) kept(ctx context.Context, src *xsource, xu *xupstream, pc bundle.PlanCell, rec store.UpstreamCell) (store.Build, bool, error) {
+	bs, err := x.s.Store.SourceBuilds(ctx, x.t.ID, pkgtype.DuckDBExtension, store.UpstreamSource(xu.u.ID), pc.Name)
 	if err != nil {
 		return store.Build{}, false, err
 	}
@@ -881,18 +887,37 @@ func (x *exporter) kept(ctx context.Context, u store.Upstream, pc bundle.PlanCel
 	if err != nil {
 		return store.Build{}, false, err
 	}
+	named := conflictVersion(rec.Detail, pc.Name, pc.Platform)
 	var out store.Build
 	found := false
 	for _, b := range bs {
 		c := store.Candidate{ABI: b.ABI, DuckDBVersion: b.DuckDBVersion, CAPI: b.CAPI}
-		if b.Platform != pc.Platform || !release.Serves(&c, pc.DuckDBVersion, map[string][]store.CAPI{pc.DuckDBVersion: capis}) {
+		_, revoked := xu.revoked[b.ID]
+		switch {
+		case b.Platform != pc.Platform || !release.Serves(&c, pc.DuckDBVersion, map[string][]store.CAPI{pc.DuckDBVersion: capis}),
+			b.Withdrawn() || x.blocked[b.BodyHash] || revoked,
+			!src.private && b.Visibility != store.Public,
+			len(pc.Versions) > 0 && !slices.Contains(pc.Versions, b.PackageVersion):
 			continue
 		}
-		if !found || b.CreatedAt.After(out.CreatedAt) {
+		mine, theirs := b.PackageVersion == named, out.PackageVersion == named
+		if !found || mine && !theirs || mine == theirs && b.CreatedAt.After(out.CreatedAt) {
 			out, found = b, true
 		}
 	}
 	return out, found, nil
+}
+
+// conflictVersion is the version a conflict cell's record names ("": none read): its detail ends
+// with the slot the catalogue holds, "<name> <version> <platform> <slot>" (store.ErrCatalogueSlot).
+func conflictVersion(detail, name, platform string) string {
+	f := strings.Fields(detail)
+	for i := len(f) - 4; i >= 0; i-- {
+		if f[i] == name && f[i+2] == platform {
+			return f[i+1]
+		}
+	}
+	return ""
 }
 
 // fromChannel takes a cell from an own signed channel: its servable release with a signature by a

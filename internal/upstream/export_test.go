@@ -201,16 +201,18 @@ func TestExport(t *testing.T) {
 			plan := g.plan(t)
 			prefix := plan.Sources[0].Prefix
 
-			// without -private the mirror's releases stay
+			// without -private the mirror's releases stay, and nothing else of what it fetched is told
+			// (spec 0053 phase 4d, post-PR review: gone's 404 neither)
 			res, _ := g.export(t, plan, upstream.ExportOptions{})
-			if c := outcomes(res); c[bundle.Rejected] != 2 || c[bundle.Missing] != 2 || res.Files != 0 || res.Failed() {
+			if c := outcomes(res); c[bundle.Rejected] != 3 || c[bundle.Missing] != 1 || res.Files != 0 || res.Failed() {
 				t.Fatalf("without -private: %+v", res)
 			}
 			details := map[string]string{}
 			for _, p := range res.Sources[0].Problems {
 				details[p.Name] = p.Detail
 			}
-			if details["tresor"] != "private on the exporting kista" || details["zzz"] != "outside the exporting matrix" || details["gone"] != "" || len(details) != 4 {
+			if details["tresor"] != "private on the exporting kista" || details["zzz"] != "outside the exporting matrix" ||
+				details["gone"] != "private on the exporting kista" || len(details) != 4 {
 				t.Fatalf("reasons: %v", details)
 			}
 			if !slices.Contains(res.Sources[0].Keys, g.env.fp) || res.Sources[0].From != "upstreams acme-repo" {
@@ -751,16 +753,29 @@ func TestExportConflictKeptBody(t *testing.T) {
 			}
 			g.sync(t, false)
 			first := g.cell(t, "acl").BodyHash
-			g.put(t, "acl", "1.0", 2) // the source rebuilt 1.0: another body
+			g.put(t, "acl", "2.0", 3) // a newer version landed, then the source serves a rebuilt 1.0
+			g.sync(t, false)
+			newer := g.cell(t, "acl").BodyHash
+			g.put(t, "acl", "1.0", 2)
 			g.sync(t, false)
 			if c := g.cell(t, "acl"); c.Outcome != store.CellConflict {
 				t.Fatalf("the cell: %+v", c)
 			}
 			g.air(t, "acl")
-			_, data := g.export(t, g.plan(t), upstream.ExportOptions{})
+			plan := g.plan(t)
+			_, data := g.export(t, plan, upstream.ExportOptions{})
 			_, cells, _ := g.open(t, data)
 			if c := cells["acl"]; c.Outcome != bundle.Fetched || c.BodyHash != first || c.ETag != "" {
-				t.Fatalf("acl exported as %+v, want the kept body %s", c, first[:8])
+				t.Fatalf("acl exported as %+v, want the kept body of the conflict's version %s", c, first[:8])
+			}
+			// the conflict's version's body blocked: the newest that may leave
+			if _, _, err := g.rel.Block(ctx, admin, "acme", first, "bad"); err != nil {
+				t.Fatal(err)
+			}
+			_, data = g.export(t, plan, upstream.ExportOptions{})
+			_, cells, _ = g.open(t, data)
+			if c := cells["acl"]; c.Outcome != bundle.Fetched || c.BodyHash != newer {
+				t.Fatalf("acl exported as %+v, want 2.0's body %s", c, newer[:8])
 			}
 		})
 	}
