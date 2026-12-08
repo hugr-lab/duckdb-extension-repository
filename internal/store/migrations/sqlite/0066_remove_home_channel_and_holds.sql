@@ -4,7 +4,8 @@
 -- has no home channel: channels follow it. A rule always has a mode: one without (an arrival's on a
 -- channel's route, or a promotion's: the channel served what landed) becomes its follow's where the
 -- channel follows its source, auto for a publisher or an upstream otherwise, manual for the tenant
--- (never automatic). A publisher's signed request kept on a release goes (the owner's: statements
+-- (never automatic). A rule records the removed source it replaced (replaced), whose releases the
+-- channel serves until the rule's source has one of its own. A publisher's signed request kept on a release goes (the owner's: statements
 -- removed, the source is trusted). A publisher's or an upstream's hold goes with the hold it set on each build
 -- (builds.available_at): a channel's delay is the one delay. A name a follow loses is an event
 -- (follow.skip), not a row, and the dismissals of a follow's skip go with the skips. An older
@@ -14,6 +15,8 @@ UPDATE channel_sources SET mode = CASE WHEN EXISTS (SELECT 1 FROM channel_follow
 	WHERE f.channel_id = channel_sources.channel_id AND f.source = channel_sources.source) THEN 'follow'
 	WHEN source = 'tenant' THEN 'manual' ELSE 'auto' END
 WHERE mode = ''
+-- +statement
+ALTER TABLE channel_sources ADD COLUMN replaced TEXT NOT NULL DEFAULT ''
 -- +statement
 DELETE FROM decisions WHERE kind = 'dismiss' AND channel_id IS NOT NULL
 -- +statement

@@ -76,13 +76,26 @@ type ChannelSource struct {
 	CheckedAt               time.Time
 	Outcome                 string
 	OutcomeAt               time.Time
+	// Replaced is the removed source the rule replaced (spec 0053 phase 4d, post-PR review): the
+	// channel serves its releases of the name, and no other source's, until the rule's source has a
+	// release of the name; its first one clears it for good. "": none.
+	Replaced string
 }
 
-const channelSourceCols = "name, source, set_by, set_at, mode, checked_at, outcome, outcome_at"
+const channelSourceCols = "name, source, set_by, set_at, mode, checked_at, outcome, outcome_at, replaced"
+
+// Served is the source whose releases of the name the channel serves under the rule: the rule's,
+// or the removed source it replaced while that one is still removed (labels: SourceLabels).
+func (c ChannelSource) Served(labels map[string]string) string {
+	if _, live := labels[c.Replaced]; c.Replaced != "" && !live {
+		return c.Replaced
+	}
+	return c.Source
+}
 
 func scanChannelSource(r interface{ Scan(...any) error }, c *ChannelSource) error {
 	var outcome sql.NullString
-	err := r.Scan(&c.Name, &c.Source, &c.SetBy, scanTime{&c.SetAt}, &c.Mode, scanTime{&c.CheckedAt}, &outcome, scanTime{&c.OutcomeAt})
+	err := r.Scan(&c.Name, &c.Source, &c.SetBy, scanTime{&c.SetAt}, &c.Mode, scanTime{&c.CheckedAt}, &outcome, scanTime{&c.OutcomeAt}, &c.Replaced)
 	c.Outcome = outcome.String
 	return err
 }
@@ -101,7 +114,8 @@ func (t *Tx) ChannelSourceOf(ctx context.Context, channelID, name string) (Chann
 // SetChannelRule sets a channel's rule for a name: its source and mode (RuleNone: the rule's mode,
 // which a new rule must name), and returns the rule it had (Source "": none). A changed source or
 // mode is looked at again by the placement pass, and tells of what waits under it afresh (spec 0041:
-// told_version cleared); an unchanged rule is left as it is. The caller holds the channel's lock.
+// told_version cleared); an unchanged rule is left as it is. A changed source records the removed
+// source the rule replaces (replacedBy). The caller holds the channel's lock.
 func (t *Tx) SetChannelRule(ctx context.Context, channelID, name, source, mode, actor string) (ChannelSource, error) {
 	if !ValidSource(source) || mode != RuleNone && mode != RuleAuto && mode != RuleManual && mode != RuleFollow {
 		return ChannelSource{}, ErrInvalid
@@ -120,14 +134,59 @@ func (t *Tx) SetChannelRule(ctx context.Context, channelID, name, source, mode, 
 		return before, nil
 	}
 	now := t.s.d.timeArg(t.Now())
-	if had {
+	if had && before.Source == source { // the mode only
+		_, err = t.exec(ctx, `UPDATE channel_sources SET mode = ?, set_by = ?, set_at = ?, checked_at = NULL, outcome = NULL,
+outcome_at = NULL, due_at = NULL, told_version = NULL WHERE channel_id = ? AND name = ?`, mode, actor, now, channelID, name)
+	} else if had {
+		replaced, err := t.replacedBy(ctx, channelID, name, source, before)
+		if err != nil {
+			return ChannelSource{}, err
+		}
 		_, err = t.exec(ctx, `UPDATE channel_sources SET source = ?, mode = ?, set_by = ?, set_at = ?, checked_at = NULL, outcome = NULL,
-outcome_at = NULL, due_at = NULL, told_version = NULL WHERE channel_id = ? AND name = ?`, source, mode, actor, now, channelID, name)
+outcome_at = NULL, due_at = NULL, told_version = NULL, replaced = ? WHERE channel_id = ? AND name = ?`, source, mode, actor, now, replaced, channelID, name)
+		if err != nil {
+			return ChannelSource{}, t.s.mapErr(err, "channel source")
+		}
 	} else {
 		_, err = t.exec(ctx, `INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, ?, ?, ?, ?, ?)`,
 			channelID, name, source, mode, actor, now)
 	}
 	return before, t.s.mapErr(err, "channel source")
+}
+
+// replacedBy is the removed source a rule replaces when its source changes from before's (spec 0053
+// phase 4d, post-PR review): the one the rule served until then, before's own (when removed, with a
+// release of the name in the channel) or the one before replaced (before's source never had a
+// release); none when the new source has had a release of the name in the channel. Only one removed
+// source is ever served.
+func (t *Tx) replacedBy(ctx context.Context, channelID, name, source string, before ChannelSource) (string, error) {
+	if had, err := t.hadRelease(ctx, channelID, name, source); err != nil || had {
+		return "", err
+	}
+	if before.Replaced != "" {
+		return before.Replaced, nil
+	}
+	var tenantID string
+	if err := t.queryRow(ctx, "SELECT tenant_id FROM channels WHERE id = ?", channelID).Scan(&tenantID); err != nil {
+		return "", err
+	}
+	if live, err := t.LiveSource(ctx, tenantID, before.Source); err != nil || live {
+		return "", err
+	}
+	if had, err := t.hadRelease(ctx, channelID, name, before.Source); err != nil || !had {
+		return "", err
+	}
+	return before.Source, nil
+}
+
+// hadRelease reports whether a source has, or had, a release of a name in a channel: one in any
+// state, or a purged one (its slot stays taken).
+func (t *Tx) hadRelease(ctx context.Context, channelID, name, source string) (bool, error) {
+	var n int
+	err := t.queryRow(ctx, `SELECT (SELECT COUNT(*) FROM releases WHERE channel_id = ? AND name = ? AND source = ?)
++ (SELECT COUNT(*) FROM purged_slots WHERE channel_id = ? AND name = ? AND source = ?)`,
+		channelID, name, source, channelID, name, source).Scan(&n)
+	return n > 0, err
 }
 
 // RecheckRules makes the placement pass look at every rule of a channel again (a DuckDB version

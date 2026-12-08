@@ -200,9 +200,9 @@ func Effective(name string, own store.EntryMeta) (*info.Meta, *info.Ref) {
 }
 
 // EffectiveOf reads the effective metadata of a name in a channel: of the source the channel
-// selects for it.
+// serves it from (Snapshot.Serving).
 func EffectiveOf(ctx context.Context, st *store.Store, snap *release.Snapshot, name string) (*info.Meta, *info.Ref, error) {
-	source := snap.Selected[name]
+	source := snap.Serving[name]
 	if source == "" {
 		return nil, nil, nil
 	}
@@ -554,7 +554,7 @@ func (b *Builder) build(ctx context.Context, prev *entry, c store.Channel, snap 
 			return nil, nil, err
 		}
 		for _, n := range names {
-			src := snap.Selected[n]
+			src := snap.Serving[n]
 			in[n] = &input{source: src, meta: metas[[2]string{src, n}]}
 		}
 	} else {
@@ -578,7 +578,7 @@ func (b *Builder) build(ctx context.Context, prev *entry, c store.Channel, snap 
 			}
 		}
 		for _, n := range again {
-			x := &input{source: snap.Selected[n], meta: metas[[2]string{snap.Selected[n], n}]}
+			x := &input{source: snap.Serving[n], meta: metas[[2]string{snap.Serving[n], n}]}
 			if metas == nil && x.source != "" {
 				if x.meta, _, err = b.Store.EntryMeta(ctx, c.TenantID, c.PackageType, x.source, n); err != nil {
 					return nil, nil, err

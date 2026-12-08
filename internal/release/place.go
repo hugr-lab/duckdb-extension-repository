@@ -668,6 +668,16 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 	if err != nil || len(lk.cands) == 0 {
 		return lookResult{}, err
 	}
+	// spec 0053 phase 4d (post-PR review): a removed source places nothing, not even a version it
+	// held within a delay, nor the rest of a held version (insert checks it again under the lock)
+	var live bool
+	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+		var err error
+		live, err = tx.LiveSource(ctx, r.TenantID, r.Source)
+		return err
+	}); err != nil || !live {
+		return lookResult{}, err
+	}
 	tn, err := s.Store.GetTenantAnyByID(ctx, r.TenantID)
 	if err != nil {
 		return lookResult{}, err

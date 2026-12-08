@@ -492,6 +492,16 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				if !selected && !it.hand {
 					return fmt.Errorf("%w: the channel has no rule of %s any more", ErrState, b.Name)
 				}
+				// spec 0053 phase 4d (post-PR review): a rule's placement of a removed source's build is
+				// never made (by hand, an administrator may still place a leftover)
+				if !it.hand {
+					if live, err := tx.LiveSource(ctx, c.TenantID, it.source); err != nil || !live {
+						if err == nil {
+							err = fmt.Errorf("%w: %s %s %s", store.ErrSourceGone, b.Name, b.PackageVersion, b.Platform)
+						}
+						return err
+					}
+				}
 				if it.b.Source != it.source {
 					return fmt.Errorf("release: a build of %s released as %s's", it.b.Source, it.source)
 				}

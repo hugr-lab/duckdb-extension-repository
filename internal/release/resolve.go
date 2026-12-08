@@ -32,14 +32,16 @@ type Snapshot struct {
 	// build id (spec 0021; spec 0035); recording or dropping keys bumps release_version on the
 	// channels holding the build.
 	Kids map[string][]string
-	// Selected is the channel's source of each name (spec 0031); Releases holds the selected
-	// sources' releases only, and a removed source's of a name whose source has none yet (spec 0053
-	// phase 4d). A selection's change bumps release_version. Gone are the selected sources that were
-	// removed: their rules count as none.
+	// Selected is the channel's source of each name (spec 0031), the rule's; Serving the source its
+	// releases of the name come from: the rule's, or the removed source the rule replaced until the
+	// rule's source has a release of the name (spec 0053 phase 4d, store.ChannelSource.Served).
+	// Releases holds the serving sources' releases only. A selection's change bumps release_version.
+	// Gone are the selected sources that were removed: their rules count as none.
 	Selected map[string]string
+	Serving  map[string]string
 	Gone     map[string]bool
 	// Revoked are the channel's revoked releases of every source (spec 0039: of a withdrawn build, or
-	// yanked), and Withdrawn the selected sources' releases of withdrawn builds: lists of their own,
+	// yanked), and Withdrawn the serving sources' releases of withdrawn builds: lists of their own,
 	// which only the routes showing them read (-/revocations, the index's withdrawn rows), so nothing
 	// serving or counting reads a withdrawn release. UpstreamBlocks are the upstreams' blocks of the
 	// bodies of the channel's releases, read when there is anything revoked.
@@ -335,29 +337,21 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 	}
 	// spec 0053 phase 4d (the owner's): a rule naming a removed source counts as none (Gone): a miss
 	// of the name goes to the channel's follows, and a follow takes the name. The removed source's
-	// releases are not given to it: they stay served until the rule's source has a release of the
-	// name.
+	// releases are not given to it: the rule records the source it replaced, served (one source only)
+	// until the rule's source has a release of the name.
 	labels, err := s.Store.SourceLabels(ctx, c.TenantID)
 	if err != nil {
 		return nil, err
 	}
 	gone := map[string]bool{}
-	for _, src := range selected {
+	serving := make(map[string]string, len(selected))
+	for n, src := range selected {
 		if _, live := labels[src]; !live {
 			gone[src] = true
 		}
+		serving[n] = sel[n].Served(labels)
 	}
-	all := rels
-	rels = SelectedOnly(rels, selected)
-	served := map[string]bool{}
-	for _, r := range rels {
-		served[r.Name] = true
-	}
-	for _, r := range all {
-		if _, live := labels[r.Source]; !live && !served[r.Name] && selected[r.Name] != "" && selected[r.Name] != r.Source {
-			rels = append(rels, r)
-		}
-	}
+	rels = SelectedOnly(rels, serving)
 	capis, err := s.Store.ChannelCAPIs(ctx, c.ID)
 	if err != nil {
 		return nil, err
@@ -369,7 +363,7 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 		}
 	}
 	snap := NewSnapshot(c, rels, capis, keys)
-	snap.Selected, snap.Gone = selected, gone
+	snap.Selected, snap.Serving, snap.Gone = selected, serving, gone
 	if snap.Blocked, err = s.Store.BlockedHashes(ctx, c.TenantID); err != nil {
 		return nil, err
 	}
@@ -382,7 +376,7 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 			withdrawn = append(withdrawn, r)
 		}
 	}
-	snap.Withdrawn = SelectedOnly(withdrawn, selected)
+	snap.Withdrawn = SelectedOnly(withdrawn, serving)
 	if len(snap.Revoked) > 0 {
 		if snap.UpstreamBlocks, err = s.Store.ChannelUpstreamBlocks(ctx, c.TenantID, c.ID); err != nil {
 			return nil, err
@@ -399,8 +393,8 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 	return snap, nil
 }
 
-// SelectedOnly keeps the releases of each name's selected source (spec 0031): a name without one
-// is served by nothing.
+// SelectedOnly keeps the releases of each name's selected source (spec 0031; spec 0053 phase 4d: the
+// serving source, Snapshot.Serving): a name without one is served by nothing.
 func SelectedOnly(rels []store.Candidate, selected map[string]string) []store.Candidate {
 	out := rels[:0:0]
 	for _, r := range rels {

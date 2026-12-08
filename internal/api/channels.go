@@ -383,8 +383,9 @@ type releaseJSON struct {
 	StateChangedBy string `json:"state_changed_by,omitempty"`
 	Origin         string `json:"origin"`
 	Provenance     any    `json:"provenance,omitempty"`
-	// Source is whose release it is, and Selected whether it is the channel's source of the name
-	// (spec 0031): only the selected source's releases are served.
+	// Source is whose release it is, and Selected whether it is the source the channel serves the
+	// name from (spec 0031: the rule's; spec 0053 phase 4d: or the removed source the rule replaced,
+	// until the rule's source has a release of the name): only its releases are served.
 	Source   string `json:"source"`
 	Selected bool   `json:"selected"`
 	// Withdrawn: its build was withdrawn (spec 0033 phase B): served nowhere, never made active again
@@ -434,7 +435,9 @@ func releaseView(x store.Candidate, c caller, admin bool, src *sourcesOf) releas
 		o.RetiredFrom, o.RetiredAt = x.RetiredFrom, timeOf(x.RetiredAt)
 	}
 	if src != nil {
-		o.Source, o.Selected = store.Label(src.labels, x.Source), src.selected[x.Name].Source == x.Source
+		// served: the rule's source, or the removed one it replaced until its source has a release (spec 0053 phase 4d)
+		sel, ruled := src.selected[x.Name]
+		o.Source, o.Selected = store.Label(src.labels, x.Source), ruled && sel.Served(src.labels) == x.Source
 	}
 	if admin {
 		o.CreatedBy, o.StateChangedBy = createdBy(x.CreatedBy, c), createdBy(x.StateChangedBy, c)
