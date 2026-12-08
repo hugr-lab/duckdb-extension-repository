@@ -47,7 +47,7 @@ func TestTenantBytesLimit(t *testing.T) {
 		}
 		p.pubs.MaxBytes = 1 // the per-source cap exempts an administrator's add; the tenant limit does not
 		add := func(c []byte) error {
-			_, _, err := p.rel.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(c), release.AddOptions{Name: "tresor"})
+			_, _, err := p.pubs.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(c), release.AddOptions{Name: "tresor"})
 			return err
 		}
 		if err := add(built(t, cpp("3.0"), "tresor_duckdb_cpp_init")); !errors.Is(err, store.ErrTenantLimit) {

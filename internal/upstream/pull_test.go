@@ -159,8 +159,9 @@ func TestPullThrough(t *testing.T) {
 }
 
 // Spec 0053 phase 5a: pull-through's and lazy mirrors' shares are settings (upstreams.pull_*,
-// upstreams.negative_max), the Puller's Limits: the queue and a tenant's and a caller's share of it,
-// a tenant's fetches a minute, and the cells remembered as not to fetch again.
+// upstreams.negative_max), the Puller's Limits, each binding alone: a fresh Puller per limit, the
+// others at their defaults (which would take every miss here). The fetches at once per tenant are
+// TestAdmitPerTenant's.
 func TestPullLimits(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		u, err := en.up.Add(ctx, admin, "acme", en.pullSpec(store.UpstreamEntry{Name: "*"}))
@@ -171,27 +172,37 @@ func TestPullLimits(t *testing.T) {
 			return release.Miss{TenantID: tenant, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0",
 				Platform: "linux_amd64", Name: name, Principal: caller, Lazy: true}
 		}
-		// the queue and its shares (an offer touches no database; nothing here is drained)
-		p := en.puller()
-		p.Limits = upstream.PullLimits{Queue: 4, QueuedShare: 3, CallerShare: 2}
-		for i := range 3 {
-			p.Offer(miss(u.TenantID, "client:a", fmt.Sprintf("a%d", i))) // the caller's share: 2
-		}
-		for i := range 2 {
-			p.Offer(miss(u.TenantID, "client:b", fmt.Sprintf("b%d", i))) // the tenant's share: 3
-		}
-		for i := range 2 {
-			p.Offer(miss("another-tenant", "client:c", fmt.Sprintf("c%d", i))) // the queue: 4
-		}
-		if q := p.Queued(); q != 4 {
-			t.Fatalf("queued: %d", q)
-		}
-		if asks, _ := p.Asks(ctx); asks[upstream.AskDropped] != 3 {
-			t.Fatalf("dropped: %v", asks)
+		// the queue and its shares (an offer touches no database; nothing here is drained): three
+		// offers, two queued, one dropped
+		for _, c := range []struct {
+			what   string
+			limits upstream.PullLimits
+			offer  func(i int) release.Miss
+		}{
+			{"a caller's share", upstream.PullLimits{CallerShare: 2},
+				func(i int) release.Miss { return miss(u.TenantID, "client:a", fmt.Sprintf("a%d", i)) }},
+			{"a tenant's share", upstream.PullLimits{TenantShare: 2},
+				func(i int) release.Miss { return miss(u.TenantID, fmt.Sprintf("client:%d", i), fmt.Sprintf("b%d", i)) }},
+			{"the queue", upstream.PullLimits{Queue: 2},
+				func(i int) release.Miss {
+					return miss(fmt.Sprintf("tenant-%d", i), fmt.Sprintf("client:%d", i), fmt.Sprintf("c%d", i))
+				}},
+		} {
+			p := en.puller()
+			p.Limits = c.limits
+			for i := range 3 {
+				p.Offer(c.offer(i))
+			}
+			if q := p.Queued(); q != 2 {
+				t.Fatalf("%s: %d queued", c.what, q)
+			}
+			if asks, _ := p.Asks(ctx); asks[upstream.AskDropped] != 1 {
+				t.Fatalf("%s: dropped %v", c.what, asks)
+			}
 		}
 		// a tenant's fetches a minute: the second miss is dropped when its turn comes
-		p = en.puller()
-		p.Limits = upstream.PullLimits{PerMinute: 1}
+		p := en.puller()
+		p.Limits = upstream.PullLimits{TenantPerMinute: 1}
 		p.Offer(miss(u.TenantID, "client:a", "m1"))
 		p.Offer(miss(u.TenantID, "client:a", "m2"))
 		p.Drain(ctx)
@@ -207,15 +218,32 @@ func TestPullLimits(t *testing.T) {
 			p.Offer(miss(u.TenantID, "client:a", name))
 			p.Drain(ctx)
 		}
+		fetches := func(names ...string) int {
+			n := 0
+			for _, name := range names {
+				g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", name))
+				n += g
+			}
+			return n
+		}
 		fetch("g1")
 		fetch("g1")
-		if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "g1")); g != 1 {
+		if g := fetches("g1"); g != 1 {
 			t.Fatalf("a remembered miss was fetched %d times", g)
 		}
 		fetch("g2")
 		fetch("g1")
-		if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "g1")); g != 2 {
+		if g := fetches("g1"); g != 2 {
 			t.Fatalf("a forgotten miss was fetched %d times", g)
+		}
+		// at two, a third forgets one of them, never both
+		p = en.puller()
+		p.Limits = upstream.PullLimits{NegativeMax: 2}
+		for _, name := range []string{"h1", "h2", "h3", "h1", "h2"} {
+			fetch(name)
+		}
+		if g := fetches("h1", "h2"); g != 3 {
+			t.Fatalf("h1 and h2 fetched %d times: the cache forgot both, or neither", g)
 		}
 	})
 }

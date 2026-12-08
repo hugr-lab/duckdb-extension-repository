@@ -128,7 +128,7 @@ func TestEntryMetaChecksBeforeUpload(t *testing.T) {
 		// the cap counts the growth only: a smaller icon passes a cap the source is at
 		tn, _ := en.st.GetTenant(ctx, "acme")
 		src, _ := en.st.ResolveSource(ctx, tn.ID, "publisher:enterest-ci")
-		_, used, _ := en.st.SourceUsage(ctx, tn.ID, src)
+		used, _ := en.st.SourceUsage(ctx, tn.ID, src)
 		rel.MaxBytes = used / 2 // over the cap already
 		if err := write(pub2, at.Add(2*time.Second), "d", newIcon(t, 128)); !errors.Is(err, store.ErrCatalogueFull) || c.puts.Load() != 1 {
 			t.Fatalf("a larger icon over the cap: %v, %d puts", err, c.puts.Load())

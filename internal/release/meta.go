@@ -454,7 +454,7 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 	}
 	if a.Kind == authz.ActorPublisher && s.MaxBytes > 0 {
 		// read outside any lock, as room's: writes at once may pass it together
-		_, used, err := s.Store.SourceUsage(ctx, x.t.ID, x.src)
+		used, err := s.Store.SourceUsage(ctx, x.t.ID, x.src)
 		if err != nil {
 			return EntryMetaView{}, err
 		}

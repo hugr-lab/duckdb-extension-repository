@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -137,7 +138,14 @@ func TestWithdraw(t *testing.T) {
 		if dead, err := s.DeadBuilds(ctx, "default", clock.Add(time.Hour), "", 100); err != nil || len(dead) != 0 {
 			t.Fatalf("dead builds: %v %v", dead, err)
 		}
-		if n, _, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 2 {
+		// the withdrawn bodies count, released (a) or not (b); a released one not withdrawn (c) does not
+		for i, h := range []string{"a", "b", "c"} {
+			bl := blobRec(h, strconv.Itoa(i+1), 3<<20)
+			if err := putBlob(t, s, &bl); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 2*(3<<20) {
 			t.Fatalf("the source's usage: %d %v", n, err)
 		}
 		// a publisher's purge (spec 0053: every entry no release holds) leaves a withdrawn one, and keeps

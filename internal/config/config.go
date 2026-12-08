@@ -70,7 +70,8 @@ type Config struct {
 	Tenants Tenants `yaml:"tenants" kista:"fileonly"`
 	// Bootstrap names what a first start creates (spec 0020 phase 4a).
 	Bootstrap Bootstrap `yaml:"bootstrap" kista:"fileonly"`
-	// Catalogue bounds what a source holds in a tenant's catalogue (spec 0033).
+	// Catalogue is what the catalogue keeps of a source: its landed versions, and the bytes of its
+	// builds placed nowhere (spec 0033; spec 0053 phase 5a: the trim's settings).
 	Catalogue Catalogue `yaml:"catalogue" kista:"fileonly"`
 	// Metadata bounds a catalogue entry's metadata (spec 0050).
 	Metadata Metadata `yaml:"metadata" kista:"fileonly"`

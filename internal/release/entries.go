@@ -70,7 +70,7 @@ func (s *Service) room(ctx context.Context, b store.Build, size int64, admin boo
 // sourceRoom refuses one more entry of size bytes in a source's catalogue backlog (spec 0033) past
 // catalogue.max_bytes.
 func (s *Service) sourceRoom(ctx context.Context, tenantID, source string, size int64) error {
-	_, bytes, err := s.Store.SourceUsage(ctx, tenantID, source)
+	bytes, err := s.Store.SourceUsage(ctx, tenantID, source)
 	if err != nil {
 		return usageErr(err)
 	}

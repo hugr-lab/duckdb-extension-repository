@@ -158,32 +158,44 @@ func TestCatalogueOnly(t *testing.T) {
 	})
 }
 
-// Spec 0033: a source's builds placed nowhere hold at most catalogue.max_bytes: a new one beyond is
-// refused, the same body again is not new (spec 0053 phase 5a: catalogue.max_entries is gone).
+// Spec 0033: a source's builds placed nowhere hold at most catalogue.max_bytes, the backlog counted:
+// a new build beyond it is refused (though alone it would fit), the same body again is not new, an
+// administrator's add on the bounded service is not bounded, and a purge makes room (spec 0053 phase
+// 5a: catalogue.max_entries is gone).
 func TestCatalogueFull(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
+		var held []store.Build
 		for _, v := range []string{"1.0", "1.1"} {
-			if _, _, err := p.catalogueOnly(t, cpp(v)); err != nil {
+			b, _, err := p.catalogueOnly(t, cpp(v))
+			if err != nil {
 				t.Fatal(err)
 			}
+			held = append(held, b)
 		}
-		p.pubs.MaxBytes = 1
+		tn, _ := p.st.GetTenant(ctx, "acme")
+		used, err := p.st.SourceUsage(ctx, tn.ID, "publisher:"+p.ci.ID)
+		if err != nil || used == 0 {
+			t.Fatalf("the backlog: %d %v", used, err)
+		}
+		p.pubs.MaxBytes = used // the two bodies placed nowhere fill it
 		if _, _, err := p.catalogueOnly(t, cpp("1.2")); !errors.Is(err, store.ErrCatalogueFull) {
 			t.Fatalf("beyond the bound: %v", err)
 		}
 		if _, existed, err := p.catalogueOnly(t, cpp("1.1")); err != nil || !existed {
 			t.Fatalf("a build it holds: %v %v", existed, err)
 		}
-		// an administrator's add is not bounded
-		if _, _, err := p.rel.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(built(t, cpp("1.2"), "tresor_duckdb_cpp_init")),
+		// an administrator's add, on the bounded service, is not bounded
+		if _, _, err := p.pubs.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(built(t, cpp("1.2"), "tresor_duckdb_cpp_init")),
 			release.AddOptions{Name: "tresor"}); err != nil {
 			t.Fatalf("an administrator's add: %v", err)
 		}
-		// with room again
-		p.pubs.MaxBytes = 0
+		// a purge leaves the backlog: room again for a body of the same size
+		if _, err := p.rel.PurgeEntry(ctx, admin, "acme", held[0].ID); err != nil {
+			t.Fatal(err)
+		}
 		if _, _, err := p.catalogueOnly(t, cpp("1.3")); err != nil {
-			t.Fatalf("without the bound: %v", err)
+			t.Fatalf("after a purge: %v", err)
 		}
 	})
 }

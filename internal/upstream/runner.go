@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 )
 
 // Runner runs requested and due upstreams, one replica per upstream at a time (spec 0009), and up
@@ -56,7 +58,7 @@ func (r *Runner) poll(ctx context.Context) {
 	r.once.Do(func() {
 		n := r.Service.Config.Concurrency
 		if n <= 0 {
-			n = 4
+			n = config.DefaultUpstreamConcurrency
 		}
 		r.sem, r.running = make(chan struct{}, n), map[string]bool{}
 	})

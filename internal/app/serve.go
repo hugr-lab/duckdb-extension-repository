@@ -148,8 +148,9 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// pull-through (spec 0009 phase 2): misses of callers holding install, fetched in the background
 	ul := cfg.UpstreamLimits()
 	puller := &upstream.Puller{Service: svc.Upstreams, Holder: host + "/" + store.NewID(), Log: log,
-		NegativeTTL: ul.NegativeTTL, Limits: upstream.PullLimits{Queue: ul.PullQueue, QueuedShare: ul.PullQueuedShare,
-			CallerShare: ul.PullCallerShare, PerTenant: ul.PullPerTenant, PerMinute: ul.PullPerMinute, NegativeMax: ul.NegativeMax}}
+		NegativeTTL: ul.NegativeTTL, Limits: upstream.PullLimits{Queue: ul.PullQueue, TenantShare: ul.PullTenantShare,
+			CallerShare: ul.PullCallerShare, MaxPerTenant: ul.PullMaxPerTenant, TenantPerMinute: ul.PullTenantPerMinute,
+			NegativeMax: ul.NegativeMax}}
 	// download statistics (spec 0010 phase 2a): counts every minute, installers once a day
 	downloads := stats.Downloads(st, log)
 	// usage reports (spec 0012 phase 1b): counts of their own, unless statistics.usage_accept is false

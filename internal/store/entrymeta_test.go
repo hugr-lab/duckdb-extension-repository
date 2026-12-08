@@ -98,7 +98,7 @@ func TestEntryMeta(t *testing.T) {
 		if got, _, _ := s.EntryMeta(ctx, tn.ID, typ, src, "geo"); got.Summary != m.Summary {
 			t.Fatalf("160 astral characters: %d", len([]rune(got.Summary)))
 		}
-		if _, n, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 4096 {
+		if n, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 4096 {
 			t.Fatalf("the icon counts without builds: %d %v", n, err)
 		}
 		// replaced: cleared, a token's write
@@ -119,7 +119,7 @@ func TestEntryMeta(t *testing.T) {
 		if got, ok, err := s.EntryMeta(ctx, tn.ID, typ, src, "geo"); err != nil || !ok || got != cleared {
 			t.Fatalf("cleared: %+v %v", got, err)
 		}
-		if _, n, _ := s.SourceUsage(ctx, tn.ID, src); n != 0 {
+		if n, _ := s.SourceUsage(ctx, tn.ID, src); n != 0 {
 			t.Fatalf("a cleared icon counts no more: %d", n)
 		}
 		// by type: another type's and another source's apart
