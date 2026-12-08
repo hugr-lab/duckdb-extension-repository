@@ -143,6 +143,25 @@ describe('promotion', () => {
       body: { source: 'publisher:ci', version: 'v2.0.0' } })
   })
 
+  // spec 0053 phase 4d: a removed source's releases (served under a rule that replaced it) are
+  // promoted by no one: the control is disabled, saying why, and a removed source's version is not offered
+  it('is disabled when the releases served here are a removed source\'s', async () => {
+    promoting([{ version: 'v1', source: 'upstream:(removed)', selected: true }])
+    tenant(<PromoteButton channel="staging" ext="geo" />)
+    const b = await screen.findByRole('button', { name: 'Promote…' })
+    expect((b as HTMLButtonElement).disabled).toBe(true)
+    expect(b.getAttribute('title')).toContain('removed source')
+  })
+
+  it('offers no version of a removed source', async () => {
+    promoting([{ version: 'v1', source: 'tenant' }, { version: 'v2', source: 'upstream:(removed)' }])
+    tenant(<PromoteButton channel="staging" ext="geo" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Promote…' }))
+    expect((screen.getByLabelText('Version') as HTMLInputElement).value).toBe('v1')
+    const versions = [...document.querySelectorAll('#promote-versions-staging option')].map((o) => o.getAttribute('value'))
+    expect(versions).toEqual(['v1'])
+  })
+
   const offered = () => within(screen.getByRole('dialog')).getAllByRole('option').map((o) => o.textContent)
 
   it('offers a holder of promote alone the next channel in the order only', async () => {
