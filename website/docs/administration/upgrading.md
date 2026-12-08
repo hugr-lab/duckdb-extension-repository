@@ -195,9 +195,10 @@ No migration. Phases 4a and 4b's mechanisms get their API, CLI and console; noth
 - **A passthrough channel following an existing upstream.** `POST …/channels` takes `upstream` with
   `kind: passthrough` (the CLI's `channel create … -kind passthrough -upstream <name>`): the
   `duckdb-core` upstream, made in another channel, is its one follow. `upstream` on a signed
-  channel is `400`. A passthrough channel whose upstream was removed follows nothing, and may follow
-  a fit upstream again (`PUT …/follows/{source}`, `channel follow`), which takes over the removed
-  upstream's rules and releases of the names it lists; with a follow, `PUT` on it stays `400`.
+  channel is `400`. A passthrough channel with no follow (none chosen at its creation, or its
+  upstream removed) may follow a fit upstream (`PUT …/follows/{source}`, `channel follow`; a tenant
+  administrator's), and its follow takes over a removed upstream's rules and releases of each name it
+  takes, then or later; with a follow, `PUT` on it stays `400`.
 - **The cells filter** refuses an outcome no cell records (`400`, naming the outcomes), where it
   answered an empty list: a script still asking for `released`, `yanked`, `retired`, `held`,
   `shadowed`, `other_source` or a dry run's `would_land` fails loudly now. `upstream cells -outcome`

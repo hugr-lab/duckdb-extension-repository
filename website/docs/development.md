@@ -399,7 +399,10 @@ Extension developers build and publish with hugr-lab's fork of DuckDB's extensio
   `--catalogue`, into the tenant's catalogue (the route to use: the channels following the publisher
   place it, and spec 0053 phase 4d removes the channel's route; see [Publishing into the
   catalogue](publishing.md#publishing-into-the-catalogue)), and sets the entry's summary and icon
-  (`--entry-summary`, `--icon`); each request is signed with the publisher's SSH key
+  (`--entry-summary`, `--icon`; and `_kista_publish.yml`'s `entry_summary`, `icon`: they fail until
+  extension-ci-tools names the entry `publisher:<name>` or takes the publication's answer's
+  `source`, so leave them empty and use [the signed `PUT …/meta`](publishing.md#an-entrys-icon-and-summary)
+  meanwhile); each request is signed with the publisher's SSH key
   ([Signed requests](publishing.md#signed-requests)); it needs only Python 3 and OpenSSH, so it runs
   in any CI. **`_kista_publish.yml`** runs it from GitHub Actions, the key in the
   `KISTA_PUBLISHER_KEY` secret;

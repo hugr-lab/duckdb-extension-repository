@@ -533,7 +533,11 @@ sets them with `--entry-summary <text>` and `--icon <file.png>` after an extensi
 reads the metadata, merges what is given (the icon kept by its hash), and writes only a change; an
 empty value clears that field. Until it sends back the links and the licence text too, a run with
 either flag clears them. `_kista_publish.yml` passes its `entry_summary` and `icon` inputs
-(an empty input leaves the field as it is).
+(an empty input leaves the field as it is). **They fail today**: the script names the entry
+`publisher-id:<id>`, a form spec 0053 phase 2 removed, so the metadata route answers `404`. Until
+extension-ci-tools names it `publisher:<name>` (or takes the publication's answer's `source`), leave
+`--entry-summary`, `--icon`, `entry_summary` and `icon` empty, and set the metadata with the signed
+`PUT …/meta` request above.
 
 ## Changing a release
 
@@ -765,7 +769,9 @@ connection, signing again; it stops on a `429` typed `catalogue-full` or `tenant
 `whoami` first. With `--catalogue` instead of `--channel` it publishes [into the
 catalogue](#publishing-into-the-catalogue), the route to use (a publisher with a hold publishes
 so only, and spec 0053 phase 4d removes the channel's route that `--channel` takes), and
-`--entry-summary` and `--icon` set the entry's [summary and icon](#an-entrys-icon-and-summary). It
+`--entry-summary` and `--icon` set the entry's [summary and icon](#an-entrys-icon-and-summary)
+(they fail until extension-ci-tools names the entry `publisher:<name>`: leave them empty and use
+the [signed `PUT …/meta`](#an-entrys-icon-and-summary) meanwhile). It
 needs only Python 3 and OpenSSH, so it also runs in another CI: see the fork's
 [KISTA.md](https://github.com/hugr-lab/extension-ci-tools/blob/main/KISTA.md).
 

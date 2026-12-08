@@ -294,9 +294,11 @@ removes the home channel), or one that exists already named at its creation (`ch
 0053 phase 4c), is its follow, and it has no delay. A second upstream there, another follow,
 removing its follow, or a rule naming another source are refused. Removing the upstream proceeds,
 and the channel then follows nothing and serves nothing (the event `follow.clear` in the tenant
-says so) until it follows a fit `duckdb-core` upstream again (`channel follow <tenant>/<channel>
-upstream:<name>`, `PUT …/follows/{source}` or its Sources tab: spec 0053 phase 4c), or one is made
-in it. It serves every name its upstream brought,
+says so). A passthrough channel with no follow (none chosen at its creation, or its upstream
+removed) follows a fit `duckdb-core` upstream (`channel follow <tenant>/<channel> upstream:<name>`,
+`PUT …/follows/{source}` or its Sources tab; a tenant administrator's: spec 0053 phase 4c), or one
+made in it is its follow; its follow takes over a rule naming a removed upstream, with its releases,
+for each name it takes, then or when its upstream lists the name later. It serves every name its upstream brought,
 whatever the tenant's signed channels hold: the tenant's own `httpfs` in a signed channel is
 installed by `INSTALL httpfs FROM <that channel>`, and autoloading takes DuckDB's from the
 passthrough channel. See [Upstreams](../upstreams.md).

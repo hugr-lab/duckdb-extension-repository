@@ -749,11 +749,14 @@ SET autoinstall_extension_repository = 'http://kista.example.com/acme/core';
   load from it; pull-through and a lazy mirror are refused (its callers carry no token), and so is
   a second upstream in it, another follow, removing its follow, or a rule naming another source.
   Removing its upstream proceeds: the channel then follows nothing and serves nothing (fail
-  closed); the event `follow.clear` in the tenant says so. It serves again once it follows a
-  `duckdb-core` upstream again (spec 0053 phase 4c: `channel follow <tenant>/<channel>
-  upstream:<name>`, `PUT …/follows/{source}`, or its Sources tab in the console, with the checks of
-  its creation), or one is made in it, which takes over the removed one's rules and releases of the
-  names it lists.
+  closed); the event `follow.clear` in the tenant says so. A passthrough channel with no follow
+  (none chosen at its creation, or its upstream removed) serves once it follows a `duckdb-core`
+  upstream (spec 0053 phase 4c: `channel follow <tenant>/<channel> upstream:<name>`, `PUT
+  …/follows/{source}`, or its Sources tab in the console, with the checks of its creation; a tenant
+  administrator's), or one is made in it. Its follow takes over a rule naming a removed upstream,
+  with the removed one's releases, for each name it takes: at once for the names its upstream lists,
+  and later for a name added to it. A rule an administrator points at the followed upstream keeps
+  mode `follow`: the follow places it.
 - Its releases are public and served without tokens, over `http` and `https`, `GET` and `HEAD`. A
   token is never looked at, and a miss is `404`. It has no keys and no `.well-known` file. Setting an
   upstream or a release of it private is refused.
