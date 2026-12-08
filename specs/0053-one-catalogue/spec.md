@@ -380,7 +380,7 @@ tests (11,700 lines) are built on a tenant's upstream with a home channel.
 | 4a | Additive, on today's per-tenant model: the clean-store check; a follow's mode, precedence, placement by hand as the manual rule and by `promote`; the one delay; passthrough as a follow; the source `tenant` catalogue-only (the precursor of `tenant:<id>`: no gap for an upload by hand); the public rule for releases | 3,000 | 500 |
 | 4b | Additive: upstream runs, lazy and pull-through fetches and bundle imports fill the catalogue; the matrix; the bootstrap's upstream `channel:` kept as sugar for "an upstream and a follow in that channel"; upstream tests moved onto rules | 5,000 | 4,500 |
 | 4c | Additive: API, CLI, console for the above; the developer kit's route | 2,000 | 500 |
-| 4d | The removal, last: the home channel, the rule without a mode, `Add` and `Promote` with their routes, CLI and screens, source holds, `follow_skips` | 300 | 6,500 |
+| 4d | The removal, last: the home channel, the rule without a mode, `Add` and `Promote` with their routes, CLI and screens, source holds, `follow_skips`; the console's **Promote…** becomes the one control for a promote holder's placement from the previous channel (4c review). Lands only after the ci-tools and extension template switch to the catalogue's route is merged | 300 | 6,500 |
 | 5a | The lift, store: `sources`, the migrations and the clean-store check, `tenant_id` dropped, one domain, the collector, the reaper, the trim's settings; `followLimit`'s grants check (spec 0033's: a follow of a publisher takes only the names it holds `publish` on); the pull-through and lazy shares as settings (`internal/upstream/pull.go`, constants until then) | 3,000 | 3,000 |
 | 5b | Services: upstreams and credentials at the server, a tenant as a source, `taken_back`, documents and visibility, server licence rows, the build's lifetime, events; the `publishers.tenant_keys` setting. The relay and the revocations read are reworked onto server rows and `taken_back` | 4,500 | 4,000 |
 | 5c | API, CLI, console, docs; the read by source; bootstrap, Helm, Bicep, the Marketplace form, Terraform, the recipes and every deploy directory rewritten once | 3,500 | 3,500 |
@@ -640,20 +640,22 @@ marked *(review)*.
 
 On today's per-tenant model, additive: nothing of 4d's goes (the home channel, the rule without a
 mode, `Add` and `Promote` with their routes, source holds, `follow_skips` stay). Choices this spec
-does not settle, taken as the simplest consistent with it, are marked *(drafting)*.
+does not settle are marked *(drafting)*; the decisions after the three reviews (the coordinator's,
+drafting within this spec) *(review)*.
 
 **The inventory**: what 4a and 4b added, what each surface lacked, and what 4c did.
 
 | Mechanism | API | CLI | Console | Docs |
 | --- | --- | --- | --- | --- |
-| A follow's mode (4a) | `PUT …/follows/{source}` set none: an optional body `{"mode": "auto"\|"manual"}` now (none, or `{}`: a new follow `auto`, an existing one keeps its mode; anything else `400`); the follows' answers carry `mode` | `channel follow … -mode`; `MODE` in its table | the Follows card's **Follow mode**, **Make manual…** / **Make auto…** in a row, the mode shown; the pipeline's stage cards and the matrix's headers mark a `manual` follow; the queue reads a follow's rules as its mode (`actsManual`, `actsAuto`) | `upstreams.md`, `catalogue.md`, `api.md`, `console.md`, `commands.md`, `upgrading.md` |
-| A passthrough channel following an existing `duckdb-core` upstream (`tenants.CreatePassthrough`, 4b) | none: `POST …/channels` takes `upstream` with `kind: passthrough` (echoed); on another kind or type `400` | `channel create … -kind passthrough -upstream <name>` | **New channel**'s **Follows upstream** (the tenant's upstreams that fit); a passthrough channel's Sources tab shows its one follow, unchangeable | `upstreams.md`, `tenants-and-channels.md`, `api.md`, `console.md`, `commands.md` |
-| Placement by hand as the manual rule (4a) | existed | existed (`release place`) | existed for administrators (Catalogue, Sources, Decisions); **Place…** on an extension's page in a signed channel, for a holder of `promote` on the name | `console.md` |
-| A promote holder's placement from the previous channel (4a) | existed (the place route decides by the caller) | not the CLI's (its actor administers everything) | the same **Place…**: kista answers what a non-administrator may place | `console.md` |
+| A follow's mode (4a) | `PUT …/follows/{source}` set none: an optional body `{"mode": "auto"\|"manual"}` now (none, or `{}`: a new follow `auto`, an existing one keeps its mode; anything else `400`); the follows' answers carry `mode` | `channel follow … -mode`; `MODE` in its table | the Follows card's **Follow mode** (default: keep an existing follow's mode, `auto` for a new one), **Make manual…** / **Make auto…** in a row, the mode shown; stage cards, the matrix's headers and every rule badge mark a `manual` follow (`follow (manual)`); the queue reads a follow's rules as its mode (`followMode`, `actsManual`, `actsAuto`) and names it | `upstreams.md`, `catalogue.md`, `api.md`, `console.md`, `commands.md`, `upgrading.md` |
+| A passthrough channel following an existing `duckdb-core` upstream (`tenants.CreatePassthrough`, 4b) | none: `POST …/channels` takes `upstream` with `kind: passthrough` (echoed); on another kind or type `400` | `channel create … -kind passthrough -upstream <name>` (`-type duckdb_extension` taken; `-upstream` is `create`'s only) | **New channel**'s **Follows upstream** (the upstreams that fit; when none does, why, each with its reason); a passthrough channel's Sources tab shows its one follow, unchangeable | `upstreams.md`, `tenants-and-channels.md`, `api.md`, `console.md`, `commands.md` |
+| A passthrough channel whose upstream was removed *(review)* | it followed nothing, and nothing could make it follow again but an upstream made in it: `PUT …/follows/{source}` on a passthrough channel with no follow now follows a fit upstream | `channel follow` likewise | the Sources tab offers it only then | the same pages |
+| Placement by hand as the manual rule (4a) | existed | existed (`release place`) | existed for administrators (Catalogue, Sources, Decisions) | — |
+| A promote holder's placement from the previous channel (4a) | existed (the place route decides by the caller) | not the CLI's (its actor administers everything) | none in 4c *(review)*: 4d makes **Promote…** that control | — |
 | An upstream's own DuckDB versions (4b) | existed | existed | shown only: chosen on **New upstream**, and a card on its page that changes them (`If-Match`; none chosen: the server's) | `upstreams.md`, `console.md` |
-| Cell outcomes (4b) | `?outcome=` answered an empty list for an outcome no cell records: `400` now, naming them (`upstream.CellOutcomes`, `not_asked`) | `upstream cells -outcome` refused before its table (it printed the error in it, exit 0) | existed (4b) | `upstreams.md`, `api.md`, `commands.md`, `upgrading.md` |
-| Event kinds (`catalogue.arrival`, `follow.skip`, `follow.set` with `mode`, `follow.clear`) | existed: in the catalogue (`/event-kinds`), `?kind=` takes them | existed (`events list -kind`) | existed: the Events card reads the kinds and families from `/event-kinds`, the data shown as it is | `observability.md`: a publication's placements |
-| The developer kit's route | existed since spec 0033: `POST …/catalogue/extensions/{ext}/builds`; placed nothing (the pass did, within a minute); now placed at its arrival, the answer's `placed` saying where | `catalogue add` (source `tenant`) places the same way | none needed | `publishing.md` (the route, moving a publisher, the CI example on it), `development.md`, `api.md`, `upgrading.md` |
+| Cell outcomes (4b) | `?outcome=` answered an empty list for an outcome no cell records: `400` now, naming them (`upstream.CellOutcome`) | `upstream cells -outcome` printed the error in its table, exit 0: refused before it now (exit 2) | existed (4b) | `upstreams.md`, `api.md`, `commands.md`, `upgrading.md` |
+| Event kinds (`catalogue.arrival`, `follow.skip`, `follow.set` with `mode`, `follow.clear`) | existed: in the catalogue (`/event-kinds`), `?kind=` takes them | existed (`events list -kind`) | existed: the Events card reads the kinds and families from `/event-kinds` | `observability.md`: a publication's placements |
+| The developer kit's route | existed since spec 0033: `POST …/catalogue/extensions/{ext}/builds`; placed nothing (the pass did, within a minute); now a publisher's build is placed at its arrival, and the answer names its `source` and where it is `placed` | — | none needed | `publishing.md` (the route, its answer, moving a publisher, the CI example on it), `development.md`, `api.md`, `upgrading.md` |
 
 - **The developer kit's route** *(drafting)*: the route spec 0033 made, not a new one. It is the
   catalogue upload's landing (`AddToCatalogue`, `release.intake`) behind the channel route's
@@ -661,45 +663,79 @@ does not settle, taken as the simplest consistent with it, are marked *(drafting
   where they apply (the footer, the prefix, the format and entry point; a block; another body in the
   source's slot, `409`; a withdrawn version, `409`; the upload slots and `429` types; a key or
   publisher removed in flight, `401`); the DuckDB version must be registered on the server rather
-  than served by a channel. What it lacked was placement: a build waited for the placement pass.
-  Now `release.PlaceBuild` places it at once, after it landed (`PlaceArrivals` for its one name, as
-  4b places an upstream's arrivals): each channel whose rule of the name names the source, or that
-  follows it, under its lock, as the placement pass's actor, after the channel's delay; a `manual`
-  rule or follow places no new version. A failed placement is logged, not answered: the build
-  landed, `201` or `200`, and the pass catches up. The answer comes after the placements and lists
-  them (`placed`, `[{"channel", "state"}]`). It takes `publish` on the name without a channel, as
-  spec 0033 had it (a grant on a channel does not reach it), until 5a's keys hold no grant. The
-  CLI's `catalogue add` places the same way (`release.PlaceBuild`; a warning on failure).
-- *(drafting)* **Place… on an extension's page** is offered to any holder of `promote` on the name
-  in a signed channel, administrator or not; the source is typed or picked from the channel's
-  releases of the name (its served source first): a promote holder may read neither the order nor
-  the previous channel's releases. kista decides (a non-administrator: a version live in the
-  previous channel, else `404`). The Channels list stays an administrator's: a holder of `promote`
-  alone reaches the page by its address. The console's **Promote…** stays a promotion (spec 0008's
-  route) until 4d removes the route and makes Promote a placement.
+  than served by a channel. It takes `publish` on the name without a channel, as spec 0033 had it (a
+  grant on a channel does not reach it), until 5a's keys hold no grant; until 4d, such a grant also
+  reaches every channel's publication route.
+- **Placement at arrival** *(review)*: `release.PlaceBuild` places a publisher's build once it
+  landed (`PlaceArrivals` for its one name, as 4b places an upstream's arrivals): each of the
+  tenant's channels whose rule of the name names the publisher, or that follows it, under its lock,
+  as the placement pass's actor, after the channel's delay; a `manual` rule or follow places no new
+  version. A tenant principal's build (source `tenant`) is placed by hand only, as 4a has it: nothing
+  places it at its arrival, and `catalogue add` places nothing. The upload slot is released when the
+  build has landed, before placing. A failed placement is logged and leaves the build to the pass,
+  which finishes it; the publication answers `201` or `200` all the same.
+- **The answer** *(review)*: the build, with `source` as answers name it (`publisher:<name>`, the
+  entry the kit writes metadata to; `tenant`), and `placed`, every channel the build is released in
+  (`store.PlacementsOf`), present only when every placement completed and the read succeeded (`[]`:
+  no channel takes it now), absent otherwise.
+- **Two arrivals racing** *(review)*: a look chooses a version, and before its insert a newer version
+  of the same source is placed (another publication's arrival, the pass): the insert would make the
+  older version current for good (the pass never repairs it: it places only newer versions). `insert`
+  now checks every automatic placement it would make current under the channel's lock: when a
+  version of its source newer than its own (in the source's order; an upstream's read again in the
+  transaction, `Tx.SourceBuilds`, `Tx.CellBodies`) is live in one of its cells, it makes nothing
+  (`errSuperseded`), and the rule is looked at again shortly (a held version it completed is then
+  placed, not current). It holds for every placer: the pass, arrivals, lazy fetches.
+- **A passthrough channel with no follow** *(review)*: `SetFollow` on it applies
+  `CreatePassthrough`'s checks (`store.PassthroughUpstream`: `duckdb-core`, an eager mirror or a
+  bundle-mode one, public, no hold) under the tenant's upstream lock and the channel's, and makes its
+  one follow, `auto` (`manual` is `400`); its rules of names the upstream lists that name a removed
+  upstream become the new one's, mode `follow`, with the removed one's releases (`TakeReleases`), as
+  an upstream made in the channel takes them over. With a follow present it stays `400`.
+- **The console** *(review)*: no **Place…** on an extension's page (a holder of `promote` alone does
+  not reach it: the tenant's area asks for administration; and it duplicates **Promote…**). The
+  queue names an item under a manual follow ("under publisher:ci's manual follow"), links to the
+  channel's follows (`?tab=sources`), and its button says what it writes ("Make geo auto in prod": a
+  named `auto` rule, the follow left as it is). A follow's mode change reads the home again. An
+  upstream's DuckDB versions offer a development build to a repository upstream only ("the server's
+  release versions" for core and community), the card words what the upstream does with them by its
+  mode, and keeps a refusal shown (it is not re-keyed on the ETag: its choice starts again when the
+  own list changes).
 - *(drafting)* **The bootstrap** gets no new field: its passthrough channel stays an upstream made in
   it (`upstreams[].channel:`, its follow since 4a), and a follow's mode or a passthrough channel
   following an upstream made elsewhere are 5c's, when the bootstrap is rewritten as rules and
   follows.
 - *(drafting)* A cells filter naming `would_land` (a dry run's count, never recorded) is `400` too.
 - **Tests**: API (`internal/api/surfaces_test.go`: the follow's mode, the catalogue route's
-  placements and its grant, the passthrough route's checks, the cells filter), CLI (`TestAdminCLI`),
-  the audit registry (`PlaceBuild`), the console's unit tests (`surfaces.test.tsx`) and end to end
-  (`e2e/surfaces.spec.ts`: a follow made manual and auto, an upstream's DuckDB versions, a
-  passthrough channel following it, Place…), and DuckDB at the pin (`TestKitCatalogueRoute`: a
-  publisher publishes into the catalogue, the channel following it places the build at its arrival,
-  DuckDB installs it from there, and a channel taking nothing serves nothing of it). No store code
-  changed.
-- **For ci-tools** (a follow-up there, not this repository's): `kista_publish.py` already publishes
-  into the catalogue with `--catalogue`. Before 4d it should make that the default and deprecate
-  `--channel` (4d removes the channel's route); print the answer's `placed` (where each
-  build was released, or that no channel took it: none follows the publisher, a delay, a `manual`
-  follow); keep `--check`'s test of a publish grant without a channel. `_kista_publish.yml` takes
-  `catalogue: true` by default and deprecates `channel`; the extension template's
-  `distribution.yml` drops `KISTA_CHANNEL`, and its README says the operator's steps (a publish
-  grant on the name, a channel's follow of the publisher). `e2e/CI_TOOLS_PIN` moves with it.
-- **Left for later**: 4d removes the channel's publication route, Promote and their screens; 5a the
-  publisher's grants check (keys bind the tenant); 5c the bootstrap's rules and follows.
+  placements, events, answer, a failing channel and its grant, the passthrough route and its
+  recovery, the cells filter), the race (`internal/release/arrivalrace_test.go`, on the three
+  dialects, a hook between a look and its inserts), the recovery in `internal/upstream`, the CLI
+  (`TestAdminCLI`), the audit registry, the console's unit tests and end to end
+  (`e2e/surfaces.spec.ts`), and DuckDB at the pin (`TestKitCatalogueRoute`: a publisher publishes into
+  the catalogue, the channel following it places the build at its arrival, DuckDB installs it, a
+  channel taking nothing serves nothing of it; `TestPublishRecipe` runs the page's CI recipe against
+  the catalogue's route).
+- **For extension-ci-tools and the extension template** (follow-ups there, not this repository's;
+  4d lands only after they are merged):
+  - `kista_publish.py`: make `--catalogue` the default and deprecate `--channel` (4d removes the
+    channel's route); it names the entry `publisher-id:<id>`, which phase 2 removed, so
+    `--entry-summary` and `--icon` fail today: use `publisher:<name>`, or the answer's new `source`;
+    drop the dead distributor branch in `check(--catalogue)`; the `held` and `409` hints name the
+    channel's route; print the answer's `placed` (where each build was released, or that none took
+    it: no channel follows the publisher, a delay, a `manual` follow; absent: the pass finishes it);
+    its docstrings and `KISTA.md` say "placed in no channel".
+  - `_kista_publish.yml`: `catalogue: true` by default, `channel` deprecated.
+  - The template: `kinds/open` and `kinds/licensed` `distribution.yml` pin `_kista_publish.yml@a06cd0bc`
+    and `ci_tools_version`, before `af37bdb` (which brought `catalogue`): move them past it, publish
+    with `catalogue: true`, and drop `KISTA_CHANNEL`; `scripts/test-kista.sh` grants `-channel prod`
+    and publishes with `--channel prod` (and pins `TEMPLATE_KISTA_COMMIT`); the README's `--check
+    --channel`, and its operator's steps (a publish grant on the name, a channel's follow of the
+    publisher).
+- **Left for later**: 4d removes the channel's publication route, Promote's route and screens (the
+  console's **Promote…** then places from the previous channel); 5a the publisher's grants check
+  (keys bind the tenant); 5b: with the shared catalogue, a publication places at its arrival only in
+  the publishing tenant's channels, and `placed` lists only those; other tenants' channels take it by
+  the pass; 5c the bootstrap's rules and follows.
 
 ## Security
 
