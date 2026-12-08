@@ -62,9 +62,10 @@ blocked, not withdrawn:
   in a signed channel of the tenant that serves the extension from that publisher. Its build in the
   catalogue alone makes no key live: a licence is accepted once a channel has released a build
   declaring its key, so a channel's delay also covers a stolen publisher key;
-- an **upstream's** build counts once it has landed in the catalogue (not revoked): its bytes are
-  its source's, verified by the source's signature at intake, whatever a channel's delay, rule or
-  yank.
+- an **upstream's** build counts once it has landed in the catalogue: its bytes are its source's,
+  verified by the source's signature at intake, whatever a channel's delay, rule or yank; not once
+  it is revoked, yanked by its upstream (an applied revocation, not lifted), its body blocked by its
+  upstream, or purged for good and released nowhere.
 
 A record one source made on another source's build counts for neither. A withdrawn or blocked
 build makes no key live, and a removed source has none.
@@ -163,7 +164,8 @@ the upstream's **own entry** (`upstream:<name>`) when:
 
 - it is in force;
 - the upstream supplies that extension: a build of it that the upstream brought is in the
-  catalogue (not withdrawn, not revoked, its body not blocked), whatever a channel's delay or yank.
+  catalogue (not withdrawn, not revoked or yanked by the upstream, its body blocked neither in the
+  tenant nor by the upstream), whatever a channel's delay or yank.
   An upstream does not hand out licences for names it does not supply (`not_supplied`), and a
   licence it stored before for a name it no longer supplies is removed (revoked);
 - it verifies against the keys live for the upstream's entry (`kid_untrusted`).

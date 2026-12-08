@@ -416,22 +416,29 @@ catalogue, placed in `incoming` and then in `prod`, is the publisher's in `prod`
   source places nothing: its leftover builds (a version waiting for the channel's delay, the rest of
   a version the channel holds) stay in the catalogue. Nothing is transferred: the removed source's
   releases keep their source. The new rule records the removed source it replaced, and the channel
-  serves that one source's releases (listed as `selected`) while the rule's new source has never had
-  a release of the name, also while its build waits for the channel's delay; the new source's first
+  serves that one source's releases (listed as `selected`; the sources listing names it as
+  `serving`, with its current version) while the rule's new source has never had a current release
+  of the name, also while its build waits for the channel's delay; the new source's first current
   release ends that for good: a later yank, purge or withdrawal of it never brings the removed
-  source back. Only one removed source is ever served: a rule replacing a source that never had a
-  release passes on the one it replaced. A placement by hand of the name writes its `manual` rule,
-  as where it had none. A new upstream, or one removed and added again (another source), takes
-  nothing when it is added or lists a name later: its run lands its own builds (`landed`, not
-  `unchanged`), and the channels that follow it take the names then. It carries none of the removed
-  one's yanks or purges either: a version a channel yanked or purged from the removed upstream is
-  placed again from the new one by its rules; block the body to keep it out. Nothing else falls back
-  by itself: a yanked or blocked release of the selected source leaves the name unserved until it is
-  active again or the source is switched.
+  source back. A not-current placement (`-not-current`) does not end it, and is not served
+  meanwhile; a private placement, or one platform's, does: the replacement is per name, not per
+  platform or visibility. Only one removed source is ever served: a rule replacing a source that
+  never had a current release passes on the one it replaced. A passthrough channel serves no
+  replaced source: it serves nothing of the names until its new upstream places them. No licence is
+  served during a replacement: licences follow the rule's source, and are served once it has a
+  release (a removed source's keys count for nothing). A placement by hand of the name writes its
+  `manual` rule, as where it had none. A new upstream, or one removed and added again (another
+  source), takes nothing when it is added or lists a name later: its run lands its own builds
+  (`landed`, not `unchanged`), and the channels that follow it take the names then. It carries none
+  of the removed one's yanks or purges either: a version a channel yanked or purged from the removed
+  upstream is placed again from the new one by its rules; block the body to keep it out. Nothing
+  else falls back by itself: a yanked or blocked release of the selected source leaves the name
+  unserved until it is active again or the source is switched.
 - **Listing:** `kista admin channel source <tenant>/<channel>` (or `GET …/sources`) shows each name,
-  its source, its rule's mode, the newest version of the source the channel holds and the newest in
-  the catalogue, who set it and when, the sources that have releases of it in the channel, and the
-  placement pass's last outcome.
+  its source, its rule's mode, the newest version of the served source the channel holds and the
+  newest in the catalogue, who set it and when, the sources that have releases of it in the
+  channel, the placement pass's last outcome, and (`SERVING`, its last column; `serving`) the
+  removed source the rule replaced while its releases are served.
 
 ## The catalogue and a channel's rules
 
@@ -1017,9 +1024,10 @@ read. For each of the plan's sources:
   index), no channel involved: each cell takes the upstream's own build of the body its cell record
   holds, with the original bytes and the signature its source made, whether a channel places it or
   not; a `conflict` cell (the source rebuilt a version the catalogue holds) takes the build the
-  catalogue kept for it. A private build leaves only with `-private`; a build is not exported when it
-  is withdrawn, its body is blocked in the tenant, or an applied (not lifted) revocation of the
-  upstream's source covers it.
+  catalogue kept for it, of the version the conflict names where it may leave, else the newest that
+  may. A private upstream's cells, and a private build, leave only with `-private`, and nothing else
+  of them is told without it; a build is not exported when it is withdrawn, its body is blocked in
+  the tenant, or an applied (not lifted) revocation of the upstream's source covers it.
 - **From an own channel, the release decides**: each cell takes the release DuckDB would install
   from the channel now, among the plan's versions for the cell.
 
@@ -1027,12 +1035,12 @@ read. For each of the plan's sources:
 | --- | --- |
 | an upstream's build of the cell's body (an own channel: a servable release) | its file: the stored body with the signature its source made (an own channel: a signature by a key the plan pins, the serving key first) |
 | that build or release, whose body the site already holds (`body_hash` in the plan) | `unchanged`, no file |
-| private, without `-private <prefix>` (checked first: nothing else of it is told) | `rejected`, "private on the exporting kista" |
+| a private upstream's cell that has a record, or a private build, without `-private <prefix>` (checked first: nothing else of it is told) | `rejected`, "private on the exporting kista" |
 | an upstream's build withdrawn; an own channel's release yanked (a block too) or deprecated | `rejected`, "withdrawn on the exporting kista" |
 | an upstream's build whose body is blocked in the tenant | `rejected`, "blocked on the exporting kista" |
 | an upstream's build covered by an applied revocation of the upstream's source | `rejected`, "revoked by its source, applied on the exporting kista" |
 | the mirror refused the cell (rejected, blocked) | `rejected`, with the mirror's reason |
-| a `conflict` cell (the source rebuilt a version the catalogue holds) | the build the catalogue kept for the cell, as above |
+| a `conflict` cell (the source rebuilt a version the catalogue holds) | the build the catalogue kept for the cell, as above: of the version the conflict names, else the newest that may leave |
 | the cell missing, or never asked by a pull-through upstream; its last fetch failed with no body held | `missing` |
 | a build of none of the plan's versions for the cell (an own channel: releases, but none of them) | `missing`, "no release of the plan's versions on the exporting kista" |
 | the cell's body not in the catalogue as the upstream's build | `missing`, "the body is not available on the exporting kista" |
