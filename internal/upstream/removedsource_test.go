@@ -80,8 +80,7 @@ func TestRemovedSourcePlacesNothing(t *testing.T) {
 	})
 }
 
-
-// served is what prod serves of acl for v2.0.0 on linux_amd64.
+// servedAcl is what prod serves of acl for v2.0.0 on linux_amd64.
 func servedAcl(t *testing.T, en *env) *store.Candidate {
 	t.Helper()
 	return en.snapshot(t, "prod").Flat("v2.0.0", "linux_amd64", "acl", release.Everything)
