@@ -58,10 +58,8 @@ its own.
 | Register a channel key | `key add` | server | server, in the key view |
 | Activate or retire a key | `key activate`, `key retire` | channel admin (`force`: server) | yes |
 | Re-sign a channel | `key resign` | no (replicas with `serve.resign` do it) | progress in the key view |
-| Releases: add a build | `release add` | publication route ([Publishing](../publishing.md)) | no |
 | Releases: yank, deprecate, current, visibility, purge | `release` | extension admin | yes |
-| Promote releases between channels | `release promote` | the `promote` verb | no |
-| Place a version from the catalogue | `release place` | the `promote` verb (channel admin for a name without a rule) | no |
+| Place a version from the catalogue (and promote it from the previous channel; spec 0053 phase 4d removed `release promote` and `release add`) | `release place` | the `promote` verb (without channel admin, only what the previous channel of the order serves) | yes (**Place…**, **Promote…**) |
 | Read the catalogue | `catalogue list`, `catalogue show` | tenant admin | no |
 | Add to or purge from the catalogue | `catalogue add`, `catalogue purge` | tenant admin (over the API, a publication into the catalogue takes `publish` tenant-wide) | no |
 | Blocks | `block` | tenant admin | yes |
@@ -69,7 +67,7 @@ its own.
 | Publishers and their keys | `publisher` | tenant admin | yes |
 | Upstreams | `upstream` | tenant admin | yes |
 | A name's source in a channel | `channel source` | channel admin | yes |
-| Follow a whole source | `channel follow`, `channel unfollow` | channel admin | no |
+| Follow a whole source (an upstream too: it is made in no channel, spec 0053 phase 4d) | `channel follow`, `channel unfollow` | channel admin | yes (a channel's Sources tab) |
 | Attachments | `attachment` | extension admin, publishers (SBOM and provenance); `readers`: tenant admin | yes |
 | Events | `events list` | tenant admins and auditors; server events for server admins | yes |
 
@@ -113,8 +111,8 @@ flowchart TD
     canonical audience, `grant add -verb admin` for the tenant's administrators, and
     `issuer console` for the console's sign-in.
 11. **Start** `kista serve` and check `/readyz`.
-12. **Fill the channels**: `release add`, publishers ([Publishing](../publishing.md)), upstreams
-    ([Upstreams](../upstreams.md)); grants for `install` on private extensions
+12. **Fill the channels**: `catalogue add` and `release place`, publishers ([Publishing](../publishing.md)),
+    upstreams and the channels' follows of them ([Upstreams](../upstreams.md)); grants for `install` on private extensions
     ([Access](../access.md)).
 
 Steps 6 to 10 are the [Tenants and channels](tenants-and-channels.md) page.

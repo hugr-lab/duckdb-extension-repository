@@ -44,7 +44,7 @@ itself. It **records** a build's keys only when a trusted source brought the bod
 | a publisher that holds `publish` on the name by its own grants | its publication carries the body, including a body already released |
 | a `repository` upstream | a mirror run or a pull-through downloads the body, or a bundle import brings it |
 
-Nothing else records keys: DuckDB's core and community upstreams, a principal, `release add`, and
+Nothing else records keys: DuckDB's core and community upstreams, a principal, `catalogue add`, and
 an upstream run that gets a `304` (it does not read the body). A key whose source is gone counts for
 nothing. Every publisher is a source of its own entries' keys (spec 0053: the licence-key mark is
 gone); a key it records counts only for its own [entry](#a-licences-entry). See
@@ -58,14 +58,13 @@ source's builds of an extension in the tenant) when that source recorded it on *
 of the extension, while the source exists, and either:
 
 - a **live build** declares it: a release that is `active` or `deprecated`, in a signed channel
-  that serves the extension from that source, its body not blocked, not withdrawn. A held build
-  placed early is live; or
+  that serves the extension from that source, its body not blocked, not withdrawn; or
 - the source's **newest available version** of the extension in the catalogue declares it (not
-  held, withdrawn or revoked, its body not blocked): a licence is accepted as soon as the extension
+  withdrawn or revoked, its body not blocked): a licence is accepted as soon as the extension
   is available in the catalogue, before any channel takes it.
 
-A record one source made on another source's build counts for neither. A held build (not placed
-early), a revoked, withdrawn or blocked one makes no key live, and a removed source has none.
+A record one source made on another source's build counts for neither. A revoked, withdrawn or
+blocked build makes no key live, and a removed source has none.
 Yanking or blocking every build that declares a key, once newer versions declare another, takes
 that key out (a rotation). A key in `licenses.refuse_keys` counts nowhere.
 
@@ -162,9 +161,7 @@ the upstream's **own entry** (`upstream:<name>`) when:
 - the upstream supplies that extension: a build of it that the upstream brought since it was
   added, available in the catalogue or live in a channel (not withdrawn, not blocked). An upstream
   does not hand out licences for names it does not supply (`not_supplied`), and a licence it stored
-  before for a name it no longer supplies is removed (revoked). An upstream whose builds of the name
-  are all still held supplies nothing yet: its relay is refused `not_supplied` and the licence is
-  stored at a later run, once the hold ends;
+  before for a name it no longer supplies is removed (revoked);
 - it verifies against the keys live for the upstream's entry (`kid_untrusted`).
 
 It replaces the licence stored in the entry when it is newer from the same upstream, or lasts

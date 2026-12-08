@@ -25,7 +25,7 @@ a mirror of a kista brings no documents until the index carries them. The design
 ### Bound to a body
 
 An attachment names a body hash, not a release. Every release of that body in the tenant shows it,
-so a promotion carries its documents along. Only a body the tenant holds can take one: the
+so a placement in another channel carries its documents along. Only a body the tenant holds can take one: the
 extension named in the path must have a build of that body. When the tenant stops holding the body
 (its last build is collected, see [Storage](storage.md)), the collector removes its attachments
 too, unless the body is blocked: the report that justified a block stays with the block.
@@ -195,7 +195,8 @@ bytes.
   includes it) whose grant has no channel: any kind, origin `tenant`.
 - A principal or publisher holding `publish` on the extension with no channel scope: `sbom` and
   `provenance` only, origin `publisher`, and only for a body that one of its own publications
-  released in the tenant.
+  brought into the tenant: a build it published into the catalogue (spec 0053 phase 4d), or a
+  release a channel publication made before.
 - Removing: a tenant administrator, or the extension's administrator with no channel scope.
 - Making a document `readers` or `administrators`: tenant administrators.
 

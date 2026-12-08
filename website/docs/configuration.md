@@ -761,7 +761,7 @@ limits:
     tenant_cells: 100000       # every upstream of a tenant
     discovered_names: 1000     # a mirror's "*"
     credentials: 20            # a tenant's own credentials
-    max_hold: 2160h            # the longest hold (90 days)
+    max_hold: 2160h            # the longest channel hold (90 days)
     retention_grace: 2160h     # the longest grace a tenant's or a channel's retention sets (90 days)
     publisher_key_lifetime: 8784h # the furthest a publisher key's expiry (366 days)
     issuer_token_lifetime: 168h   # the most an issuer's max_token_lifetime (7 days)
@@ -908,7 +908,7 @@ bootstrap:
   upstreams:                             # optional, as upstream add (spec 0024)
     - name: core
       kind: duckdb-core                  # duckdb-core, duckdb-community or repository
-      channel: prod                      # one of the section's channels: an upstream, and that channel's follow of it
+      channel: prod                      # one of the section's channels: sugar for the upstream and that channel's follow of it
       platforms: [linux_amd64, linux_arm64]
       extensions: [ { name: httpfs } ]   # also versions, eager (spec 0032)
       visibility: public                 # default: private (public on a passthrough channel)
@@ -993,7 +993,9 @@ bootstrap:
   - a tenant is required;
   - names, kinds, verbs, versions, C APIs and signer references are checked;
   - nothing is listed twice: a version, an audience, a channel or its version, a grant, a signer
-    reference, an upstream, a name within an upstream, or a name on two upstreams of one channel;
+    reference, an upstream, or a name within an upstream (spec 0053 phase 4d: two upstreams of one
+    channel may list one name, and two of them may take `*`: each is its own source, the follow set
+    first taking the name);
   - the domain must be a configured blob domain;
   - an audience may be neither under `serve.public_url` nor a server audience;
   - the issuer passes the checks of `issuer add` (https, `max_lifetime` within 1m to 7d);
@@ -1008,9 +1010,10 @@ bootstrap:
       port egress reaches, and pinned fingerprints;
     - the allowlist: at least one name for a mirror, canonical names (no alias), and `"*"` only on a pull-through upstream or a
       `repository` mirror whose source answers as a kista;
-    - its channel is one of the section's: the upstream fills the tenant's catalogue, and the
-      channel follows it (spec 0053 phase 4b), so the channel takes its builds; any other channel
-      may follow it later. A passthrough channel takes `duckdb-core` mirrors only, with public
+    - its channel is one of the section's: sugar for the upstream, which fills the tenant's
+      catalogue in no channel (spec 0053 phase 4d), and that channel's follow of it (in a
+      passthrough channel, its one follow), so the channel takes its builds; any other channel may
+      follow it later. A passthrough channel takes `duckdb-core` mirrors only, with public
       releases, never lazy;
     - `fetch` is a mirror's, `eager` (the default) or `lazy`, and `eager` entries are a mirror's;
     - a credential names one of `upstreams.credentials` that is for this tenant, covers the prefix,

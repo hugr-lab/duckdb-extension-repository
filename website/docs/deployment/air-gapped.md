@@ -148,7 +148,8 @@ ka channel create gw/core -kind signed
 ka version add $DUCKDB_VERSION -kind release
 ka channel versions gw/core -add $DUCKDB_VERSION
 ka key add gw/core -signer "$GATEWAY_SIGNER" -active
-ka upstream add gw core -kind duckdb-core -channel core -platforms $PLATFORM -extensions json,httpfs -public
+ka upstream add gw core -kind duckdb-core -platforms $PLATFORM -extensions json,httpfs -public
+ka channel follow gw/core upstream:core
 ```
 
 ## The bundle key
@@ -188,8 +189,9 @@ ka tenant create acme
 ka channel create acme/core -kind passthrough
 ka version add $DUCKDB_VERSION -kind release
 ka channel versions acme/core -add $DUCKDB_VERSION
-ka upstream add acme core -mode bundle -kind duckdb-core -channel core -platforms $PLATFORM \
+ka upstream add acme core -mode bundle -kind duckdb-core -platforms $PLATFORM \
   -extensions json,httpfs -public   # a passthrough channel's releases are public
+ka channel follow acme/core upstream:core
 ```
 
 ## The cycle

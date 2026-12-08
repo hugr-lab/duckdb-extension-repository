@@ -61,7 +61,7 @@ spooled locally, verified, and the same spool is committed, with no second fetch
   a caller without the grant gets the answer it would get without them, so it learns nothing of what
   is mirrored. The channel decides whom it asks (spec 0053 phase 4b): a channel whose rule names a
   lazy or pull-through upstream, or that follows one, lets its own `install` holders drive that
-  upstream's fetches, whichever channel the upstream was made in. Following such an upstream is a
+  upstream's fetches (an upstream is made in no channel, spec 0053 phase 4d). Following such an upstream is a
   channel administrator's act, as giving `install` is: the fetches count against the tenant's
   limits and bytes, and what they bring lands in the catalogue for every channel taking the
   upstream.
@@ -76,28 +76,33 @@ the one its **rule** names ([The catalogue](catalogue.md)), and that rule is the
 is held.
 
 - **What refuses.**
-  - A release under a name whose rule names another source: for every caller, under the channel's
-    lock, whatever its grants (`409`).
-  - A placement from the catalogue by a caller who does not administer the channel, into a channel
-    with no rule for the name. A promotion is an arrival: its build writes the rule when it lands.
-  - Two upstreams of one channel listing one name.
+  - A placement under a name whose rule names another source: for every caller, under the
+    channel's lock, whatever its grants (`409`).
+  - A placement by hand by a holder of `promote` who does not administer the channel, of anything
+    but a version live in the channel's previous channel of the order whose rule there names the
+    same source (`404`).
   - An alias (`postgres`, `s3`) as a name.
-- **A name without a rule goes to the first arrival.** The first build to land under a name writes
-  its rule (`source.set` with `arrival: true`), DuckDB's core and community names included. It holds
-  for every way a build arrives:
-  - a publisher with `publish` on the tenant or the channel publishes it. The tenant's own
-    administrators gave that grant and can give a narrow one; the publisher could already publish
-    any other name the channel's clients install;
+
+  Two upstreams may list one name (spec 0053 phase 4d): each is its own source, and the channel's
+  rule decides.
+- **A name without a rule goes to the first rule written.** A publication reaches no channel by
+  itself (spec 0053 phase 4d: it lands in the catalogue). The first rule written for a name names
+  its source (a follow's, `source.set` with `arrival: true`; or a placement by hand's, `manual`),
+  DuckDB's core and community names included. It holds for every way a build is placed:
+  - a holder of `promote` on the name in the channel places it by hand. The tenant's own
+    administrators gave that grant and can give a narrow one;
   - a **follow** takes every name of its source the channel has no rule for (spec 0053: any name;
     a rule of the name stays, and between two follows the one set first wins a name with no rule),
     each version once the channel's delay has passed. A follow is the tenant's consent to a source, not to a name: a
     tenant that follows a publisher gets that publisher's `httpfs` wherever the channel has no rule
     for `httpfs`;
   - `*` on a pull-through upstream takes any name no upstream the channel follows lists when its
-    fetch starts, and `*` on a mirror of a kista channel any name no other upstream made in its
-    channel lists; a name listed after that is settled by the channel's rule.
-- **Listing a name does not hold it.** A publisher or a follow takes a name a lazy mirror or a
-  pull-through upstream of the channel lists but has not fetched yet, as any name without a rule.
+    fetch starts, and `*` on a mirror of a kista channel every name the source serves, which a
+    channel following the mirror takes as any follow does; a name listed after that is settled by
+    the channel's rule.
+- **Listing a name does not hold it.** A follow of another source, or a placement by hand, takes a
+  name a lazy mirror or a pull-through upstream of the channel lists but has not fetched yet, as any
+  name without a rule.
   `*` never takes a name another upstream the channel follows lists.
 - **What to do.** A channel that must take a name from one source gets a rule for it beforehand: a
   channel administrator writes a rule for any name and any source of the tenant before a build

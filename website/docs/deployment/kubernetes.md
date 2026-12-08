@@ -544,7 +544,8 @@ The image has no shell; `kubectl exec` runs kista directly:
 alias ka='kubectl -n kista exec -i deploy/kista -- /kista admin -config /etc/kista/kista.yaml'
 ka tenant create acme
 ka channel create acme/prod -kind signed
-ka release add acme/prod - -name my_ext < my_ext.duckdb_extension   # stdin through exec -i
+ka catalogue add acme - -name my_ext < my_ext.duckdb_extension   # stdin through exec -i
+ka release place acme/prod -name my_ext -source tenant -version v0.1.0
 ```
 
 `adminJobs` runs recurring commands as CronJobs with the pods' configuration, Secrets and

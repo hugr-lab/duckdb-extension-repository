@@ -282,7 +282,8 @@ On the server side the administrator adds an issuer, a grant and makes the relea
 ```bash
 kista admin -config kista.yaml issuer add acme -name corp -url https://idp.example.com/realms/corp
 kista admin -config kista.yaml grant add acme -principal 'subject:corp|alice' -verb install -channel prod
-kista admin -config kista.yaml release add acme/prod private_ext.duckdb_extension -name private_ext -private
+kista admin -config kista.yaml catalogue add acme private_ext.duckdb_extension -name private_ext -private
+kista admin -config kista.yaml release place acme/prod -name private_ext -source tenant -version v1.0.0
 ```
 
 See [Access](access.md) for issuers, claims, principals and grants.
@@ -326,10 +327,10 @@ before httpfs is available; the channel answers the same bytes over `https`.
 The server side:
 
 ```bash
-kista admin -config kista.yaml channel create acme/core -kind passthrough
-kista admin -config kista.yaml channel versions acme/core -add v2.0.0
-kista admin -config kista.yaml upstream add acme core-pass -kind duckdb-core -channel core \
+kista admin -config kista.yaml upstream add acme core-pass -kind duckdb-core \
   -platforms linux_amd64,osx_arm64 -extensions inet,spatial,httpfs -public
+kista admin -config kista.yaml channel create acme/core -kind passthrough -upstream core-pass
+kista admin -config kista.yaml channel versions acme/core -add v2.0.0
 ```
 
 `-public` is required: a passthrough channel's releases are always public. See
