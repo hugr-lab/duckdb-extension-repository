@@ -189,19 +189,22 @@ so the operator declares it:
 
 - **Check before the upgrade, with the old binary**: `kista admin tenant list` shows each tenant's
   `DOMAIN`. A tenant that is not deleted (live, suspended or being deleted) on a domain other than
-  `default` means a fresh store: a store below level 66 is migrated to 66 first, then
-  `0067_one_storage_domain` refuses it, naming the tenant and its domain and ending "start from a
-  fresh store", and applies nothing more. Restore the backup taken before the upgrade to go back to
-  the old binary, and follow "Starting from a fresh store" in
-  [phase 4a](#rules-and-follows-on-the-catalogue-spec-0053-phase-4a-a-fresh-store).
+  `default` stops the upgrade: a store below level 66 is migrated to 66 first, then
+  `0067_one_storage_domain` refuses it, naming the tenant and its domain, and applies nothing more.
+  - A tenant **being deleted** only needs waiting: upgrade once `tenant list` shows it deleted (the
+    old binary's reaper finishes it); the migration then deletes its leftovers.
+  - Any other such tenant means a fresh store (the refusal ends "start from a fresh store"): restore
+    the backup taken before the upgrade to go back to the old binary, and follow "Starting from a
+    fresh store" in [phase 4a](#rules-and-follows-on-the-catalogue-spec-0053-phase-4a-a-fresh-store).
 - **Migration `0067_one_storage_domain`** keeps every body, icon, document and upload chunk in one
   storage domain, `default`: it copies that domain's pin of its store (kind and id) into
   `deployment`, and drops the table `storage_domains`, the column `tenants.storage_domain` and the
   limits' columns `tenants.limit_bytes`, `limit_upstreams` and `limit_publishers`; the limit
   `channels` stays. A deleted tenant's leftovers on another domain (rows of `blobs`, `blob_claims`,
   `blob_tombstones`, `icon_claims` and `icon_tombstones`) are deleted; their objects stay in that
-  domain's store, which kista no longer uses: **delete that store (bucket, container or directory)
-  after the upgrade**. It raises **`min_reader` to 67**: stop every older replica first.
+  domain's store, which kista no longer uses: **delete that domain's objects after the upgrade**
+  (its prefix; its whole bucket, container or directory only if no other domain, `default`
+  included, uses it: two domains could share a bucket under different prefixes). It raises **`min_reader` to 67**: stop every older replica first.
 - **Before the upgrade, remove from what you run:**
   - every `blob.domains` entry but `default`: the configuration holds one domain, named `default`,
     and kista does not start with another;
@@ -218,14 +221,16 @@ so the operator declares it:
     that sends every limit drops these three first.
 - **On Azure Container Apps and the Marketplace**, the `<prefix>-bootstrap` job runs `bootstrap
   -dry-run` and exits `1` once the digest moved. Take the section once with `-accept`: change the
-  job's arguments, start it, and put them back (the next deployment of the template does too):
+  job's arguments, start it, and put them back (the next deployment of the template does too). The
+  arguments start with `-`, which `az containerapp job update --args` takes for options of its own,
+  so set them as a JSON array on the resource:
 
   ```sh
-  az containerapp job update -g kista -n kista-bootstrap \
-    --args "admin" "-config" "env:KISTA_CONFIG" "bootstrap" "-accept"
+  az resource update -g kista -n kista-bootstrap --resource-type Microsoft.App/jobs \
+    --set 'properties.template.containers[0].args=["admin","-config","env:KISTA_CONFIG","bootstrap","-accept"]'
   az containerapp job start -g kista -n kista-bootstrap
-  az containerapp job update -g kista -n kista-bootstrap \
-    --args "admin" "-config" "env:KISTA_CONFIG" "bootstrap" "-dry-run"
+  az resource update -g kista -n kista-bootstrap --resource-type Microsoft.App/jobs \
+    --set 'properties.template.containers[0].args=["admin","-config","env:KISTA_CONFIG","bootstrap","-dry-run"]'
   ```
 
   On the Marketplace the job is in the application's managed resource group.
