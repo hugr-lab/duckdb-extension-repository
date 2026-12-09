@@ -307,8 +307,8 @@ administrator's, the tenant's own source, placed at once by the channels that ta
 
 **Making a channel take the tenant's builds.** Make it follow the tenant's own source (`channel
 follow <tenant>/<channel> tenant:<tenant>`, `auto` or `manual`), or give it a rule of each name
-naming it, then publish with the route above (`kista_publish.py`'s default since extension-ci-tools
-`9ce3966`, below). A channel's delay is then the time to look at a build, or to revoke a stolen
+naming it, then publish with the route above (`kista_publish.py`'s, extension-ci-tools `0f64905`
+or later, below). A channel's delay is then the time to look at a build, or to revoke a stolen
 key, before it is served there.
 
 The catalogue is per [package type](concepts.md#packages-and-package-types): a publication into it
@@ -500,11 +500,9 @@ reads the metadata, checks the values against the `limits` it answers, merges wh
 icon kept by its hash), sends back the links and the licence text as it read them, and writes only a
 change; an empty value clears that field. `_kista_publish.yml` passes its `entry_summary` and
 `icon` inputs (an empty input leaves the field as it is). The entry is the tenant's own,
-`tenant:<tenant>`, as the publication's answer names it (`source`). The kit's current release
-stops before the upload when given `--entry-summary` or `--icon`: it looks for the entry's
-publisher in `whoami`, which a key's `whoami` does not answer; its next release, which reads both
-`whoami` shapes, sets them. Until then set them with `kista admin catalogue meta`, the console, or
-the request above.
+`tenant:<tenant>`, as the publication's answer names it (`source`). Use the kit from
+extension-ci-tools `0f64905` or later: an older kit stops before the upload when given
+`--entry-summary` or `--icon`.
 
 ## Changing a release
 
@@ -734,17 +732,14 @@ build of a distribution: it reads each build's version and platform from its foo
 builds (refused, above), signs each request, and retries a `429`, a `408`, a `5xx` or a broken
 connection, signing again; it stops on a `429` typed `catalogue-full`
 ([above](#publishing-over-the-api)), which clears only when room is made. Its `--check` signs a
-`whoami` first and looks for a publisher's grants there, which a key's `whoami` does not answer:
-with the kit's current release `--check` fails, so `_kista_publish.yml` and the extension
-template, which run it, publish nothing until the kit's next release, which reads both `whoami`
-shapes. A direct `kista_publish.py` run without `--check`, `--entry-summary` and `--icon`
-publishes. It publishes [into the
-catalogue](#publishing-into-the-catalogue) (its default since extension-ci-tools `9ce3966`; the one
-route: `--channel`, deprecated, takes the channel's route, which answers `405`) and prints where
+`whoami` first and checks the key's tenant and source. Use the kit from extension-ci-tools
+`0f64905` or later: an older kit's `--check` fails against this kista (so its `_kista_publish.yml`
+publishes nothing), and its `--entry-summary` and `--icon` stop before the upload. It publishes
+[into the catalogue](#publishing-into-the-catalogue), the one publication route, and prints where
 each build was placed (the answer's `placed`): in which channels, in none yet (no channel follows the tenant's source, a `manual` follow, a delay, a DuckDB version the channel
 does not serve), or left to the placement pass. The job succeeds even when no channel places a
 build: read its summary. `--entry-summary` and `--icon` set the entry's [summary and
-icon](#an-entrys-icon-and-summary) (from the kit's next release, above). It
+icon](#an-entrys-icon-and-summary). It
 needs only Python 3 and OpenSSH, so it also runs in another CI: see the fork's
 [KISTA.md](https://github.com/hugr-lab/extension-ci-tools/blob/main/KISTA.md).
 

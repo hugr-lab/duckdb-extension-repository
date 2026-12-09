@@ -274,13 +274,14 @@ signs with the tenant's **publisher keys** ([Publishing](../publishing.md#publis
     (before: its fingerprint); `catalogue.purge`'s `key` is the removed key's. An upstream's
     `catalogue.arrival` names the key that verified its file `upstream_key` (before: `key`). Alerts
     that read these members change with them.
-  - **The developer kit**: with its current release, `kista_publish.py --check` fails (it looks in
-    `whoami` for a publisher's grants, which a key's `whoami` does not answer), so
-    `_kista_publish.yml`, which runs it first, and the extension template publish nothing; its
-    `--entry-summary` and `--icon` stop before the upload. A direct `kista_publish.py` run without
-    those three flags publishes. The kit's next release reads both `whoami` shapes: move the
-    workflow's pin to it; set an entry's metadata with `kista admin catalogue meta` or the console
-    meanwhile.
+  - **The developer kit**: move the `_kista_publish.yml` pin (and an extension's
+    `extension-ci-tools`) to extension-ci-tools `0f64905` or later, which works with a tenant's
+    keys and with an older kista. An older kit's `kista_publish.py --check` fails against this
+    kista (it looks in `whoami` for a publisher's grants, which a key's `whoami` does not answer), so
+    its `_kista_publish.yml` publishes nothing, and its `--entry-summary` and `--icon` stop before
+    the upload. From `0f64905` the kit has no `--channel` and `--catalogue` (nor the workflow's
+    `channel` and `catalogue` inputs): it publishes into the catalogue, the one route; drop them
+    from your workflows.
 
 ### One storage domain and the channels limit (spec 0053, phase 5a-2)
 

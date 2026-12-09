@@ -397,18 +397,16 @@ Extension developers build and publish with hugr-lab's fork of DuckDB's extensio
 - **the C++ SDK** (`kista/sdk/cpp`): licences and usage reports ([Licensing](licensing.md#the-c-sdk));
 - **`scripts/kista_publish.py`**: publishes a distribution build into the tenant's catalogue, where
   the channels following the tenant's own source place it (see [Publishing into the
-  catalogue](publishing.md#publishing-into-the-catalogue); `--channel`, deprecated, takes a channel's
-  route, which answers `405`), prints where each build was placed, and sets the
+  catalogue](publishing.md#publishing-into-the-catalogue), the one publication route), prints where
+  each build was placed, and sets the
   entry's summary and icon (`--entry-summary`, `--icon`; and `_kista_publish.yml`'s
   `entry_summary`, `icon`); each request is signed with one of the tenant's publisher keys, an SSH
   key ([Signed requests](publishing.md#signed-requests)); it needs only Python 3 and OpenSSH, so it runs
   in any CI. **`_kista_publish.yml`** runs it from GitHub Actions, the key in the
-  `KISTA_PUBLISHER_KEY` secret. With the kit's current release, `kista_publish.py --check` fails
-  against this kista (it looks in `whoami` for a publisher's grants, which a key's `whoami` does not
-  answer), so `_kista_publish.yml`, which runs it first, and the extension template publish
-  nothing, and `--entry-summary` and `--icon` stop before the upload; a direct `kista_publish.py` run
-  without those three flags publishes. The kit's next release reads both `whoami` shapes
-  ([Publishing from CI](publishing.md#publishing-from-ci));
+  `KISTA_PUBLISHER_KEY` secret. Use the kit from extension-ci-tools `0f64905` or later: an older
+  kit's `kista_publish.py --check` fails against this kista (so its `_kista_publish.yml` publishes
+  nothing), and its `--entry-summary` and `--icon` stop before the upload ([Publishing from
+  CI](publishing.md#publishing-from-ci));
 - **`makefiles/kista.Makefile`**: the licence keys at build time.
 
 There are two kinds of extension:
@@ -444,7 +442,7 @@ run once:
 - **Both kinds.** `.github/workflows/distribution.yml` builds every platform of DuckDB's matrix. On a
   `v*` tag it publishes into the catalogue of the kista named by the repository's `KISTA_URL` and
   `KISTA_TENANT` variables, signed with the tenant's publisher key in the `KISTA_PUBLISHER_KEY`
-  secret, through `_kista_publish.yml` (so not with the kit's current release: above). The tenant's administrator registers the key (`tenant publisher-key add`) and makes the
+  secret, through `_kista_publish.yml` (the kit at extension-ci-tools `0f64905` or later). The tenant's administrator registers the key (`tenant publisher-key add`) and makes the
   channels that should take the build follow the tenant's own source (`tenant:<tenant>`), each
   serving the DuckDB version: see [Publishing into the
   catalogue](publishing.md#publishing-into-the-catalogue).

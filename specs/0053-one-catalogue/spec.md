@@ -751,7 +751,7 @@ drafting within this spec) *(review)*, and after the pull request's review *(pos
 - **For extension-ci-tools and the extension template** (follow-ups there, not this repository's;
   4d lands only after they are merged), *done 2026-12-08*: hugr-lab/extension-ci-tools#13 (`9ce3966`):
   `kista_publish.py` and `_kista_publish.yml` publish into the catalogue by default (`--channel`,
-  `channel` deprecated), write the entry's metadata as `publisher:<name>` (the answer's `source`, or
+  `channel` deprecated; removed with `--catalogue` and `catalogue` in `0f64905`, phase 5a-3), write the entry's metadata as `publisher:<name>` (the answer's `source`, or
   whoami's), send back the links and the licence text as read, check the summary and icon against
   the `limits` the metadata read answers, and print each build's `placed`; hugr-lab/extension-template#5:
   the kit at `9ce3966`, no `KISTA_CHANNEL`, a grant without a channel and a follow in its READMEs and
@@ -1006,7 +1006,11 @@ below the migration they test *(coordinator, review)*.
      `deployment/azure.md`, `deployment/air-gapped.md`, `backup-restore.md`, `storage.md`, `state.md`,
      `index.md`. Follow-ups, not a gate (both pin kista): extension-ci-tools' `kista_publish.py`
      (whoami's `source`; `--check` checks the key only) and the extension template's READMEs and test
-     script. Speed *(coordinator, review)*: no new test waits out a real timeout (the store's clock or
+     script, *done 2026-12-09*: hugr-lab/extension-ci-tools#15 (`0f64905`) works with tenant keys and
+     with an older kista and removes `--channel`/`--catalogue` and the workflow's `channel`/`catalogue`
+     inputs; hugr-lab/extension-template#7 moves its kit pins to it (its kista pin moves once 5a-3 is
+     on main). The docs say to use the kit from `0f64905` or later (an older kit's `--check` fails
+     against this kista, its `--entry-summary`/`--icon` stop before the upload). Speed *(coordinator, review)*: no new test waits out a real timeout (the store's clock or
      a short setting instead); the `internal/upstream` shard is at its CI limit.
    *As built*: `store.TenantSource(id)` (`tenant:<id>`) replaces `SourceTenant` and
    `publisher:<id>`; `ValidSource` takes `tenant:<id>` and `upstream:<id>` only, the bare `tenant`
@@ -1120,7 +1124,8 @@ a source's row (marked removed at the deletion's start). "Its builds and bodies 
 and acts on its own sources only, so no row of another tenant is reachable. Upstream names are unique
 server-wide, so a tenant may be refused a name another tenant's upstream holds: the Security section
 accepts every source's name as seen. What stops working: a key's `promote`, `publisher:` sources and
-principals, and the developer kit's whoami-based steps until its follow-up.
+principals, and an older developer kit's whoami-based steps (the kit from extension-ci-tools
+`0f64905` works with both).
 
 **Tests that move.** The 4a migration tests pinned at `LastBeforeClean` (63) go with 5a's check, as
 4a said: `TestMigration20KeepsUpstreamChildren`, `TestMigrationLicenseEntries`,

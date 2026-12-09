@@ -2,8 +2,8 @@
 
 - **Status**: implemented (phase 1: the fork and kista's switch; phase 2: the template). The publish step's authentication (OIDC or an API key) is superseded by [0023](../0023-publisher-keys/spec.md): it signs with a publisher key
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: a developer's publisher needs no mark: its publications record their builds' licence keys.
-- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 4c): the kit publishes into the catalogue (`kista_publish.py --catalogue`, `catalogue: true`), placed at once by the channels following the publisher; making it the default and dropping the channel's route is a follow-up in extension-ci-tools before phase 4d.
-- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-3): the publishers become the tenant's keys: a key's `whoami` answers `{"tenant", "source": "tenant:<tenant>", "key": {"id", "fingerprint"}}` and no publisher's grants, and a publication's answer has no `publisher_id`: the kit's release before its follow-up fails `kista_publish.py --check` (so `_kista_publish.yml` and the template, which run it, publish nothing) and stops `--entry-summary` and `--icon` before the upload; a direct run without those flags publishes. The follow-up reads both `whoami` shapes (`source`, and `--check` checks the key only).
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 4c): the kit publishes into the catalogue (`kista_publish.py --catalogue`, `catalogue: true`), placed at once by the channels following the publisher; making it the default and dropping the channel's route is a follow-up in extension-ci-tools before phase 4d (done: `9ce3966` made it the default; `0f64905`, phase 5a-3, removed `--channel` and `--catalogue` with the workflow's inputs).
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-3): the publishers become the tenant's keys: a key's `whoami` answers `{"tenant", "source": "tenant:<tenant>", "key": {"id", "fingerprint"}}` and no publisher's grants, and a publication's answer has no `publisher_id`: the follow-up is hugr-lab/extension-ci-tools#15 (`0f64905`), which reads both `whoami` shapes (`source`; `--check` checks the key's tenant and source) and removes `--channel`/`--catalogue` and the workflow's `channel`/`catalogue` inputs (the catalogue is the one route); hugr-lab/extension-template#7 pins it. An older kit's `--check` fails against this kista (so its `_kista_publish.yml` publishes nothing) and its `--entry-summary` and `--icon` stop before the upload.
 - **Date**: 2026-10-19
 - **Author**: vgsml, Claude
 
@@ -185,7 +185,10 @@ each, the script:
 python3 scripts/kista_publish.py --url … --tenant … --channel … [--api-key-env KISTA_API_KEY] <file>...
 ```
 
-Without the job, it takes only an API key: OIDC exists only inside GitHub Actions.
+Without the job, it takes only an API key: OIDC exists only inside GitHub Actions. *(Superseded: by
+spec 0023 the script signs with a publisher key, `--key-env KISTA_PUBLISHER_KEY`; by spec 0053 it
+publishes into the catalogue, and from extension-ci-tools `0f64905` it has no `--channel` or
+`--catalogue`: `kista_publish.py --url … --tenant … [--name …] [--check] <file>...`.)*
 
 ### The template: `hugr-lab/extension-template`
 
