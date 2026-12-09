@@ -27,11 +27,12 @@ var (
 
 // Key purposes: the role a key is opened for. A backend with key metadata (Azure Key Vault's tags)
 // requires the key to be marked with it; one without (a file, Vault Transit) relies on the
-// fingerprint registry, which never lets one key hold two roles.
+// fingerprint checks, which never let one key hold two roles.
 const (
 	PurposeChannel = "channel-signing"
-	// PurposeClientAssertion is a tenant's client key (spec 0049): it signs the private_key_jwt
-	// assertion a tenant credential sends to its token endpoint, and nothing else.
+	// PurposeClientAssertion is the server's client key (spec 0049; spec 0053 phase 5b-4: the
+	// setting upstreams.client_key): it signs the private_key_jwt assertion a credential row sends to
+	// its token endpoint, and nothing else.
 	PurposeClientAssertion = "client-assertion"
 )
 

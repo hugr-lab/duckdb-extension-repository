@@ -86,7 +86,7 @@ func (s *Store) InTenantTxForUpdate(ctx context.Context, tenantID string, lockKe
 
 // DeletionKey is a key a deleted tenant leaves in its key source, for the operator to retire.
 type DeletionKey struct {
-	Kind        string `json:"kind"` // channel | client; attestation in a deletion started before schema 63
+	Kind        string `json:"kind"` // channel; client before schema 73, attestation before schema 63
 	ID          string `json:"id"`
 	Fingerprint string `json:"fingerprint"`
 	SignerRef   string `json:"signer_ref"`
@@ -152,20 +152,17 @@ func (t *Tx) StartDeletion(ctx context.Context, tn *Tenant, by string) (Deletion
 	}
 	d := Deletion{TenantID: tn.ID, StartedAt: now, StartedBy: by, Keys: []DeletionKey{}, ChannelIDs: []string{}, RunLeases: []string{},
 		NextAttemptAt: now}
-	for _, q := range []struct{ kind, sql string }{
-		{"channel", "SELECT id, fingerprint, signer_ref FROM channel_keys WHERE tenant_id = ? ORDER BY created_at, id"},
-		{"client", "SELECT id, fingerprint, signer_ref FROM client_keys WHERE tenant_id = ? ORDER BY created_at, id"}, // spec 0049
-	} {
-		if err := t.each(ctx, q.sql, []any{tn.ID}, func(r *sql.Rows) error {
-			k := DeletionKey{Kind: q.kind}
+	// its channel keys (spec 0053 phase 5b-4: the client key is the server's setting, no tenant's)
+	if err := t.each(ctx, "SELECT id, fingerprint, signer_ref FROM channel_keys WHERE tenant_id = ? ORDER BY created_at, id", []any{tn.ID},
+		func(r *sql.Rows) error {
+			k := DeletionKey{Kind: "channel"}
 			if err := r.Scan(&k.ID, &k.Fingerprint, &k.SignerRef); err != nil {
 				return err
 			}
 			d.Keys = append(d.Keys, k)
 			return nil
 		}); err != nil {
-			return Deletion{}, err
-		}
+		return Deletion{}, err
 	}
 	if err := t.each(ctx, "SELECT id FROM channels WHERE tenant_id = ? ORDER BY id", []any{tn.ID}, func(r *sql.Rows) error {
 		var id string
@@ -278,8 +275,6 @@ var reapSteps = []reapStep{
 	// spec 0053 phase 5b-2: documents are the catalogue's (a source's, kept with its builds); the
 	// tenant's visibility of them is its own
 	{"tenant_documents", ofTenant, false},
-	// spec 0049: a credential names a client key; the keys' fingerprints stay in key_fingerprints
-	{"tenant_credentials", ofTenant, false}, {"client_keys", ofTenant, false},
 	{"package_group_grants", ofTenant, false}, {"package_group_members", ofTenant, false}, {"package_groups", ofTenant, false},
 	{"grants", ofTenant, false}, {"issuer_console_clients", "issuer_id IN (SELECT id FROM issuers WHERE tenant_id = ?)", false},
 	{"issuers", ofTenant, false},
@@ -328,6 +323,8 @@ var GlobalTables = []string{"blobs", "blob_claims", "blob_tombstones", "icon_cla
 	"taken_back",
 	// spec 0053 phase 5b-2: a document is about a source's body, and goes with its last build
 	"attachments",
+	// spec 0053 phase 5b-4: the credential rows are the server's
+	"credentials",
 }
 
 // TenantRows counts a tenant's rows in every table the reaper deletes from (purged_slots by the

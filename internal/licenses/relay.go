@@ -185,9 +185,9 @@ func (s *Service) fetch(ctx context.Context, tenant string, u store.Upstream) ([
 		tok, err := cred.Token(ctx)
 		var f *credential.Failure
 		if errors.As(err, &f) {
-			// a tenant's credential (spec 0049): its own words with the outcome, never "kista's own
-			// client (its configuration)"; the tenant administrator's matter, so a warning
-			s.Log.Warn("licenses: a tenant's credential brought no token", "tenant", tenant, "upstream", u.Name, "credential", u.Credential,
+			// a credential row (spec 0049): its own words with the outcome, never "kista's own client
+			// (its configuration)"; a warning
+			s.Log.Warn("licenses: a credential row brought no token", "tenant", tenant, "upstream", u.Name, "credential", u.Credential,
 				"outcome", f.Outcome, "status", f.Status, "code", f.Code)
 			return nil, false, f
 		} else if errors.Is(err, credential.ErrClient) {

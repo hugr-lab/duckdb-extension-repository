@@ -47,6 +47,10 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// spec 0053 phase 5b-4: the client key opened, one credential name space
+	if err := StartCredentials(ctx, cfg, svc); err != nil {
+		return err
+	}
 	bs, err := BlobService(ctx, cfg, st, log)
 	if err != nil {
 		return err

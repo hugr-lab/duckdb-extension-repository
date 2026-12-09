@@ -43,13 +43,16 @@ type Opener interface {
 	Open(ctx context.Context, ref string) (signer.Signer, error)
 }
 
-// Service manages channel keys.
+// Service manages channel keys, and signs with the server's client key.
 type Service struct {
 	Store      *store.Store
 	Signers    Opener
 	Authz      authz.Authorizer
 	MinTrusted time.Duration
 	MinDemoted time.Duration
+	// Client is the server's client key (upstreams.client_key; spec 0053 phase 5b-4), opened at start
+	// (OpenClientKey); zero: none.
+	Client ClientKey
 }
 
 func lockKey(channelID string) string { return "kista/channel/" + channelID }
@@ -83,6 +86,9 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant, channel, ref s
 	pub := sg.Public()
 	if err := extfile.CheckKey(pub); err != nil {
 		return store.Key{}, fmt.Errorf("%w: %w", ErrSigner, err)
+	}
+	if fp := extfile.Fingerprint(pub); s.Client.Configured() && fp == s.Client.Fingerprint { // one key, one role
+		return store.Key{}, fmt.Errorf("%w: %s is the server's client key (upstreams.client_key), which signs assertions only", ErrSigner, fp)
 	}
 	if err := Probe(ctx, sg); err != nil {
 		return store.Key{}, fmt.Errorf("%w: %w", ErrSigner, err)

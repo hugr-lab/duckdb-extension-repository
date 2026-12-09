@@ -34,9 +34,10 @@ import (
 // publisherKeyLine is a publisher key's public key (spec 0023's vectors).
 const publisherKeyLine = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIvmAKxjbOkVN7MhsYLLHONcPMZXvhAR+JPGbBHEmWgz ci ed25519"
 
-// tenantCredentialInUse writes a credential of the tenant and an upstream that names it, straight
-// in the store (spec 0049: the CLI writes no credential, and an upstream's add reads its source).
-func tenantCredentialInUse(t *testing.T, db, tenant string) {
+// credentialRowInUse writes a credential row and an upstream of the tenant that names it, straight in
+// the store (spec 0053 phase 5b-4: the CLI writes no credential row, and an upstream's add reads its
+// source).
+func credentialRowInUse(t *testing.T, db, tenant string) {
 	t.Helper()
 	ctx := context.Background()
 	st, err := store.OpenSQLite(ctx, db)
@@ -48,18 +49,14 @@ func tenantCredentialInUse(t *testing.T, db, tenant string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ks, err := st.ClientKeys(ctx, tn.ID)
-	if err != nil || len(ks) == 0 {
-		t.Fatalf("the tenant's client keys: %v %v", ks, err)
-	}
-	if err := st.InTx(ctx, "", func(tx *store.Tx) error {
-		c := store.TenantCredential{TenantID: tn.ID, Name: "enterest", TokenURL: "https://idp.example:8443/oauth2/token", ClientID: "client-1",
-			Prefix: "https://source.example/acme", KeyID: ks[0].ID}
-		if err := tx.InsertTenantCredential(ctx, &c, "os:1:t"); err != nil {
+	if err := st.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error {
+		c := store.Credential{Name: "enterest", TokenURL: "https://idp.example:8443/oauth2/token", ClientID: "client-1",
+			Prefix: "https://source.example/acme"}
+		if err := tx.InsertCredential(ctx, &c, "os:1:t"); err != nil {
 			return err
 		}
 		u := store.Upstream{TenantID: tn.ID, Name: "private-mirror", Kind: store.UpstreamRepo, Prefix: "https://source.example/acme/prod",
-			Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: "tenant:enterest"}
+			Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: "enterest"}
 		return tx.InsertUpstream(ctx, &u)
 	}); err != nil {
 		t.Fatal(err)
@@ -97,7 +94,7 @@ func TestAdminCLI(t *testing.T) {
 	if err := os.Mkdir(keys, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"a.pem", "b.pem", "c.pem", "client.pem", "client2.pem"} {
+	for _, k := range []string{"a.pem", "b.pem", "c.pem"} {
 		if err := signer.GenerateKeyFile(filepath.Join(keys, k)); err != nil {
 			t.Fatal(err)
 		}
@@ -128,6 +125,15 @@ func TestAdminCLI(t *testing.T) {
 			t.Fatalf("%v: exit %d, want %d\n%s", args, code, want, errw.String())
 		}
 		return out.String()
+	}
+	// runErr is run answering what was written on the error stream
+	runErr := func(want int, args ...string) string {
+		t.Helper()
+		var out, errw bytes.Buffer
+		if code := admin(append([]string{"-config", cfg}, args...), nil, &out, &errw); code != want {
+			t.Fatalf("%v: exit %d, want %d\n%s", args, code, want, errw.String())
+		}
+		return errw.String()
 	}
 	run(0, "migrate")
 	run(0, "check")
@@ -406,36 +412,13 @@ func TestAdminCLI(t *testing.T) {
 	run(2, "attachment", "unfeedable", "acme", "tresor", aid)
 	run(2, "attestation-key", "list", "acme")
 	run(2, "feed", "list", "acme")
-	// client keys (spec 0049): registered by reference, listed live or retired, retired by id or fingerprint
-	run(2, "client-key", "add", "acme")               // no reference
-	run(1, "client-key", "add", "acme", "file:a.pem") // a channel key already
-	run(1, "client-key", "add", "nobody", "file:client.pem")
-	cid := strings.TrimSpace(run(0, "client-key", "add", "acme", "file:client.pem"))
-	run(1, "client-key", "add", "acme", "file:client.pem") // the same key twice
-	if got := run(0, "client-key", "list", "acme"); !strings.Contains(got, cid) || !strings.Contains(got, "live") ||
-		!strings.Contains(got, "file:client.pem") || strings.Contains(got, "retired") {
-		t.Fatalf("client-key list: %q", got)
-	}
-	run(1, "client-key", "retire", "acme", "nosuch")
-	run(0, "client-key", "retire", "acme", cid)
-	run(1, "client-key", "retire", "acme", cid) // retired already
-	if got := run(0, "client-key", "list", "acme"); !strings.Contains(got, "retired") {
-		t.Fatalf("client-key list after a retire: %q", got)
-	}
-	run(2, "client-key", "activate", "acme", cid) // a client key is live or retired
-	// by fingerprint: the second column of the list
-	cid2 := strings.TrimSpace(run(0, "client-key", "add", "acme", "file:client2.pem"))
-	fp2 := ""
-	for _, line := range strings.Split(run(0, "client-key", "list", "acme"), "\n") {
-		if f := strings.Fields(line); len(f) > 2 && f[0] == cid2 {
-			fp2 = f[1]
+	// spec 0053 phase 5b-4: the client key is the server's setting; the command is gone, naming it
+	for _, args := range [][]string{{"client-key", "add", "acme", "file:client.pem"}, {"client-key", "list", "acme"},
+		{"client-key", "retire", "acme", "x"}, {"client-key"}} {
+		if got := runErr(2, args...); !strings.Contains(got, "upstreams.client_key") {
+			t.Errorf("%v: %q", args, got)
 		}
 	}
-	if !strings.HasPrefix(fp2, "sha256:") {
-		t.Fatalf("no fingerprint of %s in client-key list", cid2)
-	}
-	run(0, "client-key", "retire", "acme", fp2)
-	run(1, "client-key", "retire", "acme", fp2) // retired already
 	run(0, "attachment", "remove", "acme", "tresor", aid)
 	run(1, "attachment", "show", "acme", "tresor", aid)
 	run(0, "release", "yank", "acme/prod", rid)
@@ -504,22 +487,21 @@ func TestAdminCLI(t *testing.T) {
 	run(1, "upstream", "cells", "acme", "nope")                           // an unknown upstream fails, before any table
 	run(1, "upstream", "cells", "nope", "core")
 	run(2, "upstream", "hold", "acme", "core", "2d") // removed: the channel's hold (spec 0053 phase 4d)
-	// the operator's list (spec 0049): the configured credentials, then the tenants' own credentials
-	// that upstreams name, each upstream with its licence relay
+	// the server's credentials (spec 0053 phase 5b-4): the file's entries, then the rows, each with the
+	// upstreams that name it
 	if got := run(0, "upstream", "credentials"); !strings.Contains(got, "NAME") || strings.Contains(got, "TOKEN HOST") {
-		t.Fatalf("upstream credentials without a tenant credential in use: %q", got)
+		t.Fatalf("upstream credentials without a row: %q", got)
 	}
-	tenantCredentialInUse(t, filepath.Join(dir, "k.db"), "acme")
+	credentialRowInUse(t, filepath.Join(dir, "k.db"), "acme")
 	listed := run(0, "upstream", "credentials")
 	var line []string
 	for _, l := range strings.Split(listed, "\n") {
-		if f := strings.Fields(l); len(f) > 0 && f[0] == "acme" {
+		if f := strings.Fields(l); len(f) > 0 && f[0] == "enterest" {
 			line = f
 		}
 	}
-	if !strings.Contains(listed, "TENANT") || !strings.Contains(listed, "TOKEN HOST") || !strings.Contains(listed, "RELAYS LICENCES") ||
-		strings.Join(line, " ") != "acme tenant:enterest https://source.example/acme idp.example:8443 private-mirror true" ||
-		strings.Contains(listed, "FORWARDS USAGE") ||
+	if !strings.Contains(listed, "ROW") || !strings.Contains(listed, "TOKEN HOST") || !strings.Contains(listed, "USED BY") ||
+		strings.Join(line, " ") != "enterest https://source.example/acme idp.example:8443 false acme/private-mirror" ||
 		strings.Contains(listed, "client-1") || strings.Contains(listed, "/oauth2/token") {
 		t.Fatalf("upstream credentials: %q", listed)
 	}

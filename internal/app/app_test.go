@@ -1,16 +1,24 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"log/slog"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
+
+var ctx = context.Background()
 
 // KeySources builds every configured source without contacting it.
 func TestKeySources(t *testing.T) {
@@ -47,43 +55,121 @@ func TestServicesWithAuthzKeepCredentials(t *testing.T) {
 	cfg.Upstreams.Credentials = []config.Credential{{Name: "c", Tenants: []string{"acme"}, Prefixes: []string{"https://u.example/"},
 		Kind: "token_file", TokenFile: "/t", AllowPublic: true}}
 	cfg.Upstreams.BundleSources = []config.BundleSource{{Prefixes: []string{"https://b.example/"}, Tenants: []string{"acme"}, AllowPublic: true}}
-	svc, err := NewServices(cfg, nil, authz.ServerAdmin{})
+	st := storetest.SQLite(t)
+	svc, err := NewServices(cfg, st, authz.ServerAdmin{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := svc.WithAuthz(authz.ServerAdmin{})
-	if m.Upstreams.Credentials.Configured["c"] == nil || m.Releases.MayPublish == nil || !m.Releases.MayPublish("acme", "c") || m.Releases.MayPublish("acme", "x") {
+	may := func(tenant, cred string) bool { return m.Releases.MayPublish(ctx, nil, tenant, cred) }
+	if m.Upstreams.Credentials.Configured["c"] == nil || m.Releases.MayPublish == nil || !may("acme", "c") || may("acme", "x") {
 		t.Fatal("the credentials are lost")
 	}
 	// spec 0014: a bundle's pseudo-credential follows upstreams.bundle_sources, per tenant
-	if !m.Releases.MayPublish("acme", "bundle:https://b.example/x") || m.Releases.MayPublish("beta", "bundle:https://b.example/x") ||
-		m.Releases.MayPublish("acme", "bundle:https://c.example/x") {
+	if !may("acme", "bundle:https://b.example/x") || may("beta", "bundle:https://b.example/x") || may("acme", "bundle:https://c.example/x") {
 		t.Error("bundle_sources")
 	}
-	// spec 0049: a tenant's credential by the one setting, off by default; the one resolver and its
-	// token sources are shared by the services and survive WithAuthz
-	if m.Releases.MayPublish("acme", "tenant:c") || svc.Upstreams.Credentials.TenantPublic {
-		t.Error("a tenant's credential may publish by default")
+	// spec 0053 phase 5b-4: a credential row by its own allow_public, read from the store; the old
+	// tenant:<name> form is no name
+	for _, row := range []store.Credential{{Name: "open", AllowPublic: true}, {Name: "closed"}} {
+		row.TokenURL, row.ClientID, row.Prefix = "https://idp.example/token", "c", "https://u.example/"
+		if err := st.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error { return tx.InsertCredential(ctx, &row, "os:1:t") }); err != nil {
+			t.Fatal(err)
+		}
 	}
+	if !may("acme", "open") || !may("beta", "open") || may("acme", "closed") || may("acme", "tenant:open") || may("acme", "Open") {
+		t.Error("a row's allow_public")
+	}
+	// the one resolver and its token sources are shared by the services and survive WithAuthz
 	if m.Upstreams.Credentials != svc.Upstreams.Credentials || m.Licenses.Credentials != svc.Upstreams.Credentials ||
-		svc.Upstreams.Credentials.Tenants == nil || m.Credentials == nil || m.Credentials == svc.Credentials ||
-		m.Credentials.Tenants != svc.Upstreams.Credentials.Tenants || m.Credentials.Authz == nil {
+		svc.Upstreams.Credentials.Rows == nil || m.Credentials == nil || m.Credentials == svc.Credentials ||
+		m.Credentials.Rows != svc.Upstreams.Credentials.Rows || m.Credentials.Authz == nil || m.Credentials.Configured["c"] == nil {
 		t.Error("the resolver or its token sources are not the one instance")
 	}
-	if tc := svc.Upstreams.Credentials.Tenants; tc.MaxSize != 16<<10 || tc.MaxLife != time.Hour || tc.Post == nil || tc.Keys == nil {
-		t.Errorf("the tenants' token bounds: %d %s", tc.MaxSize, tc.MaxLife)
+	if rs := svc.Upstreams.Credentials.Rows; rs.MaxSize != 16<<10 || rs.MaxLife != time.Hour || rs.Post == nil || rs.Keys == nil {
+		t.Errorf("the rows' token bounds: %d %s", rs.MaxSize, rs.MaxLife)
 	}
-	cfg.Upstreams.TenantCredentialsPublic, cfg.Upstreams.TenantTokenMaxSize, cfg.Upstreams.TenantTokenMaxLife = true, 1<<10, time.Minute
-	on, err := NewServices(cfg, nil, authz.ServerAdmin{})
+	if m.Credentials.ClientKey() {
+		t.Error("a client key without upstreams.client_key")
+	}
+	cfg.Upstreams.TokenMaxSize, cfg.Upstreams.TokenMaxLife = 1<<10, time.Minute
+	on, err := NewServices(cfg, st, authz.ServerAdmin{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !on.Releases.MayPublish("acme", "tenant:c") || !on.Releases.MayPublish("beta", "tenant:anything") || on.Releases.MayPublish("acme", "tenant:Bad") ||
-		!on.Releases.MayPublish("acme", "c") || on.Releases.MayPublish("acme", "x") {
-		t.Error("upstreams.tenant_credentials_public: true")
+	if rs := on.Upstreams.Credentials.Rows; rs.MaxSize != 1<<10 || rs.MaxLife != time.Minute {
+		t.Errorf("the rows' token bounds, set: %d %s", rs.MaxSize, rs.MaxLife)
 	}
-	if tc := on.Upstreams.Credentials.Tenants; tc.MaxSize != 1<<10 || tc.MaxLife != time.Minute {
-		t.Errorf("the tenants' token bounds, set: %d %s", tc.MaxSize, tc.MaxLife)
+}
+
+// Spec 0053 phase 5b-4: a start opens the server's client key into the keys service the API copies,
+// refuses a reference that cannot be opened or a channel key, and refuses a name that is both a file
+// entry and a row.
+func TestStartCredentials(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"client.pem", "channel.pem"} {
+		if err := signer.GenerateKeyFile(filepath.Join(dir, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := config.Default()
+	base.Profile = config.ProfileDev
+	base.Signers.FileDir = dir
+	start := func(t *testing.T, st *store.Store, mut func(*config.Config)) (*Services, error) {
+		t.Helper()
+		cfg := base
+		mut(&cfg)
+		svc, err := NewServices(cfg, st, authz.ServerAdmin{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return svc, StartCredentials(ctx, cfg, svc)
+	}
+	st := storetest.SQLite(t)
+	svc, err := start(t, st, func(*config.Config) {})
+	if err != nil || svc.Keys.Client.Configured() || svc.Credentials.ClientKey() {
+		t.Fatalf("no client key: %+v %v", svc.Keys.Client, err)
+	}
+	svc, err = start(t, st, func(c *config.Config) { c.Upstreams.ClientKey = "file:client.pem" })
+	if err != nil || !svc.Keys.Client.Configured() || !svc.Credentials.ClientKey() {
+		t.Fatalf("the client key: %+v %v", svc.Keys.Client, err)
+	}
+	if m := svc.WithAuthz(authz.ServerAdmin{}); m.Keys.Client.Fingerprint != svc.Keys.Client.Fingerprint {
+		t.Fatal("the API's keys service has no client key")
+	}
+	if _, err := start(t, st, func(c *config.Config) { c.Upstreams.ClientKey = "file:missing.pem" }); err == nil ||
+		!strings.Contains(err.Error(), "upstreams.client_key") {
+		t.Fatalf("a key that cannot be opened: %v", err)
+	}
+	// a channel key is no client key
+	tn := store.Tenant{Name: "acme"}
+	ch := store.Channel{Name: "prod", Kind: store.ChannelSigned}
+	if err := st.InTx(ctx, "", func(tx *store.Tx) error {
+		if err := tx.CreateTenant(ctx, &tn); err != nil {
+			return err
+		}
+		ch.TenantID = tn.ID
+		return tx.CreateChannel(ctx, &ch)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Keys.Add(ctx, authz.OSActor(), "acme", "prod", "file:channel.pem", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := start(t, st, func(c *config.Config) { c.Upstreams.ClientKey = "file:channel.pem" }); err == nil ||
+		!strings.Contains(err.Error(), "is a channel key") {
+		t.Fatalf("a channel key as the client key: %v", err)
+	}
+	// one name space: a row whose name the file gains refuses the start
+	row := store.Credential{Name: "enterest", TokenURL: "https://idp.example/token", ClientID: "c", Prefix: "https://u.example/"}
+	if err := st.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error { return tx.InsertCredential(ctx, &row, "os:1:t") }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := start(t, st, func(c *config.Config) {
+		c.Upstreams.Credentials = []config.Credential{{Name: "enterest", Tenants: []string{"acme"}, Prefixes: []string{"https://u.example/"},
+			Kind: "token_file", TokenFile: "/t"}}
+	}); err == nil || !strings.Contains(err.Error(), "enterest is both an entry of the configuration file and a credential row") {
+		t.Fatalf("a name both a file entry and a row: %v", err)
 	}
 }
 

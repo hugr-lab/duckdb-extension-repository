@@ -682,7 +682,7 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 	vis, cred := u.Visibility, ""
 	if c.Authenticated {
 		cred = credential.BundleCredential + base
-		if s.Releases.MayPublish == nil || !s.Releases.MayPublish(t.Name, cred) {
+		if s.Releases.MayPublish == nil || !s.Releases.MayPublish(ctx, nil, t.Name, cred) {
 			vis = store.Private // a subscription's extensions are not the tenant's to publish (spec 0014)
 		}
 	}

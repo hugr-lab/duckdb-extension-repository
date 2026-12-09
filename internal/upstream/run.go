@@ -740,8 +740,8 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, t store.Tenant, u sto
 	// its failures are classes in the cell, the details in the log (spec 0009 phase 3)
 	cred, tok, err := s.tokenOf(ctx, rc, t.Name, u)
 	if errors.Is(err, credential.ErrClient) {
-		// the client is refused (the operator's configuration, or a tenant's credential): the run
-		// stops, the cell is not recorded
+		// the client is refused (the operator's configuration: a file entry or a credential row): the
+		// run stops, the cell is not recorded
 		rec.Outcome, rec.Detail = "", failureDetail(err)
 		return rec
 	}
@@ -782,9 +782,10 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, t store.Tenant, u sto
 		return rec
 	case errors.As(err, &ae):
 		return fail(store.CellFailed, fmt.Errorf("upstream.auth: the upstream answered %d", ae.Status))
-	case failureDetail(err) != "": // a tenant's credential, after a 401: its own words (spec 0049)
+	case failureDetail(err) != "": // a credential row, after a 401: its own words (spec 0049)
 		if rc.warnOnce(u.Credential + " " + failureDetail(err)) {
-			s.Log.Warn("upstream: a tenant's credential brought no token", "tenant", t.Name, "upstream", u.Name, "error", err)
+			s.Log.Warn("upstream: a credential row brought no token", "tenant", t.Name, "upstream", u.Name, "credential", u.Credential,
+				"error", err)
 		}
 		return fail(store.CellFailed, err)
 	case errors.Is(err, credential.ErrToken):
@@ -821,7 +822,7 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, t store.Tenant, u sto
 	}
 	defer sp.Close()
 	vis := u.Visibility
-	if u.Credential != "" && (cred == nil || !s.Credentials.MayPublish(t.Name, u.Credential)) {
+	if u.Credential != "" && (cred == nil || !s.Credentials.MayPublish(ctx, nil, t.Name, u.Credential)) {
 		vis = store.Private // whatever the upstream's visibility says (spec 0009 phase 3; the one rule, spec 0049)
 	}
 	in := release.Ingest{Name: c.name, DuckDBVersion: c.version, Platform: c.platform, Upstream: u.Name, UpstreamID: u.ID, URL: url, Versions: e.Versions, Keys: keys,
@@ -941,8 +942,8 @@ func runClass(err error) string {
 	return "error"
 }
 
-// runCredential is a run's credential, resolved once for the run's cells (a tenant's credential is
-// a row: spec 0049). A resolve that failed is not kept: the next cell asks again.
+// runCredential is a run's credential, resolved once for the run's cells (a credential row is read:
+// spec 0053 phase 5b-4). A resolve that failed is not kept: the next cell asks again.
 type runCredential struct {
 	mu   sync.Mutex
 	name string
@@ -1008,14 +1009,14 @@ func (s *Service) tokenOf(ctx context.Context, rc *runCredential, tenant string,
 	var re *credential.ReadError
 	switch {
 	case errors.As(err, &f):
-		// a tenant's credential (spec 0049): the tenant administrator's matter, not the operator's
-		// configuration, so a warning that names the tenant, once a run; the failure's words are the cell's
+		// a credential row (spec 0049): a warning, once a run, with the outcome; the failure's words are
+		// the cell's
 		if rc.warnOnce(u.Credential + " " + f.Outcome) {
-			s.Log.Warn("upstream: a tenant's credential brought no token", "tenant", tenant, "upstream", u.Name, "credential", u.Credential,
+			s.Log.Warn("upstream: a credential row brought no token", "tenant", tenant, "upstream", u.Name, "credential", u.Credential,
 				"outcome", f.Outcome, "status", f.Status, "code", f.Code)
 		}
 		return nil, "", f
-	case errors.As(err, &re): // a failed read of the client key's row: itself too, never "no token"
+	case errors.As(err, &re): // a failed read behind the row: itself too, never "no token"
 		return nil, "", err
 	case errors.Is(err, credential.ErrClient):
 		s.Log.Error("upstream: the identity provider refuses kista's own client; check the credential's configuration",
@@ -1028,7 +1029,7 @@ func (s *Service) tokenOf(ctx context.Context, rc *runCredential, tenant string,
 	return c, tok, nil
 }
 
-// refused is a run stopped because its credential's client is refused: for a tenant's credential,
+// refused is a run stopped because its credential's client is refused: for a credential row,
 // with the failure's words (the outcome) as the run's reason.
 func refused(detail string) error {
 	if detail == "" {
@@ -1042,7 +1043,7 @@ type refusedClient struct{ detail string }
 func (e *refusedClient) Error() string        { return e.detail }
 func (e *refusedClient) Is(target error) bool { return target == credential.ErrClient }
 
-// failureDetail is a tenant credential's failure in its own words, "" for any other error.
+// failureDetail is a credential row's failure in its own words, "" for any other error.
 func failureDetail(err error) string {
 	var f *credential.Failure
 	if errors.As(err, &f) {

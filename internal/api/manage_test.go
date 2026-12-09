@@ -773,7 +773,6 @@ func TestDistributorLayerRemoved(t *testing.T) {
 	}
 	for _, c := range []struct{ path, tok string }{
 		{"/api/v1/whoami", sa}, {T, sa}, {T, ta}, {T + "/publisher-keys", ta}, {T + "/upstreams/core", ta}, {"/api/v1/credentials", sa},
-		{"/api/v1/tenant-credentials", sa},
 	} {
 		r := m.call(t, "GET", c.path, c.tok, "")
 		for _, member := range []string{"license_manager", "distribution_admin", "holder_id", "distributor", "license_keys", "effective_hold",

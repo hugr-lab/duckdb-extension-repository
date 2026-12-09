@@ -11,43 +11,53 @@ import (
 	"strings"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Service manages a tenant's credentials (spec 0049): its administrators write them, its
-// administrators and auditors read them. Every write, and the reads that guard one, run in one
-// transaction under the tenant's upstream lock, the lock a client key's retire and an upstream's
-// add or change take.
+// Service manages the server's credential rows (spec 0049, simplified by spec 0053 phase 5b-4): a
+// server administrator writes and reads them, with no restart. One name space with the
+// configuration file's entries: a row is refused a file entry's name, and the file's entries are
+// listed and read beside the rows. Every write, and the reads that guard one, run in one transaction
+// under store.CredentialLock, the lock an upstream's add or credential change that names a row takes.
 type Service struct {
 	Store *store.Store
 	Authz authz.Authorizer
+	// Configured are the file's entries (upstreams.credentials): their names are not a row's.
+	Configured Registry
+	// ClientKey reports whether the server has a client key (upstreams.client_key): a row is written
+	// only with one, as nothing else signs its assertion. nil: none.
+	ClientKey func() bool
 	// Hosts is egress.hosts (spec 0044), checked at a write for the token endpoint's host and the
 	// prefix's; nil: no list. Nothing is resolved at a write: the dial decides again at a use.
 	Hosts egress.HostChecker
-	// Tenants makes "check now"'s token request and drops a removed row's source.
-	Tenants *Tenants
+	// Rows makes "check now"'s token request and drops a removed row's source.
+	Rows *Rows
 	// AllowHTTP is egress.allow_loopback_http (the dev profile): an http token_url to loopback.
 	AllowHTTP bool
 	Log       egress.Warner
 }
 
-// ErrInUse is a credential an upstream names: it is not removed.
-var ErrInUse = errors.New("credential: in use")
+// Errors of the service.
+var (
+	// ErrInUse is a credential an upstream names: it is not removed.
+	ErrInUse = errors.New("credential: in use")
+	// ErrFileEntry is a name of the configuration file's: no row takes it, and the file's entry is
+	// changed in the file.
+	ErrFileEntry = errors.New("credential: a file entry")
+)
 
-// Spec is what an administrator states of a credential. KeyID "" is the tenant's only live client
-// key.
+// Spec is what an administrator states of a credential row.
 type Spec struct {
-	Name, TokenURL, ClientID, Scope, Audience, Prefix, KeyID string
+	Name, TokenURL, ClientID, Scope, Audience, Prefix string
+	AllowPublic                                       bool
 }
 
-// View is a credential as it is read back: with its key's fingerprint and public key, and the
-// upstreams that name it.
+// View is a credential row as it is read back, with the upstreams that name it.
 type View struct {
-	store.TenantCredential
-	Fingerprint string
-	PublicKey   []byte // SPKI DER
-	UsedBy      []string
+	store.Credential
+	UsedBy []store.CredentialUse
 }
 
 // Lengths are the columns' widths.
@@ -148,10 +158,13 @@ func scopeToken(s string) bool {
 	return true
 }
 
-// check is the grammar of every member but the key.
+// check is the grammar of every member.
 func (s *Service) check(sp Spec) error {
 	if !credentialName.MatchString(sp.Name) {
 		return invalid("a credential's name must match [a-z][a-z0-9-]{0,31}")
+	}
+	if sp.Name == config.ReservedCredentialName {
+		return invalid("%s is the route of the server's client key, no credential's name", sp.Name)
 	}
 	if err := checkTokenURL(sp.TokenURL, s.AllowHTTP); err != nil {
 		return err
@@ -173,112 +186,78 @@ func (s *Service) check(sp Spec) error {
 	return nil
 }
 
+// writable checks what a write of a row needs of the server: the name not a file entry's (one name
+// space), and a client key to sign its assertion.
+func (s *Service) writable(name string) error {
+	if _, ok := s.Configured[name]; ok {
+		return fmt.Errorf("%w: %s is upstreams.credentials' entry: it is changed in the configuration file", ErrFileEntry, name)
+	}
+	if s.ClientKey == nil || !s.ClientKey() {
+		return invalid("no client key: upstreams.client_key names the key that signs a credential row's assertion")
+	}
+	return nil
+}
+
 // hosts checks the two hosts a credential names against egress.hosts (spec 0044): a refusal is the
-// *egress.HostError, logged with the tenant.
-func (s *Service) hosts(tenant string, sp Spec) error {
+// *egress.HostError, logged with the credential.
+func (s *Service) hosts(sp Spec) error {
 	for _, raw := range []string{sp.TokenURL, sp.Prefix} {
-		if err := egress.CheckHost(s.Hosts, raw, s.Log, "tenant", tenant, "credential", store.TenantCredentialRef(sp.Name)); err != nil {
+		if err := egress.CheckHost(s.Hosts, raw, s.Log, "credential", sp.Name); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Service) admin(ctx context.Context, a authz.Actor, tenant string) (store.Tenant, error) {
-	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: tenant}); err != nil {
-		return store.Tenant{}, err
-	}
-	return s.Store.GetTenant(ctx, tenant)
-}
-
-func (s *Service) reader(ctx context.Context, a authz.Actor, tenant string) (store.Tenant, error) {
-	if err := s.Authz.Allow(ctx, a, authz.VerbAudit, authz.Resource{Tenant: tenant}); err != nil {
-		return store.Tenant{}, err
-	}
-	return s.Store.GetTenant(ctx, tenant)
-}
-
-// key picks the client key a credential signs with, read in the write's transaction: the one
-// named, a live key of this tenant; or, with none named, the tenant's only live key.
-func key(ctx context.Context, tx *store.Tx, tenantID, keyID string) (store.ClientKey, error) {
-	ks, err := tx.ClientKeys(ctx, tenantID)
-	if err != nil {
-		return store.ClientKey{}, err
-	}
-	var live []store.ClientKey
-	for _, k := range ks {
-		if !k.Retired() {
-			live = append(live, k)
-		}
-	}
-	if keyID == "" {
-		switch len(live) {
-		case 0:
-			return store.ClientKey{}, invalid("the tenant has no live client key: a server administrator registers one")
-		case 1:
-			return live[0], nil
-		}
-		return store.ClientKey{}, invalid("the tenant has %d live client keys: key_id names one", len(live))
-	}
-	for _, k := range live {
-		if k.ID == keyID {
-			return k, nil
-		}
-	}
-	// another tenant's, a retired one, or none: one answer
-	return store.ClientKey{}, invalid("key_id is not a live client key of this tenant")
+// admin is the rows' one right: a server administrator's.
+func (s *Service) admin(ctx context.Context, a authz.Actor) error {
+	return s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server)
 }
 
 func subject(name string) string { return "credential:" + name }
 
-func eventData(c store.TenantCredential, k store.ClientKey) map[string]any {
+func eventData(c store.Credential) map[string]any {
 	return map[string]any{"name": c.Name, "token_url": c.TokenURL, "client_id": c.ClientID, "scope": c.Scope, "audience": c.Audience,
-		"prefix": c.Prefix, "key": k.ID, "fingerprint": k.Fingerprint}
+		"prefix": c.Prefix, "allow_public": c.AllowPublic}
 }
 
-func view(c store.TenantCredential, k store.ClientKey, usedBy []string) View {
-	return View{TenantCredential: c, Fingerprint: k.Fingerprint, PublicKey: k.PublicKey, UsedBy: usedBy}
-}
-
-// Add creates a credential.
-func (s *Service) Add(ctx context.Context, a authz.Actor, tenant string, sp Spec) (View, error) {
-	t, err := s.admin(ctx, a, tenant)
-	if err != nil {
+// Add creates a row: a server event.
+func (s *Service) Add(ctx context.Context, a authz.Actor, sp Spec) (View, error) {
+	if err := s.admin(ctx, a); err != nil {
 		return View{}, err
 	}
 	if err := s.check(sp); err != nil {
 		return View{}, err
 	}
-	if err := s.hosts(tenant, sp); err != nil {
+	if err := s.writable(sp.Name); err != nil {
 		return View{}, err
 	}
-	c := store.TenantCredential{TenantID: t.ID, Name: sp.Name, TokenURL: sp.TokenURL, ClientID: sp.ClientID, Scope: sp.Scope,
-		Audience: sp.Audience, Prefix: sp.Prefix}
-	var k store.ClientKey
-	err = s.Store.InTenantTx(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
-		var err error
-		if k, err = key(ctx, tx, t.ID, sp.KeyID); err != nil {
+	if err := s.hosts(sp); err != nil {
+		return View{}, err
+	}
+	c := store.Credential{Name: sp.Name, TokenURL: sp.TokenURL, ClientID: sp.ClientID, Scope: sp.Scope, Audience: sp.Audience,
+		Prefix: sp.Prefix, AllowPublic: sp.AllowPublic}
+	err := s.Store.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error {
+		if err := tx.InsertCredential(ctx, &c, a.String()); err != nil {
 			return err
 		}
-		c.KeyID = k.ID
-		if err := tx.InsertTenantCredential(ctx, &c, a.String()); err != nil {
-			return err
-		}
-		return tx.Event(ctx, t.ID, a.String(), "credential.add", subject(c.Name), eventData(c, k))
+		return tx.Event(ctx, "", a.String(), "credential.add", subject(c.Name), eventData(c))
 	})
 	if err != nil {
 		return View{}, err
 	}
-	return view(c, k, nil), nil
+	return View{Credential: c}, nil
 }
 
-// Put replaces a credential's members (expected: its version, 0 for any). Every member is stated;
-// the name and the prefix cannot change: another prefix is another credential. A Put that changes
-// nothing writes nothing.
-func (s *Service) Put(ctx context.Context, a authz.Actor, tenant string, sp Spec, expected int64) (View, error) {
-	t, err := s.admin(ctx, a, tenant)
-	if err != nil {
+// Put replaces a row's members (expected: its version, 0 for any). Every member is stated; the name
+// and the prefix cannot change: another prefix is another credential. A Put that changes nothing
+// writes nothing.
+func (s *Service) Put(ctx context.Context, a authz.Actor, sp Spec, expected int64) (View, error) {
+	if err := s.admin(ctx, a); err != nil {
 		return View{}, err
+	}
+	if _, ok := s.Configured[sp.Name]; ok {
+		return View{}, s.writable(sp.Name)
 	}
 	if !credentialName.MatchString(sp.Name) { // a path that names no credential
 		return View{}, fmt.Errorf("%w: a credential of that name", store.ErrNotFound)
@@ -286,15 +265,17 @@ func (s *Service) Put(ctx context.Context, a authz.Actor, tenant string, sp Spec
 	if err := s.check(sp); err != nil {
 		return View{}, err
 	}
-	if err := s.hosts(tenant, sp); err != nil {
+	if err := s.writable(sp.Name); err != nil {
 		return View{}, err
 	}
-	var c store.TenantCredential
-	var k store.ClientKey
-	var usedBy []string
-	err = s.Store.InTenantTx(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
+	if err := s.hosts(sp); err != nil {
+		return View{}, err
+	}
+	var c store.Credential
+	var usedBy []store.CredentialUse
+	err := s.Store.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error {
 		var err error
-		if c, err = tx.GetTenantCredential(ctx, t.ID, sp.Name); err != nil {
+		if c, err = tx.GetCredential(ctx, sp.Name); err != nil {
 			return err
 		}
 		if expected != 0 && expected != c.Version {
@@ -303,10 +284,7 @@ func (s *Service) Put(ctx context.Context, a authz.Actor, tenant string, sp Spec
 		if sp.Prefix != c.Prefix {
 			return invalid("a credential's prefix does not change: another prefix is another credential")
 		}
-		if k, err = key(ctx, tx, t.ID, sp.KeyID); err != nil {
-			return err
-		}
-		if usedBy, err = tx.UpstreamsNaming(ctx, t.ID, store.TenantCredentialRef(c.Name)); err != nil {
+		if usedBy, err = tx.UpstreamsNaming(ctx, c.Name); err != nil {
 			return err
 		}
 		var changed []string
@@ -314,127 +292,142 @@ func (s *Service) Put(ctx context.Context, a authz.Actor, tenant string, sp Spec
 			name     string
 			old, new *string
 		}{{"token_url", &c.TokenURL, &sp.TokenURL}, {"client_id", &c.ClientID, &sp.ClientID}, {"scope", &c.Scope, &sp.Scope},
-			{"audience", &c.Audience, &sp.Audience}, {"key", &c.KeyID, &k.ID}} {
+			{"audience", &c.Audience, &sp.Audience}} {
 			if *m.old != *m.new {
 				*m.old = *m.new
 				changed = append(changed, m.name)
 			}
 		}
+		if c.AllowPublic != sp.AllowPublic {
+			c.AllowPublic = sp.AllowPublic
+			changed = append(changed, "allow_public")
+		}
 		if len(changed) == 0 {
 			return nil
 		}
-		if err := tx.UpdateTenantCredential(ctx, &c, c.Version, a.String()); err != nil {
+		if err := tx.UpdateCredential(ctx, &c, c.Version, a.String()); err != nil {
 			return err
 		}
-		data := eventData(c, k)
+		data := eventData(c)
 		data["changed"] = changed
-		return tx.Event(ctx, t.ID, a.String(), "credential.change", subject(c.Name), data)
+		return tx.Event(ctx, "", a.String(), "credential.change", subject(c.Name), data)
 	})
 	if err != nil {
 		return View{}, err
 	}
-	return view(c, k, usedBy), nil
+	return View{Credential: c, UsedBy: usedBy}, nil
 }
 
-// Remove deletes a credential (expected: its version, 0 for any). It is refused (ErrInUse, naming
-// them) while an upstream names it: read in the removal's transaction, under the lock an
-// upstream's add and change take.
-func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, name string, expected int64) error {
-	t, err := s.admin(ctx, a, tenant)
-	if err != nil {
+// Remove deletes a row (expected: its version, 0 for any). It is refused (ErrInUse, naming them)
+// while an upstream names it: read in the removal's transaction, under the lock an upstream's add
+// and credential change that name a row take. A file entry's name is ErrFileEntry.
+func (s *Service) Remove(ctx context.Context, a authz.Actor, name string, expected int64) error {
+	if err := s.admin(ctx, a); err != nil {
 		return err
 	}
+	if _, ok := s.Configured[name]; ok {
+		return fmt.Errorf("%w: %s is upstreams.credentials' entry: it is removed from the configuration file", ErrFileEntry, name)
+	}
 	var id string
-	err = s.Store.InTenantTx(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
-		c, err := tx.GetTenantCredential(ctx, t.ID, name)
+	err := s.Store.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error {
+		c, err := tx.GetCredential(ctx, name)
 		if err != nil {
 			return err
 		}
 		if expected != 0 && expected != c.Version {
 			return store.ErrConflict
 		}
-		by, err := tx.UpstreamsNaming(ctx, t.ID, store.TenantCredentialRef(c.Name))
+		by, err := tx.UpstreamsNaming(ctx, c.Name)
 		if err != nil {
 			return err
 		}
 		if len(by) > 0 {
-			return fmt.Errorf("%w: the upstreams %s name the credential: give each another or none first", ErrInUse, strings.Join(by, ", "))
+			names := make([]string, len(by))
+			for i, u := range by {
+				names[i] = u.Tenant + "/" + u.Upstream
+			}
+			return fmt.Errorf("%w: the upstreams %s name the credential: give each another or none first", ErrInUse, strings.Join(names, ", "))
 		}
-		if err := tx.DeleteTenantCredential(ctx, c); err != nil {
+		if err := tx.DeleteCredential(ctx, c); err != nil {
 			return err
 		}
 		id = c.ID
-		return tx.Event(ctx, t.ID, a.String(), "credential.remove", subject(c.Name), map[string]any{"name": c.Name})
+		return tx.Event(ctx, "", a.String(), "credential.remove", subject(c.Name), map[string]any{"name": c.Name})
 	})
 	if err == nil {
-		s.Tenants.Drop(id)
+		s.Rows.Drop(id)
 	}
 	return err
 }
 
-// List reads a tenant's credentials, by name.
-func (s *Service) List(ctx context.Context, a authz.Actor, tenant string) ([]View, error) {
-	t, err := s.reader(ctx, a, tenant)
+// List reads the rows, by name, each with the upstreams that name it.
+func (s *Service) List(ctx context.Context, a authz.Actor) ([]View, error) {
+	if err := s.admin(ctx, a); err != nil {
+		return nil, err
+	}
+	cs, err := s.Store.Credentials(ctx)
 	if err != nil {
 		return nil, err
 	}
-	cs, err := s.Store.TenantCredentials(ctx, t.ID)
-	if err != nil {
-		return nil, err
-	}
-	return s.views(ctx, t.ID, cs)
-}
-
-// Get reads one credential of a tenant.
-func (s *Service) Get(ctx context.Context, a authz.Actor, tenant, name string) (View, error) {
-	if _, err := s.reader(ctx, a, tenant); err != nil {
-		return View{}, err
-	}
-	c, err := s.Store.TenantCredentialOf(ctx, tenant, name)
-	if err != nil {
-		return View{}, err
-	}
-	vs, err := s.views(ctx, c.TenantID, []store.TenantCredential{c})
-	if err != nil {
-		return View{}, err
-	}
-	return vs[0], nil
-}
-
-func (s *Service) views(ctx context.Context, tenantID string, cs []store.TenantCredential) ([]View, error) {
-	ks, err := s.Store.ClientKeys(ctx, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	uses, err := s.Store.CredentialUses(ctx, tenantID)
+	uses, err := s.Store.CredentialUses(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]View, 0, len(cs))
 	for _, c := range cs {
-		var k store.ClientKey
-		for _, e := range ks {
-			if e.ID == c.KeyID {
-				k = e
-			}
-		}
-		out = append(out, view(c, k, uses[c.Name]))
+		out = append(out, View{Credential: c, UsedBy: uses[c.Name]})
 	}
 	return out, nil
 }
 
-// Check makes one token request for a credential now and answers what happened (its
-// administrators). It is not an event.
-func (s *Service) Check(ctx context.Context, a authz.Actor, tenant, name string) (CheckResult, error) {
-	if _, err := s.admin(ctx, a, tenant); err != nil {
+// Get reads one row.
+func (s *Service) Get(ctx context.Context, a authz.Actor, name string) (View, error) {
+	if err := s.admin(ctx, a); err != nil {
+		return View{}, err
+	}
+	c, err := s.Store.GetCredential(ctx, name)
+	if err != nil {
+		return View{}, err
+	}
+	var usedBy []store.CredentialUse
+	err = s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+		usedBy, err = tx.UpstreamsNaming(ctx, name)
+		return err
+	})
+	return View{Credential: c, UsedBy: usedBy}, err
+}
+
+// Check makes one token request for a row now and answers what happened (a server administrator's).
+// It is not an event. A file entry's name is ErrFileEntry.
+func (s *Service) Check(ctx context.Context, a authz.Actor, name string) (CheckResult, error) {
+	if err := s.admin(ctx, a); err != nil {
 		return CheckResult{}, err
 	}
-	c, err := s.Store.TenantCredentialOf(ctx, tenant, name)
+	if _, ok := s.Configured[name]; ok {
+		return CheckResult{}, fmt.Errorf("%w: %s is upstreams.credentials' entry: a check asks a row's token endpoint", ErrFileEntry, name)
+	}
+	c, err := s.Store.GetCredential(ctx, name)
 	if err != nil {
 		return CheckResult{}, err
 	}
-	if s.Tenants == nil {
+	if s.Rows == nil {
 		return CheckResult{}, errors.New("credential: no token endpoint client is configured")
 	}
-	return s.Tenants.Check(ctx, tenant, c)
+	return s.Rows.Check(ctx, c)
+}
+
+// Names reports the names that are both a file entry and a row, by name: kista refuses to start
+// while there is one (one name space; spec 0053 phase 5b-4).
+func Names(ctx context.Context, st *store.Store, configured Registry) ([]string, error) {
+	cs, err := st.Credentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var both []string
+	for _, c := range cs {
+		if _, ok := configured[c.Name]; ok {
+			both = append(both, c.Name)
+		}
+	}
+	return both, nil
 }

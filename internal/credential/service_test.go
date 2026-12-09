@@ -7,188 +7,243 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Spec 0049: who writes and who reads a tenant's credentials; what is read back; If-Match; the
-// events' members; a removal refused while an upstream names the credential.
+// Spec 0053 phase 5b-4: the server's credential rows are a server administrator's alone: what is
+// read back, If-Match, the server events' members, the upstreams of every tenant that name a row,
+// and a removal refused while one does.
 func TestCredentialService(t *testing.T) {
-	tenants(t, func(t *testing.T, en *tenv) {
+	rows(t, func(t *testing.T, en *tenv) {
 		sp := spec("enterest")
 		sp.Scope, sp.Audience = "install", "aud"
-		// a tenant's administrator writes; an auditor and a stranger do not
-		for name, a := range map[string]authz.Actor{"an auditor": auditor, "a stranger": stranger} {
-			if _, err := en.svc.Add(ctx, a, "acme", sp); !errors.Is(err, authz.ErrDenied) {
-				t.Fatalf("%s added a credential: %v", name, err)
+		// no tenant principal writes or reads a row, its own tenant's administrator included
+		for name, a := range map[string]authz.Actor{"a tenant's administrator": tenantAdmin, "an auditor": auditor, "a stranger": stranger} {
+			if _, err := en.svc.Add(ctx, a, sp); !errors.Is(err, authz.ErrDenied) {
+				t.Fatalf("%s added a row: %v", name, err)
+			}
+			if _, err := en.svc.List(ctx, a); !errors.Is(err, authz.ErrDenied) {
+				t.Fatalf("%s listed the rows: %v", name, err)
 			}
 		}
-		if _, err := en.svc.Add(ctx, tenantAdmin, "other", sp); !errors.Is(err, authz.ErrDenied) {
-			t.Fatalf("another tenant's administrator: %v", err)
-		}
-		if _, err := en.svc.Add(ctx, osAdmin, "nobody", sp); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("an unknown tenant: %v", err)
-		}
-		v, err := en.svc.Add(ctx, tenantAdmin, "acme", sp)
+		v, err := en.svc.Add(ctx, osAdmin, sp)
 		if err != nil {
 			t.Fatal(err)
 		}
-		// read back: every member, the key's fingerprint and public key, used_by
+		// read back: every member, used_by
 		if v.Name != "enterest" || v.TokenURL != tokenURL || v.ClientID != "client-1" || v.Scope != "install" || v.Audience != "aud" ||
-			v.Prefix != prefix || v.KeyID != en.key.ID || v.Fingerprint != en.key.Fingerprint || string(v.PublicKey) != string(en.key.PublicKey) ||
-			v.Version != 1 || v.CreatedBy != tenantAdmin.String() || len(v.UsedBy) != 0 {
+			v.Prefix != prefix || v.AllowPublic || v.Version != 1 || v.CreatedBy != osAdmin.String() || len(v.UsedBy) != 0 {
 			t.Fatalf("added: %+v", v)
 		}
-		ev, err := en.st.LastEvent(ctx, en.acme.ID, "credential.add")
-		if err != nil || ev.Subject != "credential:enterest" || ev.Actor != tenantAdmin.String() ||
-			ev.Data != `{"audience":"aud","client_id":"client-1","fingerprint":"`+en.key.Fingerprint+`","key":"`+en.key.ID+
-				`","name":"enterest","prefix":"`+prefix+`","scope":"install","token_url":"`+tokenURL+`"}` {
+		// a server event, none in a tenant
+		ev, err := en.st.LastEvent(ctx, audit.ServerTenant, "credential.add")
+		if err != nil || ev.Subject != "credential:enterest" || ev.Actor != osAdmin.String() ||
+			ev.Data != `{"allow_public":false,"audience":"aud","client_id":"client-1","name":"enterest","prefix":"`+prefix+
+				`","scope":"install","token_url":"`+tokenURL+`"}` {
 			t.Fatalf("credential.add: %+v %v", ev, err)
 		}
-		if _, err := en.svc.Add(ctx, tenantAdmin, "acme", sp); !errors.Is(err, store.ErrExists) {
+		if _, err := en.svc.Add(ctx, osAdmin, sp); !errors.Is(err, store.ErrExists) {
 			t.Fatalf("the same name twice: %v", err)
 		}
-		en.upstream(t, "mirror-b", "tenant:enterest")
-		en.upstream(t, "mirror-a", "tenant:enterest")
-		en.upstream(t, "server", "enterest") // a configured credential of the same name is another
+		en.upstream(t, en.acme.ID, "mirror-b", "enterest")
+		en.upstream(t, en.acme.ID, "mirror-a", "enterest")
+		en.upstream(t, en.other.ID, "theirs", "enterest")
+		en.upstream(t, en.acme.ID, "server", "configured") // a file entry's name is no row's
+		uses := []store.CredentialUse{{Tenant: "acme", Upstream: "mirror-a"}, {Tenant: "acme", Upstream: "mirror-b"}, {Tenant: "other", Upstream: "theirs"}}
 
-		for name, a := range map[string]authz.Actor{"its administrator": tenantAdmin, "its auditor": auditor, "a server administrator": osAdmin} {
-			got, err := en.svc.Get(ctx, a, "acme", "enterest")
-			if err != nil || got.TenantCredential != v.TenantCredential || got.Fingerprint != en.key.Fingerprint ||
-				string(got.PublicKey) != string(en.key.PublicKey) || strings.Join(got.UsedBy, ",") != "mirror-a,mirror-b" {
-				t.Fatalf("%s reads: %+v %v", name, got, err)
+		got, err := en.svc.Get(ctx, osAdmin, "enterest")
+		if err != nil || got.Credential != v.Credential || !slices.Equal(got.UsedBy, uses) {
+			t.Fatalf("read: %+v %v", got, err)
+		}
+		vs, err := en.svc.List(ctx, osAdmin)
+		if err != nil || len(vs) != 1 || vs[0].Name != "enterest" || !slices.Equal(vs[0].UsedBy, uses) {
+			t.Fatalf("listed: %+v %v", vs, err)
+		}
+		for name, a := range map[string]authz.Actor{"a tenant's administrator": tenantAdmin, "an auditor": auditor, "a stranger": stranger} {
+			if _, err := en.svc.Get(ctx, a, "enterest"); !errors.Is(err, authz.ErrDenied) {
+				t.Fatalf("%s read a row: %v", name, err)
 			}
-			vs, err := en.svc.List(ctx, a, "acme")
-			if err != nil || len(vs) != 1 || vs[0].Name != "enterest" || strings.Join(vs[0].UsedBy, ",") != "mirror-a,mirror-b" {
-				t.Fatalf("%s lists: %+v %v", name, vs, err)
-			}
 		}
-		if _, err := en.svc.Get(ctx, stranger, "acme", "enterest"); !errors.Is(err, authz.ErrDenied) {
-			t.Fatalf("a stranger read: %v", err)
-		}
-		if _, err := en.svc.List(ctx, auditor, "other"); !errors.Is(err, authz.ErrDenied) {
-			t.Fatalf("an auditor of another tenant: %v", err)
-		}
-		if _, err := en.svc.Get(ctx, tenantAdmin, "acme", "nosuch"); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("no such credential: %v", err)
-		}
-		if vs, err := en.svc.List(ctx, osAdmin, "other"); err != nil || len(vs) != 0 {
-			t.Fatalf("another tenant holds none: %+v %v", vs, err)
+		if _, err := en.svc.Get(ctx, osAdmin, "nosuch"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("no such row: %v", err)
 		}
 
 		// a change: every member stated, If-Match, the members that moved
-		k2 := en.addKey(t, "acme", "second.pem")
 		ch := sp
-		ch.TokenURL, ch.Scope, ch.Audience, ch.KeyID = "https://idp.example/v2/token", "", "aud", k2.ID
-		for name, a := range map[string]authz.Actor{"an auditor": auditor, "a stranger": stranger} {
-			if _, err := en.svc.Put(ctx, a, "acme", ch, 0); !errors.Is(err, authz.ErrDenied) {
-				t.Fatalf("%s changed a credential: %v", name, err)
+		ch.TokenURL, ch.Scope, ch.Audience, ch.AllowPublic = "https://idp.example/v2/token", "", "aud", true
+		for name, a := range map[string]authz.Actor{"a tenant's administrator": tenantAdmin, "an auditor": auditor, "a stranger": stranger} {
+			if _, err := en.svc.Put(ctx, a, ch, 0); !errors.Is(err, authz.ErrDenied) {
+				t.Fatalf("%s changed a row: %v", name, err)
 			}
 		}
-		if _, err := en.svc.Put(ctx, tenantAdmin, "acme", ch, v.Version+1); !errors.Is(err, store.ErrConflict) {
+		if _, err := en.svc.Put(ctx, osAdmin, ch, v.Version+1); !errors.Is(err, store.ErrConflict) {
 			t.Fatalf("a stale If-Match: %v", err)
 		}
-		w, err := en.svc.Put(ctx, tenantAdmin, "acme", ch, v.Version)
+		w, err := en.svc.Put(ctx, osAdmin, ch, v.Version)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if w.Version != 2 || w.TokenURL != "https://idp.example/v2/token" || w.Scope != "" || w.Audience != "aud" || w.KeyID != k2.ID ||
-			w.Fingerprint != k2.Fingerprint || string(w.PublicKey) != string(k2.PublicKey) || w.ChangedBy != tenantAdmin.String() ||
-			strings.Join(w.UsedBy, ",") != "mirror-a,mirror-b" {
+		if w.Version != 2 || w.TokenURL != "https://idp.example/v2/token" || w.Scope != "" || w.Audience != "aud" || !w.AllowPublic ||
+			w.ChangedBy != osAdmin.String() || !slices.Equal(w.UsedBy, uses) {
 			t.Fatalf("changed: %+v", w)
 		}
-		ev, err = en.st.LastEvent(ctx, en.acme.ID, "credential.change")
+		ev, err = en.st.LastEvent(ctx, audit.ServerTenant, "credential.change")
 		if err != nil || ev.Subject != "credential:enterest" ||
-			ev.Data != `{"audience":"aud","changed":["token_url","scope","key"],"client_id":"client-1","fingerprint":"`+k2.Fingerprint+
-				`","key":"`+k2.ID+`","name":"enterest","prefix":"`+prefix+`","scope":"","token_url":"https://idp.example/v2/token"}` {
+			ev.Data != `{"allow_public":true,"audience":"aud","changed":["token_url","scope","allow_public"],"client_id":"client-1","name":"enterest",`+
+				`"prefix":"`+prefix+`","scope":"","token_url":"https://idp.example/v2/token"}` {
 			t.Fatalf("credential.change: %+v %v", ev, err)
 		}
 		// the prefix does not change: another prefix is another credential
 		moved := ch
 		moved.Prefix = "https://source.example/beta"
-		if _, err := en.svc.Put(ctx, tenantAdmin, "acme", moved, 0); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "prefix does not change") {
+		if _, err := en.svc.Put(ctx, osAdmin, moved, 0); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "prefix does not change") {
 			t.Fatalf("a prefix in a PUT: %v", err)
 		}
 		missing := ch
 		missing.Name = "nosuch"
-		if _, err := en.svc.Put(ctx, tenantAdmin, "acme", missing, 0); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("a PUT of no credential: %v", err)
+		if _, err := en.svc.Put(ctx, osAdmin, missing, 0); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("a PUT of no row: %v", err)
 		}
 		missing.Name = "No Such"
-		if _, err := en.svc.Put(ctx, tenantAdmin, "acme", missing, 0); !errors.Is(err, store.ErrNotFound) {
+		if _, err := en.svc.Put(ctx, osAdmin, missing, 0); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a PUT at a path that names none: %v", err)
 		}
 		// a PUT that states what is there writes nothing: no version, no event
 		n, _ := store.CountRaw(ctx, en.st, "events", "kind = 'credential.change'")
-		if same, err := en.svc.Put(ctx, tenantAdmin, "acme", ch, w.Version); err != nil || same.Version != w.Version {
+		if same, err := en.svc.Put(ctx, osAdmin, ch, w.Version); err != nil || same.Version != w.Version {
 			t.Fatalf("an unchanged PUT: %+v %v", same, err)
 		}
 		if m, _ := store.CountRaw(ctx, en.st, "events", "kind = 'credential.change'"); m != n {
 			t.Fatalf("an unchanged PUT wrote %d events", m-n)
 		}
 
-		// the key's list of the credentials that name it follows
-		named, err := en.st.CredentialsNaming(ctx, en.acme.ID)
-		if err != nil || len(named[en.key.ID]) != 0 || strings.Join(named[k2.ID], ",") != "enterest" {
-			t.Fatalf("credentials by key: %v %v", named, err)
-		}
-
-		// removal: refused while an upstream names it, naming them
-		for name, a := range map[string]authz.Actor{"an auditor": auditor, "a stranger": stranger} {
-			if err := en.svc.Remove(ctx, a, "acme", "enterest", 0); !errors.Is(err, authz.ErrDenied) {
-				t.Fatalf("%s removed a credential: %v", name, err)
+		// removal: refused while an upstream of any tenant names it, naming them
+		for name, a := range map[string]authz.Actor{"a tenant's administrator": tenantAdmin, "an auditor": auditor, "a stranger": stranger} {
+			if err := en.svc.Remove(ctx, a, "enterest", 0); !errors.Is(err, authz.ErrDenied) {
+				t.Fatalf("%s removed a row: %v", name, err)
 			}
 		}
-		err = en.svc.Remove(ctx, tenantAdmin, "acme", "enterest", 0)
-		if !errors.Is(err, credential.ErrInUse) || !strings.Contains(err.Error(), "the upstreams mirror-a, mirror-b name") {
+		err = en.svc.Remove(ctx, osAdmin, "enterest", 0)
+		if !errors.Is(err, credential.ErrInUse) || !strings.Contains(err.Error(), "the upstreams acme/mirror-a, acme/mirror-b, other/theirs name") {
 			t.Fatalf("a removal while in use: %v", err)
 		}
-		if _, err := en.svc.Get(ctx, tenantAdmin, "acme", "enterest"); err != nil {
+		if _, err := en.svc.Get(ctx, osAdmin, "enterest"); err != nil {
 			t.Fatalf("the refused removal removed it: %v", err)
 		}
-		if err := store.ExecRaw(ctx, en.st, "UPDATE upstreams SET credential = NULL WHERE credential = 'tenant:enterest'"); err != nil {
+		if err := store.ExecRaw(ctx, en.st, "UPDATE upstreams SET credential = NULL WHERE credential = 'enterest' AND name <> 'theirs'"); err != nil {
 			t.Fatal(err)
 		}
-		if err := en.svc.Remove(ctx, tenantAdmin, "acme", "enterest", w.Version+5); !errors.Is(err, store.ErrConflict) {
+		// a tenant whose deletion started runs nothing: its upstreams name nothing in use
+		if err := store.ExecRaw(ctx, en.st, "UPDATE tenants SET deleting_at = created_at WHERE name = 'other'"); err != nil {
+			t.Fatal(err)
+		}
+		if err := en.svc.Remove(ctx, osAdmin, "enterest", w.Version+5); !errors.Is(err, store.ErrConflict) {
 			t.Fatalf("a stale If-Match: %v", err)
 		}
-		if err := en.svc.Remove(ctx, tenantAdmin, "acme", "enterest", w.Version); err != nil {
+		if err := en.svc.Remove(ctx, osAdmin, "enterest", w.Version); err != nil {
 			t.Fatal(err)
 		}
-		ev, err = en.st.LastEvent(ctx, en.acme.ID, "credential.remove")
+		ev, err = en.st.LastEvent(ctx, audit.ServerTenant, "credential.remove")
 		if err != nil || ev.Subject != "credential:enterest" || ev.Data != `{"name":"enterest"}` {
 			t.Fatalf("credential.remove: %+v %v", ev, err)
 		}
-		if err := en.svc.Remove(ctx, tenantAdmin, "acme", "enterest", 0); !errors.Is(err, store.ErrNotFound) {
+		if err := en.svc.Remove(ctx, osAdmin, "enterest", 0); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("removed twice: %v", err)
 		}
-		// the configured credential's upstream was never the tenant credential's
-		if _, err := en.st.CredentialUses(ctx, en.acme.ID); err != nil {
+		if n, err := store.CountRaw(ctx, en.st, "events", "kind LIKE 'credential.%' AND tenant_id <> ?", audit.ServerTenant); err != nil || n != 0 {
+			t.Fatalf("%d credential events in a tenant (%v)", n, err)
+		}
+	})
+}
+
+// Spec 0053 phase 5b-4: one name space with the configuration file's entries: a row is refused a
+// file entry's name (409's ErrFileEntry), and a file entry is neither changed, removed nor checked
+// here; the name client-key is the client key's route; a row is written only with a client key, and
+// removed without one; a name both a file entry and a row (the file gained it since) is reported.
+func TestCredentialNameSpace(t *testing.T) {
+	rows(t, func(t *testing.T, en *tenv) {
+		reg, err := credential.New([]config.Credential{{Name: "configured", Tenants: []string{"acme"}, Prefixes: []string{prefix},
+			Kind: "token_file", TokenFile: "/run/token"}}, credential.Deps{})
+		if err != nil {
 			t.Fatal(err)
+		}
+		en.svc.Configured = reg
+		if _, err := en.svc.Add(ctx, osAdmin, spec("configured")); !errors.Is(err, credential.ErrFileEntry) {
+			t.Fatalf("a row of a file entry's name: %v", err)
+		}
+		if _, err := en.svc.Put(ctx, osAdmin, spec("configured"), 0); !errors.Is(err, credential.ErrFileEntry) {
+			t.Fatalf("a PUT of a file entry: %v", err)
+		}
+		if err := en.svc.Remove(ctx, osAdmin, "configured", 0); !errors.Is(err, credential.ErrFileEntry) {
+			t.Fatalf("a removal of a file entry: %v", err)
+		}
+		if _, err := en.svc.Check(ctx, osAdmin, "configured"); !errors.Is(err, credential.ErrFileEntry) {
+			t.Fatalf("a check of a file entry: %v", err)
+		}
+		// a stranger learns nothing of the file's names
+		if _, err := en.svc.Add(ctx, stranger, spec("configured")); !errors.Is(err, authz.ErrDenied) {
+			t.Fatalf("a stranger: %v", err)
+		}
+		if _, err := en.svc.Add(ctx, osAdmin, spec(config.ReservedCredentialName)); !errors.Is(err, store.ErrInvalid) ||
+			!strings.Contains(err.Error(), "route of the server's client key") {
+			t.Fatalf("a row named client-key: %v", err)
+		}
+		// without a client key no row is written (nothing would sign it), but one is removed
+		en.add(t, spec("kept"))
+		en.ks.Client = keys.ClientKey{}
+		if _, err := en.svc.Add(ctx, osAdmin, spec("another")); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "upstreams.client_key") {
+			t.Fatalf("a row without a client key: %v", err)
+		}
+		changed := spec("kept")
+		changed.ClientID = "other"
+		if _, err := en.svc.Put(ctx, osAdmin, changed, 0); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "upstreams.client_key") {
+			t.Fatalf("a change without a client key: %v", err)
+		}
+		nokey := *en.svc
+		nokey.ClientKey = nil
+		if _, err := nokey.Add(ctx, osAdmin, spec("another")); !errors.Is(err, store.ErrInvalid) {
+			t.Fatalf("a service told of no client key: %v", err)
+		}
+		if err := en.svc.Remove(ctx, osAdmin, "kept", 0); err != nil {
+			t.Fatalf("a removal without a client key: %v", err)
+		}
+		// a row the file gained the name of since: reported, so kista does not start
+		en.insert(t, store.Credential{Name: "configured", TokenURL: tokenURL, ClientID: "c", Prefix: prefix})
+		en.insert(t, store.Credential{Name: "alone", TokenURL: tokenURL, ClientID: "c", Prefix: prefix})
+		both, err := credential.Names(ctx, en.st, reg)
+		if err != nil || !slices.Equal(both, []string{"configured"}) {
+			t.Fatalf("names both a file entry and a row: %v %v", both, err)
+		}
+		if both, err := credential.Names(ctx, en.st, nil); err != nil || len(both) != 0 {
+			t.Fatalf("no file entries: %v %v", both, err)
 		}
 	})
 }
 
 // Spec 0049: the grammar of each member, each length the column's width, and no control character
-// in any of them.
+// in any of them; the name client-key is the client key's route (spec 0053 phase 5b-4).
 func TestCredentialGrammar(t *testing.T) {
-	tenants(t, func(t *testing.T, en *tenv) {
+	rows(t, func(t *testing.T, en *tenv) {
 		n := 0
 		try := func(mut func(*credential.Spec)) error {
 			n++
 			sp := spec(fmt.Sprintf("c%d", n))
 			mut(&sp)
-			_, err := en.svc.Add(ctx, tenantAdmin, "acme", sp)
+			_, err := en.svc.Add(ctx, osAdmin, sp)
 			if err == nil {
-				if err := en.svc.Remove(ctx, tenantAdmin, "acme", sp.Name, 0); err != nil {
+				if err := en.svc.Remove(ctx, osAdmin, sp.Name, 0); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -208,6 +263,8 @@ func TestCredentialGrammar(t *testing.T) {
 			{"a name that starts with a digit", func(s *credential.Spec) { s.Name = "1a" }, false},
 			{"a name with a colon", func(s *credential.Spec) { s.Name = "tenant:a" }, false},
 			{"a name with a newline", func(s *credential.Spec) { s.Name = "a\n" }, false},
+			{"a name that is the client key's route", func(s *credential.Spec) { s.Name = "client-key" }, false},
+			{"a name like it", func(s *credential.Spec) { s.Name = "client-keys" }, true},
 
 			{"token_url: a path", func(s *credential.Spec) { s.TokenURL = "https://idp.example/realms/a/protocol/openid-connect/token" }, true},
 			{"token_url: a port", func(s *credential.Spec) { s.TokenURL = "https://idp.example:8443/token" }, true},
@@ -303,7 +360,7 @@ func TestCredentialGrammar(t *testing.T) {
 			}
 			sp := spec("kept")
 			r.mut(&sp)
-			_, err := en.svc.Put(ctx, tenantAdmin, "acme", sp, 0)
+			_, err := en.svc.Put(ctx, osAdmin, sp, 0)
 			if r.ok && err != nil || !r.ok && !errors.Is(err, store.ErrInvalid) {
 				t.Errorf("a change, %s: %v, want ok %v", r.name, err, r.ok)
 			}
@@ -318,132 +375,79 @@ func TestCredentialGrammar(t *testing.T) {
 				t.Errorf("dev, %s: %v, want ok %v", raw, err, ok)
 			}
 		}
-		if n, err := store.CountRaw(ctx, en.st, "tenant_credentials", "name <> 'kept'"); err != nil || n != 0 {
+		if n, err := store.CountRaw(ctx, en.st, "credentials", "name <> 'kept'"); err != nil || n != 0 {
 			t.Fatalf("rows left: %d %v", n, err)
 		}
 	})
 }
 
-// Spec 0049: the key a credential signs with: one of this tenant's live client keys; left out, the
-// tenant's only live key; with two it must be named; never another tenant's. And the ceiling.
-func TestCredentialKeyAndCeiling(t *testing.T) {
-	tenants(t, func(t *testing.T, en *tenv) {
-		// defaulted: the tenant's only live key
-		if v := en.add(t, spec("one")); v.KeyID != en.key.ID {
-			t.Fatalf("defaulted to %s", v.KeyID)
-		}
-		// another tenant's key, a key that does not exist: one answer, which names no key
-		for name, id := range map[string]string{"another tenant's key": en.otherKey.ID, "no key": "00000000-0000-0000-0000-000000000000", "a fingerprint": en.key.Fingerprint} {
-			sp := spec("x")
-			sp.KeyID = id
-			_, err := en.svc.Add(ctx, tenantAdmin, "acme", sp)
-			if !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "key_id is not a live client key of this tenant") {
-				t.Errorf("%s: %v", name, err)
-			}
-			sp.Name = "one"
-			if _, err := en.svc.Put(ctx, tenantAdmin, "acme", sp, 0); !errors.Is(err, store.ErrInvalid) {
-				t.Errorf("%s in a change: %v", name, err)
-			}
-		}
-		// with two live keys it must be named
-		k2 := en.addKey(t, "acme", "second.pem")
-		if _, err := en.svc.Add(ctx, tenantAdmin, "acme", spec("two")); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "2 live client keys: key_id names one") {
-			t.Fatalf("two live keys, none named: %v", err)
-		}
-		if _, err := en.svc.Put(ctx, tenantAdmin, "acme", spec("one"), 0); !errors.Is(err, store.ErrInvalid) {
-			t.Fatalf("two live keys, none named in a change: %v", err)
-		}
-		sp := spec("two")
-		sp.KeyID = k2.ID
-		if v := en.add(t, sp); v.KeyID != k2.ID || v.Fingerprint != k2.Fingerprint {
-			t.Fatalf("named: %+v", v)
-		}
-		// a retired key is no key to name; with one live key left, it is the default again
-		if _, err := en.ks.RetireClient(ctx, tenantAdmin, "acme", en.key.ID, 0); !errors.Is(err, keys.ErrState) {
-			t.Fatalf("retiring a key a credential names: %v", err)
-		}
-		one := spec("one")
-		one.KeyID = k2.ID
-		if _, err := en.svc.Put(ctx, tenantAdmin, "acme", one, 0); err != nil { // the rotation: each credential moved to the new key
-			t.Fatal(err)
-		}
-		if _, err := en.ks.RetireClient(ctx, tenantAdmin, "acme", en.key.ID, 0); err != nil {
-			t.Fatalf("retiring the old key once nothing names it: %v", err)
-		}
-		sp = spec("three")
-		sp.KeyID = en.key.ID
-		if _, err := en.svc.Add(ctx, tenantAdmin, "acme", sp); !errors.Is(err, store.ErrInvalid) {
-			t.Fatalf("a retired key named: %v", err)
-		}
-		if v := en.add(t, spec("three")); v.KeyID != k2.ID {
-			t.Fatalf("the only live key: %+v", v)
-		}
-		// a tenant without a live key adds nothing, and reads why
-		if err := store.ExecRaw(ctx, en.st, "UPDATE client_keys SET retired_at = created_at WHERE tenant_id = ?", en.other.ID); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := en.svc.Add(ctx, osAdmin, "other", spec("x")); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "no live client key") {
-			t.Fatalf("a tenant without a key: %v", err)
-		}
-
-		// the ceiling: limits.ceilings.credentials
+// Spec 0053 phase 5b-4: the ceiling, limits.ceilings.credentials, counts the server's rows.
+func TestCredentialCeiling(t *testing.T) {
+	rows(t, func(t *testing.T, en *tenv) {
 		was := store.CurrentCeilings()
 		c := was
 		c.Credentials = 3
 		store.SetCeilings(c)
 		t.Cleanup(func() { store.SetCeilings(was) })
-		if _, err := en.svc.Add(ctx, tenantAdmin, "acme", spec("four")); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "at most 3 credentials") {
+		for _, name := range []string{"one", "two", "three"} {
+			en.add(t, spec(name))
+		}
+		if _, err := en.svc.Add(ctx, osAdmin, spec("four")); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "at most 3 credential rows") {
 			t.Fatalf("over the ceiling: %v", err)
 		}
-		if err := en.svc.Remove(ctx, tenantAdmin, "acme", "three", 0); err != nil {
+		if err := en.svc.Remove(ctx, osAdmin, "three", 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.svc.Add(ctx, tenantAdmin, "acme", spec("four")); err != nil {
+		if _, err := en.svc.Add(ctx, osAdmin, spec("four")); err != nil {
 			t.Fatalf("below the ceiling again: %v", err)
 		}
 	})
 }
 
-// Spec 0049: the lock. A key's retire and a PUT that names it run under the tenant's upstream lock,
-// each reading what guards it in its own transaction: whichever order they take, a credential is
-// never left naming a retired key.
-func TestRetireRacesPut(t *testing.T) {
-	tenants(t, func(t *testing.T, en *tenv) {
-		en.add(t, spec("enterest"))
+// Spec 0053 phase 5b-4: the lock. A row's removal and an upstream's write that names it (the
+// upstream service's add or credential change, reading the row inside its transaction under
+// store.CredentialLock) each read what guards them in their own transaction: whichever order they
+// take, an upstream never names a row that is gone.
+func TestRemoveRacesNaming(t *testing.T) {
+	rows(t, func(t *testing.T, en *tenv) {
 		for i := range 12 {
-			k := en.addKey(t, "acme", fmt.Sprintf("race%d.pem", i))
+			en.add(t, spec("raced"))
 			var wg sync.WaitGroup
-			var putErr, retireErr error
+			var removeErr, nameErr error
 			wg.Add(2)
 			go func() {
 				defer wg.Done()
-				sp := spec("enterest")
-				sp.KeyID = k.ID
-				_, putErr = en.svc.Put(ctx, tenantAdmin, "acme", sp, 0)
+				removeErr = en.svc.Remove(ctx, osAdmin, "raced", 0)
 			}()
 			go func() {
 				defer wg.Done()
-				_, retireErr = en.ks.RetireClient(ctx, tenantAdmin, "acme", k.ID, 0)
+				nameErr = en.st.InTxLocks(ctx, []string{store.TenantUpstreamLock(en.acme.ID), store.CredentialLock()}, func(tx *store.Tx) error {
+					if _, err := en.res.ForTx(ctx, tx, "raced", "acme", prefix); err != nil {
+						return err
+					}
+					u := store.Upstream{TenantID: en.acme.ID, Name: fmt.Sprintf("up-%d", i), Kind: store.UpstreamRepo, Prefix: prefix,
+						Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: "raced",
+						Keys: []string{"sha256:" + strings.Repeat("a", 64)}, Platforms: []string{"linux_amd64"}}
+					return tx.InsertUpstream(ctx, &u)
+				})
 			}()
 			wg.Wait()
-			// exactly one of the two holds: the credential names the key and the key is live, or the key
-			// is retired and the credential names another
-			if (putErr == nil) == (retireErr == nil) {
-				t.Fatalf("round %d: the PUT %v, the retire %v", i, putErr, retireErr)
+			// exactly one of the two holds: the upstream names the row and the row is there, or the row
+			// is gone and nothing names it
+			if (removeErr == nil) == (nameErr == nil) {
+				t.Fatalf("round %d: the removal %v, the naming %v", i, removeErr, nameErr)
 			}
-			if putErr != nil && !errors.Is(putErr, store.ErrInvalid) || retireErr != nil && !errors.Is(retireErr, keys.ErrState) {
-				t.Fatalf("round %d: the PUT %v, the retire %v", i, putErr, retireErr)
+			if removeErr != nil && !errors.Is(removeErr, credential.ErrInUse) || nameErr != nil && !errors.Is(nameErr, credential.ErrUnknown) {
+				t.Fatalf("round %d: the removal %v, the naming %v", i, removeErr, nameErr)
 			}
-			if n, err := store.CountRaw(ctx, en.st, "tenant_credentials c JOIN client_keys k ON k.id = c.key_id", "k.retired_at IS NOT NULL"); err != nil || n != 0 {
-				t.Fatalf("round %d: %d credentials name a retired key (%v)", i, n, err)
+			if n, err := store.CountRaw(ctx, en.st, "upstreams", "credential = 'raced' AND credential NOT IN (SELECT name FROM credentials)"); err != nil || n != 0 {
+				t.Fatalf("round %d: %d upstreams name a row that is gone (%v)", i, n, err)
 			}
-			if putErr == nil { // free the key for the next round's retire of this one
-				back := spec("enterest")
-				back.KeyID = en.key.ID
-				if _, err := en.svc.Put(ctx, tenantAdmin, "acme", back, 0); err != nil {
+			if nameErr == nil { // free the name for the next round
+				if err := store.ExecRaw(ctx, en.st, "UPDATE upstreams SET credential = NULL WHERE credential = 'raced'"); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := en.ks.RetireClient(ctx, tenantAdmin, "acme", k.ID, 0); err != nil {
+				if err := en.svc.Remove(ctx, osAdmin, "raced", 0); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -452,10 +456,11 @@ func TestRetireRacesPut(t *testing.T) {
 }
 
 // Spec 0049: where a request may go. The token endpoint and the prefix are checked against
-// egress.hosts at the write, with nothing resolved; at a use the tenants' egress client decides
-// again: its host list, no redirect, never the deployment's own host.
+// egress.hosts at the write, with nothing resolved; at a use the tenants' egress client (the rows',
+// not the file entries' own) decides again: its host list, no redirect, never the deployment's own
+// host.
 func TestCredentialEgress(t *testing.T) {
-	tenants(t, func(t *testing.T, en *tenv) {
+	rows(t, func(t *testing.T, en *tenv) {
 		// at the write: both hosts, before anything is stored
 		list := hostList{"idp.example": true, "source.example": true}
 		en.svc.Hosts = list
@@ -466,7 +471,7 @@ func TestCredentialEgress(t *testing.T) {
 		} {
 			sp := spec("rogue")
 			mut(&sp)
-			_, err := en.svc.Add(ctx, tenantAdmin, "acme", sp)
+			_, err := en.svc.Add(ctx, osAdmin, sp)
 			var he *egress.HostError
 			if !errors.As(err, &he) || he.Host != "rogue.example" {
 				t.Fatalf("%s off egress.hosts at an add: %v", name, err)
@@ -475,13 +480,13 @@ func TestCredentialEgress(t *testing.T) {
 		moved := spec("listed")
 		moved.TokenURL = "https://rogue.example/token"
 		var he *egress.HostError
-		if _, err := en.svc.Put(ctx, tenantAdmin, "acme", moved, 0); !errors.As(err, &he) || he.Host != "rogue.example" {
+		if _, err := en.svc.Put(ctx, osAdmin, moved, 0); !errors.As(err, &he) || he.Host != "rogue.example" {
 			t.Fatalf("token_url off egress.hosts at a change: %v", err)
 		}
-		if !strings.Contains(en.logs.String(), "host=rogue.example") || !strings.Contains(en.logs.String(), "tenant=acme") {
-			t.Fatalf("the refusal is logged with its tenant:\n%s", en.logs)
+		if !strings.Contains(en.logs.String(), "host=rogue.example") || !strings.Contains(en.logs.String(), "credential=rogue") {
+			t.Fatalf("the refusal is logged with its credential:\n%s", en.logs)
 		}
-		if n, _ := store.CountRaw(ctx, en.st, "tenant_credentials", "name = 'rogue'"); n != 0 {
+		if n, _ := store.CountRaw(ctx, en.st, "credentials", "name = 'rogue'"); n != 0 {
 			t.Fatal("a refused credential was stored")
 		}
 		en.svc.Hosts = nil
@@ -532,13 +537,13 @@ func TestCredentialEgress(t *testing.T) {
 		check := func(name string) credential.CheckResult {
 			t.Helper()
 			en.advance(2 * time.Minute)
-			res, err := en.svc.Check(ctx, tenantAdmin, "acme", name)
+			res, err := en.svc.Check(ctx, osAdmin, name)
 			if err != nil {
 				t.Fatal(err)
 			}
 			return res
 		}
-		en.tc.Post = client(egress.Config{})
+		en.rs.Post = client(egress.Config{})
 		if res := check("direct"); res.Outcome != "ok" {
 			t.Fatalf("through the egress client: %+v", res)
 		}
@@ -551,7 +556,7 @@ func TestCredentialEgress(t *testing.T) {
 			t.Fatalf("the redirect was followed: %v", got)
 		}
 		// the deployment's own host is never posted to
-		en.tc.Post = client(egress.Config{OwnHost: addr.String()})
+		en.rs.Post = client(egress.Config{OwnHost: addr.String()})
 		if res := check("direct"); res.Outcome != "unreachable" || seen() != "" {
 			t.Fatalf("the deployment's own host: %+v", res)
 		}
@@ -560,7 +565,7 @@ func TestCredentialEgress(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		en.tc.Post = client(egress.Config{Hosts: hosts})
+		en.rs.Post = client(egress.Config{Hosts: hosts})
 		if res := check("direct"); res.Outcome != "egress-host" || res.Host != "127.0.0.1" || seen() != "" {
 			t.Fatalf("a host off egress.hosts at the use: %+v", res)
 		}
@@ -568,10 +573,10 @@ func TestCredentialEgress(t *testing.T) {
 		en.svc.AllowHTTP = false
 		sp := spec("plain")
 		sp.TokenURL = base + "/token"
-		if _, err := en.svc.Add(ctx, tenantAdmin, "acme", sp); !errors.Is(err, store.ErrInvalid) {
+		if _, err := en.svc.Add(ctx, osAdmin, sp); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("http outside dev at the write: %v", err)
 		}
-		en.tc.Post = func() *egress.Client {
+		en.rs.Post = func() *egress.Client {
 			c, err := egress.New(egress.Config{Allow: allow})
 			if err != nil {
 				t.Fatal(err)

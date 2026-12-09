@@ -61,7 +61,7 @@ type Options struct {
 	Upstreams        *upstream.Service   // spec 0009
 	Attachments      *attachment.Service // spec 0011; nil: no attachment routes
 	Licenses         *licenses.Service   // spec 0012; nil: no licence routes
-	Credentials      *credential.Service // spec 0049: a tenant's credentials; nil: no credential routes
+	Credentials      *credential.Service // spec 0049, spec 0053 phase 5b-4: the server's credential rows; nil: no row routes
 	Events           Recorder            // spec 0010: refusals and failures; nil: none recorded
 	AdminTokenMaxAge time.Duration       // default 1h
 	// EventSettle is how far behind now an ascending events read stops (spec 0040: events.settle);
@@ -633,18 +633,6 @@ func init() {
 		{"tenants/{t}/documents/{source}/extensions/{ext}", map[string]rule{
 			http.MethodPut:    m(serverAdmin, attachmentRoute((*Handler).setTenantDocuments)),
 			http.MethodDelete: m(serverAdmin, attachmentRoute((*Handler).clearTenantDocuments))}},
-		// spec 0049: a tenant's client keys: registered by a server administrator, read by the tenant's
-		// administrators and auditors, retired by its administrators
-		{"tenants/{t}/client-keys", map[string]rule{http.MethodGet: audited((*Handler).listClientKeys),
-			http.MethodPost: mb(serverAdmin, (*Handler).addClientKey)}},
-		{"tenants/{t}/client-keys/{id}/retire", map[string]rule{http.MethodPost: m(pathAdmin, (*Handler).retireClientKey)}},
-		// spec 0049: a tenant's credentials: written by its administrators, read by them and its auditors
-		{"tenants/{t}/credentials", map[string]rule{http.MethodGet: audited(credentialRoute((*Handler).listCredentialsOf)),
-			http.MethodPost: mb(pathAdmin, credentialRoute((*Handler).addCredential))}},
-		{"tenants/{t}/credentials/{name}", map[string]rule{http.MethodGet: audited(credentialRoute((*Handler).getCredential)),
-			http.MethodPut:    mb(pathAdmin, credentialRoute((*Handler).putCredential)),
-			http.MethodDelete: m(pathAdmin, credentialRoute((*Handler).removeCredential))}},
-		{"tenants/{t}/credentials/{name}/check", map[string]rule{http.MethodPost: m(pathAdmin, credentialRoute((*Handler).checkCredential))}},
 		{"tenants/{t}/audiences", map[string]rule{http.MethodGet: audited((*Handler).listAudiences),
 			http.MethodPost: mb(serverAdmin, (*Handler).addAudience)}},
 		{"tenants/{t}/audiences/remove", map[string]rule{http.MethodPost: mb(serverAdmin, (*Handler).removeAudience)}},
@@ -801,9 +789,16 @@ func init() {
 		{"tenants/{t}/upstreams/{name}/duckdb-versions", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).setDuckDBVersions)}},
 		// spec 0039 PR 2: the names a mirror's "*" took from its kista remote
 		{"tenants/{t}/upstreams/{name}/names", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).upstreamNames)}},
-		{"credentials", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listCredentials)}},
-		// spec 0049: the tenants' own credentials, as the server's operator sees them
-		{"tenant-credentials", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listTenantCredentials)}},
+		// spec 0049, simplified by spec 0053 phase 5b-4: the server's credentials, the file's entries and
+		// the rows a server administrator writes with no restart; the client key's public key (before
+		// {name}: no credential takes the name client-key)
+		{"credentials", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listCredentials),
+			http.MethodPost: mb(serverAdmin, credentialRoute((*Handler).addCredential))}},
+		{"credentials/client-key", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).clientKey)}},
+		{"credentials/{name}", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).getCredential),
+			http.MethodPut:    mb(serverAdmin, credentialRoute((*Handler).putCredential)),
+			http.MethodDelete: m(serverAdmin, credentialRoute((*Handler).removeCredential))}},
+		{"credentials/{name}/check", map[string]rule{http.MethodPost: m(serverAdmin, credentialRoute((*Handler).checkCredential))}},
 		// spec 0012: licences and their relay per upstream (tenant administrators); spec 0021: the keys
 		{"tenants/{t}/license-keys", map[string]rule{http.MethodGet: m(pathAdmin, licenseRoute((*Handler).licenseKeys))}},
 		{"tenants/{t}/license-keys/{name}", map[string]rule{http.MethodGet: m(pathAdmin, licenseRoute((*Handler).licenseKeys))}},

@@ -98,11 +98,10 @@ var writes = map[string]map[string][]audit.Kind{
 	"keys.Service": {
 		"Add": {"key.add"}, "Activate": {"key.activate"}, "Retire": {"key.retire"},
 		"List": nil, "Events": nil, "PublicWellKnown": nil, "WellKnownOf": nil, "WellKnown": nil, "OpenSigner": nil,
-		// spec 0049: a tenant's client keys
-		"AddClient": {"client_key.add"}, "RetireClient": {"client_key.retire"}, "ListClient": nil,
-		"SignAssertion": nil, // a token request is not an event
+		// spec 0053 phase 5b-4: the server's client key, opened at start; a token request is not an event
+		"OpenClientKey": nil, "SignAssertion": nil,
 	},
-	// spec 0049: a tenant's credentials; a check is not an event
+	// spec 0049, spec 0053 phase 5b-4: the server's credential rows; a check is not an event
 	"credential.Service": {
 		"Add": {"credential.add"}, "Put": {"credential.change"}, "Remove": {"credential.remove"},
 		"List": nil, "Get": nil, "Check": nil,
@@ -820,44 +819,28 @@ func TestCoverage(t *testing.T) {
 	en.expect("attachment.Service.ClearTenantDocuments", do(func() error {
 		return att.ClearTenantDocuments(rctx, admin, "acme", "tenant:acme", pkgtype.Of("geo"))
 	}), "documents.clear", "documents.clear")
-	// client keys (spec 0049)
-	if err := signer.GenerateKeyFile(filepath.Join(dir, "client.pem")); err != nil {
-		t.Fatal(err)
-	}
-	var clientKey string
-	en.expect("keys.Service.AddClient", do(func() error {
-		k, err := en.ks.AddClient(rctx, admin, "acme", "file:client.pem")
-		clientKey = k.ID
-		return err
-	}), "client_key.add")
-	if ev := en.newest(1)[0]; strings.Contains(ev.Data, "client.pem") || !strings.Contains(ev.Data, `"scheme":"file"`) {
-		t.Errorf("a client key's event names the scheme, never the reference: %s", ev.Data)
-	}
-	// a tenant's credentials (spec 0049): each write, with the members its event holds
-	tcreds := &credential.Service{Store: st, Authz: authz.ServerAdmin{}}
+	// the server's credential rows (spec 0053 phase 5b-4): each write a server event, with the members
+	// its event holds
+	rowsSvc := &credential.Service{Store: st, Authz: authz.ServerAdmin{}, ClientKey: func() bool { return true }}
 	credSpec := credential.Spec{Name: "enterest", TokenURL: "https://idp.example/oauth2/token", ClientID: "client-1", Scope: "install",
 		Prefix: "https://source.example/acme"}
 	en.expect("credential.Service.Add", do(func() error {
-		_, err := tcreds.Add(rctx, admin, "acme", credSpec)
+		_, err := rowsSvc.Add(rctx, admin, credSpec)
 		return err
 	}), "credential.add")
-	if ev := en.newest(1)[0]; ev.Subject != "credential:enterest" || !strings.Contains(ev.Data, `"key":"`+clientKey+`"`) ||
-		!strings.Contains(ev.Data, `"token_url":"https://idp.example/oauth2/token"`) || !strings.Contains(ev.Data, `"fingerprint":"sha256:`) {
-		t.Errorf("a credential's event: %s %s", ev.Subject, ev.Data)
+	if ev := en.newest(1)[0]; ev.Subject != "credential:enterest" || ev.TenantID != audit.ServerTenant ||
+		!strings.Contains(ev.Data, `"token_url":"https://idp.example/oauth2/token"`) || !strings.Contains(ev.Data, `"allow_public":false`) {
+		t.Errorf("a credential's event: %s %s %s", ev.TenantID, ev.Subject, ev.Data)
 	}
-	credSpec.ClientID, credSpec.Audience = "client-2", "aud"
+	credSpec.ClientID, credSpec.Audience, credSpec.AllowPublic = "client-2", "aud", true
 	en.expect("credential.Service.Put", do(func() error {
-		_, err := tcreds.Put(rctx, admin, "acme", credSpec, 0)
+		_, err := rowsSvc.Put(rctx, admin, credSpec, 0)
 		return err
 	}), "credential.change")
-	if ev := en.newest(1)[0]; !strings.Contains(ev.Data, `"changed":["client_id","audience"]`) {
+	if ev := en.newest(1)[0]; !strings.Contains(ev.Data, `"changed":["client_id","audience","allow_public"]`) {
 		t.Errorf("a change names the members that moved: %s", ev.Data)
 	}
-	en.expect("credential.Service.Remove", do(func() error { return tcreds.Remove(rctx, admin, "acme", "enterest", 0) }), "credential.remove")
-	en.expect("keys.Service.RetireClient", do(func() error {
-		_, err := en.ks.RetireClient(rctx, admin, "acme", clientKey, 0)
-		return err
-	}), "client_key.retire")
+	en.expect("credential.Service.Remove", do(func() error { return rowsSvc.Remove(rctx, admin, "enterest", 0) }), "credential.remove")
 	en.expect("attachment.Service.Remove", do(func() error { return att.Remove(rctx, admin, acme, pkgtype.Of("acl"), doc.ID) }),
 		"attachment.remove", "attachment.remove")
 	en.expect("release.Service.Block", do(func() error { _, _, err := en.rel.Block(rctx, admin, "acme", ah.String(), "CVE"); return err }), "block.add")
@@ -868,7 +851,9 @@ func TestCoverage(t *testing.T) {
 		// and lifts (the ops above take its route) reach a deleting tenant's source, told at the server
 		"release.Service.PurgeBuild": true, "release.Service.TakeBack": true, "release.Service.LiftTakeBack": true,
 		// spec 0053 phase 5b-3: the server rows, which are no tenant's
-		"licenses.Service.ServerSetVisibility": true, "licenses.Service.ServerRemove": true}
+		"licenses.Service.ServerSetVisibility": true, "licenses.Service.ServerRemove": true,
+		// spec 0053 phase 5b-4: the server's credential rows
+		"credential.Service.Add": true, "credential.Service.Put": true, "credential.Service.Remove": true}
 	tid := en.tenantID()
 	chans, err := st.ListChannels(ctx, "acme")
 	if err != nil {

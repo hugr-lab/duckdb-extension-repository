@@ -3,6 +3,7 @@ package upstream_test
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -408,7 +409,9 @@ func TestImportTargets(t *testing.T) {
 		if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "", rs[0].ID, "public", 0); err == nil {
 			t.Error("made public without bundle_sources")
 		}
-		en.rel.MayPublish = func(tenant, cred string) bool { return tenant == "acme" && cred == "bundle:"+bundlePrefix }
+		en.rel.MayPublish = func(_ context.Context, _ *store.Tx, tenant, cred string) bool {
+			return tenant == "acme" && cred == "bundle:"+bundlePrefix
+		}
 		if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "", rs[0].ID, "public", 0); err != nil {
 			t.Errorf("bundle_sources allows it: %v", err)
 		}

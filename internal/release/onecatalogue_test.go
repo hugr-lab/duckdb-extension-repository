@@ -2,6 +2,7 @@ package release_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -59,7 +60,7 @@ func TestPublicRule(t *testing.T) {
 			t.Fatalf("an upstream's private build placed: %+v %v", rs, err)
 		}
 		// its credential allows public releases: a ceiling only, the upstream is private
-		p.rel.MayPublish = func(_, c string) bool { return c == "open" }
+		p.rel.MayPublish = func(_ context.Context, _ *store.Tx, _, c string) bool { return c == "open" }
 		if _, err := p.rel.Apply(ctx, admin, "acme", "prod", "json", rs[0].ID, release.SetPublic, 0); !errors.Is(err, release.ErrState) ||
 			!strings.Contains(err.Error(), "private") {
 			t.Fatalf("a private upstream's build released public: %v", err)
@@ -72,7 +73,7 @@ func TestPublicRule(t *testing.T) {
 		if _, err := p.rel.Apply(ctx, admin, "acme", "prod", "json", rs[0].ID, release.SetPublic, 0); !errors.Is(err, release.ErrState) {
 			t.Fatalf("a public upstream's release past its credential: %v", err)
 		}
-		p.rel.MayPublish = func(_, c string) bool { return c == "open" }
+		p.rel.MayPublish = func(_ context.Context, _ *store.Tx, _, c string) bool { return c == "open" }
 		if r, err := p.rel.Apply(ctx, admin, "acme", "prod", "json", rs[0].ID, release.SetPublic, 0); err != nil || r.Visibility != store.Public {
 			t.Fatalf("the upstream made public later: %+v %v", r, err)
 		}

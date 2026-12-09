@@ -34,15 +34,16 @@ type Upstreams struct {
 	BundleKeys []BundleKey `yaml:"bundle_keys"`
 	// BundleSources say which authenticated bundle sources' releases may be public (spec 0014).
 	BundleSources []BundleSource `yaml:"bundle_sources"`
-	// TenantCredentialsPublic says what a tenant's credential (spec 0049) brought may be made public:
-	// the one setting that decides it, for every tenant. False by default; the operator of an own
-	// kista sets it, a hosted service never does.
-	TenantCredentialsPublic bool `yaml:"tenant_credentials_public"`
-	// TenantTokenMaxSize and TenantTokenMaxLife bound what a tenant credential's token endpoint, an
-	// untrusted one, answers: a longer access_token is no token (default 16 KiB), and a token is
-	// cached no longer whatever expires_in says (default 1h).
-	TenantTokenMaxSize ByteSize      `yaml:"tenant_token_max_size"`
-	TenantTokenMaxLife time.Duration `yaml:"tenant_token_max_life"`
+	// ClientKey is the server's client key (spec 0049, simplified by spec 0053 phase 5b-4): a signer
+	// reference, the key that signs every credential row's private_key_jwt assertion. Opened at start
+	// for its purpose (client-assertion); never a channel key. Empty: no credential row can be
+	// written or sign.
+	ClientKey string `yaml:"client_key"`
+	// TokenMaxSize and TokenMaxLife bound what a credential row's token endpoint answers: a longer
+	// access_token is no token (default 16 KiB), and a token is cached no longer whatever expires_in
+	// says (default 1h).
+	TokenMaxSize ByteSize      `yaml:"token_max_size"`
+	TokenMaxLife time.Duration `yaml:"token_max_life"`
 }
 
 // BundleSource plays a credential's part for bundle imports (spec 0014): releases from cells the
@@ -71,8 +72,13 @@ func (c Config) BundleKeysFor(tenant string) []string {
 	return out
 }
 
+// ReservedCredentialName is no credential's name, a file entry's or a row's: the API's route of the
+// server's client key (spec 0053 phase 5b-4).
+const ReservedCredentialName = "client-key"
+
 // Credential is how kista obtains a token for a private upstream (spec 0009 phase 3): no secret
-// in the database, none in the API.
+// in the database, none in the API. These are the file's entries; a server administrator writes
+// credential rows too (spec 0053 phase 5b-4), one name space with these.
 type Credential struct {
 	Name        string   `yaml:"name"`
 	Tenants     []string `yaml:"tenants"`      // tenant names, or "*"; none by default
@@ -111,8 +117,8 @@ const (
 	DefaultUpstreamPullTenantPerMinute = 60
 	DefaultUpstreamPullMaxPerHost      = 1
 	DefaultUpstreamNegativeMax         = 10000
-	DefaultTenantTokenMaxSize          = ByteSize(16 << 10)
-	DefaultTenantTokenMaxLife          = time.Hour
+	DefaultTokenMaxSize                = ByteSize(16 << 10)
+	DefaultTokenMaxLife                = time.Hour
 )
 
 // UpstreamLimits returns upstreams: with its defaults.
@@ -138,11 +144,11 @@ func (c Config) UpstreamLimits() Upstreams {
 			*f.v = f.def
 		}
 	}
-	if u.TenantTokenMaxSize == 0 {
-		u.TenantTokenMaxSize = DefaultTenantTokenMaxSize
+	if u.TokenMaxSize == 0 {
+		u.TokenMaxSize = DefaultTokenMaxSize
 	}
-	if u.TenantTokenMaxLife == 0 {
-		u.TenantTokenMaxLife = DefaultTenantTokenMaxLife
+	if u.TokenMaxLife == 0 {
+		u.TokenMaxLife = DefaultTokenMaxLife
 	}
 	return u
 }
@@ -193,17 +199,23 @@ func validateUpstreams(bad func(string, ...any), c Config) {
 		}
 	}
 	// spec 0049: the answer is read up to egress's own limit (1 MiB), so a larger bound would bound nothing
-	if u.TenantTokenMaxSize != 0 && (u.TenantTokenMaxSize < 64 || u.TenantTokenMaxSize > 1<<20) {
-		bad("upstreams.tenant_token_max_size must be within 64B..1MiB")
+	if u.TokenMaxSize != 0 && (u.TokenMaxSize < 64 || u.TokenMaxSize > 1<<20) {
+		bad("upstreams.token_max_size must be within 64B..1MiB")
 	}
-	if u.TenantTokenMaxLife != 0 && (u.TenantTokenMaxLife < time.Minute || u.TenantTokenMaxLife > 24*time.Hour) {
-		bad("upstreams.tenant_token_max_life must be within 1m..24h")
+	if u.TokenMaxLife != 0 && (u.TokenMaxLife < time.Minute || u.TokenMaxLife > 24*time.Hour) {
+		bad("upstreams.token_max_life must be within 1m..24h")
+	}
+	if u.ClientKey != "" && !signerRef.MatchString(u.ClientKey) {
+		bad("upstreams.client_key must be a signer reference (scheme:…)")
 	}
 	names := map[string]bool{}
 	for i, cr := range u.Credentials {
 		where := fmt.Sprintf("upstreams.credentials[%d]", i)
 		if !sinkName.MatchString(cr.Name) || names[cr.Name] {
 			bad("%s.name must match [a-z][a-z0-9-]{0,31} and be unique", where)
+		}
+		if cr.Name == ReservedCredentialName {
+			bad("%s.name: %s is the route of the server's client key (GET /api/v1/credentials/client-key)", where, cr.Name)
 		}
 		names[cr.Name] = true
 		if len(cr.Tenants) == 0 {

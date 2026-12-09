@@ -28,8 +28,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
-// tenantIDP is a fake token endpoint behind the tenants' poster: it answers a token, or what fail
-// says.
+// tenantIDP is a fake token endpoint behind the tenants' egress poster, which the credential rows
+// post through: it answers a token, or what fail says.
 type tenantIDP struct {
 	mu    sync.Mutex
 	n     int
@@ -79,12 +79,13 @@ func (l *levelLog) all() string {
 	return strings.Join(l.lines, "\n")
 }
 
-// tenantEnv is privateEnv with the one resolver over the configured credentials and the tenants'
-// own: acme holds a client key and the credential "enterest" for the repository's prefix.
-type tenantEnv struct {
+// rowEnv is privateEnv with the one resolver over the file's entries and the server's credential
+// rows (spec 0053 phase 5b-4): the server's client key opened, the row "enterest" at the
+// repository's prefix.
+type rowEnv struct {
 	*env
 	res   *credential.Resolver
-	tc    *credential.Tenants
+	rows  *credential.Rows
 	creds *credential.Service
 	idp   *tenantIDP
 	log   *levelLog
@@ -92,70 +93,85 @@ type tenantEnv struct {
 	clock time.Time
 }
 
-func (te *tenantEnv) now() time.Time {
+func (te *rowEnv) now() time.Time {
 	te.mu.Lock()
 	defer te.mu.Unlock()
 	return te.clock
 }
 
 // later moves the token sources' clock past a back-off and a cached token.
-func (te *tenantEnv) later() {
+func (te *rowEnv) later() {
 	te.mu.Lock()
 	defer te.mu.Unlock()
 	te.clock = te.clock.Add(time.Hour)
 }
 
-func (te *tenantEnv) advance(d time.Duration) {
+func (te *rowEnv) advance(d time.Duration) {
 	te.mu.Lock()
 	defer te.mu.Unlock()
 	te.clock = te.clock.Add(d)
 }
 
-func newTenantEnv(t *testing.T, e storetest.Engine) *tenantEnv {
+func newRowEnv(t *testing.T, e storetest.Engine) *rowEnv {
 	t.Helper()
 	en, _ := privateEnv(t, e)
-	te := &tenantEnv{env: en, idp: &tenantIDP{token: "T-sub"}, log: &levelLog{}, clock: time.Now()}
+	te := &rowEnv{env: en, idp: &tenantIDP{token: "T-sub"}, log: &levelLog{}, clock: time.Now()}
 	en.repo.token = "T-sub"
 	ks := &keys.Service{Store: en.st, Signers: keysource.NewRegistry(signer.Resolver{FileDir: en.dir, AllowFile: true}), Authz: authz.ServerAdmin{}}
 	if err := signer.GenerateKeyFile(filepath.Join(en.dir, "client.pem")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ks.AddClient(ctx, admin, "acme", "file:client.pem"); err != nil {
+	k, err := ks.OpenClientKey(ctx, "file:client.pem")
+	if err != nil {
 		t.Fatal(err)
 	}
-	te.tc = &credential.Tenants{Store: en.st, Post: te.idp, Keys: ks, Now: te.now, Log: slog.New(slog.DiscardHandler)}
-	te.res = &credential.Resolver{Configured: en.up.Credentials.Configured, Tenants: te.tc}
-	te.creds = &credential.Service{Store: en.st, Authz: authz.ServerAdmin{}, Tenants: te.tc}
+	ks.Client = k
+	te.rows = &credential.Rows{Store: en.st, Post: te.idp, Keys: ks, Now: te.now, Log: slog.New(slog.DiscardHandler)}
+	te.res = &credential.Resolver{Configured: en.up.Credentials.Configured, Rows: te.rows}
+	te.creds = &credential.Service{Store: en.st, Authz: authz.ServerAdmin{}, Configured: te.res.Configured,
+		ClientKey: func() bool { return ks.Client.Configured() }, Rows: te.rows}
 	en.up.Credentials, en.rel.MayPublish, en.up.Log = te.res, te.res.MayPublish, te.log
-	te.credential(t, "enterest", en.repo.srv.URL)
+	te.credential(t, "enterest", en.repo.srv.URL, false)
 	return te
 }
 
-func (te *tenantEnv) credential(t *testing.T, name, prefix string) {
+func rowSpec(name, prefix string, public bool) credential.Spec {
+	return credential.Spec{Name: name, TokenURL: "https://idp.example/oauth2/token", ClientID: "client-1", Prefix: prefix, AllowPublic: public}
+}
+
+func (te *rowEnv) credential(t *testing.T, name, prefix string, public bool) {
 	t.Helper()
-	if _, err := te.creds.Add(ctx, admin, "acme", credential.Spec{Name: name, TokenURL: "https://idp.example/oauth2/token",
-		ClientID: "client-1", Prefix: prefix}); err != nil {
+	if _, err := te.creds.Add(ctx, admin, rowSpec(name, prefix, public)); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func (te *tenantEnv) version(t *testing.T, n int) {
+// public sets the row enterest's allow_public.
+func (te *rowEnv) public(t *testing.T, public bool) {
+	t.Helper()
+	if _, err := te.creds.Put(ctx, admin, rowSpec("enterest", te.repo.srv.URL, public), 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (te *rowEnv) version(t *testing.T, n int) {
 	t.Helper()
 	te.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, te.key, cpp(fmt.Sprintf("1.%d", n), "v2.0.0"), n+1, "tresor_duckdb_cpp_init"))
 }
 
-// Spec 0049: an upstream names a tenant's credential as tenant:<name>: who may, what the run sends
-// and records, and the one rule for public at its three places, with the setting off and on.
-func TestTenantCredentialUpstream(t *testing.T) {
+// Spec 0053 phase 5b-4: an upstream names a credential row by its bare name: which names resolve,
+// what the run sends and records, and the one rule for public at its places, by the row's own
+// allow_public.
+func TestCredentialRowUpstream(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
-			te := newTenantEnv(t, e)
-			te.credential(t, "elsewhere", "https://elsewhere.example/acme")
+			te := newRowEnv(t, e)
+			te.credential(t, "faraway", "https://faraway.example/acme", false)
 			te.version(t, 0)
 			sp := te.spec(store.UpstreamEntry{Name: "tresor"})
-			// no row, a row whose prefix does not cover the upstream's, a name that is no tenant
-			// credential: today's answer, alike
-			for _, name := range []string{"tenant:nosuch", "tenant:elsewhere", "tenant:Enterest", "tenant:enterest:x", "tenant:", "bundle:" + te.repo.srv.URL} {
+			// no row, a row whose prefix does not cover the upstream's, a name no row or entry has (the
+			// old tenant:<name> form among them): today's answer, alike
+			for _, name := range []string{"nosuch", "faraway", "Enterest", store.SourceTenantPrefix + "enterest", "enterest:x", "bundle:" + te.repo.srv.URL} {
 				bad := sp
 				bad.Credential = name
 				if _, err := te.up.Add(ctx, admin, "acme", bad); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "is not one this upstream may use") {
@@ -166,24 +182,24 @@ func TestTenantCredentialUpstream(t *testing.T) {
 			gone, cancel := context.WithCancel(ctx)
 			cancel()
 			named := sp
-			named.Credential = "tenant:enterest"
+			named.Credential = "enterest"
 			if _, err := te.up.CheckSource(gone, "acme", named); err == nil || errors.Is(err, store.ErrInvalid) {
 				t.Fatalf("a failed read at the check: %v", err)
 			}
-			// public, the setting off: an upstream's write refuses the credential
+			// public, the row's allow_public off: an upstream's write refuses the credential
 			pub := named
 			pub.Visibility = store.Public
 			if _, err := te.up.Add(ctx, admin, "acme", pub); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "does not allow public releases") {
-				t.Fatalf("a public upstream with a tenant credential, the setting off: %v", err)
+				t.Fatalf("a public upstream with a row that does not allow public: %v", err)
 			}
 			u, err := te.up.Add(ctx, admin, "acme", named)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if u.Credential != "tenant:enterest" || u.Visibility != store.Private {
+			if u.Credential != "enterest" || u.Visibility != store.Private {
 				t.Fatalf("added: %+v", u)
 			}
-			if ev, err := te.st.LastEvent(ctx, u.TenantID, "upstream.add"); err != nil || !strings.Contains(ev.Data, `"credential":"tenant:enterest"`) {
+			if ev, err := te.st.LastEvent(ctx, u.TenantID, "upstream.add"); err != nil || !strings.Contains(ev.Data, `"credential":"enterest"`) {
 				t.Fatalf("upstream.add: %+v %v", ev, err)
 			}
 			// a run: the token goes under the upstream's prefix; the release is private and its
@@ -195,29 +211,29 @@ func TestTenantCredentialUpstream(t *testing.T) {
 				t.Fatalf("Authorization: %q", a)
 			}
 			rel := te.releases(t, "tresor")[0].Release
-			if rel.Visibility != store.Private || release.CredentialOf(rel) != "tenant:enterest" {
+			if rel.Visibility != store.Private || release.CredentialOf(rel) != "enterest" {
 				t.Fatalf("the release: %+v", rel)
 			}
-			// the setting off: "make public" for the upstream and for the release are refused
+			// allow_public off: "make public" for the upstream and for the release are refused
 			if _, err := te.up.Set(ctx, admin, "acme", "acme-repo", store.Public, "", 0); !errors.Is(err, store.ErrInvalid) {
-				t.Fatalf("the upstream made public, the setting off: %v", err)
+				t.Fatalf("the upstream made public, allow_public off: %v", err)
 			}
 			if _, err := te.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.SetPublic, 0); err == nil {
-				t.Fatal("the release made public, the setting off")
+				t.Fatal("the release made public, allow_public off")
 			}
 
-			// the setting on (an own kista): all three allow it, as a configured credential with
-			// allow_public does; the release once the upstream is public (spec 0053: a mirror's build is
-			// as its upstream is now, the credential's leave a ceiling)
-			te.res.TenantPublic = true
+			// allow_public on, no restart: each place allows it, as a file entry with allow_public does;
+			// the release once the upstream is public (spec 0053: a mirror's build is as its upstream is
+			// now, the credential's leave a ceiling)
+			te.public(t, true)
 			if _, err := te.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.SetPublic, 0); !errors.Is(err, release.ErrState) {
-				t.Fatalf("the release made public, the setting on, the upstream private: %v", err)
+				t.Fatalf("the release made public, allow_public on, the upstream private: %v", err)
 			}
 			if _, err := te.up.Set(ctx, admin, "acme", "acme-repo", store.Public, "", 0); err != nil {
-				t.Fatalf("the upstream made public, the setting on: %v", err)
+				t.Fatalf("the upstream made public, allow_public on: %v", err)
 			}
 			if _, err := te.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.SetPublic, 0); err != nil {
-				t.Fatalf("the release made public, the setting on: %v", err)
+				t.Fatalf("the release made public, allow_public on: %v", err)
 			}
 			te.version(t, 1)
 			if r := te.sync(t, false); r.Counts[store.CellLanded] != 1 {
@@ -233,57 +249,168 @@ func TestTenantCredentialUpstream(t *testing.T) {
 				t.Fatal("no active release")
 				return store.Release{}
 			}
-			if r := newest(); r.Visibility != store.Public || release.CredentialOf(r) != "tenant:enterest" {
-				t.Fatalf("intake with the setting on: %+v", r)
+			if r := newest(); r.Visibility != store.Public || release.CredentialOf(r) != "enterest" {
+				t.Fatalf("intake with allow_public on: %+v", r)
 			}
 			// off again, the upstream still stored public: a run stores private whatever the upstream says
-			te.res.TenantPublic = false
+			te.public(t, false)
 			te.version(t, 2)
 			if r := te.sync(t, false); r.Counts[store.CellLanded] != 1 {
 				t.Fatalf("a run: %+v", r)
 			}
 			if r := newest(); r.Visibility != store.Private {
-				t.Fatalf("intake of an upstream stored public, the setting off: %+v", r)
+				t.Fatalf("intake of an upstream stored public, allow_public off: %+v", r)
 			}
-			// a credential change is checked by the same rule: a public upstream does not take a
-			// tenant credential while the setting is off, and takes the configured one that allows it
+			// a credential change is checked by the same rule: a public upstream does not take a row
+			// whose allow_public is off, and takes the file entry that allows it
 			if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "open", 0); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "tenant:enterest", 0); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "does not allow public") {
-				t.Fatalf("a public upstream took a tenant credential, the setting off: %v", err)
+			if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "enterest", 0); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "does not allow public") {
+				t.Fatalf("a public upstream took a row that does not allow public: %v", err)
 			}
-			if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "tenant:nosuch", 0); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "is not one this upstream may use") {
+			if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "nosuch", 0); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "is not one this upstream may use") {
 				t.Fatalf("a change to no credential: %v", err)
 			}
-			te.res.TenantPublic = true
-			if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "tenant:enterest", 0); err != nil {
-				t.Fatalf("the setting on: %v", err)
+			te.public(t, true)
+			if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "enterest", 0); err != nil {
+				t.Fatalf("allow_public on: %v", err)
 			}
-			if ev, err := te.st.LastEvent(ctx, u.TenantID, "upstream.change"); err != nil || !strings.Contains(ev.Data, `"value":"tenant:enterest"`) {
+			if ev, err := te.st.LastEvent(ctx, u.TenantID, "upstream.change"); err != nil || !strings.Contains(ev.Data, `"value":"enterest"`) {
 				t.Fatalf("upstream.change: %+v %v", ev, err)
 			}
 
-			// a credential an upstream names is not removed; cleared from the upstream, it is
-			if err := te.creds.Remove(ctx, admin, "acme", "enterest", 0); !errors.Is(err, credential.ErrInUse) || !strings.Contains(err.Error(), "acme-repo") {
+			// a row an upstream names is not removed; cleared from the upstream, it is
+			if err := te.creds.Remove(ctx, admin, "enterest", 0); !errors.Is(err, credential.ErrInUse) || !strings.Contains(err.Error(), "acme/acme-repo") {
 				t.Fatalf("a removal while the upstream names it: %v", err)
 			}
 			if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "", 0); err != nil {
 				t.Fatal(err)
 			}
-			if err := te.creds.Remove(ctx, admin, "acme", "enterest", 0); err != nil {
+			if err := te.creds.Remove(ctx, admin, "enterest", 0); err != nil {
 				t.Fatal(err)
 			}
-			// with the setting on, the releases it brought keep the answer after it is removed
-			if !te.rel.MayPublish("acme", "tenant:enterest") {
-				t.Fatal("a removed credential's releases lost the setting's answer")
+			// the row's own allow_public decides, read now: a removed row's releases may no longer be
+			// made public (fail closed), as a removed file entry's
+			if te.rel.MayPublish(ctx, nil, "acme", "enterest") {
+				t.Fatal("a removed row's releases may still be made public")
 			}
 		})
 	}
 }
 
-// removingFetch removes the tenant's credential while the add reads the source's .well-known: after
-// the add's first check of the credential, before its transaction.
+// rowRoles is an authorizer with the OS actor and a server administrator allowed everything, and
+// acme's administrator ("acme-admin") everything on acme but nothing of the server.
+type rowRoles struct{}
+
+func (rowRoles) Allow(_ context.Context, a authz.Actor, _ authz.Verb, r authz.Resource) error {
+	switch {
+	case a.Kind == authz.ActorOS || a.Kind == authz.ActorServer:
+		return nil
+	case a.Kind == authz.ActorPrincipal && a.ID == "acme-admin" && r != authz.Server && r.Tenant == "acme":
+		return nil
+	}
+	return authz.ErrDenied
+}
+
+// Spec 0053 phase 5b-4, the interim until 5b-6: a tenant administrator's upstream names a file
+// entry its tenants allow, as before, and a credential row only on a server administrator's request.
+// To the tenant's administrator a row answers as an unknown name does, before any read, so no
+// tenant learns the rows' names or their allow_public; every other change of an upstream naming a
+// row stays its own.
+func TestCredentialRowInterim(t *testing.T) {
+	for _, e := range storetest.Engines(t) {
+		t.Run(e.Name, func(t *testing.T) {
+			te := newRowEnv(t, e)
+			te.up.Authz = rowRoles{}
+			tenantAdmin := authz.Actor{Kind: authz.ActorPrincipal, ID: "acme-admin"}
+			serverAdmin := authz.Actor{Kind: authz.ActorServer, ID: "ops"}
+			te.version(t, 0)
+			sp := te.spec(store.UpstreamEntry{Name: "tresor"})
+
+			// a tenant's administrator: a row is refused as an unknown name is, public or not
+			refusal := func(err error) string {
+				t.Helper()
+				if !errors.Is(err, store.ErrInvalid) {
+					t.Fatalf("not refused: %v", err)
+				}
+				return strings.ReplaceAll(err.Error(), "nosuch", "X")
+			}
+			unknown := sp
+			unknown.Credential = "nosuch"
+			_, err := te.up.Add(ctx, tenantAdmin, "acme", unknown)
+			want := refusal(err)
+			for _, vis := range []string{store.Private, store.Public} {
+				row := sp
+				row.Credential, row.Visibility = "enterest", vis
+				_, err := te.up.Add(ctx, tenantAdmin, "acme", row)
+				if got := strings.ReplaceAll(refusal(err), "enterest", "X"); got != want {
+					t.Fatalf("a %s upstream naming a row: %q, an unknown name: %q", vis, got, want)
+				}
+			}
+			if i, err := te.up.CheckAddAll(ctx, tenantAdmin, "acme", []upstream.Spec{func() upstream.Spec { r := sp; r.Credential = "enterest"; return r }()}); i != 0 ||
+				!errors.Is(err, store.ErrInvalid) {
+				t.Fatalf("the bootstrap's check, a tenant's administrator naming a row: %d %v", i, err)
+			}
+			if _, err := te.up.Get(ctx, admin, "acme", "acme-repo"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("an upstream was added: %v", err)
+			}
+			// a file entry its tenants allow, as before; one of other tenants is not
+			other := sp
+			other.Credential = "beta-only"
+			if _, err := te.up.Add(ctx, tenantAdmin, "acme", other); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "is not one this upstream may use") {
+				t.Fatalf("a file entry of another tenant: %v", err)
+			}
+			entry := sp
+			entry.Credential = "sub"
+			u, err := te.up.Add(ctx, tenantAdmin, "acme", entry)
+			if err != nil || u.Credential != "sub" {
+				t.Fatalf("a file entry that lists the tenant: %+v %v", u, err)
+			}
+			// a credential change: a row refused to the tenant's administrator, a server
+			// administrator's request names it
+			if _, err := te.up.SetCredential(ctx, tenantAdmin, "acme", "acme-repo", "enterest", 0); !errors.Is(err, store.ErrInvalid) ||
+				!strings.Contains(err.Error(), "credential enterest is not one this upstream may use") {
+				t.Fatalf("a tenant's administrator naming a row: %v", err)
+			}
+			// one who may not administer the tenant learns nothing more
+			if _, err := te.up.SetCredential(ctx, authz.Actor{Kind: authz.ActorPrincipal, ID: "stranger"}, "acme", "acme-repo", "enterest", 0); !errors.Is(err, authz.ErrDenied) {
+				t.Fatalf("a stranger naming a row: %v", err)
+			}
+			if got, _ := te.up.Get(ctx, admin, "acme", "acme-repo"); got.Credential != "sub" {
+				t.Fatalf("the refused change changed the upstream: %+v", got)
+			}
+			if _, err := te.up.SetCredential(ctx, serverAdmin, "acme", "acme-repo", "enterest", 0); err != nil {
+				t.Fatalf("a server administrator naming a row: %v", err)
+			}
+			// the upstream naming the row stays its tenant's to run, pause and clear
+			if r := te.sync(t, false); r.Counts[store.CellLanded] != 1 {
+				t.Fatalf("a run with the row a server administrator named: %+v", r)
+			}
+			if _, err := te.up.Set(ctx, tenantAdmin, "acme", "acme-repo", "", store.UpstreamPaused, 0); err != nil {
+				t.Fatalf("the tenant's administrator pauses it: %v", err)
+			}
+			if _, err := te.up.SetCredential(ctx, tenantAdmin, "acme", "acme-repo", "", 0); err != nil {
+				t.Fatalf("the tenant's administrator clears it: %v", err)
+			}
+			// an add naming a row: the OS actor's (the CLI, the bootstrap) and a server administrator's
+			for i, a := range []authz.Actor{admin, serverAdmin} {
+				row := sp
+				row.Name, row.Credential = fmt.Sprintf("row-%d", i), "enterest"
+				if _, err := te.up.Add(ctx, a, "acme", row); err != nil {
+					t.Fatalf("%s naming a row: %v", a, err)
+				}
+			}
+			if v, err := te.creds.Get(ctx, admin, "enterest"); err != nil || len(v.UsedBy) != 2 ||
+				v.UsedBy[0] != (store.CredentialUse{Tenant: "acme", Upstream: "row-0"}) || v.UsedBy[1] != (store.CredentialUse{Tenant: "acme", Upstream: "row-1"}) {
+				t.Fatalf("the upstreams naming the row: %+v %v", v.UsedBy, err)
+			}
+		})
+	}
+}
+
+// removingFetch removes the credential row while the add reads the source's .well-known: after the
+// add's first check of the credential, before its transaction.
 type removingFetch struct {
 	upstream.Fetcher
 	remove func()
@@ -296,27 +423,28 @@ func (f *removingFetch) Get(ctx context.Context, raw string) ([]byte, http.Heade
 	return b, h, err
 }
 
-// Spec 0049: the lock. An upstream's add checks its credential before its transaction; a removal
-// that passes in between is seen by the check made again inside the locked transaction, so the
-// upstream is not added, and a later credential of the name is not adopted by it.
+// Spec 0049 and spec 0053 phase 5b-4: the lock. An upstream's add checks its credential row before
+// its transaction; a removal that passes in between is seen by the check made again inside the
+// transaction, under the rows' lock a removal takes, so the upstream is not added, and a later row
+// of the name is not adopted by it.
 func TestUpstreamAddRacesCredentialRemoval(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
-			te := newTenantEnv(t, e)
+			te := newRowEnv(t, e)
 			removed := false
 			te.up.Fetch = &removingFetch{Fetcher: te.up.Fetch, remove: func() {
-				if err := te.creds.Remove(ctx, admin, "acme", "enterest", 0); err != nil {
+				if err := te.creds.Remove(ctx, admin, "enterest", 0); err != nil {
 					t.Errorf("the removal between the check and the insert: %v", err)
 				}
 				removed = true
 			}}
 			sp := te.spec(store.UpstreamEntry{Name: "tresor"})
-			sp.Credential = "tenant:enterest"
+			sp.Credential = "enterest"
 			_, err := te.up.Add(ctx, admin, "acme", sp)
 			if !removed {
 				t.Fatal("the removal did not run")
 			}
-			if !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "credential tenant:enterest is not one this upstream may use") {
+			if !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "credential enterest is not one this upstream may use") {
 				t.Fatalf("an add whose credential was removed meanwhile: %v", err)
 			}
 			if _, err := te.up.Get(ctx, admin, "acme", "acme-repo"); !errors.Is(err, store.ErrNotFound) {
@@ -325,9 +453,9 @@ func TestUpstreamAddRacesCredentialRemoval(t *testing.T) {
 			if n, _ := store.CountRaw(ctx, te.st, "events", "kind = 'upstream.add'"); n != 0 {
 				t.Fatalf("%d upstream.add events", n)
 			}
-			// a credential of the same name made later belongs to no upstream
-			te.credential(t, "enterest", "https://another.example/acme")
-			if v, err := te.creds.Get(ctx, admin, "acme", "enterest"); err != nil || len(v.UsedBy) != 0 {
+			// a row of the same name made later belongs to no upstream
+			te.credential(t, "enterest", "https://another.example/acme", false)
+			if v, err := te.creds.Get(ctx, admin, "enterest"); err != nil || len(v.UsedBy) != 0 {
 				t.Fatalf("the later credential: %+v %v", v, err)
 			}
 			// the bootstrap's check of an add makes the same check in its transaction
@@ -338,16 +466,17 @@ func TestUpstreamAddRacesCredentialRemoval(t *testing.T) {
 	}
 }
 
-// Spec 0049: failures in use, by spec 0009's words with the outcome: a refused client fails the run
-// with the class credential and records no cell; no token is the cell's failure. A tenant's mistake
-// is a warning that names the tenant, never the operator's configuration error.
-func TestTenantCredentialRunOutcomes(t *testing.T) {
+// Spec 0049: a credential row's failures in use, by spec 0009's words with the outcome: a refused
+// client fails the run with the class credential and records no cell; no token is the cell's
+// failure. Each is a warning, once a run, that names the tenant whose upstream ran, in the row's own
+// words, never the file entries' "kista's own client".
+func TestCredentialRowRunOutcomes(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
-			te := newTenantEnv(t, e)
+			te := newRowEnv(t, e)
 			te.version(t, 0)
 			sp := te.specOne(store.UpstreamEntry{Name: "tresor"})
-			sp.Credential = "tenant:enterest"
+			sp.Credential = "enterest"
 			u, err := te.up.Add(ctx, admin, "acme", sp)
 			if err != nil {
 				t.Fatal(err)
@@ -390,7 +519,7 @@ func TestTenantCredentialRunOutcomes(t *testing.T) {
 					t.Fatalf("%s: the run: %+v", outcome, r)
 				}
 				if strings.Contains(r.Error, "kista's own client") || strings.Contains(r.Error, "configuration") {
-					t.Fatalf("%s: a tenant's credential said as the operator's: %s", outcome, r.Error)
+					t.Fatalf("%s: a row's failure said as a file entry's: %s", outcome, r.Error)
 				}
 				ev, err := te.st.LastEvent(ctx, u.TenantID, "upstream.run")
 				if err != nil || !strings.Contains(ev.Data, `"error":"credential"`) {
@@ -414,7 +543,7 @@ func TestTenantCredentialRunOutcomes(t *testing.T) {
 					t.Fatalf("the cell: %+v, want %s", c, want)
 				}
 			}
-			// key: the client key is gone from its source: no token, and nothing is posted
+			// key: the server's client key is gone from its source: no token, and nothing is posted
 			mustRenameFile(t, filepath.Join(te.dir, "client.pem"), filepath.Join(te.dir, "elsewhere.pem"))
 			posted := te.idp.n
 			te.idp.set(nil)
@@ -428,39 +557,42 @@ func TestTenantCredentialRunOutcomes(t *testing.T) {
 
 			// a failed read of the credential is itself: the cell fails with a fixed text, never "not
 			// configured" and never the driver's words; the run goes on, as with any store error in a cell
-			te.res.Tenants = &credential.Tenants{Store: closedStore(t), Post: te.idp, Keys: te.tc.Keys, Log: slog.New(slog.DiscardHandler)}
+			te.res.Rows = &credential.Rows{Store: closedStore(t), Post: te.idp, Keys: te.rows.Keys, Log: slog.New(slog.DiscardHandler)}
 			if r := failsAgain(); r.Error != "" || r.Counts[store.CellFailed] != 1 {
 				t.Fatalf("a failed read in a run: %+v", r)
 			}
 			if c := te.cell(t, "tresor"); c.Detail != "credential: the credential could not be read" {
 				t.Fatalf("a failed read in a cell: %+v", c)
 			}
-			te.res.Tenants = te.tc
-			// and so is a failed read of its client key's row: never "no token"
-			whole := te.tc.Keys
-			broken := *whole.(*keys.Service)
-			broken.Store = closedStore(t)
-			te.tc.Keys = &broken
-			if r := failsAgain(); r.Counts[store.CellFailed] != 1 {
-				t.Fatalf("a failed read of the key in a run: %+v", r)
-			}
-			if c := te.cell(t, "tresor"); c.Detail != "credential: the credential could not be read" {
-				t.Fatalf("a failed read of the key in a cell: %+v", c)
-			}
-			te.tc.Keys = whole
+			te.res.Rows = te.rows
 
-			// whose it is: warnings that name the tenant; never an error, never "kista's own client"
+			// the server has no client key (upstreams.client_key left out since the row was written):
+			// no token, the outcome key, and nothing is posted
+			ks := te.rows.Keys.(*keys.Service)
+			opened := ks.Client
+			ks.Client = keys.ClientKey{}
+			posted = te.idp.n
+			if r := failsAgain(); r.Error != "" || r.Counts[store.CellFailed] != 1 || te.idp.n != posted {
+				t.Fatalf("no client key: %+v, %d requests", r, te.idp.n-posted)
+			}
+			if c := te.cell(t, "tresor"); c.Detail != "upstream.auth: no token (key)" {
+				t.Fatalf("no client key, the cell: %+v", c)
+			}
+			ks.Client = opened
+
+			// the words: warnings that name the tenant and the outcome; never an error, never "kista's own
+			// client", the file entries' words
 			logged := te.log.all()
 			if strings.Contains(logged, "ERROR") || strings.Contains(logged, "kista's own client") || strings.Contains(logged, "check the credential's configuration") {
-				t.Fatalf("a tenant's mistake logged as the operator's:\n%s", logged)
+				t.Fatalf("a row's failure logged in a file entry's words:\n%s", logged)
 			}
-			if !strings.Contains(logged, "WARN upstream: a tenant's credential brought no token tenantacme") {
+			if !strings.Contains(logged, "WARN upstream: a credential row brought no token tenantacme") {
 				t.Fatalf("no warning naming the tenant:\n%s", logged)
 			}
 
 			// a credential removed under the upstream (past the service): not configured, in today's words
 			te.idp.set(nil)
-			if err := store.ExecRaw(ctx, te.st, "DELETE FROM tenant_credentials WHERE name = 'enterest'"); err != nil {
+			if err := store.ExecRaw(ctx, te.st, "DELETE FROM credentials WHERE name = 'enterest'"); err != nil {
 				t.Fatal(err)
 			}
 			n++
@@ -473,14 +605,14 @@ func TestTenantCredentialRunOutcomes(t *testing.T) {
 	}
 }
 
-// Spec 0049: the same outcomes on a lazy mirror's cell and the licence relay.
-func TestTenantCredentialLazyRelay(t *testing.T) {
+// Spec 0049: a credential row's outcomes on a lazy mirror's cell and the licence relay.
+func TestCredentialRowLazyRelay(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
-			te := newTenantEnv(t, e)
+			te := newRowEnv(t, e)
 			te.version(t, 0)
 			sp := te.spec(store.UpstreamEntry{Name: "tresor"})
-			sp.Credential, sp.FetchMode = "tenant:enterest", store.FetchLazy
+			sp.Credential, sp.FetchMode = "enterest", store.FetchLazy
 			u, err := te.up.Add(ctx, admin, "acme", sp)
 			if err != nil {
 				t.Fatal(err)
@@ -517,8 +649,8 @@ func TestTenantCredentialLazyRelay(t *testing.T) {
 				}
 			}
 			// a token the upstream refuses with a 401, old enough to be forgotten, and no new one: the
-			// cell says the tenant credential's own words, with the outcome (a fetch at a request has
-			// no pass before it that would meet the refusal first)
+			// cell says the row's own words, with the outcome (a fetch at a request has no pass before it
+			// that would meet the refusal first)
 			fetchCell := func() store.UpstreamCell {
 				t.Helper()
 				if err := store.ExecRaw(ctx, te.st, "DELETE FROM upstream_cells WHERE upstream_id = ?", u.ID); err != nil {
@@ -544,7 +676,7 @@ func TestTenantCredentialLazyRelay(t *testing.T) {
 
 			for name, logged := range map[string]string{"the relay": relayLog.String(), "the run": te.log.all()} {
 				if strings.Contains(logged, "ERROR") || strings.Contains(logged, "kista's own client") {
-					t.Errorf("%s logged a tenant's mistake as the operator's:\n%s", name, logged)
+					t.Errorf("%s logged a row's failure in a file entry's words:\n%s", name, logged)
 				}
 			}
 			if !strings.Contains(relayLog.String(), "level=WARN") || !strings.Contains(relayLog.String(), "tenant=acme") {
@@ -552,12 +684,12 @@ func TestTenantCredentialLazyRelay(t *testing.T) {
 			}
 
 			// a failed read is itself: the relay's run fails with it
-			te.res.Tenants = &credential.Tenants{Store: closedStore(t), Post: te.idp, Keys: te.tc.Keys}
+			te.res.Rows = &credential.Rows{Store: closedStore(t), Post: te.idp, Keys: te.rows.Keys, Log: slog.New(slog.DiscardHandler)}
 			res, err := lic.RunUpstream(ctx, u.ID)
 			if err != nil || res.Error != "credential: the credential could not be read" {
 				t.Fatalf("the relay with a failed read: %+v %v", res, err)
 			}
-			te.res.Tenants = te.tc
+			te.res.Rows = te.rows
 
 			// and with the endpoint answering: the relay asks the source with the token
 			te.idp.set(nil)
@@ -591,7 +723,7 @@ func mustRenameFile(t *testing.T, from, to string) {
 	}
 }
 
-// removingDownload removes the tenant's credential row when the first cell's file is downloaded:
+// removingDownload removes the credential row when the first cell's file is downloaded:
 // after the run resolved its credential, before its next cell.
 type removingDownload struct {
 	upstream.Fetcher
@@ -609,10 +741,10 @@ func (f *removingDownload) Download(ctx context.Context, raw string, o egress.Do
 // Spec 0049: a run resolves its credential once for its cells: a row that goes while the run is at
 // its first cell does not fail the cells after it. And a failure that every cell of a run is given
 // back is logged once for the run, not once a cell.
-func TestTenantCredentialResolvedOncePerRun(t *testing.T) {
+func TestCredentialRowResolvedOncePerRun(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
-			te := newTenantEnv(t, e)
+			te := newRowEnv(t, e)
 			te.up.Config.Concurrency, te.up.Config.PerHost = 1, 1
 			names := []string{"aaa", "bbb", "ccc", "ddd", "eee", "fff"}
 			var entries []store.UpstreamEntry
@@ -621,13 +753,13 @@ func TestTenantCredentialResolvedOncePerRun(t *testing.T) {
 				entries = append(entries, store.UpstreamEntry{Name: n})
 			}
 			sp := te.specOne(entries...)
-			sp.Credential = "tenant:enterest"
+			sp.Credential = "enterest"
 			if _, err := te.up.Add(ctx, admin, "acme", sp); err != nil {
 				t.Fatal(err)
 			}
 			inner := te.up.Fetch
 			te.up.Fetch = &removingDownload{Fetcher: inner, remove: func() {
-				if err := store.ExecRaw(ctx, te.st, "DELETE FROM tenant_credentials WHERE name = 'enterest'"); err != nil {
+				if err := store.ExecRaw(ctx, te.st, "DELETE FROM credentials WHERE name = 'enterest'"); err != nil {
 					t.Error(err)
 				}
 			}}
@@ -643,17 +775,17 @@ func TestTenantCredentialResolvedOncePerRun(t *testing.T) {
 
 			// every cell given back one failure: one warning for the run
 			te.up.Fetch = inner
-			te.credential(t, "enterest", te.repo.srv.URL)
+			te.credential(t, "enterest", te.repo.srv.URL, false)
 			te.later()
 			te.idp.set(func() (int, string, error) { return 500, `oops`, nil })
 			for i, n := range names {
 				te.repo.put("v2.0.0", "linux_amd64", n, signed(t, te.key, cpp("1.2", "v2.0.0"), 40+i, n+"_duckdb_cpp_init"))
 			}
-			before := strings.Count(te.log.all(), "a tenant's credential brought no token")
+			before := strings.Count(te.log.all(), "a credential row brought no token")
 			if r := te.sync(t, false); r.Counts[store.CellFailed] != len(names) {
 				t.Fatalf("a run without a token: %+v", r)
 			}
-			if n := strings.Count(te.log.all(), "a tenant's credential brought no token") - before; n < 1 || n > 2 { // the cells', and at most a pass's
+			if n := strings.Count(te.log.all(), "a credential row brought no token") - before; n < 1 || n > 2 { // the cells', and at most a pass's
 				t.Fatalf("%d warnings for %d cells of one run:\n%s", n, len(names), te.log.all())
 			}
 			if te.idp.n < 1 {
@@ -663,23 +795,23 @@ func TestTenantCredentialResolvedOncePerRun(t *testing.T) {
 	}
 }
 
-// Spec 0049: the names pass of a run (a mirror of a kista) says a tenant credential's failure in its
-// own words, never as "kista's own client"; with a token it reads the source with it (spec 0053
-// phase 5b-1: a run has no revocations pass).
-func TestTenantCredentialRunPasses(t *testing.T) {
+// Spec 0049: the names pass of a run (a mirror of a kista) says a credential row's failure in its own
+// words, never as "kista's own client"; with a token it reads the source with it (spec 0053 phase
+// 5b-1: a run has no revocations pass).
+func TestCredentialRowRunPasses(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
-			te := newTenantEnv(t, e)
+			te := newRowEnv(t, e)
 			te.kista()
 			te.repo.mu.Lock()
 			te.repo.names = []string{"tresor"}
 			te.repo.mu.Unlock()
 			te.version(t, 0)
 			sp := te.specOne(store.UpstreamEntry{Name: "*"})
-			sp.Credential = "tenant:enterest"
+			sp.Credential = "enterest"
 			u, err := te.up.Add(ctx, admin, "acme", sp)
 			if err != nil || !u.RemoteKista {
-				t.Fatalf("a mirror of a kista with a tenant credential: %+v %v", u, err)
+				t.Fatalf("a mirror of a kista with a credential row: %+v %v", u, err)
 			}
 			if r := te.sync(t, false); r.Counts[store.CellLanded] != 1 || len(r.Problems) != 0 {
 				t.Fatalf("a run: %+v", r)
@@ -700,7 +832,7 @@ func TestTenantCredentialRunPasses(t *testing.T) {
 					out[p.Outcome] = p.Detail
 				}
 				if strings.Contains(up.LastRun, "kista's own client") || strings.Contains(up.LastRun, "configuration") {
-					t.Fatalf("a tenant's credential said as the operator's: %s", up.LastRun)
+					t.Fatalf("a row's failure said as a file entry's: %s", up.LastRun)
 				}
 				return out
 			}

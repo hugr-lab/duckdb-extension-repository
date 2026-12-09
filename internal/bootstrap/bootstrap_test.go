@@ -107,10 +107,9 @@ func (p purposeFiles) OpenPurpose(ctx context.Context, ref, purpose string) (sig
 
 func section() config.Bootstrap {
 	return config.Bootstrap{
-		Versions:  []config.BootstrapVersion{{Version: "v1.4.1", Kind: "release", CAPIs: []string{"v1.2.0"}}},
-		Tenant:    config.BootstrapTenant{Name: "acme", DisplayName: "Acme", Audiences: []string{"api://kista-acme"}},
-		Channels:  []config.BootstrapChannel{{Name: "prod", Kind: store.ChannelSigned, Versions: []string{"v1.4.1"}, Key: "file:a.pem"}},
-		ClientKey: "file:client.pem",
+		Versions: []config.BootstrapVersion{{Version: "v1.4.1", Kind: "release", CAPIs: []string{"v1.2.0"}}},
+		Tenant:   config.BootstrapTenant{Name: "acme", DisplayName: "Acme", Audiences: []string{"api://kista-acme"}},
+		Channels: []config.BootstrapChannel{{Name: "prod", Kind: store.ChannelSigned, Versions: []string{"v1.4.1"}, Key: "file:a.pem"}},
 		Issuer: &config.BootstrapIssuer{Name: "entra", URL: idpURL, RequiredClaims: map[string]string{"tid": "tid"}, RolesClaim: "roles",
 			Console: &config.BootstrapConsole{ClientID: "console-app", Audience: "api://kista-acme"}},
 		Grants: []config.BootstrapGrant{{Principal: "role:entra|kista-admin", Verbs: []string{"admin"}}},
@@ -169,11 +168,7 @@ func TestBootstrapApplies(t *testing.T) {
 			if len(ta.Issuers) != 1 || len(ta.Audiences) != 1 || len(ta.Grants) != 1 || ta.Grants[0].Principal() != "role:entra|kista-admin" {
 				t.Fatalf("auth: %+v", ta)
 			}
-			// spec 0049: the client key, registered live
-			if cks, _ := en.st.ClientKeys(ctx, tn.ID); len(cks) != 1 || cks[0].Retired() || cks[0].SignerRef != "file:client.pem" {
-				t.Fatalf("the client key: %+v", cks)
-			}
-			for _, kind := range []string{"tenant.create", "channel.create", "key.add", "client_key.add", "issuer.add", "grant.add", "issuer.console.set"} {
+			for _, kind := range []string{"tenant.create", "channel.create", "key.add", "issuer.add", "grant.add", "issuer.console.set"} {
 				evs := en.events(t, kind)
 				if len(evs) != 1 || evs[0].Actor != "system:bootstrap" {
 					t.Fatalf("%s: %+v", kind, evs)
@@ -260,18 +255,6 @@ func TestBootstrapDigest(t *testing.T) {
 	if da != db {
 		t.Fatal("a key version changed the digest")
 	}
-	// spec 0049: the client key's version too, by itself
-	c, d := section(), section()
-	c.ClientKey, d.ClientKey = "azure:kista-client/0123456789abcdef0123456789abcdef", "azure:kista-client/fedcba9876543210fedcba9876543210"
-	dc, _, _ := bootstrap.Digest(c)
-	dd, _, _ := bootstrap.Digest(d)
-	if dc != dd {
-		t.Fatal("a client key's version changed the digest")
-	}
-	d.ClientKey = "azure:kista-client-2/fedcba9876543210fedcba9876543210"
-	if de, _, _ := bootstrap.Digest(d); de == dc {
-		t.Fatal("another client key kept the digest")
-	}
 	b.Tenant.DisplayName = "Other"
 	if dc, _, _ := bootstrap.Digest(b); dc == da {
 		t.Fatal("a change kept the digest")
@@ -291,7 +274,6 @@ func TestBootstrapDigest(t *testing.T) {
 // its plan's grants are the ones without it.
 func TestBootstrapDigestPackageTypes(t *testing.T) {
 	b := section()
-	b.ClientKey = "" // spec 0049: a section without a client key keeps the digest it had before the member
 	b.Grants = append(b.Grants, config.BootstrapGrant{Principal: "role:entra|ops", Verbs: []string{"install"}, Channel: "prod"},
 		config.BootstrapGrant{Principal: "role:entra|dev", Verbs: []string{"publish", "promote"}, Extension: "tresor"})
 	// the section's digest, pinned: it moves only with the section's shape (its versions without
@@ -393,34 +375,14 @@ func TestBootstrapRefuses(t *testing.T) {
 					})
 					must(t, func() error { _, err := en.d.Keys.Add(ctx, cli, "acme", "prod", "file:other.pem", true); return err })
 				}},
-				// spec 0049: the client key
-				{"a client key another tenant holds", func(t *testing.T, en *env, b *config.Bootstrap) {
-					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "other", ""); return err })
-					must(t, func() error { _, err := en.d.Keys.AddClient(ctx, cli, "other", "file:client.pem"); return err })
-				}},
-				{"a client key that was retired", func(t *testing.T, en *env, b *config.Bootstrap) {
-					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme"); return err })
+				// spec 0053 phase 5b-4: the server's client key (upstreams.client_key) is no channel key
+				{"a channel key that is the server's client key", func(t *testing.T, en *env, b *config.Bootstrap) {
+					must(t, func() error { return os.Link(filepath.Join(en.dir, "a.pem"), filepath.Join(en.dir, "same.pem")) })
 					must(t, func() error {
-						k, err := en.d.Keys.AddClient(ctx, cli, "acme", "file:client.pem")
-						if err != nil {
-							return err
-						}
-						_, err = en.d.Keys.RetireClient(ctx, cli, "acme", k.ID, 0)
+						k, err := en.d.Keys.OpenClientKey(ctx, "file:same.pem")
+						en.d.Keys.Client = k
 						return err
 					})
-				}},
-				{"a tenant at its client keys' ceiling", func(t *testing.T, en *env, b *config.Bootstrap) {
-					was := store.CurrentCeilings()
-					one := was
-					one.SigningKeys = 1
-					store.SetCeilings(one)
-					t.Cleanup(func() { store.SetCeilings(was) })
-					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme"); return err })
-					must(t, func() error { _, err := en.d.Keys.AddClient(ctx, cli, "acme", "file:other.pem"); return err })
-				}},
-				{"a client key that is a channel's key", func(t *testing.T, en *env, b *config.Bootstrap) {
-					must(t, func() error { return os.Link(filepath.Join(en.dir, "a.pem"), filepath.Join(en.dir, "same.pem")) })
-					b.ClientKey = "file:same.pem"
 				}},
 				{"an issuer whose required claims differ", func(t *testing.T, en *env, b *config.Bootstrap) {
 					must(t, func() error { _, err := en.d.Tenants.CreateTenant(ctx, cli, "acme", "Acme"); return err })
@@ -487,7 +449,7 @@ func TestBootstrapConverges(t *testing.T) {
 		t.Run(e.Name, func(t *testing.T) {
 			en := newEnv(t, e)
 			b := section()
-			b.ClientKey = "file:later.pem"
+			b.Channels[0].Key = "file:later.pem"
 			p, err := bootstrap.Check(ctx, en.d, section(), bootstrap.Options{})
 			if err != nil || !p.Changes() || len(p.Refusals()) != 0 {
 				t.Fatalf("the plan: %+v %v", p, err)

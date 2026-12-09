@@ -34,38 +34,47 @@ func TestUpstreamsConfig(t *testing.T) {
 	}
 }
 
-// Spec 0049: the three settings of a tenant's credentials: file-only, with their defaults and
-// bounds. "Public" is off unless the file says so.
-func TestTenantCredentialSettings(t *testing.T) {
+// Spec 0049 and spec 0053 phase 5b-4: the credential rows' settings: the server's client key and the
+// bounds on a token endpoint's answer, file-only, with their defaults and bounds; the tenant
+// credentials' settings are gone (a file naming one is refused as any unknown key), and so is the
+// bootstrap's client key.
+func TestCredentialSettings(t *testing.T) {
 	cfg, err := Load(write(t, base), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u := cfg.UpstreamLimits(); cfg.Upstreams.TenantCredentialsPublic || u.TenantTokenMaxSize != 16<<10 || u.TenantTokenMaxLife != time.Hour {
-		t.Fatalf("defaults: public %v, %+v", cfg.Upstreams.TenantCredentialsPublic, u)
+	if u := cfg.UpstreamLimits(); u.ClientKey != "" || u.TokenMaxSize != 16<<10 || u.TokenMaxLife != time.Hour {
+		t.Fatalf("defaults: %+v", u)
 	}
-	cfg, err = Load(write(t, base+"upstreams: { tenant_credentials_public: true, tenant_token_max_size: 4KiB, tenant_token_max_life: 10m }\n"), nil)
+	cfg, err = Load(write(t, base+"upstreams: { client_key: 'file:client.pem', token_max_size: 4KiB, token_max_life: 10m }\n"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u := cfg.UpstreamLimits(); !cfg.Upstreams.TenantCredentialsPublic || u.TenantTokenMaxSize != 4<<10 || u.TenantTokenMaxLife != 10*time.Minute {
+	if u := cfg.UpstreamLimits(); u.ClientKey != "file:client.pem" || u.TokenMaxSize != 4<<10 || u.TokenMaxLife != 10*time.Minute {
 		t.Fatalf("set: %+v", u)
 	}
 	for name, c := range map[string]struct{ file, want string }{
-		"a size below a token":     {base + "upstreams: { tenant_token_max_size: 10 }\n", "upstreams.tenant_token_max_size"},
-		"a size over egress's cap": {base + "upstreams: { tenant_token_max_size: 2MiB }\n", "upstreams.tenant_token_max_size"},
-		"a life below a minute":    {base + "upstreams: { tenant_token_max_life: 5s }\n", "upstreams.tenant_token_max_life"},
-		"a life over a day":        {base + "upstreams: { tenant_token_max_life: 48h }\n", "upstreams.tenant_token_max_life"},
-		"public, not a boolean":    {base + "upstreams: { tenant_credentials_public: [acme] }\n", ""},
-		"a setting per tenant":     {base + "upstreams: { tenant_credentials_public: { acme: true } }\n", ""},
+		"a size below a token":         {base + "upstreams: { token_max_size: 10 }\n", "upstreams.token_max_size"},
+		"a size over egress's cap":     {base + "upstreams: { token_max_size: 2MiB }\n", "upstreams.token_max_size"},
+		"a life below a minute":        {base + "upstreams: { token_max_life: 5s }\n", "upstreams.token_max_life"},
+		"a life over a day":            {base + "upstreams: { token_max_life: 48h }\n", "upstreams.token_max_life"},
+		"a client key, no reference":   {base + "upstreams: { client_key: client.pem }\n", "upstreams.client_key must be a signer reference"},
+		"the tenant credentials' gone": {base + "upstreams: { tenant_credentials_public: true }\n", "tenant_credentials_public"},
+		"a tenant token size":          {base + "upstreams: { tenant_token_max_size: 4KiB }\n", "tenant_token_max_size"},
+		"a tenant token life":          {base + "upstreams: { tenant_token_max_life: 10m }\n", "tenant_token_max_life"},
+		"the bootstrap's client key":   {base + "bootstrap: { tenant: { name: acme }, client_key: 'file:c.pem' }\n", "client_key"},
+		"a file entry named client-key": {base + `upstreams:
+  credentials:
+    - { name: client-key, tenants: [acme], prefixes: ["https://src.example/"], kind: token_file, token_file: /run/t }
+`, "client-key is the route of the server's client key"},
 	} {
 		if _, err := Load(write(t, c.file), nil); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	// file-only: the environment sets none of them
-	for _, env := range []string{"KISTA_UPSTREAMS__TENANT_CREDENTIALS_PUBLIC=true", "KISTA_UPSTREAMS__TENANT_TOKEN_MAX_SIZE=1MiB",
-		"KISTA_UPSTREAMS__TENANT_TOKEN_MAX_LIFE=24h"} {
+	for _, env := range []string{"KISTA_UPSTREAMS__CLIENT_KEY=file:c.pem", "KISTA_UPSTREAMS__TOKEN_MAX_SIZE=1MiB",
+		"KISTA_UPSTREAMS__TOKEN_MAX_LIFE=24h"} {
 		if _, err := Load(write(t, base), []string{env}); err == nil {
 			t.Errorf("%s was taken from the environment", env)
 		}

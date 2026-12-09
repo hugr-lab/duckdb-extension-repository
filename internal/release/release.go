@@ -97,8 +97,9 @@ type Service struct {
 	Authz   authz.Authorizer
 	// MayPublish reports whether a private upstream's credential (spec 0009 phase 3), or a bundle
 	// import's "bundle:<prefix>" pseudo-credential (spec 0014), allows the releases it brought into
-	// the tenant to be public; nil allows none.
-	MayPublish func(tenant, credential string) bool
+	// the tenant to be public; nil allows none. A credential row is read (spec 0053 phase 5b-4):
+	// through tx when the caller is inside one, else nil.
+	MayPublish func(ctx context.Context, tx *store.Tx, tenant, credential string) bool
 
 	// MaxBytes bounds a source's backlog in the catalogue, its stored bodies (spec 0033:
 	// catalogue.max_bytes; spec 0053 phase 5b-1); 0: no bound.
@@ -848,7 +849,7 @@ func (s *Service) Apply(ctx context.Context, a authz.Actor, tenant, channel, nam
 				return refuse()
 			}
 			// a subscription's extensions are not the tenant's to publish (spec 0009 phase 3)
-			if cr := CredentialOf(r); c == SetPublic && cr != "" && (s.MayPublish == nil || !s.MayPublish(tenant, cr)) {
+			if cr := CredentialOf(r); c == SetPublic && cr != "" && (s.MayPublish == nil || !s.MayPublish(ctx, tx, tenant, cr)) {
 				return fmt.Errorf("%w: the release came through credential %s, which does not allow public releases", ErrState, cr)
 			}
 			if c == SetPrivate && ch.Kind == store.ChannelPassthrough {

@@ -29,7 +29,7 @@ type Ceilings struct {
 	UpstreamCells        int // one upstream's matrix
 	TenantCells          int // every upstream of a tenant
 	DiscoveredNames      int // a mirror's "*" (spec 0039)
-	Credentials          int // a tenant's credentials (spec 0049)
+	Credentials          int // the server's credential rows (spec 0049; spec 0053 phase 5b-4)
 	MaxHold              time.Duration
 	PublisherKeyLifetime time.Duration
 	IssuerTokenLifetime  time.Duration // the most an issuer's max_token_lifetime may be
@@ -49,8 +49,7 @@ func DefaultCeilings() Ceilings {
 	}
 }
 
-// MaxSigningKeys is the most non-retired keys a set may hold: a channel's keys, a tenant's client
-// keys (spec 0049).
+// MaxSigningKeys is the most non-retired keys a channel may hold.
 var MaxSigningKeys = 16
 
 // MaxKeyLifetime is the furthest a publisher key's expiry may be.

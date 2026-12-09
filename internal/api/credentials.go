@@ -1,58 +1,93 @@
 package api
 
 import (
-	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"net/http"
-	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 )
 
-// A tenant's credentials (spec 0049): an OAuth 2.0 client_credentials login with private_key_jwt,
-// written by the tenant's administrators and read by them and its auditors. Nothing in one is a
-// secret: it names the tenant's client key that signs its assertion. An upstream names one as
-// tenant:<name>.
+// The server's credentials (spec 0049, simplified by spec 0053 phase 5b-4): the configuration file's
+// entries and the credential rows a server administrator writes with no restart, one name space. A
+// row is an OAuth 2.0 client_credentials login with private_key_jwt; nothing in it is a secret, its
+// assertion signed by the server's client key (upstreams.client_key). An upstream names either by
+// its bare name. Every route is a server administrator's.
+
+// Where a credential is defined: the configuration file, or a row.
+const (
+	originFile = "file"
+	originRow  = "row"
+)
+
+type credentialUseJSON struct {
+	Tenant   string `json:"tenant"` // until spec 0053's phase 5b-6 an upstream is a tenant's
+	Upstream string `json:"upstream"`
+}
 
 type credentialJSON struct {
-	Name     string `json:"name"`
-	TokenURL string `json:"token_url"`
-	ClientID string `json:"client_id"`
-	Scope    string `json:"scope,omitempty"`
-	Audience string `json:"audience,omitempty"`
-	Prefix   string `json:"prefix"`
-	// KeyID is the tenant's client key that signs the assertion; Fingerprint and PublicKey are that
-	// key's (the public key a PKIX PEM block, what the source registers for the client).
-	KeyID       string `json:"key_id"`
-	Fingerprint string `json:"fingerprint"`
-	PublicKey   string `json:"public_key"`
-	// UsedBy are the upstreams that name the credential (as tenant:<name>).
-	UsedBy    []string `json:"used_by"`
-	CreatedAt string   `json:"created_at"`
-	CreatedBy string   `json:"created_by"`
-	ChangedAt string   `json:"changed_at"`
-	ChangedBy string   `json:"changed_by"`
-	ETag      string   `json:"etag"`
+	Name        string `json:"name"`
+	Origin      string `json:"origin"` // row
+	Kind        string `json:"kind"`   // client_credentials
+	TokenURL    string `json:"token_url"`
+	ClientID    string `json:"client_id"`
+	Scope       string `json:"scope,omitempty"`
+	Audience    string `json:"audience,omitempty"`
+	Prefix      string `json:"prefix"`
+	AllowPublic bool   `json:"allow_public"`
+	// UsedBy are the upstreams that name the credential.
+	UsedBy    []credentialUseJSON `json:"used_by"`
+	CreatedAt string              `json:"created_at"`
+	CreatedBy string              `json:"created_by"`
+	ChangedAt string              `json:"changed_at"`
+	ChangedBy string              `json:"changed_by"`
+	ETag      string              `json:"etag"`
 }
 
 func credentialOf(v credential.View, c caller) credentialJSON {
-	return credentialJSON{Name: v.Name, TokenURL: v.TokenURL, ClientID: v.ClientID, Scope: v.Scope, Audience: v.Audience, Prefix: v.Prefix,
-		KeyID: v.KeyID, Fingerprint: v.Fingerprint,
-		PublicKey: string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: v.PublicKey})), UsedBy: nonNil(v.UsedBy),
+	uses := []credentialUseJSON{}
+	for _, u := range v.UsedBy {
+		uses = append(uses, credentialUseJSON{Tenant: u.Tenant, Upstream: u.Upstream})
+	}
+	return credentialJSON{Name: v.Name, Origin: originRow, Kind: "client_credentials", TokenURL: v.TokenURL, ClientID: v.ClientID,
+		Scope: v.Scope, Audience: v.Audience, Prefix: v.Prefix, AllowPublic: v.AllowPublic, UsedBy: uses,
 		CreatedAt: timeOf(v.CreatedAt), CreatedBy: createdBy(v.CreatedBy, c), ChangedAt: timeOf(v.ChangedAt),
 		ChangedBy: createdBy(v.ChangedBy, c), ETag: versionTag(v.Version)}
 }
 
+// fileEntryOf is a file entry as the API shows it: its name, kind, tenants, prefixes and whether it
+// allows public releases, never its settings.
+func fileEntryOf(i credential.Info) map[string]any {
+	return map[string]any{"name": i.Name, "origin": originFile, "kind": i.Kind, "tenants": nonNil(i.Tenants),
+		"prefixes": nonNil(i.Prefixes), "allow_public": i.AllowPublic}
+}
+
+// fileEntry is the file's entry of a name, when there is one.
+func (h *Handler) fileEntry(name string) (credential.Info, bool) {
+	if h.o.Upstreams == nil {
+		return credential.Info{}, false
+	}
+	for _, i := range h.o.Upstreams.Credentials.Infos() {
+		if i.Name == name {
+			return i, true
+		}
+	}
+	return credential.Info{}, false
+}
+
 // credentialErr answers the credential service's refusals before the common mapping.
 func (h *Handler) credentialErr(w http.ResponseWriter, err error) {
-	if errors.Is(err, credential.ErrInUse) {
+	switch {
+	case errors.Is(err, credential.ErrInUse):
 		problem(w, http.StatusConflict, typeConflict, strings.TrimPrefix(publicRefusal(err), "credential: in use: "))
-		return
+	case errors.Is(err, credential.ErrFileEntry):
+		problem(w, http.StatusConflict, typeConflict, strings.TrimPrefix(publicRefusal(err), "credential: a file entry: "))
+	default:
+		h.serviceErr(w, err, false)
 	}
-	h.serviceErr(w, err, false)
 }
 
 // credentialRoute answers 404 on a server without the credential service.
@@ -67,60 +102,81 @@ func credentialRoute(f handler) handler {
 }
 
 type credentialBody struct {
-	Name     string `json:"name"`
-	TokenURL string `json:"token_url"`
-	ClientID string `json:"client_id"`
-	Scope    string `json:"scope"`
-	Audience string `json:"audience"`
-	Prefix   string `json:"prefix"`
-	KeyID    string `json:"key_id"`
+	Name        string `json:"name"`
+	TokenURL    string `json:"token_url"`
+	ClientID    string `json:"client_id"`
+	Scope       string `json:"scope"`
+	Audience    string `json:"audience"`
+	Prefix      string `json:"prefix"`
+	AllowPublic bool   `json:"allow_public"`
 }
 
 func (b credentialBody) spec() credential.Spec {
 	return credential.Spec{Name: b.Name, TokenURL: b.TokenURL, ClientID: b.ClientID, Scope: b.Scope, Audience: b.Audience, Prefix: b.Prefix,
-		KeyID: b.KeyID}
+		AllowPublic: b.AllowPublic}
 }
 
-// listCredentialsOf answers a tenant's credentials, by name.
-func (h *Handler) listCredentialsOf(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	limit, after, ok := page(w, r)
-	if !ok {
-		return
+// listCredentials answers GET /api/v1/credentials: the file's entries (names, kinds, tenants and
+// prefixes, never their settings) and the rows, by name. Bounded by the file and by
+// limits.ceilings.credentials, so not paged.
+func (h *Handler) listCredentials(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	type entry struct {
+		name string
+		v    any
 	}
-	a, _ := c.actor()
-	vs, err := h.o.Credentials.List(r.Context(), a, p["t"])
-	if err != nil {
-		h.credentialErr(w, err)
-		return
+	var all []entry
+	if h.o.Upstreams != nil {
+		for _, i := range h.o.Upstreams.Credentials.Infos() {
+			all = append(all, entry{i.Name, fileEntryOf(i)})
+		}
 	}
-	vs, next := paged(vs, func(v credential.View) string { return v.Name }, limit, after)
-	out := []credentialJSON{}
-	for _, v := range vs {
-		out = append(out, credentialOf(v, c))
+	if h.o.Credentials != nil {
+		a, _ := c.actor()
+		vs, err := h.o.Credentials.List(r.Context(), a)
+		if err != nil {
+			h.credentialErr(w, err)
+			return
+		}
+		for _, v := range vs {
+			all = append(all, entry{v.Name, credentialOf(v, c)})
+		}
 	}
-	reply(w, r, http.StatusOK, list("credentials", out, next), "", noStore)
+	slices.SortStableFunc(all, func(x, y entry) int { return strings.Compare(x.name, y.name) })
+	out := make([]any, 0, len(all))
+	for _, e := range all {
+		out = append(out, e.v)
+	}
+	reply(w, r, http.StatusOK, map[string]any{"credentials": out}, "", noStore)
 }
 
-// addCredential creates a credential: 201 with it and its ETag.
+// addCredential creates a row: 201 with it and its ETag.
 func (h *Handler) addCredential(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	var in credentialBody
 	if !body(w, r, &in, maxBody) {
 		return
 	}
 	a, _ := c.actor()
-	v, err := h.o.Credentials.Add(r.Context(), a, p["t"], in.spec())
+	v, err := h.o.Credentials.Add(r.Context(), a, in.spec())
 	if err != nil {
 		h.credentialErr(w, err)
 		return
 	}
-	w.Header().Set("Location", "/api/v1/tenants/"+p["t"]+"/credentials/"+v.Name)
+	w.Header().Set("Location", "/api/v1/credentials/"+v.Name)
 	reply(w, r, http.StatusCreated, credentialOf(v, c), versionTag(v.Version), noStore)
 }
 
-// getCredential answers one credential.
+// getCredential answers one credential: a row, with its ETag, or the file's entry of the name.
 func (h *Handler) getCredential(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	if i, ok := h.fileEntry(p["name"]); ok {
+		reply(w, r, http.StatusOK, fileEntryOf(i), "", noStore)
+		return
+	}
+	if h.o.Credentials == nil {
+		notFound(w)
+		return
+	}
 	a, _ := c.actor()
-	v, err := h.o.Credentials.Get(r.Context(), a, p["t"], p["name"])
+	v, err := h.o.Credentials.Get(r.Context(), a, p["name"])
 	if err != nil {
 		h.credentialErr(w, err)
 		return
@@ -128,8 +184,8 @@ func (h *Handler) getCredential(w http.ResponseWriter, r *http.Request, c caller
 	reply(w, r, http.StatusOK, credentialOf(v, c), versionTag(v.Version), noStore)
 }
 
-// putCredential replaces a credential's members (If-Match). The body states every member; its name,
-// when it gives one, is the path's.
+// putCredential replaces a row's members (If-Match). The body states every member; its name, when it
+// gives one, is the path's.
 func (h *Handler) putCredential(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	expected, ok := expectedVersion(w, r)
 	if !ok {
@@ -145,7 +201,7 @@ func (h *Handler) putCredential(w http.ResponseWriter, r *http.Request, c caller
 	}
 	in.Name = p["name"]
 	a, _ := c.actor()
-	v, err := h.o.Credentials.Put(r.Context(), a, p["t"], in.spec(), expected)
+	v, err := h.o.Credentials.Put(r.Context(), a, in.spec(), expected)
 	if err != nil {
 		h.credentialErr(w, err)
 		return
@@ -153,25 +209,25 @@ func (h *Handler) putCredential(w http.ResponseWriter, r *http.Request, c caller
 	reply(w, r, http.StatusOK, credentialOf(v, c), versionTag(v.Version), noStore)
 }
 
-// removeCredential deletes a credential (If-Match); 409, naming them, while an upstream names it.
+// removeCredential deletes a row (If-Match); 409, naming them, while an upstream names it.
 func (h *Handler) removeCredential(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	expected, ok := expectedVersion(w, r)
 	if !ok {
 		return
 	}
 	a, _ := c.actor()
-	if err := h.o.Credentials.Remove(r.Context(), a, p["t"], p["name"], expected); err != nil {
+	if err := h.o.Credentials.Remove(r.Context(), a, p["name"], expected); err != nil {
 		h.credentialErr(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// checkCredential makes one token request for a credential now and answers its outcome ("check
-// now"): 200 whatever the outcome, which is the answer.
+// checkCredential makes one token request for a row now and answers its outcome ("check now"): 200
+// whatever the outcome, which is the answer.
 func (h *Handler) checkCredential(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	res, err := h.o.Credentials.Check(r.Context(), a, p["t"], p["name"])
+	res, err := h.o.Credentials.Check(r.Context(), a, p["name"])
 	if err != nil {
 		h.credentialErr(w, err)
 		return
@@ -179,56 +235,20 @@ func (h *Handler) checkCredential(w http.ResponseWriter, r *http.Request, c call
 	reply(w, r, http.StatusOK, res, "", noStore)
 }
 
-// listTenantCredentials answers GET /api/v1/tenant-credentials[?tenant=&cursor=&limit=]: the tenants'
-// own credentials, for the server's operator (server administrators), by tenant and name, in pages.
-// With a tenant's credential its administrator decides which source the tenant talks to; this is
-// the operator's view of it: where each posts and sends, and whether an upstream or the licence
-// relay uses it. A credential no upstream names is listed too (a check still makes
-// its token requests). Never a credential's other members; a tenant in deletion is left out.
-func (h *Handler) listTenantCredentials(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	limit, after, ok := page(w, r)
-	if !ok {
+// clientKey answers GET /api/v1/credentials/client-key: the server's client key's public key (a PKIX
+// PEM block with nothing before or after it, what a token endpoint registers for the client) and
+// fingerprint; 404 without one (upstreams.client_key). Never its reference.
+func (h *Handler) clientKey(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	if h.o.Keys == nil || !h.o.Keys.Client.Configured() {
+		writeProblem(w, http.StatusNotFound, typeNotFound, "no client key: upstreams.client_key names the key that signs the credential rows' "+
+			"assertions", true)
 		return
 	}
-	tenant := r.URL.Query().Get("tenant")
-	if tenant != "" && store.ValidName(tenant) != nil {
-		problem(w, http.StatusBadRequest, typeInvalid, "tenant is a tenant's name")
-		return
+	k := h.o.Keys.Client
+	out := map[string]any{"public_key": string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: k.PublicKey})),
+		"fingerprint": k.Fingerprint}
+	if pr := keys.Protection(h.o.Keys.Signers, k.Ref); pr != "" {
+		out["protection"] = pr // spec 0026
 	}
-	var from [2]string
-	if after != "" {
-		t, n, found := strings.Cut(after, "|")
-		if !found || t == "" || n == "" {
-			problem(w, http.StatusBadRequest, typeInvalid, "the cursor is not one of this list")
-			return
-		}
-		from = [2]string{t, n}
-	}
-	rows, err := h.o.Store.OperatorCredentials(r.Context(), tenant, from, limit+1)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	next := ""
-	if len(rows) > limit {
-		rows = rows[:limit]
-		next = base64.RawURLEncoding.EncodeToString([]byte(rows[limit-1].Tenant + "|" + rows[limit-1].Name))
-	}
-	relay := h.o.Licenses != nil && h.o.Licenses.Enabled
-	out := []map[string]any{}
-	for _, row := range rows {
-		host := ""
-		if tu, err := url.Parse(row.TokenURL); err == nil {
-			host = tu.Host
-		}
-		ups := []map[string]any{}
-		relays := false
-		for _, u := range row.Upstreams {
-			ups = append(ups, map[string]any{"name": u.Name, "relays_licenses": u.Relays && relay})
-			relays = relays || u.Relays && relay
-		}
-		out = append(out, map[string]any{"tenant": row.Tenant, "name": row.Name, "credential": store.TenantCredentialRef(row.Name),
-			"prefix": row.Prefix, "token_host": host, "used": len(ups) > 0, "relays_licenses": relays, "upstreams": ups})
-	}
-	reply(w, r, http.StatusOK, list("tenant_credentials", out, next), "", noStore)
+	reply(w, r, http.StatusOK, out, "", noStore)
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -83,9 +84,6 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   attachment show <tenant> <extension> <id> [-content]
   attachment readers|administrators|remove <tenant> <extension> <id>
                                                   every attachment command takes [-type t]: the name's package type
-  client-key add <tenant> <signer-ref>          a key that signs the tenant's credentials' assertions (spec 0049)
-  client-key list <tenant>
-  client-key retire <tenant> <id|fingerprint>
   extension-group add <tenant> <group> [-description …]   a named set of extension names (spec 0017)
   extension-group list <tenant>
   extension-group show <tenant> <group>          the group, its members, its grants
@@ -200,10 +198,10 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   upstream names <tenant> <name>                  the names a mirror's "*" took from its kista remote (spec 0039)
   upstream fetch <tenant> <name> eager|lazy       a mirror's fetch mode (spec 0032): lazy fetches the cells asked for
                                                   and its eager entries; sync fetches the whole matrix
-  upstream credential <tenant> <name> <credential|->   a private upstream's credential: a configured name, or
-                                                  tenant:<name> for one of the tenant's own (- clears it)
-  upstream credentials                            the configured credentials (names, tenants, prefixes), then the
-                                                  tenants' own with the upstreams that name each
+  upstream credential <tenant> <name> <credential|->   a private upstream's credential: a file entry's name or a
+                                                  credential row's (spec 0053 phase 5b-4) (- clears it)
+  upstream credentials                            the server's credentials: the file's entries (names, tenants,
+                                                  prefixes), then the rows with the upstreams that name each
   upstream list <tenant>
   upstream show|remove|pause|resume|public|private <tenant> <name>
   upstream sync <tenant> <name> [-dry-run]        a running kista serve takes the run
@@ -402,6 +400,10 @@ func removedCommand(args []string) string {
 		return "publisher was removed (spec 0053 phase 5a): the tenant publishes as itself; its keys are " +
 			"tenant publisher-key add|list|remove <tenant>"
 	}
+	if len(args) >= 1 && args[0] == "client-key" { // spec 0053 phase 5b-4
+		return "client-key was removed (spec 0053 phase 5b-4): the server has one client key, the setting upstreams.client_key " +
+			"(a signer reference); its public key is GET /api/v1/credentials/client-key"
+	}
 	if len(args) < 2 {
 		return ""
 	}
@@ -534,8 +536,6 @@ func (a *adminCmd) dispatch(ctx context.Context, args []string) error {
 		return a.extensionGroup(ctx, sub, args[min(2, len(args)):])
 	case "attachment":
 		return a.attachment(ctx, sub, args[min(2, len(args)):])
-	case "client-key":
-		return a.clientKey(ctx, sub, args[min(2, len(args)):])
 	case "block":
 		return a.block(ctx, sub, args[min(2, len(args)):])
 	case "upstream":
@@ -1849,38 +1849,25 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%v\n", i.Name, i.Kind, strings.Join(i.Tenants, ","), strings.Join(i.Prefixes, ","), i.AllowPublic)
 			}
 		})
-		// spec 0049: the tenants' own credentials: which tenant talks to which source is its
-		// administrator's choice, and this is the operator's view of it, a line per upstream that names
-		// one ("-": none does)
-		var rows []store.OperatorCredential
-		for after := ([2]string{}); ; {
-			page, err := a.svc.Upstreams.Store.OperatorCredentials(ctx, "", after, 500)
-			if err != nil {
-				return err
-			}
-			rows = append(rows, page...)
-			if len(page) < 500 {
-				break
-			}
-			after = [2]string{page[len(page)-1].Tenant, page[len(page)-1].Name}
+		// spec 0053 phase 5b-4: the credential rows a server administrator writes, each with the
+		// upstreams that name it ("-": none does)
+		rows, err := a.svc.Credentials.List(ctx, a.actor)
+		if err != nil {
+			return err
 		}
 		if len(rows) > 0 {
-			relay := a.svc.Licenses != nil && a.svc.Licenses.Enabled
 			fmt.Fprintln(a.out)
-			a.table("TENANT\tCREDENTIAL\tPREFIX\tTOKEN HOST\tUPSTREAM\tRELAYS LICENCES", func(w io.Writer) {
+			a.table("ROW\tPREFIX\tTOKEN HOST\tPUBLIC\tUSED BY", func(w io.Writer) {
 				for _, c := range rows {
 					host := ""
 					if tu, err := url.Parse(c.TokenURL); err == nil {
 						host = tu.Host
 					}
-					ups := c.Upstreams
-					if len(ups) == 0 {
-						ups = []store.CredentialUpstream{{Name: "-"}}
+					used := make([]string, len(c.UsedBy))
+					for i, u := range c.UsedBy {
+						used[i] = u.Tenant + "/" + u.Upstream
 					}
-					for _, u := range ups {
-						fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%v\n", c.Tenant, store.TenantCredentialRef(c.Name), c.Prefix, host, u.Name,
-							u.Relays && relay)
-					}
+					fmt.Fprintf(w, "%s\t%s\t%s\t%v\t%s\n", c.Name, c.Prefix, host, c.AllowPublic, cmp.Or(strings.Join(used, ","), "-"))
 				}
 			})
 		}
@@ -2194,51 +2181,6 @@ func (a *adminCmd) blobGC(ctx context.Context, args []string) error {
 	}
 	if !*apply {
 		fmt.Fprintln(a.out, "a dry run: nothing was deleted (-apply to collect)")
-	}
-	return nil
-}
-
-// clientKey manages a tenant's client keys (spec 0049): the keys that sign its credentials'
-// assertions.
-func (a *adminCmd) clientKey(ctx context.Context, sub string, args []string) error {
-	pos, err := flags(flag.NewFlagSet("client-key", flag.ContinueOnError), args)
-	if err != nil || len(pos) < 1 {
-		return errUsage
-	}
-	switch {
-	case sub == "add" && len(pos) == 2:
-		k, err := a.svc.Keys.AddClient(ctx, a.actor, pos[0], pos[1])
-		if err != nil {
-			return err
-		}
-		a.logf("client-key add %s %s (%s)", pos[0], k.ID, k.Fingerprint)
-		fmt.Fprintln(a.out, k.ID)
-	case sub == "list" && len(pos) == 1:
-		ks, err := a.svc.Keys.ListClient(ctx, a.actor, pos[0])
-		if err != nil {
-			return err
-		}
-		a.table("ID\tFINGERPRINT\tSTATE\tSIGNER\tPROTECTION\tCREATED\tRETIRED", func(w io.Writer) {
-			for _, k := range ks {
-				state := "live"
-				if k.Retired() {
-					state = "retired"
-				}
-				p := a.svc.Sources.Protection(k.SignerRef)
-				if p == "" {
-					p = "-" // a source no longer configured
-				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", k.ID, k.Fingerprint, state, k.SignerRef, p, ts(k.CreatedAt), tsOpt(k.RetiredAt))
-			}
-		})
-	case sub == "retire" && len(pos) == 2:
-		k, err := a.svc.Keys.RetireClient(ctx, a.actor, pos[0], pos[1], 0)
-		if err != nil {
-			return err
-		}
-		a.logf("client-key retire %s %s (%s)", pos[0], k.ID, k.Fingerprint)
-	default:
-		return errUsage
 	}
 	return nil
 }

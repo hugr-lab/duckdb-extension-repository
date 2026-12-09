@@ -146,12 +146,10 @@ var catalogue = map[Kind][]string{
 	"key.activate":     {"key", "fingerprint", "from", "forced"},
 	"key.retire":       {"key", "fingerprint", "from", "forced"},
 	"key.resign":       {"key", "fingerprint", "signatures"},
-	// client keys (spec 0049): never the signer reference
-	"client_key.add":    {"key", "fingerprint", "scheme", "protection"},
-	"client_key.retire": {"key", "fingerprint"},
-	// a tenant's credentials (spec 0049): nothing in one is a secret; a change names the members that moved
-	"credential.add":    {"name", "token_url", "client_id", "scope", "audience", "prefix", "key", "fingerprint"},
-	"credential.change": {"name", "token_url", "client_id", "scope", "audience", "prefix", "key", "fingerprint", "changed"},
+	// the server's credential rows (spec 0049; spec 0053 phase 5b-4: server events): nothing in one is
+	// a secret; a change names the members that moved
+	"credential.add":    {"name", "token_url", "client_id", "scope", "audience", "prefix", "allow_public"},
+	"credential.change": {"name", "token_url", "client_id", "scope", "audience", "prefix", "allow_public", "changed"},
 	"credential.remove": {"name"},
 	// identity
 	"issuer.add":            {"name", "url", "algorithms"},
@@ -349,7 +347,7 @@ func SubjectForm(k Kind) string {
 		"channel": "channel:<channel>", "key": "channel:<channel>/key:<id>", "issuer": "issuer:<name>", "grant": "grant:<id>",
 		"release": release, "block": "block:<body hash>", "upstream": "upstream:<name>",
 		"extension_group": "extension-group:<name>", "attachment": "ext:<name>/attachment:<id>", "documents": "ext:<name>",
-		"client_key": "client-key:<id>", "credential": "credential:<name>", "license": "license:<name>", "catalogue": "ext:<name>",
+		"credential": "credential:<name>", "license": "license:<name>", "catalogue": "ext:<name>",
 		"follow": "channel:<channel>"}[prefix]
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -144,7 +145,8 @@ type Services struct {
 	Attachments *attachment.Service
 	// Licenses are the tenants' licences (spec 0012).
 	Licenses *licenses.Service
-	// Credentials are the tenants' own credentials (spec 0049): rows their administrators write.
+	// Credentials are the server's credential rows (spec 0049; spec 0053 phase 5b-4): a server
+	// administrator writes them.
 	Credentials *credential.Service
 }
 
@@ -365,15 +367,16 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 	if err != nil {
 		return nil, err
 	}
-	// the one resolver (spec 0049), shared by upstreams and the licence relay: the
-	// configured credentials and the tenants' own, whose token endpoints are untrusted and go through
-	// the tenants' egress client (eg), never the configured credentials' own
-	tc := &credential.Tenants{Store: s, Post: eg, Hosts: eg, Keys: ks, MaxSize: int(ul.TenantTokenMaxSize), MaxLife: ul.TenantTokenMaxLife,
+	// the one resolver (spec 0049), shared by upstreams and the licence relay: the file's entries and
+	// the credential rows (spec 0053 phase 5b-4), whose token endpoints' answers are bounded and go
+	// through the tenants' egress client (eg), never the file entries' own; the rows' assertions are
+	// signed by the server's client key (ks.Client, opened at start)
+	rows := &credential.Rows{Store: s, Post: eg, Hosts: eg, Keys: ks, MaxSize: int(ul.TokenMaxSize), MaxLife: ul.TokenMaxLife,
 		Log: slog.Default()}
-	resolver := &credential.Resolver{Configured: creds, Bundles: bundles, TenantPublic: cfg.Upstreams.TenantCredentialsPublic, Tenants: tc}
-	// what a private upstream brought becomes public only as the one rule allows: a configured
-	// credential's allow_public (spec 0009 phase 3), upstreams.bundle_sources for an authenticated
-	// bundle source (0014), upstreams.tenant_credentials_public for a tenant's credential (0049)
+	resolver := &credential.Resolver{Configured: creds, Bundles: bundles, Rows: rows}
+	// what a private upstream brought becomes public only as the one rule allows: a file entry's or
+	// a row's allow_public (spec 0009 phase 3, spec 0053 phase 5b-4), upstreams.bundle_sources for
+	// an authenticated bundle source (0014)
 	rel.MayPublish = resolver.MayPublish
 	// a purge before every replica keeps purged slots could see its slot refilled (spec 0016)
 	rel.PurgeOff = cfg.GCSettings().Interval == 0
@@ -396,8 +399,8 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 				FetchTimeout: ul.FetchTimeout, MinRate: int64(ul.MinRate), Interval: ul.Interval}, Credentials: resolver, Uploads: uploadSettings(cfg), Licenses: lic},
 		Attachments: at,
 		Licenses:    lic,
-		Credentials: &credential.Service{Store: s, Authz: az, Hosts: eg, Tenants: tc, AllowHTTP: cfg.Egress.AllowLoopbackHTTP,
-			Log: slog.Default()},
+		Credentials: &credential.Service{Store: s, Authz: az, Configured: creds, ClientKey: func() bool { return ks.Client.Configured() },
+			Hosts: eg, Rows: rows, AllowHTTP: cfg.Egress.AllowLoopbackHTTP, Log: slog.Default()},
 	}, nil
 }
 
@@ -437,6 +440,31 @@ func Credentials(cfg config.Config) (credential.Registry, error) {
 		}
 	}
 	return credential.New(cfg.Upstreams.Credentials, d)
+}
+
+// StartCredentials makes a start's checks of the credentials (spec 0053 phase 5b-4), before the
+// services are copied for the API: it opens the server's client key (upstreams.client_key) into
+// svc.Keys.Client, refusing a key that cannot be opened or is a channel key, and refuses a name that
+// is both a file entry and a credential row (one name space; the row was written before the file
+// gained the entry). kista does not start with either.
+func StartCredentials(ctx context.Context, cfg config.Config, svc *Services) error {
+	if ref := cfg.Upstreams.ClientKey; ref != "" {
+		k, err := svc.Keys.OpenClientKey(ctx, ref)
+		if err != nil {
+			return fmt.Errorf("upstreams.client_key: %w", err)
+		}
+		svc.Keys.Client = k
+	}
+	both, err := credential.Names(ctx, svc.Store, svc.Credentials.Configured)
+	if err != nil {
+		return err
+	}
+	if len(both) > 0 {
+		return fmt.Errorf("upstreams.credentials: %s is both an entry of the configuration file and a credential row: one name names one "+
+			"credential; rename the file's entry, or remove the row (DELETE /api/v1/credentials/{name}) from a kista without the entry",
+			strings.Join(both, ", "))
+	}
+	return nil
 }
 
 // WithAuthz returns the services with another authorizer (the API's), sharing everything else.
