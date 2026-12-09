@@ -49,7 +49,8 @@ func (m *mgmt) upload(t *testing.T, path, token string, file []byte, hdr ...stri
 }
 
 // Spec 0053 phase 4d: publication is into the catalogue only; a channel's publication route is
-// gone (405). The catalogue route takes publish on the name tenant-wide.
+// gone (405). Phase 5b-1: the catalogue route takes a tenant administrator's upload by hand (admin on
+// the tenant, never an extension's or a channel's administrator) or a publisher key's.
 func TestPublication(t *testing.T) {
 	m := newMgmt(t)
 	const P = "/api/v1/tenants/acme/catalogue/extensions/"
@@ -61,21 +62,25 @@ func TestPublication(t *testing.T) {
 	tok := func(sub string) string {
 		return m.keys.sign(t, idpURL, map[string]any{"sub": sub, "aud": publicURL + "/acme"})
 	}
-	grant("pat", "publish", "", "newext")  // one extension
-	grant("cora", "publish", "", "")       // tenant-wide
-	grant("hana", "publish", "", "httpfs") // a name DuckDB has, named
+	grant("pat", "admin", "", "newext") // an extension's administrator, in every channel
+	grant("cora", "admin", "", "")      // a tenant administrator
 	file := built(t, "1.0", "newext_duckdb_cpp_init")
 	q := "/builds?version=1.0&platform=linux_amd64"
 
 	// the channel's publication route is gone
-	if r := m.upload(t, "/api/v1/tenants/acme/channels/prod/extensions/newext/releases?version=1.0&platform=linux_amd64", tok("pat"), file); r.status != 405 {
+	if r := m.upload(t, "/api/v1/tenants/acme/channels/prod/extensions/newext/releases?version=1.0&platform=linux_amd64", tok("cora"), file); r.status != 405 {
 		t.Errorf("a channel's publication route: %d %s", r.status, r.body)
 	}
-	// who: publish on the name; an administrator without the verb is not enough
-	for caller, want := range map[string]int{"": 401, "tom": 404, "ivan": 404, "carl": 404, "eve": 404} {
+	// who: a tenant administrator; an extension's administrator (pat on the name, eve in a channel), a
+	// channel's and an installer are not
+	for caller, want := range map[string]int{"": 401, "pat": 404, "ivan": 404, "carl": 404, "eve": 404} {
 		token := ""
-		if caller != "" {
-			token = m.toks[map[string]string{"tom": "tenant admin", "ivan": "install", "carl": "channel adm", "eve": "ext admin"}[caller]]
+		switch caller {
+		case "pat":
+			token = tok("pat")
+		case "":
+		default:
+			token = m.toks[map[string]string{"ivan": "install", "carl": "channel adm", "eve": "ext admin"}[caller]]
 		}
 		if r := m.upload(t, P+"newext"+q, token, file); r.status != want {
 			t.Errorf("%s: %d, want %d", caller, r.status, want)
@@ -95,20 +100,19 @@ func TestPublication(t *testing.T) {
 		"too large":         {P + "newext" + q, []string{"Content-Length", strconv.Itoa(2 << 30)}, 413},
 		"declared version":  {P + "newext/builds?version=9.9&platform=linux_amd64", nil, 400},
 		"declared platform": {P + "newext/builds?version=1.0&platform=linux_arm64", nil, 400},
-		"another extension": {P + "otherext" + q, nil, 404}, // pat's grant names newext
 	} {
-		if r := m.upload(t, tc.path, tok("pat"), file, tc.hdr...); r.status != tc.want {
+		if r := m.upload(t, tc.path, tok("cora"), file, tc.hdr...); r.status != tc.want {
 			t.Errorf("%s: %d, want %d: %s", name, r.status, tc.want, r.body)
 		}
 	}
 	// a binary built as another extension
-	if r := m.upload(t, P+"newext"+q, tok("pat"), built(t, "1.0", "other_duckdb_cpp_init")); r.status != 400 ||
+	if r := m.upload(t, P+"newext"+q, tok("cora"), built(t, "1.0", "other_duckdb_cpp_init")); r.status != 400 ||
 		!strings.Contains(string(r.body), "entry point") {
 		t.Errorf("another binary: %d %s", r.status, r.body)
 	}
 
 	// published: 201, private by default, a publication
-	r := m.upload(t, P+"newext"+q, tok("pat"), file)
+	r := m.upload(t, P+"newext"+q, tok("cora"), file)
 	if r.status != 201 {
 		t.Fatalf("publish: %d %s", r.status, r.body)
 	}
@@ -116,22 +120,22 @@ func TestPublication(t *testing.T) {
 	if b["visibility"] != "private" || b["origin"] != "publication" || b["source"] != "tenant:acme" {
 		t.Fatalf("the build: %v", b)
 	}
-	if again := m.upload(t, P+"newext"+q, tok("pat"), file); again.status != 200 || again.json(t)["id"] != b["id"] {
+	if again := m.upload(t, P+"newext"+q, m.toks["tenant admin"], file); again.status != 200 || again.json(t)["id"] != b["id"] {
 		t.Fatalf("publish again: %d %s", again.status, again.body)
 	}
 	// a stale token does not publish
-	stale := m.keys.sign(t, idpURL, map[string]any{"sub": "pat", "aud": publicURL + "/acme", "iat": time.Now().Add(-2 * time.Hour).Unix()})
+	stale := m.keys.sign(t, idpURL, map[string]any{"sub": "cora", "aud": publicURL + "/acme", "iat": time.Now().Add(-2 * time.Hour).Unix()})
 	if r := m.upload(t, P+"newext"+q, stale, built(t, "1.1", "newext_duckdb_cpp_init")); r.status != 401 {
 		t.Errorf("stale: %d", r.status)
 	}
 
-	// spec 0052: no name narrows a grant: a tenant-wide publish reaches httpfs, as a grant naming it
+	// spec 0052: no name narrows a tenant administrator's upload: httpfs, a name DuckDB has
 	hf := built(t, "1.0", "httpfs_duckdb_cpp_init")
 	if r := m.upload(t, P+"httpfs"+q+"&visibility=public", tok("cora"), hf); r.status != 201 || strings.Contains(string(r.body), "shadows") {
-		t.Fatalf("httpfs with a tenant-wide grant: %d %s", r.status, r.body)
+		t.Fatalf("httpfs by a tenant administrator: %d %s", r.status, r.body)
 	}
-	if r := m.upload(t, P+"httpfs"+strings.Replace(q, "1.0", "1.1", 1), tok("hana"), built(t, "1.1", "httpfs_duckdb_cpp_init")); r.status != 201 {
-		t.Errorf("httpfs with a grant naming it: %d %s", r.status, r.body)
+	if r := m.upload(t, P+"httpfs"+strings.Replace(q, "1.0", "1.1", 1), tok("cora"), built(t, "1.1", "httpfs_duckdb_cpp_init")); r.status != 201 {
+		t.Errorf("httpfs 1.1: %d %s", r.status, r.body)
 	}
 	// a placement likewise (spec 0053 phase 4d: what a promotion did): a channel-wide promote on prod
 	// places httpfs as staging, prod's previous channel, serves it
@@ -171,12 +175,12 @@ func TestPlacementAndBlocks(t *testing.T) {
 		return m.keys.sign(t, idpURL, map[string]any{"sub": sub, "aud": publicURL + "/acme"})
 	}
 	ta := m.toks["tenant admin"]
-	grant("ci", "publish", "", "newext")
+	grant("ci", "install", "", "newext") // spec 0053 phase 5b-1: the tenant administrator uploads
 	grant("rm", "promote", "prod", "newext")
 	grant("rp", "promote", "staging", "newext") // promote, not on prod
 	file := built(t, "1.0", "newext_duckdb_cpp_init")
 	const C = "/api/v1/tenants/acme/catalogue/extensions/newext/builds"
-	r := m.upload(t, C+"?version=1.0&platform=linux_amd64&visibility=public", tok("ci"), file)
+	r := m.upload(t, C+"?version=1.0&platform=linux_amd64&visibility=public", ta, file)
 	if r.status != 201 {
 		t.Fatalf("publish: %d %s", r.status, r.body)
 	}
@@ -246,7 +250,7 @@ func TestPlacementAndBlocks(t *testing.T) {
 	if row["state"] != "yanked" || row["blocked"] != true {
 		t.Errorf("blocked row: %v", row)
 	}
-	if r := m.upload(t, C+"?version=1.0&platform=linux_amd64", tok("ci"), file); r.status != 409 {
+	if r := m.upload(t, C+"?version=1.0&platform=linux_amd64", ta, file); r.status != 409 {
 		t.Errorf("publishing a blocked body: %d %s", r.status, r.body)
 	}
 	if got := m.call(t, "GET", B, ta, "").json(t)["blocks"].([]any); len(got) != 1 {
@@ -266,7 +270,7 @@ func TestPlacementAndBlocks(t *testing.T) {
 // Uploads run at most publish.max_per_principal at once per principal.
 func TestUploadConcurrency(t *testing.T) {
 	m := newMgmt(t)
-	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|pat", []string{"publish"}, tenants.GrantOn{}); err != nil {
+	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|pat", []string{"admin"}, tenants.GrantOn{}); err != nil {
 		t.Fatal(err)
 	}
 	tok := m.keys.sign(t, idpURL, map[string]any{"sub": "pat", "aud": publicURL + "/acme"})

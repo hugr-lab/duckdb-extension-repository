@@ -29,6 +29,9 @@ type AuthAdmin struct {
 	// ServerIssuerURLs are the server issuers' URLs (spec 0007): a tenant's console may not sign in
 	// there, or a tenant could lead a server administrator to act inside it unawares (spec 0015).
 	ServerIssuerURLs []string
+	// TenantKeysOff is publishers.tenant_keys off (spec 0053 phase 5b-1): a tenant's publisher keys
+	// are added and removed by a server administrator only.
+	TenantKeysOff bool
 }
 
 // ErrIssuerFetch is an issuer whose discovery document or JWKS could not be fetched or used when it
@@ -278,9 +281,13 @@ func (s *AuthAdmin) AddGrant(ctx context.Context, a authz.Actor, tenant, princip
 	if err != nil {
 		return store.Grant{}, err
 	}
-	if kind == store.PrincipalIssuer && (slices.Contains(verbs, store.VerbAdmin) || slices.Contains(verbs, store.VerbPublish) ||
-		slices.Contains(verbs, store.VerbPromote) || slices.Contains(verbs, store.VerbAudit)) {
-		return store.Grant{}, fmt.Errorf("%w: an issuer: grant cannot carry admin, publish, promote or audit", store.ErrInvalid)
+	// spec 0053 phase 5b-1: publish is no grant's verb (the store refuses it too)
+	if slices.Contains(verbs, "publish") {
+		return store.Grant{}, fmt.Errorf("%w: %s", store.ErrInvalid, store.PublishVerbGone)
+	}
+	if kind == store.PrincipalIssuer && (slices.Contains(verbs, store.VerbAdmin) || slices.Contains(verbs, store.VerbPromote) ||
+		slices.Contains(verbs, store.VerbAudit)) {
+		return store.Grant{}, fmt.Errorf("%w: an issuer: grant cannot carry admin, promote or audit", store.ErrInvalid)
 	}
 	if extension != "" {
 		if err := release.ValidName(extension); err != nil {

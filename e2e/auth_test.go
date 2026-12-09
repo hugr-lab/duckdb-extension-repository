@@ -269,9 +269,10 @@ func TestAPIItemThenInstall(t *testing.T) {
 // Spec 0008 (spec 0053 phase 4d: into the catalogue, then placed): CI publishes through the API with
 // one of the tenant's keys (spec 0053 phase 5a-3), an administrator places the version in staging, a
 // release manager holding promote on prod places it there from staging, its previous channel, and
-// DuckDB installs and loads it; a principal holding publish publishes into the same source, the
-// tenant's own (spec 0053 phase 5a-3); a key places nothing; a binary under another name is refused;
-// a block stops installs.
+// DuckDB installs and loads it; a tenant administrator uploads by hand into the same source, the
+// tenant's own (spec 0053 phase 5a-3; phase 5b-1: publish is no grant's, an upload by hand a tenant
+// administrator's); a key places nothing; a binary under another name is refused; a block stops
+// installs.
 func TestPublishPromoteInstall(t *testing.T) {
 	b := needBuild(t)
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
@@ -305,7 +306,7 @@ func TestPublishPromoteInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, g := range []struct{ sub, verb, channel, ext string }{
-		{"cw", "publish", "", ""}, // a tenant principal: the source tenant
+		{"cw", "admin", "", ""}, // a tenant administrator: uploads by hand as the tenant (spec 0053 phase 5b-1)
 		{"rm", "promote", "prod", "loadable_extension_demo"},
 		{"tom", "admin", "", ""},
 		{"tom", "promote", "", ""},
@@ -364,9 +365,9 @@ func TestPublishPromoteInstall(t *testing.T) {
 	if st, m := place("tom", "staging", "loadable_extension_demo", `{"source":"tenant:acme","version":"default-version"}`); st != 201 {
 		t.Fatalf("placed in staging: %d %v", st, m)
 	}
-	// spec 0052: demo_capi, a name DuckDB's sources have, is published like any other name; a principal
-	// holding publish publishing the same file brings the same build, of the same source (spec 0053
-	// phase 5a-3: the tenant's own)
+	// spec 0052: demo_capi, a name DuckDB's sources have, is published like any other name; a tenant
+	// administrator uploading the same file by hand brings the same build, of the same source (spec
+	// 0053 phase 5a-3: the tenant's own)
 	capi := file("demo_capi")
 	f, err := extfile.Open(bytes.NewReader(capi), int64(len(capi)), 1<<30)
 	if err != nil {
@@ -377,7 +378,7 @@ func TestPublishPromoteInstall(t *testing.T) {
 		t.Fatalf("demo_capi from ci: %d %v", st, m)
 	}
 	if st, m := call("POST", capiPath, "cw", "application/octet-stream", capi); st != 200 || m["source"] != "tenant:acme" {
-		t.Fatalf("demo_capi from a principal holding publish: %d %v", st, m)
+		t.Fatalf("demo_capi from a tenant administrator: %d %v", st, m)
 	}
 	capiBody := `{"source":"%s","version":"` + f.Metadata.ExtensionVersion + `"}`
 	if st, m := place("tom", "staging", "demo_capi", fmt.Sprintf(capiBody, "tenant:acme")); st != 201 {

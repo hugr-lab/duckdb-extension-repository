@@ -99,12 +99,17 @@ type Service struct {
 	// the tenant to be public; nil allows none.
 	MayPublish func(tenant, credential string) bool
 
-	// MaxBytes bounds the bodies of a source's builds placed nowhere (spec 0033: catalogue.max_bytes);
-	// 0: no bound.
+	// MaxBytes bounds a source's backlog in the catalogue, its stored bodies (spec 0033:
+	// catalogue.max_bytes; spec 0053 phase 5b-1); 0: no bound.
 	MaxBytes int64
-	// KeepLanded is how many versions of a name from a source the catalogue keeps landed (spec 0053
-	// phase 5a: catalogue.keep_landed); 0: DefaultKeepLanded.
+	// KeepLanded is how many versions of a name, platform and slot from an upstream the trim keeps
+	// landed (spec 0053 phase 5a: catalogue.keep_landed; phase 5b-1: upstream sources only); 0:
+	// DefaultKeepLanded.
 	KeepLanded int
+	// TenantKeysOff is publishers.tenant_keys off (spec 0053 phase 5b-1): a tenant's principals
+	// upload no build by hand (its keys, which a server administrator adds, still publish); its
+	// administrators still write its metadata and documents and take back its versions.
+	TenantKeysOff bool
 
 	// Meta bounds an entry's metadata (spec 0050: the metadata block's settings). The zero value
 	// takes no metadata.
@@ -742,20 +747,15 @@ func (s *Service) List(ctx context.Context, a authz.Actor, tenant, channel, name
 	return s.Store.ListReleases(ctx, ch.ID, name)
 }
 
-// mayRead allows an extension's administrators and, for one name, the principals holding publish or
-// promote on it.
+// mayRead allows an extension's administrators and, for one name, the principals holding promote on
+// it (spec 0053 phase 5b-1: publish is no grant's).
 func (s *Service) mayRead(ctx context.Context, a authz.Actor, tenant, channel, name string) error {
 	res := authz.Resource{Tenant: tenant, Channel: channel, Package: name}
 	err := s.Authz.Allow(ctx, a, authz.VerbAdmin, res)
 	if name == "" || !errors.Is(err, authz.ErrDenied) {
 		return err
 	}
-	for _, v := range []authz.Verb{authz.VerbPublish, authz.VerbPromote} {
-		if err = s.Authz.Allow(ctx, a, v, res); !errors.Is(err, authz.ErrDenied) {
-			return err
-		}
-	}
-	return err
+	return s.Authz.Allow(ctx, a, authz.VerbPromote, res)
 }
 
 // Change is a change to one release.
@@ -1040,31 +1040,37 @@ func (s *Service) Purge(ctx context.Context, a authz.Actor, tenant, channel, nam
 		if c.State != store.ReleaseYanked && c.State != store.ReleaseRetired {
 			return fmt.Errorf("%w: only a yanked or retired release is purged; yank it first", ErrState)
 		}
-		if err := tx.PurgeRelease(ctx, c); err != nil {
-			return err
-		}
-		// spec 0042: the version's pins left without a release in their line go
-		capis, err := tx.ChannelCAPIs(ctx, ch.ID)
-		if err != nil {
-			return err
-		}
-		pins, err := tx.ChannelPins(ctx, ch.ID)
-		if err != nil {
-			return err
-		}
-		pl, err := pinLines(capis, pins, func(v string) ([]store.CAPI, error) { return tx.DuckDBVersionCAPIs(ctx, v) })
-		if err != nil {
-			return err
-		}
-		dropped, err := dropPins(ctx, tx, ch.ID, c.Name, c.PackageVersion, pl, pins)
-		if err != nil {
-			return err
-		}
 		out = c
-		if err := tx.Event(ctx, ch.TenantID, a.String(), "release.purge", releaseSubject(ch, c.Release), purgeFields(c, dropped)); err != nil {
-			return err
-		}
-		return tx.BumpReleaseVersion(ctx, ch.ID)
+		return purgeReleaseTx(ctx, tx, a, ch, c)
 	})
 	return out, err
+}
+
+// purgeReleaseTx purges a release in its channel's transaction, under the channel's lock (spec 0016
+// phase 2): its slot kept (store.Tx.PurgeRelease), the version's pins left without a release in their
+// line gone (spec 0042), release.purge told in the channel's tenant, the channel bumped.
+func purgeReleaseTx(ctx context.Context, tx *store.Tx, a authz.Actor, ch store.Channel, c store.Candidate) error {
+	if err := tx.PurgeRelease(ctx, c); err != nil {
+		return err
+	}
+	capis, err := tx.ChannelCAPIs(ctx, ch.ID)
+	if err != nil {
+		return err
+	}
+	pins, err := tx.ChannelPins(ctx, ch.ID)
+	if err != nil {
+		return err
+	}
+	pl, err := pinLines(capis, pins, func(v string) ([]store.CAPI, error) { return tx.DuckDBVersionCAPIs(ctx, v) })
+	if err != nil {
+		return err
+	}
+	dropped, err := dropPins(ctx, tx, ch.ID, c.Name, c.PackageVersion, pl, pins)
+	if err != nil {
+		return err
+	}
+	if err := tx.Event(ctx, ch.TenantID, a.String(), "release.purge", releaseSubject(ch, c.Release), purgeFields(c, dropped)); err != nil {
+		return err
+	}
+	return tx.BumpReleaseVersion(ctx, ch.ID)
 }

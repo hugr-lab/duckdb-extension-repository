@@ -457,7 +457,7 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 			return EntryMetaView{}, err
 		}
 		if growth := int64(len(data)) - cur.IconBytes; growth > 0 && used+growth > s.MaxBytes {
-			return EntryMetaView{}, fmt.Errorf("%w (catalogue.max_bytes): the source's builds placed nowhere and its entries' icons "+
+			return EntryMetaView{}, fmt.Errorf("%w (catalogue.max_bytes): the source's stored builds and its entries' icons "+
 				"hold as many bytes as it may", store.ErrCatalogueFull)
 		}
 	}
@@ -561,7 +561,8 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 		if w.KeyID != "" {
 			f["key"], f["fingerprint"] = w.KeyID, w.KeyFingerprint
 		}
-		return tx.Event(ctx, x.t.ID, a.String(), "catalogue.meta", "ext:"+x.name, typedEvent(f, x.typ))
+		// spec 0053 phase 5b-1: the tenant's own source's told at the server too
+		return sourceEvent(ctx, tx, x.t.ID, x.src, a.String(), "catalogue.meta", "ext:"+x.name, typedEvent(f, x.typ))
 	})
 	return out, err
 }

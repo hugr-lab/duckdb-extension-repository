@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
@@ -14,7 +16,7 @@ import (
 )
 
 // Spec 0033: catalogue entries of a tenant's sources arriving without a channel, their room, and
-// their purge.
+// their purge (spec 0053 phase 5b-1: a tombstone; the trim, upstream sources only).
 
 // typedEvent adds an event's package_type when it is not the default (spec 0034: events that name a
 // package without a channel carry it then; an extension's events read as before).
@@ -25,8 +27,10 @@ func typedEvent(f map[string]any, packageType string) map[string]any {
 	return f
 }
 
-// DefaultKeepLanded is catalogue.keep_landed's default: how many versions of a name from a source
-// the catalogue keeps landed (placed nowhere); older ones are collected after the grace (spec 0016).
+// DefaultKeepLanded is catalogue.keep_landed's default: how many versions of a name, platform and
+// slot from an upstream the trim keeps landed, the newest in the upstream's order, whatever its cells
+// and the channels' delays keep (spec 0053 phase 5b-1); older ones are collected after the grace
+// (spec 0016). A tenant source's builds stay landed until purged.
 const DefaultKeepLanded = 3
 
 // keepLanded is catalogue.keep_landed in force.
@@ -49,10 +53,11 @@ func slotErr(origin string, err error) error {
 	return fmt.Errorf("%w: %v", ErrSlot, err)
 }
 
-// room refuses a new build of a source whose catalogue backlog (builds placed nowhere) holds as
-// many bytes as it may (catalogue.max_bytes); a body the source has already is no new entry, and an
-// administrator's add is not bounded. The use is read outside any lock: concurrent intakes may pass
-// it together (bounded by the upload slots).
+// room refuses a new build of a source whose catalogue backlog (its stored bodies: SourceUsage)
+// holds as many bytes as it may (catalogue.max_bytes), once the builds it may evict are gone
+// (sourceRoom); a body the source has already is no new entry, and an administrator's add is not
+// bounded. The use is read outside any lock: concurrent intakes may pass it together (bounded by
+// the upload slots).
 func (s *Service) room(ctx context.Context, tenantID string, b store.Build, size int64, admin bool) error {
 	if admin || s.MaxBytes <= 0 {
 		return nil
@@ -64,18 +69,67 @@ func (s *Service) room(ctx context.Context, tenantID string, b store.Build, size
 }
 
 // sourceRoom refuses one more entry of size bytes in a source's catalogue backlog (spec 0033) past
-// catalogue.max_bytes.
+// catalogue.max_bytes. At the bound the source's least recently used builds neither landed nor held
+// by a release (an upstream's the trim let go that the collector has not deleted yet) are deleted
+// first, as the collector would, and the backlog read again (spec 0053 phase 5b-1).
 func (s *Service) sourceRoom(ctx context.Context, tenantID, source string, size int64) error {
 	bytes, err := s.Store.SourceUsage(ctx, tenantID, source)
 	if err != nil {
 		return usageErr(err)
 	}
-	if s.MaxBytes > 0 && bytes+size > s.MaxBytes {
-		return fmt.Errorf("%w (catalogue.max_bytes): the tenant's administrators place or purge its builds "+
-			"placed nowhere, or a server administrator raises catalogue.max_bytes; its withdrawn builds count too and are never purged",
-			store.ErrCatalogueFull)
+	if s.MaxBytes <= 0 || bytes+size <= s.MaxBytes {
+		return nil
 	}
-	return nil
+	if freed, err := s.evict(ctx, source, bytes+size-s.MaxBytes); err != nil {
+		return usageErr(err)
+	} else if freed > 0 {
+		if bytes, err = s.Store.SourceUsage(ctx, tenantID, source); err != nil {
+			return usageErr(err)
+		}
+	}
+	if bytes+size <= s.MaxBytes {
+		return nil
+	}
+	if strings.HasPrefix(source, store.SourceTenantPrefix) {
+		return fmt.Errorf("%w (catalogue.max_bytes): the tenant's administrators purge builds of its own source that no release holds "+
+			"(DELETE …/catalogue/builds/{id}), or a server administrator raises catalogue.max_bytes", store.ErrCatalogueFull)
+	}
+	return fmt.Errorf("%w (catalogue.max_bytes): the upstream's landed builds (those its cells hold, a channel's delay keeps, or of its "+
+		"newest versions, catalogue.keep_landed) fill it; a server administrator raises catalogue.max_bytes or purges builds no release holds",
+		store.ErrCatalogueFull)
+}
+
+// evictBatch is how many builds an eviction reads at once.
+const evictBatch = 100
+
+// evict deletes a source's least recently used builds neither landed nor held by a release until
+// need bytes of their bodies are gone (spec 0053 phase 5b-1: the backlog's eviction at a refusal for
+// room); it returns how many bytes it freed. A build a release took meanwhile stays.
+func (s *Service) evict(ctx context.Context, source string, need int64) (int64, error) {
+	var freed int64
+	for freed < need {
+		es, err := s.Store.EvictableBuilds(ctx, source, evictBatch)
+		if err != nil || len(es) == 0 {
+			return freed, err
+		}
+		gone := 0
+		for _, e := range es {
+			ok, err := s.Store.EvictBuild(ctx, e.ID)
+			if err != nil {
+				return freed, err
+			}
+			if ok {
+				freed, gone = freed+e.Len, gone+1
+			}
+			if freed >= need {
+				return freed, nil
+			}
+		}
+		if gone == 0 {
+			return freed, nil // each one taken meanwhile: no more to evict now
+		}
+	}
+	return freed, nil
 }
 
 // usageErr is a room check's error: a refusal as it is, a use that could not be read as ErrUsage.
@@ -98,9 +152,11 @@ func (s *Service) NewBodyRoom(ctx context.Context, tenantID, source string) erro
 }
 
 // AddToCatalogue puts a built extension into the catalogue only, the tenant its source, placed in
-// no channel (spec 0033): a publication (the caller needs publish on the name tenant-wide) or,
-// without o.Publish, an administrator's add. The build's DuckDB version must be registered on the
-// server. It returns the build and whether the source had it already.
+// no channel (spec 0033): a publication (o.Publish) or, without it, an administrator's add. Either
+// is a tenant administrator's (admin on the tenant, never on the name: spec 0053 phase 5b-1) or a
+// publisher key's (publish, a key's alone); with publishers.tenant_keys off a tenant's principal
+// uploads nothing by hand (authz.ErrServerOnly). The build's DuckDB version must be registered on
+// the server. It returns the build and whether the source had it already.
 func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant string, r io.Reader, o AddOptions) (store.Build, bool, error) {
 	typ := o.PackageType
 	if typ == "" {
@@ -109,14 +165,16 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 	if !pkgtype.Known(typ) {
 		return store.Build{}, false, fmt.Errorf("%w: package type %q", store.ErrInvalid, typ)
 	}
-	res := authz.Resource{Tenant: tenant}
 	verb := authz.VerbAdmin
-	if o.Publish != nil {
+	if a.Kind == authz.ActorPublisher {
 		verb = authz.VerbPublish
-		res = authz.Resource{Tenant: tenant, Package: o.Name, PackageType: typ}
 	}
-	if err := s.Authz.Allow(ctx, a, verb, res); err != nil {
+	if err := s.Authz.Allow(ctx, a, verb, authz.Resource{Tenant: tenant}); err != nil {
 		return store.Build{}, false, err
+	}
+	if s.TenantKeysOff && a.Kind == authz.ActorPrincipal {
+		return store.Build{}, false, fmt.Errorf("%w: publishers.tenant_keys is off: the tenant's builds are published with its publisher keys, "+
+			"which a server administrator adds", authz.ErrServerOnly)
 	}
 	if typ != pkgtype.DuckDBExtension { // the intake reads DuckDB extensions (spec 0008); another type's is its spec's
 		return store.Build{}, false, fmt.Errorf("%w: this server takes DuckDB extensions only, not %s", ErrPackageType, typ)
@@ -225,7 +283,8 @@ func (s *Service) intake(ctx context.Context, sp *blob.Spool, it *item, size int
 
 // arrivalEvent writes catalogue.arrival for a build that landed in the catalogue, by its source's
 // label; a publisher key's publication names the key's id (spec 0053 phase 5a-3: every key of the
-// tenant is one actor, publisher:<tenant>).
+// tenant is one actor, publisher:<tenant>). A tenant source's is told at the server too (spec 0053
+// phase 5b-1: sourceEvent).
 func arrivalEvent(ctx context.Context, tx *store.Tx, a authz.Actor, label string, it item, bb store.Build) error {
 	f := map[string]any{"build": bb.ID, "name": bb.Name, "version": bb.PackageVersion, "platform": bb.Platform,
 		"slot": bb.Slot(), "body_hash": bb.BodyHash, "source": label, "visibility": bb.Visibility}
@@ -236,67 +295,241 @@ func arrivalEvent(ctx context.Context, tx *store.Tx, a authz.Actor, label string
 		f["key"], f["fingerprint"] = it.b.PublisherKeyID, it.keyFingerprint
 	}
 	typedEvent(f, bb.PackageType)
-	return tx.Event(ctx, it.tenant, a.String(), "catalogue.arrival", "ext:"+bb.Name, f)
+	return sourceEvent(ctx, tx, it.tenant, bb.Source, a.String(), "catalogue.arrival", "ext:"+bb.Name, f)
 }
 
-// PurgeEntry deletes a build of one of the tenant's sources that no release holds (spec 0033): its
-// slot is free again, and the collector removes its body. A tenant administrator's. A withdrawn entry is never purged.
+// sourceEvent writes an event about a source's build or entry in the tenant, and, for a tenant's own
+// source, at the server too (spec 0053 phase 5b-1, P16: a tenant as a source of the server's
+// catalogue; an upstream's stay its tenant's until 5b-6).
+func sourceEvent(ctx context.Context, tx *store.Tx, tenantID, source, actor string, kind audit.Kind, subject string, f map[string]any) error {
+	if err := tx.Event(ctx, tenantID, actor, kind, subject, f); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(source, store.SourceTenantPrefix) {
+		return nil
+	}
+	return tx.Event(ctx, "", actor, kind, subject, f)
+}
+
+// PurgeEntry purges a build of one of the tenant's sources that no release holds (spec 0033; spec
+// 0053 phase 5b-1: its own source's, and until 5b-6 its upstreams'), a once-released one and a
+// taken-back one included: a tenant administrator's. Its row stays, a tombstone (store.Tx.PurgeBuild):
+// its slot stays taken, the same body published again revives it, and the collector removes its body
+// once nothing else holds it. catalogue.purge is told in the tenant, and at the server for its own
+// source's.
 func (s *Service) PurgeEntry(ctx context.Context, a authz.Actor, tenant, id string) (store.Build, error) {
 	t, err := s.mayAdminTenant(ctx, a, tenant)
 	if err != nil {
 		return store.Build{}, err
 	}
-	var b store.Build
-	// the tenant's upstream lock, which every release into its signed channels takes: no placement
-	// releases the entry between the check and the deletion
-	err = s.Store.InTenantTx(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
-		var err error
-		if b, err = tx.DeleteEntry(ctx, t.ID, id); err != nil {
-			return err
-		}
-		return tx.Event(ctx, t.ID, a.String(), "catalogue.purge", "ext:"+b.Name, typedEvent(map[string]any{"build": b.ID, "name": b.Name,
-			"version": b.PackageVersion, "platform": b.Platform, "slot": b.Slot(), "body_hash": b.BodyHash}, b.PackageType))
-	})
+	b, _, err := s.purgeBuild(ctx, a, t.ID, id, false)
 	return b, err
 }
 
-// TrimLanded lets the collector take landed builds the catalogue keeps no more: of the tenant's own
-// source, those older than the catalogue.keep_landed newest landed versions of their (source, name,
-// platform, slot); of a mirror, those its cell no longer holds (the cell moved on to another body, or
-// the upstream is gone). It returns how many.
+// PurgeBuild purges a build of any source that no release holds (spec 0053 phase 5b-1), a deleted
+// tenant's included: a server administrator's (DELETE /api/v1/catalogue/builds/{id}). With
+// dropReleases, a taken-back build's releases, dead (served nowhere, never made active again), are
+// purged first in their channels, their slots kept as a release's purge keeps them (release.purge in
+// each channel's tenant); a release in a channel of a tenant being deleted is the reaper's. Told
+// (catalogue.purge) at the server, and in the source's tenant while it is writable. It returns the
+// build and the releases it dropped.
+func (s *Service) PurgeBuild(ctx context.Context, a authz.Actor, id string, dropReleases bool) (store.Build, []store.Candidate, error) {
+	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
+		return store.Build{}, nil, err
+	}
+	return s.purgeBuild(ctx, a, "", id, dropReleases)
+}
+
+// purgeBuild is a build's purge: on a tenant's route (tenantID set) of its sources, in a transaction
+// of the writable tenant; on the server's of any source. It takes the source's locks, as a take-back
+// does (the tenant's upstream lock, which every release into its signed channels takes, then the lock
+// every intake of the source takes), and, dropping releases, their channels' locks.
+func (s *Service) purgeBuild(ctx context.Context, a authz.Actor, tenantID, id string, drop bool) (store.Build, []store.Candidate, error) {
+	if drop && s.PurgeOff {
+		return store.Build{}, nil, fmt.Errorf("%w: purging is off until the server administrator sets gc.interval "+
+			"(every replica then runs a version that keeps purged slots)", ErrState)
+	}
+	source, channels, err := s.Store.BuildChannels(ctx, id)
+	if err != nil {
+		return store.Build{}, nil, err
+	}
+	if source == "" {
+		return store.Build{}, nil, fmt.Errorf("%w: build %s", store.ErrNotFound, id)
+	}
+	owner, err := s.Store.SourceOwner(ctx, source)
+	if err != nil {
+		return store.Build{}, nil, err
+	}
+	label, err := s.Store.SourceLabel(ctx, source)
+	if err != nil {
+		return store.Build{}, nil, err
+	}
+	sc := takeBackScope{source: source, owner: owner, tenant: tenantID != ""}
+	locks := sc.locks()
+	if drop {
+		for _, ch := range channels {
+			locks = append(locks, lockKey(ch)) // in id order (BuildChannels): no deadlock between two purges
+		}
+	}
+	var out store.Build
+	var dropped []store.Candidate
+	fn := func(tx *store.Tx, writable bool) error {
+		dropped = nil
+		if drop {
+			var err error
+			if dropped, err = dropDeadReleases(ctx, tx, a, id, channels); err != nil {
+				return err
+			}
+		}
+		b, err := tx.PurgeBuild(ctx, tenantID, id)
+		if err != nil {
+			return err
+		}
+		out = b
+		f := typedEvent(map[string]any{"build": b.ID, "source": label, "name": b.Name, "version": b.PackageVersion, "platform": b.Platform,
+			"slot": b.Slot(), "body_hash": b.BodyHash}, b.PackageType)
+		if drop {
+			f["releases"] = len(dropped)
+		}
+		switch {
+		case tenantID != "":
+			return sourceEvent(ctx, tx, tenantID, b.Source, a.String(), "catalogue.purge", "ext:"+b.Name, f)
+		case writable:
+			if err := tx.Event(ctx, owner, a.String(), "catalogue.purge", "ext:"+b.Name, f); err != nil {
+				return err
+			}
+		}
+		return tx.Event(ctx, "", a.String(), "catalogue.purge", "ext:"+b.Name, f)
+	}
+	if tenantID != "" {
+		if owner != tenantID {
+			return store.Build{}, nil, fmt.Errorf("%w: build %s", store.ErrNotFound, id) // another tenant's source's build
+		}
+		err = s.Store.InTenantTx(ctx, tenantID, locks, func(tx *store.Tx) error { return fn(tx, true) })
+	} else {
+		err = s.inSourceTxLocks(ctx, sc, locks, fn)
+	}
+	return out, dropped, err
+}
+
+// dropDeadReleases purges, in the purge's transaction, the releases of a taken-back build (spec 0053
+// phase 5b-1: dead, served nowhere and never made active again) in the channels whose locks the
+// transaction holds, each as a release's purge does (its slot kept, its pins left without a release
+// in their line gone, release.purge in the channel's tenant, the channel bumped); one in a channel of
+// a tenant being deleted is left to the reaper. A build not taken back is refused (ErrState) while it
+// is released; a release made meanwhile in another channel is a conflict.
+func dropDeadReleases(ctx context.Context, tx *store.Tx, a authz.Actor, id string, channels []string) ([]store.Candidate, error) {
+	rels, err := tx.BuildReleases(ctx, id)
+	if err != nil || len(rels) == 0 {
+		return nil, err
+	}
+	b, err := tx.GetBuild(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !b.Withdrawn() {
+		return nil, fmt.Errorf("%w: only a taken-back build's releases are dropped by its purge; yank and purge them first", ErrState)
+	}
+	var out []store.Candidate
+	chans := map[string]*store.Channel{}
+	for _, c := range rels {
+		if !slices.Contains(channels, c.ChannelID) {
+			return nil, store.ErrConflict // released meanwhile where no lock is held: read it again
+		}
+		ch, ok := chans[c.ChannelID]
+		if !ok {
+			got, err := tx.ChannelByID(ctx, c.ChannelID) // its tenant writable until commit
+			switch {
+			case errors.Is(err, store.ErrDeleting), errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrDeleted):
+			case err != nil:
+				return nil, err
+			default:
+				ch = &got
+			}
+			chans[c.ChannelID] = ch
+		}
+		if ch == nil {
+			continue // the reaper's
+		}
+		if err := purgeReleaseTx(ctx, tx, a, *ch, c); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// TrimLanded lets the collector take the upstreams' landed builds the catalogue keeps no more (spec
+// 0053 phase 5b-1: upstream sources only, their bodies can be fetched again; a tenant source's stay
+// landed until purged): a landed build is unlanded when no cell of its upstream holds its body, no
+// channel's delay keeps it (that of a channel that would place it by itself: PlacingDelays), and it
+// is not of the catalogue.keep_landed newest versions of its (type, name, platform, slot) in the
+// upstream's order (orderOf); a taken-back one is unlanded whatever keeps it. A build a release holds
+// stays landed (store.Unland). It returns how many it unlanded.
 func (s *Service) TrimLanded(ctx context.Context) (int, error) {
 	keep := s.keepLanded()
-	crowded, err := s.Store.CrowdedLanded(ctx, keep)
+	landed, err := s.Store.UpstreamLanded(ctx)
 	if err != nil {
 		return 0, err
 	}
-	by := map[[5]string][]store.LandedBuild{}
-	for _, b := range crowded {
-		k := [5]string{b.PackageType, b.Source, b.Name, b.Platform, b.Slot}
-		by[k] = append(by[k], b)
-	}
-	var drop []string
-	for _, group := range by {
-		var versions []string
-		for _, b := range group {
-			if !slices.Contains(versions, b.Version) {
-				versions = append(versions, b.Version)
-			}
+	bySource := map[string][]store.LandedBuild{}
+	var sources []string
+	for _, b := range landed {
+		if bySource[b.Source] == nil {
+			sources = append(sources, b.Source)
 		}
-		slices.SortFunc(versions, func(x, y string) int { return CompareVersions(y, x) })
-		kept := versions[:min(keep, len(versions))]
-		for _, b := range group {
-			if !slices.Contains(kept, b.Version) {
+		bySource[b.Source] = append(bySource[b.Source], b)
+	}
+	now := s.Store.Now()
+	var drop []string
+	for _, src := range sources {
+		cells, err := s.Store.CellBodies(ctx, strings.TrimPrefix(src, store.SourceUpstreamPrefix), "")
+		if err != nil {
+			return 0, err
+		}
+		delays, err := s.Store.PlacingDelays(ctx, src)
+		if err != nil {
+			return 0, err
+		}
+		byName := map[[2]string][]store.LandedBuild{}
+		for _, b := range bySource[src] {
+			k := [2]string{b.PackageType, b.Name}
+			byName[k] = append(byName[k], b)
+		}
+		for k, bs := range byName {
+			held := map[string]bool{} // the bodies the upstream's cells of the name hold
+			for _, h := range cells[k[1]] {
+				held[h] = true
+			}
+			builds := make([]store.Build, len(bs))
+			for i, b := range bs {
+				builds[i] = store.Build{PackageVersion: b.Version, BodyHash: b.BodyHash, CreatedAt: b.CreatedAt}
+			}
+			order := orderOf(src, builds, cells[k[1]])
+			newest := map[[2]string][]string{} // (platform, slot) → the versions kept as the newest
+			for _, b := range bs {
+				if !b.Withdrawn {
+					g := [2]string{b.Platform, b.Slot}
+					if !slices.Contains(newest[g], b.Version) {
+						newest[g] = append(newest[g], b.Version)
+					}
+				}
+			}
+			for g, vs := range newest {
+				at := []cell{{g[0], g[1]}}
+				slices.SortFunc(vs, func(x, y string) int { return order(at, y, x) })
+				newest[g] = vs[:min(keep, len(vs))]
+			}
+			delay := delays.Of(k[0], k[1])
+			for _, b := range bs {
+				switch {
+				case b.Withdrawn:
+				case held[b.BodyHash], delay > 0 && b.CreatedAt.Add(delay).After(now), slices.Contains(newest[[2]string{b.Platform, b.Slot}], b.Version):
+					continue
+				}
 				drop = append(drop, b.ID)
 			}
 		}
 	}
-	stale, err := s.Store.StaleMirrorLanded(ctx)
-	if err != nil {
-		return 0, err
-	}
-	for _, b := range stale {
-		drop = append(drop, b.ID)
-	}
-	return len(drop), s.Store.Unland(ctx, drop)
+	return s.Store.Unland(ctx, drop)
 }

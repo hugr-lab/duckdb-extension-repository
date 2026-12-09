@@ -15,7 +15,8 @@ import (
 // tenant:<name> or upstream:<id>), lists every take-back and lifts any. A publisher key, an
 // installer and another tenant's administrator are refused; the withdraw route is gone. A
 // taken-back version is served nowhere, shown withdrawn with its reason, never made current or
-// placed again, never purged, and its body never arrives again.
+// placed again, purged by nobody while released (spec 0053 phase 5b-1: 409), and its body never
+// arrives again.
 func TestTakeBackRoutes(t *testing.T) {
 	m := newMgmt(t)
 	ta, sa := m.toks["tenant admin"], m.toks["server admin"]
@@ -127,11 +128,13 @@ func TestTakeBackRoutes(t *testing.T) {
 		t.Fatalf("the entry shows it: %s", r.body)
 	}
 
-	// never current, placed or purged again; its body never arrives again
+	// never current or placed again, not purged while released; its body never arrives again
 	problem(m.call(t, "POST", T+"/channels/prod/extensions/geo_tools/releases/"+rel["id"].(string)+"/current", ta, "", "If-Match", "*"), "made current")
 	problem(m.call(t, "POST", T+"/channels/staging/extensions/geo_tools/releases/place", sa, `{"source":"tenant:acme","version":"1.0"}`),
 		"placed again")
-	problem(m.call(t, "DELETE", T+"/catalogue/builds/"+build, ta, ""), "purged")
+	if r := m.call(t, "DELETE", T+"/catalogue/builds/"+build, ta, ""); r.status != 409 || r.json(t)["type"] != "urn:kista:problem:conflict" {
+		t.Fatalf("a released build purged: %d %s", r.status, r.body)
+	}
 	problem(m.upload(t, T+"/catalogue/extensions/geo_tools/builds"+q, key, geo), "the body again")
 
 	// the tenant's list: its own source's rows, paged; never another's or an installer's

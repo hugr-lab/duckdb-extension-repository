@@ -161,6 +161,7 @@ func client(r *http.Request) string {
 // problem types: a fixed set.
 const (
 	typeUnauthorized = "unauthorized"
+	typeForbidden    = "forbidden" // spec 0053 phase 5b-1: a server administrator's only (publishers.tenant_keys off)
 	typeNotFound     = "not-found"
 	typeMethod       = "method-not-allowed"
 	typeInvalid      = "invalid"
@@ -194,7 +195,7 @@ const (
 	typeEgressHost = "egress-host"
 )
 
-var titles = map[string]string{typeUnauthorized: "Unauthorized", typeNotFound: "Not Found", typeMethod: "Method Not Allowed",
+var titles = map[string]string{typeUnauthorized: "Unauthorized", typeForbidden: "Forbidden", typeNotFound: "Not Found", typeMethod: "Method Not Allowed",
 	typeInvalid: "Invalid", typeConflict: "Conflict", typePrecondition: "Precondition Failed",
 	typeRequired: "Precondition Required", typeTooLarge: "Content Too Large", typeMediaType: "Unsupported Media Type",
 	typeRateLimited: "Rate Limited", typeUploadSlots: "Upload Slots Taken", typeIngestBusy: "Ingest Busy", typeChunksBusy: "Chunks Busy",
@@ -508,7 +509,11 @@ type rule struct {
 	// channelAdmins admits a tenant principal without the verbs on a pathVerbs route (spec 0041: the
 	// events, which a channel's administrators read for their channel; the handler checks the subject)
 	channelAdmins bool
-	handle        handler
+	// tenantWide checks a pathVerbs route's verbs on the tenant, not on the path's channel or
+	// extension (spec 0053 phase 5b-1: an upload by hand is a tenant administrator's, never an
+	// extension administrator's)
+	tenantWide bool
+	handle     handler
 }
 
 type params map[string]string
@@ -531,13 +536,13 @@ func (rt route) match(segs []string) (params, bool) {
 
 var routes []route
 
-// readers may read an extension's releases: its administrators and the principals holding publish or
-// promote on it (spec 0008; a publisher key reads none, spec 0053 phase 5a-3).
-var readers = []authz.Verb{authz.VerbAdmin, authz.VerbPublish, authz.VerbPromote}
+// readers may read an extension's releases: its administrators and the principals holding promote on
+// it (spec 0008; a publisher key reads none, spec 0053 phase 5a-3; phase 5b-1: publish is no grant's).
+var readers = []authz.Verb{authz.VerbAdmin, authz.VerbPromote}
 
 // attachmentReaders may reach the extension's attachment routes (spec 0011; the service decides
-// exactly), attachmentWriters may attach (a holder of publish, or a publisher key, attaches an SBOM or
-// provenance).
+// exactly), attachmentWriters may attach (its administrators; a publisher key, publish being a key's
+// alone since spec 0053 phase 5b-1, attaches an SBOM or provenance).
 var (
 	attachmentReaders = []authz.Verb{authz.VerbAdmin, authz.VerbAudit}
 	attachmentWriters = []authz.Verb{authz.VerbAdmin, authz.VerbPublish}
@@ -654,18 +659,19 @@ func init() {
 		{"tenants/{t}/channels/{c}/duckdb-versions/{v}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).removeChannelVersion)}},
 		// spec 0033: the catalogue through the tenant's sources, read by its administrators
 		{"tenants/{t}/catalogue", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogue)}},
-		// publishing into the catalogue only: publish on the name tenant-wide (a principal's, or a
-		// publisher key's signed request); before the entry's route, which an extension named
-		// "extensions" would match
+		// publishing into the catalogue only (spec 0053 phase 5b-1): a tenant administrator's upload by
+		// hand (admin on the tenant, never on the name), or a publisher key's signed request (publish, a
+		// key's alone); before the entry's route, which an extension named "extensions" would match
 		{"tenants/{t}/catalogue/extensions/{ext}/builds", map[string]rule{
-			http.MethodPost: {access: pathVerbs, verbs: []authz.Verb{authz.VerbPublish}, manage: true, raw: true, publishers: true,
-				handle: (*Handler).publishToCatalogue}}},
+			http.MethodPost: {access: pathVerbs, verbs: []authz.Verb{authz.VerbAdmin, authz.VerbPublish}, tenantWide: true, manage: true, raw: true,
+				publishers: true, handle: (*Handler).publishToCatalogue}}},
 		// spec 0053 phase 5b-1: a version of the tenant's own source taken back (admin on the name; never
 		// a publisher key), its take-backs read and lifted (the tenant's administrators)
 		{"tenants/{t}/catalogue/extensions/{ext}/versions/{v}/take-back", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).takeBack)}},
 		{"tenants/{t}/catalogue/take-backs", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).takeBacks),
 			http.MethodDelete: m(pathAdmin, (*Handler).lift)}},
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogueEntry)}},
+		// spec 0053 phase 5b-1: a build of its sources purged by the tenant's administrators (a tombstone)
 		{"tenants/{t}/catalogue/builds/{id}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).purgeEntry)}},
 		// spec 0036: an entry's metadata and its icon, an access rule of their own: any verified caller
 		// of the tenant, its publisher keys' signed requests included; the service decides by the
@@ -680,6 +686,9 @@ func init() {
 		{"catalogue/{source}/extensions/{ext}/versions/{v}/take-back", map[string]rule{http.MethodPost: mb(serverAdmin, (*Handler).serverTakeBack)}},
 		{"catalogue/take-backs", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).serverTakeBacks),
 			http.MethodDelete: m(serverAdmin, (*Handler).serverLift)}},
+		// spec 0053 phase 5b-1: a server administrator purges a build of any source (?releases=drop: a
+		// taken-back build's dead releases first)
+		{"catalogue/builds/{id}", map[string]rule{http.MethodDelete: m(serverAdmin, (*Handler).serverPurge)}},
 		// spec 0031: a name's source in a channel ({name}, not {ext}: a channel's administrators)
 		{"tenants/{t}/channels/{c}/sources", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).channelSources)}},
 		// spec 0033: a channel following a whole source (its administrators')
@@ -1089,6 +1098,9 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 		}
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			res.PackageGroup = p["g"] // a group's administrators read it (spec 0017)
+		}
+		if ru.tenantWide {
+			res = authz.Resource{Tenant: name}
 		}
 		allowed := false
 		for _, v := range ru.verbs {

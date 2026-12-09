@@ -99,6 +99,11 @@ func (h *Handler) serviceErr(w http.ResponseWriter, err error, bodyRef bool) {
 	case errors.Is(err, authz.ErrDenied):
 		note(w, func(sw *statusWriter) { sw.refused = true })
 		notFound(w)
+	case errors.Is(err, authz.ErrServerOnly): // spec 0053 phase 5b-1: publishers.tenant_keys off
+		note(w, func(sw *statusWriter) { sw.refused = true })
+		problem(w, http.StatusForbidden, typeForbidden, strings.TrimPrefix(err.Error(), authz.ErrServerOnly.Error()+": "))
+	case errors.Is(err, store.ErrReleased): // spec 0053 phase 5b-1: a purge of a released build
+		problem(w, http.StatusConflict, typeConflict, publicRefusal(err))
 	case errors.Is(err, store.ErrNotFound):
 		if bodyRef {
 			problem(w, http.StatusBadRequest, typeInvalid, "a name in the body does not exist")

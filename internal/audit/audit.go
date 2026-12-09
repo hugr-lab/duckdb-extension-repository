@@ -181,7 +181,9 @@ var catalogue = map[Kind][]string{
 	// fingerprint (an event's key is always a key's id)
 	"catalogue.arrival": {"build", "name", "version", "platform", "slot", "body_hash", "source", "visibility", "package_type", "provenance",
 		"key", "fingerprint", "upstream", "url", "upstream_key", "trigger", "bundle"},
-	"catalogue.purge": {"build", "name", "version", "platform", "slot", "body_hash", "package_type", "reason", "key"},
+	// spec 0053 phase 5b-1: a tombstone; its source, and how many dead releases the server's purge of a
+	// taken-back build dropped first (each told as release.purge in its channel's tenant)
+	"catalogue.purge": {"build", "source", "name", "version", "platform", "slot", "body_hash", "package_type", "releases", "reason", "key"},
 	// spec 0033 phase A2: a channel's hold (spec 0053 phase 4d: a source's goes)
 	"catalogue.hold": {"channel", "hold", "before"},
 	// spec 0053 phase 5b-1: a version of a source taken back (spec 0033 phase B's withdrawal), told in

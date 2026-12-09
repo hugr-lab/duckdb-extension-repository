@@ -361,10 +361,35 @@ func typedAnswer(m map[string]any, packageType string) map[string]any {
 	return m
 }
 
+// purgeEntry purges a build of the tenant's sources that no release holds (spec 0033; spec 0053
+// phase 5b-1: a tombstone, its slot kept, the same body reviving it): DELETE
+// …/tenants/{t}/catalogue/builds/{id}, its administrators'; 409 while a release holds it.
 func (h *Handler) purgeEntry(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
 	if _, err := h.o.Releases.PurgeEntry(r.Context(), a, p["t"], p["id"]); err != nil {
-		h.serviceErr(w, err, false)
+		h.channelErr(w, err, false)
+		return
+	}
+	noContent(w)
+}
+
+// serverPurge purges a build of any source that no release holds, a deleted tenant's included (spec
+// 0053 phase 5b-1): DELETE /api/v1/catalogue/builds/{id}[?releases=drop], a server administrator's.
+// releases=drop purges a taken-back build's dead releases first (their slots kept); without it, or for
+// a build not taken back, a release holding it is 409.
+func (h *Handler) serverPurge(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	drop := false
+	switch v, ok := r.URL.Query()["releases"]; {
+	case !ok:
+	case len(v) == 1 && v[0] == "drop":
+		drop = true
+	default:
+		problem(w, http.StatusBadRequest, typeInvalid, "releases is drop (a taken-back build's dead releases purged first), or absent")
+		return
+	}
+	a, _ := c.actor()
+	if _, _, err := h.o.Releases.PurgeBuild(r.Context(), a, p["id"], drop); err != nil {
+		h.channelErr(w, err, false)
 		return
 	}
 	noContent(w)

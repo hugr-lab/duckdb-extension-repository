@@ -15,8 +15,8 @@ import (
 )
 
 // Download statistics (spec 0010 phase 2a): readable with audit on the tenant (everything), or with
-// admin, publish or promote on an extension by a token's principal (those names, in the channels
-// the grants cover); server administrators read everything.
+// admin or promote on an extension by a token's principal (those names, in the channels the grants
+// cover; spec 0053 phase 5b-1: publish is no grant's); server administrators read everything.
 
 const (
 	maxStatsDays = 366
@@ -25,7 +25,7 @@ const (
 
 var (
 	statsDims  = []string{"day", "channel", "source", "extension", "version", "platform", "duckdb_version"}
-	statsVerbs = []string{store.VerbAdmin, store.VerbPublish, store.VerbPromote}
+	statsVerbs = []string{store.VerbAdmin, store.VerbPromote}
 )
 
 // statsScope is what a caller may read: everything, or the (channel, extension) pairs its grants

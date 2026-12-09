@@ -71,7 +71,7 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   issuer remove <tenant> <name>                   removes its grants too
   issuer console <tenant> <name> (-client-id <id> [-scopes a,b] [-audience a] [-audience-parameter p] | -remove)
                   the administration console's public client at the issuer (spec 0015)
-  grant add <tenant> -principal kind:issuer|value -verb install|admin|publish|promote|audit... [-channel c]
+  grant add <tenant> -principal kind:issuer|value -verb install|admin|promote|audit... [-channel c]
             [-extension x | -extension-group g] [-type t]   a package type (spec 0034): a name's defaults to
                                                   duckdb_extension, a grant without one to * (every type)
   grant list <tenant> [-extension-group g] [-extension x [-type t]]
@@ -160,7 +160,9 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   put the tenant's own build into the catalogue (its source,
                                                   tenant:<tenant>): placed by the channels whose rules or
                                                   follows take it, or by hand (release place)
-  catalogue purge <tenant> <build-id>             delete a build no release holds; its slot is free again
+  catalogue purge <build-id> [-drop-releases]     purge a build of any source no release holds (spec 0053): its body goes,
+                                                  its slot stays taken (the same body published again revives it);
+                                                  -drop-releases purges a taken-back build's dead releases first
   catalogue take-back <source> <name> <version> -reason <text> [-type t]
                                                   take back a version of a source (tenant:<tenant> or upstream:<id>;
                                                   spec 0053): served and placed nowhere from then on, in every
@@ -374,6 +376,11 @@ func removedCommand(args []string) string {
 		return ""
 	}
 	switch args[0] + " " + args[1] {
+	case "catalogue purge": // spec 0053 phase 5b-1: a build's id names it server-wide
+		if len(slices.DeleteFunc(slices.Clone(args[2:]), func(a string) bool { return strings.HasPrefix(a, "-") })) == 2 {
+			return "catalogue purge <tenant> <build-id> was removed (spec 0053 phase 5b-1): catalogue purge <build-id> " +
+				"[-drop-releases] (a build's id names it server-wide)"
+		}
 	case "catalogue withdraw": // spec 0053 phase 5b-1
 		return "catalogue withdraw was removed (spec 0053 phase 5b-1): catalogue take-back <source> <name> <version> -reason <text> " +
 			"(source tenant:<tenant> or upstream:<id>); catalogue lift <source> <name> <version> lifts it"
@@ -2588,8 +2595,9 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 	source := fs.String("source", "", "")
 	name := fs.String("name", "", "")
 	private := fs.Bool("private", false, "")
-	ptype := fs.String("type", "", "")    // spec 0034: the catalogue's package type
-	reason := fs.String("reason", "", "") // spec 0053 phase 5b-1: a take-back's
+	ptype := fs.String("type", "", "")                  // spec 0034: the catalogue's package type
+	reason := fs.String("reason", "", "")               // spec 0053 phase 5b-1: a take-back's
+	dropReleases := fs.Bool("drop-releases", false, "") // spec 0053 phase 5b-1: a purge's
 	// spec 0036: an entry's metadata; spec 0050: its links and its licence text
 	iconFile, clearIcon := fs.String("icon", "", ""), fs.Bool("clear-icon", false, "")
 	text, clearText := map[string]*string{}, map[string]*bool{}
@@ -2618,7 +2626,8 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		edit.clear[m] = *clearText[m]
 		metaFlags = metaFlags || set[m] || *clearText[m]
 	}
-	if *reason != "" && sub != "take-back" || (sub == "take-back" || sub == "lift") && (*source != "" || *name != "" || *private) ||
+	if *reason != "" && sub != "take-back" || *dropReleases && sub != "purge" ||
+		(sub == "take-back" || sub == "lift" || sub == "purge") && (*source != "" || *name != "" || *private) ||
 		sub == "take-backs" && *private ||
 		metaFlags && sub != "meta" || sub == "meta" && (*source != "" || *name != "" || *private || *reason != "") ||
 		set["icon"] && (*clearIcon || *iconFile == "") {
@@ -2705,12 +2714,16 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		for _, p := range placed {
 			a.logf("placed in %s (%s)", p.Channel, p.State)
 		}
-	case sub == "purge" && len(pos) == 2:
-		b, err := a.svc.Releases.PurgeEntry(ctx, a.actor, pos[0], pos[1])
+	case sub == "purge" && len(pos) == 1: // spec 0053 phase 5b-1: the server's, any source's build
+		b, dropped, err := a.svc.Releases.PurgeBuild(ctx, a.actor, pos[0], *dropReleases)
 		if err != nil {
 			return err
 		}
-		a.logf("catalogue purge %s %s %s %s %s", pos[0], b.Name, b.PackageVersion, b.Platform, b.Slot())
+		label, err := a.svc.Store.SourceLabel(ctx, b.Source)
+		if err != nil {
+			label = b.Source
+		}
+		a.logf("catalogue purge %s %s %s %s %s %s (%d releases dropped)", b.ID, label, b.Name, b.PackageVersion, b.Platform, b.Slot(), len(dropped))
 	case sub == "list" && len(pos) == 1:
 		es, err := a.svc.Releases.Catalogue(ctx, a.actor, pos[0], typ, *source, *name)
 		if err != nil {

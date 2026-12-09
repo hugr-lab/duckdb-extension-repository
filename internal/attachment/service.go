@@ -78,8 +78,9 @@ type AttachInput struct {
 }
 
 // Attach stores a document about a body of ext. Administrators (tenant-wide, or of the extension
-// without a channel) attach any kind as the tenant; a holder of publish on the extension without a
-// channel attaches an SBOM or provenance, as itself, for a body it published.
+// without a channel) attach any kind as the tenant; one of the tenant's publisher keys (publish, a
+// key's alone: spec 0053 phase 5b-1, no grant gives it) attaches an SBOM or provenance, as itself,
+// for a body it published.
 func (s *Service) Attach(ctx context.Context, a authz.Actor, tenant string, pkg pkgtype.Key, in AttachInput) (store.Attachment, error) {
 	origin := store.AttachedByTenant
 	admin, err := s.administers(ctx, a, tenant, pkg)
@@ -87,6 +88,9 @@ func (s *Service) Attach(ctx context.Context, a authz.Actor, tenant string, pkg 
 		return store.Attachment{}, err
 	}
 	if !admin {
+		if a.Kind != authz.ActorPublisher {
+			return store.Attachment{}, authz.ErrDenied
+		}
 		ok, err := s.allowed(ctx, a, authz.VerbPublish, authz.Resource{Tenant: tenant, Package: pkg.Name, PackageType: pkg.Type})
 		if err != nil {
 			return store.Attachment{}, err

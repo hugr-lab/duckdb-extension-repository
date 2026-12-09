@@ -84,7 +84,7 @@ func headersFile(path string) (http.Header, error) {
 // securitySettings are the configuration sections server.start digests (spec 0010).
 func securitySettings(cfg config.Config) map[string]any {
 	return map[string]any{"profile": cfg.Profile, "signers": cfg.Signers, "blob": cfg.Blob, "serve": cfg.Serve,
-		"egress": cfg.Egress, "auth": cfg.Auth, "publish": cfg.Publish, "upstreams": cfg.Upstreams, "events": cfg.Events,
+		"egress": cfg.Egress, "auth": cfg.Auth, "publish": cfg.Publish, "publishers": cfg.Publishers, "upstreams": cfg.Upstreams, "events": cfg.Events,
 		"statistics": cfg.Statistics, "telemetry": cfg.Telemetry, "tenants": cfg.Tenants, "rotation": cfg.Rotation,
 		"limits": map[string]any{"defaults": cfg.Limits, "ceilings": cfg.Limits.Ceilings.Set()}}
 }

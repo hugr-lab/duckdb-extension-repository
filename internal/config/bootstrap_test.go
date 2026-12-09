@@ -45,6 +45,10 @@ bootstrap:
 		"an unknown verb": {base + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/x' },
   grants: [ { principal: "role:entra|x", verbs: [own] } ] }
 `, "verbs"},
+		// spec 0053 phase 5b-1: publish is no grant's verb
+		"publish": {base + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/x' },
+  grants: [ { principal: "client:entra|ci", verbs: [publish] } ] }
+`, "publish is no grant verb"},
 		"admin to a client": {base + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/x' },
   grants: [ { principal: "client:entra|app", verbs: [admin] } ] }
 `, "never an administrator"},

@@ -170,7 +170,8 @@ func TestPackageTypes(t *testing.T) {
 			}
 		}
 
-		// landed builds of the other type: a crowded name (two versions) and a mirror's stale cell
+		// landed builds of the other type: the tenant's own (never trimmed: spec 0053 phase 5b-1) and a
+		// removed mirror's
 		more := cppBuild(tn, "snowflake", "1.1.0", "5")
 		more.PackageType, more.Source, more.Origin = testType, psrc, store.OriginPublication
 		mirrored := cppBuild(tn, "snowflake", "1.0.0", "6")
@@ -204,9 +205,8 @@ func TestPackageTypes(t *testing.T) {
 			}
 			return n
 		}
-		crowded := func(ctx context.Context) ([]store.LandedBuild, error) { return s.CrowdedLanded(ctx, 1) }
-		if c, m := landedOf(crowded), landedOf(s.StaleMirrorLanded); c != 2 || m != 1 {
-			t.Fatalf("the other type's landed builds: %d crowded, %d stale", c, m)
+		if m := landedOf(s.UpstreamLanded); m != 1 {
+			t.Fatalf("the other type's landed builds the trim reads: %d", m)
 		}
 
 		// a downgrade: the type is not known here any more, and its rows are read as nothing
@@ -233,8 +233,8 @@ func TestPackageTypes(t *testing.T) {
 			t.Fatalf("expired licences of the types known: %+v %v", ls, err)
 		}
 		// nor are its landed builds unlanded here
-		if c, m := landedOf(crowded), landedOf(s.StaleMirrorLanded); c != 0 || m != 0 {
-			t.Fatalf("an unknown type's landed builds: %d crowded, %d stale", c, m)
+		if m := landedOf(s.UpstreamLanded); m != 0 {
+			t.Fatalf("an unknown type's landed builds: %d", m)
 		}
 	})
 }

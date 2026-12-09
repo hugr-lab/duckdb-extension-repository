@@ -7,7 +7,9 @@
 -- withdrawn_reason (the row's reason now) and withdrawn_versions go. A remote's revocations are never
 -- read or applied (the owner's, 2026-12-09): upstream_revocations, upstream_blocks, upstream_yanks
 -- and the upstream's switch (revocations, revocations_etag) go; so does a build's revoked_at (a
--- removed key's versions are taken back instead). The grant verb publish goes from grants and group
+-- removed key's versions are taken back instead). A build's purge keeps its row, a tombstone
+-- (purged_at): its slot stays taken in its source, so another body of the version never arrives,
+-- and the same body published again revives it. The grant verb publish goes from grants and group
 -- grants: a grant left with no verb is deleted, and so is one that became the same as another (the
 -- older stays). The precheck (Go, liftClean) refuses a store holding an upstream, a build or a row
 -- naming a source ("start from a fresh store"). An older replica reads withdrawn_versions,
@@ -33,6 +35,8 @@ DROP TABLE withdrawn_versions
 ALTER TABLE builds DROP COLUMN withdrawn_reason
 -- +statement
 ALTER TABLE builds DROP COLUMN revoked_at
+-- +statement
+ALTER TABLE builds ADD COLUMN purged_at TEXT NULL
 -- +statement
 DROP TABLE upstream_revocations
 -- +statement

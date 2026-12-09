@@ -116,10 +116,16 @@ func (s *Service) scope(ctx context.Context, a authz.Actor, tenant, source strin
 // (a deleted tenant's builds stay in the catalogue: the server takes them back, told at the server
 // only).
 func (s *Service) inSourceTx(ctx context.Context, sc takeBackScope, fn func(tx *store.Tx, writable bool) error) error {
+	return s.inSourceTxLocks(ctx, sc, sc.locks(), fn)
+}
+
+// inSourceTxLocks is inSourceTx under the locks given (the source's, then others: spec 0053 phase
+// 5b-1, a purge's channels).
+func (s *Service) inSourceTxLocks(ctx context.Context, sc takeBackScope, locks []string, fn func(tx *store.Tx, writable bool) error) error {
 	if sc.tenant {
-		return s.Store.InTenantTx(ctx, sc.owner, sc.locks(), func(tx *store.Tx) error { return fn(tx, true) })
+		return s.Store.InTenantTx(ctx, sc.owner, locks, func(tx *store.Tx) error { return fn(tx, true) })
 	}
-	return s.Store.InTxLocks(ctx, sc.locks(), func(tx *store.Tx) error {
+	return s.Store.InTxLocks(ctx, locks, func(tx *store.Tx) error {
 		writable := sc.owner != ""
 		if writable {
 			switch err := tx.WritableTenant(ctx, sc.owner, false); {

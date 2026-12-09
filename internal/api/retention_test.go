@@ -213,16 +213,20 @@ func TestRetentionPlanAndPins(t *testing.T) {
 		p[0]["bytes"].(float64) <= 0 || p[0]["kept"].(map[string]any)["v2.0.0"].([]any)[0] != "3.0" {
 		t.Fatalf("the plan's retire: %v", p)
 	}
+	// spec 0053 phase 5b-1: a release no longer unlands its build, so the catalogue holds every body
+	// (the build stays until its own purge)
 	rel := p[0]["releases"].([]any)[0].(map[string]any)
-	if rel["shared"] != true || len(rel["shared_by"].([]any)) != 1 || rel["shared_by"].([]any)[0] != "staging" || rel["others"] != float64(0) {
+	if rel["shared"] != true || len(rel["shared_by"].([]any)) != 2 || rel["shared_by"].([]any)[0] != "staging" ||
+		rel["shared_by"].([]any)[1] != "catalogue" || rel["others"] != float64(0) {
 		t.Fatalf("a tenant administrator's shared_by: %v", rel)
 	}
 	rel = retire(plan(carl, ""))[0]["releases"].([]any)[0].(map[string]any)
-	if rel["shared"] != true || len(rel["shared_by"].([]any)) != 0 || rel["others"] != float64(1) {
+	if rel["shared"] != true || len(rel["shared_by"].([]any)) != 1 || rel["shared_by"].([]any)[0] != "catalogue" || rel["others"] != float64(1) {
 		t.Fatalf("a channel administrator's shared_by: %v", rel)
 	}
-	if rel := p[1]["releases"].([]any)[0].(map[string]any); rel["shared"] != false {
-		t.Fatalf("2.0's body is prod's alone: %v", rel)
+	if rel := p[1]["releases"].([]any)[0].(map[string]any); rel["shared"] != true || len(rel["shared_by"].([]any)) != 1 ||
+		rel["shared_by"].([]any)[0] != "catalogue" {
+		t.Fatalf("2.0's body is prod's and the catalogue's: %v", rel)
 	}
 	// paging by (name, version)
 	page := plan(ta, "?limit=1")

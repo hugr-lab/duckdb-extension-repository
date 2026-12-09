@@ -22,17 +22,22 @@ const (
 	PrincipalIssuer  = "issuer"
 )
 
-// Grant verbs: spec 0006's, and spec 0008's publish and promote (never implied by admin).
+// Grant verbs: spec 0006's, and spec 0008's promote (never implied by admin). Spec 0053 phase 5b-1:
+// publish is no grant's (an upload by hand is a tenant administrator's; CI publishes with the
+// tenant's publisher keys, authz.VerbPublish being a key's alone).
 const (
 	VerbInstall = "install"
 	VerbAdmin   = "admin"
-	VerbPublish = "publish"
 	VerbPromote = "promote"
 	VerbAudit   = "audit" // read a tenant's events and statistics (spec 0010)
 )
 
 // Verbs are every grant verb.
-var Verbs = []string{VerbInstall, VerbAdmin, VerbPublish, VerbPromote, VerbAudit}
+var Verbs = []string{VerbInstall, VerbAdmin, VerbPromote, VerbAudit}
+
+// PublishVerbGone is why a grant naming publish is refused (spec 0053 phase 5b-1).
+const PublishVerbGone = "publish is no grant verb: an upload by hand is a tenant administrator's (admin on the tenant), " +
+	"and CI publishes with the tenant's publisher keys"
 
 // MaxGrants is the most grants a tenant may hold: every request's authorization is linear in them.
 var MaxGrants = 1000
@@ -301,8 +306,11 @@ func (t *Tx) InsertGrant(ctx context.Context, g *Grant) error {
 		return fmt.Errorf("%w: a grant needs a verb", ErrInvalid)
 	}
 	for _, v := range g.Verbs {
+		if v == "publish" {
+			return fmt.Errorf("%w: %s", ErrInvalid, PublishVerbGone)
+		}
 		if !slices.Contains(Verbs, v) {
-			return fmt.Errorf("%w: verb %q (install, admin, publish, promote or audit)", ErrInvalid, v)
+			return fmt.Errorf("%w: verb %q (install, admin, promote or audit)", ErrInvalid, v)
 		}
 		// audit reads the tenant's log: a tenant-wide grant, never an issuer-wide one (spec 0010)
 		if v == VerbAudit && (g.ChannelID != "" || g.Package != "" || g.PackageGroupID != "" || g.Kind == PrincipalIssuer) {

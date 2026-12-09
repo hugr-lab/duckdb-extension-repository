@@ -62,7 +62,7 @@ func TestTwoTenantsOneBody(t *testing.T) {
 		if got, ok, err := s.BuildOf(ctx, a.ID, typ, srcA, "geo", x); err != nil || !ok || got.ID != ga.ID {
 			t.Errorf("the tenant's own: %+v %v %v", got, ok, err)
 		}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.DeleteEntry(ctx, a.ID, gb.ID); return err }); !errors.Is(err, store.ErrNotFound) {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, a.ID, gb.ID); return err }); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("another tenant's entry purged: %v", err)
 		}
 		inTx(t, s, func(tx *store.Tx) error {
@@ -241,10 +241,10 @@ func TestTwoTenantsOneBody(t *testing.T) {
 		if _, ok, err := s.BuildOf(ctx, a.ID, typ, srcUA, "geo", x); err != nil || !ok {
 			t.Errorf("a removed upstream's build, read by its tenant: %v %v", ok, err)
 		}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.DeleteEntry(ctx, b.ID, gua.ID); return err }); !errors.Is(err, store.ErrNotFound) {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, b.ID, gua.ID); return err }); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("another tenant purged a removed upstream's build: %v", err)
 		}
-		inTx(t, s, func(tx *store.Tx) error { _, err := tx.DeleteEntry(ctx, a.ID, gua.ID); return err })
+		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, a.ID, gua.ID); return err })
 		again := store.Build{Source: srcUA, Name: "geo", PackageVersion: "2.0", Platform: "linux_amd64", ABI: store.ABICPP,
 			DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("2", 64), Origin: store.OriginUpstream, CreatedBy: "upstream"}
 		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, a.ID, &again) }); !errors.Is(err, store.ErrSourceGone) {

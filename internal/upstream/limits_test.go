@@ -222,15 +222,21 @@ func TestRunAtLimitKeepsBodies(t *testing.T) {
 		if c := en.cell(t, "acl"); c.BodyHash != landed.BodyHash {
 			t.Fatalf("the failed record lost its body: %+v", c)
 		}
-		if stale, err := en.st.StaleMirrorLanded(ctx); err != nil || len(stale) != 0 {
-			t.Fatalf("the landed build is stale: %+v %v", stale, err)
+		// spec 0053 phase 5b-1: the trim keeps the build its cell holds landed
+		if _, err := en.rel.TrimLanded(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := store.CountRaw(ctx, en.st, "builds", "body_hash = ? AND landed = ?", landed.BodyHash, true); err != nil || n != 1 {
+			t.Fatalf("the cell's landed build trimmed: %d %v", n, err)
 		}
 	})
 }
 
 // Spec 0038: a source's full catalogue (spec 0033: catalogue.max_bytes, the backlog counted) in a
 // run: the cell (its build landed, fetched conditionally) is failed, not rejected, keeping the body it
-// held, and the run ends failed; placing the build placed nowhere makes room.
+// held, and the run ends failed. Spec 0053 phase 5b-1: a release keeps its build landed and in the
+// backlog; once 1.0's release is purged and the trim lets 1.0 go (no cell holds it, its delay none,
+// not of the keep_landed newest), the intake refused for room evicts it and tries again: 3.0 lands.
 func TestRunAtFullCatalogue(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
@@ -255,9 +261,9 @@ func TestRunAtFullCatalogue(t *testing.T) {
 		if err != nil || used == 0 {
 			t.Fatalf("the backlog: %d %v", used, err)
 		}
-		// room for one body as long as 2.0's (3.0's is), not for two: 3.0 alone would fit, beside 2.0,
-		// placed nowhere, it does not
-		en.rel.MaxBytes = 2*used - 1
+		// the backlog is 1.0 (released in prod, landed) and 2.0 (landed, placed nowhere), bodies of one
+		// length: room for one more is not left
+		en.rel.MaxBytes = used*3/2 - 1
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("3.0", "v2.0.0"), 3, "acl_duckdb_cpp_init"))
 		r := en.sync(t, false)
 		if r.Counts[store.CellFailed] != 1 || !strings.Contains(r.Error, "the run failed") {
@@ -269,12 +275,39 @@ func TestRunAtFullCatalogue(t *testing.T) {
 		if rejected, _ := en.runEvents(t, u.TenantID, "upstream.rejected", "failed"); rejected != 0 {
 			t.Fatalf("%d upstream.rejected events", rejected)
 		}
-		// placed by hand, 2.0 leaves the backlog: 3.0 lands under the same bound
+		// placed by hand, 2.0 stays in the backlog (a release keeps its build): still no room
 		if _, _, err := en.rel.Place(ctx, admin, "acme", "prod", "acl", release.PlaceOptions{Source: v.Source, Version: "2.0"}); err != nil {
 			t.Fatal(err)
 		}
+		if r := en.sync(t, false); r.Counts[store.CellFailed] != 1 {
+			t.Fatalf("2.0 placed: %+v", r)
+		}
+		// 1.0's release yanked and purged, the trim lets 1.0 go (keep 1: 2.0, its cell's, is the newest);
+		// the intake evicts it and 3.0 lands under the same bound
+		rels, err := en.rel.List(ctx, admin, "acme", "prod", "acl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rels {
+			if r.PackageVersion != "1.0" {
+				continue
+			}
+			if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "acl", r.ID, release.Yank, 0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := en.rel.Purge(ctx, admin, "acme", "prod", "acl", r.ID, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		en.rel.KeepLanded = 1
+		if n, err := en.rel.TrimLanded(ctx); err != nil || n != 1 {
+			t.Fatalf("trimmed: %d %v", n, err)
+		}
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 || r.Error != "" {
 			t.Fatalf("with room: %+v", r)
+		}
+		if n, err := store.CountRaw(ctx, en.st, "builds", "source = ? AND package_version = '1.0'", store.UpstreamSource(u.ID)); err != nil || n != 0 {
+			t.Fatalf("1.0 not evicted: %d %v", n, err)
 		}
 	})
 }

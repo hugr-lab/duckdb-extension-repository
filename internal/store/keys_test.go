@@ -130,14 +130,15 @@ func TestTenantKeyRecords(t *testing.T) {
 }
 
 // Spec 0053 phase 5a-3: a grant names an issuer's principal; the kind publisher, and a grant without
-// an issuer, are refused.
+// an issuer, are refused; phase 5b-1: so is the verb publish.
 func TestGrantsIssuerOnly(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		tn, _ := fixture(t, s)
 		for name, bad := range map[string]store.Grant{
-			"publisher": {TenantID: tn.ID, Kind: "publisher", Value: "p", Verbs: []string{"publish"}},
-			"no issuer": {TenantID: tn.ID, Kind: store.PrincipalSubject, Value: "x", Verbs: []string{"publish"}},
+			"publisher": {TenantID: tn.ID, Kind: "publisher", Value: "p", Verbs: []string{"install"}},
+			"no issuer": {TenantID: tn.ID, Kind: store.PrincipalSubject, Value: "x", Verbs: []string{"install"}},
+			"publish":   {TenantID: tn.ID, IssuerID: "i", Kind: store.PrincipalSubject, Value: "x", Verbs: []string{"publish"}},
 		} {
 			b := bad
 			if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertGrant(ctx, &b) }); !errors.Is(err, store.ErrInvalid) {

@@ -53,7 +53,7 @@ AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = ` + tenant + ` AND x.
 // not taken back (spec 0053 phase 5b-1: its mark), its body not blocked in the tenant, and placed
 // again by someone (not neverPlaced: purged for good and released nowhere).
 func upstreamAvailable(tenant string) string {
-	return `b.source LIKE 'upstream:%' AND b.withdrawn_at IS NULL
+	return `b.source LIKE 'upstream:%' AND b.withdrawn_at IS NULL AND b.purged_at IS NULL
 AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = ` + tenant + ` AND x.body_hash = b.body_hash)
 AND NOT ` + neverPlacedIn(tenant)
 }

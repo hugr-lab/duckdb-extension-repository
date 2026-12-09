@@ -342,8 +342,13 @@ func TestAdminCLI(t *testing.T) {
 	run(1, "catalogue", "meta", "acme", "tenant:acme", "nothere")
 	run(1, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-summary", "two\nlines")
 	run(2, "catalogue", "add", "acme", file) // no -name
-	run(1, "catalogue", "purge", "acme", "nothere")
-	run(1, "catalogue", "purge", "acme", bid) // a release holds it
+	// spec 0053 phase 5b-1: the server's purge, a build's id naming it server-wide (the tenant's form is
+	// gone: TestRemovedCommandValues)
+	run(1, "catalogue", "purge", "nothere")
+	run(2, "catalogue", "purge", "acme", bid)
+	run(2, "catalogue", "purge", bid, "-reason", "x")
+	run(1, "catalogue", "purge", bid)                   // a release holds it
+	run(1, "catalogue", "purge", bid, "-drop-releases") // not taken back: its releases are live
 	// -early goes with a source's hold (spec 0053 phase 4d)
 	run(2, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant:acme", "-version", "1.0", "-early")
 
@@ -949,6 +954,7 @@ func TestRemovedCommandValues(t *testing.T) {
 	for _, args := range [][]string{
 		{"release", "place", "acme/prod", "-name", "early", "-source", "tenant:acme", "-version", "1.0"},
 		{"upstream", "add", "acme", "channel", "-kind", "duckdb-core", "-platforms", "linux_amd64"},
+		{"catalogue", "purge", "b"}, {"catalogue", "purge", "b", "-drop-releases"}, // spec 0053 phase 5b-1: the server's form
 	} {
 		if why := removedCommand(args); why != "" {
 			t.Errorf("%v refused as removed: %s", args, why)
@@ -960,6 +966,7 @@ func TestRemovedCommandValues(t *testing.T) {
 		{"tenant", "limits", "acme", "-bytes", "1GiB"}, {"tenant", "limits", "acme", "-publishers=1"},
 		{"catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "x"},
 		// spec 0053 phase 5b-1
+		{"catalogue", "purge", "acme", "b"}, {"catalogue", "purge", "acme", "b", "-drop-releases"},
 		{"upstream", "revocations", "acme", "core"}, {"upstream", "revocation", "lift", "acme", "core", "b"},
 		{"upstream", "add", "acme", "x", "-revocations"}, {"tenant", "publisher-key", "remove", "acme", "k", "-purge-held"}} {
 		if removedCommand(args) == "" {

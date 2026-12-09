@@ -44,9 +44,10 @@ func TestCovers(t *testing.T) {
 		r     authz.Resource
 		want  bool
 	}{
-		// spec 0052: no name narrows a grant: a wide publish or promote reaches DuckDB's names
-		{"tenant publish on httpfs", g("subject", "me", "", "", "publish"), "publish", httpfs, true},
-		{"channel publish on httpfs", g("subject", "me", "prod", "", "publish"), "publish", httpfs, true},
+		// spec 0052: no name narrows a grant: a wide promote reaches DuckDB's names; spec 0053 phase
+		// 5b-1: no grant gives publish (a stored one from before is covered by nothing)
+		{"tenant publish on httpfs", g("subject", "me", "", "", "publish"), "publish", httpfs, false},
+		{"channel publish on httpfs", g("subject", "me", "prod", "", "publish"), "publish", httpfs, false},
 		{"tenant promote on httpfs", g("subject", "me", "", "", "promote"), "promote", httpfs, true},
 		{"channel promote on httpfs", g("subject", "me", "prod", "", "promote"), "promote", httpfs, true},
 		{"another channel's publish on httpfs", g("subject", "me", "staging", "", "publish"), "publish", httpfs, false},
@@ -94,8 +95,8 @@ func TestCovers(t *testing.T) {
 }
 
 // A grant on an extension group (spec 0017) covers its members as grants on each would, never the
-// tenant or a channel; publish and promote reach every member, DuckDB's names too (spec 0052); never audit; and reads the
-// group with admin.
+// tenant or a channel; promote reaches every member, DuckDB's names too (spec 0052); never publish
+// (spec 0053 phase 5b-1) nor audit; and reads the group with admin.
 func TestCoversGroups(t *testing.T) {
 	me := auth.Principals{{IssuerID: "i1", Kind: store.PrincipalSubject, Value: "me"}: true, {IssuerID: "i1", Kind: store.PrincipalIssuer}: true}
 	members := map[pkgtype.Key]bool{pkgtype.Of("tresor"): true, pkgtype.Of("httpfs"): true}
@@ -132,8 +133,7 @@ func TestCoversGroups(t *testing.T) {
 		{"never a channel", g("subject", "", "admin"), "admin", prod, false},
 		{"in its channel", g("subject", "prod", "install"), "install", tresor, true},
 		{"not in another channel", g("subject", "prod", "install"), "install", tresorStaging, false},
-		{"publish on a member", g("subject", "", "publish"), "publish", tresor, true},
-		{"publish reaches a member DuckDB has too", g("subject", "", "publish"), "publish", httpfs, true},
+		{"publish on a member: no grant's (spec 0053 phase 5b-1)", g("subject", "", "publish"), "publish", tresor, false},
 		{"promote reaches a member DuckDB has too", g("subject", "", "promote"), "promote", httpfs, true},
 		{"admin on a member DuckDB has too", g("subject", "", "admin"), "admin", httpfs, true},
 		{"admin does not imply publish", g("subject", "", "admin"), "publish", tresor, false},

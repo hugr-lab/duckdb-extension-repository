@@ -375,7 +375,10 @@ func validateBootstrap(bad func(string, ...any), c Config) {
 			bad("%s.verbs is required", where)
 		}
 		for _, v := range g.Verbs {
-			if !slices.Contains(store.Verbs, v) {
+			switch {
+			case v == "publish": // spec 0053 phase 5b-1
+				bad("%s.verbs: %s", where, store.PublishVerbGone)
+			case !slices.Contains(store.Verbs, v):
 				bad("%s.verbs: %q is none of %s", where, v, strings.Join(store.Verbs, ", "))
 			}
 		}

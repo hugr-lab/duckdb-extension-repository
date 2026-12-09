@@ -95,7 +95,14 @@ type Build struct {
 	// take-back's row, which holds the reason): served nowhere, never placed again, its body never
 	// arriving again in its source. Zero: not taken back.
 	WithdrawnAt time.Time
+	// PurgedAt is when it was purged (spec 0053 phase 5b-1): its row stays, a tombstone without its
+	// body, keeping its slot taken in its source; offered, placed, served and counted nowhere until
+	// the same body arrives again and revives it. Zero: not purged.
+	PurgedAt time.Time
 }
+
+// Purged reports whether the build is a tombstone (spec 0053 phase 5b-1: PurgedAt).
+func (b Build) Purged() bool { return !b.PurgedAt.IsZero() }
 
 // Withdrawn reports whether the build is taken back (spec 0033 phase B; spec 0053 phase 5b-1:
 // WithdrawnAt, its row's mark).
@@ -148,7 +155,7 @@ func (b Build) Slot() string {
 
 const buildCols = `id, source, name, package_version, platform, abi, duckdb_version, c_api_major, c_api_minor,
 c_api_patch, body_hash, origin, origin_signature, created_at, created_by, checked, visibility, provenance, package_type,
-publisher_key_id, landed, withdrawn_at, body_len`
+publisher_key_id, landed, withdrawn_at, body_len, purged_at`
 
 func scanBuild(r interface{ Scan(...any) error }) (Build, error) {
 	var b Build
@@ -158,7 +165,7 @@ func scanBuild(r interface{ Scan(...any) error }) (Build, error) {
 	var n sql.NullInt64
 	err := r.Scan(&b.ID, &b.Source, &b.Name, &b.PackageVersion, &b.Platform, &b.ABI, &dv, &ma, &mi, &pa,
 		&b.BodyHash, &b.Origin, &b.OriginSignature, scanTime{&b.CreatedAt}, &b.CreatedBy, &b.Checked, &b.Visibility, &prov, &b.PackageType,
-		&key, &b.Landed, scanTime{&b.WithdrawnAt}, &n)
+		&key, &b.Landed, scanTime{&b.WithdrawnAt}, &n, scanTime{&b.PurgedAt})
 	b.DuckDBVersion, b.Provenance, b.PublisherKeyID = dv.String, prov.String, key.String
 	b.BodyLen = n.Int64
 	if ma.Valid {
@@ -202,7 +209,8 @@ func marks(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), "
 // a lock its removal waits for (spec 0053 phase 5a-4, the deletion fence: SourceLive; another
 // tenant's source is ErrInvalid). A build taken back, by its version's row or its own, never arrives
 // again, whatever its source (spec 0053 phase 5b-1: ErrWithdrawn; the caller holds the source's
-// lock, which its take-back takes too).
+// lock, which its take-back takes too). A purged build's tombstone of the body is revived (spec 0053
+// phase 5b-1): the body arrives again, as a new arrival of its row (Inserted set).
 func (t *Tx) FindOrInsertBuild(ctx context.Context, tenantID string, b *Build) error {
 	if b.Visibility == "" {
 		b.Visibility = Private
@@ -239,6 +247,9 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, tenantID string, b *Build) e
 	if err == nil && cur.Withdrawn() {
 		// its row's mark (its row names its own version and platform)
 		return fmt.Errorf("%w: %s %s %s was taken back from this source", ErrWithdrawn, cur.Name, cur.PackageVersion, cur.Platform)
+	}
+	if err == nil && cur.Purged() {
+		return t.reviveBuild(ctx, cur, b)
 	}
 	if err == nil {
 		// its last use (spec 0016): a Build an intake found is not collected under it; an update that
@@ -277,14 +288,55 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, tenantID string, b *Build) e
 	if b.BodyLen > 0 {
 		bodyLen = b.BodyLen
 	}
-	_, err = t.exec(ctx, "INSERT INTO builds ("+buildCols+", slot, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err = t.exec(ctx, "INSERT INTO builds ("+buildCols+", slot, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		b.ID, b.Source, b.Name, b.PackageVersion, b.Platform, b.ABI, nullable(b.DuckDBVersion), ma, mi, pa,
 		b.BodyHash, b.Origin, sig, t.s.d.timeArg(b.CreatedAt), b.CreatedBy, b.Checked, b.Visibility, nullable(b.Provenance),
 		b.PackageType, nullable(b.PublisherKeyID), false, t.s.d.nullTimeArg(time.Time{}),
-		bodyLen, b.Slot(),
+		bodyLen, t.s.d.nullTimeArg(time.Time{}), b.Slot(),
 		t.s.d.timeArg(t.Now()))
 	b.Inserted = err == nil
 	return t.s.mapErr(err, "build "+b.Name)
+}
+
+// reviveBuild revives a purged build's tombstone with the same body (spec 0053 phase 5b-1): its row,
+// its id and slot kept, takes the arrival's facts (when and by whom, its origin and signature, its
+// visibility, provenance and publisher key) and is a build again, landed by the caller as a new
+// arrival (Inserted). The caller holds the source's lock, so no other intake revives it meanwhile;
+// one that did (no row updated) is ErrExists, and the intake reads the build again.
+func (t *Tx) reviveBuild(ctx context.Context, cur Build, b *Build) error {
+	now := t.Now()
+	var sig []byte // a typed nil: SQL Server refuses an untyped NULL for varbinary
+	if len(b.OriginSignature) > 0 {
+		sig = b.OriginSignature
+	}
+	var bodyLen any
+	if b.BodyLen > 0 {
+		bodyLen = b.BodyLen
+	} else if cur.BodyLen > 0 {
+		bodyLen = cur.BodyLen
+	}
+	res, err := t.exec(ctx, `UPDATE builds SET purged_at = NULL, landed = ?, used_at = ?, created_at = ?, created_by = ?, origin = ?,
+origin_signature = ?, checked = ?, visibility = ?, provenance = ?, publisher_key_id = ?, body_len = ? WHERE id = ? AND purged_at IS NOT NULL`,
+		false, t.s.d.timeArg(now), t.s.d.timeArg(now), b.CreatedBy, b.Origin, sig, b.Checked, b.Visibility, nullable(b.Provenance),
+		nullable(b.PublisherKeyID), bodyLen, cur.ID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		if err == nil {
+			err = fmt.Errorf("%w: build %s was revived meanwhile", ErrExists, cur.ID)
+		}
+		return err
+	}
+	rv := *b
+	rv.ID, rv.CreatedAt, rv.Landed, rv.PurgedAt, rv.WithdrawnAt = cur.ID, now, false, time.Time{}, time.Time{}
+	rv.BodyLen = cur.BodyLen
+	if b.BodyLen > 0 {
+		rv.BodyLen = b.BodyLen
+	}
+	rv.Inserted = true
+	*b = rv
+	return nil
 }
 
 // GetBuild reads a build by id.
@@ -461,9 +513,13 @@ func (t *Tx) InsertRelease(ctx context.Context, r *Release, actor string) error 
 		return fmt.Errorf("%w: provenance is too long", ErrInvalid)
 	}
 	// spec 0053 phase 5a-4: a release takes a build of one of its channel's tenant's sources, its own
-	// source (the composite foreign key to the tenant's build went with the build's tenant)
+	// source (the composite foreign key to the tenant's build went with the build's tenant); phase
+	// 5b-1: never a purged build's tombstone, read with a shared row lock its purge's update waits for
+	// (Tx.PurgeBuild), so the purge either sees this release or this read sees the tombstone
 	var src string
-	if err := t.queryRow(ctx, "SELECT source FROM builds WHERE id = ?", r.BuildID).Scan(&src); errors.Is(err, sql.ErrNoRows) {
+	var purged time.Time
+	if err := t.queryRow(ctx, t.lockedRowQuery("SELECT source, purged_at FROM builds", "id = ?", false), r.BuildID).
+		Scan(&src, scanTime{&purged}); errors.Is(err, sql.ErrNoRows) || err == nil && !purged.IsZero() {
 		return fmt.Errorf("%w: %s", ErrBuildGone, r.BuildID)
 	} else if err != nil {
 		return err
@@ -482,12 +538,9 @@ source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	if t.s.d.foreignKey(err) { // the channel is never deleted: the Build was collected (spec 0016)
 		return fmt.Errorf("%w: %s", ErrBuildGone, r.BuildID)
 	}
-	if err != nil {
-		return t.s.mapErr(err, "release")
-	}
-	// a landed build is the release's now (spec 0033): the release keeps it from the collector
-	_, err = t.exec(ctx, "UPDATE builds SET landed = ? WHERE id = ? AND landed = ?", false, r.BuildID, true)
-	return err
+	// a build stays landed under its release (spec 0053 phase 5b-1: a release never unlands its build;
+	// the trim lets an upstream's go, a purge a tenant's)
+	return t.s.mapErr(err, "release")
 }
 
 // SetReleaseState changes a release's state (compare-and-set). A release set back to retired (spec
@@ -1114,7 +1167,7 @@ type BlockedBuild struct {
 // one, ""), by body hash: one query joining the blocks to the builds.
 func (s *Store) BlockedBuilds(ctx context.Context, tenantID, hash string) (map[string][]BlockedBuild, error) {
 	q := `SELECT bl.body_hash, b.package_type, b.source, b.name, b.package_version, b.platform, b.slot FROM blocks bl
-JOIN builds b ON b.body_hash = bl.body_hash AND b.source IN ` + s.d.sourcesOf("bl.tenant_id") + ` WHERE bl.tenant_id = ?`
+JOIN builds b ON b.body_hash = bl.body_hash AND b.source IN ` + s.d.sourcesOf("bl.tenant_id") + ` AND b.purged_at IS NULL WHERE bl.tenant_id = ?`
 	args := []any{tenantID}
 	if hash != "" {
 		q, args = q+" AND bl.body_hash = ?", append(args, hash)

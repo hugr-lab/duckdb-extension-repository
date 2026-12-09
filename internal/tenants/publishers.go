@@ -21,11 +21,24 @@ func takeBackLocks(tenantID string) []string {
 	return []string{store.TenantUpstreamLock(tenantID), store.PublisherAuthLock(tenantID)}
 }
 
+// keysTenant authorises a change to a tenant's publisher keys: its administrators', or, with
+// publishers.tenant_keys off, a server administrator's only (spec 0053 phase 5b-1: the tenant's
+// principals are told so, authz.ErrServerOnly).
+func (s *AuthAdmin) keysTenant(ctx context.Context, a authz.Actor, tenant string) (store.Tenant, error) {
+	t, err := s.tenant(ctx, a, tenant)
+	if err == nil && s.TenantKeysOff && a.Kind == authz.ActorPrincipal {
+		err = fmt.Errorf("%w: publishers.tenant_keys is off: a server administrator adds and removes the tenant's publisher keys",
+			authz.ErrServerOnly)
+	}
+	return t, err
+}
+
 // AddPublisherKey registers a public SSH key on a tenant (spec 0023): an OpenSSH line, Ed25519 or
 // ECDSA P-256, unique in the tenant, at most limits.ceilings.publisher_keys of them; expires is
-// optional (zero: none), within store.MaxKeyLifetime. The event targets the tenant.
+// optional (zero: none), within store.MaxKeyLifetime. The event targets the tenant. With
+// publishers.tenant_keys off it is a server administrator's (spec 0053 phase 5b-1).
 func (s *AuthAdmin) AddPublisherKey(ctx context.Context, a authz.Actor, tenant, line string, expires time.Time) (store.PublisherKey, error) {
-	t, err := s.tenant(ctx, a, tenant)
+	t, err := s.keysTenant(ctx, a, tenant)
 	if err != nil {
 		return store.PublisherKey{}, err
 	}
@@ -76,9 +89,10 @@ func (s *AuthAdmin) publisherKeys(ctx context.Context, check tenantCheck, a auth
 // none), every version of the tenant's own source that has a build published with the key at or
 // after since is taken back wholly, the source's to lift, with the reason "publisher key
 // <fingerprint> removed" (spec 0053 phase 5b-1: a stolen key), in the removal's transaction; a
-// routine rotation, without it, keeps them. It answers the versions it took back.
+// routine rotation, without it, keeps them. It answers the versions it took back. With
+// publishers.tenant_keys off it is a server administrator's (spec 0053 phase 5b-1).
 func (s *AuthAdmin) RemovePublisherKey(ctx context.Context, a authz.Actor, tenant, id string, since time.Time) ([]release.TakeBack, error) {
-	t, err := s.tenant(ctx, a, tenant)
+	t, err := s.keysTenant(ctx, a, tenant)
 	if err != nil {
 		return nil, err
 	}

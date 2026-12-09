@@ -117,7 +117,8 @@ var writes = map[string]map[string][]audit.Kind{
 		"Place":     {"release.place", "source.set"},
 		"PlaceRule": {"release.place"}, "Catalogue": nil,
 		"CatalogueVersions": nil, "NewBodyRoom": nil, "AddToCatalogue": {"catalogue.arrival"}, "PurgeEntry": {"catalogue.purge"}, "TrimLanded": nil,
-		"SetFollow": {"follow.set"}, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
+		"PurgeBuild": {"catalogue.purge", "release.purge"}, // spec 0053 phase 5b-1: a taken-back build's dead releases dropped first
+		"SetFollow":  {"follow.set"}, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
 		"PlaceFollow":    {"source.set", "release.place", "follow.skip"},
 		"PlaceArrivals":  {"source.set", "release.place"}, // spec 0053 phase 4b: a source's arrivals placed by the channels' rules
 		"PlaceBuild":     {"source.set", "release.place"}, // spec 0053 phase 4c: a publication's, placed at once
@@ -439,7 +440,7 @@ func TestCoverage(t *testing.T) {
 	en.expect("release.Service.AddToCatalogue", do(func() error {
 		_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "tresor", "1.0")), release.AddOptions{Name: "tresor"})
 		return err
-	}), "catalogue.arrival")
+	}), "catalogue.arrival", "catalogue.arrival")
 	var relID string
 	en.expect("release.Service.Place", do(func() error {
 		rs, _, err := en.rel.Place(rctx, admin, "acme", "staging", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.0"})
@@ -452,7 +453,7 @@ func TestCoverage(t *testing.T) {
 		_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "acl", "1.0")),
 			release.AddOptions{Name: "acl", Publish: &release.Publication{Version: "1.0", Platform: "linux_amd64", Provenance: `{"run":"7"}`}})
 		return err
-	}), "catalogue.arrival")
+	}), "catalogue.arrival", "catalogue.arrival")
 	en.expect("release.Service.Place", do(func() error {
 		_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.0"})
 		return err
@@ -476,7 +477,7 @@ func TestCoverage(t *testing.T) {
 	en.expect("release.Service.AddToCatalogue", do(func() error {
 		_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "acl", "2.0")), release.AddOptions{Name: "acl"})
 		return err
-	}), "catalogue.arrival")
+	}), "catalogue.arrival", "catalogue.arrival")
 	en.expect("release.Service.PlaceRule", do(func() error {
 		prod, err := st.GetChannel(ctx, "acme", "prod")
 		if err != nil {
@@ -493,13 +494,23 @@ func TestCoverage(t *testing.T) {
 		b, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "acl", "3.0")), release.AddOptions{Name: "acl"})
 		entry = b.ID
 		return err
-	}), "catalogue.arrival")
+	}), "catalogue.arrival", "catalogue.arrival")
 	en.expect("release.Service.SetEntryMeta", do(func() error { // spec 0036
 		summary := "Access control lists"
 		_, err := en.rel.SetEntryMeta(rctx, admin, "acme", "", "tenant:acme", "acl", release.MetaWrite{Summary: &summary})
 		return err
-	}), "catalogue.meta")
-	en.expect("release.Service.PurgeEntry", do(func() error { _, err := en.rel.PurgeEntry(rctx, admin, "acme", entry); return err }), "catalogue.purge")
+	}), "catalogue.meta", "catalogue.meta") // spec 0053 phase 5b-1: the tenant's own source's, told at the server too
+	en.expect("release.Service.PurgeEntry", do(func() error { _, err := en.rel.PurgeEntry(rctx, admin, "acme", entry); return err }),
+		"catalogue.purge", "catalogue.purge")
+	// spec 0053 phase 5b-1: the server's purge of any source's build: told at the server and in the
+	// source's tenant
+	en.expect("release.Service.AddToCatalogue", do(func() error {
+		b, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "acl", "4.0")), release.AddOptions{Name: "acl"})
+		entry = b.ID
+		return err
+	}), "catalogue.arrival", "catalogue.arrival")
+	en.expect("release.Service.PurgeBuild", do(func() error { _, _, err := en.rel.PurgeBuild(rctx, admin, entry, true); return err }),
+		"catalogue.purge", "catalogue.purge")
 	// spec 0033: a channel follows a source (spec 0053 phase 5a-3: the tenant's own); the pass takes
 	// its name; the follow is removed
 	en.expect("release.Service.SetFollow", do(func() error {
@@ -619,7 +630,7 @@ func TestCoverage(t *testing.T) {
 		en.expect("release.Service.AddToCatalogue", do(func() error {
 			_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "geo", v)), release.AddOptions{Name: "geo"})
 			return err
-		}), "catalogue.arrival")
+		}), "catalogue.arrival", "catalogue.arrival")
 		en.expect("release.Service.Place", do(func() error {
 			_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "geo", release.PlaceOptions{Source: "tenant:acme", Version: v})
 			return err
@@ -668,7 +679,7 @@ func TestCoverage(t *testing.T) {
 	en.expect("release.Service.AddToCatalogue", do(func() error {
 		_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "json", "9.0")), release.AddOptions{Name: "json"})
 		return err
-	}), "catalogue.arrival")
+	}), "catalogue.arrival", "catalogue.arrival")
 	en.expect("release.Service.Place", do(func() error {
 		_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "json", release.PlaceOptions{Source: "tenant:acme", Version: "9.0"})
 		return err
@@ -819,7 +830,8 @@ func TestCoverage(t *testing.T) {
 	}), "attachment.remove")
 	// spec 0019, the race: a deletion that starts after an operation's checks, before its first
 	// transaction; the operation is refused as a deleting tenant, or writes nothing
-	serverWide := map[string]bool{"tenants.Service.CreateTenant": true, "tenants.Service.CreateTenantWithLimits": true, "tenants.Service.AddVersion": true, "tenants.Service.AddVersionCAPI": true}
+	serverWide := map[string]bool{"tenants.Service.CreateTenant": true, "tenants.Service.CreateTenantWithLimits": true, "tenants.Service.AddVersion": true, "tenants.Service.AddVersionCAPI": true,
+		"release.Service.PurgeBuild": true} // spec 0053 phase 5b-1: any source's build, a deleting tenant's included
 	tid := en.tenantID()
 	chans, err := st.ListChannels(ctx, "acme")
 	if err != nil {

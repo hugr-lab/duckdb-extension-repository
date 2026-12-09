@@ -33,3 +33,18 @@ func TestCatalogueSettings(t *testing.T) {
 		t.Error("catalogue from the environment")
 	}
 }
+
+// Spec 0053 phase 5b-1: publishers.tenant_keys is on unless the file sets it off; file-only.
+func TestPublishersSettings(t *testing.T) {
+	cfg, err := Load(write(t, base), nil)
+	if err != nil || !cfg.Publishers.TenantKeysOn() {
+		t.Fatalf("the default: %+v %v", cfg.Publishers, err)
+	}
+	cfg, err = Load(write(t, base+"publishers: { tenant_keys: false }\n"), nil)
+	if err != nil || cfg.Publishers.TenantKeysOn() {
+		t.Fatalf("off: %+v %v", cfg.Publishers, err)
+	}
+	if _, err := Load(write(t, base), []string{"KISTA_PUBLISHERS__TENANT_KEYS=false"}); err == nil {
+		t.Error("publishers from the environment")
+	}
+}

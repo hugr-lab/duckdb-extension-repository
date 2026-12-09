@@ -15,8 +15,8 @@ import (
 // row, marks the builds and bumps every channel holding a release of them; serving leaves those
 // releases out, listings show them taken back with the row's reason; no build of the version
 // arrives again (any platform, any body) and a taken-back body never does; taking back again
-// changes nothing; the entry is never purged nor collected, a key's purge leaves it, and the
-// source's backlog counts it.
+// changes nothing; a tenant source's taken-back build is never collected, but is purged (a tombstone,
+// its rows surviving), and the source's backlog counts its stored bodies only.
 func TestTakeBack(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -136,14 +136,16 @@ func TestTakeBack(t *testing.T) {
 			}
 			return nil
 		})
-		// the body never arrives again, the entry is never purged
+		// the body never arrives again; the build no release holds is purged (spec 0053 phase 5b-1: a
+		// tombstone, the take-back's rows surviving it)
 		again := cppBuild(tn, "geo", "1.0", "b")
 		again.Source, again.Platform, again.Origin = src, "linux_arm64", store.OriginPublication
 		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &again) }); !errors.Is(err, store.ErrWithdrawn) {
 			t.Fatalf("the body again: %v", err)
 		}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.DeleteEntry(ctx, tn.ID, arm.ID); return err }); !errors.Is(err, store.ErrWithdrawn) {
-			t.Fatalf("purged: %v", err)
+		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, tn.ID, arm.ID); return err })
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &again) }); !errors.Is(err, store.ErrWithdrawn) {
+			t.Fatalf("the purged body again: %v", err)
 		}
 		// no build of the version arrives again: another body, another platform
 		for _, platform := range []string{"linux_arm64", "osx_arm64"} {
@@ -157,7 +159,7 @@ func TestTakeBack(t *testing.T) {
 		if dead, err := s.DeadBuilds(ctx, clock.Add(time.Hour), "", 100); err != nil || len(dead) != 0 {
 			t.Fatalf("dead builds: %v %v", dead, err)
 		}
-		// the taken-back bodies count, released (a) or not (b); a released one not taken back (c) does not
+		// the stored bodies count, taken back (a) or not (c), released or not; a tombstone's (b) does not
 		for i, h := range []string{"a", "b", "c"} {
 			bl := blobRec(h, strconv.Itoa(i+1), 3<<20)
 			if err := putBlob(t, s, &bl); err != nil {

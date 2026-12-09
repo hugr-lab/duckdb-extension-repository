@@ -87,6 +87,9 @@ func TestMigrationTakenBack(t *testing.T) {
 		if _, err := store.CountRaw(ctx, s, "builds", "withdrawn_at IS NOT NULL"); err != nil {
 			t.Errorf("builds.withdrawn_at, the row's mark: %v", err)
 		}
+		if _, err := store.CountRaw(ctx, s, "builds", "purged_at IS NOT NULL"); err != nil {
+			t.Errorf("builds.purged_at, a tombstone's mark: %v", err)
+		}
 		// grants: publish gone, empty and duplicate grants deleted
 		for _, c := range []struct {
 			table, id, verbs string // verbs "": deleted

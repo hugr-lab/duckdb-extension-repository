@@ -330,7 +330,8 @@ type resolver struct {
 }
 
 // indexResolver is a resolver for one extension's rows: with the tenant's blocks, and provenance
-// for the extension's administrators and publishers (spec 0008).
+// for the extension's administrators and promote holders (spec 0008; spec 0053 phase 5b-1: publish
+// is no grant's).
 func (h *Handler) indexResolver(w http.ResponseWriter, r *http.Request, c caller, snap *release.Snapshot, name string) (*resolver, bool) {
 	rs := newResolver(snap, c.view(snap.Channel.ID, snap.Channel.PackageType))
 	rs.blocked = snap.Blocked
@@ -338,9 +339,7 @@ func (h *Handler) indexResolver(w http.ResponseWriter, r *http.Request, c caller
 	held := c.held()
 	rs.c, rs.admin = c, c.admin || c.principals != nil && authz.Covers(held, store.VerbAdmin, res)
 	rs.provenance = rs.admin
-	for _, v := range []string{store.VerbPublish, store.VerbPromote} {
-		rs.provenance = rs.provenance || c.principals != nil && authz.Covers(held, v, res)
-	}
+	rs.provenance = rs.provenance || c.principals != nil && authz.Covers(held, store.VerbPromote, res)
 	return rs, true
 }
 

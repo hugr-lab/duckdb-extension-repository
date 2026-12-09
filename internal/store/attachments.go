@@ -69,7 +69,7 @@ func scanAttachment(scan func(...any) error) (Attachment, error) {
 // refreshes its used_at in the transaction (spec 0016's intake rule: the collector cannot remove it
 // meanwhile).
 func (t *Tx) TouchBuild(ctx context.Context, tenantID, packageType, name, bodyHash string) (bool, error) {
-	res, err := t.exec(ctx, "UPDATE builds SET used_at = ? WHERE source IN "+t.s.d.ofTenant()+" AND package_type = ? AND name = ? AND body_hash = ?",
+	res, err := t.exec(ctx, "UPDATE builds SET used_at = ? WHERE source IN "+t.s.d.ofTenant()+" AND package_type = ? AND name = ? AND body_hash = ? AND purged_at IS NULL",
 		t.s.d.timeArg(t.Now()), tenantID, packageType, name, bodyHash)
 	if err != nil {
 		return false, err
@@ -86,14 +86,14 @@ func (t *Tx) TouchBuild(ctx context.Context, tenantID, packageType, name, bodyHa
 // documents what any of them published).
 func (t *Tx) PublishedBy(ctx context.Context, tenantID, packageType, name, bodyHash, actor string) (bool, error) {
 	srcs, err := t.strings(ctx, `SELECT DISTINCT b.source FROM builds b WHERE b.source IN `+t.s.d.ofTenant()+` AND b.package_type = ? AND b.name = ? AND b.body_hash = ?
-AND (b.origin = ? AND b.created_by = ? OR EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.origin = ? AND r.created_by = ?))`,
+AND b.purged_at IS NULL AND (b.origin = ? AND b.created_by = ? OR EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.origin = ? AND r.created_by = ?))`,
 		tenantID, packageType, name, bodyHash, OriginPublication, actor, OriginPublication, actor)
 	if err != nil || len(srcs) == 0 {
 		return false, err
 	}
 	// the body's sources, of any name, that still exist (post-PR review: a removed one's leftovers
 	// hold nothing); the publication's own source alone may
-	all, err := t.strings(ctx, "SELECT DISTINCT source FROM builds WHERE source IN "+t.s.d.ofTenant()+" AND body_hash = ?", tenantID, bodyHash)
+	all, err := t.strings(ctx, "SELECT DISTINCT source FROM builds WHERE source IN "+t.s.d.ofTenant()+" AND body_hash = ? AND purged_at IS NULL", tenantID, bodyHash)
 	if err != nil {
 		return false, err
 	}
@@ -175,7 +175,8 @@ func (t *Tx) GetAttachment(ctx context.Context, tenantID, id string) (Attachment
 // (type, name), by body hash, kind and creation.
 func (s *Store) ExtensionAttachments(ctx context.Context, tenantID, packageType, name string) ([]Attachment, error) {
 	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a WHERE a.tenant_id = ?
-AND EXISTS (SELECT 1 FROM builds b WHERE b.source IN `+s.d.sourcesOf("a.tenant_id")+` AND b.package_type = ? AND b.name = ? AND b.body_hash = a.body_hash)
+AND EXISTS (SELECT 1 FROM builds b WHERE b.source IN `+s.d.sourcesOf("a.tenant_id")+` AND b.package_type = ? AND b.name = ? AND b.body_hash = a.body_hash
+	AND b.purged_at IS NULL)
 ORDER BY a.body_hash, a.kind, a.created_at, a.id`, tenantID, packageType, name)
 }
 
@@ -191,7 +192,8 @@ func (s *Store) ExtensionAttachmentsOf(ctx context.Context, tenantID, packageTyp
 		cond, args = cond+" AND b.package_version = ?", append(args, version)
 	}
 	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a WHERE a.tenant_id = ?
-AND EXISTS (SELECT 1 FROM builds b WHERE b.source IN `+s.d.sourcesOf("a.tenant_id")+` AND b.package_type = ? AND b.name = ? AND b.body_hash = a.body_hash`+cond+`)
+AND EXISTS (SELECT 1 FROM builds b WHERE b.source IN `+s.d.sourcesOf("a.tenant_id")+` AND b.package_type = ? AND b.name = ? AND b.body_hash = a.body_hash
+	AND b.purged_at IS NULL`+cond+`)
 ORDER BY a.body_hash, a.kind, a.created_at, a.id`, args...)
 }
 
@@ -286,7 +288,7 @@ func (s *Store) RemoveSuperseded(ctx context.Context, a Attachment, before time.
 // a block).
 func (s *Store) AttachmentsOfGoneBodies(ctx context.Context, limit int) ([]Attachment, error) {
 	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a
-WHERE NOT EXISTS (SELECT 1 FROM builds b WHERE b.source IN `+s.d.sourcesOf("a.tenant_id")+` AND b.body_hash = a.body_hash)
+WHERE NOT EXISTS (SELECT 1 FROM builds b WHERE b.source IN `+s.d.sourcesOf("a.tenant_id")+` AND b.body_hash = a.body_hash AND b.purged_at IS NULL)
 AND NOT EXISTS (SELECT 1 FROM blocks k WHERE k.tenant_id = a.tenant_id AND k.body_hash = a.body_hash) ORDER BY a.id`+s.limit(limit))
 }
 
@@ -294,7 +296,8 @@ AND NOT EXISTS (SELECT 1 FROM blocks k WHERE k.tenant_id = a.tenant_id AND k.bod
 func (s *Store) DeleteAttachmentRecord(ctx context.Context, a Attachment) (bool, error) {
 	var ok bool
 	err := s.tx(ctx, nil, func(t *Tx) error {
-		res, err := t.exec(ctx, `DELETE FROM attachments WHERE id = ? AND NOT EXISTS (SELECT 1 FROM builds b WHERE b.source IN `+t.s.d.ofTenant()+` AND b.body_hash = ?)
+		res, err := t.exec(ctx, `DELETE FROM attachments WHERE id = ? AND NOT EXISTS (SELECT 1 FROM builds b WHERE b.source IN `+t.s.d.ofTenant()+` AND b.body_hash = ?
+	AND b.purged_at IS NULL)
 AND NOT EXISTS (SELECT 1 FROM blocks k WHERE k.tenant_id = ? AND k.body_hash = ?)`, a.ID, a.TenantID, a.BodyHash, a.TenantID, a.BodyHash)
 		if err != nil {
 			return err

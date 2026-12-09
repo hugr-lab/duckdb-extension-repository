@@ -270,12 +270,15 @@ func TestGrantPrincipals(t *testing.T) {
 	if _, err := cli.AddGrant(ctx, admin, "acme", "role:corp|team", []string{"admin"}, tenants.GrantOn{PackageGroup: "platform"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cli.AddGrant(ctx, admin, "acme", "client:corp|ci", []string{"publish"}, tenants.GrantOn{Package: "acl"}); err != nil {
+	if _, err := cli.AddGrant(ctx, admin, "acme", "client:corp|ci", []string{"promote"}, tenants.GrantOn{Package: "acl"}); err != nil {
 		t.Fatal(err)
 	}
-	// spec 0053 phase 5a-3: a publisher is no principal
-	if _, err := cli.AddGrant(ctx, admin, "acme", "publisher:ci", []string{"publish"}, tenants.GrantOn{Package: "acl"}); !errors.Is(err, store.ErrInvalid) {
+	// spec 0053 phase 5a-3: a publisher is no principal; phase 5b-1: publish is no grant's verb
+	if _, err := cli.AddGrant(ctx, admin, "acme", "publisher:ci", []string{"promote"}, tenants.GrantOn{Package: "acl"}); !errors.Is(err, store.ErrInvalid) {
 		t.Fatalf("a publisher's grant: %v", err)
+	}
+	if _, err := cli.AddGrant(ctx, admin, "acme", "client:corp|ci", []string{"publish"}, tenants.GrantOn{Package: "acl"}); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("a publish grant: %v", err)
 	}
 	tom := m.toks["tenant admin"]
 	r := m.call(t, "GET", T+"/grants/principals", tom, "")

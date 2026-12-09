@@ -129,10 +129,11 @@ func (t *Tx) PutEntryMeta(ctx context.Context, tenantID string, m EntryMeta) err
 }
 
 // EntryExists reports whether one of a tenant's sources has a build of a name and type in the
-// catalogue (held, available or withdrawn): what makes it an entry (spec 0036).
+// catalogue (held, available or withdrawn; spec 0053 phase 5b-1: a purged build's tombstone is
+// none): what makes it an entry (spec 0036).
 func (s *Store) EntryExists(ctx context.Context, tenantID, packageType, source, name string) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT COUNT(*) FROM builds WHERE source IN "+s.d.ofTenant()+" AND package_type = ? AND source = ? AND name = ?"),
+	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT COUNT(*) FROM builds WHERE source IN "+s.d.ofTenant()+" AND package_type = ? AND source = ? AND name = ? AND purged_at IS NULL"),
 		tenantID, packageType, source, name).Scan(&n)
 	return n > 0, err
 }

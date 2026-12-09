@@ -38,3 +38,17 @@ func validatePublish(bad func(string, ...any), c Config) {
 			"(kista admin tenant publisher-key add)")
 	}
 }
+
+// Publishers says who manages a tenant's publisher keys (spec 0053 phase 5b-1). The whole block is
+// file-only.
+type Publishers struct {
+	// TenantKeys lets a tenant's administrators add and remove its publisher keys and upload its
+	// builds by hand (default true). Off (a hosted server whose pipeline signs every build), a
+	// server administrator adds and removes them (403 for the tenant's principals), the keys still
+	// publish, and no tenant principal uploads by hand; its administrators still write its
+	// metadata and documents and take back its versions.
+	TenantKeys *bool `yaml:"tenant_keys" json:",omitempty"`
+}
+
+// TenantKeysOn is publishers.tenant_keys in force: as set, else on.
+func (p Publishers) TenantKeysOn() bool { return p.TenantKeys == nil || *p.TenantKeys }

@@ -512,10 +512,19 @@ func TestPurge(t *testing.T) {
 			!strings.Contains(evs[0].Data, `"body_hash":"`+cands[0].BodyHash+`"`) {
 			t.Fatalf("the purge's event: %+v %v", evs, err)
 		}
-		// its Build lost the reference: the storage collector removes it a grace after its last use
+		// its Build stays landed in the catalogue (spec 0053 phase 5b-1: a release's purge frees nothing
+		// shared); its own purge leaves a tombstone, and the collector takes its body
 		dead, err := en.st.DeadBuilds(ctx, time.Now().Add(time.Hour), "", 10)
-		if err != nil || !slices.Contains(dead, r.BuildID) {
-			t.Fatalf("the purged release's build is not collectable: %v %v", dead, err)
+		if err != nil || slices.Contains(dead, r.BuildID) {
+			t.Fatalf("the purged release's build collectable: %v %v", dead, err)
+		}
+		pb, err := en.rel.PurgeEntry(ctx, admin, "acme", r.BuildID)
+		if err != nil || !pb.Purged() {
+			t.Fatalf("its build purged: %+v %v", pb, err)
+		}
+		bodies, err := en.st.DeadBodies(ctx, "default", time.Now().Add(time.Hour), "", 10)
+		if err != nil || !slices.ContainsFunc(bodies, func(d store.DeadBody) bool { return d.BodyHash == pb.BodyHash }) {
+			t.Fatalf("its body not the collector's: %+v %v", bodies, err)
 		}
 	})
 }

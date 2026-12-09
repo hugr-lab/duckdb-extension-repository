@@ -1316,15 +1316,20 @@ func TestUpstreamManualLands(t *testing.T) {
 		if r := en.sync(t, false); r.Counts[store.CellUnchanged] != 1 {
 			t.Fatalf("the run after: %+v", r)
 		}
-		// a landed build its cell no longer holds (the cell moved on) is left to the collector
+		// a landed build its cell no longer holds (the cell moved on), beyond catalogue.keep_landed's
+		// newest, is left to the collector; a released one stays landed (spec 0053 phase 5b-1)
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("3.0", "v2.0.0"), 3, "acl_duckdb_cpp_init"))
 		en.sync(t, false)
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("4.0", "v2.0.0"), 4, "acl_duckdb_cpp_init"))
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("4.0: %+v", r)
 		}
+		if n, err := en.rel.TrimLanded(ctx); err != nil || n != 0 {
+			t.Fatalf("trimmed at keep_landed 3: %d %v", n, err) // 4.0 its cell's, 3.0 and 2.0 the newest, 1.0 released
+		}
+		en.rel.KeepLanded = 1
 		if n, err := en.rel.TrimLanded(ctx); err != nil || n != 1 {
-			t.Fatalf("trimmed: %d %v", n, err)
+			t.Fatalf("trimmed at keep_landed 1: %d %v", n, err) // 3.0; 2.0 and 1.0 released
 		}
 	})
 }
