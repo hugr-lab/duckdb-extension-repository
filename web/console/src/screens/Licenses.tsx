@@ -121,6 +121,12 @@ export function overridden(licenses: License[], ext: string, entry: string): Lic
   return entry ? licenses.find((l) => l.name === ext && l.entry === entry && l.level === 'server') : undefined
 }
 
+/** Whether a licence's entry is a removed upstream's, named by its id form (upstream-id:<id>): its name
+ * names no live upstream, so no page of it is linked. */
+export function removedEntry(entry: string) {
+  return entry.startsWith('upstream-id:')
+}
+
 /** How a licence arrived, in words: imported here, or the server's (relayed from an upstream, or
  * brought by a bundle). */
 export function arrival(l: Pick<License, 'level' | 'upstream'>) {
@@ -258,7 +264,9 @@ function LicenseView({ l, onChanged, onRemoved }: { l: License; onChanged: () =>
     ['Signed by', <Mono>{l.key}</Mono>],
     ['Entry', <><Mono>{l.entry}</Mono>: the catalogue entry it belongs to; a channel serves it where it serves {l.name} from this entry</>],
     ['Source', l.level === 'server'
-      ? <>the server's, from upstream <Link className="font-mono" to={`${base}/upstreams/${seg(l.upstream ?? '')}`}>{l.upstream}</Link> (its relay, or a bundle)</>
+      ? <>the server's, from upstream {removedEntry(l.entry)
+        ? <><Mono>{l.upstream ?? ''}</Mono> (removed)</>
+        : <Link className="font-mono" to={`${base}/upstreams/${seg(l.upstream ?? '')}`}>{l.upstream}</Link>} (its relay, or a bundle)</>
       : 'imported'],
   ]
   const server = l.level === 'server'
@@ -289,7 +297,7 @@ function LicenseView({ l, onChanged, onRemoved }: { l: License; onChanged: () =>
       <Confirm open={pending !== null} title={pending === 'remove' ? `Remove the licence for ${l.name} in ${l.entry}?` : `Make the licence for ${l.name} in ${l.entry} ${pending}?`}
         confirm={pending === 'remove' ? 'Remove' : `Make ${pending}`} danger={pending !== 'private'} onConfirm={run} onClose={() => setPending(null)}>
         <p>{pending === 'remove'
-          ? <>Extensions stop getting it at their next load, unless the server holds a licence of this entry, which is then served.</>
+          ? <>Extensions stop getting it at their next load, unless the server holds a licence of this entry, which is then served where it counts.</>
           : pending === 'public'
             ? 'Whoever is served a public release of the extension in a channel gets it too, without a token: anyone who reaches the channel can copy it.'
             : 'Only tokens holding install on the extension get it.'}</p>

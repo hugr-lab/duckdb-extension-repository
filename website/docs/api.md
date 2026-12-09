@@ -215,7 +215,7 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
 | `POST duckdb-versions`, `POST duckdb-versions/{v}/c-apis` | server: [DuckDB versions](#duckdb-versions) |
 | `GET tenants[?state=]`, `POST tenants`; `POST tenants/{t}/suspend`, `/resume` | server |
 | `GET tenants/{t}` | tenant admin; a deleting or deleted tenant: server |
-| `POST catalogue/{source}/extensions/{ext}/versions/{v}/take-back[?type=] {"reason": "…"}` | server: [take back](upstreams.md#take-backs) a version of any source, named `tenant:<tenant>` or `upstream:<id>` (an upstream's `id` as its answer gives it, until a later phase of spec 0053 names it by name; a source not found is `404`, the detail naming that form), a version not arrived yet too (spec 0053 phase 5b-1); answers as a tenant's take-back; a version taken back already answers `"already": true` with its rows' reason, `by` and `taken_at` replaced |
+| `POST catalogue/{source}/extensions/{ext}/versions/{v}/take-back[?type=] {"reason": "…"}` | server: [take back](upstreams.md#take-backs) a version of any source, named `tenant:<tenant>` or `upstream:<id>` (an upstream's `id` as its answer gives it, until spec 0053's phase 5b-5 makes upstream names unique server-wide and names it by name; a source not found is `404`, the detail naming that form), a version not arrived yet too (spec 0053 phase 5b-1); answers as a tenant's take-back; a version taken back already answers `"already": true` with its rows' reason, `by` and `taken_at` replaced |
 | `GET catalogue/take-backs[?source=&name=&version=&type=&cursor=&limit=]` | server: every source's take-back rows, as a tenant's list answers them, `by` as written |
 | `DELETE catalogue/take-backs?source=&name=&version=[&type=]` | server (the one lift: no tenant lifts): lift every row of a version; answers `{"source", "name", "version", "lifted": [rows], "builds": [ids]}`; `400` without `name` and `version`, `404` when the version has no take-back |
 | `DELETE catalogue/builds/{id}[?releases=drop]` | server: [purge](upstreams.md#purging-a-build) a build of any source, a deleted tenant's included, that no release holds (`204`); `releases=drop` purges a taken-back build's dead releases first (their slots kept); a release holding the build is `409` unless the build is taken back and `releases=drop` is given; another `releases` value is `400` |
@@ -497,7 +497,8 @@ routes take `?type=` (`duckdb_extension` by default), an import stores the licen
 and a channel serves only its own type's licences. See [Licensing](licensing.md).
 
 The server's routes name a [server row](licensing.md#server-rows)'s entry as the server's routes
-name an upstream, `upstream:<id>` (until upstreams are the server's; a removed upstream's id too), in
+name an upstream, `upstream:<id>` (until spec 0053's phase 5b-5 makes upstream names unique
+server-wide; a removed upstream's id too), in
 `?source=` and in `entry`, with `upstream` (its name) and `upstream_tenant` (the tenant it is
 attributed to). A write requires `?source=` (`400` without it, or naming no source) and `If-Match`,
 the row's `"s<N>"` or `*` (`428` without it, `412` for a stale tag or a tenant row's); `404` for an

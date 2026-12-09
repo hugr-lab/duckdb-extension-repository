@@ -173,7 +173,7 @@ func TestLicenseRelay(t *testing.T) {
 			}
 			server := func() store.License {
 				t.Helper()
-				ls, err := en.st.ListLicenses(ctx, "", pkgtype.DuckDBExtension)
+				ls, err := en.st.ServerLicenses(ctx, pkgtype.DuckDBExtension, "")
 				if err != nil || len(ls) != 1 || ls[0].Entry != store.UpstreamSource(u.ID) {
 					t.Fatalf("the server rows: %+v %v", ls, err)
 				}
@@ -551,7 +551,7 @@ func TestServerRowExpiry(t *testing.T) {
 // of an entry's two rows the one the tenant serves. Both counting, the tenant's own; its own with a
 // key no live build declares, a refused key or its grace ended (before the expiry pass), the server
 // row; its own counting but of another holder than the export's, nothing (never the server row in
-// its place).
+// its place); neither counting, Get and Token the first (its own), nothing exported.
 func TestServedChoice(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		lic := newLicensor(t)
@@ -658,5 +658,10 @@ func TestServedChoice(t *testing.T) {
 		// its own counting, of another holder than the export's: nothing, never the server row
 		row(tid, "org-2", "own", ownTok, other, now+2*day)
 		check("its own of another holder", "tenant:own", ownTok, "none", "acme")
+		// neither counting (its own of an undeclared key, the server row past its grace): Get and Token
+		// answer the first, its own; nothing is exported
+		row(tid, "acme", "own", "own-undeclared", undeclared, now+2*day)
+		row("", "acme", "server", serverTok, lic.key, now-1)
+		check("neither counting", "tenant:own", "own-undeclared", "none", "")
 	})
 }

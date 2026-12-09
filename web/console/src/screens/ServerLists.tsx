@@ -189,7 +189,7 @@ export function ServerLicenses({ client }: { client: Client }) {
         confirm={pending?.what === 'remove' ? 'Remove' : `Make ${pending?.what ?? ''}`} danger={pending?.what !== 'private'} onConfirm={run}
         onClose={() => setPending(null)}>
         <p>{pending?.what === 'remove'
-          ? 'Every tenant serving it stops at its extensions’ next load, unless it holds a licence of its own in the entry.'
+          ? 'Every tenant serving it stops at its extensions’ next load, unless a licence of its own in the entry counts there.'
           : pending?.what === 'public'
             ? 'In every tenant serving it, whoever is served a public release of the extension gets it too, without a token.'
             : 'Only tokens holding install on the extension get it.'}</p>

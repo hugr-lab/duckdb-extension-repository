@@ -94,7 +94,7 @@ func TestMigrationServerLicences(t *testing.T) {
 			}
 		}
 		// read through today's code: the server row as the server's, the tenant's as its own
-		ls, err := s.ListLicenses(ctx, "", pkgtype.Default)
+		ls, err := s.ServerLicenses(ctx, pkgtype.Default, "")
 		if err != nil || len(ls) != 2 || ls[0].TenantID != "" || ls[0].Level() != store.LevelServer {
 			t.Errorf("the server rows read: %+v %v", ls, err)
 		}
