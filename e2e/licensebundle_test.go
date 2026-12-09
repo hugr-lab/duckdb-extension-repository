@@ -24,7 +24,8 @@ import (
 
 // Spec 0021: kista_demo, published with a tenant's key with a licence imported there, travels in a bundle
 // to an air-gapped site whose plan asks for licences; the site takes the licence into its
-// bundle-mode upstream, and the pinned DuckDB installs kista_demo there and is licensed.
+// bundle-mode upstream (spec 0053 phase 5b-3: a server row, which the site's tenant serves), and the
+// pinned DuckDB installs kista_demo there and is licensed.
 func TestSDKLicenseBundle(t *testing.T) {
 	b := needBuild(t)
 	if ext, ok := b.extensions["kista_demo"]; !ok || ext == "" {
@@ -95,6 +96,9 @@ func TestSDKLicenseBundle(t *testing.T) {
 	if err != nil || len(ir.Targets) != 1 || ir.Targets[0].Result.Counts[store.CellLanded] != 1 || ir.Licenses == nil ||
 		ir.Licenses.Counts["stored"] != 1 {
 		t.Fatalf("import: %+v %+v %v", ir, ir.Licenses, err)
+	}
+	if vs, err := site.licenses.List(ctx, serveAdmin, "acme", "", ""); err != nil || len(vs) != 1 || vs[0].Level != store.LevelServer {
+		t.Fatalf("the site's licence, a server row it serves: %+v %v", vs, err)
 	}
 
 	// installed from the site: the bundle's licence is served and valid
