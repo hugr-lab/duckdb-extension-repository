@@ -36,7 +36,7 @@ func AddPlaced(ctx context.Context, s *Service, a authz.Actor, tenant, channel s
 		return store.Release{}, false, err
 	}
 	defer sp.Close()
-	b, err := BuildFrom(sp.File(), sc.Tenant.ID, o.Name, a.String())
+	b, err := BuildFrom(sp.File(), o.Name, a.String())
 	if err != nil {
 		return store.Release{}, false, err
 	}
@@ -44,7 +44,7 @@ func AddPlaced(ctx context.Context, s *Service, a authz.Actor, tenant, channel s
 	if o.Private {
 		vis = store.Private
 	}
-	it := item{b: b, visibility: vis, notCurrent: o.NotCurrent, origin: store.OriginAdmin, source: store.TenantSource(sc.Tenant.ID), hand: true}
+	it := item{b: b, tenant: sc.Tenant.ID, visibility: vis, notCurrent: o.NotCurrent, origin: store.OriginAdmin, source: store.TenantSource(sc.Tenant.ID), hand: true}
 	it.b.Source = it.source
 	if !o.Unchecked {
 		if err := CheckFile(sp.File(), o.Name); err != nil {

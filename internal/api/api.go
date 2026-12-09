@@ -654,7 +654,7 @@ func init() {
 		{"tenants/{t}/channels/{c}/duckdb-versions", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).channelVersions),
 			http.MethodPost: mb(pathAdmin, (*Handler).addChannelVersion)}},
 		{"tenants/{t}/channels/{c}/duckdb-versions/{v}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).removeChannelVersion)}},
-		// spec 0033: the tenant's catalogue, read by its administrators
+		// spec 0033: the catalogue through the tenant's sources, read by its administrators
 		{"tenants/{t}/catalogue", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogue)}},
 		// publishing into the catalogue only: publish on the name tenant-wide (a principal's, or a
 		// publisher key's signed request); before the entry's route, which an extension named

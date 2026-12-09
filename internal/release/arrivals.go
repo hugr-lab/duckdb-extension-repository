@@ -9,17 +9,17 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// PlaceArrivals places a source's builds of names that just arrived in the tenant's catalogue (spec
-// 0053 phase 4b: an upstream's run, a lazy or pull-through fetch, a bundle import fill the catalogue,
-// and a build reaches a channel only by its rules) into the channels that take them, at once, as the
-// placement pass's look would, its reads narrowed to those names: each channel whose rule of a name
-// names the source places by that rule, and each channel that follows the source takes a name with
-// no rule by the follow (spec 0053's precedence). only, when set, is the one channel placed (a
-// fetch's asking channel: the others are the pass's). The pass keeps its bookkeeping (a look's
-// record, a waiting version's tell, a loss's event) for its next look. No lease is taken: a placement
-// is made under its channel's lock, and the same build placed twice is one release. A failure on one
-// name or channel does not stop the others; the first is returned; a cancelled context stops them
-// (the pass catches up).
+// PlaceArrivals places one of the tenant's sources' builds of names that just arrived in the
+// catalogue (spec 0053 phase 4b: an upstream's run, a lazy or pull-through fetch, a bundle import
+// fill the catalogue, and a build reaches a channel only by its rules) into the channels that take
+// them, at once, as the placement pass's look would, its reads narrowed to those names: each
+// channel whose rule of a name names the source places by that rule, and each channel that follows
+// the source takes a name with no rule by the follow (spec 0053's precedence). only, when set, is
+// the one channel placed (a fetch's asking channel: the others are the pass's). The pass keeps its
+// bookkeeping (a look's record, a waiting version's tell, a loss's event) for its next look. No
+// lease is taken: a placement is made under its channel's lock, and the same build placed twice is
+// one release. A failure on one name or channel does not stop the others; the first is returned; a
+// cancelled context stops them (the pass catches up).
 func (s *Service) PlaceArrivals(ctx context.Context, tenantID, source string, names []string, only string) error {
 	if len(names) == 0 {
 		return nil
@@ -53,12 +53,13 @@ func (s *Service) PlaceArrivals(ctx context.Context, tenantID, source string, na
 // whose rules or follows take its source place it at once, as an upstream's arrivals are; phase 5a-3:
 // the tenant's own source follows and takes automatic rules as any source), then answers every
 // channel the build is released in. An error says a placement failed (the placement pass finishes
-// it) or the placements could not be read; then no placements are answered.
-func (s *Service) PlaceBuild(ctx context.Context, b store.Build) ([]store.Placed, error) {
-	if err := s.PlaceArrivals(ctx, b.TenantID, b.Source, []string{b.Name}, ""); err != nil {
+// it) or the placements could not be read; then no placements are answered. tenantID is the tenant
+// the build arrived in (spec 0053 phase 5a-4: the publishing tenant; a build names none).
+func (s *Service) PlaceBuild(ctx context.Context, tenantID string, b store.Build) ([]store.Placed, error) {
+	if err := s.PlaceArrivals(ctx, tenantID, b.Source, []string{b.Name}, ""); err != nil {
 		return nil, err
 	}
-	return s.Store.PlacementsOf(ctx, b.TenantID, b.ID)
+	return s.Store.PlacementsOf(ctx, tenantID, b.ID)
 }
 
 // placeArrivals is PlaceArrivals in one channel.

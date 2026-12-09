@@ -16,7 +16,7 @@ func (en *env) fillCatalogue(t *testing.T, u store.Upstream, n int64) {
 	t.Helper()
 	must(t, func() error {
 		return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-			return tx.PutEntryMeta(ctx, store.EntryMeta{TenantID: u.TenantID, PackageType: "duckdb_extension", Source: store.UpstreamSource(u.ID),
+			return tx.PutEntryMeta(ctx, u.TenantID, store.EntryMeta{PackageType: "duckdb_extension", Source: store.UpstreamSource(u.ID),
 				Name: "filler", IconSHA256: strings.Repeat("e", 64), IconWidth: 64, IconHeight: 64, IconBytes: n, SetBy: "os:1:t", SetAt: time.Now()})
 		})
 	})

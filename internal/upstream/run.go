@@ -640,7 +640,7 @@ const (
 	maxRetryAfter = 30 * time.Second
 )
 
-// cell fetches and takes in one cell into the tenant's catalogue (spec 0053 phase 4b: channels take
+// cell fetches and takes in one cell into the catalogue (spec 0053 phase 4b: channels take
 // it by their rules), and returns its record. room is the run's room for new bodies (spec 0038): a
 // cell meeting the source's full catalogue refuses it.
 func (s *Service) cell(ctx context.Context, a authz.Actor, t store.Tenant, u store.Upstream, e store.UpstreamEntry,

@@ -7,6 +7,7 @@
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: the verb `feed` goes, with what this spec said of it (a typed admin implying no `feed`), and the feeds keyed by body.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 4b): an upstream's eager matrix is the DuckDB versions registered on the server, or its own list, not its home channel's.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-1): limits fixed in the code become settings, with the values they had: a source's usage (`SourceUsage`) is its bytes only: `catalogue.max_entries` is removed.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5a-4): the sources and the catalogue lifted: a build's identity and slot, and an entry's metadata, are keyed by `(package_type, source, …)` without a tenant: two tenants' sources hold one body of a type as two builds.
 - **Date**: 2026-10-24
 - **Author**: vgsml, Claude
 

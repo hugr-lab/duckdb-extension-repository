@@ -27,6 +27,51 @@ const (
 
 var sourceID = regexp.MustCompile(`^[A-Za-z0-9-]{0,36}$`)
 
+// sourcesOf is the SQL of a tenant's sources as stored labels (kind:id), tenant an expression or a
+// placeholder for the tenant's id (spec 0053 phase 5a-4: the rows of sources with its id, its own
+// and its upstreams', removed ones included, until 5b): a build's tenant is no column, so a tenant
+// reads the builds of its sources.
+func (d *Dialect) sourcesOf(tenant string) string {
+	return "(SELECT so.kind " + d.concat + " ':' " + d.concat + " so.id FROM sources so WHERE so.tenant_id = " + tenant + ")"
+}
+
+// ofTenant is sourcesOf with its tenant a placeholder.
+func (d *Dialect) ofTenant() string { return d.sourcesOf("?") }
+
+// insertSource writes a source's row (spec 0053 phase 5a-4): a tenant's at its creation, an
+// upstream's at its add. Until 5b an upstream's name is unique among its tenant's live upstreams
+// (ErrExists); a tenant's row bears its tenant's name, unique for good (tenants.name).
+func (t *Tx) insertSource(ctx context.Context, kind, id, name, tenantID string) error {
+	_, err := t.exec(ctx, "INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, ?, ?, ?)", id, kind, name, tenantID)
+	return t.s.mapErr(err, kind+" "+name)
+}
+
+// OfTenant reports whether a source is one of a tenant's (spec 0053 phase 5a-4: its row names the
+// tenant, removed or not): what a release into the tenant's channel and an entry's metadata write
+// check, a build naming no tenant.
+func (t *Tx) OfTenant(ctx context.Context, tenantID, source string) (bool, error) {
+	kind, id, ok := splitKeySource(source)
+	if !ok || id == "" {
+		return false, nil
+	}
+	var n int
+	err := t.queryRow(ctx, "SELECT COUNT(*) FROM sources WHERE kind = ? AND id = ? AND tenant_id = ?", kind, id, tenantID).Scan(&n)
+	return n > 0, err
+}
+
+// removeSources marks a source removed (an upstream's removal), or every source of a tenant (kind
+// "": its deletion starting, spec 0053 phase 5a-4, the owner's Q11): its row stays, with its builds
+// and their releases; nothing arrives from it any more (SourceLive).
+func (t *Tx) removeSources(ctx context.Context, kind, id string) error {
+	now := t.s.d.timeArg(t.Now())
+	if kind == "" {
+		_, err := t.exec(ctx, "UPDATE sources SET removed_at = ? WHERE tenant_id = ? AND removed_at IS NULL", now, id)
+		return err
+	}
+	_, err := t.exec(ctx, "UPDATE sources SET removed_at = ? WHERE kind = ? AND id = ? AND removed_at IS NULL", now, kind, id)
+	return err
+}
+
 // ValidSource says whether s is a source.
 func ValidSource(s string) bool {
 	if id, ok := strings.CutPrefix(s, SourceUpstreamPrefix); ok {
@@ -37,10 +82,6 @@ func ValidSource(s string) bool {
 	}
 	return false
 }
-
-// TenantOwnSource reports whether a source is a tenant itself (spec 0053: a tenant publishes as
-// itself, its source tenant:<id>); an upstream is not.
-func TenantOwnSource(source string) bool { return strings.HasPrefix(source, SourceTenantPrefix) }
 
 // TenantSource is a tenant's own source (spec 0053 phase 5a-3).
 func TenantSource(tenantID string) string { return SourceTenantPrefix + tenantID }

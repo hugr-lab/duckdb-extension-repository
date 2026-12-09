@@ -223,7 +223,7 @@ func (s *Store) DueFollows(ctx context.Context, sweep bool) ([]DueFollow, error)
 JOIN tenants t ON t.id = c.tenant_id WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL`
 	var args []any
 	if !sweep {
-		q += ` AND (f.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = c.tenant_id AND b.package_type = c.package_type
+		q += ` AND (f.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.source IN ` + s.d.sourcesOf("c.tenant_id") + ` AND b.package_type = c.package_type
 	AND b.source = f.source AND (f.checked_at IS NULL OR b.created_at > f.checked_at)))`
 		args = append(args, s.d.timeArg(s.Now()))
 	}
@@ -256,10 +256,10 @@ WHERE channel_id = ? AND source = ? AND set_at <= ?`,
 	})
 }
 
-// SourceNames lists the names of a type a tenant's source has builds of.
+// SourceNames lists the names of a type one of a tenant's sources has builds of.
 func (s *Store) SourceNames(ctx context.Context, tenantID, packageType, source string) ([]string, error) {
 	var out []string
-	err := s.eachRow(ctx, "SELECT DISTINCT name FROM builds WHERE tenant_id = ? AND package_type = ? AND source = ? ORDER BY name",
+	err := s.eachRow(ctx, "SELECT DISTINCT name FROM builds WHERE source IN "+s.d.ofTenant()+" AND package_type = ? AND source = ? ORDER BY name",
 		[]any{tenantID, packageType, source},
 		func(sc func(...any) error) error {
 			var n string
@@ -272,11 +272,11 @@ func (s *Store) SourceNames(ctx context.Context, tenantID, packageType, source s
 	return out, err
 }
 
-// SourceNamesSince lists the names of a type a tenant's source has a build of made after since (spec
+// SourceNamesSince lists the names of a type one of a tenant's sources has a build of made after since (spec
 // 0053: a name a follow loses is told of once per new build).
 func (s *Store) SourceNamesSince(ctx context.Context, tenantID, packageType, source string, since time.Time) (map[string]bool, error) {
 	out := map[string]bool{}
-	err := s.eachRow(ctx, "SELECT DISTINCT name FROM builds WHERE tenant_id = ? AND package_type = ? AND source = ? AND created_at > ?",
+	err := s.eachRow(ctx, "SELECT DISTINCT name FROM builds WHERE source IN "+s.d.ofTenant()+" AND package_type = ? AND source = ? AND created_at > ?",
 		[]any{tenantID, packageType, source, s.d.timeArg(since)},
 		func(sc func(...any) error) error {
 			var n string
@@ -297,11 +297,11 @@ func (s *Store) SourceNamesSince(ctx context.Context, tenantID, packageType, sou
 // checks which of them the channel can serve.
 func (s *Store) FollowOffers(ctx context.Context, tenantID, packageType, channelID string, upstreams []string, names ...string) ([]Build, error) {
 	q := `SELECT DISTINCT b.source, b.name, b.abi, b.duckdb_version, b.c_api_major, b.c_api_minor, b.c_api_patch FROM builds b
-WHERE b.tenant_id = ? AND b.package_type = ? AND b.checked = ? AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
+WHERE b.source IN ` + s.d.ofTenant() + ` AND b.package_type = ? AND b.checked = ? AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
 AND b.source IN (SELECT f.source FROM channel_follows f WHERE f.channel_id = ?)
-AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.tenant_id = b.tenant_id AND bl.body_hash = b.body_hash)
+AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.tenant_id = ? AND bl.body_hash = b.body_hash)
 AND NOT ` + neverPlaced
-	args := []any{tenantID, packageType, true, channelID}
+	args := []any{tenantID, packageType, true, channelID, tenantID, tenantID}
 	of, args := namesIn("b.name", names, args)
 	q += of
 	for _, id := range upstreams {

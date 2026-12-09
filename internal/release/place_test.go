@@ -444,12 +444,12 @@ func landUpstream(t *testing.T, en *env, u store.Upstream, name, version, duckdb
 // landUpstreamBody is landUpstream with a given body (its hash).
 func landUpstreamBody(t *testing.T, en *env, u store.Upstream, name, version, duckdb, hash string) store.Build {
 	t.Helper()
-	b := store.Build{TenantID: u.TenantID, Source: store.UpstreamSource(u.ID), Name: name, PackageVersion: version, Platform: "linux_amd64",
+	b := store.Build{Source: store.UpstreamSource(u.ID), Name: name, PackageVersion: version, Platform: "linux_amd64",
 		ABI: store.ABICPP, DuckDBVersion: duckdb, BodyHash: hash, Origin: store.OriginUpstream, Visibility: store.Public,
 		Checked: true, CreatedBy: "system:upstream:acme/" + u.Name}
 	must(t, func() error {
 		return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-			if err := tx.FindOrInsertBuild(ctx, &b); err != nil {
+			if err := tx.FindOrInsertBuild(ctx, u.TenantID, &b); err != nil {
 				return err
 			}
 			if err := tx.SetLanded(ctx, b.ID); err != nil {

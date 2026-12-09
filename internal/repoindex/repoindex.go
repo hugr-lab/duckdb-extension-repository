@@ -428,7 +428,7 @@ func readBuild(root *os.Root, rel, name string, pub *rsa.PublicKey, maxBody int6
 	if err != nil {
 		return store.Build{}, false, err
 	}
-	b, err := release.BuildFrom(ext, "", name, "")
+	b, err := release.BuildFrom(ext, name, "")
 	if err != nil {
 		return store.Build{}, false, err
 	}

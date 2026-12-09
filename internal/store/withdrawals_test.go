@@ -27,7 +27,7 @@ func TestWithdraw(t *testing.T) {
 		build := func(ver, hash, platform string) store.Build {
 			b := cppBuild(tn, "geo", ver, hash)
 			b.Source, b.Platform, b.Origin = src, platform, store.OriginPublication
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
 			return b
 		}
 		amd, arm, keep := build("1.0", "a", "linux_amd64"), build("1.0", "b", "linux_arm64"), build("1.1", "c", "linux_amd64")
@@ -75,7 +75,7 @@ func TestWithdraw(t *testing.T) {
 		}
 		late := cppBuild(tn, "geo", "9.9", "f")
 		late.Source, late.Origin = src, store.OriginPublication
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &late) }); !errors.Is(err, store.ErrWithdrawn) {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &late) }); !errors.Is(err, store.ErrWithdrawn) {
 			t.Fatalf("a build of a version withdrawn before it arrived: %v", err)
 		}
 		w, already, err := withdraw("1.0", "CVE-2026-0001")
@@ -118,7 +118,7 @@ func TestWithdraw(t *testing.T) {
 		// the body never arrives again, the entry is never purged
 		again := cppBuild(tn, "geo", "1.0", "b")
 		again.Source, again.Platform, again.Origin = src, "linux_arm64", store.OriginPublication
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &again) }); !errors.Is(err, store.ErrWithdrawn) {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &again) }); !errors.Is(err, store.ErrWithdrawn) {
 			t.Fatalf("the body again: %v", err)
 		}
 		if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.DeleteEntry(ctx, tn.ID, arm.ID); return err }); !errors.Is(err, store.ErrWithdrawn) {
@@ -128,7 +128,7 @@ func TestWithdraw(t *testing.T) {
 		for _, platform := range []string{"linux_arm64", "osx_arm64"} {
 			other := cppBuild(tn, "geo", "1.0", "d")
 			other.Source, other.Platform = src, platform
-			if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &other) }); !errors.Is(err, store.ErrWithdrawn) {
+			if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &other) }); !errors.Is(err, store.ErrWithdrawn) {
 				t.Fatalf("another build of the version (%s): %v", platform, err)
 			}
 		}
@@ -151,7 +151,7 @@ func TestWithdraw(t *testing.T) {
 		const key = "k1000000-0000-0000-0000-000000000000"
 		held := cppBuild(tn, "geo", "1.2", "e")
 		held.Source, held.Origin, held.PublisherKeyID = src, store.OriginPublication, key
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &held) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &held) })
 		if _, _, err := withdraw("1.2", "bad"); err != nil {
 			t.Fatal(err)
 		}
@@ -185,7 +185,7 @@ func TestWithdrawRace(t *testing.T) {
 		build := func(ver, hash string) store.Build {
 			b := cppBuild(tn, "geo", ver, hash)
 			b.Source, b.Origin = src, store.OriginPublication
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
 			return b
 		}
 		withdraw := func(ver string) <-chan store.Withdrawn {

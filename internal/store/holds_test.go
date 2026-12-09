@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +31,7 @@ func TestChannelHold(t *testing.T) {
 		}
 		b := cppBuild(tn, "lazyx", "1.0", "a")
 		b.Source = store.UpstreamSource(lazy.ID)
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, lazy.TenantID, &b) })
 		inTx(t, s, func(tx *store.Tx) error {
 			before, err := tx.SetChannelHold(ctx, ch.ID, 5*time.Hour)
 			if err == nil && before != 0 {
@@ -83,7 +84,7 @@ func TestDueRulesHolds(t *testing.T) {
 		}
 		b := cppBuild(tn, "geo", "1.0", "a")
 		b.Source = src
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
 		inTx(t, s, func(tx *store.Tx) error { return tx.SetLanded(ctx, b.ID) })
 		if rs := due(); len(rs) != 0 {
 			t.Fatalf("no rule, an entry landed: %+v", rs)
@@ -166,7 +167,7 @@ func TestPurgeHeld(t *testing.T) {
 		build := func(ver, hash, key string) store.Build {
 			b := cppBuild(tn, "geo", ver, hash)
 			b.Source, b.PublisherKeyID = src, key
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
 			return b
 		}
 		k1, k2 := "k1000000-0000-0000-0000-000000000000", "k2000000-0000-0000-0000-000000000000"
@@ -255,15 +256,21 @@ func TestSourceGone(t *testing.T) {
 			t.Helper()
 			b := cppBuild(tn, "geo", "1.0", "a")
 			b.Source = source
-			if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) }); !errors.Is(err, store.ErrSourceGone) {
+			if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) }); !errors.Is(err, store.ErrSourceGone) {
 				t.Fatalf("a build of %s: %v", source, err)
 			}
-			if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.SourceLive(ctx, source) }); !errors.Is(err, store.ErrSourceGone) {
+			if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.SourceLive(ctx, source); return err }); !errors.Is(err, store.ErrSourceGone) {
 				t.Fatalf("%s live: %v", source, err)
 			}
 		}
 		gone(store.UpstreamSource("00000000-0000-0000-0000-000000000000"))
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.SourceLive(ctx, store.TenantSource(tn.ID)) }); err != nil {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error {
+			owner, err := tx.SourceLive(ctx, store.TenantSource(tn.ID))
+			if err == nil && owner != tn.ID {
+				err = fmt.Errorf("attributed to %q", owner)
+			}
+			return err
+		}); err != nil {
 			t.Fatalf("the tenant's own source: %v", err)
 		}
 		live := func(keyID string) error {

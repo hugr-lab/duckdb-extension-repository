@@ -32,16 +32,18 @@ func TestMigrationCleanStore(t *testing.T) {
 					VALUES ('p0000000-0000-0000-0000-000000000000', ?, 'ci', ?, 'os:1:t')`, tn.ID, store.TimeArg(s, time.Now()))
 			}},
 			{"a build", func(s *store.Store, tn store.Tenant, _ store.Channel) error {
-				b := cppBuild(tn, "acl", "1.0", "a")
-				b.Source = store.TenantSource(tn.ID)
-				return s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+				// as the schema at that level has it (a build's tenant: until migration 0069)
+				return store.ExecRaw(ctx, s, "INSERT INTO builds (id, tenant_id, source, name, package_version, platform, abi, duckdb_version, slot, "+
+					"body_hash, origin, created_at, created_by, checked) VALUES ('b0000000-0000-0000-0000-000000000000', ?, ?, 'acl', '1.0', "+
+					"'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, 'admin', ?, 'os:1:t', ?)", tn.ID, store.TenantSource(tn.ID),
+					strings.Repeat("a", 64), store.TimeArg(s, time.Now()), false)
 			}},
 		} {
 			s := e.Fresh(t, 1)[0]
 			if err := store.MigrateTo(ctx, s, store.LastBeforeClean); err != nil {
 				t.Fatal(err)
 			}
-			tn, ch := fixture(t, s)
+			tn, ch := oldFixture(t, s)
 			addKey(t, s, ch, "sha256:"+strings.Repeat("a", 64), store.KeyActive)
 			if c.seed != nil {
 				if err := c.seed(s, tn, ch); err != nil {

@@ -33,18 +33,23 @@ func LicenseKey(ctx context.Context, st *store.Store, tenantID, name, kind, sour
 	// brought them
 	src, own := kind+":"+sourceID, store.TenantSource(tenantID)
 	if src != own {
-		for _, q := range []string{
-			"UPDATE builds SET source = ? WHERE tenant_id = ? AND name = ? AND source = ?",
-			"UPDATE releases SET source = ? WHERE tenant_id = ? AND name = ? AND source = ?",
-			"UPDATE channel_sources SET source = ? WHERE channel_id IN (SELECT id FROM channels WHERE tenant_id = ?) AND name = ? AND source = ?",
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{"UPDATE builds SET source = ? WHERE name = ? AND source = ?", []any{src, name, own}},
+			{"UPDATE releases SET source = ? WHERE tenant_id = ? AND name = ? AND source = ?", []any{src, tenantID, name, own}},
+			{"UPDATE channel_sources SET source = ? WHERE channel_id IN (SELECT id FROM channels WHERE tenant_id = ?) AND name = ? AND source = ?",
+				[]any{src, tenantID, name, own}},
 		} {
-			if err := store.ExecRaw(ctx, st, q, src, tenantID, name, own); err != nil {
+			if err := store.ExecRaw(ctx, st, q.sql, q.args...); err != nil {
 				return "", err
 			}
 		}
 	}
-	if err := store.ExecRaw(ctx, st, `INSERT INTO build_license_keys (tenant_id, build_id, kid, pem, source_kind, source_id, recorded_at)
-SELECT tenant_id, id, ?, ?, ?, ?, created_at FROM builds WHERE tenant_id = ? AND name = ?`, kid, pem, kind, sourceID, tenantID, name); err != nil {
+	// the builds of the tenant's sources (spec 0053 phase 5a-4: a build names no tenant)
+	if err := store.ExecRaw(ctx, st, `INSERT INTO build_license_keys (build_id, kid, pem, source_kind, source_id, recorded_at)
+SELECT id, ?, ?, ?, ?, created_at FROM builds WHERE name = ? AND source IN (?, ?)`, kid, pem, kind, sourceID, name, src, own); err != nil {
 		return "", err
 	}
 	return kid, store.ExecRaw(ctx, st, "UPDATE channels SET release_version = release_version + 1 WHERE tenant_id = ?", tenantID)

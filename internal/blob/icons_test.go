@@ -34,7 +34,7 @@ func writeIcon(t *testing.T, e *env, svc *blob.Service, tn store.Tenant, name st
 		if err := tx.CommitIcon(ctx, "default", sha, claim); err != nil {
 			return err
 		}
-		return tx.PutEntryMeta(ctx, store.EntryMeta{TenantID: tn.ID, PackageType: "duckdb_extension", Source: "tenant", Name: name,
+		return tx.PutEntryMeta(ctx, tn.ID, store.EntryMeta{PackageType: "duckdb_extension", Source: store.TenantSource(tn.ID), Name: name,
 			IconSHA256: sha, IconWidth: 64, IconHeight: 64, IconBytes: int64(len(data)), SetBy: "os:1:t", SetAt: e.st.Now()})
 	}); err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func TestIconCollector(t *testing.T) {
 	}
 	// the metadata cleared: the icon is unreferenced, marked, and deleted a grace later
 	if err := e.st.InTx(ctx, store.PublisherAuthLock(tn.ID), func(tx *store.Tx) error {
-		return tx.PutEntryMeta(ctx, store.EntryMeta{TenantID: tn.ID, PackageType: "duckdb_extension", Source: "tenant", Name: "acl",
+		return tx.PutEntryMeta(ctx, tn.ID, store.EntryMeta{PackageType: "duckdb_extension", Source: store.TenantSource(tn.ID), Name: "acl",
 			SetBy: "os:1:t", SetAt: now})
 	}); err != nil {
 		t.Fatal(err)
@@ -168,7 +168,7 @@ func writeIconErr(e *env, tn store.Tenant, data []byte) error {
 		if err := tx.CommitIcon(ctx, "default", sha, claim); err != nil {
 			return err
 		}
-		return tx.PutEntryMeta(ctx, store.EntryMeta{TenantID: tn.ID, PackageType: "duckdb_extension", Source: "tenant", Name: "acl",
+		return tx.PutEntryMeta(ctx, tn.ID, store.EntryMeta{PackageType: "duckdb_extension", Source: store.TenantSource(tn.ID), Name: "acl",
 			IconSHA256: sha, IconWidth: 64, IconHeight: 64, IconBytes: int64(len(data)), SetBy: "os:1:t", SetAt: e.st.Now()})
 	})
 }

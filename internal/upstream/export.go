@@ -121,9 +121,9 @@ type xsource struct {
 	filters map[[3]string][]string // the plan cells' versions
 }
 
-// entries are the entries whose licences of a name the source carries (spec 0035: a licence is
-// of its catalogue entry): its mirrors', in their order, or the one its own channel serves the name
-// from.
+// entries are the entries whose licences of a name the source carries (spec 0035: a licence is of
+// the name's catalogue entry): its mirrors', in their order, or the one its own channel serves the
+// name from.
 func (src *xsource) entries(name string) []string {
 	if src.ch != nil {
 		if s, ok := src.ch.snap.Selected[name]; ok {

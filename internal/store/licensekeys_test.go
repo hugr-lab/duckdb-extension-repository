@@ -26,6 +26,7 @@ func TestLicenseKeys(t *testing.T) {
 			u1, tn.ID, false, store.TimeArg(s, s.Now())); err != nil {
 			t.Fatal(err)
 		}
+		rawSource(t, s, u1, "u1", tn.ID)
 		ps, us := store.TenantSource(tn.ID), store.UpstreamSource(u1)
 		k1 := store.LicenseKey{Kid: "sha256:" + strings.Repeat("1", 64), PEM: "pem-1"}
 		k2 := store.LicenseKey{Kid: "sha256:" + strings.Repeat("2", 64), PEM: "pem-2"}
@@ -33,7 +34,7 @@ func TestLicenseKeys(t *testing.T) {
 			t.Helper()
 			b := cppBuild(tn, "tresor", ver, hash)
 			b.Source = src
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
 			r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: b.ID, Name: b.Name, Source: src, PackageVersion: b.PackageVersion,
 				Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public}
 			inTx(t, s, func(tx *store.Tx) error {
@@ -59,7 +60,7 @@ func TestLicenseKeys(t *testing.T) {
 			t.Helper()
 			var added bool
 			inTx(t, s, func(tx *store.Tx) (err error) {
-				added, err = tx.RecordLicenseKeys(ctx, tn.ID, b.ID, kind, src, keys)
+				added, err = tx.RecordLicenseKeys(ctx, b.ID, kind, src, keys)
 				return err
 			})
 			return added
@@ -110,7 +111,7 @@ func TestLicenseKeys(t *testing.T) {
 		})
 		b3 := cppBuild(tn, "tresor", "2.0", "c") // the tenant's newer version, without keys
 		b3.Source = ps
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b3) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b3) })
 		if got := live(ps); got != "" {
 			t.Fatalf("live keys of a source the channel does not serve, its newest version declaring none: %q", got)
 		}
@@ -173,8 +174,8 @@ func TestLicenseKeys(t *testing.T) {
 		if record(b1, store.KeySourceUpstream, "gone", k2) || record(b1, store.KeySourceTenant, "gone", k2) {
 			t.Fatal("a missing source recorded keys")
 		}
-		if err := store.ExecRaw(ctx, s, "INSERT INTO build_license_keys (tenant_id, build_id, kid, pem, source_kind, source_id, recorded_at) "+
-			"VALUES (?, ?, ?, 'pem-3', 'upstream', 'gone', ?)", tn.ID, b1.ID, "sha256:"+strings.Repeat("3", 64), store.TimeArg(s, s.Now())); err != nil {
+		if err := store.ExecRaw(ctx, s, "INSERT INTO build_license_keys (build_id, kid, pem, source_kind, source_id, recorded_at) "+
+			"VALUES (?, ?, 'pem-3', 'upstream', 'gone', ?)", b1.ID, "sha256:"+strings.Repeat("3", 64), store.TimeArg(s, s.Now())); err != nil {
 			t.Fatal(err)
 		}
 		if kids, _ := s.BuildKids(ctx, prod.ID); len(kids[b1.ID]) != 2 {

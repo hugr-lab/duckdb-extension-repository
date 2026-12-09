@@ -20,8 +20,11 @@ func TestMigrationInfoVersion(t *testing.T) {
 		if err := store.MigrateTo(ctx, s, 59); err != nil {
 			t.Fatal(err)
 		}
-		tn := store.Tenant{Name: "acme", DisplayName: "Acme"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.CreateTenant(ctx, &tn) })
+		tn := store.Tenant{ID: store.NewID()}
+		if err := store.ExecRaw(ctx, s, "INSERT INTO tenants (id, name, display_name, state, created_at, version) VALUES (?, 'acme', '', 'active', ?, 1)",
+			tn.ID, store.TimeArg(s, time.Now())); err != nil {
+			t.Fatal(err)
+		}
 		if err := store.ExecRaw(ctx, s, "INSERT INTO channels (id, tenant_id, name, kind, created_at, version, package_type) "+
 			"VALUES ('c1', ?, 'prod', 'signed', ?, 1, 'duckdb_extension')", tn.ID, store.TimeArg(s, time.Now())); err != nil {
 			t.Fatal(err)
@@ -100,9 +103,9 @@ func TestInfoVersion(t *testing.T) {
 			}
 		}
 
-		meta := store.EntryMeta{TenantID: tn.ID, PackageType: pkgtype.DuckDBExtension, Source: store.TenantSource(tn.ID), Name: "tresor",
+		meta := store.EntryMeta{PackageType: pkgtype.DuckDBExtension, Source: store.TenantSource(tn.ID), Name: "tresor",
 			Summary: "A vault", SetBy: "os:1:t", SetAt: time.Now().UTC().Truncate(time.Microsecond)}
-		step("an entry's metadata", []string{"tresor"}, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, meta) })
+		step("an entry's metadata", []string{"tresor"}, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, tn.ID, meta) })
 		step("a name marked alone", []string{"acl"}, func(tx *store.Tx) error {
 			return tx.TouchInfoName(ctx, tn.ID, pkgtype.DuckDBExtension, "acl")
 		})

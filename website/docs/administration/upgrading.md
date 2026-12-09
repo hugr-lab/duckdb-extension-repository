@@ -24,7 +24,7 @@ itself, and what a later release may change, is in [Compatibility](../compatibil
   replicas starting together never apply one twice.
 - Applied migrations are recorded in the table `schema_migrations` (`version`, `name`,
   `min_reader`, `applied_at`).
-- A binary's **schema level** is the number of migrations it carries. The next release carries 68; v0.1.0 to v0.1.3 carry 28, v0.1.4 29.
+- A binary's **schema level** is the number of migrations it carries. The next release carries 69; v0.1.0 to v0.1.3 carry 28, v0.1.4 29.
 
 ### Who migrates: `store.migrate`
 
@@ -120,6 +120,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0066_remove_home_channel_and_holds` | 66 | the home channel, source holds, follow skips, a release's publisher statement and the rule without a mode are dropped: an older replica reads and writes the dropped columns and table with every upstream, publisher and build (a home channel, holds, skip rows) and writes rules without a mode |
 | `0067_one_storage_domain` | 67 | one storage domain: a tenant's domain, `storage_domains` and the limits `bytes`, `upstreams` and `publishers` are dropped, the domain's pin kept with the deployment: an older replica reads the dropped columns with every tenant; it refuses a store with a tenant that is not deleted on another domain (start from a fresh store), and deletes a deleted tenant's blob rows of another domain |
 | `0068_tenant_keys` | 68 | the publishers become the tenant's keys: publishers, publisher grants and a key's publisher go, the tenant's own source is licensable and immutable per version: an older replica reads publishers and their grants; it refuses a store holding an upstream, a publisher, a build or a row naming a source (start from a fresh store) |
+| `0069_sources` | 69 | the sources and the catalogue lifted: every source is a row of `sources`, the catalogue's builds, licence keys and entries' metadata name no tenant: an older replica reads builds by tenant; it refuses a store holding an upstream, a build or a row naming a source (start from a fresh store) |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -184,7 +185,35 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 68)
+## Upgrading to the next release (schema 69)
+
+### The sources and the catalogue lifted (spec 0053, phase 5a-4)
+
+The catalogue is the server's: a build, its licence keys and an entry's metadata belong to their
+source, not to a tenant, and every source is a row of its own (`sources`), a tenant reading the
+builds of its sources.
+
+- **Check before the upgrade, with the old binary**: migration `0069_sources` refuses what
+  `0068_tenant_keys` refuses (below: an upstream, a build, or a row naming a source), with the same
+  check query (its `publishers` line gone at level 68), and applies nothing. A store that passed
+  0068 and holds no upstream, no build and no row naming a source since passes.
+- **Migration `0069_sources`** makes `sources` with one row for each tenant (its own source, removed
+  for a tenant being deleted or deleted, at its deletion's start), and makes `builds`,
+  `build_license_keys`, `entry_meta`, `releases` and `release_signatures` again, empty, without a
+  tenant's id (a release keeps its channel's tenant; its source has no default). It raises
+  **`min_reader` to 69**: stop every older replica first; a level-68 binary no longer starts here.
+- **A tenant's deletion** removes its sources (its own and its upstreams') at the delete: a
+  publication or a fetch in flight then gets the closed tenant's answer (`404`), and a bundle import
+  stops, as any write to a deleting tenant does. The reaper no longer deletes the tenant's builds,
+  their licence keys or its entries' metadata and icons: what its own source published and the
+  catalogue keeps (its landed builds, within `catalogue.keep_landed`, and its withdrawn builds), with
+  their bodies and the identifiers they record (`created_by`, `provenance`, `set_by`,
+  `withdrawn_reason`), stays; a build that was only released is collected a grace after its last
+  use ([Deleting a tenant](tenants-and-channels.md#deleting-a-tenant)).
+- **A removed upstream's builds** stay its tenant's: it lists and purges them until the collector or
+  the trim takes them; nothing arrives from it.
+- **The collector** looks at every source's builds, server-wide; it no longer fills `used_at` and
+  `body_len` of rows an older replica wrote (none runs at level 69).
 
 ### The publishers become the tenant's keys (spec 0053, phase 5a-3)
 

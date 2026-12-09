@@ -4,12 +4,12 @@ title: Publishing and promotion
 
 # Publishing and promotion
 
-Your own builds enter the tenant's catalogue, and reach a channel by its rules and follows, or by a
-placement by hand (spec 0053):
+Your own builds enter the catalogue as the tenant's own source, `tenant:<tenant>`, and reach a
+channel by its rules and follows, or by a placement by hand (spec 0053):
 
 - **over the API**: CI of any forge, signing its requests with one of the tenant's
   [publisher keys](#publisher-keys), or a person with a tenant token holding `publish`, uploads the
-  file into the tenant's [catalogue](#publishing-into-the-catalogue) as the tenant's own source, and
+  file into the [catalogue](#publishing-into-the-catalogue) as the tenant's own source, and
   the channels whose rules or follows take it place it (the developer kit's route);
 - **with the CLI** on the server: `kista admin catalogue add`, as the server administrator, then
   `kista admin release place` ([Placing from the catalogue](#placing-from-the-catalogue));
@@ -68,7 +68,7 @@ channel](upstreams.md#a-names-source-in-a-channel)): another source may release 
 the name in the channel, and the channel serves the one whose source it selected.
 
 - **A published version is immutable** within its source, the tenant's own included, in the
-  tenant's catalogue and every channel. The same body again is the existing build (`200`); another
+  catalogue and every channel. The same body again is the existing build (`200`); another
   body for the version's slot is `409`, whichever channel the first one went to. A fix is a new
   version. A body another source has is a build of the tenant's own (`201`).
 - A yanked release keeps its slot, and so does a retired one ([Retention](administration/tenants-and-channels.md#retention)):
@@ -148,7 +148,7 @@ secret holding a long-lived install token is not enough.
 
 ## Publishing over the API
 
-A publication is into the tenant's catalogue, naming no channel
+A publication is into the catalogue, as the tenant's own source, naming no channel
 ([Publishing into the catalogue](#publishing-into-the-catalogue) says what places it and what the
 answer holds). The channel's route, `POST …/channels/{c}/extensions/{ext}/releases`, answers `405`;
 its `GET`, the channel's releases of the name, stays.
@@ -262,8 +262,8 @@ on the versioned path only). The CLI is not limited by grants. See
 
 ## Publishing into the catalogue
 
-A build is published into the tenant's [catalogue](upstreams.md#the-catalogue-and-a-channels-rules),
-naming no channel: the **developer kit's route** (spec 0053 phase 4c), the one publication route.
+A build is published into the [catalogue](upstreams.md#the-catalogue-and-a-channels-rules), as the
+tenant's own source, naming no channel: the **developer kit's route** (spec 0053 phase 4c), the one publication route.
 
 ```text
 POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/builds?version=&platform=[&visibility=][&type=]
@@ -391,7 +391,7 @@ the time to revoke a stolen key before its builds reach the channel automaticall
 
 ## An entry's icon and summary
 
-A publisher key sets the metadata of the tenant's own catalogue entries: the icon and the summary
+A publisher key sets the metadata of the tenant's own source's entries: the icon and the summary
 (spec 0036), the links and the licence text (spec 0050; what they are and who else sets them:
 [The catalogue](catalogue.md#give-an-entry-an-icon-and-a-summary)), with a signed request, any key
 of the tenant:

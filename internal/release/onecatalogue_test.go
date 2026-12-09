@@ -42,7 +42,7 @@ func TestPublicRule(t *testing.T) {
 		u := store.Upstream{TenantID: prod.TenantID, Name: "theirs", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/stable",
 			Mode: store.ModeMirror, FetchMode: store.FetchEager, Visibility: store.Private, State: store.UpstreamActive,
 			CreatedBy: "os:1:t"}
-		b := store.Build{TenantID: prod.TenantID, Source: store.UpstreamSource(u.ID), Name: "json", PackageVersion: "1.0", Platform: "linux_amd64",
+		b := store.Build{Source: store.UpstreamSource(u.ID), Name: "json", PackageVersion: "1.0", Platform: "linux_amd64",
 			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("c", 64), Origin: store.OriginUpstream, Visibility: store.Private,
 			Checked: true, CreatedBy: "system:upstream:acme/theirs", Provenance: `{"credential":"open"}`}
 		must(t, func() error {
@@ -51,7 +51,7 @@ func TestPublicRule(t *testing.T) {
 					return err
 				}
 				b.Source = store.UpstreamSource(u.ID)
-				return tx.FindOrInsertBuild(ctx, &b)
+				return tx.FindOrInsertBuild(ctx, u.TenantID, &b)
 			})
 		})
 		rs, _, err := p.rel.Place(ctx, admin, "acme", "prod", "json", release.PlaceOptions{Source: "upstream:theirs", Version: "1.0"})
@@ -191,7 +191,7 @@ func TestTenantUploadByHand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if placed, err := en.rel.PlaceBuild(ctx, b); err != nil || len(placed) != 1 || placed[0].Channel != "prod" {
+		if placed, err := en.rel.PlaceBuild(ctx, strings.TrimPrefix(b.Source, store.SourceTenantPrefix), b); err != nil || len(placed) != 1 || placed[0].Channel != "prod" {
 			t.Fatalf("an upload placed at its arrival: %+v %v", placed, err)
 		}
 	})

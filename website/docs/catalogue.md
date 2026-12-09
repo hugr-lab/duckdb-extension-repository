@@ -4,12 +4,14 @@ title: The catalogue
 
 # The catalogue
 
-Every build that arrives in a tenant (a publication, a mirror's run, a pull-through or lazy fetch, a
-bundle import, an administrator's `catalogue add`) lands in the tenant's **catalogue** first, as a build of its
-**source**. Names may coincide: DuckDB's community `h3`, another repository's `h3` and the tenant's
-own `h3` are three entries side by side. A channel serves each name from one source, and **takes** that
-source's versions from the catalogue by its administrators' rules. The catalogue itself is never
-served to DuckDB.
+Every build that arrives (a publication, a mirror's run, a pull-through or lazy fetch, a bundle
+import, an administrator's `catalogue add`) lands in the **catalogue** first, as a build of its
+**source**. The catalogue is the server's: a tenant has channels, rules, follows, licences, grants and
+keys, adds upstreams as its sources, and is a source itself when it publishes; it reads the
+catalogue through its sources. Names may coincide: DuckDB's community `h3`, another repository's `h3`
+and the tenant's own `h3` are three entries side by side. A channel serves each name from one source,
+and **takes** that source's versions from the catalogue by its administrators' rules. The catalogue
+itself is never served to DuckDB.
 
 This page walks through what a tenant's administrators do with it. The reference is in
 [The catalogue and a channel's rules](upstreams.md#the-catalogue-and-a-channels-rules),
@@ -22,7 +24,7 @@ This page walks through what a tenant's administrators do with it. The reference
 | Part | What it is |
 | --- | --- |
 | **Source** | where a build came from: `upstream:<name>` (a mirror of DuckDB's core or community repository, another repository, a bundle's), or `tenant:<tenant>`, the tenant itself (what its CI publishes with its publisher keys, its principals' publications and its administrators' adds: one source). |
-| **Entry** | a build of a source: name, version, platform, DuckDB version or C API, verified once, at arrival, against its source's signature. A version is immutable within its source in the whole tenant. |
+| **Entry** | a build of a source: name, version, platform, DuckDB version or C API, verified once, at arrival, against its source's signature. A version is immutable within its source. |
 | **Rule** | a channel's choice for a name: the source it serves it from, and a mode (below). |
 | **Follow** | a channel taking a whole source: every name of it the channel has no rule for, in a mode as a rule's (`auto` by default, or `manual`). |
 | **Delay** | the channel's hold: how long its automatic placements wait after a build's arrival. The one delay (spec 0053): a source has no hold, and a placement by hand never waits. |
@@ -262,7 +264,8 @@ An entry (a source's name, of a package type) may carry an **icon** and a **summ
 catalogue and on the entry's page, and (spec 0050) three **links** (`docs`, `homepage`,
 `repository`) and a **licence text**, shown on the entry's page. They belong to the entry, not to a
 version: a new version keeps them, and they outlive the entry's builds (purged or collected), so a
-re-publication finds them again. Only the tenant's deletion removes them.
+re-publication finds them again. They are the catalogue's, as the builds are: a tenant's deletion
+keeps them.
 
 Who sets them:
 

@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,14 +35,15 @@ func TestMigrationEntryMeta(t *testing.T) {
 
 // Migration 0056 (spec 0050 phase 1) on a level-55 database: a row written before keeps its
 // summary and icon and has none of the new members; the columns take the settings' largest values
-// (text beyond the Basic Multilingual Plane too); the level an older replica needs stays 55.
+// (text beyond the Basic Multilingual Plane too); the level an older replica needs stays 55. Pinned
+// at 67, read by raw SQL (spec 0053 phase 5a: 0068 refuses a store with an entry's metadata).
 func TestMigrationEntryMetaLinks(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Fresh(t, 1)[0]
 		if err := store.MigrateTo(ctx, s, 55); err != nil {
 			t.Fatal(err)
 		}
-		tn, _ := fixture(t, s)
+		tn, _ := oldFixture(t, s)
 		at := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 		if err := store.ExecRaw(ctx, s, "INSERT INTO entry_meta (tenant_id, package_type, source, name, summary, icon_sha256, icon_width, "+
 			"icon_height, icon_bytes, set_by, set_at) VALUES (?, 'duckdb_extension', 'tenant', 'acl', ?, ?, 64, 64, 100, 'os:1:t', ?)",
@@ -54,19 +56,29 @@ func TestMigrationEntryMetaLinks(t *testing.T) {
 		if n, err := store.CountRaw(ctx, s, "schema_migrations", "version = 56 AND min_reader = 55"); err != nil || n != 1 {
 			t.Fatalf("migration 0056 needs no newer reader: %d %v", n, err)
 		}
-		m, ok, err := s.EntryMeta(ctx, tn.ID, "duckdb_extension", "tenant", "acl")
-		if err != nil || !ok || m.Summary != strings.Repeat("\U0001F30D", 160) || m.IconSHA256 != strings.Repeat("a", 64) || m.IconBytes != 100 ||
-			m.Docs != "" || m.Homepage != "" || m.Repository != "" || m.License != "" || !m.SetAt.Equal(at) {
-			t.Fatalf("a row from before: %+v %v %v", m, ok, err)
+		// read and written at level 67 by raw SQL (spec 0053 phase 5a-4: today's code reads the lifted
+		// table, made again empty by 0069)
+		var summary, icon string
+		var bytes int64
+		if err := store.QueryRowRaw(ctx, s, "SELECT summary, icon_sha256, icon_bytes FROM entry_meta WHERE name = 'acl'", &summary, &icon, &bytes); err != nil ||
+			summary != strings.Repeat("\U0001F30D", 160) || icon != strings.Repeat("a", 64) || bytes != 100 {
+			t.Fatalf("a row from before: %q %q %d %v", summary, icon, bytes, err)
+		}
+		if n, err := store.CountRaw(ctx, s, "entry_meta", "docs IS NULL AND homepage IS NULL AND repository IS NULL AND license IS NULL"); err != nil || n != 1 {
+			t.Fatalf("the new members of a row from before: %d %v", n, err)
 		}
 		url := func(host string) string {
 			return "https://" + host + "/" + strings.Repeat("p", 2000-len("https://"+host+"/"))
 		}
-		m.Summary, m.License = strings.Repeat("\U0001F30D", 1000), strings.Repeat("\U0001F4DC", 1000)
-		m.Docs, m.Homepage, m.Repository = url("docs.example"), url("home.example"), url("code.example")
-		inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, m) })
-		if got, _, err := s.EntryMeta(ctx, tn.ID, "duckdb_extension", "tenant", "acl"); err != nil || got != m {
-			t.Fatalf("the largest values: %v (summary %d, license %d, docs %d)", err, len([]rune(got.Summary)), len([]rune(got.License)), len(got.Docs))
+		big := []string{strings.Repeat("\U0001F30D", 1000), strings.Repeat("\U0001F4DC", 1000), url("docs.example"), url("home.example"), url("code.example")}
+		if err := store.ExecRaw(ctx, s, "UPDATE entry_meta SET summary = ?, license = ?, docs = ?, homepage = ?, repository = ? WHERE name = 'acl'",
+			big[0], big[1], big[2], big[3], big[4]); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]string, 5)
+		if err := store.QueryRowRaw(ctx, s, "SELECT summary, license, docs, homepage, repository FROM entry_meta WHERE name = 'acl'",
+			&got[0], &got[1], &got[2], &got[3], &got[4]); err != nil || !slices.Equal(got, big) {
+			t.Fatalf("the largest values: %v (summary %d, license %d, docs %d)", err, len([]rune(got[0])), len([]rune(got[1])), len(got[2]))
 		}
 	})
 }
@@ -78,23 +90,23 @@ func TestEntryMeta(t *testing.T) {
 		s := e.Open(t)
 		tn, _ := fixture(t, s)
 		now := time.Date(2026, 10, 29, 10, 0, 0, 0, time.UTC)
-		const typ, src = "duckdb_extension", "publisher:p1"
+		typ, src := "duckdb_extension", store.TenantSource(tn.ID)
 		if _, ok, err := s.EntryMeta(ctx, tn.ID, typ, src, "geo"); err != nil || ok {
 			t.Fatalf("none yet: %v %v", ok, err)
 		}
-		m := store.EntryMeta{TenantID: tn.ID, PackageType: typ, Source: src, Name: "geo", Summary: "Geometry \u2014 f\u00FCr alle \U0001F30D",
+		m := store.EntryMeta{PackageType: typ, Source: src, Name: "geo", Summary: "Geometry \u2014 f\u00FCr alle \U0001F30D",
 			IconSHA256: strings.Repeat("a", 64), IconWidth: 128, IconHeight: 128, IconBytes: 4096, SetBy: "os:1:t", SetAt: now,
 			SignedAt: now.Add(-time.Minute), SignedBody: strings.Repeat("b", 64),
 			// spec 0050: the links and the licence text
 			Docs: "https://docs.example/geo", Homepage: "https://geo.example", Repository: "https://github.com/acme/geo", License: "Apache-2.0"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, m) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, tn.ID, m) })
 		got, ok, err := s.EntryMeta(ctx, tn.ID, typ, src, "geo")
 		if err != nil || !ok || got != m {
 			t.Fatalf("read back: %+v %v %v", got, ok, err)
 		}
 		// a summary of 160 code points beyond the Basic Multilingual Plane fits every dialect
 		m.Summary = strings.Repeat("\U0001F30D", 160)
-		inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, m) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, tn.ID, m) })
 		if got, _, _ := s.EntryMeta(ctx, tn.ID, typ, src, "geo"); got.Summary != m.Summary {
 			t.Fatalf("160 astral characters: %d", len([]rune(got.Summary)))
 		}
@@ -102,7 +114,7 @@ func TestEntryMeta(t *testing.T) {
 			t.Fatalf("the icon counts without builds: %d %v", n, err)
 		}
 		// replaced: cleared, a token's write
-		cleared := store.EntryMeta{TenantID: tn.ID, PackageType: typ, Source: src, Name: "geo", SetBy: "server:x", SetAt: now.Add(time.Hour),
+		cleared := store.EntryMeta{PackageType: typ, Source: src, Name: "geo", SetBy: "server:x", SetAt: now.Add(time.Hour),
 			SignedAt: now.Add(time.Hour)}
 		var locked store.EntryMeta
 		inTx(t, s, func(tx *store.Tx) error {
@@ -111,7 +123,7 @@ func TestEntryMeta(t *testing.T) {
 			if locked, ok, err = tx.EntryMeta(ctx, tn.ID, typ, src, "geo"); err != nil || !ok {
 				return errors.Join(err, errors.New("no row"))
 			}
-			return tx.PutEntryMeta(ctx, cleared)
+			return tx.PutEntryMeta(ctx, tn.ID, cleared)
 		})
 		if locked.IconSHA256 != m.IconSHA256 {
 			t.Fatalf("the locked read: %+v", locked)
@@ -125,7 +137,7 @@ func TestEntryMeta(t *testing.T) {
 		// by type: another type's and another source's apart
 		other := m
 		other.PackageType, other.Name = "adbc_driver", "pg"
-		inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, other) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, tn.ID, other) })
 		ms, err := s.EntryMetas(ctx, tn.ID, typ)
 		if err != nil || len(ms) != 1 || ms[[2]string{src, "geo"}] != cleared {
 			t.Fatalf("by type: %+v %v", ms, err)
@@ -135,7 +147,7 @@ func TestEntryMeta(t *testing.T) {
 			t.Fatalf("no build: %v %v", ok, err)
 		}
 		b := cppBuild(tn, "tresor", "1.0", "c")
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
 		if ok, err := s.EntryExists(ctx, tn.ID, typ, store.TenantSource(tn.ID), "tresor"); err != nil || !ok {
 			t.Fatalf("a build: %v %v", ok, err)
 		}
@@ -146,7 +158,7 @@ func TestEntryMeta(t *testing.T) {
 		for _, n := range []string{"big1", "big2"} {
 			big := m
 			big.Name, big.IconBytes = n, 2_000_000_000
-			inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, big) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, tn.ID, big) })
 		}
 		if n, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 4096+4_000_000_000 {
 			t.Fatalf("the source's usage past 2 GiB: %d %v", n, err)
@@ -171,7 +183,7 @@ func TestIconObjects(t *testing.T) {
 			if err := tx.CommitIcon(ctx, "default", used, "c1"); err != nil {
 				return err
 			}
-			return tx.PutEntryMeta(ctx, store.EntryMeta{TenantID: tn.ID, PackageType: "duckdb_extension", Source: store.TenantSource(tn.ID), Name: "acl",
+			return tx.PutEntryMeta(ctx, tn.ID, store.EntryMeta{PackageType: "duckdb_extension", Source: store.TenantSource(tn.ID), Name: "acl",
 				IconSHA256: used, IconWidth: 64, IconHeight: 64, IconBytes: 10, SetBy: "os:1:t", SetAt: now})
 		}))
 		if n, _ := store.CountRaw(ctx, s, "icon_claims", "1 = 1"); n != 0 {

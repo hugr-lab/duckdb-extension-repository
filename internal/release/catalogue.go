@@ -11,10 +11,10 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Spec 0033: a tenant's catalogue as its administrators read it.
+// Spec 0033: the catalogue, read through a tenant's sources by its administrators.
 
-// CatalogueEntry is a name from a source in a tenant's catalogue: its versions (newest first), and
-// the channels whose rule for the name takes the source, with the rule's mode.
+// CatalogueEntry is a name from one of a tenant's sources in the catalogue: its versions (newest
+// first), and the channels whose rule for the name takes the source, with the rule's mode.
 type CatalogueEntry struct {
 	Source, Name string
 	Versions     []string
@@ -44,8 +44,9 @@ func (s *Service) mayAdminTenant(ctx context.Context, a authz.Actor, tenant stri
 	return s.Store.GetTenant(ctx, tenant)
 }
 
-// Catalogue lists a tenant's catalogue of a package type (spec 0034): every (source, name), or those
-// of one source or name (as answers name them), by source and name: its administrators'.
+// Catalogue lists the catalogue of a package type through a tenant's sources (spec 0034): every
+// (source, name), or those of one source or name (as answers name them), by source and name: its
+// administrators'.
 func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageType, source, name string) ([]CatalogueEntry, error) {
 	t, err := s.mayAdminTenant(ctx, a, tenant)
 	if err != nil {

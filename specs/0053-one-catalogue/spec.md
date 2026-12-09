@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a planned, its pull requests 5a-1 (the settings), 5a-2 (one storage domain and the limits) and 5a-3 (the publishers become the tenant's keys) implemented
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted)
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -873,7 +873,7 @@ family, bundles, credentials with `client_keys`, and attachments lift in 5b with
 server's rows through the tenant's sources.
 
 **The publishers** (Q2). 5a drops `publishers` ("keys bind the tenant"); 5b's "a tenant as a source"
-(the take-back, the tenant's catalogue routes) and the `publishers.tenant_keys` setting are additions
+(the take-back, the catalogue routes under `tenants/{t}`) and the `publishers.tenant_keys` setting are additions
 on top. The drop needs the keys' smallest surface in 5a, since the publisher routes, `kista admin
 publisher`, the console's Publishers screen, whoami's answer to a signed request, the `publisher:`
 grants and `followLimit` all read `publishers`; deferring it would need a clean-store check in 5b too
@@ -1077,7 +1077,8 @@ below the migration they test *(coordinator, review)*.
    the key (`key`), and the event writer coalesces refusals per key, the actor written unchanged
    (`TestRefusalPerPublisherKey`). `Attach` keeps the tenant's auth lock: no test shows the key
    row's lock alone ordering the insert against the key's removal on all three engines.
-4. **5a-4, the sources and the catalogue lifted** (migration `0069_sources`). Precheck `liftClean`.
+4. **5a-4, the sources and the catalogue lifted** (migration `0069_sources`): *implemented,
+   2026-12-09*. Precheck `liftClean`.
    Schema, three dialects, made again empty where the precheck guarantees it (no copy):
    - `sources (id, kind, name, removed_at, tenant_id)`: `kind` `upstream` or `tenant`;
      `ux_sources_live` unique on `(kind, name)` where `removed_at` is null (partial on SQLite and
@@ -1087,7 +1088,11 @@ below the migration they test *(coordinator, review)*.
      (listing, purge, attachments): **the tenant's sources** are the rows with its id, removed ones
      included. The migration writes one row per tenant, `removed_at` the tenant's `deleting_at` for one
      deleting or deleted (a migration test seeds both); a tenant's creation and an upstream's add write
-     theirs (upstream names unique among live sources, server-wide); an upstream's removal marks its
+     theirs (upstream names unique among live sources, server-wide; *(coordinator, review)*: until 5b
+     an upstream's name is unique among its tenant's live upstreams, 5b making it server-wide; a
+     tenant source's name is its tenant's, unique for good by `tenants.name`, which keeps a deleted
+     tenant's; no squatting of another tenant's names, no cross-tenant `409`); an upstream's removal
+     marks its
      row and deletes the upstream as today. `tenants.name` stays unique for good (Q14: spec 0019's
      rule, the owner's): no index change.
    - `builds`: no `tenant_id`, `legacy_duplicate`, `UNIQUE (id, tenant_id)`, `ix_builds_tenant_body`;
@@ -1118,20 +1123,94 @@ below the migration they test *(coordinator, review)*.
    `reapSteps`; its source rows stay (`TestReapCompleteness`: `builds`, `build_license_keys`,
    `entry_meta`, `sources` global). Docs: `catalogue.md`, `upstreams.md`, `tenants-and-channels.md`,
    `storage.md`, `api.md`, `commands.md`, `console.md`, `upgrading.md`.
+   *As built*: the three dialects make `sources` (primary key `(kind, id)`; an upstream's name unique
+   among its tenant's live upstreams until 5b by a partial or filtered index; a tenant source's name
+   is its tenant's, unique for good by `tenants.name`; `ix_sources_tenant`), write one row per tenant (`removed_at` its
+   `deleting_at`, else its `deleted_at`), and drop and make again empty `builds`, `build_license_keys`,
+   `entry_meta`, `releases` and `release_signatures` (SQLite with its foreign keys off), `min_reader`
+   69; `ix_builds_body` takes the columns `ix_builds_tenant_body` included (PostgreSQL and SQL
+   Server). A tenant's sources are SQL of their own, `sources.tenant_id` read through a dialect's
+   concatenation (`sourcesOf`: `kind:id` of the rows with the tenant's id, removed ones included):
+   every read naming a tenant filters `b.source IN` them (`BuildOf`, `SourceBuilds`, `NeverPlaced`,
+   `SourceVersions`, `EntryVersions`, `EntryExists`, `EntryMeta(s)`, `SourceUsage`, `DeleteEntry`,
+   `PublishedBy`, `TouchBuild`, the attachments' reads, `Withdraw`, `UpstreamBuilds`, `BodyUses`,
+   `BlockedBuilds`, the licence keys); the reading tenant is a parameter where a build's tenant was
+   (`DueRules` and `DueFollows` by the channel's tenant, `FollowOffers`' blocks, `neverPlacedIn`'s
+   purged slots, `releasedBuild`'s release and block, `upstreamAvailable`'s block; the licence-key
+   reads name it once, `(SELECT CAST(? AS varchar(36)) AS tid) rt`). `SourceLive` reads a source's
+   row with a shared lock and answers its tenant: `FindOrInsertBuild` takes the source's tenant from
+   it for the withdrawn versions and the purged slots (`SlotTaken(tenant, b)`), and refuses a removed
+   source (the fence; `WritableTenant` there goes). `CreateTenant` and `InsertUpstream` write the
+   rows, `DeleteUpstream` and `StartDeletion` mark them removed. The release service's item carries
+   its tenant (the intake's; a placement uses the channel's), passed to `catalogue.arrival`,
+   `PlaceBuild(ctx, tenant, b)` (the API's, the CLI's `catalogue add`) and the intake's reads;
+   `BuildFrom` takes no tenant. A withdrawal bumps every channel holding a release of what it
+   withdrew; `dropEntryDecisions` drops in every tenant. The reaper's four tables are `GlobalTables`.
+   Tests: `TestMigrationSources` (three dialects: the rows of a live, a deleting and a deleted tenant,
+   the columns gone, a release's source required, the live names' uniqueness, `min_reader` 69),
+   `TestMigrationLiftClean` at levels 67 and 68 (0068's and 0069's refusals), `TestTwoTenantsOneBody`
+   (two tenants' sources holding one body: every class above, the collector over both, a removed
+   upstream's builds still its tenant's, an arrival from it refused, its name free again in its
+   tenant; mutation-checked per filter), `TestReapTenant` (the fence, the
+   sources removed at the start, the catalogue's rows kept), `TestReapCompleteness`. Tests that
+   created tenants or upstreams at an older level seed raw rows (`oldFixture`, `rawSource`);
+   `TestMigrationEntryMetaLinks` reads 0056's columns by raw SQL at 67; seeded upstreams of two
+   tenants share a name (unique per tenant until 5b).
+   The review's fixes *(coordinator, review)*: a write names its tenant and the store checks it
+   against the source's row (`OfTenant`): `FindOrInsertBuild(ctx, tenant, b)` refuses a source of
+   another tenant (`ErrInvalid`), `InsertRelease` a build whose source is not one of the channel's
+   tenant's (the composite foreign key's place) and the release service checks every item under the
+   channel's lock, hand placements too; `PutEntryMeta` updates only the tenant's sources' rows and
+   inserts none of another's. "The reading tenant's own source" compares with `TenantSource(the
+   channel's tenant)` (`publicOf`, a release's visibility, `Place`, `buildLocks(tenant, b)`); no tenant
+   is read off a label (the CLI's `catalogue add` reads the tenant). The deletion fence answers as
+   the closed tenant (spec 0019): `SourceLive` answers `ErrDeleting` for a removed source whose tenant
+   is being deleted (the API's `404`, a bundle import stopping), `ErrSourceGone` for a removed upstream
+   of a live tenant. Lock order: an arrival reads its source's row first, so `RecordLicenseKeys`
+   checks that row (`removed_at IS NULL`), not `tenants` or `upstreams`, and `DeleteUpstream` marks
+   its source removed first; `LiveSource` and the key records' `sourceExists` read
+   `sources.removed_at`. Indexes: `ix_builds_source_created` and `ix_builds_source_name` lead with
+   `source`, `ix_entry_meta_source`, SQLite's `ix_builds_body` covering `(body_hash, body_len, source,
+   landed, withdrawn_at, id)` (SQL Server's plans for `SourceUsage`, `UpstreamBuilds` and `PurgeHeld` seek,
+   about 190 logical reads over 200,000 builds). Upstream names are unique in their tenant until 5b
+   (`ux_sources_upstream (tenant_id, name)`, live rows; *(post-PR review)* no index on tenant
+   sources' names: `tenants.name` keeps every tenant's, a deleted one's too). One set of kinds
+   (`KeySourceTenant`, `KeySourceUpstream`, `splitKeySource`); `Store.SourceTenant` and
+   `TenantOwnSource` go. Tests: `TestTwoTenantsOneBody` gains the writes (a build arriving in another
+   tenant, a cross-tenant release, another tenant's metadata), `TestDeletionFence` (PostgreSQL and SQL
+   Server: a build in flight lands and the deletion waits; a build reading its source during an
+   uncommitted deletion waits and is refused as the closed tenant; a key record after the source's
+   read never deadlocks), `TestTrimPerSource` and the release's `TestTrimLandedPerSource` (two
+   tenants' sources sharing a name, platform and slot keep their own versions; an entry's last build
+   takes its own source's decisions only). The post-PR review's *(coordinator, post-PR review)*: the
+   reaper deletes the `entry_meta` rows of the tenant's upstreams' sources (removed ones included),
+   only its own source's metadata staying (the owner's "a deleted tenant's versions stay";
+   `TestReapTenant` seeds both); the CLI's `catalogue add` reads the tenant before the build lands;
+   `TestDeletionFence` sees each wait in the database's lock waits (`pg_stat_activity`,
+   `sys.dm_exec_requests`) and the deletion's writes by a channel closed after `StartDeletion`,
+   never assumed from a delay (stable with a 350 ms delay before the deletion, and with `-race
+   -count=20`); comments say "the catalogue" and "the tenant's sources", never "the tenant's
+   catalogue".
 
 **What a tenant's deletion removes after 5a**: every per-tenant table of the Data model, and until 5b
 also its upstreams with their children, revocations, blocks, yanks and licence syncs, its bundle
 uploads and imports, credentials and client keys, attachments, withdrawals; its own licences (after
 5b too: a tenant's licences are its rows); never a build or
-a source's row (marked removed at the deletion's start). "Its builds and bodies stay" holds only from
-5b: until then the collector and the trim take what no release holds and the catalogue keeps no more
-(`keep_landed`, a mirror's moved cells), as today *(coordinator, review)*.
+a source's row (marked removed at the deletion's start), nor a build's licence keys or an entry's
+metadata. What the tenant's own source published that the catalogue keeps stays *(the owner,
+2026-12-09: "a deleted tenant's versions stay")*: its landed builds (within `keep_landed`) and
+withdrawn builds, their bodies and licence keys, its entries' metadata and icons, with the actor
+identifiers they record (`created_by`, `provenance`, `set_by`, `withdrawn_reason`); from 5c a server
+administrator reaches and purges them through the server's catalogue routes. A build that was only
+released (the reap deletes its releases) is collected a grace after its last use, and a removed
+upstream's landed builds go with the collector and the trim.
 
 **Between 5a and 5b.** The server's rows are `sources`, `builds`, `build_license_keys` and
 `entry_meta`. Every route stays under `tenants/{t}/…` with the tenant's grants; a tenant names, reads
 and acts on its own sources only, so no row of another tenant is reachable. Upstream names are unique
-server-wide, so a tenant may be refused a name another tenant's upstream holds: the Security section
-accepts every source's name as seen. What stops working: a key's `promote`, `publisher:` sources and
+per tenant until 5b *(coordinator, review)*; 5b makes them server-wide, so a tenant may then be
+refused a name another tenant's upstream holds: the Security section accepts every source's name as
+seen. What stops working: a key's `promote`, `publisher:` sources and
 principals, and an older developer kit's whoami-based steps (the kit from extension-ci-tools
 `0f64905` works with both).
 
@@ -1208,7 +1287,7 @@ server-wide without guessing) *(coordinator, review)*.
   keys count once it lands in the catalogue: its bytes are its source's, verified by the source's
   signature at intake, so no stolen publisher key is involved; they stop counting once the
   upstream yanks the build or blocks its body. Its metadata, icons and documents reach
-  every tenant's catalogue view at once. Accepted; a server administrator corrects them.
+  every tenant's view of the catalogue at once. Accepted; a server administrator corrects them.
 - **Residual leaks, accepted.** A lazy fetch's time tells whether another tenant asked first.
   A first install answers `200` or `503` by what the server already holds.
 - **The server administrator holds** every upstream, credential and take-back, writes

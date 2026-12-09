@@ -303,7 +303,7 @@ See [Tenants and channels](tenants-and-channels.md) and
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `catalogue list <tenant> [-source <source>] [-name <name>]` | the tenant's [catalogue](../upstreams.md#the-catalogue-and-a-channels-rules) | `SOURCE`, `NAME`, `VERSIONS` (newest first), `RULES` (channel=mode), `REVOKED` (the versions a purge kept, revoked), `WITHDRAWN` (the versions withdrawn) |
+| `catalogue list <tenant> [-source <source>] [-name <name>]` | the [catalogue](../upstreams.md#the-catalogue-and-a-channels-rules) read through the tenant's sources | `SOURCE`, `NAME`, `VERSIONS` (newest first), `RULES` (channel=mode), `REVOKED` (the versions a purge kept, revoked), `WITHDRAWN` (the versions withdrawn) |
 | `catalogue show <tenant> <source> <name>` | an entry's builds | `VERSION`, `PLATFORM`, `SLOT`, `BODY`, `VISIBILITY`, `ORIGIN`, `CREATED`, `RELEASED IN`, `REVOKED`, `WITHDRAWN` (when, and the reason), `ID` (the build's, for `catalogue purge`); after the table, `summary:` and `icon: <sha256> <width>x<height>` (`-` for none, spec 0036) |
 | `catalogue add <tenant> <file\|-> -name <name> [-private]` | puts the tenant's own build into the catalogue (source `tenant:<tenant>`; the file checks always run: spec 0008; its key block's licence keys are recorded), placed at once by the channels whose rules or follows take the tenant's source; anywhere else by hand (`release place … -source tenant:<tenant>`) | the build's id; on standard error, `admin catalogue add <tenant> <name> <version> <platform> <slot> by <actor>` (or `the catalogue already holds the build`), then `admin placed in <channel> (<state>) by <actor>` per placement; a placement that fails prints `placing it: <error> (the placement pass finishes it)` and the command still exits `0` |
 | `catalogue list\|show\|add … -type <package type>` | the catalogue of a [package type](../concepts.md#packages-and-package-types) (`duckdb_extension` by default; this server reads DuckDB extensions only) | |
@@ -364,7 +364,7 @@ hold`), `release place -early` (a placement by hand never waits), `upstream add 
 | Command | What it does |
 | --- | --- |
 | `block add <tenant> <body hash> -reason <text>` | bans a body tenant-wide; its releases are yanked and it cannot be released again |
-| `block list <tenant>` | `BODY HASH`, `REASON`, `CREATED`, `BY`, `WHAT` (spec 0041: the first of the tenant's catalogue builds of the body, `+n` for more; `-` for none) |
+| `block list <tenant>` | `BODY HASH`, `REASON`, `CREATED`, `BY`, `WHAT` (spec 0041: the first of the builds of the body from the tenant's sources, `+n` for more; `-` for none) |
 | `block remove <tenant> <body hash>` | lifts the ban; yanked releases stay yanked |
 
 ## Issuers, audiences and grants

@@ -276,9 +276,9 @@ func TestReleaseSources(t *testing.T) {
 		for i, src := range []string{"tenant", "publisher:p1", "upstream:u1"} {
 			b, r := fmt.Sprintf("b%d", i), fmt.Sprintf("r%d", i)
 			for _, q := range [][]any{
-				{"INSERT INTO builds (id, tenant_id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, origin, " +
-					"created_at, created_by, checked) VALUES (?, ?, ?, 'acl', ?, 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, 'publication', ?, 'os:1:t', ?)",
-					b, tn.ID, src, fmt.Sprintf("1.%d", i), strings.Repeat(fmt.Sprint(i), 64), now, true},
+				{"INSERT INTO builds (id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, origin, " +
+					"created_at, created_by, checked) VALUES (?, ?, 'acl', ?, 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, 'publication', ?, 'os:1:t', ?)",
+					b, src, fmt.Sprintf("1.%d", i), strings.Repeat(fmt.Sprint(i), 64), now, true},
 				{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, created_at, " +
 					"created_by, state_changed_at, state_changed_by, version, origin, source) VALUES (?, ?, ?, ?, 'acl', ?, 'linux_amd64', 'v2.0.0', " +
 					"'active', 'public', ?, ?, 'os:1:t', ?, 'os:1:t', 1, 'publication', ?)", r, tn.ID, ch.ID, b, fmt.Sprintf("1.%d", i), i + 1, now, now, src},

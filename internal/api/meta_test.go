@@ -298,7 +298,7 @@ func TestEntryMetaRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		return tx.PutEntryMeta(ctx, store.EntryMeta{TenantID: tn.ID, PackageType: "duckdb_extension", Source: store.TenantSource(tn.ID),
+		return tx.PutEntryMeta(ctx, tn.ID, store.EntryMeta{PackageType: "duckdb_extension", Source: store.TenantSource(tn.ID),
 			Name: "own_ext", IconSHA256: strings.Repeat("e", 64), IconWidth: 64, IconHeight: 64, IconBytes: 10, SetBy: "os:1:t",
 			SetAt: time.Now()})
 	}); err != nil {

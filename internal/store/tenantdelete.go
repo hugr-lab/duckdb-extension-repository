@@ -145,6 +145,11 @@ func (t *Tx) StartDeletion(ctx context.Context, tn *Tenant, by string) (Deletion
 		[]any{t.s.d.timeArg(now), tn.ID, tn.Version, TenantSuspended}, func() { tn.DeletingAt = now; tn.Version++ }); err != nil {
 		return Deletion{}, err
 	}
+	// spec 0053 phase 5a-4 (Q11): its source and its upstreams' are removed now (the deletion fence:
+	// nothing arrives from them, SourceLive); their rows stay
+	if err := t.removeSources(ctx, "", tn.ID); err != nil {
+		return Deletion{}, err
+	}
 	d := Deletion{TenantID: tn.ID, StartedAt: now, StartedBy: by, Keys: []DeletionKey{}, ChannelIDs: []string{}, RunLeases: []string{},
 		NextAttemptAt: now}
 	for _, q := range []struct{ kind, sql string }{
@@ -262,6 +267,9 @@ const (
 	ofUpstreams = "upstream_id IN (SELECT id FROM upstreams WHERE tenant_id = ?)"
 	ofChannels  = "channel_id IN (SELECT id FROM channels WHERE tenant_id = ?)"
 	ofTenant    = "tenant_id = ?"
+	// ofUpstreamSources: a row naming one of the tenant's upstreams' sources, removed ones included
+	// (upstream:<id>; spec 0053 phase 5a-4)
+	ofUpstreamSources = "source LIKE 'upstream:%' AND SUBSTRING(source, 10, 36) IN (SELECT so.id FROM sources so WHERE so.tenant_id = ? AND so.kind = 'upstream')"
 )
 
 // reapSteps is the order the reaper deletes a tenant's rows in (spec 0019). TestReapCompleteness
@@ -274,7 +282,11 @@ var reapSteps = []reapStep{
 	{"grants", ofTenant, false}, {"issuer_console_clients", "issuer_id IN (SELECT id FROM issuers WHERE tenant_id = ?)", false},
 	{"issuers", ofTenant, false},
 	{"publisher_keys", ofTenant, false},
-	{"withdrawn_versions", ofTenant, false}, {"entry_meta", ofTenant, false}, // spec 0036: its icons go with the collector
+	// spec 0053 phase 5a-4: the catalogue (builds, build_license_keys, entry_meta) and the sources'
+	// rows are the server's: they stay, the tenant's sources marked removed at the deletion's
+	// start; of the metadata, its own source's stays (the owner's: a deleted tenant's versions
+	// stay), its upstreams' goes
+	{"withdrawn_versions", ofTenant, false}, {"entry_meta", ofUpstreamSources, false},
 	{"license_syncs", ofTenant, false}, {"licenses", ofTenant, false},
 	{"upstream_revocations", ofTenant, false}, {"upstream_blocks", ofTenant, false}, {"upstream_yanks", ofTenant, false}, // spec 0039
 	{"upstream_names", ofUpstreams, false}, {"upstream_asks", ofUpstreams, false}, {"upstream_cells", ofUpstreams, false}, {"upstream_versions", ofUpstreams, false}, {"upstream_entries", ofUpstreams, false},
@@ -289,7 +301,7 @@ var reapSteps = []reapStep{
 	{"channel_info_names", ofChannels, false}, // spec 0050: the names an index change marked, before channels
 	// by indexed columns: release_signatures by key, releases by channel
 	{"release_signatures", "key_id IN (SELECT id FROM channel_keys WHERE tenant_id = ?)", false}, {"releases", ofChannels, false},
-	{"purged_slots", "", true}, {"build_license_keys", ofTenant, false}, {"builds", ofTenant, false},
+	{"purged_slots", "", true},
 	{"key_events", "key_id IN (SELECT id FROM channel_keys WHERE tenant_id = ?)", false}, {"channel_keys", ofTenant, false},
 	{"channel_duckdb_versions", ofChannels, false}, {"channels", ofTenant, false},
 	{"download_counts", ofTenant, false}, {"download_installers", ofTenant, false},
@@ -305,6 +317,10 @@ var KeptTables = []string{"tenants", "tenant_deletions", "tenant_audiences", "ke
 var GlobalTables = []string{"blobs", "blob_claims", "blob_tombstones", "icon_claims", "icon_tombstones", "duckdb_versions", "duckdb_version_c_apis",
 	"deployment", "leases", "event_sinks", "statistics_days", "schema_migrations",
 	"bootstrap", // spec 0020: the bootstrap names its tenant, and outlives it
+	// spec 0053 phase 5a-4: the catalogue and the sources' rows are the server's (a deleted
+	// tenant's sources stay, marked removed at the deletion's start; entry_meta is reaped of its
+	// upstreams' rows only)
+	"sources", "builds", "build_license_keys",
 }
 
 // TenantRows counts a tenant's rows in every table the reaper deletes from (purged_slots by the

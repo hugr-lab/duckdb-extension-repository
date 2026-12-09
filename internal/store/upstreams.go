@@ -53,7 +53,7 @@ var (
 	MaxTenantCells     = 100000
 )
 
-// Upstream is a source a tenant mirrors from into its catalogue (spec 0053 phase 4b: channels take
+// Upstream is a source a tenant mirrors from into the catalogue (spec 0053 phase 4b: channels take
 // its builds by their rules and follows; phase 4d: it has no home channel).
 type Upstream struct {
 	ID, TenantID, Name, Kind, Prefix string
@@ -201,6 +201,10 @@ func (t *Tx) InsertUpstream(ctx context.Context, u *Upstream) error {
 		t.s.d.timeArg(u.CreatedAt), u.CreatedBy, nullable(u.Credential), nil, nil, nil, u.FetchMode,
 		u.RemoteKista, u.Revocations, nullable(u.RevocationsETag))
 	if err := t.s.mapErr(err, "upstream "+u.Name); err != nil {
+		return err
+	}
+	// spec 0053 phase 5a-4: its source's row, its name unique among the tenant's live upstreams until 5b
+	if err := t.insertSource(ctx, KeySourceUpstream, u.ID, u.Name, u.TenantID); err != nil {
 		return err
 	}
 	for _, k := range u.Keys {
@@ -481,6 +485,12 @@ func (t *Tx) ListUpstreams(ctx context.Context, tenantID string) ([]Upstream, er
 func (t *Tx) DeleteUpstream(ctx context.Context, u Upstream, expected int64) error {
 	if expected != 0 && expected != u.Version {
 		return ErrConflict
+	}
+	// spec 0053 phase 5a-4: its source's row first (the lock order of an arrival, which reads it
+	// first: SourceLive), kept, marked removed (its builds stay attributed to the tenant until 5b);
+	// nothing arrives from it any more
+	if err := t.removeSources(ctx, KeySourceUpstream, u.ID); err != nil {
+		return err
 	}
 	if err := t.DeleteLicenseKeysOf(ctx, KeySourceUpstream, u.ID); err != nil {
 		return err // spec 0021: the keys it brought go with it

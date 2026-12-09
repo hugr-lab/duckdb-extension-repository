@@ -368,10 +368,11 @@ body](administration/backup-restore.md#repairing-a-missing-or-corrupt-body)).
 ## Garbage collection
 
 kista deletes what nothing serves and nothing can serve again: Builds without a release (but those
-that wait in a tenant's [catalogue](upstreams.md#the-catalogue-and-a-channels-rules) as landed, until
-the catalogue lets them go or an administrator purges them), body records no Build uses, streams no
+that wait in the [catalogue](upstreams.md#the-catalogue-and-a-channels-rules) as landed, until the
+catalogue lets them go or an administrator purges them), body records no Build uses, streams no
 record references, `fs` leftovers in `tmp/`, incomplete S3 uploads, and attachment objects without
-a record. A body served by a release is never collected.
+a record. A body served by a release is never collected. The catalogue is the server's: a pass
+looks at every source's builds, a deleted tenant's and a removed upstream's included.
 
 ```yaml title="kista.yaml"
 gc:                     # file-only
@@ -446,8 +447,9 @@ own entry and is checked against its hash. A write follows the streams' protocol
 own (`icon_claims`, `icon_tombstones`): it claims the hash, uploads the object (always), and writes
 the entry's metadata with its claim checked. The collector lists `icons/`, marks an object no entry
 references and no live claim holds, and deletes it a grace later, as it
-does streams; its `storage.gc` event counts them as `icons`. A deleted tenant's icons go with the
-collector's next pass. An icon counts toward its source's `catalogue.max_bytes`.
+does streams; its `storage.gc` event counts them as `icons`. An entry's metadata is the catalogue's,
+so a deleted tenant's entries keep their icons. An icon counts toward its source's
+`catalogue.max_bytes`.
 
 ## Bundle uploads
 

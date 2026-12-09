@@ -210,8 +210,8 @@ func (s *Service) RemoveFollow(ctx context.Context, a authz.Actor, tenant, chann
 	})
 }
 
-// followLook is what a follow's look reads once: the tenant's catalogue names by live source, the
-// channel's follows in their order (spec 0053: the first set first), and their labels.
+// followLook is what a follow's look reads once: the names of the tenant's sources by live source,
+// the channel's follows in their order (spec 0053: the first set first), and their labels.
 type followLook struct {
 	tenant  store.Tenant
 	channel store.Channel

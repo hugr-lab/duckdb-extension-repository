@@ -133,9 +133,10 @@ func (s *Service) ListBlocks(ctx context.Context, a authz.Actor, tenant string) 
 	return s.Store.ListBlocks(ctx, t.ID)
 }
 
-// BlockBuilds says what blocked bodies are (spec 0041): the tenant's catalogue builds of each (of one,
-// hash; every one, ""), any state, by body hash, their sources as answers name them, by source,
-// name, version (newest first), platform and slot. A body nothing in the tenant holds has none.
+// BlockBuilds says what blocked bodies are (spec 0041): the builds of the tenant's sources of each
+// (of one, hash; every one, ""), any state, by body hash, their sources as answers name them, by
+// source, name, version (newest first), platform and slot. A body nothing in the tenant holds has
+// none.
 func (s *Service) BlockBuilds(ctx context.Context, a authz.Actor, tenant, hash string) (map[string][]store.BlockedBuild, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: tenant}); err != nil {
 		return nil, err

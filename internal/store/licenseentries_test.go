@@ -51,6 +51,7 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			uid, tn.ID, false, store.TimeArg(s, clock)); err != nil {
 			t.Fatal(err)
 		}
+		rawSource(t, s, uid, "u", tn.ID)
 		ps, us := store.TenantSource(tn.ID), store.UpstreamSource(uid)
 		n := 0
 		build := func(src, name string) store.Build {
@@ -58,7 +59,7 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			n++
 			b := cppBuild(tn, name, fmt.Sprintf("1.%d", n), fmt.Sprintf("%x", n%16))
 			b.Source, b.BodyHash = src, fmt.Sprintf("%064x", n)
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
 			return b
 		}
 		key := func(k string) store.LicenseKey {
@@ -68,7 +69,7 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			t.Helper()
 			kind, id, _ := strings.Cut(src, ":")
 			inTx(t, s, func(tx *store.Tx) error {
-				_, err := tx.RecordLicenseKeys(ctx, tn.ID, b.ID, kind, id, []store.LicenseKey{key(k)})
+				_, err := tx.RecordLicenseKeys(ctx, b.ID, kind, id, []store.LicenseKey{key(k)})
 				return err
 			})
 		}
@@ -209,7 +210,7 @@ func TestLiveKeysPerEntry(t *testing.T) {
 		// a removed source: its keys count for nothing, recorded or not (its revocations and blocks go
 		// with it, as an upstream's removal deletes them)
 		for _, q := range []string{"DELETE FROM upstream_revocations WHERE upstream_id = ?", "DELETE FROM upstream_blocks WHERE upstream_id = ?",
-			"DELETE FROM upstreams WHERE id = ?"} {
+			"DELETE FROM upstreams WHERE id = ?", "UPDATE sources SET removed_at = '2026-12-09T00:00:00Z' WHERE kind = 'upstream' AND id = ?"} {
 			if err := store.ExecRaw(ctx, s, q, uid); err != nil {
 				t.Fatal(err)
 			}
@@ -217,9 +218,11 @@ func TestLiveKeysPerEntry(t *testing.T) {
 		if live("json", us)+listed("json") != "" {
 			t.Fatalf("a removed source's: %q %q", live("json", us), listed("json"))
 		}
-		// the tenant's own source, once its deletion started
-		if err := store.ExecRaw(ctx, s, "UPDATE tenants SET deleting_at = ? WHERE id = ?", store.TimeArg(s, clock), tn.ID); err != nil {
-			t.Fatal(err)
+		// the tenant's own source, once its deletion started (as StartDeletion does: its sources removed)
+		for _, q := range []string{"UPDATE tenants SET deleting_at = ? WHERE id = ?", "UPDATE sources SET removed_at = ? WHERE tenant_id = ?"} {
+			if err := store.ExecRaw(ctx, s, q, store.TimeArg(s, clock), tn.ID); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if live("geo", ps)+listed("geo") != "" {
 			t.Fatalf("a deleting tenant's own: %q %q", live("geo", ps), listed("geo"))

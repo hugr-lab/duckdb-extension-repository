@@ -24,6 +24,7 @@ func TestReplacedBy(t *testing.T) {
 				ids[name], tn.ID, name, false, store.TimeArg(s, s.Now())); err != nil {
 				t.Fatal(err)
 			}
+			rawSource(t, s, ids[name], name, tn.ID)
 		}
 		gone, next := store.UpstreamSource(ids["gone"]), store.UpstreamSource(ids["next"])
 		n := 0
@@ -33,7 +34,7 @@ func TestReplacedBy(t *testing.T) {
 			b := cppBuild(tn, "acl", "1."+string(rune('0'+n)), string(rune('a'+n)))
 			b.Source = source
 			inTx(t, s, func(tx *store.Tx) error {
-				if err := tx.FindOrInsertBuild(ctx, &b); err != nil {
+				if err := tx.FindOrInsertBuild(ctx, tn.ID, &b); err != nil {
 					return err
 				}
 				r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: b.ID, Name: "acl", Source: source, PackageVersion: b.PackageVersion,
@@ -57,8 +58,11 @@ func TestReplacedBy(t *testing.T) {
 			rule(ch, gone)
 			release(ch, gone, 1)
 		}
-		if err := store.ExecRaw(ctx, s, "DELETE FROM upstreams WHERE id = ?", ids["gone"]); err != nil {
-			t.Fatal(err)
+		// as DeleteUpstream does: its row goes, its source's row stays, removed (spec 0053 phase 5a-4)
+		for _, q := range []string{"DELETE FROM upstreams WHERE id = ?", "UPDATE sources SET removed_at = '2026-12-09T00:00:00Z' WHERE kind = 'upstream' AND id = ?"} {
+			if err := store.ExecRaw(ctx, s, q, ids["gone"]); err != nil {
+				t.Fatal(err)
+			}
 		}
 		for _, ch := range []store.Channel{prod, core} {
 			release(ch, next, 0) // the new source's not-current release is no current one

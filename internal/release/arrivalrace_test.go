@@ -73,12 +73,12 @@ func TestArrivalRaceUpstreamOrder(t *testing.T) {
 		src := store.UpstreamSource(u.ID)
 		land := func(version, hash string) {
 			t.Helper()
-			b := store.Build{TenantID: prod.TenantID, Source: src, Name: "json", PackageVersion: version, Platform: "linux_amd64",
+			b := store.Build{Source: src, Name: "json", PackageVersion: version, Platform: "linux_amd64",
 				ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: hash, Origin: store.OriginUpstream, Visibility: store.Public,
 				Checked: true, CreatedBy: "system:upstream:acme/theirs"}
 			must(t, func() error {
 				return p.st.InTx(ctx, "", func(tx *store.Tx) error {
-					if err := tx.FindOrInsertBuild(ctx, &b); err != nil {
+					if err := tx.FindOrInsertBuild(ctx, u.TenantID, &b); err != nil {
 						return err
 					}
 					return tx.PutCell(ctx, store.UpstreamCell{UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "json",
