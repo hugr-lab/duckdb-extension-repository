@@ -176,14 +176,6 @@ func (en *tenv) add(t *testing.T, sp credential.Spec) credential.View {
 	return v
 }
 
-// insert writes a row past the service (a row of a name the file has since, say).
-func (en *tenv) insert(t *testing.T, c store.Credential) {
-	t.Helper()
-	if err := en.st.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error { return tx.InsertCredential(ctx, &c, "os:1:t") }); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // upstream records an upstream of a tenant naming a credential.
 func (en *tenv) upstream(t *testing.T, tenantID, name, cred string) {
 	t.Helper()
