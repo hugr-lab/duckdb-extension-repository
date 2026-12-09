@@ -182,6 +182,34 @@ func (s *Service) tenantView(lb labels, l store.License) View {
 	return s.view(l, lb.of(l.Entry), lb.upstream(l))
 }
 
+// tenantViews are licences as a tenant's routes show them: by the tenant's labels, a removed
+// upstream's server row naming its upstream from its source's row (as the server's routes do), read
+// once for them all.
+func (s *Service) tenantViews(ctx context.Context, lb labels, ls []store.License) ([]View, error) {
+	out := make([]View, 0, len(ls))
+	var removed []string
+	for _, l := range ls {
+		v := s.tenantView(lb, l)
+		if v.Upstream == "" && l.Upstream() != "" {
+			removed = append(removed, l.Upstream())
+		}
+		out = append(out, v)
+	}
+	if len(removed) == 0 {
+		return out, nil
+	}
+	names, err := s.Store.UpstreamNames(ctx, removed)
+	if err != nil {
+		return nil, err
+	}
+	for i, l := range ls {
+		if out[i].Upstream == "" && l.Upstream() != "" {
+			out[i].Upstream = names[l.Upstream()].Name
+		}
+	}
+	return out, nil
+}
+
 // inForce reports whether a stored licence may count at all: within its grace, its key not refused
 // (licenses.refuse_keys). Whether its key is live is the caller's to check: in a channel by its
 // snapshot, in a tenant by its entry's live keys (counts).
@@ -253,13 +281,7 @@ func (s *Service) List(ctx context.Context, a authz.Actor, tenant, packageType, 
 	if err != nil {
 		return nil, err
 	}
-	out := make([]View, 0, len(ls))
-	for _, l := range ls {
-		if source == "" || lb.named(l.Entry, source) {
-			out = append(out, s.tenantView(lb, l))
-		}
-	}
-	return out, nil
+	return s.tenantViews(ctx, lb, slices.DeleteFunc(ls, func(l store.License) bool { return source != "" && !lb.named(l.Entry, source) }))
 }
 
 // pick is the candidates of a name's entry a caller reads: of the entry it names, or without one of
@@ -288,7 +310,7 @@ func pick(ls []store.License, lb labels, name, source string) ([]store.License, 
 }
 
 // licenseOf reads a licence a caller names, in a transaction: of its entry's candidates, the one the
-// tenant serves (served), else the first (the tenant's own, which counts nowhere).
+// tenant serves (served), else the first: its own, or the server row when it has none.
 func (s *Service) licenseOf(ctx context.Context, tx *store.Tx, lb labels, tenantID, packageType, name, source string) (store.License, error) {
 	ls, err := tx.NameLicenses(ctx, tenantID, packageType, name)
 	if err != nil {
@@ -306,7 +328,7 @@ func (s *Service) licenseOf(ctx context.Context, tx *store.Tx, lb labels, tenant
 
 // Get reads the licence a tenant serves for a package (type, "": the default; name) in an entry (its
 // source's label or id form; "": the name's only entry): its row while it counts, else the server
-// row of the entry that does, else its own.
+// row of the entry that does, else the first: its own, or the server row when it has none.
 func (s *Service) Get(ctx context.Context, a authz.Actor, tenant, packageType, name, source string) (View, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
@@ -326,7 +348,11 @@ func (s *Service) Get(ctx context.Context, a authz.Actor, tenant, packageType, n
 	}); err != nil {
 		return View{}, err
 	}
-	return s.tenantView(lb, l), nil
+	vs, err := s.tenantViews(ctx, lb, []store.License{l})
+	if err != nil {
+		return View{}, err
+	}
+	return vs[0], nil
 }
 
 // Token is the token of the licence a tenant serves, as received (the CLI's license token), as Get

@@ -461,6 +461,84 @@ func TestServerLicenceTwoTenants(t *testing.T) {
 	}
 }
 
+// Spec 0053 phase 5b-3 (the coordinator's review of the fix round): the choice is the channel's. The
+// tenant's own row is signed with a key the upstream's 1.0 declares, live in prod; nightly holds only
+// its 1.1, which declares the server row's key alone: prod serves the tenant's own row, nightly the
+// server row.
+func TestServerLicencePerChannel(t *testing.T) {
+	en, idp, adm, _, _ := licenseEnv(t, "https")
+	k, err := vectors.LoadKey("../license/testdata", vectors.TrustedKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := vectors.LoadKey("../license/testdata", vectors.UntrustedKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn, err := en.st.GetTenant(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid := toUpstream(t, en, "relay", en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"}))
+	entry := store.UpstreamSource(uid)
+	// the tenant's own row's key on 1.0 only
+	if _, err := storetest.LicenseKey(ctx, en.st, tn.ID, "tresor", store.KeySourceUpstream, uid, &other.PublicKey); err != nil {
+		t.Fatal(err)
+	}
+	ten := &tenants.Service{Store: en.st, Authz: authz.ServerAdmin{}}
+	mustDo(t, func() error {
+		_, err := ten.CreateChannel(ctx, admin, "acme", "nightly", store.ChannelSigned, "")
+		return err
+	})
+	mustDo(t, func() error {
+		_, err := ten.SetChannelVersions(ctx, admin, "acme", "nightly", []string{"v2.0.0"}, nil)
+		return err
+	})
+	if err := signer.GenerateKeyFile(filepath.Join(en.keyDir, "n.pem")); err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, func() error { _, err := en.keys.Add(ctx, admin, "acme", "nightly", "file:n.pem", true); return err })
+	// the upstream's 1.1, in nightly only
+	r2 := en.add(t, ext(t, 2000, 2, cpp("1.1")), addOpts{Name: "tresor", Channel: "nightly"})
+	for _, q := range [][]any{{"UPDATE builds SET source = ? WHERE id = ?", entry, r2.BuildID}, {"UPDATE releases SET source = ? WHERE build_id = ?", entry, r2.BuildID}} {
+		if err := store.ExecRaw(ctx, en.st, q[0].(string), q[1:]...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := en.rel.SetSource(ctx, admin, "acme", "nightly", "tresor", "upstream:relay", ""); err != nil {
+		t.Fatal(err)
+	}
+	// the server row's key on both builds
+	if _, err := storetest.LicenseKey(ctx, en.st, tn.ID, "tresor", store.KeySourceUpstream, uid, &k.PublicKey); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	row := func(tenantID, token string, key *rsa.PrivateKey) {
+		t.Helper()
+		l := store.License{TenantID: tenantID, Name: "tresor", Entry: entry, LicenseID: token, Issuer: "https://issuer.example", HolderID: "acme",
+			Plan: "pro", Token: token, Key: licenceKid(t, key), IssuedAt: now - 60, ExpiresAt: now + 86400, GraceUntil: now + 2*86400,
+			Visibility: store.Private, Actor: "os:1:t"}
+		if err := en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.PutLicense(ctx, &l, 0) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row("", "relayed", k)
+	row(tn.ID, "own", other)
+	if _, err := adm.AddGrant(ctx, admin, "acme", "subject:corp|alice", []string{"install"}, tenants.GrantOn{Package: "tresor"}); err != nil {
+		t.Fatal(err)
+	}
+	h := bearerHdr(idp.token(t, nil))
+	for channel, want := range map[string]string{"prod": "own", "nightly": "relayed"} {
+		if a := en.do(t, "GET", "/acme/"+channel+"/-/licenses/tresor", h); a.status != 200 || string(a.body) != want {
+			t.Errorf("%s: %d %q, want %q", channel, a.status, a.body, want)
+		}
+		var out struct{ Licenses []string }
+		if err := json.Unmarshal(en.do(t, "GET", "/acme/"+channel+"/-/licenses", h).body, &out); err != nil || !slices.Equal(out.Licenses, []string{want}) {
+			t.Errorf("%s's list: %v %v, want %q", channel, out.Licenses, err, want)
+		}
+	}
+}
+
 // licenceKid is a private key's licence kid (spec 0021).
 func licenceKid(t *testing.T, k *rsa.PrivateKey) string {
 	t.Helper()

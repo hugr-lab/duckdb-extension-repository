@@ -146,15 +146,10 @@ func (s *Store) EntryLicenses(ctx context.Context, tenantID, packageType, name, 
 	return candidates(ctx, s.query, s.d, tenantID, packageType, " AND name = ? AND entry_source = ?", name, entry)
 }
 
-// NameLicenses lists the licences of a package (type, name) a level holds, by entry: those a tenant
-// may serve (candidates: its rows, and the server rows of its sources' entries, its own first), or
-// the server rows for tenantID "".
+// NameLicenses lists the licences of a package (type, name) a tenant may serve, by entry: its
+// candidates (its rows, and the server rows of its sources' entries, its own first).
 func (t *Tx) NameLicenses(ctx context.Context, tenantID, packageType, name string) ([]License, error) {
-	if tenantID != "" {
-		return candidates(ctx, t.query, t.s.d, tenantID, packageType, " AND name = ?", name)
-	}
-	return t.licenses(ctx, "SELECT "+licenseCols+" FROM licenses WHERE tenant_id IS NULL AND package_type = ? AND name = ? ORDER BY entry_source",
-		packageType, name)
+	return candidates(ctx, t.query, t.s.d, tenantID, packageType, " AND name = ?", name)
 }
 
 // LaterLicenses lists a level's licences (a tenant's rows, or the server rows for "") of a package
@@ -199,14 +194,24 @@ func scanLicenses(rows *sql.Rows) ([]License, error) {
 	return out, rows.Err()
 }
 
-// ListLicenses lists the licences of a type a level holds by name and entry: those a tenant may serve
-// (candidates, spec 0053 phase 5b-3: its rows and the server rows of its sources' entries, its own
-// first in an entry), or the server rows for tenantID "".
+// ListLicenses lists the licences of a type a level holds: those a tenant may serve by name and
+// entry (candidates, spec 0053 phase 5b-3: its rows and the server rows of its sources' entries, its
+// own first in an entry), or the server rows for tenantID "" (ServerLicenses, every entry).
 func (s *Store) ListLicenses(ctx context.Context, tenantID, packageType string) ([]License, error) {
 	if tenantID != "" {
 		return candidates(ctx, s.query, s.d, tenantID, packageType, "")
 	}
-	rows, err := s.query(ctx, "SELECT "+licenseCols+" FROM licenses WHERE tenant_id IS NULL AND package_type = ? ORDER BY name, entry_source", packageType)
+	return s.ServerLicenses(ctx, packageType, "")
+}
+
+// ServerLicenses lists the server rows of a package type (spec 0053 phase 5b-3), of one entry
+// ("": every entry), by entry and name, as ux_licenses_server orders them.
+func (s *Store) ServerLicenses(ctx context.Context, packageType, entry string) ([]License, error) {
+	q, args := "SELECT "+licenseCols+" FROM licenses WHERE tenant_id IS NULL", []any{}
+	if entry != "" {
+		q, args = q+" AND entry_source = ?", append(args, entry)
+	}
+	rows, err := s.query(ctx, q+" AND package_type = ? ORDER BY entry_source, name", append(args, packageType)...)
 	if err != nil {
 		return nil, err
 	}

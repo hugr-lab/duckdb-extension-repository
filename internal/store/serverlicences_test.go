@@ -226,6 +226,36 @@ func TestServerLicences(t *testing.T) {
 			}
 			return err
 		})
+		// the server rows of one entry, read by it, and every entry's by entry and name
+		for _, n := range []string{"zeta", "alpha"} {
+			l := row("", n, 40)
+			l.Name, l.Entry = n, store.UpstreamSource("0192f0c4-1b2a-7c3d-8e4f-0123456789ab")
+			_, err := put(l, 0)
+			noErr(t, err)
+		}
+		names := func(entry string) []string {
+			t.Helper()
+			ls, err := s.ServerLicenses(ctx, pkgtype.Default, entry)
+			noErr(t, err)
+			var out []string
+			for _, l := range ls {
+				out = append(out, l.Entry+"/"+l.Name)
+			}
+			return out
+		}
+		other := store.UpstreamSource("0192f0c4-1b2a-7c3d-8e4f-0123456789ab")
+		if got := names(other); !slices.Equal(got, []string{other + "/alpha", other + "/zeta"}) {
+			t.Errorf("one entry's server rows: %v", got)
+		}
+		all := names("")
+		want := []string{other + "/alpha", other + "/zeta", entry + "/tresor"}
+		if entry < other {
+			want = []string{entry + "/tresor", other + "/alpha", other + "/zeta"}
+		}
+		if !slices.Equal(all, want) {
+			t.Errorf("every server row: %v, want %v", all, want)
+		}
+		noErr(t, store.ExecRaw(ctx, s, "DELETE FROM licenses WHERE entry_source = ?", other))
 		// acme's row removed: only the server row is left to it
 		inTx(t, s, func(tx *store.Tx) error {
 			own, err := tx.GetLicense(ctx, acme.ID, pkgtype.Default, "tresor", entry)

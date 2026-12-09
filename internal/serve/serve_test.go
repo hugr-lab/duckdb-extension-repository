@@ -143,6 +143,7 @@ type addOpts struct {
 	Name                string
 	Private, NotCurrent bool
 	Tenant              string // "": acme
+	Channel             string // "": prod
 }
 
 // add uploads the tenant's own build of a test file into the catalogue and places it in prod by hand
@@ -168,7 +169,7 @@ func (en *env) add(t *testing.T, file []byte, o addOpts) store.Release {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs, _, err := en.rel.Place(ctx, admin, tenant, "prod", o.Name, release.PlaceOptions{Source: "tenant:" + tenant, Version: m.ExtensionVersion,
+	rs, _, err := en.rel.Place(ctx, admin, tenant, cmp.Or(o.Channel, "prod"), o.Name, release.PlaceOptions{Source: "tenant:" + tenant, Version: m.ExtensionVersion,
 		Private: o.Private, NotCurrent: o.NotCurrent})
 	if err != nil {
 		t.Fatal(err)

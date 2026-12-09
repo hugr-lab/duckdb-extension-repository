@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
@@ -93,18 +92,15 @@ func (s *Service) serverViews(ctx context.Context, ls []store.License) ([]View, 
 }
 
 // ServerList lists the server rows of a package type ("": the default), of one entry (?source=,
-// upstream:<id>; "": every entry), by name and entry: a server administrator's.
+// upstream:<id>; "": every entry), by entry and name: a server administrator's.
 func (s *Service) ServerList(ctx context.Context, a authz.Actor, packageType, source string) ([]View, error) {
 	packageType, src, err := s.serverEntry(ctx, a, packageType, source, false)
 	if err != nil {
 		return nil, err
 	}
-	ls, err := s.Store.ListLicenses(ctx, "", packageType)
+	ls, err := s.Store.ServerLicenses(ctx, packageType, src)
 	if err != nil {
 		return nil, err
-	}
-	if src != "" {
-		ls = slices.DeleteFunc(ls, func(l store.License) bool { return l.Entry != src })
 	}
 	return s.serverViews(ctx, ls)
 }

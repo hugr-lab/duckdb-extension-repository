@@ -305,9 +305,13 @@ func TestLicenseSources(t *testing.T) {
 	if err := en.up.Remove(ctx, admin, "acme", "acme-nightly", 0); err != nil {
 		t.Fatal(err)
 	}
+	// named from its source's row (the coordinator's review of the fix round), in a read and the list
 	if v, err := svc.Get(ctx, admin, "acme", "", "tresor", "upstream-id:"+u2.ID); err != nil || v.Level != store.LevelServer ||
-		v.Entry != "upstream-id:"+u2.ID || served(us2) != "" {
+		v.Entry != "upstream-id:"+u2.ID || v.Upstream != "acme-nightly" || served(us2) != "" {
 		t.Fatalf("a removed upstream's relayed licence: %+v %v", v, err)
+	}
+	if vs, err := svc.List(ctx, admin, "acme", "", "upstream-id:"+u2.ID); err != nil || len(vs) != 1 || vs[0].Upstream != "acme-nightly" {
+		t.Fatalf("a removed upstream's relayed licence listed: %+v %v", vs, err)
 	}
 	if err := svc.Remove(ctx, admin, "acme", "", "tresor", "upstream-id:"+u2.ID, 0); !errors.Is(err, licenses.ErrServerRow) {
 		t.Fatalf("the tenant removes a removed upstream's server row: %v", err)

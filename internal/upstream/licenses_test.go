@@ -2,6 +2,7 @@ package upstream_test
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
@@ -471,7 +472,8 @@ func (en *env) tenantID(t *testing.T) string {
 
 // Spec 0053 phase 5b-3: the expiry pass takes a server row past its grace, told at the server (its
 // entry upstream:<id>) and in the tenant whose sources hold the entry (upstream:<name>), and a
-// tenant's own row past its grace, told in the tenant only.
+// tenant's own row past its grace, told in the tenant only; with that tenant being deleted, a server
+// row's expiry is told at the server only.
 func TestServerRowExpiry(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -518,6 +520,143 @@ func TestServerRowExpiry(t *testing.T) {
 			if got := told(en.tenantID(t)); !slices.Equal(got, []string{"expired lic- upstream:acme-repo", "expired lic-" + en.tenantID(t) + " upstream:acme-repo"}) {
 				t.Fatalf("in the tenant: %v", got)
 			}
+			// a tenant being deleted: a server row's expiry is told at the server only
+			tid := en.tenantID(t)
+			l := store.License{PackageType: pkgtype.DuckDBExtension, Name: "tresor", Entry: entry, LicenseID: "lic-late", Issuer: "i", HolderID: "acme",
+				Plan: "pro", Token: "t", Key: "k", IssuedAt: now - 10, ExpiresAt: now - 5, GraceUntil: now - 1, Visibility: store.Private,
+				Actor: "system:licenses"}
+			must(t, func() error {
+				return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.PutLicense(ctx, &l, 0) })
+			})
+			must(t, func() error {
+				return store.ExecRaw(ctx, en.st, "UPDATE tenants SET deleting_at = ? WHERE id = ?", store.TimeArg(en.st, en.st.Now()), tid)
+			})
+			if err := svc.ExpireOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := store.CountRaw(ctx, en.st, "licenses", "entry_source = ?", entry); err != nil || n != 0 {
+				t.Fatalf("left after the expiry pass in a deleting tenant: %d %v", n, err)
+			}
+			if got := told(audit.ServerTenant); !slices.Equal(got, []string{"expired lic- " + entry, "expired lic-late " + entry}) {
+				t.Fatalf("at the server, its tenant deleting: %v", got)
+			}
+			if got := told(tid); len(got) != 2 {
+				t.Fatalf("told in a deleting tenant: %v", got)
+			}
 		})
 	}
+}
+
+// Spec 0053 phase 5b-3 (the coordinator's review of the fix round): Get, Token and Exportable choose
+// of an entry's two rows the one the tenant serves. Both counting, the tenant's own; its own with a
+// key no live build declares, a refused key or its grace ended (before the expiry pass), the server
+// row; its own counting but of another holder than the export's, nothing (never the server row in
+// its place).
+func TestServedChoice(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		lic := newLicensor(t)
+		other, err := vectors.LoadKey("../license/testdata", vectors.UntrustedKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trustedPEM, err := extfile.MarshalPublicKeyPEM(&lic.key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherPEM, err := extfile.MarshalPublicKeyPEM(&other.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, err := extfile.EncodeLicenseKeys(trustedPEM, otherPEM) // the build declares both keys
+		if err != nil {
+			t.Fatal(err)
+		}
+		en.repo.put("v2.0.0", "linux_amd64", "tresor", signedWith(t, en.key, cpp("1.0", "v2.0.0"), block, "tresor_duckdb_cpp_init"))
+		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
+			t.Fatalf("the run: %+v", r)
+		}
+		svc := &licenses.Service{Store: en.st, Authz: authz.ServerAdmin{}, Enabled: true, Log: slog.New(slog.DiscardHandler)}
+		entry, tid := store.UpstreamSource(u.ID), en.tenantID(t)
+		now := en.st.Now().Unix()
+		day := int64(24 * 3600)
+		row := func(tenantID, holder, token string, key *rsa.PrivateKey, grace int64) {
+			t.Helper()
+			l := store.License{TenantID: tenantID, PackageType: pkgtype.DuckDBExtension, Name: "tresor", Entry: entry, LicenseID: token,
+				Issuer: "https://issuer.example", HolderID: holder, Plan: "pro", Token: token, Key: extfile.Fingerprint(&key.PublicKey),
+				IssuedAt: now - 60, ExpiresAt: now + day, GraceUntil: grace, Visibility: store.Private, Actor: "os:1:t"}
+			must(t, func() error {
+				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+					old, err := tx.GetLicense(ctx, tenantID, pkgtype.DuckDBExtension, "tresor", entry)
+					if errors.Is(err, store.ErrNotFound) {
+						return tx.PutLicense(ctx, &l, 0)
+					}
+					if err != nil {
+						return err
+					}
+					return tx.PutLicense(ctx, &l, old.Version)
+				})
+			})
+		}
+		// the tokens: valid licences of each key, so the export's status check passes
+		serverTok := lic.signFor("acme", "tresor", "pro", now-60, now+day)
+		ownTok := vectors.Sign(other, vectors.Header(other), fmt.Sprintf(
+			`{"v":1,"iss":"https://issuer.example","jti":"own","sub":"acme","ext":"tresor","plan":"pro","iat":%d,"exp":%d}`, now-60, now+day))
+		row("", "acme", serverTok, lic.key, now+2*day)
+		chosen := func(holder string) (string, string, string) {
+			t.Helper()
+			v, err := svc.Get(ctx, admin, "acme", "", "tresor", "upstream:acme-repo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tok, err := svc.Token(ctx, admin, "acme", "", "tresor", "upstream:acme-repo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ls, err := svc.Exportable(ctx, tid, pkgtype.DuckDBExtension, holder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			exported := "none"
+			if len(ls) > 1 {
+				t.Fatalf("an entry exported twice: %+v", ls)
+			}
+			if len(ls) == 1 {
+				exported = ls[0].Level() + ":" + ls[0].Token
+			}
+			return v.Level + ":" + v.ID, tok, exported
+		}
+		check := func(name, get, tok, exported, holder string) {
+			t.Helper()
+			g, k, x := chosen(holder)
+			if g != get || k != tok || x != exported {
+				t.Errorf("%s: Get %s, Token %s, exported %s; want %s, %s, %s", name, g, k, x, get, tok, exported)
+			}
+		}
+		check("the server row alone", "server:"+serverTok, serverTok, "server:"+serverTok, "")
+		row(tid, "acme", ownTok, other, now+2*day)
+		check("both counting: the tenant's own", "tenant:"+ownTok, ownTok, "tenant:"+ownTok, "")
+		check("both counting, the export of its holder", "tenant:"+ownTok, ownTok, "tenant:"+ownTok, "acme")
+		// its own of a key no live build declares
+		undeclared, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row(tid, "acme", "own-undeclared", undeclared, now+2*day)
+		check("its own of an undeclared key", "server:"+serverTok, serverTok, "server:"+serverTok, "")
+		// its own of a refused key
+		row(tid, "acme", ownTok, other, now+2*day)
+		svc.Refuse = map[string]bool{extfile.Fingerprint(&other.PublicKey): true}
+		check("its own of a refused key", "server:"+serverTok, serverTok, "server:"+serverTok, "")
+		svc.Refuse = nil
+		// its own past its grace, before the expiry pass
+		row(tid, "acme", ownTok, other, now-1)
+		check("its own past its grace", "server:"+serverTok, serverTok, "server:"+serverTok, "")
+		// its own counting, of another holder than the export's: nothing, never the server row
+		row(tid, "org-2", ownTok, other, now+2*day)
+		check("its own of another holder", "tenant:"+ownTok, ownTok, "none", "acme")
+	})
 }
