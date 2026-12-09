@@ -90,10 +90,13 @@ describe('entry metadata', () => {
     expect(atob(base64Of(big)).length).toBe(200_000)
   })
   it("never offers to edit a removed source's entry, nor to a caller who is no tenant administrator", () => {
-    expect(mayEditMeta({ source: 'tenant:acme' }, true)).toBe(true)
-    expect(mayEditMeta({ source: 'tenant:acme' }, false)).toBe(false)
-    expect(mayEditMeta({ source: 'upstream:(removed)' }, true)).toBe(false)
-    expect(mayEditMeta(undefined, true)).toBe(false)
+    expect(mayEditMeta({ source: 'tenant:acme' }, true, 'tenant:acme')).toBe(true)
+    expect(mayEditMeta({ source: 'tenant:acme' }, false, 'tenant:acme')).toBe(false)
+    expect(mayEditMeta({ source: 'upstream:(removed)' }, true, 'tenant:acme')).toBe(false)
+    expect(mayEditMeta({ source: 'upstream:core' }, true, 'tenant:acme')).toBe(true)
+    // spec 0053 phase 5b-5: another tenant's own source is read, not written
+    expect(mayEditMeta({ source: 'tenant:beta' }, true, 'tenant:acme')).toBe(false)
+    expect(mayEditMeta(undefined, true, 'tenant:acme')).toBe(false)
   })
   it('counts a summary as the server does: code points after NFC', () => {
     expect(codePoints('Cafe' + String.fromCharCode(0x301))).toBe(4)

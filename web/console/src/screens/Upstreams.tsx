@@ -29,7 +29,8 @@ interface RunResult {
 }
 
 export interface Upstream {
-  /** its source's id: the server's catalogue routes name it upstream:<id> (spec 0053 phase 5b-1) */
+  /** its source's id: upstream-id:<id> names its source, the one form that reaches it once it is
+   * removed (spec 0053 phase 5b-5: a live one is upstream:<name>, its name unique on the server) */
   id?: string
   name: string
   kind: string
@@ -358,7 +359,7 @@ function UpstreamView({ name }: { name: string }) {
   }
   const facts: [string, React.ReactNode][] = [
     ['Source', source(u)],
-    ...(u.id ? [['In the catalogue', <><Mono>{`upstream:${u.id}`}</Mono> <span className="text-ink-muted">as a server administrator's routes name it</span></>] as [string, React.ReactNode]] : []),
+    ...(u.id ? [['Id', <><Mono>{`upstream-id:${u.id}`}</Mono> <span className="text-ink-muted">names its source once it is removed</span></>] as [string, React.ReactNode]] : []),
     ['Mode', modeWords(u)],
     ['Followed by', <Followers u={u} />],
     ['New releases are', u.visibility],

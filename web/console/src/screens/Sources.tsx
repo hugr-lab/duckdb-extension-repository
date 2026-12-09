@@ -5,9 +5,8 @@ import { useLoad, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
 import { type Client, ownSource, seg, sourceSeg } from '../lib/http'
 import { PlaceDialog, compareVersions, modeWords, placeBody, removedSource } from './Catalogue'
-import { passthroughUpstreams } from './Channels'
+import { catalogueSources, passthroughUpstreams, upstreamCandidates } from './Channels'
 import { HoldForm } from './Holds'
-import type { Upstream } from './Upstreams'
 
 // A channel's rules (specs 0031, 0033): the channel serves each extension name from one source (an
 // upstream, or the tenant's own source, tenant:<name>), and takes that source's versions from the tenant's catalogue
@@ -85,15 +84,14 @@ export function followBody(mode: string) {
 }
 
 /** The sources a tenant administrator is offered to follow (spec 0053 phase 4d: an upstream is in no
- * channel, a channel follows it): the tenant's upstreams, as upstream:<name>, and its own source
- * (own, tenant:<name>: spec 0053 phase 5a-3, its keys' publications and its administrators' builds);
- * a passthrough channel's, the upstreams it may follow. */
-export async function followChoices(client: Client, api: string, passthrough: boolean, own: string): Promise<string[]> {
-  const ups = await client.get<{ upstreams: Upstream[] }>(`${api}/upstreams?limit=500`).then((r) => r.data.upstreams)
-  return [
-    ...(passthrough ? passthroughUpstreams(ups) : ups.map((u) => u.name)).map((n) => `upstream:${n}`),
-    ...(passthrough ? [] : [own]),
-  ].sort()
+ * channel, a channel follows it; phase 5b-5: every live source, GET …/catalogue/sources): the tenants,
+ * as tenant:<name> (its own: its keys' publications and its administrators' builds), and the
+ * upstreams, as upstream:<name> (until upstreams are the server's, another tenant's is refused); a
+ * passthrough channel's, the upstreams it may follow. */
+export async function followChoices(client: Client, api: string, passthrough: boolean): Promise<string[]> {
+  const srcs = await catalogueSources(client, api)
+  if (passthrough) return passthroughUpstreams(upstreamCandidates(srcs)).map((n) => `upstream:${n}`)
+  return srcs.filter((s) => !s.removed).map((s) => s.source).sort()
 }
 
 /** A hold as the API answers it (a Go duration) in words: "24h0m0s" is 24h, "0s" none. */
@@ -291,8 +289,8 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
   const home = useHome()
   const path = `${api}/channels/${seg(channel)}/follows`
   const own = ownSource(tenant)
-  // the tenant's sources suggested, read for a tenant administrator only (they read the lists)
-  const offered = useLoad(() => (perms.tenantAdmin ? followChoices(client, api, fixed, own) : Promise.resolve([])), [api, fixed, perms.tenantAdmin, own])
+  // every source suggested, read for a tenant administrator only (they read the catalogue)
+  const offered = useLoad(() => (perms.tenantAdmin ? followChoices(client, api, fixed) : Promise.resolve([])), [api, fixed, perms.tenantAdmin])
   const choices = [...new Set([...known, ...(offered.data ?? [])])].sort()
   const [source, setSource] = useState('')
   const [mode, setMode] = useState('')
@@ -350,7 +348,7 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
               }
             })
           }}>
-            <Field label="Follow a source" hint={fixed ? 'upstream:<name> of a public DuckDB core upstream' : `upstream:<name>, or ${own} for the tenant's own`}>
+            <Field label="Follow a source" hint={fixed ? 'upstream:<name> of a public DuckDB core upstream' : `tenant:<name> (${own}: the tenant's own) or upstream:<name>`}>
               <input className="field font-mono" list="follow-choices" required value={source} onChange={(e) => setSource(e.target.value)} />
             </Field>
             <datalist id="follow-choices">{choices.map((s) => <option key={s} value={s} />)}</datalist>

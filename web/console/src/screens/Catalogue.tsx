@@ -13,9 +13,10 @@ import { PromoteButton } from './Promote'
 import { Reports } from './Reports'
 import { followWords, holdWords, type SourceRow } from './Sources'
 
-// The catalogue (spec 0033): every build that arrives in a tenant, mirrored or published, lands
-// there as a build of its source (an upstream, or the tenant's own: tenant:<name>), names side by side; a
-// channel takes from it by its rules, and its administrators place versions by hand. A taken-back
+// The catalogue (spec 0033; spec 0053: the server's, every tenant reading every source, phase 5b-5):
+// every build that arrives, mirrored or published, lands there as a build of its source (an upstream,
+// or a tenant's own: tenant:<name>), names side by side; a channel takes from it by its rules, and its
+// administrators place versions by hand. A taken-back
 // version (spec 0053 phase 5b-1) is served and placed nowhere, shown with its reason for every
 // source: the tenant's administrators take back a version of its own source here; only a server
 // administrator lifts a take-back.
@@ -128,10 +129,17 @@ export function linkOf(value: string | undefined): { href: string; host: string 
   return { href: u.href, host: u.host }
 }
 
+/** Whether a source is another tenant's own (spec 0053 phase 5b-5: every tenant reads every source,
+ * and writes its own sources only): own is the reading tenant's, tenant:<name>. */
+export function anotherTenant(source: string, own: string) {
+  return source.startsWith('tenant:') && source !== own
+}
+
 /** Whether the console offers to edit an entry's metadata: the tenant's administrators, on a live
- * source's entry (the API decides anyway). */
-export function mayEditMeta(e: Pick<CatalogueEntry, 'source'> | undefined, tenantAdmin: boolean) {
-  return !!e && tenantAdmin && !removedSource(e.source)
+ * source's entry, not another tenant's (the API decides anyway: until upstreams are the server's,
+ * another tenant's upstream's is refused there). */
+export function mayEditMeta(e: Pick<CatalogueEntry, 'source'> | undefined, tenantAdmin: boolean, own: string) {
+  return !!e && tenantAdmin && !removedSource(e.source) && !anotherTenant(e.source, own)
 }
 
 /** An entry's summary as the server counts it: code points. */
@@ -543,7 +551,7 @@ export function Catalogue() {
   return (
     <>
       <PageTitle title="Catalogue">
-        <span className="pb-1 text-ink-muted">Every build that arrived in the tenant, by its source, and what each channel takes of it.</span>
+        <span className="pb-1 text-ink-muted">Every build in the catalogue, by its source (any tenant's, any upstream), and what each of the tenant's channels takes of it.</span>
         <span className="ml-auto pb-1"><AddBuildButton onAdded={home.reload} /></span>
       </PageTitle>
       {waiting > 0 && (
@@ -892,10 +900,11 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
   )
 }
 
-/** A source's builds of a name: its versions with their builds and where each is placed; placing a
- * version; taking back a version of the tenant's own source (its administrators, spec 0053 phase
- * 5b-1) and its take-backs' rows, each taken-back version of any source with its reason; purging a
- * build no release holds; its licence. */
+/** A source's builds of a name (spec 0053 phase 5b-5: any source's, another tenant's too): its
+ * versions with their builds and where each is placed in the tenant; placing a version; taking back a
+ * version of the tenant's own source (its administrators, spec 0053 phase 5b-1) and its take-backs'
+ * rows, each taken-back version of any source with its reason; purging a build no release holds, of
+ * the tenant's sources; its licence. */
 function SourceSection({ entry: e, many, targets, onChanged }: { entry: CatalogueEntry; many: boolean; targets: string[]; onChanged: () => void }) {
   const { client, api, perms, tenant } = useTenant()
   const { source, name } = e
@@ -925,7 +934,7 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="m-0 text-[18px] font-bold leading-[26px]"><Mono>{source}</Mono></h2>
         <span className="flex items-center gap-2 text-ink-muted">Taken by <Rules rules={e.rules} source={source} /></span>
-        {mayEditMeta(e, perms.tenantAdmin) && <span className="ml-auto"><Button disabled={busy} onClick={() => setEditing(true)}>Edit…</Button></span>}
+        {mayEditMeta(e, perms.tenantAdmin, ownSource(tenant)) && <span className="ml-auto"><Button disabled={busy} onClick={() => setEditing(true)}>Edit…</Button></span>}
       </div>
       <EntryLinks entry={e} name={name} source={source} />
       {perms.tenantAdmin && <SourceLicence source={source} name={name} />}
@@ -960,7 +969,8 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
                     </span>
                   ))],
                   ['Arrived', (b) => <span className="text-[13px] text-ink-muted">{when(b.created_at)}</span>],
-                  ['', (b) => (perms.tenantAdmin && purgeable(b) ? <Button tone="danger-outline" disabled={busy} onClick={() => setPurging({ b, version: v.version })}>Purge…</Button> : '')],
+                  ['', (b) => (perms.tenantAdmin && purgeable(b) && !anotherTenant(source, ownSource(tenant))
+                    ? <Button tone="danger-outline" disabled={busy} onClick={() => setPurging({ b, version: v.version })}>Purge…</Button> : '')],
                 ]}
               />
             </Card>

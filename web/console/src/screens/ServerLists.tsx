@@ -120,8 +120,8 @@ function ServerClientKey({ client }: { client: Client }) {
 }
 
 /** A server row's route (spec 0053 phase 5b-3): /licenses/{name}, or one of its actions, its entry
- * (upstream:<id>, as the server's routes name an upstream) and its type (when it is not the default)
- * in the query. */
+ * (as the server's routes name it: upstream:<name>, a removed upstream's upstream-id:<id>; phase
+ * 5b-5) and its type (when it is not the default) in the query. */
 export function serverLicensePath(l: Pick<License, 'name' | 'entry' | 'package_type'>, action?: 'public' | 'private') {
   const q = new URLSearchParams({ source: l.entry })
   if (l.package_type) q.set('type', l.package_type)
