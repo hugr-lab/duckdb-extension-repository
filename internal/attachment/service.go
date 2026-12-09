@@ -292,16 +292,17 @@ func (s *Service) Attach(ctx context.Context, a authz.Actor, sc Scope, pkg pkgty
 
 // fields are a document's event fields: its source as the caller names it, body, kind and writer.
 func fields(sco scope, a store.Attachment) map[string]any {
-	f := map[string]any{"source": sco.labelOf(a), "body_hash": a.BodyHash, "kind": a.Kind, "written_by": a.WrittenBy}
+	f := map[string]any{"source": sco.sourceLabel(), "body_hash": a.BodyHash, "kind": a.Kind, "written_by": a.WrittenBy}
 	if a.PackageType != pkgtype.Default {
 		f["package_type"] = a.PackageType
 	}
 	return f
 }
 
-// labelOf is a document's source as the scope's caller names it in its events: the server's entry as
-// named, a tenant's own source by the tenant's name (a tenant changes its own source's only).
-func (sc scope) labelOf(store.Attachment) string {
+// sourceLabel is the source of a document the scope changes as its caller names it in its events:
+// the server's entry as named, a tenant's own source by the tenant's name (a tenant changes its own
+// source's only).
+func (sc scope) sourceLabel() string {
 	if sc.server() {
 		return sc.label
 	}
