@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { declared, entriesFor, expiry, importPath, licenseKey, licensePath, peek, preselect, replaced, sourcesLine, syncLine } from './Licenses'
+import { arrival, declared, entriesFor, expiry, importPath, licenseKey, licensePath, overridden, peek, preselect, replaced, sourcesLine, syncLine } from './Licenses'
 import type { License, NameKeys } from './Licenses'
 import { usageLines } from './Stats'
 
@@ -42,6 +42,8 @@ describe('licences', () => {
     expect(declared(names, { name: 'acl', key: 'sha256:aa', entry: 'upstream:org' })).toBe(false)
     // a licence per entry; the entry in the query, after an action's path
     expect(licenseKey({ name: 'tresor', entry: 'upstream:org' })).not.toBe(licenseKey({ name: 'tresor', entry: 'upstream:ci' }))
+    // spec 0053 phase 5b-3: the tenant's own and the server's of one entry
+    expect(licenseKey({ name: 'tresor', entry: 'upstream:org', level: 'tenant' })).not.toBe(licenseKey({ name: 'tresor', entry: 'upstream:org', level: 'server' }))
     expect(licensePath('/api/v1/tenants/acme', { name: 'tresor', entry: 'upstream:ci' })).toBe('/api/v1/tenants/acme/licenses/tresor?source=upstream%3Aci')
     expect(licensePath('/api/v1/tenants/acme', { name: 'tresor', entry: 'upstream:ci' }, 'public'))
       .toBe('/api/v1/tenants/acme/licenses/tresor/public?source=upstream%3Aci')
@@ -62,6 +64,13 @@ describe('licences', () => {
     expect(replaced(ls, 'tresor', 'upstream:org')?.id).toBe('tresor@upstream:org')
     expect(replaced(ls, 'tresor', 'tenant:acme')).toBeUndefined()
     expect(replaced(ls, 'tresor', '')).toBeUndefined()
+    // spec 0053 phase 5b-3: never a server row, which the import takes precedence over in the tenant
+    const server = { ...l('upstream:ci'), level: 'server', upstream: 'ci' } as License
+    expect(replaced([server], 'tresor', 'upstream:ci')).toBeUndefined()
+    expect(overridden([server], 'tresor', 'upstream:ci')?.id).toBe('tresor@upstream:ci')
+    expect(overridden(ls, 'tresor', 'upstream:ci')).toBeUndefined()
+    expect(arrival(server)).toBe("the server's, from upstream ci")
+    expect(arrival({ level: 'tenant' })).toBe('imported')
   })
   it('reads a relay run in a line', () => {
     expect(syncLine({ counts: { received: 3, stored: 1, unchanged: 2, refused: 0 } })).toBe('received 3 · stored 1 · unchanged 2')

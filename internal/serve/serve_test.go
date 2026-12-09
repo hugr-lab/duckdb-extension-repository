@@ -3,6 +3,7 @@ package serve
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/rsa"
@@ -54,6 +55,7 @@ type env struct {
 	fsStore *fs.Store
 	files   map[string][]byte // release id -> the file added
 	pub     *rsa.PublicKey
+	keyDir  string // the file signers' directory
 }
 
 func ext(t *testing.T, n int, seed uint64, m extfile.Metadata) []byte {
@@ -116,7 +118,7 @@ func newEnv(t *testing.T, o Options, scheme string) *env {
 		o = Options{MaxDownloads: 8, MaxDownloadsPerClient: 4, MinRate: 1024, WriteIdleTimeout: 10 * time.Second}
 	}
 	o.Log = slog.New(slog.DiscardHandler)
-	en := &env{st: st, keys: ks, fsStore: fsStore, files: map[string][]byte{}, pub: pub.(*rsa.PublicKey),
+	en := &env{st: st, keys: ks, fsStore: fsStore, files: map[string][]byte{}, pub: pub.(*rsa.PublicKey), keyDir: dir,
 		rel: &release.Service{Store: st, Blob: bs, Signers: ks, Authz: authz.ServerAdmin{}}}
 	en.h = NewHandler(st, ks, bs, o)
 	en.h.SetReady(true)
@@ -140,6 +142,8 @@ func mustDo(t *testing.T, f func() error) {
 type addOpts struct {
 	Name                string
 	Private, NotCurrent bool
+	Tenant              string // "": acme
+	Channel             string // "": prod
 }
 
 // add uploads the tenant's own build of a test file into the catalogue and places it in prod by hand
@@ -160,11 +164,12 @@ func (en *env) add(t *testing.T, file []byte, o addOpts) store.Release {
 	sum := sha256.Sum256(file)
 	body := append(symtest.ELF(symbols.EntryPoint(o.Name, m.ABI.String(), m.CAPIVersion), "x"+hex.EncodeToString(sum[:8])), extfile.MetadataPrefix...)
 	body = append(append(body, block[:]...), make([]byte, extfile.SignatureSize)...)
-	b, _, err := en.rel.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(body), release.AddOptions{Name: o.Name, Private: o.Private})
+	tenant := cmp.Or(o.Tenant, "acme")
+	b, _, err := en.rel.AddToCatalogue(ctx, admin, tenant, bytes.NewReader(body), release.AddOptions{Name: o.Name, Private: o.Private})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs, _, err := en.rel.Place(ctx, admin, "acme", "prod", o.Name, release.PlaceOptions{Source: "tenant:acme", Version: m.ExtensionVersion,
+	rs, _, err := en.rel.Place(ctx, admin, tenant, cmp.Or(o.Channel, "prod"), o.Name, release.PlaceOptions{Source: "tenant:" + tenant, Version: m.ExtensionVersion,
 		Private: o.Private, NotCurrent: o.NotCurrent})
 	if err != nil {
 		t.Fatal(err)

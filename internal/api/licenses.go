@@ -5,23 +5,52 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/license"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/licenses"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Licences (spec 0012 phase 1a): a tenant's licences, imported by its administrators or relayed
-// from its credentialed upstreams; kista issues none.
+// Licences (spec 0012 phase 1a): a tenant's licences, imported by its administrators or a server
+// administrator, and the server rows relayed from credentialed upstreams or brought by bundles (spec
+// 0053 phase 5b-3), which every tenant whose channel serves their entry serves, a tenant's own row
+// winning there; kista issues none.
 
 type licenseJSON struct {
 	licenses.View
 	ETag string `json:"etag"`
 }
 
-func licenseOf(v licenses.View) licenseJSON { return licenseJSON{View: v, ETag: versionTag(v.Version)} }
+func licenseOf(v licenses.View) licenseJSON { return licenseJSON{View: v, ETag: licenseTag(v)} }
+
+// licenseTag is a licence's ETag: a tenant's row's "v<N>", a server row's "s<N>" (spec 0053 phase
+// 5b-3, the coordinator's review), so a tag read of one level never matches a write of the other.
+func licenseTag(v licenses.View) string {
+	if v.Level == store.LevelServer {
+		return `"s` + strconv.FormatInt(v.Version, 10) + `"`
+	}
+	return versionTag(v.Version)
+}
+
+// licenseIfMatch reads a licence write's If-Match: a tenant's row's "v<N>" or a server row's "s<N>"
+// (server true), "*" any (0); 428 without one, 412 for another tag.
+func licenseIfMatch(w http.ResponseWriter, r *http.Request) (expected int64, server, ok bool) {
+	tag, ok := ifMatch(w, r)
+	if !ok || tag == "" {
+		return 0, false, ok
+	}
+	server = strings.HasPrefix(tag, `"s`)
+	n, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(tag, `"s`), `"v`), `"`), 10, 64)
+	if err != nil || n <= 0 || server && tag != `"s`+strconv.FormatInt(n, 10)+`"` || !server && versionTag(n) != tag {
+		problem(w, http.StatusPreconditionFailed, typePrecondition, "it changed: read it again")
+		return 0, false, false
+	}
+	return n, server, true
+}
 
 func licenseRoute(f handler) handler {
 	return func(h *Handler, w http.ResponseWriter, r *http.Request, c caller, p params) {
@@ -51,6 +80,8 @@ func (h *Handler) licenseErr(w http.ResponseWriter, err error) {
 		problem(w, http.StatusConflict, typeConflict, "the upstream is paused: resume it to relay its licences")
 	case errors.Is(err, licenses.ErrSources):
 		problem(w, http.StatusConflict, typeConflict, strings.TrimPrefix(err.Error(), "licenses: ")+"; name one with ?source=")
+	case errors.Is(err, licenses.ErrServerRow): // spec 0053 phase 5b-3
+		problem(w, http.StatusForbidden, typeForbidden, strings.TrimPrefix(err.Error(), "licenses: "))
 	default:
 		h.serviceErr(w, err, false)
 	}
@@ -132,7 +163,7 @@ func (h *Handler) getLicense(w http.ResponseWriter, r *http.Request, c caller, p
 		h.licenseErr(w, err)
 		return
 	}
-	reply(w, r, http.StatusOK, licenseOf(v), versionTag(v.Version), noStore)
+	reply(w, r, http.StatusOK, licenseOf(v), licenseTag(v), noStore)
 }
 
 // importLicense stores a licence posted as the body (the compact JWS), in the entry ?source= names
@@ -145,11 +176,13 @@ func (h *Handler) importLicense(w http.ResponseWriter, r *http.Request, c caller
 	}
 	expected := int64(licenses.Create)
 	if r.Header.Get("If-Match") != "" {
-		n, ok := expectedVersion(w, r)
+		n, server, ok := licenseIfMatch(w, r)
 		if !ok {
 			return
 		}
-		expected = n
+		if !server { // a server row's tag: the tenant's own row is made (spec 0053 phase 5b-3)
+			expected = n
+		}
 	}
 	if r.ContentLength <= 0 || r.ContentLength > license.MaxSize {
 		problem(w, http.StatusBadRequest, typeInvalid, "the body is the licence: 1 to 16384 bytes, with a Content-Length")
@@ -169,15 +202,19 @@ func (h *Handler) importLicense(w http.ResponseWriter, r *http.Request, c caller
 		return
 	}
 	if v.Created {
-		created(w, r, "/api/v1/tenants/"+p["t"]+"/licenses/"+v.Name+sourceQuery(r, v.Entry), licenseOf(v), versionTag(v.Version))
+		created(w, r, "/api/v1/tenants/"+p["t"]+"/licenses/"+v.Name+sourceQuery(r, v.Entry), licenseOf(v), licenseTag(v))
 		return
 	}
-	reply(w, r, http.StatusOK, licenseOf(v), versionTag(v.Version), noStore)
+	reply(w, r, http.StatusOK, licenseOf(v), licenseTag(v), noStore)
 }
 
 func (h *Handler) removeLicense(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	expected, ok := expectedVersion(w, r)
+	expected, server, ok := licenseIfMatch(w, r)
 	if !ok {
+		return
+	}
+	if server { // a server row's tag never removes the tenant's own row (spec 0053 phase 5b-3)
+		h.licenseErr(w, licenses.ErrServerRow)
 		return
 	}
 	source, ok := querySource(w, r)
@@ -195,8 +232,12 @@ func (h *Handler) removeLicense(w http.ResponseWriter, r *http.Request, c caller
 // licenseVisibility is public or private (If-Match).
 func licenseVisibility(visibility string) handler {
 	return func(h *Handler, w http.ResponseWriter, r *http.Request, c caller, p params) {
-		expected, ok := expectedVersion(w, r)
+		expected, server, ok := licenseIfMatch(w, r)
 		if !ok {
+			return
+		}
+		if server { // a server row's tag never changes the tenant's own row (spec 0053 phase 5b-3)
+			h.licenseErr(w, licenses.ErrServerRow)
 			return
 		}
 		source, ok := querySource(w, r)
@@ -209,7 +250,7 @@ func licenseVisibility(visibility string) handler {
 			h.licenseErr(w, err)
 			return
 		}
-		reply(w, r, http.StatusOK, licenseOf(v), versionTag(v.Version), noStore)
+		reply(w, r, http.StatusOK, licenseOf(v), licenseTag(v), noStore)
 	}
 }
 
@@ -221,6 +262,80 @@ func sourceQuery(r *http.Request, source string) string {
 		q.Set("type", t)
 	}
 	return "?" + q.Encode()
+}
+
+// serverLicenses lists the server rows (spec 0053 phase 5b-3): GET
+// /api/v1/licenses[?type=&source=], a server administrator's; each names its entry as the server's
+// routes do (upstream:<id>).
+func (h *Handler) serverLicenses(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	source, ok := querySource(w, r)
+	if !ok {
+		return
+	}
+	a, _ := c.actor()
+	vs, err := h.o.Licenses.ServerList(r.Context(), a, reqType(r), source)
+	if err != nil {
+		h.licenseErr(w, err)
+		return
+	}
+	out := make([]licenseJSON, 0, len(vs))
+	for _, v := range vs {
+		out = append(out, licenseOf(v))
+	}
+	reply(w, r, http.StatusOK, map[string]any{"licenses": out}, "", noStore)
+}
+
+// serverIfMatch reads a server row's write's If-Match: its "s<N>", or "*" (0); 412 for a tenant
+// row's tag.
+func serverIfMatch(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	n, server, ok := licenseIfMatch(w, r)
+	if ok && n != 0 && !server {
+		problem(w, http.StatusPreconditionFailed, typePrecondition, "it changed: read it again (a server row's ETag is \"s<N>\")")
+		return 0, false
+	}
+	return n, ok
+}
+
+// removeServerLicense removes a server row: DELETE /api/v1/licenses/{name}?source=[&type=]
+// (If-Match, * for any), a server administrator's.
+func (h *Handler) removeServerLicense(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	expected, ok := serverIfMatch(w, r)
+	if !ok {
+		return
+	}
+	source, ok := querySource(w, r)
+	if !ok {
+		return
+	}
+	a, _ := c.actor()
+	if err := h.o.Licenses.ServerRemove(r.Context(), a, reqType(r), p["name"], source, expected); err != nil {
+		h.licenseErr(w, err)
+		return
+	}
+	noContent(w)
+}
+
+// serverLicenseVisibility makes a server row public or private: POST
+// /api/v1/licenses/{name}/public|private?source=[&type=] (If-Match, * for any), a server
+// administrator's.
+func serverLicenseVisibility(visibility string) handler {
+	return func(h *Handler, w http.ResponseWriter, r *http.Request, c caller, p params) {
+		expected, ok := serverIfMatch(w, r)
+		if !ok {
+			return
+		}
+		source, ok := querySource(w, r)
+		if !ok {
+			return
+		}
+		a, _ := c.actor()
+		v, err := h.o.Licenses.ServerSetVisibility(r.Context(), a, reqType(r), p["name"], source, visibility, expected)
+		if err != nil {
+			h.licenseErr(w, err)
+			return
+		}
+		reply(w, r, http.StatusOK, licenseOf(v), licenseTag(v), noStore)
+	}
 }
 
 // syncLicenses asks for an upstream's licence relay now (202), and answers its last run.

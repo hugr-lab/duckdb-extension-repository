@@ -17,10 +17,11 @@ const (
 	RuleHolder   = "holder_mismatch" // not of the holder the plan named (spec 0021)
 )
 
-// Exportable lists the licences of a package type of a tenant a bundle may carry (spec 0021; spec
-// 0034: a bundle's sources are of one type each), by name: those in force, whose key the server
-// does not refuse, of holder when one is named, and whose key is live for its entry (spec 0035).
-// Off, none.
+// Exportable lists the licences of a package type a tenant serves that a bundle may carry (spec
+// 0021; spec 0034: a bundle's sources are of one type each), by name: of each entry the one the
+// tenant serves (spec 0053 phase 5b-3: its own row while it counts, else the server row; counts: in
+// force, its key not refused and live for its entry, spec 0035), when it is valid or in grace and of
+// holder when one is named (never another candidate in its place). Off, none.
 func (s *Service) Exportable(ctx context.Context, tenantID, packageType, holder string) ([]store.License, error) {
 	if !s.Enabled {
 		return nil, ErrOff
@@ -30,30 +31,25 @@ func (s *Service) Exportable(ctx context.Context, tenantID, packageType, holder 
 		return nil, err
 	}
 	now := s.Store.Now()
-	out := ls[:0]
-	for _, l := range ls {
-		t, err := license.Parse(l.Token)
-		if err != nil || s.Refuse[l.Key] || holder != "" && l.HolderID != holder {
-			continue
-		}
-		if st := t.StatusAt(now); st != license.Valid && st != license.Grace {
-			continue
-		}
-		// spec 0035: only a licence its entry serves travels: its key live for the entry (a removed
-		// source's licence, or one whose key no build of the entry declares now, is served nowhere)
-		live := false
-		if err := s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error {
-			keys, err := tx.LiveLicenseKeys(ctx, tenantID, packageType, l.Name, l.Entry)
-			live = slices.ContainsFunc(keys, func(k store.LicenseKey) bool { return k.Kid == l.Key })
-			return err
-		}); err != nil {
-			return nil, err
-		}
-		if live {
+	var out []store.License
+	err = s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error {
+		out = nil
+		for _, cands := range entries(ls) {
+			l, ok, err := s.served(ctx, tx, tenantID, cands)
+			if err != nil {
+				return err
+			}
+			if !ok || holder != "" && l.HolderID != holder {
+				continue
+			}
+			if t, err := license.Parse(l.Token); err != nil || t.StatusAt(now) != license.Valid && t.StatusAt(now) != license.Grace {
+				continue
+			}
 			out = append(out, l)
 		}
-	}
-	return out, nil
+		return nil
+	})
+	return out, err
 }
 
 // BundleLicense is a licence a bundle carries, read once however many of its sources carry it, with
@@ -63,12 +59,14 @@ type BundleLicense struct {
 	Upstreams   []store.Upstream
 }
 
-// ApplyBundle stores the licences a bundle carries (spec 0021), in one transaction. Each goes into
-// the entry of every one of its upstreams that supplies its name (spec 0035), verified there with
-// that entry's live keys and, when holder is named, of that holder; spec 0012's relay rules apply
-// per entry, except that a bundle's licence never replaces an administrator's import. The counts
-// (stored, replaced, unchanged, refused) are per target. Nothing is removed: a bundle may be
-// partial. A dry run stores nothing and counts. The result's Error is a failure that stored nothing.
+// ApplyBundle stores the licences a bundle carries (spec 0021), in one transaction, as server rows
+// (spec 0053 phase 5b-3: every tenant whose channel serves the entry serves them, a tenant's own row,
+// an administrator's import, winning there; until 5b-6 only the importing tenant's channels take the
+// upstreams' builds). Each goes into the entry of every one of its upstreams that supplies its name
+// (spec 0035), verified there with that entry's live keys (in the importing tenant until 5b-6) and,
+// when holder is named, of that holder; spec 0012's relay rules apply per entry. The counts (stored,
+// replaced, unchanged, refused) are per target. Nothing is removed: a bundle may be partial. A dry
+// run stores nothing and counts. The result's Error is a failure that stored nothing.
 func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder string, ls []BundleLicense, dryRun bool) Result {
 	res := Result{Counts: map[string]int{"received": len(ls)}}
 	type item struct {
@@ -118,7 +116,15 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 	var counts map[string]int
 	var per map[string]map[string]int // by target
 	var refused []Refusal
-	err = s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseLock(t.ID)}, func(tx *store.Tx) error {
+	// the entries' server licence locks, of every upstream a licence may go into, in one order
+	var locks []string
+	for _, it := range ok {
+		for _, u := range it.Upstreams {
+			locks = append(locks, store.ServerLicenseLock(store.UpstreamSource(u.ID)))
+		}
+	}
+	slices.Sort(locks)
+	err = s.Store.InTenantTx(ctx, t.ID, slices.Compact(locks), func(tx *store.Tx) error {
 		counts, per, refused = map[string]int{}, map[string]map[string]int{}, nil
 		for _, it := range ok {
 			name := it.Name
@@ -170,9 +176,9 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 					}
 					return err
 				}
-				l := record(it.tok, t.ID, typ, it.Token, actor)
-				l.Entry, l.Source, l.UpstreamID = src, store.LicenseUpstream, u.ID
-				old, err := tx.GetLicense(ctx, t.ID, typ, name, src)
+				l := record(it.tok, "", typ, it.Token, actor)
+				l.Entry = src
+				old, err := tx.GetLicense(ctx, "", typ, name, src)
 				switch {
 				case errors.Is(err, store.ErrNotFound):
 					old = store.License{}
@@ -182,8 +188,7 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 					count("unchanged")
 					continue
 				}
-				// spec 0037: never older than the licence its entry holds (a bundle imported again);
-				// before the refusal of a licence over an import, which an older one would also meet
+				// spec 0037: never older than the server row its entry holds (a bundle imported again)
 				if err := s.older(ctx, tx, lb, l); err != nil {
 					if r := refusal(err, it.tok); r != nil {
 						refuse(*r)
@@ -193,15 +198,11 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 				}
 				switch {
 				case old.Version == 0:
-				case old.Source == store.LicenseImport:
-					refuse(Refusal{Name: name, ID: it.tok.ID, Rule: "superseded",
-						Reason: "the licence an administrator imported for " + name + " from " + lb.of(src) + " stays: a bundle's never replaces it"})
-					continue
-				case replaces(old, l, s.Store.Now().Unix(), s.deadKey(ctx, tx, old)):
+				case replaces(old, l, s.Store.Now().Unix(), s.deadKey(ctx, tx, t.ID, old)):
 					l.Visibility = old.Visibility
 				default:
 					refuse(Refusal{Name: name, ID: it.tok.ID, Rule: "superseded",
-						Reason: "the licence stored for " + name + " from " + lb.of(src) + " (" + old.Source + ") stays: it is newer or lasts longer"})
+						Reason: "the licence stored for " + name + " from " + lb.of(src) + " stays: it is newer or lasts longer"})
 					continue
 				}
 				if !dryRun {

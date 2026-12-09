@@ -289,6 +289,8 @@ var reapSteps = []reapStep{
 	// start; of the metadata, its own source's stays (the owner's: a deleted tenant's versions
 	// stay), its upstreams' goes
 	{"entry_meta", ofUpstreamSources, false},
+	// spec 0053 phase 5b-3: the tenant's own licence rows; the server rows of its upstreams' entries
+	// stay, bound to their ids, as a removed source's licences do
 	{"license_syncs", ofTenant, false}, {"licenses", ofTenant, false},
 	{"upstream_names", ofUpstreams, false}, {"upstream_asks", ofUpstreams, false}, {"upstream_cells", ofUpstreams, false}, {"upstream_versions", ofUpstreams, false}, {"upstream_entries", ofUpstreams, false},
 	{"upstream_duckdb_versions", ofUpstreams, false}, // spec 0053 phase 4b: an upstream's own matrix

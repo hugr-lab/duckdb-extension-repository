@@ -420,11 +420,14 @@ func carry(cells []bundle.Cell, held []store.License, entries func(name string) 
 		}
 	}
 	// spec 0035: a name's licence of the entry the files come from, the first of them that holds one
-	// (a name once)
+	// (a name once); the choice made the same every time (spec 0053 phase 5b-3: held is one licence an
+	// entry, the one the tenant serves; a tie still breaks by level, the tenant's own first, then by
+	// the licence's id)
 	rank := func(l store.License) int { return slices.Index(entries(l.Name), l.Entry) }
 	ls := slices.Clone(held)
-	slices.SortFunc(ls, func(a, b store.License) int {
-		return cmp.Or(strings.Compare(a.Name, b.Name), cmp.Compare(rank(a), rank(b)))
+	slices.SortStableFunc(ls, func(a, b store.License) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), cmp.Compare(rank(a), rank(b)), strings.Compare(b.TenantID, a.TenantID),
+			strings.Compare(a.LicenseID, b.LicenseID))
 	})
 	for i, l := range ls {
 		if !names[l.Name] || rank(l) < 0 || i > 0 && ls[i-1].Name == l.Name && rank(ls[i-1]) >= 0 {

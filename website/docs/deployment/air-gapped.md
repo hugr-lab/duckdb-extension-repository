@@ -244,17 +244,19 @@ site without a route to the issuer receives it in the bundle, beside the extensi
   `-license-holder <sub>` it names the holder it expects: the gateway carries no other holder's
   licence, and the import takes none.
 - **The gateway agrees**: `ka bundle export gw … -licenses`. Without the flag it carries none, and
-  says so. It carries, for each repository source, the licences its tenant holds in that source's entry (spec 0035) for the names
-  whose files the bundle carries or the site already holds, in force, at most 1,000 per source; a
-  private release's name only with `-private`. It prints each licence's name, holder and expiry.
-  Its tenant holds them as any tenant does: imported by an administrator, or relayed from a
-  credentialed upstream such as the issuer's.
+  says so. It carries, for each repository source, the licences its tenant serves in that source's
+  entry (spec 0035) for the names whose files the bundle carries or the site already holds, in
+  force, at most 1,000 per source; a private release's name only with `-private`. It prints each
+  licence's name, holder and expiry. The licences the tenant serves are its own while they count,
+  else the entry's server rows: relayed from a credentialed upstream such as the issuer's (spec 0053).
 - **The import** takes each licence after the files are in and the site's channels have placed
   them, a single time however many sources carry it, into the entry of **each** bundle-mode
   upstream of a carrying source that supplies the name (a build of it released in a channel at the
-  site) and whose live keys verify it (spec 0035). A licence an administrator imported at the site is never replaced by a
-  bundle's, and a bundle removes no licence: one ends at its expiry plus grace. The import prints the
-  licences stored, replaced, unchanged and refused, counted per target, with each refusal's reason
+  site) and whose live keys verify it (spec 0035), as a [server row](../licensing.md#server-rows):
+  every tenant whose channel serves the entry serves it. A licence an administrator imported at the
+  site is that tenant's own row: a bundle never replaces it, and it wins in its tenant while it
+  counts. A bundle removes no licence: one ends at its expiry plus grace. The import prints the
+  server rows stored, replaced, unchanged and refused, counted per target, with each refusal's reason
   ([Importing a bundle](../upstreams.md#importing-a-bundle)).
 
 Both sides need a kista of the release that brought licences in bundles, or a later one: an older

@@ -1,0 +1,149 @@
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { Perms, TenantContext } from '../lib/context'
+import { Client } from '../lib/http'
+import { SourceLicence, servedRow } from './Catalogue'
+import { Licenses, removedEntry } from './Licenses'
+import { ServerLicenses, serverLicensePath } from './ServerLists'
+
+// Spec 0053 phase 5b-3: the server rows. A tenant's Licences list its own row and the server row of an
+// entry side by side, mark the server's and offer no change of it; the server's Licences list them by
+// package type, make one public and remove one with its "s<N>" ETag on the server's routes, the entry
+// named as upstream:<id>.
+
+beforeAll(() => {
+  // jsdom has no modal dialogs: open and close as the attribute
+  const proto = HTMLDialogElement.prototype as { showModal?: () => void; close: () => void }
+  proto.showModal ??= function (this: HTMLDialogElement) {
+    this.setAttribute('open', '')
+  }
+  proto.close = function (this: HTMLDialogElement) {
+    this.removeAttribute('open')
+  }
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+const licence = (entry: string, level: 'tenant' | 'server', upstream?: string) => ({ name: 'tresor', entry, id: 'lic-1', issuer: 'https://issuer.example',
+  holder_id: 'org-1', plan: 'pro', issued_at: '2026-12-01T00:00:00Z', expires_at: '2027-12-01T00:00:00Z', grace_until: '2027-12-08T00:00:00Z',
+  key: 'sha256:aa', source: level === 'server' ? 'upstream' : 'import', upstream, visibility: 'private', level, status: 'valid',
+  etag: level === 'server' ? '"s3"' : '"v3"' })
+
+type Call = { method: string; path: string; ifMatch: string | null }
+
+function api(answers: Record<string, unknown>) {
+  const calls: Call[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+    const u = new URL(input)
+    const c = { method: init?.method ?? 'GET', path: u.pathname + u.search, ifMatch: new Headers(init?.headers).get('If-Match') }
+    calls.push(c)
+    if (c.method !== 'GET') return json({})
+    const a = answers[u.pathname.replace('/api/v1', '')]
+    return a === undefined ? json({}, 404) : json(a)
+  }))
+  return calls
+}
+
+describe('server licence rows', () => {
+  it("a tenant's view lists its own row and the server's of an entry, and offers no change of the server's", async () => {
+    api({ '/tenants/acme/licenses': { licenses: [licence('upstream:enterest', 'tenant'), licence('upstream:enterest', 'server', 'enterest')] },
+      '/tenants/acme/license-keys': { names: [] }, '/tenants/acme/upstreams': { upstreams: [] } })
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+    render(
+      <MemoryRouter>
+        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(false, [{ principal: 'p', verbs: ['admin'] }]), api: '/tenants/acme', base: '/t/acme' }}>
+          <Licenses />
+        </TenantContext.Provider>
+      </MemoryRouter>)
+    const rows = (await screen.findAllByRole('button', { name: 'tresor' })).map((b) => b.closest('tr')!)
+    expect(screen.getByText(/a licence imported here wins in its entry while it counts/)).toBeTruthy()
+    expect(rows).toHaveLength(2)
+    expect(within(rows[0]).queryByText('server')).toBeNull()
+    expect(within(rows[1]).getByText('server')).toBeTruthy()
+    fireEvent.click(within(rows[1]).getByRole('button', { name: 'tresor' }))
+    expect(await screen.findByText(/A server row: every tenant whose channel serves tresor from this entry serves it, unless the tenant's own/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Remove…' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Make (public|private)$/ })).toBeNull()
+    // its own row: changed by its administrators
+    fireEvent.click(within(rows[0]).getByRole('button', { name: 'tresor' }))
+    expect(await screen.findByRole('button', { name: 'Remove…' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove…' }))
+    expect(within(screen.getByRole('dialog')).getByText(/which is then served where it counts/)).toBeTruthy()
+  })
+
+  it("the server's view lists them, makes one public and removes one on the server's routes", async () => {
+    const entry = 'upstream:0190a0b0-0000-7000-8000-000000000001'
+    const calls = api({ '/licenses': { licenses: [licence(entry, 'server', 'enterest')] } })
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/', getToken: async () => 'tok' })
+    render(<MemoryRouter><ServerLicenses client={client} /></MemoryRouter>)
+    expect(await screen.findByText(entry)).toBeTruthy()
+    expect(screen.getByText(/A tenant's own licence of the entry wins there while it counts/)).toBeTruthy()
+    expect(screen.getByText('upstream enterest')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Make public' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Make public' }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1))
+    const q = `?${new URLSearchParams({ source: entry })}`
+    expect(calls.find((c) => c.method === 'POST')).toEqual({ method: 'POST', path: `/api/v1/licenses/tresor/public${q}`, ifMatch: '"s3"' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove…' }))
+    expect(within(screen.getByRole('dialog')).getByText(new RegExp(`in ${entry}`))).toBeTruthy()
+    expect(within(screen.getByRole('dialog')).getByText(/unless a licence of its own in the entry counts there/)).toBeTruthy()
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1))
+    expect(calls.find((c) => c.method === 'DELETE')).toEqual({ method: 'DELETE', path: `/api/v1/licenses/tresor${q}`, ifMatch: '"s3"' })
+    // another package type's rows: the list by ?type=, a write naming it
+    fireEvent.change(screen.getByLabelText('Package type'), { target: { value: 'adbc_driver' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'GET' && c.path === '/api/v1/licenses?type=adbc_driver')).toBe(true))
+    expect(serverLicensePath({ name: 'odbc', entry, package_type: 'adbc_driver' }, 'private'))
+      .toBe(`/licenses/odbc/private?${new URLSearchParams({ source: entry, type: 'adbc_driver' })}`)
+  })
+
+  it("a removed upstream's server row names it, unlinked", async () => {
+    expect(removedEntry('upstream-id:0190')).toBe(true)
+    expect(removedEntry('upstream:enterest')).toBe(false)
+    api({ '/tenants/acme/licenses': { licenses: [licence('upstream-id:0190', 'server', 'enterest')] },
+      '/tenants/acme/license-keys': { names: [] }, '/tenants/acme/upstreams': { upstreams: [] } })
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+    render(
+      <MemoryRouter>
+        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(false, [{ principal: 'p', verbs: ['admin'] }]), api: '/tenants/acme', base: '/t/acme' }}>
+          <Licenses />
+        </TenantContext.Provider>
+      </MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: 'tresor' }))
+    expect(await screen.findByText('(removed)', { exact: false })).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'enterest' })).toBeNull()
+  })
+
+  it("an entry's licence on its page: both rows, the server's marked, the one served", async () => {
+    // the served one: the first valid or in grace whose key the entry's live keys hold
+    const own = { status: 'valid', key: 'sha256:own' }
+    const srv = { status: 'valid', key: 'sha256:aa' }
+    expect(servedRow([own, srv], ['sha256:aa'])).toBe(srv)
+    expect(servedRow([own, srv], ['sha256:own', 'sha256:aa'])).toBe(own)
+    expect(servedRow([{ ...own, status: 'expired' }, srv], ['sha256:own', 'sha256:aa'])).toBe(srv)
+    expect(servedRow([own, srv], undefined)).toBeUndefined()
+    api({ '/tenants/acme/licenses': { licenses: [{ ...licence('upstream:enterest', 'tenant'), key: 'sha256:own', plan: 'own' },
+      { ...licence('upstream:enterest', 'server', 'enterest'), plan: 'relayed' }] },
+      '/tenants/acme/license-keys/tresor': { names: [{ name: 'tresor', keys: [{ kid: 'sha256:aa', sources: [{ builds: 1 }] }] }] } })
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+    render(
+      <MemoryRouter>
+        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(false, [{ principal: 'p', verbs: ['admin'] }]), api: '/tenants/acme', base: '/t/acme' }}>
+          <SourceLicence source="upstream:enterest" name="tresor" />
+        </TenantContext.Provider>
+      </MemoryRouter>)
+    const own2 = (await screen.findByText('own')).closest('li')!
+    const relayed = screen.getByText('relayed').closest('li')!
+    expect(within(own2).queryByText('server')).toBeNull()
+    expect(within(own2).queryByText('served')).toBeNull()
+    expect(within(relayed).getByText('server')).toBeTruthy()
+    expect(await within(relayed).findByText('served')).toBeTruthy()
+  })
+})

@@ -242,9 +242,11 @@ The upstream's `ETag` moves with every change to it or its lists; a sync does no
 
 **Removing** an upstream keeps the releases its builds were placed as (they belong to the channels;
 yank them if you want them gone); the channels that follow it stop following it (`follow.clear`);
-and it removes its cells, the relayed licences of its entry (each a `license.remove`, reason
-`upstream removed`; an import there stays, under the entry's id form; see [Licensing](licensing.md#a-licences-entry))
-and the licence keys it brought. Its source stays, removed: nothing arrives from it, a fetch in
+and it removes its cells and the licence keys it brought. The licences of its entry stay, bound to
+its id (spec 0053: removing a source keeps its licences): a tenant's import, under the entry's id
+form, and the [server rows](licensing.md#server-rows) its relay or a bundle wrote, served nowhere,
+ended by the expiry pass, removable by a server administrator
+(see [Licensing](licensing.md#a-licences-entry)). Its source stays, removed: nothing arrives from it, a fetch in
 flight included, and the tenant still lists and purges its builds until the collector or the trim
 takes them. An upstream added again, under the same name or another, is another source and another
 entry: it takes none of the removed one's rules or releases, and its relay supplies a name only once
@@ -1085,9 +1087,9 @@ gateway: its sources, allowlists, platforms, DuckDB versions and the bodies it h
 (`bundle export -licenses`). Without the flag none go, and the command says so; a plan that asks
 for none gets none, with the flag or without. For each repository source the bundle carries:
 
-- the licences the tenant holds for the names whose files are in the bundle (`fetched` cells) or
-  that the site holds already (`unchanged`): a private release's name only under `-private`, as
-  for its file;
+- the licences the tenant serves for the names whose files are in the bundle (`fetched` cells) or
+  that the site holds already (`unchanged`): of each entry its own while it counts, else the server
+  row (spec 0053); a private release's name only under `-private`, as for its file;
 - only those in force (valid, or in grace) whose key the server does not refuse
   (`licenses.refuse_keys`);
 - only those of the holder the plan names, when it names one;
@@ -1201,12 +1203,13 @@ each licence:
   ([The keys a licence verifies against](licensing.md#the-keys-a-licence-verifies-against)).
   Each target is checked on its own: one may take the licence while another refuses it.
   Licensing off at the site refuses each (`off`).
-- **Replacing**: the relay's rules ([Licensing](licensing.md#licences-in-a-tenant)), except that a
-  bundle's licence never replaces one an administrator imported here (`superseded`). It is stored
-  with source `upstream`, naming the target, and keeps the stored licence's visibility.
+- **Replacing**: the relay's rules ([Licensing](licensing.md#licences-in-a-tenant)). It is stored
+  as a [server row](licensing.md#server-rows) (spec 0053) with source `upstream`, naming the target,
+  and keeps the stored server row's visibility. An administrator's import at the site is the
+  tenant's own row: a bundle never replaces it, and it wins in its tenant while it counts.
 - **No revocation.** A bundle may be partial: a licence it leaves out stays, and ends at its `exp`
   plus grace through the expiry pass. A bundle-mode upstream has no relay. Removing the upstream
-  removes its licences.
+  keeps its server rows, served nowhere.
 - **A dry run** stores nothing and counts what it would: it verifies against the keys live before
   it (it places nothing), so a first import's licences need the real import.
 
@@ -1289,7 +1292,9 @@ principal it grants `install` (see [Access](access.md)). kista obtains it withou
 the platform has an identity.
 
 The credential also reads the upstream's licences for this kista, at `<prefix>/-/licenses`, when
-licensing is on ([Licensing](licensing.md)).
+licensing is on: the relay stores them as [server rows](licensing.md#server-rows), served by every
+tenant whose channel serves the upstream's entry (until upstreams are the server's, only the
+upstream's own tenant's channels take its builds) ([Licensing](licensing.md)).
 
 A credential comes from one of two places, and an upstream's `credential` says which by its form:
 

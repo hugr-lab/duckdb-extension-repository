@@ -266,9 +266,22 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
   `auth.server_issuers`, which must have required claims). The `kista admin` CLI acts as the server
   administrator: it runs as the service's OS user with the service's configuration.
 - **An older licence** (by `iat`) than the one its entry holds from the same issuer for the same
-  holder is refused on every path (spec 0037, within the entry since spec 0053). The rule stops
-  replays (a remote restored from a backup, a bundle imported again) but not a writer who may
-  remove the newer licence first; short licence lifetimes remain the real control.
+  holder is refused on every path (spec 0037, within the entry and its level since spec 0053). The
+  rule stops replays (a remote restored from a backup, a bundle imported again) but not a writer who
+  may remove the newer licence first; short licence lifetimes remain the real control. It does not
+  hold across levels: a tenant's import is never compared with the entry's server row, so a tenant
+  can serve its own older licence in place of the server's.
+- **Server licence rows** (spec 0053): what an upstream's relay or a bundle's import brings is a
+  server row, which every tenant whose channel serves its entry serves (its key checked against
+  that channel's live builds, as any licence's); only those two write one. It is removed by the
+  relay's revocation, the expiry pass or a server administrator (who also changes its visibility),
+  never by a source's removal. A tenant cannot change or remove a server row (a write naming it, or
+  carrying its `"s<N>"` tag, is `403`); it can import its own licence of the entry, which wins in
+  that tenant only, while it counts (a dead or refused key, or a grace ended, gives the entry back to
+  the server row). Until upstreams are the server's, an upstream is a tenant's and its server rows
+  reach that tenant alone: no other tenant lists or serves them (a tenant lists the server rows of
+  its own sources' entries only), and another tenant's write naming the entry answers as for an
+  entry that does not exist.
 - **Publisher keys**: CI signs each request with one of the tenant's SSH keys (spec 0023; spec
   0053: the tenant's keys, which hold no grant and publish any name of the tenant). kista stores
   only public keys, so a copy of its database cannot publish. A signature binds the method, the path

@@ -225,10 +225,13 @@ with a token. See [Attachments](attachments.md).
 
 A **licence** lets a paid extension run for an organisation until an expiry, at a plan with limits
 the extension's developer defines. It is signed by the issuer that sells the extension; kista issues
-none. A tenant holds one per **catalogue entry** (a source's builds of the extension), verified
-against the keys that entry's own builds declare: imported by an administrator into the entry it
-names, or relayed by an upstream into its own entry. A channel serves the licence of the entry it
-serves the extension from to the callers who may install it. See [Licensing](licensing.md).
+none. A tenant serves one per **catalogue entry** (a source's builds of the extension), verified
+against the keys that entry's own builds declare: its own, imported by an administrator into the
+entry it names, or a server row, relayed by an upstream into its own entry or brought by a bundle,
+which every tenant whose channel serves the entry serves (a tenant's own winning there while it
+counts). A channel
+serves the licence of the entry it serves the extension from to the callers who may install it.
+See [Licensing](licensing.md).
 ## Events
 
 kista records what happens as **events**: installs, publications, placements, key, grant and

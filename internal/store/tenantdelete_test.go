@@ -97,9 +97,16 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 			[]any{id("u"), now}},
 		// spec 0039 PR 2: a name a "*" mirror discovered
 		{"INSERT INTO upstream_names (upstream_id, name, discovered_at) VALUES (?, 'geo', ?)", []any{id("u"), now}},
-		{"INSERT INTO licenses (tenant_id, name, license_id, issuer, holder_id, holder, plan_name, token, key_fp, issued_at, expires_at, " +
-			"grace_until, source, upstream_id, visibility, actor, updated_at, version, entry_source) VALUES (?, 'json', 'l1', 'https://i.example', 'acme', '', " +
-			"'pro', 't', ?, 1, 2, 3, 'upstream', ?, 'private', 'system:licenses', ?, 1, ?)", []any{tid, fp("l"), id("u"), now, "upstream:" + id("u")}},
+		// spec 0053 phase 5b-3: the tenant's own row of an entry (a server row has no tenant)
+		{"INSERT INTO licenses (id, tenant_id, package_type, name, license_id, issuer, holder_id, holder, plan_name, token, key_fp, issued_at, " +
+			"expires_at, grace_until, visibility, actor, updated_at, version, entry_source) VALUES (?, ?, 'duckdb_extension', 'json', 'l1', " +
+			"'https://i.example', 'acme', '', 'pro', 't', ?, 1, 2, 3, 'private', 'os:1:t', ?, 1, ?)",
+			[]any{id("l"), tid, fp("l"), now, "upstream:" + id("u")}},
+		// and a server row its upstream's relay wrote (no tenant), which the reaper keeps
+		{"INSERT INTO licenses (id, package_type, name, license_id, issuer, holder_id, holder, plan_name, token, key_fp, issued_at, " +
+			"expires_at, grace_until, visibility, actor, updated_at, version, entry_source) VALUES (?, 'duckdb_extension', " +
+			"'json', 'l2', 'https://i.example', 'acme', '', 'pro', 't', ?, 1, 2, 3, 'private', 'system:licenses', ?, 1, ?)",
+			[]any{id("m"), fp("l"), now, "upstream:" + id("u")}},
 		{"INSERT INTO license_syncs (upstream_id, tenant_id, last_run_at, last_result) VALUES (?, ?, ?, '{}')", []any{id("u"), tid, now}},
 		{"INSERT INTO publisher_keys (id, tenant_id, type, public_key, fingerprint, title, created_at, created_by) " +
 			"VALUES (?, ?, 'ssh-ed25519', 'ssh-ed25519 AAAA', ?, '', ?, 'os:1:t')", []any{id("k"), tid, "SHA256:" + hash[:43], now}},
@@ -336,6 +343,14 @@ func TestReapTenant(t *testing.T) {
 		// spec 0053 phase 5a-4: the catalogue and the sources' rows are the server's: the reaper keeps
 		// the deleted tenant's builds, their keys and its entries' metadata, and its removed sources;
 		// phase 5b-2: its documents
+		// spec 0053 phase 5b-3: its own licence rows go, the server row of its upstream's entry stays,
+		// bound to the id (removing a source keeps its licences)
+		if n, err := store.CountRaw(ctx, s, "licenses", "id = ?", "1"+"0000000-0000-0000-0000-00000000000m"); err != nil || n != 1 {
+			t.Errorf("the deleted tenant's upstream's server row: %d %v", n, err)
+		}
+		if n, err := store.CountRaw(ctx, s, "licenses", "id = ?", "1"+"0000000-0000-0000-0000-00000000000l"); err != nil || n != 0 {
+			t.Errorf("the deleted tenant's own licence row: %d %v", n, err)
+		}
 		for table, where := range map[string]string{"builds": "source = ?", "entry_meta": "source = ?",
 			"build_license_keys": "build_id IN (SELECT id FROM builds WHERE source = ?)", "taken_back": "source = ?", "attachments": "source = ?"} {
 			if n, err := store.CountRaw(ctx, s, table, where, store.TenantSource(gone.ID)); err != nil || n == 0 {

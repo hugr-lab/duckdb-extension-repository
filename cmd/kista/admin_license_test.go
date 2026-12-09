@@ -146,8 +146,20 @@ func TestAdminLicense(t *testing.T) {
 		t.Fatalf("an older licence: %q", got)
 	}
 	if got := run(0, "", "license", "list", "acme"); !strings.Contains(got, "tresor") || !strings.Contains(got, "max") ||
-		!strings.Contains(got, "tenant:acme") || !strings.Contains(got, "ENTRY") {
+		!strings.Contains(got, "tenant:acme") || !strings.Contains(got, "ENTRY") || !strings.Contains(got, "LEVEL") ||
+		!strings.Contains(got, " tenant ") {
 		t.Fatalf("list: %q", got)
+	}
+	// spec 0053 phase 5b-3: the server rows (none here: only the relay and a bundle write them)
+	if got := run(0, "", "license", "list", "-server"); !strings.Contains(got, "LEVEL") || strings.Contains(got, "tresor") {
+		t.Fatalf("the server rows: %q", got)
+	}
+	run(2, "", "license", "remove", "-server", "tresor")                             // no -source
+	run(1, "", "license", "remove", "-server", "tresor", "-source", "upstream:nope") // no such source
+	run(1, "", "license", "public", "-server", "tresor", "-source", "tenant:acme")   // no server row there
+	run(2, "", "license", "list", "acme", "-server")                                 // the server's list takes no tenant
+	if got := run(0, "", "license", "show", "acme", "tresor"); !strings.Contains(got, "level: tenant") {
+		t.Fatalf("show: %q", got)
 	}
 	if got := run(0, "", "license", "list", "acme", "-source", "upstream:x"); strings.Contains(got, "tresor") {
 		t.Fatalf("list of another source: %q", got)

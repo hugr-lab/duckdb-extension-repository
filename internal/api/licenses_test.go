@@ -69,7 +69,8 @@ func TestLicenseRoutes(t *testing.T) {
 			t.Fatalf("an import into %s: %d %s", bad, r.status, r.body)
 		}
 	}
-	if r := m.call(t, "GET", "/api/v1/licenses/keys", m.toks["server admin"], ""); r.status != 404 {
+	// the old keys route is gone: licenses/{name} is a server row's, removed only (spec 0053 phase 5b-3)
+	if r := m.call(t, "GET", "/api/v1/licenses/keys", m.toks["server admin"], ""); r.status != 405 {
 		t.Fatalf("the old keys route: %d", r.status)
 	}
 	kid, err := storetest.LicenseKey(ctx, m.st, m.tenantID(t), "tresor", store.KeySourceTenant, "", &m.licKey.PublicKey)
@@ -151,6 +152,10 @@ func TestLicenseRoutes(t *testing.T) {
 	if r := m.call(t, "POST", T+"?source=tenant:acme", tom, m.licence("tresor", "max")); r.status != 409 {
 		t.Fatalf("an import over a licence without If-Match: %d %s", r.status, r.body)
 	}
+	// spec 0053 phase 5b-3: a server row's tag makes the tenant's own row: a create, here over one
+	if r := m.call(t, "POST", T+"?source=tenant:acme", tom, m.licence("tresor", "max"), "If-Match", `"s1"`); r.status != 409 {
+		t.Fatalf("an import with a server row's tag over the tenant's licence: %d %s", r.status, r.body)
+	}
 	r = m.call(t, "POST", T+"?source=tenant:acme", tom, m.licence("tresor", "max"), "If-Match", etag)
 	if r.status != 200 || r.json(t)["plan"] != "max" {
 		t.Fatalf("a replacement: %d %s", r.status, r.body)
@@ -183,8 +188,7 @@ func TestLicenseRoutes(t *testing.T) {
 		t.Helper()
 		if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
 			l := store.License{TenantID: m.tenantID(t), Name: "tresor", Entry: entry, LicenseID: "lic-" + entry, Issuer: "i", HolderID: "acme",
-				Plan: "old", Token: "t", Key: kid, IssuedAt: 1, ExpiresAt: 2, GraceUntil: 4102444800, Source: store.LicenseImport,
-				Visibility: store.Private, Actor: "os:1:t"}
+				Plan: "old", Token: "t", Key: kid, IssuedAt: 1, ExpiresAt: 2, GraceUntil: 4102444800, Visibility: store.Private, Actor: "os:1:t"}
 			return tx.PutLicense(ctx, &l, 0)
 		}); err != nil {
 			t.Fatal(err)

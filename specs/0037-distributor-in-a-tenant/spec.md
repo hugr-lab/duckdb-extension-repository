@@ -4,6 +4,7 @@
 - **Changed by** [0036](../0036-entry-meta/spec.md) (phase 1): the metadata routes use the `catalogue-full` type PR 1 added, and an access rule of their own admitting any publisher of the tenant by a signed request, beside PR 1's signed branch, which admits only distributors' publishers.
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: "not reserved server-wide" goes from the distributor's rules; the distribution admin's read of `reserved-names` and the follow's skip of an upstream-listed name go.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-3): the publishers become the tenant's keys: the tenant's own source is one, so a full `catalogue.max_bytes` (`429`, `catalogue-full`) is no longer left by a new publisher: the refusal's text drops "a new publisher is the way out"; the tenant's administrators place or purge its builds placed nowhere, or the server administrator raises `catalogue.max_bytes` (its withdrawn builds count and are never purged); an administrator's `catalogue add` is not bounded.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-3): the rule `older` compares within an entry and a level (a tenant's rows, or the server rows): a tenant's import is not compared with the server row of its entry.
 - **Date**: 2026-10-29
 - **Author**: vgsml, Claude
 

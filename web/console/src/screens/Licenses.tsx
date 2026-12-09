@@ -7,13 +7,18 @@ import { seg } from '../lib/http'
 import type { Client } from '../lib/http'
 import type { Upstream } from './Upstreams'
 
-// Licences (spec 0012 phase 1d): the tenant's licences, imported by its administrators or relayed
-// from its credentialed upstreams. kista issues none: it stores what verifies against a key the
-// extension's live builds declare (spec 0021: their key blocks, recorded from the tenant's own source
-// or a repository upstream) and serves it to the extensions' SDK. A licence belongs to a catalogue entry
-// (spec 0035): a source's builds of the name, which every write names.
+// Licences (spec 0012 phase 1d): the licences the tenant serves: its own, imported by its
+// administrators, and the server rows (spec 0053 phase 5b-3: relayed from a credentialed upstream or
+// brought by a bundle, a server administrator's to remove), its own row of an entry winning there
+// while it counts (within its grace, its key not refused and live).
+// kista issues none: it stores what verifies against a key the extension's live builds declare (spec
+// 0021: their key blocks, recorded from the tenant's own source or a repository upstream) and serves
+// it to the extensions' SDK. A licence belongs to a catalogue entry (spec 0035): a source's builds of
+// the name, which every write names.
 
 export interface License {
+  /** The licence's package type when it is not the default (spec 0034). */
+  package_type?: string
   name: string
   /** The licence's catalogue entry, by its source (spec 0035): upstream:<name>, tenant:<name> (the
    * tenant's own source), or a removed source's id form. */
@@ -31,7 +36,12 @@ export interface License {
   key: string
   source: 'import' | 'upstream'
   upstream?: string
+  /** On the server's routes: the tenant the upstream is attributed to (spec 0053 phase 5b-3). */
+  upstream_tenant?: string
   visibility: 'public' | 'private'
+  /** The row's level (spec 0053 phase 5b-3): the tenant's own, or a server row (relayed, or brought
+   * by a bundle) the tenant serves; a server administrator removes or changes a server row. */
+  level: 'tenant' | 'server'
   status: string
   etag: string
 }
@@ -51,9 +61,10 @@ export interface NameKeys {
   keys: { kid: string; sources: KeySource[] }[]
 }
 
-/** A licence's key in the list: a name has a licence per entry (spec 0035). */
-export function licenseKey(l: Pick<License, 'name' | 'entry'>) {
-  return `${l.name} ${l.entry}`
+/** A licence's key in the list: a name has a licence per entry (spec 0035), and an entry may list
+ * the tenant's own and the server's (spec 0053 phase 5b-3). */
+export function licenseKey(l: Pick<License, 'name' | 'entry'> & { level?: License['level'] }) {
+  return `${l.name} ${l.entry} ${l.level ?? 'tenant'}`
 }
 
 /** A licence's route, by its entry (spec 0035): the licence, or one of its actions (public,
@@ -97,10 +108,30 @@ export function preselect(entries: KeySource[]) {
   return entries.length === 1 ? entryOf(entries[0]) : ''
 }
 
-/** The stored licence an import into an entry replaces (spec 0035): the name's licence in that
- * entry. undefined: the import stores a new one. */
+/** The stored licence an import into an entry replaces (spec 0035): the tenant's own licence of the
+ * name in that entry, never a server row (spec 0053 phase 5b-3). undefined: the import stores a new
+ * one. */
 export function replaced(licenses: License[], ext: string, entry: string): License | undefined {
-  return entry ? licenses.find((l) => l.name === ext && l.entry === entry) : undefined
+  return entry ? licenses.find((l) => l.name === ext && l.entry === entry && l.level !== 'server') : undefined
+}
+
+/** The server row an import into an entry takes precedence over in the tenant (spec 0053 phase
+ * 5b-3): the server's licence of the name in that entry, which stays the server's. */
+export function overridden(licenses: License[], ext: string, entry: string): License | undefined {
+  return entry ? licenses.find((l) => l.name === ext && l.entry === entry && l.level === 'server') : undefined
+}
+
+/** Whether a licence's entry is a removed upstream's, named by its id form (upstream-id:<id>): its name
+ * names no live upstream, so no page of it is linked. */
+export function removedEntry(entry: string) {
+  return entry.startsWith('upstream-id:')
+}
+
+/** How a licence arrived, in words: imported here, or the server's (relayed from an upstream, or
+ * brought by a bundle). */
+export function arrival(l: Pick<License, 'level' | 'upstream'>) {
+  if (l.level === 'server') return `the server's, from upstream ${l.upstream ?? ''}`.trimEnd()
+  return 'imported'
 }
 
 interface SyncResult {
@@ -169,7 +200,7 @@ export function Licenses() {
   return (
     <>
       <PageTitle title="Licences">
-        <span className="pb-1 text-ink-muted">What extensions read from this tenant: imported here, or relayed from an upstream. kista issues none.</span>
+        <span className="pb-1 text-ink-muted">What extensions read from this tenant: imported here, or the server's (relayed from an upstream, or brought by a bundle); a licence imported here wins in its entry while it counts. kista issues none.</span>
       </PageTitle>
       <Card title="Licences" actions={<Button onClick={list.reload}>Refresh</Button>}>
         {ls.length === 0 ? <Empty>No licences.</Empty> : (
@@ -183,7 +214,7 @@ export function Licenses() {
               )],
               ['Plan', (l) => l.plan],
               ['Holder', (l) => l.holder || <Mono>{l.holder_id}</Mono>],
-              ['Source', (l) => (l.source === 'upstream' ? <>upstream <Mono>{l.upstream ?? ''}</Mono></> : 'import')],
+              ['Source', (l) => (l.level === 'server' ? <><Badge>server</Badge> upstream <Mono>{l.upstream ?? ''}</Mono></> : 'import')],
               ['Visibility', (l) => <Badge>{l.visibility}</Badge>],
               ['Expires', (l) => (
                 <span className="text-[13px]">{when(l.expires_at)}{expiry(l) && <div className="text-warning">{expiry(l)}</div>}</span>
@@ -232,15 +263,20 @@ function LicenseView({ l, onChanged, onRemoved }: { l: License; onChanged: () =>
     ['Grace until', when(l.grace_until)],
     ['Signed by', <Mono>{l.key}</Mono>],
     ['Entry', <><Mono>{l.entry}</Mono>: the catalogue entry it belongs to; a channel serves it where it serves {l.name} from this entry</>],
-    ['Source', l.source === 'upstream' ? <>relayed from upstream <Link className="font-mono" to={`${base}/upstreams/${seg(l.upstream ?? '')}`}>{l.upstream}</Link></> : 'imported'],
+    ['Source', l.level === 'server'
+      ? <>the server's, from upstream {removedEntry(l.entry)
+        ? <><Mono>{l.upstream ?? ''}</Mono> (removed)</>
+        : <Link className="font-mono" to={`${base}/upstreams/${seg(l.upstream ?? '')}`}>{l.upstream}</Link>} (its relay, or a bundle)</>
+      : 'imported'],
   ]
+  const server = l.level === 'server'
   return (
-    <Card title={<span className="font-mono">{l.name}</span>} actions={
+    <Card title={<span className="font-mono">{l.name}</span>} actions={server ? undefined : (
       <>
         <Button tone="outline" disabled={busy} onClick={() => setPending(l.visibility === 'public' ? 'private' : 'public')}>Make {l.visibility === 'public' ? 'private' : 'public'}</Button>
         <Button tone="danger-outline" disabled={busy} onClick={() => setPending('remove')}>Remove…</Button>
       </>
-    }>
+    )}>
       <div className="flex flex-col gap-4">
         <dl className="m-0 grid grid-cols-[10rem_1fr] gap-x-4 gap-y-2">
           {facts.map(([k, v]) => (
@@ -254,13 +290,14 @@ function LicenseView({ l, onChanged, onRemoved }: { l: License; onChanged: () =>
           ]} />
         ) : <Empty>No limits: the extension's defaults apply.</Empty>}
         <Note>The extension enforces the plan and limits, not kista. A build accepts a licence only when its own key block holds the key that signed it. kista serves the licence in a channel only while a live build there declares that key.</Note>
+        {server && <Note>A server row: every tenant whose channel serves {l.name} from this entry serves it, unless the tenant's own licence of the entry counts (within its grace, its key live and not refused). A server administrator removes it or makes it public or private; a licence imported into this entry here takes precedence over it in this tenant while it counts.</Note>}
         {l.visibility === 'public' && <Note>Public: anyone who is served a public release of {l.name} here gets this licence, and can copy it.</Note>}
         {failure != null && <ErrorBox error={failure} />}
       </div>
       <Confirm open={pending !== null} title={pending === 'remove' ? `Remove the licence for ${l.name} in ${l.entry}?` : `Make the licence for ${l.name} in ${l.entry} ${pending}?`}
         confirm={pending === 'remove' ? 'Remove' : `Make ${pending}`} danger={pending !== 'private'} onConfirm={run} onClose={() => setPending(null)}>
         <p>{pending === 'remove'
-          ? <>Extensions stop getting it at their next load. {l.source === 'upstream' ? 'A relayed licence comes back at the upstream’s next relay while it still supplies it.' : ''}</>
+          ? <>Extensions stop getting it at their next load, unless the server holds a licence of this entry, which is then served where it counts.</>
           : pending === 'public'
             ? 'Whoever is served a public release of the extension in a channel gets it too, without a token: anyone who reaches the channel can copy it.'
             : 'Only tokens holding install on the extension get it.'}</p>
@@ -308,6 +345,7 @@ export function Import({ client, api, licenses, keys, keysLoading, keysError, on
   const listed = p ? entriesFor(keys, p.ext, p.kid) : []
   const { entry, bad: badEntry } = importEntry(listed, choice, other)
   const stored = p ? replaced(licenses, p.ext, entry) : undefined
+  const over = p ? overridden(licenses, p.ext, entry) : undefined
   const clear = () => {
     setToken('')
     setBad(false)
@@ -383,7 +421,8 @@ export function Import({ client, api, licenses, keys, keysLoading, keysError, on
             <p className="m-0">For <Mono>{p.ext}</Mono>{p.plan ? `, plan ${p.plan}` : ''}{p.holder ? `, held by ${p.holder}` : ''}{p.exp ? `, until ${when(new Date(p.exp * 1000).toISOString())}` : ''}.</p>
             {entries()}
             {badEntry && <p className="m-0 text-[13px] text-warning">{badEntry}</p>}
-            {stored && <p className="m-0 text-warning">It replaces the licence stored for {p.ext} in {stored.entry} ({stored.source === 'upstream' ? `relayed from ${stored.upstream}` : 'imported'}).</p>}
+            {stored && <p className="m-0 text-warning">It replaces the licence stored for {p.ext} in {stored.entry} ({arrival(stored)}).</p>}
+            {over && <p className="m-0 text-warning">It takes precedence in this tenant, while it counts, over the server's licence for {p.ext} in {over.entry} ({arrival(over)}), which stays the server's.</p>}
           </>
         )}
         {failure != null && <ErrorBox error={failure} />}

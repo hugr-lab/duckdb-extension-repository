@@ -227,8 +227,12 @@ func (s *Service) fetch(ctx context.Context, tenant string, u store.Upstream) ([
 }
 
 // apply stores an upstream's answer by spec 0012's rules, in one transaction: each licence checked
-// and bound to a name the upstream supplies, into the upstream's own entry (spec 0035); the relayed
-// ones of its entry that the answer leaves out removed.
+// and bound to a name the upstream supplies, into the upstream's own entry (spec 0035) as a server
+// row (spec 0053 phase 5b-3: every tenant whose channel serves the entry serves it, a tenant's own row
+// winning there; until 5b-6 only the upstream's tenant's channels take its builds); the server rows of
+// its entry that the answer leaves out removed. The rows take the entry's server licence lock, and a
+// revocation is told at the server and in the tenant whose sources hold the entry (tellServerRow);
+// the run (license.sync) stays the upstream's tenant's until 5b-6.
 func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, tokens []string, res *Result) error {
 	actor := authz.Actor{Kind: authz.ActorSystem, ID: "licenses"}.String()
 	res.Counts["received"] = len(tokens)
@@ -269,9 +273,9 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 	// the transaction may run again: its counts reach res only once it holds
 	var counts map[string]int
 	var refused []Refusal
-	err = s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseLock(t.ID)}, func(tx *store.Tx) error {
-		// removing the upstream takes the licence lock too: one removed meanwhile is gone here;
-		// one paused or pointed elsewhere meanwhile does not take this answer
+	err = s.Store.InTenantTx(ctx, t.ID, []string{store.ServerLicenseLock(src)}, func(tx *store.Tx) error {
+		// removing the upstream takes its entry's server licence lock too: one removed meanwhile is
+		// gone here; one paused or pointed elsewhere meanwhile does not take this answer
 		cur, err := tx.GetUpstreamByID(ctx, u.ID)
 		if err != nil {
 			return err
@@ -296,10 +300,11 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 				continue
 			}
 			// spec 0035: the licence verifies against the live keys of the upstream's own entry (spec
-			// 0021: the keys it brought). A refusal keeps a licence stored from this upstream (not a
-			// revocation): no live build of its entry declares its key now (its builds still held,
-			// an upgrade before the builds are fetched again, a rotation under way), so it is tried
-			// again at the next run, and ends with its grace meanwhile unless served again
+			// 0021: the keys it brought), in the upstream's tenant until 5b-6. A refusal keeps a
+			// licence stored from this upstream (not a revocation): no live build of its entry
+			// declares its key now (its builds still held, an upgrade before the builds are fetched
+			// again, a rotation under way), so it is tried again at the next run, and ends with its
+			// grace meanwhile unless served again
 			keep[name] = true
 			if err := s.verifyIn(ctx, tx, t.ID, typ, src, it.tok, lb.of(src)); err != nil {
 				if r := refusal(err, it.tok); r != nil {
@@ -308,9 +313,9 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 				}
 				return err
 			}
-			l := record(it.tok, t.ID, typ, it.token, actor)
-			l.Entry, l.Source, l.UpstreamID = src, store.LicenseUpstream, u.ID
-			old, err := tx.GetLicense(ctx, t.ID, typ, name, src)
+			l := record(it.tok, "", typ, it.token, actor)
+			l.Entry = src
+			old, err := tx.GetLicense(ctx, "", typ, name, src)
 			switch {
 			case errors.Is(err, store.ErrNotFound):
 				old = store.License{}
@@ -320,8 +325,8 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 				counts["unchanged"]++
 				continue
 			}
-			// spec 0037: never older than the licence its entry holds (a remote restored from a backup,
-			// a stale token): refused, the stored licence stays
+			// spec 0037: never older than the server row its entry holds (a remote restored from a
+			// backup, a stale token): refused, the stored licence stays
 			if err := s.older(ctx, tx, lb, l); err != nil {
 				if r := refusal(err, it.tok); r != nil {
 					refused = append(refused, *r)
@@ -331,23 +336,15 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 			}
 			switch {
 			case old.Version == 0:
-			case replaces(old, l, s.Store.Now().Unix(), s.deadKey(ctx, tx, old)):
+			case replaces(old, l, s.Store.Now().Unix(), s.deadKey(ctx, tx, t.ID, old)):
 				l.Visibility = old.Visibility
 			default:
 				refused = append(refused, Refusal{Name: name, ID: it.tok.ID, Rule: "superseded",
-					Reason: "the licence stored for " + name + " (" + old.Source + ") stays: it is newer or lasts longer"})
+					Reason: "the licence stored for " + name + " stays: it is newer or lasts longer"})
 				continue
 			}
 			if err := tx.PutLicense(ctx, &l, old.Version); err != nil {
 				return err
-			}
-			// spec 0035: an administrator's import the relay replaces is the relay's from then on: the
-			// change is told per licence, as the import was
-			if old.Version != 0 && old.Source == store.LicenseImport {
-				if err := tx.Event(ctx, t.ID, actor, "license.change", "license:"+name, typed(map[string]any{"name": name,
-					"license": l.LicenseID, "replaced": old.LicenseID, "upstream": u.Name, "source": lb.of(src)}, typ)); err != nil {
-					return err
-				}
 			}
 			if old.Version == 0 {
 				counts["stored"]++
@@ -355,7 +352,7 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 				counts["replaced"]++
 			}
 		}
-		stored, err := tx.UpstreamLicenses(ctx, t.ID, u.ID)
+		stored, err := tx.UpstreamLicenses(ctx, u.ID)
 		if err != nil {
 			return err
 		}
@@ -367,8 +364,8 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 				return err
 			}
 			counts["removed"]++
-			if err := tx.Event(ctx, t.ID, actor, "license.remove", "license:"+l.Name,
-				typed(map[string]any{"name": l.Name, "license": l.LicenseID, "reason": "revoked", "source": lb.of(l.Entry)}, l.PackageType)); err != nil {
+			if err := tellServerRow(ctx, tx, actor, "license.remove", l, map[string]any{"name": l.Name, "license": l.LicenseID,
+				"reason": "revoked"}); err != nil {
 				return err
 			}
 		}
@@ -400,31 +397,25 @@ func refusal(err error, tok *license.Token) *Refusal {
 	return &Refusal{Name: tok.Extension, ID: tok.ID, Rule: rule, Reason: err.Error()}
 }
 
-// replaces reports whether a relayed licence l replaces the one stored in its entry (spec 0012's
-// rules, with spec 0021's condition): once the stored one's grace has ended or its key counts
-// nowhere (dead); otherwise when l is a later licence from the same upstream or lasts longer, and,
-// over an import, is signed with the same key. The caller has refused l first when it is older than
-// the licence its entry holds from its issuer for its holder (spec 0037: rule older), so a licence
-// that lasts longer no longer replaces a later one of the same issuer and holder.
+// replaces reports whether a licence l an upstream brings (its relay, or a bundle imported through
+// it) replaces the server row stored in its entry (spec 0012's rules, with spec 0021's condition),
+// which only that upstream writes (spec 0053 phase 5b-3: a tenant's import is a row of its own): once
+// the stored one's grace has ended or its key counts nowhere (dead); otherwise when l is later or
+// lasts longer. The caller has refused l first when it is older than the server row its entry holds
+// from its issuer for its holder (spec 0037: rule older), so a licence that lasts longer no longer
+// replaces a later one of the same issuer and holder.
 func replaces(old, l store.License, now int64, dead bool) bool {
-	if old.GraceUntil <= now || dead {
-		return true
-	}
-	same := old.Source == store.LicenseUpstream && old.UpstreamID == l.UpstreamID
-	if !same && old.Key != l.Key {
-		return false
-	}
-	return same && l.IssuedAt > old.IssuedAt || l.ExpiresAt > old.ExpiresAt
+	return old.GraceUntil <= now || dead || l.IssuedAt > old.IssuedAt || l.ExpiresAt > old.ExpiresAt
 }
 
 // deadKey reports whether a stored licence's key counts nowhere: refused by the server, or not a live
-// key of its name in its entry (spec 0035). Such a licence is served nowhere, so it holds the entry
-// for nobody.
-func (s *Service) deadKey(ctx context.Context, tx *store.Tx, l store.License) bool {
+// key of its name in its entry (spec 0035), in the tenant tenantID (a server row's: its upstream's
+// tenant until 5b-6). Such a licence is served nowhere, so it holds the entry for nobody.
+func (s *Service) deadKey(ctx context.Context, tx *store.Tx, tenantID string, l store.License) bool {
 	if s.Refuse[l.Key] {
 		return true
 	}
-	keys, err := tx.LiveLicenseKeys(ctx, l.TenantID, l.PackageType, l.Name, l.Entry)
+	keys, err := tx.LiveLicenseKeys(ctx, tenantID, l.PackageType, l.Name, l.Entry)
 	if err != nil {
 		return false // as alive: the stored licence stays
 	}
@@ -436,9 +427,10 @@ func (s *Service) deadKey(ctx context.Context, tx *store.Tx, l store.License) bo
 	return true
 }
 
-// ExpireOnce removes, across tenants, the licences whose grace has ended (license.remove, reason
-// expired). A licence that cannot be removed now (its tenant being deleted, a change in between) is
-// skipped, and the rest go on.
+// ExpireOnce removes, in every tenant and at the server (spec 0053 phase 5b-3: the server rows), the
+// licences whose grace has ended (license.remove, reason expired, told where the row was). A licence
+// that cannot be removed now (its tenant being deleted, a change in between) is skipped, and the rest
+// go on.
 func (s *Service) ExpireOnce(ctx context.Context) error {
 	ls, err := s.Store.ExpiredLicenses(ctx, s.Store.Now().Unix())
 	if err != nil {
@@ -446,17 +438,27 @@ func (s *Service) ExpireOnce(ctx context.Context) error {
 	}
 	actor := authz.Actor{Kind: authz.ActorSystem, ID: "licenses"}.String()
 	for _, l := range ls {
-		source := idLabel(l.Entry)
-		if lb, err := s.labels(ctx, l.TenantID); err == nil {
-			source = lb.of(l.Entry)
-		}
-		err := s.Store.InTenantTx(ctx, l.TenantID, []string{store.LicenseLock(l.TenantID)}, func(tx *store.Tx) error {
-			if err := tx.DeleteLicense(ctx, l, 0); err != nil {
-				return err
+		f := map[string]any{"name": l.Name, "license": l.LicenseID, "reason": "expired"}
+		var err error
+		if l.TenantID == "" { // a server row: told at the server and in the tenant whose sources hold it
+			err = s.Store.InTxLocks(ctx, []string{store.ServerLicenseLock(l.Entry)}, func(tx *store.Tx) error {
+				if err := tx.DeleteLicense(ctx, l, 0); err != nil {
+					return err
+				}
+				return tellServerRow(ctx, tx, actor, "license.remove", l, f)
+			})
+		} else {
+			f["source"] = idLabel(l.Entry)
+			if lb, err := s.labels(ctx, l.TenantID); err == nil {
+				f["source"] = lb.of(l.Entry)
 			}
-			return tx.Event(ctx, l.TenantID, actor, "license.remove", "license:"+l.Name,
-				typed(map[string]any{"name": l.Name, "license": l.LicenseID, "reason": "expired", "source": source}, l.PackageType))
-		})
+			err = s.Store.InTenantTx(ctx, l.TenantID, []string{store.LicenseLock(l.TenantID)}, func(tx *store.Tx) error {
+				if err := tx.DeleteLicense(ctx, l, 0); err != nil {
+					return err
+				}
+				return tx.Event(ctx, l.TenantID, actor, "license.remove", "license:"+l.Name, typed(f, l.PackageType))
+			})
+		}
 		if err != nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrNotFound) {
 			if ctx.Err() != nil {
 				return err

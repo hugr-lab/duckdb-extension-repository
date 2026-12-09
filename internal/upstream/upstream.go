@@ -691,41 +691,36 @@ func (s *Service) change(ctx context.Context, a authz.Actor, tenant, name string
 	return s.Get(ctx, a, tenant, name)
 }
 
-// Remove deletes an upstream (expected: its version, 0 from the CLI). Its releases stay.
+// Remove deletes an upstream (expected: its version, 0 from the CLI). Its releases stay, and so do
+// the licences of its entry (spec 0053 phase 5b-3, the owner's "removing a source keeps its
+// licences"): a tenant's imports and the server rows its relay or bundles wrote, bound to its id,
+// served nowhere (its keys count for nothing), ended by the expiry pass, removable (the tenant's by
+// the entry's id form, the server rows by a server administrator).
 func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, name string, expected int64) error {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
 		return err
 	}
-	locks := []string{store.TenantUpstreamLock(t.ID), store.LicenseLock(t.ID)}
+	var id string
+	if err := s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error {
+		u, err := tx.GetUpstream(ctx, t.ID, name)
+		id = u.ID
+		return err
+	}); err != nil {
+		return err
+	}
+	// a licence write rechecks its entry's source under these: the tenant's (an import, a
+	// visibility change) and the entry's server rows' (the relay, a bundle); one order everywhere
+	locks := []string{store.TenantUpstreamLock(t.ID), store.LicenseLock(t.ID), store.ServerLicenseLock(store.UpstreamSource(id))}
 	return s.Store.InTenantTxForUpdate(ctx, t.ID, locks, func(tx *store.Tx) error {
 		u, err := tx.GetUpstream(ctx, t.ID, name)
 		if err != nil {
 			return err
 		}
-		// DeleteUpstream checks the version too; checked here first, so no licence goes for a stale
-		// request
-		if expected != 0 && expected != u.Version {
+		// another upstream of the name (removed and added again since its id was read), or a stale
+		// version: a conflict
+		if u.ID != id || expected != 0 && expected != u.Version {
 			return store.ErrConflict
-		}
-		// the licences its relay governs go with it (spec 0012; spec 0035: the relayed licences of its
-		// entry; an import there stays, under the entry's id form), each recorded
-		ls, err := tx.UpstreamLicenses(ctx, t.ID, u.ID)
-		if err != nil {
-			return err
-		}
-		for _, l := range ls {
-			if err := tx.DeleteLicense(ctx, l, 0); err != nil {
-				return err
-			}
-			// the licence's entry, as the licence routes name it
-			f := map[string]any{"name": l.Name, "license": l.LicenseID, "reason": "upstream removed", "source": "upstream:" + u.Name}
-			if l.PackageType != pkgtype.Default { // spec 0034: when it is not the default
-				f["package_type"] = l.PackageType
-			}
-			if err := tx.Event(ctx, t.ID, a.String(), "license.remove", "license:"+l.Name, f); err != nil {
-				return err
-			}
 		}
 		// spec 0053: the channels that follow it stop following it, each told; a passthrough channel,
 		// whose one follow it was, then serves nothing (fail closed)

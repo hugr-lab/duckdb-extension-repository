@@ -107,31 +107,31 @@ func TestLicenseSources(t *testing.T) {
 		return b
 	}
 	build("tresor", &other)
-	// served is what a channel serving tresor from an entry serves: the entry's licence (Serve), while
-	// a live build of the entry declares its key (the route's own check, against its snapshot)
+	// served is what a channel serving tresor from an entry serves: of the entry's candidates in force
+	// (Serve: the tenant's own row, then the server row), the first whose key a live build of the
+	// entry declares (the route's own check, against its snapshot)
 	served := func(src string) string {
 		t.Helper()
-		l, ok, err := svc.Serve(ctx, tid, ext, "tresor", src)
+		cands, err := svc.Serve(ctx, tid, ext, "tresor", src)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !ok {
-			return ""
-		}
-		live := false
-		must(t, func() error {
-			return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-				keys, err := tx.LiveLicenseKeys(ctx, tid, ext, "tresor", src)
-				for _, k := range keys {
-					live = live || k.Kid == l.Key
-				}
-				return err
+		for _, l := range cands {
+			live := false
+			must(t, func() error {
+				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+					keys, err := tx.LiveLicenseKeys(ctx, tid, ext, "tresor", src)
+					for _, k := range keys {
+						live = live || k.Kid == l.Key
+					}
+					return err
+				})
 			})
-		})
-		if !live {
-			return ""
+			if live {
+				return l.Token
+			}
 		}
-		return l.Token
+		return ""
 	}
 	rule := func(err error) string {
 		var le *license.Error
@@ -264,35 +264,39 @@ func TestLicenseSources(t *testing.T) {
 		t.Fatalf("the first's revocation: %+v %v", res, err)
 	}
 
-	// an import in the mirror's entry: a relayed licence of its key that does not last longer leaves
-	// it; one that does replaces it, and the relay governs the row from then on
+	// an import in the mirror's entry (spec 0053 phase 5b-3): the tenant's own row, which wins in the
+	// tenant whatever the relay brings; the relay keeps its server row beside it, and governs only that
 	imported := lic.sign("tresor", "own", now, now+70*day)
-	if v, err := svc.Import(ctx, admin, "acme", "", ul, imported, licenses.Create); err != nil || v.Entry != ul || v.Source != store.LicenseImport {
+	if v, err := svc.Import(ctx, admin, "acme", "", ul, imported, licenses.Create); err != nil || v.Entry != ul || v.Source != store.LicenseImport ||
+		v.Level != store.LevelTenant {
 		t.Fatalf("an import into the mirror's entry: %+v %v", v, err)
 	}
 	en.answer(t, renewed)
-	if res, err := svc.RunUpstream(ctx, u.ID); err != nil || len(res.Refused) != 1 || res.Refused[0].Rule != "superseded" || served(us) != imported {
-		t.Fatalf("a relayed licence over an import that lasts longer: %+v %v", res, err)
+	if res, err := svc.RunUpstream(ctx, u.ID); err != nil || res.Counts["stored"] != 1 || len(res.Refused) != 0 || served(us) != imported {
+		t.Fatalf("a relayed licence beside an import: %+v %v", res, err)
 	}
 	longer := lic.sign("tresor", "pro", now, now+90*day)
 	en.answer(t, longer)
-	if res, err := svc.RunUpstream(ctx, u.ID); err != nil || res.Counts["replaced"] != 1 || served(us) != longer {
+	if res, err := svc.RunUpstream(ctx, u.ID); err != nil || res.Counts["replaced"] != 1 || served(us) != imported {
 		t.Fatalf("a relayed licence lasting longer than the import: %+v %v", res, err)
 	}
-	if v, err := svc.Get(ctx, admin, "acme", "", "tresor", ul); err != nil || v.Source != store.LicenseUpstream || v.Upstream != "acme-repo" {
-		t.Fatalf("the row is the relay's: %+v %v", v, err)
+	if v, err := svc.Get(ctx, admin, "acme", "", "tresor", ul); err != nil || v.Source != store.LicenseImport || v.Level != store.LevelTenant {
+		t.Fatalf("the tenant's row stays its own: %+v %v", v, err)
 	}
-	if evs, err := en.st.ListEvents(ctx, tid, store.EventFilter{Kind: "license.change", Limit: 1}); err != nil || len(evs) != 1 ||
-		!strings.Contains(evs[0].Data, `"replaced":"lic-`) || !strings.Contains(evs[0].Data, `"upstream":"acme-repo"`) ||
-		!strings.Contains(evs[0].Data, `"source":"upstream:acme-repo"`) {
-		t.Fatalf("the import replaced by the relay, told: %+v %v", evs, err)
+	if evs, err := en.st.ListEvents(ctx, tid, store.EventFilter{Kind: "license.change", Limit: 1}); err != nil || len(evs) != 0 {
+		t.Fatalf("the relay changed the tenant's row: %+v %v", evs, err)
+	}
+	// the import removed, the server row is served; the relay's revocation then takes it
+	if err := svc.Remove(ctx, admin, "acme", "", "tresor", ul, 0); err != nil || served(us) != longer {
+		t.Fatalf("the server row served once the import is removed: %q %v", served(us), err)
 	}
 	en.answer(t)
 	if res, err := svc.RunUpstream(ctx, u.ID); err != nil || res.Counts["removed"] != 1 || served(us) != "" {
 		t.Fatalf("governed by the relay: %+v %v", res, err)
 	}
 
-	// removals. The second upstream's: its relayed licence goes with it, and its successor (the
+	// removals. The second upstream's: its relayed licence stays, a server row bound to its id (spec
+	// 0053 phase 5b-3: removing a source keeps its licences), served nowhere, and its successor (the
 	// upstream added again) is another entry, starting with nothing
 	en.answer(t, renewed)
 	if res, err := svc.RunUpstream(ctx, u2.ID); err != nil || res.Counts["stored"] != 1 {
@@ -301,8 +305,16 @@ func TestLicenseSources(t *testing.T) {
 	if err := en.up.Remove(ctx, admin, "acme", "acme-nightly", 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Get(ctx, admin, "acme", "", "tresor", "upstream-id:"+u2.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("a removed upstream's relayed licence: %v", err)
+	// named from its source's row (the coordinator's review of the fix round), in a read and the list
+	if v, err := svc.Get(ctx, admin, "acme", "", "tresor", "upstream-id:"+u2.ID); err != nil || v.Level != store.LevelServer ||
+		v.Entry != "upstream-id:"+u2.ID || v.Upstream != "acme-nightly" || served(us2) != "" {
+		t.Fatalf("a removed upstream's relayed licence: %+v %v", v, err)
+	}
+	if vs, err := svc.List(ctx, admin, "acme", "", "upstream-id:"+u2.ID); err != nil || len(vs) != 1 || vs[0].Upstream != "acme-nightly" {
+		t.Fatalf("a removed upstream's relayed licence listed: %+v %v", vs, err)
+	}
+	if err := svc.Remove(ctx, admin, "acme", "", "tresor", "upstream-id:"+u2.ID, 0); !errors.Is(err, licenses.ErrServerRow) {
+		t.Fatalf("the tenant removes a removed upstream's server row: %v", err)
 	}
 	// an import in the removed upstream's entry (put there as one the migration converted would be):
 	// its successor gets nothing from it, and neither entry serves it
@@ -310,7 +322,7 @@ func TestLicenseSources(t *testing.T) {
 		return en.st.InTx(ctx, "", func(tx *store.Tx) error {
 			l := store.License{TenantID: tid, PackageType: ext, Name: "tresor", Entry: us2, LicenseID: "lic-old", Issuer: "i", HolderID: "acme",
 				Plan: "old", Token: renewed, Key: kid, IssuedAt: now, ExpiresAt: now + 60*day, GraceUntil: now + 61*day,
-				Source: store.LicenseImport, Visibility: store.Private, Actor: "os:1:t"}
+				Visibility: store.Private, Actor: "os:1:t"}
 			return tx.PutLicense(ctx, &l, 0)
 		})
 	})
@@ -329,6 +341,13 @@ func TestLicenseSources(t *testing.T) {
 	}
 	if err := svc.Remove(ctx, admin, "acme", "", "tresor", "upstream-id:"+u2.ID, 0); err != nil {
 		t.Fatal(err)
+	}
+	// a server administrator reaches the removed upstream's server row by its id, and removes it
+	if vs, err := svc.ServerList(ctx, admin, "", us2); err != nil || len(vs) != 1 || vs[0].Upstream != "acme-nightly" || vs[0].UpstreamTenant != "acme" {
+		t.Fatalf("the removed upstream's server rows: %+v %v", vs, err)
+	}
+	if err := svc.ServerRemove(ctx, admin, "", "tresor", us2, 0); err != nil {
+		t.Fatalf("the server removes a removed upstream's server row: %v", err)
 	}
 	// the mirror's: an import in its entry stays, under the id form, live for no key, removable by it
 	if _, err := svc.Import(ctx, admin, "acme", "", ul, imported, licenses.Create); err != nil {

@@ -32,7 +32,8 @@ import (
 // there, is mirrored by a second kista, which records its key from the repository upstream and
 // relays the licence; the pinned DuckDB installs it from the second kista and is licensed there.
 // Spec 0035: a second upstream of the same remote mirrors it into another channel and relays the
-// licence into its own entry; DuckDB is licensed from both channels.
+// licence into its own entry; DuckDB is licensed from both channels. Spec 0053 phase 5b-3: the
+// relayed licences are server rows, which the upstreams' tenant serves.
 func TestSDKLicenseRelay(t *testing.T) {
 	b := needBuild(t)
 	if ext, ok := b.extensions["kista_demo"]; !ok || ext == "" {
@@ -143,8 +144,9 @@ func TestSDKLicenseRelay(t *testing.T) {
 	if ks, err := dst.licenses.LicenseKeys(ctx, serveAdmin, "acme", "", "kista_demo", ""); err != nil || len(ks) != 1 || len(ks[0].Keys[0].Sources) != 2 {
 		t.Fatalf("the downstream's keys, two entries: %+v %v", ks, err)
 	}
-	if vs, err := dst.licenses.List(ctx, serveAdmin, "acme", "", ""); err != nil || len(vs) != 2 {
-		t.Fatalf("the downstream's licences, one per entry: %+v %v", vs, err)
+	if vs, err := dst.licenses.List(ctx, serveAdmin, "acme", "", ""); err != nil || len(vs) != 2 || vs[0].Level != store.LevelServer ||
+		vs[1].Level != store.LevelServer {
+		t.Fatalf("the downstream's licences, one server row per entry: %+v %v", vs, err)
 	}
 
 	// installed from the downstream, from either channel: the relayed licence is served and valid
