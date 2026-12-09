@@ -16,7 +16,7 @@ import (
 
 func (en *tenv) check(t *testing.T, name string) credential.CheckResult {
 	t.Helper()
-	res, err := en.svc.Check(ctx, tenantAdmin, "acme", name)
+	res, err := en.svc.Check(ctx, osAdmin, name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func wire(res credential.CheckResult) string {
 // retry_after_seconds how long until a check asks again. A check that fails does not drop a cached
 // token that is still valid. A failure is not cleared by a new version of the row.
 func TestCheckFromMemory(t *testing.T) {
-	tenants(t, func(t *testing.T, en *tenv) {
+	rows(t, func(t *testing.T, en *tenv) {
 		v := en.add(t, spec("enterest"))
 		at := func(d time.Duration) string { return en.now().Add(d).UTC().Format(time.RFC3339) }
 		t0 := at(0)
@@ -72,7 +72,7 @@ func TestCheckFromMemory(t *testing.T) {
 		// and the answer says so; clock_skew_seconds comes only with the outcome clock
 		sp := spec("enterest")
 		sp.ClientID = "corrected"
-		if v, _ = en.svc.Put(ctx, tenantAdmin, "acme", sp, v.Version); v.Version != 2 {
+		if v, _ = en.svc.Put(ctx, osAdmin, sp, v.Version); v.Version != 2 {
 			t.Fatalf("the change: %+v", v)
 		}
 		en.advance(12 * time.Second)
@@ -94,25 +94,39 @@ func TestCheckFromMemory(t *testing.T) {
 			t.Fatalf("asked with %s", form.Get("client_id"))
 		}
 
-		// a failed read is no outcome, at a request and from memory alike: nothing of it is said as "ok"
+		// a failure behind the row that is no outcome (signing's own, a failed read), at a request and
+		// from memory alike: nothing of it is said as "ok", and its words are fixed
 		en.advance(time.Minute)
-		broken := *en.ks
-		broken.Store = closed(t)
-		en.tc.Keys = &broken
-		if _, err := en.svc.Check(ctx, tenantAdmin, "acme", "enterest"); err == nil {
-			t.Fatal("a failed read of the key answered an outcome")
+		signs := en.rs.Keys
+		en.rs.Keys = failingSigner{errors.New("the driver's words")}
+		if _, err := en.svc.Check(ctx, osAdmin, "enterest"); err == nil {
+			t.Fatal("a failure behind the row answered an outcome")
 		} else if re := (*credential.ReadError)(nil); !errors.As(err, &re) || err.Error() != "credential: the credential could not be read" {
-			t.Fatalf("a failed read: %v", err)
+			t.Fatalf("a failure behind the row: %v", err)
 		}
 		en.advance(5 * time.Second)
-		if _, err := en.svc.Check(ctx, tenantAdmin, "acme", "enterest"); err == nil {
+		if _, err := en.svc.Check(ctx, osAdmin, "enterest"); err == nil {
 			t.Fatal("a failed read, from memory, answered an outcome")
 		}
 		// in use it is itself too, never "no token", and is not given back: the next use reads again
 		if _, err := en.resolve(t, "enterest").Token(ctx); err != nil {
 			t.Fatalf("the token in hand: %v", err) // still valid
 		}
+		// a failed read of the row is no outcome either
+		en.rs.Keys = signs
+		broken := *en.svc
+		broken.Store = closed(t)
+		if _, err := broken.Check(ctx, osAdmin, "enterest"); err == nil {
+			t.Fatal("a failed read of the row answered an outcome")
+		}
 	})
+}
+
+// failingSigner fails every assertion with err.
+type failingSigner struct{ err error }
+
+func (f failingSigner) SignAssertion(context.Context, string, string, time.Time) (string, error) {
+	return "", f.err
 }
 
 // closed is a store that is closed: every read of it fails. A database of its own.
@@ -126,11 +140,11 @@ func closed(t *testing.T) *store.Store {
 	return s
 }
 
-// Spec 0049: the request budget belongs to the tenant and the credential's name, not only to the
-// row: removing a credential and adding it again buys no request, and the names remembered for a
-// tenant are bounded by its ceiling of credentials and expire.
+// Spec 0049: the request budget belongs to the credential's name, not only to the row: removing a
+// row and adding it again buys no request, and the names remembered are bounded by the server's
+// ceiling of credential rows (spec 0053 phase 5b-4) and expire.
 func TestBudgetByName(t *testing.T) {
-	tenants(t, func(t *testing.T, en *tenv) {
+	rows(t, func(t *testing.T, en *tenv) {
 		en.idp.answer = func(int) (int, string, time.Time, error) { return 404, `not here`, time.Time{}, nil }
 		// ten cycles of add, check, remove in ten seconds: one request
 		for i := range 10 {
@@ -139,7 +153,7 @@ func TestBudgetByName(t *testing.T) {
 			if res.Outcome != "no-token" || res.Status != 404 || (res.RetryAfter == nil) != (i == 0) {
 				t.Fatalf("cycle %d: %s", i, wire(res))
 			}
-			if err := en.svc.Remove(ctx, tenantAdmin, "acme", "cycled", 0); err != nil {
+			if err := en.svc.Remove(ctx, osAdmin, "cycled", 0); err != nil {
 				t.Fatal(err)
 			}
 			en.advance(time.Second)
@@ -155,7 +169,7 @@ func TestBudgetByName(t *testing.T) {
 			if res := en.check(t, "cycled"); res.Outcome != "ok" || (res.RetryAfter == nil) != (i == 0) {
 				t.Fatalf("cycle %d: %s", i, wire(res))
 			}
-			if err := en.svc.Remove(ctx, tenantAdmin, "acme", "cycled", 0); err != nil {
+			if err := en.svc.Remove(ctx, osAdmin, "cycled", 0); err != nil {
 				t.Fatal(err)
 			}
 			en.advance(time.Second)
@@ -165,11 +179,11 @@ func TestBudgetByName(t *testing.T) {
 		}
 		// a second replica that never saw the removals: the name resolves to a new row there, and the
 		// old row's source is dropped for it
-		second := &credential.Tenants{Store: en.st, Post: en.idp, Keys: en.ks, Now: en.now}
-		res2 := &credential.Resolver{Tenants: second}
+		second := &credential.Rows{Store: en.st, Post: en.idp, Keys: en.ks, Now: en.now}
+		res2 := &credential.Resolver{Rows: second}
 		for range 3 {
 			en.add(t, spec("moved"))
-			c, err := res2.For(ctx, "tenant:moved", "acme", prefix)
+			c, err := res2.For(ctx, "moved", "acme", prefix)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -179,13 +193,13 @@ func TestBudgetByName(t *testing.T) {
 			if second.Sources() != 1 || second.Paces() != 1 {
 				t.Fatalf("the other replica: %d sources, %d names", second.Sources(), second.Paces())
 			}
-			if err := en.svc.Remove(ctx, tenantAdmin, "acme", "moved", 0); err != nil {
+			if err := en.svc.Remove(ctx, osAdmin, "moved", 0); err != nil {
 				t.Fatal(err)
 			}
 		}
 
-		// cycling through names does not widen the budget: a tenant is remembered at most as many
-		// names as it may hold credentials, and a name beyond them is not asked for until one is free
+		// cycling through names does not widen the budget: at most as many names are remembered as the
+		// server may hold rows, and a name beyond them is not asked for until one is free
 		was := store.CurrentCeilings()
 		c := was
 		c.Credentials = 3
@@ -204,7 +218,7 @@ func TestBudgetByName(t *testing.T) {
 			case i >= 3 && (res.Outcome != "no-token" || res.Status != 0 || res.CheckedAt != "" || res.RetryAfter == nil || *res.RetryAfter < 1 || *res.RetryAfter > 30):
 				t.Fatalf("name %d, beyond the names remembered: %s", i, wire(res))
 			}
-			if err := en.svc.Remove(ctx, tenantAdmin, "acme", name, 0); err != nil {
+			if err := en.svc.Remove(ctx, osAdmin, name, 0); err != nil {
 				t.Fatal(err)
 			}
 			en.advance(time.Second)
@@ -212,18 +226,8 @@ func TestBudgetByName(t *testing.T) {
 		if n := en.idp.requests() - before; n != 3 {
 			t.Fatalf("12 names in 12 seconds, a ceiling of 3: %d token requests", n)
 		}
-		if en.tc.Paces() > 3 {
-			t.Fatalf("%d names remembered for a tenant whose ceiling is 3", en.tc.Paces())
-		}
-		// another tenant's budget is its own
-		if err := en.st.InTx(ctx, "", func(tx *store.Tx) error {
-			row := store.TenantCredential{TenantID: en.other.ID, Name: "theirs", TokenURL: tokenURL, ClientID: "c", Prefix: prefix, KeyID: en.otherKey.ID}
-			return tx.InsertTenantCredential(ctx, &row, "os:1:t")
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if res, err := en.svc.Check(ctx, osAdmin, "other", "theirs"); err != nil || res.Status != 404 || res.RetryAfter != nil {
-			t.Fatalf("another tenant: %s %v", wire(res), err)
+		if en.rs.Paces() > 3 {
+			t.Fatalf("%d names remembered under a ceiling of 3", en.rs.Paces())
 		}
 		// once a name is free it gives its place: the next name is asked for
 		en.advance(31 * time.Second)
@@ -231,12 +235,12 @@ func TestBudgetByName(t *testing.T) {
 		if res := en.check(t, "later"); res.Status != 404 || res.RetryAfter != nil {
 			t.Fatalf("after a name was free: %s", wire(res))
 		}
-		// and what is remembered expires: nothing of a tenant's past names is kept for good
+		// and what is remembered expires: nothing of past names is kept for good
 		en.advance(time.Hour)
 		en.add(t, spec("last"))
 		en.check(t, "last")
-		if en.tc.Paces() > 2 || en.tc.Sources() > 2 {
-			t.Fatalf("kept after an hour: %d names, %d sources", en.tc.Paces(), en.tc.Sources())
+		if en.rs.Paces() > 2 || en.rs.Sources() > 2 {
+			t.Fatalf("kept after an hour: %d names, %d sources", en.rs.Paces(), en.rs.Sources())
 		}
 	})
 }
@@ -275,16 +279,16 @@ func (g *gate) PostFormDate(ctx context.Context, raw string, form url.Values) (i
 // Spec 0049: a caller that goes away does not erase the record. The request runs detached from its
 // caller: it ends by itself, its outcome is kept, and the next check within 30 seconds asks nothing.
 func TestAbandonedCheck(t *testing.T) {
-	tenants(t, func(t *testing.T, en *tenv) {
+	rows(t, func(t *testing.T, en *tenv) {
 		en.add(t, spec("enterest"))
 		en.idp.answer = func(int) (int, string, time.Time, error) { return 401, `{"error":"invalid_client"}`, time.Time{}, nil }
 		g := newGate(en.idp)
-		en.tc.Post = g
+		en.rs.Post = g
 		for i := range 10 {
 			gone, cancel := context.WithCancel(ctx)
 			done := make(chan error, 1)
 			go func() {
-				_, err := en.svc.Check(gone, tenantAdmin, "acme", "enterest")
+				_, err := en.svc.Check(gone, osAdmin, "enterest")
 				done <- err
 			}()
 			if i == 0 {
@@ -324,7 +328,7 @@ func TestAbandonedCheck(t *testing.T) {
 // credential across a sweep and a later resolve ask through the one source, and a caller that waits
 // for a request is given its answer.
 func TestOneRequestAtATime(t *testing.T) {
-	tenants(t, func(t *testing.T, en *tenv) {
+	rows(t, func(t *testing.T, en *tenv) {
 		en.add(t, spec("enterest"))
 		en.add(t, credential.Spec{Name: "other", TokenURL: "https://idp.example/other", ClientID: "c", Prefix: prefix})
 		held := en.resolve(t, "enterest") // a run's credential, resolved once
@@ -342,7 +346,7 @@ func TestOneRequestAtATime(t *testing.T) {
 		}
 		before := en.idp.requests()
 		g := newGate(en.idp)
-		en.tc.Post = g
+		en.rs.Post = g
 		var wg sync.WaitGroup
 		toks := make([]string, 12)
 		errs := make([]error, 12)
@@ -354,12 +358,12 @@ func TestOneRequestAtATime(t *testing.T) {
 				switch i % 3 {
 				case 1: // a later resolve
 					var err error
-					if c, err = en.res.For(ctx, "tenant:enterest", "acme", prefix); err != nil {
+					if c, err = en.res.For(ctx, "enterest", "acme", prefix); err != nil {
 						errs[i] = err
 						return
 					}
 				case 2: // a check: it waits for the request in flight and is given its answer (or, later, the memory of it)
-					res, err := en.svc.Check(ctx, tenantAdmin, "acme", "enterest")
+					res, err := en.svc.Check(ctx, osAdmin, "enterest")
 					if err == nil && res.Outcome != "ok" {
 						err = fmt.Errorf("a check that waited: %s", wire(res))
 					}
@@ -384,8 +388,8 @@ func TestOneRequestAtATime(t *testing.T) {
 		if n := en.idp.requests() - before; n != 1 { // one flight; whoever came after it ended has its token, or the memory of it
 			t.Fatalf("12 callers made %d token requests", n)
 		}
-		if en.tc.Sources() != 2 {
-			t.Fatalf("%d sources for two rows", en.tc.Sources())
+		if en.rs.Sources() != 2 {
+			t.Fatalf("%d sources for two rows", en.rs.Sources())
 		}
 
 		// a row that moves while its request is in flight: the token asked for with the old settings is
@@ -393,7 +397,7 @@ func TestOneRequestAtATime(t *testing.T) {
 		en.advance(time.Hour)
 		moved := en.idp.requests()
 		g2 := newGate(en.idp)
-		en.tc.Post = g2
+		en.rs.Post = g2
 		old := en.resolve(t, "enterest")
 		got := make(chan string, 1)
 		go func() {
@@ -403,7 +407,7 @@ func TestOneRequestAtATime(t *testing.T) {
 		<-g2.entered
 		sp := spec("enterest")
 		sp.ClientID = "moved"
-		if _, err := en.svc.Put(ctx, tenantAdmin, "acme", sp, 0); err != nil {
+		if _, err := en.svc.Put(ctx, osAdmin, sp, 0); err != nil {
 			t.Fatal(err)
 		}
 		cur := en.resolve(t, "enterest")

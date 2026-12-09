@@ -68,11 +68,12 @@ az deployment group show -g kista -n main --query properties.outputs.address.val
   [bootstrap](../configuration.md#bootstrap)), as
   `{ versions, tenant, channel: { name, versions }, issuer, grants }`. The template registers its
   channel key for the channel, so no key version is ever typed.
-- **A client key** for a tenant ([Client keys](../signing-keys.md#client-keys)) is not made by
-  the template. Create it in the recipe's vault with the tag `kista-purpose=client-assertion`
+- **The client key** of the server ([The client key](../signing-keys.md#the-client-key)) is not
+  made by the template. Create it in the recipe's vault with the tag `kista-purpose=client-assertion`
   (the tag names the key's one role: `channel-signing` or `client-assertion`, and kista opens a key
   for no other), assign the identity the signer's role
-  on that key, as the template does for its own keys, and register it as a server administrator.
+  on that key, as the template does for its own keys, and name it in the parameter `clientKey`
+  (`upstreams.client_key`; empty, the default: none).
   Creating a key needs a data-plane role of your own on the vault (Key Vault Crypto Officer):
 
   ```sh
@@ -80,7 +81,7 @@ az deployment group show -g kista -n main --query properties.outputs.address.val
     --kty RSA-HSM --size 2048 --ops sign verify --tags kista-purpose=client-assertion
   az role assignment create --assignee-object-id <the identity's principal id> --assignee-principal-type ServicePrincipal \
     --role <the signer's role> --scope <the key's resource id>
-  # then: kista admin client-key add <tenant> azure:<prefix>-client/<version>, or the console
+  # then: param clientKey = 'azure:<prefix>-client/<version>' in the parameters file, and deploy again
   ```
 - **`serverConsoleClients`** sets the server console's clients (`ui.server_clients`), as
   `{ issuer, client_id, scopes }`. With Entra, the scopes must include `<the API app id>/.default`, or
@@ -212,6 +213,14 @@ a managed resource group in your subscription.
   tenant and its channel, registers the keys, and adds the issuer and the administrators' grant.
   The UI does not check that the subscription's resource providers are registered for you; it warns,
   and the deployment fails until they are.
+- **The client key** ([The client key](../signing-keys.md#the-client-key)) is neither made nor asked
+  for by the package. With your full access you add it as with the recipe ([Deploy](#deploy)):
+  create the key in the managed resource group's vault with the tag
+  `kista-purpose=client-assertion`, assign the app's identity Key Vault Crypto User (the package's
+  signer role) on that key, then add `"upstreams": {"client_key": "azure:<key name>/<version>"}` to
+  the `KISTA_CONFIG` value of the app and of the jobs; the app's change rolls out a new revision,
+  which opens the key. A new application from a new plan version writes `KISTA_CONFIG` afresh: add
+  the setting again there.
 - **Upgrades.** Change the app's and the jobs' image to a new release's digest, or create a new
   application from the new plan version.
 - **Deleting the application** deletes the managed resource group. The vault stays soft-deleted

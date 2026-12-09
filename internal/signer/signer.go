@@ -3,7 +3,7 @@
 //
 // A Signer takes an extfile.BodyHash, a 32-byte digest, and signs it as it is. The argument's type
 // does not keep a key to one use: keys are kept apart by the purpose they are opened for and by the
-// fingerprint registry, which never lets one key be a channel key and a client key at once. Every implementation checks each signature it produces against its own public key
+// fingerprint checks, which never let one key be a channel key and the client key at once. Every implementation checks each signature it produces against its own public key
 // before returning it.
 package signer
 

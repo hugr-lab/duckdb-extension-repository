@@ -78,6 +78,7 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/a.
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/b.pem" 2>/dev/null  # added from the console (2b)
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/s.pem" 2>/dev/null  # tenant scratch's (spec 0019)
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/k.pem" 2>/dev/null  # K4: a new channel's first key, active at once
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/client.pem" 2>/dev/null  # spec 0053 phase 5b-4: the server's client key
 # K4: an upstream credential the server's Credentials page lists (its token never shown)
 printf 'e2e-only' >"$work/upstream.token"
 chmod 600 "$work/upstream.token"
@@ -152,6 +153,7 @@ gc: { interval: 24h }  # every replica runs this version: purging is on (spec 00
 tenants: { min_suspended: 0s }  # spec 0019: deleted at once in the suite
 bundles: { chunk_size: 1MiB }  # spec 0014: an upload of a few MiB in several chunks
 upstreams:
+  client_key: file:client.pem  # spec 0053 phase 5b-4: its public key on the server's Credentials page
   credentials:
     - { name: k4-cred, tenants: ["*"], prefixes: ["https://ext.example/acme/"], kind: token_file, token_file: $work/upstream.token }
 ui:

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -144,7 +145,8 @@ type Services struct {
 	Attachments *attachment.Service
 	// Licenses are the tenants' licences (spec 0012).
 	Licenses *licenses.Service
-	// Credentials are the tenants' own credentials (spec 0049): rows their administrators write.
+	// Credentials are the server's credential rows (spec 0049; spec 0053 phase 5b-4): a server
+	// administrator writes them.
 	Credentials *credential.Service
 }
 
@@ -351,6 +353,7 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 		Authz:      az,
 		MinTrusted: cfg.Rotation.MinTrusted,
 		MinDemoted: cfg.Rotation.MinDemoted,
+		Client:     keys.NewServerClientKey(cfg.Upstreams.ClientKey), // opened by StartCredentials, or at first use
 	}
 	cat := cfg.CatalogueSettings()
 	rel := &release.Service{Store: s, Signers: ks, Authz: az, MaxBytes: int64(cat.MaxBytes), KeepLanded: cat.KeepLanded,
@@ -365,15 +368,16 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 	if err != nil {
 		return nil, err
 	}
-	// the one resolver (spec 0049), shared by upstreams and the licence relay: the
-	// configured credentials and the tenants' own, whose token endpoints are untrusted and go through
-	// the tenants' egress client (eg), never the configured credentials' own
-	tc := &credential.Tenants{Store: s, Post: eg, Hosts: eg, Keys: ks, MaxSize: int(ul.TenantTokenMaxSize), MaxLife: ul.TenantTokenMaxLife,
+	// the one resolver (spec 0049), shared by upstreams and the licence relay: the file's entries and
+	// the credential rows (spec 0053 phase 5b-4), whose token endpoints' answers are bounded and go
+	// through the tenants' egress client (eg), never the file entries' own; the rows' assertions are
+	// signed by the server's client key (ks.Client, opened at start)
+	rows := &credential.Rows{Store: s, Post: eg, Hosts: eg, Keys: ks, MaxSize: int(ul.TokenMaxSize), MaxLife: ul.TokenMaxLife,
 		Log: slog.Default()}
-	resolver := &credential.Resolver{Configured: creds, Bundles: bundles, TenantPublic: cfg.Upstreams.TenantCredentialsPublic, Tenants: tc}
-	// what a private upstream brought becomes public only as the one rule allows: a configured
-	// credential's allow_public (spec 0009 phase 3), upstreams.bundle_sources for an authenticated
-	// bundle source (0014), upstreams.tenant_credentials_public for a tenant's credential (0049)
+	resolver := &credential.Resolver{Configured: creds, Bundles: bundles, Rows: rows}
+	// what a private upstream brought becomes public only as the one rule allows: a file entry's or
+	// a row's allow_public (spec 0009 phase 3, spec 0053 phase 5b-4), upstreams.bundle_sources for
+	// an authenticated bundle source (0014)
 	rel.MayPublish = resolver.MayPublish
 	// a purge before every replica keeps purged slots could see its slot refilled (spec 0016)
 	rel.PurgeOff = cfg.GCSettings().Interval == 0
@@ -396,8 +400,8 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 				FetchTimeout: ul.FetchTimeout, MinRate: int64(ul.MinRate), Interval: ul.Interval}, Credentials: resolver, Uploads: uploadSettings(cfg), Licenses: lic},
 		Attachments: at,
 		Licenses:    lic,
-		Credentials: &credential.Service{Store: s, Authz: az, Hosts: eg, Tenants: tc, AllowHTTP: cfg.Egress.AllowLoopbackHTTP,
-			Log: slog.Default()},
+		Credentials: &credential.Service{Store: s, Authz: az, Configured: creds, ClientKey: ks.ClientKeyConfigured,
+			Hosts: eg, Rows: rows, AllowHTTP: cfg.Egress.AllowLoopbackHTTP, Log: slog.Default()},
 	}, nil
 }
 
@@ -439,13 +443,67 @@ func Credentials(cfg config.Config) (credential.Registry, error) {
 	return credential.New(cfg.Upstreams.Credentials, d)
 }
 
+// StartCredentials makes a start's checks of the credentials (spec 0053 phase 5b-4). It opens the
+// server's client key (upstreams.client_key) and refuses to start on what another try does not
+// change (a bad reference, the wrong purpose, a failed check, another key's fingerprint); a key
+// source that fails (unreachable, a timeout) is a warning, the key opened at its first use once the
+// source is back (logged with its fingerprint then): a KMS outage stops the rows' token requests, not
+// serving. It refuses a name that is both a file entry and a credential row (one name space; the row
+// was written before the file gained the entry), and warns about rows over
+// limits.ceilings.credentials and upstreams whose credential names neither.
+func StartCredentials(ctx context.Context, cfg config.Config, svc *Services, log *slog.Logger) error {
+	if svc.Keys.ClientKeyConfigured() {
+		svc.Keys.Client.Log = log // a late open is said in the server's log
+		k, err := svc.Keys.OpenClientKey(ctx)
+		switch {
+		case errors.Is(err, keys.ErrSigner):
+			return fmt.Errorf("upstreams.client_key: %w", err)
+		case err != nil:
+			log.Warn("serve: the client key (upstreams.client_key) could not be opened: it is opened at its first use; until then credential "+
+				"rows bring no token", "error", err)
+		default:
+			log.Info("serve: the client key", "fingerprint", k.Fingerprint)
+		}
+	}
+	rows, err := svc.Store.Credentials(ctx)
+	if err != nil {
+		return err
+	}
+	var both []string
+	for _, c := range rows {
+		if _, ok := svc.Credentials.Configured[c.Name]; ok {
+			both = append(both, c.Name)
+		}
+	}
+	if len(both) > 0 {
+		return fmt.Errorf("upstreams.credentials: %s is both an entry of the configuration file and a credential row: one name names one "+
+			"credential; rename the file's entry, or remove the row (DELETE /api/v1/credentials/{name}) from a kista without the entry",
+			strings.Join(both, ", "))
+	}
+	if len(rows) > store.MaxCredentials {
+		log.Warn("serve: the credential rows are more than limits.ceilings.credentials: no row is added until some are removed",
+			"rows", len(rows), "ceiling", store.MaxCredentials)
+	}
+	none, err := svc.Store.UpstreamsNamingNone(ctx)
+	if err != nil {
+		return err
+	}
+	for name, ups := range none {
+		if _, ok := svc.Credentials.Configured[name]; !ok {
+			log.Warn("serve: upstreams name a credential that is neither an entry of the configuration file nor a credential row: they fetch "+
+				"nothing private until it is written or they name another", "credential", name, "upstreams", strings.Join(ups, ", "))
+		}
+	}
+	return nil
+}
+
 // WithAuthz returns the services with another authorizer (the API's), sharing everything else.
 func (s *Services) WithAuthz(az authz.Authorizer) *Services {
 	ten, ks, rel, au, up, at := *s.Tenants, *s.Keys, *s.Releases, *s.Auth, s.Upstreams.WithAuthz(az), *s.Attachments
 	ten.Authz, ks.Authz, rel.Authz, au.Authz, at.Authz = az, az, az, az, az
 	rel.Signers = &ks
 	up.Releases = &rel
-	cr := *s.Credentials // the token sources (Tenants) stay the one instance
+	cr := *s.Credentials // the token sources (Rows) stay the one instance
 	cr.Authz = az
 	return &Services{Store: s.Store, Sources: s.Sources, Tenants: &ten, Keys: &ks, Releases: &rel, Auth: &au, Upstreams: up, Attachments: &at,
 		Licenses: s.Licenses.WithAuthz(az), Credentials: &cr}

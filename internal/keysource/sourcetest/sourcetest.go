@@ -53,7 +53,7 @@ const (
 
 	// ClientKey marks the fake's key a client key (spec 0049: kista-purpose=client-assertion). A
 	// backend without a purpose marker (Vault Transit, a Kubernetes Secret) has no such property:
-	// there the fingerprint registry alone keeps the roles apart.
+	// there the fingerprint checks alone keep the roles apart.
 	ClientKey Mutation = "marked a client key"
 )
 

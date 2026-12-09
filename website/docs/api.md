@@ -91,7 +91,7 @@ its writer (a `sub` or a client claim). Either failure answers `401`.
 ### ETags and If-Match
 
 Resources that writes change carry a version: their `GET` returns `ETag: "v<version>"` and list rows
-carry it as `etag`. Tenants, keys, client keys, releases, attachments and other
+carry it as `etag`. Tenants, keys, credential rows, releases, attachments and other
 versioned resources work this way.
 
 - A change to a versioned resource needs `If-Match` with its ETag: `428` without one, `412` when it is
@@ -242,8 +242,8 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
   kista); and, on `GET tenants/{t}` and `DELETE tenants/{t}` of a deleting or deleted tenant,
   `deletion`: `started_at`, `started_by`, `passes`, `table` (the table the reaper reached),
   `deleted_rows`, `last_error` (a class: `lease`, `interrupted` or `error`), `next_attempt_at`
-  (until it finishes), `finished_at`, and `keys`, the keys to retire (`kind` `channel` or `client`,
-  `id`, `fingerprint`, `signer_ref`).
+  (until it finishes), `finished_at`, and `keys`, the keys to retire (`kind` `channel`, `id`,
+  `fingerprint`, `signer_ref`).
 - `GET tenants?state=deleting,deleted` lists the tenants in those states (`400` for another value).
   Without `state`, every state but `deleted` is listed.
 - `POST tenants` takes `name`, and optionally `display_name` and `limits` (the limits' `PUT` body:
@@ -334,14 +334,6 @@ channel. See [Using kista from DuckDB](duckdb.md).
 | `POST tenants/{t}/channels/{c}/keys` | server: a key by signer reference |
 | `GET …/keys/events`, `GET …/keys/{id}` | channel admin |
 | `POST …/keys/{id}/activate`, `/retire` (`?force=true` for server) | channel admin |
-| `GET tenants/{t}/client-keys[?cursor=&limit=]` | tenant admin, auditor: the tenant's [client keys](signing-keys.md#client-keys), oldest first, the retired ones too, `{"client_keys": [{"id", "fingerprint", "retired", "public_key", "credentials", "created_at", "retired_at", "etag"}]}`. `public_key` is one PKIX PEM block (`-----BEGIN PUBLIC KEY-----`) with nothing before or after it; `credentials` are the names of the tenant's [credentials](upstreams.md#a-tenants-credentials) that name the key; a server administrator also sees each key's `signer_ref` and `protection` tier |
-| `POST tenants/{t}/client-keys {"signer_ref": "…"}` | server: a client key by signer reference, `201` with the key and its `ETag`; a reference that is not allowed or whose key the source refuses is `400` (any failure of a `file:` key too); a key source that fails (unreachable, throttled, a timeout) is `503` with `Retry-After`, the reason in the server log only; a key that is or was registered anywhere is `409`, and a tenant at `limits.ceilings.signing_keys` live client keys is `400`, as at every ceiling |
-| `POST tenants/{t}/client-keys/{id}/retire` (`If-Match`: the key's `etag`) | tenant admin: retires a live key, by id or fingerprint; `409` for a key retired already, and `409` naming them while a credential names the key |
-| `GET tenants/{t}/credentials[?cursor=&limit=]`; `GET tenants/{t}/credentials/{name}` | tenant admin, auditor: the tenant's [credentials](upstreams.md#a-tenants-credentials), by name, `{"credentials": [{"name", "token_url", "client_id", "scope", "audience", "prefix", "key_id", "fingerprint", "public_key", "used_by", "created_at", "created_by", "changed_at", "changed_by", "etag"}]}`. Nothing in one is a secret. `fingerprint` and `public_key` are its client key's (the PEM block the source registers); `used_by` are the upstreams that name it as `tenant:<name>` |
-| `POST tenants/{t}/credentials {"name", "token_url", "client_id", "scope"?, "audience"?, "prefix", "key_id"?}` | tenant admin: `201` with the credential, its `ETag` and `Location`; `400` for a member off its grammar, an unknown member, a tenant without a live client key, two live keys and no `key_id`, a `key_id` that is not a live key of this tenant, and at `limits.ceilings.credentials`; `400` `egress-host` for a `token_url` or `prefix` on a host off `egress.hosts`; `409` for a name taken |
-| `PUT tenants/{t}/credentials/{name}` (`If-Match`) | tenant admin: every member the `POST` takes stated (`scope` and `audience` left out are cleared; what a `GET` adds is not sent back); the name (the path's) and the `prefix` do not change (`400`); `400` `egress-host` as at the `POST`; `412` for a stale `If-Match`, `404` for no such credential; a body that changes nothing writes nothing |
-| `DELETE tenants/{t}/credentials/{name}` (`If-Match`) | tenant admin: `204`; `409` naming them while an upstream names the credential; `412` for a stale `If-Match`, `404` for no such credential |
-| `POST tenants/{t}/credentials/{name}/check` | tenant admin: what a token request brought, `200` with `{"outcome", "status"?, "error"?, "checked_at"?, "retry_after_seconds"?, "clock_skew_seconds"?, "key_state"?, "host"?}`, the outcome one of `ok`, `client`, `clock`, `denied`, `egress-host`, `unreachable`, `no-token`, `key`. The endpoint is asked now unless it was asked within 30 seconds: `checked_at` is when it was asked, and `retry_after_seconds` is present when no request was made for this call (the answer is from memory). `clock_skew_seconds` comes only with `clock`, `key_state` only with `key`, `host` only with `egress-host` ([Check now](upstreams.md#a-tenants-credentials)); not an event |
 
 See [Tenants and channels](administration/tenants-and-channels.md) and
 [Key rotation](administration/key-rotation.md).
@@ -429,8 +421,13 @@ A `PUT` that changes the order writes `channel.order` (subject `tenant:<name>`, 
 | `GET, POST …/upstreams/{name}/extensions`; `DELETE …/extensions/{entry}` | tenant admin |
 | `GET, POST …/upstreams/{name}/platforms`; `DELETE …/platforms/{item}` | tenant admin |
 | `GET, POST …/upstreams/{name}/keys`; `DELETE …/keys/{item}` | tenant admin |
-| `GET credentials` | server: the configured upstream credentials (names, tenants, prefixes) |
-| `GET tenant-credentials[?tenant=&cursor=&limit=]` | server: the tenants' [own credentials](upstreams.md#a-tenants-credentials), by tenant and name, in pages: `{"tenant_credentials": [{"tenant", "name", "credential", "prefix", "token_host", "used", "relays_licenses", "upstreams": [{"name", "relays_licenses"}]}], "next"?}`. `credential` is the form an upstream names it by, `tenant:<name>`. Every credential is listed, also one no upstream names (`used` false); a paused upstream relays nothing; `?tenant=` lists one tenant's; a tenant in deletion is left out; never a credential's other members |
+| `GET credentials` | server: the server's [credentials](upstreams.md#private-upstreams), by name, `{"credentials": [...]}`, not paged: the file's entries, `{"name", "origin": "file", "kind", "tenants", "prefixes", "allow_public"}` (never their settings), and the [credential rows](upstreams.md#credential-rows), `{"name", "origin": "row", "kind": "client_credentials", "token_url", "client_id", "scope"?, "audience"?, "prefix", "allow_public", "used_by": [{"tenant", "upstream"}], "created_at", "created_by", "changed_at", "changed_by", "etag"}`. Nothing in one is a secret; `used_by` are the upstreams that name it (a tenant in deletion left out) (spec 0053 phase 5b-4) |
+| `POST credentials {"name", "token_url", "client_id", "scope"?, "audience"?, "prefix", "allow_public"?}` | server: a credential row, `201` with it, its `ETag` and `Location`; `400` for a member off its grammar, an unknown member, the name `client-key`, at `limits.ceilings.credentials`, and without the server's client key (`upstreams.client_key`); `400` `egress-host` for a `token_url` or `prefix` on a host off `egress.hosts`; `409` for a name taken, a row's or a file entry's, and while an upstream names the name already (naming them, `<tenant>/<upstream>`: clear their credential first) |
+| `GET credentials/client-key` | server: the server's [client key](signing-keys.md#the-client-key), `{"public_key", "fingerprint", "protection"?}`: `public_key` one PKIX PEM block (`-----BEGIN PUBLIC KEY-----`) with nothing before or after it, what a token endpoint registers for the client; never its reference; `404` without one; a key not opened yet (its key source failed at the start) is opened now, `503` with `Retry-After` when it cannot be |
+| `GET credentials/{name}` | server: a row, with its `ETag`, or the file's entry of the name |
+| `PUT credentials/{name}` (`If-Match`) | server: every member the `POST` takes stated (`scope`, `audience` and `allow_public` left out are cleared; what a `GET` adds is not sent back); the name (the path's) and the `prefix` do not change (`400`); `400` without the server's client key, unless `allow_public` alone changes; `400` `egress-host` as at the `POST`; `412` for a stale `If-Match`, `404` for no such row, `409` for a file entry's name; a body that changes nothing writes nothing |
+| `DELETE credentials/{name}` (`If-Match`) | server: `204`; `409` naming them (`<tenant>/<upstream>`) while an upstream names the row, and for a file entry's name; `412` for a stale `If-Match`, `404` for no such row |
+| `POST credentials/{name}/check` | server: what a token request for a row brought, `200` with `{"outcome", "status"?, "error"?, "checked_at"?, "retry_after_seconds"?, "clock_skew_seconds"?, "key_state"?, "host"?}`, the outcome one of `ok`, `client`, `clock`, `denied`, `egress-host`, `unreachable`, `no-token`, `key`. The endpoint is asked now unless it was asked within 30 seconds: `checked_at` is when it was asked, and `retry_after_seconds` is present when no request was made for this call (the answer is from memory). `clock_skew_seconds` comes only with `clock`, `key_state` (`missing` or `changed`) only with `key`, `host` only with `egress-host` ([Check now](upstreams.md#credential-rows)); `409` for a file entry's name; not an event |
 
 See [Upstreams](upstreams.md).
 

@@ -35,8 +35,8 @@ trailing dot, as the certificate does, and `store.ca_pem` holds the instance's C
 that name's record to the customer: the recipe's private zone serves it.
 
 A key's label `kista-purpose` names its one role, and kista opens a key for no other:
-`channel-signing` for a channel key, `client-assertion` for a tenant's
-[client key](../signing-keys.md#client-keys). The recipe makes the channel key only. The service
+`channel-signing` for a channel key, `client-assertion` for the server's
+[client key](../signing-keys.md#the-client-key). The recipe makes the channel key only. The service
 account's roles are on the key ring, so a key you add to the ring needs no new grant, only its
 label. The ring's name ends in a random suffix; `terraform output -raw key_ring` prints its full
 resource id, which carries the project and the location:
@@ -45,7 +45,7 @@ resource id, which carries the project and the location:
 gcloud kms keys create <prefix>-client --keyring "$(terraform output -raw key_ring)" \
   --purpose asymmetric-signing --default-algorithm rsa-sign-pkcs1-2048-sha256 \
   --protection-level hsm --labels kista-purpose=client-assertion
-# then, as a server administrator: kista admin client-key add <tenant> gcp:<prefix>-client/1
+# then: client_key = "gcp:<prefix>-client/1" in my.tfvars (upstreams.client_key), and terraform apply
 ```
 
 ## Deploy

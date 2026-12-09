@@ -539,10 +539,10 @@ and the credentials of private upstreams. The whole block is file-only and read 
 | `upstreams.pull_max_per_tenant` | integer | `4` | Fetches at once per tenant on a replica, never every worker: at most `upstreams.concurrency` − 1, at least 1; `1..32`. |
 | `upstreams.pull_tenant_per_minute` | integer | `60` | Fetches a tenant may start in a minute on a replica; `1..100000`. |
 | `upstreams.pull_max_per_host` | integer | `1` | A lazy mirror's first requests fetched at once per upstream host and tenant on a replica, a gate apart from runs'; `1..32`. |
-| `upstreams.credentials` | list | none | The server's credentials, below: the platform's identity, files mounted into the pod, a credential shared by several tenants, a bootstrap's upstream. A tenant's administrator writes [the tenant's own credentials](upstreams.md#a-tenants-credentials) over the API; they are not in this file. |
-| `upstreams.tenant_credentials_public` | boolean | `false` | Whether what a [tenant's credential](upstreams.md#a-tenants-credentials) brought may be public, for every tenant: with `false` a public upstream is refused such a credential, a run stores private and a release it brought cannot be made public; with `true` an administrator may make them public, as a server credential with `allow_public` allows. The operator of an own kista sets it at install; a hosted service leaves it off. Read at start. |
-| `upstreams.tenant_token_max_size` | size | `16KiB` | A tenant credential's token endpoint is untrusted: an `access_token` longer than this is no token; `64B..1MiB`. |
-| `upstreams.tenant_token_max_life` | duration | `1h` | A tenant credential's token is cached no longer than this, whatever the endpoint's `expires_in` says; `1m..24h`. |
+| `upstreams.credentials` | list | none | The file's credentials, below: the platform's identity, files mounted into the pod, a client secret, a credential shared by several tenants, a bootstrap's upstream. A server administrator writes [credential rows](upstreams.md#credential-rows) over the API, in one name space with these: kista refuses to start while a name is both an entry here and a row. No entry is named `client-key`. |
+| `upstreams.client_key` | signer reference | none | The server's [client key](signing-keys.md#the-client-key) (spec 0053 phase 5b-4): the key that signs every credential row's `private_key_jwt` assertion, made for the purpose `client-assertion`, never a channel key. Opened, checked, probed and registered as the client key at start: kista refuses to start on a reference not allowed, a key its source does not have, the wrong purpose, a failed check, or a fingerprint registered to another key; a key source that fails (unreachable, a timeout, access denied) is a warning, the key opened at its first use once the source is back, with no restart. Without it no credential row is written. Not the same reference as a bootstrap channel's `key`. Read at start. |
+| `upstreams.token_max_size` | size | `16KiB` | A credential row's token endpoint: an `access_token` longer than this is no token; `64B..1MiB`. |
+| `upstreams.token_max_life` | duration | `1h` | A credential row's token is cached no longer than this, whatever the endpoint's `expires_in` says; `1m..24h`. |
 | `upstreams.bundle_keys` | list | none | Bundle keys a site accepts ([Bundle mode](upstreams.md#bundle-mode)), at most 10: each `{fingerprint: "sha256:<hex>", tenants: [<name>…] or ["*"]}`. A bundle is imported into a tenant only when its key is pinned for that tenant. Read at start. |
 | `upstreams.bundle_sources` | list | none | Which authenticated bundle sources' releases may be public ([Importing a bundle](upstreams.md#importing-a-bundle)), at most 100: each `{prefixes: [<https URL>…], tenants: [<name>…] or ["*"], allow_public: true}`. A prefix covers a source at or below its path, on the same host and port. Without an entry, a release from an authenticated cell stays private. Read at start (by the CLI, when it runs). |
 
@@ -753,7 +753,7 @@ limits:
     channels: 1000             # per tenant
     upstreams: 100
     publisher_keys: 100        # per tenant, expired ones not counted (with them: twice it)
-    signing_keys: 16           # non-retired keys per set: a channel's keys; a tenant's client keys
+    signing_keys: 16           # a channel's non-retired keys
     issuers: 16
     grants: 1000
     package_groups: 100
@@ -768,7 +768,7 @@ limits:
     upstream_cells: 20000      # one upstream's matrix
     tenant_cells: 100000       # every upstream of a tenant
     discovered_names: 1000     # a mirror's "*"
-    credentials: 20            # a tenant's own credentials
+    credentials: 100           # the server's credential rows
     max_hold: 2160h            # the longest channel hold (90 days)
     retention_grace: 2160h     # the longest grace a tenant's or a channel's retention sets (90 days)
     publisher_key_lifetime: 8784h # the furthest a publisher key's expiry (366 days)
@@ -901,7 +901,6 @@ bootstrap:
       kind: signed                       # signed (needs key) or passthrough
       versions: [v1.4.1]                 # added to the channel, never removed
       key: azure:kista-channel/<version> # a signer reference: the channel's first, active key
-  client_key: azure:kista-client/<v>     # optional, a signer reference: the tenant's client key, as client-key add
   issuer:                                # optional, as issuer add
     name: entra
     url: https://login.microsoftonline.com/<tid>/v2.0
@@ -942,9 +941,7 @@ bootstrap:
   - another channel kind;
   - a channel whose keys do not include the section's key active;
   - a key that another channel or tenant holds (compared by fingerprint);
-  - a `client_key` that is another key's, the section's channel key, or a client key
-    of the tenant that was retired; or, with `-adopt`, a tenant already at
-    `limits.ceilings.signing_keys` live client keys;
+  - a channel key that is the server's client key (`upstreams.client_key`);
   - an issuer with any field different;
   - another console client;
   - another C API for a major a version already has;
@@ -952,7 +949,7 @@ bootstrap:
 
   A version's C APIs the server does not have yet are added (`add`).
 
-  The check opens and probes the signers (a client key for its own purpose) and fetches a new
+  The check opens and probes the signers and fetches a new
   issuer's discovery document and JWKS. For an upstream, it makes the checks `upstream add` makes:
   - a source's `.well-known` is read, and one of the pinned keys must be in it;
   - in a channel that exists, the checks of its follow there (the channel's package type; a
@@ -967,10 +964,8 @@ bootstrap:
   (`follow <channel> upstream:<name>`, `create`) and made; it is checked when planned, as `channel
   follow` checks it (the channel's package type; a passthrough channel's one follow, of an eager or
   bundle-mode public `duckdb-core` upstream), and refused there otherwise.
-- **The client key.** `client_key` registers the tenant's [client key](signing-keys.md#client-keys)
-  where the section makes its channel key: make the key in the same key source at install, for the
-  purpose `client-assertion`. It is the same when it is one of the tenant's live client keys; a
-  tenant may hold others. A section without `client_key` keeps the digest it had.
+- **The client key** is the server's setting `upstreams.client_key`, no tenant's: the section has
+  no member for it, and a channel's `key` that is the same reference is refused (listed twice).
 - **Existing tenants.** The bootstrap never creates anything in a tenant it did not make. Only
   `kista admin bootstrap -adopt` does. Server-wide DuckDB versions and C APIs are not a tenant's.
   A tenant whose objects are all the same is just recorded.
@@ -1028,8 +1023,8 @@ bootstrap:
       releases, never lazy;
     - `fetch` is a mirror's, `eager` (the default) or `lazy`, and `eager` entries are a mirror's;
     - a credential names one of `upstreams.credentials` that is for this tenant, covers the prefix,
-      and allows public releases when the upstream makes them (a tenant's own credential,
-      `tenant:<name>`, is not one: it is written over the API once the server runs);
+      and allows public releases when the upstream makes them (a credential row is not one: a
+      server administrator writes it over the API once the server runs);
     - the ceilings (`limits.ceilings`): by default 100 upstreams, 1,000 names, 100 versions per
       name, 10 keys, and 20,000 cells per upstream (and 100,000 per tenant) counted from the
       DuckDB versions the section names (spec 0053 phase 4b: a matrix is the server's DuckDB

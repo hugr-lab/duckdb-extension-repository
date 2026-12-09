@@ -4,6 +4,7 @@
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: the community sync's row goes (with `app.CommunityEgress`); spec 0050 phase 6's pass (`metadata.community.url`) brings its own client under the same rule.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: the usage forwarder, and its host check, go; `publisher-taken` goes.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: a feed's URL leaves what `egress.hosts` checks and what serve warns about at start.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-4): a credential row's token endpoint and prefix (a server administrator's, spec 0049 simplified) are hosts `egress.hosts` checks, as a tenant credential's were.
 - **Date**: 2026-11-05
 - **Author**: vgsml, Claude
 

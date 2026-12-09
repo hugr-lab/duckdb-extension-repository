@@ -44,7 +44,7 @@ type Ceilings struct {
 	UpstreamCells        *int           `yaml:"upstream_cells"`
 	TenantCells          *int           `yaml:"tenant_cells"`
 	DiscoveredNames      *int           `yaml:"discovered_names"`
-	Credentials          *int           `yaml:"credentials"` // spec 0049
+	Credentials          *int           `yaml:"credentials"` // spec 0049: the server's credential rows (spec 0053 phase 5b-4)
 	MaxHold              *time.Duration `yaml:"max_hold"`
 	PublisherKeyLifetime *time.Duration `yaml:"publisher_key_lifetime"`
 	IssuerTokenLifetime  *time.Duration `yaml:"issuer_token_lifetime"`

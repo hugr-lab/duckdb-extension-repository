@@ -150,7 +150,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 				base = store.Private
 			}
 		}
-		it := s.placement(tenant, b, src, base, a, "hand", o.Private)
+		it := s.placement(ctx, tenant, b, src, base, a, "hand", o.Private)
 		it.notCurrent, it.hand = o.NotCurrent, true
 		items = append(items, it)
 	}
@@ -181,10 +181,10 @@ func liveIn(placed []store.Placed, channel string) (live, private bool) {
 // private upstream's credential allows now, its provenance), with who placed it and how. base is the
 // visibility it starts from: the build's now (a mirror's: its upstream's current setting,
 // visibilities), or for a promote holder the previous channel's release's (spec 0053).
-func (s *Service) placement(tenant string, b store.Build, source, base string, a authz.Actor, how string, private bool) item {
+func (s *Service) placement(ctx context.Context, tenant string, b store.Build, source, base string, a authz.Actor, how string, private bool) item {
 	vis := base
 	cr := CredentialOf(store.Release{Origin: store.OriginPlacement, Provenance: b.Provenance})
-	if private || cr != "" && (s.MayPublish == nil || !s.MayPublish(tenant, cr)) {
+	if private || cr != "" && (s.MayPublish == nil || !s.MayPublish(ctx, nil, tenant, cr, b.CreatedAt)) {
 		vis = store.Private
 	}
 	pm := map[string]any{}
@@ -695,7 +695,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 			if err != nil {
 				return lookResult{}, err
 			}
-			it := s.placement(tn.Name, b, r.Source, bv, placer, how, false)
+			it := s.placement(ctx, tn.Name, b, r.Source, bv, placer, how, false)
 			it.auto = true
 			sv.complete(&it)
 			items = append(items, it)
@@ -725,7 +725,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 			if err != nil {
 				return lookResult{}, err
 			}
-			it := s.placement(tn.Name, b, r.Source, bv, placer, how, false)
+			it := s.placement(ctx, tn.Name, b, r.Source, bv, placer, how, false)
 			it.auto = true
 			items = append(items, it)
 		}

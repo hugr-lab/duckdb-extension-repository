@@ -479,7 +479,7 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	}
 	if rec.Outcome == "" { // the identity provider refuses kista's own client: logged, nothing recorded
 		if lazy { // but a lazy mirror's cell is failed (spec 0032), as above
-			// a tenant's credential says its own words, with the outcome (spec 0049)
+			// a credential row says its own words, with the outcome (spec 0049)
 			p.putFailed(ctx, u, m, cmp.Or(rec.Detail, "upstream.auth: kista's client is refused"))
 		}
 		return "", refused(rec.Detail)

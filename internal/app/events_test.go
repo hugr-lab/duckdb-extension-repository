@@ -13,6 +13,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/telemetry"
 )
 
@@ -43,7 +44,7 @@ func TestServerStart(t *testing.T) {
 		}
 		return d
 	}
-	if err := ServerStart(ctx, cfg, st); err != nil {
+	if err := ServerStart(ctx, cfg, st, ""); err != nil {
 		t.Fatal(err)
 	}
 	if d := last(); d.Version != Version || d.Schema == 0 || len(d.Digests) != 15 || len(d.Changed) != 0 {
@@ -51,7 +52,7 @@ func TestServerStart(t *testing.T) {
 	}
 	cfg.Egress.Allow = []config.EgressAllow{{CIDR: "10.0.0.0/8"}}
 	cfg.Serve.Resign = true
-	if err := ServerStart(ctx, cfg, st); err != nil {
+	if err := ServerStart(ctx, cfg, st, ""); err != nil {
 		t.Fatal(err)
 	}
 	if d := last(); !slices.Equal(d.Changed, []string{"egress", "serve"}) {
@@ -61,7 +62,7 @@ func TestServerStart(t *testing.T) {
 	// named, so the defaults' digest does not move when a ceiling is added to the code
 	floor, channels := time.Hour, 20
 	cfg.Rotation.MinFloor, cfg.Limits.Ceilings.Channels = &floor, &channels
-	if err := ServerStart(ctx, cfg, st); err != nil {
+	if err := ServerStart(ctx, cfg, st, ""); err != nil {
 		t.Fatal(err)
 	}
 	if d := last(); !slices.Equal(d.Changed, []string{"limits", "rotation"}) {
@@ -76,7 +77,7 @@ func TestServerStart(t *testing.T) {
 		{Name: "bao", Kind: "vault", Allow: []string{"*"}, Vault: &config.VaultSource{}},
 	}
 	for range 2 {
-		if err := ServerStart(ctx, cfg, st); err != nil {
+		if err := ServerStart(ctx, cfg, st, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -127,5 +128,29 @@ func TestSinkNames(t *testing.T) {
 	}
 	if got := sinkNames(cfg, telemetry.Tenants{All: true}, counts); got["beta-siem"] != 2 || got["all"] != 4 {
 		t.Fatalf("every tenant: %v", got)
+	}
+}
+
+// Spec 0053 phase 5b-4 (coordinator's review): server.start carries the client key's fingerprint
+// when the start opened it, and no member without one.
+func TestServerStartClientKey(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.SQLite(t)
+	fp := "sha256:" + strings.Repeat("c", 64)
+	for _, want := range []string{"", fp} {
+		if err := ServerStart(ctx, config.Default(), st, want); err != nil {
+			t.Fatal(err)
+		}
+		e, err := st.LastEvent(ctx, audit.ServerTenant, "server.start")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d map[string]any
+		if err := json.Unmarshal([]byte(e.Data), &d); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := d["client_key"]; (want == "") == ok || ok && got != want {
+			t.Fatalf("client_key %q: %v", want, d)
+		}
 	}
 }

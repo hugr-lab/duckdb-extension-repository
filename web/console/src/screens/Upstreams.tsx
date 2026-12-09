@@ -7,7 +7,6 @@ import { ApiError, type Client, fingerprintSeg, seg } from '../lib/http'
 import { entryNames } from '../lib/names'
 import { platforms } from './Channel'
 import { BundleUploads } from './BundleUploads'
-import { ClientKeys } from './ClientKeys'
 
 // Upstreams (spec 0009; console phase 2b): where the catalogue's mirrored extensions come from, what
 // is allowed in, and what each run did. An upstream is in no channel (spec 0053 phase 4d): a channel
@@ -178,7 +177,6 @@ export function Upstreams() {
       )}
       <Pager page={list.page} size={list.size} count={list.items.length} hasNext={list.hasNext} onPrev={list.prev} onNext={list.next} onSize={list.setSize} />
       <Note>An upstream lands what it fetches in the catalogue, in no channel: a channel follows it (on the channel's Sources tab), or takes its builds by its own rules. Two upstreams may list the same name: each is its own source.</Note>
-      <ClientKeys />
       {perms.server && <BundleUploads />}
     </>
   )
@@ -292,7 +290,7 @@ function NewUpstream() {
           </Field>
           {repo && <Field label="Repository prefix" hint={f.mode === 'bundle' ? 'https://…, the source’s identity: never contacted' : 'https://…, its .well-known must list a pinned key'}><input className="field font-mono" required type="url" value={f.prefix} onChange={set('prefix')} /></Field>}
           {repo && <Field label="Pinned keys" hint="sha256:… fingerprints, separated by commas"><input className="field font-mono" required value={f.keys} onChange={set('keys')} /></Field>}
-          {repo && f.mode !== 'bundle' && <Field label="Credential" hint="a configured credential's name, for a private repository"><input className="field font-mono" value={f.credential} onChange={set('credential')} /></Field>}
+          {repo && f.mode !== 'bundle' && <Field label="Credential" hint="a server credential's name, for a private repository"><input className="field font-mono" value={f.credential} onChange={set('credential')} /></Field>}
         </div>
         <div className="flex flex-col gap-1">
           <span className="text-[13px] font-semibold text-ink">Platforms</span>
@@ -588,7 +586,7 @@ function Items({ u, path, etag, onChanged }: { u: Upstream; path: string; etag: 
         )}
         {repo && u.mode !== 'bundle' && (
           <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); run(() => client.post(`${path}/credential`, { ifMatch: etag, body: { credential } })) }}>
-            <Field label="Credential" hint="a configured credential's name; empty clears it"><input className="field font-mono" value={credential} onChange={(e) => setCredential(e.target.value)} /></Field>
+            <Field label="Credential" hint="a server credential's name; empty clears it"><input className="field font-mono" value={credential} onChange={(e) => setCredential(e.target.value)} /></Field>
             <Button type="submit" disabled={busy || credential === (u.credential ?? '')}>Save</Button>
           </form>
         )}

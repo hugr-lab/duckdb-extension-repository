@@ -440,7 +440,8 @@ resource "aws_iam_role_policy" "db_init" {
 # ---- the configuration: one document, the service's and the commands', read with -config env:
 
 locals {
-  config = yamlencode({
+  # upstreams.client_key only when set (spec 0053 phase 5b-4)
+  config = yamlencode(merge({
     aws = { region = var.region, identity = { kind = "ecs" } }
     store = {
       kind   = "postgres"
@@ -485,7 +486,7 @@ locals {
       }]
     }
     auth = local.auth
-  })
+  }, { for k, v in { upstreams = { client_key = var.client_key } } : k => v if var.client_key != "" }))
   auth = { server_issuers = yamldecode(var.server_issuers), server_admins = yamldecode(var.server_admins) }
 
   container = {

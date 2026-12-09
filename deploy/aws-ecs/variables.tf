@@ -96,6 +96,12 @@ variable "server_admins" {
   description = "auth.server_admins, YAML in a string: the server administrators' principals."
 }
 
+variable "client_key" {
+  type        = string
+  default     = ""
+  description = "upstreams.client_key: the server's client key, a signer reference (aws:<key id> of a KMS key tagged kista-purpose=client-assertion and kista-deployment=<prefix>), which signs the credential rows' assertions; empty: none."
+}
+
 variable "desired_count" {
   type    = number
   default = 2

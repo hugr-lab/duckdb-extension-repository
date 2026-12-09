@@ -11,7 +11,7 @@ the order of the first day's setup. The pages below go into each task:
 | --- | --- |
 | [Command reference](commands.md) | every `kista` command, its flags, output and exit status |
 | [Tenants and channels](tenants-and-channels.md) | tenants, channels and their kinds, keys, issuers, tenant administrators |
-| [Key rotation](key-rotation.md) | key states, re-signing, what DuckDB clients see, emergency revocation, client keys |
+| [Key rotation](key-rotation.md) | key states, re-signing, what DuckDB clients see, emergency revocation, the client key |
 | [Upgrading](upgrading.md) | migrations, `store.migrate`, `min_reader`, rolling upgrades with several replicas |
 | [Backup and restore](backup-restore.md) | the state kista keeps, backup order, restoring and verifying bodies |
 
@@ -30,7 +30,7 @@ Some operations are **server-only**, whatever the grant, in the CLI and the API 
 - creating, suspending and resuming tenants;
 - adding DuckDB versions and their C API maxima;
 - assigning token audiences to tenants;
-- registering a key by signer reference (channel keys and client keys);
+- registering a channel key by signer reference, and naming the client key (`upstreams.client_key`);
 - `force` on key activation and retirement;
 - taking back a version of any source, lifting a take-back (a tenant administrator takes back its
   own source's versions; no one but a server administrator lifts), and purging any source's build

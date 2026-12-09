@@ -2,6 +2,7 @@
 
 - **Status**: implemented (2026-10-21); the kind case (Testing) is in the bench, its first run to come
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: with attestation keys removed, channel and client keys are the only roles kista opens a key for, and a `kubesecret` source's refusal of another role (open question 4) goes.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-4): a `kubesecret` source holds channel keys and the server's one client key (`upstreams.client_key`); a tenant's client keys go.
 - **Date**: 2026-10-21
 - **Author**: vgsml, Claude
 

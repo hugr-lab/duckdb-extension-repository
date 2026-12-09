@@ -331,20 +331,6 @@ The protection tier is the source's: `file`, `kubesecret` (a Kubernetes Secret, 
 `key check`, `key add` and `key resign` need access to the key source. See
 [Key rotation](key-rotation.md).
 
-## Client keys
-
-A tenant's [client keys](../signing-keys.md#client-keys): the keys that identify it to the source of
-a private upstream.
-
-| Command | What it does | Output |
-| --- | --- | --- |
-| `client-key add <tenant> <signer ref>` | registers a key: opened for the purpose `client-assertion`, checked, probed with a signature, its public key stored; refused for a key that is or was registered anywhere on the server (a channel or a client key), and over `limits.ceilings.signing_keys` live client keys | the key id |
-| `client-key list <tenant>` | the tenant's keys, the retired ones too: `ID`, `FINGERPRINT`, `STATE` (`live` or `retired`), `SIGNER`, `PROTECTION`, `CREATED`, `RETIRED` | |
-| `client-key retire <tenant> <id or fingerprint>` | retires a live key: it signs nothing from then on and is never registered again | |
-
-`client-key add` needs access to the key source. `key check` opens a key for the channel purpose, so
-it refuses a cloud key tagged `client-assertion`: `client-key add` is that key's check.
-
 ## Releases
 
 | Command | What it does | Output |
@@ -359,11 +345,13 @@ place` it (or let a rule or a follow take it). A removed command or flag exits `
 line naming its replacement before the usage: `release add` (`catalogue add`, then `release
 place`), `release promote` (`release place`), `upstream hold` and `publisher hold` (`channel
 hold`), `release place -early` (a placement by hand never waits), `upstream add -channel`
-(`channel follow`), `publisher` and every `publisher …` command (`tenant publisher-key add|list|remove`);
-since spec 0053 phase 5b-1, `catalogue withdraw` (`catalogue take-back`, `catalogue lift`),
+(`channel follow`), `publisher` and every `publisher …` command (`tenant publisher-key add|list|remove`),
+`catalogue withdraw` (`catalogue take-back`, `catalogue lift`),
 `catalogue purge <tenant> <build-id>` (`catalogue purge <build-id>`), `upstream revocations` and
 `upstream revocation lift` (a remote's revocations are never read or applied: `catalogue take-back`),
-`upstream add -revocations`, and `tenant publisher-key remove -purge-held` (`-take-back-since`).
+`upstream add -revocations`, `tenant publisher-key remove -purge-held` (`-take-back-since`), and
+`client-key` (the setting `upstreams.client_key`: the server's one
+[client key](../signing-keys.md#the-client-key), its public key at `GET /api/v1/credentials/client-key`).
 Details are in [Publishing](../publishing.md).
 
 ## Blocks
@@ -438,8 +426,8 @@ See [Publishing](../publishing.md).
 | `upstream sync <tenant> <name> [-dry-run]` | requests a run; a running `kista serve` takes it (a lazy mirror's: its whole matrix; a dry run: what a scheduled run would fetch) |
 | `upstream fetch <tenant> <name> eager\|lazy` | a mirror's fetch mode ([Lazy mirrors](../upstreams.md#lazy-mirrors)) |
 | `upstream cells <tenant> <name> [-outcome <outcome>]` | `DUCKDB`, `PLATFORM`, `NAME`, `OUTCOME`, `FETCHED`, `DETAIL`; a lazy mirror's `-outcome not_asked` lists the cells offered but not fetched; an outcome no cell records (or a dry run's `would_land`) is refused (spec 0053 phase 4c), and an unknown upstream or a refused caller fails before any table (exit 1) |
-| `upstream credential <tenant> <name> <credential>` | sets a private upstream's credential by name; `-` clears it |
-| `upstream credentials` | the credentials in the configuration: `NAME`, `KIND`, `TENANTS`, `PREFIXES`, `PUBLIC`; then, when there are any, the tenants' [own credentials](../upstreams.md#a-tenants-credentials), a line per upstream that names one (`-` when none does): `TENANT`, `CREDENTIAL` (`tenant:<name>`), `PREFIX`, `TOKEN HOST`, `UPSTREAM`, `RELAYS LICENCES` |
+| `upstream credential <tenant> <name> <credential>` | sets a private upstream's credential by name, a file entry's or a [credential row](../upstreams.md#credential-rows)'s (the CLI acts as the OS, so it may name a row); `-` clears it |
+| `upstream credentials` | the server's credentials: the file's entries, `NAME`, `KIND`, `TENANTS`, `PREFIXES`, `PUBLIC`; then, when there are any, the [credential rows](../upstreams.md#credential-rows): `ROW`, `PREFIX`, `TOKEN HOST`, `PUBLIC`, `USED BY` (the upstreams that name it, `<tenant>/<upstream>`, `-` when none does) |
 | `upstream licenses <tenant> <name> [-sync]` | the upstream's last licence relay; `-sync` requests one, which a running `kista serve` takes ([Licensing](../licensing.md)) |
 | `upstream names <tenant> <name>` | the names a mirror's `*` took from its kista remote, one a line ([`*` on a mirror of a kista](../upstreams.md#on-a-mirror-of-a-kista)) |
 | `upstream extension add <tenant> <name> <extension> [-versions <v,...>] [-eager]` | adds or replaces an allowlist entry; `-eager`: a lazy mirror fetches it unasked |

@@ -42,7 +42,7 @@ type upstreamJSON struct {
 	OlderThanSource *upstream.SourceAhead `json:"older_than_source,omitempty"`
 	CreatedAt       string                `json:"created_at"`
 	CreatedBy       string                `json:"created_by"`
-	Credential      string                `json:"credential,omitempty"` // a configured credential's name (spec 0009 phase 3), or tenant:<name> (spec 0049)
+	Credential      string                `json:"credential,omitempty"` // a credential's name: a file entry (spec 0009 phase 3) or a row (spec 0053 phase 5b-4)
 	// DuckDBVersions is the upstream's own list, its matrix's DuckDB versions (spec 0053 phase 4b);
 	// absent: the DuckDB versions registered on the server
 	DuckDBVersions []string `json:"duckdb_versions,omitempty"`
@@ -506,18 +506,4 @@ func (h *Handler) setDuckDBVersions(w http.ResponseWriter, r *http.Request, c ca
 		return
 	}
 	h.replyUpstream(w, r, c, p, u, http.StatusOK)
-}
-
-// listCredentials answers GET /api/v1/credentials: the configured credentials' names, tenants and
-// prefixes, never their settings (server administrators). The tenants' own credentials have a list
-// of their own, GET /api/v1/tenant-credentials (spec 0049).
-func (h *Handler) listCredentials(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	out := []map[string]any{}
-	if h.o.Upstreams != nil {
-		for _, i := range h.o.Upstreams.Credentials.Infos() {
-			out = append(out, map[string]any{"name": i.Name, "kind": i.Kind, "tenants": nonNil(i.Tenants),
-				"prefixes": nonNil(i.Prefixes), "allow_public": i.AllowPublic})
-		}
-	}
-	reply(w, r, http.StatusOK, map[string]any{"credentials": out}, "", noStore)
 }

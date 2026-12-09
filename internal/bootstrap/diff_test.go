@@ -46,3 +46,18 @@ func TestUpstreamDiff(t *testing.T) {
 		}
 	}
 }
+
+// The fields a changed section names are compared over both sections' members: one the section no
+// longer has (spec 0053 phase 5b-4: a section that dropped client_key) is a change too.
+func TestChangedFields(t *testing.T) {
+	for _, c := range []struct{ old, cur, want string }{
+		{`{"tenant":{"name":"acme"},"client_key":"file:c.pem"}`, `{"tenant":{"name":"acme"}}`, "client_key"},
+		{`{"tenant":{"name":"acme"}}`, `{"tenant":{"name":"acme"},"grants":[]}`, "grants"},
+		{`{"tenant":{"name":"acme"}}`, `{"tenant":{"name":"beta"}}`, "tenant"},
+		{`{"tenant":{"name":"acme"}}`, `{"tenant":{"name":"acme"}}`, "key versions only"},
+	} {
+		if got := changedFields(c.old, c.cur); got != c.want {
+			t.Errorf("%s -> %s: %q, want %q", c.old, c.cur, got, c.want)
+		}
+	}
+}

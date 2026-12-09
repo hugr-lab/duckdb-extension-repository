@@ -98,7 +98,7 @@ type Service struct {
 	// DuckDB replaces DuckDB's repositories and keys (tests); the zero value is the real ones.
 	DuckDB DuckDB
 	// Credentials resolves the credential a private upstream names (phase 3): a configured one, or
-	// the tenant's own, tenant:<name> (spec 0049). One instance, shared with the licence relay.
+	// a credential row (spec 0053 phase 5b-4). One instance, shared with the licence relay.
 	Credentials *credential.Resolver
 	// Licenses are the tenant's licences a bundle carries out and in (spec 0021); nil: none.
 	Licenses *licenses.Service
@@ -126,7 +126,7 @@ type Spec struct {
 	// follows the upstream (auto), made with it. An upstream has no home channel (phase 4d): the API and
 	// the CLI make one without, and channels follow it.
 	FollowIn        string
-	Credential      string // a configured credential's name (phase 3), or tenant:<name> (spec 0049)
+	Credential      string // a credential's name: a file entry (phase 3) or a row (spec 0053 phase 5b-4)
 	FetchMode       string // a mirror's: eager (the default) or lazy (spec 0032)
 	Keys, Platforms []string
 	Entries         []store.UpstreamEntry
@@ -156,9 +156,9 @@ func (s *Service) readTenant(ctx context.Context, a authz.Actor, name string) (s
 // CheckSource makes Add's checks of the upstream itself, in tenant: its fields, its credential, and a
 // repository's .well-known read through egress with a pinned key among its keys. With a configured
 // credential it reads nothing of the store, so the bootstrap checks an upstream of a tenant it has not
-// made yet (spec 0024; a bootstrap upstream names configured credentials only). A tenant's credential
-// (tenant:<name>, spec 0049) is a row: it is read here, and again by Add inside its locked
-// transaction. The answer is the upstream as Add would record it (defaulted, normalised), without
+// made yet (spec 0024; a bootstrap upstream names configured credentials only). A credential row
+// (spec 0053 phase 5b-4) is read here, and again by Add inside its locked transaction; who may name
+// one is Add's check (mayName). The answer is the upstream as Add would record it (defaulted, normalised), without
 // ids. A passthrough channel's checks are its follow's (store.PassthroughUpstream).
 func (s *Service) CheckSource(ctx context.Context, tenant string, sp Spec) (store.Upstream, error) {
 	if sp.Mode == "" {
@@ -303,6 +303,7 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant string, sp Spec
 		}
 		locks = append(locks, release.ChannelLock(ch.ID)) // after the upstream lock, as a placement takes them
 	}
+	locks = append(locks, s.credentialLocks(u.Credential)...)
 	err = s.Store.InTenantTxForUpdate(ctx, t.ID, locks, func(tx *store.Tx) error {
 		if err := s.insert(ctx, tx, a, t, &u, sp.FollowIn); err != nil {
 			return err
@@ -312,8 +313,12 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant string, sp Spec
 	return u, err
 }
 
-// prepareAdd makes the checks of the upstream itself (CheckSource) in tenant t.
+// prepareAdd makes the checks of the upstream itself (CheckSource) in tenant t, who may name its
+// credential first.
 func (s *Service) prepareAdd(ctx context.Context, a authz.Actor, t store.Tenant, sp Spec) (store.Upstream, error) {
+	if err := s.mayName(ctx, a, sp.Credential); err != nil {
+		return store.Upstream{TenantID: t.ID, CreatedBy: a.String()}, err
+	}
 	u, err := s.CheckSource(ctx, t.Name, sp)
 	u.TenantID, u.CreatedBy = t.ID, a.String()
 	return u, err
@@ -335,7 +340,14 @@ func (s *Service) CheckAddAll(ctx context.Context, a authz.Actor, tenant string,
 		}
 	}
 	failed := -1
-	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
+	locks := []string{store.TenantUpstreamLock(t.ID)}
+	for _, u := range us {
+		if l := s.credentialLocks(u.Credential); len(l) > 0 {
+			locks = append(locks, l...)
+			break
+		}
+	}
+	err = s.Store.InTenantTxForUpdate(ctx, t.ID, locks, func(tx *store.Tx) error {
 		for i := range us {
 			if err := s.insert(ctx, tx, a, t, &us[i], sps[i].FollowIn); err != nil {
 				failed = i
@@ -366,10 +378,10 @@ func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t sto
 	for i, e := range u.Entries {
 		names[i] = e.Name
 	}
-	// spec 0049: a tenant's credential is a row, so CheckSource's check, made before this transaction,
-	// is made again in it, under the lock a credential's removal takes: no removal passes between the
-	// check and the insert, and a later credential of the name is not adopted
-	if _, ok := credential.TenantName(u.Credential); ok {
+	// spec 0053 phase 5b-4: a credential row's check, made by CheckSource before this transaction, is
+	// made again in it, under the lock a row's removal takes: no removal passes between the check and
+	// the insert, and a later row of the name is not adopted
+	if u.Credential != "" && !s.Credentials.IsConfigured(u.Credential) {
 		if err := s.checkCredential(ctx, tx, u.Credential, t.Name, *u, u.Visibility == store.Public); err != nil {
 			return err
 		}
@@ -484,10 +496,30 @@ func (s *Service) SetDuckDBVersions(ctx context.Context, a authz.Actor, tenant, 
 
 var errBundleCredential = fmt.Errorf("%w: a bundle-mode upstream contacts no source and takes no credential", store.ErrInvalid)
 
-// checkCredential checks that an upstream may use a credential: a repository upstream of a tenant
-// the credential lists (or whose own it is), at a prefix it covers; public only when the one rule
-// for public allows it. tx is the caller's transaction, nil outside one: a tenant's credential is
-// read through it. A failed read is itself, never "not one this upstream may use".
+// mayName is the interim rule of spec 0053 phase 5b-4 (until 5b-6, when upstreams are the
+// server's): a tenant administrator's upstream names a file entry its tenants allow, and a credential
+// row only on a server administrator's request. To anyone else a row is "not one this upstream may
+// use", the answer for an unknown name, made before any read, so no tenant learns the rows' names.
+func (s *Service) mayName(ctx context.Context, a authz.Actor, name string) error {
+	if name == "" || s.Credentials.IsConfigured(name) || s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server) == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: credential %s is not one this upstream may use", store.ErrInvalid, name)
+}
+
+// credentialLocks is the credential rows' lock for a write that names a row (a file entry's name,
+// or none, takes none).
+func (s *Service) credentialLocks(name string) []string {
+	if name == "" || s.Credentials.IsConfigured(name) {
+		return nil
+	}
+	return []string{store.CredentialLock()}
+}
+
+// checkCredential checks that an upstream may use a credential: a repository upstream, of a tenant
+// a file entry lists, at a prefix the entry or the row covers; public only when the one rule for
+// public allows it. tx is the caller's transaction, nil outside one: a row is read through it. A
+// failed read is itself, never "not one this upstream may use".
 func (s *Service) checkCredential(ctx context.Context, tx *store.Tx, name, tenant string, u store.Upstream, public bool) error {
 	if u.Kind != store.UpstreamRepo {
 		return fmt.Errorf("%w: only a repository upstream takes a credential", store.ErrInvalid)
@@ -499,20 +531,27 @@ func (s *Service) checkCredential(ctx context.Context, tx *store.Tx, name, tenan
 		_, err = s.Credentials.For(ctx, name, tenant, u.Prefix)
 	}
 	switch {
-	case credential.NotConfigured(err): // unknown or another's: the same answer, so a tenant never learns another's names
+	case credential.NotConfigured(err): // unknown or another tenant's entry: the same answer, so a tenant never learns another's names
 		return fmt.Errorf("%w: credential %s is not one this upstream may use", store.ErrInvalid, name)
 	case err != nil:
 		return err
 	}
-	if public && !s.Credentials.MayPublish(tenant, name) {
+	if public && !s.Credentials.MayPublish(ctx, tx, tenant, name, time.Time{}) {
 		return fmt.Errorf("%w: credential %s does not allow public releases", store.ErrInvalid, name)
 	}
 	return nil
 }
 
 // SetCredential sets an upstream's credential, or clears it ("") (expected: its version). A public
-// upstream takes a credential only when the credential allows public releases.
+// upstream takes a credential only when the credential allows public releases; a credential row
+// only on a server administrator's request (mayName).
 func (s *Service) SetCredential(ctx context.Context, a authz.Actor, tenant, name, cred string, expected int64) (store.Upstream, error) {
+	if err := s.mayName(ctx, a, cred); err != nil {
+		if _, terr := s.tenant(ctx, a, tenant); terr != nil { // who may not change the upstream learns nothing more
+			return store.Upstream{}, terr
+		}
+		return store.Upstream{}, err
+	}
 	return s.change(ctx, a, tenant, name, "credential", map[string]any{"value": cred}, func(tx *store.Tx, u *store.Upstream) error {
 		if u.Mode == store.ModeBundle {
 			return errBundleCredential
@@ -523,7 +562,7 @@ func (s *Service) SetCredential(ctx context.Context, a authz.Actor, tenant, name
 			}
 		}
 		return tx.SetUpstreamCredential(ctx, u, cred, expected)
-	})
+	}, s.credentialLocks(cred)...)
 }
 
 // SetFetchMode sets a mirror's fetch mode (spec 0032; expected: its version). Turning eager makes it

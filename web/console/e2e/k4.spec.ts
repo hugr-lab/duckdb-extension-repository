@@ -52,7 +52,11 @@ test("a server administrator: credentials, a build added to the catalogue", asyn
   await expect(cred.getByText('token_file')).toBeVisible()
   await expect(cred.getByText('every tenant')).toBeVisible()
   await expect(cred.getByText('https://ext.example/acme/')).toBeVisible()
+  await expect(cred.getByText('the file')).toBeVisible()
   await expect(page.getByText('e2e-only')).toHaveCount(0)
+  // spec 0053 phase 5b-4: the server's client key (upstreams.client_key), its public key to copy
+  await expect(page.getByRole('group', { name: 'public key' })).toContainText('-----BEGIN PUBLIC KEY-----')
+  await expect(page.getByText(/^sha256:[0-9a-f]{64}$/)).toBeVisible()
 
   // a new channel's first key, active at once by default
   await nav(page, 'Tenants').click()

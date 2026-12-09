@@ -275,7 +275,7 @@ when it is not the default, and `GET /extension-groups?extension=` takes `?type=
 | Who | a principal of a server issuer listed in `auth.server_admins`, or the OS user running `kista admin` | a principal holding `admin` on the tenant |
 | Token audience | `auth.server_audiences` (default `serve.public_url`) | the tenant's audiences |
 | Scope | every tenant and the server | its tenant |
-| Server-only | creating, suspending and resuming tenants; DuckDB versions and their C APIs; assigned audiences; registering signing and client keys by signer reference; `-force` on key operations; the configured credentials list; [taking back](upstreams.md#take-backs) a version of any source and lifting any take-back (a tenant administrator takes back its own source's versions, and lifts none); purging any source's build; a tenant's publisher keys while `publishers.tenant_keys` is off | - |
+| Server-only | creating, suspending and resuming tenants; DuckDB versions and their C APIs; assigned audiences; registering signing keys by signer reference; `-force` on key operations; the server's credentials (the file's entries and the credential rows, their writes and checks, the client key's public key; naming a row in an upstream, until upstreams are the server's: spec 0053 phase 5b-4); [taking back](upstreams.md#take-backs) a version of any source and lifting any take-back (a tenant administrator takes back its own source's versions, and lifts none); purging any source's build; a tenant's publisher keys while `publishers.tenant_keys` is off | - |
 
 Administrators of a channel, an extension or an extension group administer that resource only.
 
@@ -311,10 +311,8 @@ gets `404`. See [HTTP API](api.md).
   reads, read-only and with the administrators' answers, the tenant's structure: `GET` on
   `issuers`, `issuers/{name}`, `audiences`, `grants`, `grants/{id}`, `extension-groups` (every
   group with its grants, `?extension=` too), `extension-groups/{g}` and its `members`,
-  `publisher-keys` and `publisher-keys/{id}`, `upstreams` and `upstreams/{name}`, `client-keys` (the tenant's
-  [client keys](signing-keys.md#client-keys) with their public keys, without signer references), and
-  `credentials` and `credentials/{name}` (the tenant's
-  [credentials](upstreams.md#a-tenants-credentials), which hold no secret; not their `check`). It writes
+  `publisher-keys` and `publisher-keys/{id}`, and `upstreams` and `upstreams/{name}` (credentials and
+  the client key are the server's: a tenant reads none). It writes
   nothing, and reads neither `grants/principals` nor an upstream's sub-routes. An administrator of
   one package type, a channel, an extension or a group holds no tenant-wide `audit` (a group's
   administrator still reads its own group). These reads write no event. An auditor reads the

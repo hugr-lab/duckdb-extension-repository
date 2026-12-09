@@ -456,7 +456,8 @@ locals {
   image_repo   = local.image_digest != "" ? split("@", var.image)[0] : replace(var.image, "/:[^/:]+$/", "")
   image_tag    = local.image_digest != "" ? "" : try(regex(":([^/:]+)$", var.image)[0], "")
 
-  config = {
+  # upstreams.client_key only when set (spec 0053 phase 5b-4)
+  config = merge({
     gcp = { principal = google_service_account.kista.email }
     store = {
       kind   = "postgres"
@@ -488,7 +489,7 @@ locals {
       }]
     }
     auth = local.auth
-  }
+  }, { for k, v in { upstreams = { client_key = var.client_key } } : k => v if var.client_key != "" })
   auth = { server_issuers = yamldecode(var.server_issuers), server_admins = yamldecode(var.server_admins) }
 
   values = {

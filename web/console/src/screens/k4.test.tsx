@@ -468,11 +468,46 @@ describe("a channel's first key", () => {
 })
 
 describe('credentials', () => {
-  it('lists the credentials without their settings', async () => {
-    api(() => json({ credentials: [{ name: 'gh', kind: 'token_file', tenants: ['*'], prefixes: ['https://ext.example/acme/prod'], allow_public: false }] }))
+  const problem = (status: number, detail: string) =>
+    new Response(JSON.stringify({ title: detail, detail }), { status, headers: { 'Content-Type': 'application/problem+json' } })
+  const pem = '-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n'
+
+  it("lists the file's entries and the rows, without their settings", async () => {
+    api((c) => (c.path.endsWith('/client-key') ? problem(404, 'no client key') : json({ credentials: [
+      { origin: 'row', name: 'enterest', kind: 'client_credentials', token_url: 'https://idp.example/oauth2/token', client_id: 'client-1',
+        prefix: 'https://enterest.example/acme', allow_public: false, used_by: [{ tenant: 'acme', upstream: 'paid' }],
+        created_at: '2026-12-09T10:00:00Z', changed_at: '2026-12-09T10:00:00Z', etag: '"v1"' },
+      { origin: 'file', name: 'gh', kind: 'token_file', tenants: ['*'], prefixes: ['https://ext.example/acme/prod'], allow_public: false },
+    ] })))
     render(<Credentials client={server()} />)
-    expect(await screen.findByText('gh')).toBeTruthy()
-    expect(screen.getByText('every tenant')).toBeTruthy()
+    const row = (await screen.findByText('enterest')).closest('tr')!
+    expect(within(row).getByText('a row')).toBeTruthy()
+    expect(within(row).getByText('https://enterest.example/acme')).toBeTruthy()
+    expect(within(row).getByText('acme/paid')).toBeTruthy()
+    expect(within(row).getByText('named by a server administrator')).toBeTruthy()
+    const file = screen.getByText('gh').closest('tr')!
+    expect(within(file).getByText('the file')).toBeTruthy()
+    expect(within(file).getByText('every tenant')).toBeTruthy()
+    // the token endpoint and the client id are a row's settings: not listed
+    expect(screen.queryByText(/idp\.example/)).toBeNull()
+    expect(screen.queryByText('client-1')).toBeNull()
+    // no client key: said, and how to set one
+    expect(await screen.findByText(/upstreams\.client_key names one/)).toBeTruthy()
+  })
+
+  it("shows the server's client key's public key, to copy", async () => {
+    const calls = api((c) => (c.path.endsWith('/client-key') ? json({ public_key: pem, fingerprint: 'sha256:' + 'a'.repeat(64), protection: 'file' })
+      : json({ credentials: [] })))
+    const writeText = vi.fn(async () => {})
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    render(<Credentials client={server()} />)
+    expect((await screen.findByRole('group', { name: 'public key' })).textContent).toBe(pem)
+    expect(screen.getByText('sha256:' + 'a'.repeat(64))).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(pem))
+    expect(await screen.findByRole('status')).toBeTruthy()
+    expect(calls.some((c) => c.path === '/api/v1/credentials/client-key')).toBe(true)
+    expect(calls.every((c) => c.method === 'GET')).toBe(true)
   })
 })
 

@@ -185,13 +185,21 @@ func (s *Service) fetch(ctx context.Context, tenant string, u store.Upstream) ([
 		tok, err := cred.Token(ctx)
 		var f *credential.Failure
 		if errors.As(err, &f) {
-			// a tenant's credential (spec 0049): its own words with the outcome, never "kista's own
-			// client (its configuration)"; the tenant administrator's matter, so a warning
-			s.Log.Warn("licenses: a tenant's credential brought no token", "tenant", tenant, "upstream", u.Name, "credential", u.Credential,
-				"outcome", f.Outcome, "status", f.Status, "code", f.Code)
+			// a credential row (spec 0049): its own words with the outcome in the result; a refused
+			// client is the configuration's, an error, any other outcome a warning (spec 0053 phase 5b-4)
+			args := []any{"tenant", tenant, "upstream", u.Name, "credential", u.Credential, "outcome", f.Outcome, "status", f.Status, "code", f.Code}
+			if f.Refused() {
+				s.Log.Error("licenses: the identity provider refuses kista's own client; check the credential row", args...)
+			} else {
+				s.Log.Warn("licenses: a credential row brought no token", args...)
+			}
 			return nil, false, f
 		} else if errors.Is(err, credential.ErrClient) {
 			return nil, false, err
+		} else if re := (*credential.ReadError)(nil); errors.As(err, &re) {
+			return nil, false, re // "credential: the credential could not be read", as a cell says it
+		} else if credential.NotConfigured(err) { // the row removed (or made again) since it was resolved
+			return nil, false, errors.New("upstream.auth: the credential is not configured for this upstream")
 		} else if err != nil {
 			return nil, false, errors.New("upstream.auth: no token")
 		}
