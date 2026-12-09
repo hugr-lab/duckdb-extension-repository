@@ -2,6 +2,7 @@
 
 - **Status**: superseded by [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3) but the `report` kind and its page: the feed's default offer over catalogue builds, received documents handed on (`export` online, the relay, `via`, one export feed per issuer, `relay_stopped_at`), the quota hold, `attachments.feed_answer_max` and migration 0055's columns are removed with the feed. What stands: the kind `report`, its summary, the sandboxed page, the download rule, the vulnerabilities summaries (a scan flagged stale after 30 days, with no `valid_until`), and the console's lines of what is held about a waiting version (the tenant's and its publishers' documents). It was implemented
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: the default offer is the bodies of the tenant's upstreams' builds (no distributor's publisher's, `removed_distributor_publishers` dropped).
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-2): a report is the server's to write (`POST /api/v1/catalogue/{source}/extensions/{ext}/attachments`; a tenant's is `403`), about a source's build, and a tenant sees it as spec 0011's note says (its own source's builds, or an entry made visible to it); the console's lines and page name the writer ("The server's report"), the page itself unchanged.
 - **Date**: 2026-11-16
 - **Author**: vgsml, Claude
 

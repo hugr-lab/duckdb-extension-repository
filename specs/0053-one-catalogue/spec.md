@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b planned, 5b-1 implemented (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb)
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b planned, 5b-1 implemented (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 implemented (documents and their visibility)
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -386,8 +386,9 @@ change is tagged with its phase.
   `storage_domains` held *(coordinator: the Plan's Q7)*.
 - **`licenses.tenant_id` becomes nullable** (5b): null is a server row.
 - **`attachments`** (5b) drops `tenant_id`, `issuer`, `issuer_id`, `key_fp`, `statement`,
-  `signature`, `seq`, `feedable`, `supersedes`, `narrowed`, `source_origin`, `issued_at`,
-  `valid_until`, `origin`; gains `source`, `package_type`, `name`, `written_by`.
+  `signature`, `seq`, `feedable`, `narrowed`, `source_origin`, `issued_at`, `valid_until`,
+  `removed_at`, `withdrawn_at`, `origin`; keeps `supersedes` (P13, amended); gains `source`,
+  `package_type`, `name`, `written_by` (5b-2: made again empty).
 - **Dropped**:
   - phase 1: the reserved-name tables, `shadows`;
   - phase 2: `removed_distributor_publishers`, `distributor_weeks`, `distributor_weeks_done`,
@@ -1641,6 +1642,87 @@ and works after it, in the interim written with it. No new test waits out a real
      Moved: the store's `TestAttachments` and `TestAttachmentsOfAVersion`, the API's attachment and
      report tests (reports posted by the server), the attachment package's, the console's Reports
      tests and `report-frame.spec.ts`.
+   - *As built* (*implemented, 2026-12-09*; choices the plan left open are marked *(drafting)*; about
+     1,000 lines of Go written and 360 removed, 880 and 300 in tests, 200 and 70 in the console, 220
+     and 100 in the docs):
+     - **Migration `0071_documents`** (three dialects, `min_reader` 71, `liftClean(71)`, which refuses
+       any attachment from 71 on and a visibility row after it): `attachments` made again, empty,
+       with the plan's columns (`written_by` checked `source` or `server`, `visibility` checked, the
+       kind the code's, spec 0046), indexed on `(source, package_type, name, body_hash)` and on
+       `(package_type, name)`, the second for a tenant's read of a name across the sources it sees
+       *(drafting)*; `tenant_documents` keyed by its first four columns, its tenant a foreign key to
+       `tenants`. `TestMigrationDocuments` (three dialects: a level-70 store holding a document
+       refused with nothing applied, the columns gone and kept, the checks, the key, a row of no
+       tenant refused, `min_reader` 71). The migration tests that read attachments at the latest
+       level stop at 70 with raw reads (`TestMigration54KeepsAttachments`, `TestMigrationRemoveFeeds`).
+     - **The store** (`internal/store/attachments.go`): `Documents(DocumentFilter)` reads an entry's
+       documents (narrowed to a source, a version's builds or a body) of bodies a build of their source
+       still holds (a tombstone holds none), by the three rules for a tenant (`a.source` its own; a
+       `tenant_documents` row; `written_by = 'source'` and an upstream source, which nothing writes
+       before 6b) or every one for the server. Chains, the heads limit and the collector stay within
+       (source, type, name, body); `MaxSourceAttachments` (`limits.ceilings.attachments`) counts a
+       source's own documents only (P15). `PublishedBy` is a build of the source the actor published:
+       4d's "no other source of the tenant holds the body" goes, a document being bound to its source
+       *(drafting)*. `AttachmentLock(source)` replaces the tenant's lock. `attachments` is a global
+       table; `tenant_documents` is reaped.
+     - **The service** (`internal/attachment`) takes one `Scope`: a tenant's routes (`Tenant`) or the
+       server's (`Source`, named as the take-back route names it). On a tenant's routes it writes its
+       own source's documents (a `report` is `authz.ErrServerOnly`, `403` `forbidden`; a body not of
+       its own source's build of the name `ErrNoBody`, `400`) and changes, supersedes and removes only
+       what its own source wrote (the server's: `403`, a supersession `400`); it lists what the tenant
+       sees, every version of its own source's documents and the heads of the others' *(drafting:
+       "every head to its administrators")*; `?source=` names one of its own sources until 5b-5. On
+       the server's a server administrator writes any kind about any source's body, sets the
+       visibility of the server's documents only (a source's: `403`) and removes any document of the
+       entry (a correction) *(drafting)*. `attached_by` is shown to the writer only: the tenant for its
+       own source's documents, a server administrator for every one *(drafting)*.
+     - **Visibility rows**: `PUT /api/v1/tenants/{t}/documents/{source}/extensions/{ext}?type=` answers
+       the row, `201` when new and `200` when it was there (unchanged); `DELETE` `204`, `404` without
+       one; `GET /api/v1/tenants/{t}/documents` pages them (server administrators, the tenant's
+       administrators and auditors). The source is any existing one, a removed one too (its rows stay
+       bound to its id); the entry need not exist yet (an entitlement may come before the build); no
+       ceiling: the server's operator writes them *(drafting)*. A row of the tenant's own source is
+       taken and changes nothing.
+     - **The index**: the attachment routes and the rows' `attachments` answer a token's view only (the
+       public view: an empty list, a document `404`, no per-kind summary); a row shows the documents
+       of its release's source and body *(drafting: a document about another source's build of the
+       same body is that source's)*. Answers carry `source` and `written_by` in place of `origin`;
+       `?written_by=` filters (`?origin=` is no filter).
+     - **Events** *(drafting)*: a tenant's own source's `attachment.*` are written in its tenant and at
+       the server (P16's rule for a source's events); the server's at the server and, for a tenant's
+       own source while that tenant is writable, in it (the developer sees Enterest's report arrive);
+       an upstream's at the server only. `documents.set` and `documents.clear` (`source`, `name`,
+       `package_type`) in the tenant only, as a server administrator's write into a tenant. The
+       `attachment.*` kinds gain `source`, `written_by` and `package_type` and lose `origin`.
+     - **CLI** *(drafting)*: the `attachment` commands are the tenant's form (its own source's to
+       write, what it sees to list, with `SOURCE` and `WRITTEN BY`); the server's documents and the
+       visibility rows stay the API's, the CLI's forms being 5c's ("the CLI for the server's
+       documents, visibility, licence rows and credentials").
+     - **Console**: the Reports card names the writer ("the server", or "`<source>` itself" with who
+       attached it), offers **Show to readers**, **Hide** and **Remove** on the tenant's own source's
+       documents only, attaches no report and only on a release of the tenant's own source, and a
+       release's card shows its source's documents only *(drafting)*; a report's lines and its page's
+       border name the writer ("The server's report"), the page itself unchanged. Tests: the card's
+       render test and the writer's texts (`report.test.tsx`, `reports.test.ts`), and the Playwright
+       `documents.spec.ts` (a server administrator posts a report about the tenant's build of
+       hello_acme; the tenant's administrator reads it on the release's card, views its page, and can
+       neither hide nor remove it, nor attach a report). `report-frame.spec.ts` is standalone and
+       unchanged.
+     - **Tests**: the store's `TestDocumentRules` (two tenants: each rule, a row of another name, type
+       or tenant showing nothing, the server's view), `TestTenantDocuments`, `TestAttachments` and
+       `TestAttachmentsOfAVersion` (per writer; the quota per writing source, the server's uncounted),
+       `TestReapTenant` (a document kept, a visibility row reaped), `TestTwoTenantsOneBody`; the
+       attachment package's `TestAttachRules` and `TestDocumentVisibility` (two tenants); the API's
+       `TestAttachmentRoutes` (a token's view, the public view none), `TestReportRoutes` (reports
+       posted by the server, a tenant's `403`) and `TestDocumentRoutes` (two tenants: the server's
+       report on one tenant's build seen by it alone until a row, the probes of a tenant writing a
+       report, about another source's body, over or removing the server's document, the rows' routes
+       and events, the public view none); the blob collector's `TestCollectAttachments` (a blocked
+       body's documents go); the audit registry (`documents.set`, `documents.clear`, each tenant
+       write told twice).
+     - **Interim, until 5b-5**: a tenant reads another tenant's source's documents through a row, in
+       its management list, but its channels hold none of that source's builds until 5b-5, so its
+       index shows none of them; `?source=` names only its own sources.
 3. **5b-3, server licence rows** (migration `0072_server_licences`; about 700 written, 250 removed).
    - Schema: `licenses` made again empty with an `id` key, `tenant_id` nullable (null: a server row),
      unique on `(tenant_id, package_type, name, entry_source)` where it has a tenant and on
@@ -1827,9 +1909,13 @@ take-back's reason; `403` `forbidden` for a tenant principal's key or upload by 
 tenant's answer's `tenant_keys: false`; a taken-back build purgeable *(coordinator, review of
 5b-1)*; reports at `POST
 /api/v1/catalogue/{source}/extensions/{ext}/attachments`, visibility at `PUT
-/api/v1/tenants/{t}/documents/{source}/extensions/{ext}?type=`, documents with `written_by` in place
-of `origin`; no `publish` in grants; licences as today with `level` in the answers; the event watcher
-without `client_key.*` and the tenant credentials' kinds (a `kind` filter naming them is `400`),
+/api/v1/tenants/{t}/documents/{source}/extensions/{ext}?type=` (`201` new, `200` there; `DELETE` to
+end it), documents with `written_by` and `source` in place of `origin` (`?written_by=` in place of
+`?origin=`), `attached_by` only to their writer, none in an index's public view, a tenant's report
+`403` `forbidden`, the server's documents' visibility set on `POST
+/api/v1/catalogue/{source}/extensions/{ext}/attachments/{id}/readers`, `documents.set` and
+`documents.clear` in the tenant *(5b-2)*; no `publish` in grants; licences as today with `level` in
+the answers; the event watcher without `client_key.*` and the tenant credentials' kinds (a `kind` filter naming them is `400`),
 `upstream.*`, `bundle.*` and `license.sync` now server events; a take-back is a
 `catalogue.withdrawn` by `system:take-back` in each customer tenant whose channels hold it, at
 least once *(coordinator, review)*, and the act's `catalogue.withdrawn` and `catalogue.lift` are
@@ -2012,7 +2098,7 @@ take-backs.
 | 0008 | Publication into the catalogue only, as the tenant; promotion goes |
 | 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a) |
 | 0010 | Source events are server events; the read by source |
-| 0011 | Feeds, statements, attestation keys go; documents are a source's |
+| 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2) |
 | 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows |
 | 0013, 0020, 0024 | Chart values, recipes and bootstrap express rules, follows and the tenant's keys |
 | 0014 | An import is the server's; an export carries the channel's index; feeds go |
@@ -2033,7 +2119,7 @@ take-backs.
 | 0041 | The catalogue read is filtered to the reader's channels |
 | 0042 | Retention retires and purges releases, never builds |
 | 0043 | Promote is a placement from the previous channel |
-| 0045 | Superseded but the `report` kind and its page |
+| 0045 | Superseded but the `report` kind and its page; a report is the server's to write (phase 5b-2) |
 | 0046 | The rules for feeds, statements and the relay go with them |
 | 0049 | Rows at the server; one client key as a setting; `client_keys`, `tenant:<name>`, PR 3 go |
 | 0050 | The index stays (root, parts, infos, artifacts), built per view with licences and documents. "Issuers, and whose word a key is", "Documents pushed by an issuer" and "Usage going back" are superseded |
