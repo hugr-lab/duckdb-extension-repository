@@ -194,14 +194,11 @@ func scanLicenses(rows *sql.Rows) ([]License, error) {
 	return out, rows.Err()
 }
 
-// ListLicenses lists the licences of a type a level holds: those a tenant may serve by name and
-// entry (candidates, spec 0053 phase 5b-3: its rows and the server rows of its sources' entries, its
-// own first in an entry), or the server rows for tenantID "" (ServerLicenses, every entry).
+// ListLicenses lists the licences of a type a tenant may serve, by name and entry: its candidates
+// (spec 0053 phase 5b-3: its rows and the server rows of its sources' entries, its own first in an
+// entry). The server rows alone are ServerLicenses.
 func (s *Store) ListLicenses(ctx context.Context, tenantID, packageType string) ([]License, error) {
-	if tenantID != "" {
-		return candidates(ctx, s.query, s.d, tenantID, packageType, "")
-	}
-	return s.ServerLicenses(ctx, packageType, "")
+	return candidates(ctx, s.query, s.d, tenantID, packageType, "")
 }
 
 // ServerLicenses lists the server rows of a package type (spec 0053 phase 5b-3), of one entry
