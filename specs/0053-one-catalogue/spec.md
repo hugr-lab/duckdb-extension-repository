@@ -198,7 +198,9 @@ sources                          the catalogue (the server's)      a tenant
   under `catalogue.max_bytes` (`internal/config/catalogue.go:7`, one setting for every source,
   bounding its backlog: the stored bodies of its builds no release holds) the least recently used
   trimmed body is evicted at intake. A removed upstream's builds, and a removed entry's or
-  platform's, are trimmed whatever `keep_landed` says *(coordinator, review of 5b-1)*. A publishing
+  platform's, are trimmed whatever `keep_landed` says *(coordinator, review of 5b-1)*, a removed
+  entry's or platform's kept while a placing channel's delay lasts *(coordinator, post-PR review of
+  5b-1: the docs match the code)*. A publishing
   tenant's builds stay until the tenant or a server administrator purges them.
   `catalogue.max_entries` goes.
 - **Take-back.** A row keyed by (source, package type, name, version, platform, body hash),
@@ -1422,7 +1424,9 @@ and works after it, in the interim written with it. No new test waits out a real
      if that channel would place it) and it is not among the `keep_landed` newest versions of its
      (name, platform, slot) in the source's order (`orderOf`); a taken-back upstream build no release
      holds is collected. A removed upstream's builds, and a removed entry's or platform's, are
-     unlanded whatever `keep_landed` says (`StaleMirrorLanded`'s semantics); only a tenant's own
+     unlanded whatever `keep_landed` says (`StaleMirrorLanded`'s semantics; a removed entry's or
+     platform's kept while a placing channel's delay lasts, *(coordinator, post-PR review of
+     5b-1)*); only a tenant's own
      source's builds stay after its deletion *(coordinator, review of 5b-1)*. A tenant source's
      builds stay landed until purged (`CrowdedLanded`'s tenant scope goes). **`catalogue.max_bytes`
      is a source's backlog** *(coordinator, review of 5b-1: the owner removed the per-tenant bytes
@@ -1511,7 +1515,8 @@ and works after it, in the interim written with it. No new test waits out a real
        answers and the release answers (`withdrawn_reason`, every source, every reader)
        *(coordinator, review of 5b-1)*. Events: `catalogue.withdrawn`
        (`source`, `name`, `version`, `package_type`, `reason`, `by`, `channels`, `builds`, `rows`;
-       `by` only in the source's tenant and at the server) and `catalogue.lift` (the same without a
+       `by` only in the source's tenant, masked there as its other actors are, and at the server
+       as written *(coordinator, post-PR review of 5b-1)*) and `catalogue.lift` (the same without a
        reason).
      - **The revocations import is gone** (the owner's): `internal/upstream/revocations.go`,
        `internal/release/upstreamrevocations.go`, `internal/api/revocations.go`, their routes, the
@@ -1530,7 +1535,8 @@ and works after it, in the interim written with it. No new test waits out a real
        as elsewhere.
      - **A refused cell**: `store.CellTakenBack` (`taken_back`, an outcome of the `?outcome=` filter)
        is recorded with its ETag by a run, a lazy or pull-through fetch and a bundle import; the same
-       ETag is a `304` and downloads nothing, a new one is checked again; a plan counts it as held.
+       ETag is a `304` and downloads nothing, a new one is checked again; a plan counts it as held
+       (while it keeps its ETag: *(coordinator, post-PR review of 5b-1)*).
      - **The tombstone**: `Tx.PurgeBuild` keeps the row (`purged_at`, not landed); every read that
        offers, places, lists, counts, trims or collects builds leaves tombstones out, and the
        collector neither deletes the row nor keeps its body alive. The same body published again
@@ -1547,7 +1553,8 @@ and works after it, in the interim written with it. No new test waits out a real
        `CrowdedLanded` and `StaleMirrorLanded`; a rule in mode `follow` holds a build within the
        channel's delay only while the channel's follow is `auto`, and a follow holds no name that has
        a rule in the channel *(drafting)*; a removed upstream's builds (and a removed entry's or
-       platform's) are trimmed to none, as `StaleMirrorLanded` did *(coordinator, review of 5b-1,
+       platform's, but for what a placing channel's delay still waits for: *(coordinator, post-PR
+       review of 5b-1)*) are trimmed to none, as `StaleMirrorLanded` did *(coordinator, review of 5b-1,
        replacing "keeps its `keep_landed` newest")*; a taken-back upstream build is collectable, a
        tenant's is not. The retention plan shows every released body as the catalogue's.
        `SourceUsage` counts the source's backlog, the stored bodies of builds no release holds that
@@ -1609,13 +1616,65 @@ and works after it, in the interim written with it. No new test waits out a real
        not needing them (its bundles carry the index): the decoder ignores them in the fixtures until
        6c makes them again. As built *(drafting)*: the tenant's `DELETE …/catalogue/take-backs` is
        `405`; a second take-back with another reason or actor replaces both, writes the other
-       tenants' events again (`fanned_at` cleared) and `catalogue.withdrawn` with `already`, the same
+       tenants' events again (`fanned_at` cleared; since the post-PR review only for a new reason,
+       below) and `catalogue.withdrawn` with `already`, the same
        one changing nothing; a key's removal leaves a version taken back already as it is (its reason
        kept); `tenant_keys` is in every tenant answer, the list's too; an eviction counts
        `kista.catalogue.evicted`; the trim's "a name or platform removed" is "no cell of the (name,
        platform) left"; `catalogue purge <build-id> -type` is a usage error (the id names the build,
        *(coordinator, review of 5b-1)*). The reviewers' probe of a second upstream of the same
        repository bringing a taken-back version in unmarked still fails, by design until 5b-6 (8).
+     - **The post-PR review of 5b-1** *(coordinator, post-PR review of 5b-1, 2026-12-09)*:
+       (1) A fetch's cell record is a compare-and-set on its ETag (`Tx.PutCellOver`, the run's,
+       a pull-through or lazy fetch's and a bundle import's; `PutCell` stays for a lazy mirror's
+       failed record, which carries no ETag): written only while the stored ETag is still the one
+       the fetch started from (NULL-safe by building `etag IS NULL` or `etag = ?` in Go rather than
+       `IS NOT DISTINCT FROM`, which SQL Server before 2022 lacks), a record where there was none
+       only while there still is none; otherwise the newer record stays and nothing is written (no
+       event either), so a lift's, the trim's, the collector's, an eviction's or a purge's cleared
+       ETag is never restored by a `304` in flight. A body refused as taken back at a download is
+       checked again when its record is written (`recordCell`), under `kista/upstream/<id>`, the
+       lock a lift takes, with the version its file names (`Ingested.Version`): lifted meanwhile, it
+       is recorded without its ETag *(drafting: the compare-and-set alone misses a lift that came
+       between the intake's check and a record whose ETag the lift did not hold)*. (2) `Ingest`
+       checks the take-back rows before the slot, the room and the commit, as `AddToCatalogue`
+       does: a dry run reports `taken_back`, and a taken-back arrival evicts nothing and commits no
+       body. `NewBodyRoom`, the check before a download, now counts what the intake may evict
+       without evicting (its `dry` parameter gone) *(drafting: the run's start evicted for a
+       body it had not fetched, which the probe of a full backlog showed)*. (3) `by` is masked for
+       the source's tenant: the API's rows through `createdBy` (a server administrator reads it as
+       written), the tenant's copies of `catalogue.withdrawn` and `catalogue.lift` through
+       `audit.MaskActor`, the server's copies as written; the console shows what the API answers
+       (its fixture's server rows read `server`). (4) A take-back the server wrote stays the
+       server's: on the tenant's route a version whose version row's `taken_by` is a server or OS
+       actor (`server:` or `os:`, the actor kinds, read from the stored actor: no column) is
+       answered `already` with the server's reason, nothing changed or told. (5) A second take-back
+       sets `taken_at` to its time (who, why and when go together; no column): the sweep's grace
+       counts from it, so the sweep does not race the take-back's own telling. The other tenants
+       are told again only for a new reason (the same reason by another actor keeps `fanned_at`),
+       and at most once per `fanOutGrace`: `TakeBackResult.LastTold` (the rows' last telling, or
+       their due time while untold) within the grace leaves the telling to the sweep;
+       `MarkTakeBacksFanned` marks only rows of the reason it told, so a fan-out of the old reason
+       never marks a newer one told. (6) `forgetCells` clears only cells that hold the body
+       (`landed`, `unchanged`, `failed`): a refusal's record keeps its ETag, so a taken-back body is
+       downloaded once more at most (when the trim lets its landed build go); a lift's clause for
+       `taken_back` cells leaves those whose body is the source's build (a tombstone included) of
+       another version, and clears a refused body of no build, a download spent *(accepted: the
+       record names no version)*. (7) `TestForgetCells` (the trim's unland, the collector's
+       deletion past its cutoff, an eviction, a purge; each outcome), `TestPutCellOver`. (8) Docs: a
+       removed entry's or platform's builds are kept while a placing channel's delay lasts
+       (`upstreams.md`, `configuration.md`); `publishing.md`'s `catalogue-full` row (placing a build
+       also clears room); `commands.md`'s `catalogue take-back` lines; the CLI's line for a second
+       take-back reads "again, its rows taking this reason". (9) The server's `pruned_through` is
+       left as it moves (past the catalogue copies pruned); `observability.md` says that in the
+       server's log it stands for those copies only. Besides the list *(drafting: found while
+       fixing (1))*: a bundle plan holds a `taken_back` cell only while it keeps its ETag, so after a
+       lift the exporter sends the body again and the import lands it (before, the plan's
+       `body_hash` made it `unchanged` and the refusal stayed); `TestBundleLiftRefetches`. Tests:
+       `TestLiftDuringRun`, `TestTakenBackBeforeIntake`, `TestTakenBackNotRefetched`,
+       `TestRefusalRecordedAfterLift` (the upstream package), the release's `TestTakeBack` and
+       `TestTakeBackFanOut`, the store's `TestTakeBack` and `TestLiftTakeBack`, the API's
+       `TestTakeBackRoutes`, the console's `takeback.test.tsx`.
 2. **5b-2, documents and their visibility** (migration `0071_documents`, precheck with
    `attachments`; about 1,100 written, 800 removed).
    - Schema: `attachments` made again empty: `id`, `source`, `package_type`, `name`, `body_hash`,

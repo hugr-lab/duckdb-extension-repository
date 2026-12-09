@@ -33,8 +33,10 @@ const build = (id: string, reason?: string) => ({ id, platform: 'linux_amd64', s
   visibility: 'private', origin: 'publish', checked: true, created_at: '2026-12-01T00:00:00Z', placed: [],
   ...(reason === undefined ? { state: 'available' } : { state: 'withdrawn', withdrawn_at: '2026-12-09T00:00:00Z', withdrawn_reason: reason }) })
 
-const row = (id: string, version: string, platform: string, reason: string): TakeBackRow => ({ id, source: 'tenant:acme', name: 'maps', version,
-  platform, body_hash: platform ? 'h' : '', by: 'acme/kc|tom', reason, taken_at: '2026-12-09T00:00:00Z' })
+// who took a row back, as the API answers a tenant: its own principal's name, a server administrator's
+// (or the CLI's) masked as "server"
+const row = (id: string, version: string, platform: string, reason: string, by = 'acme/kc|tom'): TakeBackRow => ({ id, source: 'tenant:acme',
+  name: 'maps', version, platform, body_hash: platform ? 'h' : '', by, reason, taken_at: '2026-12-09T00:00:00Z' })
 
 // tenant:acme's maps: 1.2 available, 1.1 taken back by the tenant, 1.0 by the server; upstream:ci's
 // maps 0.9 taken back. The tenant's own take-backs come in two pages.
@@ -63,7 +65,7 @@ function api() {
     if (c.path === '/catalogue/upstream:ci/extensions/maps') return json({ source: 'upstream:ci', name: 'maps', versions: [{ version: '0.9', builds: [build('b09', 'its key leaked')] }] })
     if (c.path === '/catalogue/take-backs') {
       return new URLSearchParams(c.search).get('cursor') === 'p2'
-        ? json({ take_backs: [row('r3', '1.0', '', 'a court order'), row('r4', '1.0', 'linux_amd64', 'a court order')] })
+        ? json({ take_backs: [row('r3', '1.0', '', 'a court order', 'server'), row('r4', '1.0', 'linux_amd64', 'a court order', 'server')] })
         : json({ take_backs: [row('r1', '1.1', '', 'CVE-2026-0001'), row('r2', '1.1', 'linux_amd64', 'CVE-2026-0001')], next: 'p2' })
     }
     if (c.path === '/licenses') return json({ licenses: [] })
@@ -121,6 +123,9 @@ describe("a tenant's take-backs", () => {
     await waitFor(() => expect(calls.filter((c) => c.path === '/catalogue/take-backs').at(-1)?.search).toBe('?name=maps&limit=50&cursor=p2'))
     await waitFor(() => expect(rows().getAllByText('1.0')).toHaveLength(2))
     expect(rows().queryByText('1.1')).toBeNull()
+    // the server's rows show who took them back as the API masks it
+    expect(rows().getAllByText('server')).toHaveLength(2)
+    expect(rows().queryByText('acme/kc|tom')).toBeNull()
     expect((rows().getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(rows().getByRole('button', { name: 'Previous page' }))
     await waitFor(() => expect(calls.filter((c) => c.path === '/catalogue/take-backs').at(-1)?.search).toBe('?name=maps&limit=50'))

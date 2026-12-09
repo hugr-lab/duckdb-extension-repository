@@ -205,7 +205,8 @@ export interface CatalogueBuild {
 
 /** A take-back's row (spec 0053 phase 5b-1): one per build of the version, and the version's own
  * (platform and body_hash empty), so no later build of it arrives. The tenant reads its own source's
- * rows, with who took them back; only a server administrator lifts them. */
+ * rows, with who took them back (its own principal's name; a server administrator's or the CLI's
+ * reads "server", as the API masks it); only a server administrator lifts them. */
 export interface TakeBackRow {
   id: string
   source: string

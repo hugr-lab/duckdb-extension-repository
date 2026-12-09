@@ -267,8 +267,10 @@ kista admin catalogue take-back tenant:acme geo_tools 1.4.0 -reason "CVE-2026-00
 The tenant's route takes back a version the source has a build of (a purged one's tombstone
 counts). Every channel holding it, in any tenant, stops serving it at once, and no build of the
 version arrives from that source again, for any platform. The source's tenant and the server are
-told by a `catalogue.withdrawn` event naming who took it back; every other tenant holding it,
-without that; everyone who sees the mark sees the reason. Taking it back again replaces the reason.
+told by a `catalogue.withdrawn` event naming who took it back (to the tenant, a server
+administrator's name reads `server`); every other tenant holding it, without that; everyone who
+sees the mark sees the reason. Taking it back again replaces the reason, except that the tenant's
+route leaves a take-back the server wrote as it is (answered `"already": true`).
 An `auto` rule does not fall back to an older version by itself: a newer version, or a placement by
 hand, is needed. Only a server administrator lifts a take-back (`kista admin catalogue lift <source>
 <name> <version>`, or `DELETE /api/v1/catalogue/take-backs?source=&name=&version=`): a tenant that

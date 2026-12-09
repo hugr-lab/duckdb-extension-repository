@@ -212,7 +212,7 @@ A client that sends `Expect: 100-continue` gets its `401` or `404` before sendin
 | `…/upload-slots` | too many uploads at once, of the caller, the tenant or the server | `5` | retries |
 | `…/ingest-busy` | every ingest slot is taken | `5` | retries |
 | `…/rate-limited` | the per-client rate limit | the limiter's | retries |
-| `…/catalogue-full` | the source's backlog (the stored bodies of its builds no release holds) is at `catalogue.max_bytes` | none | stops: it clears only when the source's builds are purged |
+| `…/catalogue-full` | the source's backlog (the stored bodies of its builds no release holds) is at `catalogue.max_bytes` | none | stops: it clears when the source's builds no release holds are purged, or placed in a channel (a released build counts nothing) |
 
 A publication's body is read before the source's backlog is checked (`catalogue.max_bytes`: it
 carries no digest before its body), so a full backlog costs one upload per refused publication;
