@@ -29,23 +29,37 @@ func seconds(d time.Duration) int64 { return int64(d / time.Second) }
 // was in flight (spec 0033 phase A2: fail closed, a revoked key's upload reaches nothing).
 var ErrSourceGone = errors.New("store: the source is gone (its upstream or key was removed, or its tenant is being deleted)")
 
-// SourceLive checks that a source an arrival names is live (the deletion fence, spec 0053 phase 5a-4:
-// a removed upstream, or a tenant whose deletion started, brings nothing; ErrSourceGone), reading
-// its row with a shared lock held until commit, which its removal waits for, and answers the tenant
-// it is attributed to (sources.tenant_id until 5b).
+// SourceLive checks that a source an arrival names is live (the deletion fence, spec 0053 phase 5a-4),
+// reading its row with a shared lock held until commit, which its removal waits for, and answers the
+// tenant it is attributed to (sources.tenant_id until 5b). A source of a tenant whose deletion started
+// answers as that closed tenant does (ErrDeleting, spec 0019); a removed upstream of a live tenant,
+// or a source with no row, ErrSourceGone.
 func (t *Tx) SourceLive(ctx context.Context, source string) (string, error) {
-	kind, id, ok := splitSource(source)
-	if !ok {
+	kind, id, ok := splitKeySource(source)
+	if !ok || id == "" {
 		return "", fmt.Errorf("%w: source %q", ErrInvalid, source)
 	}
 	var removed sql.NullString
 	var tenantID sql.NullString
 	err := t.queryRow(ctx, t.lockedRowQuery("SELECT CASE WHEN removed_at IS NULL THEN '' ELSE 'removed' END, tenant_id FROM sources",
 		"kind = ? AND id = ?", false), kind, id).Scan(&removed, &tenantID)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && removed.String != "" {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return "", fmt.Errorf("%w: %s", ErrSourceGone, source)
+	case err != nil:
+		return "", err
+	case removed.String == "":
+		return tenantID.String, nil
 	}
-	return tenantID.String, err
+	// removed: its tenant's deletion (committed, as the removal is) closed it, or its upstream went
+	var deleting int
+	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM tenants WHERE id = ? AND deleting_at IS NOT NULL", tenantID.String).Scan(&deleting); err != nil {
+		return "", err
+	}
+	if deleting > 0 {
+		return "", ErrDeleting
+	}
+	return "", fmt.Errorf("%w: %s", ErrSourceGone, source)
 }
 
 // PublicationLive checks that the publisher key that signed a write (keyID, "" for none: not a

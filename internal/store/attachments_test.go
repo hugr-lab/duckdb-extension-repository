@@ -18,7 +18,7 @@ func TestAttachments(t *testing.T) {
 		s := e.Open(t)
 		tn, ch := fixture(t, s)
 		b := cppBuild(tn, "tresor", "1.0", "a")
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
 		doc := func(kind, origin, supersedes string) store.Attachment {
 			return store.Attachment{TenantID: tn.ID, BodyHash: b.BodyHash, Kind: kind, MediaType: "text/markdown", Title: "t", Size: 1,
 				ContentHash: strings.Repeat("0", 64), Summary: `{}`, Origin: origin, AttachedBy: "os:1:t", Visibility: store.VisibleAdministrators,
@@ -139,7 +139,7 @@ func TestAttachments(t *testing.T) {
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertRelease(ctx, &r, "publisher:acme") })
 		pb := cppBuild(tn, "tresor", "1.1", "c")
 		pb.Source, pb.Origin, pb.CreatedBy = store.TenantSource(tn.ID), store.OriginPublication, "publisher:acme"
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &pb) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &pb) })
 		published := func(body string, want map[string]bool) {
 			t.Helper()
 			inTx(t, s, func(tx *store.Tx) error {
@@ -158,7 +158,7 @@ func TestAttachments(t *testing.T) {
 		u := testUpstream(t, s, tn, "repo")
 		db := cppBuild(tn, "tresor", "1.1", "c")
 		db.Source = store.UpstreamSource(u.ID)
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &db) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, u.TenantID, &db) })
 		published(pb.BodyHash, map[string]bool{"publisher:acme": false})
 		removeUpstream(t, s, u)
 		published(pb.BodyHash, map[string]bool{"publisher:acme": true})

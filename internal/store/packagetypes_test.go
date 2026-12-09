@@ -48,7 +48,7 @@ func TestPackageTypes(t *testing.T) {
 		build := func(typ, body string) store.Build {
 			b := cppBuild(tn, "snowflake", "1.0.0", body)
 			b.PackageType, b.Source, b.Origin = typ, psrc, store.OriginPublication
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
 			return b
 		}
 		x, y := build(pkgtype.DuckDBExtension, "1"), build(testType, "1")
@@ -63,7 +63,7 @@ func TestPackageTypes(t *testing.T) {
 		}
 		other := cppBuild(tn, "snowflake", "1.0.0", "3")
 		other.PackageType, other.Source, other.Origin = "", store.UpstreamSource(testUpstream(t, s, tn, "q").ID), store.OriginUpstream
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &other) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &other) })
 		for typ, want := range map[string]string{pkgtype.DuckDBExtension: x.ID, testType: y.ID} {
 			bs, err := s.SourceBuilds(ctx, tn.ID, typ, psrc, "snowflake")
 			if err != nil || len(bs) != 1 || bs[0].ID != want {
@@ -179,10 +179,10 @@ func TestPackageTypes(t *testing.T) {
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &gone) })
 		mirrored.PackageType, mirrored.Source, mirrored.Origin = testType, store.UpstreamSource(gone.ID), store.OriginUpstream
 		inTx(t, s, func(tx *store.Tx) error {
-			if err := tx.FindOrInsertBuild(ctx, &more); err != nil {
+			if err := tx.FindOrInsertBuild(ctx, tn.ID, &more); err != nil {
 				return err
 			}
-			if err := tx.FindOrInsertBuild(ctx, &mirrored); err != nil {
+			if err := tx.FindOrInsertBuild(ctx, tn.ID, &mirrored); err != nil {
 				return err
 			}
 			return tx.DeleteUpstream(ctx, gone, 0) // its builds stay, of a removed upstream

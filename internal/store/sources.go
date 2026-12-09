@@ -25,24 +25,7 @@ const (
 	SourceUpstreamPrefix = "upstream:"
 )
 
-// Source kinds (spec 0053 phase 5a-4: sources.kind), a stored label's part before its colon.
-const (
-	SourceKindUpstream = "upstream"
-	SourceKindTenant   = "tenant"
-)
-
 var sourceID = regexp.MustCompile(`^[A-Za-z0-9-]{0,36}$`)
-
-// splitSource splits a stored label into its kind and id; ok is false for anything else.
-func splitSource(source string) (kind, id string, ok bool) {
-	if id, ok := strings.CutPrefix(source, SourceUpstreamPrefix); ok && id != "" {
-		return SourceKindUpstream, id, true
-	}
-	if id, ok := strings.CutPrefix(source, SourceTenantPrefix); ok && id != "" {
-		return SourceKindTenant, id, true
-	}
-	return "", "", false
-}
 
 // sourcesOf is the SQL of a tenant's sources as stored labels (kind:id), tenant an expression or a
 // placeholder for the tenant's id (spec 0053 phase 5a-4: the rows of sources with its id, its own
@@ -56,13 +39,24 @@ func (d *Dialect) sourcesOf(tenant string) string {
 func (d *Dialect) ofTenant() string { return d.sourcesOf("?") }
 
 // insertSource writes a source's row (spec 0053 phase 5a-4): a tenant's at its creation, an
-// upstream's at its add. A live source's name is unique among its kind, server-wide (ErrExists).
+// upstream's at its add. Until 5b an upstream's name is unique among its tenant's live upstreams, a
+// tenant's among live tenants (ErrExists).
 func (t *Tx) insertSource(ctx context.Context, kind, id, name, tenantID string) error {
 	_, err := t.exec(ctx, "INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, ?, ?, ?)", id, kind, name, tenantID)
-	if t.s.d.unique(err) {
-		return fmt.Errorf("%w: %s %s (a live source's name is unique on this server)", ErrExists, kind, name)
+	return t.s.mapErr(err, kind+" "+name)
+}
+
+// OfTenant reports whether a source is one of a tenant's (spec 0053 phase 5a-4: its row names the
+// tenant, removed or not): what a release into the tenant's channel and an entry's metadata write
+// check, a build naming no tenant.
+func (t *Tx) OfTenant(ctx context.Context, tenantID, source string) (bool, error) {
+	kind, id, ok := splitKeySource(source)
+	if !ok || id == "" {
+		return false, nil
 	}
-	return err
+	var n int
+	err := t.queryRow(ctx, "SELECT COUNT(*) FROM sources WHERE kind = ? AND id = ? AND tenant_id = ?", kind, id, tenantID).Scan(&n)
+	return n > 0, err
 }
 
 // removeSources marks a source removed (an upstream's removal), or every source of a tenant (kind
@@ -78,22 +72,6 @@ func (t *Tx) removeSources(ctx context.Context, kind, id string) error {
 	return err
 }
 
-// SourceTenant is the tenant a source is attributed to (spec 0053 phase 5a-4: sources.tenant_id until
-// 5b): the tenant itself for its own, its tenant for an upstream's, removed or not; ErrNotFound for
-// a source with no row.
-func (s *Store) SourceTenant(ctx context.Context, source string) (string, error) {
-	kind, id, ok := splitSource(source)
-	if !ok {
-		return "", fmt.Errorf("%w: source %q", ErrNotFound, source)
-	}
-	var tenantID sql.NullString
-	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT tenant_id FROM sources WHERE kind = ? AND id = ?"), kind, id).Scan(&tenantID)
-	if err != nil {
-		return "", notFound(err, "source "+source)
-	}
-	return tenantID.String, nil
-}
-
 // ValidSource says whether s is a source.
 func ValidSource(s string) bool {
 	if id, ok := strings.CutPrefix(s, SourceUpstreamPrefix); ok {
@@ -104,10 +82,6 @@ func ValidSource(s string) bool {
 	}
 	return false
 }
-
-// TenantOwnSource reports whether a source is a tenant itself (spec 0053: a tenant publishes as
-// itself, its source tenant:<id>); an upstream is not.
-func TenantOwnSource(source string) bool { return strings.HasPrefix(source, SourceTenantPrefix) }
 
 // TenantSource is a tenant's own source (spec 0053 phase 5a-3).
 func TenantSource(tenantID string) string { return SourceTenantPrefix + tenantID }

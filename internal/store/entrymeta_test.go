@@ -147,7 +147,7 @@ func TestEntryMeta(t *testing.T) {
 			t.Fatalf("no build: %v %v", ok, err)
 		}
 		b := cppBuild(tn, "tresor", "1.0", "c")
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
 		if ok, err := s.EntryExists(ctx, tn.ID, typ, store.TenantSource(tn.ID), "tresor"); err != nil || !ok {
 			t.Fatalf("a build: %v %v", ok, err)
 		}

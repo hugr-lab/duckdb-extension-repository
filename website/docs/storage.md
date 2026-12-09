@@ -447,8 +447,9 @@ own entry and is checked against its hash. A write follows the streams' protocol
 own (`icon_claims`, `icon_tombstones`): it claims the hash, uploads the object (always), and writes
 the entry's metadata with its claim checked. The collector lists `icons/`, marks an object no entry
 references and no live claim holds, and deletes it a grace later, as it
-does streams; its `storage.gc` event counts them as `icons`. A deleted tenant's icons go with the
-collector's next pass. An icon counts toward its source's `catalogue.max_bytes`.
+does streams; its `storage.gc` event counts them as `icons`. An entry's metadata is the catalogue's,
+so a deleted tenant's entries keep their icons. An icon counts toward its source's
+`catalogue.max_bytes`.
 
 ## Bundle uploads
 

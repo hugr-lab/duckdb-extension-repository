@@ -25,7 +25,7 @@ LOAD my_ext FROM corp;
   your repository means "checked and allowed by us", not only "built by DuckDB".
 - **Passes core extensions through** unchanged in a passthrough channel, byte-identical to
   `extensions.duckdb.org`, so DuckDB can still autoload them from your own server.
-- **Publishes** your own extension builds into the tenant's catalogue, from the command line, the
+- **Publishes** your own extension builds into the catalogue, the tenant being their source, from the command line, the
   HTTP API or CI of any forge (signed with one of the tenant's publisher keys), from which signed channels take
   them, and **promotes** a tested build from one channel to the next.
 - Serves **public and private** extensions. A public release is served to anyone; a private one only

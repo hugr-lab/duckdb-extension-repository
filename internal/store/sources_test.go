@@ -20,14 +20,14 @@ func TestChannelSources(t *testing.T) {
 		}
 		up := "1" + "0000000-0000-0000-0000-00000000000u"
 		own := store.TenantSource(tn.ID)
-		if store.Label(labels, "upstream:"+up) != "upstream:core-1" || store.Label(labels, "upstream:gone") != "upstream:(removed)" ||
+		if store.Label(labels, "upstream:"+up) != "upstream:core" || store.Label(labels, "upstream:gone") != "upstream:(removed)" ||
 			store.Label(labels, own) != "tenant:acme" || store.Label(labels, "tenant:gone") != "tenant:(removed)" {
 			t.Fatalf("labels %v", labels)
 		}
 		if l, err := s.SourceLabel(ctx, own); err != nil || l != "tenant:acme" {
 			t.Fatalf("one label: %q %v", l, err)
 		}
-		for label, want := range map[string]string{"upstream:core-1": "upstream:" + up, "tenant:acme": own} {
+		for label, want := range map[string]string{"upstream:core": "upstream:" + up, "tenant:acme": own} {
 			if src, err := s.ResolveSource(ctx, tn.ID, label); err != nil || src != want {
 				t.Fatalf("resolve %s: %q %v", label, src, err)
 			}

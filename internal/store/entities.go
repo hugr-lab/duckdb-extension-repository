@@ -406,7 +406,7 @@ func (t *Tx) CreateTenant(ctx context.Context, tn *Tenant) error {
 	if err := t.s.mapErr(err, "tenant "+tn.Name); err != nil {
 		return err
 	}
-	return t.insertSource(ctx, SourceKindTenant, tn.ID, tn.Name, tn.ID) // spec 0053 phase 5a-4: its own source
+	return t.insertSource(ctx, KeySourceTenant, tn.ID, tn.Name, tn.ID) // spec 0053 phase 5a-4: its own source
 }
 
 // GetTenant reads a tenant inside the transaction: ErrDeleting or ErrDeleted once its deletion

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -85,9 +86,10 @@ func (s *Store) EntryMetas(ctx context.Context, tenantID, packageType string) (m
 }
 
 // PutEntryMeta writes the metadata of an entry of one of a tenant's sources, replacing what it had,
-// and marks the name for the tenant's channels' indexes (spec 0050). The caller holds the tenant's
-// auth lock (PublisherAuthLock), which orders an entry's writes, and the icon's lock with its claim
-// committed (CommitIcon) when the icon is new.
+// and marks the name for the tenant's channels' indexes (spec 0050); another tenant's source's entry
+// is ErrInvalid (spec 0053 phase 5a-4: the metadata is the server's, keyed by source). The caller holds
+// the tenant's auth lock (PublisherAuthLock), which orders an entry's writes, and the icon's lock with
+// its claim committed (CommitIcon) when the icon is new.
 func (t *Tx) PutEntryMeta(ctx context.Context, tenantID string, m EntryMeta) error {
 	null := func(s string) any {
 		if s == "" {
@@ -102,15 +104,20 @@ func (t *Tx) PutEntryMeta(ctx context.Context, tenantID string, m EntryMeta) err
 	d := t.s.d
 	res, err := t.exec(ctx, "UPDATE entry_meta SET summary = ?, icon_sha256 = ?, icon_width = ?, icon_height = ?, icon_bytes = ?, set_by = ?, "+
 		"set_at = ?, signed_at = ?, signed_body = ?, docs = ?, homepage = ?, repository = ?, license = ? "+
-		"WHERE package_type = ? AND source = ? AND name = ?",
+		"WHERE source IN "+d.ofTenant()+" AND package_type = ? AND source = ? AND name = ?",
 		null(m.Summary), null(m.IconSHA256), w, h, n, m.SetBy, d.timeArg(m.SetAt), d.nullTimeArg(m.SignedAt), null(m.SignedBody),
-		null(m.Docs), null(m.Homepage), null(m.Repository), null(m.License), m.PackageType, m.Source, m.Name)
+		null(m.Docs), null(m.Homepage), null(m.Repository), null(m.License), tenantID, m.PackageType, m.Source, m.Name)
 	if err != nil {
 		return err
 	}
 	if k, err := res.RowsAffected(); err != nil {
 		return err
 	} else if k == 0 {
+		if ok, err := t.OfTenant(ctx, tenantID, m.Source); err != nil {
+			return err
+		} else if !ok {
+			return fmt.Errorf("%w: source %s is not the tenant's", ErrInvalid, m.Source)
+		}
 		if _, err := t.exec(ctx, "INSERT INTO entry_meta ("+entryMetaCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			m.PackageType, m.Source, m.Name, null(m.Summary), null(m.IconSHA256), w, h, n, m.SetBy, d.timeArg(m.SetAt),
 			d.nullTimeArg(m.SignedAt), null(m.SignedBody), null(m.Docs), null(m.Homepage), null(m.Repository), null(m.License)); err != nil {

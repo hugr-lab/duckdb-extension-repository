@@ -120,6 +120,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0066_remove_home_channel_and_holds` | 66 | the home channel, source holds, follow skips, a release's publisher statement and the rule without a mode are dropped: an older replica reads and writes the dropped columns and table with every upstream, publisher and build (a home channel, holds, skip rows) and writes rules without a mode |
 | `0067_one_storage_domain` | 67 | one storage domain: a tenant's domain, `storage_domains` and the limits `bytes`, `upstreams` and `publishers` are dropped, the domain's pin kept with the deployment: an older replica reads the dropped columns with every tenant; it refuses a store with a tenant that is not deleted on another domain (start from a fresh store), and deletes a deleted tenant's blob rows of another domain |
 | `0068_tenant_keys` | 68 | the publishers become the tenant's keys: publishers, publisher grants and a key's publisher go, the tenant's own source is licensable and immutable per version: an older replica reads publishers and their grants; it refuses a store holding an upstream, a publisher, a build or a row naming a source (start from a fresh store) |
+| `0069_sources` | 69 | the sources and the catalogue lifted: every source is a row of `sources`, the catalogue's builds, licence keys and entries' metadata name no tenant: an older replica reads builds by tenant; it refuses a store holding an upstream, a build or a row naming a source (start from a fresh store) |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -201,16 +202,16 @@ builds of its sources.
   `build_license_keys`, `entry_meta`, `releases` and `release_signatures` again, empty, without a
   tenant's id (a release keeps its channel's tenant; its source has no default). It raises
   **`min_reader` to 69**: stop every older replica first; a level-68 binary no longer starts here.
-- **An upstream's name is unique among the server's live upstreams**: adding one named as another
-  tenant's live upstream answers `409` (`upstream add` "already exists"). A removed upstream's name
-  is free again. A store that passed the check holds no upstream: name the ones you add again so.
 - **A tenant's deletion** removes its sources (its own and its upstreams') at the delete: a
-  publication or a fetch in flight is refused. The reaper no longer deletes the tenant's builds,
-  their licence keys or its entries' metadata: the collector takes a build no release holds a
-  grace after its last use, the trim the landed builds the catalogue keeps no more, and the
-  metadata stays ([Deleting a tenant](tenants-and-channels.md#deleting-a-tenant)).
-- **A removed upstream's builds** stay its tenant's: listed in the catalogue and purged by its
-  administrators until the collector or the trim takes them; nothing arrives from it.
+  publication or a fetch in flight then gets the closed tenant's answer (`404`), and a bundle import
+  stops, as any write to a deleting tenant does. The reaper no longer deletes the tenant's builds,
+  their licence keys or its entries' metadata and icons: what its own source published and the
+  catalogue keeps (its landed builds, within `catalogue.keep_landed`, and its withdrawn builds), with
+  their bodies and the identifiers they record (`created_by`, `provenance`, `set_by`,
+  `withdrawn_reason`), stays; a build that was only released is collected a grace after its last
+  use ([Deleting a tenant](tenants-and-channels.md#deleting-a-tenant)).
+- **A removed upstream's builds** stay its tenant's: it lists and purges them until the collector or
+  the trim takes them; nothing arrives from it.
 - **The collector** looks at every source's builds, server-wide; it no longer fills `used_at` and
   `body_len` of rows an older replica wrote (none runs at level 69).
 

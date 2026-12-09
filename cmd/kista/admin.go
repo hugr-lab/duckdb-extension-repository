@@ -2683,7 +2683,11 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		fmt.Fprintln(a.out, b.ID)
 		// spec 0053 phase 5a-3: the tenant's own source is placed at its arrival, as a publication is,
 		// by the channels whose rules or follows take it; a failure is the placement pass's to finish
-		placed, err := a.svc.Releases.PlaceBuild(ctx, strings.TrimPrefix(b.Source, store.SourceTenantPrefix), b)
+		tn, err := a.svc.Store.GetTenant(ctx, pos[0])
+		if err != nil {
+			return err
+		}
+		placed, err := a.svc.Releases.PlaceBuild(ctx, tn.ID, b)
 		if err != nil {
 			fmt.Fprintf(a.errw, "placing it: %v (the placement pass finishes it)\n", err)
 			return nil

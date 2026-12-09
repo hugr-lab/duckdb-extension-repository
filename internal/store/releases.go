@@ -205,17 +205,17 @@ func marks(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), "
 
 // FindOrInsertBuild inserts b, or, if its source already has a build of that name and body, loads it
 // into b (the footer fields then must agree, which they do for one body). A checked b marks an
-// existing unchecked build checked. Its source must be live, read with a lock its removal waits for
-// (spec 0053 phase 5a-4, the deletion fence: a removed upstream, or a tenant whose deletion started,
-// brings nothing; ErrSourceGone).
-func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
+// existing unchecked build checked. Its source must be live and the tenant's it arrives in, read with
+// a lock its removal waits for (spec 0053 phase 5a-4, the deletion fence: SourceLive; another
+// tenant's source is ErrInvalid).
+func (t *Tx) FindOrInsertBuild(ctx context.Context, tenantID string, b *Build) error {
 	if b.Visibility == "" {
 		b.Visibility = Private
 	}
 	if len(b.Provenance) > 4000 {
 		return fmt.Errorf("%w: provenance is too long", ErrInvalid)
 	}
-	if !ValidSource(b.Source) || b.Source == SourceUpstreamPrefix {
+	if !ValidSource(b.Source) {
 		return fmt.Errorf("%w: source %q", ErrInvalid, b.Source)
 	}
 	if b.PackageType == "" {
@@ -224,14 +224,17 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
 	if !pkgtype.Known(b.PackageType) {
 		return fmt.Errorf("%w: package type %q", ErrInvalid, b.PackageType)
 	}
-	tenantID, err := t.SourceLive(ctx, b.Source)
+	owner, err := t.SourceLive(ctx, b.Source)
 	if err != nil {
 		return err
+	}
+	if owner != tenantID {
+		return fmt.Errorf("%w: source %s is not the tenant's", ErrInvalid, b.Source)
 	}
 	// spec 0033 phase B: no build of a version withdrawn from its source arrives again (a withdrawal
 	// takes the tenant's auth lock, which a key's publication's build transaction takes: one sees the
 	// other; spec 0053 phase 5a-3: the tenant's own source)
-	if TenantOwnSource(b.Source) {
+	if b.Source == TenantSource(tenantID) {
 		if w, err := t.VersionWithdrawn(ctx, tenantID, b.PackageType, b.Source, b.Name, b.PackageVersion); err != nil {
 			return err
 		} else if w {
@@ -278,7 +281,7 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
 	b.RevokedAt = time.Time{}
 	b.Landed = false
 	b.WithdrawnAt, b.WithdrawnReason = time.Time{}, ""
-	var bodyLen any // NULL when unknown: the collector fills it (FillBodyLen)
+	var bodyLen any // NULL when unknown (a test's build): a retention plan counts it as 0
 	if b.BodyLen > 0 {
 		bodyLen = b.BodyLen
 	}
@@ -467,6 +470,19 @@ func (t *Tx) InsertRelease(ctx context.Context, r *Release, actor string) error 
 	}
 	if len(r.Provenance) > 4000 {
 		return fmt.Errorf("%w: provenance is too long", ErrInvalid)
+	}
+	// spec 0053 phase 5a-4: a release takes a build of one of its channel's tenant's sources, its own
+	// source (the composite foreign key to the tenant's build went with the build's tenant)
+	var src string
+	if err := t.queryRow(ctx, "SELECT source FROM builds WHERE id = ?", r.BuildID).Scan(&src); errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: %s", ErrBuildGone, r.BuildID)
+	} else if err != nil {
+		return err
+	}
+	if ok, err := t.OfTenant(ctx, r.TenantID, src); err != nil {
+		return err
+	} else if !ok || src != r.Source {
+		return fmt.Errorf("%w: the build's source %s is not the release's, one of the channel's tenant's", ErrInvalid, src)
 	}
 	_, err := t.exec(ctx, `INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state,
 visibility, seq, created_at, created_by, state_changed_at, state_changed_by, version, origin, provenance, origin_signature,

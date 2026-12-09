@@ -518,7 +518,7 @@ func TestCoverage(t *testing.T) {
 			DuckDBVersion: "v2.0.0", Origin: store.OriginPublication, Checked: true, CreatedBy: "test"}
 		h, _, _ := extfile.HashBody(bytes.NewReader(ext(t, nil, "followed", "1.0")), 1<<30)
 		b.BodyHash = h.String()
-		if err := st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) }); err != nil {
+		if err := st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, prod.TenantID, &b) }); err != nil {
 			return err
 		}
 		_, _, err = en.rel.PlaceFollow(rctx, store.DueFollow{TenantID: prod.TenantID, ChannelID: prod.ID, Source: dist}, nil)
@@ -541,7 +541,7 @@ func TestCoverage(t *testing.T) {
 			DuckDBVersion: "v2.0.0", Origin: store.OriginPublication, Checked: true, CreatedBy: "test"}
 		h, _, _ := extfile.HashBody(bytes.NewReader(ext(t, nil, "followed", "1.1")), 1<<30)
 		b.BodyHash = h.String()
-		if err := st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) }); err != nil {
+		if err := st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, prod.TenantID, &b) }); err != nil {
 			t.Fatal(err)
 		}
 		before := en.count()

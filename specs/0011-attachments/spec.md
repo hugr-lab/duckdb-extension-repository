@@ -6,6 +6,7 @@
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 4d): the removal: a publisher's documents attach to a body it published into the catalogue (`PublishedBy` reads builds) that no other source of the tenant that still exists holds.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-2): one storage domain and the channels limit: a document's content is in the one storage domain, `default`.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-3): the publishers become the tenant's keys: a key attaches an SBOM or provenance as the tenant's publisher (`publisher:<tenant>`, the same for every key, so a key supersedes another key's documents), to a body the tenant's keys published; the key is checked live in the attachment's transaction (`PublicationLive`), so a key removed while its attachment is in flight is refused (`401`) and nothing is stored; `attachment.add` names the key (`key`, its id, and `fingerprint`); a key's attachment takes one of that key's upload slots.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5a-4): the sources and the catalogue lifted: documents stay the tenant's (they lift in 5b), following the builds of its sources: a tenant's documents of a body are listed under a name one of its sources holds the body as, and collected once none of its sources holds the body (another tenant's build of it keeps none of them).
 - **Date**: 2026-10-11
 - **Author**: vgsml, Claude
 

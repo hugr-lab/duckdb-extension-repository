@@ -12,8 +12,8 @@ import (
 // Migration 0069 (spec 0053 phase 5a-4) on a level-68 store holding a live, a deleting and a deleted
 // tenant (raw rows): each tenant gets its source's row, removed at its deletion's start for the
 // deleting and the deleted one; the catalogue's tables lose tenant_id (and builds legacy_duplicate),
-// a release's source its default; a live source's name is unique among its kind; a level-68 binary
-// no longer runs here (min_reader 69).
+// a release's source its default; a live upstream's name is unique in its tenant (until 5b), a live
+// tenant's among tenants; a level-68 binary no longer runs here (min_reader 69).
 func TestMigrationSources(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s, at, id := level67(t, e)
@@ -54,8 +54,8 @@ func TestMigrationSources(t *testing.T) {
 		if n, err := store.CountRaw(ctx, s, "sources", "1 = 1"); err != nil || n != 3 {
 			t.Fatalf("sources: %d %v", n, err)
 		}
-		if owner, err := s.SourceTenant(ctx, store.TenantSource(id("o"))); err != nil || owner != id("o") {
-			t.Fatalf("a deleting tenant's source is still its: %q %v", owner, err)
+		if n, err := store.CountRaw(ctx, s, "sources", "kind = 'tenant' AND id = ? AND tenant_id = ?", id("o"), id("o")); err != nil || n != 1 {
+			t.Fatalf("a deleting tenant's source is still its: %d %v", n, err)
 		}
 		// the catalogue is the server's
 		for _, c := range [][2]string{{"builds", "tenant_id"}, {"builds", "legacy_duplicate"}, {"build_license_keys", "tenant_id"},
@@ -77,7 +77,8 @@ func TestMigrationSources(t *testing.T) {
 			at, at); err == nil {
 			t.Error("a release without its source stored")
 		}
-		// a live source's name is unique among its kind, server-wide; a removed one's is free
+		// a live upstream's name is unique in its tenant, a removed one's is free; another tenant's
+		// upstream has a name of its own (until 5b)
 		upstream := func(sid, tenant string, removed bool) error {
 			q := "INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', 'core', ?)"
 			args := []any{sid, tenant}
@@ -93,8 +94,14 @@ func TestMigrationSources(t *testing.T) {
 		if err := upstream(id("v"), id("t"), false); err != nil {
 			t.Fatalf("a live upstream named as a removed one: %v", err)
 		}
-		if err := upstream(id("w"), id("o"), false); err == nil {
-			t.Error("two live upstreams of one name stored")
+		if err := upstream(id("w"), id("t"), false); err == nil {
+			t.Error("two live upstreams of one name in a tenant stored")
+		}
+		if err := upstream(id("w"), id("o"), false); err != nil {
+			t.Errorf("another tenant's upstream of the name: %v", err)
+		}
+		if err := store.ExecRaw(ctx, s, "INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'tenant', 'acme', ?)", id("y"), id("y")); err == nil {
+			t.Error("two live tenants of one name stored")
 		}
 		if err := upstream(id("t"), id("t"), true); err != nil {
 			t.Fatalf("an upstream source with a tenant's id (another kind): %v", err)

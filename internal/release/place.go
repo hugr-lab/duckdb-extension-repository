@@ -151,7 +151,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 			// release's visibility, never wider than the build's (a mirror's: its upstream now) unless the
 			// tenant is the build's source
 			base = prevVis
-			if !store.TenantOwnSource(b.Source) && cmp.Or(sv, b.Visibility) != store.Public {
+			if b.Source != store.TenantSource(ch.TenantID) && cmp.Or(sv, b.Visibility) != store.Public {
 				base = store.Private
 			}
 		}

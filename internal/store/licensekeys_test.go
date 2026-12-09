@@ -34,7 +34,7 @@ func TestLicenseKeys(t *testing.T) {
 			t.Helper()
 			b := cppBuild(tn, "tresor", ver, hash)
 			b.Source = src
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
 			r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: b.ID, Name: b.Name, Source: src, PackageVersion: b.PackageVersion,
 				Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public}
 			inTx(t, s, func(tx *store.Tx) error {
@@ -111,7 +111,7 @@ func TestLicenseKeys(t *testing.T) {
 		})
 		b3 := cppBuild(tn, "tresor", "2.0", "c") // the tenant's newer version, without keys
 		b3.Source = ps
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b3) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b3) })
 		if got := live(ps); got != "" {
 			t.Fatalf("live keys of a source the channel does not serve, its newest version declaring none: %q", got)
 		}

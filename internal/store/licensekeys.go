@@ -7,10 +7,11 @@ import (
 	"strings"
 )
 
-// The trusted sources of a build's licence keys (spec 0021).
+// The kinds of sources (spec 0053 phase 5a-4: sources.kind, a stored label's part before its colon),
+// the trusted sources of a build's licence keys too (spec 0021).
 const (
-	KeySourceTenant   = "tenant"   // the tenant's own build (spec 0053 phase 5a-3): its keys' publication or an administrator's upload
-	KeySourceUpstream = "upstream" // a repository upstream's fetch, or a bundle import through one
+	KeySourceTenant   = "tenant"   // a tenant itself (spec 0053 phase 5a-3): its keys' publication or an administrator's upload
+	KeySourceUpstream = "upstream" // an upstream's fetch, or a bundle import through one
 )
 
 // LicenseKey is a licence key a build declares in its key block: its kid and its PEM.
@@ -19,7 +20,7 @@ type LicenseKey struct{ Kid, PEM string }
 // keySource is the source a key record's (kind, id) is: upstream:<id> or tenant:<id>.
 func keySource(kind, id string) string { return kind + ":" + id }
 
-// splitKeySource is keySource's inverse: false for a source no key record names.
+// splitKeySource is keySource's inverse: false for anything but a source's label.
 func splitKeySource(src string) (kind, id string, ok bool) {
 	if id, ok := strings.CutPrefix(src, SourceUpstreamPrefix); ok {
 		return KeySourceUpstream, id, true
@@ -30,11 +31,10 @@ func splitKeySource(src string) (kind, id string, ok bool) {
 	return "", "", false
 }
 
-// sourceExists is the condition that key row k's source still exists: a key recorded by an intake
-// that raced its source's removal counts for nothing; a tenant's own source is there while the
-// tenant is not being deleted (spec 0053 phase 5a-3).
-const sourceExists = `(k.source_kind = 'tenant' AND EXISTS (SELECT 1 FROM tenants sx WHERE sx.id = k.source_id AND sx.deleting_at IS NULL)
-OR k.source_kind = 'upstream' AND EXISTS (SELECT 1 FROM upstreams su WHERE su.id = k.source_id))`
+// sourceExists is the condition that key row k's source is live (spec 0053 phase 5a-4: its row in
+// sources, not removed): a key recorded by an intake that raced its source's removal counts for
+// nothing; a tenant's own source is live until its deletion starts.
+const sourceExists = `EXISTS (SELECT 1 FROM sources sx WHERE sx.kind = k.source_kind AND sx.id = k.source_id AND sx.removed_at IS NULL)`
 
 // releasedBuild is the condition that build b is live in the tenant an expression names (spec 0021;
 // spec 0053 phase 5a-4: the reading tenant's, a build's tenant being no column): an active or
@@ -82,14 +82,11 @@ func (t *Tx) RecordLicenseKeys(ctx context.Context, buildID, kind, sourceID stri
 	if len(keys) == 0 {
 		return false, nil
 	}
-	// the source as it is now: an upstream removed, or a tenant being deleted, since the intake began
-	// records nothing
-	q := "SELECT COUNT(*) FROM upstreams WHERE id = ?"
-	if kind == KeySourceTenant {
-		q = "SELECT COUNT(*) FROM tenants WHERE id = ? AND deleting_at IS NULL"
-	}
+	// the source as it is now, its row (which the intake's SourceLive locked first: one lock order
+	// with a removal): an upstream removed, or a tenant being deleted, since the intake began records
+	// nothing
 	var n int
-	if err := t.queryRow(ctx, q, sourceID).Scan(&n); err != nil || n == 0 {
+	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM sources WHERE kind = ? AND id = ? AND removed_at IS NULL", kind, sourceID).Scan(&n); err != nil || n == 0 {
 		return false, err
 	}
 	rows, err := t.query(ctx, "SELECT kid FROM build_license_keys WHERE build_id = ? AND source_kind = ? AND source_id = ?",

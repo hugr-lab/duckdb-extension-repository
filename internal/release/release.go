@@ -447,6 +447,13 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 			upVis := map[string]string{} // a mirror's upstream's visibility, read once per source in this transaction
 			for i, it := range items {
 				b := it.b
+				// spec 0053 phase 5a-4: a channel takes a build of its tenant's sources only, whatever
+				// placed it (a rule, a follow, by hand); the store refuses another tenant's too
+				if ok, err := tx.OfTenant(ctx, c.TenantID, b.Source); err != nil {
+					return err
+				} else if !ok {
+					return fmt.Errorf("%w: %s is not a source of the channel's tenant", store.ErrInvalid, b.Source)
+				}
 				// spec 0008: a body blocked after the caller's first check is never released
 				if blocked, err := tx.Blocked(ctx, c.TenantID, b.BodyHash); err != nil || blocked {
 					if err == nil {
@@ -540,7 +547,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				// spec 0053: a mirror's release is public only while its upstream is, read again under the
 				// tenant's upstream lock its visibility change takes (a passthrough channel's upstream is
 				// public by nature)
-				if it.visibility == store.Public && !store.TenantOwnSource(it.source) {
+				if it.visibility == store.Public && it.source != store.TenantSource(c.TenantID) {
 					vis, read := upVis[it.source]
 					if !read {
 						if vis, err = buildVisibility(ctx, tx, b); err != nil {
@@ -907,7 +914,7 @@ func (s *Service) publicOf(ctx context.Context, tx *store.Tx, r store.Release) e
 	if err != nil {
 		return err
 	}
-	if store.TenantOwnSource(b.Source) {
+	if b.Source == store.TenantSource(r.TenantID) {
 		return nil
 	}
 	vis, err := buildVisibility(ctx, tx, b)
@@ -968,14 +975,15 @@ func releaseSubject(c store.Channel, r store.Release) string {
 	return "channel:" + c.Name + "/ext:" + r.Name + "/release:" + r.ID
 }
 
-// buildLocks are the locks a build's transaction takes: a build of the tenant's own source takes the
-// tenant's auth lock, which removing a publisher key and a withdrawal take too, so an upload in
-// flight when its key is removed is refused (store.PublicationLive, on the key's id) instead of
-// landing after the removal's purge of held entries (spec 0033 phase A2), and no build of a version
-// lands unseen by its withdrawal (spec 0053 phase 5a-3: the tenant's own source is withdrawn).
-func buildLocks(b store.Build) []string {
-	if store.TenantOwnSource(b.Source) {
-		return []string{store.PublisherAuthLock(strings.TrimPrefix(b.Source, store.SourceTenantPrefix))}
+// buildLocks are the locks a build's transaction takes in the tenant it arrives in: a build of the
+// tenant's own source takes the tenant's auth lock, which removing a publisher key and a withdrawal
+// take too, so an upload in flight when its key is removed is refused (store.PublicationLive, on the
+// key's id) instead of landing after the removal's purge of held entries (spec 0033 phase A2), and no
+// build of a version lands unseen by its withdrawal (spec 0053 phase 5a-3: the tenant's own source is
+// withdrawn).
+func buildLocks(tenantID string, b store.Build) []string {
+	if b.Source == store.TenantSource(tenantID) {
+		return []string{store.PublisherAuthLock(tenantID)}
 	}
 	return nil
 }
@@ -993,11 +1001,11 @@ func (s *Service) land(ctx context.Context, sp *blob.Spool, it *item, event func
 	for try := 0; ; try++ {
 		bb := it.b
 		bb.Visibility, bb.Provenance = it.visibility, it.provenance
-		err := s.Store.InTxLocks(ctx, buildLocks(bb), func(tx *store.Tx) error {
+		err := s.Store.InTxLocks(ctx, buildLocks(it.tenant, bb), func(tx *store.Tx) error {
 			if err := tx.PublicationLive(ctx, bb.PublisherKeyID); err != nil {
 				return err
 			}
-			if err := tx.FindOrInsertBuild(ctx, &bb); err != nil {
+			if err := tx.FindOrInsertBuild(ctx, it.tenant, &bb); err != nil {
 				return err
 			}
 			if err := tx.SetLanded(ctx, bb.ID); err != nil {

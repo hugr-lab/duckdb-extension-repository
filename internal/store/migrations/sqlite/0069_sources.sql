@@ -2,8 +2,8 @@
 -- +foreign_keys_off
 -- spec 0053 phase 5a-4: the sources and the catalogue lifted. A source is a row of its own (sources:
 -- its id the tenant's or the upstream's, its kind, its name; removed_at once the upstream is removed
--- or the tenant's deletion started; tenant_id the tenant whose source it is, until 5b), upstream
--- names unique among live sources server-wide. The catalogue (builds, build_license_keys,
+-- or the tenant's deletion started; tenant_id the tenant whose source it is, until 5b), an upstream's
+-- name unique among the tenant's live upstreams until 5b, a tenant's among live tenants. The catalogue (builds, build_license_keys,
 -- entry_meta) is the server's: no tenant_id, a build's identity and slot within its source; a
 -- release keeps its channel's tenant and points at its build by id alone, its source without a
 -- default. The precheck (Go, liftClean) refuses a store holding an upstream, a build or a row naming
@@ -19,7 +19,9 @@ CREATE TABLE sources (
 	PRIMARY KEY (kind, id)
 )
 -- +statement
-CREATE UNIQUE INDEX ux_sources_live ON sources (kind, name) WHERE removed_at IS NULL
+CREATE UNIQUE INDEX ux_sources_upstream ON sources (tenant_id, name) WHERE kind = 'upstream' AND removed_at IS NULL
+-- +statement
+CREATE UNIQUE INDEX ux_sources_tenant ON sources (name) WHERE kind = 'tenant' AND removed_at IS NULL
 -- +statement
 CREATE INDEX ix_sources_tenant ON sources (tenant_id)
 -- +statement
@@ -69,11 +71,11 @@ CREATE TABLE builds (
 -- +statement
 CREATE UNIQUE INDEX ux_builds_slot ON builds (package_type, source, name, package_version, platform, slot)
 -- +statement
-CREATE INDEX ix_builds_body ON builds (body_hash)
+CREATE INDEX ix_builds_body ON builds (body_hash, body_len, source, landed, withdrawn_at)
 -- +statement
-CREATE INDEX ix_builds_source_created ON builds (package_type, source, created_at)
+CREATE INDEX ix_builds_source_created ON builds (source, package_type, created_at)
 -- +statement
-CREATE INDEX ix_builds_source_name ON builds (package_type, source, name, created_at)
+CREATE INDEX ix_builds_source_name ON builds (source, package_type, name, created_at)
 -- +statement
 CREATE INDEX ix_builds_used ON builds (used_at)
 -- +statement
@@ -110,6 +112,8 @@ CREATE TABLE entry_meta (
 )
 -- +statement
 CREATE INDEX ix_entry_meta_icon ON entry_meta (icon_sha256)
+-- +statement
+CREATE INDEX ix_entry_meta_source ON entry_meta (source)
 -- +statement
 CREATE TABLE releases (
 	id               TEXT PRIMARY KEY,

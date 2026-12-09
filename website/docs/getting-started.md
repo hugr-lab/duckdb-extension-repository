@@ -192,7 +192,7 @@ ka release place acme/prod -name my_ext -source tenant:acme -version v0.1.0   # 
 
 `catalogue add` reads the footer (platform, DuckDB or C API version, extension version), checks
 that the binary exports the entry point DuckDB calls for `my_ext`, stores the body once in the
-tenant's [catalogue](catalogue.md) as the tenant's own build (source `tenant:acme`) and prints the
+[catalogue](catalogue.md) as the tenant's own build (source `tenant:acme`) and prints the
 build's id: a build reaches a channel only by the channel's rule, a follow or a placement by hand
 (spec 0053). `release
 place` releases that version in the channel, signed with the channel's active key, and prints the
@@ -210,7 +210,7 @@ People and CI publish through the HTTP API instead; see [Publishing](publishing.
 ### Or mirror one from DuckDB
 
 An upstream fetches builds from `extensions.duckdb.org`, verifies DuckDB's signature and lands them
-in the tenant's [catalogue](catalogue.md); a channel that follows it releases each build there,
+in the [catalogue](catalogue.md); a channel that follows it releases each build there,
 re-signed with your key. Add an upstream for one core extension and the platforms you need, and
 make the channel follow it:
 

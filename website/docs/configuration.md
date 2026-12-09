@@ -637,7 +637,7 @@ A grace is at most [`limits.ceilings.retention_grace`](#limitsceilings) (`2160h`
 
 ## catalogue
 
-What one source (an upstream, or the tenant itself) holds in a tenant's catalogue (spec 0033).
+What one source (an upstream, or a tenant itself) holds in the catalogue (spec 0033).
 File-only. See [The catalogue](upstreams.md#the-catalogue-and-a-channels-rules).
 
 | Setting | Type | Default | Meaning |

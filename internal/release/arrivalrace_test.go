@@ -78,7 +78,7 @@ func TestArrivalRaceUpstreamOrder(t *testing.T) {
 				Checked: true, CreatedBy: "system:upstream:acme/theirs"}
 			must(t, func() error {
 				return p.st.InTx(ctx, "", func(tx *store.Tx) error {
-					if err := tx.FindOrInsertBuild(ctx, &b); err != nil {
+					if err := tx.FindOrInsertBuild(ctx, u.TenantID, &b); err != nil {
 						return err
 					}
 					return tx.PutCell(ctx, store.UpstreamCell{UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "json",

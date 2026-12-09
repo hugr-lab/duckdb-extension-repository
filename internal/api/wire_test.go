@@ -735,7 +735,7 @@ func TestWireFixtures(t *testing.T) {
 		b := store.Build{Source: store.UpstreamSource(u.ID), Name: revoked.Name, PackageVersion: revoked.Version,
 			Platform: revoked.Platform, ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: revoked.BodyHash, Origin: store.OriginUpstream,
 			CreatedBy: "test"}
-		if err := r.m.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) }); err != nil {
+		if err := r.m.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, u.TenantID, &b) }); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -51,7 +51,7 @@ func TestPublicRule(t *testing.T) {
 					return err
 				}
 				b.Source = store.UpstreamSource(u.ID)
-				return tx.FindOrInsertBuild(ctx, &b)
+				return tx.FindOrInsertBuild(ctx, u.TenantID, &b)
 			})
 		})
 		rs, _, err := p.rel.Place(ctx, admin, "acme", "prod", "json", release.PlaceOptions{Source: "upstream:theirs", Version: "1.0"})

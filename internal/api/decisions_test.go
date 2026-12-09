@@ -319,7 +319,7 @@ func TestCatalogueHomeReads(t *testing.T) {
 	// the one delay; its source's hold delays no automatic placement)
 	geo := store.Build{Source: store.TenantSource(m.tenantID(t)), Name: "geo", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP,
 		DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("e", 64), Origin: store.OriginPublication, Checked: true, CreatedBy: "os:1:t"}
-	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &geo) }); err != nil {
+	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, m.tenantID(t), &geo) }); err != nil {
 		t.Fatal(err)
 	}
 	call(200, "PUT", T+"/channels/prod/sources/geo", `{"source":"tenant:acme","mode":"auto"}`)

@@ -112,8 +112,8 @@ the first step of deleting a tenant.
 ### Deleting a tenant
 
 Deleting a tenant removes its channels, keys, releases, grants, issuers, publisher keys, upstreams,
-documents and download statistics, and cannot be undone; the catalogue's builds and entries' metadata
-are the server's and stay (the collector takes the builds no release holds). It takes two steps:
+documents and download statistics, and cannot be undone. The catalogue is the server's: what the
+tenant published that the catalogue keeps stays (below). It takes two steps:
 
 1. **Suspend** the tenant (above). This can be undone.
 2. **Delete** it, once it has been suspended for at least `tenants.min_suspended` (default `168h`,
@@ -141,8 +141,8 @@ ka tenant delete acme -confirm acme    # the name twice, so a pasted command can
 From the moment of the delete the tenant is **closed**: DuckDB routes and every API route answer
 `404` exactly as for a tenant that never existed, every change is refused, and its upstreams and
 re-signing stop. Its **sources** (the tenant's own, `tenant:<tenant>`, and each of its upstreams')
-are removed at that moment: nothing arrives from them any more, a publication or a fetch in flight
-included. Only server administrators still read its record
+are removed at that moment: nothing arrives from them any more; a publication or a fetch in flight
+gets the closed tenant's answer. Only server administrators still read its record
 (`GET /api/v1/tenants/{t}`, `ka tenant show`) and its events (`ka events list acme`). Its state
 shows as `deleting`.
 
@@ -175,9 +175,10 @@ for maintenance.
 | Assigned audiences | `tenant_audiences` | forever: another tenant cannot take them and accept tokens minted for this one |
 | Key fingerprints | `key_fingerprints` | forever: a key that signed for this tenant never signs for another |
 | The tenant's events (actor names, reduced client addresses) | `events`, and every configured sink | `events.retention` in the database (sinks keep them as long as they keep anything) |
-| The tenant's sources | `sources` | forever, marked removed since the delete: a removed source's name is free for a new upstream, its id never reused |
-| Its builds, their licence keys, its entries' metadata | `builds`, `build_license_keys`, `entry_meta` | the catalogue's: the collector takes a build no release holds once it is unused for `gc.grace` (the reap deletes the releases), the trim the landed builds the catalogue keeps no more (`catalogue.keep_landed`, a mirror's moved cells); the metadata stays |
-| Bodies | blob storage | each body is collected on a collector pass at least `gc.grace` after its last build is gone, and its stream a grace later. With `gc.interval: 0`, nothing goes until `kista admin blob gc -apply` runs. |
+| The tenant's sources: its own and its upstreams' | `sources` | forever, marked removed since the delete |
+| What its own source published that the catalogue keeps: its landed builds (within `catalogue.keep_landed`) and its withdrawn builds, with their bodies and licence keys; its entries' metadata and icons; the identifiers they record (`created_by`, `provenance`, `set_by`, `withdrawn_reason`) | `builds`, `build_license_keys`, `entry_meta`, blob storage | kept: they are the catalogue's, not the tenant's. A server administrator reaches and purges them through the server's catalogue routes of spec 0053's phase 5c; until then nothing does |
+| Its other builds: those only released (the reap deletes their releases), and its upstreams' | `builds`, `build_license_keys` | the collector takes each a `gc.grace` after its last use; a removed upstream's landed builds too |
+| Bodies | blob storage | a kept build's body stays; another is collected on a collector pass at least `gc.grace` after its last build is gone, and its stream a grace later. With `gc.interval: 0`, nothing goes until `kista admin blob gc -apply` runs. |
 | Attachment contents | blob storage, `attachments/` | collected as orphans by the same passes |
 | Objects in versioned or object-locked buckets | the bucket | as the bucket's own policy says |
 | Key material | the key sources (Vault, Key Vault, a key file) | until the operator retires it; kista only signs with it |

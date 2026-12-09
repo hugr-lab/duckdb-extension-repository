@@ -203,8 +203,8 @@ func (t *Tx) InsertUpstream(ctx context.Context, u *Upstream) error {
 	if err := t.s.mapErr(err, "upstream "+u.Name); err != nil {
 		return err
 	}
-	// spec 0053 phase 5a-4: its source's row, its name unique among live upstreams server-wide
-	if err := t.insertSource(ctx, SourceKindUpstream, u.ID, u.Name, u.TenantID); err != nil {
+	// spec 0053 phase 5a-4: its source's row, its name unique among the tenant's live upstreams until 5b
+	if err := t.insertSource(ctx, KeySourceUpstream, u.ID, u.Name, u.TenantID); err != nil {
 		return err
 	}
 	for _, k := range u.Keys {
@@ -486,6 +486,12 @@ func (t *Tx) DeleteUpstream(ctx context.Context, u Upstream, expected int64) err
 	if expected != 0 && expected != u.Version {
 		return ErrConflict
 	}
+	// spec 0053 phase 5a-4: its source's row first (the lock order of an arrival, which reads it
+	// first: SourceLive), kept, marked removed (its builds stay attributed to the tenant until 5b);
+	// nothing arrives from it any more
+	if err := t.removeSources(ctx, KeySourceUpstream, u.ID); err != nil {
+		return err
+	}
 	if err := t.DeleteLicenseKeysOf(ctx, KeySourceUpstream, u.ID); err != nil {
 		return err // spec 0021: the keys it brought go with it
 	}
@@ -503,11 +509,6 @@ func (t *Tx) DeleteUpstream(ctx context.Context, u Upstream, expected int64) err
 		}
 	}
 	if err := t.cas(ctx, "DELETE FROM upstreams WHERE id = ? AND version = ?", []any{u.ID, u.Version}, func() {}); err != nil {
-		return err
-	}
-	// spec 0053 phase 5a-4: its source's row stays, marked removed (its builds stay attributed to the
-	// tenant until 5b); nothing arrives from it any more
-	if err := t.removeSources(ctx, SourceKindUpstream, u.ID); err != nil {
 		return err
 	}
 	// spec 0033: nothing follows a gone source; spec 0041: its decisions after its row, which a

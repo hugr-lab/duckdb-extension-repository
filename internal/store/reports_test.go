@@ -27,7 +27,7 @@ func TestAttachmentsOfAVersion(t *testing.T) {
 			x := cppBuild(tn, "up-released", b.version, b.hash)
 			x.Source = b.source
 			inTx(t, s, func(tx *store.Tx) error {
-				if err := tx.FindOrInsertBuild(ctx, &x); err != nil {
+				if err := tx.FindOrInsertBuild(ctx, tn.ID, &x); err != nil {
 					return err
 				}
 				return tx.SetLanded(ctx, x.ID)

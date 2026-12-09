@@ -449,7 +449,7 @@ func landUpstreamBody(t *testing.T, en *env, u store.Upstream, name, version, du
 		Checked: true, CreatedBy: "system:upstream:acme/" + u.Name}
 	must(t, func() error {
 		return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-			if err := tx.FindOrInsertBuild(ctx, &b); err != nil {
+			if err := tx.FindOrInsertBuild(ctx, u.TenantID, &b); err != nil {
 				return err
 			}
 			if err := tx.SetLanded(ctx, b.ID); err != nil {

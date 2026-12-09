@@ -60,10 +60,10 @@ func TestStorageGC(t *testing.T) {
 		live := cppBuild(tn, "tresor", "1.0", "a")
 		dead := cppBuild(tn, "tresor", "2.0", "c")
 		inTx(t, s, func(tx *store.Tx) error {
-			if err := tx.FindOrInsertBuild(ctx, &live); err != nil {
+			if err := tx.FindOrInsertBuild(ctx, tn.ID, &live); err != nil {
 				return err
 			}
-			return tx.FindOrInsertBuild(ctx, &dead)
+			return tx.FindOrInsertBuild(ctx, tn.ID, &dead)
 		})
 		rel := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: live.ID, Name: live.Name, PackageVersion: live.PackageVersion,
 			Platform: live.Platform, Slot: live.Slot(), State: store.ReleaseActive, Visibility: store.Public, Seq: 1}
@@ -79,7 +79,7 @@ func TestStorageGC(t *testing.T) {
 		}
 		// an intake finding it refreshes it: no longer dead
 		again := cppBuild(tn, "tresor", "2.0", "c")
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &again) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &again) })
 		if ok, err := s.DeleteBuild(ctx, dead.ID, cutoff); err != nil || ok {
 			t.Fatalf("a used build deleted: %v %v", ok, err)
 		}
@@ -98,7 +98,7 @@ func TestStorageGC(t *testing.T) {
 			t.Fatalf("a release on a collected build: %v", err)
 		}
 		fresh := cppBuild(tn, "tresor", "2.0", "c")
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &fresh) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &fresh) })
 		if fresh.ID == dead.ID {
 			t.Fatal("the collected build came back")
 		}

@@ -104,7 +104,7 @@ func TestLicenseRoutes(t *testing.T) {
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
 		b := store.Build{Source: store.UpstreamSource(twin), Name: "tresor", PackageVersion: "9.0", Platform: "linux_amd64",
 			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("9", 64), Origin: store.OriginUpstream, CreatedBy: "os:1:t", Checked: true}
-		if err := tx.FindOrInsertBuild(ctx, &b); err != nil {
+		if err := tx.FindOrInsertBuild(ctx, m.tenantID(t), &b); err != nil {
 			return err
 		}
 		pemKey, err := extfile.MarshalPublicKeyPEM(&m.licKey.PublicKey)

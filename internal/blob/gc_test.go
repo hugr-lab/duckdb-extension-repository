@@ -44,7 +44,7 @@ func TestCollector(t *testing.T) {
 	r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, Name: "acl", PackageVersion: "1.0", Platform: "linux_amd64",
 		State: store.ReleaseActive, Visibility: store.Public, Seq: 1}
 	if err := e.st.InTx(ctx, "", func(tx *store.Tx) error {
-		if err := tx.FindOrInsertBuild(ctx, &b); err != nil {
+		if err := tx.FindOrInsertBuild(ctx, tn.ID, &b); err != nil {
 			return err
 		}
 		r.BuildID, r.Slot = b.ID, b.Slot()
@@ -345,7 +345,7 @@ func TestCollectAttachments(t *testing.T) {
 			return err
 		}
 		held.Source = store.TenantSource(tn.ID)
-		if err := tx.FindOrInsertBuild(ctx, &held); err != nil {
+		if err := tx.FindOrInsertBuild(ctx, tn.ID, &held); err != nil {
 			return err
 		}
 		return tx.InsertBlock(ctx, &store.Block{TenantID: tn.ID, BodyHash: strings.Repeat("b", 64), Reason: "cve", CreatedBy: "os:1:t"})

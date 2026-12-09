@@ -85,7 +85,7 @@ func withdrawable(t *testing.T, db, tenant, name, version string) {
 		b := store.Build{Source: store.TenantSource(tn.ID), Name: name, PackageVersion: version, Platform: "linux_amd64",
 			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("d", 64), Origin: store.OriginPublication, Checked: true,
 			CreatedBy: "os:1:t"}
-		return tx.FindOrInsertBuild(ctx, &b)
+		return tx.FindOrInsertBuild(ctx, tn.ID, &b)
 	}); err != nil {
 		t.Fatal(err)
 	}

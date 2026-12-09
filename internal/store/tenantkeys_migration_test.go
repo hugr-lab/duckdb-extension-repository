@@ -111,7 +111,7 @@ func TestMigrationTenantKeys(t *testing.T) {
 		own := store.TenantSource(id("t"))
 		b := store.Build{Source: own, Name: "acl", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP,
 			DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("1", 64), Origin: store.OriginPublication, CreatedBy: "publisher:acme"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, id("t"), &b) })
 		inTx(t, s, func(tx *store.Tx) error {
 			_, err := tx.RecordLicenseKeys(ctx, b.ID, store.KeySourceTenant, id("t"), []store.LicenseKey{{Kid: "sha256:" + strings.Repeat("a", 64), PEM: "pem"}})
 			return err

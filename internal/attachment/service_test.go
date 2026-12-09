@@ -84,7 +84,7 @@ func newEnv(t *testing.T) *env {
 		for i, body := range []string{e.body, e.other} {
 			b := store.Build{Source: store.TenantSource(tn.ID), Name: "tresor", PackageVersion: []string{"1.0", "1.1"}[i], Platform: "linux_amd64", ABI: store.ABICPP,
 				DuckDBVersion: "v2.0.0", BodyHash: body, Origin: store.OriginAdmin, CreatedBy: "os:1:t"}
-			if err := tx.FindOrInsertBuild(ctx, &b); err != nil {
+			if err := tx.FindOrInsertBuild(ctx, tn.ID, &b); err != nil {
 				return err
 			}
 			r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: b.ID, Name: "tresor", PackageVersion: b.PackageVersion, Platform: b.Platform,

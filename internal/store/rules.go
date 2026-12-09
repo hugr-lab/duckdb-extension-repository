@@ -498,8 +498,8 @@ type Placed struct {
 	Visibility string `json:"-"`
 }
 
-// PlacementsOf lists where one of a tenant's builds is released, by channel name (spec 0053 phase
-// 4c: a publication's answer).
+// PlacementsOf lists where a build is released in a tenant's channels, by channel name (spec 0053
+// phase 4c: a publication's answer).
 func (s *Store) PlacementsOf(ctx context.Context, tenantID, buildID string) ([]Placed, error) {
 	out := []Placed{}
 	err := s.eachRow(ctx, `SELECT c.name, r.state, r.visibility FROM releases r JOIN channels c ON c.id = r.channel_id
@@ -515,8 +515,8 @@ WHERE r.tenant_id = ? AND r.build_id = ? ORDER BY c.name`, []any{tenantID, build
 	return out, err
 }
 
-// BuildPlacements lists where a tenant's builds of a package (type, name) from a source are
-// released, by build id.
+// BuildPlacements lists where the builds of a package (type, name) from one of a tenant's sources
+// are released in its channels, by build id.
 func (s *Store) BuildPlacements(ctx context.Context, tenantID, packageType, source, name string) (map[string][]Placed, error) {
 	out := map[string][]Placed{}
 	err := s.eachRow(ctx, `SELECT r.build_id, c.name, r.state, r.visibility FROM releases r JOIN channels c ON c.id = r.channel_id
@@ -590,9 +590,9 @@ func knownLanded(bs []LandedBuild) []LandedBuild {
 	return slices.DeleteFunc(bs, func(b LandedBuild) bool { return !pkgtype.Known(b.PackageType) })
 }
 
-// CrowdedLanded lists the landed builds of a tenant's own source (type, source, name, platform,
-// slot) that has more than keep landed versions, server-wide (spec 0053 phase 5a-4: the trim groups
-// by source); of the registered types only. A withdrawn build is neither (spec 0033 phase B: never
+// CrowdedLanded lists, server-wide, the landed builds of each tenant source's (type, name, platform,
+// slot) that has more than keep landed versions (spec 0053 phase 5a-4: the trim groups by source; an
+// upstream's are StaleMirrorLanded's); of the registered types only. A withdrawn build is neither (spec 0033 phase B: never
 // collected, it takes no landed version's place).
 func (s *Store) CrowdedLanded(ctx context.Context, keep int) ([]LandedBuild, error) {
 	var out []LandedBuild

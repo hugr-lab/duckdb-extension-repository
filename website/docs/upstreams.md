@@ -4,7 +4,7 @@ title: Upstreams
 
 # Upstreams
 
-An **upstream** brings builds into a tenant's [catalogue](catalogue.md) from another DuckDB
+An **upstream** is a tenant's source: it brings builds into the [catalogue](catalogue.md) from another DuckDB
 repository: DuckDB's core repository, DuckDB's community repository, or any other DuckDB repository
 (another kista). kista fetches the binaries the tenant allows, verifies the upstream's signature over
 the exact bytes it stores, checks the file as a [publication](publishing.md) is checked, and keeps it
@@ -154,10 +154,6 @@ kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:core
 kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:community
 ```
 
-An upstream's **name** is unique among the live upstreams of the server, not only of the tenant:
-the add answers `409` (`upstream add` exits with "already exists") when another tenant's upstream has
-it. A removed upstream's name is free again.
-
 | Flag | Field | Meaning |
 | --- | --- | --- |
 | `-kind` | `kind` | `duckdb-core`, `duckdb-community` or `repository` (fixed at creation) |
@@ -243,11 +239,10 @@ yank them if you want them gone); the channels that follow it stop following it 
 and it removes its cells, the relayed licences of its entry (each a `license.remove`, reason
 `upstream removed`; an import there stays, under the entry's id form; see [Licensing](licensing.md#a-licences-entry))
 and the licence keys it brought. Its source stays, removed: nothing arrives from it, a fetch in
-flight included, and its builds stay the tenant's (listed in the catalogue, purged by its
-administrators) until the collector or the trim takes them. An upstream added again is another
-source and another entry: it
-takes none of the removed one's rules or releases, and its relay supplies a name only once a build
-of it the upstream fetched itself is in the catalogue.
+flight included, and the tenant still lists and purges its builds until the collector or the trim
+takes them. An upstream added again, under the same name or another, is another source and another
+entry: it takes none of the removed one's rules or releases, and its relay supplies a name only once
+a build of it the upstream fetched itself is in the catalogue.
 
 **Pausing** an upstream stops runs after the cell in progress, so nothing new arrives from it;
 narrowing an entry's `versions`, or making a mirror lazy, stops fetching what they leave out. None of
@@ -453,10 +448,10 @@ catalogue, placed in `incoming` and then in `prod`, is the tenant's own in `prod
 
 ## The catalogue and a channel's rules
 
-Every build that arrives in a tenant, mirrored or published, is a build of its source in the
-tenant's **catalogue** (spec 0033), and channels may take it from there ([The catalogue](catalogue.md)
-walks through the common tasks and the console's screens). A version is immutable
-within its source in the whole tenant, the tenant's own included: another body of a version a source
+Every build that arrives, mirrored or published, is a build of its source in the **catalogue** (spec
+0033), and channels may take it from there ([The catalogue](catalogue.md) walks through the common
+tasks and the console's screens). A version is immutable within its source, the tenant's own
+included: another body of a version a source
 has, or had once released, is refused (`409`, in any channel; a mirror's cell is `conflict`). A build is kept while a release holds it, or while it waits as landed: a mirror's version
 while a cell of the upstream holds its body (or until the longest delay of the channels taking the
 upstream's builds, following it or with a rule naming it, has passed since it landed), or a build
@@ -586,7 +581,7 @@ hand never waits.
 
 ### Withdrawals
 
-A server administrator withdraws a version of a tenant's own source from its catalogue (spec 0033;
+A server administrator withdraws a version of a tenant's own source from the catalogue (spec 0033;
 spec 0053 phase 5a-3: what the tenant's keys, principals and administrators brought), with a
 reason. A suspended tenant is reached too, so a tenant resumed later serves nothing
 withdrawn meanwhile.

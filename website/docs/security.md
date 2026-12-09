@@ -505,8 +505,16 @@ The trust comes from the site:
   after `tenants.min_suspended`; the delete needs the tenant's exact ETag over the API and the name
   typed again in the CLI and the console. A tenant administrator cannot delete its own tenant.
 - **Fail closed.** From the delete, the tenant answers `404` on every DuckDB and API route exactly
-  as a name that never existed, no write for it commits, its upstreams and re-signing stop,
-  and nothing is served or signed from a half-deleted tenant.
+  as a name that never existed, no write for it commits, its sources are removed (a publication or
+  a fetch in flight is refused), its upstreams and re-signing stop, and nothing is served or signed
+  from a half-deleted tenant.
+- **What the catalogue keeps.** The catalogue is the server's: what the tenant's own source
+  published that it keeps (landed and withdrawn builds, their bodies and licence keys, its entries'
+  metadata and icons) stays after the deletion, with the identifiers those rows record: a
+  publication's actor and provenance (`created_by`, `provenance`: a principal's issuer and subject,
+  or a publisher key's fingerprint), the metadata's writer (`set_by`), a withdrawal's reason. Server
+  administrators reach and purge them through the server's catalogue routes of spec 0053's phase
+  5c (until then nothing does); a privacy request about a deleted tenant covers them.
 - **No reuse.** The tenant's row stays as a tombstone, so its name, and the `.well-known` keys
   DuckDB clients pinned under its prefix, never pass to another tenant. Its key fingerprints never
   sign for another tenant, and its audiences cannot be assigned to another one.

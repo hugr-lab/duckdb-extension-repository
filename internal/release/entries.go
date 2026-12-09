@@ -238,8 +238,8 @@ func arrivalEvent(ctx context.Context, tx *store.Tx, a authz.Actor, label string
 	return tx.Event(ctx, it.tenant, a.String(), "catalogue.arrival", "ext:"+bb.Name, f)
 }
 
-// PurgeEntry deletes a tenant's build that no release holds (spec 0033): its slot is free again, and
-// the collector removes its body. A tenant administrator's. A withdrawn entry is never purged.
+// PurgeEntry deletes a build of one of the tenant's sources that no release holds (spec 0033): its
+// slot is free again, and the collector removes its body. A tenant administrator's. A withdrawn entry is never purged.
 func (s *Service) PurgeEntry(ctx context.Context, a authz.Actor, tenant, id string) (store.Build, error) {
 	t, err := s.mayAdminTenant(ctx, a, tenant)
 	if err != nil {

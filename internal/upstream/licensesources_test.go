@@ -85,7 +85,7 @@ func TestLicenseSources(t *testing.T) {
 			Platform: "linux_amd64", ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: fmt.Sprintf("%064x", 1000+n),
 			Origin: store.OriginPublication, CreatedBy: "os:1:t", Checked: true}
 		must(t, func() error {
-			return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
+			return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tid, &b) })
 		})
 		must(t, func() error {
 			return en.st.InTx(ctx, "", func(tx *store.Tx) error {

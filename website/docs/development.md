@@ -395,7 +395,7 @@ Extension developers build and publish with hugr-lab's fork of DuckDB's extensio
 [KISTA.md](https://github.com/hugr-lab/extension-ci-tools/blob/main/KISTA.md)). It holds:
 
 - **the C++ SDK** (`kista/sdk/cpp`): licences and usage reports ([Licensing](licensing.md#the-c-sdk));
-- **`scripts/kista_publish.py`**: publishes a distribution build into the tenant's catalogue, where
+- **`scripts/kista_publish.py`**: publishes a distribution build into the catalogue as the tenant's own source, where
   the channels following the tenant's own source place it (see [Publishing into the
   catalogue](publishing.md#publishing-into-the-catalogue), the one publication route), prints where
   each build was placed, and sets the
