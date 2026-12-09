@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 //go:embed migrations
@@ -241,10 +242,7 @@ func (s *Store) migrateOne(ctx context.Context, ms []migration) (bool, error) {
 
 func (s *Store) migrateOnce(ctx context.Context, ms []migration) (bool, error) {
 	if s.d.Name == "sqlite" {
-		if _, err := s.db.ExecContext(ctx, s.bootstrapSQL()); err != nil {
-			return false, fmt.Errorf("store: creating schema_migrations: %w", err)
-		}
-		current, _, err := s.schemaState(ctx, s.db)
+		current, err := s.sqliteState(ctx)
 		if err != nil {
 			return false, err
 		}
@@ -259,6 +257,33 @@ func (s *Store) migrateOnce(ctx context.Context, ms []migration) (bool, error) {
 		return err
 	})
 	return applied, err
+}
+
+// sqliteState makes the bookkeeping table and reads the applied level outside a transaction, to
+// choose the path (with or without foreign keys). Another process migrating holds SQLite's write
+// lock for a whole migration, which can outlast the busy timeout (a table rebuild under -race on a
+// slow runner), so a busy database is waited for again, as a transaction's retry would.
+func (s *Store) sqliteState(ctx context.Context) (int, error) {
+	for try := 0; ; try++ {
+		_, err := s.db.ExecContext(ctx, s.bootstrapSQL())
+		if err != nil {
+			err = fmt.Errorf("store: creating schema_migrations: %w", err)
+		} else {
+			var current int
+			current, _, err = s.schemaState(ctx, s.db)
+			if err == nil {
+				return current, nil
+			}
+		}
+		if !s.d.retryable(err) || try == 7 {
+			return 0, err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(time.Duration(try+1) * 250 * time.Millisecond):
+		}
+	}
 }
 
 // applyNext applies the first pending migration in tx, which holds the migration lock: it creates
