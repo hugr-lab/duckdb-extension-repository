@@ -1016,11 +1016,20 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
   )
 }
 
+/** The licence an entry serves of its rows (spec 0053 phase 5b-3: the tenant's own row first, then
+ * the server row; the first that counts: valid or in grace, its key among the entry's live keys, which
+ * leave out the keys the server refuses); undefined for none, or while the keys are unread. */
+export function servedRow<L extends { status: string; key: string }>(rows: L[], kids?: string[]): L | undefined {
+  return kids && rows.find((l) => (l.status === 'valid' || l.status === 'grace') && kids.includes(l.key))
+}
+
 /** A source's licence for a name (spec 0035: a licence belongs to a catalogue entry), read from the
- * tenant's licences. */
+ * tenant's licences: its own row and the entry's server row (spec 0053 phase 5b-3), the server's
+ * marked, and the one it serves. */
 export function SourceLicence({ source, name }: { source: string; name: string }) {
   const { client, api } = useTenant()
-  const list = useLoad(() => client.get<{ licenses: { name: string; entry: string; plan: string; holder?: string; holder_id: string; expires_at: string; status: string; visibility: string }[] }>(`${api}/licenses`), [api])
+  const list = useLoad(() => client.get<{ licenses: { name: string; entry: string; plan: string; holder?: string; holder_id: string; expires_at: string;
+    status: string; visibility: string; key: string; level: 'tenant' | 'server' }[] }>(`${api}/licenses`), [api])
   // the licence keys the entry's live builds declare (spec 0035): what an import into it accepts
   const keys = useLoad(() => (removedSource(source) ? Promise.resolve(null)
     : client.get<{ names: { name: string; keys: { kid: string; sources: { builds: number }[] }[] }[] }>(
@@ -1029,11 +1038,13 @@ export function SourceLicence({ source, name }: { source: string; name: string }
   if (!list.data) return null
   const ls = list.data.data.licenses.filter((l) => l.name === name && l.entry === source)
   const kids = (keys.data?.data.names ?? []).flatMap((n) => n.keys.map((k) => ({ kid: k.kid, builds: k.sources.reduce((x, s) => x + s.builds, 0) })))
+  const served = servedRow(ls, keys.data ? kids.map((k) => k.kid) : undefined)
   return (
     <ul className="m-0 list-none p-0 text-[13px]">
       {ls.length === 0 && <li className="text-ink-muted">No licence in this entry.</li>}
       {ls.map((l) => (
-        <li key={l.entry + l.plan}>Licence: plan <b>{l.plan}</b> for {l.holder || <Mono>{l.holder_id}</Mono>}, expires {when(l.expires_at)} <Badge>{l.status}</Badge> <Badge>{l.visibility}</Badge></li>
+        <li key={`${l.entry} ${l.level}`}>Licence{l.level === 'server' && <> <Badge>server</Badge></>}: plan <b>{l.plan}</b> for {l.holder || <Mono>{l.holder_id}</Mono>}, expires {when(l.expires_at)} <Badge>{l.status}</Badge> <Badge>{l.visibility}</Badge>
+          {ls.length > 1 && served === l && <> <Badge>served</Badge></>}</li>
       ))}
       {keys.error != null && <li role="alert" className="text-danger">The licence keys could not be read: {errorText(keys.error)}</li>}
       {keys.data && (kids.length === 0 ? <li className="text-ink-muted">Its builds declare no licence key.</li>
