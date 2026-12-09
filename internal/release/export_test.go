@@ -44,7 +44,7 @@ func AddPlaced(ctx context.Context, s *Service, a authz.Actor, tenant, channel s
 	if o.Private {
 		vis = store.Private
 	}
-	it := item{b: b, visibility: vis, notCurrent: o.NotCurrent, origin: store.OriginAdmin, source: sourceOf(a), hand: true}
+	it := item{b: b, visibility: vis, notCurrent: o.NotCurrent, origin: store.OriginAdmin, source: store.TenantSource(sc.Tenant.ID), hand: true}
 	it.b.Source = it.source
 	if !o.Unchecked {
 		if err := CheckFile(sp.File(), o.Name); err != nil {
@@ -87,14 +87,14 @@ func AddPlaced(ctx context.Context, s *Service, a authz.Actor, tenant, channel s
 		if !inserted {
 			return nil
 		}
-		return arrivalEvent(ctx, tx, a, store.SourceTenant, it, bb)
+		return arrivalEvent(ctx, tx, a, store.SourceTenantPrefix+sc.Tenant.Name, it, bb)
 	}); err != nil {
 		return store.Release{}, false, slotErr(it.origin, err)
 	}
 	if existing != nil && selected {
 		return *existing, true, nil
 	}
-	rs, existed, err := s.insert(ctx, a, ch.ID, []item{it}, placeEvent(ctx, b.Name, store.SourceTenant, "hand"))
+	rs, existed, err := s.insert(ctx, a, ch.ID, []item{it}, placeEvent(ctx, b.Name, store.SourceTenantPrefix+sc.Tenant.Name, "hand"))
 	if err != nil {
 		return store.Release{}, false, err
 	}

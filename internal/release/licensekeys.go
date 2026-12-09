@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// ErrLicenseKeys is a publication whose body has a malformed key block (spec 0021): refused, so a
-// source of licence keys never publishes a build whose keys kista cannot read.
+// ErrLicenseKeys is a build of the tenant's own source whose body has a malformed key block (spec
+// 0021): refused, so a source of licence keys never brings a build whose keys kista cannot read.
 var ErrLicenseKeys = errors.New("release: the file's licence key block is malformed (license_keys)")
 
 func licenseKeys(f *extfile.File) []store.LicenseKey {
@@ -22,25 +20,15 @@ func licenseKeys(f *extfile.File) []store.LicenseKey {
 	return out
 }
 
-// publisherKeys makes a publication record the build's licence keys for each publisher that matched
-// the caller and holds publish on the name itself (spec 0021; spec 0053: every publisher's build's
-// key block is recorded).
-func (s *Service) publisherKeys(ctx context.Context, a authz.Actor, res authz.Resource, sources []string, f *extfile.File, it *item) error {
-	var trusted []string
-	for _, id := range sources {
-		pa := authz.Actor{Kind: authz.ActorPublisher, ID: a.ID, Tenant: a.Tenant, Principals: auth.Principals{auth.PublisherKey(id): true}}
-		if s.Authz.Allow(ctx, pa, authz.VerbPublish, res) == nil {
-			trusted = append(trusted, id)
-		}
-	}
-	if len(trusted) == 0 {
-		return nil
-	}
+// tenantKeys makes a build of the tenant's own source record its licence keys, for the tenant (spec
+// 0021; spec 0053 phase 5a-3: the tenant is one trusted source, its keys' publications and its
+// administrators' uploads alike): a malformed key block is refused.
+func tenantKeys(f *extfile.File, tenantID string, it *item) error {
 	if f.LicenseKeys.Err != nil {
 		return ErrLicenseKeys
 	}
 	if len(f.LicenseKeys.Keys) > 0 {
-		it.keys, it.keyKind, it.keySources = licenseKeys(f), store.KeySourcePublisher, trusted
+		it.keys, it.keyKind, it.keySources = licenseKeys(f), store.KeySourceTenant, []string{tenantID}
 	}
 	return nil
 }

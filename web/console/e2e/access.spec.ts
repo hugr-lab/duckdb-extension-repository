@@ -70,24 +70,26 @@ test("a group's administrator reads the group without its forms", async ({ page 
   await expect(page.getByRole('button', { name: 'Delete…' })).toHaveCount(0)
 })
 
-test('a publisher with a key, and an issuer record, added and removed', async ({ page }) => {
+test("a publisher key of the tenant's, and an issuer record, added and removed", async ({ page }) => {
   await signIn(page, 'tom')
-  await nav(page, 'Publishers').click()
-  await page.getByLabel('New publisher').fill('ci-test')
-  await page.getByRole('button', { name: 'Add', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'ci-test' })).toBeVisible()
-  // spec 0023: the public half of the key CI signs with (internal/auth/testdata/sshsig/ed25519.pub)
+  await nav(page, 'Publisher keys').click()
+  await expect(page.getByRole('heading', { name: 'Publisher keys', exact: true })).toBeVisible()
+  // spec 0053 phase 5a-3: the tenant's keys (run.sh registered ci's); what they sign publishes as the tenant
   const keys = page.locator('section', { has: page.getByRole('heading', { name: 'Keys' }) })
+  await expect(keys.getByRole('row')).toHaveCount(2) // the header and ci's key
+  // spec 0023: the public half of the key CI signs with (internal/auth/testdata/sshsig/ed25519.pub)
   await keys.getByRole('button', { name: '+ Key' }).click()
   await keys.getByLabel('Public key').fill('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIvmAKxjbOkVN7MhsYLLHONcPMZXvhAR+JPGbBHEmWgz ci ed25519')
   await keys.getByRole('button', { name: 'Add', exact: true }).click()
-  await expect(keys.getByText('SHA256:Sgy25DwrRTLAkDguhRRaw8GtZlp30845vrGw55YFC/U')).toBeVisible()
-  await keys.getByRole('button', { name: 'Remove…' }).click()
+  const added = keys.getByRole('row').filter({ hasText: 'SHA256:Sgy25DwrRTLAkDguhRRaw8GtZlp30845vrGw55YFC/U' })
+  await expect(added).toBeVisible()
+  // removed with the builds it published that no release holds (none: it published nothing)
+  await added.getByRole('button', { name: 'Remove…' }).click()
+  await page.getByRole('dialog').getByRole('checkbox', { name: /purge the builds it published/ }).check()
   await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click()
-  await expect(keys.getByText('No key signs as ci-test.')).toBeVisible()
-  await page.getByRole('button', { name: 'Remove…' }).first().click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click()
-  await expect(page.getByRole('heading', { name: 'Publishers', exact: true })).toBeVisible()
+  await expect(page.getByRole('status').getByText('Purged 0 builds no release held.')).toBeVisible()
+  await expect(added).toHaveCount(0)
+  await expect(keys.getByRole('row')).toHaveCount(2)
 
   await nav(page, 'Identity').click()
   await page.getByRole('button', { name: 'Add an issuer' }).click()

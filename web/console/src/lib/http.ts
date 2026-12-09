@@ -185,6 +185,9 @@ export const seg = (s: string) => {
  * paths; a fingerprint has no other character to escape). */
 export const fingerprintSeg = (s: string) => encodeURIComponent(s).replace(/%3A/gi, ':')
 
-/** A catalogue source as a path segment (spec 0033): upstream:…, publisher:… with its colon as is,
+/** The tenant's own source as answers name it (spec 0053 phase 5a-3): tenant:<its name>. */
+export const ownSource = (tenant: string) => `tenant:${tenant}`
+
+/** A catalogue source as a path segment (spec 0033): upstream:…, tenant:… with its colon as is,
  * as a fingerprint's. */
 export const sourceSeg = fingerprintSeg

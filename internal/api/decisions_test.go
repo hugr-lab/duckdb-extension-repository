@@ -38,55 +38,55 @@ func TestDecisionRoutes(t *testing.T) {
 		}
 		return r
 	}
-	m.catalogueEntry(t, "acl", "1.0")
-	m.catalogueEntry(t, "acl", "1.1")
-	call(200, "PUT", T+"/channels/prod/sources/acl", ta, `{"source":"tenant","mode":"manual"}`)
+	m.catalogueEntry(t, "acl", "1.1") // acl 1.0 is the env's, of the tenant's own source
+	m.repoUpstream(t, "repo")         // a source with no entry
+	call(200, "PUT", T+"/channels/prod/sources/acl", ta, `{"source":"tenant:acme","mode":"manual"}`)
 	call(201, "POST", T+"/grants", ta, `{"principal":"subject:corp|aud","verbs":["audit"]}`)
 	aud := m.keys.sign(t, idpURL, map[string]any{"sub": "aud", "aud": publicURL + "/acme"})
-	call(201, "POST", T+"/publishers", ta, `{"name":"ci"}`)
-	pub := m.addKey(t, ta, "acme", "ci")
+	pub := m.addKey(t, ta, "acme")
 
 	// a skip, then a skip of a newer version replacing it
-	r := call(201, "PUT", T+"/decisions", ta, `{"kind":"skip","channel":"prod","source":"tenant","name":"acl","version":"1.0"}`)
+	r := call(201, "PUT", T+"/decisions", ta, `{"kind":"skip","channel":"prod","source":"tenant:acme","name":"acl","version":"1.0"}`)
 	skip := r.json(t)
 	if r.header.Get("ETag") != `"v1"` || skip["etag"] != `"v1"` || skip["channel"] != "prod" || skip["version"] != "1.0" ||
 		skip["situation"] != nil || skip["decided_by"] == "" || skip["decided_at"] == "" || skip["package_type"] != nil {
 		t.Fatalf("a skip: %s %v", r.body, r.header)
 	}
-	r = call(200, "PUT", T+"/decisions", ta, `{"kind":"skip","channel":"prod","source":"tenant","name":"acl","version":"1.1"}`)
+	r = call(200, "PUT", T+"/decisions", ta, `{"kind":"skip","channel":"prod","source":"tenant:acme","name":"acl","version":"1.1"}`)
 	if again := r.json(t); again["id"] != skip["id"] || again["etag"] != `"v2"` || again["version"] != "1.1" {
 		t.Fatalf("a replacement: %s", r.body)
 	}
 	// the tenant's dismissal, its channels sent unsorted and twice, stored canonically; sent sorted, it is
 	// the same decision
-	r = call(201, "PUT", T+"/decisions", ta, `{"kind":"dismiss","source":"tenant","name":"acl","situation":["staging","prod","prod"]}`)
+	r = call(201, "PUT", T+"/decisions", ta, `{"kind":"dismiss","source":"tenant:acme","name":"acl","situation":["staging","prod","prod"]}`)
 	tenant := r.json(t)
 	if b, _ := json.Marshal(tenant["situation"]); string(b) != `["prod","staging"]` || tenant["channel"] != nil {
 		t.Fatalf("the tenant's dismissal: %s", r.body)
 	}
-	call(200, "PUT", T+"/decisions", ta, `{"kind":"dismiss","source":"tenant","name":"acl","situation":["prod","staging"]}`)
+	call(200, "PUT", T+"/decisions", ta, `{"kind":"dismiss","source":"tenant:acme","name":"acl","situation":["prod","staging"]}`)
 	// a channel's dismissal (a follow's skip's) went with the skip rows (spec 0053 phase 4d)
-	call(400, "PUT", T+"/decisions", ta, `{"kind":"dismiss","channel":"prod","source":"tenant","name":"acl","situation":"reserved"}`)
+	call(400, "PUT", T+"/decisions", ta, `{"kind":"dismiss","channel":"prod","source":"tenant:acme","name":"acl","situation":"reserved"}`)
 
 	// the checks
 	for body, want := range map[string]int{
-		`{"kind":"later","channel":"prod","source":"tenant","name":"acl","version":"1.0"}`:                                  400,
-		`{"kind":"skip","source":"tenant","name":"acl","version":"1.0"}`:                                                    400, // a skip is a channel's
-		`{"kind":"skip","channel":"prod","source":"tenant","name":"acl"}`:                                                   400,
-		`{"kind":"skip","channel":"prod","source":"tenant","name":"acl","version":"1.0","situation":"x"}`:                   400,
-		`{"kind":"dismiss","channel":"prod","source":"tenant","name":"acl","version":"1.0","situation":"x"}`:                400,
-		`{"kind":"dismiss","channel":"prod","source":"tenant","name":"acl"}`:                                                400,
-		`{"kind":"dismiss","channel":"prod","source":"tenant","name":"acl","situation":["prod"]}`:                           400, // the tenant's names no channel
-		`{"kind":"dismiss","source":"tenant","name":"acl","situation":"reserved"}`:                                          400, // the tenant's is an array
-		`{"kind":"dismiss","source":"tenant","name":"acl","situation":["nope"]}`:                                            400, // not a channel
-		`{"kind":"dismiss","channel":"prod","source":"tenant","name":"acl","situation":"` + strings.Repeat("x", 401) + `"}`: 400,
-		`{"kind":"skip","channel":"prod","source":"publisher:nope","name":"acl","version":"1.0"}`:                           400,
-		`{"kind":"skip","channel":"prod","source":"tenant","name":"Bad Name","version":"1.0"}`:                              400,
-		`{"kind":"skip","channel":"prod","source":"tenant","name":"acl","version":"1.0","type":"nope"}`:                     400,
-		`{"kind":"skip","channel":"prod","source":"publisher:ci","name":"acl","version":"1.0"}`:                             404, // no entry of it
-		`{"kind":"skip","channel":"prod","source":"tenant","name":"geo","version":"1.0"}`:                                   404,
-		`{"kind":"skip","channel":"prod","source":"tenant","name":"acl","version":"9.9"}`:                                   404,
-		`{"kind":"skip","channel":"nope","source":"tenant","name":"acl","version":"1.0"}`:                                   404,
+		`{"kind":"later","channel":"prod","source":"tenant:acme","name":"acl","version":"1.0"}`:                                  400,
+		`{"kind":"skip","source":"tenant:acme","name":"acl","version":"1.0"}`:                                                    400, // a skip is a channel's
+		`{"kind":"skip","channel":"prod","source":"tenant:acme","name":"acl"}`:                                                   400,
+		`{"kind":"skip","channel":"prod","source":"tenant:acme","name":"acl","version":"1.0","situation":"x"}`:                   400,
+		`{"kind":"dismiss","channel":"prod","source":"tenant:acme","name":"acl","version":"1.0","situation":"x"}`:                400,
+		`{"kind":"dismiss","channel":"prod","source":"tenant:acme","name":"acl"}`:                                                400,
+		`{"kind":"dismiss","channel":"prod","source":"tenant:acme","name":"acl","situation":["prod"]}`:                           400, // the tenant's names no channel
+		`{"kind":"dismiss","source":"tenant:acme","name":"acl","situation":"reserved"}`:                                          400, // the tenant's is an array
+		`{"kind":"dismiss","source":"tenant:acme","name":"acl","situation":["nope"]}`:                                            400, // not a channel
+		`{"kind":"dismiss","channel":"prod","source":"tenant:acme","name":"acl","situation":"` + strings.Repeat("x", 401) + `"}`: 400,
+		`{"kind":"skip","channel":"prod","source":"publisher:nope","name":"acl","version":"1.0"}`:                                400,
+		`{"kind":"skip","channel":"prod","source":"tenant:acme","name":"Bad Name","version":"1.0"}`:                              400,
+		`{"kind":"skip","channel":"prod","source":"tenant:acme","name":"acl","version":"1.0","type":"nope"}`:                     400,
+		`{"kind":"skip","channel":"prod","source":"upstream:repo","name":"acl","version":"1.0"}`:                                 404, // no entry of it
+		`{"kind":"skip","channel":"prod","source":"tenant:other","name":"acl","version":"1.0"}`:                                  400, // another tenant's
+		`{"kind":"skip","channel":"prod","source":"tenant:acme","name":"geo","version":"1.0"}`:                                   404,
+		`{"kind":"skip","channel":"prod","source":"tenant:acme","name":"acl","version":"9.9"}`:                                   404,
+		`{"kind":"skip","channel":"nope","source":"tenant:acme","name":"acl","version":"1.0"}`:                                   404,
 	} {
 		call(want, "PUT", T+"/decisions", ta, body)
 	}
@@ -130,9 +130,9 @@ func TestDecisionRoutes(t *testing.T) {
 	for _, c := range []struct{ method, path, tok, body string }{
 		{"GET", T + "/channels/staging/decisions", carl, ""},
 		{"GET", T + "/decisions", carl, ""},
-		{"PUT", T + "/decisions", carl, `{"kind":"skip","channel":"prod","source":"tenant","name":"acl","version":"1.0"}`},
+		{"PUT", T + "/decisions", carl, `{"kind":"skip","channel":"prod","source":"tenant:acme","name":"acl","version":"1.0"}`},
 		{"DELETE", T + "/decisions/" + skip["id"].(string), carl, ""},
-		{"PUT", T + "/decisions", aud, `{"kind":"skip","channel":"prod","source":"tenant","name":"acl","version":"1.0"}`},
+		{"PUT", T + "/decisions", aud, `{"kind":"skip","channel":"prod","source":"tenant:acme","name":"acl","version":"1.0"}`},
 		{"DELETE", T + "/decisions/" + skip["id"].(string), aud, ""},
 		{"GET", T + "/decisions", m.toks["server user"], ""},
 		{"GET", T + "/channels/prod/decisions", m.toks["server user"], ""},
@@ -192,19 +192,17 @@ func TestChannelAdminEvents(t *testing.T) {
 		}
 		return r
 	}
-	m.catalogueEntry(t, "acl", "1.0")
-	for _, c := range []struct{ method, path, body string }{
+	for _, c := range []struct{ method, path, body string }{ // acl 1.0 is the env's, of the tenant's own source
 		{"POST", T + "/grants", `{"principal":"subject:corp|aud","verbs":["audit"]}`},
 		{"POST", T + "/channels", `{"name":"prod2","kind":"signed"}`},
 		{"PUT", T + "/channels/prod/hold", `{"hold":"1h"}`},
 		{"PUT", T + "/channels/prod2/hold", `{"hold":"1h"}`},
 		{"PUT", T + "/channels/staging/hold", `{"hold":"1h"}`},
-		{"PUT", T + "/channels/prod/sources/acl", `{"source":"tenant","mode":"manual"}`},
+		{"PUT", T + "/channels/prod/sources/acl", `{"source":"tenant:acme","mode":"manual"}`},
 		// the channel's own events: its DuckDB versions, a follow set and cleared
 		{"DELETE", T + "/channels/prod/duckdb-versions/v1.9.0", ""},
-		{"POST", T + "/publishers", `{"name":"ci"}`},
-		{"PUT", T + "/channels/prod/follows/publisher:ci", ""},
-		{"DELETE", T + "/channels/prod/follows/publisher:ci", ""},
+		{"PUT", T + "/channels/prod/follows/tenant:acme", ""}, // spec 0053 phase 5a-3: the tenant's own source
+		{"DELETE", T + "/channels/prod/follows/tenant:acme", ""},
 	} {
 		if r := m.call(t, c.method, c.path, ta, c.body); r.status >= 300 {
 			t.Fatalf("%s %s: %d %s", c.method, c.path, r.status, r.body)
@@ -313,23 +311,18 @@ func TestCatalogueHomeReads(t *testing.T) {
 	if e := es[0].(map[string]any); len(es) != 1 || e["held_until"] != nil {
 		t.Fatalf("the entry: %v", es)
 	}
-	call(200, "PUT", T+"/channels/prod/sources/tiles", `{"source":"tenant","mode":"manual"}`)
+	call(200, "PUT", T+"/channels/prod/sources/tiles", `{"source":"tenant:acme","mode":"manual"}`)
 	if s := call(200, "GET", T+"/channels/prod/sources/tiles", "").json(t); s["waiting"] != "1.1" || s["waits_until"] != nil {
 		t.Fatalf("a manual rule's waiting: %v", s)
 	}
 	// an auto rule whose candidate is within the channel's delay: waits_until, and it waits (spec 0053:
 	// the one delay; its source's hold delays no automatic placement)
-	call(201, "POST", T+"/publishers", `{"name":"ci"}`)
-	pid, err := m.st.ResolveSource(ctx, m.tenantID(t), "publisher:ci")
-	if err != nil {
-		t.Fatal(err)
-	}
-	geo := store.Build{TenantID: m.tenantID(t), Source: pid, Name: "geo", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP,
+	geo := store.Build{TenantID: m.tenantID(t), Source: store.TenantSource(m.tenantID(t)), Name: "geo", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP,
 		DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("e", 64), Origin: store.OriginPublication, Checked: true, CreatedBy: "os:1:t"}
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &geo) }); err != nil {
 		t.Fatal(err)
 	}
-	call(200, "PUT", T+"/channels/prod/sources/geo", `{"source":"publisher:ci","mode":"auto"}`)
+	call(200, "PUT", T+"/channels/prod/sources/geo", `{"source":"tenant:acme","mode":"auto"}`)
 	call(200, "PUT", T+"/channels/prod/hold", `{"hold":"3h"}`)
 	found := false
 	for _, x := range call(200, "GET", T+"/channels/prod/sources", "").json(t)["sources"].([]any) {
@@ -346,7 +339,7 @@ func TestCatalogueHomeReads(t *testing.T) {
 	call(201, "POST", T+"/blocks", `{"body_hash":"`+b.BodyHash+`","reason":"CVE"}`)
 	call(201, "POST", T+"/blocks", `{"body_hash":"`+strings.Repeat("f", 64)+`","reason":"ahead"}`)
 	one := call(200, "GET", T+"/blocks/"+b.BodyHash, "").json(t)
-	if bs := one["builds"].([]any); len(bs) != 1 || bs[0].(map[string]any)["source"] != "tenant" || bs[0].(map[string]any)["name"] != "tiles" ||
+	if bs := one["builds"].([]any); len(bs) != 1 || bs[0].(map[string]any)["source"] != "tenant:acme" || bs[0].(map[string]any)["name"] != "tiles" ||
 		bs[0].(map[string]any)["version"] != "1.0" || bs[0].(map[string]any)["platform"] != "linux_amd64" || bs[0].(map[string]any)["slot"] != "v2.0.0" {
 		t.Fatalf("a block's builds: %v", one)
 	}

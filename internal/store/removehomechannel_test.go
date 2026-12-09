@@ -20,10 +20,9 @@ import (
 // source all came by promotion or a placement by hand (a promotion gate stays a gate), else its
 // follow's where the channel follows its source, auto for a publisher or an upstream (the channel
 // served what landed), manual for the tenant; rules replace no removed source (replaced ""); a
-// channel's dismissal (of a follow's skip) goes, the tenant's and a skip stay; the rows are read and
-// written without the dropped columns, the converted rules act (the pass's due rules, a lazy mirror
-// asked for a followed name, a manual rule telling what waits), and a level-65 binary no longer runs
-// here (min_reader 66).
+// channel's dismissal (of a follow's skip) goes, the tenant's and a skip stay, and a level-65 binary
+// no longer runs here (min_reader 66). Pinned at 66 (spec 0053 phase 5a-3: 0068 refuses a store
+// holding what it seeds), its reads through today's code dropped.
 func TestMigrationRemoveHomeChannel(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Fresh(t, 1)[0]
@@ -34,7 +33,7 @@ func TestMigrationRemoveHomeChannel(t *testing.T) {
 		id := func(k string) string { return k + "0000000-0000-0000-0000-000000000000" }
 		tid, prod, dev, core, pid, uid := id("t"), id("c"), id("d"), id("k"), id("p"), id("u")
 		future := store.TimeArg(s, time.Now().Add(48*time.Hour))
-		up, pub := store.UpstreamSource(uid), store.PublisherSource(pid)
+		up, pub := store.UpstreamSource(uid), "publisher:"+pid
 		for _, q := range [][]any{
 			{"INSERT INTO tenants (id, name, display_name, state, created_at, version) VALUES (?, 'acme', '', 'active', ?, 1)", tid, now},
 			{"INSERT INTO channels (id, tenant_id, name, kind, created_at, version, release_version) VALUES (?, ?, 'prod', 'signed', ?, 1, 1)", prod, tid, now},
@@ -107,7 +106,7 @@ func TestMigrationRemoveHomeChannel(t *testing.T) {
 				t.Fatalf("%s: %v", q[0], err)
 			}
 		}
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, 66); err != nil {
 			t.Fatal(err)
 		}
 		if n, err := store.CountRaw(ctx, s, "schema_migrations", "version = 66 AND min_reader = 66"); err != nil || n != 1 {
@@ -145,55 +144,6 @@ func TestMigrationRemoveHomeChannel(t *testing.T) {
 			if n, err := store.CountRaw(ctx, s, "decisions", "id = ?", d.id); err != nil || (n == 1) != d.kept {
 				t.Errorf("decision %s: %d %v, kept %v", d.id[:1], n, err, d.kept)
 			}
-		}
-		// read and written without the dropped columns
-		inTx(t, s, func(tx *store.Tx) error {
-			if u, err := tx.GetUpstream(ctx, tid, "core"); err != nil || u.ID != uid {
-				t.Errorf("the upstream: %+v %v", u, err)
-			}
-			if p, err := tx.GetPublisher(ctx, tid, "ci"); err != nil || p.ID != pid {
-				t.Errorf("the publisher: %+v %v", p, err)
-			}
-			if b, err := tx.GetBuild(ctx, id("b")); err != nil || b.Source != pub {
-				t.Errorf("the build: %+v %v", b, err)
-			}
-			if fs, err := tx.FollowsTx(ctx, prod); err != nil || len(fs) != 1 || fs[0].Source != up {
-				t.Errorf("the follow: %+v %v", fs, err)
-			}
-			u := store.Upstream{TenantID: tid, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example", Mode: store.ModeMirror,
-				FetchMode: store.FetchEager, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t"}
-			if err := tx.InsertUpstream(ctx, &u); err != nil {
-				return err
-			}
-			b := store.Build{TenantID: tid, Source: up, Name: "json", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP,
-				DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("2", 64), Origin: store.OriginUpstream, CreatedBy: "os:1:t"}
-			return tx.FindOrInsertBuild(ctx, &b)
-		})
-		// the converted rules act: the pass looks at the auto and follow ones (not the tenant's), a miss of
-		// prod's followed json is offered to the lazy mirror, and a manual rule tells what waits
-		rules, err := s.DueRules(ctx, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		due := map[[2]string]string{}
-		for _, r := range rules {
-			due[[2]string{r.ChannelID, r.Name}] = r.Mode
-		}
-		if due[[2]string{dev, "geo"}] != store.RuleAuto || due[[2]string{prod, "json"}] != store.RuleFollow || due[[2]string{dev, "old"}] != store.RuleManual ||
-			due[[2]string{prod, "gate"}] != store.RuleManual {
-			t.Errorf("the due rules: %v", due)
-		}
-		if _, ok := due[[2]string{dev, "maps"}]; ok {
-			t.Errorf("the tenant's rule is the pass's: %v", due)
-		}
-		pts, _, err := s.ChannelPullThrough(ctx, prod)
-		if err != nil || len(pts) != 1 || pts[0].UpstreamID != uid || !pts[0].Asks || !pts[0].Ruled["json"] {
-			t.Errorf("prod's pull-through: %+v %v", pts, err)
-		}
-		told, err := s.TellWaiting(ctx, store.DueRule{TenantID: tid, ChannelID: dev, Name: "maps", Source: store.SourceTenant, Mode: store.RuleManual},
-			time.Now().Add(time.Minute), "1.0", func(*store.Tx) error { return nil })
-		if err != nil || !told {
-			t.Errorf("a manual rule's tell: %v %v", told, err)
 		}
 		if err := store.CheckAs(ctx, s, 65); !errors.Is(err, store.ErrSchemaTooNew) {
 			t.Fatalf("a level-65 binary on a level-66 database: %v", err)

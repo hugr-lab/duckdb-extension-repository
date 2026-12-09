@@ -37,13 +37,13 @@ func (h *Handler) publishErr(w http.ResponseWriter, err error, bodyRef bool) {
 		problem(w, http.StatusBadRequest, typeInvalid, "the file is not a DuckDB extension: "+publicMessage(err))
 	case errors.Is(err, release.ErrLicenseKeys):
 		problem(w, http.StatusBadRequest, typeInvalid, "the file's licence key block is malformed (license_keys): "+
-			"a publisher publishes only builds whose keys kista reads (kista ext inspect)")
+			"only builds whose keys kista reads are published (kista ext inspect)")
 	case errors.Is(err, release.ErrOtherSource):
 		// spec 0031: the caller may place here, so it learns the name's source
 		problem(w, http.StatusConflict, typeSource, publicRefusal(err))
 	case errors.Is(err, store.ErrSourceGone):
-		// spec 0033 phase A2: the publisher, or the key that signed the request, was removed while the
-		// upload was in flight; it fails as a revoked key's request does
+		// spec 0033 phase A2: the key that signed the request was removed while the upload was in
+		// flight; it fails as a revoked key's request does
 		unauthorized(w)
 	case errors.Is(err, release.ErrRevoked):
 		// spec 0053 phase 4d: a revoked entry placed (nothing places it again)
@@ -166,7 +166,7 @@ func (h *Handler) readUpload(w http.ResponseWriter, r *http.Request, c caller) (
 		return upload{}, false
 	}
 	a, _ := c.actor()
-	done, ok := h.slot(w, a.String(), c.tenant.ID)
+	done, ok := h.slot(w, c.shareName(a), c.tenant.ID)
 	if !ok {
 		return upload{}, false
 	}
@@ -178,28 +178,23 @@ func (h *Handler) readUpload(w http.ResponseWriter, r *http.Request, c caller) (
 	return u, true
 }
 
-// keyID is the id of the publisher's key that signed the request, "" for another caller.
+// keyID is the id of the tenant's publisher key that signed the request, "" for another caller.
 func keyID(c caller) string {
-	if c.pub == nil || len(c.pub.Publishers) == 0 {
+	if c.pub == nil {
 		return ""
 	}
-	return c.pub.Publishers[0].KeyID
+	return c.pub.KeyID
 }
 
-// keySources are the ids of the caller's matched publishers, sources of licence keys (spec 0021;
-// spec 0053: every publisher).
-func keySources(c caller) []string {
+// keyFingerprint is that key's fingerprint, "" for another caller.
+func keyFingerprint(c caller) string {
 	if c.pub == nil {
-		return nil
+		return ""
 	}
-	var out []string
-	for _, m := range c.pub.Publishers {
-		out = append(out, m.Publisher.ID)
-	}
-	return out
+	return c.pub.Fingerprint
 }
 
-// provenance of a publication: the actor, and a publisher's credential (spec 0008, 0023).
+// provenance of a publication: the actor, and a publisher key's credential (spec 0008, 0023).
 func provenance(a authz.Actor, c caller) string {
 	if c.pub != nil {
 		return c.pub.Provenance(a.String())
@@ -240,7 +235,7 @@ func (h *Handler) answerReleases(w http.ResponseWriter, r *http.Request, c calle
 }
 
 // isAdmin reports whether the caller administers the path's extension (it then sees who changed
-// releases; publishers do not).
+// releases; holders of publish or promote do not).
 func (h *Handler) isAdmin(r *http.Request, c caller, p params) bool {
 	a, ok := c.actor()
 	if !ok {

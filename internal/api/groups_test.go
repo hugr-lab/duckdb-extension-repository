@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -269,11 +270,12 @@ func TestGrantPrincipals(t *testing.T) {
 	if _, err := cli.AddGrant(ctx, admin, "acme", "role:corp|team", []string{"admin"}, tenants.GrantOn{PackageGroup: "platform"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cli.AddPublisher(ctx, admin, "acme", "ci"); err != nil {
+	if _, err := cli.AddGrant(ctx, admin, "acme", "client:corp|ci", []string{"publish"}, tenants.GrantOn{Package: "acl"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cli.AddGrant(ctx, admin, "acme", "publisher:ci", []string{"publish"}, tenants.GrantOn{Package: "acl"}); err != nil {
-		t.Fatal(err)
+	// spec 0053 phase 5a-3: a publisher is no principal
+	if _, err := cli.AddGrant(ctx, admin, "acme", "publisher:ci", []string{"publish"}, tenants.GrantOn{Package: "acl"}); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("a publisher's grant: %v", err)
 	}
 	tom := m.toks["tenant admin"]
 	r := m.call(t, "GET", T+"/grants/principals", tom, "")
@@ -281,7 +283,7 @@ func TestGrantPrincipals(t *testing.T) {
 	for _, x := range r.json(t)["principals"].([]any) {
 		counts[x.(map[string]any)["principal"].(string)] = x.(map[string]any)["grants"].(float64)
 	}
-	if counts["subject:corp|eve"] != 2 || counts["subject:corp|tom"] != 1 || counts["role:corp|team"] != 1 || counts["publisher:ci"] != 1 || len(counts) != 6 {
+	if counts["subject:corp|eve"] != 2 || counts["subject:corp|tom"] != 1 || counts["role:corp|team"] != 1 || counts["client:corp|ci"] != 1 || len(counts) != 6 {
 		t.Fatalf("principals: %s", r.body)
 	}
 	page := m.call(t, "GET", T+"/grants/principals?prefix=subject:corp|&limit=3", tom, "").json(t)

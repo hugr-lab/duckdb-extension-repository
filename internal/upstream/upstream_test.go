@@ -398,8 +398,14 @@ func placeOwn(rel *release.Service, channel string, file []byte, name string) ([
 	if err != nil {
 		return nil, false, err
 	}
-	return rel.Place(ctx, admin, "acme", channel, name, release.PlaceOptions{Source: store.SourceTenant, Version: b.PackageVersion})
+	return rel.Place(ctx, admin, "acme", channel, name, release.PlaceOptions{Source: ownLabel, Version: b.PackageVersion})
 }
+
+// ownLabel is the tenant's own source as callers name it (spec 0053 phase 5a-3: tenant:<its name>).
+const ownLabel = "tenant:acme"
+
+// own is the tenant's own source as stored (tenant:<its id>).
+func (en *env) own(t *testing.T) string { return store.TenantSource(en.tenantID(t)) }
 
 // sync requests a run and runs it on this replica.
 func (en *env) sync(t *testing.T, dryRun bool) upstream.Result {
@@ -602,7 +608,7 @@ func TestOtherSourceAndBlocks(t *testing.T) {
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 || r.Counts[store.CellMissing] != 1 {
 			t.Fatalf("the first run: %+v", r)
 		}
-		if rs := en.releases(t, "tresor"); len(rs) != 1 || rs[0].Source != store.SourceTenant {
+		if rs := en.releases(t, "tresor"); len(rs) != 1 || rs[0].Source != en.own(t) {
 			t.Fatalf("tresor, the tenant's in prod: %+v", rs)
 		}
 		// the upstream's acl holds the name: the tenant's release of it is refused, naming the source
@@ -612,7 +618,7 @@ func TestOtherSourceAndBlocks(t *testing.T) {
 			t.Fatalf("a release under the upstream's name: %v", err)
 		}
 		// switched to the tenant: its release lands; the upstream's cells are unchanged in the catalogue
-		if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "acl", "tenant", ""); err != nil {
+		if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "acl", ownLabel, ""); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := placeOwn(en.rel, "prod", later, "acl"); err != nil {

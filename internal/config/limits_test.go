@@ -48,8 +48,11 @@ func TestCeilings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.Limits.Ceilings.Settings(); got != store.DefaultCeilings() {
+	if got := cfg.Limits.Ceilings.Settings(); got != store.DefaultCeilings() || got.PublisherKeys != 100 {
 		t.Fatalf("none set: %+v", got)
+	}
+	if got := Default().Limits.Ceilings.Settings(); got != store.DefaultCeilings() {
+		t.Fatalf("the default configuration's: %+v", got)
 	}
 	cfg, err = Load(write(t, base+"limits: { channels: 1500, ceilings: { channels: 2000, issuers: 4, max_hold: 240h } }\n"), nil)
 	if err != nil {
@@ -81,5 +84,13 @@ func TestCeilings(t *testing.T) {
 		if _, err := Load(write(t, base+bad), nil); err == nil || !strings.Contains(err.Error(), "limits") {
 			t.Errorf("%s: %v", bad, err)
 		}
+	}
+	// spec 0053 phase 5a-3: publishers are gone, and their ceiling with them; a tenant's publisher keys
+	// keep theirs
+	if _, err := Load(write(t, base+"limits: { ceilings: { publishers: 3 } }\n"), nil); err == nil {
+		t.Error("limits.ceilings.publishers was taken")
+	}
+	if cfg, err := Load(write(t, base+"limits: { ceilings: { publisher_keys: 3 } }\n"), nil); err != nil || cfg.Limits.Ceilings.Settings().PublisherKeys != 3 {
+		t.Errorf("limits.ceilings.publisher_keys: %v", err)
 	}
 }

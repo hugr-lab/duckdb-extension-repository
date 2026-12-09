@@ -86,8 +86,8 @@ func (s *AuthAdmin) AddIssuer(ctx context.Context, a authz.Actor, tenant string,
 		return store.Issuer{}, err
 	}
 	if auth.RefusedIssuer(is.URL) {
-		return store.Issuer{}, fmt.Errorf("%w: %s is a CI token issuer's: it issues tokens to any workflow for any audience; a publisher signs its "+
-			"requests with a key instead (spec 0023)", store.ErrInvalid, is.URL)
+		return store.Issuer{}, fmt.Errorf("%w: %s is a CI token issuer's: it issues tokens to any workflow for any audience; CI signs its "+
+			"requests with one of the tenant's publisher keys instead (spec 0023; kista admin tenant publisher-key add)", store.ErrInvalid, is.URL)
 	}
 	jwksURI, err := s.IssuerJWKS(ctx, tenant, is)
 	if err != nil {
@@ -297,27 +297,16 @@ func (s *AuthAdmin) AddGrant(ctx context.Context, a authz.Actor, tenant, princip
 	}
 	g := store.Grant{TenantID: t.ID, Kind: kind, Value: value, Package: extension, PackageType: on.PackageType, Verbs: verbs,
 		CreatedBy: a.String()}
-	if kind == store.PrincipalPublisher {
-		g.Value = ""
-	}
 	g.Verbs = dedupe(g.Verbs)
 	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{"kista/tenant-auth/" + t.ID}, func(tx *store.Tx) error {
-		if kind == store.PrincipalPublisher {
-			p, err := tx.GetPublisher(ctx, t.ID, value)
-			if err != nil {
-				return err
-			}
-			g.PublisherID, g.PublisherName = p.ID, p.Name
-		} else {
-			rec, err := tx.GetIssuer(ctx, t.ID, issuer)
-			if err != nil {
-				return err
-			}
-			if kind == store.PrincipalIssuer && len(rec.RequiredClaims) == 0 {
-				return fmt.Errorf("%w: an issuer: grant needs the record to have required claims (any account of a shared issuer could use it)", store.ErrInvalid)
-			}
-			g.IssuerID, g.IssuerName = rec.ID, rec.Name
+		rec, err := tx.GetIssuer(ctx, t.ID, issuer)
+		if err != nil {
+			return err
 		}
+		if kind == store.PrincipalIssuer && len(rec.RequiredClaims) == 0 {
+			return fmt.Errorf("%w: an issuer: grant needs the record to have required claims (any account of a shared issuer could use it)", store.ErrInvalid)
+		}
+		g.IssuerID, g.IssuerName = rec.ID, rec.Name
 		if channel != "" {
 			c, err := tx.GetChannel(ctx, tenant, channel)
 			if err != nil {

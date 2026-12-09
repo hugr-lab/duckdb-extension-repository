@@ -345,7 +345,7 @@ check() {
 	place() {
 		local f=$duck/extensions/$1.duckdb_extension
 		ka catalogue add acme - -name "$1" "${@:2}" <"$f" >/dev/null
-		ka release place acme/prod -name "$1" -source tenant \
+		ka release place acme/prod -name "$1" -source tenant:acme \
 			-version "$("$work/kista" ext inspect "$f" | awk -F': *' '/^extension version/ {print $2}')" "${@:2}"
 	}
 	place httpfs || true # already there on a second check
@@ -486,7 +486,7 @@ ecs_check() {
 		ok POST "tenants/acme/catalogue/extensions/${ext%%:*}/builds?version=$v&platform=$(field "$f" platform)&visibility=${ext##*:}" \
 			"$ten" -H 'Content-Type: application/octet-stream' --data-binary "@$f"
 		ok POST "tenants/acme/channels/prod/extensions/${ext%%:*}/releases/place" "$srv" -H "$json" \
-			-d "$(jq -cn --arg v "$v" '{source: "tenant", version: $v}')"
+			-d "$(jq -cn --arg v "$v" '{source: "tenant:acme", version: $v}')"
 	done
 	curl -sf "https://$ehost/acme/prod/.well-known/duckdb-extension-repo.json" >"$work/ecs-wellknown.json"
 	jq -r '.signature_keys[0]' "$work/ecs-wellknown.json" >"$work/ecs-channel.pem"

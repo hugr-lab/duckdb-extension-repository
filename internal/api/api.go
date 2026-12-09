@@ -381,8 +381,8 @@ type caller struct {
 	verified   bool                // a valid token (server or tenant)
 	server     bool                // a valid server token
 	admin      bool                // a server administrator's
-	pub        *auth.Publication   // a publisher's credential (spec 0008)
-	signed     *auth.SignedRequest // a publisher's signed request (spec 0023)
+	pub        *auth.Publication   // a publisher key's credential (spec 0023; spec 0053 phase 5a-3)
+	signed     *auth.SignedRequest // a publisher key's signed request (spec 0023)
 }
 
 func (c caller) anonymous() bool { return !c.verified }
@@ -390,19 +390,24 @@ func (c caller) anonymous() bool { return !c.verified }
 // held is what the caller's principals hold in the tenant (none for a caller without principals).
 func (c caller) held() auth.Held { return auth.HeldBy(c.principals, c.ta) }
 
+// shareName names whose shares a request spends (the upload slots, the metadata write rate): its
+// actor's, and a publisher key's own (spec 0053 phase 5a-3: every key acts as publisher:<tenant>,
+// one busy key does not hold up another).
+func (c caller) shareName(a authz.Actor) string {
+	if c.pub != nil && c.pub.KeyID != "" {
+		return a.String() + "/" + c.pub.KeyID
+	}
+	return a.String()
+}
+
 // actor is the caller as the services see it; false for a caller with no rights to act on anything
 // (anonymous, a server token that is not an administrator's).
 func (c caller) actor() (authz.Actor, bool) {
 	switch {
 	case c.admin:
 		return authz.Actor{Kind: authz.ActorServer, ID: c.id.Issuer.Name + "|" + c.id.Who()}, true
-	case c.pub != nil:
-		names := make([]string, 0, len(c.pub.Publishers))
-		for _, m := range c.pub.Publishers {
-			names = append(names, m.Publisher.Name)
-		}
-		return authz.Actor{Kind: authz.ActorPublisher, ID: c.tenant.Name + "/" + strings.Join(names, ","),
-			Tenant: c.tenant.Name, Principals: c.principals}, true
+	case c.pub != nil: // spec 0053 phase 5a-3: every key of the tenant is one actor, publisher:<tenant>
+		return authz.Actor{Kind: authz.ActorPublisher, ID: c.tenant.Name, Tenant: c.tenant.Name}, true
 	case c.principals != nil:
 		return authz.Actor{Kind: authz.ActorPrincipal, ID: c.tenant.Name + "/" + c.id.Issuer.ID + "|" + c.id.Who(),
 			Tenant: c.tenant.Name, Principals: c.principals}, true
@@ -476,8 +481,8 @@ const (
 	pathVerbs                     // any of the rule's verbs on the path's resource (spec 0008: publish, promote), or a server administrator
 	tenantPrincipal               // a token's principal of the path's tenant (its handler decides what it reads), or a server administrator
 	// tenantCaller: any verified caller of the path's tenant (spec 0036: an entry's metadata), a
-	// signed request from any of its publishers included on a route that admits publishers; its
-	// service decides, every refusal the same 404
+	// signed request by any of its publisher keys included on a route that admits them; its service
+	// decides, every refusal the same 404
 	tenantCaller
 )
 
@@ -495,7 +500,8 @@ type rule struct {
 	manage bool         // management: a fresh token; for a write, a named writer
 	body   bool         // the request has a JSON body; any other request has none
 	raw    bool         // the request's body is a file (the publication route, spec 0008)
-	// publishers marks the routes a publisher's credential may call (spec 0008); on other public
+	// publishers marks the routes a publisher key's signed request may call (spec 0023; spec 0053
+	// phase 5a-3: the publication, an entry's metadata and icon, attachments, whoami); on other public
 	// routes it is anonymous, on the rest not a token
 	publishers bool
 	// closed: server administrators reach a tenant whose deletion started (spec 0019: its record,
@@ -527,11 +533,13 @@ func (rt route) match(segs []string) (params, bool) {
 
 var routes []route
 
-// readers may read an extension's releases: its administrators and its publishers (spec 0008).
+// readers may read an extension's releases: its administrators and the principals holding publish or
+// promote on it (spec 0008; a publisher key reads none, spec 0053 phase 5a-3).
 var readers = []authz.Verb{authz.VerbAdmin, authz.VerbPublish, authz.VerbPromote}
 
 // attachmentReaders may reach the extension's attachment routes (spec 0011; the service decides
-// exactly), attachmentWriters may attach (publishers attach an SBOM or provenance).
+// exactly), attachmentWriters may attach (a holder of publish, or a publisher key, attaches an SBOM or
+// provenance).
 var (
 	attachmentReaders = []authz.Verb{authz.VerbAdmin, authz.VerbAudit}
 	attachmentWriters = []authz.Verb{authz.VerbAdmin, authz.VerbPublish}
@@ -648,23 +656,24 @@ func init() {
 		{"tenants/{t}/channels/{c}/duckdb-versions/{v}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).removeChannelVersion)}},
 		// spec 0033: the tenant's catalogue, read by its administrators
 		{"tenants/{t}/catalogue", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogue)}},
-		// publishing into the catalogue only: publish on the name tenant-wide (a publisher's signed
-		// request); before the entry's route, which an extension named "extensions" would match
+		// publishing into the catalogue only: publish on the name tenant-wide (a principal's, or a
+		// publisher key's signed request); before the entry's route, which an extension named
+		// "extensions" would match
 		{"tenants/{t}/catalogue/extensions/{ext}/builds", map[string]rule{
 			http.MethodPost: {access: pathVerbs, verbs: []authz.Verb{authz.VerbPublish}, manage: true, raw: true, publishers: true,
 				handle: (*Handler).publishToCatalogue}}},
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogueEntry)}},
 		{"tenants/{t}/catalogue/builds/{id}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).purgeEntry)}},
 		// spec 0036: an entry's metadata and its icon, an access rule of their own: any verified caller
-		// of the tenant, any of its publishers' signed requests included; the service decides by the
+		// of the tenant, its publisher keys' signed requests included; the service decides by the
 		// entry's source
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}/meta", map[string]rule{
 			http.MethodGet: {access: tenantCaller, manage: true, publishers: true, handle: (*Handler).entryMeta},
 			http.MethodPut: {access: tenantCaller, manage: true, body: true, publishers: true, handle: (*Handler).setEntryMeta}}},
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}/icon", map[string]rule{
 			http.MethodGet: {access: tenantCaller, manage: true, publishers: true, handle: (*Handler).entryIcon}}},
-		// spec 0033 phase B: withdrawing a version of a publisher (server administrators; spec 0053: a
-		// source's take-back is server-wide)
+		// spec 0033 phase B: withdrawing a version of the tenant's own source (server administrators;
+		// spec 0053: a source's take-back is server-wide)
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw", map[string]rule{
 			http.MethodPost: mb(serverAdmin, (*Handler).withdraw)}},
 		// spec 0031: a name's source in a channel ({name}, not {ext}: a channel's administrators)
@@ -698,17 +707,16 @@ func init() {
 		{"tenants/{t}/channels/{c}/keys/{id}/activate", map[string]rule{http.MethodPost: m(pathAdmin, (*Handler).activateKey)}},
 		{"tenants/{t}/channels/{c}/keys/{id}/retire", map[string]rule{http.MethodPost: m(pathAdmin, (*Handler).retireKey)}},
 		{"tenants/{t}/channels/{c}/releases", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).channelReleases)}},
-		// spec 0008: the extension's release reads are open to publishers (spec 0053 phase 4d: publication
-		// is into the catalogue only, promotion a placement)
+		// spec 0008: the extension's release reads (spec 0053 phase 5a-3: a publisher key reads none)
 		{"tenants/{t}/channels/{c}/extensions/{ext}/releases", map[string]rule{
-			http.MethodGet: {access: pathVerbs, verbs: readers, manage: true, publishers: true, handle: (*Handler).extReleases}}},
+			http.MethodGet: {access: pathVerbs, verbs: readers, manage: true, handle: (*Handler).extReleases}}},
 		// spec 0033: placing a catalogue build by hand (promote on the name; spec 0053: a promote holder
-		// places what the previous channel of the order serves)
+		// places what the previous channel of the order serves; phase 5a-3: never a publisher key)
 		{"tenants/{t}/channels/{c}/extensions/{ext}/releases/place", map[string]rule{
-			http.MethodPost: {access: pathVerbs, verbs: []authz.Verb{authz.VerbPromote}, manage: true, body: true, publishers: true,
+			http.MethodPost: {access: pathVerbs, verbs: []authz.Verb{authz.VerbPromote}, manage: true, body: true,
 				handle: (*Handler).placeRelease}}},
 		{"tenants/{t}/channels/{c}/extensions/{ext}/releases/{id}", map[string]rule{
-			http.MethodGet: {access: pathVerbs, verbs: readers, manage: true, publishers: true, handle: (*Handler).getRelease},
+			http.MethodGet: {access: pathVerbs, verbs: readers, manage: true, handle: (*Handler).getRelease},
 			// spec 0016 phase 2: purging a yanked release
 			http.MethodDelete: m(pathAdmin, (*Handler).purgeRelease)}},
 		// spec 0010: events, read with audit on the tenant (admin implies it) or by server administrators;
@@ -735,14 +743,10 @@ func init() {
 		{"tenants/{t}/stats/usage", map[string]rule{http.MethodGet: m(tenantPrincipal, (*Handler).statsUsage)}},
 		{"events/{id}", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).serverEvent)}},
 		{"event-kinds", idx((*Handler).eventKinds)},
-		{"tenants/{t}/publishers", map[string]rule{http.MethodGet: audited((*Handler).listPublishers),
-			http.MethodPost: mb(pathAdmin, (*Handler).addPublisher)}},
-		{"tenants/{t}/publishers/{name}", map[string]rule{http.MethodGet: audited((*Handler).getPublisher),
-			http.MethodDelete: m(pathAdmin, (*Handler).removePublisher)}},
-		// spec 0023: a publisher's public SSH keys
-		{"tenants/{t}/publishers/{name}/keys", map[string]rule{http.MethodGet: audited((*Handler).listPublisherKeys),
+		// spec 0023, spec 0053 phase 5a-3: the tenant's publisher keys (its auditors read them)
+		{"tenants/{t}/publisher-keys", map[string]rule{http.MethodGet: audited((*Handler).listPublisherKeys),
 			http.MethodPost: mb(pathAdmin, (*Handler).addPublisherKey)}},
-		{"tenants/{t}/publishers/{name}/keys/{id}", map[string]rule{http.MethodGet: audited((*Handler).getPublisherKey),
+		{"tenants/{t}/publisher-keys/{id}", map[string]rule{http.MethodGet: audited((*Handler).getPublisherKey),
 			http.MethodDelete: m(pathAdmin, (*Handler).removePublisherKey)}},
 		{"tenants/{t}/blocks", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).listBlocks),
 			http.MethodPost: mb(pathAdmin, (*Handler).addBlock)}},
@@ -1117,7 +1121,7 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 		case c.id.IssuedAt.Before(h.o.Now().Add(-h.o.AdminTokenMaxAge)):
 			reason = "stale token"
 		case r.Method != http.MethodGet && r.Method != http.MethodHead && c.pub == nil && c.id.Who() == "":
-			// (a publisher is named by its publishers, whatever its token's sub)
+			// (a publisher key's request is named by the tenant's publisher, publisher:<tenant>)
 			reason = "unnamed writer"
 		}
 		if reason != "" {
@@ -1271,6 +1275,14 @@ func (h *Handler) record(r *http.Request, rt route, p params, method string, sw 
 		}
 		sw.tenant = t
 	}
+	// a publisher key's request names the key (spec 0053 phase 5a-3: every key acts as
+	// publisher:<tenant>; the writer coalesces by the key too)
+	keyed := func(f map[string]any) map[string]any {
+		if sw.actor.pub != nil && sw.actor.pub.KeyID != "" {
+			f["key"] = sw.actor.pub.KeyID
+		}
+		return f
+	}
 	switch {
 	case sw.authFailure != "":
 		h.o.Events.Refusal(r.Context(), sw.tenant.ID, "anonymous", "auth.failure", audit.Refused, subject,
@@ -1280,9 +1292,9 @@ func (h *Handler) record(r *http.Request, rt route, p params, method string, sw 
 		for k, v := range sw.refusal {
 			f[k] = v
 		}
-		h.o.Events.Refusal(r.Context(), sw.tenant.ID, actor, "authz.refused", audit.Refused, subject, f)
+		h.o.Events.Refusal(r.Context(), sw.tenant.ID, actor, "authz.refused", audit.Refused, subject, keyed(f))
 	case sw.status >= 500:
 		h.o.Events.Refusal(r.Context(), sw.tenant.ID, actor, "request.failed", audit.Failed, subject,
-			map[string]any{"route": route, "status": sw.status})
+			keyed(map[string]any{"route": route, "status": sw.status}))
 	}
 }

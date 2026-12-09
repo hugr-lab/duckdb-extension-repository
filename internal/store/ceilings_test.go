@@ -65,3 +65,18 @@ func TestConfiguredCeilings(t *testing.T) {
 		}
 	})
 }
+
+// initialCeilings are the ceilings in force before any test sets them: the package's own.
+var initialCeilings = store.CurrentCeilings()
+
+// The ceilings in force before a configuration sets them are DefaultCeilings (spec 0053 phase 5a-3,
+// post-PR review: a default changed in one place and not the other is a ceiling that differs by
+// whether the configuration was applied).
+func TestCeilingsInForceAreTheDefaults(t *testing.T) {
+	if initialCeilings != store.DefaultCeilings() {
+		t.Fatalf("in force at start: %+v\nthe defaults: %+v", initialCeilings, store.DefaultCeilings())
+	}
+	if d := store.DefaultCeilings(); d.PublisherKeys != 100 {
+		t.Fatalf("limits.ceilings.publisher_keys by default: %d", d.PublisherKeys)
+	}
+}

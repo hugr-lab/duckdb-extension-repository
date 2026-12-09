@@ -82,7 +82,7 @@ func (s *Service) SetDecision(ctx context.Context, a authz.Actor, tenant string,
 	}
 	src, err := s.Store.ResolveSource(ctx, t.ID, in.Source)
 	if errors.Is(err, store.ErrNoSource) {
-		return DecisionView{}, false, fmt.Errorf("%w: %q is not a source of the tenant (tenant, upstream:<an upstream>, publisher:<a publisher>)",
+		return DecisionView{}, false, fmt.Errorf("%w: %q is not a source of the tenant (tenant:<the tenant>, upstream:<an upstream>)",
 			store.ErrInvalid, in.Source)
 	}
 	if err != nil {

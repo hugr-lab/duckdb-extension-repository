@@ -22,7 +22,7 @@ import (
 var placer = authz.Actor{Kind: authz.ActorSystem, ID: "placement"}
 
 // PlaceOptions name what to place by hand: a version of the name from a source of the tenant (as
-// answers name it: tenant, upstream:<name>, publisher:<name>).
+// answers name it: tenant:<the tenant's name>, upstream:<name>).
 type PlaceOptions struct {
 	Source, Version string
 	// PackageType is the build's type a caller names ("": the channel's); another type than the
@@ -74,7 +74,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 	case errors.Is(err, store.ErrNoSource) && !admin:
 		return nil, false, missing
 	case errors.Is(err, store.ErrNoSource):
-		return nil, false, fmt.Errorf("%w: %q is not a source of the tenant (tenant, upstream:<an upstream>, publisher:<a publisher>)",
+		return nil, false, fmt.Errorf("%w: %q is not a source of the tenant (tenant:<the tenant>, upstream:<an upstream>)",
 			store.ErrInvalid, o.Source)
 	case err != nil:
 		return nil, false, err
@@ -161,8 +161,8 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 	}
 	if len(items) == 0 {
 		if revoked {
-			return nil, false, fmt.Errorf("%w: every build of %s %s from %s the channel serves was revoked (its publisher key revoked with "+
-				"purge_held, or its publisher removed, after it was released); nothing places it again", ErrRevoked, name, o.Version, o.Source)
+			return nil, false, fmt.Errorf("%w: every build of %s %s from %s the channel serves was revoked (its publisher key removed with "+
+				"purge_held after it was released); nothing places it again", ErrRevoked, name, o.Version, o.Source)
 		}
 		if !admin {
 			return nil, false, missing
@@ -243,7 +243,7 @@ type served struct {
 }
 
 // versionOrder orders a source's versions, older first, for channel cells (at; none: across every
-// cell). A publisher's and the tenant's are ordered by their strings (CompareVersions), wherever. An
+// cell). The tenant's own are ordered by their strings (CompareVersions), wherever. An
 // upstream's are not (spec 0053 phase 4b): core and community versions are often commit hashes, which
 // kista does not order. What the upstream serves now is the newer, per cell: for a channel cell
 // (DuckDB version, platform), the version whose body the upstream's own cell of that DuckDB version

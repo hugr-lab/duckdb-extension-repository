@@ -741,9 +741,7 @@ func TestDistributorLayerRemoved(t *testing.T) {
 	m := newMgmt(t)
 	sa, ta := m.toks["server admin"], m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"
-	if r := m.call(t, "POST", T+"/publishers", ta, `{"name":"ci"}`); r.status != 201 {
-		t.Fatalf("a publisher: %d %s", r.status, r.body)
-	}
+	m.addKey(t, ta, "acme") // spec 0053 phase 5a-3: a key of the tenant (publishers are gone)
 	if r := m.call(t, "POST", T+"/upstreams", ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"]}`); r.status != 201 {
 		t.Fatalf("an upstream: %d %s", r.status, r.body)
 	}
@@ -766,15 +764,15 @@ func TestDistributorLayerRemoved(t *testing.T) {
 		}
 	}
 	for path, body := range map[string]string{
-		"/api/v1/tenants": `{"name":"beta","holder_id":"org-1"}`,
-		T + "/publishers": `{"name":"enterest-ci","distributor":"enterest"}`,
+		"/api/v1/tenants":     `{"name":"beta","holder_id":"org-1"}`,
+		T + "/publisher-keys": `{"public_key":"` + newSigner(t).authKey + `","distributor":"enterest"}`,
 	} {
 		if r := m.call(t, "POST", path, sa, body); r.status != 400 {
 			t.Errorf("POST %s %s: %d %s", path, body, r.status, r.body)
 		}
 	}
 	for _, c := range []struct{ path, tok string }{
-		{"/api/v1/whoami", sa}, {T, sa}, {T, ta}, {T + "/publishers/ci", ta}, {T + "/upstreams/core", ta}, {"/api/v1/credentials", sa},
+		{"/api/v1/whoami", sa}, {T, sa}, {T, ta}, {T + "/publisher-keys", ta}, {T + "/upstreams/core", ta}, {"/api/v1/credentials", sa},
 		{"/api/v1/tenant-credentials", sa},
 	} {
 		r := m.call(t, "GET", c.path, c.tok, "")

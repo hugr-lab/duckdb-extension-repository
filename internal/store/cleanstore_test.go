@@ -27,13 +27,13 @@ func TestMigrationCleanStore(t *testing.T) {
 					'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')`, tn.ID, ch.ID, false, store.TimeArg(s, time.Now()))
 			}},
 			{"a publisher", func(s *store.Store, tn store.Tenant, _ store.Channel) error {
-				return s.InTx(ctx, "", func(tx *store.Tx) error {
-					return tx.InsertPublisher(ctx, &store.Publisher{TenantID: tn.ID, Name: "ci"})
-				})
+				// as the schema at that level has it (publishers: until migration 0068)
+				return store.ExecRaw(ctx, s, `INSERT INTO publishers (id, tenant_id, name, created_at, created_by)
+					VALUES ('p0000000-0000-0000-0000-000000000000', ?, 'ci', ?, 'os:1:t')`, tn.ID, store.TimeArg(s, time.Now()))
 			}},
 			{"a build", func(s *store.Store, tn store.Tenant, _ store.Channel) error {
 				b := cppBuild(tn, "acl", "1.0", "a")
-				b.Source = store.SourceTenant
+				b.Source = store.TenantSource(tn.ID)
 				return s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
 			}},
 		} {

@@ -1,9 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
 // The catalogue as the tenant's home and the decision queue (spec 0041). e2e/run.sh set up nightly,
-// with a day's delay, following the publisher enterest-ci (which loses hello_acme to nightly's rule
-// naming the tenant for it, spec 0053: an event, follow.skip), and the tenant's atlas 1.0 and 1.1
-// under a manual rule in prod: 1.1 waits there.
+// with a day's delay, following the tenant's own source (spec 0053 phase 5a-3: its key's publications
+// and its administrators' builds alike; its manual rule for hello_acme names the same source, so the
+// rule stays), and the tenant's atlas 1.0 and 1.1 under a manual rule in prod: 1.1 waits there.
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
@@ -28,16 +28,18 @@ test('the home: the catalogue against the channels', async ({ page }) => {
   const head = page.getByRole('row').first()
   await expect(head.getByRole('link', { name: 'nightly', exact: true })).toBeVisible()
   await expect(head.getByRole('link', { name: 'prod', exact: true })).toBeVisible()
-  await expect(head.getByText(/follows publisher:enterest-ci/)).toBeVisible()
-  // atlas: prod's manual rule, 1.1 waiting; nightly takes nothing of it
+  await expect(head.getByText(/follows tenant:acme/)).toBeVisible()
+  // atlas: prod's manual rule, 1.1 waiting; nightly's follow takes it too, as every name of the source
+  // it serves
   const atlas = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'atlas', exact: true }) })
-  await expect(atlas.getByText('manual', { exact: true })).toBeVisible()
-  await expect(atlas.getByText('→ waits')).toBeVisible()
-  await expect(atlas.getByRole('button', { name: 'Add a rule for atlas in nightly' })).toHaveCount(1)
+  const atlasProd = atlas.getByRole('cell').filter({ has: page.getByRole('button', { name: 'Set the rule for atlas in prod' }) })
+  await expect(atlasProd.getByText('manual', { exact: true })).toBeVisible()
+  await expect(atlasProd.getByText('→ waits')).toBeVisible()
+  await expect(atlas.getByRole('button', { name: 'Set the rule for atlas in nightly' })).toHaveCount(1)
   await expect(atlas.getByRole('button', { name: 'Set the rule for atlas in prod' })).toHaveCount(1)
   await expect(page.getByRole('link', { name: /decisions? waits?/ })).toBeVisible()
-  // tiles, enterest-ci's: nightly's follow takes it, its next placement when nightly's day's delay
-  // ends (spec 0053: the one delay)
+  // tiles, the key's publication: nightly's follow takes it, its next placement when nightly's day's
+  // delay ends (spec 0053: the one delay)
   // (the follow takes it at the placement pass's look: every minute)
   const tiles = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'tiles', exact: true }) })
   const nightly = tiles.getByRole('cell').nth(2)
@@ -73,8 +75,9 @@ test('a skip is kept in kista: undone, made again, remembered across a reload an
   // the matrix leaves the skipped version out too
   await nav(page, 'Catalogue').click()
   const row = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'atlas', exact: true }) })
-  await expect(row.getByText('manual', { exact: true })).toBeVisible()
-  await expect(row.getByText('→ waits')).toHaveCount(0)
+  const prod = row.getByRole('cell').filter({ has: page.getByRole('button', { name: 'Set the rule for atlas in prod' }) })
+  await expect(prod.getByText('manual', { exact: true })).toBeVisible()
+  await expect(prod.getByText('→ waits')).toHaveCount(0)
 
   // a server administrator opening the tenant sees the same queue
   const other = await (await browser.newContext()).newPage()
@@ -89,7 +92,7 @@ test('a skip is kept in kista: undone, made again, remembered across a reload an
 test('a name in no channel dismissed, the dismissal undone and made again', async ({ page }) => {
   await signIn(page, '/ui/t/acme/', 'tom')
   await queue(page).click()
-  // the tenant's maps, taken by no channel
+  // the tenant's maps, taken by nightly's follow only
   const maps = page.getByRole('group', { name: 'maps actions' })
   await expect(maps).toBeVisible()
   await maps.getByRole('button', { name: 'Dismiss' }).click()
@@ -117,7 +120,7 @@ test('a block says what its body is', async ({ page }) => {
   await expect(page.getByText('Names a follow skips')).toHaveCount(0)
 
   // atlas 1.0's body, from its entry's read, blocked: the block names it
-  const read = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/tenants/acme/catalogue/tenant/extensions/atlas')
+  const read = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/tenants/acme/catalogue/tenant:acme/extensions/atlas')
   await nav(page, 'Catalogue').click()
   await page.getByRole('link', { name: 'atlas', exact: true }).click()
   const entry = (await (await read).json()) as { versions: { version: string; builds: { body_hash: string }[] }[] }
@@ -128,7 +131,7 @@ test('a block says what its body is', async ({ page }) => {
   await page.getByRole('button', { name: 'Block…' }).click()
   await confirm(page, 'Block')
   const blocked = page.getByRole('row').filter({ has: page.getByRole('cell', { name: hash }) })
-  await expect(blocked.getByText('atlas 1.0, linux_amd64, tenant')).toBeVisible()
+  await expect(blocked.getByText('atlas 1.0, linux_amd64, tenant:acme')).toBeVisible()
   await blocked.getByRole('button', { name: 'Unblock…' }).click()
   await confirm(page, 'Unblock')
   await expect(page.getByText('Nothing blocked.')).toBeVisible()

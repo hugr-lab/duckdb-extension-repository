@@ -113,7 +113,7 @@ func TestPublication(t *testing.T) {
 		t.Fatalf("publish: %d %s", r.status, r.body)
 	}
 	b := r.json(t)
-	if b["visibility"] != "private" || b["origin"] != "publication" || b["source"] != "tenant" {
+	if b["visibility"] != "private" || b["origin"] != "publication" || b["source"] != "tenant:acme" {
 		t.Fatalf("the build: %v", b)
 	}
 	if again := m.upload(t, P+"newext"+q, tok("pat"), file); again.status != 200 || again.json(t)["id"] != b["id"] {
@@ -140,7 +140,7 @@ func TestPublication(t *testing.T) {
 		t.Fatalf("the order: %d %s", r.status, r.body)
 	}
 	const SP, PP = "/api/v1/tenants/acme/channels/staging/extensions/httpfs/releases/place", "/api/v1/tenants/acme/channels/prod/extensions/httpfs/releases/place"
-	body := `{"source":"tenant","version":"1.0"}`
+	body := `{"source":"tenant:acme","version":"1.0"}`
 	if r := m.call(t, "POST", SP, m.toks["server admin"], body); r.status != 201 {
 		t.Fatalf("httpfs placed in staging: %d %s", r.status, r.body)
 	}
@@ -182,7 +182,7 @@ func TestPlacementAndBlocks(t *testing.T) {
 	}
 	hash := r.json(t)["body_hash"].(string)
 	const PR = "/api/v1/tenants/acme/channels/prod/extensions/newext/releases/place"
-	body := `{"source":"tenant","version":"1.0"}`
+	body := `{"source":"tenant:acme","version":"1.0"}`
 	if r := m.call(t, "POST", PR, tok("rm"), body); r.status != 404 { // no order: prod has no previous channel
 		t.Errorf("a placement without a previous channel: %d %s", r.status, r.body)
 	}
@@ -205,7 +205,7 @@ func TestPlacementAndBlocks(t *testing.T) {
 	if r := m.call(t, "POST", PR, tok("ci"), body); r.status != 404 {
 		t.Errorf("place without promote: %d", r.status)
 	}
-	if r := m.call(t, "POST", PR, tok("rm"), `{"source":"tenant","version":"1.0","visibility":"public"}`); r.status != 400 {
+	if r := m.call(t, "POST", PR, tok("rm"), `{"source":"tenant:acme","version":"1.0","visibility":"public"}`); r.status != 400 {
 		t.Errorf("widening visibility: %d", r.status)
 	}
 	if r := m.call(t, "POST", "/api/v1/tenants/acme/channels/prod/extensions/newext/releases/promote", tok("rm"),

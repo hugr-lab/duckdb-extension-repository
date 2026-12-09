@@ -10,7 +10,7 @@ import (
 
 // testLicense is a licence row of a holder, as a verified import would store it.
 func testLicense(tenantID, name, holder string) store.License {
-	return store.License{TenantID: tenantID, Name: name, Entry: store.PublisherSource("ci"), LicenseID: "lic-" + name, Issuer: "https://issuer.example", HolderID: holder,
+	return store.License{TenantID: tenantID, Name: name, Entry: store.TenantSource("ci"), LicenseID: "lic-" + name, Issuer: "https://issuer.example", HolderID: holder,
 		Holder: "Holder", Plan: "pro", Token: "t." + name, Key: "kid", IssuedAt: 1, ExpiresAt: 4102444800, GraceUntil: 4103049600,
 		Source: store.LicenseImport, Visibility: store.Private, Actor: "os:1:test"}
 }
@@ -44,7 +44,7 @@ func TestLaterLicenses(t *testing.T) {
 		put := func(tenantID, packageType, entry, name, issuer, holderID, kid string, iat int64) {
 			t.Helper()
 			l := testLicense(tenantID, name, holderID)
-			l.PackageType, l.Entry, l.Issuer, l.Key, l.IssuedAt, l.LicenseID = packageType, store.PublisherSource(entry), issuer, kid, iat, entry
+			l.PackageType, l.Entry, l.Issuer, l.Key, l.IssuedAt, l.LicenseID = packageType, store.TenantSource(entry), issuer, kid, iat, entry
 			if err := putLicense(s, l); err != nil {
 				t.Fatal(err)
 			}
@@ -61,7 +61,7 @@ func TestLaterLicenses(t *testing.T) {
 			t.Helper()
 			var out []string
 			if err := s.InTx(ctx, "", func(tx *store.Tx) error {
-				ls, err := tx.LaterLicenses(ctx, acme.ID, pkgtype.Default, "tresor", store.PublisherSource(entry), issuer, holderID, iat)
+				ls, err := tx.LaterLicenses(ctx, acme.ID, pkgtype.Default, "tresor", store.TenantSource(entry), issuer, holderID, iat)
 				for _, l := range ls {
 					out = append(out, l.LicenseID)
 				}

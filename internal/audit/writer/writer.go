@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -121,7 +122,9 @@ func (w *Writer) drop(tenant, kind string, n int) {
 
 // Refusal records a refusal or a failure, rate-limited: one a second per (tenant, actor, kind),
 // carrying the count of those suppressed since (a key's trailing count is emitted once it is
-// quiet). Beyond refusalBurst a minute in a tenant, refusals are keyed by the client's prefix
+// quiet); a publisher key's (its id in the fields' "key", spec 0053 phase 5a-3: every key of a
+// tenant is one actor, publisher:<tenant>) per key, the actor written unchanged. Beyond
+// refusalBurst a minute in a tenant, refusals are keyed by the client's prefix
 // instead of the actor (a flood of identities is one key per network); beyond kindCeiling events a
 // minute of a (tenant, kind), by nothing (one key).
 func (w *Writer) Refusal(ctx context.Context, tenantID, actor string, kind audit.Kind, outcome, subject string, fields map[string]any) {
@@ -135,6 +138,9 @@ func (w *Writer) Refusal(ctx context.Context, tenantID, actor string, kind audit
 	w.newMinute(now)
 	w.minute[tenantID]++
 	who := actor
+	if key, _ := fields["key"].(string); key != "" && strings.HasPrefix(actor, "publisher:") {
+		who = actor + "/" + key
+	}
 	switch {
 	case w.kinds[[2]string{tenantID, string(kind)}] >= kindCeiling:
 		who = "*"

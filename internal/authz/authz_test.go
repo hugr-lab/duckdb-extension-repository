@@ -196,3 +196,36 @@ func TestServerAdmin(t *testing.T) {
 		}
 	}
 }
+
+// Spec 0053 phase 5a-3: a publisher actor is one of a tenant's keys, publisher:<tenant>, holding no
+// grant: it publishes any name of any type into its own tenant's catalogue, and does nothing else (no
+// promote, no admin, no install, no audit; nothing on a channel, nothing in another tenant, nothing
+// server-wide); it holds nothing.
+func TestPublisherKeyActor(t *testing.T) {
+	ctx := context.Background()
+	g := authz.Grants{} // a key's decision reads no store
+	key := authz.Actor{Kind: authz.ActorPublisher, ID: "acme", Tenant: "acme"}
+	if key.String() != "publisher:acme" {
+		t.Fatalf("the actor: %s", key)
+	}
+	for _, r := range []authz.Resource{{Tenant: "acme"}, {Tenant: "acme", Package: "tresor"},
+		{Tenant: "acme", Package: "pg", PackageType: otherType}} {
+		if err := g.Allow(ctx, key, authz.VerbPublish, r); err != nil {
+			t.Errorf("publish on %+v: %v", r, err)
+		}
+	}
+	for _, v := range []authz.Verb{authz.VerbPromote, authz.VerbAdmin, authz.VerbAudit, authz.Verb(store.VerbInstall)} {
+		if err := g.Allow(ctx, key, v, authz.Resource{Tenant: "acme", Package: "tresor"}); !errors.Is(err, authz.ErrDenied) {
+			t.Errorf("%s: %v", v, err)
+		}
+	}
+	for _, r := range []authz.Resource{{Tenant: "acme", Channel: "prod", Package: "tresor"}, {Tenant: "acme", Channel: "prod"},
+		{Tenant: "other", Package: "tresor"}, authz.Server} {
+		if err := g.Allow(ctx, key, authz.VerbPublish, r); !errors.Is(err, authz.ErrDenied) {
+			t.Errorf("publish on %+v: %v", r, err)
+		}
+	}
+	if h, err := g.Held(ctx, key, "acme"); err != nil || len(h.Grants)+len(h.GroupGrants) != 0 {
+		t.Errorf("a key holds: %+v %v", h, err)
+	}
+}

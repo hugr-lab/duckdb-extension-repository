@@ -23,8 +23,8 @@ import (
 )
 
 // Spec 0036 phase 1: a catalogue entry's metadata, an icon and a summary. A tenant's administrators
-// and server administrators write the tenant's sources' entries; a publisher, by a signed request,
-// its own. Every refusal is the same not-found.
+// and server administrators write the tenant's sources' entries; a publisher key, by a signed
+// request, the tenant's own source's (spec 0053 phase 5a-3). Every refusal is the same not-found.
 
 // MetaLimits bound an entry's metadata (spec 0050: the metadata block's settings, which replace
 // spec 0036's constants).
@@ -244,8 +244,9 @@ type metaTarget struct {
 }
 
 // metaTarget decides whether a caller reaches an entry's metadata (spec 0036), to write or to read,
-// and resolves it: a tenant-wide administrator or a server administrator any source's; a publisher,
-// by a signed request, its own source only (publisher:<its name>). The entry must exist: a build of
+// and resolves it: a tenant-wide administrator or a server administrator any source's; a publisher
+// key, by a signed request, its tenant's own source only (tenant:<the tenant's name>; spec 0053
+// phase 5a-3). The entry must exist: a build of
 // the name and type from the source. Every refusal is authz.ErrDenied or store.ErrNotFound, both the
 // same 404.
 func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, label, name string) (metaTarget, error) {
@@ -269,10 +270,7 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 		if x.t.State != store.TenantActive {
 			return x, authz.ErrDenied
 		}
-		x.src = sourceOf(a)
-		if !strings.HasPrefix(x.src, store.SourcePublisherPrefix) {
-			return x, authz.ErrDenied
-		}
+		x.src = store.TenantSource(x.t.ID)
 		if labels, err = s.Store.SourceLabels(ctx, x.t.ID); err != nil {
 			return x, err
 		}
@@ -368,7 +366,7 @@ func checkWrite(cur store.EntryMeta, had bool, w MetaWrite, keep string) error {
 
 // SetEntryMeta writes an entry's metadata, replacing what it had (spec 0036). A new icon is checked
 // (internal/icon). Before anything is uploaded the write is checked against the entry's current
-// metadata (stale, a kept icon changed), a publisher and its key against the store, and a new icon
+// metadata (stale, a kept icon changed), a publisher key against the store, and a new icon
 // against the source's byte cap (catalogue.max_bytes, its growth only; a tenant's or a server
 // administrator's write is not bounded); an icon the entry has already is not uploaded again while
 // its object is there and matches (and is uploaded after all if the entry's icon changed
@@ -431,7 +429,7 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 		return EntryMetaView{}, err
 	}
 	if a.Kind == authz.ActorPublisher {
-		if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error { return tx.PublicationLive(ctx, x.src, w.KeyID) }); err != nil {
+		if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error { return tx.PublicationLive(ctx, w.KeyID) }); err != nil {
 			return EntryMetaView{}, err
 		}
 	}
@@ -508,8 +506,8 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 			}
 		}
 		if a.Kind == authz.ActorPublisher {
-			if err := tx.PublicationLive(ctx, x.src, w.KeyID); err != nil {
-				return err // the publisher or its key removed meanwhile: nothing is written
+			if err := tx.PublicationLive(ctx, w.KeyID); err != nil {
+				return err // its key removed meanwhile: nothing is written
 			}
 		}
 		cur, had, err := tx.EntryMeta(ctx, x.t.ID, x.typ, x.src, x.name)
@@ -560,8 +558,8 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 		}
 		f := map[string]any{"source": x.label, "name": x.name, "summary": next.Summary, "icon": next.IconSHA256, "icon_before": cur.IconSHA256,
 			"docs": eventLink(next.Docs), "homepage": eventLink(next.Homepage), "repository": eventLink(next.Repository), "license": next.License}
-		if w.KeyFingerprint != "" {
-			f["key"] = w.KeyFingerprint
+		if w.KeyID != "" {
+			f["key"], f["fingerprint"] = w.KeyID, w.KeyFingerprint
 		}
 		return tx.Event(ctx, x.t.ID, a.String(), "catalogue.meta", "ext:"+x.name, typedEvent(f, x.typ))
 	})

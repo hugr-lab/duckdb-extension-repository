@@ -13,7 +13,7 @@ backup.
 
 | State | Where | What it holds | Backed up with |
 | --- | --- | --- | --- |
-| The database | PostgreSQL, SQL Server or SQLite (`store`) | tenants, channels, DuckDB versions, keys (public keys and signer references), key history, releases and their signatures, blob records (body length and chunk digests), issuers, grants, publishers, upstreams, attachments' records, events, statistics, the deployment id and its storage domain's pin | the engine's own backups; `kista admin backup` for SQLite |
+| The database | PostgreSQL, SQL Server or SQLite (`store`) | tenants, channels, DuckDB versions, keys (public keys and signer references), key history, releases and their signatures, blob records (body length and chunk digests), issuers, grants, publisher keys, upstreams, attachments' records, events, statistics, the deployment id and its storage domain's pin | the engine's own backups; `kista admin backup` for SQLite |
 | Blob storage | the storage domain's store (`blob.domains`: `fs`, `s3`, `azureblob`, `gcs`) | extension bodies (`streams/`), attachment contents (`attachments/`), the domain marker `kista-domain.json` | the object store's own backup, snapshots or versioning |
 | Private keys | each key source (`signers.sources`; key files in `signers.file_dir`) | the channel signing keys, and the tenants' client keys (a lost client key means every source refuses the tenant until a new key's public key is registered there) | the key source's own backup; kista never sees private keys |
 
@@ -154,11 +154,15 @@ kista keeps no second copy of a body. A body comes back only by uploading the sa
    `kista admin release list <tenant>/<channel>`;
 2. mark them with `blob verify -full -mark`, so they are served `503` rather than failing;
 3. add the same file again: `kista admin catalogue add <tenant> <file> -name <name>` (with the same
-   `-private` as the build), or let the publisher run again. When the body's record is marked,
+   `-private` as the build), or let CI publish it again. When the body's record is marked,
    adding the file uploads the stream again and clears the mark.
 
 A mirrored body is fetched again only when its upstream's copy changes, so repair it the same way
-with the upstream's file. A placement in another channel reuses the stored body and uploads nothing.
+with the upstream's file. That add lands a second build of the body in the tenant's own source
+(`tenant:<tenant>`), which the channels following that source, or holding an `auto` rule of the
+name, place at once: purge it afterwards (`kista admin catalogue purge <tenant> <build id>`, the id
+the add printed; a release a channel made of it is purged first, `release yank` then `release
+purge`). A placement in another channel reuses the stored body and uploads nothing.
 
 ## Restoring an older database: consequences
 
@@ -172,7 +176,7 @@ A restored database is the state at the time of its backup:
 - **Releases.** Releases made after the backup are gone, and their slots are free again. Bodies
   uploaded after the backup are orphans in the store and are collected after `gc.grace` once
   `gc.interval` is set, or by `kista admin blob gc -apply`.
-- **Grants, issuers, publishers and upstreams** go back too; publisher keys registered after the
+- **Grants, issuers, publisher keys and upstreams** go back too; publisher keys registered after the
   backup no longer work, and keys removed since are back: remove them again.
 - **Objects deleted since the backup** (by the collector, or by hand) show up as `missing` in
   `blob verify`.

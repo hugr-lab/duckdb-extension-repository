@@ -38,7 +38,7 @@ var (
 	admin     = authz.Actor{Kind: authz.ActorPrincipal, ID: "acme/kc|tom", Tenant: "acme"}
 	extAdmin  = authz.Actor{Kind: authz.ActorPrincipal, ID: "acme/kc|eve", Tenant: "acme"}
 	auditor   = authz.Actor{Kind: authz.ActorPrincipal, ID: "acme/kc|ann", Tenant: "acme"}
-	publisher = authz.Actor{Kind: authz.ActorPublisher, ID: "acme/ci", Tenant: "acme"}
+	publisher = authz.Actor{Kind: authz.ActorPublisher, ID: "acme", Tenant: "acme"} // spec 0053 phase 5a-3: every key of acme
 	nobody    = authz.Actor{Kind: authz.ActorPrincipal, ID: "acme/kc|nob", Tenant: "acme"}
 )
 
@@ -123,12 +123,12 @@ func TestAttachRules(t *testing.T) {
 	if _, err := e.svc.Attach(ctx, extAdmin, "acme", pkgtype.Of("tresor"), e.in(e.body, store.KindNotes, attachment.Markdown, "# ok")); err != nil {
 		t.Fatalf("extension admin: %v", err)
 	}
-	// a publisher: an SBOM or provenance, for a body it published, as itself
+	// a publisher key: an SBOM or provenance, for a body the tenant's keys published, as publisher:acme
 	p, err := e.svc.Attach(ctx, publisher, "acme", pkgtype.Of("tresor"), e.in(e.body, store.KindSBOM, attachment.CycloneDX, sbom))
 	if err != nil || p.Origin != store.AttachedByPublisher || p.AttachedBy != publisher.String() {
 		t.Fatalf("publisher: %+v %v", p, err)
 	}
-	// it supersedes its own
+	// it supersedes its own, whichever key wrote it (one actor)
 	if p2, err := e.svc.Attach(ctx, publisher, "acme", pkgtype.Of("tresor"), attachment.AttachInput{BodyHash: e.body, Kind: store.KindSBOM,
 		MediaType: attachment.CycloneDX, Title: "x", Content: []byte(sbom), Supersedes: p.ID}); err != nil || p2.Supersedes != p.ID {
 		t.Fatalf("a publisher superseding its own: %+v %v", p2, err)

@@ -387,7 +387,7 @@ func wireProduce(t *testing.T) wireWorld {
 	}
 	// the source's index (spec 0050), as anyone reads it: the entry given its metadata and an icon,
 	// then the root, the part it names, the info of the build the part lists, and the icon
-	if r := src.call(t, "PUT", wireAPI+"/catalogue/tenant/extensions/wire/meta", src.toks["tenant admin"],
+	if r := src.call(t, "PUT", wireAPI+"/catalogue/tenant:acme/extensions/wire/meta", src.toks["tenant admin"],
 		`{"docs":"https://docs.example/wire","homepage":"https://wire.example","repository":"https://github.com/acme/wire","license":"Apache-2.0",`+
 			iconBody("A wire fixture", pngIcon(t, 64))[1:]); r.status != 200 {
 		t.Fatalf("the entry's metadata: %d %s", r.status, r.body)
@@ -406,8 +406,8 @@ func wireProduce(t *testing.T) wireWorld {
 		t.Fatalf("the source's part: %s", partFile)
 	}
 	infoFile, iconFile := index(part.Builds[0].Href), index(part.Icon.Href)
-	// a publisher's version placed and withdrawn with a reason, then the tenant suspended: what it
-	// still says to a token holding install on that name
+	// a key's version (spec 0053 phase 5a-3: the tenant's own source) placed and withdrawn with a
+	// reason, then the tenant suspended: what it still says to a token holding install on that name
 	sa := src.toks["server admin"]
 	must := func(what string, want int, r resp) {
 		t.Helper()
@@ -415,13 +415,11 @@ func wireProduce(t *testing.T) wireWorld {
 			t.Fatalf("%s: %d %s", what, r.status, r.body)
 		}
 	}
-	must("the publisher", 201, src.call(t, "POST", wireAPI+"/publishers", sa, `{"name":"enterest-ci"}`))
-	must("its grant", 201, src.call(t, "POST", wireAPI+"/grants", sa, `{"principal":"publisher:enterest-ci","verbs":["publish"],"extension":"geo_tools"}`))
 	must("its build", 201, src.upload(t, wireAPI+"/catalogue/extensions/geo_tools/builds?version=1.0&platform=linux_amd64",
-		src.addKey(t, sa, "acme", "enterest-ci"), built(t, "1.0", "geo_tools_duckdb_cpp_init")))
+		src.addKey(t, sa, "acme"), built(t, "1.0", "geo_tools_duckdb_cpp_init")))
 	must("its placement", 201, src.call(t, "POST", wireAPI+"/channels/prod/extensions/geo_tools/releases/place", sa,
-		`{"source":"publisher:enterest-ci","version":"1.0"}`))
-	must("its withdrawal", 200, src.call(t, "POST", wireAPI+"/catalogue/publisher:enterest-ci/extensions/geo_tools/versions/1.0/withdraw", sa,
+		`{"source":"tenant:acme","version":"1.0"}`))
+	must("its withdrawal", 200, src.call(t, "POST", wireAPI+"/catalogue/tenant:acme/extensions/geo_tools/versions/1.0/withdraw", sa,
 		`{"reason":"CVE-2026-0001"}`))
 	_, err = src.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|feeder", []string{"install"}, tenants.GrantOn{Package: "geo_tools"})
 	fail("the install grant", err)

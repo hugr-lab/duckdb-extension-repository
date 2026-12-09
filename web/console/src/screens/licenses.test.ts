@@ -28,39 +28,39 @@ describe('licences', () => {
   })
   // spec 0035: a key with the entries it is live for, two of them here
   const names: NameKeys[] = [{ name: 'tresor', keys: [
-    { kid: 'sha256:aa', sources: [{ kind: 'publisher', name: 'enterest-ci', builds: 2 }, { kind: 'upstream', name: 'org', builds: 1 }] },
-    { kid: 'sha256:bb', sources: [{ kind: 'publisher', name: 'ci', builds: 1 }] }] }]
+    { kid: 'sha256:aa', sources: [{ kind: 'tenant', name: 'acme', builds: 2 }, { kind: 'upstream', name: 'org', builds: 1 }] },
+    { kid: 'sha256:bb', sources: [{ kind: 'upstream', name: 'ci', builds: 1 }] }] }]
   it('reads the licence keys of live builds, each with its entries (spec 0021, 0035)', () => {
-    expect(sourcesLine(names[0].keys[0].sources)).toBe('publisher enterest-ci (2 builds) · upstream org (1 build)')
+    expect(sourcesLine(names[0].keys[0].sources)).toBe('tenant acme (2 builds) · upstream org (1 build)')
     // the flag: a licence whose entry's live builds declare its key is not flagged; another entry
     // declaring the key, a removed source's entry, another key or name: flagged
-    expect(declared(names, { name: 'tresor', key: 'sha256:aa', entry: 'publisher:enterest-ci' })).toBe(true)
+    expect(declared(names, { name: 'tresor', key: 'sha256:aa', entry: 'tenant:acme' })).toBe(true)
     expect(declared(names, { name: 'tresor', key: 'sha256:aa', entry: 'upstream:org' })).toBe(true)
-    expect(declared(names, { name: 'tresor', key: 'sha256:aa', entry: 'publisher:ci' })).toBe(false)
-    expect(declared(names, { name: 'tresor', key: 'sha256:aa', entry: 'publisher-id:0190' })).toBe(false)
+    expect(declared(names, { name: 'tresor', key: 'sha256:aa', entry: 'upstream:ci' })).toBe(false)
+    expect(declared(names, { name: 'tresor', key: 'sha256:aa', entry: 'tenant-id:0190' })).toBe(false)
     expect(declared(names, { name: 'tresor', key: 'sha256:cc', entry: 'upstream:org' })).toBe(false)
     expect(declared(names, { name: 'acl', key: 'sha256:aa', entry: 'upstream:org' })).toBe(false)
     // a licence per entry; the entry in the query, after an action's path
-    expect(licenseKey({ name: 'tresor', entry: 'upstream:org' })).not.toBe(licenseKey({ name: 'tresor', entry: 'publisher:ci' }))
-    expect(licensePath('/api/v1/tenants/acme', { name: 'tresor', entry: 'publisher:ci' })).toBe('/api/v1/tenants/acme/licenses/tresor?source=publisher%3Aci')
-    expect(licensePath('/api/v1/tenants/acme', { name: 'tresor', entry: 'publisher:ci' }, 'public'))
-      .toBe('/api/v1/tenants/acme/licenses/tresor/public?source=publisher%3Aci')
+    expect(licenseKey({ name: 'tresor', entry: 'upstream:org' })).not.toBe(licenseKey({ name: 'tresor', entry: 'upstream:ci' }))
+    expect(licensePath('/api/v1/tenants/acme', { name: 'tresor', entry: 'upstream:ci' })).toBe('/api/v1/tenants/acme/licenses/tresor?source=upstream%3Aci')
+    expect(licensePath('/api/v1/tenants/acme', { name: 'tresor', entry: 'upstream:ci' }, 'public'))
+      .toBe('/api/v1/tenants/acme/licenses/tresor/public?source=upstream%3Aci')
   })
   it("chooses an import's entry: listed by its key, preselected only when it is the only one (spec 0035)", () => {
-    expect(entriesFor(names, 'tresor', 'sha256:aa').map((s) => s.name)).toEqual(['enterest-ci', 'org'])
+    expect(entriesFor(names, 'tresor', 'sha256:aa').map((s) => s.name)).toEqual(['acme', 'org'])
     expect(preselect(entriesFor(names, 'tresor', 'sha256:aa'))).toBe('') // never among several
-    expect(preselect(entriesFor(names, 'tresor', 'sha256:bb'))).toBe('publisher:ci')
+    expect(preselect(entriesFor(names, 'tresor', 'sha256:bb'))).toBe('upstream:ci')
     expect(entriesFor(names, 'tresor', 'sha256:cc')).toEqual([]) // none: the user names one, kista decides
     expect(entriesFor(names, 'tresor')).toEqual([])
     expect(entriesFor(undefined, 'tresor', 'sha256:aa')).toEqual([])
     expect(preselect([])).toBe('')
     // the import always names its entry
-    expect(importPath('/api/v1/tenants/acme', 'publisher:enterest-ci')).toBe('/api/v1/tenants/acme/licenses?source=publisher%3Aenterest-ci')
+    expect(importPath('/api/v1/tenants/acme', 'tenant:acme')).toBe('/api/v1/tenants/acme/licenses?source=tenant%3Aacme')
     // it replaces the name's licence in that entry only
     const l = (entry: string, name = 'tresor') => ({ name, entry, id: `${name}@${entry}` }) as License
-    const ls = [l('publisher:ci'), l('upstream:org'), l('upstream:org', 'acl')]
+    const ls = [l('upstream:ci'), l('upstream:org'), l('upstream:org', 'acl')]
     expect(replaced(ls, 'tresor', 'upstream:org')?.id).toBe('tresor@upstream:org')
-    expect(replaced(ls, 'tresor', 'publisher:enterest-ci')).toBeUndefined()
+    expect(replaced(ls, 'tresor', 'tenant:acme')).toBeUndefined()
     expect(replaced(ls, 'tresor', '')).toBeUndefined()
   })
   it('reads a relay run in a line', () => {

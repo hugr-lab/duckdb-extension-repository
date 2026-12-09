@@ -8,8 +8,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Spec 0033 phase A2: a channel's hold (PUT {"hold": "24h"}; spec 0053 phase 4d: a publisher's and an
-// upstream's go).
+// Spec 0033 phase A2: a channel's hold (PUT {"hold": "24h"}; spec 0053 phase 4d: the one hold, a
+// source has none).
 
 // readHold reads a hold's body, {"hold": "<duration>"} ("0s" or "0" for none), or answers 400.
 func readHold(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {

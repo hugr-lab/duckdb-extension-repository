@@ -283,7 +283,7 @@ func TestBundleLicenses(t *testing.T) {
 			// which counts for neither) is refused by each target, and the stored ones stay (no
 			// revocation)
 			other := &licensor{key: otherKey(t)}
-			if _, err := storetest.LicenseKey(ctx, g.st, site.ID, "tresor", store.KeySourcePublisher, "site-ci", &other.key.PublicKey); err != nil {
+			if _, err := storetest.LicenseKey(ctx, g.st, site.ID, "tresor", store.KeySourceTenant, "", &other.key.PublicKey); err != nil {
 				t.Fatal(err)
 			}
 			_, data = g.export(t, plan(""), upstream.ExportOptions{Private: private, Licenses: true})

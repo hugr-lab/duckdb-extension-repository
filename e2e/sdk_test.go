@@ -102,30 +102,23 @@ func TestSDKLicense(t *testing.T) {
 	sign := func(id, plan string, iat, exp int64, extra string) string {
 		return signWith(signKey, id, plan, iat, exp, extra)
 	}
-	// spec 0021: published by a publisher, kista_demo's key block is the key its licences verify
-	// against in that publisher's entry (spec 0053: every publisher's, no mark)
+	// spec 0021: published with one of the tenant's keys, kista_demo's key block is the key its
+	// licences verify against in the tenant's own entry (spec 0053 phase 5a-3)
 	if st := k.publish(t, "kista_demo", k.publisherKey(t, "other-ci")); st != 201 {
 		t.Fatalf("a publication: %d", st)
 	}
-	if _, err := k.licenses.Import(ctx, serveAdmin, "acme", "", "publisher:other-ci", sign("lic-other", "pro", now-60, now+30*86400, ""), licenses.Create); err != nil {
-		t.Fatalf("a licence for a build a publisher published: %v", err)
+	if _, err := k.licenses.Import(ctx, serveAdmin, "acme", "", ownLabel, sign("lic-other", "pro", now-60, now+30*86400, ""), licenses.Create); err != nil {
+		t.Fatalf("a licence for a build the tenant's key published: %v", err)
 	}
-	if err := k.licenses.Remove(ctx, serveAdmin, "acme", "", "kista_demo", "publisher:other-ci", 0); err != nil {
+	if err := k.licenses.Remove(ctx, serveAdmin, "acme", "", "kista_demo", ownLabel, 0); err != nil {
 		t.Fatal(err)
 	}
-	// spec 0031: the channel serves kista_demo from other-ci until its administrator switches it
+	// another key of the tenant publishing it: one source, the same build, placed already
 	ci := k.publisherKey(t, "ci")
-	if st := k.publish(t, "kista_demo", ci); st != 409 {
-		t.Fatalf("a publication under another source: %d", st)
+	if st := k.publish(t, "kista_demo", ci); st != 200 {
+		t.Fatalf("the publication with another key: %d", st)
 	}
-	if _, err := k.rel.SetSource(ctx, serveAdmin, "acme", "prod", "kista_demo", "publisher:ci", ""); err != nil {
-		t.Fatal(err)
-	}
-	// a release of the publisher's own (spec 0033: a slot is a source's)
-	if st := k.publish(t, "kista_demo", ci); st != 201 {
-		t.Fatalf("the publication: %d", st)
-	}
-	stored, err := k.licenses.Import(ctx, serveAdmin, "acme", "", "publisher:ci", sign("lic-pro", "pro", now-60, now+30*86400, ""), licenses.Create)
+	stored, err := k.licenses.Import(ctx, serveAdmin, "acme", "", ownLabel, sign("lic-pro", "pro", now-60, now+30*86400, ""), licenses.Create)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +236,7 @@ func TestSDKLicense(t *testing.T) {
 
 	// an upgrade: a new licence with another plan, seen without reinstalling at a new process's
 	// LOAD (from the repository: the file still holds the old one)
-	ent, err := k.licenses.Import(ctx, serveAdmin, "acme", "", "publisher:ci", sign("lic-ent", "enterprise", now-30, now+60*86400, ""), stored.Version)
+	ent, err := k.licenses.Import(ctx, serveAdmin, "acme", "", ownLabel, sign("lic-ent", "enterprise", now-30, now+60*86400, ""), stored.Version)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +250,7 @@ func TestSDKLicense(t *testing.T) {
 		t.Fatalf("the new licence fetched: %v", got)
 	}
 	// and in a running process with myext_license_refresh(): without the secret first, the file
-	if _, err := k.licenses.Import(ctx, serveAdmin, "acme", "", "publisher:ci", sign("lic-biz", "business", now-20, now+90*86400, ""),
+	if _, err := k.licenses.Import(ctx, serveAdmin, "acme", "", ownLabel, sign("lic-biz", "business", now-20, now+90*86400, ""),
 		ent.Version); err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,9 @@ import (
 	"time"
 )
 
-// Attachments (spec 0011): documents about a body in a tenant, the tenant's own or a publisher's.
+// Attachments (spec 0011): documents about a body in a tenant, its administrators' or a publisher's
+// (spec 0053 phase 5a-3: written with one of the tenant's publisher keys, or by a principal holding
+// publish).
 // A later version's supersedes names the id of the version it supersedes. Until spec 0053's phase 5b
 // reworks the table, a document is also written with issuer_id its id, issued_at its creation,
 // feedable false and issuer empty (NOT NULL columns without a default); none of them is read.
@@ -79,7 +81,8 @@ func (t *Tx) TouchBuild(ctx context.Context, tenantID, packageType, name, bodyHa
 // in the tenant: a build it published into the catalogue (spec 0053 phase 4d: the one publication
 // route), or a release a channel's publication made before; and no other source of the tenant that
 // still exists holds the body (phase 4d, review: a publisher documents only a body that is its own
-// alone).
+// alone; spec 0053 phase 5a-3: every key of the tenant is one actor, publisher:<tenant>, so it
+// documents what any of them published).
 func (t *Tx) PublishedBy(ctx context.Context, tenantID, packageType, name, bodyHash, actor string) (bool, error) {
 	srcs, err := t.strings(ctx, `SELECT DISTINCT b.source FROM builds b WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.body_hash = ?
 AND (b.origin = ? AND b.created_by = ? OR EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.origin = ? AND r.created_by = ?))`,

@@ -25,57 +25,47 @@ func ValidHold(d time.Duration) error {
 
 func seconds(d time.Duration) int64 { return int64(d / time.Second) }
 
-// ErrSourceGone is an arrival from a source that is gone: a removed upstream or publisher, or the
-// publisher key that signed a publication, removed while it was in flight (spec 0033 phase A2: fail
-// closed, a revoked key's upload reaches nothing).
-var ErrSourceGone = errors.New("store: the source is gone (its upstream, publisher or key was removed)")
+// ErrSourceGone is an arrival from a source that is gone: a removed upstream, or the publisher key
+// that signed a publication, removed while it was in flight (spec 0033 phase A2: fail closed, a
+// revoked key's upload reaches nothing).
+var ErrSourceGone = errors.New("store: the source is gone (its upstream or key was removed)")
 
-// SourceLive checks that a source an arrival names still exists (fail closed: a removed upstream or
-// publisher brings nothing; ErrSourceGone), reading its row with a shared lock held until commit,
-// which its removal waits for. The tenant's own source always does.
+// SourceLive checks that a source an arrival names still exists (fail closed: a removed upstream
+// brings nothing; ErrSourceGone), reading its row with a shared lock held until commit, which its
+// removal waits for. The tenant's own source always does.
 func (t *Tx) SourceLive(ctx context.Context, source string) error {
-	var id string
-	var err error
-	switch {
-	case strings.HasPrefix(source, SourcePublisherPrefix):
-		err = t.queryRow(ctx, t.lockedRowQuery("SELECT id FROM publishers", "id = ?", false),
-			strings.TrimPrefix(source, SourcePublisherPrefix)).Scan(&id)
-	case strings.HasPrefix(source, SourceUpstreamPrefix):
-		err = t.queryRow(ctx, t.lockedRowQuery("SELECT id FROM upstreams", "id = ?", false),
-			strings.TrimPrefix(source, SourceUpstreamPrefix)).Scan(&id)
-	default:
-		return nil
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("%w: %s", ErrSourceGone, source)
-	}
-	return err
-}
-
-// PublicationLive checks that a publication's publisher and the key that signed it (keyID, "" for
-// none) still exist, reading their rows with a shared lock held until commit, which removing the key
-// or the publisher waits for (spec 0033 phase A2): the publication's build transaction (which also
-// holds the tenant's auth lock, PublisherAuthLock) and its release's insert both check, so an upload
-// in flight when its key is revoked, or its publisher removed, is refused (ErrSourceGone) instead of
-// landing, or being released, after the removal.
-func (t *Tx) PublicationLive(ctx context.Context, source, keyID string) error {
-	id, ok := strings.CutPrefix(source, SourcePublisherPrefix)
+	id, ok := strings.CutPrefix(source, SourceUpstreamPrefix)
 	if !ok {
 		return nil
 	}
-	var got string
-	err := t.queryRow(ctx, t.lockedRowQuery("SELECT id FROM publishers", "id = ?", false), id).Scan(&got)
-	if err == nil && keyID != "" {
-		err = t.queryRow(ctx, t.lockedRowQuery("SELECT id FROM publisher_keys", "id = ? AND publisher_id = ?", false), keyID, id).Scan(&got)
-	}
+	err := t.queryRow(ctx, t.lockedRowQuery("SELECT id FROM upstreams", "id = ?", false), id).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: %s", ErrSourceGone, source)
 	}
 	return err
 }
 
-// PublisherAuthLock is the lock that orders a tenant's publishers, keys and grants (their changes,
-// spec 0017), which a publication's build transaction takes too (PublicationLive).
+// PublicationLive checks that the publisher key that signed a write (keyID, "" for none: not a
+// key's) still exists, reading its row with a shared lock held until commit, which removing the key
+// waits for (spec 0033 phase A2; spec 0053 phase 5a-3: on the key's id): a publication's build
+// transaction, a metadata write's and an attachment's check it, each holding the tenant's auth lock
+// (PublisherAuthLock) that removing a key takes, so a write in flight when its key is removed is
+// refused (ErrSourceGone) instead of landing after the removal.
+func (t *Tx) PublicationLive(ctx context.Context, keyID string) error {
+	if keyID == "" {
+		return nil
+	}
+	var got string
+	err := t.queryRow(ctx, t.lockedRowQuery("SELECT id FROM publisher_keys", "id = ?", false), keyID).Scan(&got)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: the publisher key %s", ErrSourceGone, keyID)
+	}
+	return err
+}
+
+// PublisherAuthLock is the lock that orders a tenant's publisher keys and grants (their changes,
+// spec 0017), which every build transaction of the tenant's own source, a withdrawal, and a key's
+// metadata write and attachment take too (PublicationLive).
 func PublisherAuthLock(tenantID string) string { return "kista/tenant-auth/" + tenantID }
 
 // SetChannelHold sets a channel's hold and returns the one it had. The placement pass looks at the
@@ -119,23 +109,19 @@ type KeptEntry struct {
 	Channels int
 }
 
-// PurgeHeld deletes, with their licence-key records, a tenant's entries of a publisher that no
-// release holds (spec 0053: a source's hold, removed in its phase 4d, is not what keeps a stolen
-// key's builds out of channels): those published with one of its keys when keyID is set (revoking a
-// stolen key), every one otherwise (removing the publisher). An entry released (by a rule, a follow
-// or by hand), or released once, stays, marked revoked: nothing places it again; its body is to be
-// blocked to stop serving it. It returns the entries it deleted and
+// PurgeHeld deletes, with their licence-key records, a tenant's entries of its own source that no
+// release holds and that one of its publisher keys published (spec 0053: revoking a stolen key; a
+// source's hold, removed in its phase 4d, is not what keeps its builds out of channels). An entry
+// released (by a rule, a follow or by hand), or released once, stays, marked revoked: nothing places
+// it again; its body is to be blocked to stop serving it. It returns the entries it deleted and
 // those it kept. The caller holds the tenant's upstream lock (TenantUpstreamLock), which every
 // release into the tenant's signed channels takes: no placement releases an entry between the check
 // and the deletion.
-func (t *Tx) PurgeHeld(ctx context.Context, tenantID, source, keyID string) ([]Build, []KeptEntry, error) {
+func (t *Tx) PurgeHeld(ctx context.Context, tenantID, keyID string) ([]Build, []KeptEntry, error) {
 	now := t.Now()
 	// a withdrawn entry is left as it is (spec 0033 phase B: its record stays, and it reaches no channel)
-	q, args := "SELECT "+buildCols+" FROM builds WHERE tenant_id = ? AND source = ? AND withdrawn_at IS NULL", []any{tenantID, source}
-	if keyID != "" {
-		q, args = q+" AND publisher_key_id = ?", append(args, keyID)
-	}
-	rows, err := t.query(ctx, q+" ORDER BY created_at, id", args...)
+	rows, err := t.query(ctx, "SELECT "+buildCols+` FROM builds WHERE tenant_id = ? AND source = ? AND publisher_key_id = ?
+AND withdrawn_at IS NULL ORDER BY created_at, id`, tenantID, TenantSource(tenantID), keyID)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -23,7 +23,7 @@ const (
 	ActorOS        ActorKind = "os"        // kista admin: the OS user running the CLI
 	ActorPrincipal ActorKind = "principal" // a tenant token's principals (spec 0006)
 	ActorServer    ActorKind = "server"    // a server administrator's token (spec 0007)
-	ActorPublisher ActorKind = "publisher" // a publisher's credential (spec 0008): publish and promote only
+	ActorPublisher ActorKind = "publisher" // a tenant's publisher key (spec 0023; spec 0053 phase 5a-3): publish only
 	ActorSystem    ActorKind = "system"    // kista itself
 )
 
@@ -100,7 +100,8 @@ func (ServerAdmin) Allow(_ context.Context, a Actor, _ Verb, _ Resource) error {
 
 // Grants is the API's authorizer: OS and server actors (a server administrator; the API makes
 // server actors of administrators only) are allowed everything; a principal actor what its grants
-// in its own tenant allow.
+// in its own tenant allow; a publisher actor (one of the tenant's keys, spec 0053 phase 5a-3: it
+// holds no grant) publish into its own tenant's catalogue, any name, and nothing else.
 type Grants struct {
 	Store *store.Store
 	Auths *auth.TenantAuths
@@ -113,9 +114,11 @@ func (g Grants) Allow(ctx context.Context, a Actor, verb Verb, r Resource) error
 		return nil
 	case ActorPrincipal:
 	case ActorPublisher:
-		if verb != VerbPublish && verb != VerbPromote {
+		// into the catalogue only: never a channel's resource (a placement is an administrator's)
+		if verb != VerbPublish || r.Tenant == "" || r.Tenant != a.Tenant || r.Channel != "" {
 			return ErrDenied
 		}
+		return nil
 	default:
 		return ErrDenied
 	}
@@ -194,7 +197,7 @@ func Covers(h auth.Held, verb string, r Resource) bool {
 // Held is what an actor holds in a tenant (spec 0017: read once to test many resources). OS and
 // server actors hold nothing here: Allow admits them before grants.
 func (g Grants) Held(ctx context.Context, a Actor, tenant string) (auth.Held, error) {
-	if a.Kind != ActorPrincipal && a.Kind != ActorPublisher || a.Tenant != tenant {
+	if a.Kind != ActorPrincipal || a.Tenant != tenant {
 		return auth.Held{}, nil
 	}
 	t, err := g.Store.GetTenant(ctx, tenant)

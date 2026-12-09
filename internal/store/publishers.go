@@ -8,91 +8,6 @@ import (
 	"time"
 )
 
-// Publisher is an identity of a tenant that only publishes (spec 0008; spec 0053 phase 4d: into the
-// catalogue), authenticated by its keys (spec 0023).
-type Publisher struct {
-	ID, TenantID, Name string
-	CreatedAt          time.Time
-	CreatedBy          string
-}
-
-// MaxPublishers is the most publishers a tenant may hold.
-var MaxPublishers = 200
-
-var publisherName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
-
-// InsertPublisher adds a publisher (MaxPublishers, and the tenant's limit).
-func (t *Tx) InsertPublisher(ctx context.Context, p *Publisher) error {
-	if !publisherName.MatchString(p.Name) {
-		return fmt.Errorf("%w: publisher name %q must match [a-z][a-z0-9-]{0,63}", ErrInvalid, p.Name)
-	}
-	var n int
-	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM publishers WHERE tenant_id = ?", p.TenantID).Scan(&n); err != nil {
-		return err
-	}
-	if n >= MaxPublishers {
-		return fmt.Errorf("%w: a tenant holds at most %d publishers", ErrInvalid, MaxPublishers)
-	}
-	p.ID, p.CreatedAt = NewID(), t.Now()
-	_, err := t.exec(ctx, "INSERT INTO publishers (id, tenant_id, name, created_at, created_by) VALUES (?, ?, ?, ?, ?)",
-		p.ID, p.TenantID, p.Name, t.s.d.timeArg(p.CreatedAt), p.CreatedBy)
-	if err := t.s.mapErr(err, "publisher "+p.Name); err != nil {
-		return err
-	}
-	return t.BumpAuth(ctx, p.TenantID)
-}
-
-// GetPublisher reads a tenant's publisher by name.
-func (t *Tx) GetPublisher(ctx context.Context, tenantID, name string) (Publisher, error) {
-	var p Publisher
-	err := t.queryRow(ctx, "SELECT id, tenant_id, name, created_at, created_by FROM publishers WHERE tenant_id = ? AND name = ?",
-		tenantID, name).Scan(&p.ID, &p.TenantID, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy)
-	return p, notFound(err, "publisher "+name)
-}
-
-// DeletePublisher removes a publisher, its credentials and its grants.
-func (t *Tx) DeletePublisher(ctx context.Context, tenantID, name string) error {
-	p, err := t.GetPublisher(ctx, tenantID, name)
-	if err != nil {
-		return err
-	}
-	if err := t.DeleteLicenseKeysOf(ctx, KeySourcePublisher, p.ID); err != nil {
-		return err
-	}
-	for _, q := range []string{"DELETE FROM grants WHERE publisher_id = ?",
-		"DELETE FROM package_group_grants WHERE publisher_id = ?", "DELETE FROM publisher_keys WHERE publisher_id = ?",
-		"DELETE FROM publishers WHERE id = ?"} {
-		if _, err := t.exec(ctx, q, p.ID); err != nil {
-			return err
-		}
-	}
-	// spec 0033: nothing follows a gone source; spec 0041: its decisions after its row, which a
-	// decision being written holds (LiveSource), so that decision is deleted too
-	if err := t.dropFollows(ctx, PublisherSource(p.ID)); err != nil {
-		return err
-	}
-	return t.BumpAuth(ctx, tenantID)
-}
-
-// publishers reads a tenant's publishers, by name.
-func publishers(ctx context.Context, query queryFn, tenantID string) ([]Publisher, error) {
-	rows, err := query(ctx, `SELECT id, tenant_id, name, created_at, created_by FROM publishers
-WHERE tenant_id = ? ORDER BY name`, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Publisher
-	for rows.Next() {
-		var p Publisher
-		if err := rows.Scan(&p.ID, &p.TenantID, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy); err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
-}
-
 // IssuerURLs lists every tenant's issuer records as (tenant id, name, URL, explicit jwks_uri or ""):
 // kista serve warns about records at GitHub Actions' URL, which are never used (spec 0008, 0023), and
 // about hosts off egress.hosts (spec 0044).
@@ -132,76 +47,80 @@ func textRows[R [4]string | [5]string](ctx context.Context, s *Store, query stri
 	return out, rows.Err()
 }
 
-// PublisherKey is a publisher's public SSH key (spec 0023): its signed requests authenticate the
-// publisher. Only the public key is stored.
+// PublisherKey is one of a tenant's public SSH keys (spec 0023; spec 0053 phase 5a-3: the tenant's,
+// no publisher's): a request it signs publishes as the tenant. Only the public key is stored.
 type PublisherKey struct {
-	ID, TenantID, PublisherID string
-	Type                      string // ssh-ed25519 or ecdsa-sha2-nistp256
-	PublicKey                 string // the OpenSSH line without a comment
-	Fingerprint               string // SHA256:<unpadded base64>
-	Title                     string
-	ExpiresAt                 time.Time // zero: none
-	CreatedAt                 time.Time
-	CreatedBy                 string
-	LastUsedAt                time.Time // zero: never used
+	ID, TenantID string
+	Type         string // ssh-ed25519 or ecdsa-sha2-nistp256
+	PublicKey    string // the OpenSSH line without a comment
+	Fingerprint  string // SHA256:<unpadded base64>
+	Title        string
+	ExpiresAt    time.Time // zero: none
+	CreatedAt    time.Time
+	CreatedBy    string
+	LastUsedAt   time.Time // zero: never used
 }
 
-// MaxPublisherKeys is the most keys one publisher may hold, expired ones included.
-var MaxPublisherKeys = 10
+// MaxPublisherKeys is the most unexpired publisher keys one tenant may hold (a key per repository
+// or pipeline, rotated: an expired key does not count); every key it holds, expired ones included,
+// is at most twice it (nothing removes an expired key but an administrator).
+var MaxPublisherKeys = 100
 
 var fingerprint = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
 
-// InsertPublisherKey adds a key to a publisher: a fingerprint is unique in the tenant. Callers hold
-// the tenant's auth lock, so the cap holds.
+// InsertPublisherKey adds a key to a tenant: a fingerprint is unique in the tenant. Callers hold the
+// tenant's auth lock, so the cap holds.
 func (t *Tx) InsertPublisherKey(ctx context.Context, k *PublisherKey) error {
 	if !fingerprint.MatchString(k.Fingerprint) || k.PublicKey == "" || len(k.PublicKey) > 400 || len(k.Title) > 100 {
 		return fmt.Errorf("%w: a key", ErrInvalid)
 	}
-	var n int
-	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM publisher_keys WHERE publisher_id = ?", k.PublisherID).Scan(&n); err != nil {
+	var n, all int
+	if err := t.queryRow(ctx, "SELECT COUNT(CASE WHEN expires_at IS NULL OR expires_at > ? THEN 1 END), COUNT(*) FROM publisher_keys WHERE tenant_id = ?",
+		t.s.d.timeArg(t.Now()), k.TenantID).Scan(&n, &all); err != nil {
 		return err
 	}
 	if n >= MaxPublisherKeys {
-		return fmt.Errorf("%w: a publisher holds at most %d keys, expired ones included", ErrInvalid, MaxPublisherKeys)
+		return fmt.Errorf("%w: a tenant holds at most %d unexpired publisher keys (limits.ceilings.publisher_keys)",
+			ErrInvalid, MaxPublisherKeys)
+	}
+	if all >= 2*MaxPublisherKeys {
+		return fmt.Errorf("%w: a tenant holds at most %d publisher keys, expired ones included (twice limits.ceilings.publisher_keys): "+
+			"remove its expired keys first", ErrInvalid, 2*MaxPublisherKeys)
 	}
 	k.ID, k.CreatedAt = NewID(), t.Now()
 	var exp any
 	if !k.ExpiresAt.IsZero() {
 		exp = t.s.d.timeArg(k.ExpiresAt)
 	}
-	_, err := t.exec(ctx, `INSERT INTO publisher_keys (id, tenant_id, publisher_id, type, public_key, fingerprint, title, expires_at,
-created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, k.ID, k.TenantID, k.PublisherID, k.Type, k.PublicKey, k.Fingerprint,
+	_, err := t.exec(ctx, `INSERT INTO publisher_keys (id, tenant_id, type, public_key, fingerprint, title, expires_at,
+created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, k.ID, k.TenantID, k.Type, k.PublicKey, k.Fingerprint,
 		k.Title, exp, t.s.d.timeArg(k.CreatedAt), k.CreatedBy)
 	return t.s.mapErr(err, "key "+k.Fingerprint+" in this tenant")
 }
 
-// DeletePublisherKey removes a publisher's key and returns it. Keys are looked up on every request,
+// DeletePublisherKey removes a tenant's key and returns it. Keys are looked up on every request,
 // never cached, so no cache is bumped.
-func (t *Tx) DeletePublisherKey(ctx context.Context, publisherID, id string) (PublisherKey, error) {
-	k, err := scanPublisherKey(t.queryRow(ctx, "SELECT "+publisherKeyCols+" FROM publisher_keys WHERE id = ? AND publisher_id = ?", id, publisherID))
+func (t *Tx) DeletePublisherKey(ctx context.Context, tenantID, id string) (PublisherKey, error) {
+	k, err := scanPublisherKey(t.queryRow(ctx, "SELECT "+publisherKeyCols+" FROM publisher_keys WHERE id = ? AND tenant_id = ?", id, tenantID))
 	if err := notFound(err, "key "+id); err != nil {
 		return k, err
 	}
-	_, err = t.exec(ctx, "DELETE FROM publisher_keys WHERE id = ? AND publisher_id = ?", id, publisherID)
+	_, err = t.exec(ctx, "DELETE FROM publisher_keys WHERE id = ? AND tenant_id = ?", id, tenantID)
 	return k, err
 }
 
-const publisherKeyCols = "id, tenant_id, publisher_id, type, public_key, fingerprint, title, expires_at, created_at, created_by, last_used_at"
+const publisherKeyCols = "id, tenant_id, type, public_key, fingerprint, title, expires_at, created_at, created_by, last_used_at"
 
-func scanPublisherKey(r interface{ Scan(...any) error }, extra ...any) (PublisherKey, error) {
+func scanPublisherKey(r interface{ Scan(...any) error }) (PublisherKey, error) {
 	var k PublisherKey
-	err := r.Scan(append([]any{&k.ID, &k.TenantID, &k.PublisherID, &k.Type, &k.PublicKey, &k.Fingerprint, &k.Title,
-		scanTime{&k.ExpiresAt}, scanTime{&k.CreatedAt}, &k.CreatedBy, scanTime{&k.LastUsedAt}}, extra...)...)
+	err := r.Scan(&k.ID, &k.TenantID, &k.Type, &k.PublicKey, &k.Fingerprint, &k.Title,
+		scanTime{&k.ExpiresAt}, scanTime{&k.CreatedAt}, &k.CreatedBy, scanTime{&k.LastUsedAt})
 	return k, err
 }
 
-// PublisherKeys lists a tenant's keys, of one publisher when publisherID is set, oldest first.
-func (s *Store) PublisherKeys(ctx context.Context, tenantID, publisherID string) ([]PublisherKey, error) {
-	q, args := "SELECT "+publisherKeyCols+" FROM publisher_keys WHERE tenant_id = ?", []any{tenantID}
-	if publisherID != "" {
-		q, args = q+" AND publisher_id = ?", append(args, publisherID)
-	}
-	rows, err := s.db.QueryContext(ctx, s.d.rebind(q+" ORDER BY created_at, id"), args...)
+// PublisherKeys lists a tenant's keys, oldest first.
+func (s *Store) PublisherKeys(ctx context.Context, tenantID string) ([]PublisherKey, error) {
+	rows, err := s.db.QueryContext(ctx, s.d.rebind("SELECT "+publisherKeyCols+" FROM publisher_keys WHERE tenant_id = ? ORDER BY created_at, id"), tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -217,16 +136,11 @@ func (s *Store) PublisherKeys(ctx context.Context, tenantID, publisherID string)
 	return out, rows.Err()
 }
 
-// PublisherKeyByFingerprint finds a tenant's key by its fingerprint, with its publisher
-// (ErrNotFound for none).
-func (s *Store) PublisherKeyByFingerprint(ctx context.Context, tenantID, fp string) (PublisherKey, Publisher, error) {
-	var p Publisher
-	row := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT k.id, k.tenant_id, k.publisher_id, k.type, k.public_key, k.fingerprint,
-k.title, k.expires_at, k.created_at, k.created_by, k.last_used_at, p.name, p.created_at, p.created_by
-FROM publisher_keys k JOIN publishers p ON p.id = k.publisher_id WHERE k.tenant_id = ? AND k.fingerprint = ?`), tenantID, fp)
-	k, err := scanPublisherKey(row, &p.Name, scanTime{&p.CreatedAt}, &p.CreatedBy)
-	p.ID, p.TenantID = k.PublisherID, k.TenantID
-	return k, p, notFound(err, "key")
+// PublisherKeyByFingerprint finds a tenant's key by its fingerprint (ErrNotFound for none).
+func (s *Store) PublisherKeyByFingerprint(ctx context.Context, tenantID, fp string) (PublisherKey, error) {
+	k, err := scanPublisherKey(s.db.QueryRowContext(ctx, s.d.rebind("SELECT "+publisherKeyCols+
+		" FROM publisher_keys WHERE tenant_id = ? AND fingerprint = ?"), tenantID, fp))
+	return k, notFound(err, "key")
 }
 
 // TouchPublisherKey records a key's use (callers do it at most once an hour).

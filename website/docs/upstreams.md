@@ -43,7 +43,7 @@ upstream:<name>`, `PUT …/channels/{c}/follows/upstream:<name>` or the channel'
 console. A lazy or pull-through upstream is asked from any channel whose rule of the name names it,
 or that follows it. Bodies are stored once. Two upstreams may list the same name:
 each is its own source, and a channel's rules decide
-([precedence](catalogue.md#take-a-publishers-builds): in a channel that follows both, the follow set
+([precedence](catalogue.md#take-the-tenants-own-builds): in a channel that follows both, the follow set
 first takes the name).
 
 ## What is fetched
@@ -108,7 +108,8 @@ A cell's binary is taken into the catalogue only if every step passes:
    another body (among the upstream's builds, or a slot purged in a channel) is a `conflict`: versions
    are immutable within a source, so the version stays as it is.
 7. The body is committed and kept in the catalogue (`landed`), with origin `upstream`, a
-   `catalogue.arrival` event naming the upstream, URL, verifying key and what made the fetch. The
+   `catalogue.arrival` event naming the upstream, URL, verifying key (`upstream_key`, its
+   fingerprint) and what made the fetch. The
    upstream's original signature is kept with it (a passthrough channel serves that one; a signed
    channel serves its own), and the provenance records the upstream, kind, URL, ETag, verifying key,
    fetch time and credential.
@@ -388,11 +389,10 @@ A channel serves each extension name from one **source** (spec 0031):
 | Source | Its releases |
 | --- | --- |
 | `upstream:<name>` | mirrored by that upstream (a run, a lazy or pull-through fetch, a bundle import) and placed by the channel's rule |
-| `publisher:<name>` | published by a request signed with that publisher's key |
-| `tenant` | an administrator's upload by hand (`catalogue add`), or a publication into the catalogue by a tenant principal, placed by hand |
+| `tenant:<tenant>` | the tenant's own (spec 0053 phase 5a-3): published into the catalogue with one of its publisher keys or by a principal holding `publish`, or uploaded by hand (`catalogue add`) |
 
-A placement keeps the source of the build it places: a build a publisher published into the
-catalogue, placed in `incoming` and then in `prod`, is the publisher's in `prod` too.
+A placement keeps the source of the build it places: a build the tenant published into the
+catalogue, placed in `incoming` and then in `prod`, is the tenant's own in `prod` too.
 
 - **The first rule of a name sets its source** in the channel: a follow's (mode `follow`, a
   `source.set` event of actor `system:placement`), a placement by hand's (`manual`) or an
@@ -406,14 +406,14 @@ catalogue, placed in `incoming` and then in `prod`, is the publisher's in `prod`
 - **A channel administrator switches it** (admin on the channel, or a tenant administrator):
   `kista admin channel source <tenant>/<channel> <name> -set <source>`, or `PUT
   /api/v1/tenants/{t}/channels/{c}/sources/{name}` with `{"source": "…"}`. Any source of the tenant:
-  `tenant`, any of its upstreams, a publisher, whether it has releases there yet or not. The new
+  `tenant:<tenant>` or any of its upstreams, whether it has releases there yet or not. The new
   source's releases are served at once; with a mode, the rule places what the catalogue holds of it
   at the placement pass's next look, and a lazy or pull-through upstream is asked from then on. Switching back serves the first source's releases again. `-clear` (`DELETE`) removes the
   source: nothing serves the name until a rule names a source again (a follow takes it, an
   administrator sets one, or a placement by hand writes the `manual` rule).
 - **A slot is its source's:** two sources may release the same version of a name in one channel,
   even the same body; each release is its source's, and a switch serves the selected one's.
-- **A rule naming a removed source counts as none** (an upstream or a publisher removed): a miss
+- **A rule naming a removed source counts as none** (an upstream removed): a miss
   of the name is offered to the channel's lazy and pull-through follows, and the name goes to the
   first follow set that offers it (one whose source has a build of it the channel can serve), whose
   rule (mode `follow`) replaces the removed one's when it takes the name. A rule naming a removed
@@ -449,9 +449,8 @@ catalogue, placed in `incoming` and then in `prod`, is the publisher's in `prod`
 Every build that arrives in a tenant, mirrored or published, is a build of its source in the
 tenant's **catalogue** (spec 0033), and channels may take it from there ([The catalogue](catalogue.md)
 walks through the common tasks and the console's screens). A version is immutable
-within its source in the whole tenant: another body of a version an upstream or a publisher has, or
-had once released, is refused (`409`; a mirror's cell is `conflict`). The tenant's own source (`tenant`, everyone who may publish in it) keeps the rule per
-channel. A build is kept while a release holds it, or while it waits as landed: a mirror's version
+within its source in the whole tenant, the tenant's own included: another body of a version a source
+has, or had once released, is refused (`409`, in any channel; a mirror's cell is `conflict`). A build is kept while a release holds it, or while it waits as landed: a mirror's version
 while a cell of the upstream holds its body (or until the longest delay of the channels taking the
 upstream's builds, following it or with a rule naming it, has passed since it landed), or a build
 published into the catalogue only,
@@ -473,14 +472,15 @@ Every rule has a mode.
 
 - **Choosing**: `kista admin channel source <tenant>/<channel> <name> -set <source> -mode auto`
   (or `-mode` alone to change the mode), or `PUT …/sources/{name}` with `{"source": "…", "mode":
-  "auto"}`. A new rule set without a mode is `manual` (in a passthrough channel, `follow`). The tenant's own source (`tenant`) is never `auto`, and the placement pass never places
-  from it: it is everyone who may publish in the tenant. A passthrough channel's rules name its one
-  upstream; its follow writes them.
+  "auto"}`. A new rule set without a mode is `manual` (in a passthrough channel, `follow`). The
+  tenant's own source (`tenant:<tenant>`) takes `auto` rules as any source: a channel taking it
+  automatically places whatever the tenant's keys and principals publish, after its delay. A
+  passthrough channel's rules name its one upstream; its follow writes them.
 - **Visibility**: a placement serves a build as its source gives it now, never wider: a mirror's as
   its upstream is now (private while the upstream is private or removed), a publication's as it
   arrived; and a version private in a channel stays private in the slots a `manual` rule completes. A
-  release is public only if its build is, unless the build's source is the tenant itself (its own
-  source, its publishers; spec 0053); the credential or bundle a mirror's build came through is a
+  release is public only if its build is, unless the build's source is the tenant itself (spec
+  0053); the credential or bundle a mirror's build came through is a
   ceiling besides (`allow_public`). Making a release private no longer makes its build private.
 - **The placement pass** runs every minute on one replica per channel, for the rules whose source
   has builds it has not looked at, and every hour for all of them; adding a DuckDB version to a
@@ -502,8 +502,8 @@ Every rule has a mode.
   the name from that source, private where it is private there.
 - **Following a whole source**: `kista admin channel follow <tenant>/<channel> <source> [-mode
   auto|manual]`, or `PUT …/channels/{c}/follows/{source}` with an optional `{"mode": "auto"}` or
-  `{"mode": "manual"}` (a channel administrator; an upstream or a publisher, never `tenant`; a
-  passthrough channel's one follow is its upstream's). An upstream is in no channel (spec 0053
+  `{"mode": "manual"}` (a channel administrator; an upstream, or the tenant's own source,
+  `tenant:<tenant>`; a passthrough channel's one follow is its upstream's). An upstream is in no channel (spec 0053
   phase 4d): any channel may follow it, each taking its builds as its own rules say. A follow has a
   mode as a rule has
   (spec 0053): `auto` (a new follow's default) places each new version, `manual` takes the names and
@@ -512,7 +512,7 @@ Every rule has a mode.
   pass looks at it and its rules again at once (`follow.set` with `mode` and `before`). The follows'
   answers, `channel follow`'s table and the console show each follow's mode. Every name of the
   source the channel has no rule for is taken, its rule written with
-  mode `follow`, and placed as the follow's mode says. Which source serves a name ([precedence](catalogue.md#take-a-publishers-builds)): a
+  mode `follow`, and placed as the follow's mode says. Which source serves a name ([precedence](catalogue.md#take-the-tenants-own-builds)): a
   name with a rule stays with the source its rule names, whoever wrote the rule (an administrator, a
   placement by hand, a follow): a follow of another source loses it, and no follow takes
   it over. A name with no rule, or whose rule names a removed source, goes to the follow **set
@@ -520,10 +520,9 @@ Every rule has a mode.
   source has a build of it the channel can serve (it fits the channel's DuckDB versions, or its C
   API; checked, not withdrawn, revoked, blocked or purged); a follow offering nothing of it does not
   stand in the way of a later one.
-  A name a follow loses (another rule names another source) or does not take (for a publisher, a
-  name it may not publish there: a follow follows a source, not every grant anyone gives it) is
-  told once as the event `follow.skip` (`source`, `name`, `reason`, and `winner` when another source
-  wins), when its source brings a new build of it; it is not listed (the follows' answers have no
+  A name a follow loses (another rule names another source) is told once as the event
+  `follow.skip` (`source`, `name`, `reason`, and the `winner`), when its source brings a new build
+  of it; it is not listed (the follows' answers have no
   `skips`, and `channel follow`'s table no `SKIPPED`). A rule naming the follow's
   source takes it. A name whose rule is cleared is taken again at the follow's next look: a rule
   naming another source keeps it out. `channel unfollow` (`DELETE`) places nothing more; what it
@@ -534,9 +533,9 @@ Every rule has a mode.
   (tenant administrators).
 - **Publishing into the catalogue only**: `POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/builds`
   (see [Publishing](publishing.md#publishing-into-the-catalogue)), or `kista admin catalogue add`.
-  A publisher's build is placed at once by the tenant's channels whose rules or follows take the
-  publisher (spec 0053 phase 4c), as an upstream's arrivals are; the answer's `placed` lists where.
-  The tenant's own build is placed by hand only.
+  The build, the tenant's own source's, is placed at once by the tenant's channels whose rules or
+  follows take that source (spec 0053 phase 4c), as an upstream's arrivals are; the answer's
+  `placed` lists where (`catalogue add` prints it).
 - **Purging an entry**: `kista admin catalogue purge <tenant> <build-id>` or `DELETE
   /api/v1/tenants/{t}/catalogue/builds/{id}` (tenant administrators) deletes a build that was never released (`409` otherwise); since
   no one could have installed it, its slot is free again, and a mirror's cell that landed it fetches
@@ -561,10 +560,9 @@ hand never waits.
   version waits in the catalogue (its cell `landed`) with the rule the channel's follow wrote, and
   the pass places it when the delay ends, whatever the cell holds by then (each version after its own
   delay, older first). A placement by hand takes it at once.
-- **Revoking a key** with `kista admin publisher key remove … -purge-held` (`DELETE
-  …/publishers/{name}/keys/{id}?purge_held=true`, a tenant administrator's) purges every entry
-  published with it that no release holds (spec 0053), each with a `catalogue.purge` event; removing
-  the publisher purges every entry of it that no release holds. An entry already
+- **Revoking a key** with `kista admin tenant publisher-key remove … -purge-held` (`DELETE
+  …/publisher-keys/{id}?purge_held=true`, a tenant administrator's) purges every entry published
+  with it that no release holds (spec 0053), each with a `catalogue.purge` event. An entry already
   placed (by a rule, a follow or by hand) is kept, **revoked**: it stays where it is placed and is
   still served there (block its body to stop that), but no one places it again, by a rule, a follow
   or by hand: a placement by hand of its version skips it, and is refused only when nothing else of
@@ -572,8 +570,8 @@ hand never waits.
   […]}`, each kept entry with how many of the tenant's channels hold it), the command's output and
   the removal's event (`purged`, `kept`) say what was purged and what was kept. A revoked entry is
   its bytes' for good: publishing the same file again, even with a new key, answers the revoked
-  build, placed nowhere; a new version is needed. An upload in flight when its key or its publisher
-  is removed is refused (`401`). A routine rotation, without `purge_held`, keeps everything (`204`).
+  build, placed nowhere; a new version is needed. An upload in flight when its key is removed is
+  refused (`401`). A routine rotation, without `purge_held`, keeps everything (`204`).
 - **Reading**: the catalogue lists each entry's `revoked` versions and shows each build's `state`
   (`available` or `withdrawn`) and, revoked, its `revoked_at` (`catalogue list`'s `REVOKED`,
   `catalogue show`'s `REVOKED`); a rule's `waits_until` says when its next automatic placement can
@@ -581,13 +579,14 @@ hand never waits.
 
 ### Withdrawals
 
-A server administrator withdraws a version a publisher published into a tenant's catalogue (spec
-0033), with a reason. A suspended tenant is reached too, so a tenant resumed later serves nothing
+A server administrator withdraws a version of a tenant's own source from its catalogue (spec 0033;
+spec 0053 phase 5a-3: what the tenant's keys, principals and administrators brought), with a
+reason. A suspended tenant is reached too, so a tenant resumed later serves nothing
 withdrawn meanwhile.
 
 ```bash
 kista admin -config /etc/kista/kista.yaml \
-  catalogue withdraw acme publisher:geo-ci geo_tools 1.4.0 -reason "CVE-2026-0001"
+  catalogue withdraw acme tenant:acme geo_tools 1.4.0 -reason "CVE-2026-0001"
 ```
 
 ```text
@@ -619,18 +618,19 @@ POST /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdr
 - **The tenant is told**: a `catalogue.withdrawn` event (the source, name, version, reason, the
   builds and how many channels it bumped). The answer names the tenant, the version and the builds
   withdrawn; withdrawing again answers `"already": true`.
-- **Per source.** A withdrawal is the publisher's source's: the same body from another of the
-  tenant's sources (another publisher, an administrator's `catalogue add`) is the tenant's to serve, or to
-  [block](publishing.md#blocking-a-body) for every source. A tenant administrator is refused (`404`):
-  blocks and yanks are theirs.
-- **Naming the source**: `publisher:<name>`, a live publisher of the tenant (spec 0053: the
-  general take-back comes later).
+- **Per source.** A withdrawal is the tenant's own source's: the same body from an upstream is the
+  tenant's to serve, or to [block](publishing.md#blocking-a-body) for every source. A tenant
+  administrator is refused (`404`): blocks and yanks are theirs.
+- **Naming the source**: `tenant:<tenant>`, the tenant's own (spec 0053: the general take-back
+  comes later).
 - **Reading**: the catalogue lists each entry's `withdrawn` versions, and a build's `state` is
   `withdrawn` with `withdrawn_at` and `withdrawn_reason` (`catalogue list`'s `WITHDRAWN`, `catalogue
   show`'s `WITHDRAWN`); `release list` shows such a release's state with `(withdrawn)`. A withdrawn
   build, released or not, counts in its source's `catalogue.max_bytes`:
   its body is kept with it, and it is never purged, so a source full of withdrawn builds stays full
-  (`429`, which says so); the publisher's builds go through a new publisher then.
+  (`429`, which says so): purge the source's other builds placed nowhere, or have the server
+  administrator raise `catalogue.max_bytes` (every source's). An administrator's `catalogue add`
+  is not bounded by it.
 
 ## Revocations from a kista
 
@@ -809,7 +809,7 @@ every page, with the upstream's credential, and keeps a name when:
 - it is not one of the upstream's own entries.
 
 Every name the source serves is taken (spec 0053 phase 4d): one another upstream lists, or another
-source of the tenant holds (its own publications, a publisher's), is kept too: it lands in the
+source of the tenant holds (its own publications), is kept too: it lands in the
 catalogue, and each channel's rule of the name decides what the channel serves (a rule naming a
 removed source counts as none: [A name's source in a channel](#a-names-source-in-a-channel)).
 

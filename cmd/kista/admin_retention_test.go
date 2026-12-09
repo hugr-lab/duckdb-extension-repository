@@ -57,7 +57,7 @@ func TestAdminRetention(t *testing.T) {
 		}
 		run(0, "catalogue", "add", "acme", file, "-name", "geo")
 		var out, errw bytes.Buffer
-		if code := admin([]string{"-config", cfg, "release", "place", "acme/prod", "-name", "geo", "-source", "tenant", "-version", v}, nil, &out, &errw); code != 0 {
+		if code := admin([]string{"-config", cfg, "release", "place", "acme/prod", "-name", "geo", "-source", "tenant:acme", "-version", v}, nil, &out, &errw); code != 0 {
 			t.Fatalf("release place: %s", errw.String())
 		}
 		ids = append(ids, strings.TrimSpace(out.String()))

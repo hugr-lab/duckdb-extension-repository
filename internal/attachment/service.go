@@ -71,6 +71,10 @@ func (s *Service) reads(ctx context.Context, a authz.Actor, tenant string, pkg p
 type AttachInput struct {
 	BodyHash, Kind, MediaType, Title, Supersedes string
 	Content                                      []byte
+	// KeyID and KeyFingerprint are the tenant's publisher key that signed the request (spec 0053
+	// phase 5a-3), "" for another caller: a key removed while the document is in flight refuses it
+	// (store.ErrSourceGone), as a publication is refused; attachment.add names it.
+	KeyID, KeyFingerprint string
 }
 
 // Attach stores a document about a body of ext. Administrators (tenant-wide, or of the extension
@@ -137,7 +141,15 @@ func (s *Service) Attach(ctx context.Context, a authz.Actor, tenant string, pkg 
 	if err := s.Blob.PutAttachment(ctx, store.DefaultDomain, rec.ID, in.Content); err != nil {
 		return store.Attachment{}, err
 	}
-	err = s.Store.InTenantTx(ctx, t.ID, []string{lock(t)}, func(tx *store.Tx) error {
+	// a key's document takes the tenant's auth lock too, which removing a key takes: one sees the other
+	locks := []string{lock(t)}
+	if in.KeyID != "" {
+		locks = append(locks, store.PublisherAuthLock(t.ID))
+	}
+	err = s.Store.InTenantTx(ctx, t.ID, locks, func(tx *store.Tx) error {
+		if err := tx.PublicationLive(ctx, in.KeyID); err != nil {
+			return err
+		}
 		held, err := tx.TouchBuild(ctx, t.ID, pkg.Type, pkg.Name, in.BodyHash)
 		if err != nil {
 			return err
@@ -157,14 +169,17 @@ func (s *Service) Attach(ctx context.Context, a authz.Actor, tenant string, pkg 
 		if err := tx.InsertAttachment(ctx, &rec); err != nil {
 			return err
 		}
-		return tx.Event(ctx, t.ID, a.String(), "attachment.add", subject(pkg.Name, rec.ID),
-			map[string]any{"body_hash": rec.BodyHash, "kind": rec.Kind, "origin": rec.Origin, "size": rec.Size})
+		f := map[string]any{"body_hash": rec.BodyHash, "kind": rec.Kind, "origin": rec.Origin, "size": rec.Size}
+		if in.KeyID != "" {
+			f["key"], f["fingerprint"] = in.KeyID, in.KeyFingerprint
+		}
+		return tx.Event(ctx, t.ID, a.String(), "attachment.add", subject(pkg.Name, rec.ID), f)
 	})
 	if err != nil {
 		// refused: the object goes now, unless a commit reported as failed did happen (a retry is then
 		// refused) and the record names it; on any other error the object stays, and the collector
 		// takes it after the grace if no record names it
-		if errors.Is(err, store.ErrInvalid) || errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, store.ErrInvalid) || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrSourceGone) {
 			ctx := context.WithoutCancel(ctx)
 			if _, gerr := s.Store.GetAttachment(ctx, t.ID, rec.ID); errors.Is(gerr, store.ErrNotFound) {
 				_ = s.Blob.DeleteAttachment(ctx, store.DefaultDomain, rec.ID)
@@ -198,7 +213,7 @@ func (s *Service) List(ctx context.Context, a authz.Actor, tenant string, pkg pk
 }
 
 // ListOf is List narrowed to the bodies of the extension's builds of one source, as a caller names
-// it (tenant, upstream:<name>, publisher:<name>; "": any), and of one package version ("": any):
+// it (tenant:<the tenant's name>, upstream:<name>; "": any), and of one package version ("": any):
 // the documents about a version that waits for a decision (spec 0045).
 func (s *Service) ListOf(ctx context.Context, a authz.Actor, tenant string, pkg pkgtype.Key, source, version string) ([]store.Attachment, error) {
 	t, err := s.reader(ctx, a, tenant, pkg)

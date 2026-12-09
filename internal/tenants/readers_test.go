@@ -2,8 +2,12 @@ package tenants_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
@@ -11,10 +15,26 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
+	"golang.org/x/crypto/ssh"
 )
 
+// testKeyLine is a fresh Ed25519 public key as an OpenSSH line.
+func testKeyLine(t *testing.T) string {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k))) + " ci"
+}
+
 // Spec 0040: the structure's reads take audit on the tenant (a tenant-wide admin implies it, a
-// server administrator has it); the writes keep admin.
+// server administrator has it), the tenant's publisher keys among them (spec 0053 phase 5a-3); the
+// writes keep admin.
 func TestStructureReaders(t *testing.T) {
 	ctx := context.Background()
 	osAdmin := authz.Actor{Kind: authz.ActorOS, ID: "1:t"}
@@ -53,7 +73,8 @@ func TestStructureReaders(t *testing.T) {
 			if _, err := adm.CreatePackageGroup(ctx, osAdmin, "acme", "platform", ""); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := adm.AddPublisher(ctx, osAdmin, "acme", "own-ci"); err != nil {
+			// spec 0053 phase 5a-3: the tenant's publisher keys, read as its structure
+			if _, err := adm.AddPublisherKey(ctx, osAdmin, "acme", testKeyLine(t), time.Time{}); err != nil {
 				t.Fatal(err)
 			}
 			server := authz.Actor{Kind: authz.ActorServer, ID: "ops|root"}
@@ -77,13 +98,11 @@ func TestStructureReaders(t *testing.T) {
 					}
 					return err
 				},
-				"publishers": func(a authz.Actor) error { _, err := adm.ReadPublishers(ctx, a, "acme"); return err },
-				"keys": func(a authz.Actor) error {
-					_, err := adm.ReadTenantPublisherKeys(ctx, a, "acme")
-					return err
-				},
 				"publisher keys": func(a authz.Actor) error {
-					_, err := adm.ReadPublisherKeys(ctx, a, "acme", "own-ci")
+					ks, err := adm.ReadPublisherKeys(ctx, a, "acme")
+					if err == nil && len(ks) != 1 {
+						return errors.New("not the tenant's key")
+					}
 					return err
 				},
 			}
@@ -108,26 +127,22 @@ func TestStructureReaders(t *testing.T) {
 			_, closed["issuers"] = adm.ListIssuers(ctx, aud, "acme")
 			_, closed["audiences"] = adm.ListAudiences(ctx, aud, "acme")
 			_, closed["grants"] = adm.ListGrants(ctx, aud, "acme")
-			_, closed["publishers"] = adm.ListPublishers(ctx, aud, "acme")
-			_, closed["keys"] = adm.TenantPublisherKeys(ctx, aud, "acme")
-			_, closed["publisher keys"] = adm.ListPublisherKeys(ctx, aud, "acme", "own-ci")
+			_, closed["publisher keys"] = adm.ListPublisherKeys(ctx, aud, "acme")
 			for what, err := range closed {
 				if !errors.Is(err, authz.ErrDenied) {
 					t.Errorf("an auditor's %s through the administrators' read: %v", what, err)
 				}
 			}
-			if _, err := adm.ListPublisherKeys(ctx, principal("tom"), "acme", "own-ci"); err != nil {
+			if _, err := adm.ListPublisherKeys(ctx, principal("tom"), "acme"); err != nil {
 				t.Errorf("an administrator's publisher keys: %v", err)
-			}
-			if _, err := adm.ReadPublishers(ctx, principal("ivan"), "acme"); !errors.Is(err, authz.ErrDenied) {
-				t.Errorf("an installer's publishers: %v", err)
 			}
 			// an auditor writes nothing
 			writes := map[string]error{}
 			_, writes["grant"] = adm.AddGrant(ctx, aud, "acme", "subject:corp|zed", []string{"install"}, tenants.GrantOn{})
 			_, writes["group"] = adm.CreatePackageGroup(ctx, aud, "acme", "other", "")
 			_, _, writes["members"] = adm.ChangePackageGroupMembers(ctx, aud, "acme", "platform", "", []string{"acl"}, nil)
-			_, writes["publisher"] = adm.AddPublisher(ctx, aud, "acme", "ci")
+			_, writes["publisher key"] = adm.AddPublisherKey(ctx, aud, "acme", testKeyLine(t), time.Time{})
+			_, writes["publisher key removal"] = adm.RemovePublisherKey(ctx, aud, "acme", "x", false)
 			writes["issuer"] = adm.RemoveIssuer(ctx, aud, "acme", "corp", "")
 			for what, err := range writes {
 				if !errors.Is(err, authz.ErrDenied) {

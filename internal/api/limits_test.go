@@ -162,23 +162,25 @@ func TestLoweredCeilings(t *testing.T) {
 	}
 }
 
-// Spec 0053 phase 5a-2: the upstreams and the publishers a tenant holds are bounded by the server's
-// ceilings only (limits.ceilings.upstreams and .publishers; the tenant limits are gone): under a
-// ceiling of 1 the second add is refused 400, not 429 tenant-limit. Not parallel: the ceilings are
-// the process's.
-func TestUpstreamPublisherCeilings(t *testing.T) {
+// Spec 0053 phase 5a-2: the upstreams a tenant holds are bounded by the server's ceiling only
+// (limits.ceilings.upstreams; the tenant limits are gone), and (phase 5a-3) its publisher keys by
+// limits.ceilings.publisher_keys, per tenant, expired ones not counted: under a ceiling of 1 the
+// second add is refused 400, not 429 tenant-limit, while another tenant still adds its first key. Not
+// parallel: the ceilings are the process's.
+func TestUpstreamAndKeyCeilings(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"
 	prev := store.CurrentCeilings()
 	t.Cleanup(func() { store.SetCeilings(prev) })
 	c := prev
-	c.Upstreams, c.Publishers = 1, 1
+	c.Upstreams, c.PublisherKeys = 1, 1
 	store.SetCeilings(c)
+	key := func() string { return `{"public_key":"` + newSigner(t).authKey + `"}` }
 	for _, add := range [][3]string{
 		{"/upstreams", `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`,
 			`{"name":"core2","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`},
-		{"/publishers", `{"name":"ci"}`, `{"name":"ci2"}`},
+		{"/publisher-keys", key(), key()},
 	} {
 		if r := m.call(t, "POST", T+add[0], ta, add[1]); r.status != 201 {
 			t.Fatalf("the first of %s: %d %s", add[0], r.status, r.body)
@@ -187,5 +189,8 @@ func TestUpstreamPublisherCeilings(t *testing.T) {
 		if p := r.json(t); r.status != 400 || p["type"] == "urn:kista:problem:tenant-limit" || !strings.Contains(p["detail"].(string), "at most 1") {
 			t.Fatalf("the second of %s: %d %s", add[0], r.status, r.body)
 		}
+	}
+	if r := m.call(t, "POST", "/api/v1/tenants/other/publisher-keys", m.toks["other admin"], key()); r.status != 201 {
+		t.Fatalf("another tenant's first key: %d %s", r.status, r.body)
 	}
 }

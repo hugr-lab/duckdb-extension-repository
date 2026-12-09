@@ -1,11 +1,10 @@
 import { expect, test, type Page } from '@playwright/test'
 
-// Licences and usage in the console (spec 0012 phase 1d). e2e/run.sh published vault with a key
-// block declaring the licence vectors' test-only key, as the publisher vault-ci (spec 0021), and
-// vault 1.1 with the same key into the catalogue as the publisher vault-dist (spec 0035: two entries
-// declaring it), signed a 20-day licence for vault (E2E_LICENSE), and serves another repository's
-// .well-known (E2E_REPO_URL, its key E2E_REPO_KEY). plain-ci is the tenant's own publisher, its
-// builds declaring no key. run.sh stored the licence in vault-dist's entry.
+// Licences and usage in the console (spec 0012 phase 1d). e2e/run.sh published vault 1.0 and 1.1,
+// each with a key block declaring the licence vectors' test-only key, as the tenant (its publisher
+// key ci; spec 0053 phase 5a-3: the tenant's own source, tenant:acme, records its builds' keys),
+// released vault 1.0 in prod and 1.1 in nightly, signed a 20-day licence for vault (E2E_LICENSE), and
+// serves another repository's .well-known (E2E_REPO_URL, its key E2E_REPO_KEY).
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
@@ -31,39 +30,36 @@ test('a licence: imported from a file into an entry, its claims read, made publi
   await nav(page, 'Licences').click()
   await expect(page.getByText('No upstream relays licences.')).toBeVisible()
   const inEntry = (entry: string) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: entry, exact: true }) })
-  await expect(page.getByRole('row', { name: /^vault pro/ })).toHaveCount(1)
-  // spec 0035: the key, live for two entries
+  await expect(page.getByRole('row', { name: /^vault pro/ })).toHaveCount(0)
+  // spec 0035: the key, live for the tenant's own entry, by its two builds released in a channel
   const keys = page.locator('section', { has: page.getByRole('heading', { name: 'Licence keys' }) })
   const vaultKey = keys.getByRole('row', { name: /vault/ })
-  await expect(vaultKey.getByText(/publisher vault-ci \(1 build\)/)).toBeVisible()
-  await expect(vaultKey.getByText(/publisher vault-dist \(1 build\)/)).toBeVisible()
+  await expect(vaultKey.getByText(/tenant acme \(2 builds\)/)).toBeVisible()
 
-  // the dialog lists both entries, each with its kind, and preselects neither
+  // the dialog lists the one entry, preselected
   await page.getByLabel('licence file').setInputFiles(process.env.E2E_LICENSE ?? '')
   await expect(page.getByText('plan pro, held by Acme Test')).toBeVisible()
   const entries = page.getByRole('radiogroup', { name: 'entry' })
-  await expect(entries.getByText('several declare its key, choose one')).toBeVisible()
-  await expect(entries.getByRole('radio', { name: 'publisher:vault-ci' })).not.toBeChecked()
-  await expect(entries.getByRole('radio', { name: 'publisher:vault-dist' })).not.toBeChecked()
-  await expect(page.getByRole('button', { name: 'Import', exact: true })).toBeDisabled()
-  // an entry whose builds do not declare the key: sent, and kista's refusal shown
+  await expect(entries.getByText('several declare its key, choose one')).toHaveCount(0)
+  await expect(entries.getByRole('radio', { name: 'tenant:acme' })).toBeChecked()
+  // an entry that is no source of the tenant: sent, and kista's refusal shown
   await entries.getByRole('radio', { name: 'another entry' }).check()
-  await entries.getByRole('textbox', { name: 'other entry' }).fill('publisher:plain-ci')
-  const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/licenses?source=publisher%3Aplain-ci'))
+  await entries.getByRole('textbox', { name: 'other entry' }).fill('upstream:nope')
+  const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/licenses?source=upstream%3Anope'))
   await page.getByRole('button', { name: 'Import', exact: true }).click()
   await sent
-  await expect(page.getByRole('alert')).toContainText('kid_untrusted')
-  await expect(page.getByRole('row', { name: /^vault pro/ })).toHaveCount(1)
+  await expect(page.getByRole('alert')).toContainText('is no upstream of the tenant')
+  await expect(page.getByRole('row', { name: /^vault pro/ })).toHaveCount(0)
 
-  // into vault-ci's entry: ?source= sent
-  await entries.getByRole('radio', { name: 'publisher:vault-ci' }).check()
-  const into = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/licenses?source=publisher%3Avault-ci'))
+  // into the tenant's own entry: ?source= sent
+  await entries.getByRole('radio', { name: 'tenant:acme' }).check()
+  const into = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/licenses?source=tenant%3Aacme'))
   await page.getByRole('button', { name: 'Import', exact: true }).click()
   await into
-  const row = inEntry('publisher:vault-ci')
+  const row = inEntry('tenant:acme')
   await expect(row.getByText('expires in 20 days')).toBeVisible()
   await expect(row.getByText('valid', { exact: true })).toBeVisible()
-  await expect(row.getByRole('cell', { name: 'publisher:vault-ci', exact: true })).toBeVisible()
+  await expect(row.getByRole('cell', { name: 'tenant:acme', exact: true })).toBeVisible()
   await expect(page.getByRole('columnheader', { name: 'Entry' })).toBeVisible()
   await expect(page.getByRole('columnheader', { name: 'Of' })).toHaveCount(0)
   await expect(row.getByText('no live build of its entry declares its key')).toHaveCount(0)
@@ -74,22 +70,23 @@ test('a licence: imported from a file into an entry, its claims read, made publi
   await expect(page.getByText(/accepts a licence only when its own key block holds the key/)).toBeVisible()
 
   // the same file again, into the same entry, replaces it after a confirmation
-  await pickInto(page, 'publisher:vault-ci')
-  await expect(page.getByText('It replaces the licence stored for vault in publisher:vault-ci (imported).')).toBeVisible()
+  await pickInto(page, 'tenant:acme')
+  await expect(page.getByText('It replaces the licence stored for vault in tenant:acme (imported).')).toBeVisible()
   await page.getByRole('button', { name: 'Replace…' }).click()
   await confirm(page, 'Replace')
   await expect(page.getByLabel('licence file')).toHaveValue('')
   await expect(page.getByRole('button', { name: 'Import', exact: true })).toBeDisabled()
+  await expect(page.getByRole('row', { name: /^vault pro/ })).toHaveCount(1)
 
   // no entry lists the key of a licence for tresor: named by hand, sent, and kista's refusal shown
   await page.getByLabel('licence file').setInputFiles(process.env.E2E_LICENSE_NOKEY ?? '')
   await expect(page.getByText("No entry's live builds declare this licence's key")).toBeVisible()
-  await page.getByLabel('Into the entry').fill('publisher:vault-ci')
+  await page.getByLabel('Into the entry').fill('tenant:acme')
   await page.getByRole('button', { name: 'Import', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('kid_untrusted')
   await page.getByLabel('licence file').setInputFiles([])
 
-  // tom makes vault-ci's licence public
+  // tom makes the licence public
   await page.getByRole('button', { name: 'Make public' }).click()
   await confirm(page, 'Make public')
   await expect(row.getByText('public', { exact: true })).toBeVisible()
@@ -98,7 +95,7 @@ test('a licence: imported from a file into an entry, its claims read, made publi
   await page.getByRole('button', { name: 'Remove…' }).click()
   await confirm(page, 'Remove')
   await expect(row).toHaveCount(0)
-  await expect(page.getByRole('row', { name: /^vault pro/ })).toHaveCount(1) // vault-dist's stays
+  await expect(page.getByRole('row', { name: /^vault pro/ })).toHaveCount(0)
 })
 
 test('a repository upstream added and removed; the Usage tab', async ({ page }) => {

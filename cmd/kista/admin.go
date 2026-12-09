@@ -102,8 +102,8 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   an eager mirror or a bundle-mode one, public)
   channel versions <tenant>/<channel> [-add v]... [-remove v]...
   channel source <tenant>/<channel> [<name> [-set <source>] [-mode auto|manual] | -clear]
-                                                  a name's source in the channel (spec 0031): tenant,
-                                                  upstream:<name> or publisher:<name>; only it is served
+                                                  a name's source in the channel (spec 0031):
+                                                  tenant:<tenant> or upstream:<name>; only it is served
   channel follow <tenant>/<channel> [<source> [-mode auto|manual]]
                                                   follow a whole source (spec 0033): its names the channel has
                                                   no rule for are taken, each new version placed (auto, a new
@@ -157,11 +157,12 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   and the channels whose rule takes them (spec 0033)
   catalogue show <tenant> <source> <name> [-type t]   an entry's versions, builds and where each is released
   catalogue add <tenant> <file|-> -name <name> [-private] [-type t]
-                                                  put the tenant's own build into the catalogue (source tenant):
-                                                  placed nowhere until placed by hand (release place)
+                                                  put the tenant's own build into the catalogue (its source,
+                                                  tenant:<tenant>): placed by the channels whose rules or
+                                                  follows take it, or by hand (release place)
   catalogue purge <tenant> <build-id>             delete a build no release holds; its slot is free again
-  catalogue withdraw <tenant> publisher:<name> <name> <version> -reason <text> [-type t]
-                                                  withdraw a version of a publisher (spec 0033): served nowhere
+  catalogue withdraw <tenant> tenant:<tenant> <name> <version> -reason <text> [-type t]
+                                                  withdraw a version of the tenant's own (spec 0033): served nowhere
                                                   in the tenant from then on, for good, and no build of it
                                                   arrives again from that source
   catalogue meta <tenant> <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>]
@@ -173,17 +174,11 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   writes the whole metadata: a text member someone
                                                   else changed between the two is overwritten (only
                                                   the icon is guarded, by its hash)
-  publisher add|remove <tenant> <name>          an identity that only publishes (into the catalogue) and places; its
-                                                  publications record their builds' licence keys (spec 0021);
-                                                  remove purges every build of it no release holds, and
-                                                  keeps those placed, revoked (spec 0053)
-  publisher list <tenant>
-  publisher show <tenant> <name>                a publisher, with its id (spec 0037)
-  publisher key add <tenant> <name> <file.pub|-> [-expires <365d|RFC 3339>]
-                   register a public SSH key (ssh-ed25519 or ecdsa-sha2-nistp256): the publisher signs its
-                   requests with it (spec 0023)
-  publisher key list <tenant> <name>
-  publisher key remove <tenant> <name> <key-id> [-purge-held]
+  tenant publisher-key add <tenant> <file.pub|-> [-expires <365d|RFC 3339>]
+                   register a public SSH key (ssh-ed25519 or ecdsa-sha2-nistp256) on the tenant: a request it
+                   signs publishes as the tenant, into its own source (spec 0023; spec 0053)
+  tenant publisher-key list <tenant>
+  tenant publisher-key remove <tenant> <key-id> [-purge-held]
                                                   -purge-held: purge the builds it published that no release
                                                   holds (a stolen key; spec 0053); those placed are kept,
                                                   revoked: block their bodies
@@ -220,12 +215,12 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   has licences in several (spec 0035)
   license import <tenant> <file|-> -source s [-replace] [-type t]   store a licence (a compact JWS) under the
                                                   extension it names, in the catalogue entry -source names
-                                                  (upstream:<name>, publisher:<name>, upstream-id:<id>,
-                                                  publisher-id:<id>), verified against that entry's live keys;
+                                                  (upstream:<name>, tenant:<tenant> or a removed
+                                                  upstream's upstream-id:<id>), verified against that entry's live keys;
                                                   -replace replaces the licence stored there; -type: its
                                                   package type (spec 0034), duckdb_extension by default
   license remove|public|private <tenant> <name> -source s [-type t]   -source: the licence's entry (a removed
-                                                  source's id form for remove)
+                                                  upstream's id form for remove)
   license verify <file|-> -key <pem>              check a licence offline against a public key
   events list [-server] [-kind <k>] [-subject <prefix>] [-actor <a>] [-since <RFC 3339>] [-limit <n>]
               [-follow] [-format table|jsonl] [<tenant>]          the event buffer (spec 0010), newest first
@@ -369,18 +364,26 @@ func flags(fs *flag.FlagSet, args []string) ([]string, error) {
 // removedCommand names what replaces a command or a flag spec 0053 phases 4d and 5a removed (a usage
 // error, that line first); "" when args name none.
 func removedCommand(args []string) string {
+	if len(args) == 1 && args[0] == "publisher" { // spec 0053 phase 5a-3
+		return "publisher was removed (spec 0053 phase 5a): the tenant publishes as itself; its keys are " +
+			"tenant publisher-key add|list|remove <tenant>"
+	}
 	if len(args) < 2 {
 		return ""
 	}
 	switch args[0] + " " + args[1] {
 	case "release add":
 		return "release add was removed (spec 0053 phase 4d): catalogue add <tenant> <file> -name <name>, " +
-			"then release place <tenant>/<channel> -name <name> -source tenant -version <v>"
+			"then release place <tenant>/<channel> -name <name> -source tenant:<tenant> -version <v>"
 	case "release promote":
 		return "release promote was removed (spec 0053 phase 4d): release place <tenant>/<channel> -name <name> -source <source> -version <v> " +
 			"(a holder of promote places what the channel's previous channel in the order serves)"
 	case "upstream hold", "publisher hold":
 		return args[0] + " hold was removed (spec 0053 phase 4d): channel hold <tenant>/<channel> <duration>, the one delay"
+	}
+	if args[0] == "publisher" { // spec 0053 phase 5a-3: a tenant publishes as itself, signing with its keys
+		return "publisher " + args[1] + " was removed (spec 0053 phase 5a): the tenant publishes as itself; its keys are " +
+			"tenant publisher-key add|list|remove <tenant>"
 	}
 	flag := func(name string) bool { // a flag only: an argument that starts with "-" (a value may be "early")
 		return slices.ContainsFunc(args[2:], func(f string) bool {
@@ -400,8 +403,8 @@ func removedCommand(args []string) string {
 		return args[0] + " " + args[1] + " -domain was removed (spec 0053 phase 5a): one storage domain, default"
 	case args[0] == "tenant" && args[1] == "limits" && (flag("bytes") || flag("upstreams") || flag("publishers")):
 		return "tenant limits -bytes, -upstreams and -publishers were removed (spec 0053 phase 5a): -channels is the one limit; " +
-			"the server's catalogue.max_bytes bounds each source's backlog, " +
-			"and limits.ceilings.upstreams and limits.ceilings.publishers what any tenant holds"
+			"the server's catalogue.max_bytes bounds each source's backlog, limits.ceilings.upstreams the upstreams any tenant " +
+			"holds, and limits.ceilings.publisher_keys its publisher keys (publishers are gone: spec 0053 phase 5a-3)"
 	}
 	return ""
 }
@@ -444,8 +447,14 @@ func (a *adminCmd) dispatch(ctx context.Context, args []string) error {
 	case "bootstrap":
 		return a.bootstrap(ctx, args[1:])
 	case "tenant":
-		if sub == "retention" { // spec 0042
+		switch sub {
+		case "retention": // spec 0042
 			return a.tenantRetention(ctx, args[2:])
+		case "publisher-key": // spec 0053 phase 5a-3
+			if len(args) < 3 {
+				return errUsage
+			}
+			return a.publisherKey(ctx, args[2], args[3:])
 		}
 		return a.tenant(ctx, sub, args[min(2, len(args)):])
 	case "version":
@@ -479,8 +488,6 @@ func (a *adminCmd) dispatch(ctx context.Context, args []string) error {
 		return a.clientKey(ctx, sub, args[min(2, len(args)):])
 	case "block":
 		return a.block(ctx, sub, args[min(2, len(args)):])
-	case "publisher":
-		return a.publisher(ctx, sub, args[min(2, len(args)):])
 	case "upstream":
 		return a.upstream(ctx, sub, args[min(2, len(args)):])
 	case "license":
@@ -1529,78 +1536,8 @@ func (a *adminCmd) block(ctx context.Context, sub string, args []string) error {
 	return nil
 }
 
-func (a *adminCmd) publisher(ctx context.Context, sub string, args []string) error {
-	if sub == "key" {
-		if len(args) == 0 {
-			return errUsage
-		}
-		return a.publisherKey(ctx, args[0], args[1:])
-	}
-	fs := flag.NewFlagSet("publisher", flag.ContinueOnError)
-	pos, err := flags(fs, args)
-	if err != nil {
-		return errUsage
-	}
-	switch {
-	case sub == "add" && len(pos) == 2:
-		if _, err := a.svc.Auth.AddPublisher(ctx, a.actor, pos[0], pos[1]); err != nil {
-			return err
-		}
-		a.logf("publisher add %s %s", pos[0], pos[1])
-	case sub == "remove" && len(pos) == 2:
-		hp, err := a.svc.Auth.RemovePublisher(ctx, a.actor, pos[0], pos[1])
-		if err != nil {
-			return err
-		}
-		a.logf("publisher remove %s %s", pos[0], pos[1])
-		a.purged(hp) // spec 0053: what its removal purged and kept
-	case sub == "list" && len(pos) == 1:
-		ps, err := a.svc.Auth.ListPublishers(ctx, a.actor, pos[0])
-		if err != nil {
-			return err
-		}
-		keys, err := a.svc.Auth.TenantPublisherKeys(ctx, a.actor, pos[0])
-		if err != nil {
-			return err
-		}
-		a.table("PUBLISHER\tID\tKEY\tFINGERPRINT\tTITLE", func(w io.Writer) {
-			for _, p := range ps {
-				if len(keys[p.ID]) == 0 {
-					fmt.Fprintf(w, "%s\t%s\t-\t\t\n", p.Name, p.ID)
-				}
-				for _, k := range keys[p.ID] {
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", p.Name, p.ID, k.ID, k.Fingerprint, k.Title)
-				}
-			}
-		})
-	case sub == "show" && len(pos) == 2: // spec 0037: with its id
-		ps, err := a.svc.Auth.ListPublishers(ctx, a.actor, pos[0])
-		if err != nil {
-			return err
-		}
-		i := slices.IndexFunc(ps, func(p store.Publisher) bool { return p.Name == pos[1] })
-		if i < 0 {
-			return fmt.Errorf("%w: publisher %s", store.ErrNotFound, pos[1])
-		}
-		p := ps[i]
-		keys, err := a.svc.Auth.ListPublisherKeys(ctx, a.actor, pos[0], p.Name)
-		if err != nil {
-			return err
-		}
-		line := func(k, v string) { fmt.Fprintf(a.out, "%-14s %s\n", k+":", v) }
-		line("name", p.Name)
-		line("id", p.ID)
-		line("created", ts(p.CreatedAt))
-		line("created by", p.CreatedBy)
-		line("keys", strconv.Itoa(len(keys)))
-	default:
-		return errUsage
-	}
-	return nil
-}
-
 func (a *adminCmd) publisherKey(ctx context.Context, sub string, args []string) error {
-	fs := flag.NewFlagSet("publisher key", flag.ContinueOnError)
+	fs := flag.NewFlagSet("tenant publisher-key", flag.ContinueOnError)
 	expires := fs.String("expires", "", "")
 	purgeHeld := fs.Bool("purge-held", false, "") // spec 0053: a revoked key's builds no release holds
 	pos, err := flags(fs, args)
@@ -1608,7 +1545,7 @@ func (a *adminCmd) publisherKey(ctx context.Context, sub string, args []string) 
 		return errUsage
 	}
 	switch {
-	case sub == "add" && len(pos) == 3:
+	case sub == "add" && len(pos) == 2:
 		var at time.Time
 		if *expires != "" {
 			if d, ok := strings.CutSuffix(*expires, "d"); ok {
@@ -1622,8 +1559,8 @@ func (a *adminCmd) publisherKey(ctx context.Context, sub string, args []string) 
 			}
 		}
 		in := a.in
-		if pos[2] != "-" {
-			f, err := os.Open(pos[2])
+		if pos[1] != "-" {
+			f, err := os.Open(pos[1])
 			if err != nil {
 				return err
 			}
@@ -1634,16 +1571,16 @@ func (a *adminCmd) publisherKey(ctx context.Context, sub string, args []string) 
 		if err != nil {
 			return err
 		}
-		k, err := a.svc.Auth.AddPublisherKey(ctx, a.actor, pos[0], pos[1], string(line), at)
+		k, err := a.svc.Auth.AddPublisherKey(ctx, a.actor, pos[0], string(line), at)
 		if err != nil {
 			return err
 		}
-		a.logf("publisher key add %s %s %s %s", pos[0], pos[1], k.ID, k.Fingerprint)
+		a.logf("tenant publisher-key add %s %s %s", pos[0], k.ID, k.Fingerprint)
 		fmt.Fprintln(a.out, k.ID)
 	case *expires != "":
 		return errUsage // -expires is add's
-	case sub == "list" && len(pos) == 2:
-		ks, err := a.svc.Auth.ListPublisherKeys(ctx, a.actor, pos[0], pos[1])
+	case sub == "list" && len(pos) == 1:
+		ks, err := a.svc.Auth.ListPublisherKeys(ctx, a.actor, pos[0])
 		if err != nil {
 			return err
 		}
@@ -1659,12 +1596,12 @@ func (a *adminCmd) publisherKey(ctx context.Context, sub string, args []string) 
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", k.ID, k.Fingerprint, k.Type, k.Title, exp, used, ts(k.CreatedAt), k.CreatedBy)
 			}
 		})
-	case sub == "remove" && len(pos) == 3:
-		hp, err := a.svc.Auth.RemovePublisherKey(ctx, a.actor, pos[0], pos[1], pos[2], *purgeHeld)
+	case sub == "remove" && len(pos) == 2:
+		hp, err := a.svc.Auth.RemovePublisherKey(ctx, a.actor, pos[0], pos[1], *purgeHeld)
 		if err != nil {
 			return err
 		}
-		a.logf("publisher key remove %s %s %s%s", pos[0], pos[1], pos[2], map[bool]string{true: " (its unreleased builds purged)"}[*purgeHeld])
+		a.logf("tenant publisher-key remove %s %s%s", pos[0], pos[1], map[bool]string{true: " (its unreleased builds purged)"}[*purgeHeld])
 		if *purgeHeld { // spec 0053: what the purge did; the builds placed are kept, revoked
 			a.purged(hp)
 		}
@@ -1674,9 +1611,9 @@ func (a *adminCmd) publisherKey(ctx context.Context, sub string, args []string) 
 	return nil
 }
 
-// purged prints what a key's removal with -purge-held, or a publisher's removal, purged and kept
-// (spec 0053: every build no release holds is purged; one placed is kept, revoked, still served until
-// its body is blocked).
+// purged prints what a key's removal with -purge-held purged and kept (spec 0053: every build it
+// published that no release holds is purged; one placed is kept, revoked, still served until its body
+// is blocked).
 func (a *adminCmd) purged(hp tenants.HeldPurge) {
 	fmt.Fprintf(a.out, "purged %d builds no release held\n", len(hp.Purged))
 	if len(hp.Kept) > 0 {
@@ -2744,6 +2681,16 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 			a.logf("catalogue add %s %s %s %s %s", pos[0], b.Name, b.PackageVersion, b.Platform, b.Slot())
 		}
 		fmt.Fprintln(a.out, b.ID)
+		// spec 0053 phase 5a-3: the tenant's own source is placed at its arrival, as a publication is,
+		// by the channels whose rules or follows take it; a failure is the placement pass's to finish
+		placed, err := a.svc.Releases.PlaceBuild(ctx, b)
+		if err != nil {
+			fmt.Fprintf(a.errw, "placing it: %v (the placement pass finishes it)\n", err)
+			return nil
+		}
+		for _, p := range placed {
+			a.logf("placed in %s (%s)", p.Channel, p.State)
+		}
 	case sub == "purge" && len(pos) == 2:
 		b, err := a.svc.Releases.PurgeEntry(ctx, a.actor, pos[0], pos[1])
 		if err != nil {

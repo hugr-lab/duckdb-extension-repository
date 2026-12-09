@@ -191,7 +191,7 @@ func TestAdminBundleExport(t *testing.T) {
 	ext := filepath.Join(dir, "x.duckdb_extension")
 	os.WriteFile(ext, append(body, make([]byte, extfile.SignatureSize)...), 0o600)
 	admin(0, "catalogue", "add", "acme", ext, "-name", "x")
-	admin(0, "release", "place", "acme/prod", "-name", "x", "-source", "tenant", "-version", "1.0")
+	admin(0, "release", "place", "acme/prod", "-name", "x", "-source", "tenant:acme", "-version", "1.0")
 	prodFP := ""
 	for _, f := range strings.Fields(admin(0, "key", "list", "acme/prod")) {
 		if strings.HasPrefix(f, "sha256:") {

@@ -115,7 +115,7 @@ func TestPullThroughAnyName(t *testing.T) {
 	})
 }
 
-// anyGrant allows everything: a publisher holding a wide publish.
+// anyGrant allows everything: a principal holding a wide publish.
 type anyGrant struct{}
 
 func (anyGrant) Allow(context.Context, authz.Actor, authz.Verb, authz.Resource) error { return nil }
@@ -152,7 +152,7 @@ func TestListedNameAndPublication(t *testing.T) {
 		if err := publish("prod", "httpfs"); err != nil {
 			t.Fatalf("a listed name nobody asked for yet: %v", err)
 		}
-		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "httpfs"); err != nil || v.Source != "tenant" {
+		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "httpfs"); err != nil || v.Source != ownLabel {
 			t.Fatalf("the rule the arrival wrote: %+v %v", v, err)
 		}
 		ask("httpfs")

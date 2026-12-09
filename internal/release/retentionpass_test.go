@@ -570,8 +570,8 @@ func TestRetentionPinsAndLease(t *testing.T) {
 // Spec 0042 review: one release.retire per (name, version) per channel, every source's releases of
 // it together, in the look's order.
 func TestRetireByVersion(t *testing.T) {
-	got := release.ByVersion([][3]string{{"tenant", "geo", "1.0"}, {"tenant", "geo", "1.1"}, {"upstream:u", "geo", "1.0"}, {"tenant", "acl", "1.0"}})
-	want := [][]string{{"tenant/geo@1.0", "upstream:u/geo@1.0"}, {"tenant/geo@1.1"}, {"tenant/acl@1.0"}}
+	got := release.ByVersion([][3]string{{"tenant:t", "geo", "1.0"}, {"tenant:t", "geo", "1.1"}, {"upstream:u", "geo", "1.0"}, {"tenant:t", "acl", "1.0"}})
+	want := [][]string{{"tenant:t/geo@1.0", "upstream:u/geo@1.0"}, {"tenant:t/geo@1.1"}, {"tenant:t/acl@1.0"}}
 	if len(got) != len(want) {
 		t.Fatalf("groups: %v", got)
 	}

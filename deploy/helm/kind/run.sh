@@ -291,7 +291,7 @@ extversion() { "$work/kista" ext inspect "$duck/extensions/$1.duckdb_extension" 
 # the channel (spec 0053 phase 4d: a build reaches a channel from the catalogue)
 place() {
 	ka catalogue add acme - -name "$2" "${@:3}" <"$duck/extensions/$2.duckdb_extension" >/dev/null
-	ka release place "acme/$1" -name "$2" -source tenant -version "$(extversion "$2")" "${@:3}"
+	ka release place "acme/$1" -name "$2" -source tenant:acme -version "$(extversion "$2")" "${@:3}"
 }
 place prod httpfs
 place prod loadable_extension_demo -private
@@ -372,7 +372,7 @@ for p in $(kubectl -n "$ns" get pod -l app.kubernetes.io/component=server -o jso
 	done
 done
 ka catalogue add acme - -name kista_demo -private <"$duck/extensions/kista_demo.duckdb_extension" >/dev/null
-if out=$(ka release place acme/k8s -name kista_demo -source tenant -version "$(extversion kista_demo)" -private 2>&1); then
+if out=$(ka release place acme/k8s -name kista_demo -source tenant:acme -version "$(extversion kista_demo)" -private 2>&1); then
 	echo "a key rewritten under its name still signed" >&2
 	exit 1
 fi

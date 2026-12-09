@@ -23,6 +23,19 @@ func (m *mgmt) tenantID(t *testing.T) string {
 	return tn.ID
 }
 
+// repoUpstream inserts a repository upstream of acme, its row alone (a licence entry's source that
+// tests may remove as a raw row).
+func (m *mgmt) repoUpstream(t *testing.T, name string) string {
+	t.Helper()
+	id := store.NewID()
+	if err := store.ExecRaw(ctx, m.st, "INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, "+
+		"request_dry_run, created_at, created_by) VALUES (?, ?, ?, 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
+		id, m.tenantID(t), name, false, store.TimeArg(m.st, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func (m *mgmt) licence(ext, plan string) string {
 	now := time.Now().Unix()
 	return vectors.Sign(m.licKey, vectors.Header(m.licKey), fmt.Sprintf(
@@ -41,18 +54,13 @@ func TestLicenseRoutes(t *testing.T) {
 	if r := m.call(t, "POST", T, tom, pro); r.status != 400 || !strings.Contains(string(r.body), "?source=") {
 		t.Fatalf("an import without its entry: %d %s", r.status, r.body)
 	}
-	var other store.Publisher
-	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		other = store.Publisher{TenantID: m.tenantID(t), Name: "other", CreatedBy: "os:1:t"}
-		return tx.InsertPublisher(ctx, &other)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if r := m.call(t, "POST", T+"?source=publisher:other", tom, pro); r.status != 400 || !strings.Contains(string(r.body), "kid_untrusted") ||
-		!strings.Contains(string(r.body), "publisher:other") {
+	// spec 0053 phase 5a-3: the entries are the tenant's own source and its repository upstreams
+	other := m.repoUpstream(t, "other")
+	if r := m.call(t, "POST", T+"?source=upstream:other", tom, pro); r.status != 400 || !strings.Contains(string(r.body), "kid_untrusted") ||
+		!strings.Contains(string(r.body), "upstream:other") {
 		t.Fatalf("an import into an entry with no key: %d %s", r.status, r.body)
 	}
-	for _, bad := range []string{"tenant", "publisher:nope", "upstream-id:", "nonsense"} {
+	for _, bad := range []string{"tenant", "tenant:other", "publisher:nope", "upstream-id:", "tenant-id:" + m.tenantID(t), "nonsense"} {
 		if r := m.call(t, "POST", T+"?source="+bad, tom, pro); r.status != 400 || !strings.Contains(string(r.body), "?source=") {
 			t.Fatalf("an import into %s: %d %s", bad, r.status, r.body)
 		}
@@ -60,25 +68,25 @@ func TestLicenseRoutes(t *testing.T) {
 	if r := m.call(t, "GET", "/api/v1/licenses/keys", m.toks["server admin"], ""); r.status != 404 {
 		t.Fatalf("the old keys route: %d", r.status)
 	}
-	kid, err := storetest.LicenseKey(ctx, m.st, m.tenantID(t), "tresor", store.KeySourcePublisher, "nobody", &m.licKey.PublicKey)
+	kid, err := storetest.LicenseKey(ctx, m.st, m.tenantID(t), "tresor", store.KeySourceTenant, "", &m.licKey.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// the keys: each with the entries it is live for and their builds; of one entry with ?source=
 	r := m.call(t, "GET", "/api/v1/tenants/acme/license-keys/tresor", tom, "")
 	if ks := fmt.Sprint(r.json(t)["names"]); r.status != 200 || !strings.Contains(ks, kid) || !strings.Contains(ks, "builds:3") ||
-		!strings.Contains(ks, "kind:publisher") || !strings.Contains(ks, "name:nobody") || strings.Contains(ks, "owner") {
+		!strings.Contains(ks, "kind:tenant") || !strings.Contains(ks, "name:acme") || strings.Contains(ks, "owner") {
 		t.Fatalf("license keys: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "GET", "/api/v1/tenants/acme/license-keys/tresor?source=publisher:nobody", tom, ""); r.status != 200 ||
+	if r := m.call(t, "GET", "/api/v1/tenants/acme/license-keys/tresor?source=tenant:acme", tom, ""); r.status != 200 ||
 		!strings.Contains(string(r.body), kid) {
 		t.Fatalf("one entry's keys: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "GET", "/api/v1/tenants/acme/license-keys?source=publisher:other", tom, ""); r.status != 200 ||
+	if r := m.call(t, "GET", "/api/v1/tenants/acme/license-keys?source=upstream:other", tom, ""); r.status != 200 ||
 		len(r.json(t)["names"].([]any)) != 0 {
 		t.Fatalf("an entry with no key: %d %s", r.status, r.body)
 	}
-	for _, bad := range []string{"publisher:nope", "tenant", "x"} {
+	for _, bad := range []string{"publisher:nope", "tenant", "tenant:other", "x"} {
 		if r := m.call(t, "GET", "/api/v1/tenants/acme/license-keys?source="+bad, tom, ""); r.status != 400 {
 			t.Fatalf("the keys of %s: %d %s", bad, r.status, r.body)
 		}
@@ -86,16 +94,12 @@ func TestLicenseRoutes(t *testing.T) {
 	if r := m.call(t, "GET", "/api/v1/tenants/acme/license-keys", m.toks["install"], ""); r.status != 404 {
 		t.Fatalf("license keys to an installer: %d", r.status)
 	}
-	// a second entry declaring the same kid on a build of its own, released in staging (spec 0053
-	// phase 4d: a build in the catalogue alone counts for nothing): the key lists both, each with its
-	// builds
+	// a second entry, a repository upstream, declaring the same kid on a build of its own (spec 0053
+	// phase 4d: an upstream's in the catalogue counts): the key lists both, each with its builds
+	twin := m.repoUpstream(t, "twin")
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		twin := store.Publisher{TenantID: m.tenantID(t), Name: "twin", CreatedBy: "os:1:t"}
-		if err := tx.InsertPublisher(ctx, &twin); err != nil {
-			return err
-		}
-		b := store.Build{TenantID: twin.TenantID, Source: store.PublisherSource(twin.ID), Name: "tresor", PackageVersion: "9.0", Platform: "linux_amd64",
-			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("9", 64), Origin: store.OriginPublication, CreatedBy: "os:1:t", Checked: true}
+		b := store.Build{TenantID: m.tenantID(t), Source: store.UpstreamSource(twin), Name: "tresor", PackageVersion: "9.0", Platform: "linux_amd64",
+			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("9", 64), Origin: store.OriginUpstream, CreatedBy: "os:1:t", Checked: true}
 		if err := tx.FindOrInsertBuild(ctx, &b); err != nil {
 			return err
 		}
@@ -103,14 +107,14 @@ func TestLicenseRoutes(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, err = tx.RecordLicenseKeys(ctx, twin.TenantID, b.ID, store.KeySourcePublisher, twin.ID, []store.LicenseKey{{Kid: kid, PEM: pemKey}}); err != nil {
+		if _, err = tx.RecordLicenseKeys(ctx, b.TenantID, b.ID, store.KeySourceUpstream, twin, []store.LicenseKey{{Kid: kid, PEM: pemKey}}); err != nil {
 			return err
 		}
 		staging, err := tx.GetChannel(ctx, "acme", "staging")
 		if err != nil {
 			return err
 		}
-		r := store.Release{TenantID: twin.TenantID, ChannelID: staging.ID, BuildID: b.ID, Name: b.Name, Source: b.Source, PackageVersion: b.PackageVersion,
+		r := store.Release{TenantID: b.TenantID, ChannelID: staging.ID, BuildID: b.ID, Name: b.Name, Source: b.Source, PackageVersion: b.PackageVersion,
 			Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public, Origin: store.OriginPlacement}
 		if err := tx.InsertRelease(ctx, &r, "os:1:t"); err != nil {
 			return err
@@ -121,34 +125,34 @@ func TestLicenseRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = m.call(t, "GET", "/api/v1/tenants/acme/license-keys/tresor", tom, "")
-	if ks := fmt.Sprint(r.json(t)["names"]); r.status != 200 || strings.Count(ks, kid) != 1 || !strings.Contains(ks, "name:nobody") ||
-		!strings.Contains(ks, "builds:1 kind:publisher name:twin") || !strings.Contains(ks, "builds:3 kind:publisher name:nobody") {
+	if ks := fmt.Sprint(r.json(t)["names"]); r.status != 200 || strings.Count(ks, kid) != 1 || !strings.Contains(ks, "name:acme") ||
+		!strings.Contains(ks, "builds:1 kind:upstream name:twin") || !strings.Contains(ks, "builds:3 kind:tenant name:acme") {
 		t.Fatalf("one kid, two entries: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "GET", "/api/v1/tenants/acme/license-keys?source=publisher:twin&source=publisher:nobody", tom, ""); r.status != 400 {
+	if r := m.call(t, "GET", "/api/v1/tenants/acme/license-keys?source=upstream:twin&source=tenant:acme", tom, ""); r.status != 400 {
 		t.Fatalf("?source= given twice: %d %s", r.status, r.body)
 	}
 	// the owner route is gone
-	if r := m.call(t, "PUT", "/api/v1/tenants/acme/license-keys/tresor/"+kid+"/owner", tom, `{"source":"publisher:nobody"}`); r.status != 404 {
+	if r := m.call(t, "PUT", "/api/v1/tenants/acme/license-keys/tresor/"+kid+"/owner", tom, `{"source":"tenant:acme"}`); r.status != 404 {
 		t.Fatalf("the owner route: %d %s", r.status, r.body)
 	}
 
 	// an import, then one over it without If-Match, then with it
-	r = m.call(t, "POST", T+"?source=publisher:nobody", tom, pro)
-	if r.status != 201 || r.header.Get("Location") != T+"/tresor?source=publisher%3Anobody" || r.json(t)["plan"] != "pro" ||
-		r.json(t)["status"] != "valid" || r.json(t)["source"] != "import" || r.json(t)["entry"] != "publisher:nobody" || r.json(t)["owner"] != nil {
+	r = m.call(t, "POST", T+"?source=tenant:acme", tom, pro)
+	if r.status != 201 || r.header.Get("Location") != T+"/tresor?source=tenant%3Aacme" || r.json(t)["plan"] != "pro" ||
+		r.json(t)["status"] != "valid" || r.json(t)["source"] != "import" || r.json(t)["entry"] != "tenant:acme" || r.json(t)["owner"] != nil {
 		t.Fatalf("an import: %d %s", r.status, r.body)
 	}
 	etag := r.header.Get("ETag")
-	if r := m.call(t, "POST", T+"?source=publisher:nobody", tom, m.licence("tresor", "max")); r.status != 409 {
+	if r := m.call(t, "POST", T+"?source=tenant:acme", tom, m.licence("tresor", "max")); r.status != 409 {
 		t.Fatalf("an import over a licence without If-Match: %d %s", r.status, r.body)
 	}
-	r = m.call(t, "POST", T+"?source=publisher:nobody", tom, m.licence("tresor", "max"), "If-Match", etag)
+	r = m.call(t, "POST", T+"?source=tenant:acme", tom, m.licence("tresor", "max"), "If-Match", etag)
 	if r.status != 200 || r.json(t)["plan"] != "max" {
 		t.Fatalf("a replacement: %d %s", r.status, r.body)
 	}
 	etag = r.header.Get("ETag")
-	if r := m.call(t, "POST", T+"?source=publisher:nobody", tom, "not.a.licence"); r.status != 400 {
+	if r := m.call(t, "POST", T+"?source=tenant:acme", tom, "not.a.licence"); r.status != 400 {
 		t.Fatalf("a broken licence: %d %s", r.status, r.body)
 	}
 
@@ -158,7 +162,7 @@ func TestLicenseRoutes(t *testing.T) {
 	if r.status != 200 || r.header.Get("ETag") != etag || r.json(t)["limits"] == nil {
 		t.Fatalf("get: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "GET", T+"/tresor?source=publisher:nobody", tom, ""); r.status != 200 || r.header.Get("ETag") != etag {
+	if r := m.call(t, "GET", T+"/tresor?source=tenant:acme", tom, ""); r.status != 200 || r.header.Get("ETag") != etag {
 		t.Fatalf("get by entry: %d %s", r.status, r.body)
 	}
 	if r := m.call(t, "GET", T+"/tresor?source=upstream:nobody", tom, ""); r.status != 404 {
@@ -167,7 +171,7 @@ func TestLicenseRoutes(t *testing.T) {
 	if got := names(m.call(t, "GET", T, tom, "").json(t), "licenses", "name"); !slices.Equal(got, []string{"tresor"}) {
 		t.Fatalf("list: %v", got)
 	}
-	if got := names(m.call(t, "GET", T+"?source=publisher:other", tom, "").json(t), "licenses", "name"); len(got) != 0 {
+	if got := names(m.call(t, "GET", T+"?source=upstream:other", tom, "").json(t), "licenses", "name"); len(got) != 0 {
 		t.Fatalf("list of another entry: %v", got)
 	}
 	// licences in two entries: without ?source= a read is 409 naming them; by the id form
@@ -182,21 +186,18 @@ func TestLicenseRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	put(store.PublisherSource(other.ID))
+	put(store.UpstreamSource(other))
 	if r := m.call(t, "GET", T+"/tresor", tom, ""); r.status != 409 || r.json(t)["type"] != "urn:kista:problem:conflict" ||
-		!strings.Contains(fmt.Sprint(r.json(t)["detail"]), "several entries: publisher:nobody, publisher:other; name one with ?source=") {
+		!strings.Contains(fmt.Sprint(r.json(t)["detail"]), "several entries: tenant:acme, upstream:other; name one with ?source=") {
 		t.Fatalf("a name in two entries: %d %s", r.status, r.body)
 	}
-	var nobody string
-	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		p, err := tx.GetPublisher(ctx, m.tenantID(t), "nobody")
-		nobody = p.ID
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	if r := m.call(t, "GET", T+"/tresor?source=tenant:acme", tom, ""); r.status != 200 || r.json(t)["entry"] != "tenant:acme" {
+		t.Fatalf("by the entry: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "GET", T+"/tresor?source=publisher-id:"+nobody, tom, ""); r.status != 200 || r.json(t)["entry"] != "publisher:nobody" {
-		t.Fatalf("by the id form: %d %s", r.status, r.body)
+	// the tenant's own entry has no id form (spec 0053 phase 5a-3: only a removed upstream's): it names
+	// no licence
+	if r := m.call(t, "GET", T+"/tresor?source=tenant-id:"+m.tenantID(t), tom, ""); r.status != 404 {
+		t.Fatalf("by a tenant-id form: %d %s", r.status, r.body)
 	}
 	// a write without its entry: 400, whatever the name holds
 	for _, c := range []struct{ method, path string }{{"DELETE", T + "/tresor"}, {"POST", T + "/tresor/public"}, {"POST", T + "/tresor/private"}} {
@@ -204,22 +205,22 @@ func TestLicenseRoutes(t *testing.T) {
 			t.Fatalf("%s %s without ?source=: %d %s", c.method, c.path, r.status, r.body)
 		}
 	}
-	if r := m.call(t, "DELETE", T+"/tresor?source=publisher:other", tom, "", "If-Match", versionTag(1)); r.status != 204 {
+	if r := m.call(t, "DELETE", T+"/tresor?source=upstream:other", tom, "", "If-Match", versionTag(1)); r.status != 204 {
 		t.Fatalf("removing the other one: %d %s", r.status, r.body)
 	}
 	// a removed source's licence: listed under its id form, removable by it, then 400
-	put(store.PublisherSource(other.ID))
-	if err := store.ExecRaw(ctx, m.st, "DELETE FROM publishers WHERE id = ?", other.ID); err != nil {
+	put(store.UpstreamSource(other))
+	if err := store.ExecRaw(ctx, m.st, "DELETE FROM upstreams WHERE id = ?", other); err != nil {
 		t.Fatal(err)
 	}
-	gone := "publisher-id:" + other.ID
+	gone := "upstream-id:" + other
 	if r := m.call(t, "GET", T+"/tresor?source="+gone, tom, ""); r.status != 200 || r.json(t)["entry"] != gone {
 		t.Fatalf("a removed source's: %d %s", r.status, r.body)
 	}
 	if r := m.call(t, "POST", T+"/tresor/private?source="+gone, tom, "", "If-Match", "*"); r.status != 400 {
 		t.Fatalf("a removed source's visibility: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "DELETE", T+"/tresor?source=publisher:other", tom, "", "If-Match", "*"); r.status != 400 {
+	if r := m.call(t, "DELETE", T+"/tresor?source=upstream:other", tom, "", "If-Match", "*"); r.status != 400 {
 		t.Fatalf("a removed source by its name: %d %s", r.status, r.body)
 	}
 	if r := m.call(t, "DELETE", T+"/tresor?source="+gone, tom, "", "If-Match", "*"); r.status != 204 {
@@ -243,19 +244,19 @@ func TestLicenseRoutes(t *testing.T) {
 	if r := m.call(t, "POST", T+"/tresor/public", tom, ""); r.status != 428 {
 		t.Fatalf("public without If-Match: %d", r.status)
 	}
-	r = m.call(t, "POST", T+"/tresor/public?source=publisher:nobody", tom, "", "If-Match", etag)
+	r = m.call(t, "POST", T+"/tresor/public?source=tenant:acme", tom, "", "If-Match", etag)
 	if r.status != 200 || r.json(t)["visibility"] != "public" {
 		t.Fatalf("public: %d %s", r.status, r.body)
 	}
-	// spec 0053 phase 2: tresor of publisher:nobody has a public release in prod, and the answer warns
+	// spec 0053 phase 2: tresor of tenant:acme has a public release in prod, and the answer warns
 	// of nothing (spec 0035 phase 2's warnings are removed)
 	if strings.Contains(string(r.body), "warnings") || r.header.Get("ETag") != `"v3"` {
 		t.Fatalf("the public licence's answer: %s %s", r.header.Get("ETag"), r.body)
 	}
-	if r := m.call(t, "DELETE", T+"/tresor?source=publisher:nobody", tom, "", "If-Match", etag); r.status != 412 {
+	if r := m.call(t, "DELETE", T+"/tresor?source=tenant:acme", tom, "", "If-Match", etag); r.status != 412 {
 		t.Fatalf("a stale delete: %d", r.status)
 	}
-	if r := m.call(t, "DELETE", T+"/tresor?source=publisher:nobody", tom, "", "If-Match", r.header.Get("ETag")); r.status != 204 {
+	if r := m.call(t, "DELETE", T+"/tresor?source=tenant:acme", tom, "", "If-Match", r.header.Get("ETag")); r.status != 204 {
 		t.Fatalf("delete: %d %s", r.status, r.body)
 	}
 	if r := m.call(t, "GET", T+"/tresor", tom, ""); r.status != 404 {

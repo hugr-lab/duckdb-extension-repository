@@ -77,34 +77,32 @@ func TestAdminLicense(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(0, "", "catalogue", "add", "acme", file, "-name", "tresor")
-	run(0, "", "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant", "-version", "1.0")
+	run(0, "", "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant:acme", "-version", "1.0")
 	lic := filepath.Join(dir, "tresor.lic")
 	_ = os.WriteFile(lic, []byte(sign("pro")+"\n"), 0o600)
-	run(0, "", "publisher", "add", "acme", "ci")
-	// spec 0053 phase 2: no licence-key mark; every publisher's publications record their keys
-	if got := run(0, "", "publisher", "list", "acme"); strings.Contains(got, "LICENSE KEYS") {
-		t.Fatalf("publisher list: %q", got)
-	}
-	run(2, "", "publisher", "license-keys", "acme", "ci", "on")
-	keyID := strings.TrimSpace(run(0, publisherKeyLine, "publisher", "key", "add", "acme", "ci", "-"))
-	run(0, "", "publisher", "key", "remove", "acme", "ci", keyID)
+	// spec 0053 phase 5a-3: no publisher; the tenant's own source records its builds' keys, its keys'
+	// publications and its administrators' adds alike
+	run(2, "", "publisher", "add", "acme", "ci")
+	keyID := strings.TrimSpace(run(0, publisherKeyLine, "tenant", "publisher-key", "add", "acme", "-"))
+	run(0, "", "tenant", "publisher-key", "remove", "acme", keyID)
 	// spec 0035: a write names its entry, refused before any call without one
 	for _, sub := range [][]string{{"import", "acme", lic}, {"remove", "acme", "tresor"}, {"public", "acme", "tresor"}, {"private", "acme", "tresor"}} {
 		run(2, "", append([]string{"license"}, sub...)...)
 	}
-	run(1, "", "license", "import", "acme", lic, "-source", "publisher:ci") // no live build of tresor declares a key
-	run(1, "", "license", "import", "acme", lic, "-source", "tenant")       // the tenant's entries carry no licence
+	run(1, "", "license", "import", "acme", lic, "-source", "tenant:acme") // no live build of tresor declares a key
+	run(1, "", "license", "import", "acme", lic, "-source", "tenant")      // malformed: tenant:<the tenant's name>
 	if got := run(0, "", "license", "keys", "acme"); strings.Contains(got, "tresor") {
 		t.Fatalf("keys before any were recorded: %q", got)
 	}
-	// a trusted intake of a body declaring the key, as a publisher's publication records it
+	// a trusted intake of a body declaring the key, as a publication with one of the tenant's keys
+	// records it
 	st, err := store.OpenSQLite(context.Background(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
 	tn, err := st.GetTenant(context.Background(), "acme")
 	if err == nil {
-		_, err = storetest.LicenseKey(context.Background(), st, tn.ID, "tresor", store.KeySourcePublisher, "ci", &k.PublicKey)
+		_, err = storetest.LicenseKey(context.Background(), st, tn.ID, "tresor", store.KeySourceTenant, "", &k.PublicKey)
 	}
 	st.Close()
 	if err != nil {
@@ -112,14 +110,14 @@ func TestAdminLicense(t *testing.T) {
 	}
 	// spec 0035: each key with the entries it is live for, and their builds declaring it
 	if got := run(0, "", "license", "keys", "acme", "tresor"); !strings.Contains(got, vectors.Kid(&k.PublicKey)) ||
-		!strings.Contains(got, "publisher:ci (builds 1)") || !strings.Contains(got, "SOURCES") || strings.Contains(got, "OWNER") {
+		!strings.Contains(got, "tenant:acme (builds 1)") || !strings.Contains(got, "SOURCES") || strings.Contains(got, "OWNER") {
 		t.Fatalf("keys: %q", got)
 	}
-	if got := run(0, "", "license", "keys", "acme", "-source", "publisher:ci"); !strings.Contains(got, vectors.Kid(&k.PublicKey)) {
+	if got := run(0, "", "license", "keys", "acme", "-source", "tenant:acme"); !strings.Contains(got, vectors.Kid(&k.PublicKey)) {
 		t.Fatalf("one entry's keys: %q", got)
 	}
-	run(1, "", "license", "keys", "acme", "-source", "publisher:nope")
-	run(2, "", "license", "owner", "acme", "tresor", vectors.Kid(&k.PublicKey), "publisher:ci") // gone
+	run(1, "", "license", "keys", "acme", "-source", "upstream:nope")
+	run(2, "", "license", "owner", "acme", "tresor", vectors.Kid(&k.PublicKey), "tenant:acme") // gone
 	stderrOf := func(want int, in string, args ...string) string {
 		t.Helper()
 		var out, errw bytes.Buffer
@@ -131,53 +129,53 @@ func TestAdminLicense(t *testing.T) {
 		}
 		return errw.String()
 	}
-	// tresor of publisher:ci is released public in prod: the import succeeds, and nothing warns (spec
+	// tresor of tenant:acme is released public in prod: the import succeeds, and nothing warns (spec
 	// 0053 phase 2: spec 0035 phase 2's warnings are removed)
-	if got := stderrOf(0, "", "license", "import", "acme", lic, "-source", "publisher:ci"); strings.Contains(got, "warning:") {
+	if got := stderrOf(0, "", "license", "import", "acme", lic, "-source", "tenant:acme"); strings.Contains(got, "warning:") {
 		t.Fatalf("the import: %q", got)
 	}
-	run(1, "", "license", "import", "acme", "-", "-replace", "-source", "publisher:ci") // nothing on stdin
-	run(1, sign("max"), "license", "import", "acme", "-", "-source", "publisher:ci")    // a licence is stored: -replace replaces it
-	run(0, sign("max"), "license", "import", "acme", "-", "-replace", "-source", "publisher:ci")
+	run(1, "", "license", "import", "acme", "-", "-replace", "-source", "tenant:acme") // nothing on stdin
+	run(1, sign("max"), "license", "import", "acme", "-", "-source", "tenant:acme")    // a licence is stored: -replace replaces it
+	run(0, sign("max"), "license", "import", "acme", "-", "-replace", "-source", "tenant:acme")
 	// spec 0037, narrowed by spec 0053: a licence older than the one its entry holds, from its issuer
 	// for its holder, is refused by the rule older
 	older := vectors.Sign(k, vectors.Header(k), fmt.Sprintf(
 		`{"v":1,"iss":"https://issuer.example","jti":"lic-older","sub":"acme","ext":"tresor","plan":"older","iat":%d,"exp":%d}`, now-600, now+86400))
-	if got := stderrOf(1, older, "license", "import", "acme", "-", "-replace", "-source", "publisher:ci"); !strings.Contains(got, "the licence is refused (older)") ||
+	if got := stderrOf(1, older, "license", "import", "acme", "-", "-replace", "-source", "tenant:acme"); !strings.Contains(got, "the licence is refused (older)") ||
 		!strings.Contains(got, "a later licence of tresor") {
 		t.Fatalf("an older licence: %q", got)
 	}
 	if got := run(0, "", "license", "list", "acme"); !strings.Contains(got, "tresor") || !strings.Contains(got, "max") ||
-		!strings.Contains(got, "publisher:ci") || !strings.Contains(got, "ENTRY") {
+		!strings.Contains(got, "tenant:acme") || !strings.Contains(got, "ENTRY") {
 		t.Fatalf("list: %q", got)
 	}
 	if got := run(0, "", "license", "list", "acme", "-source", "upstream:x"); strings.Contains(got, "tresor") {
 		t.Fatalf("list of another source: %q", got)
 	}
 	if got := run(0, "", "license", "show", "acme", "tresor"); !strings.Contains(got, "status: valid") || !strings.Contains(got, "limit: sources = 5") ||
-		!strings.Contains(got, "entry: publisher:ci") {
+		!strings.Contains(got, "entry: tenant:acme") {
 		t.Fatalf("show: %q", got)
 	}
-	run(0, "", "license", "show", "acme", "tresor", "-source", "publisher:ci")
-	run(1, "", "license", "show", "acme", "tresor", "-source", "publisher:other")
+	run(0, "", "license", "show", "acme", "tresor", "-source", "tenant:acme")
+	run(1, "", "license", "show", "acme", "tresor", "-source", "tenant:other")
 	if got := run(0, "", "license", "token", "acme", "tresor"); strings.TrimSpace(got) != sign("max") {
 		t.Fatalf("token: %q", got)
 	}
 	// spec 0053 phase 2: made public, nothing warns
-	if got := stderrOf(0, "", "license", "public", "acme", "tresor", "-source", "publisher:ci"); strings.Contains(got, "warning") {
+	if got := stderrOf(0, "", "license", "public", "acme", "tresor", "-source", "tenant:acme"); strings.Contains(got, "warning") {
 		t.Fatalf("made public: %q", got)
 	}
 	// spec 0053 phase 2: no expected holder: another holder's licence replaces the stored one
 	other := vectors.Sign(k, vectors.Header(k), fmt.Sprintf(
 		`{"v":1,"iss":"https://issuer.example","jti":"lic-other","sub":"org-2","ext":"tresor","plan":"other","iat":%d,"exp":%d}`, now-60, now+86400))
-	run(0, other, "license", "import", "acme", "-", "-replace", "-source", "publisher:ci")
-	run(0, sign("max"), "license", "import", "acme", "-", "-replace", "-source", "publisher:ci")
+	run(0, other, "license", "import", "acme", "-", "-replace", "-source", "tenant:acme")
+	run(0, sign("max"), "license", "import", "acme", "-", "-replace", "-source", "tenant:acme")
 
 	if got := run(0, "", "license", "verify", lic, "-key", keyFile); !strings.Contains(got, `"plan": "pro"`) || !strings.Contains(got, "status: valid") {
 		t.Fatalf("verify: %q", got)
 	}
 	run(1, "", "license", "verify", filepath.Join(dir, "nope"), "-key", keyFile)
 	run(1, "", "license", "verify", lic) // no -key
-	run(0, "", "license", "remove", "acme", "tresor", "-source", "publisher:ci")
+	run(0, "", "license", "remove", "acme", "tresor", "-source", "tenant:acme")
 	run(1, "", "license", "show", "acme", "tresor")
 }

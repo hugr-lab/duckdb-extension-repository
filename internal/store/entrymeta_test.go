@@ -48,7 +48,7 @@ func TestMigrationEntryMetaLinks(t *testing.T) {
 			tn.ID, strings.Repeat("\U0001F30D", 160), strings.Repeat("a", 64), store.TimeArg(s, at)); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, 67); err != nil { // spec 0053 phase 5a-3: 0068 refuses a store with an entry's metadata
 			t.Fatal(err)
 		}
 		if n, err := store.CountRaw(ctx, s, "schema_migrations", "version = 56 AND min_reader = 55"); err != nil || n != 1 {
@@ -131,15 +131,15 @@ func TestEntryMeta(t *testing.T) {
 			t.Fatalf("by type: %+v %v", ms, err)
 		}
 		// an entry exists by its builds, of its type, held, available or withdrawn
-		if ok, err := s.EntryExists(ctx, tn.ID, typ, "tenant", "tresor"); err != nil || ok {
+		if ok, err := s.EntryExists(ctx, tn.ID, typ, store.TenantSource(tn.ID), "tresor"); err != nil || ok {
 			t.Fatalf("no build: %v %v", ok, err)
 		}
 		b := cppBuild(tn, "tresor", "1.0", "c")
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) })
-		if ok, err := s.EntryExists(ctx, tn.ID, typ, "tenant", "tresor"); err != nil || !ok {
+		if ok, err := s.EntryExists(ctx, tn.ID, typ, store.TenantSource(tn.ID), "tresor"); err != nil || !ok {
 			t.Fatalf("a build: %v %v", ok, err)
 		}
-		if ok, _ := s.EntryExists(ctx, tn.ID, "adbc_driver", "tenant", "tresor"); ok {
+		if ok, _ := s.EntryExists(ctx, tn.ID, "adbc_driver", store.TenantSource(tn.ID), "tresor"); ok {
 			t.Fatal("another type's entry")
 		}
 		// icons past 2 GiB in one source (SQL Server sums an int column as int)
@@ -171,7 +171,7 @@ func TestIconObjects(t *testing.T) {
 			if err := tx.CommitIcon(ctx, "default", used, "c1"); err != nil {
 				return err
 			}
-			return tx.PutEntryMeta(ctx, store.EntryMeta{TenantID: tn.ID, PackageType: "duckdb_extension", Source: "tenant", Name: "acl",
+			return tx.PutEntryMeta(ctx, store.EntryMeta{TenantID: tn.ID, PackageType: "duckdb_extension", Source: store.TenantSource(tn.ID), Name: "acl",
 				IconSHA256: used, IconWidth: 64, IconHeight: 64, IconBytes: 10, SetBy: "os:1:t", SetAt: now})
 		}))
 		if n, _ := store.CountRaw(ctx, s, "icon_claims", "1 = 1"); n != 0 {

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
-// Console gaps (K4): a publisher and an upstream with no hold (spec 0053 phase 4d: a channel's is the
-// one delay); a build added to the catalogue, its footer read in the browser; the server's
+// Console gaps (K4): the tenant's publisher keys and an upstream with no hold (spec 0053 phase 4d: a
+// channel's is the one delay); a build added to the catalogue, its footer read in the browser; the server's
 // credentials (run.sh configures one); a new channel's first key, active at once; a tenant's
 // navigation in sections and the scope switch. The promotion dialog is distribution.spec.ts's (it
 // needs beta's key).
@@ -22,12 +22,11 @@ const confirm = (page: Page, name: string) => page.getByRole('dialog').getByRole
 test("no source's hold; the tenant's sections and the switch", async ({ page }) => {
   await signIn(page, '/ui/t/acme/', 'tom')
   const main = page.getByRole('navigation', { name: 'Main' })
-  await expect(main.getByRole('group', { name: 'Organisation' }).getByRole('link', { name: 'Publishers' })).toBeVisible()
+  await expect(main.getByRole('group', { name: 'Organisation' }).getByRole('link', { name: 'Publisher keys' })).toBeVisible()
   await expect(main.getByRole('group', { name: 'Audit' }).getByRole('link', { name: 'Events' })).toBeVisible()
   await expect(main.getByRole('link', { name: 'Switch' })).toHaveAttribute('href', '/ui/')
-  await nav(page, 'Publishers').click()
-  await page.getByRole('link', { name: 'plain-ci', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'plain-ci' })).toBeVisible()
+  await nav(page, 'Publisher keys').click()
+  await expect(page.getByRole('heading', { name: 'Publisher keys', exact: true })).toBeVisible()
   await expect(page.getByRole('group', { name: 'publisher hold' })).toHaveCount(0)
 
   // a mirror made in no channel, fetching eagerly: no hold on its page

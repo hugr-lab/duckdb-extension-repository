@@ -354,3 +354,12 @@ func TestSSHSIGFields(t *testing.T) {
 		}
 	}
 }
+
+// Spec 0053 phase 5a-3: a publisher is no principal; naming one says what replaced it.
+func TestPublisherPrincipalRefused(t *testing.T) {
+	for _, p := range []string{"publisher:acl-ci", "publisher:corp|ci"} {
+		if _, _, _, err := ParsePrincipalKey(p); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "tenant publisher-key add") {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+}

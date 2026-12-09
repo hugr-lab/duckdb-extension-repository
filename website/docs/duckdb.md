@@ -283,7 +283,7 @@ On the server side the administrator adds an issuer, a grant and makes the relea
 kista admin -config kista.yaml issuer add acme -name corp -url https://idp.example.com/realms/corp
 kista admin -config kista.yaml grant add acme -principal 'subject:corp|alice' -verb install -channel prod
 kista admin -config kista.yaml catalogue add acme private_ext.duckdb_extension -name private_ext -private
-kista admin -config kista.yaml release place acme/prod -name private_ext -source tenant -version v1.0.0
+kista admin -config kista.yaml release place acme/prod -name private_ext -source tenant:acme -version v1.0.0
 ```
 
 See [Access](access.md) for issuers, claims, principals and grants.

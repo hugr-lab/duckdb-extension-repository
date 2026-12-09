@@ -75,8 +75,9 @@ const quoted = (s: string) => `"${s}"`
 
 type Behind = Pick<Attachment, 'origin' | 'attached_by'>
 
-/** Who stands behind a report, from its record, never from the document: a publisher of the
- * tenant, or the tenant. */
+/** Who stands behind a report, from its record, never from the document: a publisher (one of the
+ * tenant's publisher keys, publisher:<tenant>, or a principal holding publish, attaching as itself),
+ * or the tenant (its administrators). */
 export function reportBehind(a: Behind) {
   if (a.origin === 'publisher') return `A publisher's own report${a.attached_by ? `, attached by ${a.attached_by}` : ''}`
   return `The tenant's own report${a.attached_by ? `, attached by ${a.attached_by}` : ''}`
@@ -187,7 +188,7 @@ export interface RowLine {
 }
 
 /** The lines on the row of a version that waits for a decision, from the chain heads held about its
- * builds: per source (a publisher's and the tenant's are separate lines, never merged) each report
+ * builds: per origin (a publisher's and the tenant's administrators' are separate lines, never merged) each report
  * once (a report covers the version's builds, one document per body), the highest issue first; then
  * the vulnerabilities. Empty: no report is held. builds is the number of the version's builds, when
  * the catalogue told it: a report held for fewer says so. */

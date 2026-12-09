@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 //go:embed migrations
@@ -51,8 +52,9 @@ var ErrNotClean = errors.New("start from a fresh store")
 // prechecks are Go checks a migration makes, in its transaction, before its statements: a migration
 // that changes meaning refuses a store it cannot convert (spec 0053).
 var prechecks = map[int]func(ctx context.Context, tx *Tx) error{
-	64: cleanStore, // spec 0053 phase 4a
-	67: oneDomain,  // spec 0053 phase 5a-2
+	64: cleanStore,    // spec 0053 phase 4a
+	67: oneDomain,     // spec 0053 phase 5a-2
+	68: liftClean(68), // spec 0053 phase 5a-3
 }
 
 // oneDomain refuses a store with a tenant on a storage domain other than the default one (spec 0053
@@ -93,6 +95,36 @@ func cleanStore(ctx context.Context, tx *Tx) error {
 		}
 	}
 	return nil
+}
+
+// liftClean refuses a store a migration of spec 0053's phase 5a cannot lift (the owner's: clean stores
+// only, no conversion), naming the first thing it holds: cleanStore's (an upstream, a publisher while
+// that table is there, a build), or a row naming a source (a channel's rule or follow, a decision, a
+// purged slot, an entry's metadata, a licence, a withdrawn version, download statistics of a
+// source). A freshly bootstrapped store (tenants, channels, keys, issuers, grants and groups, but no
+// upstream) passes.
+func liftClean(migration int) func(ctx context.Context, tx *Tx) error {
+	return func(ctx context.Context, tx *Tx) error {
+		held := [][2]string{{"upstreams", "an upstream"}}
+		if migration <= 68 { // 0068 drops publishers
+			held = append(held, [2]string{"publishers", "a publisher"})
+		}
+		held = append(held, [][2]string{{"builds", "a build"}, {"channel_sources", "a channel's rule"},
+			{"channel_follows", "a channel's follow"}, {"decisions", "a decision"}, {"purged_slots", "a purged slot"},
+			{"entry_meta", "an entry's metadata"}, {"licenses", "a licence"}, {"withdrawn_versions", "a withdrawn version"},
+			{"download_counts WHERE source <> ''", "download counts of a source"},
+			{"download_installers WHERE source <> ''", "download installers of a source"}}...)
+		for _, t := range held {
+			var n int
+			if err := tx.queryRow(ctx, "SELECT COUNT(*) FROM "+t[0]).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				return fmt.Errorf("the store holds %s, which this migration does not convert (spec 0053: clean stores only): %w", t[1], ErrNotClean)
+			}
+		}
+		return nil
+	}
 }
 
 func loadMigrations(dialect string) ([]migration, error) {
@@ -210,10 +242,7 @@ func (s *Store) migrateOne(ctx context.Context, ms []migration) (bool, error) {
 
 func (s *Store) migrateOnce(ctx context.Context, ms []migration) (bool, error) {
 	if s.d.Name == "sqlite" {
-		if _, err := s.db.ExecContext(ctx, s.bootstrapSQL()); err != nil {
-			return false, fmt.Errorf("store: creating schema_migrations: %w", err)
-		}
-		current, _, err := s.schemaState(ctx, s.db)
+		current, err := s.sqliteState(ctx)
 		if err != nil {
 			return false, err
 		}
@@ -228,6 +257,33 @@ func (s *Store) migrateOnce(ctx context.Context, ms []migration) (bool, error) {
 		return err
 	})
 	return applied, err
+}
+
+// sqliteState makes the bookkeeping table and reads the applied level outside a transaction, to
+// choose the path (with or without foreign keys). Another process migrating holds SQLite's write
+// lock for a whole migration, which can outlast the busy timeout (a table rebuild under -race on a
+// slow runner), so a busy database is waited for again, as a transaction's retry would.
+func (s *Store) sqliteState(ctx context.Context) (int, error) {
+	for try := 0; ; try++ {
+		_, err := s.db.ExecContext(ctx, s.bootstrapSQL())
+		if err != nil {
+			err = fmt.Errorf("store: creating schema_migrations: %w", err)
+		} else {
+			var current int
+			current, _, err = s.schemaState(ctx, s.db)
+			if err == nil {
+				return current, nil
+			}
+		}
+		if !s.d.retryable(err) || try == 7 {
+			return 0, err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(time.Duration(try+1) * 250 * time.Millisecond):
+		}
+	}
 }
 
 // applyNext applies the first pending migration in tx, which holds the migration lock: it creates

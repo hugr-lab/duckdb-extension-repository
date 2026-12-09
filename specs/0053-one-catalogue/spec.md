@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a planned, its pull requests 5a-1 (the settings) and 5a-2 (one storage domain and the limits) implemented
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a planned, its pull requests 5a-1 (the settings), 5a-2 (one storage domain and the limits) and 5a-3 (the publishers become the tenant's keys) implemented
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -751,7 +751,7 @@ drafting within this spec) *(review)*, and after the pull request's review *(pos
 - **For extension-ci-tools and the extension template** (follow-ups there, not this repository's;
   4d lands only after they are merged), *done 2026-12-08*: hugr-lab/extension-ci-tools#13 (`9ce3966`):
   `kista_publish.py` and `_kista_publish.yml` publish into the catalogue by default (`--channel`,
-  `channel` deprecated), write the entry's metadata as `publisher:<name>` (the answer's `source`, or
+  `channel` deprecated; removed with `--catalogue` and `catalogue` in `0f64905`, phase 5a-3), write the entry's metadata as `publisher:<name>` (the answer's `source`, or
   whoami's), send back the links and the licence text as read, check the summary and icon against
   the `limits` the metadata read answers, and print each build's `placed`; hugr-lab/extension-template#5:
   the kit at `9ce3966`, no `KISTA_CHANNEL`, a grant without a channel and a follow in its READMEs and
@@ -961,7 +961,8 @@ below the migration they test *(coordinator, review)*.
    `catalogue.max_bytes` and `limits.ceilings.upstreams|publishers`, and the upgrade notes say how to
    check a store before upgrading and how the Azure template's bootstrap job takes `-accept`. No
    `deploy/` recipe, chart value, template or form names another domain or a removed limit.
-3. **5a-3, the publishers become the tenant's keys** (migration `0068_tenant_keys`). Precheck
+3. **5a-3, the publishers become the tenant's keys** (migration `0068_tenant_keys`): *implemented,
+   2026-12-08*. Precheck
    `liftClean` (a bootstrapped store with `bootstrap.upstreams` is refused: the upgrade notes say so).
    Schema: drops `publishers`; `publisher_keys` made again without `publisher_id` (the tenant;
    fingerprint unique per tenant); `grants` and `package_group_grants` lose `publisher_id`, its foreign
@@ -982,12 +983,14 @@ below the migration they test *(coordinator, review)*.
      not deleting; the licences service, CLI and console take it as an entry. Specs 0021 and 0035 get
      their notes.
    - **A key** holds no grant and only publishes (Q8): the actor of its request is `publisher:<tenant>`,
-     the same for every key, the key's id in the event's fields *(coordinator, review)*; it reaches
+     the same for every key, the key's id (`key`) and `fingerprint` in the events of what it did
+     *(coordinator, review)*; it reaches
      `POST …/catalogue/extensions/{ext}/builds`, the metadata's `GET` and `PUT`, the icon's `GET`,
      `POST …/extensions/{ext}/attachments` and whoami; the release reads and the place route drop
      `publishers: true` (no `promote`). A document supersedes and attaches within the tenant's source,
-     whatever key wrote it. `buildLocks` and `PublicationLive` key on the key's id. `purge_held` on a
-     key's removal stays until 5b's `take_back_since`.
+     whatever key wrote it. Every build of the tenant's own source takes the tenant's auth lock
+     (`buildLocks`, which a key's removal and a withdrawal take too), and `PublicationLive` checks
+     the signing key by its id. `purge_held` on a key's removal stays until 5b's `take_back_since`.
    - **Surfaces**: `…/tenants/{t}/publisher-keys` and `kista admin tenant publisher-key add|list|remove`
      (the removed `publisher` commands print it); the event kinds `publisher.add` and
      `publisher.remove` go, the keys' events target the tenant; the auditor reads the keys; the
@@ -1003,7 +1006,77 @@ below the migration they test *(coordinator, review)*.
      `deployment/azure.md`, `deployment/air-gapped.md`, `backup-restore.md`, `storage.md`, `state.md`,
      `index.md`. Follow-ups, not a gate (both pin kista): extension-ci-tools' `kista_publish.py`
      (whoami's `source`; `--check` checks the key only) and the extension template's READMEs and test
-     script.
+     script, *done 2026-12-09*: hugr-lab/extension-ci-tools#15 (`0f64905`) works with tenant keys and
+     with an older kista and removes `--channel`/`--catalogue` and the workflow's `channel`/`catalogue`
+     inputs; hugr-lab/extension-template#7 moves its kit pins to it (its kista pin moves once 5a-3 is
+     on main). The docs say to use the kit from `0f64905` or later (an older kit's `--check` fails
+     against this kista, its `--entry-summary`/`--icon` stop before the upload). Speed *(coordinator, review)*: no new test waits out a real timeout (the store's clock or
+     a short setting instead); the `internal/upstream` shard is at its CI limit.
+   *As built*: `store.TenantSource(id)` (`tenant:<id>`) replaces `SourceTenant` and
+   `publisher:<id>`; `ValidSource` takes `tenant:<id>` and `upstream:<id>` only, the bare `tenant`
+   refused; `SourceLabels`, `SourceLabel` and `ResolveSource` name the tenant's own source
+   `tenant:<its name>` (another tenant's name is no source); `InsertRelease` defaults a release's
+   source to its tenant's. The key surface: `store.PublisherKey` without `PublisherID`,
+   `PublisherKeys(ctx, tenant)`, `DeletePublisherKey(ctx, tenant, id)`, `PublisherKeyByFingerprint`
+   answering the key alone, `MaxPublisherKeys` per tenant; `PurgeHeld(ctx, tenant, key)` purges one
+   key's entries of the tenant's source (an administrator's entry, no key, is never a key's);
+   `PublicationLive(ctx, key)`. `buildLocks` takes the tenant's auth lock for every build of its own
+   source: a withdrawal of the tenant's own source takes it too, so an administrator's
+   upload racing a withdrawal is seen as a key's is. The actor `authz.Actor{Kind: ActorPublisher, ID:
+   <tenant>, Tenant: <tenant>}` holds no principal; `Grants.Allow` lets it `publish` any name of its
+   tenant and nothing else (no `promote`, no reads, nothing on a channel). `auth.Publication` is the key alone
+   (`KeyID`, `Fingerprint`). `release.Publication` loses `KeySources`; `tenantKeys` records a key
+   block for every build of the tenant's own source (`KeySourceTenant`), refusing a malformed one
+   whoever adds it. `followLimit` and the follow's grants check go; `PlaceBuild` places every source's
+   arrival, and `kista admin catalogue add` calls it too, logging each placement. The
+   CLI: `tenant publisher-key add|list|remove`; every `publisher …` command exits `2` naming it.
+   `liftClean(migration)` drops `publishers` from its list after 0068. Migrations 0064's and 0066's
+   tests stay pinned below 68 (`TestMigrationCleanStore` at 63, `TestMigrationRemoveHomeChannel`
+   and `TestMigrationUpstreamFollows` at 66, their reads through today's code dropped); the 4a
+   tests pinned at 63 go, with `GetUpstreamAt63`; `TestMigrationEntryMetaLinks` stops at 67. New:
+   `TestMigrationTenantKeys` (three dialects: the issuer and group grants kept as they were, the
+   publisher kind, a grant without an issuer and a publisher's key record refused by the schema, a
+   second body of a tenant-source version refused by `ux_builds_slot`, `min_reader` 68),
+   `TestMigrationLiftClean` (each refusal, named; download statistics without a source pass),
+   `TestTenantKeyRecords`, `TestGrantsIssuerOnly`, `TestPublisherKeyActor` (authz: a key publishes
+   any name of any type in its tenant, nothing else), `TestTenantKeysRecorded` (a key's publication
+   and an administrator's upload record the key block, a malformed one refused for both, counted once
+   released). `catalogue.arrival` names the key's id (`key`) for a key's publication. The tests that
+   named a publisher move onto the tenant's keys and source: `TestSignedPublishing` (the routes a
+   key reaches and the `401`s elsewhere, whoami, every key `publisher:acme`, the key's id in the
+   events, `/publishers` `404`, a `publisher:` grant `400`), the auditor's reads of the keys, the
+   ceilings (`upstreams` and `publisher_keys` of 1). Where a test set the tenant against a publisher
+   (two own sources), an upstream is the second source; the cases with no meaning left go (a
+   publisher's grants narrowing a follow and its `follow.skip` without a winner, the tenant's source
+   refused a follow or an `auto` rule, a publisher's removal, a copycat publisher's licence entry), and
+   the inverted ones assert the new behaviour (the tenant's source followed and `auto`, placed at its
+   arrival, `source.waiting` told for it, a second body of its version `409`). The DuckDB cases
+   publish with a tenant key and follow `tenant:acme`; the console's Publishers screen is
+   **Publisher keys** (`PublisherKeys.tsx`) and its Playwright setup registers one key. No test
+   added waits out a real timeout (`internal/upstream`: 75 s on SQLite, 345 s on three engines).
+   The review's fixes *(coordinator, review)*: a key's attachment checks the key live in its
+   transaction (`PublicationLive` under the tenant's auth lock: a key removed in flight is `401`);
+   each key has its own upload slots and metadata write rate (keyed `publisher:<tenant>/<key id>`,
+   the actor unchanged); the event member `key` is a publisher key's id wherever a key acted, with
+   `fingerprint` (`catalogue.arrival`, `catalogue.meta`, `attachment.add`; `catalogue.purge`'s is
+   the removed key's), and an upstream's arrival names the key that verified its file
+   `upstream_key`; `Grants.Allow` denies a key any channel-scoped resource;
+   `limits.ceilings.publisher_keys` is 100 by default and counts unexpired keys only, so a rotation
+   never waits for a removal; the licence entry form `tenant-id:<id>` goes (it only aliased
+   `tenant:<name>`); the placement pass asks no authorizer; a bare `kista admin publisher` and a
+   `publisher:` principal name `tenant publisher-key add`; the cloud and kind recipes place from
+   `tenant:acme`. Tests: `TestKeyAttachmentRemovedInFlight`, `TestKeysUploadSlots` (and the
+   metadata rate per key in `TestEntryMetaRoutes`), `TestPublisherPrincipalRefused`, the flipped
+   channel row of `TestPublisherKeyActor`, the unexpired count in `TestTenantKeyRecords`;
+   `TestUpstreamPublisherCeilings` is `TestUpstreamAndKeyCeilings`. The post-PR review's
+   *(coordinator, post-PR review)*: the default in force is `store.DefaultCeilings()`'s (100: the
+   configuration's ceilings replace `MaxPublisherKeys` at start), tested with the ceilings in force
+   before any is set (`TestCeilingsInForceAreTheDefaults`, `TestCeilings`); every key a tenant
+   holds, expired ones included, is at most twice the ceiling, an add past it refused naming the
+   expired keys to remove (no automatic deletion); a key's `authz.refused` and `request.failed` name
+   the key (`key`), and the event writer coalesces refusals per key, the actor written unchanged
+   (`TestRefusalPerPublisherKey`). `Attach` keeps the tenant's auth lock: no test shows the key
+   row's lock alone ordering the insert against the key's removal on all three engines.
 4. **5a-4, the sources and the catalogue lifted** (migration `0069_sources`). Precheck `liftClean`.
    Schema, three dialects, made again empty where the precheck guarantees it (no copy):
    - `sources (id, kind, name, removed_at, tenant_id)`: `kind` `upstream` or `tenant`;
@@ -1059,7 +1132,8 @@ a source's row (marked removed at the deletion's start). "Its builds and bodies 
 and acts on its own sources only, so no row of another tenant is reachable. Upstream names are unique
 server-wide, so a tenant may be refused a name another tenant's upstream holds: the Security section
 accepts every source's name as seen. What stops working: a key's `promote`, `publisher:` sources and
-principals, and the developer kit's whoami-based steps until its follow-up.
+principals, and an older developer kit's whoami-based steps (the kit from extension-ci-tools
+`0f64905` works with both).
 
 **Tests that move.** The 4a migration tests pinned at `LastBeforeClean` (63) go with 5a's check, as
 4a said: `TestMigration20KeepsUpstreamChildren`, `TestMigrationLicenseEntries`,

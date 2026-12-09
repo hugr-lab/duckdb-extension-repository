@@ -189,7 +189,7 @@ func (h *Handler) listAttachments(w http.ResponseWriter, r *http.Request, c call
 	}
 	all, err := h.o.Attachments.ListOf(r.Context(), a, p["t"], extOf(r, p), q.Get("source"), q.Get("version"))
 	if errors.Is(err, store.ErrNoSource) {
-		problem(w, http.StatusBadRequest, typeInvalid, "source is tenant, upstream:<name> or publisher:<name>, of this tenant")
+		problem(w, http.StatusBadRequest, typeInvalid, "source is tenant:<the tenant> or upstream:<name>, of this tenant")
 		return
 	}
 	if err != nil {
@@ -274,7 +274,7 @@ func (h *Handler) addAttachment(w http.ResponseWriter, r *http.Request, c caller
 	}
 	a, _ := c.actor()
 	// a document is held in memory and parsed: attaching takes an upload slot, as publishing does
-	done, ok := h.slot(w, a.String(), c.tenant.ID) // the tenant's slots, shared with its publications
+	done, ok := h.slot(w, c.shareName(a), c.tenant.ID) // the caller's slots, shared with its publications
 	if !ok {
 		return
 	}
@@ -288,9 +288,18 @@ func (h *Handler) addAttachment(w http.ResponseWriter, r *http.Request, c caller
 		problem(w, http.StatusBadRequest, typeInvalid, "the body ended before its Content-Length")
 		return
 	}
-	x, err := h.o.Attachments.Attach(r.Context(), a, p["t"], extOf(r, p), attachment.AttachInput{BodyHash: q.Get("body_hash"),
-		Kind: q.Get("kind"), MediaType: r.Header.Get("Content-Type"), Title: title, Supersedes: q.Get("supersedes"),
-		Content: b})
+	in := attachment.AttachInput{BodyHash: q.Get("body_hash"), Kind: q.Get("kind"), MediaType: r.Header.Get("Content-Type"),
+		Title: title, Supersedes: q.Get("supersedes"), Content: b}
+	if c.pub != nil {
+		in.KeyID, in.KeyFingerprint = c.pub.KeyID, c.pub.Fingerprint
+	}
+	x, err := h.o.Attachments.Attach(r.Context(), a, p["t"], extOf(r, p), in)
+	if errors.Is(err, store.ErrSourceGone) {
+		// the key that signed the request was removed while the document was in flight: it fails as a
+		// revoked key's request does (spec 0053 phase 5a-3)
+		unauthorized(w)
+		return
+	}
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			problem(w, http.StatusBadRequest, typeInvalid, "the body is not one of this extension's, or the document it supersedes does not exist")

@@ -15,7 +15,7 @@ import { GroupPage, Groups } from './Groups'
 import { Identity } from './Identity'
 import { Licenses } from './Licenses'
 import { Limits } from './Limits'
-import { PublisherPage, Publishers } from './Publishers'
+import { PublisherKeys } from './PublisherKeys'
 import { UpstreamPage, Upstreams } from './Upstreams'
 import { Release } from './Release'
 import { Stats } from './Stats'
@@ -55,8 +55,7 @@ function Area({ label }: { label?: React.ReactNode }) {
       <Route path="groups/:g" element={<GroupPage />} />
       <Route path="access" element={<Access />} />
       <Route path="identity" element={<Identity />} />
-      <Route path="publishers" element={<Publishers />} />
-      <Route path="publishers/:name" element={<PublisherPage />} />
+      <Route path="publisher-keys" element={<PublisherKeys />} />
       <Route path="events" element={<Events key={api} client={client} path={`${api}/events`} title="Events" />} />
       <Route path="stats" element={<Stats />} />
       <Route path="*" element={<Empty>Not found.</Empty>} />
@@ -83,7 +82,7 @@ export function tenantSections(perms: Perms, base: string, waiting = 0): NavItem
   if (perms.tenantAdmin) {
     tabs.push({ to: `${base}/access`, label: 'Access', icon: ShieldCheck, section: org })
     tabs.push({ to: `${base}/identity`, label: 'Identity', icon: Fingerprint, section: org })
-    tabs.push({ to: `${base}/publishers`, label: 'Publishers', icon: Send, section: org })
+    tabs.push({ to: `${base}/publisher-keys`, label: 'Publisher keys', icon: Send, section: org })
     tabs.push({ to: `${base}/blocks`, label: 'Blocks', icon: Ban, section: org })
     tabs.push({ to: `${base}/licenses`, label: 'Licences', icon: KeyRound, section: org })
     tabs.push({ to: `${base}/limits`, label: 'Limits', icon: Gauge, section: org }) // spec 0038: read only

@@ -14,44 +14,39 @@ import (
 
 // Spec 0031: a name's source in a channel.
 
-// Sources of releases.
+// Sources of builds and releases, stored with the id (spec 0053: text labels, no foreign key) and
+// shown with the name (SourceLabels).
 const (
-	// SourceTenant: an administrator's upload into the catalogue, or a tenant principal's publication.
-	SourceTenant = "tenant"
-	// SourceUpstreamPrefix and SourcePublisherPrefix take the upstream's or the publisher's id; an
-	// upstream source without an id is a removed upstream's.
-	SourceUpstreamPrefix  = "upstream:"
-	SourcePublisherPrefix = "publisher:"
+	// SourceTenantPrefix takes the tenant's id (spec 0053 phase 5a-3): the tenant itself, one source
+	// for an administrator's upload, a tenant principal's publication and a build its keys publish.
+	SourceTenantPrefix = "tenant:"
+	// SourceUpstreamPrefix takes the upstream's id; an upstream source without an id is a removed
+	// upstream's.
+	SourceUpstreamPrefix = "upstream:"
 )
 
 var sourceID = regexp.MustCompile(`^[A-Za-z0-9-]{0,36}$`)
 
 // ValidSource says whether s is a source.
 func ValidSource(s string) bool {
-	if s == SourceTenant {
-		return true
-	}
 	if id, ok := strings.CutPrefix(s, SourceUpstreamPrefix); ok {
 		return sourceID.MatchString(id)
 	}
-	if id, ok := strings.CutPrefix(s, SourcePublisherPrefix); ok {
+	if id, ok := strings.CutPrefix(s, SourceTenantPrefix); ok {
 		return id != "" && sourceID.MatchString(id)
 	}
 	return false
 }
 
-// TenantOwnSource reports whether a source is the tenant itself (spec 0053: a tenant publishes as
-// itself): its own source and its publishers, which become its signing keys in spec 0053 phase 5a;
-// an upstream is not.
-func TenantOwnSource(source string) bool {
-	return source == SourceTenant || strings.HasPrefix(source, SourcePublisherPrefix)
-}
+// TenantOwnSource reports whether a source is a tenant itself (spec 0053: a tenant publishes as
+// itself, its source tenant:<id>); an upstream is not.
+func TenantOwnSource(source string) bool { return strings.HasPrefix(source, SourceTenantPrefix) }
+
+// TenantSource is a tenant's own source (spec 0053 phase 5a-3).
+func TenantSource(tenantID string) string { return SourceTenantPrefix + tenantID }
 
 // UpstreamSource is an upstream's source.
 func UpstreamSource(upstreamID string) string { return SourceUpstreamPrefix + upstreamID }
-
-// PublisherSource is a publisher's source.
-func PublisherSource(publisherID string) string { return SourcePublisherPrefix + publisherID }
 
 // Rule modes (spec 0033), an administrator's: auto places each new version of the rule's source the
 // channel serves; manual places none, but completes the versions the channel holds (their builds
@@ -288,24 +283,24 @@ func (s *Store) ChannelReleaseSources(ctx context.Context, channelID string) (ma
 	return out, rows.Err()
 }
 
-// ValidLicenseEntry says whether s is a licence's entry (spec 0035): an upstream's or a publisher's
-// source (upstream:<id>, publisher:<id>), the only ones whose builds record licence keys.
+// ValidLicenseEntry says whether s is a licence's entry (spec 0035): an upstream's or a tenant's
+// source (upstream:<id>, tenant:<id>), the sources whose builds record licence keys.
 func ValidLicenseEntry(s string) bool {
 	_, id, ok := splitKeySource(s)
 	return ok && id != "" && sourceID.MatchString(id)
 }
 
 // LicenseEntrySource reads a source as a tenant's licence entry (spec 0035): live reports that the
-// tenant has the upstream or publisher, and upstreamKind is a live upstream's kind ("" for a
-// publisher).
+// tenant has the upstream, or is the source (spec 0053 phase 5a-3) and is not being deleted, and
+// upstreamKind is a live upstream's kind ("" for the tenant's own).
 func (t *Tx) LicenseEntrySource(ctx context.Context, tenantID, source string) (live bool, upstreamKind string, err error) {
 	kind, id, ok := splitKeySource(source)
 	if !ok {
 		return false, "", nil
 	}
 	q := "SELECT kind FROM upstreams WHERE id = ? AND tenant_id = ?"
-	if kind == KeySourcePublisher {
-		q = "SELECT '' FROM publishers WHERE id = ? AND tenant_id = ?"
+	if kind == KeySourceTenant {
+		q = "SELECT '' FROM tenants WHERE id = ? AND id = ? AND deleting_at IS NULL"
 	}
 	err = t.queryRow(ctx, q, id, tenantID).Scan(&upstreamKind)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -323,12 +318,14 @@ func (s *Store) LicenseEntrySource(ctx context.Context, tenantID, source string)
 	return live, upstreamKind, err
 }
 
-// SourceLabels name a tenant's sources as answers show them (spec 0031): upstream:<name>,
-// publisher:<name>, tenant; a source missing from the map is a removed upstream's or publisher's.
+// SourceLabels name a tenant's sources as answers show them (spec 0031): upstream:<name>, and the
+// tenant itself as tenant:<name> (spec 0053 phase 5a-3); a source missing from the map is a removed
+// upstream's.
 func (s *Store) SourceLabels(ctx context.Context, tenantID string) (map[string]string, error) {
-	out := map[string]string{SourceTenant: SourceTenant}
-	for _, q := range []struct{ table, prefix string }{{"upstreams", SourceUpstreamPrefix}, {"publishers", SourcePublisherPrefix}} {
-		rows, err := s.db.QueryContext(ctx, s.d.rebind(`SELECT id, name FROM `+q.table+` WHERE tenant_id = ?`), tenantID)
+	out := map[string]string{}
+	for _, q := range []struct{ query, prefix string }{{"SELECT id, name FROM upstreams WHERE tenant_id = ?", SourceUpstreamPrefix},
+		{"SELECT id, name FROM tenants WHERE id = ?", SourceTenantPrefix}} {
+		rows, err := s.db.QueryContext(ctx, s.d.rebind(q.query), tenantID)
 		if err != nil {
 			return nil, err
 		}
@@ -348,8 +345,8 @@ func (s *Store) SourceLabels(ctx context.Context, tenantID string) (map[string]s
 	return out, nil
 }
 
-// Label is a source as answers show it, by labels (SourceLabels): a removed upstream's or
-// publisher's is "upstream:(removed)" or "publisher:(removed)".
+// Label is a source as answers show it, by labels (SourceLabels): a removed upstream's is
+// "upstream:(removed)", and a tenant's not in the labels "tenant:(removed)".
 func Label(labels map[string]string, source string) string {
 	if l, ok := labels[source]; ok {
 		return l
@@ -357,8 +354,8 @@ func Label(labels map[string]string, source string) string {
 	if strings.HasPrefix(source, SourceUpstreamPrefix) {
 		return SourceUpstreamPrefix + "(removed)"
 	}
-	if strings.HasPrefix(source, SourcePublisherPrefix) {
-		return SourcePublisherPrefix + "(removed)"
+	if strings.HasPrefix(source, SourceTenantPrefix) {
+		return SourceTenantPrefix + "(removed)"
 	}
 	return source
 }
@@ -368,10 +365,10 @@ func (t *Tx) SourceLabel(ctx context.Context, source string) (string, error) {
 	q, prefix := `SELECT name FROM upstreams WHERE id = ?`, SourceUpstreamPrefix
 	id, ok := strings.CutPrefix(source, SourceUpstreamPrefix)
 	if !ok {
-		if id, ok = strings.CutPrefix(source, SourcePublisherPrefix); !ok {
+		if id, ok = strings.CutPrefix(source, SourceTenantPrefix); !ok {
 			return source, nil
 		}
-		q, prefix = `SELECT name FROM publishers WHERE id = ?`, SourcePublisherPrefix
+		q, prefix = `SELECT name FROM tenants WHERE id = ?`, SourceTenantPrefix
 	}
 	var name string
 	err := t.queryRow(ctx, q, id).Scan(&name)
@@ -390,12 +387,12 @@ func (s *Store) SourceLabel(ctx context.Context, source string) (label string, e
 	return label, err
 }
 
-// ErrNoSource: the source named is not one of the tenant's (an upstream, a publisher, the tenant).
+// ErrNoSource: the source named is not one of the tenant's (an upstream, the tenant itself).
 var ErrNoSource = errors.New("store: no such source for the channel")
 
 // SourceType is the package type a source's names are of (spec 0034): an upstream's are DuckDB
 // extensions (spec 0053 phase 4d: it has no home channel; every source kista fetches from serves
-// DuckDB extensions); "" for a source of any type (the tenant, a publisher) or an upstream removed.
+// DuckDB extensions); "" for a source of any type (the tenant) or an upstream removed.
 func (s *Store) SourceType(ctx context.Context, source string) (string, error) {
 	id, ok := strings.CutPrefix(source, SourceUpstreamPrefix)
 	if !ok {
@@ -408,19 +405,16 @@ func (s *Store) SourceType(ctx context.Context, source string) (string, error) {
 	return pkgtype.DuckDBExtension, nil
 }
 
-// ResolveSource reads a source as a caller names it (tenant, upstream:<name>, publisher:<name>)
-// into the stored form: an upstream or a publisher of the tenant.
+// ResolveSource reads a source as a caller names it (tenant:<the tenant's name>, upstream:<name>)
+// into the stored form: the tenant itself or one of its upstreams.
 func (s *Store) ResolveSource(ctx context.Context, tenantID, label string) (string, error) {
-	if label == SourceTenant {
-		return SourceTenant, nil
-	}
 	var q string
 	var args []any
 	prefix := SourceUpstreamPrefix
 	if name, ok := strings.CutPrefix(label, SourceUpstreamPrefix); ok {
 		q, args = `SELECT id FROM upstreams WHERE tenant_id = ? AND name = ?`, []any{tenantID, name}
-	} else if name, ok := strings.CutPrefix(label, SourcePublisherPrefix); ok {
-		q, args, prefix = `SELECT id FROM publishers WHERE tenant_id = ? AND name = ?`, []any{tenantID, name}, SourcePublisherPrefix
+	} else if name, ok := strings.CutPrefix(label, SourceTenantPrefix); ok {
+		q, args, prefix = `SELECT id FROM tenants WHERE id = ? AND name = ?`, []any{tenantID, name}, SourceTenantPrefix
 	} else {
 		return "", ErrNoSource
 	}

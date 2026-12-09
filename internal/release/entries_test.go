@@ -2,6 +2,8 @@ package release_test
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"testing"
 	"time"
@@ -10,9 +12,10 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/symbols/symtest"
 )
 
-// catalogueOnly publishes into the tenant's catalogue as the publisher ci.
+// catalogueOnly publishes into the tenant's catalogue with the tenant's key.
 func (p placing) catalogueOnly(t *testing.T, m extfile.Metadata, exports ...string) (store.Build, bool, error) {
 	t.Helper()
 	if len(exports) == 0 {
@@ -31,9 +34,10 @@ func TestCatalogueSlot(t *testing.T) {
 		if _, _, err := p.catalogueOnly(t, cpp("1.0"), "tresor_duckdb_cpp_init", "other"); !errors.Is(err, release.ErrSlot) {
 			t.Fatalf("another body of 1.0 in the catalogue: %v", err)
 		}
-		// the tenant's own source is another source: its 1.0 may differ
-		if _, _, err := en.addTo(t, "prod", other, release.AddedOptions{Name: "tresor"}); err != nil {
-			t.Fatalf("the tenant's 1.0: %v", err)
+		// spec 0053 phase 5a-3: an administrator's upload is the same source as the key's publication: its
+		// other body of 1.0 is refused too, before anything is stored
+		if _, _, err := en.rel.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(other), release.AddOptions{Name: "tresor"}); !errors.Is(err, release.ErrSlot) {
+			t.Fatalf("the tenant's other 1.0: %v", err)
 		}
 		// a version once released stays the source's after its release is purged and its build
 		// collected: the purged slot is its tombstone, and its entry is not purged
@@ -72,7 +76,7 @@ func TestCatalogueOnly(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
 		b, existed, err := p.catalogueOnly(t, cpp("1.0"))
-		if err != nil || existed || b.Source != "publisher:"+p.ci.ID || b.Visibility != store.Public {
+		if err != nil || existed || b.Source != p.own || b.Visibility != store.Public {
 			t.Fatalf("published: %+v %v %v", b, existed, err)
 		}
 		if _, existed, err := p.catalogueOnly(t, cpp("1.0")); err != nil || !existed {
@@ -99,7 +103,7 @@ func TestCatalogueOnly(t *testing.T) {
 		}
 		// a released build is not purged
 		p.publish(t, cpp("2.0"))
-		bs, _ := p.st.SourceBuilds(ctx, ch.TenantID, pkgtype.DuckDBExtension, "publisher:"+p.ci.ID, "tresor")
+		bs, _ := p.st.SourceBuilds(ctx, ch.TenantID, pkgtype.DuckDBExtension, p.own, "tresor")
 		for _, x := range bs {
 			if x.PackageVersion == "2.0" {
 				if _, err := p.rel.PurgeEntry(ctx, admin, "acme", x.ID); !errors.Is(err, store.ErrConflict) {
@@ -131,7 +135,7 @@ func TestCatalogueOnly(t *testing.T) {
 		if err != nil || len(dead) != 1 {
 			t.Fatalf("collectable after the trim: %v %v", dead, err)
 		}
-		bs, _ = p.st.SourceBuilds(ctx, ch.TenantID, pkgtype.DuckDBExtension, "publisher:"+p.ci.ID, "tresor")
+		bs, _ = p.st.SourceBuilds(ctx, ch.TenantID, pkgtype.DuckDBExtension, p.own, "tresor")
 		for _, x := range bs {
 			if x.ID == dead[0] && x.PackageVersion != "1.0" {
 				t.Fatalf("trimmed %s, not the oldest", x.PackageVersion)
@@ -149,7 +153,7 @@ func TestCatalogueOnly(t *testing.T) {
 		if err != nil || len(dead) != 1 {
 			t.Fatalf("collectable at keep_landed 2: %v %v", dead, err)
 		}
-		bs, _ = p.st.SourceBuilds(ctx, ch.TenantID, pkgtype.DuckDBExtension, "publisher:"+p.ci.ID, "tresor")
+		bs, _ = p.st.SourceBuilds(ctx, ch.TenantID, pkgtype.DuckDBExtension, p.own, "tresor")
 		for _, x := range bs {
 			if x.ID == dead[0] && x.PackageVersion != "1.1" {
 				t.Fatalf("trimmed %s at keep_landed 2, not 1.1", x.PackageVersion)
@@ -174,7 +178,7 @@ func TestCatalogueFull(t *testing.T) {
 			held = append(held, b)
 		}
 		tn, _ := p.st.GetTenant(ctx, "acme")
-		used, err := p.st.SourceUsage(ctx, tn.ID, "publisher:"+p.ci.ID)
+		used, err := p.st.SourceUsage(ctx, tn.ID, p.own)
 		if err != nil || used == 0 {
 			t.Fatalf("the backlog: %d %v", used, err)
 		}
@@ -185,17 +189,90 @@ func TestCatalogueFull(t *testing.T) {
 		if _, existed, err := p.catalogueOnly(t, cpp("1.1")); err != nil || !existed {
 			t.Fatalf("a build it holds: %v %v", existed, err)
 		}
-		// an administrator's add, on the bounded service, is not bounded
-		if _, _, err := p.pubs.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(built(t, cpp("1.2"), "tresor_duckdb_cpp_init")),
-			release.AddOptions{Name: "tresor"}); err != nil {
+		// an administrator's add, on the bounded service, is not bounded (spec 0053 phase 5a-3: of the
+		// same source, so its body counts toward the backlog too)
+		added, _, err := p.pubs.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(built(t, cpp("1.2"), "tresor_duckdb_cpp_init")),
+			release.AddOptions{Name: "tresor"})
+		if err != nil {
 			t.Fatalf("an administrator's add: %v", err)
 		}
-		// a purge leaves the backlog: room again for a body of the same size
-		if _, err := p.rel.PurgeEntry(ctx, admin, "acme", held[0].ID); err != nil {
-			t.Fatal(err)
+		// purges leave the backlog: room again for a body of the same size
+		for _, id := range []string{held[0].ID, added.ID} {
+			if _, err := p.rel.PurgeEntry(ctx, admin, "acme", id); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if _, _, err := p.catalogueOnly(t, cpp("1.3")); err != nil {
 			t.Fatalf("after a purge: %v", err)
+		}
+	})
+}
+
+// Spec 0053 phase 5a-3: the tenant's own source is licensable. A build of it records its key block
+// for the tenant (source kind tenant), a key's publication and an administrator's upload alike; a
+// malformed block is refused for both; a recorded key counts once its build is released.
+func TestTenantKeysRecorded(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		p := newPlacing(t, en)
+		k, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pemKey, err := extfile.MarshalPublicKeyPEM(&k.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, err := extfile.EncodeLicenseKeys(pemKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyed := func(version string, keyBlock []byte) *bytes.Reader {
+			meta, err := extfile.EncodeMetadata(cpp(version))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := append(symtest.ELF("geo_duckdb_cpp_init"), keyBlock...)
+			b = append(b, extfile.MetadataPrefix...)
+			b = append(b, meta[:]...)
+			return bytes.NewReader(append(b, make([]byte, extfile.SignatureSize)...))
+		}
+		malformed := append(append([]byte{}, block...), append([]byte("x"), block[:len(block)-12]...)...)
+		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", keyed("1.0", malformed), publish("geo", "1.0", "linux_amd64")); !errors.Is(err, release.ErrLicenseKeys) {
+			t.Fatalf("a key's publication, a malformed block: %v", err)
+		}
+		if _, _, err := en.rel.AddToCatalogue(ctx, admin, "acme", keyed("1.0", malformed), release.AddOptions{Name: "geo"}); !errors.Is(err, release.ErrLicenseKeys) {
+			t.Fatalf("an administrator's upload, a malformed block: %v", err)
+		}
+		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", keyed("1.0", block), publish("geo", "1.0", "linux_amd64")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := en.rel.AddToCatalogue(ctx, admin, "acme", keyed("1.1", block), release.AddOptions{Name: "geo"}); err != nil {
+			t.Fatal(err)
+		}
+		live := func() []store.KeySource {
+			t.Helper()
+			ks, err := en.st.TenantLicenseKeys(ctx, p.tenantID, pkgtype.DuckDBExtension, "geo", p.own)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ks) == 0 {
+				return nil
+			}
+			if len(ks) != 1 || ks[0].Kid != extfile.Fingerprint(&k.PublicKey) {
+				t.Fatalf("the keys: %+v", ks)
+			}
+			return ks[0].Sources
+		}
+		if srcs := live(); len(srcs) != 0 {
+			t.Fatalf("live before a release: %+v", srcs)
+		}
+		for i, v := range []string{"1.1", "1.0"} {
+			if _, _, err := en.rel.Place(ctx, admin, "acme", "prod", "geo", release.PlaceOptions{Source: "tenant:acme", Version: v}); err != nil {
+				t.Fatal(err)
+			}
+			if srcs := live(); len(srcs) != 1 || srcs[0].Kind != store.KeySourceTenant || srcs[0].Name != "acme" || srcs[0].Builds != i+1 {
+				t.Fatalf("live once %s is released: %+v", v, srcs)
+			}
 		}
 	})
 }

@@ -66,7 +66,8 @@ func TestRunFillsCatalogue(t *testing.T) {
 		}
 		var f map[string]any
 		if err := json.Unmarshal([]byte(evs[0].Data), &f); err != nil || f["upstream"] != "acme-repo" || f["source"] != "upstream:acme-repo" ||
-			f["trigger"] != "sync" || f["key"] == "" || !strings.HasSuffix(f["url"].(string), "/v2.0.0/linux_amd64/acl.duckdb_extension.gz") {
+			f["trigger"] != "sync" || f["upstream_key"] == "" || f["upstream_key"] == nil || f["key"] != nil ||
+			!strings.HasSuffix(f["url"].(string), "/v2.0.0/linux_amd64/acl.duckdb_extension.gz") {
 			t.Fatalf("the arrival's fields: %v %v", f, err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellUnchanged] != 1 {
@@ -196,7 +197,7 @@ func TestLazyAskThroughFollow(t *testing.T) {
 		}
 		// a rule of other naming another source wins the name: other asks the upstream nothing more
 		must(t, func() error {
-			_, err := en.rel.SetSource(ctx, admin, "acme", "other", "b", store.SourceTenant, store.RuleManual)
+			_, err := en.rel.SetSource(ctx, admin, "acme", "other", "b", ownLabel, store.RuleManual)
 			return err
 		})
 		if pt := en.snapshot(t, "other").PullThroughFor("v2.0.0", "linux_amd64", "b"); pt != nil {
@@ -320,7 +321,7 @@ func TestCreatePassthrough(t *testing.T) {
 		if _, err := en.up.Add(ctx, admin, "acme", pub2); err != nil {
 			t.Fatal(err)
 		}
-		for src, mode := range map[string]string{"upstream:priv": "", "upstream:pub2": store.RuleManual, "publisher:nope": ""} {
+		for src, mode := range map[string]string{"upstream:priv": "", "upstream:pub2": store.RuleManual, ownLabel: ""} {
 			if _, err := en.rel.SetFollow(ctx, admin, "acme", "autoload", src, mode); !errors.Is(err, store.ErrInvalid) {
 				t.Fatalf("a passthrough channel following %s %q: %v", src, mode, err)
 			}
@@ -704,7 +705,7 @@ func TestLazyAskPlacesOnNotModified(t *testing.T) {
 			t.Fatal(err)
 		}
 		must(t, func() error {
-			_, err := en.rel.SetSource(ctx, admin, "acme", "other", "c", store.SourceTenant, store.RuleManual)
+			_, err := en.rel.SetSource(ctx, admin, "acme", "other", "c", ownLabel, store.RuleManual)
 			return err
 		})
 		before, _ = en.repo.count(cellPath("v2.0.0", "linux_amd64", "c"))

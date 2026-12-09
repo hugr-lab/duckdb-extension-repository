@@ -20,8 +20,6 @@ const (
 	PrincipalGroup   = "group"
 	PrincipalClient  = "client"
 	PrincipalIssuer  = "issuer"
-	// PrincipalPublisher is a publisher of spec 0008: it publishes and promotes only.
-	PrincipalPublisher = "publisher"
 )
 
 // Grant verbs: spec 0006's, and spec 0008's publish and promote (never implied by admin).
@@ -240,9 +238,6 @@ type Grant struct {
 	// ChannelType is a channel-scoped grant's channel's package type (filled by reads; spec 0034: such
 	// a grant covers only its channel's type, whatever its own column holds).
 	ChannelType string
-	// PublisherID is a publisher grant's publisher (spec 0008): its Kind is publisher, its Value the
-	// publisher's id, and it has no issuer.
-	PublisherID, PublisherName string
 	// PackageGroupID is a grant on a package group (spec 0017), stored apart from the others: it
 	// has no Package, and Members (filled by GetTenantAuth) are its group's packages.
 	PackageGroupID, PackageGroupName string
@@ -282,36 +277,22 @@ func (g Grant) TypeShown() string {
 	return t
 }
 
-// Principal renders the grant's principal: kind:<issuer>|value, issuer:<issuer>, or
-// publisher:<name>.
+// Principal renders the grant's principal: kind:<issuer>|value or issuer:<issuer>.
 func (g Grant) Principal() string {
-	switch g.Kind {
-	case PrincipalIssuer:
+	if g.Kind == PrincipalIssuer {
 		return PrincipalIssuer + ":" + g.IssuerName
-	case PrincipalPublisher:
-		return PrincipalPublisher + ":" + g.PublisherName
 	}
 	return g.Kind + ":" + g.IssuerName + "|" + g.Value
 }
 
-// InsertGrant adds a grant.
+// InsertGrant adds a grant: to an issuer's principal (spec 0053 phase 5a-3: a publisher key holds
+// no grant).
 func (t *Tx) InsertGrant(ctx context.Context, g *Grant) error {
-	if !slices.Contains([]string{PrincipalSubject, PrincipalRole, PrincipalGroup, PrincipalClient, PrincipalIssuer, PrincipalPublisher}, g.Kind) {
+	if !slices.Contains([]string{PrincipalSubject, PrincipalRole, PrincipalGroup, PrincipalClient, PrincipalIssuer}, g.Kind) {
 		return fmt.Errorf("%w: principal kind %q", ErrInvalid, g.Kind)
 	}
-	if g.Kind == PrincipalPublisher {
-		// a publisher only publishes and promotes (spec 0008)
-		if g.PublisherID == "" || g.IssuerID != "" {
-			return fmt.Errorf("%w: a publisher grant names a publisher", ErrInvalid)
-		}
-		g.Value = g.PublisherID
-		for _, v := range g.Verbs {
-			if v != VerbPublish && v != VerbPromote {
-				return fmt.Errorf("%w: a publisher may only be granted publish and promote", ErrInvalid)
-			}
-		}
-	} else if g.PublisherID != "" {
-		return fmt.Errorf("%w: only a publisher grant names a publisher", ErrInvalid)
+	if g.IssuerID == "" {
+		return fmt.Errorf("%w: a grant names an issuer's principal", ErrInvalid)
 	}
 	if (g.Kind == PrincipalIssuer) != (g.Value == "") || len(g.Value) > 256 {
 		return fmt.Errorf("%w: principal value", ErrInvalid)
@@ -350,9 +331,9 @@ func (t *Tx) InsertGrant(ctx context.Context, g *Grant) error {
 		return t.insertGroupGrant(ctx, g)
 	}
 	var n int
-	if err := t.queryRow(ctx, `SELECT COUNT(*) FROM grants WHERE tenant_id = ? AND COALESCE(issuer_id, '') = ?
-AND COALESCE(publisher_id, '') = ? AND kind = ? AND value = ? AND COALESCE(channel_id, '') = ? AND package_type = ?
-AND COALESCE(package, '') = ? AND verbs = ?`, g.TenantID, g.IssuerID, g.PublisherID, g.Kind, g.Value,
+	if err := t.queryRow(ctx, `SELECT COUNT(*) FROM grants WHERE tenant_id = ? AND issuer_id = ?
+AND kind = ? AND value = ? AND COALESCE(channel_id, '') = ? AND package_type = ?
+AND COALESCE(package, '') = ? AND verbs = ?`, g.TenantID, g.IssuerID, g.Kind, g.Value,
 		g.ChannelID, g.PackageType, g.Package, strings.Join(g.Verbs, " ")).Scan(&n); err != nil {
 		return err
 	}
@@ -360,8 +341,8 @@ AND COALESCE(package, '') = ? AND verbs = ?`, g.TenantID, g.IssuerID, g.Publishe
 		return fmt.Errorf("%w: the same grant", ErrExists)
 	}
 	g.ID, g.CreatedAt = NewID(), t.Now()
-	_, err := t.exec(ctx, `INSERT INTO grants (id, tenant_id, issuer_id, publisher_id, kind, value, channel_id, package_type, package, verbs,
-created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.TenantID, nullable(g.IssuerID), nullable(g.PublisherID),
+	_, err := t.exec(ctx, `INSERT INTO grants (id, tenant_id, issuer_id, kind, value, channel_id, package_type, package, verbs,
+created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.TenantID, g.IssuerID,
 		g.Kind, g.Value, nullable(g.ChannelID), g.PackageType, nullable(g.Package), strings.Join(g.Verbs, " "), t.s.d.timeArg(g.CreatedAt), g.CreatedBy)
 	if err := t.s.mapErr(err, "grant"); err != nil {
 		return err
@@ -411,8 +392,8 @@ func (t *Tx) checkGrantType(ctx context.Context, g *Grant) error {
 func (t *Tx) insertGroupGrant(ctx context.Context, g *Grant) error {
 	var n int
 	if err := t.queryRow(ctx, `SELECT COUNT(*) FROM package_group_grants WHERE tenant_id = ? AND group_id = ?
-AND COALESCE(issuer_id, '') = ? AND COALESCE(publisher_id, '') = ? AND kind = ? AND value = ? AND COALESCE(channel_id, '') = ?
-AND verbs = ?`, g.TenantID, g.PackageGroupID, g.IssuerID, g.PublisherID, g.Kind, g.Value, g.ChannelID,
+AND issuer_id = ? AND kind = ? AND value = ? AND COALESCE(channel_id, '') = ?
+AND verbs = ?`, g.TenantID, g.PackageGroupID, g.IssuerID, g.Kind, g.Value, g.ChannelID,
 		strings.Join(g.Verbs, " ")).Scan(&n); err != nil {
 		return err
 	}
@@ -420,9 +401,9 @@ AND verbs = ?`, g.TenantID, g.PackageGroupID, g.IssuerID, g.PublisherID, g.Kind,
 		return fmt.Errorf("%w: the same grant", ErrExists)
 	}
 	g.ID, g.CreatedAt = NewID(), t.Now()
-	_, err := t.exec(ctx, `INSERT INTO package_group_grants (id, tenant_id, group_id, issuer_id, publisher_id, kind, value, channel_id,
-verbs, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.TenantID, g.PackageGroupID, nullable(g.IssuerID),
-		nullable(g.PublisherID), g.Kind, g.Value, nullable(g.ChannelID), strings.Join(g.Verbs, " "), t.s.d.timeArg(g.CreatedAt), g.CreatedBy)
+	_, err := t.exec(ctx, `INSERT INTO package_group_grants (id, tenant_id, group_id, issuer_id, kind, value, channel_id,
+verbs, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.TenantID, g.PackageGroupID, g.IssuerID,
+		g.Kind, g.Value, nullable(g.ChannelID), strings.Join(g.Verbs, " "), t.s.d.timeArg(g.CreatedAt), g.CreatedBy)
 	if err := t.s.mapErr(err, "grant"); err != nil {
 		return err
 	}
@@ -452,10 +433,9 @@ func (t *Tx) GroupGranted(ctx context.Context, g PackageGroup) (bool, error) {
 
 // TenantAuth is everything token verification and grant checks read for a tenant.
 type TenantAuth struct {
-	Issuers    []Issuer
-	Audiences  []string
-	Grants     []Grant
-	Publishers []Publisher // spec 0008; their keys are looked up per request (spec 0023)
+	Issuers   []Issuer
+	Audiences []string
+	Grants    []Grant
 	// GroupGrants are the grants on extension groups (spec 0017), each with its group's Members;
 	// Groups are the tenant's groups by id.
 	GroupGrants []Grant
@@ -536,15 +516,15 @@ func readTenantAuth(ctx context.Context, query queryFn, tenantID string) (Tenant
 	if err := closeRows(rows); err != nil {
 		return a, err
 	}
-	if a.Grants, err = readGrants(ctx, query, `SELECT g.id, g.tenant_id, g.issuer_id, g.publisher_id, g.kind, g.value, g.channel_id,
-g.package_type, g.package, '', g.verbs, g.created_at, g.created_by, i.name, p.name, c.name, c.package_type FROM grants g LEFT JOIN issuers i ON i.id = g.issuer_id
-LEFT JOIN publishers p ON p.id = g.publisher_id LEFT JOIN channels c ON c.id = g.channel_id WHERE g.tenant_id = ?
+	if a.Grants, err = readGrants(ctx, query, `SELECT g.id, g.tenant_id, g.issuer_id, g.kind, g.value, g.channel_id,
+g.package_type, g.package, '', g.verbs, g.created_at, g.created_by, i.name, c.name, c.package_type FROM grants g LEFT JOIN issuers i ON i.id = g.issuer_id
+LEFT JOIN channels c ON c.id = g.channel_id WHERE g.tenant_id = ?
 ORDER BY g.created_at, g.id`, tenantID); err != nil {
 		return a, err
 	}
-	if a.GroupGrants, err = readGrants(ctx, query, `SELECT g.id, g.tenant_id, g.issuer_id, g.publisher_id, g.kind, g.value, g.channel_id,
-'', '', g.group_id, g.verbs, g.created_at, g.created_by, i.name, p.name, c.name, c.package_type FROM package_group_grants g
-LEFT JOIN issuers i ON i.id = g.issuer_id LEFT JOIN publishers p ON p.id = g.publisher_id LEFT JOIN channels c ON c.id = g.channel_id
+	if a.GroupGrants, err = readGrants(ctx, query, `SELECT g.id, g.tenant_id, g.issuer_id, g.kind, g.value, g.channel_id,
+'', '', g.group_id, g.verbs, g.created_at, g.created_by, i.name, c.name, c.package_type FROM package_group_grants g
+LEFT JOIN issuers i ON i.id = g.issuer_id LEFT JOIN channels c ON c.id = g.channel_id
 WHERE g.tenant_id = ? ORDER BY g.created_at, g.id`, tenantID); err != nil {
 		return a, err
 	}
@@ -558,8 +538,7 @@ WHERE g.tenant_id = ? ORDER BY g.created_at, g.id`, tenantID); err != nil {
 			a.GroupGrants[i].Members = map[pkgtype.Key]bool{} // a group read apart: covers nothing
 		}
 	}
-	a.Publishers, err = publishers(ctx, query, tenantID)
-	return a, err
+	return a, nil
 }
 
 func readGrants(ctx context.Context, query queryFn, q, tenantID string) ([]Grant, error) {
@@ -570,14 +549,14 @@ func readGrants(ctx context.Context, query queryFn, q, tenantID string) ([]Grant
 	var out []Grant
 	for rows.Next() {
 		var g Grant
-		var iss, pub, ch, ext, grp, issName, pubName, chName, chType sql.NullString
+		var iss, ch, ext, grp, issName, chName, chType sql.NullString
 		var verbs string
-		if err := rows.Scan(&g.ID, &g.TenantID, &iss, &pub, &g.Kind, &g.Value, &ch, &g.PackageType, &ext, &grp, &verbs, scanTime{&g.CreatedAt},
-			&g.CreatedBy, &issName, &pubName, &chName, &chType); err != nil {
+		if err := rows.Scan(&g.ID, &g.TenantID, &iss, &g.Kind, &g.Value, &ch, &g.PackageType, &ext, &grp, &verbs, scanTime{&g.CreatedAt},
+			&g.CreatedBy, &issName, &chName, &chType); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		g.IssuerID, g.PublisherID, g.IssuerName, g.PublisherName = iss.String, pub.String, issName.String, pubName.String
+		g.IssuerID, g.IssuerName = iss.String, issName.String
 		g.ChannelID, g.Package, g.ChannelName, g.ChannelType, g.Verbs = ch.String, ext.String, chName.String, chType.String, strings.Fields(verbs)
 		g.PackageGroupID = grp.String
 		// spec 0034: a grant of a type this binary does not know, or on a channel of one, matches nothing

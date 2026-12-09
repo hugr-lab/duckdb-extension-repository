@@ -545,7 +545,7 @@ alias ka='kubectl -n kista exec -i deploy/kista -- /kista admin -config /etc/kis
 ka tenant create acme
 ka channel create acme/prod -kind signed
 ka catalogue add acme - -name my_ext < my_ext.duckdb_extension   # stdin through exec -i
-ka release place acme/prod -name my_ext -source tenant -version v0.1.0
+ka release place acme/prod -name my_ext -source tenant:acme -version v0.1.0
 ```
 
 `adminJobs` runs recurring commands as CronJobs with the pods' configuration, Secrets and

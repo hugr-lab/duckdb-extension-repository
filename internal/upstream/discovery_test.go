@@ -77,21 +77,16 @@ func TestDiscoveryRoom(t *testing.T) {
 }
 
 // Spec 0039 PR 2: "*" takes no alias, nor the upstream's own entry, nor a name another "*" mirror of
-// the channel discovered first; a publisher's name is taken (spec 0053 phase 4b: the channel's rule
-// decides). A discovered name listed later is its entry's, counted once.
+// the channel discovered first; a name of the tenant's own source is taken (spec 0053 phase 4b: the
+// channel's rule decides). A discovered name listed later is its entry's, counted once.
 func TestDiscoveryRefused(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.kista()
 		en.up.Config.Interval = time.Hour // a run made due runs
 		tid := en.tenantID(t)
-		// a publisher's release of "dist"
+		// the tenant's own release of "dist" (spec 0053 phase 5a-3: what its keys publish)
 		if _, _, err := placeOwn(en.rel, "prod", signed(t, nil, cpp("1.0", "v2.0.0"), 9, "dist_duckdb_cpp_init"), "dist"); err != nil {
 			t.Fatal(err)
-		}
-		for _, q := range []string{"UPDATE builds SET source = ? WHERE tenant_id = ? AND name = 'dist'",
-			"UPDATE releases SET source = ? WHERE tenant_id = ? AND name = 'dist'",
-			"UPDATE channel_sources SET source = ? WHERE channel_id IN (SELECT id FROM channels WHERE tenant_id = ?) AND name = 'dist'"} {
-			must(t, func() error { return store.ExecRaw(ctx, en.st, q, store.PublisherSource("enterest-ci"), tid) })
 		}
 		en.repo.mu.Lock()
 		en.repo.names = []string{"dist", "http", "own", "geo", "zzz"}
@@ -260,7 +255,7 @@ func TestDiscoveredIntake(t *testing.T) {
 		if rs := en.releases(t, "zed"); len(rs) != 1 || rs[0].Source != store.UpstreamSource(u.ID) {
 			t.Fatalf("zed in prod: %+v", rs)
 		}
-		if rs := en.releasesIn(t, "other", "zed"); len(rs) != 1 || rs[0].Source != store.SourceTenant {
+		if rs := en.releasesIn(t, "other", "zed"); len(rs) != 1 || rs[0].Source != en.own(t) {
 			t.Fatalf("zed in other: %+v", rs)
 		}
 	})

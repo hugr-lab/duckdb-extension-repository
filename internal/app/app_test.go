@@ -87,19 +87,18 @@ func TestServicesWithAuthzKeepCredentials(t *testing.T) {
 	}
 }
 
-// The placement pass reads the tenants' grants as the API does (spec 0033): a follow of a publisher
-// takes the names the publisher holds publish on, not the server administrator's authorizer the
-// other passes run under (release's TestFollowUnderGrants: under it a follow takes no name).
-func TestPlacementPassReadsGrants(t *testing.T) {
+// The placement pass runs on the services' releases, holder named (spec 0053 phase 5a-3: a follow
+// takes any name, no grants read: release's TestFollowUnderGrants).
+func TestPlacementPass(t *testing.T) {
 	cfg := config.Default()
 	cfg.Store = config.Store{Kind: "sqlite", SQLite: config.SQLite{Path: "/tmp/x.db"}, Migrate: "auto", Login: config.Login{Kind: "password"}}
 	svc, err := NewServices(cfg, nil, authz.ServerAdmin{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := placementPass(svc, authz.Grants{}, "h", slog.New(slog.DiscardHandler))
-	if _, ok := p.Service.Authz.(authz.Grants); !ok || p.Service == svc.Releases || p.Holder != "h" {
-		t.Fatalf("the placement pass runs under %T", p.Service.Authz)
+	p := placementPass(svc, "h", slog.New(slog.DiscardHandler))
+	if p.Service != svc.Releases || p.Holder != "h" {
+		t.Fatalf("the placement pass: %+v", p)
 	}
 }
 

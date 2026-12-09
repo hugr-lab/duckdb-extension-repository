@@ -31,7 +31,7 @@ import (
 
 // TestAdminCLI drives kista admin end to end on SQLite.
 
-// publisherKeyLine is a publisher's public key (spec 0023's vectors).
+// publisherKeyLine is a publisher key's public key (spec 0023's vectors).
 const publisherKeyLine = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIvmAKxjbOkVN7MhsYLLHONcPMZXvhAR+JPGbBHEmWgz ci ed25519"
 
 // tenantCredentialInUse writes a credential of the tenant and an upstream that names it, straight
@@ -66,9 +66,10 @@ func tenantCredentialInUse(t *testing.T, db, tenant string) {
 	}
 }
 
-// withdrawable lands a build of a name's version from a tenant's publisher in its catalogue, straight
-// in the store (a publication needs a server and a signed request).
-func withdrawable(t *testing.T, db, tenant, publisher, name, version string) {
+// withdrawable lands a build of a name's version from a tenant's own source (spec 0053 phase 5a-3) in
+// its catalogue, as a publication would, straight in the store (a publication needs a server and a
+// signed request).
+func withdrawable(t *testing.T, db, tenant, name, version string) {
 	t.Helper()
 	ctx := context.Background()
 	st, err := store.OpenSQLite(ctx, db)
@@ -81,11 +82,7 @@ func withdrawable(t *testing.T, db, tenant, publisher, name, version string) {
 		t.Fatal(err)
 	}
 	if err := st.InTx(ctx, "", func(tx *store.Tx) error {
-		p, err := tx.GetPublisher(ctx, tn.ID, publisher)
-		if err != nil {
-			return err
-		}
-		b := store.Build{TenantID: tn.ID, Source: store.PublisherSource(p.ID), Name: name, PackageVersion: version, Platform: "linux_amd64",
+		b := store.Build{TenantID: tn.ID, Source: store.TenantSource(tn.ID), Name: name, PackageVersion: version, Platform: "linux_amd64",
 			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("d", 64), Origin: store.OriginPublication, Checked: true,
 			CreatedBy: "os:1:t"}
 		return tx.FindOrInsertBuild(ctx, &b)
@@ -224,6 +221,9 @@ func TestAdminCLI(t *testing.T) {
 		"release promote acme/prod -name tresor":                 "release place",
 		"upstream hold acme core 2d":                             "channel hold",
 		"publisher hold acme ci 2d":                              "channel hold",
+		"publisher add acme ci":                                  "tenant publisher-key",
+		"publisher key add acme ci ci.pub":                       "tenant publisher-key",
+		"publisher list acme":                                    "tenant publisher-key",
 		"release place acme/prod -name tresor -early":            "never waits",
 		"upstream add acme core -kind duckdb-core -channel prod": "channel follow",
 	} {
@@ -241,27 +241,30 @@ func TestAdminCLI(t *testing.T) {
 		t.Fatalf("re-add: %q vs %q", again, bid)
 	}
 	run(1, "catalogue", "add", "acme", file, "-name", "postgres") // an alias DuckDB never requests
-	rid := strings.TrimSpace(run(0, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant", "-version", "1.0"))
-	if again := strings.TrimSpace(run(0, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant", "-version", "1.0")); again != rid {
+	rid := strings.TrimSpace(run(0, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant:acme", "-version", "1.0"))
+	if again := strings.TrimSpace(run(0, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant:acme", "-version", "1.0")); again != rid {
 		t.Fatalf("placed again: %q vs %q", again, rid)
 	}
 	// spec 0031: the placement set tresor's source (spec 0053: the manual rule); set, shown, cleared
-	if got := run(0, "channel", "source", "acme/prod"); !strings.Contains(got, "tresor") || !strings.Contains(got, "tenant=1") {
+	if got := run(0, "channel", "source", "acme/prod"); !strings.Contains(got, "tresor") || !strings.Contains(got, "tenant:acme=1") {
 		t.Fatalf("channel source: %q", got)
 	}
 	run(1, "channel", "source", "acme/prod", "tresor", "-set", "upstream:nope")
-	run(2, "channel", "source", "acme/prod", "tresor", "-set", "tenant", "-clear")
+	run(2, "channel", "source", "acme/prod", "tresor", "-set", "tenant:acme", "-clear")
 	run(2, "channel", "source", "acme/prod", "-clear")
-	if got := run(0, "channel", "source", "acme/prod", "tresor", "-set", "tenant"); !strings.Contains(got, "os:") {
+	if got := run(0, "channel", "source", "acme/prod", "tresor", "-set", "tenant:acme"); !strings.Contains(got, "os:") {
 		t.Fatalf("channel source -set: %q", got)
 	}
 	run(0, "channel", "source", "acme/prod", "tresor", "-clear")
 	if got := run(0, "channel", "source", "acme/prod", "tresor"); !strings.Contains(got, "tresor  -") {
 		t.Fatalf("channel source after -clear: %q", got)
 	}
-	run(0, "channel", "source", "acme/prod", "tresor", "-set", "tenant")
-	// spec 0033: a rule's mode (the tenant's never auto), the catalogue, placing by hand
-	run(1, "channel", "source", "acme/prod", "tresor", "-mode", "auto")
+	run(0, "channel", "source", "acme/prod", "tresor", "-set", "tenant:acme")
+	// spec 0033: a rule's mode (spec 0053 phase 5a-3: the tenant's own source's may be auto), the
+	// catalogue, placing by hand
+	if got := run(0, "channel", "source", "acme/prod", "tresor", "-mode", "auto"); !strings.Contains(got, "auto") {
+		t.Fatalf("channel source -mode auto: %q", got)
+	}
 	if got := run(0, "channel", "source", "acme/prod", "tresor", "-mode", "manual"); !strings.Contains(got, "manual") {
 		t.Fatalf("channel source -mode: %q", got)
 	}
@@ -269,13 +272,13 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "catalogue", "list", "acme"); !strings.Contains(got, "tresor") || !strings.Contains(got, "prod=manual") {
 		t.Fatalf("catalogue list: %q", got)
 	}
-	if got := run(0, "catalogue", "show", "acme", "tenant", "tresor"); !strings.Contains(got, "prod(active)") ||
+	if got := run(0, "catalogue", "show", "acme", "tenant:acme", "tresor"); !strings.Contains(got, "prod(active)") ||
 		!strings.HasSuffix(strings.SplitN(got, "\n", 2)[0], "WITHDRAWN  ID") { // the build's id, for catalogue purge
 
 		t.Fatalf("catalogue show: %q", got)
 	}
 	// spec 0036: an entry's metadata, each flag keeping the field it does not name
-	if got := run(0, "catalogue", "meta", "acme", "tenant", "tresor"); !strings.Contains(got, "summary: -") || !strings.Contains(got, "icon: -") {
+	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor"); !strings.Contains(got, "summary: -") || !strings.Contains(got, "icon: -") {
 		t.Fatalf("catalogue meta: %q", got)
 	}
 	iconFile := filepath.Join(t.TempDir(), "icon.png")
@@ -289,62 +292,62 @@ func TestAdminCLI(t *testing.T) {
 	}
 	sum := sha256.Sum256(pngBuf.Bytes())
 	iconLine := "icon: " + hex.EncodeToString(sum[:]) + " 64x64"
-	if got := run(0, "catalogue", "meta", "acme", "tenant", "tresor", "-icon", iconFile); !strings.Contains(got, iconLine) {
+	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-icon", iconFile); !strings.Contains(got, iconLine) {
 		t.Fatalf("catalogue meta -icon: %q", got)
 	}
-	if got := run(0, "catalogue", "meta", "acme", "tenant", "tresor", "-summary", "Secrets"); !strings.Contains(got, "summary: Secrets") ||
+	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-summary", "Secrets"); !strings.Contains(got, "summary: Secrets") ||
 		!strings.Contains(got, iconLine) {
 		t.Fatalf("catalogue meta -summary keeps the icon: %q", got)
 	}
-	if got := run(0, "catalogue", "show", "acme", "tenant", "tresor"); !strings.Contains(got, "summary: Secrets\n"+iconLine+"\n") {
+	if got := run(0, "catalogue", "show", "acme", "tenant:acme", "tresor"); !strings.Contains(got, "summary: Secrets\n"+iconLine+"\n") {
 		t.Fatalf("catalogue show with the summary and the icon: %q", got)
 	}
-	run(2, "catalogue", "meta", "acme", "tenant", "tresor", "-icon", "") // an empty file name
-	if got := run(0, "catalogue", "meta", "acme", "tenant", "tresor", "-clear-icon"); !strings.Contains(got, "summary: Secrets") ||
+	run(2, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-icon", "") // an empty file name
+	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-clear-icon"); !strings.Contains(got, "summary: Secrets") ||
 		!strings.Contains(got, "icon: -") {
 		t.Fatalf("catalogue meta -clear-icon keeps the summary: %q", got)
 	}
-	if got := run(0, "catalogue", "show", "acme", "tenant", "tresor"); !strings.Contains(got, "summary: Secrets") {
+	if got := run(0, "catalogue", "show", "acme", "tenant:acme", "tresor"); !strings.Contains(got, "summary: Secrets") {
 		t.Fatalf("catalogue show with the summary: %q", got)
 	}
-	if got := run(0, "catalogue", "meta", "acme", "tenant", "tresor", "-clear-summary"); !strings.Contains(got, "summary: -") {
+	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-clear-summary"); !strings.Contains(got, "summary: -") {
 		t.Fatalf("catalogue meta -clear-summary: %q", got)
 	}
 	// spec 0050: the links and the licence text, each flag keeping the members it does not name
-	if got := run(0, "catalogue", "meta", "acme", "tenant", "tresor"); !strings.Contains(got, "docs: -\nhomepage: -\nrepository: -\nlicense: -\n") {
+	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor"); !strings.Contains(got, "docs: -\nhomepage: -\nrepository: -\nlicense: -\n") {
 		t.Fatalf("catalogue meta without links: %q", got)
 	}
-	if got := run(0, "catalogue", "meta", "acme", "tenant", "tresor", "-docs", "https://docs.example/tresor", "-license", "Apache-2.0",
+	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-docs", "https://docs.example/tresor", "-license", "Apache-2.0",
 		"-summary", "Secrets"); !strings.Contains(got, "summary: Secrets\nicon: -\ndocs: https://docs.example/tresor\nhomepage: -\nrepository: -\nlicense: Apache-2.0\n") {
 		t.Fatalf("catalogue meta -docs -license: %q", got)
 	}
-	if got := run(0, "catalogue", "meta", "acme", "tenant", "tresor", "-homepage", "https://tresor.example", "-repository",
+	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-homepage", "https://tresor.example", "-repository",
 		"https://github.com/hugr-lab/tresor", "-clear-docs"); !strings.Contains(got,
 		"summary: Secrets\nicon: -\ndocs: -\nhomepage: https://tresor.example\nrepository: https://github.com/hugr-lab/tresor\nlicense: Apache-2.0\n") {
 		t.Fatalf("catalogue meta -homepage -repository -clear-docs keeps the rest: %q", got)
 	}
-	if got := run(0, "catalogue", "show", "acme", "tenant", "tresor"); !strings.Contains(got, "homepage: https://tresor.example\n") {
+	if got := run(0, "catalogue", "show", "acme", "tenant:acme", "tresor"); !strings.Contains(got, "homepage: https://tresor.example\n") {
 		t.Fatalf("catalogue show with the links: %q", got)
 	}
-	run(1, "catalogue", "meta", "acme", "tenant", "tresor", "-docs", "http://docs.example") // not https
-	run(1, "catalogue", "meta", "acme", "tenant", "tresor", "-license", "two\nlines")
-	run(2, "catalogue", "meta", "acme", "tenant", "tresor", "-homepage", "https://x.example", "-clear-homepage") // contradicting flags
-	run(2, "catalogue", "list", "acme", "-clear-license")                                                        // meta's flag
-	if got := run(0, "catalogue", "meta", "acme", "tenant", "tresor", "-clear-homepage", "-clear-repository", "-clear-license",
+	run(1, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-docs", "http://docs.example") // not https
+	run(1, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-license", "two\nlines")
+	run(2, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-homepage", "https://x.example", "-clear-homepage") // contradicting flags
+	run(2, "catalogue", "list", "acme", "-clear-license")                                                             // meta's flag
+	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-clear-homepage", "-clear-repository", "-clear-license",
 		"-clear-summary"); !strings.Contains(got, "summary: -\nicon: -\ndocs: -\nhomepage: -\nrepository: -\nlicense: -\n") {
 		t.Fatalf("catalogue meta cleared: %q", got)
 	}
-	run(2, "catalogue", "meta", "acme", "tenant", "tresor", "-summary", "x", "-clear-summary") // contradicting flags
-	run(2, "catalogue", "list", "acme", "-summary", "x")                                       // meta's flag
-	run(1, "catalogue", "meta", "acme", "tenant", "nothere")
-	run(1, "catalogue", "meta", "acme", "tenant", "tresor", "-summary", "two\nlines")
+	run(2, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-summary", "x", "-clear-summary") // contradicting flags
+	run(2, "catalogue", "list", "acme", "-summary", "x")                                            // meta's flag
+	run(1, "catalogue", "meta", "acme", "tenant:acme", "nothere")
+	run(1, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-summary", "two\nlines")
 	run(2, "catalogue", "add", "acme", file) // no -name
 	run(1, "catalogue", "purge", "acme", "nothere")
 	run(1, "catalogue", "purge", "acme", bid) // a release holds it
 	// -early goes with a source's hold (spec 0053 phase 4d)
-	run(2, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant", "-version", "1.0", "-early")
+	run(2, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant:acme", "-version", "1.0", "-early")
 
-	run(1, "channel", "follow", "acme/prod", "tenant") // the tenant's own source is not followed
+	run(1, "channel", "follow", "acme/prod", "tenant") // malformed: tenant:<the tenant's name>
 	if got := run(0, "channel", "follow", "acme/prod"); !strings.Contains(got, "SOURCE") {
 		t.Fatalf("channel follow: %q", got)
 	}
@@ -358,7 +361,7 @@ func TestAdminCLI(t *testing.T) {
 	run(2, "channel", "hold", "acme/prod", "x")
 	run(0, "channel", "hold", "acme/prod", "0")
 	run(2, "release", "list", "acme/prod", "-type", "duckdb_extension") // -type is place's
-	run(2, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant")
+	run(2, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant:acme")
 	if got := run(0, "release", "list", "acme/prod"); !strings.Contains(got, rid) || !strings.Contains(got, "public") {
 		t.Fatalf("release list: %q", got)
 	}
@@ -439,7 +442,7 @@ func TestAdminCLI(t *testing.T) {
 	run(0, "block", "add", "acme", f.Hash.String(), "-reason", "CVE-1")
 	// spec 0041: what the body is
 	if got := run(0, "block", "list", "acme"); !strings.Contains(got, f.Hash.String()) || !strings.Contains(got, "CVE-1") ||
-		!strings.Contains(got, "WHAT") || !strings.Contains(got, "tenant tresor ") {
+		!strings.Contains(got, "WHAT") || !strings.Contains(got, "tenant:acme tresor ") {
 		t.Fatalf("block list: %q", got)
 	}
 	run(0, "channel", "create", "acme/staging", "-kind", "signed")
@@ -457,13 +460,13 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "channel", "order", "acme"); strings.Contains(got, "->") {
 		t.Fatalf("a cleared order: %q", got)
 	}
-	run(1, "release", "place", "acme/staging", "-name", "tresor", "-source", "tenant", "-version", "1.0") // blocked
+	run(1, "release", "place", "acme/staging", "-name", "tresor", "-source", "tenant:acme", "-version", "1.0") // blocked
 	// spec 0016 phase 2: a yanked release purged; its slot stays taken
 	run(1, "release", "purge", "acme/prod", rid) // gc.interval 0: replicas may not all keep purged slots
 	run(0, "release", "purge", "acme/prod", rid, "-force")
 	run(1, "release", "purge", "acme/prod", rid, "-force")
 	run(0, "block", "remove", "acme", f.Hash.String())
-	run(1, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant", "-version", "1.0") // unblocked: the purged slot refuses it
+	run(1, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant:acme", "-version", "1.0") // unblocked: the purged slot refuses it
 	// upstreams (spec 0009; spec 0053 phase 4d: made without a channel, which follows it)
 	run(2, "upstream", "add", "acme", "core", "-kind", "duckdb-core", "-channel", "staging", "-platforms", "linux_amd64",
 		"-extensions", "json,parquet") // -channel removed: channel follow
@@ -607,105 +610,93 @@ func TestAdminCLI(t *testing.T) {
 	run(1, "grant", "add", "acme", "-principal", "server:corp|alice", "-verb", "install")
 	run(1, "grant", "add", "acme", "-principal", "subject:corp|alice", "-verb", "read")
 	run(1, "grant", "add", "acme", "-principal", "issuer:corp", "-verb", "publish") // never issuer-wide (spec 0008)
-	// publishers (spec 0008) and their keys (spec 0023), publish only
-	run(0, "publisher", "add", "acme", "acl-ci")
-	run(1, "publisher", "add", "acme", "acl-ci")
-	run(1, "grant", "add", "acme", "-principal", "publisher:acl-ci", "-verb", "install")
-	run(0, "grant", "add", "acme", "-principal", "publisher:acl-ci", "-verb", "publish", "-channel", "prod", "-extension", "acl")
-	if got := run(0, "grant", "list", "acme"); !strings.Contains(got, "publisher:acl-ci") {
-		t.Fatalf("grant list: %q", got)
-	}
+	// spec 0053 phase 5a-3: a grant names an issuer's principal; a publisher key holds none
+	run(1, "grant", "add", "acme", "-principal", "publisher:acl-ci", "-verb", "publish", "-channel", "prod", "-extension", "acl")
+	// the tenant's publisher keys (spec 0023; spec 0053 phase 5a-3), publish only
 	pub := filepath.Join(t.TempDir(), "ci.pub")
 	if err := os.WriteFile(pub, []byte(publisherKeyLine+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	keyID := strings.TrimSpace(run(0, "publisher", "key", "add", "acme", "acl-ci", pub, "-expires", "90d"))
-	run(1, "publisher", "key", "add", "acme", "acl-ci", pub) // the same key
-	run(2, "publisher", "key", "add", "acme", "acl-ci")
-	run(2, "publisher", "key", "add", "acme", "acl-ci", pub, "-expires", "400d")
-	run(1, "publisher", "key", "add", "acme", "acl-ci", pub, "-expires", "2001-01-01T00:00:00Z")
-	run(2, "publisher", "key", "list", "acme", "acl-ci", "-expires", "9d")
-	run(2, "publisher", "key", "add", "acme", "acl-ci", pub, "-expires", "soon")
-	run(1, "publisher", "key", "add", "acme", "acl-ci", filepath.Join(t.TempDir(), "missing.pub"))
-	got := run(0, "publisher", "key", "list", "acme", "acl-ci")
+	keyID := strings.TrimSpace(run(0, "tenant", "publisher-key", "add", "acme", pub, "-expires", "90d"))
+	run(1, "tenant", "publisher-key", "add", "acme", pub) // the same key
+	run(2, "tenant", "publisher-key", "add", "acme")
+	run(2, "tenant", "publisher-key")
+	run(2, "tenant", "publisher-key", "add", "acme", pub, "-expires", "400d")
+	run(1, "tenant", "publisher-key", "add", "acme", pub, "-expires", "2001-01-01T00:00:00Z")
+	run(2, "tenant", "publisher-key", "list", "acme", "-expires", "9d")
+	run(2, "tenant", "publisher-key", "add", "acme", pub, "-expires", "soon")
+	run(1, "tenant", "publisher-key", "add", "acme", filepath.Join(t.TempDir(), "missing.pub"))
+	run(1, "tenant", "publisher-key", "list", "nobody")
+	got := run(0, "tenant", "publisher-key", "list", "acme")
 	if !strings.Contains(got, keyID) || !strings.Contains(got, "ssh-ed25519") || !strings.Contains(got, "ci ed25519") {
 		t.Fatalf("key list: %q", got)
 	}
-	if got := run(0, "publisher", "list", "acme"); !strings.Contains(got, keyID) || !strings.Contains(got, "\tID\t") && !strings.Contains(got, " ID ") {
-		t.Fatalf("publisher list: %q", got)
-	}
-	// spec 0037: a publisher with its id, in the list too
-	show := run(0, "publisher", "show", "acme", "acl-ci")
-	id := ""
-	for _, l := range strings.Split(show, "\n") {
-		if v, ok := strings.CutPrefix(l, "id:"); ok {
-			id = strings.TrimSpace(v)
-		}
-	}
-	if id == "" || !strings.Contains(show, "keys:") || !strings.Contains(run(0, "publisher", "list", "acme"), id) {
-		t.Fatalf("publisher show: %q", show)
-	}
-	run(1, "publisher", "show", "acme", "nobody")
-	run(2, "publisher", "show", "acme")
-	// revoking a key purges its unreleased builds (spec 0053; phase 4d: a publisher's hold goes)
-	run(2, "publisher", "hold", "acme", "acl-ci", "36h")
-	if got := run(0, "publisher", "list", "acme"); strings.Contains(got, "HOLD") {
-		t.Fatalf("publisher list with a hold column: %q", got)
-	}
-	run(2, "publisher", "key", "list", "acme", "acl-ci", "-purge-held")
-	if got := run(0, "publisher", "key", "remove", "acme", "acl-ci", keyID, "-purge-held"); !strings.Contains(got, "purged 0 builds no release held") {
+	// revoking a key purges its unreleased builds (spec 0053)
+	run(2, "tenant", "publisher-key", "list", "acme", "-purge-held")
+	if got := run(0, "tenant", "publisher-key", "remove", "acme", keyID, "-purge-held"); !strings.Contains(got, "purged 0 builds no release held") {
 		t.Fatalf("a key removed with -purge-held: %q", got)
 	}
-	run(1, "publisher", "key", "remove", "acme", "acl-ci", keyID)
-	if got := run(0, "publisher", "key", "list", "acme", "acl-ci"); strings.Contains(got, keyID) {
+	run(1, "tenant", "publisher-key", "remove", "acme", keyID)
+	if got := run(0, "tenant", "publisher-key", "list", "acme"); strings.Contains(got, keyID) {
 		t.Fatalf("a removed key: %q", got)
 	}
-	if got := run(0, "publisher", "remove", "acme", "acl-ci"); !strings.Contains(got, "purged 0 builds no release held") {
-		t.Fatalf("a publisher removed: %q", got)
-	}
-	// spec 0033 phase B, as spec 0053 leaves it: a server administrator withdraws a version of a
-	// publisher's
-	run(0, "publisher", "add", "acme", "plain-ci")
-	// spec 0053 phase 4c: a follow's mode, set with its source, shown, changed; never on unfollow
-	if got := run(0, "channel", "follow", "acme/staging", "publisher:plain-ci", "-mode", "manual"); !strings.Contains(got, "MODE") ||
-		!strings.Contains(got, "publisher:plain-ci  manual") {
+	// spec 0053 phase 4c: a follow's mode, set with its source, shown, changed; never on unfollow (spec
+	// 0053 phase 5a-3: the tenant's own source is followed as any source)
+	if got := run(0, "channel", "follow", "acme/staging", "tenant:acme", "-mode", "manual"); !strings.Contains(got, "MODE") ||
+		!strings.Contains(got, "tenant:acme  manual") {
 		t.Fatalf("channel follow -mode manual: %q", got)
 	}
-	if got := run(0, "channel", "follow", "acme/staging", "publisher:plain-ci"); !strings.Contains(got, "publisher:plain-ci  manual") {
+	if got := run(0, "channel", "follow", "acme/staging", "tenant:acme"); !strings.Contains(got, "tenant:acme  manual") {
 		t.Fatalf("channel follow without -mode keeps it: %q", got)
 	}
-	run(0, "channel", "follow", "acme/staging", "publisher:plain-ci", "-mode", "auto")
-	if got := run(0, "channel", "follow", "acme/staging"); !strings.Contains(got, "publisher:plain-ci  auto") {
+	run(0, "channel", "follow", "acme/staging", "tenant:acme", "-mode", "auto")
+	if got := run(0, "channel", "follow", "acme/staging"); !strings.Contains(got, "tenant:acme  auto") {
 		t.Fatalf("channel follow list: %q", got)
 	}
-	run(1, "channel", "follow", "acme/staging", "publisher:plain-ci", "-mode", "follow")
-	run(2, "channel", "follow", "acme/staging", "-mode", "manual")                         // a mode without a source
-	run(2, "channel", "unfollow", "acme/staging", "publisher:plain-ci", "-mode", "manual") // unfollow takes none
-	run(0, "channel", "unfollow", "acme/staging", "publisher:plain-ci")
-	run(0, "publisher", "add", "acme", "enterest-ci")
-	run(0, "grant", "add", "acme", "-principal", "publisher:enterest-ci", "-verb", "publish", "-extension", "geo")
-	withdrawable(t, filepath.Join(dir, "k.db"), "acme", "enterest-ci", "geo", "1.0")
-	run(2, "catalogue", "withdraw", "acme", "publisher:enterest-ci", "geo", "1.0")                                   // no -reason
-	run(2, "catalogue", "list", "acme", "-reason", "x")                                                              // -reason is withdraw's
-	run(2, "catalogue", "withdraw", "acme", "publisher:enterest-ci", "geo", "1.0", "-reason", "CVE", "-name", "geo") // list's flag
-	run(2, "catalogue", "withdraw", "acme", "publisher:enterest-ci", "geo", "1.0", "-reason", "CVE", "-private")
-	run(0, "catalogue", "withdraw", "acme", "publisher:enterest-ci", "geo", "9.9", "-reason", "CVE") // not arrived: withdrawn all the same
-	run(1, "catalogue", "withdraw", "acme", "tenant", "geo", "1.0", "-reason", "CVE")                // not a publisher
-	run(0, "catalogue", "withdraw", "acme", "publisher:enterest-ci", "geo", "1.0", "-reason", "CVE-2026-0001")
-	run(0, "catalogue", "withdraw", "acme", "publisher:enterest-ci", "geo", "1.0", "-reason", "again") // withdrawn already
-	if got := run(0, "catalogue", "list", "acme", "-name", "geo"); !strings.Contains(got, "WITHDRAWN") || !strings.Contains(got, "publisher:enterest-ci") {
+	// an administrator's add arrives in the tenant's own source and is placed at once where it is
+	// followed (spec 0053 phase 5a-3)
+	file12 := filepath.Join(dir, "tresor-1.2.duckdb_extension")
+	block12, err := extfile.EncodeMetadata(extfile.Metadata{Platform: "linux_amd64", DuckDBVersion: "v2.0.0", ExtensionVersion: "1.2", ABI: extfile.ABICPP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body12 := append(append(symtest.ELF("tresor_duckdb_cpp_init", "v1_2"), extfile.MetadataPrefix...), block12[:]...)
+	if err := os.WriteFile(file12, append(body12, make([]byte, extfile.SignatureSize)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var addOut, addErr bytes.Buffer
+	if code := admin([]string{"-config", cfg, "catalogue", "add", "acme", file12, "-name", "tresor"}, nil, &addOut, &addErr); code != 0 ||
+		!strings.Contains(addErr.String(), "placed in staging (active)") || strings.Contains(addErr.String(), "placed in prod") {
+		t.Fatalf("an add placed where followed: %d %q", code, addErr.String())
+	}
+	run(1, "channel", "follow", "acme/staging", "tenant:acme", "-mode", "follow")
+	run(1, "channel", "follow", "acme/staging", "tenant:beta")
+	run(2, "channel", "follow", "acme/staging", "-mode", "manual")                  // a mode without a source
+	run(2, "channel", "unfollow", "acme/staging", "tenant:acme", "-mode", "manual") // unfollow takes none
+	run(0, "channel", "unfollow", "acme/staging", "tenant:acme")
+	// spec 0033 phase B, as spec 0053 leaves it: a server administrator withdraws a version of the
+	// tenant's own source (spec 0053 phase 5a-3)
+	withdrawable(t, filepath.Join(dir, "k.db"), "acme", "geo", "1.0")
+	run(2, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0")                                   // no -reason
+	run(2, "catalogue", "list", "acme", "-reason", "x")                                                    // -reason is withdraw's
+	run(2, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE", "-name", "geo") // list's flag
+	run(2, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE", "-private")
+	run(0, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "9.9", "-reason", "CVE") // not arrived: withdrawn all the same
+	run(1, "catalogue", "withdraw", "acme", "tenant", "geo", "1.0", "-reason", "CVE")      // malformed: tenant:<the tenant's name>
+	run(1, "catalogue", "withdraw", "acme", "upstream:core", "geo", "1.0", "-reason", "CVE")
+	run(1, "catalogue", "withdraw", "acme", "tenant:beta", "geo", "1.0", "-reason", "CVE") // not the tenant's own
+	run(0, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE-2026-0001")
+	run(0, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "again") // withdrawn already
+	if got := run(0, "catalogue", "list", "acme", "-name", "geo"); !strings.Contains(got, "WITHDRAWN") || !strings.Contains(got, "tenant:acme") {
 		t.Fatalf("catalogue list with a withdrawn version: %q", got)
 	}
-	if got := run(0, "catalogue", "show", "acme", "publisher:enterest-ci", "geo"); !strings.Contains(got, "CVE-2026-0001") {
+	if got := run(0, "catalogue", "show", "acme", "tenant:acme", "geo"); !strings.Contains(got, "CVE-2026-0001") {
 		t.Fatalf("catalogue show with a withdrawn version: %q", got)
 	}
 	// spec 0053 phase 4d: no held version (no source's hold)
-	withdrawable(t, filepath.Join(dir, "k.db"), "acme", "plain-ci", "tiles", "0.5")
+	withdrawable(t, filepath.Join(dir, "k.db"), "acme", "tiles", "0.5")
 	if got := run(0, "catalogue", "list", "acme", "-name", "tiles"); strings.Contains(got, "HELD") || !strings.Contains(got, "0.5") {
 		t.Fatalf("catalogue list: %q", got)
-	}
-	if got := run(0, "grant", "list", "acme"); strings.Contains(got, "publisher:acl-ci") {
-		t.Fatalf("a removed publisher's grant: %q", got)
 	}
 	if got := run(0, "grant", "list", "acme"); !strings.Contains(got, "subject:corp|alice") || !strings.Contains(got, "issuer:corp") {
 		t.Fatalf("grant list: %q", got)
@@ -938,7 +929,7 @@ func TestAdminTenantDeleteShortMinimum(t *testing.T) {
 // named like one is no flag.
 func TestRemovedCommandValues(t *testing.T) {
 	for _, args := range [][]string{
-		{"release", "place", "acme/prod", "-name", "early", "-source", "tenant", "-version", "1.0"},
+		{"release", "place", "acme/prod", "-name", "early", "-source", "tenant:acme", "-version", "1.0"},
 		{"upstream", "add", "acme", "channel", "-kind", "duckdb-core", "-platforms", "linux_amd64"},
 	} {
 		if why := removedCommand(args); why != "" {
@@ -946,15 +937,22 @@ func TestRemovedCommandValues(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"release", "place", "acme/prod", "--early"}, {"upstream", "add", "acme", "x", "-channel=prod"},
+		{"publisher", "add", "acme", "ci"}, {"publisher", "key", "list", "acme", "ci"}, {"publisher", "show", "acme", "ci"},
 		{"tenant", "create", "acme", "-domain", "default"}, {"blob", "gc", "-domain=default"}, {"blob", "verify", "--domain", "default"},
 		{"tenant", "limits", "acme", "-bytes", "1GiB"}, {"tenant", "limits", "acme", "-publishers=1"}} {
 		if removedCommand(args) == "" {
 			t.Errorf("%v not refused", args)
 		}
 	}
+	// spec 0053 phase 5a-3: publisher, with or without a subcommand, names the tenant's keys
+	for _, args := range [][]string{{"publisher"}, {"publisher", "list", "acme"}} {
+		if why := removedCommand(args); !strings.Contains(why, "tenant publisher-key add|list|remove") {
+			t.Errorf("%v: %q", args, why)
+		}
+	}
 	// the removed limits name what replaces them
 	if why := removedCommand([]string{"tenant", "limits", "acme", "-upstreams", "3"}); !strings.Contains(why, "catalogue.max_bytes") ||
-		!strings.Contains(why, "limits.ceilings.upstreams") || !strings.Contains(why, "limits.ceilings.publishers") {
+		!strings.Contains(why, "limits.ceilings.upstreams") || !strings.Contains(why, "limits.ceilings.publisher_keys") {
 		t.Errorf("the replacements of the removed limits: %s", why)
 	}
 }

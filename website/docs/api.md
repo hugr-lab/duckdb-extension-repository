@@ -33,7 +33,7 @@ tokens, so there is no CSRF surface.
 | --- | --- |
 | A **tenant token**: issued by one of the tenant's issuer records, for one of its audiences | that tenant's routes, `/api/v1/tenants/{t}/…` |
 | A **server token**: issued by a server issuer (`auth.server_issuers`), for a server audience | routes without a tenant; on tenant routes a server administrator acts with every right ([Access](access.md)) |
-| A publisher's **signed request**: `Kista-Statement` and `Kista-Signature`, signed with one of its keys, no `Authorization` | its tenant's `whoami`, and the publication (into the catalogue), placement, release-read and attachment routes only; any publisher its own entries' metadata and icon (`PUT`, `GET …/meta`, `GET …/icon`, spec 0036) |
+| A **signed request**: `Kista-Statement` and `Kista-Signature`, signed with one of the tenant's [publisher keys](publishing.md#publisher-keys), no `Authorization` | its tenant's `whoami`, the publication (into the catalogue) and attachment routes, and the tenant's own entries' metadata and icon (`PUT`, `GET …/meta`, `GET …/icon`, spec 0036); on another public route it is anonymous (the public view); elsewhere `401` |
 
 Server and tenant audiences are disjoint, so a token is one or the other. See [Access](access.md)
 for issuers, principals and grants, and [Publishing](publishing.md#signed-requests) for signed requests.
@@ -99,7 +99,7 @@ versioned resources work this way.
 - Issuer records are immutable: their ETag is their id. Deleting a record, and setting or removing
   its console client, takes `If-Match: "<issuer id>"` (`*` is refused for the console client).
 - What is only added and removed, never changed, takes no `If-Match`: grants, audiences, DuckDB
-  versions, channels and their DuckDB versions, publishers and their credentials, blocks,
+  versions, channels and their DuckDB versions, the tenant's publisher keys, blocks,
   an upstream's extensions, platforms and keys, and a group's members. Removing an attachment takes
   none either.
 
@@ -139,7 +139,7 @@ Errors are `application/problem+json`:
 | `tenant-limit` | `429`: a [tenant limit](administration/tenants-and-channels.md#limits) reached (spec 0038), named by the problem's `limit` member (`channels`), without figures; no `Retry-After`: it clears when the tenant frees room or a server administrator raises the limit, so a client stops |
 | `unavailable` | `503`; with `Retry-After: 1` when the store or the storage collector is busy |
 
-`401` and `404` have constant bytes and no `detail`, except a publisher's signed request's `401`,
+`401` and `404` have constant bytes and no `detail`, except a signed request's `401`,
 which names the key's fingerprint kista found and kista's clock ([spec 0023](publishing.md#signed-requests)).
 Each `429` has its own type (spec 0037): a client
 acts on the type, retrying all but `catalogue-full` and `tenant-limit`. Other answers to an allowed caller carry a
@@ -294,7 +294,7 @@ curl -sS -X DELETE -H "Authorization: Bearer $SERVER_TOKEN" -H "If-Match: $ETAG"
 
 | Route | Who |
 | --- | --- |
-| `GET tenants/{t}/whoami` | public (a tenant token or a publisher credential; a publisher's `publishers` give each one's `id`, spec 0037) |
+| `GET tenants/{t}/whoami` | public (a tenant token, or a publisher key's signed request: `{"tenant", "source": "tenant:<tenant>", "key": {"id", "fingerprint"}}`) |
 | `GET tenants/{t}/channels` | public |
 | `GET tenants/{t}/channels/{c}` | public: kind, DuckDB versions and C API maxima, signing keys |
 | `GET tenants/{t}/channels/{c}/extensions[?duckdb_version=&platform=&prefix=&cursor=&limit=]` | public, in the caller's view |
@@ -311,15 +311,15 @@ channel. See [Using kista from DuckDB](duckdb.md).
 | --- | --- |
 | `POST tenants/{t}/channels` | tenant admin: `{"name", "kind": "signed" \| "passthrough", "package_type"}`; a passthrough channel's optional `"upstream"` names the existing `duckdb-core` upstream it follows (spec 0053 phase 4c: an eager mirror or a bundle-mode one, public; `400` otherwise, and on a signed channel), echoed in the answer |
 | `GET, POST tenants/{t}/channels/{c}/duckdb-versions`; `DELETE …/duckdb-versions/{v}` | channel admin |
-| `GET tenants/{t}/channels/{c}/sources`; `GET, PUT, DELETE …/sources/{name}` | channel admin: [a name's source in the channel](upstreams.md#a-names-source-in-a-channel) and its [rule](upstreams.md#the-catalogue-and-a-channels-rules) (`PUT` takes `{"source": "tenant" \| "upstream:<name>" \| "publisher:<name>", "mode": "auto" \| "manual"}`, `mode` optional: an existing rule keeps its mode, a new one is `manual` (spec 0053 phase 4d: every rule has a mode; in a passthrough channel `follow`); a follow's rules have mode `follow`; each answer is `{"name", "source", "mode", "current", "newest" (the newest available in the catalogue: a version with a withdrawn or revoked build is not), "waiting" (spec 0041: the newest version the rule could take that the channel has not had, as the placement pass reads its candidates; omitted for none), "waits_until" (a rule placing automatically, while its next placement waits for the channel's hold; omitted otherwise) and "waits_for" (the version it is of), "outcome", "outcome_at", "set_by", "set_at", "available": {"<source>": <releases>}, "serving" (spec 0053 phase 4d: the removed source the rule replaced, whose releases are served until the rule's source has a current release of the name; `current` is its; omitted otherwise)}`, `source` `""` when none; a list is `{"sources": [...]}`). A release's management answer carries `source` and `selected` (whether it is the source the channel serves the name from: the rule's, or the removed source the rule replaced; only those are served) |
+| `GET tenants/{t}/channels/{c}/sources`; `GET, PUT, DELETE …/sources/{name}` | channel admin: [a name's source in the channel](upstreams.md#a-names-source-in-a-channel) and its [rule](upstreams.md#the-catalogue-and-a-channels-rules) (`PUT` takes `{"source": "tenant:<tenant>" \| "upstream:<name>", "mode": "auto" \| "manual"}`, `mode` optional: an existing rule keeps its mode, a new one is `manual` (spec 0053 phase 4d: every rule has a mode; in a passthrough channel `follow`); a follow's rules have mode `follow`; each answer is `{"name", "source", "mode", "current", "newest" (the newest available in the catalogue: a version with a withdrawn or revoked build is not), "waiting" (spec 0041: the newest version the rule could take that the channel has not had, as the placement pass reads its candidates; omitted for none), "waits_until" (a rule placing automatically, while its next placement waits for the channel's hold; omitted otherwise) and "waits_for" (the version it is of), "outcome", "outcome_at", "set_by", "set_at", "available": {"<source>": <releases>}, "serving" (spec 0053 phase 4d: the removed source the rule replaced, whose releases are served until the rule's source has a current release of the name; `current` is its; omitted otherwise)}`, `source` `""` when none; a list is `{"sources": [...]}`). A release's management answer carries `source` and `selected` (whether it is the source the channel serves the name from: the rule's, or the removed source the rule replaced; only those are served) |
 | `GET tenants/{t}/channels/{c}/follows`; `GET, PUT, DELETE …/follows/{source}` | channel admin: the channel's [follows](upstreams.md#the-catalogue-and-a-channels-rules) (`PUT` takes an optional `{"mode": "auto" \| "manual"}`, spec 0053 phase 4c: without a body or a mode a new follow is `auto` and an existing one keeps its mode; a passthrough channel's one follow is never changed, but a passthrough channel with no follow (none chosen at its creation, or its upstream removed) follows a public eager or bundle-mode `duckdb-core` upstream, `auto`, a tenant administrator's choice, and takes each name once that upstream brings a build of it (a rule naming a removed source counts as none); each answer is `{"source", "mode", "set_by", "set_at"}` (no `skips`: a name a follow loses is the event `follow.skip`); a list is `{"follows": [...]}`) |
 | `GET tenants/{t}/catalogue[?source=&name=]` | tenant admin: the tenant's [catalogue](upstreams.md#the-catalogue-and-a-channels-rules), `{"entries": [{"source", "name", "versions": [newest first], "rules": {"<channel>": "<mode>"}, "revoked": [...], "withdrawn": [...], "summary", "icon": {"sha256", "width", "height"}, "docs", "homepage", "repository", "license" (spec 0050; spec 0036, the metadata omitted for none)}]}` |
 | `GET tenants/{t}/catalogue/{source}/extensions/{ext}` | tenant admin: an entry's versions (newest first), each with its builds: `{"versions": [{"version", "builds": [{"id", "platform", "slot", "abi", "duckdb_version", "c_api", "body_hash", "visibility", "origin", "checked", "created_at", "state": "available" \| "withdrawn", "revoked_at", "withdrawn_at", "withdrawn_reason", "placed": [{"channel", "state"}]}]}], "summary", "icon", "docs", "homepage", "repository", "license"}` (specs 0036 and 0050); a build's `visibility` is the stored one, as its arrival gave it: a mirror's build is placed and released as its upstream is now (spec 0053) |
 | `GET, PUT tenants/{t}/channels/{c}/hold` | channel admin: the channel's [hold](upstreams.md#holds), its delay, the one an automatic placement waits for (spec 0053), `{"channel", "hold": "2h0m0s"}`; `PUT` takes `{"hold": "2h"}` (`0s` for none, at most `limits.ceilings.max_hold`, 90 days by default) |
-| `POST tenants/{t}/catalogue/extensions/{ext}/builds?version=&platform=[&visibility=][&type=]` | `publish` on the extension tenant-wide: [publishing into the catalogue](publishing.md#publishing-into-the-catalogue), the developer kit's route and the one publication route (spec 0053 phase 4d); no `current` (a placement decides it); a publisher's build is placed at once by the tenant's channels whose rules or follows take the publisher (spec 0053 phase 4c; a tenant principal's is placed by hand only). The answer is the build with its `source` (`publisher:<name>` or `tenant`) and `placed`, every channel it is released in (`[]` for none), left out when a placement failed or could not be read (the placement pass finishes it); it names the publisher that published (`publisher_id`), not for a tenant principal's publication |
-| `GET, PUT tenants/{t}/catalogue/{source}/extensions/{ext}/meta`; `GET …/icon` | spec 0036, [an entry's icon and summary](publishing.md#an-entrys-icon-and-summary), a rule of their own: any verified caller of the tenant (a signed request from any of its publishers too), the service deciding by the entry's source, every refusal `404`. Any source: tenant admin; a publisher's signed request: its own source only. `PUT {"summary": string \| null, "icon": {"content_type": "image/png", "data": "<base64>"} \| {"sha256"} \| null, "docs", "homepage", "repository" (absolute `https` URLs without credentials), "license" (plain text): each a string or `null`}` replaces the whole metadata, a member left out cleared (the body at most the largest icon in base64 and 64 KiB, about 405 KiB by default); answers `{"package_type" (omitted for the default), "source", "name", "summary", "icon": {"sha256", "width", "height"} \| null, "docs", "homepage", "repository", "license", "set_at", "signed_at", "set_by" (not to a publisher), "limits": {"summary_max", "license_max", "url_max", "icon_max_size", "icon_min_side", "icon_max_side"}}` (spec 0050: the [`metadata`](configuration.md#metadata) settings a write is checked against); `409` `stale`, or `conflict` when a kept icon's hash changed; `429` `catalogue-full`, or `rate-limited` beyond a caller's metadata writes (one a second, bursts of ten); `503` when the icon is being collected. The caller is authorized before the body is read. `GET …/icon` answers the PNG with kista's own headers |
+| `POST tenants/{t}/catalogue/extensions/{ext}/builds?version=&platform=[&visibility=][&type=]` | one of the tenant's publisher keys (any name), or `publish` on the extension tenant-wide: [publishing into the catalogue](publishing.md#publishing-into-the-catalogue), the developer kit's route and the one publication route (spec 0053 phase 4d); no `current` (a placement decides it); the build is the tenant's own source's and is placed at once by the tenant's channels whose rules or follows take that source (spec 0053 phase 4c). The answer is the build with its `source` (`tenant:<tenant>`) and `placed`, every channel it is released in (`[]` for none), left out when a placement failed or could not be read (the placement pass finishes it); a second body of a version of the source is `409`, in any channel |
+| `GET, PUT tenants/{t}/catalogue/{source}/extensions/{ext}/meta`; `GET …/icon` | spec 0036, [an entry's icon and summary](publishing.md#an-entrys-icon-and-summary), a rule of their own: any verified caller of the tenant (a signed request with any of its publisher keys too), the service deciding by the entry's source, every refusal `404`. Any source: tenant admin; a publisher key's signed request: the tenant's own source only (`tenant:<tenant>`). `PUT {"summary": string \| null, "icon": {"content_type": "image/png", "data": "<base64>"} \| {"sha256"} \| null, "docs", "homepage", "repository" (absolute `https` URLs without credentials), "license" (plain text): each a string or `null`}` replaces the whole metadata, a member left out cleared (the body at most the largest icon in base64 and 64 KiB, about 405 KiB by default); answers `{"package_type" (omitted for the default), "source", "name", "summary", "icon": {"sha256", "width", "height"} \| null, "docs", "homepage", "repository", "license", "set_at", "signed_at", "set_by" (not to a publisher key), "limits": {"summary_max", "license_max", "url_max", "icon_max_size", "icon_min_side", "icon_max_side"}}` (spec 0050: the [`metadata`](configuration.md#metadata) settings a write is checked against); `409` `stale`, or `conflict` when a kept icon's hash changed; `429` `catalogue-full`, or `rate-limited` beyond a caller's metadata writes (one a second, bursts of ten); `503` when the icon is being collected. The caller is authorized before the body is read. `GET …/icon` answers the PNG with kista's own headers |
 | `DELETE tenants/{t}/catalogue/builds/{id}` | tenant admin: purge a build no release holds (`409` when one does, or it was withdrawn) |
-| `POST tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw {"reason": "…"}` | server: [withdraw](upstreams.md#withdrawals) a version of a publisher (`publisher:<name>`, a live one), whether it holds builds of it or not, a suspended tenant's too; answers `{"tenant", "source", "name", "version", "reason", "withdrawn": [{"build", "platform", "slot"}], "already"}` |
+| `POST tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw {"reason": "…"}` | server: [withdraw](upstreams.md#withdrawals) a version of the tenant's own source (`tenant:<tenant>`), whether it holds builds of it or not, a suspended tenant's too; answers `{"tenant", "source", "name", "version", "reason", "withdrawn": [{"build", "platform", "slot"}], "already"}` |
 | `GET tenants/{t}/channels/{c}/keys` | channel admin: keys, serving and active key, re-sign progress; a server administrator also sees each key's `signer_ref` and `protection` tier |
 | `POST tenants/{t}/channels/{c}/keys` | server: a key by signer reference |
 | `GET …/keys/events`, `GET …/keys/{id}` | channel admin |
@@ -341,15 +341,14 @@ See [Tenants and channels](administration/tenants-and-channels.md) and
 | Route | Who |
 | --- | --- |
 | `GET tenants/{t}/channels/{c}/releases[?state=&prefix=&cursor=&limit=]` | channel admin; `state` is `active`, `deprecated`, `yanked` or `retired`; a retired release carries `retired_from` and `retired_at` |
-| `GET tenants/{t}/channels/{c}/extensions/{ext}/releases[/{id}]` | extension admin, its publishers |
+| `GET tenants/{t}/channels/{c}/extensions/{ext}/releases[/{id}]` | extension admin, a holder of `publish` or `promote` on it |
 | `POST …/extensions/{ext}/releases/place` | `promote` on the extension; a placement by hand is the manual rule: where the name has no rule, or one naming a removed source, it writes it (spec 0053); a channel admin places any checked build of the catalogue the channel serves, anyone else a version live (active or deprecated) in the channel's previous channel of the order, whose rule there names the same source, with that release's visibility; the version's revoked builds are skipped (`409`, `revoked`, when nothing else is left); `{"source", "version", "visibility": "private"?, "current": false?, "package_type"?}` ([placing from the catalogue](publishing.md#placing-from-the-catalogue)); `source` as answers name it |
 | `POST …/extensions/{ext}/releases/{id}/yank`, `/deprecate`, `/activate`, `/current`, `/public`, `/private`, `/restore` | extension admin; `restore` returns a retired release to its state before (spec 0042), until the next retention pass unless the rule or a pin keeps it: pin what must stay (channel admin) |
 | `DELETE …/extensions/{ext}/releases/{id}` | extension admin: purge a yanked or retired release |
 | `GET, POST tenants/{t}/blocks`; `GET, DELETE tenants/{t}/blocks/{hash}` | tenant admin; the reads answer each block with `builds` (spec 0041), what the body is in the tenant's catalogue: `[{"source", "name", "version", "platform", "slot", "package_type" (omitted for the default)}]`, any state, `[]` when the tenant holds nothing of it |
-| `GET, POST tenants/{t}/publishers`; `GET, DELETE …/publishers/{name}` | tenant admin, an auditor (`GET`, spec 0040: every publisher). A tenant holds at most 200 publishers by default (`limits.ceilings`). Every publisher answer carries its `id` (spec 0037). `DELETE` purges every build of the publisher that no release holds and answers `200` with `{"purged": [{"build", "name", "version", "platform", "slot"}], "kept": [{…, "channels"}]}` (spec 0053: those kept are released, revoked, still served until their bodies are blocked) |
-| `GET, POST …/publishers/{name}/keys`; `GET, DELETE …/keys/{id}` | tenant admin, an auditor (`GET`); a key is unique in the tenant: one another publisher holds is `409`; `DELETE …?purge_held=true` purges the builds the key published that no release holds (spec 0053), and answers what it purged and kept: released, revoked, still served until their bodies are blocked ([revoked builds](publishing.md#revoked-builds)) |
+| `GET, POST tenants/{t}/publisher-keys`; `GET, DELETE …/publisher-keys/{id}` | tenant admin, an auditor (`GET`, spec 0040): the tenant's [publisher keys](publishing.md#publisher-keys), each `{"id", "type", "fingerprint", "title", "public_key", "expires_at", "created_at", "created_by", "last_used_at"}`, a list `{"keys": [...]}`. `POST {"public_key", "expires_at"?}` registers one (`201`); a key is unique in the tenant (`409`); a tenant holds at most `limits.ceilings.publisher_keys` unexpired keys (100 by default) and twice that counting expired ones (`400` past either: remove expired keys). `DELETE` answers `204`; `?purge_held=true` purges the builds the key published that no release holds (spec 0053), and answers `200` with `{"purged": [{"build", "name", "version", "platform", "slot"}], "kept": [{…, "channels"}]}`: those kept are released, revoked, still served until their bodies are blocked ([revoked builds](publishing.md#revoked-builds)) |
 
-A publisher answers with its `id` and its `keys`. `POST …/extensions/{ext}/releases` (its `GET` stays) and `POST …/extensions/{ext}/releases/promote` answer `405`: publish into the catalogue, then place (`…/releases/place`). A publication of a body whose key block is
+`POST …/extensions/{ext}/releases` (its `GET` stays) and `POST …/extensions/{ext}/releases/promote` answer `405`: publish into the catalogue, then place (`…/releases/place`). A build of the tenant's own source whose key block is
 malformed answers `400` (`license_keys`).
 
 See [Publishing](publishing.md).
@@ -442,27 +441,27 @@ A licence is answered as its claims and state (`name`, `entry`, `id`, `issuer`, 
 `holder`, `plan`, `versions`, `limits`, `issued_at`, `expires_at`, `grace_until`, `key`, `source`,
 `upstream`, `visibility`, `status`, `etag`), never with the token. A tenant holds a licence per
 catalogue entry (spec 0035): `entry` is the licence's entry, by its source (`upstream:<name>`,
-`publisher:<name>`, or a removed one's `upstream-id:<id>` or `publisher-id:<id>`), and `source` how
+`tenant:<tenant>`, or a removed upstream's `upstream-id:<id>`), and `source` how
 it arrived (`import` or `upstream`): the query's `?source=` names the entry, the answer's `source`
 is how the licence arrived. Every write (the import, `DELETE`, `…/public`, `…/private`)
-**requires** `?source=` naming the entry (`upstream:<name>`, `publisher:<name>`, `upstream-id:<id>`,
-`publisher-id:<id>`), given once: `400` without it or given twice, and `400` naming why for
-`tenant`, a malformed form, a source that is no upstream or publisher of the tenant, a removed
+**requires** `?source=` naming the entry (`upstream:<name>`, `tenant:<tenant>`,
+`upstream-id:<id>`), given once: `400` without it or given twice, and `400` naming why for
+a malformed form, a source that is no upstream of the tenant nor the tenant, a removed
 source, or a DuckDB core or community upstream; `DELETE` also takes the id form of a removed source
 whose entry still holds a licence (`400` when it holds none, `404` for a live entry without one).
 The checks run in that order: the caller, licensing (`409` while it is off, on an import), the
 entry, then the licence itself. A read (`GET
 …/licenses/{name}`) takes `?source=` optionally: without it, the extension's only licence, and
-`409` naming the entries where it has several. A removed source is `upstream-id:<id>` or
-`publisher-id:<id>` in the licence routes. An import stores the licence in the entry it names; a new one
+`409` naming the entries where it has several. A removed source is `upstream-id:<id>` in the
+licence routes. An import stores the licence in the entry it names; a new one
 answers `201` with `Location` (`…/licenses/<name>?source=<entry>`); over the licence stored in that
 entry without `If-Match`, `409`. `GET …/upstreams/{name}/licenses`
 answers the last relay run, `{"last_run_at", "result": {"counts", "refused", "error"}}`, and the sync
 request (`202`) answers the same; `409` for an upstream that relays nothing or is paused, and while
 licensing is off (an import too). An import verifies against the live keys of the entry it names,
 and a relayed licence against those of its upstream's own entry (spec 0021, 0035: that source's own
-builds declaring the key that count: a publisher's released in a channel of the tenant, its build in
-the catalogue alone counting for nothing; an upstream's in the catalogue, not yanked or blocked by
+builds declaring the key that count: the tenant's own released in a channel of the tenant, its build
+in the catalogue alone counting for nothing; an upstream's in the catalogue, not yanked or blocked by
 its upstream); without one it is
 refused (`400`, `kid_untrusted`, naming the entry). A licence older (by `iat`) than the one its
 entry holds of the same name from the same issuer for the same holder is refused (`400`, "the
@@ -470,12 +469,12 @@ licence is refused (older): …"), checked after the key and before the stored l
 [Licensing](licensing.md#older-licences-are-refused)), recorded as a `license.refused` event; the
 relay and bundles refuse it with the rule `older` in their results.
 `GET …/license-keys` answers `{"names": [{"name", "keys": [{"kid", "sources": [{"kind":
-"publisher"|"upstream", "name", "builds": n}]}]}]}`: exactly what an import's key check would accept
+"tenant"|"upstream", "name", "builds": n}]}]}]}`: exactly what an import's key check would accept
 now, per entry (`sources`: the entries the key is live for, `builds` the entry's builds declaring
-the key that count: a publisher's released in a channel of the tenant, an upstream's in the
+the key that count: the tenant's own released in a channel of the tenant, an upstream's in the
 catalogue); keys the server refuses are
 left out. With `?source=`, one entry's keys: `200` with an empty list when it has none, `400` as for
-a write (an unknown, removed or malformed source, `tenant`, a DuckDB core or community upstream).
+a write (an unknown, removed or malformed source, a DuckDB core or community upstream).
 A licence is a
 package's (spec 0034): these
 routes take `?type=` (`duckdb_extension` by default), an import stores the licence under that type,
@@ -501,7 +500,7 @@ See [Access](access.md).
 
 | Route | Who |
 | --- | --- |
-| `GET, POST tenants/{t}/extensions/{ext}/attachments` | extension admin, auditor (`GET`); `POST` also publishers. `GET` takes `body_hash`, `kind` (`sbom`, `vulnerabilities`, `review`, `provenance`, `notes`, `report`), `origin`, and `source`, `version`, `head=true` (the chain heads held about a source's version) |
+| `GET, POST tenants/{t}/extensions/{ext}/attachments` | extension admin, auditor (`GET`); `POST` also the tenant's publisher keys (an SBOM or provenance; a key removed while its attachment is in flight fails it, `401`) and holders of `publish`. `GET` takes `body_hash`, `kind` (`sbom`, `vulnerabilities`, `review`, `provenance`, `notes`, `report`), `origin`, and `source`, `version`, `head=true` (the chain heads held about a source's version) |
 | `GET, DELETE …/attachments/{id}`; `GET …/attachments/{id}/content` | extension admin, auditor (`GET`) |
 | `POST …/attachments/{id}/readers`, `/administrators` | tenant admin |
 | `GET tenants/{t}/blocks/{hash}/attachments`; `DELETE …/attachments/{id}` | tenant admin |

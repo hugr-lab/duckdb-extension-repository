@@ -29,7 +29,7 @@ afterEach(() => {
 
 const rel = (id: string, name: string, version: string, more: Partial<Release> = {}): Release => ({
   id, name, version, platform: 'linux_amd64', slot: 'v2.0.0', abi: 'cpp', build_duckdb_version: 'v2.0.0', state: 'active', visibility: 'public',
-  seq: 0, body_hash: 'ab', created_at: '', origin: 'admin', source: 'tenant', selected: true, etag: '"v1"', ...more,
+  seq: 0, body_hash: 'ab', created_at: '', origin: 'admin', source: 'tenant:acme', selected: true, etag: '"v1"', ...more,
 })
 
 const versions = [{ duckdb_version: 'v1.5.2', c_api_maxima: ['v1.2.0'] }, { duckdb_version: 'v2.0.0', c_api_maxima: ['v1.5.6', 'v2.0.0'] }]
@@ -82,7 +82,7 @@ describe('retention in words and numbers', () => {
       rel('d', 'geo', '0.9', { state: 'retired' }), rel('e', 'geo', '0.8', { state: 'yanked' }),
       rel('f', 'geo', '2.0', { abi: 'c_struct', build_duckdb_version: undefined, build_c_api: 'v1.2.0', seq: 3, slot: 'capi:1' }),
       rel('g', 'geo', '3.0', { selected: false, seq: 9 })]
-    const retire: PlanRetire[] = [{ source: 'tenant', name: 'geo', version: '1.0', lines: ['v2.0.0'], platforms: ['linux_amd64'], releases: [],
+    const retire: PlanRetire[] = [{ source: 'tenant:acme', name: 'geo', version: '1.0', lines: ['v2.0.0'], platforms: ['linux_amd64'], releases: [],
       bytes: 0, kept: { 'v2.0.0': ['2.0', '1.2'] }, kept_by: [] }]
     expect(lineRows(rs, versions, retire)).toEqual([
       { name: 'geo', line: 'v2.0.0', notBuilt: false, current: ['2.0'], kept: ['2.0', '1.2', '1.1'], retire: ['1.0'], retired: ['0.9'] },
@@ -128,13 +128,13 @@ function api(o: { stale?: boolean } = {}) {
     if (path === '/channels/prod/retention/plan') {
       const r = { id: 'r1', platform: 'linux_amd64', slot: 'v2.0.0', body_hash: 'ab', bytes: 2048, shared: true, shared_by: ['staging'], others: 1 }
       return json({ in_force: inForceNow, next_run: null, purge_off: false,
-        retire: [{ source: 'tenant', name: 'geo', version: '1.0', lines: ['v2.0.0'], platforms: ['linux_amd64'], releases: [r], bytes: 2048,
+        retire: [{ source: 'tenant:acme', name: 'geo', version: '1.0', lines: ['v2.0.0'], platforms: ['linux_amd64'], releases: [r], bytes: 2048,
           kept: { 'v2.0.0': ['1.2', '1.1'] }, kept_by: [] }],
-        purge: [{ source: 'tenant', name: 'geo', version: '0.9', release: { ...r, id: 'r9', shared: false, shared_by: [], others: 0 },
+        purge: [{ source: 'tenant:acme', name: 'geo', version: '0.9', release: { ...r, id: 'r9', shared: false, shared_by: [], others: 0 },
           retired_at: '2026-09-01T00:00:00Z', purge_at: '2026-10-01T00:00:00Z', pinned: false },
-        { source: 'tenant', name: 'geo', version: '0.7', release: { ...r, id: 'r7' }, retired_at: '2026-09-01T00:00:00Z',
+        { source: 'tenant:acme', name: 'geo', version: '0.7', release: { ...r, id: 'r7' }, retired_at: '2026-09-01T00:00:00Z',
           purge_at: '2026-10-01T00:00:00Z', pinned: true }],
-        retired: [{ source: 'tenant', name: 'geo', version: '0.8', release: { ...r, id: 'r8' }, retired_at: '2026-11-01T00:00:00Z',
+        retired: [{ source: 'tenant:acme', name: 'geo', version: '0.8', release: { ...r, id: 'r8' }, retired_at: '2026-11-01T00:00:00Z',
           purge_at: '2026-12-01T00:00:00Z', pinned: false }] })
     }
     if (path === '/channels/prod/retention/pins' && method === 'POST') return json({ id: 'p2', ...body, pinned_by: 'me', pinned_at: '' }, 201)

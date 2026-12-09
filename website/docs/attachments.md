@@ -12,7 +12,8 @@ build, and it belongs to the tenant that holds the binary.
 Documents come from two places:
 
 - the tenant's administrators (origin `tenant`);
-- a publisher's CI, next to its build (origin `publisher`, SBOMs and provenance only).
+- the tenant's CI, next to its build, signing with one of the tenant's publisher keys, or a
+  principal holding `publish` (origin `publisher`, SBOMs and provenance only).
 
 kista takes a document on its source's word: no document carries a signed statement, and none
 travels between kistas or in a bundle. Feeds, issuers' statements and attestation keys were removed
@@ -167,8 +168,9 @@ a document or what it supersedes.
 ### Versions
 
 A document may name an earlier one of the same body, kind and origin in `supersedes`, forming a
-chain. A publisher supersedes only its own documents, and a publisher's document never supersedes a
-tenant's or the reverse.
+chain. A publisher supersedes only its own documents (every key of the tenant is one publisher,
+`publisher:<tenant>`, so a key supersedes what another key wrote), and a publisher's document never
+supersedes a tenant's or the reverse.
 
 - Readers see only the head of a chain, and only if it is `readers`. They never see an older version
   in its place.
@@ -193,12 +195,14 @@ bytes.
 
 - A tenant administrator, or an administrator of the extension (or of an extension group that
   includes it) whose grant has no channel: any kind, origin `tenant`.
-- A principal or publisher holding `publish` on the extension with no channel scope: `sbom` and
-  `provenance` only, origin `publisher`, and only for a body that one of its own publications
-  brought into the tenant (a build it published into the catalogue, or a release a channel
-  publication made before) and that no other source of the tenant holds: a body an upstream, another
-  publisher or the tenant's own source also has takes documents of origin `tenant` only (a removed
-  source's leftover builds hold nothing here).
+- One of the tenant's publisher keys (any extension), or a principal holding `publish` on the
+  extension with no channel scope: `sbom` and `provenance` only, origin `publisher`, and only for a
+  body that one of its own publications brought into the tenant (a build it published into the
+  catalogue, or a release a channel publication made before) and that no other source of the tenant
+  holds: a body an upstream also has takes documents of origin `tenant` only (a removed source's
+  leftover builds hold nothing here). A key removed while its attachment is in flight fails it
+  (`401`), and the document is not stored; a key's attachment takes one of its upload slots
+  (`publish.max_per_principal`).
 - Removing: a tenant administrator, or the extension's administrator with no channel scope.
 - Making a document `readers` or `administrators`: tenant administrators.
 
@@ -241,10 +245,10 @@ curl -X POST "https://repo.example.com/api/v1/tenants/acme/extensions/httpfs/att
 
 | Route | Who |
 | --- | --- |
-| `GET /api/v1/tenants/{t}/extensions/{ext}/attachments[?body_hash=&kind=&origin=&source=&version=&head=&cursor=&limit=]` | the extension's administrators, the tenant's auditors. `source` (`tenant`, `upstream:<name>`, `publisher:<name>`) and `version` narrow the list to the documents about that source's builds of that version; `head=true` to chain heads: together, what is held about a version that waits for a decision |
+| `GET /api/v1/tenants/{t}/extensions/{ext}/attachments[?body_hash=&kind=&origin=&source=&version=&head=&cursor=&limit=]` | the extension's administrators, the tenant's auditors. `source` (`tenant:<tenant>`, `upstream:<name>`) and `version` narrow the list to the documents about that source's builds of that version; `head=true` to chain heads: together, what is held about a version that waits for a decision |
 | `GET …/extensions/{ext}/attachments/{id}` | the same: the record, with its ETag |
 | `GET …/extensions/{ext}/attachments/{id}/content` | the same: the document, as a download |
-| `POST …/extensions/{ext}/attachments?body_hash=&kind=[&supersedes=]` | administrators; publishers' credentials too |
+| `POST …/extensions/{ext}/attachments?body_hash=&kind=[&supersedes=]` | administrators; the tenant's publisher keys too |
 | `POST …/extensions/{ext}/attachments/{id}/readers`, `/administrators` (`If-Match`) | tenant administrators |
 | `DELETE …/extensions/{ext}/attachments/{id}` | tenant administrators, the extension's administrators |
 | `GET /api/v1/tenants/{t}/blocks/{hash}/attachments`, `DELETE …/attachments/{id}` | tenant administrators: the documents of a blocked body whose builds are gone |
@@ -295,4 +299,4 @@ The block is file-only: there are no `KISTA_ATTACHMENTS_*` variables. See
 
 | Kind | Subject | When |
 | --- | --- | --- |
-| `attachment.add`, `attachment.change`, `attachment.remove` | `ext:<name>/attachment:<id>`; `block:<body hash>/attachment:<id>` for a removal through a block | a document attached, its visibility changed, removed |
+| `attachment.add`, `attachment.change`, `attachment.remove` | `ext:<name>/attachment:<id>`; `block:<body hash>/attachment:<id>` for a removal through a block | a document attached (a publisher key's names the key: `key`, its id, and `fingerprint`), its visibility changed, removed |

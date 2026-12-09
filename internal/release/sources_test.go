@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -14,15 +13,19 @@ import (
 
 // Spec 0031: a channel serves a name from one source. The first placement sets it (spec 0053: the
 // manual rule); another source's release is refused, naming it; a switch serves the other source's
-// releases at once; the same body brought by the name's source takes the slot's release.
+// releases at once; the same body brought by another source is a release of its own, in its slot
+// (spec 0053 phase 5a-3: the tenant's own source, its key's and its administrators' builds, and an
+// upstream).
 func TestSources(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.staging(t)
-		pub, ci := ciPublisher(t, en)
-		pubs := *en.rel // a publisher's calls, allowed as its grants would
+		tn, _ := en.st.GetTenant(ctx, "acme")
+		own := store.TenantSource(tn.ID)
+		u := upstreamOf(t, en, "theirs")
+		up := store.UpstreamSource(u.ID)
+		pubs := *en.rel // the key's calls, allowed
 		pubs.Authz = allowAll{}
 		v1 := built(t, cpp("1.0"), "tresor_duckdb_cpp_init")
-		v2 := built(t, cpp("2.0"), "tresor_duckdb_cpp_init")
 		served := func(channel string) []string {
 			t.Helper()
 			sc, err := en.st.GetServeChannel(ctx, "acme", channel)
@@ -39,46 +42,50 @@ func TestSources(t *testing.T) {
 			}
 			return out
 		}
-		// a publisher's build placed sets the name's source in staging
-		r1, _, err := publishPlaced(t, en, &pubs, pub, "staging", v1, "tresor", "1.0")
-		if err != nil || r1.Source != ci {
+		placeUp := func(channel, version string) ([]store.Release, bool, error) {
+			return en.rel.Place(ctx, admin, "acme", channel, "tresor", release.PlaceOptions{Source: "upstream:theirs", Version: version})
+		}
+		// the key's build placed sets the name's source in staging
+		r1, _, err := publishPlaced(t, en, &pubs, keyActor, "staging", v1, "tresor", "1.0")
+		if err != nil || r1.Source != own {
 			t.Fatalf("publish: %+v %v", r1, err)
 		}
-		// the tenant's release of the name is refused, naming the source
+		// the upstream's release of the name is refused, naming the source
+		landUpstream(t, en, u, "tresor", "2.0", "v2.0.0")
 		var se *release.SourceError
-		_, _, err = en.addTo(t, "staging", v2, release.AddedOptions{Name: "tresor"})
-		if !errors.Is(err, release.ErrOtherSource) || !errors.As(err, &se) || !strings.HasPrefix(se.Source, "publisher:") {
+		if _, _, err = placeUp("staging", "2.0"); !errors.Is(err, release.ErrOtherSource) || !errors.As(err, &se) || se.Source != "tenant:acme" {
 			t.Fatalf("another source: %v", err)
 		}
 		// a placement in another channel sets the source there
-		rs, _, err := en.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.0"})
-		if err != nil || len(rs) != 1 || rs[0].Source != ci {
+		rs, _, err := en.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.0"})
+		if err != nil || len(rs) != 1 || rs[0].Source != own {
 			t.Fatalf("place: %+v %v", rs, err)
 		}
-		if sel, _ := en.st.ChannelSources(ctx, channel(t, en).ID); sel["tresor"].Source != ci {
+		if sel, _ := en.st.ChannelSources(ctx, channel(t, en).ID); sel["tresor"].Source != own {
 			t.Fatalf("prod's source: %+v", sel)
 		}
-		// switched to the tenant: its release lands and is the one served; the publisher's stays
+		// switched to the upstream: its release is placed and is the one served; the tenant's stays
 		// stored, unserved
-		v, err := en.rel.SetSource(ctx, admin, "acme", "staging", "tresor", "tenant", "")
-		if err != nil || v.Source != "tenant" || v.Available["publisher:ci"] != 1 {
+		v, err := en.rel.SetSource(ctx, admin, "acme", "staging", "tresor", "upstream:theirs", "")
+		if err != nil || v.Source != "upstream:theirs" || v.Available["tenant:acme"] != 1 {
 			t.Fatalf("switch: %+v %v", v, err)
 		}
 		if got := served("staging"); len(got) != 0 {
 			t.Fatalf("served after the switch: %v", got)
 		}
-		if _, _, err := en.addTo(t, "staging", v2, release.AddedOptions{Name: "tresor"}); err != nil {
+		if _, _, err := placeUp("staging", "2.0"); err != nil {
 			t.Fatal(err)
 		}
-		if got := served("staging"); strings.Join(got, " ") != "2.0@tenant" {
+		if got := served("staging"); strings.Join(got, " ") != "2.0@"+up {
 			t.Fatalf("served: %v", got)
 		}
-		// the same body as the publisher's, brought by the tenant: a release of the tenant's own, in the
-		// tenant's slot (spec 0033: a slot is a source's)
-		if r, existed, err := en.addTo(t, "staging", v1, release.AddedOptions{Name: "tresor"}); err != nil || existed || r.Source != "tenant" {
-			t.Fatalf("the same body again: %+v %v %v", r, existed, err)
+		// the same body as the tenant's, brought by the upstream: a release of the upstream's own, in its
+		// slot (spec 0033: a slot is a source's)
+		landUpstreamBody(t, en, u, "tresor", "1.0", "v2.0.0", bodyOf(t, en, r1.BuildID))
+		if rs, existed, err := placeUp("staging", "1.0"); err != nil || existed || len(rs) != 1 || rs[0].Source != up {
+			t.Fatalf("the same body again: %+v %v %v", rs, existed, err)
 		}
-		if got := served("staging"); strings.Join(got, " ") != "2.0@tenant 1.0@tenant" {
+		if got := served("staging"); strings.Join(got, " ") != "2.0@"+up+" 1.0@"+up {
 			t.Fatalf("served: %v", got)
 		}
 		// cleared: nothing serves the name until a placement sets it again
@@ -92,31 +99,32 @@ func TestSources(t *testing.T) {
 			t.Fatalf("served without a source: %v", got)
 		}
 		v3 := built(t, cpp("3.0"), "tresor_duckdb_cpp_init")
-		if _, _, err := publishPlaced(t, en, &pubs, pub, "staging", v3, "tresor", "3.0"); err != nil {
+		if _, _, err := publishPlaced(t, en, &pubs, keyActor, "staging", v3, "tresor", "3.0"); err != nil {
 			t.Fatal(err)
 		}
-		// the publisher's releases are served again, its 1.0 among them
-		if got := served("staging"); strings.Join(got, " ") != "1.0@"+ci+" 3.0@"+ci {
+		// the tenant's releases are served again, its 1.0 among them
+		if got := served("staging"); strings.Join(got, " ") != "1.0@"+own+" 3.0@"+own {
 			t.Fatalf("served after the arrival: %v", got)
 		}
 		// a source the channel may not take
-		for _, bad := range []string{"upstream:nope", "publisher:nope", "everyone"} {
+		must(t, func() error { _, err := en.ten.CreateTenant(ctx, admin, "beta", ""); return err })
+		for _, bad := range []string{"upstream:nope", "publisher:nope", "tenant", "tenant:beta", "everyone"} {
 			if _, err := en.rel.SetSource(ctx, admin, "acme", "staging", "tresor", bad, ""); !errors.Is(err, store.ErrInvalid) {
 				t.Errorf("%s: %v", bad, err)
 			}
 		}
-		if _, err := en.rel.SetSource(ctx, admin, "acme", "staging", "Bad-Name", "tenant", ""); !errors.Is(err, store.ErrInvalid) {
+		if _, err := en.rel.SetSource(ctx, admin, "acme", "staging", "Bad-Name", "tenant:acme", ""); !errors.Is(err, store.ErrInvalid) {
 			t.Errorf("a bad name: %v", err)
 		}
 		vs, err := en.rel.Sources(ctx, admin, "acme", "staging")
-		if err != nil || len(vs) != 1 || vs[0].Name != "tresor" || vs[0].Source != "publisher:ci" || vs[0].Available["publisher:ci"] != 2 ||
-			vs[0].Available["tenant"] != 2 {
+		if err != nil || len(vs) != 1 || vs[0].Name != "tresor" || vs[0].Source != "tenant:acme" || vs[0].Available["tenant:acme"] != 2 ||
+			vs[0].Available["upstream:theirs"] != 2 {
 			t.Fatalf("sources: %+v %v", vs, err)
 		}
 	})
 }
 
-// allowAll allows every call: a publisher's, as its grants would.
+// allowAll allows every call.
 type allowAll struct{}
 
 func (allowAll) Allow(context.Context, authz.Actor, authz.Verb, authz.Resource) error { return nil }
@@ -139,8 +147,7 @@ func TestPullThroughSource(t *testing.T) {
 	}
 	s.Listed = map[string]bool{"x": true, "e": true}
 	for _, c := range []struct{ name, sel, version, want string }{
-		{"x", "", "v2.0.0", "u1"}, {"x", "upstream:u1", "v2.0.0", ""}, {"x", "tenant", "v2.0.0", ""}, {"x", "upstream:u2", "v2.0.0", ""},
-		{"x", "publisher:p", "v2.0.0", ""},
+		{"x", "", "v2.0.0", "u1"}, {"x", "upstream:u1", "v2.0.0", ""}, {"x", "tenant:t", "v2.0.0", ""}, {"x", "upstream:u2", "v2.0.0", ""},
 		// the first that lists it is an eager mirror: nothing is asked
 		{"e", "", "v2.0.0", ""},
 		// only a rule names u3: its names, by their rule, within its matrix
@@ -185,23 +192,19 @@ func TestSourcesPromotionAndClear(t *testing.T) {
 			}
 			return strings.Join(out, " ")
 		}
-		ch, err := en.st.GetChannel(ctx, "acme", "staging")
+		tn, _ := en.st.GetTenant(ctx, "acme")
+		own := store.TenantSource(tn.ID)
+		u := upstreamOf(t, en, "theirs")
+		up := store.UpstreamSource(u.ID)
+		placeUp := func(channel, version string) ([]store.Release, bool, error) {
+			return en.rel.Place(ctx, admin, "acme", channel, "tresor", release.PlaceOptions{Source: "upstream:theirs", Version: version})
+		}
+		v1 := built(t, cpp("1.0"), "tresor_duckdb_cpp_init")
+		r1, _, err := en.addTo(t, "staging", v1, release.AddedOptions{Name: "tresor"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		pub := store.Publisher{TenantID: ch.TenantID, Name: "ci"}
-		if err := en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &pub) }); err != nil {
-			t.Fatal(err)
-		}
-		pa := authz.Actor{Kind: authz.ActorPublisher, ID: "acme/ci", Tenant: "acme", Principals: auth.Principals{auth.PublisherKey(pub.ID): true}}
-		pubs := *en.rel
-		pubs.Authz = allowAll{}
-		v1 := built(t, cpp("1.0"), "tresor_duckdb_cpp_init")
-		v2 := built(t, cpp("2.0"), "tresor_duckdb_cpp_init")
-		if _, _, err := en.addTo(t, "staging", v1, release.AddedOptions{Name: "tresor"}); err != nil {
-			t.Fatal(err)
-		}
-		if got := served("staging"); got != "1.0@tenant" {
+		if got := served("staging"); got != "1.0@"+own {
 			t.Fatalf("served: %q", got)
 		}
 		// cleared, then the same body again: the source is set again, and served
@@ -214,63 +217,61 @@ func TestSourcesPromotionAndClear(t *testing.T) {
 		if _, existed, err := en.addTo(t, "staging", v1, release.AddedOptions{Name: "tresor"}); err != nil || !existed {
 			t.Fatalf("the same body again: %v %v", existed, err)
 		}
-		if got := served("staging"); got != "1.0@tenant" {
+		if got := served("staging"); got != "1.0@"+own {
 			t.Fatalf("served after the same body again: %q", got)
 		}
-		// switched to the publisher, which publishes 2.0: 1.0 (the tenant's) is not promoted
-		if _, err := en.rel.SetSource(ctx, admin, "acme", "staging", "tresor", "publisher:ci", ""); err != nil {
+		// switched to the upstream, which brings 2.0: 1.0 (the tenant's) is not promoted
+		if _, err := en.rel.SetSource(ctx, admin, "acme", "staging", "tresor", "upstream:theirs", ""); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := publishPlaced(t, en, &pubs, pa, "staging", v2, "tresor", "2.0"); err != nil {
+		landUpstream(t, en, u, "tresor", "2.0", "v2.0.0")
+		if _, _, err := placeUp("staging", "2.0"); err != nil {
 			t.Fatal(err)
 		}
-		if got := served("staging"); got != "2.0@publisher:"+pub.ID {
+		if got := served("staging"); got != "2.0@"+up {
 			t.Fatalf("served: %q", got)
 		}
-		if _, _, err := en.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.0"}); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("a version the publisher never brought, placed: %v", err)
+		if _, _, err := placeUp("prod", "1.0"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("a version the upstream never brought, placed: %v", err)
 		}
 		// prod's name is the tenant's (spec 0053 phase 4d: a new rule set without a mode is manual): the
-		// publisher's 2.0 is refused there, naming the source
-		if v, err := en.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant", ""); err != nil || v.Mode != store.RuleManual {
+		// upstream's 2.0 is refused there, naming the source
+		if v, err := en.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", ""); err != nil || v.Mode != store.RuleManual {
 			t.Fatalf("a new rule without a mode: %+v %v", v, err)
 		}
-		_, _, err = en.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "2.0"})
+		_, _, err = placeUp("prod", "2.0")
 		var se *release.SourceError
-		if !errors.As(err, &se) || se.Source != "tenant" {
+		if !errors.As(err, &se) || se.Source != "tenant:acme" {
 			t.Fatalf("a placement under another source: %v", err)
 		}
-		// the publisher brings the tenant's 1.0 body: a release of its own in its own slot (spec 0033),
+		// the upstream brings the tenant's 1.0 body: a release of its own in its own slot (spec 0033),
 		// the tenant's left as it was
-		if r, existed, err := publishPlaced(t, en, &pubs, pa, "staging", v1, "tresor", "1.0"); err != nil || existed ||
-			r.Source != "publisher:"+pub.ID {
-			t.Fatalf("the publisher's same body: %+v %v %v", r, existed, err)
+		landUpstreamBody(t, en, u, "tresor", "1.0", "v2.0.0", bodyOf(t, en, r1.BuildID))
+		if rs, existed, err := placeUp("staging", "1.0"); err != nil || existed || len(rs) != 1 || rs[0].Source != up {
+			t.Fatalf("the upstream's same body: %+v %v %v", rs, existed, err)
 		}
-		if got := served("staging"); got != "2.0@publisher:"+pub.ID+" 1.0@publisher:"+pub.ID {
+		if got := served("staging"); got != "2.0@"+up+" 1.0@"+up {
 			t.Fatalf("served: %q", got)
 		}
 		vs, err := en.rel.Sources(ctx, admin, "acme", "staging")
-		if err != nil || len(vs) != 1 || vs[0].Available["tenant"] != 1 || vs[0].Available["publisher:ci"] != 2 {
+		if err != nil || len(vs) != 1 || vs[0].Available["tenant:acme"] != 1 || vs[0].Available["upstream:theirs"] != 2 {
 			t.Fatalf("sources: %+v %v", vs, err)
 		}
 	})
 }
 
-// Spec 0031: two sources' first placements of a name at once: one sets the source, the other is
-// refused. Both start together; only PostgreSQL and SQL Server really overlap the transactions
+// Spec 0031: two sources' first placements of a name at once (the tenant's upload and an upstream's
+// build placed by hand): one sets the source, the other is refused. Both start together; only PostgreSQL and SQL Server really overlap the transactions
 // (SQLite serialises its writers).
 func TestSourceArrivalRace(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		pub, _ := ciPublisher(t, en)
-		pubs := *en.rel
-		pubs.Authz = allowAll{}
+		landUpstream(t, en, upstreamOf(t, en, "theirs"), "tresor", "2.0", "v2.0.0")
 		a := built(t, cpp("1.0"), "tresor_duckdb_cpp_init")
-		b := built(t, cpp("2.0"), "tresor_duckdb_cpp_init")
 		errs, start := make(chan error, 2), make(chan struct{})
 		go func() { <-start; _, _, err := en.add(t, a, release.AddedOptions{Name: "tresor"}); errs <- err }()
 		go func() {
 			<-start
-			_, _, err := publishPlaced(t, en, &pubs, pub, "prod", b, "tresor", "2.0")
+			_, _, err := en.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "upstream:theirs", Version: "2.0"})
 			errs <- err
 		}()
 		close(start)
@@ -292,24 +293,18 @@ func TestSourceArrivalRace(t *testing.T) {
 	})
 }
 
-// Spec 0033: a slot is its source's. Two sources release one version under different bodies in one
-// channel; the channel serves the selected one's, and a switch serves the other's. A purge keeps the
-// slot taken for its source only.
+// Spec 0033: a slot is its source's. Two sources (the tenant's own and an upstream, spec 0053 phase
+// 5a-3) release one version under different bodies in one channel; the channel serves the selected
+// one's, and a switch serves the other's. A purge keeps the slot taken for its source only.
 func TestSlotsPerSource(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		ch, err := en.st.GetChannel(ctx, "acme", "prod")
 		if err != nil {
 			t.Fatal(err)
 		}
-		ci := store.Publisher{TenantID: ch.TenantID, Name: "ci"}
-		if err := en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &ci) }); err != nil {
-			t.Fatal(err)
-		}
-		pub := authz.Actor{Kind: authz.ActorPublisher, ID: "acme/ci", Tenant: "acme", Principals: auth.Principals{auth.PublisherKey(ci.ID): true}}
-		pubs := *en.rel
-		pubs.Authz = allowAll{}
+		u := upstreamOf(t, en, "theirs")
+		up := store.UpstreamSource(u.ID)
 		mine := built(t, cpp("1.0"), "tresor_duckdb_cpp_init")
-		theirs := built(t, cpp("1.0"), "tresor_duckdb_cpp_init", "tresor_extra")
 		served := func() string {
 			t.Helper()
 			sc, err := en.st.GetServeChannel(ctx, "acme", "prod")
@@ -332,15 +327,20 @@ func TestSlotsPerSource(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		placeUp := func() ([]store.Release, bool, error) {
+			return en.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "upstream:theirs", Version: "1.0"})
+		}
 		t1, _, err := en.add(t, mine, release.AddedOptions{Name: "tresor"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		switchTo("publisher:ci")
-		p1, existed, err := publishPlaced(t, en, &pubs, pub, "prod", theirs, "tresor", "1.0")
-		if err != nil || existed || p1.Slot != t1.Slot || p1.BuildID == t1.BuildID {
-			t.Fatalf("the publisher's 1.0 beside the tenant's: %+v %v %v", p1, existed, err)
+		landUpstream(t, en, u, "tresor", "1.0", "v2.0.0")
+		switchTo("upstream:theirs")
+		ps, existed, err := placeUp()
+		if err != nil || existed || len(ps) != 1 || ps[0].Slot != t1.Slot || ps[0].BuildID == t1.BuildID {
+			t.Fatalf("the upstream's 1.0 beside the tenant's: %+v %v %v", ps, existed, err)
 		}
+		p1 := ps[0]
 		hashes := map[string]string{}
 		cands, err := en.st.ListReleases(ctx, ch.ID, "tresor")
 		if err != nil || len(cands) != 2 {
@@ -352,43 +352,27 @@ func TestSlotsPerSource(t *testing.T) {
 		if hashes[t1.ID] == hashes[p1.ID] {
 			t.Fatal("one body")
 		}
-		if got := served(); got != "1.0@publisher:"+ci.ID+"#"+hashes[p1.ID] {
+		if got := served(); got != "1.0@"+up+"#"+hashes[p1.ID] {
 			t.Fatalf("served: %q", got)
 		}
-		switchTo("tenant")
-		if got := served(); got != "1.0@tenant#"+hashes[t1.ID] {
+		switchTo("tenant:acme")
+		if got := served(); got != "1.0@"+t1.Source+"#"+hashes[t1.ID] {
 			t.Fatalf("served after the switch: %q", got)
 		}
-		// the publisher's 1.0 yanked and purged: its slot stays taken for it, not for the tenant
+		// the upstream's 1.0 yanked and purged: its slot stays taken for it, not for the tenant
 		if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "tresor", p1.ID, release.Yank, 0); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := en.rel.Purge(ctx, admin, "acme", "prod", "tresor", p1.ID, 0); err != nil {
 			t.Fatal(err)
 		}
-		switchTo("publisher:ci")
-		if _, _, err := publishPlaced(t, en, &pubs, pub, "prod", theirs, "tresor", "1.0"); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("the publisher's purged slot refilled: %v", err)
+		switchTo("upstream:theirs")
+		if _, _, err := placeUp(); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("the upstream's purged slot refilled: %v", err)
 		}
-		switchTo("tenant")
+		switchTo("tenant:acme")
 		if r, existed, err := en.add(t, mine, release.AddedOptions{Name: "tresor"}); err != nil || !existed || r.ID != t1.ID {
 			t.Fatalf("the tenant's 1.0 again: %+v %v %v", r, existed, err)
 		}
 	})
-}
-
-// ciPublisher adds the tenant's publisher ci (an arrival from a publisher that does not exist is
-// refused, spec 0033 phase A2) and returns its actor and its source.
-func ciPublisher(t *testing.T, en *env) (authz.Actor, string) {
-	t.Helper()
-	tn, err := en.st.GetTenant(ctx, "acme")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ci := store.Publisher{TenantID: tn.ID, Name: "ci"}
-	must(t, func() error {
-		return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &ci) })
-	})
-	return authz.Actor{Kind: authz.ActorPublisher, ID: "acme/ci", Tenant: "acme", Principals: auth.Principals{auth.PublisherKey(ci.ID): true}},
-		store.PublisherSource(ci.ID)
 }

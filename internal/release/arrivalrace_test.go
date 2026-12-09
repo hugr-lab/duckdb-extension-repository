@@ -18,7 +18,7 @@ import (
 func TestArrivalRaceNewerLive(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "auto"); err != nil {
 			t.Fatal(err)
 		}
 		p.publish(t, cpp("1.0"))
@@ -26,7 +26,7 @@ func TestArrivalRaceNewerLive(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		src := store.PublisherSource(p.ci.ID)
+		src := p.own
 		var once sync.Once
 		release.SetBeforeInsert(p.rel, func(name string, vs []string) {
 			if name != "tresor" || !slices.Equal(vs, []string{"1.0"}) {
@@ -127,14 +127,14 @@ func TestArrivalRaceCompletion(t *testing.T) {
 			_, err := p.ten.AddVersion(ctx, admin, "v2.1.0", "release", []string{"v1.5.6", "v2.0.0"})
 			return err
 		})
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "publisher:ci", "auto"); err != nil {
+		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "auto"); err != nil {
 			t.Fatal(err)
 		}
 		prod, err := p.st.GetChannel(ctx, "acme", "prod")
 		if err != nil {
 			t.Fatal(err)
 		}
-		src := store.PublisherSource(p.ci.ID)
+		src := p.own
 		p.toCat(t, "tresor", cpp("1.0"))
 		if err := p.rel.PlaceArrivals(ctx, prod.TenantID, src, []string{"tresor"}, ""); err != nil {
 			t.Fatal(err)
@@ -155,7 +155,7 @@ func TestArrivalRaceCompletion(t *testing.T) {
 				return
 			}
 			once.Do(func() {
-				if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "publisher:ci", Version: "1.1"}); err != nil {
+				if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.1"}); err != nil {
 					t.Error(err)
 				}
 			})

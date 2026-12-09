@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
@@ -19,11 +18,10 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
-// Spec 0039 PR 1: kista A's publisher publishes into A's prod; kista B mirrors it with
+// Spec 0039 PR 1: kista A's key publishes into A's prod (spec 0053 phase 5a-3: A's own source); kista B mirrors it with
 // an explicit entry, the switch off. A yanks it: B shows the revocation and still serves. Switched
 // on, B's next run yanks it in every channel holding it (spec 0053 phase 4b); lifted, it is served again. B promotes it to
 // nightly, and kista C mirrors B's prod with the switch on. A withdraws the version: B's next run
@@ -35,23 +33,13 @@ func TestUpstreamRevocations(t *testing.T) {
 	ctx := context.Background()
 	const demo = "loadable_extension_demo"
 
-	// A: a publisher's version, placed into prod, public
+	// A: its own version, published with its key, placed into prod, public
 	a := startKista(t, b)
-	adm := &tenants.AuthAdmin{Store: a.st, Authz: authz.ServerAdmin{}}
-	if _, err := adm.AddPublisher(ctx, serveAdmin, "acme", "enterest-ci"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "publisher:enterest-ci", []string{"publish"}, tenants.GrantOn{}); err != nil {
-		t.Fatal(err)
-	}
-	key := publisherSigner(t)
-	if _, err := adm.AddPublisherKey(ctx, serveAdmin, "acme", "enterest-ci", authorizedKey(key), time.Now().Add(24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	key := a.publisherKey(t, "enterest-ci")
 	if st := a.publishTo(t, "catalogue/extensions/"+demo+"/builds", demo, key, url.Values{"visibility": {"public"}}); st != 201 {
 		t.Fatalf("into A's catalogue: %d", st)
 	}
-	if _, err := a.rel.SetSource(ctx, serveAdmin, "acme", "prod", demo, "publisher:enterest-ci", store.RuleAuto); err != nil {
+	if _, err := a.rel.SetSource(ctx, serveAdmin, "acme", "prod", demo, ownLabel, store.RuleAuto); err != nil {
 		t.Fatal(err)
 	}
 	(&release.Placer{Service: a.rel, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx, false)
@@ -177,7 +165,7 @@ func TestUpstreamRevocations(t *testing.T) {
 	mustServe(ck, "prod", true)
 
 	// A withdraws the version: B blocks it for the upstream, in prod and nightly; C carries it on
-	if _, err := a.rel.Withdraw(ctx, serveAdmin, "acme", "", "publisher:enterest-ci", demo, version, "CVE-2026-0001"); err != nil {
+	if _, err := a.rel.Withdraw(ctx, serveAdmin, "acme", "", ownLabel, demo, version, "CVE-2026-0001"); err != nil {
 		t.Fatal(err)
 	}
 	run(bUp)

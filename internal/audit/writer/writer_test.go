@@ -192,3 +192,31 @@ func TestRefusalRateLimit(t *testing.T) {
 		t.Fatalf("a flood: %d events counting %d", len(evs), counts(t, evs))
 	}
 }
+
+// Spec 0053 phase 5a-3: every publisher key of a tenant acts as publisher:<tenant>; refusals coalesce
+// per key (the fields' "key"), so one key's flood does not hide another's, and the actor is written
+// unchanged.
+func TestRefusalPerPublisherKey(t *testing.T) {
+	st, w, a, _ := setup(t)
+	rctx := audit.WithRequest(ctx, audit.Request{Client: "203.0.113.9"})
+	for _, key := range []string{"k1", "k1", "k1", "k2"} {
+		w.Refusal(rctx, a.ID, "publisher:acme", "authz.refused", audit.Refused, "route:r", map[string]any{"route": "r", "status": 401, "key": key})
+	}
+	w.Flush(ctx)
+	evs := count(t, st, a.ID, "authz.refused")
+	keys := map[string]bool{}
+	for _, e := range evs {
+		var d struct{ Key string }
+		if err := json.Unmarshal([]byte(e.Data), &d); err != nil {
+			t.Fatal(err)
+		}
+		keys[d.Key] = e.Actor == "publisher:acme"
+	}
+	if len(evs) != 2 || !keys["k1"] || !keys["k2"] {
+		t.Fatalf("one a second per key, as publisher:acme: %+v", evs)
+	}
+	w.Close(ctx)
+	if evs := count(t, st, a.ID, "authz.refused"); counts(t, evs) != 4 {
+		t.Fatalf("the suppressed count of k1: %+v", evs)
+	}
+}

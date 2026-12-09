@@ -68,8 +68,8 @@ A server administrator limits how many channels a tenant's administrators can ma
 limit `channels`, a number up to its ceiling (1000), `0` (none at all) or `unlimited` (the ceiling).
 It is a tenant's one limit. Nothing bounds the bytes of a tenant's placed builds:
 [`catalogue.max_bytes`](../configuration.md#catalogue) bounds each source's backlog only (its
-builds placed nowhere and its entries' icons). A tenant's upstreams and publishers are bounded by
-their [ceilings](../configuration.md#limitsceilings) alone, the same for every tenant.
+builds placed nowhere and its entries' icons). A tenant's upstreams and publisher keys are bounded
+by their [ceilings](../configuration.md#limitsceilings) alone, the same for every tenant.
 
 ```bash
 ka tenant limits acme                  # what is set, in force and used
@@ -111,7 +111,7 @@ the first step of deleting a tenant.
 
 ### Deleting a tenant
 
-Deleting a tenant removes its channels, keys, releases, grants, issuers, publishers, upstreams,
+Deleting a tenant removes its channels, keys, releases, grants, issuers, publisher keys, upstreams,
 documents and download statistics, and cannot be undone. It takes two steps:
 
 1. **Suspend** the tenant (above). This can be undone.
@@ -252,7 +252,7 @@ not show it.
 | DuckDB clients | `INSTALL x FROM <repo>`, `LOAD x FROM <repo>` | `custom_extension_repository` and `autoinstall_extension_repository`, so DuckDB can autoload core extensions |
 
 A channel's kind never changes. Use separate channels, with separate keys, for builds of different
-trust: a `staging` channel signs whatever a publisher uploads, so its key must not be trusted
+trust: a `staging` channel signs whatever the tenant's keys publish, so its key must not be trusted
 where `prod` is.
 
 **Passthrough channels** exist for autoloading. DuckDB treats those URLs as core-typed and checks
@@ -328,7 +328,7 @@ ka release restore acme/prod <release-id>
   same bytes as for a version that never existed); the index answers its status `retired`. After the
   grace, a purged version is gone from the index, as after a yank. A node that must keep finding a
   fixed version needs a pin; the rule ignores downloads.
-- **Pushing versions out.** A publisher of a name in a channel with an `auto` rule can push older
+- **Pushing versions out.** Whoever publishes a name into a channel with an `auto` rule can push older
   versions out of the newest N by publishing new ones. The current versions are never retired, pins
   keep what nodes need, the grace leaves time to restore, and each retirement writes
   `release.retire` (see [Observability](../observability.md)).
@@ -400,7 +400,7 @@ ka grant list acme
 | `admin` on the tenant | issuers, grants, channels, and everything inside the tenant |
 | `admin` with `-channel prod` | that channel's DuckDB versions, keys (activate, retire) and releases |
 | `admin` with `-extension x` (optionally `-channel`) | that extension's releases |
-| `audit` on the tenant | nothing: it reads the tenant's events and statistics, and its issuers, audiences, grants, extension groups, publishers with their keys, and upstreams, with the administrators' answers (spec 0040) |
+| `audit` on the tenant | nothing: it reads the tenant's events and statistics, and its issuers, audiences, grants, extension groups, publisher keys, and upstreams, with the administrators' answers (spec 0040) |
 
 Rules:
 

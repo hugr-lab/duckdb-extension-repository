@@ -28,7 +28,6 @@ type Limits struct {
 type Ceilings struct {
 	Channels             *int           `yaml:"channels"`
 	Upstreams            *int           `yaml:"upstreams"`
-	Publishers           *int           `yaml:"publishers"`
 	PublisherKeys        *int           `yaml:"publisher_keys"`
 	SigningKeys          *int           `yaml:"signing_keys"`
 	Issuers              *int           `yaml:"issuers"`
@@ -133,7 +132,6 @@ type ceilingDuration struct {
 
 func (c Ceilings) fields(out *store.Ceilings) ([]ceilingCount, []ceilingDuration) {
 	return []ceilingCount{{"channels", &out.Channels, c.Channels}, {"upstreams", &out.Upstreams, c.Upstreams},
-			{"publishers", &out.Publishers, c.Publishers},
 			{"publisher_keys", &out.PublisherKeys, c.PublisherKeys}, {"signing_keys", &out.SigningKeys, c.SigningKeys},
 			{"issuers", &out.Issuers, c.Issuers}, {"grants", &out.Grants, c.Grants},
 			{"package_groups", &out.PackageGroups, c.PackageGroups}, {"group_members", &out.GroupMembers, c.GroupMembers},

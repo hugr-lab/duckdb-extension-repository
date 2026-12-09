@@ -494,7 +494,7 @@ Each server issuer:
 
 A server administrator is written `kind:issuer|value`, where `kind` is `subject`, `role`, `group`
 or `client`, and `issuer` is a server issuer's name: `role:ops|kista-admin`. `issuer:<name>` is
-refused, since every account of the issuer would be an administrator, and so is `publisher:`. A
+refused, since every account of the issuer would be an administrator. A
 `role:`, `group:` or `client:` principal needs its issuer's `roles_claim`, `groups_claim` or
 `client_claim`; without it the principal could never match and is refused.
 
@@ -505,9 +505,9 @@ Publication limits. The whole block is file-only. See
 
 | Setting | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `publish.max_per_principal` | integer | `2` | Uploads at once per principal; `1..64`, not above `max_per_tenant` (each at its default when left out: `max_per_principal: 16` alone is refused, as is `max_per_tenant: 1` alone). |
+| `publish.max_per_principal` | integer | `2` | Uploads at once per principal (each publisher key is one; an attachment takes one too); `1..64`, not above `max_per_tenant` (each at its default when left out: `max_per_principal: 16` alone is refused, as is `max_per_tenant: 1` alone). |
 | `publish.max_per_tenant` | integer | `8` | Uploads at once per tenant; `1..256`. |
-| `publish.providers` | | | Removed with trusted publishing (spec 0023): a configuration that sets it, even to `[]`, is refused. Publishers sign their requests with keys. |
+| `publish.providers` | | | Removed with trusted publishing (spec 0023): a configuration that sets it, even to `[]`, is refused. CI signs its requests with one of the tenant's publisher keys. |
 
 ## upstreams
 
@@ -580,7 +580,7 @@ Each sink:
 | `kind` | `otlp`, `jsonl` | required | |
 | `tenants` | list | none | Tenant names, or `"*"`. |
 | `server` | boolean | `false` | The server's own events too. |
-| `unmasked` | boolean | `false` | Send actors on tenants' events as they are (by default any but a principal's, a publisher's, kista's own and `anonymous` shows as `server`: a server administrator's, the CLI's). |
+| `unmasked` | boolean | `false` | Send actors on tenants' events as they are (by default any but a principal's, a publisher key's, kista's own and `anonymous` shows as `server`: a server administrator's, the CLI's). |
 | `url` | URL | | `otlp`: an OTLP/HTTP logs endpoint, https. |
 | `allow` | list | none | `otlp`: private addresses of the endpoint (`cidr`, `ports`). |
 | `headers_file` | absolute path | none | `otlp`: `Name: value` lines. A secret file ([Files kista reads](security.md#files-kista-reads)). |
@@ -637,12 +637,12 @@ A grace is at most [`limits.ceilings.retention_grace`](#limitsceilings) (`2160h`
 
 ## catalogue
 
-What one source (an upstream, a publisher, the tenant) holds in a tenant's catalogue (spec 0033).
+What one source (an upstream, or the tenant itself) holds in a tenant's catalogue (spec 0033).
 File-only. See [The catalogue](upstreams.md#the-catalogue-and-a-channels-rules).
 
 | Setting | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `catalogue.keep_landed` | integer | `3` | How many versions of a name a publisher or the tenant keeps landed (in the catalogue, placed nowhere), the newest of each platform and slot; the placement pass's hourly sweep leaves older ones to the [collector](storage.md#garbage-collection). Lowering it is one-way: the next sweep unlands the older versions, and raising it again does not bring them back. A mirror's landed builds follow its cells instead. `1..1000`. |
+| `catalogue.keep_landed` | integer | `3` | How many versions of a name the tenant's own source keeps landed (in the catalogue, placed nowhere), the newest of each platform and slot; the placement pass's hourly sweep leaves older ones to the [collector](storage.md#garbage-collection). Lowering it is one-way: the next sweep unlands the older versions, and raising it again does not bring them back. A mirror's landed builds follow its cells instead. `1..1000`. |
 | `catalogue.max_bytes` | size | `100GiB` | The bodies of a source's builds placed nowhere, with its entries' icons; `1GiB..1PiB`. A new build beyond it is refused (`429` `catalogue-full` for a publication, without `Retry-After`; a mirror's cell `failed`) until some are placed or purged; an administrator's add is not bounded. |
 
 It bounds a source's backlog only: nothing bounds the bytes of a tenant's placed builds.
@@ -724,8 +724,8 @@ of that kind at all. Leave the key out, or write `unlimited`, for no limit but t
 :::
 
 - A count above its ceiling, or a value that is none of these, refuses to start.
-- A tenant's upstreams and publishers have ceilings only: a tenant holds at most
-  `limits.ceilings.upstreams` upstreams and `limits.ceilings.publishers` publishers.
+- A tenant's upstreams and publisher keys have ceilings only: a tenant holds at most
+  `limits.ceilings.upstreams` upstreams and `limits.ceilings.publisher_keys` publisher keys.
 - **A backstop, not a plan.** A change here changes every tenant without values of its own, across
   every replica as it restarts, and writes no event. A hosted service puts explicit values on each
   tenant instead (`POST /api/v1/tenants` takes them).
@@ -743,8 +743,7 @@ limits:
   ceilings:
     channels: 1000             # per tenant
     upstreams: 100
-    publishers: 200
-    publisher_keys: 10         # per publisher, expired ones included
+    publisher_keys: 100        # per tenant, expired ones not counted (with them: twice it)
     signing_keys: 16           # non-retired keys per set: a channel's keys; a tenant's client keys
     issuers: 16
     grants: 1000

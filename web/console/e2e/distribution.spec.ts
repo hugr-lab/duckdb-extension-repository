@@ -150,7 +150,7 @@ test("a name's source in a channel: shown, cleared, switched back (specs 0031, 0
   await page.getByRole('button', { name: 'Sources' }).click()
   const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'hello_acme', exact: true }) })
   const source = row.getByRole('cell').nth(1)
-  await expect(source).toHaveText('tenant')
+  await expect(source).toHaveText('tenant:acme') // spec 0053 phase 5a-3: the tenant's own source, by its name
   const actions = page.getByRole('group', { name: 'hello_acme source actions' })
   await actions.getByRole('button', { name: 'Clear…' }).click()
   await confirm(page, 'Clear')
@@ -162,12 +162,12 @@ test("a name's source in a channel: shown, cleared, switched back (specs 0031, 0
   await expect(page.getByText(/not a source of the tenant/)).toBeVisible()
   await expect(source).toHaveText('none: nothing is served')
   await actions.getByRole('button', { name: 'Change…' }).click()
-  await page.getByRole('dialog').getByLabel('Source').fill('tenant')
+  await page.getByRole('dialog').getByLabel('Source').fill('tenant:acme')
   await confirm(page, 'Save')
-  await expect(source).toHaveText('tenant')
+  await expect(source).toHaveText('tenant:acme')
   // the release list says whose each release is
   await page.getByRole('button', { name: 'All releases' }).click()
-  await expect(page.getByRole('row').filter({ hasText: 'hello_acme' }).getByText('tenant', { exact: true }).first()).toBeVisible()
+  await expect(page.getByRole('row').filter({ hasText: 'hello_acme' }).getByText('tenant:acme', { exact: true }).first()).toBeVisible()
 })
 
 test('a server administrator: a tenant created, suspended and resumed; a version; a key added and activated', async ({ page }) => {
@@ -210,7 +210,7 @@ test('a server administrator: a tenant created, suspended and resumed; a version
   await confirm(page, 'Activate')
   await expect(page.getByRole('cell', { name: 'active', exact: true })).toBeVisible()
 
-  // K4: vault 1.0 (vault-ci's, checked) promoted from prod to beta, which now signs and serves v2.0.0
+  // K4: vault 1.0 (the key's publication, checked) promoted from prod to beta, which now signs and serves v2.0.0
   await page.getByRole('link', { name: 'Channels' }).first().click()
   await page.getByRole('link', { name: 'prod', exact: true }).click()
   await page.getByRole('link', { name: 'vault', exact: true }).click()

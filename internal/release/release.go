@@ -34,8 +34,8 @@ var (
 	// ErrPackageType is a build placed or followed into a channel of another
 	// package type (spec 0034), or an intake of a type this server has none for.
 	ErrPackageType = errors.New("release: the channel serves another package type")
-	// ErrRevoked is a revoked entry placed (spec 0053: its key revoked with purge_held, or its
-	// publisher removed, after it was released; phase 4d: nothing places it again).
+	// ErrRevoked is a revoked entry placed (spec 0053: its publisher key removed with purge_held after
+	// it was released; phase 4d: nothing places it again).
 	ErrRevoked = errors.New("release: revoked")
 	// errDelayed is an automatic placement within the channel's delay (spec 0053: the one delay):
 	// the placement pass looks again when it ends.
@@ -58,7 +58,7 @@ func sameType(c store.Channel, b store.Build) error {
 
 // SourceError is a release refused because another source holds its name in the channel (spec
 // 0031): the channel's administrator switches the source to let it in. Source is as answers show it
-// (upstream:<name>, publisher:<name>, tenant).
+// (upstream:<name>, tenant:<name>).
 type SourceError struct{ Name, Source string }
 
 func (e *SourceError) Error() string {
@@ -67,23 +67,6 @@ func (e *SourceError) Error() string {
 
 // Is makes a SourceError an ErrOtherSource.
 func (e *SourceError) Is(target error) bool { return target == ErrOtherSource }
-
-// sourceOf is a release's source by who brings it (spec 0031): a publisher's key, or the tenant.
-func sourceOf(a authz.Actor) string {
-	if a.Kind == authz.ActorPublisher {
-		var ids []string
-		for k := range a.Principals {
-			if k.Kind == store.PrincipalPublisher {
-				ids = append(ids, k.Value)
-			}
-		}
-		if len(ids) > 0 {
-			slices.Sort(ids)
-			return store.PublisherSource(ids[0])
-		}
-	}
-	return store.SourceTenant
-}
 
 // checkSource refuses a release of a name another source holds in the channel (spec 0031); a rule
 // naming a removed source counts as none (spec 0053 phase 4d, the owner's: nothing succeeds it).
@@ -179,16 +162,15 @@ type AddOptions struct {
 	NoWait bool
 }
 
-// Publication is what a publisher declares about an upload.
+// Publication is what a publisher declares about an upload: one of the tenant's keys, or a principal
+// holding publish (spec 0053 phase 5a-3: both publish as the tenant).
 type Publication struct {
 	Version, Platform string
 	Provenance        string // JSON, recorded on the build
-	// KeySources are the ids of the matched publishers, sources of licence keys (spec 0021; spec
-	// 0053: every publisher). Those that hold publish on the name themselves record the build's keys.
-	KeySources []string
-	// KeyID is the publisher's key that signed the request (spec 0023), recorded on a new build: revoking
-	// it with purge_held purges the entries it published that no release holds (spec 0053). "": none.
-	KeyID string
+	// KeyID is the tenant's publisher key that signed the request (spec 0023), recorded on a new build:
+	// revoking it with purge_held purges the entries it published that no release holds (spec 0053).
+	// "": none. catalogue.arrival names it, with its KeyFingerprint.
+	KeyID, KeyFingerprint string
 }
 
 func (o AddOptions) visibility() string {
@@ -204,6 +186,8 @@ type item struct {
 	visibility         string
 	notCurrent         bool
 	origin, provenance string
+	// keyFingerprint is the publisher key's fingerprint of a key's publication (catalogue.arrival)
+	keyFingerprint string
 	// source is whose release it is (spec 0031): the channel takes it only from the name's source
 	source          string
 	originSignature []byte // an upstream release's (spec 0009)
@@ -674,8 +658,8 @@ func newerLive(ctx context.Context, tx *store.Tx, channelID string, capis map[st
 	return false, nil
 }
 
-// heldNow refuses an item's entry when it is revoked (spec 0053: its key was revoked with purge_held,
-// or its publisher removed, after it was released; phase 4d: nothing places it again), or, for an
+// heldNow refuses an item's entry when it is revoked (spec 0053: its publisher key was removed with
+// purge_held after it was released; phase 4d: nothing places it again), or, for an
 // automatic placement, within the channel's delay (spec 0053: the one delay), read under the channel
 // lock.
 func heldNow(ctx context.Context, tx *store.Tx, c store.Channel, it item) error {
@@ -684,7 +668,7 @@ func heldNow(ctx context.Context, tx *store.Tx, c store.Channel, it item) error 
 		return err
 	}
 	if !revoked.IsZero() {
-		return fmt.Errorf("%w: %s %s %s was revoked (its publisher key revoked with purge_held, or its publisher removed, after it was released); "+
+		return fmt.Errorf("%w: %s %s %s was revoked (its publisher key revoked with purge_held after it was released); "+
 			"nothing places it again", ErrRevoked, it.b.Name, it.b.PackageVersion, it.b.Platform)
 	}
 	if !it.auto {
@@ -760,7 +744,8 @@ func (s *Service) channelByID(ctx context.Context, id string) (store.Channel, er
 }
 
 // List lists a channel's releases (optionally of one name: an administrator of that extension may,
-// and its publishers, spec 0008), newest first.
+// and the principals holding publish or promote on it, spec 0008; never a publisher key), newest
+// first.
 func (s *Service) List(ctx context.Context, a authz.Actor, tenant, channel, name string) ([]store.Candidate, error) {
 	if err := s.mayRead(ctx, a, tenant, channel, name); err != nil {
 		return nil, err
@@ -772,7 +757,8 @@ func (s *Service) List(ctx context.Context, a authz.Actor, tenant, channel, name
 	return s.Store.ListReleases(ctx, ch.ID, name)
 }
 
-// mayRead allows an extension's administrators and, for one name, its publishers.
+// mayRead allows an extension's administrators and, for one name, the principals holding publish or
+// promote on it.
 func (s *Service) mayRead(ctx context.Context, a authz.Actor, tenant, channel, name string) error {
 	res := authz.Resource{Tenant: tenant, Channel: channel, Package: name}
 	err := s.Authz.Allow(ctx, a, authz.VerbAdmin, res)
@@ -979,12 +965,13 @@ func releaseSubject(c store.Channel, r store.Release) string {
 	return "channel:" + c.Name + "/ext:" + r.Name + "/release:" + r.ID
 }
 
-// buildLocks are the locks a build's transaction takes: a publisher's publication takes the tenant's
-// auth lock, which removing its key or the publisher takes too, so an upload in flight when they are
-// removed is refused (store.PublicationLive) instead of landing after the removal's purge of held
-// entries (spec 0033 phase A2).
+// buildLocks are the locks a build's transaction takes: a build of the tenant's own source takes the
+// tenant's auth lock, which removing a publisher key and a withdrawal take too, so an upload in
+// flight when its key is removed is refused (store.PublicationLive, on the key's id) instead of
+// landing after the removal's purge of held entries (spec 0033 phase A2), and no build of a version
+// lands unseen by its withdrawal (spec 0053 phase 5a-3: the tenant's own source is withdrawn).
 func buildLocks(b store.Build) []string {
-	if strings.HasPrefix(b.Source, store.SourcePublisherPrefix) {
+	if store.TenantOwnSource(b.Source) {
 		return []string{store.PublisherAuthLock(b.TenantID)}
 	}
 	return nil
@@ -1004,7 +991,7 @@ func (s *Service) land(ctx context.Context, sp *blob.Spool, it *item, event func
 		bb := it.b
 		bb.Visibility, bb.Provenance = it.visibility, it.provenance
 		err := s.Store.InTxLocks(ctx, buildLocks(bb), func(tx *store.Tx) error {
-			if err := tx.PublicationLive(ctx, bb.Source, bb.PublisherKeyID); err != nil {
+			if err := tx.PublicationLive(ctx, bb.PublisherKeyID); err != nil {
 				return err
 			}
 			if err := tx.FindOrInsertBuild(ctx, &bb); err != nil {

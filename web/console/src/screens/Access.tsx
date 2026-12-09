@@ -25,7 +25,7 @@ export function principalKind(p: string): string {
   const i = p.indexOf(':')
   if (i < 0) return 'not a principal: kind:issuer|value'
   const kind = p.slice(0, i)
-  return ({ subject: 'a person', client: 'a service', publisher: 'a publisher', issuer: 'every account of an issuer', role: 'a role', group: 'a group of people' } as Record<string, string>)[kind] ?? kind
+  return ({ subject: 'a person', client: 'a service', issuer: 'every account of an issuer', role: 'a role', group: 'a group of people' } as Record<string, string>)[kind] ?? kind
 }
 
 /** What a grant is on, in words. */
@@ -229,7 +229,7 @@ export function grantBody(principal: string, target: Target, name: string, chann
 export function GrantForm({ principal, fixed, only, targets, onDone }: {
   principal?: string
   fixed?: { target: 'extension_group' | 'extension'; name: string; channel?: string }
-  /** the verbs offered at most (a publisher: publish and promote) */
+  /** the verbs offered at most */
   only?: string[]
   /** the targets offered */
   targets?: Target[]
@@ -274,7 +274,7 @@ export function GrantForm({ principal, fixed, only, targets, onDone }: {
   return (
     <form onSubmit={submit} className="flex flex-col gap-4">
       {!principal && (
-        <Field label="Principal" hint={<>kind:issuer|value: <Mono>role:kc|platform-team</Mono>, <Mono>group:kc|analysts</Mono>, <Mono>client:kc|node</Mono>, <Mono>publisher:ci</Mono></>}>
+        <Field label="Principal" hint={<>kind:issuer|value: <Mono>role:kc|platform-team</Mono>, <Mono>group:kc|analysts</Mono>, <Mono>client:kc|node</Mono></>}>
           <input className="field font-mono" required value={who} onChange={(e) => setWho(e.target.value)} />
         </Field>
       )}

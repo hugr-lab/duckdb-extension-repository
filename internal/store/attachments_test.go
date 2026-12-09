@@ -132,14 +132,13 @@ func TestAttachments(t *testing.T) {
 
 		// the publisher check: a publication's release by that actor (a channel's publication, before
 		// spec 0053 phase 4d), or a build it published into the catalogue; and (phase 4d, review) no
-		// other source holding the body
-		r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: b.ID, Name: b.Name, PackageVersion: b.PackageVersion, Platform: b.Platform,
-			Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public, Seq: 1, Origin: store.OriginPublication}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertRelease(ctx, &r, "publisher:acme/ci") })
-		cat := store.Publisher{TenantID: tn.ID, Name: "cat", CreatedBy: "os:1:t"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &cat) })
+		// other source holding the body. Spec 0053 phase 5a-3: every key of the tenant is one actor,
+		// publisher:<tenant>, and the tenant is one source.
+		r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: b.ID, Name: b.Name, Source: b.Source, PackageVersion: b.PackageVersion,
+			Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public, Seq: 1, Origin: store.OriginPublication}
+		inTx(t, s, func(tx *store.Tx) error { return tx.InsertRelease(ctx, &r, "publisher:acme") })
 		pb := cppBuild(tn, "tresor", "1.1", "c")
-		pb.Source, pb.Origin, pb.CreatedBy = store.PublisherSource(cat.ID), store.OriginPublication, "publisher:acme/cat"
+		pb.Source, pb.Origin, pb.CreatedBy = store.TenantSource(tn.ID), store.OriginPublication, "publisher:acme"
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &pb) })
 		published := func(body string, want map[string]bool) {
 			t.Helper()
@@ -152,21 +151,17 @@ func TestAttachments(t *testing.T) {
 				return nil
 			})
 		}
-		published(b.BodyHash, map[string]bool{"publisher:acme/ci": true, "publisher:acme/cat": false, "publisher:acme/other": false})
-		published(pb.BodyHash, map[string]bool{"publisher:acme/cat": true, "publisher:acme/ci": false})
-		// another publisher's build of cat's body: refused while that publisher exists, not once it is
+		published(b.BodyHash, map[string]bool{"publisher:acme": true, "principal:acme/i|bob": false})
+		published(pb.BodyHash, map[string]bool{"publisher:acme": true, "principal:acme/i|bob": false})
+		// an upstream's build of the key's body: refused while that upstream exists, not once it is
 		// removed (its leftovers hold nothing)
-		dog := store.Publisher{TenantID: tn.ID, Name: "dog", CreatedBy: "os:1:t"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &dog) })
+		u := testUpstream(t, s, tn, "repo")
 		db := cppBuild(tn, "tresor", "1.1", "c")
-		db.Source = store.PublisherSource(dog.ID)
+		db.Source = store.UpstreamSource(u.ID)
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &db) })
-		published(pb.BodyHash, map[string]bool{"publisher:acme/cat": false})
-		inTx(t, s, func(tx *store.Tx) error { return tx.DeletePublisher(ctx, tn.ID, "dog") })
-		published(pb.BodyHash, map[string]bool{"publisher:acme/cat": true})
-		other := cppBuild(tn, "tresor", "1.1", "c") // the tenant's own build of cat's body
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &other) })
-		published(pb.BodyHash, map[string]bool{"publisher:acme/cat": false})
+		published(pb.BodyHash, map[string]bool{"publisher:acme": false})
+		removeUpstream(t, s, u)
+		published(pb.BodyHash, map[string]bool{"publisher:acme": true})
 
 		// removal: the record goes
 		inTx(t, s, func(tx *store.Tx) error { return tx.RemoveAttachment(ctx, first) })
@@ -181,7 +176,7 @@ func TestAttachments(t *testing.T) {
 		if err := store.ExecRaw(ctx, s, "DELETE FROM releases WHERE build_id = ?", b.ID); err != nil {
 			t.Fatal(err)
 		}
-		for _, id := range []string{b.ID, pb.ID, other.ID, db.ID} {
+		for _, id := range []string{b.ID, pb.ID, db.ID} {
 			if err := store.ExecRaw(ctx, s, "DELETE FROM builds WHERE id = ?", id); err != nil {
 				t.Fatal(err)
 			}

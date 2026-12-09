@@ -26,12 +26,12 @@ type DueRule struct {
 // DueRules lists the rules of signed and passthrough channels of active tenants (spec 0053 phase 4b:
 // a passthrough channel's one follow places too), that the placement pass should look at: every one
 // (sweep), or those whose source has a build of the name made since the pass last looked (or never
-// looked), or whose channel's delay the pass waits for has ended (spec 0033 phase A2). A rule of the
-// tenant's own source is never the pass's: it is everyone who may publish in the tenant.
+// looked), or whose channel's delay the pass waits for has ended (spec 0033 phase A2); the tenant's
+// own source's too (spec 0053 phase 5a-3: it follows and takes automatic rules as any source).
 func (s *Store) DueRules(ctx context.Context, sweep bool) ([]DueRule, error) {
 	q := `SELECT c.tenant_id, cs.channel_id, cs.name, cs.source, cs.mode, c.package_type, cs.told_version FROM channel_sources cs
 JOIN channels c ON c.id = cs.channel_id JOIN tenants t ON t.id = c.tenant_id
-WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL AND cs.source <> 'tenant'`
+WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL`
 	var args []any
 	if !sweep {
 		q += ` AND (cs.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = c.tenant_id AND b.package_type = c.package_type
@@ -583,7 +583,7 @@ func knownLanded(bs []LandedBuild) []LandedBuild {
 	return slices.DeleteFunc(bs, func(b LandedBuild) bool { return !pkgtype.Known(b.PackageType) })
 }
 
-// CrowdedLanded lists the landed builds of a publisher's or the tenant's (tenant, type, source, name,
+// CrowdedLanded lists the landed builds of the tenant's own source (tenant, type, source, name,
 // platform, slot) that has more than keep landed versions; of the registered types only. A withdrawn
 // build is neither (spec 0033 phase B: never collected, it takes no landed version's place).
 func (s *Store) CrowdedLanded(ctx context.Context, keep int) ([]LandedBuild, error) {
@@ -745,14 +745,11 @@ func (s *Store) BuildOf(ctx context.Context, tenantID, packageType, source, name
 	return b, err == nil, err
 }
 
-// SlotTaken refuses a build of a source other than the tenant's own when the source's slot holds
-// another body, among its builds (legacy duplicates included) or its purged slots in the tenant's
-// channels (spec 0033: a version is immutable within its source, even once its build is gone). A
-// slot purged before slots had a source ('*') stays a matter of its own channel.
+// SlotTaken refuses a build when its source's slot holds another body, among its builds (legacy
+// duplicates included) or its purged slots in the tenant's channels (spec 0033: a version is
+// immutable within its source, even once its build is gone; spec 0053 phase 5a-3: the tenant's own
+// source too). A slot purged before slots had a source ('*') stays a matter of its own channel.
 func (t *Tx) SlotTaken(ctx context.Context, b Build) error {
-	if b.Source == SourceTenant || b.Source == "" {
-		return nil // everyone who may publish in the tenant: the rule stays per channel
-	}
 	typ := b.PackageType
 	if typ == "" {
 		typ = pkgtype.Default

@@ -35,7 +35,7 @@ func TestIndexMeta(t *testing.T) {
 	body := `{"summary":"Shown to all","docs":"https://docs.example/shown","homepage":"https://shown.example","repository":"https://github.com/acme/shown",` +
 		`"license":"Apache-2.0",` + iconBody("", ic)[len(`{"summary":"",`):]
 	for _, name := range []string{"shown", "hidden"} {
-		if r := m.call(t, "PUT", T+"/catalogue/tenant/extensions/"+name+"/meta", ta, body); r.status != 200 {
+		if r := m.call(t, "PUT", T+"/catalogue/tenant:acme/extensions/"+name+"/meta", ta, body); r.status != 200 {
 			t.Fatalf("the metadata of %s: %d %s", name, r.status, r.body)
 		}
 	}

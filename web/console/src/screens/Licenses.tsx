@@ -9,14 +9,14 @@ import type { Upstream } from './Upstreams'
 
 // Licences (spec 0012 phase 1d): the tenant's licences, imported by its administrators or relayed
 // from its credentialed upstreams. kista issues none: it stores what verifies against a key the
-// extension's live builds declare (spec 0021: their key blocks, recorded from a publisher or a
-// repository upstream) and serves it to the extensions' SDK. A licence belongs to a catalogue entry
+// extension's live builds declare (spec 0021: their key blocks, recorded from the tenant's own source
+// or a repository upstream) and serves it to the extensions' SDK. A licence belongs to a catalogue entry
 // (spec 0035): a source's builds of the name, which every write names.
 
 export interface License {
   name: string
-  /** The licence's catalogue entry, by its source (spec 0035): upstream:<name>, publisher:<name>, or
-   * a removed source's id form. */
+  /** The licence's catalogue entry, by its source (spec 0035): upstream:<name>, tenant:<name> (the
+   * tenant's own source), or a removed source's id form. */
   entry: string
   id: string
   issuer: string
@@ -39,7 +39,7 @@ export interface License {
 /** An entry a key is live for (spec 0035): its source, by kind and name, and how many of its builds
  * declare the key. */
 export interface KeySource {
-  kind: 'publisher' | 'upstream'
+  kind: 'tenant' | 'upstream'
   name: string
   builds: number
 }
@@ -67,12 +67,12 @@ export function importPath(api: string, entry: string) {
   return `${api}/licenses?source=${encodeURIComponent(entry)}`
 }
 
-/** An entry as the licence routes name it: upstream:<name>, publisher:<name>. */
+/** An entry as the licence routes name it: upstream:<name>, tenant:<name>. */
 export function entryOf(s: Pick<KeySource, 'kind' | 'name'>) {
   return `${s.kind}:${s.name}`
 }
 
-/** The entries of a key in a line: publisher acl-ci (2 builds) · upstream enterest (1 build). */
+/** The entries of a key in a line: tenant acme (2 builds) · upstream enterest (1 build). */
 export function sourcesLine(sources: KeySource[]) {
   return sources.map((s) => `${s.kind} ${s.name} (${s.builds} ${s.builds === 1 ? 'build' : 'builds'})`).join(' · ')
 }
@@ -273,7 +273,7 @@ function LicenseView({ l, onChanged, onRemoved }: { l: License; onChanged: () =>
  * include the licence's key), what the administrator chose ('' none yet, 'other', or a listed
  * entry) and what they typed: the chosen listed entry; with no choice yet, the only one listed,
  * never one among several; a choice no longer listed is no entry (the administrator chooses again,
- * nothing taken in its place); the typed one when they chose another or none is listed. A typed entry is named by its source's name (upstream:<name>, publisher:<name>), as the
+ * nothing taken in its place); the typed one when they chose another or none is listed. A typed entry is named by its source's name (upstream:<name>, tenant:<name>), as the
  * licences list shows live entries: otherwise the licence it replaces would not be found and no
  * If-Match sent. bad says why a typed entry is not one ('' none). */
 export function importEntry(listed: KeySource[], choice: string, typed: string): { entry: string; bad: string } {
@@ -282,8 +282,8 @@ export function importEntry(listed: KeySource[], choice: string, typed: string):
     return { entry: choice === '' ? preselect(listed) : names.includes(choice) ? choice : '', bad: '' }
   }
   const entry = typed.trim()
-  if (entry !== '' && !/^(upstream|publisher):[^:\s]+$/.test(entry)) {
-    return { entry: '', bad: 'Name the entry by its source: upstream:<name> or publisher:<name>.' }
+  if (entry !== '' && !/^(upstream|tenant):[^:\s]+$/.test(entry)) {
+    return { entry: '', bad: 'Name the entry by its source: upstream:<name> or tenant:<name>.' }
   }
   return { entry, bad: '' }
 }
@@ -338,7 +338,7 @@ export function Import({ client, api, licenses, keys, keysLoading, keysError, on
     } else onStale()
   }
   const otherInput = (labelled: boolean) => (
-    <input className="field font-mono" aria-label={labelled ? 'other entry' : undefined} placeholder="upstream:<name> or publisher:<name>" value={other}
+    <input className="field font-mono" aria-label={labelled ? 'other entry' : undefined} placeholder="upstream:<name> or tenant:<name>" value={other}
       onChange={(e) => { setOther(e.target.value); if (listed.length > 0) setChoice('other') }} />
   )
   const entries = () => {
@@ -403,7 +403,7 @@ function Keys({ names, loading, error, reload }: { names?: NameKeys[]; loading: 
   return (
     <Card title="Licence keys" actions={<Button onClick={reload}>Refresh</Button>}>
       <div className="flex flex-col gap-3">
-        <Note>The keys licences verify against: those declared in the key blocks of live builds, recorded when a trusted source brought the build (a publisher a server administrator marked, or a repository upstream). Each is listed with the entries it is live for: an import into one of them accepts it. A key live for several entries is declared by several sources. A build published another way declares nothing here.</Note>
+        <Note>The keys licences verify against: those declared in the key blocks of live builds, recorded when a trusted source brought the build (the tenant's own source, or a repository upstream). Each is listed with the entries it is live for: an import into one of them accepts it. A key live for several entries is declared by several sources.</Note>
         {loading && !names ? <Loading /> : error ? <ErrorBox error={error} /> : rows.length === 0 ? <Empty>No live build declares a licence key.</Empty> : (
           <Table rows={rows} rowKey={(r) => `${r.name}|${r.kid}`} columns={[
             ['Extension', (r) => <Mono>{r.name}</Mono>],

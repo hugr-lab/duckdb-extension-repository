@@ -330,47 +330,36 @@ func TestLicenseImport(t *testing.T) {
 			day := int64(24 * 3600)
 			ok := lic.sign("tresor", "pro", now-60, now+day)
 			off := &licenses.Service{Store: en.st, Authz: authz.ServerAdmin{}}
-			if _, err := off.Import(ctx, admin, "acme", "", "publisher:p", ok, licenses.Create); !errors.Is(err, licenses.ErrOff) {
+			if _, err := off.Import(ctx, admin, "acme", "", ownLabel, ok, licenses.Create); !errors.Is(err, licenses.ErrOff) {
 				t.Fatalf("licensing off: %v", err)
 			}
 			// spec 0021: a name with no live build declaring a key takes no licence (spec 0035: in the
-			// entry the import names, a publisher's here)
-			must(t, func() error {
-				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-					p := store.Publisher{TenantID: en.tenantID(t), Name: "p", CreatedBy: "os:1:t"}
-					return tx.InsertPublisher(ctx, &p)
-				})
-			})
-			if _, err := svc.Import(ctx, admin, "acme", "", "publisher:p", ok, licenses.Create); !errors.Is(err, license.ErrUntrustedKey) ||
-				!strings.Contains(err.Error(), "no live build of tresor from publisher:p declares a licence key") {
+			// entry the import names, the tenant's own here)
+			if _, err := svc.Import(ctx, admin, "acme", "", ownLabel, ok, licenses.Create); !errors.Is(err, license.ErrUntrustedKey) ||
+				!strings.Contains(err.Error(), "no live build of tresor from tenant:acme declares a licence key") {
 				t.Fatalf("no keys: %v", err)
 			}
+			// spec 0053 phase 5a-3: an administrator's add is the tenant's own source, which records its
+			// build's keys; released in prod, they count
 			if _, _, err := placeOwn(en.rel, "prod", signedWith(t, nil, cpp("1.0", "v2.0.0"), lic.block,
 				"tresor_duckdb_cpp_init"), "tresor"); err != nil {
 				t.Fatal(err)
 			}
-			// an administrator's add is no trusted source: still no key
-			if _, err := svc.Import(ctx, admin, "acme", "", "publisher:p", ok, licenses.Create); !errors.Is(err, license.ErrUntrustedKey) {
-				t.Fatalf("an administrator's add recorded keys: %v", err)
-			}
-			if _, err := storetest.LicenseKey(ctx, en.st, en.tenantID(t), "tresor", store.KeySourcePublisher, "p", &lic.key.PublicKey); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := svc.Import(ctx, admin, "acme", "", "publisher:p", lic.sign("tresor", "pro", now-40*day, now-30*day), licenses.Create); !errors.Is(err, licenses.ErrNotLive) {
+			if _, err := svc.Import(ctx, admin, "acme", "", ownLabel, lic.sign("tresor", "pro", now-40*day, now-30*day), licenses.Create); !errors.Is(err, licenses.ErrNotLive) {
 				t.Fatalf("an expired licence: %v", err)
 			}
 			swapped := ok[:strings.LastIndex(ok, ".")] + lic.sign("tresor", "pro", now, now+day)[strings.LastIndex(ok, "."):]
-			if _, err := svc.Import(ctx, admin, "acme", "", "publisher:p", swapped, licenses.Create); !errors.Is(err, licenses.ErrRefused) || !errors.Is(err, license.ErrSignature) {
+			if _, err := svc.Import(ctx, admin, "acme", "", ownLabel, swapped, licenses.Create); !errors.Is(err, licenses.ErrRefused) || !errors.Is(err, license.ErrSignature) {
 				t.Fatalf("a broken signature: %v", err)
 			}
-			v, err := svc.Import(ctx, admin, "acme", "", "publisher:p", ok, licenses.Create)
+			v, err := svc.Import(ctx, admin, "acme", "", ownLabel, ok, licenses.Create)
 			if err != nil || v.Name != "tresor" || v.Status != license.Valid || v.Source != store.LicenseImport {
 				t.Fatalf("an import: %+v %v", v, err)
 			}
-			if _, err := svc.Import(ctx, admin, "acme", "", "publisher:p", lic.sign("tresor", "max", now, now+day), v.Version+1); !errors.Is(err, store.ErrConflict) {
+			if _, err := svc.Import(ctx, admin, "acme", "", ownLabel, lic.sign("tresor", "max", now, now+day), v.Version+1); !errors.Is(err, store.ErrConflict) {
 				t.Fatalf("a stale If-Match: %v", err)
 			}
-			if v, err = svc.Import(ctx, admin, "acme", "", "publisher:p", lic.sign("tresor", "max", now, now+day), v.Version); err != nil || v.Plan != "max" {
+			if v, err = svc.Import(ctx, admin, "acme", "", ownLabel, lic.sign("tresor", "max", now, now+day), v.Version); err != nil || v.Plan != "max" {
 				t.Fatalf("a replacement: %+v %v", v, err)
 			}
 			// past its grace: served no more, and removed by the expiry pass

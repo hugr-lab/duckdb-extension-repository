@@ -4,6 +4,7 @@
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: the catalogue's reads are the tenant administrators' (no distribution admin's or distributor's publisher's view); `usage.receive` leaves the serving kinds; no `warnings`.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 4a): `waiting` under a rule placing automatically counts a version its source holds (a source's hold delays no automatic placement), and `waits_until` is the channel's delay alone; a follow's rule acts as its follow's mode, so a manual follow's names wait and are told; the console's rule dialog says so.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 4d): the removal: a channel's dismissal goes (migration 0066 deletes them; `PUT …/decisions` naming a channel is `400`): the tenant's dismissal stays; the queue's source holds and **Names a follow skips** go.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-3): the publishers become the tenant's keys: the tenant's own source is `tenant:<tenant>` in decisions, `waiting` and `source.waiting`, and no `publisher:<name>` source remains; the tenant's own source takes `manual` rules and follows as any other, so `source.waiting` is told for it too (before: never for `tenant`); a publisher key's signed request on the decision routes stays `401`.
 - **Date**: 2026-11-01
 - **Author**: vgsml, Claude
 

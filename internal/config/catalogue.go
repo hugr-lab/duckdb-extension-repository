@@ -5,7 +5,7 @@ import "github.com/hugr-lab/duckdb-extension-repository/internal/release"
 // Catalogue is what the catalogue keeps of one source (spec 0033; spec 0053 phase 5a: the trim's
 // settings).
 type Catalogue struct {
-	// KeepLanded is how many versions of a name from a publisher or the tenant the catalogue keeps
+	// KeepLanded is how many versions of a name from the tenant's own source the catalogue keeps
 	// landed (placed nowhere), the newest; default 3 (release.DefaultKeepLanded). A mirror's landed
 	// builds follow its cells.
 	KeepLanded int `yaml:"keep_landed"`

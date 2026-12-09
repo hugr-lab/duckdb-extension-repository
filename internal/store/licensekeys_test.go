@@ -19,16 +19,14 @@ func TestLicenseKeys(t *testing.T) {
 		tn, prod := fixture(t, s)
 		mirror := store.Channel{TenantID: tn.ID, Name: "mirror", Kind: store.ChannelPassthrough}
 		inTx(t, s, func(tx *store.Tx) error { return tx.CreateChannel(ctx, &mirror) })
-		// the sources: a publisher and an upstream
-		p1 := store.Publisher{TenantID: tn.ID, Name: "p1", CreatedBy: "os:1:t"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisher(ctx, &p1) })
+		// the sources: the tenant itself (spec 0053 phase 5a-3) and an upstream
 		u1 := store.NewID()
 		if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, "+
 			"request_dry_run, created_at, created_by) VALUES (?, ?, 'u1', 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
 			u1, tn.ID, false, store.TimeArg(s, s.Now())); err != nil {
 			t.Fatal(err)
 		}
-		ps, us := store.PublisherSource(p1.ID), store.UpstreamSource(u1)
+		ps, us := store.TenantSource(tn.ID), store.UpstreamSource(u1)
 		k1 := store.LicenseKey{Kid: "sha256:" + strings.Repeat("1", 64), PEM: "pem-1"}
 		k2 := store.LicenseKey{Kid: "sha256:" + strings.Repeat("2", 64), PEM: "pem-2"}
 		release := func(ch store.Channel, src, ver, hash string) (store.Build, store.Release) {
@@ -82,10 +80,10 @@ func TestLicenseKeys(t *testing.T) {
 
 		// recorded once per (build, kid, source); a new record bumps the channels holding the build
 		v := version()
-		if !record(b1, store.KeySourcePublisher, p1.ID, k1, k2) || version() != v+1 {
+		if !record(b1, store.KeySourceTenant, tn.ID, k1, k2) || version() != v+1 {
 			t.Fatal("the first record")
 		}
-		if record(b1, store.KeySourcePublisher, p1.ID, k1) || version() != v+1 {
+		if record(b1, store.KeySourceTenant, tn.ID, k1) || version() != v+1 {
 			t.Fatal("a record again")
 		}
 		if !record(b1, store.KeySourceUpstream, u1, k1) || !record(b2, store.KeySourceUpstream, u1, k2) {
@@ -95,17 +93,14 @@ func TestLicenseKeys(t *testing.T) {
 			t.Fatal("no keys recorded something")
 		}
 
-		// live: a publisher's build released in a signed channel, an upstream's in the catalogue (spec
-		// 0053 phase 4d, post-PR review: its bytes are the source's); u1's k1 is on p1's build, and its
-		// own build is in a passthrough channel only
+		// live: the tenant's own build released in a signed channel, an upstream's in the catalogue (spec
+		// 0053 phase 4d, post-PR review: its bytes are the source's); u1's k1 is on the tenant's build,
+		// and its own build is in a passthrough channel only
 		if got := live(ps); got != "1:pem-1,2:pem-2" {
-			t.Fatalf("p1's live keys: %q", got)
+			t.Fatalf("the tenant's live keys: %q", got)
 		}
 		if got := live(us); got != "2:pem-2" {
 			t.Fatalf("u1's live keys: %q", got)
-		}
-		if got := live(store.SourceTenant); got != "" {
-			t.Fatalf("the tenant's keys: %q", got)
 		}
 		// a channel that serves the name from another source does not make the build live, nor does a
 		// newer version in the catalogue
@@ -113,7 +108,7 @@ func TestLicenseKeys(t *testing.T) {
 			_, err := tx.SetChannelRule(ctx, prod.ID, "tresor", us, store.RuleManual, "os:1:t")
 			return err
 		})
-		b3 := cppBuild(tn, "tresor", "2.0", "c") // p1's newer version, without keys
+		b3 := cppBuild(tn, "tresor", "2.0", "c") // the tenant's newer version, without keys
 		b3.Source = ps
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b3) })
 		if got := live(ps); got != "" {
@@ -124,7 +119,7 @@ func TestLicenseKeys(t *testing.T) {
 			return err
 		})
 		// spec 0035: the listing is LiveLicenseKeys of every entry, each with its builds; u1's record of
-		// k1 on p1's build counts for neither
+		// k1 on the tenant's build counts for neither
 		keys := func(name, source string) string {
 			t.Helper()
 			ks, err := s.TenantLicenseKeys(ctx, tn.ID, pkgtype.DuckDBExtension, name, source)
@@ -136,7 +131,7 @@ func TestLicenseKeys(t *testing.T) {
 				var srcs []string
 				for _, src := range k.Sources {
 					srcs = append(srcs, fmt.Sprintf("%s:%s=%d", src.Kind, src.Name, src.Builds))
-					if src.Source != store.KeySourcePublisher+":"+p1.ID && src.Source != us {
+					if src.Source != ps && src.Source != us {
 						t.Errorf("an entry's source: %+v", src)
 					}
 				}
@@ -144,7 +139,7 @@ func TestLicenseKeys(t *testing.T) {
 			}
 			return strings.Join(out, "; ")
 		}
-		if got := keys("", ""); got != "tresor/1 publisher:p1=1; tresor/2 publisher:p1=1,upstream:u1=1" {
+		if got := keys("", ""); got != "tresor/1 tenant:acme=1; tresor/2 tenant:acme=1,upstream:u1=1" {
 			t.Fatalf("tenant keys: %q", got)
 		}
 		if got := keys("", us); got != "tresor/2 upstream:u1=1" {
@@ -175,7 +170,7 @@ func TestLicenseKeys(t *testing.T) {
 		}
 
 		// a source that is gone records nothing, and its keys count for nothing
-		if record(b1, store.KeySourceUpstream, "gone", k2) || record(b1, store.KeySourcePublisher, "gone", k2) {
+		if record(b1, store.KeySourceUpstream, "gone", k2) || record(b1, store.KeySourceTenant, "gone", k2) {
 			t.Fatal("a missing source recorded keys")
 		}
 		if err := store.ExecRaw(ctx, s, "INSERT INTO build_license_keys (tenant_id, build_id, kid, pem, source_kind, source_id, recorded_at) "+
@@ -186,12 +181,13 @@ func TestLicenseKeys(t *testing.T) {
 			t.Fatalf("an orphan key counts: %v", kids)
 		}
 
-		// removing a source drops what it brought, and bumps the channels; u1's record of k1 on p1's
-		// build is not the build's own source's, so the channel carries none (spec 0035)
+		// dropping a source's records (a tenant's: its deletion) drops what it brought, and bumps the
+		// channels; u1's record of k1 on the tenant's build is not the build's own source's, so the
+		// channel carries none (spec 0035)
 		v = version()
-		inTx(t, s, func(tx *store.Tx) error { return tx.DeleteLicenseKeysOf(ctx, store.KeySourcePublisher, p1.ID) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.DeleteLicenseKeysOf(ctx, store.KeySourceTenant, tn.ID) })
 		if kids, _ := s.BuildKids(ctx, prod.ID); len(kids[b1.ID]) != 0 || version() != v+1 {
-			t.Fatalf("after removing p1: %v", kids)
+			t.Fatalf("after dropping the tenant's: %v", kids)
 		}
 		if n, err := store.CountRaw(ctx, s, "build_license_keys", "build_id = ? AND source_id = ?", b1.ID, u1); err != nil || n != 1 {
 			t.Fatalf("u1's record stays: %d %v", n, err)

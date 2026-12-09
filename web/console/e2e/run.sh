@@ -88,7 +88,7 @@ openssl pkey -in "$root/internal/license/testdata/test-only-2048.pem" -pubout -o
 "$work/fixture" "$work/tresor.duckdb_extension" 1.0 a tresor
 "$work/fixture" "$work/hello.duckdb_extension" 1.0 b hello_acme
 "$work/fixture" "$work/vault.duckdb_extension" 1.0 c vault "$work/lic.pub.pem"
-# spec 0035: vault 1.1 with the same key, another publisher's in the catalogue: another entry
+# spec 0035: vault 1.1 with the same key, the tenant's too: one entry, two builds declaring it
 "$work/fixture" "$work/vault11.duckdb_extension" 1.1 i vault "$work/lic.pub.pem"
 # spec 0033 phase C: the catalogue's builds (below)
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/n.pem" 2>/dev/null  # nightly's
@@ -100,7 +100,7 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/n.
 # spec 0041: atlas 1.0 and 1.1, the tenant's, under a manual rule in prod: 1.1 waits for a decision
 "$work/fixture" "$work/atlas10.duckdb_extension" 1.0 k atlas
 "$work/fixture" "$work/atlas11.duckdb_extension" 1.1 l atlas
-# spec 0041: tiles, enterest-ci's, which nightly's follow takes and places once its day's delay ends
+# spec 0041: tiles, the key's publication, which nightly's follow takes and places once its day's delay ends
 "$work/fixture" "$work/tiles10.duckdb_extension" 1.0 m tiles
 # spec 0043: relay and beacon 1.0, the tenant's, in nightly; staging's manual rules take them
 "$work/fixture" "$work/relay10.duckdb_extension" 1.0 o relay
@@ -115,7 +115,7 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/st
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/vi.pem" 2>/dev/null  # vintage's
 # K4: a build a server administrator adds to the catalogue from the console, its footer read there
 "$work/fixture" "$work/k4_tool.duckdb_extension" 0.4 j k4_tool
-# spec 0036: geo_tools' icon (its publisher's), and one tom gives maps in the console
+# spec 0036: geo_tools' icon (the key sets it), and one tom gives maps in the console
 "$work/fixture" -icon "$work/geo.png" 64
 "$work/fixture" -icon "$work/maps.png" 96
 lic_key="$(openssl pkey -in "$root/internal/license/testdata/test-only-2048.pem" -pubout -outform DER 2>/dev/null | base64 | tr -d '\n')"
@@ -177,47 +177,33 @@ k extension-group members acme platform -add tresor
 k grant add acme -principal "role:kc|platform-team" -verb admin -extension-group platform
 # spec 0053 phase 4d: a build reaches a channel by a placement only (catalogue add, release place)
 k catalogue add acme "$work/tresor.duckdb_extension" -name tresor
-k release place acme/prod -name tresor -source tenant -version 1.0
-# spec 0021: a publisher publishes vault into the catalogue (below), which records its licence key;
-# prod places it
-k publisher add acme vault-ci
-k grant add acme -principal publisher:vault-ci -verb publish -extension vault
-# its key (spec 0023): the publication below is signed with it
-ssh-keygen -q -t ed25519 -N '' -C vault-ci -f "$work/vault-ci"
-k publisher key add acme vault-ci "$work/vault-ci.pub" -expires 1d
-k publisher add acme plain-ci # a publisher whose builds declare no licence key
+k release place acme/prod -name tresor -source tenant:acme -version 1.0
+# spec 0053 phase 5a-3: a publisher key of the tenant's (spec 0023): the publications below are signed
+# with it and land as the tenant's own (tenant:acme), recording their licence keys (spec 0021); it
+# holds no grant
+ssh-keygen -q -t ed25519 -N '' -C ci -f "$work/ci"
+k tenant publisher-key add acme "$work/ci.pub" -expires 1d
 k catalogue add acme "$work/hello.duckdb_extension" -name hello_acme
-k release place acme/prod -name hello_acme -source tenant -version 1.0
+k release place acme/prod -name hello_acme -source tenant:acme -version 1.0
 k tenant create scratch -display-name Scratch   # deleted from the console (spec 0019)
 k channel create scratch/prod -kind signed
 k key add scratch/prod -signer file:s.pem -active
-# spec 0033 phase C: a publisher publishes geo_tools 0.9 and 1.0 and its own hello_acme into the
-# catalogue (below); nightly, with a day's delay, follows it, which takes geo_tools and loses
-# hello_acme (spec 0053: nightly's rule for it names the tenant, and a named rule wins over a follow;
-# phase 4d: told as follow.skip); maps 1.0 and 1.1 are the tenant's, placed nowhere
+# spec 0033 phase C: the key publishes geo_tools 0.9 and 1.0 and hello_acme 2.0 into the catalogue
+# (below); nightly, with a day's delay, follows the tenant's own source (spec 0053 phase 5a-3), which
+# takes every name of it nightly serves and has no rule for; its manual rule for hello_acme names the
+# same source and stays; maps 1.0 and 1.1 are added by hand, placed in no channel
 k channel create acme/nightly -kind signed
 k channel versions acme/nightly -add v2.0.0
 k key add acme/nightly -signer file:n.pem -active
 # spec 0053: the one delay, the channel's: nightly's follow places a day after a build's arrival
 k channel hold acme/nightly 24h
-k channel source acme/nightly hello_acme -set tenant -mode manual
-# each publisher publishes into the catalogue by a publish grant on its names (spec 0053 phase 4d: no
-# publisher's hold)
-k publisher add acme enterest-ci
-k grant add acme -principal publisher:enterest-ci -verb publish
-ssh-keygen -q -t ed25519 -N '' -C enterest-ci -f "$work/enterest-ci"
-k publisher key add acme enterest-ci "$work/enterest-ci.pub" -expires 1d
-# spec 0035: a second publisher, whose vault 1.1 (below) declares vault's key too
-k publisher add acme vault-dist
-k grant add acme -principal publisher:vault-dist -verb publish -extension vault
-ssh-keygen -q -t ed25519 -N '' -C vault-dist -f "$work/vault-dist"
-k publisher key add acme vault-dist "$work/vault-dist.pub" -expires 1d
-k channel follow acme/nightly publisher:enterest-ci
+k channel source acme/nightly hello_acme -set tenant:acme -mode manual
+k channel follow acme/nightly tenant:acme
 k catalogue add acme "$work/maps10.duckdb_extension" -name maps
 k catalogue add acme "$work/maps11.duckdb_extension" -name maps
 k catalogue add acme "$work/atlas10.duckdb_extension" -name atlas
 k catalogue add acme "$work/atlas11.duckdb_extension" -name atlas
-k channel source acme/prod atlas -set tenant -mode manual
+k channel source acme/prod atlas -set tenant:acme -mode manual
 # spec 0043: staging, which the pipeline's test puts between nightly and prod; relay and beacon 1.0
 # placed into nightly, and staging's manual rules for them with nothing yet: both wait for staging
 k channel create acme/staging -kind signed
@@ -225,22 +211,22 @@ k channel versions acme/staging -add v2.0.0
 k key add acme/staging -signer file:st.pem -active
 k catalogue add acme "$work/relay10.duckdb_extension" -name relay
 k catalogue add acme "$work/beacon10.duckdb_extension" -name beacon
-k release place acme/nightly -name relay -source tenant -version 1.0
-k release place acme/nightly -name beacon -source tenant -version 1.0
-k channel source acme/staging relay -set tenant -mode manual
-k channel source acme/staging beacon -set tenant -mode manual
+k release place acme/nightly -name relay -source tenant:acme -version 1.0
+k release place acme/nightly -name beacon -source tenant:acme -version 1.0
+k channel source acme/staging relay -set tenant:acme -mode manual
+k channel source acme/staging beacon -set tenant:acme -mode manual
 # spec 0042: vintage keeps 2 versions for 720h; the pass run now retires dial 1.0, in its grace
 k channel create acme/vintage -kind signed
 k channel versions acme/vintage -add v2.0.0
 k key add acme/vintage -signer file:vi.pem -active
 for v in 10 11 12; do
 	k catalogue add acme "$work/dial$v.duckdb_extension" -name dial
-	k release place acme/vintage -name dial -source tenant -version "${v:0:1}.${v:1:1}"
+	k release place acme/vintage -name dial -source tenant:acme -version "${v:0:1}.${v:1:1}"
 done
 k channel retention acme/vintage -keep 2 -grace 720h
 k retention run acme/vintage -apply
 k catalogue add acme "$work/dial20.duckdb_extension" -name dial  # newest and current: 1.1 is retired next
-k release place acme/vintage -name dial -source tenant -version 2.0
+k release place acme/vintage -name dial -source tenant:acme -version 2.0
 serve() {
 	"$work/kista" serve -config "$work/kista.yaml" >>"$work/kista.log" 2>&1 &
 	serve_pid=$!
@@ -248,8 +234,8 @@ serve() {
 	for i in $(seq 1 60); do curl -skf --resolve "kista.test:$kista_port:127.0.0.1" "$kista/api/v1/console" >/dev/null && break; sleep 1; done
 	curl -skf --resolve "kista.test:$kista_port:127.0.0.1" "$kista/api/v1/console" >/dev/null || { cat "$work/kista.log"; exit 1; }
 }
-# signed <method> <content type> <publisher> <path> <file>: a request signed with the publisher's key
-# (spec 0023)
+# signed <method> <content type> <key> <path> <file>: a request signed with one of the tenant's
+# publisher keys (spec 0023; spec 0053 phase 5a-3)
 signed() {
 	local hash
 	hash="$( { sha256sum 2>/dev/null || shasum -a 256; } < "$5" | cut -d' ' -f1)"
@@ -262,30 +248,29 @@ signed() {
 		--data-binary "@$5" "$kista$4" >/dev/null \
 		|| { echo "e2e: the signed $1 $4 failed"; tail -20 "$work/kista.log"; exit 1; }
 }
-# publish <publisher> <path> <file>: a publication
+# publish <key> <path> <file>: a publication, as the tenant
 publish() { signed POST application/octet-stream "$@"; }
 serve
 cat_path="/api/v1/tenants/acme/catalogue/extensions"
-publish vault-ci "$cat_path/vault/builds?version=1.0&platform=linux_amd64" "$work/vault.duckdb_extension"
-publish enterest-ci "$cat_path/geo_tools/builds?version=0.9&platform=linux_amd64" "$work/geo09.duckdb_extension"
-publish enterest-ci "$cat_path/geo_tools/builds?version=1.0&platform=linux_amd64" "$work/geo10.duckdb_extension"
-publish enterest-ci "$cat_path/hello_acme/builds?version=2.0&platform=linux_amd64" "$work/hello2.duckdb_extension"
-publish enterest-ci "$cat_path/tiles/builds?version=1.0&platform=linux_amd64" "$work/tiles10.duckdb_extension"
-publish vault-dist "$cat_path/vault/builds?version=1.1&platform=linux_amd64" "$work/vault11.duckdb_extension"
-# spec 0036: the publisher sets geo_tools' icon and summary, signing the request
+publish ci "$cat_path/vault/builds?version=1.0&platform=linux_amd64" "$work/vault.duckdb_extension"
+publish ci "$cat_path/geo_tools/builds?version=0.9&platform=linux_amd64" "$work/geo09.duckdb_extension"
+publish ci "$cat_path/geo_tools/builds?version=1.0&platform=linux_amd64" "$work/geo10.duckdb_extension"
+publish ci "$cat_path/hello_acme/builds?version=2.0&platform=linux_amd64" "$work/hello2.duckdb_extension"
+publish ci "$cat_path/tiles/builds?version=1.0&platform=linux_amd64" "$work/tiles10.duckdb_extension"
+publish ci "$cat_path/vault/builds?version=1.1&platform=linux_amd64" "$work/vault11.duckdb_extension"
+# spec 0036: the key sets geo_tools' icon and summary, signing the request
 printf '{"summary":"Geometry tools for maps","icon":{"content_type":"image/png","data":"%s"}}' \
 	"$(base64 <"$work/geo.png" | tr -d '\r\n')" >"$work/geo-meta.json"
-signed PUT application/json enterest-ci "/api/v1/tenants/acme/catalogue/publisher:enterest-ci/extensions/geo_tools/meta" "$work/geo-meta.json"
+signed PUT application/json ci "/api/v1/tenants/acme/catalogue/tenant:acme/extensions/geo_tools/meta" "$work/geo-meta.json"
 # stopped around the CLI's writes below, and started again: at its start the placement pass looks at
 # every follow and rule (a sweep), then every minute
 kill "$serve_pid"
 wait "$serve_pid" 2>/dev/null || true
-# vault-ci's vault 1.0 placed in prod (spec 0053 phase 4d: what its publication on prod's route did),
-# vault-dist's 1.1 in nightly (an entry's licence key counts once a build of it is released in a
-# channel), then a licence in vault-dist's entry, a server administrator's import (the CLI)
-k release place acme/prod -name vault -source publisher:vault-ci -version 1.0
-k release place acme/nightly -name vault -source publisher:vault-dist -version 1.1
-k license import acme "$work/vault.kista-license" -source publisher:vault-dist
+# vault 1.0 placed in prod (spec 0053 phase 4d: what its publication on prod's route did), 1.1 in
+# nightly (an entry's licence key counts once a build of it is released in a channel); licences.spec.ts
+# imports the licence into the tenant's entry
+k release place acme/prod -name vault -source tenant:acme -version 1.0
+k release place acme/nightly -name vault -source tenant:acme -version 1.1
 serve
 
 python3 -m http.server --bind 127.0.0.1 --directory "$work/org" "$repo_port" >"$work/repo.log" 2>&1 &

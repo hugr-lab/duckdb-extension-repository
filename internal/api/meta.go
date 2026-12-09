@@ -88,7 +88,7 @@ type entryMetaJSON struct {
 	// or a token's write's time (to the microsecond)
 	SignedAt string `json:"signed_at,omitempty"`
 	// SetBy is who wrote it last: to tenant administrators and server administrators only, never to a
-	// publisher
+	// publisher key
 	SetBy string `json:"set_by,omitempty"`
 	// Limits are what a write is checked against (spec 0050)
 	Limits metaLimitsJSON `json:"limits"`
@@ -116,8 +116,8 @@ func (h *Handler) metaErr(w http.ResponseWriter, r *http.Request, c caller, p pa
 			return
 		}
 		f := map[string]any{"source": p["source"], "name": p["ext"], "reason": reason}
-		if c.signed != nil {
-			f["key"] = c.signed.Fingerprint
+		if c.pub != nil {
+			f["key"], f["fingerprint"] = c.pub.KeyID, c.pub.Fingerprint
 		}
 		if t := shownType(reqType(r)); t != "" {
 			f["package_type"] = t
@@ -150,8 +150,8 @@ func (h *Handler) metaErr(w http.ResponseWriter, r *http.Request, c caller, p pa
 		logged(http.StatusTooManyRequests)
 		problem(w, http.StatusTooManyRequests, typeCatalogueFull, publicRefusal(err))
 	case errors.Is(err, store.ErrSourceGone):
-		// the publisher, or the key that signed the request, was removed while the write was in
-		// flight: it fails as a revoked key's request does (spec 0033 phase A2)
+		// the key that signed the request was removed while the write was in flight: it fails as a
+		// revoked key's request does (spec 0033 phase A2)
 		unauthorized(w)
 	case errors.Is(err, store.ErrInvalid):
 		logged(http.StatusBadRequest)
@@ -169,7 +169,7 @@ func uploadedReason(err error) string {
 	case errors.Is(err, release.ErrIconChanged):
 		return "the icon changed"
 	case errors.Is(err, store.ErrSourceGone):
-		return "the key or the publisher removed"
+		return "the key removed"
 	case errors.Is(err, authz.ErrDenied):
 		return "refused"
 	}
@@ -240,7 +240,7 @@ func (h *Handler) setEntryMeta(w http.ResponseWriter, r *http.Request, c caller,
 	// checks (stale among them): a captured request replayed, or a refused write, takes none. A
 	// server administrator has a rate per tenant.
 	mw.Admit = func() error {
-		if !h.metaLimiter.allow(p["t"] + " " + a.String()) {
+		if !h.metaLimiter.allow(p["t"] + " " + c.shareName(a)) {
 			return errMetaRate
 		}
 		return nil

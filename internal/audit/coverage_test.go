@@ -85,11 +85,10 @@ var writes = map[string]map[string][]audit.Kind{
 	"tenants.AuthAdmin": {
 		"AddIssuer": {"issuer.add"}, "RemoveIssuer": {"issuer.remove"}, "AddAudience": {"audience.add"},
 		"RemoveAudience": {"audience.remove"}, "AddGrant": {"grant.add"}, "RemoveGrant": {"grant.remove"},
-		"AddPublisher": {"publisher.add"}, "RemovePublisher": {"publisher.remove", "catalogue.purge", "follow.clear"},
-		"AddPublisherKey": {"publisher.key.add"}, "RemovePublisherKey": {"publisher.key.remove", "catalogue.purge"},
+		"AddPublisherKey": {"publisher.key.add"}, "RemovePublisherKey": {"publisher.key.remove", "catalogue.purge"}, // spec 0053 phase 5a-3
 		"SetConsoleClient": {"issuer.console.set"}, "RemoveConsoleClient": {"issuer.console.remove"}, "ConsoleIssuers": nil, "IssuerConsoleClients": nil,
-		"ReadIssuers": nil, "ReadAudiences": nil, "ReadGrants": nil, "ReadPublishers": nil, "ReadPublisherKeys": nil, "ReadTenantPublisherKeys": nil,
-		"ListIssuers": nil, "ListAudiences": nil, "ListGrants": nil, "ListPublishers": nil, "ListPublisherKeys": nil, "TenantPublisherKeys": nil,
+		"ReadIssuers": nil, "ReadAudiences": nil, "ReadGrants": nil, "ReadPublisherKeys": nil,
+		"ListIssuers": nil, "ListAudiences": nil, "ListGrants": nil, "ListPublisherKeys": nil,
 		"CreatePackageGroup": {"extension_group.add"}, "SetPackageGroupDescription": {"extension_group.change"},
 		"ChangePackageGroupMembers": {"extension_group.members"},
 		"RemovePackageGroup":        {"extension_group.members", "extension_group.remove"},
@@ -425,15 +424,13 @@ func TestCoverage(t *testing.T) {
 	en.expect("tenants.AuthAdmin.RemoveGrant", do(func() error { return en.adm.RemoveGrant(rctx, admin, "acme", grant) }), "grant.remove")
 	en.expect("tenants.AuthAdmin.RemovePackageGroup", do(func() error { return en.adm.RemovePackageGroup(rctx, admin, "acme", "platform", 0) }),
 		"extension_group.members", "extension_group.remove")
-	en.expect("tenants.AuthAdmin.AddPublisher", do(func() error { _, err := en.adm.AddPublisher(rctx, admin, "acme", "ci"); return err }), "publisher.add")
-	var pubKey string
+	var pubKey string // spec 0053 phase 5a-3: the tenant's publisher keys
 	en.expect("tenants.AuthAdmin.AddPublisherKey", do(func() error {
-		k, err := en.adm.AddPublisherKey(rctx, admin, "acme", "ci", publisherKeyLine, time.Now().Add(24*time.Hour))
+		k, err := en.adm.AddPublisherKey(rctx, admin, "acme", publisherKeyLine, time.Now().Add(24*time.Hour))
 		pubKey = k.ID
 		return err
 	}), "publisher.key.add")
-	en.expect("tenants.AuthAdmin.RemovePublisherKey", do(func() error { _, err := en.adm.RemovePublisherKey(rctx, admin, "acme", "ci", pubKey, true); return err }), "publisher.key.remove")
-	en.expect("tenants.AuthAdmin.RemovePublisher", do(func() error { _, err := en.adm.RemovePublisher(rctx, admin, "acme", "ci"); return err }), "publisher.remove")
+	en.expect("tenants.AuthAdmin.RemovePublisherKey", do(func() error { _, err := en.adm.RemovePublisherKey(rctx, admin, "acme", pubKey, true); return err }), "publisher.key.remove")
 	// releases
 	// spec 0053 phase 4d: an upload lands in the catalogue, a placement by hand releases it (the first
 	// of a name writes its rule)
@@ -443,7 +440,7 @@ func TestCoverage(t *testing.T) {
 	}), "catalogue.arrival")
 	var relID string
 	en.expect("release.Service.Place", do(func() error {
-		rs, _, err := en.rel.Place(rctx, admin, "acme", "staging", "tresor", release.PlaceOptions{Source: "tenant", Version: "1.0"})
+		rs, _, err := en.rel.Place(rctx, admin, "acme", "staging", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.0"})
 		if err == nil {
 			relID = rs[0].ID
 		}
@@ -455,19 +452,19 @@ func TestCoverage(t *testing.T) {
 		return err
 	}), "catalogue.arrival")
 	en.expect("release.Service.Place", do(func() error {
-		_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant", Version: "1.0"})
+		_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.0"})
 		return err
 	}), "source.set", "release.place")
 	// spec 0033: a version placed by hand from the catalogue, then a newer one by the pass
 	en.expect("release.Service.Place", do(func() error {
-		_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "acl", release.PlaceOptions{Source: "tenant", Version: "1.0"})
+		_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "acl", release.PlaceOptions{Source: "tenant:acme", Version: "1.0"})
 		return err
 	}), "source.set", "release.place")
 	// spec 0041: an administrator's decision on the queue, and its Undo
 	var decision release.DecisionView
 	en.expect("release.Service.SetDecision", do(func() error {
 		var err error
-		decision, _, err = en.rel.SetDecision(rctx, admin, "acme", release.DecisionInput{Kind: "skip", Channel: "prod", Source: "tenant",
+		decision, _, err = en.rel.SetDecision(rctx, admin, "acme", release.DecisionInput{Kind: "skip", Channel: "prod", Source: "tenant:acme",
 			Name: "acl", Version: "1.0"})
 		return err
 	}), "decision.set")
@@ -483,7 +480,7 @@ func TestCoverage(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		n, failure, err := en.rel.PlaceRule(rctx, store.DueRule{TenantID: prod.TenantID, ChannelID: prod.ID, Name: "acl", Source: "tenant", Mode: "auto"}, nil)
+		n, failure, err := en.rel.PlaceRule(rctx, store.DueRule{TenantID: prod.TenantID, ChannelID: prod.ID, Name: "acl", Source: store.TenantSource(prod.TenantID), Mode: "auto"}, nil)
 		if err == nil && (n != 1 || failure != "") {
 			err = fmt.Errorf("placed %d: %s", n, failure)
 		}
@@ -497,14 +494,14 @@ func TestCoverage(t *testing.T) {
 	}), "catalogue.arrival")
 	en.expect("release.Service.SetEntryMeta", do(func() error { // spec 0036
 		summary := "Access control lists"
-		_, err := en.rel.SetEntryMeta(rctx, admin, "acme", "", "tenant", "acl", release.MetaWrite{Summary: &summary})
+		_, err := en.rel.SetEntryMeta(rctx, admin, "acme", "", "tenant:acme", "acl", release.MetaWrite{Summary: &summary})
 		return err
 	}), "catalogue.meta")
 	en.expect("release.Service.PurgeEntry", do(func() error { _, err := en.rel.PurgeEntry(rctx, admin, "acme", entry); return err }), "catalogue.purge")
-	// spec 0033: a channel follows a publisher; the pass takes its name; the follow is removed
-	en.expect("tenants.AuthAdmin.AddPublisher", do(func() error { _, err := en.adm.AddPublisher(rctx, admin, "acme", "dist"); return err }), "publisher.add")
+	// spec 0033: a channel follows a source (spec 0053 phase 5a-3: the tenant's own); the pass takes
+	// its name; the follow is removed
 	en.expect("release.Service.SetFollow", do(func() error {
-		_, err := en.rel.SetFollow(rctx, admin, "acme", "prod", "publisher:dist", "")
+		_, err := en.rel.SetFollow(rctx, admin, "acme", "prod", "tenant:acme", "")
 		return err
 	}),
 		"follow.set")
@@ -513,7 +510,7 @@ func TestCoverage(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		dist, err := st.ResolveSource(ctx, prod.TenantID, "publisher:dist")
+		dist, err := st.ResolveSource(ctx, prod.TenantID, "tenant:acme")
 		if err != nil {
 			return err
 		}
@@ -524,12 +521,10 @@ func TestCoverage(t *testing.T) {
 		if err := st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) }); err != nil {
 			return err
 		}
-		follower := *en.rel // the publisher's grants as they would allow the name
-		follower.Authz = allowEverything{}
-		_, _, err = follower.PlaceFollow(rctx, store.DueFollow{TenantID: prod.TenantID, ChannelID: prod.ID, Source: dist}, nil)
+		_, _, err = en.rel.PlaceFollow(rctx, store.DueFollow{TenantID: prod.TenantID, ChannelID: prod.ID, Source: dist}, nil)
 		return err
 	}), "source.set", "release.place")
-	en.expect("release.Service.RemoveFollow", do(func() error { return en.rel.RemoveFollow(rctx, admin, "acme", "prod", "publisher:dist") }),
+	en.expect("release.Service.RemoveFollow", do(func() error { return en.rel.RemoveFollow(rctx, admin, "acme", "prod", "tenant:acme") }),
 		"follow.clear")
 	// spec 0041: the follow's rule acts as manual now: a newer version waits, and the placement pass
 	// tells of it (the pass is no service method: not run again on a deleting tenant)
@@ -538,7 +533,7 @@ func TestCoverage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dist, err := st.ResolveSource(ctx, prod.TenantID, "publisher:dist")
+		dist, err := st.ResolveSource(ctx, prod.TenantID, "tenant:acme")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -556,13 +551,9 @@ func TestCoverage(t *testing.T) {
 			t.Fatalf("the pass's tell: %+v", evs)
 		}
 	}
-	// spec 0033 phase B: a fresh publisher, and a version of it withdrawn
-	en.expect("tenants.AuthAdmin.AddPublisher", do(func() error {
-		_, err := en.adm.AddPublisher(rctx, admin, "acme", "enterest-ci")
-		return err
-	}), "publisher.add")
+	// spec 0033 phase B: a version of the tenant's own source withdrawn (spec 0053 phase 5a-3)
 	en.expect("release.Service.Withdraw", do(func() error {
-		_, err := en.rel.Withdraw(rctx, admin, "acme", "", "publisher:enterest-ci", "geo", "1.0", "CVE-2026-0001")
+		_, err := en.rel.Withdraw(rctx, admin, "acme", "", "tenant:acme", "geo", "0.1", "CVE-2026-0001") // a version nothing adds later
 		return err
 	}), "catalogue.withdrawn")
 	en.expect("release.Service.SetChannelHold", do(func() error { _, err := en.rel.SetChannelHold(rctx, admin, "acme", "prod", time.Hour); return err }),
@@ -570,7 +561,7 @@ func TestCoverage(t *testing.T) {
 	en.expect("release.Service.SetChannelHold", do(func() error { _, err := en.rel.SetChannelHold(rctx, admin, "acme", "prod", 0); return err }),
 		"catalogue.hold")
 	en.expect("release.Service.SetSource", do(func() error {
-		_, err := en.rel.SetSource(rctx, admin, "acme", "prod", "parquet", "tenant", "")
+		_, err := en.rel.SetSource(rctx, admin, "acme", "prod", "parquet", "tenant:acme", "")
 		return err
 	}), "source.set")
 	en.expect("release.Service.ClearSource", do(func() error { return en.rel.ClearSource(rctx, admin, "acme", "prod", "parquet") }), "source.clear")
@@ -619,7 +610,7 @@ func TestCoverage(t *testing.T) {
 			return err
 		}), "catalogue.arrival")
 		en.expect("release.Service.Place", do(func() error {
-			_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "geo", release.PlaceOptions{Source: "tenant", Version: v})
+			_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "geo", release.PlaceOptions{Source: "tenant:acme", Version: v})
 			return err
 		}), kinds...)
 	}
@@ -668,7 +659,7 @@ func TestCoverage(t *testing.T) {
 		return err
 	}), "catalogue.arrival")
 	en.expect("release.Service.Place", do(func() error {
-		_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "json", release.PlaceOptions{Source: "tenant", Version: "9.0"})
+		_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "json", release.PlaceOptions{Source: "tenant:acme", Version: "9.0"})
 		return err
 	}), "source.set", "release.place")
 	// upstreams
@@ -728,7 +719,7 @@ func TestCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := storetest.LicenseKey(ctx, st, en.tenantID(), "tresor", store.KeySourcePublisher, "p", &licKey.PublicKey); err != nil {
+	if _, err := storetest.LicenseKey(ctx, st, en.tenantID(), "tresor", store.KeySourceTenant, "", &licKey.PublicKey); err != nil {
 		t.Fatal(err)
 	}
 	lic := &licenses.Service{Store: st, Authz: authz.ServerAdmin{}, Enabled: true, Log: slog.New(slog.DiscardHandler)}
@@ -737,14 +728,14 @@ func TestCoverage(t *testing.T) {
 		base.Unix()-60, base.Unix()+30*86400))
 	// spec 0035: each write names the licence's entry
 	en.expect("licenses.Service.Import", do(func() error {
-		_, err := lic.Import(rctx, admin, "acme", "", "publisher:p", licTok, licenses.Create)
+		_, err := lic.Import(rctx, admin, "acme", "", "tenant:acme", licTok, licenses.Create)
 		return err
 	}), "license.import")
 	en.expect("licenses.Service.SetVisibility", do(func() error {
-		_, err := lic.SetVisibility(rctx, admin, "acme", "", "tresor", "publisher:p", store.Public, 0)
+		_, err := lic.SetVisibility(rctx, admin, "acme", "", "tresor", "tenant:acme", store.Public, 0)
 		return err
 	}), "license.change")
-	en.expect("licenses.Service.Remove", do(func() error { return lic.Remove(rctx, admin, "acme", "", "tresor", "publisher:p", 0) }),
+	en.expect("licenses.Service.Remove", do(func() error { return lic.Remove(rctx, admin, "acme", "", "tresor", "tenant:acme", 0) }),
 		"license.remove")
 	en.expect("upstream.Service.Add", do(func() error {
 		_, err := en.up.Add(rctx, admin, "acme", upstream.Spec{Name: "offline", Kind: store.UpstreamCore, Mode: store.ModeBundle, Visibility: store.Public,
@@ -955,11 +946,4 @@ func (repoFetch) PortAllowed(uint16) bool { return true }
 
 func (repoFetch) PostJSON(context.Context, string, http.Header, []byte, int64) ([]byte, error) {
 	return nil, egress.ErrNotFound
-}
-
-// allowEverything allows every call: a publisher's, as its grants would.
-type allowEverything struct{}
-
-func (allowEverything) Allow(context.Context, authz.Actor, authz.Verb, authz.Resource) error {
-	return nil
 }

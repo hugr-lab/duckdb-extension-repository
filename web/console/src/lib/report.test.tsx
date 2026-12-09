@@ -74,8 +74,8 @@ describe('the report frame', () => {
     expect(policyURL(sheet)).toBe(true)
   })
   it('has an empty sandbox and a border that names who attached it from the record', () => {
-    render(<ReportFrame a={{ origin: 'publisher', attached_by: 'publisher:acme/ci' }} html={hostile} />)
-    const frame = screen.getByTitle("The page of a publisher's own report (publisher:acme/ci)") as HTMLIFrameElement
+    render(<ReportFrame a={{ origin: 'publisher', attached_by: 'publisher:acme' }} html={hostile} />)
+    const frame = screen.getByTitle("The page of a publisher's own report (publisher:acme)") as HTMLIFrameElement
     expect(frame.tagName).toBe('IFRAME')
     expect(frame.getAttribute('sandbox')).toBe('') // present and empty: no allow-scripts, no allow-same-origin, nothing
     expect(frame.hasAttribute('src')).toBe(false)
@@ -84,7 +84,7 @@ describe('the report frame', () => {
     const doc = frame.getAttribute('srcdoc') ?? ''
     expect(doc.endsWith(hostile)).toBe(true)
     expect(doc.startsWith('<!doctype html><html data-kista-theme="light"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src http')).toBe(true)
-    expect(screen.getByRole('group', { name: "The page of a publisher's own report (publisher:acme/ci)" })).toBeTruthy()
+    expect(screen.getByRole('group', { name: "The page of a publisher's own report (publisher:acme)" })).toBeTruthy()
     // the page itself is in no element of the console's document
     expect(document.querySelector('script')).toBeNull()
     expect(document.body.textContent).not.toContain('alert(1)')
@@ -129,7 +129,7 @@ describe('the report frame', () => {
     delete document.documentElement.dataset.kistaTheme
   })
   it('names the tenant and a publisher', () => {
-    expect(reportPageLabel({ origin: 'publisher', attached_by: 'publisher:acme/ci' })).toBe("The page of a publisher's own report (publisher:acme/ci)")
+    expect(reportPageLabel({ origin: 'publisher', attached_by: 'publisher:acme' })).toBe("The page of a publisher's own report (publisher:acme)")
     expect(reportPageLabel({ origin: 'tenant' })).toBe("The tenant's own report's page")
   })
 })
@@ -192,7 +192,7 @@ describe("a report's row texts", () => {
     expect(reportBehind({ origin: 'tenant', attached_by: 'acme/kc|tom' })).toBe("The tenant's own report, attached by acme/kc|tom")
     expect(reportBehind({ origin: 'tenant' })).toBe("The tenant's own report")
     // a publisher's is never the tenant's own
-    expect(reportBehind({ origin: 'publisher', attached_by: 'publisher:acme/ci' })).toBe("A publisher's own report, attached by publisher:acme/ci")
+    expect(reportBehind({ origin: 'publisher', attached_by: 'publisher:acme' })).toBe("A publisher's own report, attached by publisher:acme")
   })
   it('says issue, date, depth, attention, open sections and whether the build was read, open strings quoted', () => {
     expect(reportText(summary)).toBe('issue 2 · 2026-11-16T09:00:00Z · depth "static_v1" · attention: "network" 3, "process" 1 · ' +
@@ -254,7 +254,7 @@ describe('a vulnerabilities summary', () => {
 
 const held = (over: Partial<Attachment>): Attachment => ({
   id: 'd1', body_hash: 'a'.repeat(64), kind: 'report', media_type: 'application/vnd.kista.report+json', title: 'Report', size: 1, summary,
-  origin: 'publisher', attached_by: 'publisher:acme/ci', issued_at: '2026-11-16T09:00:00Z', head: true, ...over,
+  origin: 'publisher', attached_by: 'publisher:acme', issued_at: '2026-11-16T09:00:00Z', head: true, ...over,
 })
 
 describe('the row of a waiting version', () => {
@@ -267,8 +267,8 @@ describe('the row of a waiting version', () => {
       held({ id: 'd6', head: false, summary: { ...summary, issue: 8 } }),
       held({ id: 'v1', kind: 'vulnerabilities', summary: { findings: 0, components: 10, checked: 4 }, issued_at: '2026-11-15T00:00:00Z' }),
     ])
-    expect(lines.reports.map((l) => l.behind)).toEqual(["A publisher's own report, attached by publisher:acme/ci",
-      "A publisher's own report, attached by publisher:acme/ci", "The tenant's own report, attached by acme/kc|tom"])
+    expect(lines.reports.map((l) => l.behind)).toEqual(["A publisher's own report, attached by publisher:acme",
+      "A publisher's own report, attached by publisher:acme", "The tenant's own report, attached by acme/kc|tom"])
     expect(lines.reports[0].text).toContain('issue 2 ·')
     expect(lines.reports[0].text).toContain('report held for 2 of 2 builds; 1 read')
     expect(lines.reports[1].text).toContain('issue 1 ·')
@@ -284,9 +284,9 @@ describe('the row of a waiting version', () => {
     const v = rowLines([held({ id: 'v1', kind: 'vulnerabilities', summary: { findings: 0 } })])
     expect(v.vulnerabilities[0].text).toBe('no findings')
     // a publisher's report is its own line, never the tenant's
-    const p = rowLines([held({ id: 'd1', origin: 'publisher', attached_by: 'publisher:acme/ci' }),
+    const p = rowLines([held({ id: 'd1', origin: 'publisher', attached_by: 'publisher:acme' }),
       held({ id: 'd2', origin: 'tenant', attached_by: 'acme/kc|tom' })])
-    expect(p.reports.map((l) => l.behind)).toEqual(["A publisher's own report, attached by publisher:acme/ci", "The tenant's own report, attached by acme/kc|tom"])
+    expect(p.reports.map((l) => l.behind)).toEqual(["A publisher's own report, attached by publisher:acme", "The tenant's own report, attached by acme/kc|tom"])
   })
   it("orders a body's unchained report heads by issue in the Reports block, and moves nothing else", () => {
     const row = (id: string, kind: string, body: string, issue: number, head = true) => ({ id, kind, body_hash: body, head, summary: { issue } })
@@ -323,7 +323,7 @@ describe('the row, read', () => {
   it('reads the heads of the source\'s version once and shows the lines', async () => {
     const calls = api(() => json({ attachments: [held({})] }))
     tenant(<ReportLines name="geo" source="upstream:core" version="1.2.0" />)
-    await waitFor(() => expect(screen.getByText("A publisher's own report, attached by publisher:acme/ci")).toBeTruthy())
+    await waitFor(() => expect(screen.getByText("A publisher's own report, attached by publisher:acme")).toBeTruthy())
     expect(calls).toHaveLength(1)
     expect(calls[0].path).toBe('/api/v1/tenants/acme/extensions/geo/attachments')
     const q = new URLSearchParams(calls[0].search)
@@ -353,7 +353,7 @@ describe("a report's page, read", () => {
     const page = hostile.replace(/<meta http-equiv[^>]*>/, '') // everything else an issuer might try
     api(() => new Response(JSON.stringify({ envelope: 'kista.report.v1', html: page }), { status: 200, headers: { 'Content-Type': 'application/vnd.kista.report+json' } }))
     tenant(<ReportPage a={held({})} base="/tenants/acme/extensions/geo/attachments" onClose={() => {}} />)
-    const frame = await waitFor(() => screen.getByTitle("The page of a publisher's own report (publisher:acme/ci)")) as HTMLIFrameElement
+    const frame = await waitFor(() => screen.getByTitle("The page of a publisher's own report (publisher:acme)")) as HTMLIFrameElement
     expect(frame.getAttribute('sandbox')).toBe('')
     expect((frame.getAttribute('srcdoc') ?? '').endsWith(page)).toBe(true)
     expect(screen.getByText(/To print it, download the page/)).toBeTruthy()
@@ -362,7 +362,7 @@ describe("a report's page, read", () => {
   it('offers no download of a page that carries http-equiv, and still frames it', async () => {
     api(() => new Response(JSON.stringify({ html: '<h1>Report</h1><META HTTP-EQUIV="refresh" content="0;url=https://evil.example/">' }), { status: 200 }))
     tenant(<ReportPage a={held({})} base="/tenants/acme/extensions/geo/attachments" onClose={() => {}} />)
-    const frame = await waitFor(() => screen.getByTitle("The page of a publisher's own report (publisher:acme/ci)")) as HTMLIFrameElement
+    const frame = await waitFor(() => screen.getByTitle("The page of a publisher's own report (publisher:acme)")) as HTMLIFrameElement
     expect(frame.getAttribute('sandbox')).toBe('')
     expect(screen.queryByRole('button', { name: 'Download the page' })).toBeNull()
     expect(screen.getByText(/This page cannot be downloaded: it carries an/).textContent).toContain('http-equiv or srcdoc instruction')

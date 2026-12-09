@@ -2,14 +2,14 @@ package api
 
 import (
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
-// Spec 0008: publishers and their credentials (tenant administrators).
+// Spec 0023, spec 0053 phase 5a-3: a tenant's publisher keys (its administrators write them, its
+// auditors read them): a request one of them signs publishes as the tenant.
 
 type publisherKeyJSON struct {
 	ID          string `json:"id"`
@@ -23,134 +23,22 @@ type publisherKeyJSON struct {
 	LastUsedAt  string `json:"last_used_at,omitempty"`
 }
 
-type publisherJSON struct {
-	// ID is the publisher's id (spec 0037): opaque, it grants nothing; it tells a publisher from one
-	// of the same name removed and created again
-	ID        string             `json:"id"`
-	Name      string             `json:"name"`
-	CreatedAt string             `json:"created_at"`
-	CreatedBy string             `json:"created_by"`
-	Keys      []publisherKeyJSON `json:"keys"`
-}
-
 func publisherKeyOf(k store.PublisherKey, c caller) publisherKeyJSON {
 	return publisherKeyJSON{ID: k.ID, Type: k.Type, Fingerprint: k.Fingerprint, Title: k.Title, PublicKey: k.PublicKey,
 		ExpiresAt: timeOf(k.ExpiresAt), CreatedAt: timeOf(k.CreatedAt), CreatedBy: createdBy(k.CreatedBy, c), LastUsedAt: timeOf(k.LastUsedAt)}
 }
 
-func publisherOf(p store.Publisher, keys []store.PublisherKey, c caller) publisherJSON {
-	o := publisherJSON{ID: p.ID, Name: p.Name, CreatedAt: timeOf(p.CreatedAt), CreatedBy: createdBy(p.CreatedBy, c), Keys: []publisherKeyJSON{}}
-	for _, k := range keys {
-		o.Keys = append(o.Keys, publisherKeyOf(k, c))
-	}
-	return o
-}
-
-func (h *Handler) tenantPublishers(w http.ResponseWriter, r *http.Request, c caller, p params) ([]store.Publisher, bool) {
-	a, _ := c.actor()
-	ps, err := h.o.Auth.ReadPublishers(r.Context(), a, p["t"])
-	if err != nil {
-		h.serviceErr(w, err, false)
-		return nil, false
-	}
-	return ps, true
-}
-
-func (h *Handler) listPublishers(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	limit, after, ok := page(w, r)
-	if !ok {
-		return
-	}
-	ps, ok := h.tenantPublishers(w, r, c, p)
-	if !ok {
-		return
-	}
-	ps, next := paged(ps, func(x store.Publisher) string { return x.Name }, limit, after)
-	a, _ := c.actor()
-	keys, err := h.o.Auth.ReadTenantPublisherKeys(r.Context(), a, p["t"])
-	if err != nil {
-		h.serviceErr(w, err, false)
-		return
-	}
-	out := []publisherJSON{}
-	for _, x := range ps {
-		out = append(out, publisherOf(x, keys[x.ID], c))
-	}
-	reply(w, r, http.StatusOK, list("publishers", out, next), "", noStore)
-}
-
-func (h *Handler) addPublisher(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	var in struct {
-		Name string `json:"name"`
-	}
-	if !body(w, r, &in, maxBody) {
-		return
-	}
-	a, _ := c.actor()
-	pb, err := h.o.Auth.AddPublisher(r.Context(), a, p["t"], in.Name)
-	if err != nil {
-		h.serviceErr(w, err, false)
-		return
-	}
-	created(w, r, "/api/v1/tenants/"+esc(p["t"])+"/publishers/"+esc(pb.Name), publisherOf(pb, nil, c), "-")
-}
-
-func (h *Handler) getPublisher(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	ps, ok := h.tenantPublishers(w, r, c, p)
-	if !ok {
-		return
-	}
-	for _, x := range ps {
-		if x.Name == p["name"] {
-			a, _ := c.actor()
-			keys, err := h.o.Auth.ReadPublisherKeys(r.Context(), a, p["t"], x.Name)
-			if err != nil {
-				h.serviceErr(w, err, false)
-				return
-			}
-			reply(w, r, http.StatusOK, publisherOf(x, keys, c), "", noStore)
-			return
-		}
-	}
-	notFound(w)
-}
-
-// removePublisher removes a publisher with its keys and grants (spec 0053: it purges every build of it
-// that no release holds, whatever its hold, and keeps those released, revoked), and answers what it
-// purged and kept (200), as a key's removal with purge_held does.
-func (h *Handler) removePublisher(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	a, _ := c.actor()
-	hp, err := h.o.Auth.RemovePublisher(r.Context(), a, p["t"], p["name"])
-	if err != nil {
-		h.serviceErr(w, err, false)
-		return
-	}
-	reply(w, r, http.StatusOK, purgeJSON(hp), "", noStore)
-}
-
-// publisherWhoami is what a publisher's credential is: its publishers (each with its id), the matched
-// credentials, and their grants.
+// publisherWhoami is what a publisher key's signed request is (spec 0053 phase 5a-3): the tenant, the
+// source it publishes into (tenant:<the tenant's name>), and the key. A key holds no grant.
 func publisherWhoami(c caller) map[string]any {
-	var pubs []map[string]string
-	ids := map[string]bool{}
-	for _, m := range c.pub.Publishers {
-		pubs = append(pubs, map[string]string{"publisher": m.Publisher.Name, "id": m.Publisher.ID, "credential": m.Credential})
-		ids[m.Publisher.ID] = true
-	}
-	grants := []grantOut{}
-	for _, g := range slices.Concat(c.ta.Grants, c.ta.GroupGrants) {
-		if g.Kind == store.PrincipalPublisher && ids[g.PublisherID] {
-			grants = append(grants, grantOutOf(g))
-		}
-	}
-	return map[string]any{"tenant": c.tenant.Name, "provider": c.pub.Provider, "publishers": pubs, "grants": grants,
-		"holds_admin": false}
+	return map[string]any{"tenant": c.tenant.Name, "source": store.SourceTenantPrefix + c.tenant.Name,
+		"key": map[string]string{"id": c.pub.KeyID, "fingerprint": c.pub.Fingerprint}}
 }
 
-// listPublisherKeys lists a publisher's keys.
+// listPublisherKeys lists the tenant's keys, oldest first.
 func (h *Handler) listPublisherKeys(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	ks, err := h.o.Auth.ReadPublisherKeys(r.Context(), a, p["t"], p["name"])
+	ks, err := h.o.Auth.ReadPublisherKeys(r.Context(), a, p["t"])
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
@@ -162,10 +50,10 @@ func (h *Handler) listPublisherKeys(w http.ResponseWriter, r *http.Request, c ca
 	reply(w, r, http.StatusOK, map[string]any{"keys": out}, "", noStore)
 }
 
-// getPublisherKey reads one of a publisher's keys.
+// getPublisherKey reads one of the tenant's keys.
 func (h *Handler) getPublisherKey(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	ks, err := h.o.Auth.ReadPublisherKeys(r.Context(), a, p["t"], p["name"])
+	ks, err := h.o.Auth.ReadPublisherKeys(r.Context(), a, p["t"])
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
@@ -179,7 +67,7 @@ func (h *Handler) getPublisherKey(w http.ResponseWriter, r *http.Request, c call
 	notFound(w)
 }
 
-// addPublisherKey registers a publisher's public SSH key (spec 0023).
+// addPublisherKey registers a public SSH key on the tenant (spec 0023).
 func (h *Handler) addPublisherKey(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	var in struct {
 		PublicKey string `json:"public_key"` // an OpenSSH line
@@ -197,16 +85,16 @@ func (h *Handler) addPublisherKey(w http.ResponseWriter, r *http.Request, c call
 		}
 	}
 	a, _ := c.actor()
-	k, err := h.o.Auth.AddPublisherKey(r.Context(), a, p["t"], p["name"], in.PublicKey, exp)
+	k, err := h.o.Auth.AddPublisherKey(r.Context(), a, p["t"], in.PublicKey, exp)
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
 	}
-	created(w, r, "/api/v1/tenants/"+esc(p["t"])+"/publishers/"+esc(p["name"])+"/keys/"+esc(k.ID), publisherKeyOf(k, c), "-")
+	created(w, r, "/api/v1/tenants/"+esc(p["t"])+"/publisher-keys/"+esc(k.ID), publisherKeyOf(k, c), "-")
 }
 
-// removePublisherKey removes a publisher's key; it stops working at once (204). ?purge_held=true
-// purges the entries published with it that no release holds, whatever their hold (spec 0053), and
+// removePublisherKey removes one of the tenant's keys; it stops working at once (204).
+// ?purge_held=true purges the entries published with it that no release holds (spec 0053), and
 // answers what it purged and the entries it kept, revoked: released, with how many of the tenant's
 // channels hold them, still served there until their bodies are blocked; a tenant administrator's.
 func (h *Handler) removePublisherKey(w http.ResponseWriter, r *http.Request, c caller, p params) {
@@ -215,7 +103,7 @@ func (h *Handler) removePublisherKey(w http.ResponseWriter, r *http.Request, c c
 		return
 	}
 	a, _ := c.actor()
-	hp, err := h.o.Auth.RemovePublisherKey(r.Context(), a, p["t"], p["name"], p["id"], purge)
+	hp, err := h.o.Auth.RemovePublisherKey(r.Context(), a, p["t"], p["id"], purge)
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
@@ -237,7 +125,7 @@ type purgeEntryJSON struct {
 	Channels *int   `json:"channels,omitempty"` // a kept entry's: the tenant's channels holding a release of it
 }
 
-// purgeJSON is what a key's removal with purge_held, or a publisher's removal, purged and kept.
+// purgeJSON is what a key's removal with purge_held purged and kept.
 func purgeJSON(hp tenants.HeldPurge) any {
 	out := struct {
 		Purged []purgeEntryJSON `json:"purged"`

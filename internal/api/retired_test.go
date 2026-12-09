@@ -93,7 +93,7 @@ func TestRetiredIndexAndRoutes(t *testing.T) {
 
 	// an insert into a retired slot: a placement of the same body
 	m.retire(t, "prod", m.ids["acl"])
-	r = m.call(t, "POST", E+"acl/releases/place", m.toks["server admin"], `{"source":"tenant","version":"1.0"}`)
+	r = m.call(t, "POST", E+"acl/releases/place", m.toks["server admin"], `{"source":"tenant:acme","version":"1.0"}`)
 	if r.status != 409 || r.json(t)["type"] != "urn:kista:problem:retired" {
 		t.Fatalf("a placement into a retired slot: %d %s", r.status, r.body)
 	}

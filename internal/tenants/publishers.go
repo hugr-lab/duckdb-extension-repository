@@ -11,93 +11,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Publishers (spec 0008): identities that only publish (into the catalogue) and place, authenticated by
-// their keys (spec 0023).
-
-// AddPublisher adds a publisher to a tenant: its administrators'.
-func (s *AuthAdmin) AddPublisher(ctx context.Context, a authz.Actor, tenant, name string) (store.Publisher, error) {
-	t, err := s.tenant(ctx, a, tenant)
-	if err != nil {
-		return store.Publisher{}, err
-	}
-	p := store.Publisher{TenantID: t.ID, Name: name, CreatedBy: a.String()}
-	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{"kista/tenant-auth/" + t.ID}, func(tx *store.Tx) error {
-		if err := tx.InsertPublisher(ctx, &p); err != nil {
-			return err
-		}
-		return tx.Event(ctx, t.ID, a.String(), "publisher.add", "publisher:"+p.Name, map[string]any{"name": p.Name, "id": p.ID})
-	})
-	return p, err
-}
-
-// ListPublishers lists a tenant's publishers.
-func (s *AuthAdmin) ListPublishers(ctx context.Context, a authz.Actor, tenant string) ([]store.Publisher, error) {
-	return s.publishers(ctx, s.tenant, a, tenant)
-}
-
-// ReadPublishers is ListPublishers for the tenant's readers too (spec 0040).
-func (s *AuthAdmin) ReadPublishers(ctx context.Context, a authz.Actor, tenant string) ([]store.Publisher, error) {
-	return s.publishers(ctx, s.readTenant, a, tenant)
-}
-
-func (s *AuthAdmin) publishers(ctx context.Context, check tenantCheck, a authz.Actor, tenant string) ([]store.Publisher, error) {
-	t, err := check(ctx, a, tenant)
-	if err != nil {
-		return nil, err
-	}
-	ta, err := s.Store.GetTenantAuth(ctx, t.ID)
-	return ta.Publishers, err
-}
-
-// RemovePublisher removes a publisher, its keys and its grants, and purges every entry it published
-// that no release holds, whatever its hold (spec 0053); those released are kept, revoked, still served
-// until their bodies are blocked. It returns what the purge did.
-func (s *AuthAdmin) RemovePublisher(ctx context.Context, a authz.Actor, tenant, name string) (HeldPurge, error) {
-	t, err := s.tenant(ctx, a, tenant)
-	if err != nil {
-		return HeldPurge{}, err
-	}
-	var hp HeldPurge
-	err = s.Store.InTenantTxForUpdate(ctx, t.ID, purgeLocks(t.ID), func(tx *store.Tx) error {
-		p, err := tx.GetPublisher(ctx, t.ID, name)
-		if err != nil {
-			return err
-		}
-		if hp, err = purgeHeld(ctx, tx, a, t.ID, p, "", "publisher.remove"); err != nil {
-			return err
-		}
-		// spec 0053: the channels that follow it stop following it, each told (as an upstream's removal)
-		followers, err := tx.Followers(ctx, store.PublisherSource(p.ID))
-		if err != nil {
-			return err
-		}
-		if err := tx.DeletePublisher(ctx, t.ID, name); err != nil {
-			return err
-		}
-		if err := tx.Event(ctx, t.ID, a.String(), "publisher.remove", "publisher:"+name, hp.event(map[string]any{"name": name, "id": p.ID})); err != nil {
-			return err
-		}
-		for _, ch := range followers {
-			if err := tx.Event(ctx, t.ID, a.String(), "follow.clear", "channel:"+ch.Name,
-				map[string]any{"source": store.SourcePublisherPrefix + name, "reason": "the source was removed"}); err != nil {
-				return err
-			}
-		}
-		// spec 0053 phase 4d: every channel's snapshot is renewed, as an upstream's removal does: a rule
-		// naming the publisher now counts as none
-		ids, err := tx.TenantChannelIDs(ctx, t.ID)
-		if err != nil {
-			return err
-		}
-		for _, id := range ids {
-			if err := tx.BumpReleaseVersion(ctx, id); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return hp, err
-}
+// A tenant's publisher keys (spec 0023; spec 0053 phase 5a-3: the tenant's keys, no publisher's): a
+// request one of them signs publishes as the tenant, into its own source; a key holds no grant.
 
 // purgeLocks are the locks of a removal that purges entries (spec 0033 phase A2): the tenant's
 // upstream lock, which every release into its signed channels takes (store.PurgeHeld), then its auth
@@ -107,9 +22,9 @@ func purgeLocks(tenantID string) []string {
 	return []string{store.TenantUpstreamLock(tenantID), store.PublisherAuthLock(tenantID)}
 }
 
-// HeldPurge is what revoking a key with purge_held, or removing a publisher, did to the entries
-// published with it (spec 0053: every one no release holds): those purged, and
-// those kept (released, or released once), now revoked.
+// HeldPurge is what revoking a key with purge_held did to the entries published with it (spec 0053:
+// every one no release holds): those purged, and those kept (released, or released once), now
+// revoked.
 type HeldPurge struct {
 	Purged []store.Build
 	Kept   []store.KeptEntry
@@ -133,21 +48,18 @@ func (hp HeldPurge) event(f map[string]any) map[string]any {
 	return f
 }
 
-// purgeHeld purges a publisher's entries no release holds, whatever their hold (spec 0053), of one
-// of its keys when keyID is set, each with a catalogue.purge event naming why. It marks those it keeps
-// (released) revoked: their bodies are the tenant's to block. The caller holds the tenant's upstream
-// lock (store.PurgeHeld).
-func purgeHeld(ctx context.Context, tx *store.Tx, a authz.Actor, tenantID string, p store.Publisher, keyID, reason string) (HeldPurge, error) {
-	bs, kept, err := tx.PurgeHeld(ctx, tenantID, store.PublisherSource(p.ID), keyID)
+// purgeHeld purges the entries one of the tenant's keys published that no release holds (spec
+// 0053), each with a catalogue.purge event naming why. It marks those it keeps (released) revoked:
+// their bodies are the tenant's to block. The caller holds the tenant's upstream lock
+// (store.PurgeHeld).
+func purgeHeld(ctx context.Context, tx *store.Tx, a authz.Actor, tenantID, keyID, reason string) (HeldPurge, error) {
+	bs, kept, err := tx.PurgeHeld(ctx, tenantID, keyID)
 	if err != nil {
 		return HeldPurge{}, err
 	}
 	for _, b := range bs {
 		f := map[string]any{"build": b.ID, "name": b.Name, "version": b.PackageVersion, "platform": b.Platform, "slot": b.Slot(),
-			"body_hash": b.BodyHash, "reason": reason}
-		if keyID != "" {
-			f["key"] = keyID
-		}
+			"body_hash": b.BodyHash, "reason": reason, "key": keyID}
 		if b.PackageType != pkgtype.Default { // spec 0034: an extension's events read as before
 			f["package_type"] = b.PackageType
 		}
@@ -158,9 +70,10 @@ func purgeHeld(ctx context.Context, tx *store.Tx, a authz.Actor, tenantID string
 	return HeldPurge{Purged: bs, Kept: kept}, nil
 }
 
-// AddPublisherKey registers a public SSH key on a publisher (spec 0023): an OpenSSH line, Ed25519
-// or ECDSA P-256, unique in the tenant; expires is optional (zero: none), within store.MaxKeyLifetime.
-func (s *AuthAdmin) AddPublisherKey(ctx context.Context, a authz.Actor, tenant, publisher, line string, expires time.Time) (store.PublisherKey, error) {
+// AddPublisherKey registers a public SSH key on a tenant (spec 0023): an OpenSSH line, Ed25519 or
+// ECDSA P-256, unique in the tenant, at most limits.ceilings.publisher_keys of them; expires is
+// optional (zero: none), within store.MaxKeyLifetime. The event targets the tenant.
+func (s *AuthAdmin) AddPublisherKey(ctx context.Context, a authz.Actor, tenant, line string, expires time.Time) (store.PublisherKey, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
 		return store.PublisherKey{}, err
@@ -174,20 +87,15 @@ func (s *AuthAdmin) AddPublisherKey(ctx context.Context, a authz.Actor, tenant, 
 	}
 	k := store.PublisherKey{TenantID: t.ID, Type: pk.Type, PublicKey: auth.AuthorizedKey(pk.Wire), Fingerprint: pk.Fingerprint,
 		Title: pk.Title, ExpiresAt: expires, CreatedBy: a.String()}
-	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{"kista/tenant-auth/" + t.ID}, func(tx *store.Tx) error {
-		p, err := tx.GetPublisher(ctx, t.ID, publisher)
-		if err != nil {
-			return err
-		}
-		k.PublisherID = p.ID
+	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.PublisherAuthLock(t.ID)}, func(tx *store.Tx) error {
 		if err := tx.InsertPublisherKey(ctx, &k); err != nil {
 			return err
 		}
-		f := map[string]any{"publisher": p.Name, "key": k.ID, "fingerprint": k.Fingerprint, "type": k.Type, "title": k.Title}
+		f := map[string]any{"key": k.ID, "fingerprint": k.Fingerprint, "type": k.Type, "title": k.Title}
 		if !expires.IsZero() {
 			f["expires_at"] = expires
 		}
-		return tx.Event(ctx, t.ID, a.String(), "publisher.key.add", "publisher:"+p.Name+"/key:"+k.ID, f)
+		return tx.Event(ctx, t.ID, a.String(), "publisher.key.add", "tenant:"+t.Name, f)
 	})
 	if err != nil {
 		return store.PublisherKey{}, err
@@ -195,59 +103,29 @@ func (s *AuthAdmin) AddPublisherKey(ctx context.Context, a authz.Actor, tenant, 
 	return k, nil
 }
 
-// ListPublisherKeys lists a publisher's keys.
-func (s *AuthAdmin) ListPublisherKeys(ctx context.Context, a authz.Actor, tenant, publisher string) ([]store.PublisherKey, error) {
-	return s.publisherKeys(ctx, s.tenant, a, tenant, publisher)
+// ListPublisherKeys lists a tenant's keys, oldest first: its administrators'.
+func (s *AuthAdmin) ListPublisherKeys(ctx context.Context, a authz.Actor, tenant string) ([]store.PublisherKey, error) {
+	return s.publisherKeys(ctx, s.tenant, a, tenant)
 }
 
-// ReadPublisherKeys is ListPublisherKeys for the tenant's readers too (spec 0040).
-func (s *AuthAdmin) ReadPublisherKeys(ctx context.Context, a authz.Actor, tenant, publisher string) ([]store.PublisherKey, error) {
-	return s.publisherKeys(ctx, s.readTenant, a, tenant, publisher)
+// ReadPublisherKeys is ListPublisherKeys for the tenant's readers too (spec 0040: its auditors).
+func (s *AuthAdmin) ReadPublisherKeys(ctx context.Context, a authz.Actor, tenant string) ([]store.PublisherKey, error) {
+	return s.publisherKeys(ctx, s.readTenant, a, tenant)
 }
 
-func (s *AuthAdmin) publisherKeys(ctx context.Context, check tenantCheck, a authz.Actor, tenant, publisher string) ([]store.PublisherKey, error) {
+func (s *AuthAdmin) publisherKeys(ctx context.Context, check tenantCheck, a authz.Actor, tenant string) ([]store.PublisherKey, error) {
 	t, err := check(ctx, a, tenant)
 	if err != nil {
 		return nil, err
 	}
-	p, err := s.publisherOf(ctx, t, publisher)
-	if err != nil {
-		return nil, err
-	}
-	return s.Store.PublisherKeys(ctx, p.TenantID, p.ID)
-}
-
-// TenantPublisherKeys lists every key of a tenant's publishers, by publisher id.
-func (s *AuthAdmin) TenantPublisherKeys(ctx context.Context, a authz.Actor, tenant string) (map[string][]store.PublisherKey, error) {
-	return s.tenantPublisherKeys(ctx, s.tenant, a, tenant)
-}
-
-// ReadTenantPublisherKeys is TenantPublisherKeys for the tenant's readers too (spec 0040).
-func (s *AuthAdmin) ReadTenantPublisherKeys(ctx context.Context, a authz.Actor, tenant string) (map[string][]store.PublisherKey, error) {
-	return s.tenantPublisherKeys(ctx, s.readTenant, a, tenant)
-}
-
-func (s *AuthAdmin) tenantPublisherKeys(ctx context.Context, check tenantCheck, a authz.Actor, tenant string) (map[string][]store.PublisherKey, error) {
-	t, err := check(ctx, a, tenant)
-	if err != nil {
-		return nil, err
-	}
-	ks, err := s.Store.PublisherKeys(ctx, t.ID, "")
-	if err != nil {
-		return nil, err
-	}
-	out := map[string][]store.PublisherKey{}
-	for _, k := range ks {
-		out[k.PublisherID] = append(out[k.PublisherID], k)
-	}
-	return out, nil
+	return s.Store.PublisherKeys(ctx, t.ID)
 }
 
 // RemovePublisherKey removes a key: it stops working at once. With purge (purge_held), every entry
 // published with it that no release holds is purged, whatever its hold, and those released are kept,
 // revoked, still served until their bodies are blocked (spec 0053: a stolen key); a routine rotation,
 // without it, keeps them. It returns what the purge did.
-func (s *AuthAdmin) RemovePublisherKey(ctx context.Context, a authz.Actor, tenant, publisher, id string, purge bool) (HeldPurge, error) {
+func (s *AuthAdmin) RemovePublisherKey(ctx context.Context, a authz.Actor, tenant, id string, purge bool) (HeldPurge, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
 		return HeldPurge{}, err
@@ -258,33 +136,18 @@ func (s *AuthAdmin) RemovePublisherKey(ctx context.Context, a authz.Actor, tenan
 	}
 	var hp HeldPurge
 	err = s.Store.InTenantTxForUpdate(ctx, t.ID, locks, func(tx *store.Tx) error {
-		p, err := tx.GetPublisher(ctx, t.ID, publisher)
+		k, err := tx.DeletePublisherKey(ctx, t.ID, id)
 		if err != nil {
 			return err
 		}
-		k, err := tx.DeletePublisherKey(ctx, p.ID, id)
-		if err != nil {
-			return err
-		}
-		f := map[string]any{"publisher": p.Name, "key": id, "fingerprint": k.Fingerprint, "type": k.Type, "title": k.Title, "purge_held": purge}
+		f := map[string]any{"key": id, "fingerprint": k.Fingerprint, "type": k.Type, "title": k.Title, "purge_held": purge}
 		if purge {
-			if hp, err = purgeHeld(ctx, tx, a, t.ID, p, id, "publisher.key.remove"); err != nil {
+			if hp, err = purgeHeld(ctx, tx, a, t.ID, id, "publisher.key.remove"); err != nil {
 				return err
 			}
 			f = hp.event(f)
 		}
-		return tx.Event(ctx, t.ID, a.String(), "publisher.key.remove", "publisher:"+p.Name+"/key:"+id, f)
+		return tx.Event(ctx, t.ID, a.String(), "publisher.key.remove", "tenant:"+t.Name, f)
 	})
 	return hp, err
-}
-
-// publisherOf reads a publisher of a tenant its caller checked.
-func (s *AuthAdmin) publisherOf(ctx context.Context, t store.Tenant, name string) (store.Publisher, error) {
-	var p store.Publisher
-	err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
-		var err error
-		p, err = tx.GetPublisher(ctx, t.ID, name)
-		return err
-	})
-	return p, err
 }
