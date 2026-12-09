@@ -24,7 +24,7 @@ itself, and what a later release may change, is in [Compatibility](../compatibil
   replicas starting together never apply one twice.
 - Applied migrations are recorded in the table `schema_migrations` (`version`, `name`,
   `min_reader`, `applied_at`).
-- A binary's **schema level** is the number of migrations it carries. The next release carries 68; v0.1.0 to v0.1.3 carry 28.
+- A binary's **schema level** is the number of migrations it carries. The next release carries 68; v0.1.0 to v0.1.3 carry 28, v0.1.4 29.
 
 ### Who migrates: `store.migrate`
 
@@ -202,8 +202,11 @@ signs with the tenant's **publisher keys** ([Publishing](../publishing.md#publis
   <tenant>` (its builds, and its `WITHDRAWN` versions), `license list <tenant>`, and for each of its
   channels `channel source <tenant>/<channel>` (rules) and `channel follow <tenant>/<channel>`
   (follows) must list nothing. The whole check, decisions, purged slots, entries' metadata and
-  download statistics included, is one query with the database's own client (`sqlite3`, `psql`,
-  `sqlcmd`): every row must be `0`.
+  download statistics included, is one query with the database's own client (`sqlite3 <file>`,
+  `psql`, `sqlcmd -d <database> -Q "<query>"`): every row must be `0`. It is for a store at level
+  51 or later; below it, drop the lines of what the store does not have yet, which holds nothing
+  (`decisions` from level 51, `entry_meta` 44, `withdrawn_versions` 41, `channel_follows` 37,
+  `channel_sources` 32; the two download lines from 45, when they gained `source`).
 
   ```sql
   SELECT 'upstreams' AS what, COUNT(*) AS n FROM upstreams
@@ -239,7 +242,8 @@ signs with the tenant's **publisher keys** ([Publishing](../publishing.md#publis
 - **Before the upgrade, remove from what you run:** `limits.ceilings.publishers` (an unknown key:
   kista does not start), and every `publisher …` command and `/publishers` route from your
   scripts. `limits.ceilings.publisher_keys` now bounds a tenant's keys: 100 by default, expired keys
-  not counted (before: 10 a publisher, expired ones counted); a value of your own is per tenant
+  not counted (before: 10 a publisher, expired ones counted), and every key it holds, expired ones
+  included, at most twice it (remove expired keys to add more); a value of your own is per tenant
   now.
 - **After the upgrade**, register CI's keys on the tenant (`kista admin tenant publisher-key add
   <tenant> <file.pub>`, `POST …/publisher-keys`, or the console's **Publisher keys**), and make the

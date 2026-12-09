@@ -133,10 +133,10 @@ are all the kinds in `internal/audit`:
 | | `credential.change` | `credential:<name>` | the same, and `changed`: the names of the members that moved (`token_url`, `client_id`, `scope`, `audience`, `key`) |
 | | `credential.remove` | `credential:<name>` | `name` |
 | Access | `auth.failure` | `route:<route>` | `reason`, `route`, `count` |
-| | `authz.refused` | `route:<route>` | `route`, `verb`, `status`, `count`; for an upstream or issuer add on a host off `egress.hosts` (spec 0044), `reason` `egress-host` and `host` (coalesced per reason: the first event names its host, a burst within a second becomes one count naming the last host; every refused host is in the WARN log) |
+| | `authz.refused` | `route:<route>` | `route`, `verb`, `status`, `count`, `key` (a publisher key's request: the key's id); for an upstream or issuer add on a host off `egress.hosts` (spec 0044), `reason` `egress-host` and `host` (coalesced per reason: the first event names its host, a burst within a second becomes one count naming the last host; every refused host is in the WARN log) |
 | | `install` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `source` (the release's, as builds store it: `upstream:<id>`, `tenant:<id>`; spec 0036), `name`, `version`, `platform`, `duckdb_version`, `body_hash`, `user_agent` |
 | | `extension.use` | `channel:<channel>/ext:<name>` | `version`, `platform`, `duckdb_version`, `license`, `status`, `events` |
-| | `request.failed` | `route:<route>` | `route`, `status`, `count` |
+| | `request.failed` | `route:<route>` | `route`, `status`, `count`, `key` (a publisher key's request) |
 | Storage | `storage.gc` | `domain:<domain>` | `domain`, `builds`, `bodies`, `marked` (streams and icons), `streams`, `icons` (entries' icons deleted, spec 0036), `tmp`, `attachments`, `uploads`, `chunks` (bundle uploads' chunks), `bytes`, `claims`, `resolved`, `dry_run`, `error` |
 | | `storage.verify` | `domain:<domain>` | `domain`, `full`, `mark`, `unmark`, `checked`, `ok`, `skipped`, `marked_ok`, `missing`, `short`, `long`, `corrupt`, `record`, `unreadable`, `marked`, `unmarked`, `bytes`, `error` |
 | The log itself | `audit.dropped` | `server` | `counts`, `sink` |
@@ -161,8 +161,8 @@ Notes on some kinds:
   `authz.refused` is a known caller refused. These two, `request.failed` and `license.refused`
   are rate-limited per tenant, actor and kind to one a second (an `authz.refused` that names its
   `operation` or its `reason`, spec 0037, per operation or reason too; an `auth.failure` per
-  `reason`, spec 0044, so `issuer_host_not_allowed` is never counted into `invalid`), each carrying
-  `count`, the requests it stands for.
+  `reason`, spec 0044, so `issuer_host_not_allowed` is never counted into `invalid`; a publisher
+  key's, all `publisher:<tenant>`, per key), each carrying `count`, the requests it stands for.
 - `install` is an authenticated download by a principal holding `install` on it: the first per
   (principal, release, client network, day) on a replica, at most 1,000 a day per principal.
 - `extension.use` is a usage report by a principal holding `install` on the extension
@@ -193,7 +193,7 @@ Notes on some kinds:
 
 ### Provenance
 
-A build's provenance, which `catalogue.arrival` carries and a release shows its administrators
+A build's provenance, which a publication's `catalogue.arrival` carries and a release shows its administrators
 ([Provenance in the index](publishing.md#provenance-in-the-index)), is a JSON object:
 
 | Build | Members |

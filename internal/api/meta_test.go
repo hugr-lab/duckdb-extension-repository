@@ -312,4 +312,14 @@ func TestEntryMetaRoutes(t *testing.T) {
 		!strings.Contains(string(evs.body), `"key":"`+m.signers[key].id+`"`) || !strings.Contains(string(evs.body), `"fingerprint":"`+m.signers[key].fp+`"`) {
 		t.Fatalf("the stale write's event: %s", evs.body)
 	}
+	// a key's refused request names the key (spec 0053 phase 5a-3: the writer coalesces per key)
+	keyed := false
+	for _, e := range call(200, "GET", T+"/events?kind=authz.refused", ta, "").json(t)["events"].([]any) {
+		if e := e.(map[string]any); e["actor"] == "publisher:acme" && e["data"].(map[string]any)["key"] == m.signers[key].id {
+			keyed = true
+		}
+	}
+	if !keyed {
+		t.Fatal("no refusal of the key names it")
+	}
 }

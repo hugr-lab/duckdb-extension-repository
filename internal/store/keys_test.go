@@ -3,6 +3,7 @@ package store_test
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,8 +36,8 @@ func testKey(tenantID string, i int) store.PublisherKey {
 
 // Spec 0053 phase 5a-3: a tenant's publisher keys, no publisher's: read back by fingerprint within
 // the tenant, a fingerprint unique in the tenant (not across tenants), at most MaxPublisherKeys a
-// tenant (limits.ceilings.publisher_keys), expired ones not counted; a key is removed by the tenant
-// that holds it only.
+// tenant (limits.ceilings.publisher_keys), expired ones not counted, and at most twice it expired ones
+// included; a key is removed by the tenant that holds it only.
 func TestTenantKeyRecords(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -105,6 +106,22 @@ func TestTenantKeyRecords(t *testing.T) {
 		if ks, err := s.PublisherKeys(ctx, tn.ID); err != nil || len(ks) != store.MaxPublisherKeys+1 || ks[0].ID != k.ID {
 			t.Fatalf("keys: %d %v", len(ks), err)
 		}
+		// every key a tenant holds, expired ones included, is at most twice the ceiling: past it an add
+		// is refused, naming the expired keys to remove (nothing removes them by itself)
+		var stale []store.PublisherKey
+		for i := range 2*store.MaxPublisherKeys - 1 { // "other" holds one unexpired key already
+			x := testKey(other.ID, 300+i)
+			x.ExpiresAt = s.Now().Add(-time.Hour)
+			inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisherKey(ctx, &x) })
+			stale = append(stale, x)
+		}
+		fresh := testKey(other.ID, 400)
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertPublisherKey(ctx, &fresh) }); !errors.Is(err, store.ErrInvalid) ||
+			!strings.Contains(err.Error(), "remove its expired keys") {
+			t.Fatalf("a key past twice the ceiling, expired ones counted: %v", err)
+		}
+		inTx(t, s, func(tx *store.Tx) error { _, err := tx.DeletePublisherKey(ctx, other.ID, stale[0].ID); return err })
+		inTx(t, s, func(tx *store.Tx) error { return tx.InsertPublisherKey(ctx, &fresh) })
 		inTx(t, s, func(tx *store.Tx) error { _, err := tx.DeletePublisherKey(ctx, tn.ID, k.ID); return err })
 		if _, err := s.PublisherKeyByFingerprint(ctx, tn.ID, k.Fingerprint); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a removed key: %v", err)

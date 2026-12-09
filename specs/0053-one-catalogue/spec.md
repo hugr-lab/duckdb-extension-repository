@@ -1068,7 +1068,15 @@ below the migration they test *(coordinator, review)*.
    `tenant:acme`. Tests: `TestKeyAttachmentRemovedInFlight`, `TestKeysUploadSlots` (and the
    metadata rate per key in `TestEntryMetaRoutes`), `TestPublisherPrincipalRefused`, the flipped
    channel row of `TestPublisherKeyActor`, the unexpired count in `TestTenantKeyRecords`;
-   `TestUpstreamPublisherCeilings` is `TestUpstreamAndKeyCeilings`.
+   `TestUpstreamPublisherCeilings` is `TestUpstreamAndKeyCeilings`. The post-PR review's
+   *(coordinator, post-PR review)*: the default in force is `store.DefaultCeilings()`'s (100: the
+   configuration's ceilings replace `MaxPublisherKeys` at start), tested with the ceilings in force
+   before any is set (`TestCeilingsInForceAreTheDefaults`, `TestCeilings`); every key a tenant
+   holds, expired ones included, is at most twice the ceiling, an add past it refused naming the
+   expired keys to remove (no automatic deletion); a key's `authz.refused` and `request.failed` name
+   the key (`key`), and the event writer coalesces refusals per key, the actor written unchanged
+   (`TestRefusalPerPublisherKey`). `Attach` keeps the tenant's auth lock: no test shows the key
+   row's lock alone ordering the insert against the key's removal on all three engines.
 4. **5a-4, the sources and the catalogue lifted** (migration `0069_sources`). Precheck `liftClean`.
    Schema, three dialects, made again empty where the precheck guarantees it (no copy):
    - `sources (id, kind, name, removed_at, tenant_id)`: `kind` `upstream` or `tenant`;

@@ -414,7 +414,7 @@ A principal is `subject:<issuer>|<value>`, `role:<issuer>|<value>`, `group:<issu
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `tenant publisher-key add <tenant> <file.pub or -> [-expires <days>d or <RFC 3339 time>]` | registers a public SSH key (`ssh-ed25519` or `ecdsa-sha2-nistp256`) on the tenant: a request it signs publishes as the tenant (spec 0023; spec 0053); an expiry within `limits.ceilings.publisher_key_lifetime` (a year by default), or none; at most `limits.ceilings.publisher_keys` unexpired keys a tenant (100 by default) | the key id |
+| `tenant publisher-key add <tenant> <file.pub or -> [-expires <days>d or <RFC 3339 time>]` | registers a public SSH key (`ssh-ed25519` or `ecdsa-sha2-nistp256`) on the tenant: a request it signs publishes as the tenant (spec 0023; spec 0053); an expiry within `limits.ceilings.publisher_key_lifetime` (a year by default), or none; at most `limits.ceilings.publisher_keys` unexpired keys a tenant (100 by default), and twice that counting expired ones (remove expired keys to add more) | the key id |
 | `tenant publisher-key list <tenant>` | `ID`, `FINGERPRINT`, `TYPE`, `TITLE`, `EXPIRES`, `LAST USED`, `CREATED`, `BY` | |
 | `tenant publisher-key remove <tenant> <key id> [-purge-held]` | removes it: it stops at once; `-purge-held` purges the builds it published that no release holds (spec 0053), and prints how many and those it kept, revoked (already placed, still served: block their bodies) | `purged N builds no release held`, the kept ones with their channels |
 

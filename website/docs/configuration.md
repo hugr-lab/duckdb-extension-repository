@@ -743,7 +743,7 @@ limits:
   ceilings:
     channels: 1000             # per tenant
     upstreams: 100
-    publisher_keys: 100        # per tenant, expired ones not counted
+    publisher_keys: 100        # per tenant, expired ones not counted (with them: twice it)
     signing_keys: 16           # non-retired keys per set: a channel's keys; a tenant's client keys
     issuers: 16
     grants: 1000

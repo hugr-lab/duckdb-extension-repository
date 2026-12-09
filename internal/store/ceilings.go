@@ -13,7 +13,7 @@ import (
 type Ceilings struct {
 	Channels             int
 	Upstreams            int
-	PublisherKeys        int // per tenant, expired ones included (spec 0053 phase 5a-3: a tenant's keys)
+	PublisherKeys        int // per tenant, unexpired ones (spec 0053 phase 5a-3: a tenant's keys; every row, expired included, at most twice it)
 	SigningKeys          int // non-retired keys per set: a channel's keys, a tenant's client keys
 	Issuers              int
 	Grants               int
@@ -39,7 +39,7 @@ type Ceilings struct {
 // DefaultCeilings are the ceilings a configuration that sets none has.
 func DefaultCeilings() Ceilings {
 	return Ceilings{
-		Channels: 1000, Upstreams: 100, PublisherKeys: 10,
+		Channels: 1000, Upstreams: 100, PublisherKeys: 100,
 		SigningKeys: 16, Issuers: 16, Grants: 1000, PackageGroups: 100, GroupMembers: 1000,
 		TenantGroupMembers: 10000, Blocks: 10000,
 		Attachments: 100000, AttachmentHeads: 20, UpstreamEntries: 1000, EntryVersions: 100,

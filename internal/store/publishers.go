@@ -62,7 +62,8 @@ type PublisherKey struct {
 }
 
 // MaxPublisherKeys is the most unexpired publisher keys one tenant may hold (a key per repository
-// or pipeline, rotated: an expired key does not count).
+// or pipeline, rotated: an expired key does not count); every key it holds, expired ones included,
+// is at most twice it (nothing removes an expired key but an administrator).
 var MaxPublisherKeys = 100
 
 var fingerprint = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
@@ -73,14 +74,18 @@ func (t *Tx) InsertPublisherKey(ctx context.Context, k *PublisherKey) error {
 	if !fingerprint.MatchString(k.Fingerprint) || k.PublicKey == "" || len(k.PublicKey) > 400 || len(k.Title) > 100 {
 		return fmt.Errorf("%w: a key", ErrInvalid)
 	}
-	var n int
-	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM publisher_keys WHERE tenant_id = ? AND (expires_at IS NULL OR expires_at > ?)",
-		k.TenantID, t.s.d.timeArg(t.Now())).Scan(&n); err != nil {
+	var n, all int
+	if err := t.queryRow(ctx, "SELECT COUNT(CASE WHEN expires_at IS NULL OR expires_at > ? THEN 1 END), COUNT(*) FROM publisher_keys WHERE tenant_id = ?",
+		t.s.d.timeArg(t.Now()), k.TenantID).Scan(&n, &all); err != nil {
 		return err
 	}
 	if n >= MaxPublisherKeys {
 		return fmt.Errorf("%w: a tenant holds at most %d unexpired publisher keys (limits.ceilings.publisher_keys)",
 			ErrInvalid, MaxPublisherKeys)
+	}
+	if all >= 2*MaxPublisherKeys {
+		return fmt.Errorf("%w: a tenant holds at most %d publisher keys, expired ones included (twice limits.ceilings.publisher_keys): "+
+			"remove its expired keys first", ErrInvalid, 2*MaxPublisherKeys)
 	}
 	k.ID, k.CreatedAt = NewID(), t.Now()
 	var exp any

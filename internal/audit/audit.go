@@ -257,7 +257,7 @@ var catalogue = map[Kind][]string{
 	"release.source":   {"release", "name", "before", "source"}, // written before spec 0033 (slots per source); kept for old events
 	"source.clear":     {"name", "before"},
 	"auth.failure":     {"reason", "route", "count"},
-	"authz.refused":    {"route", "verb", "status", "count", "reason", "host"}, // spec 0044: a host off egress.hosts
+	"authz.refused":    {"route", "verb", "status", "count", "reason", "host", "key"}, // spec 0044: a host off egress.hosts; a publisher key's id
 	"install":          {"release", "source", "name", "version", "platform", "duckdb_version", "body_hash", "user_agent"},
 	"extension.use":    {"version", "platform", "duckdb_version", "license", "status", "events"},
 	"audit.dropped":    {"counts", "sink"},
@@ -265,7 +265,7 @@ var catalogue = map[Kind][]string{
 	"storage.verify": {"domain", "full", "mark", "unmark", "checked", "ok", "skipped", "marked_ok", "missing", "short", "long",
 		"corrupt", "record", "unreadable", "marked", "unmarked", "bytes", "error"},
 	"audit.sink":     {"sink", "state", "class", "status"},
-	"request.failed": {"route", "status", "count"},
+	"request.failed": {"route", "status", "count", "key"},
 	// spec 0041: a version waiting under a manual rule (or a follow's acting as manual), told once per
 	// version, with the version the channel holds from the source and the rule's mode
 	"source.waiting": {"source", "version", "current", "mode", "package_type"},

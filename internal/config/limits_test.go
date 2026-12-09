@@ -48,8 +48,11 @@ func TestCeilings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.Limits.Ceilings.Settings(); got != store.DefaultCeilings() {
+	if got := cfg.Limits.Ceilings.Settings(); got != store.DefaultCeilings() || got.PublisherKeys != 100 {
 		t.Fatalf("none set: %+v", got)
+	}
+	if got := Default().Limits.Ceilings.Settings(); got != store.DefaultCeilings() {
+		t.Fatalf("the default configuration's: %+v", got)
 	}
 	cfg, err = Load(write(t, base+"limits: { channels: 1500, ceilings: { channels: 2000, issuers: 4, max_hold: 240h } }\n"), nil)
 	if err != nil {

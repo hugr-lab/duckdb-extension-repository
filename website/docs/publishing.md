@@ -619,11 +619,16 @@ tenant.
 - **Expiry** is optional: `-expires` takes `<days>d` or an RFC 3339 time, within the server's limit (`limits.ceilings.publisher_key_lifetime`, a year by default); over the
   API, `expires_at` in RFC 3339. A year is recommended. An expired key verifies nothing.
 - **A tenant holds at most 100 keys** by default (`limits.ceilings.publisher_keys`), expired ones
-  not counted: a rotation never waits for an old key's removal.
+  not counted: a rotation never waits for an old key's removal. Counting expired ones it holds at
+  most twice that: past it an add is refused (`400`) until expired keys are removed; nothing removes
+  them by itself.
 - **Removing a key** stops it at once: keys are looked up on every request, never cached.
 
 **Rotation**: register the new key, replace the CI secret, watch the old key's `last_used_at` stop
-(`tenant publisher-key list`), then remove the old key.
+(`tenant publisher-key list`), then remove the old key. An expired key is not renewed in place: its
+own line again is `409` (the fingerprint is taken) until the expired key is removed. To extend a
+key, remove it and add it again: it gets a new id, and `purge_held` on the new key no longer
+reaches the builds recorded under the old one.
 
 ### Signed requests
 

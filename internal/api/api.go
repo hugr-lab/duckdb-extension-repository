@@ -1275,6 +1275,14 @@ func (h *Handler) record(r *http.Request, rt route, p params, method string, sw 
 		}
 		sw.tenant = t
 	}
+	// a publisher key's request names the key (spec 0053 phase 5a-3: every key acts as
+	// publisher:<tenant>; the writer coalesces by the key too)
+	keyed := func(f map[string]any) map[string]any {
+		if sw.actor.pub != nil && sw.actor.pub.KeyID != "" {
+			f["key"] = sw.actor.pub.KeyID
+		}
+		return f
+	}
 	switch {
 	case sw.authFailure != "":
 		h.o.Events.Refusal(r.Context(), sw.tenant.ID, "anonymous", "auth.failure", audit.Refused, subject,
@@ -1284,9 +1292,9 @@ func (h *Handler) record(r *http.Request, rt route, p params, method string, sw 
 		for k, v := range sw.refusal {
 			f[k] = v
 		}
-		h.o.Events.Refusal(r.Context(), sw.tenant.ID, actor, "authz.refused", audit.Refused, subject, f)
+		h.o.Events.Refusal(r.Context(), sw.tenant.ID, actor, "authz.refused", audit.Refused, subject, keyed(f))
 	case sw.status >= 500:
 		h.o.Events.Refusal(r.Context(), sw.tenant.ID, actor, "request.failed", audit.Failed, subject,
-			map[string]any{"route": route, "status": sw.status})
+			keyed(map[string]any{"route": route, "status": sw.status}))
 	}
 }
