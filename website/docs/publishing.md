@@ -129,7 +129,7 @@ install them. Aliases are `duckdb_extension`'s: a package of another
 | --- | --- |
 | Publish name `n` into the catalogue (the developer kit's route) | one of the tenant's [publisher keys](#publisher-keys) (any name) |
 | Upload a build by hand (the same route, a token) | `admin` on the tenant: a tenant administrator, never an extension's; refused while [`publishers.tenant_keys`](configuration.md#publishers) is off |
-| Take back a version of the tenant's own, lift its take-back | `admin` on the tenant ([Take-backs](upstreams.md#take-backs)) |
+| Take back a version of the tenant's own | `admin` on the tenant ([Take-backs](upstreams.md#take-backs)); only a server administrator lifts a take-back |
 | Place `n` in channel `c` by hand | `promote` covering (`c`, `n`); without `admin` on `c`, only a version live in `c`'s previous channel of the order ([below](#placing-from-the-catalogue)) |
 | Read the extension's releases in `c` | `admin` or `promote` covering (`c`, `n`) |
 | Block a body, manage the publisher keys | `admin` on the tenant (the keys: a server administrator's while `publishers.tenant_keys` is off) |
@@ -212,10 +212,10 @@ A client that sends `Expect: 100-continue` gets its `401` or `404` before sendin
 | `…/upload-slots` | too many uploads at once, of the caller, the tenant or the server | `5` | retries |
 | `…/ingest-busy` | every ingest slot is taken | `5` | retries |
 | `…/rate-limited` | the per-client rate limit | the limiter's | retries |
-| `…/catalogue-full` | the source's catalogue holds as many bytes as it may (`catalogue.max_bytes`) | none | stops: it clears only when the source's builds are purged |
+| `…/catalogue-full` | the source's backlog (the stored bodies of its builds no release holds) is at `catalogue.max_bytes` | none | stops: it clears only when the source's builds are purged |
 
-A publication's body is read before its source's catalogue is checked (`catalogue.max_bytes`: it
-carries no digest before its body), so a full catalogue costs one upload per refused publication;
+A publication's body is read before the source's backlog is checked (`catalogue.max_bytes`: it
+carries no digest before its body), so a full backlog costs one upload per refused publication;
 a body the source has already is no new entry and always passes.
 
 **Limits.** The upload must arrive at no less than `serve.min_rate` (default 16 KiB/s) and within
@@ -381,14 +381,15 @@ the time to remove a stolen key before its builds reach the channel automaticall
 Removing one of the tenant's publisher keys with `?take_back_since=<RFC 3339 time>` (`tenant
 publisher-key remove … -take-back-since <time>`; spec 0053 phase 5b-1) takes back, in the
 removal's transaction, every version of the tenant's own source with a build the key published at
-or after that time, wholly (every platform), with the reason `publisher key <fingerprint> removed`:
+or after that time, wholly (every platform), with the reason `its publisher key was removed` (the
+fingerprint is in the removal's event, not in the reason every reader sees):
 served nowhere at once, wherever it was placed, and never published again
 ([Take-backs](upstreams.md#take-backs)). The answer is `200` with `{"taken_back": [{"name",
 "version"}]}` (a version taken back already is left out); the removal's event,
 `publisher.key.remove`, carries `take_back_since` and how many it took back, and each version is a
-`catalogue.withdrawn` event. The tenant's administrators lift a version that should stay. An
-upload in flight when its key is removed is refused (`401`). A rotation without `take_back_since`
-keeps everything (`204`); `purge_held` is gone (`400`, naming `take_back_since`).
+`catalogue.withdrawn` event. A time in the future is `400`. A server administrator lifts a
+version that should stay. An upload in flight when its key is removed is refused (`401`). A
+rotation without `take_back_since` keeps everything (`204`).
 
 ## An entry's icon and summary
 

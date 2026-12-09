@@ -167,8 +167,7 @@ per claim. An Entra groups overage is not resolved.
 `promote` is never implied by `admin`. There is no `publish` verb for principals (spec 0053 phase
 5b-1): a grant naming it is `400`, and the bootstrap refuses it. A tenant's builds are published by
 its [publisher keys](publishing.md#publisher-keys) (CI) or uploaded by hand by a tenant
-administrator (`admin` on the tenant, never on an extension); a grant made before the upgrade lost
-`publish`, and one left with no verb was removed.
+administrator (`admin` on the tenant, never on an extension).
 
 ## Grants
 
@@ -276,7 +275,7 @@ when it is not the default, and `GET /extension-groups?extension=` takes `?type=
 | Who | a principal of a server issuer listed in `auth.server_admins`, or the OS user running `kista admin` | a principal holding `admin` on the tenant |
 | Token audience | `auth.server_audiences` (default `serve.public_url`) | the tenant's audiences |
 | Scope | every tenant and the server | its tenant |
-| Server-only | creating, suspending and resuming tenants; DuckDB versions and their C APIs; assigned audiences; registering signing and client keys by signer reference; `-force` on key operations; the configured credentials list; [taking back](upstreams.md#take-backs) a version of any source and lifting any take-back (a tenant administrator takes back and lifts its own source's); purging any source's build; a tenant's publisher keys while `publishers.tenant_keys` is off | - |
+| Server-only | creating, suspending and resuming tenants; DuckDB versions and their C APIs; assigned audiences; registering signing and client keys by signer reference; `-force` on key operations; the configured credentials list; [taking back](upstreams.md#take-backs) a version of any source and lifting any take-back (a tenant administrator takes back its own source's versions, and lifts none); purging any source's build; a tenant's publisher keys while `publishers.tenant_keys` is off | - |
 
 Administrators of a channel, an extension or an extension group administer that resource only.
 

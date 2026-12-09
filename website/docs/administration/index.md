@@ -20,7 +20,7 @@ the order of the first day's setup. The pages below go into each task:
 | Role | Who | Acts through | May do |
 | --- | --- | --- | --- |
 | **Server administrator** | whoever runs `kista admin` as the service's OS user; or a principal listed in `auth.server_admins`, with a token from a server issuer (`auth.server_issuers`) carrying a server audience | the CLI; the API and the console with a server token | everything, in every tenant |
-| **Tenant administrator** | a principal of one of the tenant's issuers holding a tenant-wide `admin` grant | the API and the console with a tenant token | the tenant's issuers, grants, extension groups, publisher keys, upstreams, channels and releases |
+| **Tenant administrator** | a principal of one of the tenant's issuers holding a tenant-wide `admin` grant | the API and the console with a tenant token | the tenant's issuers, grants, extension groups, publisher keys (while `publishers.tenant_keys` is on), upstreams, channels and releases; its own source's builds: an upload by hand, a purge, a take-back |
 | **Channel administrator** | `admin` granted on one channel | the API and the console | that channel's DuckDB versions, key activation and retirement, releases |
 | **Extension administrator** | `admin` granted on one extension or extension group (in a channel or all) | the API and the console | that extension's releases; its attachments with a grant in every channel |
 | **Auditor** | the `audit` verb on the tenant | the API and the console | reading the tenant's events, statistics and attachments |
@@ -32,6 +32,10 @@ Some operations are **server-only**, whatever the grant, in the CLI and the API 
 - assigning token audiences to tenants;
 - registering a key by signer reference (channel keys and client keys);
 - `force` on key activation and retirement;
+- taking back a version of any source, lifting a take-back (a tenant administrator takes back its
+  own source's versions; no one but a server administrator lifts), and purging any source's build
+  (spec 0053 phase 5b-1);
+- a tenant's publisher keys, while `publishers.tenant_keys` is off;
 - storage operations: `blob check`, `blob verify`, `blob gc` (CLI only).
 
 Server administrators come from the configuration file (`auth.server_issuers`,
@@ -61,11 +65,12 @@ its own.
 | Releases: yank, deprecate, current, visibility, purge | `release` | extension admin | yes |
 | Place a version from the catalogue (and promote it from the previous channel) | `release place` | the `promote` verb (without channel admin, only what the previous channel of the order serves) | yes (**Place…**, **Promote…**) |
 | Read the catalogue | `catalogue list`, `catalogue show` | tenant admin | no |
-| Add to or purge from the catalogue | `catalogue add`, `catalogue purge` | tenant admin (over the API: a publication into the catalogue takes one of the tenant's publisher keys, or a tenant admin's upload by hand; a purge of any source's build is the server's) | yes (**Add a build…**, **Purge…**) |
-| Take back a version, lift a take-back | `catalogue take-back`, `catalogue take-backs`, `catalogue lift` (any source: the server's) | tenant admin, its own source's (spec 0053 phase 5b-1); server: any | yes (**Take back…**, **Lift…**) |
+| Add to or purge from the catalogue | `catalogue add`, `catalogue purge` | tenant admin (over the API: a publication into the catalogue takes one of the tenant's publisher keys, or a tenant admin's upload by hand while `publishers.tenant_keys` is on; a purge of any source's build is the server's) | yes (**Add a build…**, **Purge…**) |
+| Take back a version | `catalogue take-back`, `catalogue take-backs` (any source: the server's) | tenant admin, its own source's (spec 0053 phase 5b-1); server: any | yes (**Take back…**) |
+| Lift a take-back | `catalogue lift` | server | no |
 | Blocks | `block` | tenant admin | yes |
 | Issuers, console clients, grants, extension groups | `issuer`, `grant`, `extension-group` | tenant admin | yes |
-| The tenant's publisher keys | `tenant publisher-key` | tenant admin | yes |
+| The tenant's publisher keys | `tenant publisher-key` | tenant admin (server while `publishers.tenant_keys` is off) | yes |
 | Upstreams | `upstream` | tenant admin | yes |
 | A name's source in a channel | `channel source` | channel admin | yes |
 | Follow a whole source (an upstream too: it is made in no channel, spec 0053 phase 4d) | `channel follow`, `channel unfollow` | channel admin | yes (a channel's Sources tab) |

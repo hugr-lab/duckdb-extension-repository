@@ -127,7 +127,8 @@ an administrator places (`manual`; a placement by hand is the manual rule); a ch
 follows the one set first wins a name that has no rule. A channel may set a **hold**, its delay, so new versions reach it automatically
 only once it has passed (the one delay, spec 0053). A version may be **taken back** by its source's
 tenant administrators or a server administrator: served and placed nowhere, in any channel, and
-never arriving again (spec 0053 phase 5b-1). See [The catalogue](catalogue.md).
+never arriving again from that source until a server administrator lifts it (spec 0053 phase
+5b-1). See [The catalogue](catalogue.md).
 
 ## Upstreams
 
@@ -152,7 +153,8 @@ mirrors only. See [Upstreams](upstreams.md).
 Bodies are stored once, in the one **storage domain** (`default`), however many channels, tenants
 and upstreams serve them; signatures are stored per release. The domain is a local directory, an
 S3-compatible bucket, an Azure Blob container or a Google Cloud Storage bucket, the same for every
-tenant (spec 0053). Bodies no release needs any more are removed by garbage collection. See
+tenant (spec 0053). The bodies of builds purged or trimmed from the catalogue are removed by
+garbage collection. See
 [Storage](storage.md).
 
 ## Public and private extensions

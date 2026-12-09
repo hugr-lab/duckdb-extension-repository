@@ -28,7 +28,7 @@ This page walks through what a tenant's administrators do with it. The reference
 | **Rule** | a channel's choice for a name: the source it serves it from, and a mode (below). |
 | **Follow** | a channel taking a whole source: every name of it the channel has no rule for, in a mode as a rule's (`auto` by default, or `manual`). |
 | **Delay** | the channel's hold: how long its automatic placements wait after a build's arrival. The one delay (spec 0053): a source has no hold, and a placement by hand never waits. |
-| **Take-back** | a version taken back by its source's tenant or a server administrator, with a reason: served and placed nowhere, in any channel, and never arriving again (spec 0053 phase 5b-1). |
+| **Take-back** | a version taken back by its source's tenant or a server administrator, with a reason: served and placed nowhere, in any channel, and never arriving again from that source until a server administrator lifts it (spec 0053 phase 5b-1). |
 | **Metadata** | an entry's icon (a small square PNG) and summary (one line of plain text), the same for every version: [below](#give-an-entry-an-icon-and-a-summary). |
 
 A rule's mode says what the channel takes:
@@ -52,7 +52,7 @@ holder move tested versions from `staging`.
 
 A version in the catalogue is **available** or **taken back** (with a reason: served and placed
 nowhere). A build stays in the catalogue until it is purged, or, an upstream's, trimmed
-([Upstreams](upstreams.md#the-catalogue-and-a-channels-rules)): a release no longer takes it out.
+([Upstreams](upstreams.md#the-catalogue-and-a-channels-rules)), whatever its releases do.
 
 ## Common tasks
 
@@ -246,8 +246,9 @@ administrator (`DELETE /api/v1/catalogue/builds/{id}`, the CLI). Its
 body is deleted and its row kept as a tombstone: the version stays immutable, so another body of it
 is refused for every tenant, and the same body published again brings the build back.
 
-**Room.** Each source's builds and stored bodies are bounded by `catalogue.max_bytes` (`429`,
-`catalogue-full`); purging frees a body's room at once. The tenant's own builds stay until purged.
+**Room.** Each source's backlog, the stored bodies of its builds no release holds, is bounded by
+`catalogue.max_bytes` (`429`, `catalogue-full`); a released build counts nothing, and purging a
+build frees its room at once. The tenant's own builds stay until purged.
 
 ### Take back a version of the tenant's own
 
@@ -263,13 +264,16 @@ POST /api/v1/tenants/acme/catalogue/extensions/geo_tools/versions/1.4.0/take-bac
 kista admin catalogue take-back tenant:acme geo_tools 1.4.0 -reason "CVE-2026-0001"   # the server's
 ```
 
-Every channel holding it, in any tenant, stops serving it at once, and no build of the version
-arrives from that source again, for any platform. The source's tenant and the server are told by a
-`catalogue.withdrawn` event naming who took it back; every other tenant holding it, without that.
+The tenant's route takes back a version the source has a build of (a purged one's tombstone
+counts). Every channel holding it, in any tenant, stops serving it at once, and no build of the
+version arrives from that source again, for any platform. The source's tenant and the server are
+told by a `catalogue.withdrawn` event naming who took it back; every other tenant holding it,
+without that; everyone who sees the mark sees the reason. Taking it back again replaces the reason.
 An `auto` rule does not fall back to an older version by itself: a newer version, or a placement by
-hand, is needed. The tenant's administrators lift what the tenant took back (the console's
-**Lift…**, `DELETE …/catalogue/take-backs?name=&version=`); what the server took back is a server
-administrator's to lift (`kista admin catalogue lift <source> <name> <version>`). See
+hand, is needed. Only a server administrator lifts a take-back (`kista admin catalogue lift <source>
+<name> <version>`, or `DELETE /api/v1/catalogue/take-backs?source=&name=&version=`): a tenant that
+took back a version by mistake asks the operator. A take-back binds its source only: to keep the
+same bytes out of the tenant's channels from any source, block the body. See
 [Take-backs](upstreams.md#take-backs).
 
 ### Give an entry an icon and a summary
@@ -339,12 +343,14 @@ The lengths and the icon's bounds below are the defaults of the
   licence, its links and licence text, **Edit…** (the summary, the links, the licence text, a PNG
   file, or removing the icon; it starts from the metadata and the bounds the API answers when it
   opens) on the tenant's own sources, and each version's builds: platform, DuckDB version or C API,
-  state (taken back, and when), visibility and the channels it is placed in; a taken-back version of
-  the tenant's own shows its reason, when and who. **Place…** places an available version into a
-  signed channel where the caller holds `promote` on the name (privately, or not current);
-  **Purge…** deletes a build no release holds; the tenant's administrators take back a version of
-  its own source with **Take back…** and a reason, and lift what the tenant took back with
-  **Lift…**.
+  state (taken back, and when), visibility and the channels it is placed in; a taken-back version
+  shows its reason, of any source, and the tenant's own also when and who took it back (from its
+  take-backs, paged). **Place…** places an available version into a signed channel where the caller
+  holds `promote` on the name (privately, or not current); **Purge…** deletes a build no release
+  holds; the tenant's administrators take back a version of its own source with **Take back…** and
+  a reason. A taken-back version says that a server administrator lifts it: the console offers no
+  lift. While [`publishers.tenant_keys`](configuration.md#publishers) is off, **Add a build…** is
+  not offered to the tenant's principals.
 - A channel's **Sources** tab (its administrators) shows each name's source, the rule's mode, the
   version the channel holds and what waits (`waiting`, and `waits_until` while the channel's delay
   lasts), and the placement pass's last outcome;

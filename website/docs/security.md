@@ -24,10 +24,11 @@ channel's `.well-known/duckdb-extension-repo.json`, and checks the signature on 
   adds no signature of its own; its guarantee is the allowlist, and it serves only files that verify
   with DuckDB's core keys. A passthrough channel is public to anyone who can reach it: DuckDB's
   built-in HTTP client sends no token.
-- **Released versions are immutable within their source.** A released (source, name, version,
-  DuckDB version, platform) never changes its body in the tenant, even once purged (the tenant's
-  own source: per channel). It can be yanked or purged, never
-  replaced; a purged slot stays taken. A key rotation changes only the signature. Two sources may
+- **Versions are immutable within their source, on the whole server.** A (source, name, version,
+  DuckDB version, platform) has one body: another is refused in every tenant, even once the build is
+  purged, since a purge keeps the build's row as a tombstone (the same body arriving again brings it
+  back). A release can be yanked or purged, never replaced; a purged release's slot stays taken in
+  its channel. A key rotation changes only the signature. Two sources may
   release one version under different bodies in one channel: only the selected source's is served,
   and a switch of the source, an administrator's act, is the one way the body behind a version
   changes.
@@ -38,10 +39,15 @@ channel's `.well-known/duckdb-extension-repo.json`, and checks the signature on 
   client trusts the key. Only retiring the key (after rotating to a new one) revokes it everywhere.
   See [Key rotation](administration/key-rotation.md).
 - **Take-backs** (spec 0053 phase 5b-1). A version of a source is taken back by the source's tenant
-  administrators (its own source) or a server administrator (any source), never by a publisher key:
-  served and placed nowhere at once in every tenant, never published or fetched again from that
-  source until it is lifted. Who took it back is told to the source's tenant and the server only; the reason goes with
-  the mark. A remote's revocations are never read or applied: a mirror decides for itself
+  administrators (its own source, a version it has a build of) or a server administrator (any
+  source, a version not arrived yet too), never by a publisher key: served and placed nowhere at
+  once in every tenant, never published or fetched again from that source until a server
+  administrator lifts it; only a server administrator lifts one. Who took it back is told to the
+  source's tenant and the server only; the reason goes with the mark, to every reader. A take-back
+  binds its source only: the same bytes from another source are kept out of a tenant's channels by
+  a [block](publishing.md#blocking-a-body). Until a later phase of spec 0053 makes upstreams the
+  server's, a tenant can add a second upstream of a repository whose version the server took back
+  from the first. A remote's revocations are never read or applied: a mirror decides for itself
   ([Upstreams](upstreams.md#revocations-from-a-kista)).
 
 ## Intake verification
@@ -68,8 +74,8 @@ spooled locally, verified, and the same spool is committed, with no second fetch
   is mirrored. The channel decides whom it asks (spec 0053 phase 4b): a channel whose rule names a
   lazy or pull-through upstream, or that follows one, lets its own `install` holders drive that
   upstream's fetches (an upstream is made in no channel, spec 0053 phase 4d). Following such an upstream is a
-  channel administrator's act, as giving `install` is: the fetches fill the upstream's catalogue
-  (its builds and bodies, up to `catalogue.max_bytes`), and what they bring lands there for
+  channel administrator's act, as giving `install` is: the fetches fill the catalogue with the
+  upstream's builds (its backlog bounded by `catalogue.max_bytes`), and what they bring lands there for
   every channel taking the upstream.
 
 A build that fails any check is rejected: a publication gets an error answer, and an upstream run
@@ -279,10 +285,11 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
   writes every entry's metadata of the source (icon, summary, links, licence text), an
   administrator's upload's too; it attaches SBOMs and provenance to the bodies the tenant's keys
   published, and supersedes their documents; the licence keys its builds declare count for the
-  source's entry once a build is released; its uploads fill the source's `catalogue.max_bytes`
-  (further publications `429` until the tenant purges). Remove it with `take_back_since` (spec 0053
-  phase 5b-1): every version it published since that time is taken back, served nowhere at once
-  wherever it was placed and never published again; the tenant's administrators lift what should
+  source's entry once a build is released; its uploads fill the source's backlog, bounded by
+  `catalogue.max_bytes` (further publications `429` until the tenant purges). Remove it with
+  `take_back_since` (spec 0053 phase 5b-1): every version it published since that time is taken
+  back, served nowhere at once wherever it was placed and never published again; a server
+  administrator lifts what should
   stay. A tenant administrator's upload by hand reaches as far: what it uploads is placed by the
   same follows and `auto` rules, without `promote`; with `publishers.tenant_keys` off no tenant
   principal uploads, and only a server administrator adds the keys. Keys are not narrowed to names or channels; the channels

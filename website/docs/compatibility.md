@@ -30,8 +30,9 @@ For the database schema between releases, see [Upgrading](administration/upgradi
    meaning. A few members are frozen: the same name, type and meaning in every major, so a reader
    can file an item it cannot read.
 5. **An unreadable item is not an absent one.** Where absence means "remove", an item the reader
-   cannot read removes nothing it may name. What can only take away (a withdrawal, a revocation) is
-   applied in its mildest known form.
+   cannot read removes nothing it may name. A remote's removals (its withdrawals, take-backs,
+   yanks and blocks) are never applied here, read or not
+   ([a remote's revocations](upstreams.md#revocations-from-a-kista)).
 
 Nothing unknown is ever applied or shown. What waits leaves a count and a reason word from a closed
 list, to administrators.

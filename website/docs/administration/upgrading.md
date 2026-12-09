@@ -190,9 +190,10 @@ so the operator declares it:
 
 ### Take-backs, the build's lifetime, tenant keys and the `publish` verb (spec 0053, phase 5b-1)
 
-A tenant is a source like any other: its administrators take back its own versions, the server
-takes back any source's, a remote's revocations are no longer read, a build lives as long as the
-catalogue keeps it, and `publish` is a publisher key's alone.
+A tenant is a source like any other: its administrators take back its own versions, a server
+administrator takes back any source's and alone lifts a take-back, a remote's revocations are no
+longer read, a build lives as long as the catalogue keeps it, and `publish` is a publisher key's
+alone.
 
 - **Check before the upgrade, with the old binary**: migration `0070_taken_back` refuses what
   `0069_sources` refuses (an upstream, a build, or a row naming a source: a channel's rule or
@@ -203,7 +204,7 @@ catalogue keeps it, and `publish` is a publisher key's alone.
   no `bootstrap.upstreams`) passes. To start from a fresh store, follow
   [phase 4a](#rules-and-follows-on-the-catalogue-spec-0053-phase-4a-a-fresh-store).
 - **Migration `0070_taken_back`** makes `taken_back` (a row per build of a taken-back version and
-  one for the version, whose writer, the source or the server, says whose lift it is), drops
+  one for the version, with its reason, who took it back and when), drops
   `withdrawn_versions`, `upstream_revocations`, `upstream_blocks`, `upstream_yanks`, the upstreams'
   `revocations` and `revocations_etag`, and the builds' `withdrawn_reason` and `revoked_at`, and
   adds `builds.purged_at` (a purged build's tombstone). It strips `publish` from every grant and
@@ -219,8 +220,11 @@ catalogue keeps it, and `publish` is a publisher key's alone.
     `/api/v1/catalogue/{source}/…/take-back`, the server's), `…/upstreams/{name}/revocations[/{build}]`,
     an upstream's `revocations` member at creation (`400`, an unknown member), `?purge_held=true` on a
     key's removal (`400`, naming `take_back_since`); the catalogue's `revoked` list, a build's
-    `revoked_at` and `withdrawn_reason` (the reason is the take-back's row), the problem type
-    `revoked`; `older_than_source`'s `revocations_unknown`.
+    `revoked_at`, the problem type `revoked`; `older_than_source`'s `revocations_unknown`. A build's
+    `withdrawn_reason` stays in the catalogue's answers, now read from the take-back's row, for
+    every source and every reader, and a release of a taken-back build carries it too.
+  - The CLI's `REVOKED` columns (`catalogue list`, `catalogue show`): gone, and `WITHDRAWN` is now
+    `TAKEN BACK`; scripts reading the columns by position or name adjust.
   - The removed commands and flags, which exit `2` naming their replacement: `catalogue withdraw`
     (`catalogue take-back <source> <name> <version> -reason <text>`, `catalogue lift <source> <name>
     <version>`), `catalogue purge <tenant> <build-id>` (`catalogue purge <build-id>`), `upstream
@@ -230,32 +234,50 @@ catalogue keeps it, and `publish` is a publisher key's alone.
     `upstream.revocation.lift`: they are no longer written, and a `kind` filter naming them is `400`.
 - **What changes:**
   - **Take-backs** ([Upstreams](../upstreams.md#take-backs)): the tenant's administrators take back
-    and lift their own source's versions (the console's **Take back…** and **Lift…**); a server
-    administrator any source's. A take-back reaches every tenant holding the version, and no build
-    of it arrives again from that source; the reason goes with the mark, who took it back only to
-    the source's tenant and the server. `catalogue.withdrawn` gains `by` and `rows`, and
-    `catalogue.lift` is new.
+    their own source's versions that have a build (the console's **Take back…**); a server
+    administrator any source's, a version not arrived yet too, by `POST
+    /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back`, naming an upstream
+    `upstream:<id>` (its `id` is now in the upstream's answer and in `upstream list` and `upstream
+    show`). Only a server administrator lifts one (`DELETE /api/v1/catalogue/take-backs?source=&name=&version=`,
+    `kista admin catalogue lift`); `GET /api/v1/catalogue/take-backs` lists every source's. A
+    take-back reaches every tenant holding the version, and no build of it arrives again from that
+    source; taking it back again replaces the reason. The reason goes with the mark, to every
+    reader; who took it back only to the source's tenant and the server. A take-back binds one
+    source: block a body to keep it out of a tenant's channels from any source.
+  - **Events of a take-back**: `catalogue.withdrawn` gains `by` and `rows`, and its `channels`
+    counts every channel it bumped, in any tenant (each other tenant's own event, without `by`,
+    counts its own, and may come twice after a crash); `catalogue.lift` is new. A mirror's cell
+    refused for a taken-back version has the new outcome `taken_back` (`upstream cells -outcome
+    taken_back`): a filter or an alert on cell outcomes takes it.
   - **A remote's revocations are never read or applied** (the owner's decision): a mirror of a kista
     no longer reads `-/revocations` (a store holding an upstream does not pass the check, so none
     was applied here). A version removed at the remote is no longer synced, and what landed stays:
     block or take back here what must go. A bundle's revocations are ignored, and an export writes
-    none. `-/revocations` is still served until a later phase.
-  - **A stolen key** is removed with `take_back_since=<time>`: every version it published since then
-    is taken back, served nowhere at once (before, `purge_held` purged what no release held and left
-    the rest served, revoked).
+    none. `-/revocations` is still served until a later phase. Whether a `repository` mirror's
+    source is a kista (`remote_kista`) is now read from the first page of its `-/names`, for a
+    mirror with `*` only.
+  - **A stolen key** is removed with `take_back_since=<time>` (a time in the future is `400`): every
+    version it published since then is taken back, served nowhere at once, with the reason `its
+    publisher key was removed` (before, `purge_held` purged what no release held and left the rest
+    served, revoked).
   - **The build's lifetime**: a release no longer takes its build out of the catalogue; a tenant's
     own builds stay until purged; `catalogue.keep_landed` trims upstream sources only. A purge (of a
     build no release holds, a once-released or taken-back one too, by the tenant's administrators or
     a server administrator) keeps the build's row as a tombstone: the version stays immutable for
     every tenant, and the same body published again brings it back. `catalogue.max_bytes` counts a
-    source's builds and stored bodies, evicting the least recently used ones nothing holds before it
-    refuses.
+    source's backlog only, the stored bodies of its builds no release holds (released builds count
+    nothing), evicting an upstream's trimmed builds, least recently used first, before it refuses;
+    a dry run evicts nothing. A removed upstream, and an entry or a platform removed from one,
+    keeps no build that no release holds.
   - **`publishers.tenant_keys`** ([configuration](../configuration.md#publishers), on by default):
     off, a server administrator adds and removes a tenant's publisher keys and no tenant principal
-    uploads by hand.
+    uploads by hand: those are `403` with the new problem type `forbidden`. The tenant's answer
+    (`GET /api/v1/tenants/{t}`) carries it as `tenant_keys`, and the console hides those controls.
+    `server.start` digests the `publishers` section too (15 sections).
   - **Events**: a tenant source's `catalogue.arrival`, `catalogue.meta`, `catalogue.purge`,
-    `catalogue.withdrawn` and `catalogue.lift` are also server events; `catalogue.purge` gains
-    `source` and `releases`, and loses the removed key's `key`; `publisher.key.remove` carries
+    `catalogue.withdrawn` and `catalogue.lift` are also server events (past
+    `events.max_rows_per_tenant` at the server, these copies go first and the server's own events
+    stay); `catalogue.purge` gains `source` and `releases`, and loses `key` and `reason`; `publisher.key.remove` carries
     `take_back_since` and `taken_back` instead of `purge_held`, `purged` and `kept`.
   - **The developer kit**: extension-ci-tools `0f64905` or later still works unchanged (it publishes
     with a key).

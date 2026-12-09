@@ -368,9 +368,9 @@ missing or corrupt body](administration/backup-restore.md#repairing-a-missing-or
 ## Garbage collection
 
 kista deletes what nothing serves and nothing can serve again: an upstream's builds without a
-release that the [catalogue](upstreams.md#the-catalogue-and-a-channels-rules) no longer keeps (a
+release that the [catalogue](upstreams.md#the-catalogue-and-a-channels-rules) has trimmed (a
 tenant's own builds stay until an administrator purges them, spec 0053 phase 5b-1; a purge deletes
-the body and keeps the build's row), body records no Build uses, streams no
+the body and keeps the build's row as a tombstone), body records no Build uses, streams no
 record references, `fs` leftovers in `tmp/`, incomplete S3 uploads, and attachment objects without
 a record. A body served by a release is never collected. The catalogue is the server's: a pass
 looks at every source's builds, a deleted tenant's and a removed upstream's included.
@@ -416,8 +416,12 @@ when no pin keeps it, a rule is in force there and `gc.interval` is set (or by a
 before, a pin or not). A purge deletes the release and its
 signatures; its slot (channel, source, name, version, platform, and the DuckDB version or C API
 major) stays taken for good, so its source can never release another body there (a slot purged
-before schema 34 stays taken for every source). The Build loses its reference and the collector removes it, then the body,
-then the stream, each a grace apart.
+before schema 34 stays taken for every source). The build stays in the catalogue: a release's purge
+frees no build. A tenant's own build goes only when it is purged itself, its row kept as a
+tombstone, so the version stays immutable on the whole server (another body of it is refused in
+every tenant); an upstream's goes once the catalogue trims it ([its
+lifetime](upstreams.md#the-catalogue-and-a-channels-rules)). The collector then removes the body, and
+the stream, a grace apart.
 
 ```bash
 kista admin -config kista.yaml release yank  acme/prod <release-id>

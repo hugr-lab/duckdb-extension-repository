@@ -230,9 +230,11 @@ once the follow was removed (only an apply does, after `-rearm` and with `-adopt
 | `POST /{name}/duckdb-versions {"duckdb_versions": [...]}` (`If-Match`; `[]` for the server's) | `upstream duckdb-versions <tenant> <name> <v,...>\|-` ([What is fetched](#what-is-fetched)) |
 | `POST /{name}/fetch {"fetch": "eager" or "lazy"}` (`If-Match`) | `upstream fetch <tenant> <name> eager\|lazy` ([Lazy mirrors](#lazy-mirrors)) |
 
-`POST /{name}/extensions` on an existing name replaces its `versions` and `eager` (`200`). The
-revocations routes and `upstream add -revocations` are gone (spec 0053 phase 5b-1: [a remote's
-revocations](#revocations-from-a-kista) are never read or applied).
+`POST /{name}/extensions` on an existing name replaces its `versions` and `eager` (`200`). An
+upstream's answer, and `upstream list` and `upstream show`, carry its `id`: the server's catalogue
+routes ([take-backs](#take-backs), [purges](#purging-a-build)) name an upstream source
+`upstream:<id>` until a later phase of spec 0053 names it by its name too, and a source they do not
+find is `404` with a detail naming that form.
 The upstream's `ETag` moves with every change to it or its lists; a sync does not move it.
 
 **Removing** an upstream keeps the releases its builds were placed as (they belong to the channels;
@@ -300,10 +302,12 @@ since):
 
 A run in which a cell was refused ends with `error` "the run failed: …": failed, not interrupted,
 so it is not retried after 5 minutes, and its next run comes at its usual time. A run that only
-skipped cells did not fail. A dry run skips and decides the same way. The cells come once there is
-room: an arrival first evicts the source's least recently used builds that no release holds and
-nothing waits for ([Room](#the-catalogue-and-a-channels-rules)), administrators purge, or the
-operator raises `catalogue.max_bytes`.
+skipped cells did not fail. A dry run skips and decides the same way, and evicts nothing. The cells
+come once there is room: an arrival first evicts the upstream's trimmed builds, least recently used
+first ([Room](#the-catalogue-and-a-channels-rules)); otherwise lower `catalogue.keep_landed`, remove
+entries or platforms the upstream no longer needs (their builds are then trimmed), or raise
+`catalogue.max_bytes`. Purging a build a cell holds makes no room for long: the next run fetches it
+again.
 
 A pull-through fetch and a lazy mirror's first request check the same before the download; a cell
 skipped or refused so is answered as a failed fetch and not fetched again within
@@ -457,19 +461,24 @@ tasks and the console's screens). A version is immutable within its source, the 
 included: another body of a version a source has, or had (a purged build keeps its slot, below),
 is refused (`409`, for every tenant; a mirror's cell is `conflict`).
 
-**A build's lifetime is the catalogue's** (spec 0053 phase 5b-1): a release no longer takes its
-build out of it, and a tenant's own builds stay until they are [purged](#purging-a-build). An
-upstream's build no release holds is kept while a cell of the upstream holds its body, a channel
+**A build's lifetime is the catalogue's** (spec 0053 phase 5b-1): releases do not change it. A
+tenant's own builds stay until they are [purged](#purging-a-build), after the tenant's deletion too.
+An upstream's build no release holds is kept while a cell of the upstream holds its body, a channel
 that would place it waits out its delay, or it is among the `catalogue.keep_landed` newest versions
-of its name, platform and slot (3 by default); the placement pass's hourly sweep leaves the others
-to the collector (spec 0016), which also takes a [taken-back](#take-backs) upstream build no
-release holds. The trim is the upstreams' only: their bodies can be fetched again.
+of its name, platform and slot (3 by default); a removed upstream's builds, and those of an entry or
+a platform removed from it, are kept by none of these, only by a release. The placement pass's
+hourly sweep leaves the others to the collector (spec 0016), which also takes a
+[taken-back](#take-backs) upstream build no release holds. The trim is the upstreams' only: their
+bodies can be fetched again.
 
-**Room.** A source's builds and stored bodies count toward `catalogue.max_bytes`
-([configuration](configuration.md#catalogue)); a purged build's tombstone counts nothing. An
-arrival that does not fit first evicts that source's least recently used builds that no release
-holds and nothing waits for, then is refused (`429`, `catalogue-full`): a tenant's own source makes
-room by purging. An administrator's `catalogue add` is not bounded.
+**Room.** `catalogue.max_bytes` bounds each source's backlog
+([configuration](configuration.md#catalogue)): the stored bodies of its builds that no release
+holds, landed or not, and its entries' icons. A build a release holds counts nothing, nor does a
+purged build's tombstone. An arrival that does not fit first evicts the upstream's trimmed builds
+(neither landed, released nor taken back), least recently used first, then is refused (`429`,
+`catalogue-full`). A tenant's own source makes room by purging builds no release holds; an
+upstream's as [a run at a full catalogue](#a-run-at-a-full-catalogue) says. An administrator's
+`catalogue add` is not bounded.
 
 A channel takes from the catalogue by its **rule** for each name: the source above, and a **mode**
 an administrator gives it.
@@ -486,8 +495,8 @@ Every rule has a mode.
   (or `-mode` alone to change the mode), or `PUT …/sources/{name}` with `{"source": "…", "mode":
   "auto"}`. A new rule set without a mode is `manual` (in a passthrough channel, `follow`). The
   tenant's own source (`tenant:<tenant>`) takes `auto` rules as any source: a channel taking it
-  automatically places whatever the tenant's keys and principals publish, after its delay. A
-  passthrough channel's rules name its one upstream; its follow writes them.
+  automatically places whatever the tenant's publisher keys publish and its administrators upload,
+  after its delay. A passthrough channel's rules name its one upstream; its follow writes them.
 - **Visibility**: a placement serves a build as its source gives it now, never wider: a mirror's as
   its upstream is now (private while the upstream is private or removed), a publication's as it
   arrived; and a version private in a channel stays private in the slots a `manual` rule completes. A
@@ -501,8 +510,9 @@ Every rule has a mode.
   placed at once besides (spec 0053 phase 4b), by the same rules, when its run or import ends or its
   lazy or pull-through fetch lands; the pass's next look keeps its records.
 - **A mirror under a `manual` rule** fetches a new version into the catalogue without placing it:
-  the build is kept until a release takes it. A lazy or pull-through fetch under such a rule lands
-  too, and the request misses.
+  the build waits there, kept as [its lifetime](#the-catalogue-and-a-channels-rules) says, for a
+  placement by hand. A lazy or pull-through fetch under such a rule lands too, and the request
+  misses.
 - **Placing by hand**: `kista admin release place <tenant>/<channel> -name <name> -source <source>
   -version <v>`, or `POST …/channels/{c}/extensions/{ext}/releases/place` with `{"source": "…",
   "version": "…"}` (see [Publishing](publishing.md#placing-from-the-catalogue)). A placement by hand
@@ -579,10 +589,10 @@ hand never waits.
 
 ### Take-backs
 
-A **take-back** (spec 0053 phase 5b-1; spec 0033 phase B's withdrawal) takes a version of a source
-out of the catalogue, with a reason: from then on every build of it is served nowhere and placed
-nowhere, in any channel of any tenant, and no build of the version arrives again from that source,
-for any platform or body. Versions are immutable: a fix is a new version.
+A **take-back** (spec 0053 phase 5b-1) takes a version of a source out of the catalogue, with a
+reason: from then on every build of it is served nowhere and placed nowhere, in any channel of any
+tenant, and no build of the version arrives again from that source, for any platform or body, until
+a server administrator lifts it. Versions are immutable: a fix is a new version.
 
 | Who | Which source | Route | CLI |
 | --- | --- | --- | --- |
@@ -600,17 +610,26 @@ POST /api/v1/tenants/acme/catalogue/extensions/geo_tools/versions/1.4.0/take-bac
 ```
 
 The body is `{"reason": …}`, 1 to 400 bytes of printable text. A publisher key never takes back
-(`401`): a stolen key is removed with `take_back_since` ([Holds](#holds)). An upstream's version is
-the server's to take back, named by the upstream's id (`upstream:<id>`, as the `install` events
-name its builds' source; by name from a later phase). A server administrator on a tenant's route
-acts as its administrators.
+(`401`): a stolen key is removed with `take_back_since` ([Holds](#holds)). On the tenant's route
+the version needs a build in the source, a purged build's tombstone included (`404` otherwise); the
+server's route also takes back a version that has not arrived yet, so it never arrives. An
+upstream's version is the server's to take back, named by the upstream's id (`upstream:<id>`, which
+`upstream show` prints and the `install` events name its builds' source by; by name from a later
+phase). A server administrator on a tenant's route acts as its administrators.
+
+**A take-back binds one source.** The same bytes brought by another source (another upstream of the
+same repository, or another tenant publishing them) are that source's and are not taken back. To
+keep a body out of a tenant's channels whatever brings it, the tenant's administrators
+[block](publishing.md#blocking-a-body) it. Until a later phase of spec 0053 makes upstreams the
+server's, a tenant's administrators can add a second upstream of the same repository, which a
+take-back of the first does not reach.
 
 - **Rows.** A take-back writes one row per build of the version (its platform and body hash) and
   one for the version (platform and body hash empty), so no later build of it arrives, whether or
   not a build of it is left (purged, collected, or not arrived yet). A row has no link to a build:
-  it survives the trim and a purge. Each row says whose it is to lift (`written_by`: `source` on a
-  tenant's route, `server` on the server's); the server's take-back of a version the source took
-  back makes its rows the server's. Taking back again changes nothing (`"already": true`).
+  it survives the trim and a purge. Taking back a taken-back version again writes no row
+  (`"already": true`): it replaces the rows' reason and who took it back, and bumps the channels
+  holding its releases, so they serve the new reason.
 - **Immediate.** In one transaction, under the lock every intake of the source takes, every build
   of the version is marked (`state` `withdrawn`, with `withdrawn_at`) and every channel holding a
   release of one, in any tenant not being deleted, gets its release version bumped: the next
@@ -627,26 +646,29 @@ acts as its administrators.
 - **Who is told**: a `catalogue.withdrawn` event (the source, name, version, reason, who took it
   back, the builds, the rows and how many channels it bumped) in the source's tenant and at the
   server; every other tenant whose channels hold its builds gets one without who took it back
-  (actor `system:take-back`), written after the commit and finished by the placement pass if a
-  crash interrupts it.
-- **Who reads what**: the reason goes with the mark everywhere it is shown; `by`, who took it back,
-  is shown only to the source's tenant and the server.
-- **Answer**: `{"source", "name", "version", "reason", "rows": [...], "builds": [ids], "already"}`.
+  (actor `system:take-back`), written after the commit, at least once: the placement pass finishes
+  what a crash interrupted, so a tenant may get it twice.
+- **Who reads what**: the reason goes with the mark wherever it is shown, to every reader: a
+  catalogue build's and a release's `withdrawn_reason`, the index, `-/revocations`, a bundle's
+  export. `by`, who took it back, is shown only to the source's tenant and the server.
+- **Answer**: `{"source", "name", "version", "package_type" (omitted for the default), "reason",
+  "rows": [...], "builds": [ids], "already"}`.
 
-**Lists.** `GET /api/v1/tenants/{t}/catalogue/take-backs[?name=&version=&type=]` (the tenant's
-administrators: its own source's rows) and `GET /api/v1/catalogue/take-backs[?source=&name=&version=&type=]`
-(server administrators; `kista admin catalogue take-backs [-source s] [-name n]`), paged. A row:
-`id`, `source`, `name`, `version`, `platform`, `body_hash`, `by`, `written_by`, `reason`,
-`taken_at`, `fanned` (the other tenants were told).
+**Lists.** `GET /api/v1/tenants/{t}/catalogue/take-backs[?name=&version=&type=&cursor=&limit=]`
+(the tenant's administrators: its own source's rows) and `GET
+/api/v1/catalogue/take-backs[?source=&name=&version=&type=&cursor=&limit=]` (server
+administrators; `kista admin catalogue take-backs [-source s] [-name n]`), paged by `next`. A row:
+`id`, `source`, `package_type` (omitted for the default), `name`, `version`, `platform`,
+`body_hash`, `by`, `reason`, `taken_at`.
 
-**Lifting** is per version. `DELETE /api/v1/tenants/{t}/catalogue/take-backs?name=&version=[&type=]`
-(the tenant's administrators) lifts the rows its own source wrote; a version only the server took
-back is `404` there. `DELETE /api/v1/catalogue/take-backs?source=&name=&version=[&type=]` (server
-administrators; `kista admin catalogue lift <source> <name> <version>`) lifts every row of the
-version. A lift clears the builds' marks, bumps the channels holding their releases (served again),
-and makes the source's rules and follows due, so the placement pass places what they never placed;
-it is a `catalogue.lift` event, told as a take-back is. The answer: `{"source", "name", "version",
-"lifted": [rows], "builds": [ids]}`.
+**Lifting** is a server administrator's alone, per version, whoever took it back: `DELETE
+/api/v1/catalogue/take-backs?source=&name=&version=[&type=]` (`kista admin catalogue lift <source>
+<name> <version>`) deletes every row of the version. A lift clears the builds' marks, bumps the
+channels holding their releases (served again), and makes the source's rules and follows due, so
+the placement pass places what they never placed; an upstream's cells of the name are fetched again
+at its next run, so what the take-back kept out arrives. It is a `catalogue.lift` event, told as a
+take-back is. The answer: `{"source", "name", "version", "lifted": [rows], "builds": [ids]}`; `400`
+without a name and a version, `404` when the version has no take-back.
 
 ### Purging a build
 
@@ -1004,7 +1026,8 @@ read. For each of the plan's sources:
 | an upstream's build of the cell's body (an own channel: a servable release) | its file: the stored body with the signature its source made (an own channel: a signature by a key the plan pins, the serving key first) |
 | that build or release, whose body the site already holds (`body_hash` in the plan) | `unchanged`, no file |
 | a private upstream's cell that has a record, or a private build, without `-private <prefix>` (checked first: nothing else of it is told) | `rejected`, "private on the exporting kista" |
-| an upstream's build taken back; an own channel's release yanked (a block too) or deprecated | `rejected`, "withdrawn on the exporting kista" |
+| an upstream's build taken back | `rejected`, "taken back on the exporting kista", with the take-back's reason |
+| an own channel's release yanked (a block too) or deprecated | `rejected`, "withdrawn on the exporting kista" |
 | an upstream's build whose body is blocked in the tenant | `rejected`, "blocked on the exporting kista" |
 | the mirror refused the cell (rejected, blocked) | `rejected`, with the mirror's reason |
 | a `conflict` cell (the source rebuilt a version the catalogue holds) | the newest build the catalogue kept for the cell that may leave, as above |
