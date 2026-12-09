@@ -1024,14 +1024,10 @@ func scanCell(r interface{ Scan(...any) error }) (UpstreamCell, error) {
 	return c, err
 }
 
-// PutCell records a cell's outcome.
+// PutCell records a cell's outcome, whatever its record was (a lazy mirror's cell failed before its
+// fetch started: a record without an ETag undoes nothing; a fetch's record is PutCellOver's).
 func (t *Tx) PutCell(ctx context.Context, c UpstreamCell) error {
-	if len(c.ETag) > 256 {
-		c.ETag = ""
-	}
-	if len(c.Detail) > 1000 {
-		c.Detail = strings.ToValidUTF8(c.Detail[:1000], "")
-	}
+	c = cellBounds(c)
 	if _, err := t.exec(ctx, "DELETE FROM upstream_cells WHERE upstream_id = ? AND duckdb_version = ? AND platform = ? AND name = ?",
 		c.UpstreamID, c.DuckDBVersion, c.Platform, c.Name); err != nil {
 		return err
@@ -1040,6 +1036,53 @@ func (t *Tx) PutCell(ctx context.Context, c UpstreamCell) error {
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.UpstreamID, c.DuckDBVersion, c.Platform, c.Name, nullable(c.ETag), nullable(c.BodyHash),
 		c.Outcome, nullable(c.Detail), t.s.d.timeArg(c.FetchedAt))
 	return err
+}
+
+// cellBounds keeps a record within its columns: an ETag past 256 bytes is not kept (the next fetch
+// is unconditional), a detail is cut at 1000 bytes.
+func cellBounds(c UpstreamCell) UpstreamCell {
+	if len(c.ETag) > 256 {
+		c.ETag = ""
+	}
+	if len(c.Detail) > 1000 {
+		c.Detail = strings.ToValidUTF8(c.Detail[:1000], "")
+	}
+	return c
+}
+
+// PutCellOver records a fetch's outcome of a cell over the record the fetch started from (prev; its
+// zero value: the cell had none), a compare-and-set on the record's ETag (spec 0053 phase 5b-1, the
+// post-PR review): when the stored ETag is no longer prev's (a lift, the trim, the collector, an
+// eviction or a purge cleared it meanwhile, or another fetch recorded the cell), or a record appeared
+// where prev had none, the newer record stays and nothing is written. A 304 written back so never
+// restores an ETag cleared during the fetch. It reports whether it wrote.
+func (t *Tx) PutCellOver(ctx context.Context, c, prev UpstreamCell) (bool, error) {
+	c = cellBounds(c)
+	var res sql.Result
+	var err error
+	if prev.Outcome == "" {
+		res, err = t.exec(ctx, `INSERT INTO upstream_cells (upstream_id, duckdb_version, platform, name, etag, body_hash, outcome, detail, fetched_at)
+SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM upstream_cells WHERE upstream_id = ? AND duckdb_version = ? AND platform = ?
+AND name = ?)`, c.UpstreamID, c.DuckDBVersion, c.Platform, c.Name, nullable(c.ETag), nullable(c.BodyHash), c.Outcome, nullable(c.Detail),
+			t.s.d.timeArg(c.FetchedAt), c.UpstreamID, c.DuckDBVersion, c.Platform, c.Name)
+	} else {
+		// the ETag compared NULL-safely: a record without one is matched by IS NULL (prev's was read
+		// back from the column, so an ETag the bounds dropped is "" there too)
+		q, args := `UPDATE upstream_cells SET etag = ?, body_hash = ?, outcome = ?, detail = ?, fetched_at = ?
+WHERE upstream_id = ? AND duckdb_version = ? AND platform = ? AND name = ? AND etag `, []any{nullable(c.ETag), nullable(c.BodyHash), c.Outcome,
+			nullable(c.Detail), t.s.d.timeArg(c.FetchedAt), c.UpstreamID, c.DuckDBVersion, c.Platform, c.Name}
+		if prev.ETag == "" {
+			q += "IS NULL"
+		} else {
+			q, args = q+"= ?", append(args, prev.ETag)
+		}
+		res, err = t.exec(ctx, q, args...)
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // DeleteCell removes a cell (one that left the matrix).

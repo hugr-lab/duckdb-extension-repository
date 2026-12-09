@@ -754,14 +754,19 @@ func (t *Tx) forgetCellBody(ctx context.Context, buildID string) error {
 	return t.forgetCells(ctx, source, name, body)
 }
 
-// forgetCells clears the ETags of an upstream source's cells of a name that name a body.
+// forgetCells clears the ETags of an upstream source's cells of a name that hold a body: landed or
+// unchanged, or failed keeping it (spec 0053 phase 5b-1, the post-PR review). A refusal's record
+// (taken_back, conflict, blocked, rejected) names a body it never held: its ETag stays, so a
+// taken-back body the collector took is not downloaded again while the source answers the same. A
+// fetch in flight writes its record over the cleared one only while the ETag it started from is still
+// stored (PutCellOver), so it never restores the ETag cleared here.
 func (t *Tx) forgetCells(ctx context.Context, source, name, body string) error {
 	uid, ok := strings.CutPrefix(source, SourceUpstreamPrefix)
 	if !ok {
 		return nil
 	}
-	_, err := t.exec(ctx, "UPDATE upstream_cells SET etag = NULL WHERE upstream_id = ? AND name = ? AND body_hash = ? AND etag IS NOT NULL",
-		uid, name, body)
+	_, err := t.exec(ctx, `UPDATE upstream_cells SET etag = NULL WHERE upstream_id = ? AND name = ? AND body_hash = ? AND etag IS NOT NULL
+AND outcome IN (?, ?, ?)`, uid, name, body, CellLanded, CellUnchanged, CellFailed)
 	return err
 }
 

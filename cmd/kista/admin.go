@@ -2684,8 +2684,8 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		switch {
 		case tb.Already && len(tb.Rows) == 0:
 			fmt.Fprintln(a.errw, "the version was taken back already, with this reason")
-		case tb.Already: // taken back again: the new reason is served and told
-			a.logf("catalogue take-back %s %s %s again, its reason changed (%d rows)", pos[0], pos[1], pos[2], len(tb.Rows))
+		case tb.Already: // taken back again: the rows take this reason and actor (a new reason is served and told)
+			a.logf("catalogue take-back %s %s %s again, its rows taking this reason (%d rows)", pos[0], pos[1], pos[2], len(tb.Rows))
 		default:
 			a.logf("catalogue take-back %s %s %s (%d rows, %d builds)", pos[0], pos[1], pos[2], len(tb.Rows), len(tb.Builds))
 		}

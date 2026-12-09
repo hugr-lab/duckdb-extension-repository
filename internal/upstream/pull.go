@@ -459,14 +459,15 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	if lazy { // spec 0032: first requests have a gate of their own per host and tenant, so a run does not hold them back
 		gate = s.gates().host("ask "+u.TenantID+" "+pu.Host, s.Config.lazyPerHost())
 	}
-	room, err := s.newBodyRoom(ctx, u, false) // spec 0038: checked before the download
+	room, err := s.newBodyRoom(ctx, u) // spec 0038: checked before the download
 	if err != nil {
 		if lazy { // a fetch that cannot start, as above
 			p.putFailed(ctx, u, m, "the catalogue's use could not be read")
 		}
 		return store.CellFailed, err
 	}
-	rec := s.cell(ctx, actor, t, u, e, keys, base, gate, cell{m.DuckDBVersion, m.Platform, m.Name}, prev, false, triggerAsk, room, nil)
+	var refusedVersion string
+	rec := s.cell(ctx, actor, t, u, e, keys, base, gate, cell{m.DuckDBVersion, m.Platform, m.Name}, prev, false, triggerAsk, room, nil, &refusedVersion)
 	if ctx.Err() != nil {
 		return "", nil // stopping, or the lease was lost: nothing is recorded
 	}
@@ -495,10 +496,7 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	// a "*" upstream records taken cells only: names probed by callers do not pile up
 	if listed || taken[rec.Outcome] {
 		wctx := context.WithoutCancel(ctx)
-		if err := s.Store.InTenantTx(wctx, u.TenantID, nil, func(tx *store.Tx) error {
-			if err := tx.PutCell(wctx, rec); err != nil {
-				return err
-			}
+		if _, err := s.recordCell(wctx, u.TenantID, rec, prev, refusedVersion, func(tx *store.Tx) error {
 			// a cell turning into a refusal is an event (spec 0010), as in a run
 			if refusal[rec.Outcome] && rec.Outcome != prev.Outcome {
 				return tx.Event(wctx, u.TenantID, actor.String(), "upstream.rejected", "upstream:"+u.Name,

@@ -93,7 +93,10 @@ A cell's binary is taken into the catalogue only if every step passes:
    `blob.max_body` + 1 MiB, at no less than `upstreams.min_rate` after 30 seconds, within
    `upstreams.fetch_timeout`. The answer is spooled to a temporary file first, so a slow upstream
    never holds a storage ingest slot. `If-None-Match` is sent with the cell's last ETag when its last
-   outcome was `landed`, `unchanged` or `conflict`.
+   outcome was `landed`, `unchanged`, `conflict` or `taken_back`. The cell's record is written over
+   the one its fetch started from only while the stored ETag is still that one: an ETag a lift, the
+   trim, the collector, an eviction or a purge cleared meanwhile stays cleared (a `304` in flight
+   does not write it back), and a record another fetch wrote meanwhile stays.
 2. **Decompress** a gzip answer, under `blob.max_body` + 256 bytes.
 3. **Signature**: the last 256 bytes must verify over the body with the upstream's keys. The key that
    verified is recorded.
@@ -465,11 +468,15 @@ is refused (`409`, for every tenant; a mirror's cell is `conflict`).
 tenant's own builds stay until they are [purged](#purging-a-build), after the tenant's deletion too.
 An upstream's build no release holds is kept while a cell of the upstream holds its body, a channel
 that would place it waits out its delay, or it is among the `catalogue.keep_landed` newest versions
-of its name, platform and slot (3 by default); a removed upstream's builds, and those of an entry or
-a platform removed from it, are kept by none of these, only by a release. The placement pass's
-hourly sweep leaves the others to the collector (spec 0016), which also takes a
+of its name, platform and slot (3 by default); a removed upstream's builds are kept by none of
+these, only by a release; those of an entry or a platform removed from it have no cell and are not
+among the newest kept, but a channel that would place one still waits out its delay. The placement
+pass's hourly sweep leaves the others to the collector (spec 0016), which also takes a
 [taken-back](#take-backs) upstream build no release holds. The trim is the upstreams' only: their
-bodies can be fetched again.
+bodies can be fetched again. A body that leaves (the trim, the collector, an eviction or a purge)
+clears the ETag of the upstream's cells that held it, so their next run fetches it again; a cell
+that refused it (`taken_back`, `conflict`, `blocked`, `rejected`) keeps its ETag, so a taken-back
+body is downloaded once more at most, when the trim lets its landed build go.
 
 **Room.** `catalogue.max_bytes` bounds each source's backlog
 ([configuration](configuration.md#catalogue)): the stored bodies of its builds that no release
@@ -628,15 +635,18 @@ take-back of the first does not reach.
   one for the version (platform and body hash empty), so no later build of it arrives, whether or
   not a build of it is left (purged, collected, or not arrived yet). A row has no link to a build:
   it survives the trim and a purge. Taking back a taken-back version again writes no row
-  (`"already": true`): it replaces the rows' reason and who took it back, and bumps the channels
-  holding its releases, so they serve the new reason.
+  (`"already": true`): it replaces the rows' reason, who took it back and `taken_at`, and bumps
+  the channels holding its releases, so they serve the new reason. A take-back the server wrote (a
+  server administrator's or the CLI's) stays the server's: the tenant's route answers it
+  `"already": true` with the server's reason, and changes nothing.
 - **Immediate.** In one transaction, under the lock every intake of the source takes, every build
   of the version is marked (`state` `withdrawn`, with `withdrawn_at`) and every channel holding a
   release of one, in any tenant not being deleted, gets its release version bumped: the next
   request serves it nowhere (DuckDB's `INSTALL` of it fails); bundles leave its body out, and the
   index lists its releases as `"withdrawn": true` rows with the reason (`withdrawn_reason`).
 - **Intake.** A build of a taken-back version, or a taken-back body, is refused at every intake of
-  the source (`409`, problem type `…/withdrawn`); a mirror's cell is `taken_back`.
+  the source (`409`, problem type `…/withdrawn`), before its slot, its room and its storage: it
+  evicts nothing and stores no body; a mirror's cell is `taken_back`, a dry run's too.
 - **Final until lifted.** A taken-back build is placed by no rule, follow or hand (`409`,
   `…/withdrawn`); its releases stay listed, `"withdrawn": true`, are never made active, current or
   public again (`409`), and complete nothing.
@@ -647,10 +657,15 @@ take-back of the first does not reach.
   back, the builds, the rows and how many channels it bumped) in the source's tenant and at the
   server; every other tenant whose channels hold its builds gets one without who took it back
   (actor `system:take-back`), written after the commit, at least once: the placement pass finishes
-  what a crash interrupted, so a tenant may get it twice.
+  what a crash interrupted, so a tenant may get it twice. Taken back again, the other tenants are
+  told again only when the reason changed, and at most once in 10 seconds: a new reason told (or
+  due) less than 10 seconds before is told by the placement pass's next sweep, once the rows have
+  been quiet for 10 seconds.
 - **Who reads what**: the reason goes with the mark wherever it is shown, to every reader: a
   catalogue build's and a release's `withdrawn_reason`, the index, `-/revocations`, a bundle's
-  export. `by`, who took it back, is shown only to the source's tenant and the server.
+  export. `by`, who took it back (or lifted it), is shown only to the source's tenant and the
+  server: the server reads it as written; the tenant (its take-backs' rows, its events' `by`) reads
+  its own principals' names, and a server administrator's or the CLI's as `server`.
 - **Answer**: `{"source", "name", "version", "package_type" (omitted for the default), "reason",
   "rows": [...], "builds": [ids], "already"}`.
 
@@ -659,16 +674,19 @@ take-back of the first does not reach.
 /api/v1/catalogue/take-backs[?source=&name=&version=&type=&cursor=&limit=]` (server
 administrators; `kista admin catalogue take-backs [-source s] [-name n]`), paged by `next`. A row:
 `id`, `source`, `package_type` (omitted for the default), `name`, `version`, `platform`,
-`body_hash`, `by`, `reason`, `taken_at`.
+`body_hash`, `by`, `reason`, `taken_at` (the latest take-back's: who, why and when go together).
 
 **Lifting** is a server administrator's alone, per version, whoever took it back: `DELETE
 /api/v1/catalogue/take-backs?source=&name=&version=[&type=]` (`kista admin catalogue lift <source>
 <name> <version>`) deletes every row of the version. A lift clears the builds' marks, bumps the
 channels holding their releases (served again), and makes the source's rules and follows due, so
-the placement pass places what they never placed; an upstream's cells of the name are fetched again
-at its next run, so what the take-back kept out arrives. It is a `catalogue.lift` event, told as a
-take-back is. The answer: `{"source", "name", "version", "lifted": [rows], "builds": [ids]}`; `400`
-without a name and a version, `404` when the version has no take-back.
+the placement pass places what they never placed; an upstream's cells of the name that refused the
+version, or held a lifted build's body, are fetched again at its next run, so what the take-back
+kept out arrives (a cell that refused a body of the source's build of another version keeps its
+ETag; a refused body of no build is fetched once more), and a run's request in flight does not
+undo it. It is a `catalogue.lift` event, told as a take-back is. The answer: `{"source", "name",
+"version", "lifted": [rows], "builds": [ids]}`; `400` without a name and a version, `404` when the
+version has no take-back.
 
 ### Purging a build
 
@@ -1024,7 +1042,7 @@ read. For each of the plan's sources:
 | On the gateway | In the bundle |
 | --- | --- |
 | an upstream's build of the cell's body (an own channel: a servable release) | its file: the stored body with the signature its source made (an own channel: a signature by a key the plan pins, the serving key first) |
-| that build or release, whose body the site already holds (`body_hash` in the plan) | `unchanged`, no file |
+| that build or release, whose body the site already holds (`body_hash` in the plan: a cell that took it, or refused it as [taken back](#take-backs) while it keeps its ETag, so a lifted version's body is asked for again) | `unchanged`, no file |
 | a private upstream's cell that has a record, or a private build, without `-private <prefix>` (checked first: nothing else of it is told) | `rejected`, "private on the exporting kista" |
 | an upstream's build taken back, or an own channel's release of a taken-back build | `rejected`, "taken back on the exporting kista: " and the take-back's reason |
 | an own channel's release yanked (a block too) or deprecated | `rejected`, "withdrawn on the exporting kista" |

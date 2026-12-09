@@ -235,7 +235,9 @@ func (s *Store) PruneEvents(ctx context.Context, cutoff, overdue time.Time, batc
 // is pruned of the catalogue's events only (catalogue.*: a tenant source's, copied there, spec 0053
 // phase 5b-1, P16, and a take-back's), those every sink has first: its own events (server.start, the
 // server administrators' acts, audit.sink) are kept until retention prunes them, so the tenants'
-// publications never push them out.
+// publications never push them out. The server's pruned_through moves past the catalogue copies it
+// pruned, and so stands for those only: its own events before it are kept (the docs say so, post-PR
+// review of 5b-1).
 func (s *Store) PruneTenantOverflow(ctx context.Context, max, batch int) (deleted, undelivered int, err error) {
 	rows, err := s.db.QueryContext(ctx, s.d.rebind("SELECT tenant_id, COUNT(*) FROM events GROUP BY tenant_id HAVING COUNT(*) > ?"), max)
 	if err != nil {

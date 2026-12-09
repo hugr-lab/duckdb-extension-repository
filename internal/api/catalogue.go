@@ -227,9 +227,12 @@ type takeBackJSON struct {
 	TakenAt  string `json:"taken_at"`
 }
 
-func takeBackOf(label string, r store.TakenBack) takeBackJSON {
+// takeBackOf is a row as the caller reads it: who took it back masked for all but a server
+// administrator (createdBy: a server administrator's or the CLI's actor reads "server"; post-PR review
+// of 5b-1).
+func takeBackOf(label string, r store.TakenBack, c caller) takeBackJSON {
 	return takeBackJSON{ID: r.ID, Source: label, PackageType: shownType(r.PackageType), Name: r.Name, Version: r.Version, Platform: r.Platform,
-		BodyHash: r.BodyHash, By: r.By, Reason: r.Reason, TakenAt: timeOf(r.At)}
+		BodyHash: r.BodyHash, By: createdBy(r.By, c), Reason: r.Reason, TakenAt: timeOf(r.At)}
 }
 
 // takeBack takes back a version of the tenant's own source (spec 0053 phase 5b-1): POST
@@ -263,7 +266,7 @@ func (h *Handler) takeBackOn(w http.ResponseWriter, r *http.Request, c caller, t
 	}
 	rows := []takeBackJSON{}
 	for _, row := range tb.Rows {
-		rows = append(rows, takeBackOf(tb.Source, row))
+		rows = append(rows, takeBackOf(tb.Source, row, c))
 	}
 	builds := []string{}
 	for _, b := range tb.Builds {
@@ -304,7 +307,7 @@ func (h *Handler) takeBacksOn(w http.ResponseWriter, r *http.Request, c caller, 
 	}
 	out := []takeBackJSON{}
 	for _, row := range rows {
-		out = append(out, takeBackOf(row.Label, row.TakenBack))
+		out = append(out, takeBackOf(row.Label, row.TakenBack, c))
 	}
 	next := ""
 	if len(out) > limit { // a full page: the store read one more
@@ -331,7 +334,7 @@ func (h *Handler) serverLift(w http.ResponseWriter, r *http.Request, c caller, p
 	}
 	rows := []takeBackJSON{}
 	for _, row := range l.Rows {
-		rows = append(rows, takeBackOf(l.Source, row))
+		rows = append(rows, takeBackOf(l.Source, row, c))
 	}
 	builds := []string{}
 	for _, b := range l.Builds {

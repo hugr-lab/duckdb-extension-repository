@@ -171,14 +171,16 @@ func usageErr(err error) error {
 }
 
 // NewBodyRoom refuses a new body for a source before its download (spec 0038: an upstream's cell),
-// when the source's catalogue backlog is full (spec 0033), once what it may evict is gone (dry: a
-// dry run's, counted, nothing deleted). It cannot tell a body the source has already, which room
-// passes after the download: a caller asks it only for a cell that would bring a new body.
-func (s *Service) NewBodyRoom(ctx context.Context, tenantID, source string, dry bool) error {
+// when the source's catalogue backlog is full (spec 0033) even once what it may evict is gone. It
+// evicts nothing (counted only, as a dry run's room): the download may bring a body the source has,
+// or one refused (a take-back, a block, a conflict), and the intake's room evicts for a new body it
+// takes (post-PR review of 5b-1). It cannot tell a body the source has already, which room passes
+// after the download: a caller asks it only for a cell that would bring a new body.
+func (s *Service) NewBodyRoom(ctx context.Context, tenantID, source string) error {
 	if s.MaxBytes <= 0 {
 		return nil
 	}
-	return s.sourceRoom(ctx, tenantID, source, 1, dry)
+	return s.sourceRoom(ctx, tenantID, source, 1, true)
 }
 
 // AddToCatalogue puts a built extension into the catalogue only, the tenant its source, placed in

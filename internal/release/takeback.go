@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -25,17 +26,35 @@ import (
 var takeBackActor = authz.Actor{Kind: authz.ActorSystem, ID: "take-back"}
 
 // fanOutGrace is how long the placement pass leaves a take-back's own fan-out before writing the
-// other tenants' events of its rows itself (a crash between the commit and the fan-out).
+// other tenants' events of its rows itself (a crash between the commit and the fan-out), and the
+// least time between two tellings of a version's new reasons (post-PR review of 5b-1).
 const fanOutGrace = 10 * time.Second
 
-// TakeBack is what a take-back did: the source as the caller names it, the version, the rows it
-// wrote or gave the new reason, the builds it marked, and whether the version was taken back
-// already.
+// TakeBack is what a take-back did: the source as the caller names it, the version, the reason that
+// stands, the rows it wrote or gave the new reason, the builds it marked, and whether the version
+// was taken back already.
 type TakeBack struct {
 	Source, PackageType, Name, Version, Reason string
 	Rows                                       []store.TakenBack
 	Builds                                     []store.Build
 	Already                                    bool
+	lastTold                                   time.Time // store.TakeBackResult.LastTold
+}
+
+// serverWritten reports whether a take-back's actor is the server's (a server administrator's, or
+// the CLI's OS actor): a take-back the server wrote stays the server's (spec 0053 phase 5b-1, the
+// owner's; post-PR review): the source's tenant does not take it back again over it.
+func serverWritten(by string) bool {
+	kind, _, _ := strings.Cut(by, ":")
+	return kind == string(authz.ActorServer) || kind == string(authz.ActorOS)
+}
+
+// maskedBy is who took back or lifted, as the source's tenant reads it in its events (spec 0053 phase
+// 5b-1, the post-PR review): a server administrator's or the CLI's actor masked (audit.MaskActor,
+// "server"), as everything else a tenant reads shows it; the server's copy keeps it.
+func maskedBy(a authz.Actor) string {
+	shown, _ := audit.MaskActor(a.String())
+	return shown
 }
 
 // Lift is what a lift did: the rows it deleted and the builds it unmarked.
@@ -172,9 +191,12 @@ func buildIDs(bs []store.Build) []string {
 // bumped: such a release is served nowhere from then on and never made active again. The act is
 // told in the source's tenant and at the server (catalogue.withdrawn), and, after the commit, to
 // every other tenant whose channels hold the builds (without who took it back). A version taken back
-// already (Already) is taken back again with the new reason: its rows take it, the channels holding
-// its builds are bumped and every tenant is told again; the same reason by the same actor changes
-// nothing. Only a server administrator lifts a take-back.
+// already (Already) is taken back again: its rows take the new actor and reason, the channels
+// holding its builds are bumped, the source's tenant and the server are told, and the other tenants
+// are told again only when the reason changed, at most once per fanOutGrace (a second telling
+// within it is the sweep's); the same reason by the same actor changes nothing. On a tenant's route
+// a version the server took back (a server administrator or the CLI) stays as the server wrote it:
+// the answer is Already, with the server's reason. Only a server administrator lifts a take-back.
 func (s *Service) TakeBack(ctx context.Context, a authz.Actor, tenant, source, packageType, name, version, reason string) (TakeBack, error) {
 	packageType, err := s.takeBackArgs(packageType, name, version)
 	if err != nil {
@@ -204,8 +226,11 @@ func (s *Service) TakeBack(ctx context.Context, a authz.Actor, tenant, source, p
 		}
 	}
 	// the take-back is made: the other tenants' events are told now, or, when that fails, by the
-	// placement pass's sweep (fanOutPending), which finds the rows not marked fanned
-	if len(fresh) > 0 && s.fanOut(ctx, fresh) == nil {
+	// placement pass's sweep (fanOutPending), which finds the rows not marked fanned; a new reason
+	// told (or due) within the grace waits for the sweep, which tells it once the rows are quiet for
+	// the grace (their taken_at the second take-back's): at most once per grace
+	recent := !out.lastTold.IsZero() && s.Store.Now().Sub(out.lastTold) < fanOutGrace
+	if len(fresh) > 0 && !recent && s.fanOut(ctx, fresh) == nil {
 		now := s.Store.Now()
 		for i := range out.Rows {
 			if out.Rows[i].FannedAt.IsZero() {
@@ -222,16 +247,28 @@ func (s *Service) TakeBack(ctx context.Context, a authz.Actor, tenant, source, p
 func takeBackTx(ctx context.Context, tx *store.Tx, a authz.Actor, sc takeBackScope, shown string, writable bool,
 	packageType, name, version, reason string) (TakeBack, error) {
 	out := TakeBack{Source: sc.label, PackageType: packageType, Name: name, Version: version, Reason: reason}
+	if sc.tenant {
+		// a take-back the server wrote stays the server's: the tenant's answer is that the version is
+		// taken back already, with the reason that stands (post-PR review of 5b-1)
+		row, ok, err := tx.VersionTakeBack(ctx, sc.source, packageType, name, version)
+		if err != nil {
+			return out, err
+		}
+		if ok && serverWritten(row.By) {
+			out.Already, out.Reason = true, row.Reason
+			return out, nil
+		}
+	}
 	res, err := tx.TakeBack(ctx, sc.source, packageType, name, version, reason, a.String(), sc.tenant)
 	if err != nil {
 		return out, err
 	}
-	out.Rows, out.Builds, out.Already = res.Rows, res.Builds, res.Already
+	out.Rows, out.Builds, out.Already, out.lastTold = res.Rows, res.Builds, res.Already, res.LastTold
 	if len(res.Rows) == 0 && len(res.Builds) == 0 {
 		return out, nil // taken back already, with this reason by this actor
 	}
-	f := func() map[string]any {
-		m := map[string]any{"source": shown, "name": name, "version": version, "reason": reason, "by": a.String(),
+	f := func(by string) map[string]any {
+		m := map[string]any{"source": shown, "name": name, "version": version, "reason": reason, "by": by,
 			"builds": buildIDs(res.Builds), "rows": rowIDs(res.Rows), "channels": res.Channels}
 		if res.Already {
 			m["already"] = true
@@ -239,11 +276,11 @@ func takeBackTx(ctx context.Context, tx *store.Tx, a authz.Actor, sc takeBackSco
 		return typedEvent(m, packageType)
 	}
 	if writable {
-		if err := tx.Event(ctx, sc.owner, a.String(), "catalogue.withdrawn", "ext:"+name, f()); err != nil {
+		if err := tx.Event(ctx, sc.owner, a.String(), "catalogue.withdrawn", "ext:"+name, f(maskedBy(a))); err != nil {
 			return out, err
 		}
 	}
-	return out, tx.Event(ctx, "", a.String(), "catalogue.withdrawn", "ext:"+name, f())
+	return out, tx.Event(ctx, "", a.String(), "catalogue.withdrawn", "ext:"+name, f(a.String()))
 }
 
 // KeyTakeBackReason is the reason of a take-back by a publisher key's removal (spec 0053 phase 5b-1):
@@ -336,12 +373,12 @@ func FanOut(ctx context.Context, st *store.Store, rows []store.TakenBack) error 
 				builds[h.TenantID] = append(builds[h.TenantID], h.BuildID)
 			}
 		}
+		reason := rs[0].Reason // a version's rows have one reason (a second take-back gives them all its own)
 		if len(tenants) > 0 {
 			label, err := st.SourceLabel(ctx, k.source)
 			if err != nil {
 				return err
 			}
-			reason := rs[0].Reason
 			for _, tid := range tenants {
 				err := st.InTenantTx(ctx, tid, nil, func(tx *store.Tx) error {
 					return tx.Event(ctx, tid, takeBackActor.String(), "catalogue.withdrawn", "ext:"+k.name, typedEvent(map[string]any{
@@ -353,7 +390,7 @@ func FanOut(ctx context.Context, st *store.Store, rows []store.TakenBack) error 
 				}
 			}
 		}
-		if err := st.MarkTakeBacksFanned(ctx, rowIDs(rs)); err != nil {
+		if err := st.MarkTakeBacksFanned(ctx, rowIDs(rs), reason); err != nil {
 			return err
 		}
 	}
@@ -411,7 +448,11 @@ func (s *Service) LiftTakeBack(ctx context.Context, a authz.Actor, source, packa
 		fields := func(tenant string, act bool) map[string]any {
 			f := map[string]any{"source": shown, "name": name, "version": version, "rows": rowIDs(res.Rows)}
 			if act {
-				f["by"], f["builds"], f["channels"] = a.String(), buildIDs(res.Builds), res.Channels
+				by := a.String() // the server's copy; the source's tenant reads it masked
+				if tenant != "" {
+					by = maskedBy(a)
+				}
+				f["by"], f["builds"], f["channels"] = by, buildIDs(res.Builds), res.Channels
 			} else {
 				var bs []string
 				chs := map[string]bool{}

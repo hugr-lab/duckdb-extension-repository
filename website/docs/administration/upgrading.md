@@ -297,12 +297,14 @@ alone.
     show`). Only a server administrator lifts one (`DELETE /api/v1/catalogue/take-backs?source=&name=&version=`,
     `kista admin catalogue lift`); `GET /api/v1/catalogue/take-backs` lists every source's. A
     take-back reaches every tenant holding the version, and no build of it arrives again from that
-    source; taking it back again replaces the reason. The reason goes with the mark, to every
-    reader; who took it back only to the source's tenant and the server. A take-back binds one
-    source: block a body to keep it out of a tenant's channels from any source.
-  - **Events of a take-back**: `catalogue.withdrawn` gains `by` and `rows`, and its `channels`
-    counts every channel it bumped, in any tenant (each other tenant's own event, without `by`,
-    counts its own, and may come twice after a crash); `catalogue.lift` is new. A mirror's cell
+    source; taking it back again replaces the reason (on the tenant's route, not over a take-back
+    the server wrote). The reason goes with the mark, to every reader; who took it back only to the
+    source's tenant (a server administrator's or the CLI's read as `server`) and the server. A
+    take-back binds one source: block a body to keep it out of a tenant's channels from any source.
+  - **Events of a take-back**: `catalogue.withdrawn` gains `by` (masked in the source's tenant as
+    its other actors are) and `rows`, and its `channels` counts every channel it bumped, in any
+    tenant (each other tenant's own event, without `by`, counts its own, and may come twice after a
+    crash; a new reason is told again at most once in 10 seconds); `catalogue.lift` is new. A mirror's cell
     refused for a taken-back version has the new outcome `taken_back` (`upstream cells -outcome
     taken_back`): a filter or an alert on cell outcomes takes it.
   - **A remote's revocations are never read or applied** (the owner's decision): a mirror of a kista

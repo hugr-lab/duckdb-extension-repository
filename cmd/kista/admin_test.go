@@ -718,7 +718,7 @@ func TestAdminCLI(t *testing.T) {
 	run(1, "catalogue", "take-back", "tenant:nope", "geo", "1.0", "-reason", "CVE")
 	run(0, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", "CVE-2026-0001")
 	// taken back already: the same reason changes nothing, a new one is the rows' from then on
-	for _, c := range [][2]string{{"CVE-2026-0001", "taken back already, with this reason"}, {"CVE-2026-0002", "its reason changed"}} {
+	for _, c := range [][2]string{{"CVE-2026-0001", "taken back already, with this reason"}, {"CVE-2026-0002", "again, its rows taking this reason (2 rows)"}} {
 		var out, errw bytes.Buffer
 		if code := admin([]string{"-config", cfg, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", c[0]}, nil, &out, &errw); code != 0 ||
 			!strings.Contains(errw.String(), c[1]) {

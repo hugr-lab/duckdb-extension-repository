@@ -310,8 +310,10 @@ func TestTakeBackAccess(t *testing.T) {
 // Spec 0053 phase 5b-1: a take-back marks the version's builds, so its release is served and placed
 // nowhere; the act is told in the source's tenant and at the server, with who took it back and why.
 // The same reason by the same actor again changes nothing; a new reason (the server's, or the
-// tenant's) is taken back again: the rows take it, the holding channels are bumped (their snapshots
-// serve it) and it is told again (already). Only the server lifts: served again, placed by the rules
+// tenant's over its own) is taken back again: the rows take it, the holding channels are bumped
+// (their snapshots serve it) and it is told again (already); the tenant does not take back again
+// over the server's (already, the server's reason). Who acted is masked in the source's tenant's
+// events, the server's copy keeping it. Only the server lifts: served again, placed by the rules
 // that never placed it.
 func TestTakeBack(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
@@ -399,9 +401,32 @@ func TestTakeBack(t *testing.T) {
 		if got := reason(); got != "CVE-2026-0002" {
 			t.Fatalf("the served reason: %q", got)
 		}
-		if evs := takeBackEvents(t, en, "", "catalogue.withdrawn"); len(evs) != 2 || !strings.Contains(evs[0].Data, `"already":true`) ||
-			!strings.Contains(evs[0].Data, `"reason":"CVE-2026-0002"`) {
-			t.Fatalf("the server's take-back told: %+v", evs)
+		// told with who took it back at the server, masked in the source's tenant (post-PR review)
+		for tenant, by := range map[string]string{"": admin.String(), "acme": audit.MaskedActor} {
+			if evs := takeBackEvents(t, en, tenant, "catalogue.withdrawn"); len(evs) != 2 || !strings.Contains(evs[0].Data, `"already":true`) ||
+				!strings.Contains(evs[0].Data, `"reason":"CVE-2026-0002"`) || !strings.Contains(evs[0].Data, `"by":"`+by+`"`) {
+				t.Fatalf("%q told the server's take-back: %+v", tenant, evs)
+			}
+		}
+		// a take-back the server wrote stays the server's: the tenant's again is already, with the
+		// server's reason, changing and telling nothing (post-PR review)
+		prod, err = p.st.GetChannel(ctx, "acme", "prod")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again, err := p.rel.TakeBack(ctx, tenantAdmin, "acme", "", "", "geo", "1.0", "superseded by 1.1"); err != nil || !again.Already ||
+			len(again.Rows) != 0 || again.Reason != "CVE-2026-0002" {
+			t.Fatalf("the tenant over the server's take-back: %+v %v", again, err)
+		}
+		if rows, err := p.st.TakeBacks(ctx, store.TakeBackFilter{Name: "geo"}); err != nil || len(rows) != 2 || rows[0].By != admin.String() ||
+			rows[1].Reason != "CVE-2026-0002" {
+			t.Fatalf("the server's rows: %+v %v", rows, err)
+		}
+		if after, err := p.st.GetChannel(ctx, "acme", "prod"); err != nil || after.ReleaseVersion != prod.ReleaseVersion || reason() != "CVE-2026-0002" {
+			t.Fatalf("bumped or served another reason: %d -> %d %v", prod.ReleaseVersion, after.ReleaseVersion, err)
+		}
+		if n := len(takeBackEvents(t, en, "acme", "catalogue.withdrawn")); n != 2 {
+			t.Fatalf("the tenant's again told: %d", n)
 		}
 		if _, err := p.rel.LiftTakeBack(ctx, admin, "tenant:acme", "", "geo", "1.0"); err != nil {
 			t.Fatal(err)
@@ -409,8 +434,8 @@ func TestTakeBack(t *testing.T) {
 		if served() != 1 {
 			t.Fatal("not served after the server's lift")
 		}
-		for _, tenant := range []string{"acme", ""} {
-			if evs := takeBackEvents(t, en, tenant, "catalogue.lift"); len(evs) != 1 || !strings.Contains(evs[0].Data, `"by":"`+admin.String()+`"`) {
+		for tenant, by := range map[string]string{"": admin.String(), "acme": audit.MaskedActor} {
+			if evs := takeBackEvents(t, en, tenant, "catalogue.lift"); len(evs) != 1 || !strings.Contains(evs[0].Data, `"by":"`+by+`"`) {
 				t.Fatalf("%q's lift event: %+v", tenant, evs)
 			}
 		}
@@ -437,7 +462,9 @@ func TestTakeBack(t *testing.T) {
 // Spec 0053 phase 5b-1: a take-back bumps every tenant's channels holding its builds in its
 // transaction (a tenant being deleted skipped) and tells each other tenant after the commit, with
 // the reason but never who took it back; a failed fan-out is finished by the placement pass's sweep
-// after its grace; a tenant holding nothing is told nothing.
+// after its grace; a tenant holding nothing is told nothing. A second take-back tells a new reason
+// again at most once per grace (within it the sweep's, past the grace from the second take-back), and
+// the same reason by another actor not again.
 func TestTakeBackFanOut(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p, land := publisherPlacing(t, en)
@@ -530,8 +557,9 @@ func TestTakeBackFanOut(t *testing.T) {
 		if rows, err := p.st.UnfannedTakeBacks(ctx, clock, 10); err != nil || len(rows) != 0 {
 			t.Fatalf("fanned out: %+v %v", rows, err)
 		}
-		// taken back again with a new reason: beta's channel bumped again and beta told again, with
-		// the new reason (at least once)
+		// taken back again with a new reason within the grace of beta's telling: beta's channel bumped
+		// again, and beta told the new reason once, by the sweep past the grace from the second
+		// take-back (at most once per grace; post-PR review)
 		before, err := en.st.GetChannel(ctx, "beta", "prod")
 		if err != nil {
 			t.Fatal(err)
@@ -542,9 +570,32 @@ func TestTakeBackFanOut(t *testing.T) {
 		if after, err := en.st.GetChannel(ctx, "beta", "prod"); err != nil || after.ReleaseVersion <= before.ReleaseVersion {
 			t.Fatalf("beta's channel not bumped again: %d -> %d %v", before.ReleaseVersion, after.ReleaseVersion, err)
 		}
-		if evs := takeBackEvents(t, en, "beta", "catalogue.withdrawn"); len(evs) != 2 || !strings.Contains(evs[0].Data, `"reason":"CVE-2026-0004"`) {
-			t.Fatalf("beta told the new reason: %+v", evs)
+		told := func(n int, reason string) {
+			t.Helper()
+			if evs := takeBackEvents(t, en, "beta", "catalogue.withdrawn"); len(evs) != n || !strings.Contains(evs[0].Data, `"reason":"`+reason+`"`) {
+				t.Fatalf("beta told %d times, the last %s: %+v", n, reason, evs)
+			}
 		}
+		p.pass(t, true)
+		told(1, "CVE-2026-0003")
+		clock = clock.Add(release.FanOutGrace + time.Second)
+		p.pass(t, true)
+		p.pass(t, true)
+		told(2, "CVE-2026-0004")
+		// the same reason by another server actor: the rows are its, beta is not told again
+		ops := authz.Actor{Kind: authz.ActorOS, ID: "2:ops"}
+		if tb, err := p.rel.TakeBack(ctx, ops, "", "tenant:acme", "", "geo", "1.0", "CVE-2026-0004"); err != nil || !tb.Already || len(tb.Rows) != 2 ||
+			tb.Rows[0].By != ops.String() {
+			t.Fatalf("taken back again by another actor: %+v %v", tb, err)
+		}
+		clock = clock.Add(release.FanOutGrace + time.Second)
+		p.pass(t, true)
+		told(2, "CVE-2026-0004")
+		// a new reason past the grace: told at once
+		if _, err := p.rel.TakeBack(ctx, admin, "", "tenant:acme", "", "geo", "1.0", "CVE-2026-0005"); err != nil {
+			t.Fatal(err)
+		}
+		told(3, "CVE-2026-0005")
 		// the lift reaches beta too, without who lifted it
 		if _, err := p.rel.LiftTakeBack(ctx, admin, "tenant:acme", "", "geo", "1.0"); err != nil {
 			t.Fatal(err)
