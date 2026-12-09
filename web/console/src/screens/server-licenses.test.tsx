@@ -4,11 +4,12 @@ import { MemoryRouter } from 'react-router-dom'
 import { Perms, TenantContext } from '../lib/context'
 import { Client } from '../lib/http'
 import { Licenses } from './Licenses'
-import { ServerLicenses } from './ServerLists'
+import { ServerLicenses, serverLicensePath } from './ServerLists'
 
-// Spec 0053 phase 5b-3: the server rows. A tenant's Licences mark the one it serves as the server's and
-// offer no change of it; the server's Licences list them, make one public and remove one with
-// If-Match on the server's routes, the entry named as upstream:<id>.
+// Spec 0053 phase 5b-3: the server rows. A tenant's Licences list its own row and the server row of an
+// entry side by side, mark the server's and offer no change of it; the server's Licences list them by
+// package type, make one public and remove one with its "s<N>" ETag on the server's routes, the entry
+// named as upstream:<id>.
 
 beforeAll(() => {
   // jsdom has no modal dialogs: open and close as the attribute
@@ -30,7 +31,8 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 const licence = (entry: string, level: 'tenant' | 'server', upstream?: string) => ({ name: 'tresor', entry, id: 'lic-1', issuer: 'https://issuer.example',
   holder_id: 'org-1', plan: 'pro', issued_at: '2026-12-01T00:00:00Z', expires_at: '2027-12-01T00:00:00Z', grace_until: '2027-12-08T00:00:00Z',
-  key: 'sha256:aa', source: level === 'server' ? 'upstream' : 'import', upstream, visibility: 'private', level, status: 'valid', etag: '"v3"' })
+  key: 'sha256:aa', source: level === 'server' ? 'upstream' : 'import', upstream, visibility: 'private', level, status: 'valid',
+  etag: level === 'server' ? '"s3"' : '"v3"' })
 
 type Call = { method: string; path: string; ifMatch: string | null }
 
@@ -48,9 +50,9 @@ function api(answers: Record<string, unknown>) {
 }
 
 describe('server licence rows', () => {
-  it("a tenant's view marks the server's and offers it no change", async () => {
-    api({ '/tenants/acme/licenses': { licenses: [licence('upstream:enterest', 'server', 'enterest')] }, '/tenants/acme/license-keys': { names: [] },
-      '/tenants/acme/upstreams': { upstreams: [] } })
+  it("a tenant's view lists its own row and the server's of an entry, and offers no change of the server's", async () => {
+    api({ '/tenants/acme/licenses': { licenses: [licence('upstream:enterest', 'tenant'), licence('upstream:enterest', 'server', 'enterest')] },
+      '/tenants/acme/license-keys': { names: [] }, '/tenants/acme/upstreams': { upstreams: [] } })
     const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
     render(
       <MemoryRouter>
@@ -58,12 +60,17 @@ describe('server licence rows', () => {
           <Licenses />
         </TenantContext.Provider>
       </MemoryRouter>)
-    const row = (await screen.findByRole('button', { name: 'tresor' })).closest('tr')!
-    expect(within(row).getByText('server')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'tresor' }))
-    expect(await screen.findByText(/A server row: every tenant whose channel serves tresor from this entry serves it/)).toBeTruthy()
+    const rows = (await screen.findAllByRole('button', { name: 'tresor' })).map((b) => b.closest('tr')!)
+    expect(rows).toHaveLength(2)
+    expect(within(rows[0]).queryByText('server')).toBeNull()
+    expect(within(rows[1]).getByText('server')).toBeTruthy()
+    fireEvent.click(within(rows[1]).getByRole('button', { name: 'tresor' }))
+    expect(await screen.findByText(/A server row: every tenant whose channel serves tresor from this entry serves it, unless the tenant's own/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Remove…' })).toBeNull()
     expect(screen.queryByRole('button', { name: /^Make (public|private)$/ })).toBeNull()
+    // its own row: changed by its administrators
+    fireEvent.click(within(rows[0]).getByRole('button', { name: 'tresor' }))
+    expect(await screen.findByRole('button', { name: 'Remove…' })).toBeTruthy()
   })
 
   it("the server's view lists them, makes one public and removes one on the server's routes", async () => {
@@ -76,11 +83,18 @@ describe('server licence rows', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Make public' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Make public' }))
     await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1))
-    const q = `?source=${encodeURIComponent(entry)}`
-    expect(calls.find((c) => c.method === 'POST')).toEqual({ method: 'POST', path: `/api/v1/licenses/tresor/public${q}`, ifMatch: '"v3"' })
+    const q = `?${new URLSearchParams({ source: entry })}`
+    expect(calls.find((c) => c.method === 'POST')).toEqual({ method: 'POST', path: `/api/v1/licenses/tresor/public${q}`, ifMatch: '"s3"' })
     fireEvent.click(await screen.findByRole('button', { name: 'Remove…' }))
+    expect(within(screen.getByRole('dialog')).getByText(new RegExp(`in ${entry}`))).toBeTruthy()
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }))
     await waitFor(() => expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1))
-    expect(calls.find((c) => c.method === 'DELETE')).toEqual({ method: 'DELETE', path: `/api/v1/licenses/tresor${q}`, ifMatch: '"v3"' })
+    expect(calls.find((c) => c.method === 'DELETE')).toEqual({ method: 'DELETE', path: `/api/v1/licenses/tresor${q}`, ifMatch: '"s3"' })
+    // another package type's rows: the list by ?type=, a write naming it
+    fireEvent.change(screen.getByLabelText('Package type'), { target: { value: 'adbc_driver' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'GET' && c.path === '/api/v1/licenses?type=adbc_driver')).toBe(true))
+    expect(serverLicensePath({ name: 'odbc', entry, package_type: 'adbc_driver' }, 'private'))
+      .toBe(`/licenses/odbc/private?${new URLSearchParams({ source: entry, type: 'adbc_driver' })}`)
   })
 })

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Badge, Button, Confirm, Empty, ErrorBox, Loading, Mono, Note, PageTitle, Table, when } from '../components/ui'
+import { Badge, Button, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
 import { useLoad } from '../lib/context'
 import { type Client, seg } from '../lib/http'
@@ -44,16 +44,26 @@ export function Credentials({ client }: { client: Client }) {
 }
 
 /** A server row's route (spec 0053 phase 5b-3): /licenses/{name}, or one of its actions, its entry
- * (upstream:<id>, as the server's routes name an upstream) in the query. */
-export function serverLicensePath(l: Pick<License, 'name' | 'entry'>, action?: 'public' | 'private') {
-  return `/licenses/${seg(l.name)}${action ? `/${action}` : ''}?source=${encodeURIComponent(l.entry)}`
+ * (upstream:<id>, as the server's routes name an upstream) and its type (when it is not the default)
+ * in the query. */
+export function serverLicensePath(l: Pick<License, 'name' | 'entry' | 'package_type'>, action?: 'public' | 'private') {
+  const q = new URLSearchParams({ source: l.entry })
+  if (l.package_type) q.set('type', l.package_type)
+  return `/licenses/${seg(l.name)}${action ? `/${action}` : ''}?${q}`
+}
+
+/** The server rows' list route, of a package type ('': the default). */
+export function serverLicensesPath(type: string) {
+  return type.trim() ? `/licenses?${new URLSearchParams({ type: type.trim() })}` : '/licenses'
 }
 
 /** The server rows (spec 0053 phase 5b-3): licences an upstream's relay or a bundle's import brought,
  * served by every tenant whose channel serves their entry (a tenant's own licence of the entry winning
  * there); a server administrator makes one public or private, or removes it. */
 export function ServerLicenses({ client }: { client: Client }) {
-  const list = useLoad(() => client.get<{ licenses: License[] }>('/licenses'), [])
+  const [type, setType] = useState('')
+  const [shown, setShown] = useState('')
+  const list = useLoad(() => client.get<{ licenses: License[] }>(serverLicensesPath(shown)), [shown])
   const [pending, setPending] = useState<{ l: License; what: 'public' | 'private' | 'remove' } | null>(null)
   const { busy, failure, act } = useAction('The licence', list.reload)
   const run = async () => {
@@ -70,14 +80,18 @@ export function ServerLicenses({ client }: { client: Client }) {
         <span className="pb-1 text-ink-muted">The server's: relayed from an upstream or brought by a bundle, served by every tenant whose channel serves
           the entry. A tenant's own licence of the entry wins there.</span>
       </PageTitle>
+      <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); setShown(type) }}>
+        <Field label="Package type"><input className="field font-mono" placeholder="duckdb_extension" value={type} onChange={(e) => setType(e.target.value)} /></Field>
+        <Button type="submit">Show</Button>
+      </form>
       {failure != null && <ErrorBox error={failure} />}
       {list.error ? <ErrorBox error={list.error} /> : !list.data ? <Loading /> : list.data.data.licenses.length === 0 ? <Empty>No server licences.</Empty> : (
         <Table
           rows={list.data.data.licenses}
-          rowKey={(l) => `${l.name} ${l.entry}`}
+          rowKey={(l) => `${l.package_type ?? ''}|${l.name}|${l.entry}`}
           columns={[
-            ['Extension', (l) => <Mono>{l.name}</Mono>],
-            ['Entry', (l) => <><Mono>{l.entry}</Mono>{l.upstream && <div className="text-[13px] text-ink-muted">upstream {l.upstream}</div>}</>],
+            ['Extension', (l) => <><Mono>{l.name}</Mono>{l.package_type && <div className="text-[13px] text-ink-muted">{l.package_type}</div>}</>],
+            ['Entry', (l) => <><Mono>{l.entry}</Mono>{l.upstream && <div className="text-[13px] text-ink-muted">upstream {l.upstream}{l.upstream_tenant ? ` of ${l.upstream_tenant}` : ''}</div>}</>],
             ['Plan', (l) => l.plan],
             ['Holder', (l) => l.holder || <Mono>{l.holder_id}</Mono>],
             ['Visibility', (l) => <Badge>{l.visibility}</Badge>],
@@ -95,7 +109,7 @@ export function ServerLicenses({ client }: { client: Client }) {
       )}
       <Note>The relay of the entry's upstream stores a removed licence again at its next run while the upstream still lists it.</Note>
       <Confirm open={pending !== null} title={pending?.what === 'remove' ? `Remove the server's licence for ${pending.l.name} in ${pending.l.entry}?`
-        : `Make the server's licence for ${pending?.l.name ?? ''} ${pending?.what ?? ''}?`}
+        : `Make the server's licence for ${pending?.l.name ?? ''} in ${pending?.l.entry ?? ''} ${pending?.what ?? ''}?`}
         confirm={pending?.what === 'remove' ? 'Remove' : `Make ${pending?.what ?? ''}`} danger={pending?.what !== 'private'} onConfirm={run}
         onClose={() => setPending(null)}>
         <p>{pending?.what === 'remove'

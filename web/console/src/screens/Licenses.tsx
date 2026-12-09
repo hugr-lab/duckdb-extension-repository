@@ -16,6 +16,8 @@ import type { Upstream } from './Upstreams'
 // the name, which every write names.
 
 export interface License {
+  /** The licence's package type when it is not the default (spec 0034). */
+  package_type?: string
   name: string
   /** The licence's catalogue entry, by its source (spec 0035): upstream:<name>, tenant:<name> (the
    * tenant's own source), or a removed source's id form. */
@@ -33,6 +35,8 @@ export interface License {
   key: string
   source: 'import' | 'upstream'
   upstream?: string
+  /** On the server's routes: the tenant the upstream is attributed to (spec 0053 phase 5b-3). */
+  upstream_tenant?: string
   visibility: 'public' | 'private'
   /** The row's level (spec 0053 phase 5b-3): the tenant's own, or a server row (relayed, or brought
    * by a bundle) the tenant serves; a server administrator removes or changes a server row. */
@@ -56,9 +60,10 @@ export interface NameKeys {
   keys: { kid: string; sources: KeySource[] }[]
 }
 
-/** A licence's key in the list: a name has a licence per entry (spec 0035). */
-export function licenseKey(l: Pick<License, 'name' | 'entry'>) {
-  return `${l.name} ${l.entry}`
+/** A licence's key in the list: a name has a licence per entry (spec 0035), and an entry may list
+ * the tenant's own and the server's (spec 0053 phase 5b-3). */
+export function licenseKey(l: Pick<License, 'name' | 'entry'> & { level?: License['level'] }) {
+  return `${l.name} ${l.entry} ${l.level ?? 'tenant'}`
 }
 
 /** A licence's route, by its entry (spec 0035): the licence, or one of its actions (public,
@@ -276,7 +281,7 @@ function LicenseView({ l, onChanged, onRemoved }: { l: License; onChanged: () =>
           ]} />
         ) : <Empty>No limits: the extension's defaults apply.</Empty>}
         <Note>The extension enforces the plan and limits, not kista. A build accepts a licence only when its own key block holds the key that signed it. kista serves the licence in a channel only while a live build there declares that key.</Note>
-        {server && <Note>A server row: every tenant whose channel serves {l.name} from this entry serves it. A server administrator removes it or makes it public or private; a licence imported into this entry here takes precedence over it in this tenant.</Note>}
+        {server && <Note>A server row: every tenant whose channel serves {l.name} from this entry serves it, unless the tenant's own licence of the entry counts (within its grace, its key live and not refused). A server administrator removes it or makes it public or private; a licence imported into this entry here takes precedence over it in this tenant while it counts.</Note>}
         {l.visibility === 'public' && <Note>Public: anyone who is served a public release of {l.name} here gets this licence, and can copy it.</Note>}
         {failure != null && <ErrorBox error={failure} />}
       </div>

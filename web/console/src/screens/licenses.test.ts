@@ -42,6 +42,8 @@ describe('licences', () => {
     expect(declared(names, { name: 'acl', key: 'sha256:aa', entry: 'upstream:org' })).toBe(false)
     // a licence per entry; the entry in the query, after an action's path
     expect(licenseKey({ name: 'tresor', entry: 'upstream:org' })).not.toBe(licenseKey({ name: 'tresor', entry: 'upstream:ci' }))
+    // spec 0053 phase 5b-3: the tenant's own and the server's of one entry
+    expect(licenseKey({ name: 'tresor', entry: 'upstream:org', level: 'tenant' })).not.toBe(licenseKey({ name: 'tresor', entry: 'upstream:org', level: 'server' }))
     expect(licensePath('/api/v1/tenants/acme', { name: 'tresor', entry: 'upstream:ci' })).toBe('/api/v1/tenants/acme/licenses/tresor?source=upstream%3Aci')
     expect(licensePath('/api/v1/tenants/acme', { name: 'tresor', entry: 'upstream:ci' }, 'public'))
       .toBe('/api/v1/tenants/acme/licenses/tresor/public?source=upstream%3Aci')
