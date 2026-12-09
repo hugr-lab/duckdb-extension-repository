@@ -599,10 +599,29 @@ func (s *Service) writable(ctx context.Context, a authz.Actor, sc Scope, pkg pkg
 	if !sco.changes(rec) {
 		return scope{}, store.Attachment{}, fmt.Errorf("%w (written by the %s)", ErrNotWriter, rec.WrittenBy)
 	}
-	if !sco.onServer() {
-		sco.source = sco.own()
+	if sco.asServer && !sco.onServer() {
+		// a server administrator's change on a tenant's route is the server's act about the document's
+		// own source: told as on the server's routes (at the server, and in that source's tenant), the
+		// source named as the server names it
+		if sco, err = s.serverScope(ctx, rec.Source); err != nil {
+			return scope{}, store.Attachment{}, err
+		}
 	}
 	return sco, rec, nil
+}
+
+// serverScope is the server's routes' scope of a source (stored form): its label as the server names
+// it (tenant:<name>, upstream:<id>) and, for a tenant's own source, that tenant.
+func (s *Service) serverScope(ctx context.Context, source string) (scope, error) {
+	sco := scope{source: source, label: source, asServer: true}
+	if owner, ok := strings.CutPrefix(source, store.SourceTenantPrefix); ok {
+		label, err := s.Store.SourceLabel(ctx, source)
+		if err != nil {
+			return scope{}, err
+		}
+		sco.label, sco.owner = label, owner
+	}
+	return sco, nil
 }
 
 // SetVisibility changes a document's visibility (expected: its version, 0 for any): its writer's (spec
@@ -700,7 +719,7 @@ func Readable(all []store.Attachment, bodies map[Body]bool) []store.Attachment {
 
 // --- a tenant's visibility of an entry's documents (spec 0053 phase 5b-2) ---
 
-// Visibility is a tenant's row of an entry, its source as the tenant names it (labeler).
+// Visibility is a tenant's row of an entry, its source as its caller names it (labeler).
 type Visibility struct {
 	store.TenantDocuments
 	Label string
@@ -725,7 +744,7 @@ func (s *Service) SetTenantDocuments(ctx context.Context, a authz.Actor, tenant,
 		}
 		return vs.tell(ctx, tx, a.String(), "documents.set", pkg)
 	})
-	return Visibility{TenantDocuments: d, Label: vs.label}, created, err
+	return Visibility{TenantDocuments: d, Label: vs.named}, created, err // a server administrator's answer: the server's naming
 }
 
 // ClearTenantDocuments removes a tenant's visibility of an entry's documents (a server
@@ -819,17 +838,26 @@ func (s *Service) visibilityScope(ctx context.Context, a authz.Actor, tenant, so
 }
 
 // TenantDocuments lists a tenant's visibility rows after a position, at most limit (0: every one):
-// a server administrator's, and the tenant's auditors' (P14); each row's source as the tenant names
-// it, each source read once.
+// a server administrator's, and the tenant's auditors' (P14); each row's source as the caller names
+// it (a server administrator as the server's routes do, upstream:<id>, so a removed upstream's row
+// clears by its id; the tenant's auditors as the tenant does), each source read once.
 func (s *Service) TenantDocuments(ctx context.Context, a authz.Actor, tenant string, after store.TenantDocumentsAfter, limit int) ([]Visibility, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAudit, authz.Resource{Tenant: tenant}); err != nil {
 		return nil, err
 	}
-	l, err := s.labeler(ctx, tenant)
+	t, err := s.Store.GetTenant(ctx, tenant)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.Store.ListTenantDocuments(ctx, l.tenant, after, limit)
+	naming := tenant
+	if asServer(a) {
+		naming = ""
+	}
+	l, err := s.labeler(ctx, naming)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.Store.ListTenantDocuments(ctx, t.ID, after, limit)
 	if err != nil {
 		return nil, err
 	}

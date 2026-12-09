@@ -42,6 +42,8 @@ type attachmentJSON struct {
 	Head       *bool  `json:"head,omitempty"`
 	Visibility string `json:"visibility,omitempty"`
 	ETag       string `json:"etag,omitempty"`
+	// the server's routes: a server's document a purged build's tombstone keeps (spec 0053 phase 5b-2)
+	BuildPurged bool `json:"build_purged,omitempty"`
 }
 
 // docView is how an answer shows documents: their sources' labels, whether it is management, and
@@ -57,7 +59,7 @@ func (h *Handler) attachmentOf(a store.Attachment, v docView, head bool, c calle
 	o := attachmentJSON{ID: a.ID, Source: v.labels[a.Source], BodyHash: a.BodyHash, Kind: a.Kind, MediaType: a.MediaType,
 		Title: a.Title, Size: a.Size, Summary: json.RawMessage(a.Summary), WrittenBy: a.WrittenBy, IssuedAt: timeOf(a.CreatedAt)}
 	if v.manage {
-		o.Supersedes, o.Visibility, o.ETag = a.Supersedes, a.Visibility, versionTag(a.Version)
+		o.Supersedes, o.Visibility, o.ETag, o.BuildPurged = a.Supersedes, a.Visibility, versionTag(a.Version), a.BuildPurged
 		o.Head = &head
 		// who attached a document: the server's routes see every writer; a tenant sees its own
 		// source's, and a server writer masked as "server", as its events show the actor; never
@@ -476,6 +478,8 @@ func (h *Handler) tenantDocuments(w http.ResponseWriter, r *http.Request, c call
 	if !ok {
 		return
 	}
+	// the cursor names the last row's stored source (its id): it grants nothing, the rows read being
+	// the caller's tenant's (spec 0053 phase 5b-2)
 	var after store.TenantDocumentsAfter
 	if cursor != "" {
 		parts := strings.Split(cursor, "\n")

@@ -174,3 +174,55 @@ func TestTenantDocuments(t *testing.T) {
 		}
 	})
 }
+
+// A purge and the documents (spec 0053 phase 5b-2, post-PR review): the purge deletes the source's
+// own documents of the body in its transaction, so the same body published again starts with none;
+// the tombstone keeps the server's, which the server's view lists (marked as on a purged build) and a
+// tenant's does not, until the body revives.
+func TestPurgeDocuments(t *testing.T) {
+	each(t, func(t *testing.T, e storetest.Engine) {
+		s := e.Open(t)
+		tn, _ := fixture(t, s)
+		own := store.TenantSource(tn.ID)
+		b := cppBuild(tn, "tresor", "1.0", "a")
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+		doc := func(writer string) store.Attachment {
+			a := store.Attachment{Source: own, PackageType: pkgtype.DuckDBExtension, Name: "tresor", BodyHash: b.BodyHash, Kind: store.KindNotes,
+				MediaType: "text/markdown", Title: writer, Size: 1, ContentHash: strings.Repeat("0", 64), Summary: `{}`, WrittenBy: writer,
+				AttachedBy: "os:1:t", Visibility: store.VisibleReaders}
+			inTx(t, s, func(tx *store.Tx) error { return tx.InsertAttachment(ctx, &a) })
+			return a
+		}
+		mine, theirs := doc(store.WriterSource), doc(store.WriterServer)
+		list := func(tenant string) map[string]bool {
+			t.Helper()
+			as, err := s.Documents(ctx, store.DocumentFilter{PackageType: pkgtype.DuckDBExtension, Name: "tresor", Tenant: tenant})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := map[string]bool{}
+			for _, a := range as {
+				out[a.ID] = a.BuildPurged
+			}
+			return out
+		}
+		if got := list(""); len(got) != 2 || got[mine.ID] || got[theirs.ID] {
+			t.Fatalf("before the purge: %v", got)
+		}
+		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, "", b.ID); return err })
+		if _, err := s.GetAttachment(ctx, mine.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("the source's document kept by the purge: %v", err)
+		}
+		if got := list(""); len(got) != 1 || !got[theirs.ID] {
+			t.Fatalf("the server's view of the tombstone: %v", got)
+		}
+		if got := list(tn.ID); len(got) != 0 {
+			t.Fatalf("the tenant's view of the tombstone: %v", got)
+		}
+		// the same body again: the server's document is read again, not purged; the source's never comes back
+		noErr(t, store.ExecRaw(ctx, s, "UPDATE builds SET purged_at = NULL WHERE id = ?", b.ID))
+		if got := list(tn.ID); len(got) != 1 || got[theirs.ID] {
+			t.Fatalf("the tenant's view after the revival: %v", got)
+		}
+	})
+}

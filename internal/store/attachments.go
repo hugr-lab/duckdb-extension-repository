@@ -61,6 +61,9 @@ type Attachment struct {
 	Version                                                         int64
 	CreatedAt                                                       time.Time
 	Supersedes                                                      string // the id of the version it supersedes
+	// BuildPurged says no live build holds the document's body any more, only a purged build's
+	// tombstone (Documents' server view: the server's documents stay with it)
+	BuildPurged bool
 }
 
 // Of says whether a document is about a build of the entry (package type, name) of a source.
@@ -196,7 +199,13 @@ func (s *Store) Documents(ctx context.Context, f DocumentFilter) ([]Attachment, 
 	if f.Source != "" {
 		cond, args = cond+" AND a.source = ?", append(args, f.Source)
 	}
-	cond += " AND " + liveBuildOf
+	held := liveBuildOf
+	if f.Tenant == "" {
+		// the server's view: a purged build's tombstone keeps the server's documents, listed (and so
+		// read and removed) as on a purged build
+		held = strings.Replace(liveBuildOf, "AND b.purged_at IS NULL", "AND (b.purged_at IS NULL OR a.written_by = 'server')", 1)
+	}
+	cond += " AND " + held
 	if f.Version != "" {
 		cond, args = cond+" AND b.package_version = ?", append(args, f.Version)
 	}
@@ -207,8 +216,20 @@ func (s *Store) Documents(ctx context.Context, f DocumentFilter) ([]Attachment, 
 		AND (a.written_by = ? OR a.visibility = ? AND NOT EXISTS (SELECT 1 FROM attachments n WHERE ` + sameChain + ` AND n.supersedes = a.id)))`
 		args = append(args, TenantSource(f.Tenant), WriterSource, f.Tenant, WriterServer, VisibleReaders)
 	}
-	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a WHERE a.package_type = ? AND a.name = ?`+cond+`
-ORDER BY a.body_hash, a.kind, a.created_at, a.id`, args...)
+	var out []Attachment
+	err := s.eachRow(ctx, `SELECT `+prefixed("a.", attachmentCols)+`, CASE WHEN `+liveBuildOf+`) THEN 0 ELSE 1 END
+FROM attachments a WHERE a.package_type = ? AND a.name = ?`+cond+`
+ORDER BY a.body_hash, a.kind, a.created_at, a.id`, args, func(sc func(...any) error) error {
+		var purged int
+		a, err := scanAttachment(func(dest ...any) error { return sc(append(dest, &purged)...) })
+		if err != nil {
+			return err
+		}
+		a.BuildPurged = purged == 1
+		out = append(out, a)
+		return nil
+	})
+	return out, err
 }
 
 func (s *Store) listAttachments(ctx context.Context, q string, args ...any) ([]Attachment, error) {
