@@ -152,7 +152,7 @@ sources                          the catalogue (the server's)      a tenant
     hold it, channels keep what they placed; a tenant blocks it, its source or the server takes it
     back here). A take-back is internal to each kista. At most a mirror marks them *(owner, 2026-12-09)*: from
     the remote's index (6b) its administrators see which versions were taken back at the source
-    ("taken back at the source" on the entry's versions) and decide: block in a channel, or take
+    ("taken back at the source" on the entry's versions, with its reason) and decide: block in a channel, or take
     back here when the source is their own. Nothing is applied automatically.
 - **A tenant publishes as itself**, by a request signed with one of its keys, or by its
   administrator's token (the upload by hand):
@@ -266,7 +266,10 @@ sources                          the catalogue (the server's)      a tenant
 - **A tenant's reads stay under `tenants/{t}/catalogue…`**, verified as a tenant token
   (`api.go:530-548`). Every entry's names, summary, icon, versions and source. Rules, delays
   and "where released" only for the reader's channels; a channel's administrator, its channels.
-  A take-back's `by` and `reason` are shown to the source and the server only.
+  A take-back's `by` (who took it back) is shown to the source and the server only; its
+  `reason` goes with the taken-back mark wherever the mark is shown: the info and index a channel
+  serves (so a mirroring kista's administrators, 6b) and other tenants' administrators here
+  *(owner, 2026-12-09)*.
 - **The server's**: `/api/v1/catalogue…`, `/upstreams…`, `/credentials…`.
 - **Statistics**: per tenant as today. One read by source for a server administrator:
   `GET /api/v1/stats/downloads?source=`.
@@ -412,7 +415,7 @@ tests (11,700 lines) are built on a tenant's upstream with a home channel.
 | 5b | Services: upstreams and credentials at the server, with their tables' `tenant_id` (the upstream family, bundles, credentials, `client_keys`; attachments with documents) and a clean-store check; a tenant as a source, `taken_back`, documents and visibility, server licence rows, the build's lifetime (the trim's scope), events; the `publishers.tenant_keys` setting; the `publish` verb removed for tenant principals; `sources.tenant_id` dropped. The relay is reworked onto server rows; the revocations read goes *(owner, 2026-12-09)* | 5,500 | 4,500 |
 | 5c | API, CLI, console, docs; the read by source; bootstrap, Helm, Bicep, the Marketplace form, Terraform, the recipes and every deploy directory rewritten once | 3,500 | 3,500 |
 | 6a | The index per view: licences in parts, documents in infos (token views) | 1,500 | 0 |
-| 6b | The index pass in every mode: names, metadata, icons, documents, licences, and the marks of a remote's take-backs, shown to the mirror's administrators and never applied *(owner, 2026-12-09)*. `-/names`, `-/revocations`, the licence relay and their tables go. E2E: a kista mirroring a kista | 3,500 | 3,000 |
+| 6b | The index pass in every mode: names, metadata, icons, documents, licences, and the marks of a remote's take-backs with their reasons, shown to the mirror's administrators and never applied *(owner, 2026-12-09)*. `-/names`, `-/revocations`, the licence relay and their tables go. E2E: a kista mirroring a kista | 3,500 | 3,000 |
 | 6c | Bundles carry the index; fixtures made again. E2E: an own kista, a bundle, a site | 1,200 | 600 |
 | 6d | Derived metadata for community and core | 1,200 | 0 |
 | 6e | The skew test | 600 | 100 |
@@ -1328,7 +1331,8 @@ and works after it, in the interim written with it. No new test waits out a real
      bumps every channel holding a release of them, whatever its tenant (one being deleted is
      skipped), and writes the act's `catalogue.withdrawn` (`by`, `reason`) in the source's tenant
      and at the server. Only the other tenants' events are written after the commit, one
-     `catalogue.withdrawn` per tenant (actor `system:take-back`, no `by` or `reason`), the row then
+     `catalogue.withdrawn` per tenant (actor `system:take-back`, with the `reason`, never `by`), the
+     row then
      marked fanned; the placement pass's sweep writes those of rows left unfanned *(coordinator,
      review: the bump in the transaction)*.
    - **The intake**: `FindOrInsertBuild` refuses, for every source, a build whose version has a
@@ -1348,9 +1352,10 @@ and works after it, in the interim written with it. No new test waits out a real
      administrator lifts it" for the source's own take-backs.)* `GET
      /api/v1/catalogue/take-backs?source=&name=` and `GET …/tenants/{t}/catalogue/take-backs` (its
      own source's rows) list them. The `withdraw` route and `Service.Withdraw` go.
-   - **Who reads `by` and `reason`**: the source's own tenant and the server only *(coordinator,
-     review)*. Elsewhere (`-/revocations`, the index API, the info index's revoked rows, a bundle's
-     export) a channel of another tenant serves a fixed reason.
+   - **Who reads `by` and `reason`**: `by`, the actor, the source's own tenant and the server only
+     *(coordinator, review)*; the `reason` goes with the mark everywhere the mark is shown
+     (`-/revocations`, the index API, the info index's revoked rows, a bundle's export, other
+     tenants' administrators), the actor never *(owner, 2026-12-09)*: this replaces the review's fixed reason.
    - **A remote's revocations go** *(owner, 2026-12-09)* (replaces the review's decision 5 and P6): a remote
      kista's channel is an upstream like any repository; its yanks, blocks, withdrawals and take-backs
      are never turned into anything here, and a version removed there is no longer synced, what
@@ -1364,7 +1369,7 @@ and works after it, in the interim written with it. No new test waits out a real
      `upstream_blocks` and `upstream_yanks` reads. Serving `-/revocations` stays until 6b, which drops
      it: a channel's taken-back releases are served as its withdrawn ones were. 6b's index pass
      brings a remote's take-backs as marks for the mirror's administrators ("taken back at the
-     source"), never applied *(owner, 2026-12-09)*.
+     source", with the remote's reason), never applied *(owner, 2026-12-09)*.
    - **A key's removal** takes `?take_back_since=<time>`: every version the key published since then
      is taken back (reason: the key's removal). `purge_held` is `400`, naming it; `PurgeHeld`,
      `RevokedVersions`, the catalogue's `revoked`, a build's `revoked_at` and the problem `revoked`
@@ -1609,7 +1614,8 @@ routes land with it (P2).
 - Hidden: another tenant's channels, rules, delays, releases and placements, blocks, decisions,
   licences, visibility rows, keys, grants, principals, statistics and events; who posted another
   source's build or metadata (`created_by`, `provenance`, `publisher_key_id`, `set_by`); a
-  take-back's `by` and `reason` (the source's and the server's); an upstream's prefix, credential,
+  take-back's `by` (the source's and the server's; its `reason` shows with the mark); an
+  upstream's prefix, credential,
   keys, platforms, entries, cells and runs; a document, but by the three rules.
 - Who reads stays (the catalogue: the tenant's administrators; metadata and icons: any verified
   caller of the tenant); 5c adds spec 0041's channel administrators, their channels.
@@ -1743,7 +1749,9 @@ take-backs.
 - **A tenant sees** every catalogue name, summary, icon, version and **every source's name,
   tombstones included**: in the hosted kista, organisations' names. Accepted. A document only
   by the three rules. Never another tenant's channels, rules, releases, licences, visibility,
-  blocks, keys, grants, people, statistics or events, nor a take-back's `by` and `reason`.
+  blocks, keys, grants, people, statistics or events, nor who took a build back (`by`); a
+  take-back's `reason` goes with its mark, to every tenant and to a mirror's administrators
+  *(owner, 2026-12-09)*.
 - **`private` is not a wall between tenants.** Any tenant can take a private build into its
   channel and serve it to its `install` holders. It cannot serve it publicly: only the build's
   source may release a private build as public. A paid build is protected by its licence; the
