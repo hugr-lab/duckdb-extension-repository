@@ -90,6 +90,7 @@ export function Release() {
         title={<><span className="font-mono">{r.name}</span> {r.version}</>}>
         <span className="pb-1"><Badge>{r.state}</Badge></span>
         {r.withdrawn && <span className="pb-1"><Badge>taken back</Badge></span>}
+        {r.withdrawn && r.withdrawn_reason && <span className="pb-1 text-[13px]"><bdi>{r.withdrawn_reason}</bdi></span>}
         <span className="pb-1"><Badge>{r.visibility}</Badge></span>
         <div className="ml-auto flex flex-wrap gap-2">
           {changes(r).map((ch) => (

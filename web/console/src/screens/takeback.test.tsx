@@ -5,9 +5,9 @@ import { Perms, TenantContext } from '../lib/context'
 import { Client } from '../lib/http'
 import { CatalogueNamePage, type TakeBackRow } from './Catalogue'
 
-// Spec 0053 phase 5b-1: a version of the tenant's own source taken back and lifted on its entry's
-// page by the tenant's administrators, the taken-back mark with its reason; another source's
-// take-back only shown.
+// Spec 0053 phase 5b-1: a version of the tenant's own source taken back on its entry's page by the
+// tenant's administrators; the taken-back mark with its reason for every source, from the build
+// answers; the tenant's own take-backs' rows page by page; only a server administrator lifts.
 
 beforeAll(() => {
   // jsdom has no modal dialogs: open and close as the attribute
@@ -29,16 +29,15 @@ type Call = { method: string; path: string; search: string; body?: unknown }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
-const build = (id: string, state: 'available' | 'withdrawn') => ({ id, platform: 'linux_amd64', slot: 'v2.0.0', abi: 'CPP', body_hash: `${id}hash`,
-  visibility: 'private', origin: 'publish', checked: true, created_at: '2026-12-01T00:00:00Z', state, placed: [],
-  ...(state === 'withdrawn' ? { withdrawn_at: '2026-12-09T00:00:00Z' } : {}) })
+const build = (id: string, reason?: string) => ({ id, platform: 'linux_amd64', slot: 'v2.0.0', abi: 'CPP', body_hash: `${id}hash`,
+  visibility: 'private', origin: 'publish', checked: true, created_at: '2026-12-01T00:00:00Z', placed: [],
+  ...(reason === undefined ? { state: 'available' } : { state: 'withdrawn', withdrawn_at: '2026-12-09T00:00:00Z', withdrawn_reason: reason }) })
 
-const row = (version: string, platform: string, writtenBy: 'source' | 'server', reason: string): TakeBackRow => ({ id: `${version}/${platform}`,
-  source: 'tenant:acme', name: 'maps', version, platform, body_hash: platform ? 'h' : '', by: 'acme/kc|tom', written_by: writtenBy, reason,
-  taken_at: '2026-12-09T00:00:00Z' })
+const row = (id: string, version: string, platform: string, reason: string): TakeBackRow => ({ id, source: 'tenant:acme', name: 'maps', version,
+  platform, body_hash: platform ? 'h' : '', by: 'acme/kc|tom', reason, taken_at: '2026-12-09T00:00:00Z' })
 
 // tenant:acme's maps: 1.2 available, 1.1 taken back by the tenant, 1.0 by the server; upstream:ci's
-// maps 0.9 taken back (its reason is not the tenant's to read)
+// maps 0.9 taken back. The tenant's own take-backs come in two pages.
 function api() {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
@@ -56,15 +55,16 @@ function api() {
     if (c.path === '/channels') return json({ channels: [] })
     if (c.path === '/catalogue/tenant:acme/extensions/maps') {
       return json({ source: 'tenant:acme', name: 'maps', versions: [
-        { version: '1.2', builds: [build('b12', 'available')] },
-        { version: '1.1', builds: [build('b11', 'withdrawn')] },
-        { version: '1.0', builds: [build('b10', 'withdrawn')] },
+        { version: '1.2', builds: [build('b12')] },
+        { version: '1.1', builds: [build('b11', 'CVE-2026-0001')] },
+        { version: '1.0', builds: [build('b10', 'a court order')] },
       ] })
     }
-    if (c.path === '/catalogue/upstream:ci/extensions/maps') return json({ source: 'upstream:ci', name: 'maps', versions: [{ version: '0.9', builds: [build('b09', 'withdrawn')] }] })
+    if (c.path === '/catalogue/upstream:ci/extensions/maps') return json({ source: 'upstream:ci', name: 'maps', versions: [{ version: '0.9', builds: [build('b09', 'its key leaked')] }] })
     if (c.path === '/catalogue/take-backs') {
-      return json({ take_backs: [row('1.1', 'linux_amd64', 'source', 'CVE-2026-0001'), row('1.1', '', 'source', 'CVE-2026-0001'),
-        row('1.0', '', 'server', 'a court order'), row('1.0', 'linux_amd64', 'server', 'a court order')] })
+      return new URLSearchParams(c.search).get('cursor') === 'p2'
+        ? json({ take_backs: [row('r3', '1.0', '', 'a court order'), row('r4', '1.0', 'linux_amd64', 'a court order')] })
+        : json({ take_backs: [row('r1', '1.1', '', 'CVE-2026-0001'), row('r2', '1.1', 'linux_amd64', 'CVE-2026-0001')], next: 'p2' })
     }
     if (c.path === '/licenses') return json({ licenses: [] })
     return json({}, 404)
@@ -86,51 +86,68 @@ const admin = new Perms(false, [{ principal: 'p', verbs: ['admin'] }])
 const group = (name: string) => screen.findByRole('group', { name })
 
 describe("a tenant's take-backs", () => {
-  it("shows the mark with the tenant's reason, offers Take back… and Lift… on its own source only", async () => {
+  it('shows every source\'s mark with its reason, offers Take back… on its own source only, and no Lift…', async () => {
     const calls = api()
     page(admin)
     expect(within(await group('tenant:acme 1.2 actions')).getByRole('button', { name: 'Take back…' })).toBeTruthy()
-    const own = within(await group('tenant:acme 1.1 actions'))
-    expect(own.getByRole('button', { name: 'Lift…' })).toBeTruthy()
-    expect(own.queryByRole('button', { name: 'Take back…' })).toBeNull()
-    expect(await screen.findAllByText(/CVE-2026-0001/)).toHaveLength(1) // the version's reason, once
-    // the server's take-back: shown with its reason, lifted only by a server administrator
+    expect(within(await group('tenant:acme 1.1 actions')).queryByRole('button')).toBeNull()
     expect(within(await group('tenant:acme 1.0 actions')).queryByRole('button')).toBeNull()
-    expect(screen.getByText('a court order').closest('p')!.textContent).toContain('a server administrator lifts it')
-    // another source's: the mark only, no action, its take-backs not read
     expect(within(await group('upstream:ci 0.9 actions')).queryByRole('button')).toBeNull()
-    expect(screen.getByText('Taken back: served and placed nowhere.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Lift/ })).toBeNull()
+    // the reason with the mark, for the tenant's own source and for another's (from the build answers)
+    for (const reason of ['CVE-2026-0001', 'a court order', 'its key leaked']) {
+      const mark = (await screen.findAllByText(reason)).map((e) => e.closest('p')).find((p) => p?.textContent?.startsWith('Taken back'))
+      expect(mark?.textContent).toContain('a server administrator lifts it')
+    }
     expect(screen.getAllByText('taken back').length).toBeGreaterThan(0)
     expect(screen.queryByText(/revoked|withdrawn/i)).toBeNull()
+    // the tenant's own take-backs, read once, for its own source and the name only, who took them back shown
+    const rows = (await screen.findByRole('heading', { name: 'Take-backs' })).closest('section')!
+    expect(within(rows).getAllByText('acme/kc|tom')).toHaveLength(2)
     const reads = calls.filter((c) => c.path === '/catalogue/take-backs')
-    expect(reads.length).toBeGreaterThan(0)
-    expect(reads.every((c) => new URLSearchParams(c.search).get('name') === 'maps')).toBe(true)
+    expect(reads).toHaveLength(1)
+    expect(Object.fromEntries(new URLSearchParams(reads[0].search))).toEqual({ name: 'maps', limit: '50' })
+    expect(calls.some((c) => c.method !== 'GET')).toBe(false)
   })
 
-  it("takes back a version with a reason, and lifts the tenant's own take-back, on the tenant's routes", async () => {
+  it("pages the tenant's own take-backs by the API's cursor", async () => {
+    const calls = api()
+    page(admin)
+    const rows = () => within((screen.getByRole('heading', { name: 'Take-backs' })).closest('section')!)
+    await screen.findByRole('heading', { name: 'Take-backs' })
+    expect(rows().getByText('the version: no build of it arrives')).toBeTruthy()
+    expect(rows().getAllByText('1.1')).toHaveLength(2)
+    fireEvent.click(rows().getByRole('button', { name: 'Next page' }))
+    await waitFor(() => expect(calls.filter((c) => c.path === '/catalogue/take-backs').at(-1)?.search).toBe('?name=maps&limit=50&cursor=p2'))
+    await waitFor(() => expect(rows().getAllByText('1.0')).toHaveLength(2))
+    expect(rows().queryByText('1.1')).toBeNull()
+    expect((rows().getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(rows().getByRole('button', { name: 'Previous page' }))
+    await waitFor(() => expect(calls.filter((c) => c.path === '/catalogue/take-backs').at(-1)?.search).toBe('?name=maps&limit=50'))
+  })
+
+  it("takes back a version with a reason on the tenant's route, and says a server administrator lifts it", async () => {
     const calls = api()
     page(admin)
     fireEvent.click(within(await group('tenant:acme 1.2 actions')).getByRole('button', { name: 'Take back…' }))
     const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText('Only a server administrator lifts a take-back.')).toBeTruthy()
     const confirm = dialog.getByRole('button', { name: 'Take back' }) as HTMLButtonElement
     expect(confirm.disabled).toBe(true) // a reason is asked for
     fireEvent.change(dialog.getByLabelText(/Reason/), { target: { value: ' CVE-2026-0002 ' } })
     fireEvent.click(confirm)
     await waitFor(() => expect(calls.find((c) => c.method === 'POST')).toMatchObject({ path: '/catalogue/extensions/maps/versions/1.2/take-back',
       search: '', body: { reason: 'CVE-2026-0002' } }))
-
-    fireEvent.click(within(await group('tenant:acme 1.1 actions')).getByRole('button', { name: 'Lift…' }))
-    const lift = within(screen.getByRole('dialog'))
-    expect(lift.getByText('Lift the take-back of maps 1.1?')).toBeTruthy()
-    fireEvent.click(lift.getByRole('button', { name: 'Lift' }))
-    await waitFor(() => expect(calls.find((c) => c.method === 'DELETE')).toMatchObject({ path: '/catalogue/take-backs', search: '?name=maps&version=1.1' }))
-    expect(calls.some((c) => c.path.endsWith('/withdraw'))).toBe(false)
+    expect(calls.some((c) => c.method === 'DELETE' || c.path.endsWith('/withdraw'))).toBe(false)
   })
 
-  it("offers an extension's administrator neither", async () => {
-    api()
+  it("offers an extension's administrator nothing, and reads no take-backs for it", async () => {
+    const calls = api()
     page(new Perms(false, [{ principal: 'p', verbs: ['admin'], extension: 'maps' }]))
     expect(within(await group('tenant:acme 1.2 actions')).queryByRole('button')).toBeNull()
     expect(within(await group('tenant:acme 1.1 actions')).queryByRole('button')).toBeNull()
+    expect((await screen.findAllByText('CVE-2026-0001')).length).toBe(1) // the mark's reason still shows
+    expect(screen.queryByRole('heading', { name: 'Take-backs' })).toBeNull()
+    expect(calls.some((c) => c.path === '/catalogue/take-backs')).toBe(false)
   })
 })

@@ -22,6 +22,8 @@ export interface Release {
   selected: boolean
   /** its build was taken back (spec 0053 phase 5b-1; spec 0033 phase B's withdrawal): served nowhere */
   withdrawn?: boolean
+  /** a taken-back build's reason, shown with the mark (spec 0053 phase 5b-1) */
+  withdrawn_reason?: string
   /** a retired release's state before and when it was retired (spec 0042): served nowhere, restorable */
   retired_from?: string
   retired_at?: string

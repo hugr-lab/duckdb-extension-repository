@@ -353,9 +353,34 @@ describe('adding a build to the catalogue', () => {
     expect(new Perms(false, [g(['promote', 'install'])]).mayPublishCatalogue).toBe(false)
   })
   it('offers no upload to an extension administrator', () => {
-    api(() => json({}))
+    const calls = api(() => json({}))
     tenant(<AddBuildButton onAdded={() => {}} />, new Perms(false, [g(['admin'], { extension: 'geo' })]))
     expect(screen.queryByRole('button', { name: 'Add a build…' })).toBeNull()
+    expect(calls).toEqual([]) // nor reads the tenant's answer for it
+  })
+
+  it("offers a tenant administrator the upload only while the server lets tenants publish by hand (publishers.tenant_keys)", async () => {
+    const calls = api((c) => (c.path === '/api/v1/tenants/acme' ? json({ name: 'acme', state: 'active', tenant_keys: false }) : json({})))
+    tenant(<AddBuildButton onAdded={() => {}} />, new Perms(false, [g(['admin'])]))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]).toMatchObject({ method: 'GET', path: '/api/v1/tenants/acme' })
+    await new Promise((r) => setTimeout(r, 10)) // the answer read and rendered
+    expect(screen.queryByRole('button', { name: 'Add a build…' })).toBeNull()
+    cleanup()
+    api((c) => (c.path === '/api/v1/tenants/acme' ? json({ name: 'acme', state: 'active', tenant_keys: true }) : json({})))
+    tenant(<AddBuildButton onAdded={() => {}} />, new Perms(false, [g(['admin'])]))
+    expect(await screen.findByRole('button', { name: 'Add a build…' })).toBeTruthy()
+  })
+
+  it("shows the API's 403 forbidden for an upload the server refuses a tenant", async () => {
+    api((c) => (c.method === 'GET' ? json({ name: 'acme', state: 'active', tenant_keys: true })
+      : new Response(JSON.stringify({ type: 'urn:kista:problem:forbidden', title: 'Forbidden', status: 403, detail: 'an upload by hand is a server administrator\'s' }),
+        { status: 403, headers: { 'Content-Type': 'application/problem+json' } })))
+    tenant(<AddBuildButton onAdded={() => {}} />, new Perms(false, [g(['admin'])]))
+    await choose(extension('geo.duckdb_extension', ['4', 'linux_amd64', 'v2.0.0', 'v1', 'CPP']))
+    await waitFor(() => expect(value('Version')).toBe('v1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect((await screen.findByRole('alert')).textContent).toContain("an upload by hand is a server administrator's")
   })
 
   function extension(name: string, fields: string[], head = new Uint8Array(64)) {

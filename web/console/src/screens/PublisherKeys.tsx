@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
-import { useLoad, useTenant } from '../lib/context'
+import { useLoad, useTenant, useTenantKeys } from '../lib/context'
 import { ownSource, seg } from '../lib/http'
 
 // A tenant's publisher keys (spec 0023; spec 0053 phase 5a-3: the tenant's, no publisher's): the SSH
@@ -53,6 +53,9 @@ export function PublisherKeys() {
   const { client, api, tenant } = useTenant()
   const path = `${api}/publisher-keys`
   const list = useLoad(() => client.get<{ keys: PublisherKey[] }>(path), [path])
+  // spec 0053 phase 5b-1: with publishers.tenant_keys off only a server administrator adds and removes keys
+  const tenantKeys = useTenantKeys()
+  const mine = tenantKeys === true
   const { busy, failure, act } = useAction('The keys', list.reload)
   const [adding, setAdding] = useState(false)
   const [line, setLine] = useState('')
@@ -86,9 +89,9 @@ export function PublisherKeys() {
       <PageTitle title="Publisher keys">
         <span className="pb-1 text-ink-muted">Keys CI signs its requests with: they publish as the tenant, into <Mono>{ownSource(tenant)}</Mono>. They never sign in here.</span>
       </PageTitle>
-      <Card title="Keys" actions={<Button tone="outline" onClick={() => setAdding(!adding)}>{adding ? 'Close' : '+ Key'}</Button>}>
+      <Card title="Keys" actions={mine && <Button tone="outline" onClick={() => setAdding(!adding)}>{adding ? 'Close' : '+ Key'}</Button>}>
         <div className="flex flex-col gap-4">
-          {adding && (
+          {adding && mine && (
             <form className="flex flex-col gap-4" onSubmit={add}>
               <Note>The public half of the SSH key CI signs its requests with: the line of its .pub file. Make one with
                 <Mono>ssh-keygen -t ed25519 -N '' -C ci -f publisher_key</Mono>; the private half stays a CI secret.</Note>
@@ -107,7 +110,9 @@ export function PublisherKeys() {
           )}
           <Note>A key holds no grant: it publishes any name into the tenant's catalogue, writes the metadata of its own entries and attaches
             their documents, and does nothing else. The channels whose rules or follows take <Mono>{ownSource(tenant)}</Mono> place what it
-            publishes. When the server turns tenant keys off, only a server administrator adds and removes them.</Note>
+            publishes.</Note>
+          {tenantKeys === false && <Note>The server keeps tenant keys to its administrators (publishers.tenant_keys is off): a server
+            administrator adds and removes this tenant's keys.</Note>}
           {failure != null && <ErrorBox error={failure} />}
           {takenBack && <TakenBackResult versions={takenBack} />}
           {list.error ? <ErrorBox error={list.error} /> : !list.data ? <Loading /> : keys.length === 0 ? <Empty>No key publishes as the tenant.</Empty> : (
@@ -119,7 +124,7 @@ export function PublisherKeys() {
                 ['Expires', (k) => (k.expires_at ? when(k.expires_at) : <span className="text-ink-muted">never</span>)],
                 ['Last used', (k) => (k.last_used_at ? when(k.last_used_at) : <span className="text-ink-muted">never</span>)],
                 ['Added', (k) => <span className="text-[13px]">{when(k.created_at)} <span className="text-ink-muted">by <Mono>{k.created_by}</Mono></span></span>],
-                ['', (k) => <Button tone="danger-outline" disabled={busy} onClick={() => { setSince(''); setRemoving(k) }}>Remove…</Button>],
+                ['', (k) => (mine ? <Button tone="danger-outline" disabled={busy} onClick={() => { setSince(''); setRemoving(k) }}>Remove…</Button> : '')],
               ]}
             />
           )}
@@ -130,8 +135,8 @@ export function PublisherKeys() {
         <Field label="Take back what it published since" hint="optional, for a stolen key: every version it published from then on is taken back">
           <input className="field" type="datetime-local" value={since} onChange={(e) => setSince(e.target.value)} />
         </Field>
-        <p className="text-[13px] text-ink-muted">A taken-back version is served and placed nowhere, in any channel, and never published again. The
-          tenant's administrators may lift it from the catalogue.</p>
+        <p className="text-[13px] text-ink-muted">A taken-back version is served and placed nowhere, in any channel, and never published again;
+          only a server administrator lifts a take-back.</p>
       </Confirm>
     </>
   )

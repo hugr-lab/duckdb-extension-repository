@@ -57,7 +57,7 @@ export class Perms {
   }
   /** Whether the caller may upload a build by hand into the catalogue (spec 0053 phase 5b-1): a tenant
    * administrator (CI publishes with the tenant's publisher keys; the publish verb is a key's alone).
-   * The API decides: publishers.tenant_keys off refuses a tenant principal's upload. */
+   * With publishers.tenant_keys off only a server administrator does (useTenantKeys). */
   get mayPublishCatalogue() {
     return this.tenantAdmin
   }
@@ -92,6 +92,19 @@ export function useTenant(): TenantCtx {
   const c = useContext(TenantContext)
   if (!c) throw new Error('no tenant context')
   return c
+}
+
+/** Whether the caller may add and remove the tenant's publisher keys and upload builds by hand (spec
+ * 0053 phase 5b-1): the server's publishers.tenant_keys, which the tenant's answer (GET
+ * /api/v1/tenants/{t}) carries as tenant_keys. A server administrator always may; a tenant principal
+ * unless the answer says false (a failed read hides nothing: the API decides). undefined while it is
+ * read. */
+export function useTenantKeys(): boolean | undefined {
+  const { client, api, perms } = useTenant()
+  const info = useLoad(() => (perms.server ? Promise.resolve(null) : client.get<{ tenant_keys?: boolean }>(api)), [api, perms.server])
+  if (perms.server) return true
+  if (info.data === undefined && info.error === undefined) return undefined
+  return info.data?.data.tenant_keys !== false
 }
 
 /** Loads with f when deps change; reload() loads again. */

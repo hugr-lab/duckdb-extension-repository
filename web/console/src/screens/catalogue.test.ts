@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Perms } from '../lib/context'
 import { sourceSeg } from '../lib/http'
-import { buildsState, compareVersions, liftPath, modeWords, placeBody, purgeable, takeBackOf, takeBackPath, utf8Bytes, versionSeg, versionState } from './Catalogue'
+import { buildsState, compareVersions, modeWords, placeBody, purgeable, takeBackPath, takeBacksPath, takenBackMark, utf8Bytes, versionSeg, versionState } from './Catalogue'
 import { changeTo, holdInput, holdWords, keptMode, newer } from './Sources'
 
 // Spec 0033 phase C: the Catalogue screen and the channel's Sources tab.
@@ -18,20 +18,16 @@ describe('catalogue', () => {
     expect(purgeable({ placed: [{ channel: 'prod', state: 'yanked' }] })).toBe(false)
     expect(purgeable({})).toBe(true)
   })
-  it("takes back and lifts on the tenant's routes, and lifts only what every row of the version says is the source's", () => {
+  it("takes back on the tenant's route, reads its take-backs page by page, and marks a version with its builds' reason", () => {
     expect(takeBackPath('/tenants/acme', 'geo', '1.0.0+b.7')).toBe('/tenants/acme/catalogue/extensions/geo/versions/1.0.0+b.7/take-back')
-    expect(liftPath('/tenants/acme', 'geo', '1.0+b')).toBe('/tenants/acme/catalogue/take-backs?name=geo&version=1.0%2Bb')
-    const row = (version: string, platform: string, written_by: 'source' | 'server', reason = 'CVE-1') =>
-      ({ id: `${version}${platform}`, source: 'tenant:acme', name: 'geo', version, platform, body_hash: platform ? 'ab' : '', written_by, reason,
-        taken_at: '2026-12-09T00:00:00Z' })
-    const rows = [row('1.0', 'linux_amd64', 'source', 'build'), row('1.0', '', 'source', 'the version'), row('0.9', '', 'server'), row('0.9', 'osx_arm64', 'server')]
-    const one = takeBackOf(rows, '1.0')
-    expect(one.rows).toHaveLength(2)
-    expect(one.head?.reason).toBe('the version') // the version's row, whatever the order
-    expect(one.liftable).toBe(true)
-    expect(takeBackOf(rows, '0.9').liftable).toBe(false) // the server's: a server administrator lifts it
-    expect(takeBackOf([row('0.8', '', 'source'), row('0.8', 'linux_amd64', 'server')], '0.8').liftable).toBe(false)
-    expect(takeBackOf(rows, '2.0')).toMatchObject({ rows: [], head: undefined, liftable: false })
+    expect(takeBacksPath('/tenants/acme', 'geo', '', 50)).toBe('/tenants/acme/catalogue/take-backs?name=geo&limit=50')
+    expect(takeBacksPath('/tenants/acme', 'geo', 'c1', 100)).toBe('/tenants/acme/catalogue/take-backs?name=geo&limit=100&cursor=c1')
+    const b = (state: 'available' | 'withdrawn', reason?: string) =>
+      ({ state, ...(state === 'withdrawn' ? { withdrawn_at: '2026-12-09T00:00:00Z', withdrawn_reason: reason } : {}) })
+    // spec 0053 phase 5b-1: the reason goes with the mark, for every source; no lift but the server's
+    expect(takenBackMark([b('available'), b('withdrawn', 'CVE-1')])).toEqual({ at: '2026-12-09T00:00:00Z', reason: 'CVE-1' })
+    expect(takenBackMark([b('withdrawn')])).toEqual({ at: '2026-12-09T00:00:00Z', reason: '' })
+    expect(takenBackMark([b('available')])).toBeNull()
   })
   it("words a rule's mode, and sends a placement's choices only when made", () => {
     expect(modeWords('auto')).toBe('auto')

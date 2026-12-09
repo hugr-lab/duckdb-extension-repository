@@ -30,6 +30,8 @@ interface RunResult {
 }
 
 export interface Upstream {
+  /** its source's id: the server's catalogue routes name it upstream:<id> (spec 0053 phase 5b-1) */
+  id?: string
   name: string
   kind: string
   prefix?: string
@@ -50,8 +52,6 @@ export interface Upstream {
   credential?: string
   bundle_id?: string
   bundle_created_at?: string
-  /** whether its source answered as a kista (spec 0039) */
-  remote_kista?: boolean
   /** a mirror with "*": the number of names it took from its kista source (spec 0039) */
   discovered?: number
   /** its own DuckDB versions (spec 0053 phase 4b); omitted: the server's registered ones */
@@ -360,6 +360,7 @@ function UpstreamView({ name }: { name: string }) {
   }
   const facts: [string, React.ReactNode][] = [
     ['Source', source(u)],
+    ...(u.id ? [['In the catalogue', <><Mono>{`upstream:${u.id}`}</Mono> <span className="text-ink-muted">as a server administrator's routes name it</span></>] as [string, React.ReactNode]] : []),
     ['Mode', modeWords(u)],
     ['Followed by', <Followers u={u} />],
     ['New releases are', u.visibility],

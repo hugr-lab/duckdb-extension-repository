@@ -4,7 +4,8 @@ import { expect, test, type Page } from '@playwright/test'
 // tenant's, ci, which published geo_tools 0.9 and 1.0 and hello_acme 2.0 into the catalogue as the
 // tenant (its own source, tenant:acme; spec 0053 phase 5a-3); the channel nightly, with a day's
 // delay, following the tenant's own source, with a manual rule for hello_acme; the tenant's maps 1.0
-// and 1.1 added by hand, placed in no channel.
+// and 1.1 added by hand, placed in no channel. Each test stands alone: none reads what another did
+// (geo_tools 0.9 is taken back by one test only, and nothing lifts it: a server administrator's).
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
@@ -20,9 +21,8 @@ const nav = (page: Page, name: string) => page.getByRole('navigation').getByRole
 const confirm = (page: Page, name: string) => page.getByRole('dialog').getByRole('button', { name, exact: true }).click()
 const version = (page: Page, v: string) => page.locator('section').filter({ has: page.getByRole('heading', { name: new RegExp(`^${v.replace('.', '\\.')} `) }) })
 
-test("the catalogue: a version of the tenant's taken back, one placed by hand within a channel's delay, a build purged", async ({ page }) => {
-  // a server administrator, acting as the tenant's administrator: it takes back a version of the
-  // tenant's own source (spec 0053 phase 5b-1), and places (promote)
+test("the catalogue: a version placed by hand within a channel's delay, a build purged", async ({ page }) => {
+  // a server administrator, acting as the tenant's administrator: it places (promote) and purges
   await signIn(page, '/ui/server/', 'root')
   await page.getByRole('link', { name: 'acme', exact: true }).click()
   await nav(page, 'Catalogue').click()
@@ -32,16 +32,6 @@ test("the catalogue: a version of the tenant's taken back, one placed by hand wi
   await expect(geo.getByText('held')).toHaveCount(0) // spec 0053 phase 4d: no source's hold
   await geo.getByRole('link', { name: 'geo_tools' }).click()
   await expect(page.getByRole('heading', { name: 'geo_tools', exact: true })).toBeVisible()
-
-  await page.getByRole('group', { name: '0.9 actions' }).getByRole('button', { name: 'Take back…' }).click()
-  await page.getByRole('dialog').getByLabel('Reason').fill('CVE-2026-0001')
-  await confirm(page, 'Take back')
-  await expect(version(page, '0.9').getByText('CVE-2026-0001')).toBeVisible() // the mark, with its reason
-  await expect(version(page, '0.9').getByText('taken back', { exact: true }).first()).toBeVisible()
-  const taken = page.getByRole('group', { name: '0.9 actions' })
-  await expect(taken.getByRole('button', { name: 'Take back…' })).toHaveCount(0)
-  await expect(taken.getByRole('button', { name: 'Place…' })).toHaveCount(0)
-  await expect(taken.getByRole('button', { name: 'Lift…' })).toBeVisible() // taken back on the tenant's route: the tenant's to lift
 
   // within nightly's day's delay, which holds automatic placements only: placed by hand at once
   await page.getByRole('group', { name: '1.0 actions' }).getByRole('button', { name: 'Place…' }).click()
@@ -60,9 +50,9 @@ test("the catalogue: a version of the tenant's taken back, one placed by hand wi
   await expect(version(page, '1.0')).toBeVisible()
 })
 
-test("a channel's rules: a mode changed, a follow, the hold", async ({ page }) => {
-  // a tenant administrator holds no promote here: it places nothing; it takes back and lifts its own
-  // source's versions (spec 0053 phase 5b-1)
+test("a version of the tenant's own source taken back; a channel's rules: a mode changed, a follow, the hold", async ({ page }) => {
+  // a tenant administrator holds no promote here: it places nothing; it takes back its own source's
+  // versions, and only a server administrator lifts a take-back (spec 0053 phase 5b-1)
   await signIn(page, '/ui/t/acme/', 'tom')
   await nav(page, 'Catalogue').click()
   const channels = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/tenants/acme/channels' && r.request().method() === 'GET')
@@ -73,11 +63,19 @@ test("a channel's rules: a mode changed, a follow, the hold", async ({ page }) =
   await expect(version(page, '1.0')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Place…' })).toHaveCount(0)
   await expect(page.getByRole('group', { name: '1.0 actions' }).getByRole('button', { name: 'Take back…' })).toBeVisible()
-  // 0.9, taken back in the previous test, lifted: available again
-  await page.getByRole('group', { name: '0.9 actions' }).getByRole('button', { name: 'Lift…' }).click()
-  await confirm(page, 'Lift')
-  await expect(page.getByRole('group', { name: '0.9 actions' }).getByRole('button', { name: 'Take back…' })).toBeVisible()
-  await expect(version(page, '0.9').getByText('CVE-2026-0001')).toHaveCount(0)
+  await page.getByRole('group', { name: '0.9 actions' }).getByRole('button', { name: 'Take back…' }).click()
+  await expect(page.getByRole('dialog').getByText('Only a server administrator lifts a take-back.')).toBeVisible()
+  await page.getByRole('dialog').getByLabel('Reason').fill('CVE-2026-0001')
+  await confirm(page, 'Take back')
+  // the mark with its reason, and the tenant's own take-backs' rows with who took them back
+  await expect(version(page, '0.9').getByText('CVE-2026-0001')).toBeVisible()
+  await expect(version(page, '0.9').getByText('a server administrator lifts it')).toBeVisible()
+  await expect(version(page, '0.9').getByText('taken back', { exact: true }).first()).toBeVisible()
+  const taken = page.getByRole('group', { name: '0.9 actions' })
+  await expect(taken.getByRole('button')).toHaveCount(0) // no Take back…, no Place…, no Lift…
+  const rows = page.locator('section', { has: page.getByRole('heading', { name: 'Take-backs', exact: true }) })
+  await expect(rows.getByRole('row').filter({ hasText: 'CVE-2026-0001' }).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /Lift/ })).toHaveCount(0)
 
   await nav(page, 'Channels').click()
   await page.getByRole('link', { name: 'nightly', exact: true }).click()
@@ -85,7 +83,6 @@ test("a channel's rules: a mode changed, a follow, the hold", async ({ page }) =
   const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'geo_tools', exact: true }) })
   await expect(row.getByRole('cell').nth(1)).toHaveText('tenant:acme')
   await expect(row.getByText('follow', { exact: true })).toBeVisible() // the follow's rule
-  await expect(row.getByText('1.0', { exact: true })).toBeVisible() // placed by hand (the previous test)
   await page.getByRole('group', { name: 'geo_tools source actions' }).getByRole('button', { name: 'Change…' }).click()
   await page.getByRole('dialog').getByLabel('Mode').selectOption('manual')
   await confirm(page, 'Save')

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { Button, Confirm, ErrorBox, Field, Mono, Note } from '../components/ui'
-import { useTenant } from '../lib/context'
+import { useTenant, useTenantKeys } from '../lib/context'
 import { useAction } from '../lib/action'
 import { type Footer, gzipped, nameFromFile, readFooter } from '../lib/footer'
 import { ownSource, seg } from '../lib/http'
@@ -43,9 +43,16 @@ type Read = { gzip: true } | { gzip: false; footer: Footer | null }
 
 const empty: Adding = { name: '', version: '', platform: '', visibility: '' }
 
-/** An "Add a build…" button and its dialog, on the catalogue's page. */
+/** An "Add a build…" button and its dialog, on the catalogue's page: a tenant administrator's, while
+ * the server lets a tenant's principals upload (spec 0053 phase 5b-1: publishers.tenant_keys). */
 export function AddBuildButton({ onAdded }: { onAdded: () => void }) {
-  const { client, api, perms, tenant } = useTenant()
+  const { perms } = useTenant()
+  return perms.mayPublishCatalogue ? <AddBuild onAdded={onAdded} /> : null
+}
+
+function AddBuild({ onAdded }: { onAdded: () => void }) {
+  const { client, api, tenant } = useTenant()
+  const keys = useTenantKeys()
   const [open, setOpen] = useState(false)
   const [opened, setOpened] = useState(0) // a fresh file input for each opening
   const [file, setFile] = useState<File | null>(null)
@@ -54,7 +61,7 @@ export function AddBuildButton({ onAdded }: { onAdded: () => void }) {
   const [done, setDone] = useState('')
   const latest = useRef(0) // the last choice: a read of an earlier file, still running, is dropped
   const { busy, failure, act } = useAction('The build')
-  if (!perms.mayPublishCatalogue) return null
+  if (keys !== true) return null // off (or not read yet): the server's pipeline publishes
   const gzip = read?.gzip === true
   const footer = read && !read.gzip ? read.footer : undefined
   const wasm = wasmPlatform(a.platform)

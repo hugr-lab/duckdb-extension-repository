@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, SearchBox, Table, when } from '../components/ui'
+import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Pager, SearchBox, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
-import { useLoad, useTenant } from '../lib/context'
+import { useLoad, usePaged, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
 import { ApiError, ownSource, seg, sourceSeg } from '../lib/http'
 import { type Cell, type HomeReads, cellOf, followMode, groups } from '../lib/queue'
@@ -16,8 +16,9 @@ import { followWords, holdWords, type SourceRow } from './Sources'
 // The catalogue (spec 0033): every build that arrives in a tenant, mirrored or published, lands
 // there as a build of its source (an upstream, or the tenant's own: tenant:<name>), names side by side; a
 // channel takes from it by its rules, and its administrators place versions by hand. A taken-back
-// version (spec 0053 phase 5b-1) is served and placed nowhere: the tenant's administrators take back
-// and lift a version of its own source here; another source's take-backs are only shown.
+// version (spec 0053 phase 5b-1) is served and placed nowhere, shown with its reason for every
+// source: the tenant's administrators take back a version of its own source here; only a server
+// administrator lifts a take-back.
 
 export interface CatalogueEntry {
   source: string
@@ -193,15 +194,18 @@ export interface CatalogueBuild {
   origin: string
   checked: boolean
   created_at: string
-  /** withdrawn: taken back (spec 0053 phase 5b-1), its reason in the take-back's rows */
+  /** withdrawn: taken back (spec 0053 phase 5b-1) */
   state: 'available' | 'withdrawn'
   withdrawn_at?: string
+  /** a taken-back build's reason, from its take-back's row: shown with the mark to every reader, the
+   * actor never (spec 0053 phase 5b-1) */
+  withdrawn_reason?: string
   placed?: { channel: string; state: string }[]
 }
 
 /** A take-back's row (spec 0053 phase 5b-1): one per build of the version, and the version's own
- * (platform and body_hash empty), so no later build of it arrives; written by the source (its
- * tenant's administrators lift it) or the server (a server administrator does). */
+ * (platform and body_hash empty), so no later build of it arrives. The tenant reads its own source's
+ * rows, with who took them back; only a server administrator lifts them. */
 export interface TakeBackRow {
   id: string
   source: string
@@ -210,7 +214,6 @@ export interface TakeBackRow {
   platform: string
   body_hash: string
   by?: string
-  written_by: 'source' | 'server'
   reason: string
   taken_at: string
 }
@@ -232,13 +235,11 @@ export function buildsState(builds: Pick<CatalogueBuild, 'state'>[]): VersionSta
   return builds.some((b) => b.state === 'withdrawn') ? 'taken back' : 'available'
 }
 
-/** A taken-back version's rows among a source's take-backs, and who lifts them: the tenant's
- * administrators when every row is the source's own; a server administrator when any is the
- * server's (spec 0053 phase 5b-1: a lift on the tenant's route leaves the server's rows). */
-export function takeBackOf(rows: TakeBackRow[], version: string) {
-  const of = rows.filter((r) => r.version === version)
-  const head = of.find((r) => r.platform === '' && r.body_hash === '') ?? of[0]
-  return { rows: of, head, liftable: of.length > 0 && of.every((r) => r.written_by === 'source') }
+/** A taken-back version's mark from its builds (spec 0053 phase 5b-1): when, and the reason the
+ * build answers carry for every source; null when no build of it is taken back. */
+export function takenBackMark(builds: Pick<CatalogueBuild, 'state' | 'withdrawn_at' | 'withdrawn_reason'>[]) {
+  const b = builds.find((x) => x.state === 'withdrawn')
+  return b ? { at: b.withdrawn_at, reason: b.withdrawn_reason ?? '' } : null
 }
 
 /** Whether a source is a removed one, as answers name it ("upstream:(removed)"): its entries are not
@@ -737,7 +738,7 @@ interface ChannelRow {
 }
 
 /** An entry's page (spec 0041): a name with every source of it side by side, each channel's rule for
- * it edited in place, and each source's versions with their builds (placing, taking back and lifting,
+ * it edited in place, and each source's versions with their builds (placing, taking back,
  * purging), its licence; the name's reports. The route with a source names the same page. */
 export function CatalogueNamePage() {
   const { name = '' } = useParams()
@@ -891,20 +892,17 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
 }
 
 /** A source's builds of a name: its versions with their builds and where each is placed; placing a
- * version; taking back a version of the tenant's own source and lifting what the tenant took back
- * (its administrators, spec 0053 phase 5b-1), each taken-back version with its reason; purging a build
- * no release holds; its licence. */
+ * version; taking back a version of the tenant's own source (its administrators, spec 0053 phase
+ * 5b-1) and its take-backs' rows, each taken-back version of any source with its reason; purging a
+ * build no release holds; its licence. */
 function SourceSection({ entry: e, many, targets, onChanged }: { entry: CatalogueEntry; many: boolean; targets: string[]; onChanged: () => void }) {
   const { client, api, perms, tenant } = useTenant()
   const { source, name } = e
   const path = entryPath(api, source, name)
   const versions = useLoad(() => client.get<{ versions: CatalogueVersion[] }>(path), [path])
-  // the tenant's own source: its administrators take back and lift, and read its take-backs' rows
+  // the tenant's own source: its administrators take back, and read its take-backs' rows page by page
   const own = perms.tenantAdmin && source === ownSource(tenant)
-  const taken = (versions.data?.data.versions ?? []).filter((v) => buildsState(v.builds) === 'taken back').map((v) => v.version)
-  const takeBacks = useLoad(() => (own && taken.length > 0
-    ? client.get<{ take_backs: TakeBackRow[] }>(`${api}/catalogue/take-backs?${new URLSearchParams({ name, limit: '500' })}`)
-    : Promise.resolve(null)), [api, name, own, taken.join(' ')])
+  const takeBacks = useTakeBacks(own, name)
   const reload = () => {
     versions.reload()
     takeBacks.reload()
@@ -913,7 +911,6 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
   const { busy, failure, act } = useAction('The entry', reload)
   const [placing, setPlacing] = useState<string | null>(null)
   const [takingBack, setTakingBack] = useState('')
-  const [lifting, setLifting] = useState('')
   const [reason, setReason] = useState('')
   const [purging, setPurging] = useState<{ b: CatalogueBuild; version: string } | null>(null)
   const [editing, setEditing] = useState(false)
@@ -936,7 +933,7 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
         : versions.error ? <ErrorBox error={versions.error} /> : !versions.data ? <Loading /> : versions.data.data.versions.length === 0 ? <Empty>No builds.</Empty> : (
         versions.data.data.versions.map((v) => {
           const st = buildsState(v.builds)
-          const tb = st === 'taken back' ? takeBackOf(takeBacks.data?.data.take_backs ?? [], v.version) : null
+          const mark = takenBackMark(v.builds)
           return (
             <Card key={v.version} title={<span className="flex items-center gap-2"><span className="font-mono">{v.version}</span> <Badge>{st}</Badge></span>}
               actions={(
@@ -945,10 +942,9 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
                   {st === 'available' && own && (
                     <Button tone="danger-outline" disabled={busy} onClick={() => { setReason(''); setTakingBack(v.version) }}>Take back…</Button>
                   )}
-                  {tb?.liftable && own && <Button tone="outline" disabled={busy} onClick={() => setLifting(v.version)}>Lift…</Button>}
                 </span>
               )}>
-              {tb && <TakenBack taken={tb} own={own} error={takeBacks.error} />}
+              {mark && <TakenBack mark={mark} />}
               <Table
                 rows={v.builds}
                 rowKey={(b) => b.id}
@@ -970,6 +966,7 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
           )
         })
       )}
+      {own && <OwnTakeBacks list={takeBacks} />}
       <PlaceDialog open={placing !== null} name={name} source={source} version={placing ?? undefined} channels={targets}
         onClose={() => setPlacing(null)}
         onPlace={(p) => {
@@ -986,20 +983,10 @@ function SourceSection({ entry: e, many, targets, onChanged }: { entry: Catalogu
         onClose={() => setTakingBack('')}>
         <p>Every build of the version is served and placed nowhere from now on, in any channel; its releases stay, never served, and no build
           of it is published again, for any platform: a fix is a new version. Every tenant holding it is told, with the reason.</p>
-        <p className="text-[13px] text-ink-muted">The tenant's administrators may lift it later here.</p>
+        <p className="text-[13px] text-ink-muted">Only a server administrator lifts a take-back.</p>
         <Field label="Reason" hint={utf8Bytes(reason.trim()) > 400 ? 'At most 400 bytes of UTF-8.' : 'Shown with the mark to whoever sees the version.'}>
           <input className="field" value={reason} onChange={(ev) => setReason(ev.target.value)} data-autofocus />
         </Field>
-      </Confirm>
-      <Confirm open={lifting !== ''} title={`Lift the take-back of ${name} ${lifting}?`} confirm="Lift" danger
-        onConfirm={() => {
-          const v = lifting
-          setLifting('')
-          act(() => client.del(liftPath(api, name, v))).then(done)
-        }}
-        onClose={() => setLifting('')}>
-        <p>Its builds are served again where releases hold them, and the channels' rules and follows place what they never placed. Every
-          tenant holding it is told.</p>
       </Confirm>
       <MetaDialog open={editing} name={name} meta={editing ? meta.data?.data : undefined} error={editing ? meta.error : undefined}
         onClose={() => setEditing(false)} onRead={meta.reload}
@@ -1072,22 +1059,57 @@ function BuildState({ b }: { b: CatalogueBuild }) {
 export const takeBackPath = (api: string, name: string, version: string) =>
   `${api}/catalogue/extensions/${seg(name)}/versions/${versionSeg(version)}/take-back`
 
-/** The route lifting what the tenant took back of a version of its own source (spec 0053 phase 5b-1). */
-export const liftPath = (api: string, name: string, version: string) =>
-  `${api}/catalogue/take-backs?${new URLSearchParams({ name, version })}`
+/** The route of the tenant's own source's take-backs of a name, a page of them (spec 0053 phase 5b-1). */
+export function takeBacksPath(api: string, name: string, cursor: string, limit: number) {
+  const q = new URLSearchParams({ name, limit: String(limit) })
+  if (cursor) q.set('cursor', cursor)
+  return `${api}/catalogue/take-backs?${q}`
+}
 
-/** A taken-back version's mark: its reason, when, who (the tenant's own take-backs: the tenant reads
- * them), and whose lift it is. Another source's reason is not read here. */
-function TakenBack({ taken, own, error }: { taken: ReturnType<typeof takeBackOf>; own: boolean; error?: unknown }) {
-  const h = taken.head
-  if (!own) return <p className="m-0 text-[13px] text-ink-muted">Taken back: served and placed nowhere.</p>
-  if (error != null) return <p role="alert" className="m-0 text-[13px] text-danger">The take-back could not be read: {errorText(error)}</p>
-  if (!h) return null
+/** The tenant's own source's take-backs of a name, page by page; nothing is read for another source. */
+function useTakeBacks(own: boolean, name: string) {
+  const { client, api } = useTenant()
+  return usePaged<TakeBackRow>(async (cursor, limit) => {
+    if (!own) return { items: [] }
+    const r = await client.get<{ take_backs: TakeBackRow[]; next?: string }>(takeBacksPath(api, name, cursor, limit))
+    return { items: r.data.take_backs ?? [], next: r.data.next }
+  }, [api, name, own])
+}
+
+/** A taken-back version's mark, for any source: when, its reason, and that a server administrator
+ * lifts it. Who took it back is in the tenant's own take-backs only. */
+function TakenBack({ mark }: { mark: NonNullable<ReturnType<typeof takenBackMark>> }) {
   return (
     <p className="m-0 text-[13px]">
-      Taken back {when(h.taken_at)}{h.by && <span className="text-ink-muted"> by <Mono>{h.by}</Mono></span>}: <bdi>{h.reason}</bdi>
-      {!taken.liftable && <span className="text-ink-muted"> · by the server: a server administrator lifts it</span>}
+      Taken back{mark.at && <> {when(mark.at)}</>}{mark.reason && <>: <bdi>{mark.reason}</bdi></>}
+      <span className="text-ink-muted"> · served and placed nowhere; a server administrator lifts it</span>
     </p>
+  )
+}
+
+/** The rows of the tenant's own source's take-backs of a name (spec 0053 phase 5b-1): a row per build
+ * and the version's own, with who took it back; shown once there are any. */
+function OwnTakeBacks({ list }: { list: ReturnType<typeof useTakeBacks> }) {
+  if (list.error == null && list.items.length === 0 && list.page === 0) return null
+  return (
+    <Card title="Take-backs">
+      <div className="flex flex-col gap-3">
+        {list.error != null ? <ErrorBox error={list.error} /> : (
+          <Table
+            rows={list.items}
+            rowKey={(r) => r.id}
+            columns={[
+              ['Version', (r) => <Mono>{r.version}</Mono>],
+              ['Build', (r) => (r.platform === '' && r.body_hash === '' ? <span className="text-ink-muted">the version: no build of it arrives</span>
+                : <Mono>{r.platform} {r.body_hash.slice(0, 12)}</Mono>)],
+              ['Reason', (r) => <bdi>{r.reason}</bdi>],
+              ['Taken back', (r) => <span className="text-[13px]">{when(r.taken_at)}{r.by && <span className="text-ink-muted"> by <Mono>{r.by}</Mono></span>}</span>],
+            ]}
+          />
+        )}
+        <Pager page={list.page} size={list.size} count={list.items.length} hasNext={list.hasNext} onPrev={list.prev} onNext={list.next} onSize={list.setSize} />
+      </div>
+    </Card>
   )
 }
 

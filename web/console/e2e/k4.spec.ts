@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test'
 // channel's is the one delay); a build added to the catalogue, its footer read in the browser; the server's
 // credentials (run.sh configures one); a new channel's first key, active at once; a tenant's
 // navigation in sections and the scope switch. The promotion dialog is distribution.spec.ts's (it
-// needs beta's key).
+// needs a channel's active key).
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
