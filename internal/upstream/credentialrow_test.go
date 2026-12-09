@@ -121,15 +121,14 @@ func newRowEnv(t *testing.T, e storetest.Engine) *rowEnv {
 	if err := signer.GenerateKeyFile(filepath.Join(en.dir, "client.pem")); err != nil {
 		t.Fatal(err)
 	}
-	k, err := ks.OpenClientKey(ctx, "file:client.pem")
-	if err != nil {
+	ks.Client = keys.NewServerClientKey("file:client.pem")
+	if _, err := ks.OpenClientKey(ctx); err != nil {
 		t.Fatal(err)
 	}
-	ks.Client = k
 	te.rows = &credential.Rows{Store: en.st, Post: te.idp, Keys: ks, Now: te.now, Log: slog.New(slog.DiscardHandler)}
 	te.res = &credential.Resolver{Configured: en.up.Credentials.Configured, Rows: te.rows}
 	te.creds = &credential.Service{Store: en.st, Authz: authz.ServerAdmin{}, Configured: te.res.Configured,
-		ClientKey: func() bool { return ks.Client.Configured() }, Rows: te.rows}
+		ClientKey: ks.ClientKeyConfigured, Rows: te.rows}
 	en.up.Credentials, en.rel.MayPublish, en.up.Log = te.res, te.res.MayPublish, te.log
 	te.credential(t, "enterest", en.repo.srv.URL, false)
 	return te
@@ -292,7 +291,7 @@ func TestCredentialRowUpstream(t *testing.T) {
 			}
 			// the row's own allow_public decides, read now: a removed row's releases may no longer be
 			// made public (fail closed), as a removed file entry's
-			if te.rel.MayPublish(ctx, nil, "acme", "enterest") {
+			if te.rel.MayPublish(ctx, nil, "acme", "enterest", time.Time{}) {
 				t.Fatal("a removed row's releases may still be made public")
 			}
 		})
@@ -402,7 +401,7 @@ func TestCredentialRowInterim(t *testing.T) {
 				}
 			}
 			if v, err := te.creds.Get(ctx, admin, "enterest"); err != nil || len(v.UsedBy) != 2 ||
-				v.UsedBy[0] != (store.CredentialUse{Tenant: "acme", Upstream: "row-0"}) || v.UsedBy[1] != (store.CredentialUse{Tenant: "acme", Upstream: "row-1"}) {
+				v.UsedBy[0].Tenant+"/"+v.UsedBy[0].Upstream != "acme/row-0" || v.UsedBy[1].Tenant+"/"+v.UsedBy[1].Upstream != "acme/row-1" {
 				t.Fatalf("the upstreams naming the row: %+v %v", v.UsedBy, err)
 			}
 		})
@@ -570,7 +569,7 @@ func TestCredentialRowRunOutcomes(t *testing.T) {
 			// no token, the outcome key, and nothing is posted
 			ks := te.rows.Keys.(*keys.Service)
 			opened := ks.Client
-			ks.Client = keys.ClientKey{}
+			ks.Client = nil
 			posted = te.idp.n
 			if r := failsAgain(); r.Error != "" || r.Counts[store.CellFailed] != 1 || te.idp.n != posted {
 				t.Fatalf("no client key: %+v, %d requests", r, te.idp.n-posted)
@@ -580,14 +579,23 @@ func TestCredentialRowRunOutcomes(t *testing.T) {
 			}
 			ks.Client = opened
 
-			// the words: warnings that name the tenant and the outcome; never an error, never "kista's own
-			// client", the file entries' words
+			// the words, with the tenant and the outcome (coordinator's review of 5b-4): a refused client
+			// (client, clock, denied) is the configuration's, an error as a file entry's is; any other
+			// outcome a warning; never the file entries' own words
 			logged := te.log.all()
-			if strings.Contains(logged, "ERROR") || strings.Contains(logged, "kista's own client") || strings.Contains(logged, "check the credential's configuration") {
+			for _, line := range strings.Split(logged, "\n") {
+				refused := strings.Contains(line, "outcomeclient") || strings.Contains(line, "outcomeclock") || strings.Contains(line, "outcomedenied")
+				if strings.Contains(line, "credentialenterest") && strings.Contains(line, "outcome") &&
+					refused != strings.HasPrefix(line, "ERROR upstream: the identity provider refuses kista's own client; check the credential row") {
+					t.Errorf("a row's outcome at the wrong level or in the wrong words: %s", line)
+				}
+			}
+			if strings.Contains(logged, "check the credential's configuration") {
 				t.Fatalf("a row's failure logged in a file entry's words:\n%s", logged)
 			}
-			if !strings.Contains(logged, "WARN upstream: a credential row brought no token tenantacme") {
-				t.Fatalf("no warning naming the tenant:\n%s", logged)
+			if !strings.Contains(logged, "WARN upstream: a credential row brought no token tenantacme") ||
+				!strings.Contains(logged, "ERROR upstream: the identity provider refuses kista's own client; check the credential row tenantacme") {
+				t.Fatalf("no warning and no error naming the tenant:\n%s", logged)
 			}
 
 			// a credential removed under the upstream (past the service): not configured, in today's words
@@ -675,7 +683,7 @@ func TestCredentialRowLazyRelay(t *testing.T) {
 			te.idp.token = "T-sub"
 
 			for name, logged := range map[string]string{"the relay": relayLog.String(), "the run": te.log.all()} {
-				if strings.Contains(logged, "ERROR") || strings.Contains(logged, "kista's own client") {
+				if strings.Contains(logged, "check the credential's configuration") {
 					t.Errorf("%s logged a row's failure in a file entry's words:\n%s", name, logged)
 				}
 			}
@@ -773,9 +781,16 @@ func TestCredentialRowResolvedOncePerRun(t *testing.T) {
 				t.Fatalf("the next run: %+v", c)
 			}
 
-			// every cell given back one failure: one warning for the run
+			// every cell given back one failure: one warning for the run (the row made again once no upstream
+			// names its name: no adoption)
 			te.up.Fetch = inner
+			if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "", 0); err != nil {
+				t.Fatal(err)
+			}
 			te.credential(t, "enterest", te.repo.srv.URL, false)
+			if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "enterest", 0); err != nil {
+				t.Fatal(err)
+			}
 			te.later()
 			te.idp.set(func() (int, string, error) { return 500, `oops`, nil })
 			for i, n := range names {

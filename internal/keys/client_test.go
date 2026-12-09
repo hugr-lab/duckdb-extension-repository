@@ -20,6 +20,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
 // purposeOpener records the purpose a key is opened for.
@@ -36,21 +37,31 @@ func (p purposeOpener) OpenPurpose(ctx context.Context, ref, purpose string) (si
 	return p.Open(ctx, ref)
 }
 
-// Spec 0053 phase 5b-4: the server's client key is opened at start for its own purpose, checked and
-// probed; a reference that cannot be opened, an opener without purposes and a channel key are
-// refused; a channel key's add refuses the client key (one key, one role).
+// Spec 0053 phase 5b-4: the server's client key is opened for its own purpose, checked and probed,
+// and its fingerprint claimed as the client key's; a reference that cannot be opened and an opener
+// without purposes are definitive (ErrSigner); a channel key is refused, and once claimed the
+// client key is refused as a channel key (one key, one role), by its fingerprint whatever process
+// adds it. A tenant's client key of spec 0049 (the mark migration 0073 leaves) may become it.
 func TestOpenClientKey(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		var purposes []string
 		en.svc.Signers = purposeOpener{Resolver: signer.Resolver{FileDir: en.dir, AllowFile: true}, purposes: &purposes}
 		ref := en.keyFile(t, "client.pem")
-		for _, bad := range []string{"", "file:", "file:../x.pem", "file:missing.pem", "nosuch:key"} {
-			if _, err := en.svc.OpenClientKey(ctx, bad); !errors.Is(err, keys.ErrSigner) {
+		if en.svc.ClientKeyConfigured() || keys.NewServerClientKey("") != nil {
+			t.Fatal("no reference is a client key")
+		}
+		if _, err := en.svc.OpenClientKey(ctx); !errors.Is(err, keys.ErrNoClientKey) {
+			t.Fatalf("no client key: %v", err)
+		}
+		for _, bad := range []string{"file:", "file:../x.pem", "file:missing.pem", "nosuch:key"} {
+			en.svc.Client = keys.NewServerClientKey(bad)
+			if _, err := en.svc.OpenClientKey(ctx); !errors.Is(err, keys.ErrSigner) || errors.Is(err, keys.ErrSource) {
 				t.Errorf("reference %q: %v", bad, err)
 			}
 		}
 		purposes = nil
-		k, err := en.svc.OpenClientKey(ctx, ref)
+		en.svc.Client = keys.NewServerClientKey(ref)
+		k, err := en.svc.OpenClientKey(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -59,37 +70,67 @@ func TestOpenClientKey(t *testing.T) {
 			t.Fatal(err)
 		}
 		der, _ := x509.MarshalPKIXPublicKey(sg.Public())
-		if !k.Configured() || k.Ref != ref || k.Fingerprint != extfile.Fingerprint(sg.Public()) || string(k.PublicKey) != string(der) {
+		if !en.svc.ClientKeyConfigured() || k.Ref != ref || k.Fingerprint != extfile.Fingerprint(sg.Public()) || string(k.PublicKey) != string(der) {
 			t.Fatalf("opened: %+v", k)
 		}
 		if len(purposes) != 1 || purposes[0] != keysource.PurposeClientAssertion {
 			t.Fatalf("opened for %v", purposes)
 		}
-		if (keys.ClientKey{}).Configured() {
-			t.Fatal("no reference is a client key")
+		// opened once: the next ask answers it without opening again
+		if again, err := en.svc.OpenClientKey(ctx); err != nil || again.Fingerprint != k.Fingerprint || len(purposes) != 1 {
+			t.Fatalf("opened again: %+v %v %v", again, err, purposes)
+		}
+		if got, ok := en.svc.Client.Opened(); !ok || got.Fingerprint != k.Fingerprint {
+			t.Fatalf("Opened: %+v %v", got, ok)
+		}
+		if owner, err := en.svc.Store.FingerprintKey(ctx, k.Fingerprint); err != nil || owner != store.ClientKeyMark {
+			t.Fatalf("the client key's claim: %q %v", owner, err)
 		}
 
 		// an opener that cannot take a purpose would open it as a channel key
 		plain := *en.svc
 		plain.Signers = signer.Resolver{FileDir: en.dir, AllowFile: true}
-		if _, err := plain.OpenClientKey(ctx, ref); !errors.Is(err, keys.ErrPurpose) || !errors.Is(err, keys.ErrSigner) {
+		plain.Client = keys.NewServerClientKey(ref)
+		if _, err := plain.OpenClientKey(ctx); !errors.Is(err, keys.ErrPurpose) || !errors.Is(err, keys.ErrSigner) {
 			t.Fatalf("opened through an opener without purposes: %v", err)
 		}
 
-		// one key, one role: the client key is no channel key, a channel key no client key
-		withClient := *en.svc
-		withClient.Signers = keysource.NewRegistry(signer.Resolver{FileDir: en.dir, AllowFile: true})
-		withClient.Client = k
-		if _, err := withClient.Add(ctx, admin, "acme", "prod", ref, true); !errors.Is(err, keys.ErrSigner) ||
-			!strings.Contains(err.Error(), "upstreams.client_key") {
+		// one key, one role: the client key is no channel key, from any service (the registry's), and a
+		// channel key no client key
+		other := *en.svc
+		other.Signers = keysource.NewRegistry(signer.Resolver{FileDir: en.dir, AllowFile: true})
+		other.Client = nil // a process that never opened the client key (kista admin)
+		if _, err := other.Add(ctx, admin, "acme", "prod", ref, true); !errors.Is(err, keys.ErrSigner) ||
+			!strings.Contains(err.Error(), "is a client key") {
 			t.Fatalf("the client key as a channel key: %v", err)
 		}
 		chRef := en.keyFile(t, "channel.pem")
-		if _, err := withClient.Add(ctx, admin, "acme", "prod", chRef, true); err != nil {
+		if _, err := other.Add(ctx, admin, "acme", "prod", chRef, true); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := withClient.OpenClientKey(ctx, chRef); !errors.Is(err, keys.ErrSigner) || !strings.Contains(err.Error(), "is a channel key") {
+		other.Client = keys.NewServerClientKey(chRef)
+		if _, err := other.OpenClientKey(ctx); !errors.Is(err, keys.ErrSigner) || !strings.Contains(err.Error(), "channel or attestation key") {
 			t.Fatalf("a channel key as the client key: %v", err)
+		}
+		// a fingerprint a former key held (an attestation key's, before spec 0053) is refused too; a
+		// tenant's client key's (migration 0073's mark) is taken
+		for name, c := range map[string]struct {
+			owner string
+			ok    bool
+		}{"attestation.pem": {"00000000-0000-0000-0000-00000000000a", false}, "former-client.pem": {store.ClientKeyMark, true}} {
+			r := en.keyFile(t, name)
+			sg, err := signer.Resolver{FileDir: en.dir, AllowFile: true}.Open(ctx, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.ExecRaw(ctx, en.svc.Store, "INSERT INTO key_fingerprints (fingerprint, key_id) VALUES (?, ?)",
+				extfile.Fingerprint(sg.Public()), c.owner); err != nil {
+				t.Fatal(err)
+			}
+			other.Client = keys.NewServerClientKey(r)
+			if _, err := other.OpenClientKey(ctx); (err == nil) != c.ok || err != nil && !errors.Is(err, keys.ErrSigner) {
+				t.Errorf("%s: %v", name, err)
+			}
 		}
 	})
 }
@@ -109,10 +150,12 @@ func (f failingOpener) OpenPurpose(ctx context.Context, ref, _ string) (signer.S
 }
 
 // Spec 0049 and spec 0053 phase 5b-4: the assertion a credential row sends: RS256 by the server's
-// client key, verified here with the public key opened at start; aud the token endpoint and nothing
-// else, iss and sub the client id, kid the 64 hex digits of the fingerprint, a minute's life, a jti
-// never twice. No client key, a key that changed in its source and a key gone from it sign nothing,
-// and the backend's words stay out of the error's text.
+// client key, verified here with the public key opened; aud the token endpoint and nothing else, iss
+// and sub the client id, kid the 64 hex digits of the fingerprint, a minute's life, a jti never
+// twice. A key source that fails when the key is first opened (a start in a KMS outage) is tried
+// again at the next use (ErrSource, never ErrSigner's definitive class); no client key, a key that
+// changed in its source and a key gone from it sign nothing, and the backend's words stay out of the
+// error's text.
 func TestSignAssertion(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		var fail error
@@ -123,11 +166,24 @@ func TestSignAssertion(t *testing.T) {
 			t.Fatalf("no client key: %v", err)
 		}
 		en.keyFile(t, "client.pem")
-		k, err := en.svc.OpenClientKey(ctx, "kms:client.pem") // a source with a backend
+		en.svc.Client = keys.NewServerClientKey("kms:client.pem") // a source with a backend
+		// the key source fails at the first open: a transient failure, not opened, tried again
+		fail = errors.New("awskms: KMS answered ThrottlingException")
+		if _, err := en.svc.OpenClientKey(ctx); !errors.Is(err, keys.ErrSource) || errors.Is(err, keys.ErrSigner) {
+			t.Fatalf("a throttled key source: %v", err)
+		}
+		var se *keys.SignerError
+		if _, err := en.svc.SignAssertion(ctx, "client-1", tokenURL, now); !errors.As(err, &se) || strings.Contains(err.Error(), "Throttling") {
+			t.Fatalf("an assertion before the key opens: %v", err)
+		}
+		if _, ok := en.svc.Client.Opened(); ok {
+			t.Fatal("opened through a failing source")
+		}
+		fail = nil
+		k, err := en.svc.OpenClientKey(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		en.svc.Client = k
 		pubAny, err := x509.ParsePKIXPublicKey(k.PublicKey)
 		if err != nil {
 			t.Fatal(err)
@@ -175,7 +231,6 @@ func TestSignAssertion(t *testing.T) {
 		// the backend fails: an ErrSigner whose text never carries its words
 		fail = errors.New("awskms: key arn:aws:kms:eu-central-1:123456789012:key/abc is disabled")
 		_, err = en.svc.SignAssertion(ctx, "client-1", tokenURL, now)
-		var se *keys.SignerError
 		if !errors.As(err, &se) || !errors.Is(err, keys.ErrSigner) || se.Cause != fail || strings.Contains(err.Error(), "arn:") ||
 			strings.Contains(fmt.Sprintf("%v %+v", err, err), "disabled") {
 			t.Fatalf("a signer that cannot be opened: %v", err)

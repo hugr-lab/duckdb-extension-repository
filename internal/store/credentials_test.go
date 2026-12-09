@@ -64,9 +64,13 @@ func TestMigrationServerCredentials(t *testing.T) {
 				t.Errorf("%s stays", gone)
 			}
 		}
-		// the fingerprint stays registered: never reused
-		if n, err := store.CountRaw(ctx, s, "key_fingerprints", "fingerprint = ?", "sha256:"+strings.Repeat("c", 64)); err != nil || n != 1 {
-			t.Errorf("the client key's fingerprint: %d %v", n, err)
+		// the fingerprint stays registered, marked a client key's: it may become the server's client key,
+		// never a channel key
+		if owner, err := s.FingerprintKey(ctx, "sha256:"+strings.Repeat("c", 64)); err != nil || owner != store.ClientKeyMark {
+			t.Errorf("the client key's fingerprint: %q %v", owner, err)
+		}
+		if err := s.ClaimClientKey(ctx, "sha256:"+strings.Repeat("c", 64)); err != nil {
+			t.Errorf("a tenant's former client key as the server's: %v", err)
 		}
 		row := func(name string, public bool) error {
 			c := store.Credential{Name: name, TokenURL: "https://idp.example/token", ClientID: "c", Prefix: "https://src.example", AllowPublic: public}
@@ -163,8 +167,8 @@ func TestCredentials(t *testing.T) {
 		up(tn.ID, "open", "")
 		inTx(t, s, func(tx *store.Tx) error {
 			by, err := tx.UpstreamsNaming(ctx, "enterest")
-			if err != nil || !slices.Equal(by, []store.CredentialUse{{Tenant: "acme", Upstream: "a-up"}, {Tenant: "acme", Upstream: "b-up"},
-				{Tenant: "other", Upstream: "theirs"}}) {
+			if err != nil || !slices.Equal(by, []store.CredentialUse{{TenantID: tn.ID, Tenant: "acme", Upstream: "a-up"},
+				{TenantID: tn.ID, Tenant: "acme", Upstream: "b-up"}, {TenantID: other.ID, Tenant: "other", Upstream: "theirs"}}) {
 				t.Errorf("the upstreams naming a row: %v %v", by, err)
 			}
 			if by, err := tx.UpstreamsNaming(ctx, "second"); err != nil || len(by) != 0 {
@@ -175,6 +179,10 @@ func TestCredentials(t *testing.T) {
 		uses, err := s.CredentialUses(ctx)
 		if err != nil || len(uses) != 1 || len(uses["enterest"]) != 3 || uses["configured"] != nil {
 			t.Fatalf("uses by row: %v %v", uses, err)
+		}
+		// the upstreams that name no row (a start warns about those no file entry has either)
+		if none, err := s.UpstreamsNamingNone(ctx); err != nil || len(none) != 1 || strings.Join(none["configured"], ",") != "acme/file" {
+			t.Fatalf("upstreams naming no row: %v %v", none, err)
 		}
 		// a tenant whose deletion started is left out
 		if err := store.ExecRaw(ctx, s, "UPDATE tenants SET deleting_at = created_at WHERE name = 'other'"); err != nil {
@@ -208,14 +216,26 @@ func TestCredentials(t *testing.T) {
 			t.Fatalf("over the ceiling: %v", err)
 		}
 
-		// a channel key's fingerprint, and a fingerprint of none
+		// the server's client key's claim: a fingerprint of none is taken, again and from a second claim
+		// (another replica's), a channel key's refused, and a claimed one no channel key (the registry)
 		fp := "sha256:" + strings.Repeat("e", 64)
-		addKey(t, s, ch, fp, store.KeyActive)
-		if is, err := s.IsChannelKey(ctx, fp); err != nil || !is {
-			t.Fatalf("a channel key: %v %v", is, err)
+		if err := s.ClaimClientKey(ctx, fp); err != nil {
+			t.Fatal(err)
 		}
-		if is, err := s.IsChannelKey(ctx, "sha256:"+strings.Repeat("f", 64)); err != nil || is {
-			t.Fatalf("no channel key: %v %v", is, err)
+		if err := s.ClaimClientKey(ctx, fp); err != nil {
+			t.Fatalf("claimed again: %v", err)
+		}
+		if owner, err := s.FingerprintKey(ctx, fp); err != nil || owner != store.ClientKeyMark {
+			t.Fatalf("the claim: %q %v", owner, err)
+		}
+		chKey := store.Key{TenantID: tn.ID, ChannelID: ch.ID, Fingerprint: fp, SignerRef: "file:x", PublicKey: []byte{1}, State: store.KeyTrusted}
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertKey(ctx, &chKey, "os:1:t", false) }); !errors.Is(err, store.ErrExists) {
+			t.Fatalf("the client key as a channel key: %v", err)
+		}
+		chFP := "sha256:" + strings.Repeat("d", 64)
+		addKey(t, s, ch, chFP, store.KeyActive)
+		if err := s.ClaimClientKey(ctx, chFP); !errors.Is(err, store.ErrKeyTaken) {
+			t.Fatalf("a channel key as the client key: %v", err)
 		}
 	})
 }

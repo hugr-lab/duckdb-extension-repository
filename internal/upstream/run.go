@@ -782,10 +782,11 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, t store.Tenant, u sto
 		return rec
 	case errors.As(err, &ae):
 		return fail(store.CellFailed, fmt.Errorf("upstream.auth: the upstream answered %d", ae.Status))
-	case failureDetail(err) != "": // a credential row, after a 401: its own words (spec 0049)
-		if rc.warnOnce(u.Credential + " " + failureDetail(err)) {
+	case failureDetail(err) != "": // a credential row, after a 401: its own words (spec 0049); a refused client stopped the run above
+		var f *credential.Failure
+		if errors.As(err, &f) && rc.warnOnce(u.Credential+" "+f.Outcome) {
 			s.Log.Warn("upstream: a credential row brought no token", "tenant", t.Name, "upstream", u.Name, "credential", u.Credential,
-				"error", err)
+				"outcome", f.Outcome, "status", f.Status, "code", f.Code)
 		}
 		return fail(store.CellFailed, err)
 	case errors.Is(err, credential.ErrToken):
@@ -822,7 +823,7 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, t store.Tenant, u sto
 	}
 	defer sp.Close()
 	vis := u.Visibility
-	if u.Credential != "" && (cred == nil || !s.Credentials.MayPublish(ctx, nil, t.Name, u.Credential)) {
+	if u.Credential != "" && (cred == nil || !s.Credentials.MayPublish(ctx, nil, t.Name, u.Credential, time.Time{})) {
 		vis = store.Private // whatever the upstream's visibility says (spec 0009 phase 3; the one rule, spec 0049)
 	}
 	in := release.Ingest{Name: c.name, DuckDBVersion: c.version, Platform: c.platform, Upstream: u.Name, UpstreamID: u.ID, URL: url, Versions: e.Versions, Keys: keys,
@@ -1009,15 +1010,22 @@ func (s *Service) tokenOf(ctx context.Context, rc *runCredential, tenant string,
 	var re *credential.ReadError
 	switch {
 	case errors.As(err, &f):
-		// a credential row (spec 0049): a warning, once a run, with the outcome; the failure's words are
-		// the cell's
+		// a credential row (spec 0049), once a run, with the outcome: a refused client is the
+		// configuration's, an error as a file entry's is; any other outcome a warning (spec 0053 phase
+		// 5b-4). The failure's words are the cell's
 		if rc.warnOnce(u.Credential + " " + f.Outcome) {
-			s.Log.Warn("upstream: a credential row brought no token", "tenant", tenant, "upstream", u.Name, "credential", u.Credential,
-				"outcome", f.Outcome, "status", f.Status, "code", f.Code)
+			args := []any{"tenant", tenant, "upstream", u.Name, "credential", u.Credential, "outcome", f.Outcome, "status", f.Status, "code", f.Code}
+			if f.Refused() {
+				s.Log.Error("upstream: the identity provider refuses kista's own client; check the credential row", args...)
+			} else {
+				s.Log.Warn("upstream: a credential row brought no token", args...)
+			}
 		}
 		return nil, "", f
 	case errors.As(err, &re): // a failed read behind the row: itself too, never "no token"
 		return nil, "", err
+	case credential.NotConfigured(err): // the row was removed (or replaced) since the run resolved it
+		return nil, "", errors.New("upstream.auth: the credential is not configured for this upstream")
 	case errors.Is(err, credential.ErrClient):
 		s.Log.Error("upstream: the identity provider refuses kista's own client; check the credential's configuration",
 			"tenant", tenant, "upstream", u.Name, "credential", u.Credential)

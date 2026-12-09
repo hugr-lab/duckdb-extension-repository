@@ -184,7 +184,7 @@ func liveIn(placed []store.Placed, channel string) (live, private bool) {
 func (s *Service) placement(ctx context.Context, tenant string, b store.Build, source, base string, a authz.Actor, how string, private bool) item {
 	vis := base
 	cr := CredentialOf(store.Release{Origin: store.OriginPlacement, Provenance: b.Provenance})
-	if private || cr != "" && (s.MayPublish == nil || !s.MayPublish(ctx, nil, tenant, cr)) {
+	if private || cr != "" && (s.MayPublish == nil || !s.MayPublish(ctx, nil, tenant, cr, b.CreatedAt)) {
 		vis = store.Private
 	}
 	pm := map[string]any{}

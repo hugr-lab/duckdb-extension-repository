@@ -63,6 +63,8 @@ func TestCredentialSettings(t *testing.T) {
 		"a tenant token size":          {base + "upstreams: { tenant_token_max_size: 4KiB }\n", "tenant_token_max_size"},
 		"a tenant token life":          {base + "upstreams: { tenant_token_max_life: 10m }\n", "tenant_token_max_life"},
 		"the bootstrap's client key":   {base + "bootstrap: { tenant: { name: acme }, client_key: 'file:c.pem' }\n", "client_key"},
+		"the client key as a bootstrap channel's key": {base + "upstreams: { client_key: 'file:k.pem' }\n" +
+			"bootstrap: { tenant: { name: acme }, channels: [ { name: a, kind: signed, key: 'file:k.pem' } ] }\n", "listed twice"},
 		"a file entry named client-key": {base + `upstreams:
   credentials:
     - { name: client-key, tenants: [acme], prefixes: ["https://src.example/"], kind: token_file, token_file: /run/t }
@@ -84,7 +86,7 @@ func TestCredentialSettings(t *testing.T) {
 	if err != nil || cfg.Limits.Ceilings.Settings().Credentials != 5 || cfg.Limits.Ceilings.Set()["credentials"] != "5" {
 		t.Fatalf("limits.ceilings.credentials: %+v %v", cfg.Limits.Ceilings.Set(), err)
 	}
-	if cfg, _ := Load(write(t, base), nil); cfg.Limits.Ceilings.Settings().Credentials != 20 {
+	if cfg, _ := Load(write(t, base), nil); cfg.Limits.Ceilings.Settings().Credentials != 100 {
 		t.Fatalf("the default ceiling: %d", cfg.Limits.Ceilings.Settings().Credentials)
 	}
 	if _, err := Load(write(t, base+"limits: { ceilings: { credentials: 0 } }\n"), nil); err == nil || !strings.Contains(err.Error(), "limits.ceilings.credentials") {

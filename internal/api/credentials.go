@@ -237,14 +237,22 @@ func (h *Handler) checkCredential(w http.ResponseWriter, r *http.Request, c call
 
 // clientKey answers GET /api/v1/credentials/client-key: the server's client key's public key (a PKIX
 // PEM block with nothing before or after it, what a token endpoint registers for the client) and
-// fingerprint; 404 without one (upstreams.client_key). Never its reference.
+// fingerprint; 404 without one (upstreams.client_key). Never its reference. A key not opened yet (its
+// key source failed at start) is opened now: a key source that fails again is 503, to be tried
+// again; a key refused (another key's fingerprint) is the server's log's.
 func (h *Handler) clientKey(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	if h.o.Keys == nil || !h.o.Keys.Client.Configured() {
+	if h.o.Keys == nil || !h.o.Keys.ClientKeyConfigured() {
 		writeProblem(w, http.StatusNotFound, typeNotFound, "no client key: upstreams.client_key names the key that signs the credential rows' "+
 			"assertions", true)
 		return
 	}
-	k := h.o.Keys.Client
+	k, err := h.o.Keys.OpenClientKey(r.Context())
+	if err != nil {
+		h.o.Log.Warn("api: the server's client key could not be opened", "error", err)
+		w.Header().Set("Retry-After", "5")
+		problem(w, http.StatusServiceUnavailable, typeUnavailable, "the client key could not be opened now: see the server's log")
+		return
+	}
 	out := map[string]any{"public_key": string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: k.PublicKey})),
 		"fingerprint": k.Fingerprint}
 	if pr := keys.Protection(h.o.Keys.Signers, k.Ref); pr != "" {

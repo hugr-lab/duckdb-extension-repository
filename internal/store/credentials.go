@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -15,7 +16,7 @@ import (
 // row's removal and an upstream's add or credential change that names a row.
 
 // MaxCredentials is the most credential rows the server holds (limits.ceilings.credentials).
-var MaxCredentials = 20
+var MaxCredentials = 100
 
 // CredentialLock is the lock of the credential rows: their writes, and an upstream's add or
 // credential change that names a row, so no row is removed between the check and the write.
@@ -108,18 +109,18 @@ func (s *Store) Credentials(ctx context.Context) ([]Credential, error) {
 // CredentialUse is an upstream that names a credential: until spec 0053's phase 5b-6 an upstream is a
 // tenant's.
 type CredentialUse struct {
-	Tenant, Upstream string
+	TenantID, Tenant, Upstream string
 }
 
 // credentialUses is the read of the upstreams that name a credential: of live tenants only (a tenant
 // in deletion runs nothing and its upstreams go with it), by tenant and name.
-const credentialUses = `SELECT u.credential, t.name, u.name FROM upstreams u JOIN tenants t ON t.id = u.tenant_id
+const credentialUses = `SELECT u.credential, t.id, t.name, u.name FROM upstreams u JOIN tenants t ON t.id = u.tenant_id
 WHERE t.deleting_at IS NULL AND u.credential `
 
 func collectUses(sc func(...any) error, out map[string][]CredentialUse) error {
 	var name string
 	var use CredentialUse
-	if err := sc(&name, &use.Tenant, &use.Upstream); err != nil {
+	if err := sc(&name, &use.TenantID, &use.Tenant, &use.Upstream); err != nil {
 		return err
 	}
 	out[name] = append(out[name], use)
@@ -145,10 +146,59 @@ func (s *Store) CredentialUses(ctx context.Context) (map[string][]CredentialUse,
 	return out, err
 }
 
-// IsChannelKey reports whether a fingerprint is a channel key's (spec 0053 phase 5b-4: the server's
-// client key is never one).
-func (s *Store) IsChannelKey(ctx context.Context, fingerprint string) (bool, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT COUNT(*) FROM channel_keys WHERE fingerprint = ?"), fingerprint).Scan(&n)
-	return n > 0, err
+// ClientKeyMark is the key id key_fingerprints records for a client key: the server's
+// (upstreams.client_key; spec 0053 phase 5b-4), now or before, and a tenant's client key of spec 0049
+// (migration 0073 marks them so).
+const ClientKeyMark = "client-key"
+
+// ErrKeyTaken is a fingerprint registered to another key: a channel key's or an attestation key's,
+// current or former.
+var ErrKeyTaken = errors.New("store: the key is registered as another key")
+
+// UpstreamsNamingNone lists the upstreams of live tenants whose credential names no credential row,
+// as "<tenant>/<upstream> (<credential>)", by tenant and name: the caller leaves out the file's
+// entries. A start warns about the rest (spec 0053 phase 5b-4).
+func (s *Store) UpstreamsNamingNone(ctx context.Context) (map[string][]string, error) {
+	out := map[string][]string{}
+	err := s.eachRow(ctx, credentialUses+`<> '' AND u.credential NOT IN (SELECT name FROM credentials) ORDER BY t.name, u.name`, nil,
+		func(sc func(...any) error) error {
+			var name, id, tenant, upstream string
+			if err := sc(&name, &id, &tenant, &upstream); err != nil {
+				return err
+			}
+			out[name] = append(out[name], tenant+"/"+upstream)
+			return nil
+		})
+	return out, err
+}
+
+// ClaimClientKey registers a fingerprint as the server's client key, when no key holds it; one a
+// client key held already (ClientKeyMark) is the same key, so it passes. Any other is ErrKeyTaken: a
+// channel key or an attestation key, current or former, never becomes the client key, and once
+// claimed the fingerprint never becomes a channel key (InsertKey meets it).
+func (s *Store) ClaimClientKey(ctx context.Context, fingerprint string) error {
+	err := s.claimClientKey(ctx, fingerprint)
+	if errors.Is(err, ErrExists) { // another replica's claim came first: read it
+		err = s.claimClientKey(ctx, fingerprint)
+	}
+	return err
+}
+
+func (s *Store) claimClientKey(ctx context.Context, fingerprint string) error {
+	return s.InTx(ctx, "", func(tx *Tx) error {
+		var owner string
+		err := tx.queryRow(ctx, "SELECT key_id FROM key_fingerprints WHERE fingerprint = ?", fingerprint).Scan(&owner)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			if _, err := tx.exec(ctx, "INSERT INTO key_fingerprints (fingerprint, key_id) VALUES (?, ?)", fingerprint, ClientKeyMark); err != nil {
+				return s.mapErr(err, "key fingerprint")
+			}
+			return nil
+		case err != nil:
+			return err
+		case owner != ClientKeyMark:
+			return fmt.Errorf("%w: %s", ErrKeyTaken, fingerprint)
+		}
+		return nil
+	})
 }

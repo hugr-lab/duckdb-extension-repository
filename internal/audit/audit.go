@@ -135,7 +135,7 @@ var catalogue = map[Kind][]string{
 	"tenant.purge":   {"rows", "passes", "late", "error"},
 	"version.add":    {"version", "kind", "c_apis"},
 	"version.c_apis": {"version", "c_api"},
-	"server.start":   {"version", "schema", "digests", "changed"},
+	"server.start":   {"version", "schema", "digests", "changed", "client_key"},
 	// a key source weaker than a vault or a KMS, at every start (spec 0026)
 	"signer.source.weak": {"source", "kind", "protection"},
 	// channels and keys

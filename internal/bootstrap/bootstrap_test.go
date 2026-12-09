@@ -379,8 +379,8 @@ func TestBootstrapRefuses(t *testing.T) {
 				{"a channel key that is the server's client key", func(t *testing.T, en *env, b *config.Bootstrap) {
 					must(t, func() error { return os.Link(filepath.Join(en.dir, "a.pem"), filepath.Join(en.dir, "same.pem")) })
 					must(t, func() error {
-						k, err := en.d.Keys.OpenClientKey(ctx, "file:same.pem")
-						en.d.Keys.Client = k
+						en.d.Keys.Client = keys.NewServerClientKey("file:same.pem")
+						_, err := en.d.Keys.OpenClientKey(ctx) // claimed: the registry names it a client key
 						return err
 					})
 				}},

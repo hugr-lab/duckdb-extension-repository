@@ -316,6 +316,9 @@ func validateBootstrap(bad func(string, ...any), c Config) {
 			once("signer reference", ch.Key)
 		}
 	}
+	if c.Upstreams.ClientKey != "" { // spec 0053 phase 5b-4: the server's client key is no channel key
+		once("signer reference", c.Upstreams.ClientKey)
+	}
 	if is := b.Issuer; is != nil {
 		if err := store.ValidIssuerName(is.Name); err != nil {
 			bad("bootstrap.issuer.name: %v", err)

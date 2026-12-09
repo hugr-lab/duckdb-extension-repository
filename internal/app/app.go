@@ -353,6 +353,7 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 		Authz:      az,
 		MinTrusted: cfg.Rotation.MinTrusted,
 		MinDemoted: cfg.Rotation.MinDemoted,
+		Client:     keys.NewServerClientKey(cfg.Upstreams.ClientKey), // opened by StartCredentials, or at first use
 	}
 	cat := cfg.CatalogueSettings()
 	rel := &release.Service{Store: s, Signers: ks, Authz: az, MaxBytes: int64(cat.MaxBytes), KeepLanded: cat.KeepLanded,
@@ -399,7 +400,7 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 				FetchTimeout: ul.FetchTimeout, MinRate: int64(ul.MinRate), Interval: ul.Interval}, Credentials: resolver, Uploads: uploadSettings(cfg), Licenses: lic},
 		Attachments: at,
 		Licenses:    lic,
-		Credentials: &credential.Service{Store: s, Authz: az, Configured: creds, ClientKey: func() bool { return ks.Client.Configured() },
+		Credentials: &credential.Service{Store: s, Authz: az, Configured: creds, ClientKey: ks.ClientKeyConfigured,
 			Hosts: eg, Rows: rows, AllowHTTP: cfg.Egress.AllowLoopbackHTTP, Log: slog.Default()},
 	}, nil
 }
@@ -442,27 +443,54 @@ func Credentials(cfg config.Config) (credential.Registry, error) {
 	return credential.New(cfg.Upstreams.Credentials, d)
 }
 
-// StartCredentials makes a start's checks of the credentials (spec 0053 phase 5b-4), before the
-// services are copied for the API: it opens the server's client key (upstreams.client_key) into
-// svc.Keys.Client, refusing a key that cannot be opened or is a channel key, and refuses a name that
-// is both a file entry and a credential row (one name space; the row was written before the file
-// gained the entry). kista does not start with either.
-func StartCredentials(ctx context.Context, cfg config.Config, svc *Services) error {
-	if ref := cfg.Upstreams.ClientKey; ref != "" {
-		k, err := svc.Keys.OpenClientKey(ctx, ref)
-		if err != nil {
+// StartCredentials makes a start's checks of the credentials (spec 0053 phase 5b-4). It opens the
+// server's client key (upstreams.client_key) and refuses to start on what another try does not
+// change (a bad reference, the wrong purpose, a failed check, another key's fingerprint); a key
+// source that fails (unreachable, a timeout) is a warning, the key opened at its first use: a KMS
+// outage stops the rows' token requests, not serving. It refuses a name that is both a file entry and
+// a credential row (one name space; the row was written before the file gained the entry), and warns
+// about rows over limits.ceilings.credentials and upstreams whose credential names neither.
+func StartCredentials(ctx context.Context, cfg config.Config, svc *Services, log *slog.Logger) error {
+	if svc.Keys.ClientKeyConfigured() {
+		k, err := svc.Keys.OpenClientKey(ctx)
+		switch {
+		case errors.Is(err, keys.ErrSigner):
 			return fmt.Errorf("upstreams.client_key: %w", err)
+		case err != nil:
+			log.Warn("serve: the client key (upstreams.client_key) could not be opened: it is opened at its first use; until then credential "+
+				"rows bring no token", "error", err)
+		default:
+			log.Info("serve: the client key", "fingerprint", k.Fingerprint)
 		}
-		svc.Keys.Client = k
 	}
-	both, err := credential.Names(ctx, svc.Store, svc.Credentials.Configured)
+	rows, err := svc.Store.Credentials(ctx)
 	if err != nil {
 		return err
+	}
+	var both []string
+	for _, c := range rows {
+		if _, ok := svc.Credentials.Configured[c.Name]; ok {
+			both = append(both, c.Name)
+		}
 	}
 	if len(both) > 0 {
 		return fmt.Errorf("upstreams.credentials: %s is both an entry of the configuration file and a credential row: one name names one "+
 			"credential; rename the file's entry, or remove the row (DELETE /api/v1/credentials/{name}) from a kista without the entry",
 			strings.Join(both, ", "))
+	}
+	if len(rows) > store.MaxCredentials {
+		log.Warn("serve: the credential rows are more than limits.ceilings.credentials: no row is added until some are removed",
+			"rows", len(rows), "ceiling", store.MaxCredentials)
+	}
+	none, err := svc.Store.UpstreamsNamingNone(ctx)
+	if err != nil {
+		return err
+	}
+	for name, ups := range none {
+		if _, ok := svc.Credentials.Configured[name]; !ok {
+			log.Warn("serve: upstreams name a credential that is neither an entry of the configuration file nor a credential row: they fetch "+
+				"nothing private until it is written or they name another", "credential", name, "upstreams", strings.Join(ups, ", "))
+		}
 	}
 	return nil
 }
@@ -473,7 +501,7 @@ func (s *Services) WithAuthz(az authz.Authorizer) *Services {
 	ten.Authz, ks.Authz, rel.Authz, au.Authz, at.Authz = az, az, az, az, az
 	rel.Signers = &ks
 	up.Releases = &rel
-	cr := *s.Credentials // the token sources (Tenants) stay the one instance
+	cr := *s.Credentials // the token sources (Rows) stay the one instance
 	cr.Authz = az
 	return &Services{Store: s.Store, Sources: s.Sources, Tenants: &ten, Keys: &ks, Releases: &rel, Auth: &au, Upstreams: up, Attachments: &at,
 		Licenses: s.Licenses.WithAuthz(az), Credentials: &cr}

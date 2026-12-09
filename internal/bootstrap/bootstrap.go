@@ -273,8 +273,11 @@ func changedFields(old, cur string) string {
 	var a, b map[string]json.RawMessage
 	_ = json.Unmarshal([]byte(old), &a)
 	_ = json.Unmarshal([]byte(cur), &b)
+	keys := map[string]json.RawMessage{}
+	maps.Copy(keys, a) // a member the section no longer has changed too
+	maps.Copy(keys, b)
 	var out []string
-	for _, k := range slices.Sorted(maps.Keys(b)) {
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
 		if string(a[k]) != string(b[k]) {
 			out = append(out, k)
 		}
@@ -513,10 +516,6 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 			item("key", cb.Name, Refused, "%s is %s's key too", fp, other)
 			continue
 		}
-		if d.Keys.Client.Configured() && fp == d.Keys.Client.Fingerprint { // what Keys.Add refuses, said before any write
-			item("key", cb.Name, Refused, "%s is the server's client key (upstreams.client_key)", fp)
-			continue
-		}
 		fingerprints[fp] = "channel " + cb.Name
 		var chKeys []store.Key
 		if exists {
@@ -531,6 +530,8 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 		switch {
 		case owner != "" && slices.ContainsFunc(chKeys, func(x store.Key) bool { return x.ID == owner && x.State == store.KeyActive }):
 			item("key", cb.Name, Same, "%s", fp)
+		case owner == store.ClientKeyMark: // spec 0053 phase 5b-4: what Keys.Add refuses, said before any write
+			item("key", cb.Name, Refused, "%s is a client key (upstreams.client_key, now or before)", fp)
 		case owner != "":
 			item("key", cb.Name, Refused, "%s is another key's, or not this channel's active one", fp)
 		case len(chKeys) > 0:

@@ -536,7 +536,7 @@ func (s *Service) checkCredential(ctx context.Context, tx *store.Tx, name, tenan
 	case err != nil:
 		return err
 	}
-	if public && !s.Credentials.MayPublish(ctx, tx, tenant, name) {
+	if public && !s.Credentials.MayPublish(ctx, tx, tenant, name, time.Time{}) {
 		return fmt.Errorf("%w: credential %s does not allow public releases", store.ErrInvalid, name)
 	}
 	return nil

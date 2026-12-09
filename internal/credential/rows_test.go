@@ -100,6 +100,7 @@ type tenv struct {
 	acme, other store.Tenant
 	dir         string
 	logs        *bytes.Buffer
+	key         keys.ClientKey // the server's client key, opened
 }
 
 func (en *tenv) now() time.Time {
@@ -121,7 +122,8 @@ func (en *tenv) clientKey(t *testing.T, file string) keys.ClientKey {
 	if err := signer.GenerateKeyFile(filepath.Join(en.dir, file)); err != nil {
 		t.Fatal(err)
 	}
-	k, err := en.ks.OpenClientKey(ctx, "file:"+file)
+	en.ks.Client = keys.NewServerClientKey("file:" + file)
+	k, err := en.ks.OpenClientKey(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,11 +144,11 @@ func newTenv(t *testing.T, e storetest.Engine) *tenv {
 		t.Fatal(err)
 	}
 	en.ks = &keys.Service{Store: en.st, Signers: keysource.NewRegistry(signer.Resolver{FileDir: en.dir, AllowFile: true}), Authz: roles{}}
-	en.ks.Client = en.clientKey(t, "client.pem")
+	en.key = en.clientKey(t, "client.pem")
 	log := slog.New(slog.NewTextHandler(en.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	en.rs = &credential.Rows{Store: en.st, Post: en.idp, Keys: en.ks, Now: en.now, Log: log}
 	en.res = &credential.Resolver{Rows: en.rs}
-	en.svc = &credential.Service{Store: en.st, Authz: roles{}, ClientKey: func() bool { return en.ks.Client.Configured() }, Rows: en.rs, Log: log}
+	en.svc = &credential.Service{Store: en.st, Authz: roles{}, ClientKey: en.ks.ClientKeyConfigured, Rows: en.rs, Log: log}
 	return en
 }
 
@@ -295,7 +297,7 @@ func TestResolver(t *testing.T) {
 		if _, err := none.For(ctx, "enterest", "acme", prefix); !errors.Is(err, credential.ErrUnknown) {
 			t.Fatalf("a nil resolver: %v", err)
 		}
-		if none.MayPublish(ctx, nil, "acme", "enterest") || none.Infos() != nil || none.IsConfigured("configured") {
+		if none.MayPublish(ctx, nil, "acme", "enterest", time.Time{}) || none.Infos() != nil || none.IsConfigured("configured") {
 			t.Fatal("a nil resolver allows nothing")
 		}
 		if _, err := credential.Configured(reg).For(ctx, "enterest", "acme", prefix); !errors.Is(err, credential.ErrUnknown) {
@@ -330,19 +332,19 @@ func TestMayPublish(t *testing.T) {
 			"bundle:https://b.example/x": true, "bundle:https://c.example/x": false,
 		}
 		for name, w := range want {
-			if got := en.res.MayPublish(ctx, nil, "acme", name); got != w {
+			if got := en.res.MayPublish(ctx, nil, "acme", name, time.Time{}); got != w {
 				t.Errorf("%q: %v, want %v", name, got, w)
 			}
 		}
-		if en.res.MayPublish(ctx, nil, "beta", "bundle:https://b.example/x") {
+		if en.res.MayPublish(ctx, nil, "beta", "bundle:https://b.example/x", time.Time{}) {
 			t.Error("a bundle source of another tenant")
 		}
-		if !en.res.MayPublish(ctx, nil, "beta", "row-open") {
+		if !en.res.MayPublish(ctx, nil, "beta", "row-open", time.Time{}) {
 			t.Error("a row is the server's, for every tenant")
 		}
 		// through a transaction: what it sees, a removal in it included
 		if err := en.st.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error {
-			if !en.res.MayPublish(ctx, tx, "acme", "row-open") || en.res.MayPublish(ctx, tx, "acme", "row-closed") {
+			if !en.res.MayPublish(ctx, tx, "acme", "row-open", time.Time{}) || en.res.MayPublish(ctx, tx, "acme", "row-closed", time.Time{}) {
 				t.Error("in a transaction")
 			}
 			row, err := tx.GetCredential(ctx, "row-open")
@@ -352,7 +354,7 @@ func TestMayPublish(t *testing.T) {
 			if err := tx.DeleteCredential(ctx, row); err != nil {
 				return err
 			}
-			if en.res.MayPublish(ctx, tx, "acme", "row-open") {
+			if en.res.MayPublish(ctx, tx, "acme", "row-open", time.Time{}) {
 				t.Error("a row removed in this transaction")
 			}
 			return errors.New("rolled back")
@@ -367,13 +369,13 @@ func TestMayPublish(t *testing.T) {
 		if _, err := en.svc.Put(ctx, osAdmin, spec("row-open"), v.Version); err != nil {
 			t.Fatal(err)
 		}
-		if en.res.MayPublish(ctx, nil, "acme", "row-open") {
+		if en.res.MayPublish(ctx, nil, "acme", "row-open", time.Time{}) {
 			t.Error("allow_public turned off")
 		}
 		if err := en.svc.Remove(ctx, osAdmin, "row-closed", 0); err != nil {
 			t.Fatal(err)
 		}
-		if en.res.MayPublish(ctx, nil, "acme", "row-closed") {
+		if en.res.MayPublish(ctx, nil, "acme", "row-closed", time.Time{}) {
 			t.Error("a removed row")
 		}
 		// a failed read fails closed, logged as the server's error
@@ -381,11 +383,11 @@ func TestMayPublish(t *testing.T) {
 		cancel()
 		public.Name = "again"
 		en.add(t, public)
-		if en.res.MayPublish(gone, nil, "acme", "again") || !strings.Contains(en.logs.String(), "failing closed") {
+		if en.res.MayPublish(gone, nil, "acme", "again", time.Time{}) || !strings.Contains(en.logs.String(), "failing closed") {
 			t.Fatalf("a failed read: %s", en.logs)
 		}
 		// no rows to read: a resolver of file entries only
-		if credential.Configured(reg).MayPublish(ctx, nil, "acme", "again") || !credential.Configured(reg).MayPublish(ctx, nil, "acme", "open") {
+		if credential.Configured(reg).MayPublish(ctx, nil, "acme", "again", time.Time{}) || !credential.Configured(reg).MayPublish(ctx, nil, "acme", "open", time.Time{}) {
 			t.Error("a resolver of file entries only")
 		}
 	})
@@ -446,8 +448,8 @@ func TestRowToken(t *testing.T) {
 			form.Get("client_assertion_type") != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" {
 			t.Fatalf("the request: %s %v", raw, form)
 		}
-		h, cl := verifyAssertion(t, en.ks.Client, form.Get("client_assertion"))
-		if h["alg"] != "RS256" || h["kid"] != strings.TrimPrefix(en.ks.Client.Fingerprint, "sha256:") {
+		h, cl := verifyAssertion(t, en.key, form.Get("client_assertion"))
+		if h["alg"] != "RS256" || h["kid"] != strings.TrimPrefix(en.key.Fingerprint, "sha256:") {
 			t.Fatalf("header: %v", h)
 		}
 		if cl["aud"] != tokenURL || cl["iss"] != "client-1" || cl["sub"] != "client-1" || cl["iat"] != float64(en.now().Unix()) ||
@@ -465,7 +467,7 @@ func TestRowToken(t *testing.T) {
 			t.Fatalf("after its life: %q after %d requests", tok, en.idp.requests())
 		}
 		_, form = en.idp.last()
-		if _, cl := verifyAssertion(t, en.ks.Client, form.Get("client_assertion")); jtis[cl["jti"]] || cl["aud"] != tokenURL {
+		if _, cl := verifyAssertion(t, en.key, form.Get("client_assertion")); jtis[cl["jti"]] || cl["aud"] != tokenURL {
 			t.Fatalf("a second assertion: %v", cl)
 		}
 
@@ -479,7 +481,7 @@ func TestRowToken(t *testing.T) {
 			t.Fatalf("a plain row's request: %s %v", raw, form)
 		}
 		// aud is the row's own token URL: an endpoint that receives an assertion cannot use it at another
-		if _, cl := verifyAssertion(t, en.ks.Client, form.Get("client_assertion")); cl["aud"] != "https://idp.example/other" || cl["iss"] != "client-2" {
+		if _, cl := verifyAssertion(t, en.key, form.Get("client_assertion")); cl["aud"] != "https://idp.example/other" || cl["iss"] != "client-2" {
 			t.Fatalf("claims of the second row: %v", cl)
 		}
 	})
@@ -786,7 +788,7 @@ func (h hostList) HostAllowed(raw string) error {
 func TestCheckOutcomes(t *testing.T) {
 	rows(t, func(t *testing.T, en *tenv) {
 		en.rs.MaxSize = 64
-		en.ks.Client = en.clientKey(t, "second.pem")
+		en.key = en.clientKey(t, "second.pem")
 		en.add(t, spec("enterest"))
 		type ans struct {
 			status int
@@ -911,7 +913,7 @@ func TestCheckOutcomes(t *testing.T) {
 		if strings.Contains(en.logs.String(), "level=ERROR") {
 			t.Fatalf("a key's failure was logged as an error:\n%s", en.logs)
 		}
-		en.ks.Client = keys.ClientKey{} // upstreams.client_key left out of a later start
+		en.ks.Client = nil // upstreams.client_key left out of a later start
 		keyOutcome("missing")
 
 		// a failed read is no outcome

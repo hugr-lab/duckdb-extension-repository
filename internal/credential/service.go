@@ -186,16 +186,29 @@ func (s *Service) check(sp Spec) error {
 	return nil
 }
 
-// writable checks what a write of a row needs of the server: the name not a file entry's (one name
-// space), and a client key to sign its assertion.
-func (s *Service) writable(name string) error {
+// fileEntry refuses a file entry's name (one name space): it is changed in the configuration file.
+func (s *Service) fileEntry(name string) error {
 	if _, ok := s.Configured[name]; ok {
 		return fmt.Errorf("%w: %s is upstreams.credentials' entry: it is changed in the configuration file", ErrFileEntry, name)
 	}
+	return nil
+}
+
+// signable refuses a row that would sign with no client key: an add, and a change of what an
+// assertion carries (a change of allow_public alone signs nothing).
+func (s *Service) signable() error {
 	if s.ClientKey == nil || !s.ClientKey() {
 		return invalid("no client key: upstreams.client_key names the key that signs a credential row's assertion")
 	}
 	return nil
+}
+
+func names(uses []store.CredentialUse) string {
+	out := make([]string, len(uses))
+	for i, u := range uses {
+		out[i] = u.Tenant + "/" + u.Upstream
+	}
+	return strings.Join(out, ", ")
 }
 
 // hosts checks the two hosts a credential names against egress.hosts (spec 0044): a refusal is the
@@ -229,7 +242,10 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, sp Spec) (View, error)
 	if err := s.check(sp); err != nil {
 		return View{}, err
 	}
-	if err := s.writable(sp.Name); err != nil {
+	if err := s.fileEntry(sp.Name); err != nil {
+		return View{}, err
+	}
+	if err := s.signable(); err != nil {
 		return View{}, err
 	}
 	if err := s.hosts(sp); err != nil {
@@ -238,6 +254,15 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, sp Spec) (View, error)
 	c := store.Credential{Name: sp.Name, TokenURL: sp.TokenURL, ClientID: sp.ClientID, Scope: sp.Scope, Audience: sp.Audience,
 		Prefix: sp.Prefix, AllowPublic: sp.AllowPublic}
 	err := s.Store.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error {
+		// no silent adoption (spec 0053 phase 5b-4, coordinator's review): an upstream that names the
+		// name already (a file entry or a row gone since) would take the new row without anyone naming it
+		by, err := tx.UpstreamsNaming(ctx, c.Name)
+		if err != nil {
+			return err
+		}
+		if len(by) > 0 {
+			return fmt.Errorf("%w: the upstreams %s name %s already: clear their credential first", ErrInUse, names(by), c.Name)
+		}
 		if err := tx.InsertCredential(ctx, &c, a.String()); err != nil {
 			return err
 		}
@@ -251,21 +276,20 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, sp Spec) (View, error)
 
 // Put replaces a row's members (expected: its version, 0 for any). Every member is stated; the name
 // and the prefix cannot change: another prefix is another credential. A Put that changes nothing
-// writes nothing.
+// writes nothing; one that changes allow_public alone needs no client key. The change is a server
+// event and, for the upstreams that name the row, an event in each of their tenants (the name, what
+// changed and allow_public: no other tenant, no upstream).
 func (s *Service) Put(ctx context.Context, a authz.Actor, sp Spec, expected int64) (View, error) {
 	if err := s.admin(ctx, a); err != nil {
 		return View{}, err
 	}
-	if _, ok := s.Configured[sp.Name]; ok {
-		return View{}, s.writable(sp.Name)
+	if err := s.fileEntry(sp.Name); err != nil {
+		return View{}, err
 	}
 	if !credentialName.MatchString(sp.Name) { // a path that names no credential
 		return View{}, fmt.Errorf("%w: a credential of that name", store.ErrNotFound)
 	}
 	if err := s.check(sp); err != nil {
-		return View{}, err
-	}
-	if err := s.writable(sp.Name); err != nil {
 		return View{}, err
 	}
 	if err := s.hosts(sp); err != nil {
@@ -305,12 +329,31 @@ func (s *Service) Put(ctx context.Context, a authz.Actor, sp Spec, expected int6
 		if len(changed) == 0 {
 			return nil
 		}
+		if changed[0] != "allow_public" { // the members an assertion carries
+			if err := s.signable(); err != nil {
+				return err
+			}
+		}
 		if err := tx.UpdateCredential(ctx, &c, c.Version, a.String()); err != nil {
 			return err
 		}
 		data := eventData(c)
 		data["changed"] = changed
-		return tx.Event(ctx, "", a.String(), "credential.change", subject(c.Name), data)
+		if err := tx.Event(ctx, "", a.String(), "credential.change", subject(c.Name), data); err != nil {
+			return err
+		}
+		told := map[string]bool{}
+		for _, u := range usedBy {
+			if told[u.TenantID] {
+				continue
+			}
+			told[u.TenantID] = true
+			if err := tx.Event(ctx, u.TenantID, a.String(), "credential.change", subject(c.Name),
+				map[string]any{"name": c.Name, "changed": changed, "allow_public": c.AllowPublic}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return View{}, err
@@ -320,7 +363,8 @@ func (s *Service) Put(ctx context.Context, a authz.Actor, sp Spec, expected int6
 
 // Remove deletes a row (expected: its version, 0 for any). It is refused (ErrInUse, naming them)
 // while an upstream names it: read in the removal's transaction, under the lock an upstream's add
-// and credential change that name a row take. A file entry's name is ErrFileEntry.
+// and credential change that name a row take. So a removal has no tenant to tell: it is a server
+// event. A file entry's name is ErrFileEntry.
 func (s *Service) Remove(ctx context.Context, a authz.Actor, name string, expected int64) error {
 	if err := s.admin(ctx, a); err != nil {
 		return err
@@ -342,11 +386,7 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, name string, expect
 			return err
 		}
 		if len(by) > 0 {
-			names := make([]string, len(by))
-			for i, u := range by {
-				names[i] = u.Tenant + "/" + u.Upstream
-			}
-			return fmt.Errorf("%w: the upstreams %s name the credential: give each another or none first", ErrInUse, strings.Join(names, ", "))
+			return fmt.Errorf("%w: the upstreams %s name the credential: give each another or none first", ErrInUse, names(by))
 		}
 		if err := tx.DeleteCredential(ctx, c); err != nil {
 			return err
@@ -414,20 +454,4 @@ func (s *Service) Check(ctx context.Context, a authz.Actor, name string) (CheckR
 		return CheckResult{}, errors.New("credential: no token endpoint client is configured")
 	}
 	return s.Rows.Check(ctx, c)
-}
-
-// Names reports the names that are both a file entry and a row, by name: kista refuses to start
-// while there is one (one name space; spec 0053 phase 5b-4).
-func Names(ctx context.Context, st *store.Store, configured Registry) ([]string, error) {
-	cs, err := st.Credentials(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var both []string
-	for _, c := range cs {
-		if _, ok := configured[c.Name]; ok {
-			both = append(both, c.Name)
-		}
-	}
-	return both, nil
 }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -61,7 +62,7 @@ func TestServicesWithAuthzKeepCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := svc.WithAuthz(authz.ServerAdmin{})
-	may := func(tenant, cred string) bool { return m.Releases.MayPublish(ctx, nil, tenant, cred) }
+	may := func(tenant, cred string) bool { return m.Releases.MayPublish(ctx, nil, tenant, cred, time.Time{}) }
 	if m.Upstreams.Credentials.Configured["c"] == nil || m.Releases.MayPublish == nil || !may("acme", "c") || may("acme", "x") {
 		t.Fatal("the credentials are lost")
 	}
@@ -79,6 +80,11 @@ func TestServicesWithAuthzKeepCredentials(t *testing.T) {
 	}
 	if !may("acme", "open") || !may("beta", "open") || may("acme", "closed") || may("acme", "tenant:open") || may("acme", "Open") {
 		t.Error("a row's allow_public")
+	}
+	// a build that arrived before the row was made came through another credential of the name: the row
+	// allows nothing of it (coordinator's review of 5b-4)
+	if m.Releases.MayPublish(ctx, nil, "acme", "open", time.Now().Add(-time.Hour)) || !m.Releases.MayPublish(ctx, nil, "acme", "open", time.Now().Add(time.Hour)) {
+		t.Error("a row and the builds that arrived before it")
 	}
 	// the one resolver and its token sources are shared by the services and survive WithAuthz
 	if m.Upstreams.Credentials != svc.Upstreams.Credentials || m.Licenses.Credentials != svc.Upstreams.Credentials ||
@@ -102,9 +108,26 @@ func TestServicesWithAuthzKeepCredentials(t *testing.T) {
 	}
 }
 
-// Spec 0053 phase 5b-4: a start opens the server's client key into the keys service the API copies,
-// refuses a reference that cannot be opened or a channel key, and refuses a name that is both a file
-// entry and a row.
+// flakyOpener is a key source that fails while fail is set (unreachable, a timeout), else the file
+// resolver's, opened for any purpose.
+type flakyOpener struct {
+	signer.Resolver
+	fail *bool
+}
+
+func (f flakyOpener) OpenPurpose(ctx context.Context, ref, _ string) (signer.Signer, error) {
+	if *f.fail {
+		return nil, errors.New("vault: dial tcp 10.0.0.1:8200: i/o timeout")
+	}
+	_, name, _ := strings.Cut(ref, ":")
+	return f.Open(ctx, "file:"+name)
+}
+
+// Spec 0053 phase 5b-4: a start opens the server's client key into the keys service the API copies.
+// It refuses what another try does not change (a reference that cannot be opened, a channel key);
+// a key source that fails is a warning, the key opened at its first use (coordinator's review: a KMS
+// outage stops the rows' token requests, not serving). It refuses a name that is both a file entry
+// and a row, and warns about rows over the ceiling and upstreams naming neither.
 func TestStartCredentials(t *testing.T) {
 	dir := t.TempDir()
 	for _, f := range []string{"client.pem", "channel.pem"} {
@@ -115,7 +138,9 @@ func TestStartCredentials(t *testing.T) {
 	base := config.Default()
 	base.Profile = config.ProfileDev
 	base.Signers.FileDir = dir
-	start := func(t *testing.T, st *store.Store, mut func(*config.Config)) (*Services, error) {
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	services := func(t *testing.T, st *store.Store, mut func(*config.Config)) (*Services, config.Config) {
 		t.Helper()
 		cfg := base
 		mut(&cfg)
@@ -123,23 +148,43 @@ func TestStartCredentials(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return svc, StartCredentials(ctx, cfg, svc)
+		return svc, cfg
+	}
+	start := func(t *testing.T, st *store.Store, mut func(*config.Config)) (*Services, error) {
+		t.Helper()
+		svc, cfg := services(t, st, mut)
+		return svc, StartCredentials(ctx, cfg, svc, log)
 	}
 	st := storetest.SQLite(t)
 	svc, err := start(t, st, func(*config.Config) {})
-	if err != nil || svc.Keys.Client.Configured() || svc.Credentials.ClientKey() {
-		t.Fatalf("no client key: %+v %v", svc.Keys.Client, err)
+	if err != nil || svc.Keys.ClientKeyConfigured() || svc.Credentials.ClientKey() {
+		t.Fatalf("no client key: %v", err)
 	}
 	svc, err = start(t, st, func(c *config.Config) { c.Upstreams.ClientKey = "file:client.pem" })
-	if err != nil || !svc.Keys.Client.Configured() || !svc.Credentials.ClientKey() {
-		t.Fatalf("the client key: %+v %v", svc.Keys.Client, err)
+	k, opened := svc.Keys.Client.Opened()
+	if err != nil || !opened || !svc.Credentials.ClientKey() {
+		t.Fatalf("the client key: %+v %v", k, err)
 	}
-	if m := svc.WithAuthz(authz.ServerAdmin{}); m.Keys.Client.Fingerprint != svc.Keys.Client.Fingerprint {
-		t.Fatal("the API's keys service has no client key")
+	if m := svc.WithAuthz(authz.ServerAdmin{}); m.Keys.Client != svc.Keys.Client {
+		t.Fatal("the API's keys service has another client key")
 	}
 	if _, err := start(t, st, func(c *config.Config) { c.Upstreams.ClientKey = "file:missing.pem" }); err == nil ||
 		!strings.Contains(err.Error(), "upstreams.client_key") {
 		t.Fatalf("a key that cannot be opened: %v", err)
+	}
+	// a key source that fails: a warning, and the key opened at its first use
+	fail := true
+	svc, cfg := services(t, st, func(c *config.Config) { c.Upstreams.ClientKey = "vault:client.pem" })
+	svc.Keys.Signers = flakyOpener{Resolver: signer.Resolver{FileDir: dir, AllowFile: true}, fail: &fail}
+	if err := StartCredentials(ctx, cfg, svc, log); err != nil {
+		t.Fatalf("a key source that fails at start: %v", err)
+	}
+	if _, ok := svc.Keys.Client.Opened(); ok || !strings.Contains(logs.String(), "it is opened at its first use") {
+		t.Fatalf("not opened, said: %s", logs.String())
+	}
+	fail = false
+	if got, err := svc.Keys.OpenClientKey(ctx); err != nil || got.Fingerprint != k.Fingerprint {
+		t.Fatalf("opened at its first use: %+v %v", got, err)
 	}
 	// a channel key is no client key
 	tn := store.Tenant{Name: "acme"}
@@ -157,14 +202,40 @@ func TestStartCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := start(t, st, func(c *config.Config) { c.Upstreams.ClientKey = "file:channel.pem" }); err == nil ||
-		!strings.Contains(err.Error(), "is a channel key") {
+		!strings.Contains(err.Error(), "channel or attestation key") {
 		t.Fatalf("a channel key as the client key: %v", err)
 	}
-	// one name space: a row whose name the file gains refuses the start
+	// warnings: the rows over the ceiling, an upstream naming neither a file entry nor a row
 	row := store.Credential{Name: "enterest", TokenURL: "https://idp.example/token", ClientID: "c", Prefix: "https://u.example/"}
 	if err := st.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error { return tx.InsertCredential(ctx, &row, "os:1:t") }); err != nil {
 		t.Fatal(err)
 	}
+	ghost := store.Upstream{TenantID: tn.ID, Name: "ghost", Kind: store.UpstreamRepo, Prefix: "https://u.example/x", Mode: store.ModeMirror,
+		Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: "gone",
+		Keys: []string{"sha256:" + strings.Repeat("a", 64)}, Platforms: []string{"linux_amd64"}}
+	if err := st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &ghost) }); err != nil {
+		t.Fatal(err)
+	}
+	was := store.CurrentCeilings()
+	low := was
+	low.Credentials = 1
+	store.SetCeilings(low)
+	defer store.SetCeilings(was)
+	extra := store.Credential{Name: "second", TokenURL: "https://idp.example/token", ClientID: "c", Prefix: "https://u.example/"}
+	if err := store.ExecRaw(ctx, st, "INSERT INTO credentials (id, name, token_url, client_id, prefix, allow_public, version, created_at, "+
+		"created_by, changed_at, changed_by) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'os:1:t', ?, 'os:1:t')", store.NewID(), extra.Name, extra.TokenURL,
+		extra.ClientID, extra.Prefix, false, store.TimeArg(st, time.Now()), store.TimeArg(st, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	logs.Reset()
+	if _, err := start(t, st, func(*config.Config) {}); err != nil {
+		t.Fatal(err)
+	}
+	if out := logs.String(); !strings.Contains(out, "more than limits.ceilings.credentials") || !strings.Contains(out, "credential=gone") ||
+		!strings.Contains(out, "upstreams=acme/ghost") || strings.Contains(out, "credential=enterest") {
+		t.Fatalf("the start's warnings: %s", out)
+	}
+	// one name space: a row whose name the file gains refuses the start
 	if _, err := start(t, st, func(c *config.Config) {
 		c.Upstreams.Credentials = []config.Credential{{Name: "enterest", Tenants: []string{"acme"}, Prefixes: []string{"https://u.example/"},
 			Kind: "token_file", TokenFile: "/t"}}

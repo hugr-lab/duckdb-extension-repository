@@ -50,9 +50,9 @@ type Service struct {
 	Authz      authz.Authorizer
 	MinTrusted time.Duration
 	MinDemoted time.Duration
-	// Client is the server's client key (upstreams.client_key; spec 0053 phase 5b-4), opened at start
-	// (OpenClientKey); zero: none.
-	Client ClientKey
+	// Client is the server's client key (upstreams.client_key; spec 0053 phase 5b-4), shared by the
+	// service's copies; nil: none.
+	Client *ServerClientKey
 }
 
 func lockKey(channelID string) string { return "kista/channel/" + channelID }
@@ -87,8 +87,14 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, tenant, channel, ref s
 	if err := extfile.CheckKey(pub); err != nil {
 		return store.Key{}, fmt.Errorf("%w: %w", ErrSigner, err)
 	}
-	if fp := extfile.Fingerprint(pub); s.Client.Configured() && fp == s.Client.Fingerprint { // one key, one role
-		return store.Key{}, fmt.Errorf("%w: %s is the server's client key (upstreams.client_key), which signs assertions only", ErrSigner, fp)
+	// one key, one role (spec 0053 phase 5b-4): a client key's fingerprint, the server's now or before
+	// (a tenant's of spec 0049 too), is no channel key's; the registry's insert refuses it whatever
+	// process adds the key, this says why
+	if owner, err := s.Store.FingerprintKey(ctx, extfile.Fingerprint(pub)); err != nil {
+		return store.Key{}, err
+	} else if owner == store.ClientKeyMark {
+		return store.Key{}, fmt.Errorf("%w: %s is a client key (upstreams.client_key, now or before), which signs assertions only", ErrSigner,
+			extfile.Fingerprint(pub))
 	}
 	if err := Probe(ctx, sg); err != nil {
 		return store.Key{}, fmt.Errorf("%w: %w", ErrSigner, err)

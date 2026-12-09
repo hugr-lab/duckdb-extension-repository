@@ -98,9 +98,11 @@ func (r *Resolver) resolve(name, tenant, prefix string, read func() (store.Crede
 // the one rule its askers share (a release made public, a placement, an upstream's write, a run's
 // intake). An authenticated bundle source's by upstreams.bundle_sources, a file entry by its
 // allow_public, a row by its own (spec 0053 phase 5b-4), read through tx when the caller is inside
-// one (nil: the store). A name that is none of these, a row removed since and a failed read are
-// false: private.
-func (r *Resolver) MayPublish(ctx context.Context, tx *store.Tx, tenant, name string) bool {
+// one (nil: the store). arrived is when what is published came (a build's arrival; zero: now): a row
+// made after it is another credential of the name, which brought nothing of it (coordinator's review:
+// no adoption of a former credential's builds). A name that is none of these, a row removed since,
+// a later row and a failed read are false: private.
+func (r *Resolver) MayPublish(ctx context.Context, tx *store.Tx, tenant, name string, arrived time.Time) bool {
 	if r == nil {
 		return false
 	}
@@ -126,7 +128,7 @@ func (r *Resolver) MayPublish(ctx context.Context, tx *store.Tx, tenant, name st
 		}
 		return false
 	}
-	return row.AllowPublic
+	return row.AllowPublic && (arrived.IsZero() || !row.CreatedAt.After(arrived))
 }
 
 // Infos lists the configured credentials by name.
@@ -170,6 +172,13 @@ func (f *Failure) Error() string {
 		return "egress-host: " + f.Host
 	}
 	return "upstream.auth: no token (" + f.Outcome + ")"
+}
+
+// Refused reports the identity provider refusing kista's client (client, clock, denied): the
+// configuration's matter, logged as an error as a file entry's is (spec 0053 phase 5b-4); any other
+// outcome may pass, and is a warning.
+func (f *Failure) Refused() bool {
+	return f.Outcome == OutcomeClient || f.Outcome == OutcomeClock || f.Outcome == OutcomeDenied
 }
 
 // Is makes a Failure the class its callers branch on.
@@ -239,7 +248,8 @@ type Rows struct {
 	mu      sync.Mutex
 	sources map[string]*rowSource // by row id, never by a name
 	paces   map[string]*pace      // by credential name
-	names   map[string]string     // a name to the row id last resolved for it
+	names   map[string]string     // a name to the newest row id resolved for it
+	held    int                   // the rows the store held at the last reconcile
 	swept   time.Time
 }
 
@@ -302,10 +312,12 @@ type rowSource struct {
 }
 
 // source is the row's token source and its name's pace, made at the first resolve. A row of the
-// name with another id (removed and added again) is another source with the same pace. It answers
-// no source and a wait when the remembered names are at the ceiling and none is free: cycling
-// through names widens no budget.
-func (t *Rows) source(row store.Credential) (*rowSource, time.Duration) {
+// name with another id (removed and added again) is another source with the same pace; ids are
+// UUIDv7, ordered by time, so a holder of an older row (a run that resolved it before) never evicts
+// the newer one's source: it is stale (true), and gets no token. It answers no source and a wait
+// when the remembered names are at the ceiling and none is free: cycling through names widens no
+// budget.
+func (t *Rows) source(row store.Credential) (*rowSource, time.Duration, bool) {
 	now := t.now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -317,10 +329,13 @@ func (t *Rows) source(row store.Credential) (*rowSource, time.Duration) {
 		t.sweep(now)
 	}
 	key := row.Name
+	if newest, ok := t.names[key]; ok && newest > row.ID {
+		return nil, 0, true
+	}
 	p := t.paces[key]
 	if p == nil {
 		if wait := t.room(now); wait > 0 {
-			return nil, wait
+			return nil, wait, false
 		}
 		p = &pace{}
 		t.paces[key] = p
@@ -337,11 +352,12 @@ func (t *Rows) source(row store.Credential) (*rowSource, time.Duration) {
 	p.mu.Lock()
 	p.used = now
 	p.mu.Unlock()
-	return s, 0
+	return s, 0, false
 }
 
 // room makes room for one more name: the names remembered are at most the ceiling of credential
-// rows. It drops a name that is free; with none free it answers how long until one is. The caller
+// rows, or the rows the store held at the last reconcile when they are more (a ceiling lowered under
+// them). It drops a name that is free; with none free it answers how long until one is. The caller
 // holds t.mu.
 func (t *Rows) room(now time.Time) time.Duration {
 	n, wait := 0, time.Duration(0)
@@ -361,7 +377,7 @@ func (t *Rows) room(now time.Time) time.Duration {
 			wait = d
 		}
 	}
-	if n < store.MaxCredentials {
+	if n < max(store.MaxCredentials, t.held) {
 		return 0
 	}
 	if spare != "" {
@@ -522,9 +538,41 @@ type rowToken struct {
 	row store.Credential
 }
 
+// token gives the row's token. With none valid cached the row is read again first (coordinator's
+// review of 5b-4): a holder that outlived its row (removed, or removed and added again) gets no
+// token, and one whose row changed asks with the newest members.
 func (r *rowToken) token(ctx context.Context) (string, error) {
-	tok, _, err := r.t.ask(ctx, r.row, false)
+	row := r.row
+	if !r.t.cached(row) {
+		cur, err := r.t.Store.GetCredential(ctx, row.Name)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			r.t.gone(row.Name)
+			return "", fmt.Errorf("%w: %s", ErrUnknown, row.Name)
+		case err == nil && cur.ID != row.ID: // removed and added again: the holder's row is no more
+			r.t.Drop(row.ID)
+			return "", fmt.Errorf("%w: %s", ErrUnknown, row.Name)
+		case err != nil:
+			r.t.log().Error("credential: reading a credential row", "credential", row.Name, "error", err)
+			return "", &ReadError{Cause: err}
+		}
+		row = cur
+	}
+	tok, _, err := r.t.ask(ctx, row, false)
 	return tok, err
+}
+
+// cached reports whether the row's source holds a token still valid.
+func (t *Rows) cached(row store.Credential) bool {
+	t.mu.Lock()
+	s := t.sources[row.ID]
+	t.mu.Unlock()
+	if s == nil {
+		return false
+	}
+	s.p.mu.Lock()
+	defer s.p.mu.Unlock()
+	return s.tok != "" && t.now().Before(s.until)
 }
 
 func (r *rowToken) invalidate(tok string) {
@@ -537,14 +585,17 @@ func (r *rowToken) invalidate(tok string) {
 }
 
 func (t *Rows) ask(ctx context.Context, row store.Credential, fresh bool) (string, asked, error) {
-	s, _ := t.source(row)
-	if s == nil {
+	s, _, stale := t.source(row)
+	if s == nil && !stale {
 		// the names remembered may be of rows removed on another replica: forget those, and try once more
 		t.reconcile(ctx)
 		var wait time.Duration
-		if s, wait = t.source(row); s == nil {
+		if s, wait, stale = t.source(row); s == nil && !stale {
 			return "", asked{memory: true, retry: wait}, paced()
 		}
+	}
+	if stale {
+		return "", asked{}, fmt.Errorf("%w: %s", ErrUnknown, row.Name)
 	}
 	return s.token(ctx, row, fresh)
 }
@@ -561,6 +612,7 @@ func (t *Rows) reconcile(ctx context.Context) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.held = len(rows)
 	for id := range t.sources {
 		if !live[id] {
 			delete(t.sources, id)

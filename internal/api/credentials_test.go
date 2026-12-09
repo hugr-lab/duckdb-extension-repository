@@ -16,6 +16,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -70,7 +71,7 @@ func withCredentials(idp *checkIDP, now func() time.Time) func(*api.Options) {
 		}
 		ks := o.Keys
 		rows := &credential.Rows{Store: o.Store, Post: idp, Keys: ks, Now: now}
-		o.Credentials = &credential.Service{Store: o.Store, Authz: o.Authz, Configured: reg, ClientKey: func() bool { return ks.Client.Configured() },
+		o.Credentials = &credential.Service{Store: o.Store, Authz: o.Authz, Configured: reg, ClientKey: ks.ClientKeyConfigured,
 			Hosts: listedHosts{}, Rows: rows}
 		o.Upstreams.Credentials = &credential.Resolver{Configured: reg, Rows: rows}
 	}
@@ -83,11 +84,10 @@ func (m *mgmt) clientKey(t *testing.T, file string) {
 	if err := signer.GenerateKeyFile(filepath.Join(m.dir, file)); err != nil {
 		t.Fatal(err)
 	}
-	k, err := m.keySvc.OpenClientKey(ctx, "file:"+file)
-	if err != nil {
+	m.keySvc.Client = keys.NewServerClientKey("file:" + file)
+	if _, err := m.keySvc.OpenClientKey(ctx); err != nil {
 		t.Fatal(err)
 	}
-	m.keySvc.Client = k
 }
 
 // The server's credentials over HTTP (spec 0049, simplified by spec 0053 phase 5b-4): every route a
@@ -151,7 +151,7 @@ func TestCredentialRoutes(t *testing.T) {
 	ck := call(200, "GET", C+"/client-key", root, "").json(t)
 	pemText, _ := ck["public_key"].(string)
 	if blk, rest := pem.Decode([]byte(pemText)); blk == nil || blk.Type != "PUBLIC KEY" || len(rest) != 0 || !strings.HasPrefix(pemText, "-----BEGIN") ||
-		ck["fingerprint"] != m.keySvc.Client.Fingerprint || ck["protection"] != "file" || len(ck) != 3 {
+		ck["fingerprint"] != mustOpened(t, m.keySvc).Fingerprint || ck["protection"] != "file" || len(ck) != 3 {
 		t.Fatalf("the client key: %v", ck)
 	}
 	if strings.Contains(pemText+ck["fingerprint"].(string), "client.pem") {
@@ -297,8 +297,7 @@ func TestCredentialRoutes(t *testing.T) {
 	}
 	// the client key gone from the configuration: the outcome key, missing
 	was := m.keySvc.Client
-	m.keySvc.Client = was
-	m.keySvc.Client.Ref = ""
+	m.keySvc.Client = nil
 	later()
 	if nokey := call(200, "POST", check, root, "").json(t); nokey["outcome"] != "key" || nokey["key_state"] != "missing" {
 		t.Fatalf("a check without the client key: %v", nokey)
@@ -394,8 +393,8 @@ func TestCredentialRoutes(t *testing.T) {
 			t.Errorf("event-kinds without %s", want)
 		}
 	}
-	if strings.Contains(kinds, "client_key") {
-		t.Error("event-kinds still names client_key.*")
+	if strings.Contains(kinds, `"kind":"client_key.`) || !strings.Contains(kinds, `"client_key"`) { // server.start's member names the key
+		t.Error("event-kinds still names client_key.*, or server.start has no client_key")
 	}
 	call(400, "GET", "/api/v1/events?kind=client_key.add", root, "")
 	refusals, err := m.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "authz.refused", Limit: 200})
@@ -511,4 +510,14 @@ func TestCredentialJourneyAsDocumented(t *testing.T) {
 	if changed := call(200, "PUT", C+"/enterest", root, change, "If-Match", `"v1"`).json(t); changed["allow_public"] != true {
 		t.Fatalf("changed: %v", changed)
 	}
+}
+
+// mustOpened is the keys service's client key, opened.
+func mustOpened(t *testing.T, ks *keys.Service) keys.ClientKey {
+	t.Helper()
+	k, ok := ks.Client.Opened()
+	if !ok {
+		t.Fatal("the client key is not opened")
+	}
+	return k
 }

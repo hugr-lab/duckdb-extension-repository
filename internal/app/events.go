@@ -90,9 +90,10 @@ func securitySettings(cfg config.Config) map[string]any {
 }
 
 // ServerStart records server.start: kista's version, the schema level, the digests of the
-// security-relevant settings, and the names of those changed since the previous start; and
-// signer.source.weak for each kubesecret key source (spec 0026).
-func ServerStart(ctx context.Context, cfg config.Config, st *store.Store) error {
+// security-relevant settings, the names of those changed since the previous start, and the server's
+// client key's fingerprint when it was opened (clientKey, spec 0053 phase 5b-4; "" when none or not
+// yet); and signer.source.weak for each kubesecret key source (spec 0026).
+func ServerStart(ctx context.Context, cfg config.Config, st *store.Store, clientKey string) error {
 	digests := map[string]string{}
 	for k, v := range securitySettings(cfg) {
 		b, err := json.Marshal(v)
@@ -124,8 +125,11 @@ func ServerStart(ctx context.Context, cfg config.Config, st *store.Store) error 
 	if err != nil {
 		return err
 	}
-	e, err := st.NewEvent(ctx, "", "system:serve", "server.start", audit.OK, "server",
-		map[string]any{"version": Version, "schema": level, "digests": digests, "changed": changed})
+	fields := map[string]any{"version": Version, "schema": level, "digests": digests, "changed": changed}
+	if clientKey != "" {
+		fields["client_key"] = clientKey
+	}
+	e, err := st.NewEvent(ctx, "", "system:serve", "server.start", audit.OK, "server", fields)
 	if err != nil {
 		return err
 	}

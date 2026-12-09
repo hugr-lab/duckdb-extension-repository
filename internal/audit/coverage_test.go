@@ -99,7 +99,7 @@ var writes = map[string]map[string][]audit.Kind{
 		"Add": {"key.add"}, "Activate": {"key.activate"}, "Retire": {"key.retire"},
 		"List": nil, "Events": nil, "PublicWellKnown": nil, "WellKnownOf": nil, "WellKnown": nil, "OpenSigner": nil,
 		// spec 0053 phase 5b-4: the server's client key, opened at start; a token request is not an event
-		"OpenClientKey": nil, "SignAssertion": nil,
+		"OpenClientKey": nil, "SignAssertion": nil, "ClientKeyConfigured": nil,
 	},
 	// spec 0049, spec 0053 phase 5b-4: the server's credential rows; a check is not an event
 	"credential.Service": {

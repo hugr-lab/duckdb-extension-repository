@@ -18,7 +18,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -61,7 +60,8 @@ func TestCredentialService(t *testing.T) {
 		en.upstream(t, en.acme.ID, "mirror-a", "enterest")
 		en.upstream(t, en.other.ID, "theirs", "enterest")
 		en.upstream(t, en.acme.ID, "server", "configured") // a file entry's name is no row's
-		uses := []store.CredentialUse{{Tenant: "acme", Upstream: "mirror-a"}, {Tenant: "acme", Upstream: "mirror-b"}, {Tenant: "other", Upstream: "theirs"}}
+		uses := []store.CredentialUse{{TenantID: en.acme.ID, Tenant: "acme", Upstream: "mirror-a"}, {TenantID: en.acme.ID, Tenant: "acme", Upstream: "mirror-b"},
+			{TenantID: en.other.ID, Tenant: "other", Upstream: "theirs"}}
 
 		got, err := en.svc.Get(ctx, osAdmin, "enterest")
 		if err != nil || got.Credential != v.Credential || !slices.Equal(got.UsedBy, uses) {
@@ -104,6 +104,15 @@ func TestCredentialService(t *testing.T) {
 			ev.Data != `{"allow_public":true,"audience":"aud","changed":["token_url","scope","allow_public"],"client_id":"client-1","name":"enterest",`+
 				`"prefix":"`+prefix+`","scope":"","token_url":"https://idp.example/v2/token"}` {
 			t.Fatalf("credential.change: %+v %v", ev, err)
+		}
+		// and in each tenant whose upstreams name the row, once: the name, what changed and allow_public,
+		// no upstream, no other tenant (coordinator's review of 5b-4)
+		for _, tn := range []store.Tenant{en.acme, en.other} {
+			evs, err := en.st.ListEvents(ctx, tn.ID, store.EventFilter{Kinds: []string{"credential.change"}, Limit: 10})
+			if err != nil || len(evs) != 1 || evs[0].Subject != "credential:enterest" ||
+				evs[0].Data != `{"allow_public":true,"changed":["token_url","scope","allow_public"],"name":"enterest"}` {
+				t.Fatalf("credential.change in %s: %+v %v", tn.Name, evs, err)
+			}
 		}
 		// the prefix does not change: another prefix is another credential
 		moved := ch
@@ -162,7 +171,10 @@ func TestCredentialService(t *testing.T) {
 		if err := en.svc.Remove(ctx, osAdmin, "enterest", 0); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("removed twice: %v", err)
 		}
-		if n, err := store.CountRaw(ctx, en.st, "events", "kind LIKE 'credential.%' AND tenant_id <> ?", audit.ServerTenant); err != nil || n != 0 {
+		// a row's add and removal are the server's alone: a removal proceeds only when no live tenant's
+		// upstream names it
+		if n, err := store.CountRaw(ctx, en.st, "events", "kind <> 'credential.change' AND kind LIKE 'credential.%' AND tenant_id <> ?",
+			audit.ServerTenant); err != nil || n != 0 {
 			t.Fatalf("%d credential events in a tenant (%v)", n, err)
 		}
 	})
@@ -202,7 +214,7 @@ func TestCredentialNameSpace(t *testing.T) {
 		}
 		// without a client key no row is written (nothing would sign it), but one is removed
 		en.add(t, spec("kept"))
-		en.ks.Client = keys.ClientKey{}
+		en.ks.Client = nil
 		if _, err := en.svc.Add(ctx, osAdmin, spec("another")); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "upstreams.client_key") {
 			t.Fatalf("a row without a client key: %v", err)
 		}
@@ -219,16 +231,7 @@ func TestCredentialNameSpace(t *testing.T) {
 		if err := en.svc.Remove(ctx, osAdmin, "kept", 0); err != nil {
 			t.Fatalf("a removal without a client key: %v", err)
 		}
-		// a row the file gained the name of since: reported, so kista does not start
-		en.insert(t, store.Credential{Name: "configured", TokenURL: tokenURL, ClientID: "c", Prefix: prefix})
-		en.insert(t, store.Credential{Name: "alone", TokenURL: tokenURL, ClientID: "c", Prefix: prefix})
-		both, err := credential.Names(ctx, en.st, reg)
-		if err != nil || !slices.Equal(both, []string{"configured"}) {
-			t.Fatalf("names both a file entry and a row: %v %v", both, err)
-		}
-		if both, err := credential.Names(ctx, en.st, nil); err != nil || len(both) != 0 {
-			t.Fatalf("no file entries: %v %v", both, err)
-		}
+		// a row the file gained the name of since refuses kista's start: internal/app's TestStartCredentials
 	})
 }
 
