@@ -803,7 +803,11 @@ func (s *Service) visibilityScope(ctx context.Context, a authz.Actor, tenant, so
 	if err != nil {
 		return visibility{}, err
 	}
-	vs := visibility{tenant: t, source: src, label: label, named: source}
+	named, err := s.Store.ServerLabel(ctx, src) // spec 0053 phase 5b-5: whichever form the caller used
+	if err != nil {
+		return visibility{}, err
+	}
+	vs := visibility{tenant: t, source: src, label: label, named: named}
 	if owner, ok := strings.CutPrefix(src, store.SourceTenantPrefix); ok {
 		vs.owner = owner // its own source, named tenant:<its name> as the server's routes name it
 	}

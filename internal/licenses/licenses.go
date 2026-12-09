@@ -90,8 +90,8 @@ type View struct {
 	PackageType string `json:"package_type,omitempty"`
 	Name        string `json:"name"`
 	// Entry is the licence's catalogue entry (spec 0035), by its source: upstream:<name>,
-	// tenant:<name>, or a removed upstream's upstream-id:<id>; on the server's routes as stored,
-	// upstream:<id> (spec 0053 phase 5b-3).
+	// tenant:<name>, or a removed upstream's upstream-id:<id>, on the server's routes too (spec 0053
+	// phase 5b-5).
 	Entry      string            `json:"entry"`
 	ID         string            `json:"id"`
 	Issuer     string            `json:"issuer"`

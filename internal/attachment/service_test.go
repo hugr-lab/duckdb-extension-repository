@@ -451,6 +451,10 @@ func TestDocumentVisibility(t *testing.T) {
 	if v, _, err := e.svc.SetTenantDocuments(ctx, server, "acme", e.upName, tresor); err != nil || v.Label != "upstream:repo" {
 		t.Errorf("the PUT's answer names the upstream as the server does: %+v %v", v, err)
 	}
+	// named by its id, a live upstream is answered by its name (spec 0053 phase 5b-5)
+	if v, _, err := e.svc.SetTenantDocuments(ctx, server, "acme", e.upID, tresor); err != nil || v.Label != "upstream:repo" {
+		t.Errorf("the PUT by the upstream's id: %+v %v", v, err)
+	}
 	// documents.set: in beta, at the server and in acme (the source's tenant), these two naming beta;
 	// acme's own row of its upstream is told in acme without naming a tenant
 	acmeEvs, _ := e.st.ListEvents(ctx, e.t.ID, store.EventFilter{Kind: "documents.set", Limit: 10})
