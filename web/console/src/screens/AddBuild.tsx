@@ -6,7 +6,8 @@ import { type Footer, gzipped, nameFromFile, readFooter } from '../lib/footer'
 import { ownSource, seg } from '../lib/http'
 
 // Adding a build to the catalogue (spec 0033): POST …/catalogue/extensions/{ext}/builds?version=
-// &platform=[&visibility=] with the file as the body, by a caller with publish tenant-wide. The
+// &platform=[&visibility=] with the file as the body, by a tenant administrator (spec 0053 phase 5b-1:
+// the upload by hand; CI publishes with the tenant's publisher keys). The
 // build lands as the tenant's own (its source tenant:<name>): the channels whose rules or follows take
 // that source place it (spec 0053 phase 5a-3), and a placement by hand writes the name's manual rule
 // where it has none. The footer is read here only to fill the form: kista reads it again.
@@ -119,7 +120,7 @@ export function AddBuildButton({ onAdded }: { onAdded: () => void }) {
             <option value="public">public: anyone may install it</option>
           </select>
         </Field>
-        <Note>It needs publish on the name tenant-wide.</Note>
+        <Note>An upload by hand is a tenant administrator's; CI publishes with the tenant's publisher keys.</Note>
       </Confirm>
     </>
   )

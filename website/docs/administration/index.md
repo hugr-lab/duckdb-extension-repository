@@ -61,14 +61,15 @@ its own.
 | Releases: yank, deprecate, current, visibility, purge | `release` | extension admin | yes |
 | Place a version from the catalogue (and promote it from the previous channel) | `release place` | the `promote` verb (without channel admin, only what the previous channel of the order serves) | yes (**Place…**, **Promote…**) |
 | Read the catalogue | `catalogue list`, `catalogue show` | tenant admin | no |
-| Add to or purge from the catalogue | `catalogue add`, `catalogue purge` | tenant admin (over the API, a publication into the catalogue takes one of the tenant's publisher keys, or `publish` tenant-wide) | no |
+| Add to or purge from the catalogue | `catalogue add`, `catalogue purge` | tenant admin (over the API: a publication into the catalogue takes one of the tenant's publisher keys, or a tenant admin's upload by hand; a purge of any source's build is the server's) | yes (**Add a build…**, **Purge…**) |
+| Take back a version, lift a take-back | `catalogue take-back`, `catalogue take-backs`, `catalogue lift` (any source: the server's) | tenant admin, its own source's (spec 0053 phase 5b-1); server: any | yes (**Take back…**, **Lift…**) |
 | Blocks | `block` | tenant admin | yes |
 | Issuers, console clients, grants, extension groups | `issuer`, `grant`, `extension-group` | tenant admin | yes |
 | The tenant's publisher keys | `tenant publisher-key` | tenant admin | yes |
 | Upstreams | `upstream` | tenant admin | yes |
 | A name's source in a channel | `channel source` | channel admin | yes |
 | Follow a whole source (an upstream too: it is made in no channel, spec 0053 phase 4d) | `channel follow`, `channel unfollow` | channel admin | yes (a channel's Sources tab) |
-| Attachments | `attachment` | extension admin, the tenant's publisher keys and holders of `publish` (SBOM and provenance); `readers`: tenant admin | yes |
+| Attachments | `attachment` | extension admin, the tenant's publisher keys (SBOM and provenance); `readers`: tenant admin | yes |
 | Events | `events list` | tenant admins and auditors; server events for server admins | yes |
 
 ## Day-one setup

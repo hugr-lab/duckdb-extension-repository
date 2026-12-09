@@ -200,7 +200,7 @@ describe('a passthrough channel', () => {
 describe("an upstream's own DuckDB versions", () => {
   it('are sent when chosen, sorted; none chosen is the server’s', () => {
     const form: UpstreamForm = { name: 'core', kind: 'duckdb-core', mode: 'mirror', fetch: 'eager', visibility: 'private', prefix: '', keys: '',
-      names: 'json', credential: '', revocations: false }
+      names: 'json', credential: '' }
     expect(upstreamBody(form, ['linux_amd64']).duckdb_versions).toBeUndefined()
     expect(upstreamBody({ ...form, duckdbVersions: [] }, ['linux_amd64']).duckdb_versions).toBeUndefined()
     expect(upstreamBody({ ...form, duckdbVersions: ['v2.1.0', 'v2.0.0'] }, ['linux_amd64']).duckdb_versions).toEqual(['v2.0.0', 'v2.1.0'])

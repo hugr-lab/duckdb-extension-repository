@@ -262,13 +262,13 @@ describe('promotion', () => {
 
   it('reads nothing unless the caller may promote somewhere', () => {
     const calls = api(() => json({}))
-    tenant(<PromoteButton channel="staging" ext="geo" />, new Perms(false, [g(['publish'], { channel: 'staging' })]))
+    tenant(<PromoteButton channel="staging" ext="geo" />, new Perms(false, [g(['install'], { channel: 'staging' })]))
     tenant(<PromoteButton channel="staging" ext="geo" />, new Perms(false, [g(['admin'], { channel: 'staging' })]))
     expect(calls).toEqual([])
     expect(screen.queryByRole('button', { name: 'Promote…' })).toBeNull()
   })
 
-  it('needs promote somewhere only: publish in the source channel is not asked (spec 0053 phase 4d)', async () => {
+  it('needs promote somewhere only: nothing in the source channel is asked (spec 0053 phase 4d)', async () => {
     const calls = promoting([{ version: 'v1.0.0', source: 'tenant:acme' }], 201, { order: null })
     tenant(<PromoteButton channel="staging" ext="geo" />, new Perms(false, [g(['promote'], { channel: 'prod', extension: 'geo' })]))
     fireEvent.click(await screen.findByRole('button', { name: 'Promote…' }))
@@ -345,12 +345,17 @@ describe('adding a build to the catalogue', () => {
     expect(addBuildPath('/tenants/acme', { ...a, visibility: 'public' })).toBe('/tenants/acme/catalogue/extensions/geo/builds?version=v1.0.0&platform=linux_amd64&visibility=public')
   })
 
-  it('is offered to a caller with publish tenant-wide only', () => {
+  it("is offered to the tenant's administrators only (spec 0053 phase 5b-1: CI publishes with keys)", () => {
     expect(new Perms(true).mayPublishCatalogue).toBe(true)
-    expect(new Perms(false, [g(['publish'])]).mayPublishCatalogue).toBe(true)
-    expect(new Perms(false, [g(['publish'], { extension: 'geo' })]).mayPublishCatalogue).toBe(true)
-    expect(new Perms(false, [g(['publish'], { channel: 'prod' })]).mayPublishCatalogue).toBe(false)
-    expect(new Perms(false, [g(['admin'])]).mayPublishCatalogue).toBe(false) // admin never implies publish
+    expect(new Perms(false, [g(['admin'])]).mayPublishCatalogue).toBe(true)
+    expect(new Perms(false, [g(['admin'], { extension: 'geo' })]).mayPublishCatalogue).toBe(false) // an extension's administrator
+    expect(new Perms(false, [g(['admin'], { channel: 'prod' })]).mayPublishCatalogue).toBe(false)
+    expect(new Perms(false, [g(['promote', 'install'])]).mayPublishCatalogue).toBe(false)
+  })
+  it('offers no upload to an extension administrator', () => {
+    api(() => json({}))
+    tenant(<AddBuildButton onAdded={() => {}} />, new Perms(false, [g(['admin'], { extension: 'geo' })]))
+    expect(screen.queryByRole('button', { name: 'Add a build…' })).toBeNull()
   })
 
   function extension(name: string, fields: string[], head = new Uint8Array(64)) {

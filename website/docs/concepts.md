@@ -125,8 +125,9 @@ versions from the catalogue by a **rule**: automatically, each new version (`aut
 an administrator places (`manual`; a placement by hand is the manual rule); a channel may also
 **follow** a whole source, in either mode. A rule of a name stays, whoever wrote it, and between two
 follows the one set first wins a name that has no rule. A channel may set a **hold**, its delay, so new versions reach it automatically
-only once it has passed (the one delay, spec 0053), and a server administrator may **withdraw** a
-version of the tenant's own source. See [The catalogue](catalogue.md).
+only once it has passed (the one delay, spec 0053). A version may be **taken back** by its source's
+tenant administrators or a server administrator: served and placed nowhere, in any channel, and
+never arriving again (spec 0053 phase 5b-1). See [The catalogue](catalogue.md).
 
 ## Upstreams
 
@@ -189,10 +190,12 @@ channels and packages. The verbs are:
 | Verb | Allows |
 | --- | --- |
 | `install` | download private releases |
-| `publish` | publish under a name (never implied by `admin`) |
 | `promote` | place by hand into a channel, and promote from its previous channel (never implied by `admin`) |
 | `audit` | read the tenant's events |
-| `admin` | manage the tenant or channel; implies `audit` |
+| `admin` | manage the tenant or channel; implies `audit`; on the tenant, upload a build by hand and take back the tenant's own versions |
+
+A tenant's CI publishes with its [publisher keys](publishing.md#publisher-keys), which hold no
+grant: `publish` is a key's alone (spec 0053 phase 5b-1), never a principal's.
 
 See [Access](access.md).
 

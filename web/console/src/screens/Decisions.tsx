@@ -55,7 +55,7 @@ const itemChannel = (i: Item) => ('channel' in i ? i.channel : '')
 /** The version an item is about, when it names one: what the row's report lines are read for. */
 const itemVersion = (i: Item) => (i.group === 'manual' ? i.waiting : i.group === 'holds' ? i.version ?? '' : '')
 
-/** How many builds the catalogue holds of a source's version (withdrawn ones aside): what a report
+/** How many builds the catalogue holds of a source's version (taken-back ones aside): what a report
  * on the row is held for N of. */
 export const buildsOf = (v: EntryVersions, version: string) =>
   (v.versions.find((x) => x.version === version)?.builds ?? []).filter((b) => b.state !== 'withdrawn').length

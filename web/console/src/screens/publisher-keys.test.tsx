@@ -3,10 +3,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router-dom'
 import { Perms, TenantContext } from '../lib/context'
 import { Client } from '../lib/http'
-import { PublisherKeys, keyBody, removePath } from './PublisherKeys'
+import { PublisherKeys, keyBody, removePath, sinceOf } from './PublisherKeys'
 
-// Spec 0053 phase 5a-3: the tenant's publisher keys (no publishers): listed, added, removed with or
-// without purging the builds the key published that no release holds.
+// Spec 0053 phase 5a-3: the tenant's publisher keys (no publishers): listed, added, removed; phase
+// 5b-1: with or without taking back every version the key published since a time (purge_held went).
 
 beforeAll(() => {
   // jsdom has no modal dialogs: open and close as the attribute
@@ -29,8 +29,7 @@ type Call = { method: string; path: string; search: string; body?: unknown }
 const key = { id: 'k1', type: 'ssh-ed25519', fingerprint: 'SHA256:abc', title: 'ci', public_key: 'ssh-ed25519 AAAA', created_at: '2026-12-01T00:00:00Z',
   created_by: 'acme/kc|tom' }
 
-function keysAPI(purge = { purged: [{ build: 'b1', name: 'geo', version: '1.0', platform: 'linux_amd64', slot: 'v2.0.0' }],
-  kept: [{ build: 'b2', name: 'geo', version: '0.9', platform: 'linux_amd64', slot: 'v2.0.0', channels: 2 }] }) {
+function keysAPI(taken = { taken_back: [{ name: 'geo', version: '1.0' }, { name: 'tiles', version: '0.9' }] }) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const u = new URL(input)
@@ -38,7 +37,7 @@ function keysAPI(purge = { purged: [{ build: 'b1', name: 'geo', version: '1.0', 
     calls.push(c)
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
     if (c.method === 'POST') return json({ ...key, id: 'k2' }, 201)
-    if (c.method === 'DELETE') return c.search === '?purge_held=true' ? json(purge) : new Response(null, { status: 204 })
+    if (c.method === 'DELETE') return c.search.startsWith('?take_back_since=') ? json(taken) : new Response(null, { status: 204 })
     return json({ keys: [key] })
   }))
   return calls
@@ -59,8 +58,11 @@ describe('publisher keys', () => {
     const now = Date.parse('2026-12-08T10:00:00.123Z')
     expect(keyBody(' ssh-ed25519 AAAA ci \n', 0, now)).toEqual({ public_key: 'ssh-ed25519 AAAA ci' })
     expect(keyBody('ssh-ed25519 AAAA', 90, now)).toEqual({ public_key: 'ssh-ed25519 AAAA', expires_at: '2027-03-08T10:00:00Z' })
-    expect(removePath('/tenants/acme', 'k1', false)).toBe('/tenants/acme/publisher-keys/k1')
-    expect(removePath('/tenants/acme', 'k1', true)).toBe('/tenants/acme/publisher-keys/k1?purge_held=true')
+    expect(removePath('/tenants/acme', 'k1')).toBe('/tenants/acme/publisher-keys/k1')
+    expect(removePath('/tenants/acme', 'k1', '2026-12-01T10:00:00Z')).toBe('/tenants/acme/publisher-keys/k1?take_back_since=2026-12-01T10%3A00%3A00Z')
+    expect(sinceOf('')).toBe('')
+    expect(sinceOf('not a time')).toBe('')
+    expect(sinceOf('2026-12-01T10:00')).toBe(new Date('2026-12-01T10:00').toISOString().replace(/\.\d+Z$/, 'Z')) // the browser's local time, in UTC
   })
 
   it("lists the tenant's keys and names the source they publish into", async () => {
@@ -84,21 +86,23 @@ describe('publisher keys', () => {
       body: { public_key: 'ssh-ed25519 AAAAnew ci' } }))
   })
 
-  it('removes a key: at once, or purging the builds it published that no release holds, saying what was purged and kept', async () => {
+  it('removes a key: at once, or taking back what it published since a time, saying which versions', async () => {
     const calls = keysAPI()
     page()
     await screen.findByText('SHA256:abc')
     fireEvent.click(screen.getByRole('button', { name: 'Remove…' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }))
     await waitFor(() => expect(calls.find((c) => c.method === 'DELETE')).toMatchObject({ path: '/api/v1/tenants/acme/publisher-keys/k1', search: '' }))
-    expect(screen.queryByText(/Purged/)).toBeNull()
+    expect(screen.queryByText(/Took back/)).toBeNull()
     fireEvent.click(await screen.findByRole('button', { name: 'Remove…' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: /purge the builds it published/ }))
+    fireEvent.change(screen.getByLabelText(/Take back what it published since/), { target: { value: '2026-12-01T10:00' } })
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }))
-    await waitFor(() => expect(calls.filter((c) => c.method === 'DELETE').at(-1)?.search).toBe('?purge_held=true'))
+    const since = new URLSearchParams({ take_back_since: sinceOf('2026-12-01T10:00') })
+    await waitFor(() => expect(calls.filter((c) => c.method === 'DELETE').at(-1)?.search).toBe(`?${since}`))
+    expect(calls.some((c) => c.search.includes('purge_held'))).toBe(false)
     const status = await screen.findByRole('status')
-    expect(status.textContent).toContain('Purged 1 build no release held.')
+    expect(status.textContent).toContain('Took back 2 versions the key published.')
+    expect(within(status).getByText('tiles')).toBeTruthy()
     expect(within(status).getByText('0.9')).toBeTruthy()
-    expect(within(status).getByText('2')).toBeTruthy()
   })
 })

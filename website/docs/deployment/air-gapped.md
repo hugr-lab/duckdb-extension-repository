@@ -34,16 +34,12 @@ nothing on it that it cannot verify against two values that come another way.
 | The binary and its `.sigstore.json` | `gh release download` | `cosign verify-blob` |
 | Sigstore's trusted root | `cosign initialize` | its SHA-256, carried out of band |
 | The plan (site to gateway) | `kista admin bundle plan` at the site | the gateway checks it |
-| A bundle (gateway to site), with the licences the plan asks for and its sources' revocations | `kista admin bundle export` | the import, with the pinned bundle key |
+| A bundle (gateway to site), with the licences the plan asks for | `kista admin bundle export` | the import, with the pinned bundle key |
 
-A bundle carries each source's revocations when the site's plan accepts them: for a source the
-gateway mirrors, its builds in the gateway's catalogue that are withdrawn, blocked, or covered by
-a revocation of their source the gateway applied (a channel's yank is none of them); for the
-gateway's own channel, its releases withdrawn, blocked or yanked there. A bundle-mode upstream whose
-switch is on applies them
-to what it took from that source, and an administrator at the site lifts each
-([Revocations from a kista](../upstreams.md#revocations-from-a-kista)). A plan written by an older
-site does not accept them, and gets a bundle without them.
+A bundle carries no revocations (spec 0053 phase 5b-1: [a remote's
+revocations](../upstreams.md#revocations-from-a-kista) are never applied): what the gateway took
+back or blocked is left out of the bundle, and what the site already holds stays until an
+administrator at the site blocks it or a server administrator there takes it back.
 
 - **Out of band.** Two values must not come from the media: the trusted root's SHA-256 and the
   bundle key's fingerprint. Carry them through a channel the carrier cannot change: read them out
@@ -212,8 +208,8 @@ Each cycle carries a plan out and a bundle back.
 2. **Export**, on the gateway: `-sync` runs the gateway's mirrors first. An export from a mirror
    reads its builds in the gateway's catalogue, with the signatures their source made, whether a
    channel places them or not (a channel's delay or `manual` rule holds nothing back from a
-   bundle); a withdrawn or blocked build, or one a revocation the gateway applied covers, stays
-   out, and a private one leaves only with `-private`.
+   bundle); a taken-back or blocked build stays out, and a private one leaves only with
+   `-private`.
 
    ```bash title="On the connected side (the gateway)" ci=connected
    ka bundle export gw -plan transfer/plan.json -key bundle-key.pem -o transfer/acme.kbundle -sync

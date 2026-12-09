@@ -20,8 +20,9 @@ const nav = (page: Page, name: string) => page.getByRole('navigation').getByRole
 const confirm = (page: Page, name: string) => page.getByRole('dialog').getByRole('button', { name, exact: true }).click()
 const version = (page: Page, v: string) => page.locator('section').filter({ has: page.getByRole('heading', { name: new RegExp(`^${v.replace('.', '\\.')} `) }) })
 
-test("the catalogue: a version of the tenant's withdrawn, one placed by hand within a channel's delay, a build purged", async ({ page }) => {
-  // a server administrator: it withdraws a version of the tenant's own source, and places (promote)
+test("the catalogue: a version of the tenant's taken back, one placed by hand within a channel's delay, a build purged", async ({ page }) => {
+  // a server administrator, acting as the tenant's administrator: it takes back a version of the
+  // tenant's own source (spec 0053 phase 5b-1), and places (promote)
   await signIn(page, '/ui/server/', 'root')
   await page.getByRole('link', { name: 'acme', exact: true }).click()
   await nav(page, 'Catalogue').click()
@@ -32,11 +33,15 @@ test("the catalogue: a version of the tenant's withdrawn, one placed by hand wit
   await geo.getByRole('link', { name: 'geo_tools' }).click()
   await expect(page.getByRole('heading', { name: 'geo_tools', exact: true })).toBeVisible()
 
-  await page.getByRole('group', { name: '0.9 actions' }).getByRole('button', { name: 'Withdraw…' }).click()
+  await page.getByRole('group', { name: '0.9 actions' }).getByRole('button', { name: 'Take back…' }).click()
   await page.getByRole('dialog').getByLabel('Reason').fill('CVE-2026-0001')
-  await confirm(page, 'Withdraw')
-  await expect(version(page, '0.9').getByText('CVE-2026-0001')).toBeVisible()
-  await expect(page.getByRole('group', { name: '0.9 actions' }).getByRole('button')).toHaveCount(0)
+  await confirm(page, 'Take back')
+  await expect(version(page, '0.9').getByText('CVE-2026-0001')).toBeVisible() // the mark, with its reason
+  await expect(version(page, '0.9').getByText('taken back', { exact: true }).first()).toBeVisible()
+  const taken = page.getByRole('group', { name: '0.9 actions' })
+  await expect(taken.getByRole('button', { name: 'Take back…' })).toHaveCount(0)
+  await expect(taken.getByRole('button', { name: 'Place…' })).toHaveCount(0)
+  await expect(taken.getByRole('button', { name: 'Lift…' })).toBeVisible() // taken back on the tenant's route: the tenant's to lift
 
   // within nightly's day's delay, which holds automatic placements only: placed by hand at once
   await page.getByRole('group', { name: '1.0 actions' }).getByRole('button', { name: 'Place…' }).click()
@@ -56,7 +61,8 @@ test("the catalogue: a version of the tenant's withdrawn, one placed by hand wit
 })
 
 test("a channel's rules: a mode changed, a follow, the hold", async ({ page }) => {
-  // a tenant administrator holds no promote here: it reads the catalogue, places and withdraws nothing
+  // a tenant administrator holds no promote here: it places nothing; it takes back and lifts its own
+  // source's versions (spec 0053 phase 5b-1)
   await signIn(page, '/ui/t/acme/', 'tom')
   await nav(page, 'Catalogue').click()
   const channels = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/tenants/acme/channels' && r.request().method() === 'GET')
@@ -66,7 +72,12 @@ test("a channel's rules: a mode changed, a follow, the hold", async ({ page }) =
   await channels
   await expect(version(page, '1.0')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Place…' })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Withdraw…' })).toHaveCount(0)
+  await expect(page.getByRole('group', { name: '1.0 actions' }).getByRole('button', { name: 'Take back…' })).toBeVisible()
+  // 0.9, taken back in the previous test, lifted: available again
+  await page.getByRole('group', { name: '0.9 actions' }).getByRole('button', { name: 'Lift…' }).click()
+  await confirm(page, 'Lift')
+  await expect(page.getByRole('group', { name: '0.9 actions' }).getByRole('button', { name: 'Take back…' })).toBeVisible()
+  await expect(version(page, '0.9').getByText('CVE-2026-0001')).toHaveCount(0)
 
   await nav(page, 'Channels').click()
   await page.getByRole('link', { name: 'nightly', exact: true }).click()

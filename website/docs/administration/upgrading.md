@@ -121,6 +121,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0067_one_storage_domain` | 67 | one storage domain: a tenant's domain, `storage_domains` and the limits `bytes`, `upstreams` and `publishers` are dropped, the domain's pin kept with the deployment: an older replica reads the dropped columns with every tenant; it refuses a store with a tenant that is not deleted on another domain (start from a fresh store), and deletes a deleted tenant's blob rows of another domain |
 | `0068_tenant_keys` | 68 | the publishers become the tenant's keys: publishers, publisher grants and a key's publisher go, the tenant's own source is licensable and immutable per version: an older replica reads publishers and their grants; it refuses a store holding an upstream, a publisher, a build or a row naming a source (start from a fresh store) |
 | `0069_sources` | 69 | the sources and the catalogue lifted: every source is a row of `sources`, the catalogue's builds, licence keys and entries' metadata name no tenant: an older replica reads builds by tenant; it refuses a store holding an upstream, a build or a row naming a source (start from a fresh store) |
+| `0070_taken_back` | 70 | take-backs are rows of `taken_back`; `withdrawn_versions`, a build's `withdrawn_reason` and `revoked_at`, the upstream revocations' tables and switch go; a purged build is a tombstone; `publish` leaves the grants: an older replica reads the dropped tables and columns; it refuses a store holding an upstream, a build or a row naming a source (start from a fresh store) |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -185,7 +186,79 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 69)
+## Upgrading to the next release (schema 70)
+
+### Take-backs, the build's lifetime, tenant keys and the `publish` verb (spec 0053, phase 5b-1)
+
+A tenant is a source like any other: its administrators take back its own versions, the server
+takes back any source's, a remote's revocations are no longer read, a build lives as long as the
+catalogue keeps it, and `publish` is a publisher key's alone.
+
+- **Check before the upgrade, with the old binary**: migration `0070_taken_back` refuses what
+  `0069_sources` refuses (an upstream, a build, or a row naming a source: a channel's rule or
+  follow, a decision, a purged slot, an entry's metadata, a licence, a withdrawn version, download
+  statistics of a source), naming the first and ending "start from a fresh store", with the same
+  check query as [phase 5a-4](#the-sources-and-the-catalogue-lifted-spec-0053-phase-5a-4); it
+  applies nothing. A freshly bootstrapped store (tenants, channels, keys, issuers, grants, groups;
+  no `bootstrap.upstreams`) passes. To start from a fresh store, follow
+  [phase 4a](#rules-and-follows-on-the-catalogue-spec-0053-phase-4a-a-fresh-store).
+- **Migration `0070_taken_back`** makes `taken_back` (a row per build of a taken-back version and
+  one for the version, whose writer, the source or the server, says whose lift it is), drops
+  `withdrawn_versions`, `upstream_revocations`, `upstream_blocks`, `upstream_yanks`, the upstreams'
+  `revocations` and `revocations_etag`, and the builds' `withdrawn_reason` and `revoked_at`, and
+  adds `builds.purged_at` (a purged build's tombstone). It strips `publish` from every grant and
+  group grant, deletes a grant left with no verb, and deletes a grant that became the same as
+  another (the older stays). It raises **`min_reader` to 70**: stop every older replica first.
+- **Before the upgrade, remove from what you run:**
+  - `publish` in `bootstrap.grants` (the bootstrap refuses it, and kista does not start) and in
+    scripts' `grant add -verb publish` (`400`). A principal that published with `publish` uploads
+    by hand only as a tenant administrator (`admin` on the tenant, never on an extension); CI
+    publishes with the tenant's [publisher keys](../publishing.md#publisher-keys).
+  - The removed routes and members: `POST …/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw`
+    (now `…/catalogue/extensions/{ext}/versions/{v}/take-back` on the tenant's route, or
+    `/api/v1/catalogue/{source}/…/take-back`, the server's), `…/upstreams/{name}/revocations[/{build}]`,
+    an upstream's `revocations` member at creation (`400`, an unknown member), `?purge_held=true` on a
+    key's removal (`400`, naming `take_back_since`); the catalogue's `revoked` list, a build's
+    `revoked_at` and `withdrawn_reason` (the reason is the take-back's row), the problem type
+    `revoked`; `older_than_source`'s `revocations_unknown`.
+  - The removed commands and flags, which exit `2` naming their replacement: `catalogue withdraw`
+    (`catalogue take-back <source> <name> <version> -reason <text>`, `catalogue lift <source> <name>
+    <version>`), `catalogue purge <tenant> <build-id>` (`catalogue purge <build-id>`), `upstream
+    revocations`, `upstream revocation lift`, `upstream add -revocations`, `tenant publisher-key
+    remove -purge-held` (`-take-back-since <RFC 3339 time>`).
+  - Alerts on the events `upstream.revocation`, `upstream.revocations` and
+    `upstream.revocation.lift`: they are no longer written, and a `kind` filter naming them is `400`.
+- **What changes:**
+  - **Take-backs** ([Upstreams](../upstreams.md#take-backs)): the tenant's administrators take back
+    and lift their own source's versions (the console's **Take back…** and **Lift…**); a server
+    administrator any source's. A take-back reaches every tenant holding the version, and no build
+    of it arrives again from that source; the reason goes with the mark, who took it back only to
+    the source's tenant and the server. `catalogue.withdrawn` gains `by` and `rows`, and
+    `catalogue.lift` is new.
+  - **A remote's revocations are never read or applied** (the owner's decision): a mirror of a kista
+    no longer reads `-/revocations` (a store holding an upstream does not pass the check, so none
+    was applied here). A version removed at the remote is no longer synced, and what landed stays:
+    block or take back here what must go. A bundle's revocations are ignored, and an export writes
+    none. `-/revocations` is still served until a later phase.
+  - **A stolen key** is removed with `take_back_since=<time>`: every version it published since then
+    is taken back, served nowhere at once (before, `purge_held` purged what no release held and left
+    the rest served, revoked).
+  - **The build's lifetime**: a release no longer takes its build out of the catalogue; a tenant's
+    own builds stay until purged; `catalogue.keep_landed` trims upstream sources only. A purge (of a
+    build no release holds, a once-released or taken-back one too, by the tenant's administrators or
+    a server administrator) keeps the build's row as a tombstone: the version stays immutable for
+    every tenant, and the same body published again brings it back. `catalogue.max_bytes` counts a
+    source's builds and stored bodies, evicting the least recently used ones nothing holds before it
+    refuses.
+  - **`publishers.tenant_keys`** ([configuration](../configuration.md#publishers), on by default):
+    off, a server administrator adds and removes a tenant's publisher keys and no tenant principal
+    uploads by hand.
+  - **Events**: a tenant source's `catalogue.arrival`, `catalogue.meta`, `catalogue.purge`,
+    `catalogue.withdrawn` and `catalogue.lift` are also server events; `catalogue.purge` gains
+    `source` and `releases`, and loses the removed key's `key`; `publisher.key.remove` carries
+    `take_back_since` and `taken_back` instead of `purge_held`, `purged` and `kept`.
+  - **The developer kit**: extension-ci-tools `0f64905` or later still works unchanged (it publishes
+    with a key).
 
 ### The sources and the catalogue lifted (spec 0053, phase 5a-4)
 
@@ -821,7 +894,7 @@ No migration. Phases 4a and 4b's mechanisms get their API, CLI and console; noth
   - No usage is forwarded upstream or received from downstream: `/stats/usage` answers no
     `received` status. SDK usage reports are counted as before.
   - The catalogue's reads and purge are the tenant administrators'; a version is
-    [withdrawn](../upstreams.md#withdrawals) by a server administrator only, naming a live
+    [withdrawn](../upstreams.md#take-backs) by a server administrator only, naming a live
     publisher (`publisher:<name>`). `GET /api/v1/tenants/{t}` is the tenant administrators' and the
     server administrators'.
 - **Before the upgrade, remove from what you run:**
@@ -1330,7 +1403,7 @@ As 0042 recorded it:
   distribution admin created it and it is fresh (spec 0037: never; a distributor's publisher is
   created marked only).
 - New routes: `PUT …/publishers/{name}/distributor` (and `distributor` in `POST …/publishers`), `POST …/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw`
-  ([withdrawals](../upstreams.md#withdrawals)); the publisher hold route, the catalogue's read
+  ([withdrawals](../upstreams.md#take-backs)); the publisher hold route, the catalogue's read
   routes and its purge admit distribution admins (for distributors' publishers). New in answers: a
   publisher's `distributor`, a catalogue entry's `withdrawn` versions, a catalogue build's
   `withdrawn` state with `withdrawn_at` and `withdrawn_reason`, a release's `withdrawn`; the problem

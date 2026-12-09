@@ -168,7 +168,6 @@ An upstream's name is unique among the tenant's live upstreams (`409` otherwise)
 | `-mode` | `mode` | `mirror` (default), `pull-through` or `bundle` (fixed) |
 | `-fetch` | `fetch` | a mirror's: `eager` (default) or `lazy` ([Lazy mirrors](#lazy-mirrors)); changed later with `upstream fetch` |
 | `-credential` | `credential` | `repository` only: a configured credential's name, or `tenant:<name>` for one of the tenant's own (see [Private upstreams](#private-upstreams)) |
-| `-revocations` | `revocations` | apply the source's revocations: a `repository` mirror of a kista, or a `bundle` upstream ([Revocations from a kista](#revocations-from-a-kista)); default off |
 
 Over the API, the same record is `POST /api/v1/tenants/{t}/upstreams` with a JSON body:
 
@@ -230,10 +229,10 @@ once the follow was removed (only an apply does, after `-rearm` and with `-adopt
 | `POST /{name}/credential {"credential": name or ""}` (`If-Match`) | `upstream credential <tenant> <name> <credential>\|-` |
 | `POST /{name}/duckdb-versions {"duckdb_versions": [...]}` (`If-Match`; `[]` for the server's) | `upstream duckdb-versions <tenant> <name> <v,...>\|-` ([What is fetched](#what-is-fetched)) |
 | `POST /{name}/fetch {"fetch": "eager" or "lazy"}` (`If-Match`) | `upstream fetch <tenant> <name> eager\|lazy` ([Lazy mirrors](#lazy-mirrors)) |
-| `POST /{name}/revocations {"revocations": true or false}` (`If-Match`); `GET /{name}/revocations` | `upstream revocations <tenant> <name> [on\|off]` ([Revocations from a kista](#revocations-from-a-kista)) |
-| `DELETE /{name}/revocations/{build}` (`If-Match`) | `upstream revocation lift <tenant> <name> <build>` |
 
-`POST /{name}/extensions` on an existing name replaces its `versions` and `eager` (`200`).
+`POST /{name}/extensions` on an existing name replaces its `versions` and `eager` (`200`). The
+revocations routes and `upstream add -revocations` are gone (spec 0053 phase 5b-1: [a remote's
+revocations](#revocations-from-a-kista) are never read or applied).
 The upstream's `ETag` moves with every change to it or its lists; a sync does not move it.
 
 **Removing** an upstream keeps the releases its builds were placed as (they belong to the channels;
@@ -302,7 +301,8 @@ since):
 A run in which a cell was refused ends with `error` "the run failed: …": failed, not interrupted,
 so it is not retried after 5 minutes, and its next run comes at its usual time. A run that only
 skipped cells did not fail. A dry run skips and decides the same way. The cells come once there is
-room: the tenant's administrators place or purge the source's builds placed nowhere, or the
+room: an arrival first evicts the source's least recently used builds that no release holds and
+nothing waits for ([Room](#the-catalogue-and-a-channels-rules)), administrators purge, or the
 operator raises `catalogue.max_bytes`.
 
 A pull-through fetch and a lazy mirror's first request check the same before the download; a cell
@@ -362,7 +362,8 @@ skipped). A run without room counts `skipped_at_limit` ([A run at a full catalog
 | `conflict` | the upstream's slot holds another body; the version is immutable within its source |
 | `missing` | the upstream answered `404` (also a private upstream without the grant) |
 | `rejected` | a check failed: signature, footer, format or entry point |
-| `blocked` | the body is blocked in the tenant, or by the upstream |
+| `blocked` | the body is blocked in the tenant |
+| `taken_back` | the version, or this body, is [taken back](#take-backs) from the upstream's source here: nothing of it lands; recorded with the source's ETag, so the next run asks conditionally and downloads nothing while the source answers the same |
 | `failed` | the fetch failed (network, size, rate, the upstream's `401`/`403`), the catalogue's use could not be read, or the source's [full catalogue](#a-run-at-a-full-catalogue) refused it; retried by the next run |
 | `not_asked` | a lazy mirror's cell nobody asked for, of no eager entry, never fetched: listed only with `?outcome=not_asked`, never stored |
 
@@ -393,7 +394,7 @@ A channel serves each extension name from one **source** (spec 0031):
 | Source | Its releases |
 | --- | --- |
 | `upstream:<name>` | mirrored by that upstream (a run, a lazy or pull-through fetch, a bundle import) and placed by the channel's rule |
-| `tenant:<tenant>` | the tenant's own (spec 0053 phase 5a-3): published into the catalogue with one of its publisher keys or by a principal holding `publish`, or uploaded by hand (`catalogue add`) |
+| `tenant:<tenant>` | the tenant's own (spec 0053 phase 5a-3): published into the catalogue with one of its publisher keys, or uploaded by hand by a tenant administrator (the builds route, `catalogue add`) |
 
 A placement keeps the source of the build it places: a build the tenant published into the
 catalogue, placed in `incoming` and then in `prod`, is the tenant's own in `prod` too.
@@ -427,7 +428,7 @@ catalogue, placed in `incoming` and then in `prod`, is the tenant's own in `prod
   serves that one source's releases (listed as `selected`; the sources listing names it as
   `serving`, with its current version) while the rule's new source has never had a current release
   of the name, also while its build waits for the channel's delay; the new source's first current
-  release ends that for good: a later yank, purge or withdrawal of it never brings the removed
+  release ends that for good: a later yank, purge or take-back of it never brings the removed
   source back. A not-current placement (`-not-current`) does not end it, and is not served
   meanwhile; a private placement, or one platform's, does: the replacement is per name, not per
   platform or visibility. Only one removed source is ever served: a rule replacing a source that
@@ -453,16 +454,23 @@ catalogue, placed in `incoming` and then in `prod`, is the tenant's own in `prod
 Every build that arrives, mirrored or published, is a build of its source in the **catalogue** (spec
 0033), and channels may take it from there ([The catalogue](catalogue.md) walks through the common
 tasks and the console's screens). A version is immutable within its source, the tenant's own
-included: another body of a version a source
-has, or had once released, is refused (`409`, in any channel; a mirror's cell is `conflict`). A build is kept while a release holds it, or while it waits as landed: a mirror's version
-while a cell of the upstream holds its body (or until the longest delay of the channels taking the
-upstream's builds, following it or with a rule naming it, has passed since it landed), or a build
-published into the catalogue only,
-the `catalogue.keep_landed` newest landed versions of each (source, name, platform, slot), 3 by
-default; the placement pass's
-hourly sweep leaves the others to the collector (spec 0016). A source's builds placed nowhere are
-bounded by `catalogue.max_bytes` ([configuration](configuration.md#catalogue));
-an administrator's `catalogue add` is not.
+included: another body of a version a source has, or had (a purged build keeps its slot, below),
+is refused (`409`, for every tenant; a mirror's cell is `conflict`).
+
+**A build's lifetime is the catalogue's** (spec 0053 phase 5b-1): a release no longer takes its
+build out of it, and a tenant's own builds stay until they are [purged](#purging-a-build). An
+upstream's build no release holds is kept while a cell of the upstream holds its body, a channel
+that would place it waits out its delay, or it is among the `catalogue.keep_landed` newest versions
+of its name, platform and slot (3 by default); the placement pass's hourly sweep leaves the others
+to the collector (spec 0016), which also takes a [taken-back](#take-backs) upstream build no
+release holds. The trim is the upstreams' only: their bodies can be fetched again.
+
+**Room.** A source's builds and stored bodies count toward `catalogue.max_bytes`
+([configuration](configuration.md#catalogue)); a purged build's tombstone counts nothing. An
+arrival that does not fit first evicts that source's least recently used builds that no release
+holds and nothing waits for, then is refused (`429`, `catalogue-full`): a tenant's own source makes
+room by purging. An administrator's `catalogue add` is not bounded.
+
 A channel takes from the catalogue by its **rule** for each name: the source above, and a **mode**
 an administrator gives it.
 
@@ -499,8 +507,8 @@ Every rule has a mode.
   -version <v>`, or `POST …/channels/{c}/extensions/{ext}/releases/place` with `{"source": "…",
   "version": "…"}` (see [Publishing](publishing.md#placing-from-the-catalogue)). A placement by hand
   is the manual rule (spec 0053): where the name has none, or one naming a removed source, its
-  release writes it. It skips the version's [revoked](#holds) builds, and is refused only when
-  nothing else of the version is left (`409`, problem type `…/revoked`). A holder of
+  release writes it. A [taken-back](#take-backs) version is placed by no one (`409`, problem type
+  `…/withdrawn`). A holder of
   `promote` who does not administer the channel places only a version live in the channel's previous
   channel of the [order](administration/tenants-and-channels.md#the-channels-order), which must serve
   the name from that source, private where it is private there.
@@ -522,7 +530,7 @@ Every rule has a mode.
   it over. A name with no rule, or whose rule names a removed source, goes to the follow **set
   first** among those offering it: whose
   source has a build of it the channel can serve (it fits the channel's DuckDB versions, or its C
-  API; checked, not withdrawn, revoked, blocked or purged); a follow offering nothing of it does not
+  API; checked, not taken back, blocked or purged); a follow offering nothing of it does not
   stand in the way of a later one.
   A name a follow loses (another rule names another source) is told once as the event
   `follow.skip` (`source`, `name`, `reason`, and the `winner`), when its source brings a new build
@@ -536,18 +544,16 @@ Every rule has a mode.
   <source> <name>`, or `GET /api/v1/tenants/{t}/catalogue` and `…/catalogue/{source}/extensions/{ext}`
   (tenant administrators).
 - **Publishing into the catalogue only**: `POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/builds`
-  (see [Publishing](publishing.md#publishing-into-the-catalogue)), or `kista admin catalogue add`.
+  (a publisher key's signed request, or a tenant administrator's upload by hand; see
+  [Publishing](publishing.md#publishing-into-the-catalogue)), or `kista admin catalogue add`.
   The build, the tenant's own source's, is placed at once by the tenant's channels whose rules or
   follows take that source (spec 0053 phase 4c), as an upstream's arrivals are; the answer's
   `placed` lists where (`catalogue add` prints it).
-- **Purging an entry**: `kista admin catalogue purge <tenant> <build-id>` or `DELETE
-  /api/v1/tenants/{t}/catalogue/builds/{id}` (tenant administrators) deletes a build that was never released (`409` otherwise); since
-  no one could have installed it, its slot is free again, and a mirror's cell that landed it fetches
-  it again. A [withdrawn](#withdrawals) build is never purged (`409`, `…/withdrawn`).
+- **Purging a build**: [below](#purging-a-build).
 
 ### Holds
 
-A channel's **hold** is its delay, the one delay (spec 0053): time to look at a build, or to revoke
+A channel's **hold** is its delay, the one delay (spec 0053): time to look at a build, or to remove
 a stolen key, before an automatic placement serves it. A source has no hold, and a placement by
 hand never waits.
 
@@ -564,171 +570,120 @@ hand never waits.
   version waits in the catalogue (its cell `landed`) with the rule the channel's follow wrote, and
   the pass places it when the delay ends, whatever the cell holds by then (each version after its own
   delay, older first). A placement by hand takes it at once.
-- **Revoking a key** with `kista admin tenant publisher-key remove … -purge-held` (`DELETE
-  …/publisher-keys/{id}?purge_held=true`, a tenant administrator's) purges every entry published
-  with it that no release holds (spec 0053), each with a `catalogue.purge` event. An entry already
-  placed (by a rule, a follow or by hand) is kept, **revoked**: it stays where it is placed and is
-  still served there (block its body to stop that), but no one places it again, by a rule, a follow
-  or by hand: a placement by hand of its version skips it, and is refused only when nothing else of
-  the version is left (`409`, problem type `…/revoked`). The answer (`200`, `{"purged": […], "kept":
-  […]}`, each kept entry with how many of the tenant's channels hold it), the command's output and
-  the removal's event (`purged`, `kept`) say what was purged and what was kept. A revoked entry is
-  its bytes' for good: publishing the same file again, even with a new key, answers the revoked
-  build, placed nowhere; a new version is needed. An upload in flight when its key is removed is
-  refused (`401`). A routine rotation, without `purge_held`, keeps everything (`204`).
-- **Reading**: the catalogue lists each entry's `revoked` versions and shows each build's `state`
-  (`available` or `withdrawn`) and, revoked, its `revoked_at` (`catalogue list`'s `REVOKED`,
-  `catalogue show`'s `REVOKED`); a rule's `waits_until` says when its next automatic placement can
-  happen while it waits for the channel's delay.
+- **A stolen key**: removing it with `-take-back-since <time>` (`DELETE
+  …/publisher-keys/{id}?take_back_since=<RFC 3339>`) takes back every version of the tenant's own
+  source it published at or after that time ([Publishing](publishing.md#a-stolen-key)); a channel's
+  delay is the time to do so before an automatic placement serves its builds.
+- **Reading**: a rule's `waits_until` says when its next automatic placement can happen while it
+  waits for the channel's delay.
 
-### Withdrawals
+### Take-backs
 
-A server administrator withdraws a version of a tenant's own source from the catalogue (spec 0033;
-spec 0053 phase 5a-3: what the tenant's keys, principals and administrators brought), with a
-reason. A suspended tenant is reached too, so a tenant resumed later serves nothing
-withdrawn meanwhile.
+A **take-back** (spec 0053 phase 5b-1; spec 0033 phase B's withdrawal) takes a version of a source
+out of the catalogue, with a reason: from then on every build of it is served nowhere and placed
+nowhere, in any channel of any tenant, and no build of the version arrives again from that source,
+for any platform or body. Versions are immutable: a fix is a new version.
+
+| Who | Which source | Route | CLI |
+| --- | --- | --- | --- |
+| the tenant's administrators | its own, `tenant:<tenant>` | `POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/versions/{v}/take-back[?type=]` | the console's **Take back…** |
+| a server administrator | any: `tenant:<tenant>` or `upstream:<id>` | `POST /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back[?type=]` | `kista admin catalogue take-back <source> <name> <version> -reason <text>` |
 
 ```bash
 kista admin -config /etc/kista/kista.yaml \
-  catalogue withdraw acme tenant:acme geo_tools 1.4.0 -reason "CVE-2026-0001"
+  catalogue take-back tenant:acme geo_tools 1.4.0 -reason "CVE-2026-0001"
 ```
 
 ```text
-POST /api/v1/tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw
+POST /api/v1/tenants/acme/catalogue/extensions/geo_tools/versions/1.4.0/take-back
 {"reason": "CVE-2026-0001"}
 ```
 
-- **The version, for good.** The version is withdrawn from the source in the tenant, whether the
-  source holds builds of it or not (purged, collected, or not arrived yet: the answer then lists no
-  builds): no build of it arrives again from that source, for any platform or DuckDB version (`409`,
-  problem type `…/withdrawn`), and its builds are never purged nor collected.
-- **Immediate.** In one transaction every build of the version becomes `withdrawn`, and every
-  channel of the tenant holding a release of one gets its release version bumped: the next request
-  serves it nowhere (DuckDB's `INSTALL` of it fails); bundles leave its body out, and the
-  index lists its releases as `"withdrawn": true` rows with the `withdrawn_reason` (spec 0039). A
-  kista mirroring the channel reads the withdrawal from its `-/revocations` route
-  ([Revocations from a kista](#revocations-from-a-kista)).
-  A placement racing the withdrawal reads the build under a lock the withdrawal waits for: it either
-  sees it withdrawn, or commits its release before the withdrawal bumps its channel.
-- **Final.** A withdrawn build is never placed again (no rule, follow, nor by hand: `409`,
-  `…/withdrawn`); its releases stay listed, `"withdrawn": true`, are never made
-  active, current or public again (`409`), and complete nothing (a `manual` rule holds no withdrawn
-  version).
-- **No automatic downgrade** (the owner's decision): after a withdrawal an `auto` rule or a follow
-  does not go back to an older version by itself; the next newer version is placed as usual, or an
-  administrator places an older one by hand. A rule's `newest` is the newest available version in
-  the catalogue, which the pass takes only when it is newer than what the channel had, a withdrawn
-  version included.
-- **The tenant is told**: a `catalogue.withdrawn` event (the source, name, version, reason, the
-  builds and how many channels it bumped). The answer names the tenant, the version and the builds
-  withdrawn; withdrawing again answers `"already": true`.
-- **Per source.** A withdrawal is the tenant's own source's: the same body from an upstream is the
-  tenant's to serve, or to [block](publishing.md#blocking-a-body) for every source. A tenant
-  administrator is refused (`404`): blocks and yanks are theirs.
-- **Naming the source**: `tenant:<tenant>`, the tenant's own (spec 0053: the general take-back
-  comes later).
-- **Reading**: the catalogue lists each entry's `withdrawn` versions, and a build's `state` is
-  `withdrawn` with `withdrawn_at` and `withdrawn_reason` (`catalogue list`'s `WITHDRAWN`, `catalogue
-  show`'s `WITHDRAWN`); `release list` shows such a release's state with `(withdrawn)`. A withdrawn
-  build, released or not, counts in its source's `catalogue.max_bytes`:
-  its body is kept with it, and it is never purged, so a source full of withdrawn builds stays full
-  (`429`, which says so): purge the source's other builds placed nowhere, or have the server
-  administrator raise `catalogue.max_bytes` (every source's). An administrator's `catalogue add`
-  is not bounded by it.
+The body is `{"reason": …}`, 1 to 400 bytes of printable text. A publisher key never takes back
+(`401`): a stolen key is removed with `take_back_since` ([Holds](#holds)). An upstream's version is
+the server's to take back, named by the upstream's id (`upstream:<id>`, as the `install` events
+name its builds' source; by name from a later phase). A server administrator on a tenant's route
+acts as its administrators.
 
-## Revocations from a kista
+- **Rows.** A take-back writes one row per build of the version (its platform and body hash) and
+  one for the version (platform and body hash empty), so no later build of it arrives, whether or
+  not a build of it is left (purged, collected, or not arrived yet). A row has no link to a build:
+  it survives the trim and a purge. Each row says whose it is to lift (`written_by`: `source` on a
+  tenant's route, `server` on the server's); the server's take-back of a version the source took
+  back makes its rows the server's. Taking back again changes nothing (`"already": true`).
+- **Immediate.** In one transaction, under the lock every intake of the source takes, every build
+  of the version is marked (`state` `withdrawn`, with `withdrawn_at`) and every channel holding a
+  release of one, in any tenant not being deleted, gets its release version bumped: the next
+  request serves it nowhere (DuckDB's `INSTALL` of it fails); bundles leave its body out, and the
+  index lists its releases as `"withdrawn": true` rows with the reason (`withdrawn_reason`).
+- **Intake.** A build of a taken-back version, or a taken-back body, is refused at every intake of
+  the source (`409`, problem type `…/withdrawn`); a mirror's cell is `taken_back`.
+- **Final until lifted.** A taken-back build is placed by no rule, follow or hand (`409`,
+  `…/withdrawn`); its releases stay listed, `"withdrawn": true`, are never made active, current or
+  public again (`409`), and complete nothing.
+- **No automatic downgrade** (the owner's decision): an `auto` rule or a follow does not go back to
+  an older version by itself; the next newer version is placed as usual, or an administrator places
+  an older one by hand.
+- **Who is told**: a `catalogue.withdrawn` event (the source, name, version, reason, who took it
+  back, the builds, the rows and how many channels it bumped) in the source's tenant and at the
+  server; every other tenant whose channels hold its builds gets one without who took it back
+  (actor `system:take-back`), written after the commit and finished by the placement pass if a
+  crash interrupts it.
+- **Who reads what**: the reason goes with the mark everywhere it is shown; `by`, who took it back,
+  is shown only to the source's tenant and the server.
+- **Answer**: `{"source", "name", "version", "reason", "rows": [...], "builds": [ids], "already"}`.
 
-A kista answers, under each signed channel's prefix, `GET <prefix>/-/revocations`: the channel's
-revoked releases of every source, one row per (name, version, platform, body hash) at its strongest
-state, `withdrawn` (with the withdrawal's reason), then `blocked`, then `yanked`
-([DuckDB's routes](duckdb.md#url-layout)). A `repository` mirror whose source answers it is a
-**kista remote**: the upstream's record shows `remote_kista` (checked when the upstream is added, and
-at every run).
+**Lists.** `GET /api/v1/tenants/{t}/catalogue/take-backs[?name=&version=&type=]` (the tenant's
+administrators: its own source's rows) and `GET /api/v1/catalogue/take-backs[?source=&name=&version=&type=]`
+(server administrators; `kista admin catalogue take-backs [-source s] [-name n]`), paged. A row:
+`id`, `source`, `name`, `version`, `platform`, `body_hash`, `by`, `written_by`, `reason`,
+`taken_at`, `fanned` (the other tenants were told).
 
-**The pass.** Every run of a repository mirror starts with it, before the cells (a dry run only
-reads):
+**Lifting** is per version. `DELETE /api/v1/tenants/{t}/catalogue/take-backs?name=&version=[&type=]`
+(the tenant's administrators) lifts the rows its own source wrote; a version only the server took
+back is `404` there. `DELETE /api/v1/catalogue/take-backs?source=&name=&version=[&type=]` (server
+administrators; `kista admin catalogue lift <source> <name> <version>`) lifts every row of the
+version. A lift clears the builds' marks, bumps the channels holding their releases (served again),
+and makes the source's rules and follows due, so the placement pass places what they never placed;
+it is a `catalogue.lift` event, told as a take-back is. The answer: `{"source", "name", "version",
+"lifted": [rows], "builds": [ids]}`.
 
-1. It reads the route, every page, with the upstream's credential, conditional on the last ETag
-   (a `304` reads nothing more); at most 10,000 rows, more is a problem and the rest is not read.
-2. It keeps only the rows that match one of **this upstream's own builds**, by name, version,
-   platform and body hash: nothing is revoked ahead of time, and another version, platform or
-   source is never touched.
-3. It stores them with the remote's state and reason (cleaned: printable, at most 400 bytes). A row
-   in a state this kista does not know (a newer source's) is stored as a yank, the source's word
-   before its reason (`recalled: …`; `unknown` when it is not a short lower-case word, or is empty
-   or missing): it never
-   lowers a stronger state stored for a row the source still listed (one it had dropped is not
-   brought back), it counts as listed, and the run counts it
-   (`revocations_unknown`) and says on the upstream's page and in `upstream show` that this kista is
-   older than its source. Such a read keeps no ETag, so an upgraded kista reads the row's real state
-   and applies it by the usual precedence. A
-   stored row the remote no longer lists (after a complete read) or whose build is gone is deleted
-   when nothing was applied or lifted of it; otherwise it is kept, `unlisted`: what it applied stays
-   and can still be lifted, and it applies nothing more.
-4. With the **switch on**, it applies each stored revocation stronger than what was applied or
-   lifted of it (`revoked` in the run's counts). With the switch off it applies nothing: they are
-   counted `revoked_on_source`, summed up in one problem of the run, and listed on the upstream's
-   page.
+### Purging a build
 
-A read is bounded (at most 11 pages, no page on from an empty one, no cursor twice; each is a
-problem), and runs under the run's lease and pause check.
+A build no release holds may be purged, a once-released or taken-back one too: by its tenant's
+administrators (`DELETE /api/v1/tenants/{t}/catalogue/builds/{id}`; until a later phase an
+upstream's builds too) or a server administrator, any source's, a deleted tenant's included
+(`DELETE /api/v1/catalogue/builds/{id}`, `kista admin catalogue purge <build-id>`). A build a
+release holds is `409`: yank and purge the releases first; for a taken-back build the server's
+`?releases=drop` (`-drop-releases`) purges its dead releases first, their slots kept. The purge
+deletes the body and keeps the build's row as a tombstone, so the version stays immutable: another
+body of it is refused for every tenant (`409`), and the same body published again, or fetched again
+by the mirror that brought it, brings the build back. A take-back's rows survive it. Each purge is a
+`catalogue.purge` event, in the source's tenant and at the server.
 
-`"api": 1` is frozen on `-/revocations` and `-/names` for their first wire major, and a next major is
-a new route. The value is still checked: a source answering a higher one **fails the run** with its
-reason, and nothing is read, stored or forgotten ([Compatibility](compatibility.md)). Such a source
-is not taken as a kista of this wire major either: switching the upstream's revocations on, or
-adding `*` to it, is refused (`400`) with the same reason. The upstream's record says so
-(`older_than_source`: `api`, or `revocations_unknown` with the count), and keeps saying it through
-runs that do not reach the source's revocations (a dry run, a failure): the yanks stored then still
-stand.
+## A remote's revocations {#revocations-from-a-kista}
 
-A remote that answers no revocations (an older kista, another server, a suspended or deleted
-tenant; a `401` or `403` to an upstream switched off that knows no kista there) is not a kista: the switch cannot be turned on (`400`), and for an upstream switched on
-already it is a problem of every run, kept until it answers again.
+A remote's removals are **never read or applied** (spec 0053 phase 5b-1, the owner's decision). A
+remote kista's channel is an upstream like any repository: its yanks, blocks and take-backs are
+never turned into anything here. A version removed there is simply no longer synced; what landed
+from it stays (its cells may still hold it, and channels keep what they placed). To stop it here, a
+tenant blocks its body or yanks its releases in its channels, and a server administrator
+[takes it back](#take-backs) (an upstream's versions are the server's to take back). A later phase shows a remote's take-backs to the
+mirror's administrators as marks ("taken back at the source", with the remote's reason), never
+applied.
 
-**Applying** (an `upstream.revocation` event each):
+A kista still answers `GET <prefix>/-/revocations` under each signed channel's prefix (its
+taken-back, blocked and yanked releases, a taken-back one with its reason;
+[DuckDB's routes](duckdb.md#url-layout)) until that later phase drops it; no kista reads it. A
+bundle's revocations are ignored at import, and an export writes none.
 
-- a **withdrawal or block** becomes the **upstream's block** of the body: the body is refused from
-  this upstream only (intake answers `blocked`; the tenant's own build of the same bytes, or another
-  upstream's, is still taken), and every live release of this upstream's builds with that body is
-  yanked, in every channel;
-- a **yank** yanks that build's releases in every channel (spec 0053
-  phase 4b: every channel takes the upstream's builds alike), and from then on no channel places the
-  build, by a rule, a follow or by hand (a channel whose delay had not passed when it was yanked
-  never takes it), until the yank is lifted.
-
-What the upstream yanked is recorded with each release's prior state. It never undoes an
-administrator's block or yank, and nothing is re-activated by a run: kista mirrors revocations only.
-
-**Lifting.** A tenant administrator lifts a revocation from the upstream's page, or with
-`upstream revocation lift <tenant> <name> <build>` (`DELETE …/upstreams/{name}/revocations/{build}`,
-`If-Match`; an `upstream.revocation.lift` event): the upstream's block of the body goes, and each
-release it yanked and still holds yanked returns to its prior state (a release it yanked while
-[retired](administration/tenants-and-channels.md#retention) is retired again, its grace starting at
-the lift), but not a withdrawn build's,
-nor one whose body an administrator blocks (an administrator's block of the body
-takes over the upstream's records: what the upstream yanked stays yanked). The channels that take
-the upstream's name look at it again, so one that did not place the build while it was yanked places
-it now, as its rule or follow says. A lifted revocation is
-not applied again unless the remote revokes the build more strongly (a yank lifted, then a
-withdrawal). Only something applied is lifted: a revocation never applied (the switch off) or lifted
-already is refused (`409`). The lift is one transaction with its event, and never interleaves with a
-run applying the same revocation.
-
-**The switch** is per upstream, off by default: `-revocations` at `upstream add`, or
-`upstream revocations <tenant> <name> on|off`
-(`POST …/upstreams/{name}/revocations {"revocations": true}`, `If-Match`; an
-`upstream.revocations` event with how many stored revocations wait). Switching on makes a mirror due: its next run applies what is stored.
-`GET …/upstreams/{name}/revocations` (`upstream revocations <tenant> <name>`) lists the stored
-revocations: each one's build, the remote's state and reason, and whether it is `applied`, `lifted`
-or `waiting`.
-
-**Chains and bundles.** A kista that applied a revocation shows it on its own route at the
-remote's state and reason (a withdrawal applied as a block is still `withdrawn` downstream), so
-A → B → C carries it on. A bundle carries each source's revoked rows when the plan accepts them
-(a plan from this release on); a bundle-mode upstream stores them at import, never forgetting one
-(a bundle may be partial), and applies them when its switch is on
-([Importing a bundle](#importing-a-bundle)).
+A `repository` mirror whose source answers `GET <prefix>/-/names` is a **kista remote**: the
+upstream's record shows `remote_kista` (probed for a mirror with `*`). `"api": 1` is frozen on
+`-/names` for its first wire major, and a next major is a new route: a source answering a higher
+one **fails the run** with its reason, and nothing is read or forgotten
+([Compatibility](compatibility.md)). Such a source is not taken as a kista of this wire major
+either: adding `*` to the upstream is refused (`400`) with the same reason, and its record says so
+(`older_than_source`: `api`).
 
 ## Passthrough channels
 
@@ -806,7 +761,7 @@ Enterest channel this way gets every extension its organisation chooses with no 
 A mirror of a kista brings no documents (reports, SBOMs) with the builds: feeds and issuers'
 statements were removed (spec 0053).
 
-**Discovery.** Each run, after the [revocation pass](#revocations-from-a-kista), reads `-/names`,
+**Discovery.** Each run reads `-/names`,
 every page, with the upstream's credential, and keeps a name when:
 
 - it is one a pull-through `*` would take: the name grammar, no alias;
@@ -1039,8 +994,8 @@ read. For each of the plan's sources:
   holds, with the original bytes and the signature its source made, whether a channel places it or
   not; a `conflict` cell (the source rebuilt a version the catalogue holds) takes the newest build
   the catalogue kept for the cell that may leave. A private upstream's cells, and a private build, leave only with `-private`, and nothing else
-  of them is told without it; a build is not exported when it is withdrawn, its body is blocked in
-  the tenant, or an applied (not lifted) revocation of the upstream's source covers it.
+  of them is told without it; a build is not exported when it is taken back or its body is blocked
+  in the tenant.
 - **From an own channel, the release decides**: each cell takes the release DuckDB would install
   from the channel now, among the plan's versions for the cell.
 
@@ -1049,9 +1004,8 @@ read. For each of the plan's sources:
 | an upstream's build of the cell's body (an own channel: a servable release) | its file: the stored body with the signature its source made (an own channel: a signature by a key the plan pins, the serving key first) |
 | that build or release, whose body the site already holds (`body_hash` in the plan) | `unchanged`, no file |
 | a private upstream's cell that has a record, or a private build, without `-private <prefix>` (checked first: nothing else of it is told) | `rejected`, "private on the exporting kista" |
-| an upstream's build withdrawn; an own channel's release yanked (a block too) or deprecated | `rejected`, "withdrawn on the exporting kista" |
+| an upstream's build taken back; an own channel's release yanked (a block too) or deprecated | `rejected`, "withdrawn on the exporting kista" |
 | an upstream's build whose body is blocked in the tenant | `rejected`, "blocked on the exporting kista" |
-| an upstream's build covered by an applied revocation of the upstream's source | `rejected`, "revoked by its source, applied on the exporting kista" |
 | the mirror refused the cell (rejected, blocked) | `rejected`, with the mirror's reason |
 | a `conflict` cell (the source rebuilt a version the catalogue holds) | the newest build the catalogue kept for the cell that may leave, as above |
 | the cell missing, or never asked by a pull-through upstream; its last fetch failed with no body held | `missing` |
@@ -1068,15 +1022,9 @@ source last confirmed that body (the cell record's, kept fresh by unchanged runs
 release time), its ETag, and `authenticated` when its build came through a credential or is
 private on the gateway, so a build `-private` let out stays private at the site.
 
-**Revocations** (spec 0039). When the plan accepts them (`accepts_revocations`, written by plans
-from this release on), each source carries its revoked rows of the plan's names in the export's
-view (private rows only with `-private`): an own channel's as its `-/revocations` route would answer
-them; an upstream source's, the upstreams' builds in the catalogue that are withdrawn, whose bodies
-the tenant blocked, or that an applied (not lifted) revocation of the upstream's source covers (a
-channel's yank is none of them). A source carries at most 10,000, and a bundle with any is
-`kista-bundle/v2`; a bundle without any stays `v1`. The import checks them (the source's names,
-their grammar, the order) and stores and applies them as
-[a pass does](#revocations-from-a-kista), never forgetting one.
+**No revocations** (spec 0053 phase 5b-1). An export writes none, whatever the plan accepts, so
+a bundle is `kista-bundle/v1`; an import checks a `v2` bundle's revocations as part of its format
+and never applies them.
 
 `-private <prefix>` (repeatable) names a repository source of the plan whose private builds and
 releases may leave: a credentialed or private mirror's, or an own channel's. DuckDB's kinds take no

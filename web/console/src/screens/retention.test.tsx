@@ -272,6 +272,6 @@ describe('the Retention tab', () => {
     expect(scope).toContain('restorable for 720h, then purged')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Retire the line' }))
     await waitFor(() => expect(calls.find((c) => c.path.endsWith('/retention/lines'))?.body).toEqual({ duckdb_version: 'v1.5.2', name: 'geo' }))
-    expect(await screen.findByText(/1 retired, 0 kept by another DuckDB version, 1 withdrawn skipped/)).toBeTruthy()
+    expect(await screen.findByText(/1 retired, 0 kept by another DuckDB version, 1 taken back skipped/)).toBeTruthy()
   })
 })

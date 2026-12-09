@@ -11,7 +11,8 @@ import { ClientKeys } from './ClientKeys'
 
 // Upstreams (spec 0009; console phase 2b): where the catalogue's mirrored extensions come from, what
 // is allowed in, and what each run did. An upstream is in no channel (spec 0053 phase 4d): a channel
-// follows it, or takes its builds by its rules.
+// follows it, or takes its builds by its rules. A remote's revocations are never read or applied
+// (spec 0053 phase 5b-1): a version removed there is no longer synced; what landed stays.
 
 interface Entry {
   name: string
@@ -43,15 +44,14 @@ export interface Upstream {
   last_run_at?: string
   last_run?: RunResult
   /** What the last run met of a source newer than this kista (spec 0046). */
-  older_than_source?: { api?: boolean; revocations_unknown?: number }
+  older_than_source?: { api?: boolean }
   created_at: string
   created_by: string
   credential?: string
   bundle_id?: string
   bundle_created_at?: string
-  /** whether its source answered as a kista, and whether its revocations are applied (spec 0039) */
+  /** whether its source answered as a kista (spec 0039) */
   remote_kista?: boolean
-  revocations?: boolean
   /** a mirror with "*": the number of names it took from its kista source (spec 0039) */
   discovered?: number
   /** its own DuckDB versions (spec 0053 phase 4b); omitted: the server's registered ones */
@@ -70,12 +70,14 @@ interface Cell {
 }
 
 const kinds: [string, string][] = [['duckdb-core', 'DuckDB core'], ['duckdb-community', 'DuckDB community'], ['repository', 'Another repository']]
-// a cell's outcomes (spec 0053 phase 4b: an upstream fills the catalogue; the channels place)
-const outcomes = ['landed', 'unchanged', 'conflict', 'missing', 'rejected', 'blocked', 'failed']
+// a cell's outcomes (spec 0053 phase 4b: an upstream fills the catalogue; the channels place;
+// phase 5b-1: taken_back, a body refused because its version or the body is taken back here)
+const outcomes = ['landed', 'unchanged', 'conflict', 'missing', 'rejected', 'blocked', 'taken_back', 'failed']
 
-/** A cell's outcome in words: a lazy mirror's not_asked reads as such (spec 0032). */
+/** A cell's outcome in words: a lazy mirror's not_asked reads as such (spec 0032), a refused
+ * taken-back body as taken back (spec 0053 phase 5b-1). */
 export function outcomeWords(o: string) {
-  return o === 'not_asked' ? 'not asked yet' : o
+  return o === 'not_asked' ? 'not asked yet' : o === 'taken_back' ? 'taken back' : o
 }
 
 const runWords: Record<Upstream['run'], string> = { idle: '', requested: 'a sync is requested', dry_run_requested: 'a dry run is requested', running: 'running' }
@@ -98,10 +100,7 @@ export function counts(r?: RunResult): [string, number][] {
 /** Spec 0046: an upstream whose source is newer than this kista, in a line, from the record's own
  * member; '' otherwise. */
 export function upstreamOlder(u: Pick<Upstream, 'older_than_source'>) {
-  const a = u.older_than_source
-  if (a?.api) return 'This kista is older than its source: its revocations and names are not read until an upgrade.'
-  const n = a?.revocations_unknown ?? 0
-  return n > 0 ? `This kista is older than its source: ${n} revocations in a state it does not know are taken as yanks.` : ''
+  return u.older_than_source?.api ? 'This kista is older than its source: its names are not read until an upgrade.' : ''
 }
 
 /** A run's counts in a line: landed 12 · unchanged 340 · missing 3. */
@@ -123,24 +122,16 @@ export interface UpstreamForm {
   keys: string
   names: string
   credential: string
-  revocations: boolean
   /** its own DuckDB versions (spec 0053 phase 4b); none: the server's registered ones */
   duckdbVersions?: string[]
 }
 
-/** Whether an upstream applies its source's revocations when switched on (spec 0039): a repository
- * mirror (of a kista), or a bundle-mode upstream (from a kista's bundles). */
-export function takesRevocations(u: Pick<Upstream, 'kind' | 'mode'>) {
-  return u.mode === 'bundle' || (u.kind === 'repository' && u.mode === 'mirror')
-}
-
 /** The body of POST …/upstreams: a repository's prefix, pinned keys and credential only; a mirror's
- * fetch mode; the revocations switch where it applies. */
+ * fetch mode. */
 export function upstreamBody(f: UpstreamForm, plats: string[]) {
   const body: Record<string, unknown> = { name: f.name, kind: f.kind, mode: f.mode, visibility: f.visibility, platforms: plats,
     extensions: entryNames(f.names).map((name) => ({ name })) }
   if (f.mode === 'mirror') body.fetch = f.fetch
-  if (f.revocations && takesRevocations(f)) body.revocations = true
   if (f.duckdbVersions?.length) body.duckdb_versions = [...f.duckdbVersions].sort()
   if (f.kind === 'repository') {
     body.prefix = f.prefix
@@ -267,7 +258,7 @@ function NewUpstream() {
   const { client, api, base } = useTenant()
   const nav = useNavigate()
   const registered = useRegistered()
-  const [f, setF] = useState<UpstreamForm>({ name: '', kind: 'duckdb-core', mode: 'mirror', fetch: 'eager', visibility: 'private', prefix: '', keys: '', names: '', credential: '', revocations: false })
+  const [f, setF] = useState<UpstreamForm>({ name: '', kind: 'duckdb-core', mode: 'mirror', fetch: 'eager', visibility: 'private', prefix: '', keys: '', names: '', credential: '' })
   const [plats, setPlats] = useState<string[]>(['linux_amd64', 'linux_arm64', 'osx_arm64'])
   const { busy, failure, act } = useAction()
   const set = (k: keyof UpstreamForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value })
@@ -316,12 +307,6 @@ function NewUpstream() {
         <Field label="Extensions" hint="names separated by commas or spaces; * takes every name: in pull-through mode, or a repository mirror of a kista channel (the names it serves).">
           <input className="field font-mono" value={f.names} onChange={set('names')} />
         </Field>
-        {takesRevocations(f) && (
-          <label className="flex items-center gap-2 text-[13px]">
-            <input type="checkbox" checked={f.revocations} onChange={(e) => setF({ ...f, revocations: e.target.checked })} />
-            apply the source's revocations (a kista's withdrawals, blocks and yanks of what it sent; each lifted from the upstream's page)
-          </label>
-        )}
         {failure != null && <ErrorBox error={failure} />}
         <div><Button type="submit" tone="brand" disabled={busy || plats.length === 0}>Add</Button></div>
       </form>
@@ -407,7 +392,6 @@ function UpstreamView({ name }: { name: string }) {
         </dl>
       </Card>
       <LastRun u={u} onRefresh={up.reload} />
-      {takesRevocations(u) && <Revocations u={u} path={path} etag={etag} onChanged={up.reload} />}
       <MatrixVersions u={u} path={path} etag={etag} onChanged={up.reload} />
       <Allowlist path={path} mirror={u.mode === 'mirror'} lazy={lazy} onChanged={up.reload} />
       {u.discovered !== undefined && <Discovered u={u} path={path} />}
@@ -436,95 +420,12 @@ function LastRun({ u, onRefresh }: { u: Upstream; onRefresh: () => void }) {
             <Table rows={r.problems} rowKey={(p) => `${p.duckdb_version}/${p.platform}/${p.name}`} columns={[
               ['Extension', (p) => <Mono>{p.name}</Mono>],
               ['For', (p) => <Mono>{p.duckdb_version} {p.platform}</Mono>],
-              ['Outcome', (p) => <Badge>{p.outcome}</Badge>],
+              ['Outcome', (p) => <Badge>{outcomeWords(p.outcome)}</Badge>],
               ['Why', (p) => <span className="text-[13px]">{p.detail ?? ''}</span>],
             ]} />
           )}
         </div>
       )}
-    </Card>
-  )
-}
-
-export interface Revocation {
-  build: string
-  name: string
-  version: string
-  platform: string
-  body_hash: string
-  state: string // the source's: withdrawn, blocked or yanked
-  reason: string
-  seen_at: string
-  applied_state?: string
-  applied_at?: string
-  lifted_state?: string
-  lifted_at?: string
-  unlisted_at?: string
-  status: 'waiting' | 'applied' | 'lifted' // applied: something applied is left to lift
-}
-
-/** A stored revocation's status in words: what was applied or lifted of it, and what waits. */
-export function revocationWords(r: Pick<Revocation, 'status' | 'state' | 'applied_state' | 'lifted_state' | 'unlisted_at'>) {
-  const rank = (s?: string) => ['yanked', 'blocked', 'withdrawn'].indexOf(s ?? '') + 1
-  // a stronger state the source shows now waits for the next run (or the switch); an unlisted row is
-  // kept for what was applied or lifted, and applies nothing more
-  const more = !r.unlisted_at && rank(r.state) > Math.max(rank(r.applied_state), rank(r.lifted_state)) ? `; ${r.state} waits` : ''
-  const gone = r.unlisted_at ? '; no longer listed by the source' : ''
-  switch (r.status) {
-    case 'applied':
-      return `applied as ${r.applied_state === 'yanked' ? 'a yank' : 'a block'}${more}${gone}`
-    case 'lifted':
-      return `${r.lifted_state} lifted${more}${gone}`
-    default:
-      return 'waits: nothing applied'
-  }
-}
-
-/** Whether the upstream applies its source's revocations, and those stored, each lifted by a tenant
- * administrator (spec 0039). */
-function Revocations({ u, path, etag, onChanged }: { u: Upstream; path: string; etag: string; onChanged: () => void }) {
-  const { client } = useTenant()
-  // read again after each run too: a run stores, applies and forgets rows without moving the upstream's ETag
-  const list = useLoad(() => client.get<{ stored: Revocation[] }>(`${path}/revocations`), [path, etag, u.last_run_at])
-  const [switching, setSwitching] = useState(false)
-  const [lifting, setLifting] = useState<Revocation | null>(null)
-  const { busy, failure, act } = useAction('The upstream', onChanged)
-  const change = async () => {
-    setSwitching(false)
-    if (await act(() => client.post(`${path}/revocations`, { ifMatch: etag, body: { revocations: !u.revocations } }))) onChanged()
-  }
-  const lift = async (r: Revocation) => {
-    setLifting(null)
-    if (await act(() => client.del(`${path}/revocations/${seg(r.build)}`, { ifMatch: etag }))) onChanged()
-  }
-  const stored = list.data?.data.stored ?? []
-  return (
-    <Card title="Revocations" actions={<Button tone="outline" disabled={busy} onClick={() => setSwitching(true)}>{u.revocations ? 'Stop applying…' : 'Apply…'}</Button>}>
-      <div className="flex flex-col gap-3">
-        <p className="m-0">{u.revocations ? <Badge>on</Badge> : <Badge>off</Badge>} The source's withdrawals, blocks and yanks of the builds it sent {u.revocations ? 'are' : 'are shown, not'} applied: a withdrawal or block refuses the body from this upstream and yanks its releases in every channel, a yank yanks its releases in every channel. Nothing else is touched.</p>
-        {u.mode === 'mirror' && !u.remote_kista && <Note>The source has not answered as a kista: it has no revocations to read.</Note>}
-        {list.loading && !list.data ? <Loading /> : list.error ? <ErrorBox error={list.error} /> : stored.length === 0 ? <span className="text-ink-muted">None stored.</span> : (
-          <Table rows={stored} rowKey={(r) => r.build} columns={[
-            ['Extension', (r) => <Mono>{r.name} {r.version}</Mono>],
-            ['Platform', (r) => <Mono>{r.platform}</Mono>],
-            ['Source', (r) => <Badge>{r.state}</Badge>],
-            ['Why', (r) => <span className="text-[13px]">{r.reason}</span>],
-            ['Here', (r) => <span className="text-[13px]">{revocationWords(r)}</span>],
-            ['', (r) => r.status === 'applied' && <Button tone="outline" disabled={busy} onClick={() => setLifting(r)}>Lift…</Button>],
-          ]} />
-        )}
-        {failure != null && <ErrorBox error={failure} />}
-      </div>
-      <Confirm open={switching} title={u.revocations ? `Stop applying ${u.name}'s revocations?` : `Apply ${u.name}'s revocations?`} confirm={u.revocations ? 'Stop' : 'Apply'}
-        danger={!u.revocations} onConfirm={change} onClose={() => setSwitching(false)}>
-        <p>{u.revocations
-          ? 'They are still read and shown; none is applied. What was applied stays until lifted.'
-          : 'The stored ones are applied at the next run, and every run after applies what the source revokes.'}</p>
-      </Confirm>
-      <Confirm open={lifting !== null} title={`Lift the revocation of ${lifting?.name} ${lifting?.version}?`} confirm="Lift" danger
-        onConfirm={() => lift(lifting!)} onClose={() => setLifting(null)}>
-        <p>The body is taken from this upstream again and the releases the revocation yanked are restored, but not one an administrator yanked or blocked since, nor a withdrawn build. It is not applied again unless the source revokes it more strongly.</p>
-      </Confirm>
     </Card>
   )
 }
@@ -721,9 +622,11 @@ function Cells({ path, lazy }: { path: string; lazy: boolean }) {
   return (
     <Card title="Cells">
       <div className="flex flex-col gap-4">
-        <Chips label="outcome" value={outcome} onChange={setOutcome} options={[['', 'All'], ...outcomes.map((o) => [o, o] as [string, string]),
+        <Chips label="outcome" value={outcome} onChange={setOutcome} options={[['', 'All'], ...outcomes.map((o) => [o, outcomeWords(o)] as [string, string]),
           ...(lazy ? [['not_asked', 'not asked yet'] as [string, string]] : [])]} />
         {outcome === 'not_asked' && <Note>Offered, not fetched: the first install of one is fetched while the client waits, and Fetch now fetches them all.</Note>}
+        {outcome === 'taken_back' && <Note>The version or the body is taken back here: nothing of it lands. The next run asks the source
+          conditionally and downloads nothing while it answers the same.</Note>}
         {list.error ? <ErrorBox error={list.error} /> : list.loading && !list.data ? <Loading /> : list.items.length === 0 ? <Empty>No cells{outcome ? ` ${outcomeWords(outcome)}` : ''}.</Empty> : (
           <Table rows={list.items} rowKey={(c) => `${c.duckdb_version}/${c.platform}/${c.name}`} columns={[
             ['Extension', (c) => <Mono>{c.name}</Mono>],

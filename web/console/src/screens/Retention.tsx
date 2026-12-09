@@ -369,7 +369,7 @@ function RetireLine({ channel, path, versions, inForce: f, purgeOff, onChanged }
       <div className="flex flex-col gap-2 text-[13px]">
         <span><Button tone="danger-outline" onClick={() => setOpen(true)}>Retire the line…</Button></span>
         {done && <span aria-label="the line act's outcome">{done.retired.length} retired, {done.kept.length} kept by another DuckDB version
-          {done.withdrawn > 0 ? `, ${done.withdrawn} withdrawn skipped` : ''}{done.pins_removed > 0 ? `, ${done.pins_removed} pins removed` : ''}.</span>}
+          {done.withdrawn > 0 ? `, ${done.withdrawn} taken back skipped` : ''}{done.pins_removed > 0 ? `, ${done.pins_removed} pins removed` : ''}.</span>}
         {failure != null && <ErrorBox error={failure} />}
       </div>
       <Confirm open={open} title={`Retire a DuckDB version's line in ${channel}`} confirm="Retire the line" danger disabled={busy || line.trim() === ''}

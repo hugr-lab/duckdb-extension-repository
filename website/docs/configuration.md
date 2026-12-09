@@ -81,7 +81,7 @@ Every setting that is not file-only can be overridden by a variable named after 
 | `serve.public_url` | `KISTA_SERVE__PUBLIC_URL` |
 
 That is the complete list. Everything else is **file-only**: `profile`, `azure.identity.kind`, `rotation.min_floor`, `store.ca_pem`, and
-the whole of `aws`, `gcp`, `signers`, `blob`, `egress`, `auth`, `publish`, `upstreams`, `events`, `statistics`,
+the whole of `aws`, `gcp`, `signers`, `blob`, `egress`, `auth`, `publish`, `publishers`, `upstreams`, `events`, `statistics`,
 `telemetry`, `gc`, `ui`, `attachments`, `tenants`, and every `serve` setting but `public_url`. Each of these
 switches a guard on or off, or decides what kista may reach, so it cannot be changed by whoever
 controls the process environment.
@@ -509,6 +509,15 @@ Publication limits. The whole block is file-only. See
 | `publish.max_per_tenant` | integer | `8` | Uploads at once per tenant; `1..256`. |
 | `publish.providers` | | | Removed with trusted publishing (spec 0023): a configuration that sets it, even to `[]`, is refused. CI signs its requests with one of the tenant's publisher keys. |
 
+## publishers
+
+Who manages a tenant's publisher keys (spec 0053 phase 5b-1). The whole block is file-only. See
+[Publisher keys](publishing.md#publisher-keys).
+
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `publishers.tenant_keys` | boolean | `true` | Whether a tenant's administrators add and remove its publisher keys and upload its builds by hand. Off (a hosted server whose pipeline signs every build), a server administrator adds and removes them (`403`, type `forbidden`, for the tenant's principals), the keys still publish, and no tenant principal uploads by hand; its administrators still write its metadata and documents (never `report`) and take back its versions. |
+
 ## upstreams
 
 Upstream runs, what a replica fetches at once and keeps waiting for pull-through and lazy mirrors,
@@ -642,10 +651,10 @@ File-only. See [The catalogue](upstreams.md#the-catalogue-and-a-channels-rules).
 
 | Setting | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `catalogue.keep_landed` | integer | `3` | How many versions of a name the tenant's own source keeps landed (in the catalogue, placed nowhere), the newest of each platform and slot; the placement pass's hourly sweep leaves older ones to the [collector](storage.md#garbage-collection). Lowering it is one-way: the next sweep unlands the older versions, and raising it again does not bring them back. A mirror's landed builds follow its cells instead. `1..1000`. |
-| `catalogue.max_bytes` | size | `100GiB` | The bodies of a source's builds placed nowhere, with its entries' icons; `1GiB..1PiB`. A new build beyond it is refused (`429` `catalogue-full` for a publication, without `Retry-After`; a mirror's cell `failed`) until some are placed or purged; an administrator's add is not bounded. |
+| `catalogue.keep_landed` | integer | `3` | Upstream sources only (spec 0053 phase 5b-1): how many versions of a name an upstream keeps in the catalogue beyond what its cells hold and the channels' delays wait for, the newest of each platform and slot; the placement pass's hourly sweep leaves older ones no release holds to the [collector](storage.md#garbage-collection). Lowering it is one-way: the next sweep unlands the older versions, and raising it again does not bring them back. A tenant's own builds stay until purged. `1..1000`. |
+| `catalogue.max_bytes` | size | `100GiB` | A source's builds and stored bodies, with its entries' icons (a purged build's tombstone counts nothing); `1GiB..1PiB`. An arrival beyond it first evicts the source's least recently used builds that no release holds and nothing waits for, then is refused (`429` `catalogue-full` for a publication, without `Retry-After`; a mirror's cell `failed`); a tenant's own source makes room by purging. An administrator's add is not bounded. |
 
-It bounds a source's backlog only: nothing bounds the bytes of a tenant's placed builds.
+It bounds a source's backlog only: nothing bounds the bytes a tenant's releases hold.
 
 ## metadata
 

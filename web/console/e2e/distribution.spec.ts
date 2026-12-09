@@ -87,24 +87,21 @@ test('a lazy mirror (spec 0032): an eager entry, the cells not asked for, made e
   await expect(page.getByRole('heading', { name: 'Upstreams' })).toBeVisible()
 })
 
-test('revocations (spec 0039): switched on at creation, shown, switched off', async ({ page }) => {
+test("no revocations (spec 0053 phase 5b-1): a remote's are never read or applied; a cell refused as taken back is listed", async ({ page }) => {
   await signIn(page, '/ui/t/acme/', 'tom')
   await nav(page, 'Upstreams').click()
   await page.getByRole('button', { name: 'New upstream' }).click()
   await page.getByLabel('Name', { exact: true }).fill('air')
   await page.getByLabel('Mode').selectOption('bundle')
   await page.getByLabel('Extensions').fill('json')
-  await page.getByLabel(/apply the source's revocations/).check()
+  await expect(page.getByLabel(/revocations/)).toHaveCount(0) // no switch to set
   await page.getByRole('button', { name: 'Add', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'air' })).toBeVisible()
 
-  const card = page.locator('section', { has: page.getByRole('heading', { name: 'Revocations' }) })
-  await expect(card.locator('.chip', { hasText: 'on' })).toBeVisible()
-  await expect(card.getByText('None stored.')).toBeVisible()
-  await card.getByRole('button', { name: 'Stop applying…' }).click()
-  await confirm(page, 'Stop')
-  await expect(card.locator('.chip', { hasText: 'off' })).toBeVisible()
-  await expect(card.getByRole('button', { name: 'Apply…' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Revocations' })).toHaveCount(0)
+  const cells = page.locator('section', { has: page.getByRole('heading', { name: 'Cells' }) })
+  await cells.getByRole('button', { name: 'taken back', exact: true }).click()
+  await expect(cells.getByText('No cells taken back.')).toBeVisible()
 
   await page.getByRole('group', { name: 'upstream actions' }).getByRole('button', { name: 'Remove…' }).click()
   await confirm(page, 'Remove')

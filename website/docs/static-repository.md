@@ -253,9 +253,9 @@ revoked:
     reason: a regression in row filters
 ```
 
-- `name`, `version`, `platform`, `body_hash` and `state` are required. `state` is one of a kista's
-  [revocation states](upstreams.md#revocations-from-a-kista), strongest first: `withdrawn`,
-  `blocked`, `yanked`. `reason` is optional: printable text on one line, at most 400 bytes.
+- `name`, `version`, `platform`, `body_hash` and `state` are required. `state` is one of the
+  [index's revoked states](index-files.md), strongest first: `withdrawn` (taken back), `blocked`,
+  `yanked`. `reason` is optional: printable text on one line, at most 400 bytes.
 - **Take the `body_hash` before you delete the build.** It is in the `<name>.info.json` beside the
   build and in the name's part (`-/index/<name>.info.json`, under `builds`) from the last run, and
   `kista ext inspect` prints it for the file.

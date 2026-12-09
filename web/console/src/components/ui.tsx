@@ -73,6 +73,8 @@ const badgeTone: Record<string, string> = {
   held: 'bg-warning-soft text-warning',
   withdrawn: 'bg-danger-soft text-danger',
   revoked: 'bg-danger-soft text-danger',
+  // a taken-back version, build or release (spec 0053 phase 5b-1), and a mirror's cell it refused
+  'taken back': 'bg-danger-soft text-danger',
   auto: 'bg-success-soft text-success',
   follow: 'bg-success-soft text-success',
   manual: 'border border-line text-ink',

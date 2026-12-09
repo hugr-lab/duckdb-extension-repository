@@ -347,7 +347,7 @@ describe('the pipeline', () => {
 
   it('names the right a Promote lacks', async () => {
     api()
-    page([{ principal: 'p', verbs: ['admin'] }, { principal: 'p', verbs: ['publish'], channel: 'nightly' }])
+    page([{ principal: 'p', verbs: ['admin'] }, { principal: 'p', verbs: ['install'], channel: 'nightly' }])
     await pipeline()
     const panel = await relayPanel()
     expect(within(panel).queryByRole('button', { name: 'Promote…' })).toBeNull()

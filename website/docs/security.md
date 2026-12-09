@@ -34,9 +34,15 @@ channel's `.well-known/duckdb-extension-repo.json`, and checks the signature on 
 - **Separate keys per channel.** A key belongs to one channel; one fingerprint exists once per
   server. A `staging` channel that signs whatever the tenant's keys upload must not share keys with
   `prod`.
-- **Revocation.** A yanked binary stays loadable where it is installed, because the client trusts
-  the key. Only retiring the key (after rotating to a new one) revokes it everywhere. See
-  [Key rotation](administration/key-rotation.md).
+- **Revocation.** A yanked or taken-back binary stays loadable where it is installed, because the
+  client trusts the key. Only retiring the key (after rotating to a new one) revokes it everywhere.
+  See [Key rotation](administration/key-rotation.md).
+- **Take-backs** (spec 0053 phase 5b-1). A version of a source is taken back by the source's tenant
+  administrators (its own source) or a server administrator (any source), never by a publisher key:
+  served and placed nowhere at once in every tenant, never published or fetched again from that
+  source until it is lifted. Who took it back is told to the source's tenant and the server only; the reason goes with
+  the mark. A remote's revocations are never read or applied: a mirror decides for itself
+  ([Upstreams](upstreams.md#revocations-from-a-kista)).
 
 ## Intake verification
 
@@ -63,7 +69,7 @@ spooled locally, verified, and the same spool is committed, with no second fetch
   lazy or pull-through upstream, or that follows one, lets its own `install` holders drive that
   upstream's fetches (an upstream is made in no channel, spec 0053 phase 4d). Following such an upstream is a
   channel administrator's act, as giving `install` is: the fetches fill the upstream's catalogue
-  (its builds placed nowhere, up to `catalogue.max_bytes`), and what they bring lands there for
+  (its builds and bodies, up to `catalogue.max_bytes`), and what they bring lands there for
   every channel taking the upstream.
 
 A build that fails any check is rejected: a publication gets an error answer, and an upstream run
@@ -115,9 +121,8 @@ is held.
   `INSTALL httpfs FROM <repo>`. Not verified at kista's DuckDB pin: whether a later autoload loads
   the copy such an install left in the extension directory. A passthrough channel serves DuckDB's
   own bytes whatever the tenant's signed channels hold.
-- **Reads.** `publish` or `promote` on a tenant or a channel reads the provenance and the download
-  statistics of every name in its scope, mirrored ones included, and attaches documents to their
-  builds.
+- **Reads.** `promote` on a tenant or a channel reads the provenance and the download statistics of
+  every name in its scope, mirrored ones included.
 
 ## Key custody
 
@@ -265,21 +270,22 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
   elsewhere or with another body; the body is checked before anything is written. Signed requests
   are accepted only on the routes a key reaches: a publication, the tenant's entries' metadata and
   icons, an attachment, `whoami`; never a channel's. A channel that follows the tenant's own source
-  places what any of its keys publishes after the channel's delay: the time to revoke a stolen key
-  with `purge_held`.
+  places what any of its keys publishes after the channel's delay: the time to remove a stolen key
+  with `take_back_since`.
 - **A stolen publisher key reaches the whole of the tenant's own source**, `tenant:<tenant>`, which
-  its CI, its principals holding `publish` and its administrators' `catalogue add` share: it
+  its CI and its administrators' uploads by hand share: it
   publishes any name, DuckDB core names (`httpfs`, `json`, …) included, which every channel
   following the source, or holding an `auto` rule of it, places after the channel's delay; it
   writes every entry's metadata of the source (icon, summary, links, licence text), an
   administrator's upload's too; it attaches SBOMs and provenance to the bodies the tenant's keys
   published, and supersedes their documents; the licence keys its builds declare count for the
   source's entry once a build is released; its uploads fill the source's `catalogue.max_bytes`
-  (further publications `429` until room is made) and push the source's older versions out of
-  `catalogue.keep_landed`. Remove it with `purge_held` (what no release holds goes; what is placed
-  stays, revoked, never placed again), block its bodies, and have a server administrator withdraw
-  its versions. A principal's `publish` reaches as far: what it publishes is placed by the same follows
-  and `auto` rules, without `promote`. Keys are not narrowed to names or channels; the channels
+  (further publications `429` until the tenant purges). Remove it with `take_back_since` (spec 0053
+  phase 5b-1): every version it published since that time is taken back, served nowhere at once
+  wherever it was placed and never published again; the tenant's administrators lift what should
+  stay. A tenant administrator's upload by hand reaches as far: what it uploads is placed by the
+  same follows and `auto` rules, without `promote`; with `publishers.tenant_keys` off no tenant
+  principal uploads, and only a server administrator adds the keys. Keys are not narrowed to names or channels; the channels
   are: a production channel follows `tenant:<tenant>` in `manual` mode (or with a
   [delay](catalogue.md#hold)), `auto` is for development and staging, and a separate trust boundary
   is a separate tenant ([Publisher keys](publishing.md#publisher-keys)).
@@ -291,8 +297,9 @@ Details: [Access](access.md).
 
 ## Grants and visibility
 
-- **Default deny.** Without a grant, a principal gets nothing beyond public releases. `publish` and
-  `promote` are never implied by `admin`, and an issuer-wide grant never carries `admin`'s rights.
+- **Default deny.** Without a grant, a principal gets nothing beyond public releases. `promote` is
+  never implied by `admin`, no grant carries `publish` (a publisher key's alone, spec 0053 phase
+  5b-1), and an issuer-wide grant never carries `admin`'s rights.
 - **Public and private.** A public release is served to anyone, also over plain `http` (the
   signature, not the transport, protects it; this is how a client bootstraps httpfs). A private
   release needs `https` and a token with `install`.
@@ -440,7 +447,7 @@ the actor and, for a key's, the key's id and fingerprint, to alert on.
 [Attachments](attachments.md) are documents about a body (SBOM, vulnerability scan, review,
 provenance, report). They are shown only through a release the reader may see, are served as data
 with `nosniff` and a sandboxing content security policy, and record who stands behind them: a
-publication's self-assessment (a publisher key's, or a principal's holding `publish`) is labelled
+publication's self-assessment (a publisher key's) is labelled
 as such. kista takes a document on its source's word: it
 carries no signed statement, and none travels between kistas or in a bundle (spec 0053 removed the
 feed, its statements and attestation keys).
@@ -509,12 +516,14 @@ The trust comes from the site:
   a fetch in flight is refused), its upstreams and re-signing stop, and nothing is served or signed
   from a half-deleted tenant.
 - **What the catalogue keeps.** The catalogue is the server's: what the tenant's own source
-  published that it keeps (landed and withdrawn builds, their bodies and licence keys, its entries'
+  published that it keeps (its builds, taken back or not, their bodies and licence keys, its entries'
   metadata and icons) stays after the deletion, with the identifiers those rows record: a
   publication's actor and provenance (`created_by`, `provenance`: a principal's issuer and subject,
-  or a publisher key's fingerprint), the metadata's writer (`set_by`), a withdrawal's reason. Server
-  administrators reach and purge them through the server's catalogue routes of spec 0053's phase
-  5c (until then nothing does); a privacy request about a deleted tenant covers them.
+  or a publisher key's fingerprint), the metadata's writer (`set_by`), a take-back's reason and
+  actor. Server administrators purge its builds (`DELETE /api/v1/catalogue/builds/{id}`) and take
+  them back; a purge keeps the build's row as a tombstone (its identifiers stay), and the server's
+  other catalogue routes come with spec 0053's phase 5c. A privacy request about a deleted tenant
+  covers them.
 - **No reuse.** The tenant's row stays as a tombstone, so its name, and the `.well-known` keys
   DuckDB clients pinned under its prefix, never pass to another tenant. Its key fingerprints never
   sign for another tenant, and its audiences cannot be assigned to another one.
@@ -545,7 +554,7 @@ send events to a store the database administrators do not control. See
 | Not trusted | How it is checked |
 | --- | --- |
 | Upstream repositories | signatures against pinned keys, footers, entry points, size limits |
-| Publications (the tenant's keys, principals holding `publish`) | footers, entry points, the channel's rule for the name, a principal's grants |
+| Publications (the tenant's keys, its administrators' uploads) | footers, entry points, the channel's rule for the name, a principal's grants |
 | The object store | chunk digests and content hashes in the database |
 | Tenants' issuer records and upstream prefixes | the egress guard; with `egress.hosts_enforce`, the host list too |
 | Bundles and their media | pinned bundle keys, then every file against the pinned source keys, freshness per upstream and cell |

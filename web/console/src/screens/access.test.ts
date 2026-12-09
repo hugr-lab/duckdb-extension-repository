@@ -44,7 +44,9 @@ describe('the grant form', () => {
     // spec 0053: the verb feed went with the feed
     for (const t of ['extension_group', 'extension', 'channel', 'tenant'] as const) expect(offeredVerbs(t, 'role:kc|t')).not.toContain('feed')
     expect(offeredVerbs('tenant', 'issuer:kc')).toEqual(['install'])
-    expect(offeredVerbs('channel', 'client:kc|ci', ['publish', 'promote'])).toEqual(['publish', 'promote'])
+    expect(offeredVerbs('channel', 'client:kc|ci', ['install', 'promote'])).toEqual(['install', 'promote'])
+    // spec 0053 phase 5b-1: publish is a publisher key's alone, never a principal's grant
+    for (const t of ['extension_group', 'extension', 'channel', 'tenant'] as const) expect(offeredVerbs(t, 'role:kc|t')).not.toContain('publish')
   })
   it('words a string with no kind', () => {
     expect(principalKind('foo')).toMatch(/not a principal/)

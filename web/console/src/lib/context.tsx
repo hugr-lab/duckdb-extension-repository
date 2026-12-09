@@ -55,10 +55,11 @@ export class Perms {
   get mayPromoteAny() {
     return this.server || this.grants.some((g) => g.verbs.includes('promote'))
   }
-  /** Whether the caller may publish into the catalogue (spec 0033): publish tenant-wide, that is a
-   * grant without a channel (on the name, a group, or every name); the API decides which names. */
+  /** Whether the caller may upload a build by hand into the catalogue (spec 0053 phase 5b-1): a tenant
+   * administrator (CI publishes with the tenant's publisher keys; the publish verb is a key's alone).
+   * The API decides: publishers.tenant_keys off refuses a tenant principal's upload. */
   get mayPublishCatalogue() {
-    return this.server || this.grants.some((g) => g.verbs.includes('publish') && !g.channel)
+    return this.tenantAdmin
   }
   /** Whether the caller administers anything in a channel. */
   anyIn(c: string) {

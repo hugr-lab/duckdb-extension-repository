@@ -8,7 +8,7 @@ Your own builds enter the catalogue as the tenant's own source, `tenant:<tenant>
 channel by its rules and follows, or by a placement by hand (spec 0053):
 
 - **over the API**: CI of any forge, signing its requests with one of the tenant's
-  [publisher keys](#publisher-keys), or a person with a tenant token holding `publish`, uploads the
+  [publisher keys](#publisher-keys), or a tenant administrator (the upload by hand), uploads the
   file into the [catalogue](#publishing-into-the-catalogue) as the tenant's own source, and
   the channels whose rules or follows take it place it (the developer kit's route);
 - **with the CLI** on the server: `kista admin catalogue add`, as the server administrator, then
@@ -98,8 +98,8 @@ release public otherwise is `409`. Making a release private no longer makes its 
 
 ## Names and the channel's rule
 
-No name is reserved, and kista keeps no list of names. `publish` and `promote` on a tenant, a
-channel or an extension group reach every name in their scope, the names DuckDB's core and
+No name is reserved, and kista keeps no list of names. A publisher key publishes any name of its
+tenant, and `promote` on a tenant, a channel or an extension group reaches every name in its scope, the names DuckDB's core and
 community repositories have among them (`httpfs`, `h3`).
 
 What holds a name in a channel is the channel's **rule** for it
@@ -127,20 +127,20 @@ install them. Aliases are `duckdb_extension`'s: a package of another
 
 | Action | Needs |
 | --- | --- |
-| Publish name `n` into the catalogue (the developer kit's route) | one of the tenant's [publisher keys](#publisher-keys) (any name), or `publish` covering `n` without a channel: on the name, an extension group, or the tenant |
+| Publish name `n` into the catalogue (the developer kit's route) | one of the tenant's [publisher keys](#publisher-keys) (any name) |
+| Upload a build by hand (the same route, a token) | `admin` on the tenant: a tenant administrator, never an extension's; refused while [`publishers.tenant_keys`](configuration.md#publishers) is off |
+| Take back a version of the tenant's own, lift its take-back | `admin` on the tenant ([Take-backs](upstreams.md#take-backs)) |
 | Place `n` in channel `c` by hand | `promote` covering (`c`, `n`); without `admin` on `c`, only a version live in `c`'s previous channel of the order ([below](#placing-from-the-catalogue)) |
-| Read the extension's releases in `c` | `admin`, `publish` or `promote` covering (`c`, `n`) |
-| Block a body, manage the publisher keys | `admin` on the tenant |
+| Read the extension's releases in `c` | `admin` or `promote` covering (`c`, `n`) |
+| Block a body, manage the publisher keys | `admin` on the tenant (the keys: a server administrator's while `publishers.tenant_keys` is off) |
 
-`publish` and `promote` are **never implied by `admin`**, and an issuer-wide grant
-(`issuer:<record>`) cannot carry them: publishing native code is granted explicitly. A grant of
-`publish` on a channel publishes nothing (it still reads the channel's releases of the name):
-publication is into the catalogue, which takes `publish` without a channel. The console's grant
-form (**Access**) says so when `publish` names a channel. A placement is into a `signed` channel of
+`publish` is a publisher key's alone (spec 0053 phase 5b-1): no grant carries it (a grant naming it
+is `400`), and CI identities publish with keys. `promote` is **never implied by `admin`**, and an
+issuer-wide grant (`issuer:<record>`) cannot carry it. A placement is into a `signed` channel of
 the tenant; nothing is placed by hand into a passthrough channel. A publisher key holds no grant.
-What a key, a principal holding `publish` and an administrator's `catalogue add` bring is one
-source, `tenant:<tenant>`: every channel following it, or holding an `auto` rule of the name, places
-it after the channel's delay, without `promote`.
+What a key and a tenant administrator's upload (or `catalogue add`) bring is one source,
+`tenant:<tenant>`: every channel following it, or holding an `auto` rule of the name, places it
+after the channel's delay, without `promote`.
 
 A person's token used to publish, place or block must be fresh: issued within
 `auth.admin_token_max_age` (default 1h), with a `sub` or client claim naming the writer. A DuckDB
@@ -193,10 +193,11 @@ The answer is `201` with the build (`200` when the source has the body already):
 | --- | --- |
 | `400` | a footer, prefix, format or entry-point mismatch; an unknown query parameter (`current` included: a placement decides it); a DuckDB version not registered on the server; an upload that ended before its length |
 | `401` | no valid token, or a stale one; for a signed request, see [Signed requests](#signed-requests) |
-| `404` | the token may not publish this name in the tenant |
+| `403` | `publishers.tenant_keys` is off: a tenant principal uploads nothing by hand (type `forbidden`) |
+| `404` | the token may not upload into the tenant (a tenant administrator's) |
 | `405` | `POST` on a channel's `…/extensions/{ext}/releases`: publish into the catalogue |
 | `408` | the upload was slower than `serve.min_rate` |
-| `409` | the source's slot of the version holds another body; the body is blocked; a withdrawn version (`…/withdrawn`) |
+| `409` | the source's slot of the version holds another body (a purged build's too); the body is blocked; a taken-back version or body (`…/withdrawn`) |
 | `411` | no `Content-Length` (chunked uploads are refused) |
 | `413` | longer than `blob.max_body` plus the 256-byte signature |
 | `415` | a `Content-Type` other than `application/octet-stream` |
@@ -211,7 +212,7 @@ A client that sends `Expect: 100-continue` gets its `401` or `404` before sendin
 | `…/upload-slots` | too many uploads at once, of the caller, the tenant or the server | `5` | retries |
 | `…/ingest-busy` | every ingest slot is taken | `5` | retries |
 | `…/rate-limited` | the per-client rate limit | the limiter's | retries |
-| `…/catalogue-full` | the source's catalogue holds as many bytes as it may (`catalogue.max_bytes`) | none | stops: it clears only when the source's builds are placed, purged or trimmed |
+| `…/catalogue-full` | the source's catalogue holds as many bytes as it may (`catalogue.max_bytes`) | none | stops: it clears only when the source's builds are purged |
 
 A publication's body is read before its source's catalogue is checked (`catalogue.max_bytes`: it
 carries no digest before its body), so a full catalogue costs one upload per refused publication;
@@ -270,7 +271,7 @@ POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/builds?version=&platform=[&v
 ```
 
 Every build lands as the tenant's own source's, `tenant:<tenant>`, whoever publishes it (one of the
-tenant's keys, a principal holding `publish`, the server administrator's `catalogue add`), and the
+tenant's keys, a tenant administrator's upload, the server administrator's `catalogue add`), and the
 tenant's channels whose rules or follows take that source **place it at once**, as an upstream's
 arrivals are: an `auto` rule or follow once the channel's delay has passed (a channel with a delay
 places it when the delay ends, by the placement pass), a `manual` one no new version by itself (it
@@ -283,15 +284,15 @@ The request is [above](#publishing-over-the-api): the body is the file, a key si
 request (the signed statement is checked, not recorded on the build: the build records the key in
 its provenance, and a placement records who placed it), and its checks and answers are there: the
 footer, the prefix, the format and the entry point (`400`), a blocked body or
-another body in the source's slot of the version (`409`), a withdrawn version (`409`, `…/withdrawn`),
-the upload's limits and the `429` types; a revoked build's body again answers the build, placed
-nowhere ([below](#revoked-builds)). The build's DuckDB version must be
-registered on the server, rather than served by a channel (a C API build's is not checked). A key
-publishes any name of the tenant; a principal needs `publish` on the extension tenant-wide: a grant
-on a channel does not reach it. The same body again answers the build as it is, whatever
-`visibility` asks. The answer is the build (`201`, or `200` when the source has the body already):
+another body in the source's slot of the version, a purged one's included (`409`), a taken-back
+version or body (`409`, `…/withdrawn`), the upload's limits and the `429` types. The build's DuckDB
+version must be registered on the server, rather than served by a channel (a C API build's is not
+checked). A key publishes any name of the tenant, and so does a tenant administrator's upload by
+hand; an extension's administrator uploads nothing (spec 0053 phase 5b-1). The same body again
+answers the build as it is, whatever `visibility` asks; a purged build's body brings it back. The
+answer is the build (`201`, or `200` when the source has the body already):
 `{"id", "platform", "slot", "abi", "duckdb_version", "c_api", "body_hash", "visibility", "origin",
-"checked", "created_at", "state", "revoked_at", "source", "placed"}`:
+"checked", "created_at", "state", "source", "placed"}`:
 - `source` is the build's source as kista names it, `tenant:<tenant>` (the entry an [icon and a
   summary](#an-entrys-icon-and-summary) are written to);
 - `placed` is every channel the build is released in once its placements completed,
@@ -299,8 +300,8 @@ on a channel does not reach it. The same body again answers the build as it is, 
   failed or the placements could not be read (the placement pass finishes it): a client then reads
   where it is from the catalogue (`GET …/catalogue/{source}/extensions/{ext}`, a tenant
   administrator's) or the channels' releases;
-- `state` is `available` (`withdrawn` once a server administrator withdraws the version), and
-  `revoked_at` says when a revoked build was revoked ([below](#revoked-builds)).
+- `state` is `available`, or `withdrawn` once the version is
+  [taken back](upstreams.md#take-backs) (with `withdrawn_at`; the reason is the take-back's).
 
 The CLI's form is `kista admin catalogue add <tenant> <file|-> -name <name> [-private]` (the server
 administrator's, the tenant's own source, placed at once by the channels that take it).
@@ -308,7 +309,7 @@ administrator's, the tenant's own source, placed at once by the channels that ta
 **Making a channel take the tenant's builds.** Make it follow the tenant's own source (`channel
 follow <tenant>/<channel> tenant:<tenant>`, `auto` or `manual`), or give it a rule of each name
 naming it, then publish with the route above (`kista_publish.py`'s, extension-ci-tools `0f64905`
-or later, below). A channel's delay is then the time to look at a build, or to revoke a stolen
+or later, below). A channel's delay is then the time to look at a build, or to remove a stolen
 key, before it is served there.
 
 The catalogue is per [package type](concepts.md#packages-and-package-types): a publication into it
@@ -358,9 +359,8 @@ curl --fail-with-body -sS -X POST \
   upstream now); for anything else (no previous channel, a previous channel serving the name from
   another source, no such source or build, a version the previous channel does not serve) it gets
   `404`. A placement under a name whose rule names another source is `409` (problem type
-  `…/source`). A build whose body a purge took is never placed again, and a revoked build is placed
-  by no one: the placement skips the version's revoked builds, and is refused only when nothing else
-  of the version is left (`409`, problem type `…/revoked`; [below](#revoked-builds)).
+  `…/source`). A build whose body a purge took is never placed again (until the same body brings it
+  back), and a taken-back version is placed by no one (`409`, problem type `…/withdrawn`).
 - A placement by hand never waits for the channel's delay.
 - The version's builds that arrive later for another DuckDB version or platform the channel serves
   are placed by the placement pass: the channel holds the version, not its builds.
@@ -372,22 +372,23 @@ curl --fail-with-body -sS -X POST \
 - A placement takes builds of the channel's [package type](concepts.md#packages-and-package-types)
   only; a body naming another `package_type` is `409`.
 
-### Revoked builds
+### A stolen key
 
 A source has no hold: a channel's own delay is the one delay, for automatic placements only, and
-the time to revoke a stolen key before its builds reach the channel automatically
+the time to remove a stolen key before its builds reach the channel automatically
 ([Holds](upstreams.md#holds)).
 
-- **Revoking a stolen key.** Removing one of the tenant's publisher keys with `?purge_held=true`
-  (`tenant publisher-key remove … -purge-held`, a tenant administrator's) purges every build
-  published with it that no release holds (spec 0053). A build already placed (by a rule, a follow
-  or by hand) is kept, revoked: it stays where it was placed and **is still served there; block its
-  body** (`block add`) to stop serving it. No one places a revoked build again, by a rule, a follow
-  or by hand. The answer (`200`), the command and the removal's event list what was purged and what
-  was kept, with how many channels hold it. A revoked build stays revoked for its bytes: publishing
-  the same file again, even signed with a new key, answers the build, placed nowhere; publish a new
-  version. An upload in flight when its key is removed is refused (`401`). A rotation without
-  `purge_held` keeps them (`204`).
+Removing one of the tenant's publisher keys with `?take_back_since=<RFC 3339 time>` (`tenant
+publisher-key remove … -take-back-since <time>`; spec 0053 phase 5b-1) takes back, in the
+removal's transaction, every version of the tenant's own source with a build the key published at
+or after that time, wholly (every platform), with the reason `publisher key <fingerprint> removed`:
+served nowhere at once, wherever it was placed, and never published again
+([Take-backs](upstreams.md#take-backs)). The answer is `200` with `{"taken_back": [{"name",
+"version"}]}` (a version taken back already is left out); the removal's event,
+`publisher.key.remove`, carries `take_back_since` and how many it took back, and each version is a
+`catalogue.withdrawn` event. The tenant's administrators lift a version that should stay. An
+upload in flight when its key is removed is refused (`401`). A rotation without `take_back_since`
+keeps everything (`204`); `purge_held` is gone (`400`, naming `take_back_since`).
 
 ## An entry's icon and summary
 
@@ -451,12 +452,12 @@ build of the name and type from the source), answers `404`. A signed `GET` names
   on each replica, to one a second in bursts of ten (`429`, type `rate-limited`, with `Retry-After`), beside the API's
   per-client rate. A write spends it only once its body is the signed one and it passed its checks:
   a captured request replayed (`stale`) spends none.
-- **The byte cap**: the icon counts toward the source's `catalogue.max_bytes` with its builds placed
-  nowhere; a write that grows it beyond the cap is `429`, type `catalogue-full`, with no
+- **The byte cap**: the icon counts toward the source's `catalogue.max_bytes` with its builds; a
+  write that grows it beyond the cap is `429`, type `catalogue-full`, with no
   `Retry-After` (a smaller icon, or the same one kept, passes).
 - **Busy**: a write of an icon the collector is deleting waits up to ten seconds, then answers `503`
   with `Retry-After`.
-- A key revoked while the write is in flight writes nothing (`401`).
+- A key removed while the write is in flight writes nothing (`401`).
 - **Recorded**: a stale write, and one that failed after its icon was uploaded, are `catalogue.meta`
   events with the outcome `refused` or `failed` and a `reason`.
 
@@ -524,7 +525,7 @@ A release is in one of four states: `active`, `deprecated`, `yanked` (final: do 
 of the channel (housekeeping, not a security event). A retired release is served nowhere: DuckDB gets
 the channel's missing answer, the same as for a version that never existed, and the index shows it
 `retired`. It stays signed, so a `restore` serves it again at once, until the next pass unless the rule or a pin keeps it: pin what must stay (a channel administrator's act); a
-`yank` and a purge take it too. A withdrawn entry's release is never restored.
+`yank` and a purge take it too. A taken-back build's release is never restored.
 
 `DELETE …/releases/{id}` (and `kista admin release purge`) deletes a yanked or retired release for
 good; its slot stays taken (see [Storage](storage.md)).
@@ -553,13 +554,9 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application
 CLI: `kista admin block add <tenant> <hash> -reason …`, `block list`, `block remove`. A hash the
 tenant does not hold may be blocked ahead of time. A tenant holds at most 10,000 blocks by default (`limits.ceilings.blocks`). The index
 shows `blocked: true` on a yanked row whose body is blocked. A block stops one artifact; to stop a
-key, remove it (with `purge_held` for a stolen one).
-
-An **upstream's block** (spec 0039) is narrower and kept apart: a mirror of a kista, switched on to
-apply its source's revocations, blocks a body the source withdrew or blocked for that upstream only,
-yanking only the releases of that upstream's builds. It is listed and lifted on the upstream
-([Revocations from a kista](upstreams.md#revocations-from-a-kista)), not here; an administrator's
-block of the same body takes over (what the upstream yanked stays yanked).
+key, remove it (with `take_back_since` for a stolen one). A remote's blocks and take-backs are never
+applied here ([Upstreams](upstreams.md#revocations-from-a-kista)): a tenant blocks what it does not
+want.
 
 ## Publisher keys
 
@@ -569,8 +566,7 @@ administrator registers on the tenant, like an SSH key on GitHub: CI on GitHub, 
 anywhere else publishes the same way, and kista holds no secret that publishes. A key holds no
 grant: whatever it signs acts as `publisher:<tenant>`, the same actor for every key of the tenant.
 An event of what a key did names it, its id `key` and its `fingerprint` (`catalogue.arrival`,
-`catalogue.meta`, `attachment.add`; `catalogue.purge` names the removed key whose `purge_held`
-purged the entry). Each key has its own upload slots (`publish.max_per_principal`, its attachments
+`catalogue.meta`, `attachment.add`). Each key has its own upload slots (`publish.max_per_principal`, its attachments
 included) and its own rate of metadata writes, so one busy key does not stop another.
 
 What a key's signed request may do: publish any name into the catalogue
@@ -586,7 +582,7 @@ attachment or metadata write is in flight fails it (`401`), and nothing it sent 
 channel, so what keeps a stolen or mistaken key's build out of production is how the channels take
 the tenant's source. Recommended: a production channel follows `tenant:<tenant>` in `manual` mode
 (an administrator places each version) or with a [delay](catalogue.md#hold) long enough to remove a
-stolen key with `purge_held`; `auto` is for development and staging channels. Builds that must not
+stolen key with `take_back_since`; `auto` is for development and staging channels. Builds that must not
 share a trust boundary (another team, another customer) belong in separate tenants.
 
 ```bash
@@ -603,10 +599,13 @@ Over the API (tenant administrators; the tenant's auditors read them, spec 0040)
 | Route (under `/api/v1/tenants/{t}`) | |
 | --- | --- |
 | `GET /publisher-keys`, `POST /publisher-keys {"public_key": …, "expires_at": …}` | list the tenant's keys, register one (`201`) |
-| `GET /publisher-keys/{id}`, `DELETE /publisher-keys/{id}[?purge_held=true]` | read, remove one (`204`); `purge_held` purges what it published that no release holds (spec 0053), and answers what it purged and kept (`200`: released, revoked; block their bodies to stop serving them) |
+| `GET /publisher-keys/{id}`, `DELETE /publisher-keys/{id}[?take_back_since=<RFC 3339>]` | read, remove one (`204`); `take_back_since` takes back what it published since then ([A stolen key](#a-stolen-key)), and answers the versions (`200`) |
 
 A key's addition and removal are `publisher.key.add` and `publisher.key.remove` events of the
-tenant.
+tenant. With [`publishers.tenant_keys`](configuration.md#publishers) off (a hosted server whose
+pipeline signs every build), adding and removing them is a server administrator's (`403`, type
+`forbidden`, for the tenant's principals); the keys still publish, and the tenant's administrators
+still write its metadata and documents and take back its versions.
 
 ### Keys
 
@@ -627,7 +626,7 @@ tenant.
 **Rotation**: register the new key, replace the CI secret, watch the old key's `last_used_at` stop
 (`tenant publisher-key list`), then remove the old key. An expired key is not renewed in place: its
 own line again is `409` (the fingerprint is taken) until the expired key is removed. To extend a
-key, remove it and add it again: it gets a new id, and `purge_held` on the new key no longer
+key, remove it and add it again: it gets a new id, and `take_back_since` on the new key no longer
 reaches the builds recorded under the old one.
 
 ### Signed requests
@@ -763,7 +762,7 @@ A licensed extension's build declares its licence keys in a key block (see
 trusted source brings the build. The tenant itself is one: its keys count for its own
 [entry](licensing.md#a-licences-entry), `tenant:<tenant>`, only.
 
-- **Every build of the tenant's own source records keys**: a key's publication, a principal's, and
+- **Every build of the tenant's own source records keys**: a key's publication, an administrator's upload, and
   the server administrator's `catalogue add` alike, a body already released (from another path,
   say) included. They count once the build is released in a signed channel that serves the tenant's
   source for the name.
@@ -779,7 +778,7 @@ mirror's, also when placed from the catalogue); a release made before spec 0053 
 a publisher key's fingerprint, or the upstream's fetch; with who placed it and how, as
 [Observability](observability.md#provenance) lists; for an older promotion, the source channel and
 release) is shown to the
-extension's administrators and to holders of `publish` or `promote` covering it. Who made the
+extension's administrators and to holders of `promote` covering it. Who made the
 release is shown to administrators only.
 
 ## Signatures and key rotation

@@ -20,28 +20,25 @@ export interface PublisherKey {
   last_used_at?: string
 }
 
-/** An entry a key's removal with purge_held purged or kept (spec 0053). */
-export interface PurgedEntry {
-  build: string
+/** A version a key's removal took back (spec 0053 phase 5b-1). */
+export interface TakenBackVersion {
+  package_type?: string
   name: string
   version: string
-  platform: string
-  slot: string
-  /** a kept entry's: how many of the tenant's channels hold a release of it */
-  channels?: number
 }
 
-/** What a key's removal with purge_held did: the builds it published that no release held, purged,
- * and those placed, kept and revoked (still served until their bodies are blocked). */
-export interface Purge {
-  purged: PurgedEntry[]
-  kept: PurgedEntry[]
+/** The route of a key's removal: with a time (RFC 3339), every version of the tenant's own source it
+ * published since then is taken back too (spec 0053 phase 5b-1: a stolen key). */
+export function removePath(api: string, id: string, since = '') {
+  return `${api}/publisher-keys/${seg(id)}${since ? `?${new URLSearchParams({ take_back_since: since })}` : ''}`
 }
 
-/** The route of a key's removal: with purge_held, the builds it published that no release holds go
- * too (a stolen key). */
-export function removePath(api: string, id: string, purge: boolean) {
-  return `${api}/publisher-keys/${seg(id)}${purge ? '?purge_held=true' : ''}`
+/** A datetime-local field's value (the browser's local time) as RFC 3339 in UTC without fractions;
+ * '' for none or one that does not parse. */
+export function sinceOf(local: string): string {
+  if (!local) return ''
+  const t = new Date(local)
+  return Number.isNaN(t.getTime()) ? '' : t.toISOString().replace(/\.\d+Z$/, 'Z')
 }
 
 /** The body of POST …/publisher-keys: the public key's line, and its expiry in whole days (0: never),
@@ -61,8 +58,8 @@ export function PublisherKeys() {
   const [line, setLine] = useState('')
   const [days, setDays] = useState(365)
   const [removing, setRemoving] = useState<PublisherKey | null>(null)
-  const [purge, setPurge] = useState(false)
-  const [purged, setPurged] = useState<Purge | null>(null)
+  const [since, setSince] = useState('')
+  const [takenBack, setTakenBack] = useState<TakenBackVersion[] | null>(null)
   const keys = list.data?.data.keys ?? []
   const add = (e: React.FormEvent) => {
     e.preventDefault()
@@ -76,12 +73,12 @@ export function PublisherKeys() {
   }
   const remove = () => {
     const k = removing!
-    const withPurge = purge
+    const from = sinceOf(since)
     setRemoving(null)
-    setPurged(null)
+    setTakenBack(null)
     act(async () => {
-      const r = await client.del<Purge>(removePath(api, k.id, withPurge))
-      if (withPurge) setPurged(r.data)
+      const r = await client.del<{ taken_back: TakenBackVersion[] }>(removePath(api, k.id, from))
+      if (from) setTakenBack(r.data.taken_back ?? [])
     }).then(() => list.reload())
   }
   return (
@@ -110,9 +107,9 @@ export function PublisherKeys() {
           )}
           <Note>A key holds no grant: it publishes any name into the tenant's catalogue, writes the metadata of its own entries and attaches
             their documents, and does nothing else. The channels whose rules or follows take <Mono>{ownSource(tenant)}</Mono> place what it
-            publishes.</Note>
+            publishes. When the server turns tenant keys off, only a server administrator adds and removes them.</Note>
           {failure != null && <ErrorBox error={failure} />}
-          {purged && <PurgeResult purge={purged} />}
+          {takenBack && <TakenBackResult versions={takenBack} />}
           {list.error ? <ErrorBox error={list.error} /> : !list.data ? <Loading /> : keys.length === 0 ? <Empty>No key publishes as the tenant.</Empty> : (
             <Table
               rows={keys}
@@ -122,7 +119,7 @@ export function PublisherKeys() {
                 ['Expires', (k) => (k.expires_at ? when(k.expires_at) : <span className="text-ink-muted">never</span>)],
                 ['Last used', (k) => (k.last_used_at ? when(k.last_used_at) : <span className="text-ink-muted">never</span>)],
                 ['Added', (k) => <span className="text-[13px]">{when(k.created_at)} <span className="text-ink-muted">by <Mono>{k.created_by}</Mono></span></span>],
-                ['', (k) => <Button tone="danger-outline" disabled={busy} onClick={() => { setPurge(false); setRemoving(k) }}>Remove…</Button>],
+                ['', (k) => <Button tone="danger-outline" disabled={busy} onClick={() => { setSince(''); setRemoving(k) }}>Remove…</Button>],
               ]}
             />
           )}
@@ -130,31 +127,26 @@ export function PublisherKeys() {
       </Card>
       <Confirm open={removing !== null} title="Remove this key?" confirm="Remove" danger onConfirm={remove} onClose={() => setRemoving(null)}>
         <p>{removing && <Mono>{removing.fingerprint}</Mono>} stops working at once: CI signing with it can no longer publish.</p>
-        <label className="flex items-center gap-2 text-[13px]">
-          <input type="checkbox" checked={purge} onChange={(e) => setPurge(e.target.checked)} />
-          Also purge the builds it published that no release holds (a stolen key)
-        </label>
-        <p className="text-[13px] text-ink-muted">Those placed in channels stay there, revoked: still served until their bodies are blocked.</p>
+        <Field label="Take back what it published since" hint="optional, for a stolen key: every version it published from then on is taken back">
+          <input className="field" type="datetime-local" value={since} onChange={(e) => setSince(e.target.value)} />
+        </Field>
+        <p className="text-[13px] text-ink-muted">A taken-back version is served and placed nowhere, in any channel, and never published again. The
+          tenant's administrators may lift it from the catalogue.</p>
       </Confirm>
     </>
   )
 }
 
-/** What a removal with purge_held purged, and the entries it kept, revoked. */
-function PurgeResult({ purge }: { purge: Purge }) {
+/** The versions a key's removal took back. */
+function TakenBackResult({ versions }: { versions: TakenBackVersion[] }) {
   return (
     <div role="status" className="flex flex-col gap-2">
-      <p className="m-0">Purged {purge.purged.length} {purge.purged.length === 1 ? 'build' : 'builds'} no release held.</p>
-      {purge.kept.length > 0 && (
-        <>
-          <p className="m-0">Kept, revoked and still served (block their bodies to stop that):</p>
-          <Table rows={purge.kept} rowKey={(k) => k.build} columns={[
-            ['Extension', (k) => <Mono>{k.name}</Mono>],
-            ['Version', (k) => <Mono>{k.version}</Mono>],
-            ['Platform', (k) => <Mono>{k.platform}</Mono>],
-            ['Channels', (k) => String(k.channels ?? 0)],
-          ]} />
-        </>
+      <p className="m-0">Took back {versions.length} {versions.length === 1 ? 'version' : 'versions'} the key published.</p>
+      {versions.length > 0 && (
+        <Table rows={versions} rowKey={(v) => `${v.package_type ?? ''} ${v.name} ${v.version}`} columns={[
+          ['Extension', (v) => <Mono>{v.name}</Mono>],
+          ['Version', (v) => <Mono>{v.version}</Mono>],
+        ]} />
       )}
     </div>
   )

@@ -362,14 +362,15 @@ a full pass monthly and after a storage incident or restore (with `-unmark` afte
 CI's next publication): when the body's record is marked, the stream is uploaded again and the
 mark cleared. `kista admin release list` names the releases of a body. A mirrored body added so
 lands a build of the tenant's own source too, which the channels taking that source may place:
-purge it afterwards (`catalogue purge`; [Repairing a missing or corrupt
-body](administration/backup-restore.md#repairing-a-missing-or-corrupt-body)).
+purge it afterwards (`catalogue purge`, which keeps the build's row as a tombstone; [Repairing a
+missing or corrupt body](administration/backup-restore.md#repairing-a-missing-or-corrupt-body)).
 
 ## Garbage collection
 
-kista deletes what nothing serves and nothing can serve again: Builds without a release (but those
-that wait in the [catalogue](upstreams.md#the-catalogue-and-a-channels-rules) as landed, until the
-catalogue lets them go or an administrator purges them), body records no Build uses, streams no
+kista deletes what nothing serves and nothing can serve again: an upstream's builds without a
+release that the [catalogue](upstreams.md#the-catalogue-and-a-channels-rules) no longer keeps (a
+tenant's own builds stay until an administrator purges them, spec 0053 phase 5b-1; a purge deletes
+the body and keeps the build's row), body records no Build uses, streams no
 record references, `fs` leftovers in `tmp/`, incomplete S3 uploads, and attachment objects without
 a record. A body served by a release is never collected. The catalogue is the server's: a pass
 looks at every source's builds, a deleted tenant's and a removed upstream's included.

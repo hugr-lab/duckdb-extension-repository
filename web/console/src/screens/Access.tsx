@@ -199,11 +199,13 @@ export function GrantTable({ rows, onRevoked, principalColumn, revocable, verbs 
 }
 
 export type Target = 'extension_group' | 'extension' | 'channel' | 'tenant'
+// spec 0053 phase 5b-1: publish is no principal's verb (a publisher key's alone; the upload by hand is
+// a tenant administrator's)
 const verbsFor: Record<Target, string[]> = {
-  extension_group: ['install', 'publish', 'promote', 'admin'],
-  extension: ['install', 'publish', 'promote', 'admin'],
-  channel: ['install', 'publish', 'promote', 'admin'],
-  tenant: ['install', 'publish', 'promote', 'audit', 'admin'],
+  extension_group: ['install', 'promote', 'admin'],
+  extension: ['install', 'promote', 'admin'],
+  channel: ['install', 'promote', 'admin'],
+  tenant: ['install', 'promote', 'audit', 'admin'],
 }
 
 /** The verbs a form offers: the target's, within only, and install alone to an issuer-wide
@@ -211,9 +213,6 @@ const verbsFor: Record<Target, string[]> = {
 export function offeredVerbs(target: Target, principal: string, only?: string[]): string[] {
   return verbsFor[target].filter((v) => (!only || only.includes(v)) && (!principal.startsWith('issuer:') || v === 'install'))
 }
-
-/** Whether a grant is scoped to one channel: on the channel, or on a name or group in one. */
-export const channelScoped = (target: Target, channel: string) => target === 'channel' || (target !== 'tenant' && channel !== '')
 
 /** The body of POST …/grants: channel only when one is chosen, the name under its target's key. */
 export function grantBody(principal: string, target: Target, name: string, channel: string, verbs: string[]) {
@@ -309,10 +308,6 @@ export function GrantForm({ principal, fixed, only, targets, onDone }: {
         <Note>admin on a group manages its extensions' releases. Only a tenant administrator changes who is in the group.</Note>
       )}
       {chosen.includes('admin') && target === 'tenant' && <Note>admin on the whole tenant is everything here, grants included.</Note>}
-      {chosen.includes('publish') && channelScoped(target, channel) && (
-        <Note>publish in a channel publishes nothing: publication is into the catalogue, which takes publish on the name without a channel
-          (spec 0053 phase 4d). Grant it in every channel, or on the whole tenant.</Note>
-      )}
       {failure != null && <ErrorBox error={failure} />}
       {done && <p role="status" className="m-0 text-success">{done}</p>}
       <div><Button type="submit" tone="brand" disabled={busy || chosen.length === 0}>Grant</Button></div>

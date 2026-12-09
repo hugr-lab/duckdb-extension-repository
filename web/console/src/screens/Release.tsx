@@ -89,6 +89,7 @@ export function Release() {
         eyebrow={<><Link to={`${base}/channels/${seg(c)}`} className="no-underline">{c}</Link> / <Link to={`${base}/channels/${seg(c)}/extensions/${seg(r.name)}`} className="no-underline">{r.name}</Link></>}
         title={<><span className="font-mono">{r.name}</span> {r.version}</>}>
         <span className="pb-1"><Badge>{r.state}</Badge></span>
+        {r.withdrawn && <span className="pb-1"><Badge>taken back</Badge></span>}
         <span className="pb-1"><Badge>{r.visibility}</Badge></span>
         <div className="ml-auto flex flex-wrap gap-2">
           {changes(r).map((ch) => (

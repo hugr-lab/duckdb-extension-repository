@@ -15,7 +15,7 @@ itself is never served to DuckDB.
 
 This page walks through what a tenant's administrators do with it. The reference is in
 [The catalogue and a channel's rules](upstreams.md#the-catalogue-and-a-channels-rules),
-[Holds](upstreams.md#holds), [Withdrawals](upstreams.md#withdrawals) and
+[Holds](upstreams.md#holds), [Take-backs](upstreams.md#take-backs) and
 [Publishing into the catalogue](publishing.md#publishing-into-the-catalogue); the design is
 [spec 0033](https://github.com/hugr-lab/duckdb-extension-repository/blob/main/specs/0033-catalogue/spec.md).
 
@@ -23,12 +23,12 @@ This page walks through what a tenant's administrators do with it. The reference
 
 | Part | What it is |
 | --- | --- |
-| **Source** | where a build came from: `upstream:<name>` (a mirror of DuckDB's core or community repository, another repository, a bundle's), or `tenant:<tenant>`, the tenant itself (what its CI publishes with its publisher keys, its principals' publications and its administrators' adds: one source). |
-| **Entry** | a build of a source: name, version, platform, DuckDB version or C API, verified once, at arrival, against its source's signature. A version is immutable within its source. |
+| **Source** | where a build came from: `upstream:<name>` (a mirror of DuckDB's core or community repository, another repository, a bundle's), or `tenant:<tenant>`, the tenant itself (what its CI publishes with its publisher keys and its administrators upload by hand: one source). |
+| **Entry** | a build of a source: name, version, platform, DuckDB version or C API, verified once, at arrival, against its source's signature. A version is immutable within its source, a purged build's included. |
 | **Rule** | a channel's choice for a name: the source it serves it from, and a mode (below). |
 | **Follow** | a channel taking a whole source: every name of it the channel has no rule for, in a mode as a rule's (`auto` by default, or `manual`). |
 | **Delay** | the channel's hold: how long its automatic placements wait after a build's arrival. The one delay (spec 0053): a source has no hold, and a placement by hand never waits. |
-| **Withdrawal** | a server administrator taking back a version of the tenant's own source: served nowhere in the tenant from then on. |
+| **Take-back** | a version taken back by its source's tenant or a server administrator, with a reason: served and placed nowhere, in any channel, and never arriving again (spec 0053 phase 5b-1). |
 | **Metadata** | an entry's icon (a small square PNG) and summary (one line of plain text), the same for every version: [below](#give-an-entry-an-icon-and-a-summary). |
 
 A rule's mode says what the channel takes:
@@ -47,12 +47,12 @@ A placement by hand is the manual rule: placing a version where the name has no 
 The tenant's own source, `tenant:<tenant>`, is a source as any other: a channel follows it or takes
 its names by `auto` or `manual` rules, and what arrives from it is placed at once by the channels
 that take it, after each one's delay. A channel taking it automatically places whatever the
-tenant's keys and principals publish: give `prod` a delay, or `manual` rules, and let a promote
+tenant's keys and administrators publish: give `prod` a delay, or `manual` rules, and let a promote
 holder move tested versions from `staging`.
 
-A version in the catalogue is **available**, **revoked** (its publisher key revoked with
-`purge_held` after it was released: it stays where it is, but no one places it again) or
-**withdrawn** (by a server administrator, with a reason: served nowhere).
+A version in the catalogue is **available** or **taken back** (with a reason: served and placed
+nowhere). A build stays in the catalogue until it is purged, or, an upstream's, trimmed
+([Upstreams](upstreams.md#the-catalogue-and-a-channels-rules)): a release no longer takes it out.
 
 ## Common tasks
 
@@ -85,7 +85,8 @@ The tenant's CI publishes into the catalogue with its [publisher
 keys](publishing.md#publisher-keys) (the [developer kit's
 route](publishing.md#publishing-into-the-catalogue), the one publication route), and its
 administrators add builds by hand (`catalogue add`): both land as the tenant's own source,
-`tenant:acme`, and reach no channel by themselves. A channel takes them by a rule per name, or by
+`tenant:acme`, and reach no channel by themselves. An upload by hand is a tenant administrator's
+(spec 0053 phase 5b-1: no grant carries `publish`; CI uses keys). A channel takes them by a rule per name, or by
 following the source; what arrives is placed at once by the channels that take it so, after each
 one's delay:
 
@@ -108,7 +109,7 @@ with `{"mode": …}`, or the console's **Follow mode** and **Make manual…** / 
   name loses the name; the channel keeps serving what the rule names;
 - **between two follows, the one set first wins a name that has no rule** among those that offer
   it: whose source has a build of it the channel can serve (it fits the channel's DuckDB versions,
-  or its C API; checked, neither withdrawn nor revoked, its body not blocked, not purged). A follow
+  or its C API; checked, not taken back, its body not blocked, not purged). A follow
   offering nothing of the name the channel can serve neither takes it nor stands in the way of a
   later follow that does. Adding a DuckDB version or a C API maximum to the channel makes its
   follows look again at the next pass;
@@ -144,9 +145,8 @@ channel's previous channel of the [order](administration/tenants-and-channels.md
 which must serve the name from that source, with its visibility there (public or private; a
 mirror's no wider than its upstream now), and learns of nothing else (`404`): that is how a tested
 version moves from `staging` to `prod` (the console's **Promote…**). Its builds for DuckDB versions
-or platforms that arrive later follow it. A revoked build is placed by no one: a placement by hand
-skips the version's revoked builds, and is refused (`409`, `…/revoked`) only when nothing else of
-the version is left.
+or platforms that arrive later follow it. A taken-back version is placed by no one (`409`,
+`…/withdrawn`).
 
 ### Know what waits
 
@@ -155,7 +155,7 @@ kista says what waits for an administrator, and when what waits for a channel's 
 
 - **What a rule waits for.** A channel's `GET …/sources` answers, per rule, `waiting`:
   the newest version the rule could take that the channel has not had, as the placement pass reads
-  its candidates (an entry neither withdrawn nor revoked, its body not blocked, for a DuckDB version
+  its candidates (an entry not taken back, its body not blocked, for a DuckDB version
   the channel serves, newer than everything its cells have or had from the source, yanked and
   purged releases included).
   Under an `auto` rule it is what the next look places, once the channel's delay has passed; under a
@@ -207,7 +207,7 @@ available version is placed by the next pass. The other source's releases stay s
 ### Hold
 
 A channel's hold is its **delay**, the one delay (spec 0053): its automatic placements (rules and
-follows) wait that long after a build's arrival. Time to look at a build, or to revoke a stolen key
+follows) wait that long after a build's arrival. Time to look at a build, or to remove a stolen key
 before an automatic placement serves it:
 
 ```bash
@@ -217,11 +217,11 @@ kista admin channel hold acme/prod 2d
 A channel's delay applies to its automatic placements only, and changing it applies at once. A
 source has no hold, and a placement by hand never waits.
 
-**A stolen key.** Removing one of the tenant's publisher keys with `-purge-held`
-(`?purge_held=true`) purges every build published with it that no release holds. A build already
-placed (by a rule, a follow or by hand) stays where it is,
-revoked: no one places it again, but it is still served there. **Block its body** (`kista admin block add`) to stop serving it. A channel's
-delay is the time to do so before an automatic placement serves a stolen key's build.
+**A stolen key.** Removing one of the tenant's publisher keys with `-take-back-since <time>`
+(`?take_back_since=<RFC 3339>`) takes back every version of the tenant's own source it published
+at or after that time: served nowhere at once, wherever it was placed
+([Publishing](publishing.md#a-stolen-key)). A channel's delay is the time to do so before an
+automatic placement serves a stolen key's build.
 
 ### Visibility
 
@@ -232,31 +232,45 @@ made public. The credential or the bundle it came through is a ceiling besides: 
 `allow_public`, its releases stay private whatever the upstream says. Making a release private no
 longer makes its build private (spec 0053): another channel may still take the build publicly.
 
-### Purge a build placed nowhere
+### Purge a build no release holds
 
 ```bash
 kista admin catalogue list acme -name maps
 kista admin catalogue show acme tenant:acme maps   # each build's id, state and where it is released
-kista admin catalogue purge acme <build id>
+kista admin catalogue purge <build id>             # the server's
 ```
 
-A build that was never released is deleted, and its slot is free again (no one could have installed
-it). A withdrawn build is never purged.
+A build no release holds (never released, released once, or taken back) may be purged by the
+tenant's administrators (the console's **Purge…**, `DELETE …/catalogue/builds/{id}`), or by a server
+administrator (`DELETE /api/v1/catalogue/builds/{id}`, the CLI). Its
+body is deleted and its row kept as a tombstone: the version stays immutable, so another body of it
+is refused for every tenant, and the same body published again brings the build back.
 
-**Room.** Each source's builds placed nowhere are bounded by `catalogue.max_bytes` (`429`,
-`catalogue-full`); purging a build placed nowhere frees its room at once.
+**Room.** Each source's builds and stored bodies are bounded by `catalogue.max_bytes` (`429`,
+`catalogue-full`); purging frees a body's room at once. The tenant's own builds stay until purged.
 
-### Withdraw a version of the tenant's own
+### Take back a version of the tenant's own
 
-A server administrator, never a tenant administrator:
+The tenant's administrators take back a version of its own source, with a reason (the console's
+**Take back…**, or the API); a server administrator takes back a version of any source:
+
+```text
+POST /api/v1/tenants/acme/catalogue/extensions/geo_tools/versions/1.4.0/take-back
+{"reason": "CVE-2026-0001"}
+```
 
 ```bash
-kista admin catalogue withdraw acme tenant:acme geo_tools 1.4.0 -reason "CVE-2026-0001"
+kista admin catalogue take-back tenant:acme geo_tools 1.4.0 -reason "CVE-2026-0001"   # the server's
 ```
 
-Every channel of the tenant stops serving it at once, and no build of the version arrives from that
-source again. The tenant's administrators are told by a `catalogue.withdrawn` event. An `auto` rule
-does not fall back to an older version by itself: a newer version, or a placement by hand, is needed.
+Every channel holding it, in any tenant, stops serving it at once, and no build of the version
+arrives from that source again, for any platform. The source's tenant and the server are told by a
+`catalogue.withdrawn` event naming who took it back; every other tenant holding it, without that.
+An `auto` rule does not fall back to an older version by itself: a newer version, or a placement by
+hand, is needed. The tenant's administrators lift what the tenant took back (the console's
+**Lift…**, `DELETE …/catalogue/take-backs?name=&version=`); what the server took back is a server
+administrator's to lift (`kista admin catalogue lift <source> <name> <version>`). See
+[Take-backs](upstreams.md#take-backs).
 
 ### Give an entry an icon and a summary
 
@@ -317,7 +331,7 @@ The lengths and the icon's bounds below are the defaults of the
 ## In the console
 
 - **Catalogue** (tenant administrators: their home, spec 0041) is a matrix: every source and name
-  with its icon, summary and versions (each marked revoked or withdrawn), against the tenant's
+  with its icon, summary and versions (each taken back one marked), against the tenant's
   signed channels, each cell the channel's rule, what waits under it, a failed placement, another
   source's rule, and **+ Rule…**; filtered by a name prefix and a source. **Needs
   a decision** under it is the [queue](#know-what-waits), with its count. An entry's page is per
@@ -325,11 +339,12 @@ The lengths and the icon's bounds below are the defaults of the
   licence, its links and licence text, **Edit…** (the summary, the links, the licence text, a PNG
   file, or removing the icon; it starts from the metadata and the bounds the API answers when it
   opens) on the tenant's own sources, and each version's builds: platform, DuckDB version or C API,
-  state (withdrawn and why, revoked), visibility and the channels it is placed in. **Place…**
-  places an available version into a signed channel where the caller holds `promote` on the name
-  (privately, or not current); **Purge…** deletes a build placed
-  nowhere; a server administrator withdraws a version of the tenant's own with **Withdraw…** and a
-  reason.
+  state (taken back, and when), visibility and the channels it is placed in; a taken-back version of
+  the tenant's own shows its reason, when and who. **Place…** places an available version into a
+  signed channel where the caller holds `promote` on the name (privately, or not current);
+  **Purge…** deletes a build no release holds; the tenant's administrators take back a version of
+  its own source with **Take back…** and a reason, and lift what the tenant took back with
+  **Lift…**.
 - A channel's **Sources** tab (its administrators) shows each name's source, the rule's mode, the
   version the channel holds and what waits (`waiting`, and `waits_until` while the channel's delay
   lasts), and the placement pass's last outcome;

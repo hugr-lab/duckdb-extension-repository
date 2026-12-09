@@ -318,7 +318,7 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
             again (an eager mirror or a bundle-mode one).</Note>
         ) : (
           <Note>A follow takes a name of its source the channel has no rule for once the source has a build of it the channel can serve
-            (fitting its DuckDB versions or C API, not withdrawn, revoked or blocked): <b>auto</b> places each new version once the
+            (fitting its DuckDB versions or C API, not taken back or blocked): <b>auto</b> places each new version once the
             channel's hold (its delay) has passed, <b>manual</b> takes the names and leaves their versions to be placed by hand. It skips
             a name a rule of the channel names another source for, and one with no rule that a follow set before it takes; a rule naming
             the source takes such a name. A name it skips is told once, as the event <Mono>follow.skip</Mono>, when its source brings a
