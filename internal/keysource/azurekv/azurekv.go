@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -255,6 +256,10 @@ func describe(err error) error {
 		reqID := ""
 		if re.RawResponse != nil {
 			reqID = re.RawResponse.Header.Get("x-ms-request-id")
+		}
+		if re.StatusCode == http.StatusNotFound { // no such key: a reference's error, which another try does not change
+			return fmt.Errorf("%w: azurekv: the vault answered %d %s (request %s)", keysource.ErrKey, re.StatusCode, clean(errorCode, re.ErrorCode),
+				clean(requestID, reqID))
 		}
 		return fmt.Errorf("azurekv: the vault answered %d %s (request %s)", re.StatusCode, clean(errorCode, re.ErrorCode), clean(requestID, reqID))
 	}

@@ -395,3 +395,23 @@ func TestAWSAnswers(t *testing.T) {
 		t.Errorf("a credential failure: %v", err)
 	}
 }
+
+// Spec 0053 phase 5b-4 (coordinator's post-PR review): a key that does not exist is refused, ErrKey,
+// as another try does not change it (a typo'd key id refuses kista's start); access denied may be IAM
+// still propagating, and is not.
+func TestAWSMissingKey(t *testing.T) {
+	for body, refused := range map[string]bool{
+		`{"__type":"NotFoundException","message":"no such key"}`:        true,
+		`{"__type":"AccessDeniedException","message":"not authorized"}`: false,
+	} {
+		f := newFake(t)
+		f.errorBody = body
+		reg := keysource.NewRegistry(signer.Resolver{})
+		if err := reg.Add("src", source(t, f, false), keysource.Options{Allow: []string{"*"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reg.Open(t.Context(), "src:"+keyID); err == nil || errors.Is(err, keysource.ErrKey) != refused {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
