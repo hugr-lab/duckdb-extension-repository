@@ -87,7 +87,7 @@ Taken in drafting and review, following the owner's decisions (not the owner's o
   events too.
 - Removing a source keeps its licences and visibility rows, bound to its id.
 - Licences an upstream or a bundle brings are server rows every tenant serves; a tenant's own
-  licence of the entry wins there.
+  licence of the entry wins there while it counts *(coordinator, review of 5b-3)*.
 - A release may be public only if its build is public, unless the channel's tenant is the
   build's source.
 - The trim applies to upstream sources only.
@@ -1887,7 +1887,7 @@ and works after it, in the interim written with it. No new test waits out a real
        entries (`sourcesOf`, the interim's: an upstream is a tenant's until 5b-6), by name and entry, its
        own row of an entry first; `ListLicenses`, `NameLicenses` and `EntryLicenses` read them for a
        tenant; `ServerLicenses` reads the server rows, of one entry by `tenant_id IS NULL AND
-       entry_source = ?`, by entry and name as `ux_licenses_server` orders them (`ListLicenses` for `""`).
+       entry_source = ?`, by entry and name as `ux_licenses_server` orders them.
        On PostgreSQL with 300 tenants of 5 upstreams of 30 names
        (45,000 server rows, 9,000 tenants' rows) a tenant's list of 180 candidates is an index scan of
        each level (`ux_licenses_tenant`; `ix_sources_tenant`, then `ux_licenses_server` by entry):
@@ -2000,12 +2000,26 @@ and works after it, in the interim written with it. No new test waits out a real
        `TestServerLicencePerChannel` (the serve package: the tenant's own row's key live in prod and not
        in nightly, prod serving it and nightly the server row). `carry` sorts stably, a tie broken by
        level (the tenant's own first) and the licence's id, so the export's per-name choice is the same
-       every time. `ServerList ?source=` reads one entry's rows (`ServerLicenses`), not every row.
+       every time; the tie-breaks are defensive: `Exportable` hands it one licence an entry. `ServerList ?source=` reads one entry's rows (`ServerLicenses`), not every row.
        `Tx.NameLicenses` loses its dead server branch. A removed upstream's server row in a tenant's
        answers names its upstream from its source's row, read once per answer, as the server's answers
        do. Wording: a read answers "else the first: its own, or the server row when it has none"; the
        tenant's `403` is "on an entry where it has no row of its own"; the console says "while it
        counts" wherever a tenant's own wins.
+     - **The post-PR review** *(coordinator, post-PR review of 5b-3)*: an entry's licence on its
+       catalogue page (`SourceLicence`, also in Decisions and Pipeline) lists both rows keyed by level,
+       the server's marked `server` and, where there are two, the one served (`servedRow`: the first
+       valid or in grace whose key the entry's live keys hold); a removed upstream's server row names
+       it "<name> (removed)" without a link (its name may be another upstream's now); the remove
+       confirmations say the server row is served where it counts, and that a tenant's own counts
+       there; `TestServedChoice` gains both rows counting for nothing (`Get` and `Token` answer the
+       tenant's own, nothing exported), which kills the reviewers' `cands[len(cands)-1]`;
+       `ListLicenses` loses its server branch (`ServerLicenses` reads the server rows). The server's
+       routes name an upstream `upstream:<id>` until 5b-5 makes upstream names unique server-wide (the
+       routes, `server.go` and `api.md` agree). **Licence answers naming a removed upstream are a
+       deliberate exception to Q13** (5c's removed source's name in place of `upstream:(removed)`): a
+       tenant's licence routes name its entry by the id form, `upstream-id:<id>`, which a write needs to
+       reach it, and its upstream by the name its source's row keeps.
 4. **5b-4, credentials at the server** (migration `0073_server_credentials`, precheck with
    `tenant_credentials`; about 700 written, 1,300 removed).
    - Schema: `credentials (id, name unique, token_url, client_id, scope, audience, prefix,
@@ -2109,8 +2123,10 @@ and works after it, in the interim written with it. No new test waits out a real
    - Console: Upstreams (list, page, New upstream) and Bundle uploads move to the server area, the
      tenant's Upstreams tab goes, and the upstream page's followers list goes until 5c (P28). CLI:
      `upstream …` without a tenant (the tenant's form exits `2`, naming it); `catalogue add` keeps
-     its tenant (the tenant's own source). Also `Licenses.tsx:235,428-451` and
-     `web/console/e2e/run.sh:156` *(coordinator, review)*.
+     its tenant (the tenant's own source). Also `Licenses.tsx`'s `LicenseView` Source fact (its link to
+     the tenant's upstream page) and `Relays` (the tenant's relaying upstreams and their sync), and
+     `web/console/e2e/run.sh:156` *(coordinator, review; symbols for the line numbers: post-PR review of
+     5b-3)*.
    - Docs: `upstreams.md`, `catalogue.md`, `concepts.md`, `tenants-and-channels.md`,
      `configuration.md`, `access.md`, `security.md`, `api.md`, `commands.md`, `console.md`,
      `deployment/air-gapped.md` (its `ci=` blocks, which `deploy/air-gapped/test.sh` runs),
@@ -2189,7 +2205,8 @@ once the build has landed in the catalogue (`400` before), then `POST …/{id}/r
 entitled customer tenant; `documents.set` and `documents.clear` in the tenant, at the server and in
 the developer's tenant *(5b-2)*; no `publish` in grants; licences as today, written per tenant with
 the server token on the tenant's route (`POST /api/v1/tenants/{t}/licenses?source=`), each answer
-with `level` (`tenant` for these), a tenant's own row winning over the entry's server row; a server
+with `level` (`tenant` for these), a tenant's own row winning over the entry's server row while it
+counts (within its grace, its key not refused and live); a server
 row's changes (`license.remove`, `license.change`) server events, a tenant's write of a server row
 `403` `forbidden`, the server rows at `GET /api/v1/licenses` *(5b-3)*;
 the event watcher without `client_key.*` and the tenant credentials' kinds (a `kind` filter naming them is `400`),
@@ -2358,7 +2375,7 @@ take-backs.
   released only by a rule; a private build released public only by its source's tenant; a
   tenant's purge and deletion free no build; a take-back reaches every tenant and skips a
   deleting one; a taken-back version refused at intake; the three document rules; no documents
-  in a public view; a tenant's licence winning over a server row; precedence of rules;
+  in a public view; a tenant's licence winning over a server row while it counts; precedence of rules;
   passthrough's checks and its fail-closed event; licences and visibility surviving a source's
   removal.
 - End to end with the pinned DuckDB: two tenants take one entry, one with a licence; an own
@@ -2376,7 +2393,7 @@ take-backs.
 | 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a) |
 | 0010 | Source events are server events; the read by source |
 | 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2) |
-| 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it (phase 5b-3) |
+| 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it while it counts (phase 5b-3) |
 | 0013, 0020, 0024 | Chart values, recipes and bootstrap express rules, follows and the tenant's keys |
 | 0014 | An import is the server's; an export carries the channel's index; feeds go |
 | 0016 | The collector is server-wide; the trim is upstream sources' only; a build's purge is refused under a release and keeps a tombstone; `catalogue.max_bytes` bounds a source's backlog, the builds no release holds (phase 5b-1) |
