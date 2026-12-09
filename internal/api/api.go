@@ -180,8 +180,6 @@ const (
 	typeTenantLimit   = "tenant-limit"   // a tenant limit reached (spec 0038): no Retry-After, it clears as room is freed
 	// typeSource: another source holds the name in the channel (spec 0031)
 	typeSource = "source"
-	// typeRevoked: a revoked entry placed (spec 0053 phase 4d: nothing places it again)
-	typeRevoked = "revoked"
 	// typeWithdrawn: a withdrawn entry (spec 0033 phase B): placed nowhere, its release never made
 	// active again, its body never arriving again in its source
 	typeWithdrawn = "withdrawn"
@@ -201,7 +199,7 @@ var titles = map[string]string{typeUnauthorized: "Unauthorized", typeNotFound: "
 	typeRequired: "Precondition Required", typeTooLarge: "Content Too Large", typeMediaType: "Unsupported Media Type",
 	typeRateLimited: "Rate Limited", typeUploadSlots: "Upload Slots Taken", typeIngestBusy: "Ingest Busy", typeChunksBusy: "Chunks Busy",
 	typeCatalogueFull: "Catalogue Full", typeIssuerBusy: "Issuer Busy", typeUnavailable: "Service Unavailable", typeSource: "Another Source Holds the Name",
-	typeRevoked: "Revoked", typeWithdrawn: "Withdrawn", typeRetired: "Retired", typeStale: "Stale", typeTenantLimit: "Tenant Limit Reached",
+	typeWithdrawn: "Withdrawn", typeRetired: "Retired", typeStale: "Stale", typeTenantLimit: "Tenant Limit Reached",
 	typeEgressHost: "Host Not Allowed"}
 
 // problem writes application/problem+json. 401 and 404 have constant bytes.
@@ -775,10 +773,6 @@ func init() {
 		{"tenants/{t}/upstreams/{name}/fetch", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).setFetch)}},
 		// spec 0053 phase 4b: its own matrix's DuckDB versions
 		{"tenants/{t}/upstreams/{name}/duckdb-versions", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).setDuckDBVersions)}},
-		// spec 0039: the switch applying a kista remote's revocations, those stored, an administrator's lift
-		{"tenants/{t}/upstreams/{name}/revocations", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).upstreamRevocations),
-			http.MethodPost: mb(pathAdmin, (*Handler).setRevocations)}},
-		{"tenants/{t}/upstreams/{name}/revocations/{build}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).liftRevocation)}},
 		// spec 0039 PR 2: the names a mirror's "*" took from its kista remote
 		{"tenants/{t}/upstreams/{name}/names", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).upstreamNames)}},
 		{"credentials", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listCredentials)}},

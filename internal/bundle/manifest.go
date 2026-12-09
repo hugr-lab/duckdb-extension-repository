@@ -78,8 +78,9 @@ type Plan struct {
 	// only when it is set: a licence's sub.
 	Licenses      bool   `json:"licenses,omitempty"`
 	LicenseHolder string `json:"license_holder,omitempty"`
-	// AcceptsRevocations says the site takes a source's revocations (spec 0039): a site at this
-	// version writes it, and only then may a bundle carry them.
+	// AcceptsRevocations says the site takes a source's revocations (spec 0039): only then may a
+	// bundle carry them. Spec 0053 phase 5b-1: no site writes it any more, and an export carries none
+	// whatever a plan says (the member stays for the format until phase 6c).
 	AcceptsRevocations bool `json:"accepts_revocations,omitempty"`
 }
 
@@ -157,7 +158,8 @@ type Source struct {
 	Licenses []License `json:"licenses,omitempty"`
 	// Revocations are the exporting channel's revoked rows of the source's names (spec 0039), as
 	// its -/revocations route shows them, by (name, version, platform, body hash): only for a plan
-	// that accepts them, in a v2 manifest.
+	// that accepts them, in a v2 manifest. Spec 0053 phase 5b-1: an export writes none, and an import
+	// never applies them (the member stays for the format until phase 6c).
 	Revocations []Revocation `json:"revocations,omitempty"`
 }
 
@@ -619,8 +621,8 @@ func (m *Manifest) Validate(now time.Time) error {
 
 // validateRevocations checks a source's revocations (spec 0039): only in a v2 manifest, at most
 // MaxRevocations, in canonical order, each of a name the source's cells name, a version, platform,
-// body hash of their grammars; a state and a reason of at most MaxDetail bytes, which the import
-// reads (a state it does not know is a yank, spec 0046) and cleans rather than refuses.
+// body hash of their grammars; a state and a reason of at most MaxDetail bytes (any state: spec
+// 0046). Spec 0053 phase 5b-1: the import never applies them.
 func (s Source) validateRevocations(format string, cells map[[3]string]bool) error {
 	if len(s.Revocations) == 0 {
 		return nil

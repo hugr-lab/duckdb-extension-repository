@@ -196,17 +196,17 @@ func TestRetiredRelease(t *testing.T) {
 			t.Fatalf("the re-signer signs it: %+v %v", us, err)
 		}
 
-		// an upstream's yank of it, then the lift: retired again, retired_from kept, a new grace
+		// a yank of it, then its restore: retired again, retired_from kept, a new grace
 		at = at.Add(time.Hour)
 		prior := r.State
-		inTx(t, s, func(tx *store.Tx) error { return tx.SetReleaseState(ctx, &r, store.ReleaseYanked, "system:upstream") })
+		inTx(t, s, func(tx *store.Tx) error { return tx.SetReleaseState(ctx, &r, store.ReleaseYanked, "os:1:t") })
 		inTx(t, s, func(tx *store.Tx) error {
-			got, err := tx.ReleaseByID(ctx, r.ID)
+			got, err := tx.GetRelease(ctx, ch.ID, r.ID)
 			if err != nil || got.State != store.ReleaseYanked || got.RetiredFrom != store.ReleaseDeprecated {
 				t.Errorf("yanked: %+v %v", got, err)
 			}
 			at = at.Add(24 * time.Hour)
-			return tx.SetReleaseState(ctx, &got.Release, prior, "os:1:t")
+			return tx.SetReleaseState(ctx, &got, prior, "os:1:t")
 		})
 		inTx(t, s, func(tx *store.Tx) error {
 			got, err := tx.GetRelease(ctx, ch.ID, r.ID)

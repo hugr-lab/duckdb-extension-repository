@@ -631,10 +631,14 @@ func TestAdminCLI(t *testing.T) {
 	if !strings.Contains(got, keyID) || !strings.Contains(got, "ssh-ed25519") || !strings.Contains(got, "ci ed25519") {
 		t.Fatalf("key list: %q", got)
 	}
-	// revoking a key purges its unreleased builds (spec 0053)
-	run(2, "tenant", "publisher-key", "list", "acme", "-purge-held")
-	if got := run(0, "tenant", "publisher-key", "remove", "acme", keyID, "-purge-held"); !strings.Contains(got, "purged 0 builds no release held") {
-		t.Fatalf("a key removed with -purge-held: %q", got)
+	// a key removed with -take-back-since takes back what it published since then (spec 0053 phase
+	// 5b-1); -purge-held is gone, naming it
+	run(2, "tenant", "publisher-key", "list", "acme", "-take-back-since", "2026-12-01T00:00:00Z")
+	run(2, "tenant", "publisher-key", "remove", "acme", keyID, "-purge-held") // its message: TestRemovedCommandValues
+	run(2, "tenant", "publisher-key", "remove", "acme", keyID, "-take-back-since", "yesterday")
+	if got := run(0, "tenant", "publisher-key", "remove", "acme", keyID, "-take-back-since", "2026-12-01T00:00:00Z"); !strings.Contains(got, "TYPE") ||
+		strings.Contains(got, "duckdb_extension") {
+		t.Fatalf("a key removed with -take-back-since: %q", got)
 	}
 	run(1, "tenant", "publisher-key", "remove", "acme", keyID)
 	if got := run(0, "tenant", "publisher-key", "list", "acme"); strings.Contains(got, keyID) {
@@ -954,7 +958,10 @@ func TestRemovedCommandValues(t *testing.T) {
 		{"publisher", "add", "acme", "ci"}, {"publisher", "key", "list", "acme", "ci"}, {"publisher", "show", "acme", "ci"},
 		{"tenant", "create", "acme", "-domain", "default"}, {"blob", "gc", "-domain=default"}, {"blob", "verify", "--domain", "default"},
 		{"tenant", "limits", "acme", "-bytes", "1GiB"}, {"tenant", "limits", "acme", "-publishers=1"},
-		{"catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "x"}} {
+		{"catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "x"},
+		// spec 0053 phase 5b-1
+		{"upstream", "revocations", "acme", "core"}, {"upstream", "revocation", "lift", "acme", "core", "b"},
+		{"upstream", "add", "acme", "x", "-revocations"}, {"tenant", "publisher-key", "remove", "acme", "k", "-purge-held"}} {
 		if removedCommand(args) == "" {
 			t.Errorf("%v not refused", args)
 		}
@@ -965,10 +972,16 @@ func TestRemovedCommandValues(t *testing.T) {
 			t.Errorf("%v: %q", args, why)
 		}
 	}
-	// spec 0053 phase 5b-1: catalogue withdraw names the take-back and its lift
-	if why := removedCommand([]string{"catalogue", "withdraw"}); !strings.Contains(why, "catalogue take-back <source> <name> <version>") ||
-		!strings.Contains(why, "catalogue lift") {
-		t.Errorf("catalogue withdraw: %q", why)
+	// spec 0053 phase 5b-1: catalogue withdraw names the take-back and its lift; so do the upstream's
+	// revocations, which are never read or applied; -purge-held names -take-back-since
+	for _, args := range [][]string{{"catalogue", "withdraw"}, {"upstream", "revocations"}, {"upstream", "revocation", "lift"}} {
+		if why := removedCommand(args); !strings.Contains(why, "catalogue take-back <source> <name> <version>") ||
+			!strings.Contains(why, "catalogue lift") {
+			t.Errorf("%v: %q", args, why)
+		}
+	}
+	if why := removedCommand([]string{"tenant", "publisher-key", "remove", "acme", "k", "--purge-held"}); !strings.Contains(why, "-take-back-since") {
+		t.Errorf("-purge-held: %q", why)
 	}
 	// the removed limits name what replaces them
 	if why := removedCommand([]string{"tenant", "limits", "acme", "-upstreams", "3"}); !strings.Contains(why, "catalogue.max_bytes") ||

@@ -48,9 +48,6 @@ var (
 	ErrBundle = errors.New("upstream: a bundle-mode upstream is filled by bundle imports, not runs")
 	// ErrPaused is a run asked of a paused upstream (409).
 	ErrPaused = errors.New("upstream: the upstream is paused; resume it first")
-	// ErrNotLiftable is a lift of a revocation nothing applied of is left to lift: never applied
-	// (the switch off), or lifted already (409, spec 0039).
-	ErrNotLiftable = errors.New("upstream: nothing applied of the revocation is left to lift")
 )
 
 // Fetcher is egress as upstreams use it.
@@ -128,12 +125,9 @@ type Spec struct {
 	// FollowIn is the bootstrap's sugar (spec 0053 phase 4b: its upstreams[].channel): a channel that
 	// follows the upstream (auto), made with it. An upstream has no home channel (phase 4d): the API and
 	// the CLI make one without, and channels follow it.
-	FollowIn   string
-	Credential string // a configured credential's name (phase 3), or tenant:<name> (spec 0049)
-	FetchMode  string // a mirror's: eager (the default) or lazy (spec 0032)
-	// Revocations applies the remote's revocations (spec 0039): a repository mirror of a kista, or a
-	// bundle-mode upstream.
-	Revocations     bool
+	FollowIn        string
+	Credential      string // a configured credential's name (phase 3), or tenant:<name> (spec 0049)
+	FetchMode       string // a mirror's: eager (the default) or lazy (spec 0032)
 	Keys, Platforms []string
 	Entries         []store.UpstreamEntry
 	// DuckDBVersions is the upstream's own list of DuckDB versions, its matrix's (spec 0053 phase 4b:
@@ -251,26 +245,17 @@ func (s *Service) CheckSource(ctx context.Context, tenant string, sp Spec) (stor
 			return u, fmt.Errorf("%w: %w", store.ErrInvalid, err)
 		}
 	}
-	// spec 0039: a repository mirror's remote is a kista when its -/revocations answers kista's shape;
-	// read once now (each run's pass reads it again), and needed for the switch
-	if u.Kind == store.UpstreamRepo && u.Mode == store.ModeMirror {
+	// spec 0039: "*" on a repository mirror takes a kista remote, whose -/names answers kista's shape;
+	// read once now (spec 0053 phase 5b-1: a remote's revocations are never read)
+	if u.Kind == store.UpstreamRepo && u.AnyMirror() {
 		kista, err := s.probeKista(ctx, tenant, u)
-		if err != nil && sp.Revocations {
+		if err != nil {
 			return u, err
 		}
 		u.RemoteKista = kista
-		if err != nil && u.AnyMirror() {
-			return u, err
-		}
 	}
 	if err := anyAllowed(u, u.RemoteKista); err != nil {
 		return u, err
-	}
-	if sp.Revocations {
-		if err := revocationsAllowed(u, u.RemoteKista); err != nil {
-			return u, err
-		}
-		u.Revocations = true
 	}
 	return u, nil
 }
@@ -399,9 +384,6 @@ func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t sto
 		"keys": u.Keys, "platforms": u.Platforms, "extensions": names, "credential": u.Credential}
 	if u.Mode == store.ModeMirror {
 		f["fetch"] = u.FetchMode
-	}
-	if u.Revocations {
-		f["revocations"] = true // spec 0039
 	}
 	if len(u.DuckDBVersions) > 0 {
 		f["duckdb_versions"] = u.DuckDBVersions // spec 0053 phase 4b: its own matrix
@@ -838,7 +820,7 @@ func (s *Service) PutEntry(ctx context.Context, a authz.Actor, tenant, name stri
 				return err
 			}
 			if kista && !u.RemoteKista {
-				if err := tx.SetUpstreamRemote(ctx, u.ID, true, u.RevocationsETag); err != nil {
+				if err := tx.SetUpstreamRemote(ctx, u.ID, true); err != nil {
 					return err
 				}
 				u.RemoteKista = true
@@ -960,7 +942,7 @@ func (s *Service) Sync(ctx context.Context, a authz.Actor, tenant, name string, 
 
 // cellOutcomes are the outcomes a cell records (spec 0053 phase 4b: the catalogue's).
 var cellOutcomes = []string{store.CellLanded, store.CellUnchanged, store.CellConflict, store.CellMissing, store.CellRejected,
-	store.CellBlocked, store.CellFailed}
+	store.CellBlocked, store.CellFailed, store.CellTakenBack}
 
 // CellOutcomes are the outcomes a cell records, which the cells filter takes besides NotAsked.
 func CellOutcomes() []string { return slices.Clone(cellOutcomes) }

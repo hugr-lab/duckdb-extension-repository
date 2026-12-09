@@ -42,10 +42,6 @@ func TestOlderThanSourceRecords(t *testing.T) {
 	if rec["older_than_source"] != nil {
 		t.Fatalf("a count or an error's text read as the member: %v", rec["older_than_source"])
 	}
-	rec = finish(`{"started":"2026-11-17T00:00:00Z","ended":"2026-11-17T00:00:01Z","counts":{},"older_than_source":{"revocations_unknown":2}}`)
-	if a, _ := rec["older_than_source"].(map[string]any); a["revocations_unknown"] != float64(2) || a["api"] != nil {
-		t.Fatalf("revocations in an unknown state: %v", rec["older_than_source"])
-	}
 	rec = finish(`{"started":"2026-11-17T00:00:00Z","ended":"2026-11-17T00:00:01Z","counts":{},"error":"the run failed","older_than_source":{"api":true}}`)
 	if a, _ := rec["older_than_source"].(map[string]any); a["api"] != true {
 		t.Fatalf("a newer api: %v", rec["older_than_source"])

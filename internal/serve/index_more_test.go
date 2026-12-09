@@ -54,7 +54,7 @@ func (f *snapshotsWith) Get(ctx context.Context, c store.Channel) (*release.Snap
 	if cp == nil {
 		cp = release.NewSnapshot(s.Channel, s.Releases, s.CAPIs, s.Keys)
 		cp.Blocked, cp.PullThrough, cp.Listed, cp.Kids = s.Blocked, s.PullThrough, s.Listed, s.Kids
-		cp.Selected, cp.Withdrawn, cp.UpstreamBlocks = s.Selected, s.Withdrawn, s.UpstreamBlocks
+		cp.Selected, cp.Withdrawn = s.Selected, s.Withdrawn
 		cp.Revoked = slices.Concat(s.Revoked, f.revoked)
 		f.copies[s] = cp
 	}

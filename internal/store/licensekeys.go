@@ -50,13 +50,11 @@ AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = ` + tenant + ` AND x.
 
 // upstreamAvailable is the condition that upstream build b is in the catalogue for placements in the
 // tenant an expression names (spec 0053 phase 4d, post-PR review; phase 5a-4: the reading tenant's):
-// neither withdrawn nor revoked, its body blocked neither in the tenant nor by its upstream (whose
-// id upstreamID names: an expression or "?"), and placed again by
-// someone (not neverPlaced: its upstream's applied yank, or purged for good and released nowhere).
-func upstreamAvailable(upstreamID, tenant string) string {
-	return `b.source LIKE 'upstream:%' AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
+// not taken back (spec 0053 phase 5b-1: its mark), its body not blocked in the tenant, and placed
+// again by someone (not neverPlaced: purged for good and released nowhere).
+func upstreamAvailable(tenant string) string {
+	return `b.source LIKE 'upstream:%' AND b.withdrawn_at IS NULL
 AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = ` + tenant + ` AND x.body_hash = b.body_hash)
-AND NOT EXISTS (SELECT 1 FROM upstream_blocks ub WHERE ub.upstream_id = ` + upstreamID + ` AND ub.body_hash = b.body_hash)
 AND NOT ` + neverPlacedIn(tenant)
 }
 
@@ -66,7 +64,7 @@ AND NOT ` + neverPlacedIn(tenant)
 // the catalogue (upstreamAvailable: its bytes are the source's, by the source's signature). A record
 // counts only on its own source's build, so k's source is b's. In the reading tenant, rt.tid (the
 // statement joins (SELECT ? AS tid) rt: readingTenant).
-var countedBuild = `((k.source_kind = 'upstream' AND ` + upstreamAvailable("k.source_id", "rt.tid") + `) OR (k.source_kind = 'tenant' AND ` +
+var countedBuild = `((k.source_kind = 'upstream' AND ` + upstreamAvailable("rt.tid") + `) OR (k.source_kind = 'tenant' AND ` +
 	releasedBuild("rt.tid") + `))`
 
 // liveBuild is countedBuild, and key row k's source exists.
@@ -188,13 +186,12 @@ WHERE b.source IN `+t.s.d.sourcesOf("rt.tid")+` AND b.package_type = ? AND b.nam
 // SuppliedBy reports whether an upstream supplies a name of a type to its tenant (spec 0012: an
 // upstream hands out licences only for names it supplies; spec 0033 phase B: through the catalogue):
 // a build of the name the upstream brought in the catalogue (upstreamAvailable: whatever a channel's
-// delay or a yank), not withdrawn, revoked or yanked by the upstream, its body blocked neither in the
-// tenant nor by the upstream.
+// delay or a yank), not taken back, its body not blocked in the tenant.
 func (t *Tx) SuppliedBy(ctx context.Context, u Upstream, packageType, name string) (bool, error) {
 	var n int
 	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds b`+readingTenant+` WHERE b.source IN `+t.s.d.sourcesOf("rt.tid")+
-		` AND b.package_type = ? AND b.name = ? AND b.source = ? AND `+upstreamAvailable("?", "rt.tid"),
-		u.TenantID, packageType, name, UpstreamSource(u.ID), u.ID).Scan(&n)
+		` AND b.package_type = ? AND b.name = ? AND b.source = ? AND `+upstreamAvailable("rt.tid"),
+		u.TenantID, packageType, name, UpstreamSource(u.ID)).Scan(&n)
 	return n > 0, err
 }
 

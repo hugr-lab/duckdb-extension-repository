@@ -60,8 +60,9 @@ func newerToken(ext string) string {
 
 // A bundle of files from a stand-in newer exporter, through the CLI on SQLite: an extra manifest
 // member is ignored; a higher format is refused whole, saying which side to upgrade; a source of an
-// unknown type is left out; a cell of an unknown outcome is that cell's problem; an unknown
-// revocation state is a yank; a v 2 licence is refused by itself. The online cases (the dash
+// unknown type is left out; a cell of an unknown outcome is that cell's problem; a revocation, in
+// a state this kista does not know too, is never applied (spec 0053 phase 5b-1); a v 2 licence is
+// refused by itself. The online cases (the dash
 // routes' api, the licence relay) are in their packages' tests.
 func TestSkew(t *testing.T) {
 	t.Cleanup(func() { skew = skewHooks{} })
@@ -194,7 +195,7 @@ func TestSkew(t *testing.T) {
 	admin(0, "channel", "versions", "acme/prod", "-add", "v2.0.0")
 	admin(0, "key", "add", "acme/prod", "-signer", "file:a.pem", "-active")
 	admin(0, "upstream", "add", "acme", "air", "-kind", "repository", "-mode", "bundle",
-		"-platforms", "linux_amd64", "-extensions", "x,y", "-prefix", p.Sources[0].Prefix, "-keys", p.Sources[0].Keys[0], "-revocations")
+		"-platforms", "linux_amd64", "-extensions", "x,y", "-prefix", p.Sources[0].Prefix, "-keys", p.Sources[0].Keys[0])
 	admin(0, "channel", "follow", "acme/prod", "upstream:air")
 
 	// a bundle over bundles.max_size is not read past it, whatever its entries are; under the
@@ -243,11 +244,13 @@ func TestSkew(t *testing.T) {
 		"landed 1", // x, whatever else the bundle held
 		"source adbc-registry https://drivers.example.org/adbc was left out: package type adbc_driver is not known here",
 		"the exporting kista's outcome quarantined is not known here", // y: that cell's problem
-		"revoked 1",                            // the unknown state, taken as a yank and applied
 		"licence x", `v "`, "format version 2", // the v 2 licence, refused by itself
 	)
-	has("the stored revocation", admin(0, "upstream", "revocations", "acme", "air"), "yanked", "recalled: CVE-9")
-	has("upstream show", admin(0, "upstream", "show", "acme", "air"),
-		"This kista is older than its source: 1 revocations in a state it does not know are taken as yanks.")
+	if strings.Contains(got, "revoked") {
+		t.Errorf("the bundle's revocation applied:\n%s", got)
+	}
+	if got := admin(0, "upstream", "show", "acme", "air"); strings.Contains(got, "older than its source") {
+		t.Errorf("upstream show after the import:\n%s", got)
+	}
 
 }

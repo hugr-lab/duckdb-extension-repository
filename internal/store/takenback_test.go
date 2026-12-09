@@ -167,36 +167,11 @@ func TestTakeBack(t *testing.T) {
 		if n, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 2*(3<<20) {
 			t.Fatalf("the source's usage: %d %v", n, err)
 		}
-		// a key's purge (spec 0053: every entry it published that no release holds) leaves a
-		// taken-back one, and keeps a released one
-		const key = "k1000000-0000-0000-0000-000000000000"
-		held := cppBuild(tn, "geo", "1.2", "e")
-		held.Source, held.Origin, held.PublisherKeyID = src, store.OriginPublication, key
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &held) })
-		if _, err := takeBack("1.2", "bad", store.WrittenBySource); err != nil {
-			t.Fatal(err)
-		}
-		inTx(t, s, func(tx *store.Tx) error {
-			bs, kept, err := tx.PurgeHeld(ctx, tn.ID, key)
-			if err == nil && len(bs) != 0 {
-				t.Errorf("purged %+v", bs)
-			}
-			for _, k := range kept {
-				if k.ID == held.ID || k.Withdrawn() {
-					t.Errorf("kept a taken-back entry: %+v", k)
-				}
-			}
-			return err
-		})
-		inTx(t, s, func(tx *store.Tx) error {
-			_, err := tx.GetBuild(ctx, held.ID)
-			return err
-		})
 	})
 }
 
-// Spec 0053 phase 5b-1: a build's own row refuses that build only (a mirror's revocation of one
-// build): another platform's build of the version arrives; a row outlives its build, so the body
+// Spec 0053 phase 5b-1: a build's own row (a version's take-back writes one for each of its builds)
+// refuses that build only: another platform's build of the version arrives; a row outlives its build, so the body
 // still never arrives again once the build is gone.
 func TestTakenBackBuildRow(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {

@@ -84,13 +84,13 @@ type Result struct {
 	// kista reads (spec 0046)
 	NewerAPI bool `json:"newer_api,omitempty"`
 	// Ahead is what the upstream last learned of a source newer than this kista (spec 0046). A run
-	// that read the source's revocations, or met a newer api, says it anew; one that did not reach
-	// them (a dry run, a failure before or while reading, a bundle that carries none) keeps the
-	// last one, since what was stored then still stands.
+	// that read the source's names to their end, or met a newer api, says it anew; one that did not
+	// reach them (a dry run, a failure before or while reading, a mirror without "*", a bundle)
+	// keeps the last one.
 	Ahead *SourceAhead `json:"older_than_source,omitempty"`
 
 	actor string // the run's actor, for its event
-	// reached: the run read the source's revocations to their end, or met a newer api
+	// reached: the run read the source's names to their end, or met a newer api
 	reached bool
 }
 
@@ -102,7 +102,7 @@ func (r *Result) settleAhead(last string) {
 		}
 		return
 	}
-	if a := (SourceAhead{API: r.NewerAPI, RevocationsUnknown: r.Counts[countUnknownState]}); a != (SourceAhead{}) {
+	if a := (SourceAhead{API: r.NewerAPI}); a != (SourceAhead{}) {
 		r.Ahead = &a
 	}
 }
@@ -277,9 +277,10 @@ const atLimit = "skipped_at_limit"
 
 // holds reports whether a cell's record holds a body (spec 0038): one it took (a conditional
 // outcome), or a failed record that kept the body it held (import.go's rule). A refusal's record
-// (rejected, blocked, conflict) names a body it did not take.
+// (rejected, blocked, conflict, taken back) names a body it did not take.
 func holds(c store.UpstreamCell) bool {
-	return c.BodyHash != "" && c.Outcome != store.CellConflict && (conditional[c.Outcome] || c.Outcome == store.CellFailed)
+	return c.BodyHash != "" && c.Outcome != store.CellConflict && c.Outcome != store.CellTakenBack &&
+		(conditional[c.Outcome] || c.Outcome == store.CellFailed)
 }
 
 // isRoomRefusal reports a refusal for room (spec 0038): the source's full catalogue (spec 0033). It
@@ -298,7 +299,7 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 	if err := egress.CheckHost(s.Hosts, s.prefix(u), s.Log, "tenant", t.Name, "upstream", u.Name); err != nil {
 		return fmt.Errorf("%w: %w", errFailed, err)
 	}
-	// the lease is renewed, and a pause noticed, from the revocation pass on and while cells download
+	// the lease is renewed, and a pause noticed, from the names' read on and while cells download
 	// (one may take fetch_timeout)
 	rctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -323,10 +324,6 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 	}()
 	actor := authz.Actor{Kind: authz.ActorSystem, ID: "upstream:" + t.Name + "/" + u.Name}
 	res.actor = actor.String()
-	// spec 0039: the revocation pass first, whatever follows (the tenant's room, the matrix's caps)
-	if err := s.revocationPass(rctx, t.Name, u, actor, res); err != nil {
-		return err
-	}
 	if u.AnyMirror() { // spec 0039: "*" on a mirror takes the names its kista remote lists
 		if u, err = s.discover(rctx, actor, t.Name, u, res); err != nil {
 			return err
@@ -615,10 +612,11 @@ func (s *Service) paused(ctx context.Context, id string) (bool, error) {
 }
 
 // refusal outcomes: a cell turning into one is an upstream.rejected event.
-var refusal = map[string]bool{store.CellRejected: true, store.CellConflict: true, store.CellBlocked: true}
+var refusal = map[string]bool{store.CellRejected: true, store.CellConflict: true, store.CellBlocked: true, store.CellTakenBack: true}
 
-// conditional outcomes: the same answer changes nothing, so the last ETag is sent.
-var conditional = map[string]bool{store.CellLanded: true, store.CellUnchanged: true, store.CellConflict: true}
+// conditional outcomes: the same answer changes nothing, so the last ETag is sent (spec 0053 phase
+// 5b-1: a taken-back body is not downloaded again while the source answers the same).
+var conditional = map[string]bool{store.CellLanded: true, store.CellUnchanged: true, store.CellConflict: true, store.CellTakenBack: true}
 
 // taken outcomes: the cell's build is in the catalogue (or would be, in a dry run); a run lists the
 // others among its problems.
@@ -808,6 +806,8 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, t store.Tenant, u sto
 		return fail(store.CellBlocked, err)
 	case errors.Is(err, release.ErrConflict):
 		return fail(store.CellConflict, err)
+	case errors.Is(err, store.ErrWithdrawn): // spec 0053 phase 5b-1: recorded with its ETag
+		return fail(store.CellTakenBack, err)
 	case isRoomRefusal(err): // spec 0038: never the file's fault; new downloads stop
 		room.refuse(err)
 		return fail(store.CellFailed, err)

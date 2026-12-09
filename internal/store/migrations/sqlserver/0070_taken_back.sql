@@ -4,11 +4,14 @@
 -- outlives the build: a version's take-back writes a row for each of its builds and one with an
 -- empty platform and body hash (no build of the version arrives again); written_by says whose lift
 -- it is (the source's or the server's). A build's withdrawn_at stays, the mark of its row; its
--- withdrawn_reason (the row's reason now) and withdrawn_versions go. The grant verb publish goes from
--- grants and group grants: a grant left with no verb is deleted, and so is one that became the same
--- as another (the older stays). The precheck (Go, liftClean) refuses a store holding an upstream, a
--- build or a row naming a source ("start from a fresh store"). An older replica reads
--- withdrawn_versions and withdrawn_reason, so it no longer runs here.
+-- withdrawn_reason (the row's reason now) and withdrawn_versions go. A remote's revocations are never
+-- read or applied (the owner's, 2026-12-09): upstream_revocations, upstream_blocks, upstream_yanks
+-- and the upstream's switch (revocations, revocations_etag) go; so does a build's revoked_at (a
+-- removed key's versions are taken back instead). The grant verb publish goes from grants and group
+-- grants: a grant left with no verb is deleted, and so is one that became the same as another (the
+-- older stays). The precheck (Go, liftClean) refuses a store holding an upstream, a build or a row
+-- naming a source ("start from a fresh store"). An older replica reads withdrawn_versions,
+-- withdrawn_reason and the revocations' tables, so it no longer runs here.
 CREATE TABLE taken_back (
 	id              nvarchar(36) COLLATE Latin1_General_100_BIN2 PRIMARY KEY,
 	source          nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
@@ -25,11 +28,23 @@ CREATE TABLE taken_back (
 	CONSTRAINT ux_taken_back UNIQUE (source, package_type, name, package_version, platform, body_hash)
 )
 -- +statement
-CREATE INDEX ix_taken_back_version ON taken_back (source, package_type, name, package_version)
--- +statement
 DROP TABLE withdrawn_versions
 -- +statement
 ALTER TABLE builds DROP COLUMN withdrawn_reason
+-- +statement
+ALTER TABLE builds DROP COLUMN revoked_at
+-- +statement
+DROP TABLE upstream_revocations
+-- +statement
+DROP TABLE upstream_blocks
+-- +statement
+DROP TABLE upstream_yanks
+-- +statement
+ALTER TABLE upstreams DROP CONSTRAINT df_upstreams_revocations
+-- +statement
+ALTER TABLE upstreams DROP COLUMN revocations
+-- +statement
+ALTER TABLE upstreams DROP COLUMN revocations_etag
 -- +statement
 UPDATE grants SET verbs = LTRIM(RTRIM(REPLACE(' ' + verbs + ' ', ' publish ', ' '))) WHERE ' ' + verbs + ' ' LIKE '% publish %'
 -- +statement

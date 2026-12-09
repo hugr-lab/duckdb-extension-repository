@@ -248,13 +248,7 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 	if stopClass(streamErr) == "bundle" || streamErr == nil {
 		s.leftovers(ictx, t, targets, o.DryRun, b.Ended())
 	}
-	if streamErr == nil && !o.DryRun { // spec 0039: after the files, matched among each target's own builds
-		for _, tg := range targets {
-			if tg.active() {
-				s.importRevocations(ictx, t, tg)
-			}
-		}
-	}
+	// spec 0053 phase 5b-1 (the owner's): a manifest's revocations are never applied
 	// spec 0053 phase 4b: what the import brought is placed by the channels' rules and follows of each
 	// target now (a stopped import's too, unless the import's context ended: the placement pass catches up)
 	for _, tg := range targets {
@@ -716,6 +710,8 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 		rec.Outcome, rec.Detail = store.CellBlocked, err.Error()
 	case errors.Is(err, release.ErrConflict):
 		rec.Outcome, rec.Detail = store.CellConflict, err.Error()
+	case errors.Is(err, store.ErrWithdrawn): // spec 0053 phase 5b-1: the bundle's unchanged answer is enough next time
+		rec.Outcome, rec.Detail = store.CellTakenBack, err.Error()
 	case errors.Is(err, store.ErrBusy), errors.Is(err, store.ErrBuildGone), errors.Is(err, store.ErrStreamBusy),
 		errors.Is(err, store.ErrClaimLost), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
 		errors.Is(err, store.ErrSourceGone):

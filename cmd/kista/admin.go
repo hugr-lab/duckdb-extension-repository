@@ -184,19 +184,15 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                    register a public SSH key (ssh-ed25519 or ecdsa-sha2-nistp256) on the tenant: a request it
                    signs publishes as the tenant, into its own source (spec 0023; spec 0053)
   tenant publisher-key list <tenant>
-  tenant publisher-key remove <tenant> <key-id> [-purge-held]
-                                                  -purge-held: purge the builds it published that no release
-                                                  holds (a stolen key; spec 0053); those placed are kept,
-                                                  revoked: block their bodies
+  tenant publisher-key remove <tenant> <key-id> [-take-back-since <RFC 3339 time>]
+                                                  -take-back-since: take back every version of the tenant's own
+                                                  source it published at or after the time (a stolen key; spec
+                                                  0053 phase 5b-1)
   upstream add <tenant> <name> -kind duckdb-core|duckdb-community|repository
                -platforms <p,...> [-extensions <name,...|*>] [-prefix <https://...> -keys <sha256:...,...>] [-public]
-               [-mode mirror|pull-through|bundle] [-fetch eager|lazy] [-credential <name>] [-revocations]
+               [-mode mirror|pull-through|bundle] [-fetch eager|lazy] [-credential <name>]
                [-duckdb-versions <v,...>]   its matrix's DuckDB versions (spec 0053: default the server's registered ones)
   upstream duckdb-versions <tenant> <name> <v,...|->   the upstream's own DuckDB versions (- for the server's)
-  upstream revocations <tenant> <name> [on|off]   the source's revocations the upstream stored, and the switch
-                                                  applying them (spec 0039: a mirror of a kista, or bundle mode)
-  upstream revocation lift <tenant> <name> <build>   lift the upstream's revocation of a build: what it yanked
-                                                  is restored, and it is not applied again unless stronger
   upstream names <tenant> <name>                  the names a mirror's "*" took from its kista remote (spec 0039)
   upstream fetch <tenant> <name> eager|lazy       a mirror's fetch mode (spec 0032): lazy fetches the cells asked for
                                                   and its eager entries; sync fetches the whole matrix
@@ -381,6 +377,9 @@ func removedCommand(args []string) string {
 	case "catalogue withdraw": // spec 0053 phase 5b-1
 		return "catalogue withdraw was removed (spec 0053 phase 5b-1): catalogue take-back <source> <name> <version> -reason <text> " +
 			"(source tenant:<tenant> or upstream:<id>); catalogue lift <source> <name> <version> lifts it"
+	case "upstream revocations", "upstream revocation": // spec 0053 phase 5b-1 (the owner's)
+		return args[0] + " " + args[1] + " was removed (spec 0053 phase 5b-1): a remote's revocations are never read or applied; " +
+			"catalogue take-back <source> <name> <version> -reason <text> takes a version back, catalogue lift <source> <name> <version> lifts it"
 	case "release add":
 		return "release add was removed (spec 0053 phase 4d): catalogue add <tenant> <file> -name <name>, " +
 			"then release place <tenant>/<channel> -name <name> -source tenant:<tenant> -version <v>"
@@ -408,6 +407,11 @@ func removedCommand(args []string) string {
 		return "release place -early was removed (spec 0053 phase 4d): a placement by hand never waits for the channel's delay"
 	case args[0] == "upstream" && args[1] == "add" && flag("channel"):
 		return "upstream add -channel was removed (spec 0053 phase 4d): add the upstream, then channel follow <tenant>/<channel> upstream:<name>"
+	case args[0] == "upstream" && args[1] == "add" && flag("revocations"):
+		return "upstream add -revocations was removed (spec 0053 phase 5b-1): a remote's revocations are never read or applied"
+	case args[0] == "tenant" && args[1] == "publisher-key" && flag("purge-held"):
+		return "tenant publisher-key remove -purge-held was removed (spec 0053 phase 5b-1): -take-back-since <RFC 3339 time> takes back " +
+			"every version the key published since then"
 	case (args[0] == "tenant" && args[1] == "create" || args[0] == "blob" && (args[1] == "verify" || args[1] == "gc")) && flag("domain"):
 		return args[0] + " " + args[1] + " -domain was removed (spec 0053 phase 5a): one storage domain, default"
 	case args[0] == "tenant" && args[1] == "limits" && (flag("bytes") || flag("upstreams") || flag("publishers")):
@@ -1548,9 +1552,9 @@ func (a *adminCmd) block(ctx context.Context, sub string, args []string) error {
 func (a *adminCmd) publisherKey(ctx context.Context, sub string, args []string) error {
 	fs := flag.NewFlagSet("tenant publisher-key", flag.ContinueOnError)
 	expires := fs.String("expires", "", "")
-	purgeHeld := fs.Bool("purge-held", false, "") // spec 0053: a revoked key's builds no release holds
+	takeBackSince := fs.String("take-back-since", "", "") // spec 0053 phase 5b-1: a stolen key's versions
 	pos, err := flags(fs, args)
-	if err != nil || *purgeHeld && sub != "remove" {
+	if err != nil || *takeBackSince != "" && sub != "remove" {
 		return errUsage
 	}
 	switch {
@@ -1606,32 +1610,31 @@ func (a *adminCmd) publisherKey(ctx context.Context, sub string, args []string) 
 			}
 		})
 	case sub == "remove" && len(pos) == 2:
-		hp, err := a.svc.Auth.RemovePublisherKey(ctx, a.actor, pos[0], pos[1], *purgeHeld)
+		var since time.Time
+		if *takeBackSince != "" {
+			if since, err = time.Parse(time.RFC3339, *takeBackSince); err != nil || since.IsZero() {
+				return fmt.Errorf("%w: -take-back-since <RFC 3339 time>", errUsage)
+			}
+		}
+		taken, err := a.svc.Auth.RemovePublisherKey(ctx, a.actor, pos[0], pos[1], since)
 		if err != nil {
 			return err
 		}
-		a.logf("tenant publisher-key remove %s %s%s", pos[0], pos[1], map[bool]string{true: " (its unreleased builds purged)"}[*purgeHeld])
-		if *purgeHeld { // spec 0053: what the purge did; the builds placed are kept, revoked
-			a.purged(hp)
+		if since.IsZero() {
+			a.logf("tenant publisher-key remove %s %s", pos[0], pos[1])
+			break
 		}
+		a.logf("tenant publisher-key remove %s %s: %d versions published since %s taken back", pos[0], pos[1], len(taken),
+			since.UTC().Format(time.RFC3339))
+		a.table("TYPE\tNAME\tVERSION", func(w io.Writer) { // spec 0053 phase 5b-1: what the removal took back
+			for _, tb := range taken {
+				fmt.Fprintf(w, "%s\t%s\t%s\n", tb.PackageType, tb.Name, tb.Version)
+			}
+		})
 	default:
 		return errUsage
 	}
 	return nil
-}
-
-// purged prints what a key's removal with -purge-held purged and kept (spec 0053: every build it
-// published that no release holds is purged; one placed is kept, revoked, still served until its body
-// is blocked).
-func (a *adminCmd) purged(hp tenants.HeldPurge) {
-	fmt.Fprintf(a.out, "purged %d builds no release held\n", len(hp.Purged))
-	if len(hp.Kept) > 0 {
-		a.table("KEPT (REVOKED, STILL SERVED: BLOCK THEM)\tNAME\tVERSION\tPLATFORM\tSLOT\tCHANNELS", func(w io.Writer) {
-			for _, k := range hp.Kept {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\n", k.ID, k.Name, k.PackageVersion, k.Platform, k.Slot(), k.Channels)
-			}
-		})
-	}
 }
 
 func commaList(s string) []string {
@@ -1664,7 +1667,6 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 	cred := fs.String("credential", "", "")
 	fetch := fs.String("fetch", "", "")
 	sync := fs.Bool("sync", false, "")
-	revocations := fs.Bool("revocations", false, "")
 	duckdbVersions := fs.String("duckdb-versions", "", "")
 	pos, err := flags(fs, args)
 	if err != nil {
@@ -1685,8 +1687,8 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		if len(u.DuckDBVersions) > 0 { // spec 0053 phase 4b: its own matrix; none: the server's
 			fmt.Fprintf(a.out, "duckdb versions: %s\n", strings.Join(u.DuckDBVersions, ","))
 		}
-		if u.RemoteKista || u.Revocations { // spec 0039
-			fmt.Fprintf(a.out, "remote kista: %v\nrevocations: %s\n", u.RemoteKista, map[bool]string{true: "on", false: "off"}[u.Revocations])
+		if u.RemoteKista { // spec 0039: its names route answered kista's shape
+			fmt.Fprintln(a.out, "remote kista: true")
 		}
 		if u.BundleID != "" {
 			fmt.Fprintf(a.out, "last bundle: %s (made %s)\n", u.BundleID, ts(u.BundleCreatedAt))
@@ -1711,7 +1713,7 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 	case sub == "add" && len(pos) == 2:
 		sp := upstream.Spec{Name: pos[1], Kind: *kind, Prefix: *prefix, Keys: commaList(*keys),
 			Platforms: commaList(*platforms), Visibility: store.Private, Mode: *mode, Credential: *cred, FetchMode: *fetch,
-			Revocations: *revocations, DuckDBVersions: commaList(*duckdbVersions)}
+			DuckDBVersions: commaList(*duckdbVersions)}
 		if *public {
 			sp.Visibility = store.Public
 		}
@@ -1782,31 +1784,6 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 			return err
 		}
 		a.logf("upstream fetch %s %s %s", pos[0], pos[1], pos[2])
-	case sub == "revocations" && (len(pos) == 2 || len(pos) == 3): // spec 0039
-		if len(pos) == 3 {
-			if pos[2] != "on" && pos[2] != "off" {
-				return errUsage
-			}
-			if _, err := a.svc.Upstreams.SetRevocations(ctx, a.actor, pos[0], pos[1], pos[2] == "on", 0); err != nil {
-				return err
-			}
-			a.logf("upstream revocations %s %s %s", pos[0], pos[1], pos[2])
-		}
-		u, err := a.svc.Upstreams.Get(ctx, a.actor, pos[0], pos[1])
-		if err != nil {
-			return err
-		}
-		rs, err := a.svc.Upstreams.RevocationsOf(ctx, a.actor, pos[0], pos[1])
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(a.out, "remote kista: %v\nrevocations: %s\n", u.RemoteKista, map[bool]string{true: "on", false: "off"}[u.Revocations])
-		a.table("BUILD\tNAME\tVERSION\tPLATFORM\tSTATE\tAPPLIED\tLIFTED\tREASON", func(w io.Writer) {
-			for _, r := range rs {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.BuildID, r.Name, r.PackageVersion, r.Platform, r.State,
-					dash(r.AppliedState), dash(r.LiftedState), r.Reason)
-			}
-		})
 	case sub == "names" && len(pos) == 2: // spec 0039 PR 2
 		u, err := a.svc.Upstreams.Get(ctx, a.actor, pos[0], pos[1])
 		if err != nil {
@@ -1815,12 +1792,6 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		for _, n := range u.Discovered {
 			fmt.Fprintln(a.out, n)
 		}
-	case sub == "revocation" && len(pos) == 4 && pos[0] == "lift": // spec 0039
-		n, err := a.svc.Upstreams.LiftRevocation(ctx, a.actor, pos[1], pos[2], pos[3], 0)
-		if err != nil {
-			return err
-		}
-		a.logf("upstream revocation lift %s %s %s: %d releases restored", pos[1], pos[2], pos[3], n)
 	case sub == "credentials" && len(pos) == 0:
 		a.table("NAME\tKIND\tTENANTS\tPREFIXES\tPUBLIC", func(w io.Writer) {
 			for _, i := range a.svc.Upstreams.Credentials.Infos() {
@@ -2745,15 +2716,15 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		if err != nil {
 			return err
 		}
-		a.table("SOURCE\tNAME\tVERSIONS\tRULES\tREVOKED\tWITHDRAWN", func(w io.Writer) {
+		a.table("SOURCE\tNAME\tVERSIONS\tRULES\tWITHDRAWN", func(w io.Writer) {
 			for _, e := range es {
 				var rules []string
 				for ch, mode := range e.Rules {
 					rules = append(rules, ch+"="+mode)
 				}
 				slices.Sort(rules)
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", e.Source, e.Name, strings.Join(e.Versions, " "), dash(strings.Join(rules, " ")),
-					dash(strings.Join(e.Revoked, " ")), dash(strings.Join(e.Withdrawn, " ")))
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", e.Source, e.Name, strings.Join(e.Versions, " "), dash(strings.Join(rules, " ")),
+					dash(strings.Join(e.Withdrawn, " ")))
 			}
 		})
 	case sub == "show" && len(pos) == 3:
@@ -2766,22 +2737,19 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 			return err
 		}
 		// the build's id last: what catalogue purge takes
-		a.table("VERSION\tPLATFORM\tSLOT\tBODY\tVISIBILITY\tORIGIN\tCREATED\tRELEASED IN\tREVOKED\tWITHDRAWN\tID", func(w io.Writer) {
+		a.table("VERSION\tPLATFORM\tSLOT\tBODY\tVISIBILITY\tORIGIN\tCREATED\tRELEASED IN\tWITHDRAWN\tID", func(w io.Writer) {
 			for _, v := range vs {
 				for _, b := range v.Builds {
 					var in []string
 					for _, p := range b.Placed {
 						in = append(in, p.Channel+"("+p.State+")")
 					}
-					revoked, withdrawn := "-", "-"
-					if b.Revoked() {
-						revoked = ts(b.RevokedAt)
-					}
+					withdrawn := "-"
 					if b.Withdrawn() { // spec 0053 phase 5b-1: why is the take-back's (catalogue take-backs)
 						withdrawn = ts(b.WithdrawnAt)
 					}
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Version, b.Platform, b.Slot(), b.BodyHash[:12], b.Visibility,
-						b.Origin, ts(b.CreatedAt), dash(strings.Join(in, " ")), revoked, withdrawn, b.ID)
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Version, b.Platform, b.Slot(), b.BodyHash[:12], b.Visibility,
+						b.Origin, ts(b.CreatedAt), dash(strings.Join(in, " ")), withdrawn, b.ID)
 				}
 			}
 		})

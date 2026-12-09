@@ -351,15 +351,9 @@ func (s *Store) TellWaiting(ctx context.Context, r DueRule, start time.Time, ver
 	return told && err == nil, err
 }
 
-// upstreamYanked holds for a build (b) its upstream yanked (spec 0039: an applied revocation of
-// state yanked) that no administrator lifted: spec 0053 phase 4b, no channel places it from then on.
-const upstreamYanked = `EXISTS (SELECT 1 FROM upstream_revocations v WHERE v.build_id = b.id AND v.applied_state = 'yanked'
-	AND COALESCE(v.lifted_state, '') = '')`
-
 // neverPlaced holds for a build (b) no rule, follow or placement by hand places again in the reading
 // tenant (its one placeholder; neverPlacedIn names the tenant by an expression): released nowhere,
-// its body purged out of some channel of its type (spec 0016: for good), or yanked by its upstream
-// until a lift.
+// and its body purged out of some channel of its type (spec 0016: for good).
 var neverPlaced = neverPlacedIn("?")
 
 // neverPlacedIn is neverPlaced in the tenant an expression names (spec 0053 phase 5a-4: a build's
@@ -368,34 +362,12 @@ func neverPlacedIn(tenant string) string {
 	return `(NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)
 AND EXISTS (SELECT 1 FROM purged_slots p JOIN channels c ON c.id = p.channel_id WHERE c.tenant_id = ` + tenant + `
 	AND c.package_type = b.package_type AND p.name = b.name AND p.package_version = b.package_version AND p.body_hash = b.body_hash
-	AND p.source IN (b.source, '*')) OR ` + upstreamYanked + `)`
-}
-
-// UpstreamYanked reports whether a build's upstream yanked it and no administrator lifted the yank
-// (spec 0039; spec 0053 phase 4b: no channel places it from then on).
-func (t *Tx) UpstreamYanked(ctx context.Context, buildID string) (bool, error) {
-	var n int
-	err := t.queryRow(ctx, "SELECT COUNT(*) FROM builds b WHERE b.id = ? AND "+upstreamYanked, buildID).Scan(&n)
-	return n > 0, err
-}
-
-// MakeSourceDue makes the placement pass look again at a tenant's rules of a source's name and at
-// its follows of the source (spec 0053 phase 4b: a lifted yank lets its build be placed again).
-func (t *Tx) MakeSourceDue(ctx context.Context, tenantID, source, name string) error {
-	now := t.s.d.timeArg(t.Now())
-	if _, err := t.exec(ctx, `UPDATE channel_sources SET checked_at = NULL, due_at = ? WHERE source = ? AND name = ?
-AND channel_id IN (SELECT id FROM channels WHERE tenant_id = ?)`, now, source, name, tenantID); err != nil {
-		return err
-	}
-	_, err := t.exec(ctx, "UPDATE channel_follows SET due_at = ? WHERE source = ? AND channel_id IN (SELECT id FROM channels WHERE tenant_id = ?)",
-		now, source, tenantID)
-	return err
+	AND p.source IN (b.source, '*')))`
 }
 
 // NeverPlaced are the builds of a package (type, name) from one of a tenant's sources that are never
 // placed again in the tenant: purged for good (released nowhere, and a purge took the body out of
-// some channel of the type, spec 0016), or yanked by their upstream and not lifted (spec 0039; spec
-// 0053 phase 4b: the yank reaches the channels placing later).
+// some channel of the type, spec 0016).
 func (s *Store) NeverPlaced(ctx context.Context, tenantID, packageType, source, name string) (map[string]bool, error) {
 	out := map[string]bool{}
 	err := s.eachRow(ctx, `SELECT b.id FROM builds b WHERE b.source IN `+s.d.ofTenant()+` AND b.package_type = ? AND b.source = ? AND b.name = ?
@@ -444,12 +416,6 @@ GROUP BY source, name, package_version ORDER BY MIN(created_at), package_version
 		return nil
 	})
 	return out, err
-}
-
-// RevokedVersions are the revoked versions of a type of a tenant's sources (spec 0033 phase A2):
-// those of each (source, name) with a revoked build.
-func (s *Store) RevokedVersions(ctx context.Context, tenantID, packageType string) (map[[2]string][]string, error) {
-	return s.versionsWhere(ctx, tenantID, packageType, "revoked_at IS NOT NULL")
 }
 
 // versionsWhere are the versions of a type of a tenant's sources with a build matching cond, by

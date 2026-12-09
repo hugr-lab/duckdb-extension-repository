@@ -2,7 +2,6 @@ package release_test
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,21 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
-
-// noAdmin allows every verb but admin: a holder of promote who administers no channel.
-type noAdmin struct{}
-
-func (noAdmin) Allow(_ context.Context, _ authz.Actor, v authz.Verb, _ authz.Resource) error {
-	if v == authz.VerbAdmin {
-		return authz.ErrDenied
-	}
-	return nil
-}
 
 // pastClock is a store clock half a day back: a test moves it forward by hours, and a blob commit's
 // claim, which lasts until a deadline on the real clock, stays live.
@@ -119,27 +107,31 @@ func (p placing) key(t *testing.T, n int) string {
 	return k.ID
 }
 
-// revoke does what revoking one of the tenant's keys with purge_held does in the store, under the
-// locks the tenant's administration takes, and returns the entries the purge kept.
-func (p placing) revoke(t *testing.T, keyID string) []store.KeptEntry {
+// removeTakingBack does what removing one of the tenant's keys with take_back_since does (spec 0053
+// phase 5b-1), under the locks the tenant's administration takes, and returns what it took back.
+func (p placing) removeTakingBack(t *testing.T, keyID string, since time.Time) []release.TakeBack {
 	t.Helper()
-	var kept []store.KeptEntry
+	var taken []release.TakeBack
+	tn, err := p.st.GetTenant(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
 	must(t, func() error {
-		return p.st.InTxLocks(ctx, []string{store.TenantUpstreamLock(p.tenantID), store.PublisherAuthLock(p.tenantID)}, func(tx *store.Tx) error {
-			if _, err := tx.DeletePublisherKey(ctx, p.tenantID, keyID); err != nil {
+		return p.st.InTenantTx(ctx, p.tenantID, []string{store.TenantUpstreamLock(p.tenantID), store.PublisherAuthLock(p.tenantID)}, func(tx *store.Tx) error {
+			k, err := tx.DeletePublisherKey(ctx, p.tenantID, keyID)
+			if err != nil {
 				return err
 			}
-			var err error
-			_, kept, err = tx.PurgeHeld(ctx, p.tenantID, keyID)
+			taken, err = release.TakeBackKey(ctx, tx, admin, tn, keyID, k.Fingerprint, since)
 			return err
 		})
 	})
-	return kept
+	return taken
 }
 
-// Spec 0033 phase A2: an upload in flight when its key is revoked with purge_held, or removed
-// without, lands nothing and reaches no channel (the build's transaction checks the key under the
-// lock the removal takes; spec 0053 phase 5a-3: on the key's id).
+// Spec 0033 phase A2: an upload in flight when its key is removed, with take_back_since or without,
+// lands nothing and reaches no channel (the build's transaction checks the key under the lock the
+// removal takes; spec 0053 phase 5a-3: on the key's id).
 func TestHeldIntakeRevoked(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		clock := pastClock()
@@ -155,18 +147,22 @@ func TestHeldIntakeRevoked(t *testing.T) {
 			}
 			return len(bs)
 		}
-		// the key revoked with purge_held while the upload is in flight
+		// the key removed with take_back_since while the upload is in flight
 		k2 := p.key(t, 2)
 		o := publish("tresor", "1.0", "linux_amd64")
 		o.Publish.KeyID = k2
-		hr := &hookReader{r: bytes.NewReader(built(t, cpp("1.0"), "tresor_duckdb_cpp_init")), once: func() { p.revoke(t, k2) }}
+		hr := &hookReader{r: bytes.NewReader(built(t, cpp("1.0"), "tresor_duckdb_cpp_init")), once: func() {
+			if taken := p.removeTakingBack(t, k2, clock.Add(-time.Hour)); len(taken) != 0 {
+				t.Errorf("taken back before the upload landed: %+v", taken)
+			}
+		}}
 		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", hr, o); !errors.Is(err, store.ErrSourceGone) {
-			t.Fatalf("the catalogue, the key revoked in flight: %v", err)
+			t.Fatalf("the catalogue, the key removed in flight: %v", err)
 		}
 		if n := entries(); n != 0 {
-			t.Fatalf("entries after a revoked key's upload: %d", n)
+			t.Fatalf("entries after a removed key's upload: %d", n)
 		}
-		// the key removed without purge_held in flight
+		// the key removed without take_back_since in flight
 		k3 := p.key(t, 3)
 		o.Publish.KeyID = k3
 		hr = &hookReader{r: bytes.NewReader(built(t, cpp("1.0"), "tresor_duckdb_cpp_init")), once: func() {
@@ -184,127 +180,6 @@ func TestHeldIntakeRevoked(t *testing.T) {
 		p.pass(t, true)
 		if n, got := entries(), p.prod(t); n != 0 || got != "" {
 			t.Fatalf("after a sweep: %d entries, prod %q", n, got)
-		}
-	})
-}
-
-// Spec 0033 phase A2: an entry placed survives its key's revocation with purge_held, revoked: no rule
-// takes it again, and nothing places it by hand (spec 0053 phase 4d: early goes with source holds).
-// The catalogue shows it.
-func TestRevokedEntry(t *testing.T) {
-	each(t, func(t *testing.T, en *env) {
-		clock := pastClock()
-		en.st.Now = func() time.Time { return clock }
-		p := newPlacing(t, en)
-		k := p.key(t, 1)
-		o := publish("tresor", "1.0", "linux_amd64")
-		o.Publish.KeyID = k
-		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, cpp("1.0"), "tresor_duckdb_cpp_init")), o); err != nil {
-			t.Fatal(err)
-		}
-		byHand := release.PlaceOptions{Source: "tenant:acme", Version: "1.0"}
-		if _, _, err := p.rel.Place(ctx, admin, "acme", "staging", "tresor", byHand); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "auto"); err != nil {
-			t.Fatal(err)
-		}
-		kept := p.revoke(t, k)
-		if len(kept) != 1 || kept[0].PackageVersion != "1.0" || kept[0].Channels != 1 || !kept[0].Revoked() {
-			t.Fatalf("kept: %+v", kept)
-		}
-		clock = clock.Add(2 * time.Hour)
-		p.pass(t, true)
-		if got := p.prod(t); got != "" {
-			t.Fatalf("a revoked entry placed by an auto rule: %q", got)
-		}
-		// nor is it the rule's newest available version (spec 0033 phase C: what the pass would place)
-		if v, err := p.rel.Source(ctx, admin, "acme", "prod", "tresor"); err != nil || v.Newest != "" {
-			t.Fatalf("a revoked entry as the newest: %+v %v", v, err)
-		}
-		if _, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", byHand); !errors.Is(err, release.ErrRevoked) {
-			t.Fatalf("a revoked entry placed by hand: %v", err)
-		}
-		// nor by a promote holder from staging, where it is live
-		must(t, func() error {
-			_, err := p.ten.SetChannelOrder(ctx, admin, "acme", "", []store.OrderEdge{{Channel: "staging", Next: "prod"}}, "")
-			return err
-		})
-		holder := *p.rel
-		holder.Authz = noAdmin{}
-		if _, _, err := holder.Place(ctx, admin, "acme", "prod", "tresor", byHand); !errors.Is(err, release.ErrRevoked) {
-			t.Fatalf("a revoked entry placed by a promote holder: %v", err)
-		}
-		es, err := p.rel.Catalogue(ctx, admin, "acme", "duckdb_extension", "tenant:acme", "tresor")
-		if err != nil || len(es) != 1 || strings.Join(es[0].Revoked, " ") != "1.0" {
-			t.Fatalf("the catalogue: %+v %v", es, err)
-		}
-		if got := p.prod(t); got != "" {
-			t.Fatalf("prod: %q", got)
-		}
-		// spec 0053 phase 4d: a placement by hand skips the version's revoked builds and places the
-		// rest: another platform's build of 1.0, published with a live key
-		o = publish("tresor", "1.0", "linux_amd64_musl")
-		o.Publish.KeyID = p.key(t, 2)
-		musl := extfile.Metadata{Platform: "linux_amd64_musl", DuckDBVersion: "v2.0.0", ExtensionVersion: "1.0", ABI: extfile.ABICPP}
-		if _, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, musl, "tresor_duckdb_cpp_init")), o); err != nil {
-			t.Fatal(err)
-		}
-		rs, _, err := p.rel.Place(ctx, admin, "acme", "prod", "tresor", byHand)
-		if err != nil || len(rs) != 1 || rs[0].Platform != "linux_amd64_musl" {
-			t.Fatalf("placed by hand, the revoked build skipped: %+v %v", rs, err)
-		}
-	})
-}
-
-// Spec 0053 phase 4a: revoking a stolen key with purge_held: a build published with it that no
-// release holds is purged; one an auto rule placed is kept, revoked, and still served, until its body
-// is blocked (spec 0053 phase 5a-3: no publisher to remove; a key's revocation is the purge).
-func TestRevokeKeyWithoutHold(t *testing.T) {
-	each(t, func(t *testing.T, en *env) {
-		p := newPlacing(t, en)
-		k := p.key(t, 1)
-		land := func(name, version string) store.Build {
-			o := publish(name, version, "linux_amd64")
-			o.Publish.KeyID = k
-			b, _, err := p.pubs.AddToCatalogue(ctx, p.pub, "acme", bytes.NewReader(built(t, cpp(version), name+"_duckdb_cpp_init")), o)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return b
-		}
-		if _, err := p.rel.SetSource(ctx, admin, "acme", "prod", "tresor", "tenant:acme", "auto"); err != nil {
-			t.Fatal(err)
-		}
-		placed := land("tresor", "1.0")
-		p.pass(t, false)
-		if got := p.prod(t); got != "1.0@v2.0.0:active" {
-			t.Fatalf("placed by the auto rule: %q", got)
-		}
-		land("geo", "1.0")
-		kept := p.revoke(t, k)
-		if len(kept) != 1 || kept[0].ID != placed.ID || kept[0].Channels != 1 || !kept[0].Revoked() {
-			t.Fatalf("kept: %+v", kept)
-		}
-		if vs, err := p.rel.CatalogueVersions(ctx, admin, "acme", "duckdb_extension", "tenant:acme", "geo"); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("the build placed nowhere, after the revocation: %+v %v", vs, err)
-		}
-		ch, _ := p.st.GetChannel(ctx, "acme", "prod")
-		serves := func() bool {
-			snap, err := (&release.Snapshots{Store: p.st}).Get(ctx, ch)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return snap.Flat("v2.0.0", "linux_amd64", "tresor", release.Everything) != nil && !snap.Blocked[placed.BodyHash]
-		}
-		if !serves() {
-			t.Fatal("the kept build is no longer served")
-		}
-		if _, _, err := p.rel.Block(ctx, admin, "acme", placed.BodyHash, "stolen key"); err != nil {
-			t.Fatal(err)
-		}
-		if serves() {
-			t.Fatal("the kept build served once its body is blocked")
 		}
 	})
 }

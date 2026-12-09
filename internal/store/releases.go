@@ -86,15 +86,11 @@ type Build struct {
 	// Inserted is set by FindOrInsertBuild when it inserted the build (not found it).
 	Inserted bool
 	// PublisherKeyID is the tenant's publisher key a publication was signed with (spec 0023; spec 0053
-	// phase 5a-3): revoking it with purge_held purges the entries it published that no release holds
-	// (spec 0053). "": none.
+	// phase 5a-3): removing it with take_back_since takes back the versions it published since then
+	// (spec 0053 phase 5b-1). "": none.
 	PublisherKeyID string
 	// Landed is a build kept in the catalogue placed nowhere (spec 0033), as read.
 	Landed bool
-	// RevokedAt is when the publisher key that published an entry was revoked with purge_held after it
-	// was released (spec 0053): the purge kept it, still served where it is until its body is
-	// blocked, and never placed again (phase 4d: by hand neither). Zero: not revoked.
-	RevokedAt time.Time
 	// WithdrawnAt is when it was taken back (spec 0033 phase B; spec 0053 phase 5b-1: the mark of its
 	// take-back's row, which holds the reason): served nowhere, never placed again, its body never
 	// arriving again in its source. Zero: not taken back.
@@ -104,9 +100,6 @@ type Build struct {
 // Withdrawn reports whether the build is taken back (spec 0033 phase B; spec 0053 phase 5b-1:
 // WithdrawnAt, its row's mark).
 func (b Build) Withdrawn() bool { return !b.WithdrawnAt.IsZero() }
-
-// Revoked reports whether the entry was revoked (spec 0033 phase A2: RevokedAt).
-func (b Build) Revoked() bool { return !b.RevokedAt.IsZero() }
 
 // DelayedIn is when an automatic placement into a channel may take the entry (spec 0053: the one
 // delay, the channel's): its arrival plus the channel's delay.
@@ -155,7 +148,7 @@ func (b Build) Slot() string {
 
 const buildCols = `id, source, name, package_version, platform, abi, duckdb_version, c_api_major, c_api_minor,
 c_api_patch, body_hash, origin, origin_signature, created_at, created_by, checked, visibility, provenance, package_type,
-publisher_key_id, landed, revoked_at, withdrawn_at, body_len`
+publisher_key_id, landed, withdrawn_at, body_len`
 
 func scanBuild(r interface{ Scan(...any) error }) (Build, error) {
 	var b Build
@@ -165,7 +158,7 @@ func scanBuild(r interface{ Scan(...any) error }) (Build, error) {
 	var n sql.NullInt64
 	err := r.Scan(&b.ID, &b.Source, &b.Name, &b.PackageVersion, &b.Platform, &b.ABI, &dv, &ma, &mi, &pa,
 		&b.BodyHash, &b.Origin, &b.OriginSignature, scanTime{&b.CreatedAt}, &b.CreatedBy, &b.Checked, &b.Visibility, &prov, &b.PackageType,
-		&key, &b.Landed, scanTime{&b.RevokedAt}, scanTime{&b.WithdrawnAt}, &n)
+		&key, &b.Landed, scanTime{&b.WithdrawnAt}, &n)
 	b.DuckDBVersion, b.Provenance, b.PublisherKeyID = dv.String, prov.String, key.String
 	b.BodyLen = n.Int64
 	if ma.Valid {
@@ -278,17 +271,16 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, tenantID string, b *Build) e
 	if err := t.SlotTaken(ctx, tenantID, *b); err != nil {
 		return err
 	}
-	b.RevokedAt = time.Time{}
 	b.Landed = false
 	b.WithdrawnAt = time.Time{}
 	var bodyLen any // NULL when unknown (a test's build): a retention plan counts it as 0
 	if b.BodyLen > 0 {
 		bodyLen = b.BodyLen
 	}
-	_, err = t.exec(ctx, "INSERT INTO builds ("+buildCols+", slot, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err = t.exec(ctx, "INSERT INTO builds ("+buildCols+", slot, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		b.ID, b.Source, b.Name, b.PackageVersion, b.Platform, b.ABI, nullable(b.DuckDBVersion), ma, mi, pa,
 		b.BodyHash, b.Origin, sig, t.s.d.timeArg(b.CreatedAt), b.CreatedBy, b.Checked, b.Visibility, nullable(b.Provenance),
-		b.PackageType, nullable(b.PublisherKeyID), false, t.s.d.nullTimeArg(b.RevokedAt), t.s.d.nullTimeArg(time.Time{}),
+		b.PackageType, nullable(b.PublisherKeyID), false, t.s.d.nullTimeArg(time.Time{}),
 		bodyLen, b.Slot(),
 		t.s.d.timeArg(t.Now()))
 	b.Inserted = err == nil
@@ -382,9 +374,6 @@ func (t *Tx) PurgeRelease(ctx context.Context, c Candidate) error {
 		"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", c.ChannelID, c.Source, c.Name, c.PackageVersion, c.Platform, c.Slot, c.ABI, c.BodyHash, seq, c.ID,
 		t.s.d.timeArg(t.Now())); err != nil {
 		return t.s.mapErr(err, "purged slot")
-	}
-	if err := t.DeleteUpstreamYank(ctx, c.ID); err != nil { // spec 0039: nothing left to restore
-		return err
 	}
 	res, err := t.exec(ctx, "DELETE FROM releases WHERE id = ? AND version = ?", c.ID, c.Version)
 	if err != nil {

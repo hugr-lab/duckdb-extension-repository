@@ -170,10 +170,10 @@ var catalogue = map[Kind][]string{
 	"extension_group.change":  {"description"},
 	"extension_group.members": {"added", "removed", "package_type"},
 	// spec 0053 phase 5a-3: the tenant's publisher keys (publisher.add and publisher.remove went with
-	// publishers); a removal with purge_held: the entries no release held, purged (how many), and those
-	// kept, revoked
+	// publishers); phase 5b-1: a removal with take_back_since, the time and how many versions it took
+	// back (each told as catalogue.withdrawn)
 	"publisher.key.add":    {"key", "fingerprint", "type", "title", "expires_at"},
-	"publisher.key.remove": {"key", "fingerprint", "type", "title", "purge_held", "purged", "kept"},
+	"publisher.key.remove": {"key", "fingerprint", "type", "title", "take_back_since", "taken_back"},
 	// releases (spec 0053 phase 4d: a build reaches a channel by a placement only)
 	"release.place": {"releases", "name", "version", "source", "placed"}, // spec 0033: by hand, auto or manual
 	// spec 0053 phase 4b: an upstream's build says its upstream, url, the key that verified it
@@ -225,17 +225,11 @@ var catalogue = map[Kind][]string{
 	"release.purge":     {"release", "name", "version", "platform", "slot", "body_hash", "reason", "pins_removed"},
 	"block.add":         {"body_hash", "reason"},
 	"block.remove":      {"body_hash"},
-	"upstream.add":      {"name", "kind", "prefix", "mode", "fetch", "visibility", "keys", "platforms", "extensions", "credential", "revocations", "duckdb_versions"},
+	"upstream.add":      {"name", "kind", "prefix", "mode", "fetch", "visibility", "keys", "platforms", "extensions", "credential", "duckdb_versions"},
 	"upstream.remove":   {"name"},
 	"upstream.change":   {"name", "change", "value", "versions", "eager", "visibility", "state"},
 	"upstream.rejected": {"upstream", "duckdb_version", "platform", "name", "outcome"},
 	"upstream.run":      {"upstream", "dry_run", "counts", "error", "bundle"},
-	// spec 0039: the switch applying a remote's revocations (and how many stored revocations were not
-	// applied yet); a revocation applied (blocked or yanked, with the remote's state and reason);
-	// an administrator's lift (how many releases it restored)
-	"upstream.revocations":     {"upstream", "upstream_id", "revocations", "pending"},
-	"upstream.revocation":      {"upstream", "upstream_id", "name", "version", "platform", "body_hash", "action", "state", "reason", "yanked"},
-	"upstream.revocation.lift": {"upstream", "upstream_id", "build", "body_hash", "state", "restored"},
 	// licences (spec 0012): refused last, since a truncated event keeps its first fields
 	"license.import": {"name", "license", "issuer", "holder", "plan", "expires_at", "replaced", "package_type", "source"},
 	"license.change": {"name", "license", "visibility", "replaced", "upstream", "package_type", "source"},

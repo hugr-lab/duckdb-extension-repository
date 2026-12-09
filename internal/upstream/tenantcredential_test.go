@@ -663,9 +663,9 @@ func TestTenantCredentialResolvedOncePerRun(t *testing.T) {
 	}
 }
 
-// Spec 0049: the names pass and the revocations pass of a run (a mirror of a kista) say a tenant
-// credential's failure in its own words, never as "kista's own client"; with a token they read the
-// source with it.
+// Spec 0049: the names pass of a run (a mirror of a kista) says a tenant credential's failure in its
+// own words, never as "kista's own client"; with a token it reads the source with it (spec 0053
+// phase 5b-1: a run has no revocations pass).
 func TestTenantCredentialRunPasses(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -676,9 +676,9 @@ func TestTenantCredentialRunPasses(t *testing.T) {
 			te.repo.mu.Unlock()
 			te.version(t, 0)
 			sp := te.specOne(store.UpstreamEntry{Name: "*"})
-			sp.Credential, sp.Revocations = "tenant:enterest", true
+			sp.Credential = "tenant:enterest"
 			u, err := te.up.Add(ctx, admin, "acme", sp)
-			if err != nil || !u.RemoteKista || !u.Revocations {
+			if err != nil || !u.RemoteKista {
 				t.Fatalf("a mirror of a kista with a tenant credential: %+v %v", u, err)
 			}
 			if r := te.sync(t, false); r.Counts[store.CellLanded] != 1 || len(r.Problems) != 0 {
@@ -705,14 +705,12 @@ func TestTenantCredentialRunPasses(t *testing.T) {
 				return out
 			}
 			got := problems(func() (int, string, error) { return 401, `{"error":"invalid_client"}`, nil })
-			for _, pass := range []string{"names", "revocations"} {
-				if got[pass] != "upstream.auth: the client is refused (client)" {
-					t.Errorf("the %s pass with a refused client: %q (%v)", pass, got[pass], got)
-				}
+			if got["names"] != "upstream.auth: the client is refused (client)" || got["revocations"] != "" {
+				t.Errorf("the names pass with a refused client: %v", got)
 			}
 			got = problems(func() (int, string, error) { return 500, ``, nil })
-			if got["names"] != "upstream.auth: no token (no-token)" || !strings.Contains(got["revocations"], "upstream.auth: no token (no-token)") {
-				t.Errorf("the passes without a token: %v", got)
+			if got["names"] != "upstream.auth: no token (no-token)" || got["revocations"] != "" {
+				t.Errorf("the names pass without a token: %v", got)
 			}
 		})
 	}

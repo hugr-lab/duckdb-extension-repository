@@ -18,7 +18,7 @@ import (
 // who set it and when, and the sources that have releases of the name in the channel, each with
 // its count. Spec 0033: the rule's mode, the newest version of the source the channel holds
 // (Current, an active or deprecated release) and the newest available in the catalogue (Newest: a
-// version withdrawn is not, phase B, nor one revoked, which the pass never places either, phase C),
+// version taken back is not, phase B; spec 0053 phase 5b-1),
 // and the placement pass's last outcome. Spec 0041: what waits under the rule (Waiting: the newest
 // version it could take that the channel has not had, as the pass's candidates), and, under a rule
 // placing automatically, when its next placement can happen while it waits for the channel's delay
@@ -102,10 +102,6 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 	if err != nil {
 		return nil, err
 	}
-	revoked, err := s.Store.RevokedVersions(ctx, ch.TenantID, ch.PackageType)
-	if err != nil {
-		return nil, err
-	}
 	rels, err := s.Store.ListReleases(ctx, ch.ID, only)
 	if err != nil {
 		return nil, err
@@ -153,7 +149,7 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 			k := [2]string{x.Source, n}
 			order := orderFor(x.Source, n)
 			for _, ver := range catalogue[k] {
-				if slices.Contains(withdrawn[k], ver) || slices.Contains(revoked[k], ver) {
+				if slices.Contains(withdrawn[k], ver) {
 					continue
 				}
 				if v.Newest == "" || order(nil, ver, v.Newest) > 0 {
@@ -206,13 +202,11 @@ type waits struct {
 	reads     store.RuleReads
 	following map[string]bool // a follow's rules place automatically while the channel follows the source in auto (spec 0053)
 	blocked   map[string]bool // the tenant's blocked bodies
-	upstream  map[string]map[string]bool
-	store     *store.Store
 }
 
 // waitsOf reads a channel's rules (of one name, or every name: "") for their waits.
 func (s *Service) waitsOf(ctx context.Context, ch store.Channel, name string) (*waits, error) {
-	w := &waits{ch: ch, now: s.Store.Now(), following: map[string]bool{}, upstream: map[string]map[string]bool{}, store: s.Store}
+	w := &waits{ch: ch, now: s.Store.Now(), following: map[string]bool{}}
 	fs, err := s.Store.Follows(ctx, ch.ID)
 	if err != nil {
 		return nil, err
@@ -243,7 +237,7 @@ func (w *waits) of(ctx context.Context, rule store.ChannelSource, v *SourceView)
 	lk := lookOf(w.ch, rule.Source, w.capis, builds, w.reads.NeverPlaced, rels, w.reads.Cells[[2]string{rule.Source, rule.Name}])
 	auto := rule.Mode == store.RuleAuto || rule.Mode == store.RuleFollow && w.following[rule.Source]
 	var err error
-	if v.Waiting, err = waitingOf(ctx, rule.Source, lk, auto, w.isBlocked); err != nil {
+	if v.Waiting, err = waitingOf(ctx, lk, auto, w.isBlocked); err != nil {
 		return err
 	}
 	if auto {
@@ -252,24 +246,9 @@ func (w *waits) of(ctx context.Context, rule store.ChannelSource, v *SourceView)
 	return nil
 }
 
-// isBlocked reads an upstream's blocks once, for the first of its rules that asks.
-func (w *waits) isBlocked(ctx context.Context, source, hash string) (bool, error) {
-	if w.blocked[hash] {
-		return true, nil
-	}
-	id, ok := strings.CutPrefix(source, store.SourceUpstreamPrefix)
-	if !ok {
-		return false, nil
-	}
-	ub, read := w.upstream[id]
-	if !read {
-		var err error
-		if ub, err = w.store.UpstreamBlockedHashes(ctx, id); err != nil {
-			return false, err
-		}
-		w.upstream[id] = ub
-	}
-	return ub[hash], nil
+// isBlocked reports whether a body is blocked in the tenant (read with the channel's rules).
+func (w *waits) isBlocked(_ context.Context, hash string) (bool, error) {
+	return w.blocked[hash], nil
 }
 
 // Source is one name's view (Sources); a name with neither a source nor a release is not found.

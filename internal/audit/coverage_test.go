@@ -85,7 +85,7 @@ var writes = map[string]map[string][]audit.Kind{
 	"tenants.AuthAdmin": {
 		"AddIssuer": {"issuer.add"}, "RemoveIssuer": {"issuer.remove"}, "AddAudience": {"audience.add"},
 		"RemoveAudience": {"audience.remove"}, "AddGrant": {"grant.add"}, "RemoveGrant": {"grant.remove"},
-		"AddPublisherKey": {"publisher.key.add"}, "RemovePublisherKey": {"publisher.key.remove", "catalogue.purge"}, // spec 0053 phase 5a-3
+		"AddPublisherKey": {"publisher.key.add"}, "RemovePublisherKey": {"publisher.key.remove", "catalogue.withdrawn"}, // spec 0053 phase 5a-3, 5b-1
 		"SetConsoleClient": {"issuer.console.set"}, "RemoveConsoleClient": {"issuer.console.remove"}, "ConsoleIssuers": nil, "IssuerConsoleClients": nil,
 		"ReadIssuers": nil, "ReadAudiences": nil, "ReadGrants": nil, "ReadPublisherKeys": nil,
 		"ListIssuers": nil, "ListAudiences": nil, "ListGrants": nil, "ListPublisherKeys": nil,
@@ -139,11 +139,9 @@ var writes = map[string]map[string][]audit.Kind{
 		"SetCredential":     {"upstream.change"},
 		"SetFetchMode":      {"upstream.change"},
 		"SetDuckDBVersions": {"upstream.change"}, // spec 0053 phase 4b: its own matrix
-		"RunUpstream":       {"upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected", "upstream.revocation"},
-		"Import":            {"bundle.import", "upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected", "upstream.revocation"},
-		// spec 0039: the switch, the stored revocations, a lift
-		"SetRevocations": {"upstream.revocations"}, "RevocationsOf": nil, "LiftRevocation": {"upstream.revocation.lift"},
-		"ResetBundle": {"bundle.reset"}, "Imports": nil,
+		"RunUpstream":       {"upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected"},
+		"Import":            {"bundle.import", "upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected"},
+		"ResetBundle":       {"bundle.reset"}, "Imports": nil,
 		"CreateUpload": {"bundle.upload"}, "CompleteUpload": {"bundle.upload_complete"}, "AbortUpload": {"bundle.upload_abort"},
 		"PutUploadChunk": nil, "GetUpload": nil, "ListUploads": nil, "UploadExpiresAt": nil, "WakeUploads": nil, "GetImport": nil, "Export": {"bundle.export"},
 		"Sync": nil, "List": nil, "Get": nil, "ReadAll": nil, "Read": nil, "Cells": nil, "WithAuthz": nil, "Plan": nil,
@@ -431,7 +429,10 @@ func TestCoverage(t *testing.T) {
 		pubKey = k.ID
 		return err
 	}), "publisher.key.add")
-	en.expect("tenants.AuthAdmin.RemovePublisherKey", do(func() error { _, err := en.adm.RemovePublisherKey(rctx, admin, "acme", pubKey, true); return err }), "publisher.key.remove")
+	en.expect("tenants.AuthAdmin.RemovePublisherKey", do(func() error {
+		_, err := en.adm.RemovePublisherKey(rctx, admin, "acme", pubKey, time.Now().Add(-time.Hour))
+		return err
+	}), "publisher.key.remove")
 	// releases
 	// spec 0053 phase 4d: an upload lands in the catalogue, a placement by hand releases it (the first
 	// of a name writes its rule)
@@ -911,9 +912,7 @@ func TestCoverage(t *testing.T) {
 		"upstream.Service.Import":       true, "upstream.Service.Export": true,
 		"upstream.Service.CreateUpload": true, "upstream.Service.CompleteUpload": true, "upstream.Service.AbortUpload": true,
 		// the relay and the expiry pass: in internal/upstream's licence tests
-		"licenses.Service.RunUpstream": true, "licenses.Service.ExpireOnce": true,
-		// spec 0039: the switch and a lift need a kista remote: in internal/upstream's revocation tests
-		"upstream.Service.SetRevocations": true, "upstream.Service.LiftRevocation": true}
+		"licenses.Service.RunUpstream": true, "licenses.Service.ExpireOnce": true}
 	for svc, ms := range writes {
 		for m, kinds := range ms {
 			if kinds != nil && !en.hit[svc+"."+m] && !elsewhere[svc+"."+m] {

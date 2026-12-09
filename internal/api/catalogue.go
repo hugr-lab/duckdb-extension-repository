@@ -20,11 +20,8 @@ type catalogueEntryJSON struct {
 	Name        string            `json:"name"`
 	Versions    []string          `json:"versions"` // newest first
 	Rules       map[string]string `json:"rules"`    // the channels whose rule takes the source, with its mode
-	// Revoked are the versions with a revoked build (spec 0033 phase A2: kept by a purge, placed
-	// nowhere), newest first; omitted for none
-	Revoked []string `json:"revoked,omitempty"`
-	// Withdrawn are the versions with a withdrawn build (spec 0033 phase B: served nowhere), newest
-	// first; omitted for none
+	// Withdrawn are the versions with a taken-back build (spec 0033 phase B; spec 0053 phase 5b-1:
+	// served nowhere), newest first; omitted for none
 	Withdrawn []string `json:"withdrawn,omitempty"`
 	// Summary and Icon are the entry's metadata (spec 0036), omitted for none
 	Summary string    `json:"summary,omitempty"`
@@ -48,8 +45,8 @@ func (h *Handler) catalogue(w http.ResponseWriter, r *http.Request, c caller, p 
 	out := []catalogueEntryJSON{}
 	for _, e := range es {
 		ej := catalogueEntryJSON{PackageType: shownType(reqType(r)), Source: e.Source, Name: e.Name, Versions: e.Versions, Rules: e.Rules,
-			Revoked: e.Revoked, Withdrawn: e.Withdrawn,
-			Summary: e.Meta.Summary, Icon: iconOf(e.Meta), Docs: e.Meta.Docs, Homepage: e.Meta.Homepage, Repository: e.Meta.Repository,
+			Withdrawn: e.Withdrawn,
+			Summary:   e.Meta.Summary, Icon: iconOf(e.Meta), Docs: e.Meta.Docs, Homepage: e.Meta.Homepage, Repository: e.Meta.Repository,
 			License: e.Meta.License}
 		out = append(out, ej)
 	}
@@ -71,9 +68,6 @@ type catalogueBuildJSON struct {
 	CreatedAt     string `json:"created_at"`
 	// State is available or withdrawn (spec 0033 phase B)
 	State string `json:"state"`
-	// RevokedAt: when a purge kept it, revoked (spec 0053: its publisher key removed with purge_held
-	// after it was released); omitted for none
-	RevokedAt string `json:"revoked_at,omitempty"`
 	// WithdrawnAt: when it was taken back (spec 0033 phase B; spec 0053 phase 5b-1: why is its
 	// take-back's, …/catalogue/take-backs); omitted for none
 	WithdrawnAt string `json:"withdrawn_at,omitempty"`
@@ -383,9 +377,6 @@ func catalogueBuildOf(b store.Build, placed []store.Placed) catalogueBuildJSON {
 	bj := catalogueBuildJSON{PackageType: shownType(b.PackageType), ID: b.ID, Platform: b.Platform, Slot: b.Slot(), ABI: b.ABI, DuckDBVersion: b.DuckDBVersion,
 		BodyHash: b.BodyHash, Visibility: b.Visibility, Origin: b.Origin, Checked: b.Checked, CreatedAt: timeOf(b.CreatedAt), Placed: placed,
 		State: "available"}
-	if b.Revoked() {
-		bj.RevokedAt = timeOf(b.RevokedAt)
-	}
 	if b.Withdrawn() {
 		bj.State, bj.WithdrawnAt = "withdrawn", timeOf(b.WithdrawnAt)
 	}

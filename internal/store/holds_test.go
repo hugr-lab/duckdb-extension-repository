@@ -3,7 +3,6 @@ package store_test
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -153,93 +152,47 @@ func TestDueRulesHolds(t *testing.T) {
 	})
 }
 
-// Spec 0033 phase A2, spec 0053 phase 4a: revoking a key purges every entry it published that no
-// release holds (a stolen key's builds go); one released stays, revoked, and another key's stays;
-// spec 0053 phase 5a-3: of the tenant's own source, an administrator's entry (no key) stays.
-func TestPurgeHeld(t *testing.T) {
+// Spec 0053 phase 5b-1: the versions a publisher key's removal with take_back_since takes back: those
+// of the source with a build the key published at or after the time, once each, by type, name and
+// version; another key's, an administrator's (no key) and older ones are not.
+func TestKeyVersions(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		clock := time.Now().UTC().Truncate(time.Second)
 		s.Now = func() time.Time { return clock }
-		tn, ch := fixture(t, s)
-		addKey(t, s, ch, "sha256:"+strings.Repeat("a", 64), store.KeyActive)
+		tn, _ := fixture(t, s)
 		src := store.TenantSource(tn.ID)
-		build := func(ver, hash, key string) store.Build {
-			b := cppBuild(tn, "geo", ver, hash)
-			b.Source, b.PublisherKeyID = src, key
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
-			return b
-		}
 		k1, k2 := "k1000000-0000-0000-0000-000000000000", "k2000000-0000-0000-0000-000000000000"
-		available, availableK2 := build("0.9", "a", k1), build("0.8", "e", k2)
-		heldK1, heldK2, released := build("1.0", "b", k1), build("1.1", "c", k2), build("1.2", "d", k1)
-		if heldK1.PublisherKeyID != k1 {
-			t.Fatalf("the key: %+v", heldK1)
+		since := clock
+		build := func(ver, hash, platform, key string, at time.Time) {
+			clock = at // its arrival
+			b := cppBuild(tn, "geo", ver, hash)
+			b.Source, b.Platform, b.PublisherKeyID = src, platform, key
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
 		}
-		inTx(t, s, func(tx *store.Tx) error {
-			r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: released.ID, Name: "geo", Source: src, PackageVersion: "1.2",
-				Platform: "linux_amd64", Slot: released.Slot(), State: store.ReleaseActive, Visibility: store.Public, Origin: store.OriginPlacement}
-			return tx.InsertRelease(ctx, &r, "os:1:t")
-		})
-		read := func(id string) (b store.Build) {
-			inTx(t, s, func(tx *store.Tx) error {
-				var err error
-				b, err = tx.GetBuild(ctx, id)
-				if err != nil {
-					t.Errorf("%s: %v", id, err)
-				}
-				return nil
-			})
-			return b
-		}
-		purge := func(key string) ([]string, []store.KeptEntry) {
-			var ids []string
-			var kept []store.KeptEntry
-			inTx(t, s, func(tx *store.Tx) error {
-				bs, ks, err := tx.PurgeHeld(ctx, tn.ID, key)
-				for _, b := range bs {
-					ids = append(ids, b.ID)
-				}
-				kept = ks
-				return err
-			})
-			return ids, kept
-		}
-		// the released one is kept, revoked, with the channels holding it; the available one goes too
-		ids, kept := purge(k1)
-		if len(ids) != 2 || ids[0] != available.ID || ids[1] != heldK1.ID || len(kept) != 1 || kept[0].ID != released.ID ||
-			kept[0].Channels != 1 || !kept[0].RevokedAt.Equal(clock) {
-			t.Fatalf("the revoked key's entries: %v %+v", ids, kept)
-		}
-		clock = clock.Add(time.Minute)
-		if ids, kept := purge(k2); len(ids) != 2 || ids[0] != availableK2.ID || ids[1] != heldK2.ID || len(kept) != 0 {
-			t.Fatalf("the other key's entries: %v %+v", ids, kept)
-		}
-		// an administrator's entry (no key) is never a key's to purge
-		admin := build("2.0", "f", "")
-		if ids, kept := purge(k1); len(ids) != 0 || len(kept) != 1 || kept[0].ID != released.ID || read(admin.ID).ID != admin.ID {
-			t.Fatalf("again: %v %+v", ids, kept)
-		}
-		inTx(t, s, func(tx *store.Tx) error {
-			if _, err := tx.GetBuild(ctx, available.ID); !errors.Is(err, store.ErrNotFound) {
-				t.Errorf("the revoked key's available entry: %v", err)
-			}
-			return nil
-		})
-		if b := read(released.ID); !b.Revoked() {
-			t.Fatalf("the kept entry: %+v", b)
-		}
-		if rv, err := s.RevokedVersions(ctx, tn.ID, "duckdb_extension"); err != nil || len(rv[[2]string{src, "geo"}]) != 1 {
-			t.Fatalf("revoked versions: %v %v", rv, err)
-		}
-		// a release insert under the channel lock refuses the revoked entry
-		inTx(t, s, func(tx *store.Tx) error {
-			_, revoked, err := tx.BuildAvailability(ctx, released.ID)
-			if err == nil && revoked.IsZero() {
-				t.Error("the revoked marker not read")
-			}
+		build("0.9", "a", "linux_amd64", k1, since.Add(-time.Second)) // before the time
+		build("1.0", "b", "linux_amd64", k1, since)                   // at the time
+		build("1.0", "c", "osx_arm64", k1, since.Add(time.Minute))    // the same version again
+		build("1.1", "d", "linux_amd64", k2, since.Add(time.Minute))  // another key's
+		build("1.2", "e", "linux_amd64", "", since.Add(time.Minute))  // an administrator's
+		build("1.3", "f", "linux_amd64", k1, since.Add(time.Minute))
+		var got []store.SourceVersion
+		inTx(t, s, func(tx *store.Tx) (err error) {
+			got, err = tx.KeyVersions(ctx, src, k1, since)
 			return err
 		})
+		want := []store.SourceVersion{{PackageType: "duckdb_extension", Name: "geo", Version: "1.0"},
+			{PackageType: "duckdb_extension", Name: "geo", Version: "1.3"}}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("the key's versions: %+v", got)
+		}
+		inTx(t, s, func(tx *store.Tx) (err error) {
+			got, err = tx.KeyVersions(ctx, store.UpstreamSource(store.NewID()), k1, since)
+			return err
+		})
+		if len(got) != 0 {
+			t.Fatalf("another source's: %+v", got)
+		}
 	})
 }
 

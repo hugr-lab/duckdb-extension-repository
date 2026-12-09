@@ -40,14 +40,12 @@ type Snapshot struct {
 	Selected map[string]string
 	Serving  map[string]string
 	Gone     map[string]bool
-	// Revoked are the channel's revoked releases of every source (spec 0039: of a withdrawn build, or
-	// yanked), and Withdrawn the serving sources' releases of withdrawn builds: lists of their own,
-	// which only the routes showing them read (-/revocations, the index's withdrawn rows), so nothing
-	// serving or counting reads a withdrawn release. UpstreamBlocks are the upstreams' blocks of the
-	// bodies of the channel's releases, read when there is anything revoked.
-	Revoked        []store.Candidate
-	Withdrawn      []store.Candidate
-	UpstreamBlocks map[[2]string]store.UpstreamBlock
+	// Revoked are the channel's revoked releases of every source (spec 0039: of a taken-back build,
+	// or yanked), and Withdrawn the serving sources' releases of taken-back builds: lists of their
+	// own, which only the routes showing them read (-/revocations, the index's withdrawn rows), so
+	// nothing serving or counting reads a taken-back release.
+	Revoked   []store.Candidate
+	Withdrawn []store.Candidate
 
 	groups    map[group][]*store.Candidate // by (name, platform), in Releases order
 	platforms map[string][]string          // by name, sorted
@@ -381,11 +379,6 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 		}
 	}
 	snap.Withdrawn = SelectedOnly(withdrawn, serving)
-	if len(snap.Revoked) > 0 {
-		if snap.UpstreamBlocks, err = s.Store.ChannelUpstreamBlocks(ctx, c.TenantID, c.ID); err != nil {
-			return nil, err
-		}
-	}
 	if c.Kind == store.ChannelSigned {
 		if snap.PullThrough, snap.Listed, err = s.Store.ChannelPullThrough(ctx, c.ID); err != nil {
 			return nil, err

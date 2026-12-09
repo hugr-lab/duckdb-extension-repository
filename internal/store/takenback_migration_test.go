@@ -11,8 +11,11 @@ import (
 )
 
 // Migration 0070 (spec 0053 phase 5b-1) on a bootstrapped level-69 store (raw rows): taken_back is
-// made, unique on its six members, its writer the source or the server; withdrawn_versions and
-// builds.withdrawn_reason go; the verb publish leaves every grant and group grant, one left with no
+// made, unique on its six members (no other index), its writer the source or the server;
+// withdrawn_versions and builds.withdrawn_reason go; a remote's revocations go (the owner's: never read
+// or applied): upstream_revocations, upstream_blocks, upstream_yanks, upstreams.revocations and
+// revocations_etag (remote_kista stays), and builds.revoked_at; the verb publish leaves every grant
+// and group grant, one left with no
 // verb deleted and one that became the same as an older one deleted (the older stays), the rest
 // kept with their other verbs. A level-69 binary no longer runs here (min_reader 70).
 func TestMigrationTakenBack(t *testing.T) {
@@ -58,11 +61,28 @@ func TestMigrationTakenBack(t *testing.T) {
 			t.Fatalf("migration 0070 needs a reader at 70: %d %v", n, err)
 		}
 		tables, err := store.Tables(ctx, s)
-		if err != nil || slices.Contains(tables, "withdrawn_versions") || !slices.Contains(tables, "taken_back") {
+		if err != nil || !slices.Contains(tables, "taken_back") {
 			t.Fatalf("the tables: %v %v", tables, err)
 		}
-		if _, err := store.CountRaw(ctx, s, "builds", "withdrawn_reason IS NOT NULL"); err == nil {
-			t.Error("builds.withdrawn_reason stays")
+		for _, gone := range []string{"withdrawn_versions", "upstream_revocations", "upstream_blocks", "upstream_yanks"} {
+			if slices.Contains(tables, gone) {
+				t.Errorf("%s stays", gone)
+			}
+		}
+		for _, c := range [][2]string{{"builds", "withdrawn_reason"}, {"builds", "revoked_at"}, {"upstreams", "revocations"},
+			{"upstreams", "revocations_etag"}} {
+			if _, err := store.CountRaw(ctx, s, c[0], c[1]+" IS NOT NULL"); err == nil {
+				t.Errorf("%s.%s stays", c[0], c[1])
+			}
+		}
+		if _, err := store.CountRaw(ctx, s, "upstreams", "remote_kista = ?", true); err != nil {
+			t.Errorf("upstreams.remote_kista, what names discovery reads: %v", err)
+		}
+		// the unique index's leading columns are the version's: no second index
+		idx := map[string][2]string{"sqlite": {"sqlite_master", "type = 'index' AND name = ?"}, "postgres": {"pg_indexes", "indexname = ?"},
+			"sqlserver": {"sys.indexes", "name = ?"}}[e.Name]
+		if n, err := store.CountRaw(ctx, s, idx[0], idx[1], "ix_taken_back_version"); err != nil || n != 0 {
+			t.Errorf("ix_taken_back_version: %d %v", n, err)
 		}
 		if _, err := store.CountRaw(ctx, s, "builds", "withdrawn_at IS NOT NULL"); err != nil {
 			t.Errorf("builds.withdrawn_at, the row's mark: %v", err)

@@ -75,12 +75,6 @@ func TestTwoTenantsOneBody(t *testing.T) {
 			}
 			return nil
 		})
-		if bs, err := s.UpstreamBuilds(ctx, a.ID, ub.ID); err != nil || len(bs) != 0 {
-			t.Errorf("another tenant's upstream's builds: %v %v", bs, err)
-		}
-		if bs, err := s.UpstreamBuilds(ctx, a.ID, ua.ID); err != nil || len(bs) != 1 {
-			t.Errorf("the tenant's upstream's builds: %v %v", bs, err)
-		}
 		old := now.Add(-time.Hour)
 		noErr(t, store.ExecRaw(ctx, s, "UPDATE builds SET used_at = ? WHERE id = ?", store.TimeArg(s, old), gb.ID))
 		inTx(t, s, func(tx *store.Tx) error {
@@ -184,11 +178,11 @@ func TestTwoTenantsOneBody(t *testing.T) {
 		if err != nil || len(follows) != 1 || follows[0].ChannelID != aProd.ID {
 			t.Errorf("due follows: %+v %v", follows, err)
 		}
-		if offers, err := s.FollowOffers(ctx, b.ID, typ, bProd.ID, nil); err != nil || len(offers) != 0 {
+		if offers, err := s.FollowOffers(ctx, b.ID, typ, bProd.ID); err != nil || len(offers) != 0 {
 			t.Errorf("another tenant's upstream's builds offered: %+v %v", offers, err)
 		}
 		// the block is the reading tenant's: its own upstream's build is blocked in it, not elsewhere
-		if offers, err := s.FollowOffers(ctx, a.ID, typ, aProd.ID, nil); err != nil || len(offers) != 0 {
+		if offers, err := s.FollowOffers(ctx, a.ID, typ, aProd.ID); err != nil || len(offers) != 0 {
 			t.Errorf("a body the tenant blocked offered: %+v %v", offers, err)
 		}
 

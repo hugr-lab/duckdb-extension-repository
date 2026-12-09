@@ -34,9 +34,6 @@ var (
 	// ErrPackageType is a build placed or followed into a channel of another
 	// package type (spec 0034), or an intake of a type this server has none for.
 	ErrPackageType = errors.New("release: the channel serves another package type")
-	// ErrRevoked is a revoked entry placed (spec 0053: its publisher key removed with purge_held after
-	// it was released; phase 4d: nothing places it again).
-	ErrRevoked = errors.New("release: revoked")
 	// errDelayed is an automatic placement within the channel's delay (spec 0053: the one delay):
 	// the placement pass looks again when it ends.
 	errDelayed = errors.New("release: within the channel's delay")
@@ -169,7 +166,8 @@ type Publication struct {
 	Version, Platform string
 	Provenance        string // JSON, recorded on the build
 	// KeyID is the tenant's publisher key that signed the request (spec 0023), recorded on a new build:
-	// revoking it with purge_held purges the entries it published that no release holds (spec 0053).
+	// removing it with take_back_since takes back the versions it published since then (spec 0053
+	// phase 5b-1).
 	// "": none. catalogue.arrival names it, with its KeyFingerprint.
 	KeyID, KeyFingerprint string
 }
@@ -463,23 +461,6 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					}
 					return err
 				}
-				// spec 0039: nor a body its upstream blocked, from that upstream (a placement or a
-				// placement of its build: the block serves it nowhere)
-				if id, ok := strings.CutPrefix(it.source, store.SourceUpstreamPrefix); ok {
-					if blocked, err := tx.UpstreamBlocked(ctx, id, b.BodyHash); err != nil || blocked {
-						if err == nil {
-							err = fmt.Errorf("%w: the upstream revoked it", ErrBlocked)
-						}
-						return err
-					}
-					// spec 0053 phase 4b: nor a build its upstream yanked, in any channel, until a lift
-					if yanked, err := tx.UpstreamYanked(ctx, b.ID); err != nil || yanked {
-						if err == nil {
-							err = fmt.Errorf("%w: its upstream yanked it; an administrator lifts the revocation first", ErrState)
-						}
-						return err
-					}
-				}
 				// spec 0031: only the name's source in the channel lands; a placement by hand sets it
 				// where the name has none, or a removed source's (spec 0053: the manual rule)
 				selected, err := checkSource(ctx, tx, c.TenantID, channelID, b.Name, it.source)
@@ -670,21 +651,13 @@ func newerLive(ctx context.Context, tx *store.Tx, tenantID, channelID string, ca
 	return false, nil
 }
 
-// heldNow refuses an item's entry when it is revoked (spec 0053: its publisher key was removed with
-// purge_held after it was released; phase 4d: nothing places it again), or, for an
-// automatic placement, within the channel's delay (spec 0053: the one delay), read under the channel
-// lock.
+// heldNow refuses an automatic placement of an item's entry within the channel's delay (spec 0053:
+// the one delay), read under the channel lock; a build the collector removed meanwhile is
+// ErrBuildGone for any placement.
 func heldNow(ctx context.Context, tx *store.Tx, c store.Channel, it item) error {
-	created, revoked, err := tx.BuildAvailability(ctx, it.b.ID)
-	if err != nil {
+	created, err := tx.BuildCreatedAt(ctx, it.b.ID)
+	if err != nil || !it.auto {
 		return err
-	}
-	if !revoked.IsZero() {
-		return fmt.Errorf("%w: %s %s %s was revoked (its publisher key revoked with purge_held after it was released); "+
-			"nothing places it again", ErrRevoked, it.b.Name, it.b.PackageVersion, it.b.Platform)
-	}
-	if !it.auto {
-		return nil
 	}
 	if at := (store.Build{CreatedAt: created}).DelayedIn(c.Hold); at.After(tx.Now()) {
 		return fmt.Errorf("%w: %s %s %s waits until %s", errDelayed, it.b.Name, it.b.PackageVersion, it.b.Platform, at.UTC().Format(time.RFC3339))

@@ -134,13 +134,13 @@ func (s *Service) Plan(ctx context.Context, a authz.Actor, tenant string, sel Pl
 						}
 					}
 					c, ok := cells[ck]
-					conditional := ok && c.BodyHash != "" && slices.Contains([]string{store.CellLanded, store.CellUnchanged, store.CellConflict}, c.Outcome)
+					cond := ok && c.BodyHash != "" && conditional[c.Outcome] // spec 0053 phase 5b-1: a taken-back body's too
 					switch {
-					case m.held == nil && conditional:
+					case m.held == nil && cond:
 						m.held = &held{etag: c.ETag, hash: c.BodyHash, ok: true}
 					case m.held == nil:
 						m.held = &held{}
-					case !conditional || c.ETag != m.held.etag || c.BodyHash != m.held.hash:
+					case !cond || c.ETag != m.held.etag || c.BodyHash != m.held.hash:
 						m.held.ok = false
 					}
 				}
@@ -148,7 +148,7 @@ func (s *Service) Plan(ctx context.Context, a authz.Actor, tenant string, sel Pl
 		}
 	}
 	plan := bundle.Plan{Format: bundle.PlanFormat, CreatedAt: s.Store.Now().UTC(), Tenant: t.Name, BundleKeys: bundleKeys,
-		Licenses: sel.Licenses, LicenseHolder: sel.LicenseHolder, AcceptsRevocations: true} // spec 0039
+		Licenses: sel.Licenses, LicenseHolder: sel.LicenseHolder}
 	for _, src := range sources {
 		ps := bundle.PlanSource{Kind: src.kind, Prefix: src.prefix, Keys: src.keys, Cells: []bundle.PlanCell{}}
 		slices.Sort(ps.Keys)

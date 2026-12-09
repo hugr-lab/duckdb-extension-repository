@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
 // Spec 0053 phase 5b-1: the tenant's administrators take back a version of its own source (POST
@@ -56,6 +58,14 @@ func TestTakeBackRoutes(t *testing.T) {
 	call(404, "POST", W, m.toks["install"], `{"reason":"CVE-2026-0001"}`)
 	call(404, "POST", W, m.toks["no grants"], `{"reason":"CVE-2026-0001"}`)
 	call(401, "POST", W, m.toks["other admin"], `{"reason":"CVE-2026-0001"}`) // another tenant's token is none here
+	// an extension administrator of the name is no tenant administrator: refused, whatever the route
+	// names (the take-backs' list and lift too)
+	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|eve", []string{"admin"}, tenants.GrantOn{Package: "geo_tools"}); err != nil {
+		t.Fatal(err)
+	}
+	call(404, "POST", W, m.toks["ext admin"], `{"reason":"CVE-2026-0001"}`)
+	call(404, "GET", T+"/catalogue/take-backs", m.toks["ext admin"], "")
+	call(404, "DELETE", T+"/catalogue/take-backs?name=geo_tools&version=1.0", m.toks["ext admin"], "")
 	call(400, "POST", W, ta, `{"reason":""}`)
 	call(400, "POST", W+"?type=nope", ta, `{"reason":"x"}`)
 	// the withdraw route is gone

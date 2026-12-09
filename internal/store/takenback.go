@@ -25,8 +25,7 @@ var ErrWithdrawn = errors.New("store: the entry was withdrawn")
 const MaxTakeBackReason = 400
 
 // Who wrote a take-back's row, and so whose lift it is (spec 0053 phase 5b-1): the source's (its
-// tenant's administrators, a mirror applying its remote's), or the server's (a server administrator,
-// any source).
+// tenant's administrators), or the server's (a server administrator, any source).
 const (
 	WrittenBySource = "source"
 	WrittenByServer = "server"
@@ -212,6 +211,30 @@ AND package_version = ?`, source, packageType, name, version)
 	}
 	res.Already = len(res.Rows) == 0 && len(res.Builds) == 0
 	return res, nil
+}
+
+// SourceVersion is a version of a source's name, of a type.
+type SourceVersion struct{ PackageType, Name, Version string }
+
+// KeyVersions are the versions of a source with a build a publisher key published at or after since
+// (spec 0053 phase 5b-1: what a key's removal with take_back_since takes back), by type, name and
+// version.
+func (t *Tx) KeyVersions(ctx context.Context, source, keyID string, since time.Time) ([]SourceVersion, error) {
+	rows, err := t.query(ctx, `SELECT DISTINCT package_type, name, package_version FROM builds WHERE source = ? AND publisher_key_id = ?
+AND created_at >= ? ORDER BY package_type, name, package_version`, source, keyID, t.s.d.timeArg(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SourceVersion
+	for rows.Next() {
+		var v SourceVersion
+		if err := rows.Scan(&v.PackageType, &v.Name, &v.Version); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 // versionBuilds reads the builds of a source's version, cond narrowing them ("" for all).
@@ -444,22 +467,6 @@ func (s *Store) MarkTakeBacksFanned(ctx context.Context, ids []string) error {
 		_, err := tx.exec(ctx, "UPDATE taken_back SET fanned_at = ? WHERE fanned_at IS NULL AND id IN ("+marks(len(ids))+")", args...)
 		return err
 	})
-}
-
-// TakeBackReasons are the reasons of a source's name's take-backs of builds, by (version, platform,
-// body hash) (spec 0053 phase 5b-1: a bundle export's revoked rows; the reason goes with the mark).
-func (s *Store) TakeBackReasons(ctx context.Context, source, packageType, name string) (map[[3]string]string, error) {
-	rows, err := s.TakeBacks(ctx, TakeBackFilter{Source: source, PackageType: packageType, Name: name})
-	if err != nil {
-		return nil, err
-	}
-	out := map[[3]string]string{}
-	for _, r := range rows {
-		if !r.VersionRow() {
-			out[[3]string{r.Version, r.Platform, r.BodyHash}] = r.Reason
-		}
-	}
-	return out, nil
 }
 
 // ServerSource reads a source as a server administrator names it (spec 0053 phase 5b-1, until 5b-5):

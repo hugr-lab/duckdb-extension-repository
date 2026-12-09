@@ -26,7 +26,7 @@ func seconds(d time.Duration) int64 { return int64(d / time.Second) }
 
 // ErrSourceGone is an arrival from a source that is gone: a removed upstream, a tenant whose deletion
 // started (spec 0053 phase 5a-4), or the publisher key that signed a publication, removed while it
-// was in flight (spec 0033 phase A2: fail closed, a revoked key's upload reaches nothing).
+// was in flight (spec 0033 phase A2: fail closed, a removed key's upload reaches nothing).
 var ErrSourceGone = errors.New("store: the source is gone (its upstream or key was removed, or its tenant is being deleted)")
 
 // SourceLive checks that a source an arrival names is live (the deletion fence, spec 0053 phase 5a-4),
@@ -108,79 +108,14 @@ func (t *Tx) SetChannelHold(ctx context.Context, channelID string, d time.Durati
 	return time.Duration(before) * time.Second, t.BumpReleaseVersion(ctx, channelID)
 }
 
-// BuildAvailability reads a build's arrival and when it was revoked (zero: not), for the check a
-// release insert makes under the channel lock; ErrBuildGone when the collector removed it since the
-// intake found it (spec 0016: the intake starts again).
-func (t *Tx) BuildAvailability(ctx context.Context, id string) (created, revoked time.Time, err error) {
-	err = t.queryRow(ctx, "SELECT created_at, revoked_at FROM builds WHERE id = ?", id).Scan(scanTime{&created}, scanTime{&revoked})
+// BuildCreatedAt reads a build's arrival, for the delay check a release insert makes under the
+// channel lock; ErrBuildGone when the collector removed it since the intake found it (spec 0016: the
+// intake starts again).
+func (t *Tx) BuildCreatedAt(ctx context.Context, id string) (time.Time, error) {
+	var created time.Time
+	err := t.queryRow(ctx, "SELECT created_at FROM builds WHERE id = ?", id).Scan(scanTime{&created})
 	if errors.Is(err, sql.ErrNoRows) {
-		return created, revoked, fmt.Errorf("%w: %s", ErrBuildGone, id)
+		return created, fmt.Errorf("%w: %s", ErrBuildGone, id)
 	}
-	return created, revoked, err
-}
-
-// KeptEntry is an entry a purge kept (PurgeHeld): released, or released once, so it is marked revoked
-// instead; Channels is how many of the tenant's channels hold a release of it.
-type KeptEntry struct {
-	Build
-	Channels int
-}
-
-// PurgeHeld deletes, with their licence-key records, a tenant's entries of its own source that no
-// release holds and that one of its publisher keys published (spec 0053: revoking a stolen key; a
-// source's hold, removed in its phase 4d, is not what keeps its builds out of channels). An entry
-// released (by a rule, a follow or by hand), or released once, stays, marked revoked: nothing places
-// it again; its body is to be blocked to stop serving it. It returns the entries it deleted and
-// those it kept. The caller holds the tenant's upstream lock (TenantUpstreamLock), which every
-// release into the tenant's signed channels takes: no placement releases an entry between the check
-// and the deletion.
-func (t *Tx) PurgeHeld(ctx context.Context, tenantID, keyID string) ([]Build, []KeptEntry, error) {
-	now := t.Now()
-	// a withdrawn entry is left as it is (spec 0033 phase B: its record stays, and it reaches no channel)
-	rows, err := t.query(ctx, "SELECT "+buildCols+` FROM builds WHERE source = ? AND publisher_key_id = ?
-AND withdrawn_at IS NULL ORDER BY created_at, id`, TenantSource(tenantID), keyID)
-	if err != nil {
-		return nil, nil, err
-	}
-	var held []Build
-	for rows.Next() {
-		b, err := scanBuild(rows)
-		if err != nil {
-			rows.Close()
-			return nil, nil, err
-		}
-		held = append(held, b)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
-	var purged []Build
-	var kept []KeptEntry
-	for _, b := range held {
-		err := t.entryPlaced(ctx, tenantID, b)
-		if errors.Is(err, ErrConflict) {
-			k := KeptEntry{Build: b}
-			if err := t.queryRow(ctx, "SELECT COUNT(DISTINCT channel_id) FROM releases WHERE build_id = ?", b.ID).Scan(&k.Channels); err != nil {
-				return nil, nil, err
-			}
-			if !b.Revoked() {
-				if _, err := t.exec(ctx, "UPDATE builds SET revoked_at = ? WHERE id = ?", t.s.d.timeArg(now), b.ID); err != nil {
-					return nil, nil, err
-				}
-				k.RevokedAt = now
-			}
-			kept = append(kept, k)
-			continue
-		}
-		if err != nil {
-			return nil, nil, err
-		}
-		d, err := t.DeleteEntry(ctx, tenantID, b.ID)
-		if err != nil {
-			return nil, nil, err
-		}
-		purged = append(purged, d)
-	}
-	return purged, kept, nil
+	return created, err
 }

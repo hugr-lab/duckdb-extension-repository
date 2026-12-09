@@ -82,13 +82,6 @@ func (s *Service) Ingest(ctx context.Context, a authz.Actor, t store.Tenant, sp 
 		}
 		return res, err
 	}
-	// spec 0039: a body this upstream blocked is never taken from it again (placements check again)
-	if blocked, err := s.Store.UpstreamBlocked(ctx, in.UpstreamID, b.BodyHash); err != nil || blocked {
-		if err == nil {
-			err = fmt.Errorf("%w: the upstream revoked it", ErrBlocked)
-		}
-		return res, err
-	}
 	it := item{b: b, tenant: t.ID, visibility: in.Visibility, origin: store.OriginUpstream, originSignature: f.Signature, source: store.UpstreamSource(in.UpstreamID)}
 	it.b.Source = it.source
 	if in.Provenance != nil {
