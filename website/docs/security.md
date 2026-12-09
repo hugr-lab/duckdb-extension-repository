@@ -463,10 +463,16 @@ kistas or in a bundle (spec 0053 removed the feed, its statements and attestatio
 documents of an entry a server administrator made visible to it (a row per tenant and entry, an
 event in the tenant), and an upstream source's own; never another source's otherwise: a second
 tenant reads nothing of a report the server wrote about another tenant's build without its row.
-Within a tenant, its `readers` heads reach its install holders through the index, in a token's
-view only, and every head its administrators and auditors. **The public view of the index lists no
-document** and carries no per-kind summary on its rows. Who attached a document is shown only to
-its writer.
+By a row it sees the server's documents and the source's `readers` heads, never what the source
+keeps to its administrators. Within a tenant, its `readers` heads reach, through the index, only a
+caller whose install grant covers the name in the channel (and a server administrator), and every
+head its administrators and auditors. **No other caller reads a document through the index**: not
+the public view, a token without such a grant, nor a server token that is no administrator's; their
+rows carry no per-kind summary. Who attached a document is shown to the server's routes and to the
+tenant for its own source's documents and the server's (the server's writer as `server`), never
+another source's principal. A server administrator writes as the server on any route (the CLI too),
+and changes and removes any document; a source learns from `documents.set` which tenants see its
+documents.
 
 **A report's page.** A report carries its issuer's HTML, which is hostile input. kista never parses
 it and never serves it as `text/html`. The console shows it in a frame with an empty `sandbox`

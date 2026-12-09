@@ -440,8 +440,9 @@ it in removes the pin. See [Publishing](publishing.md).
 [Attachments](attachments.md) (SBOMs, scans, reviews, reports) are stored in the storage domain as
 `attachments/<id>`, one object per attachment with no deduplication. Every read is
 checked against the content hash in the record. The collector removes the documents of a body no
-build of their source's entry holds any more (a blocked one's too; spec 0053 phase 5b-2),
-superseded versions older than a year, and objects without a record older than the grace. `blob verify` checks extension bodies only.
+build of their source's entry holds any more (a blocked one's too; a purged build's tombstone keeps
+the server's; spec 0053 phase 5b-2), superseded versions older than a year, and objects without a
+record older than the grace. `blob verify` checks extension bodies only.
 
 ## Entries' icons
 

@@ -182,12 +182,13 @@ the server's administration or another tenant (each scope signs in on its own).
 
 **Reports** lists the documents the tenant sees about the name's bodies (a release's page: its
 source's body): kind, title, who wrote it ("the server", or "`<source>` itself": the tenant's own
-source's, written by its administrators or its keys, with who attached it), date and summary
-(spec 0053 phase 5b-2). Administrators download a document (saved as a file, never opened), remove
-the tenant's own source's documents and attach one on a release of the tenant's own source (never a
-report: the server writes reports); tenant administrators also mark the tenant's own source's
-documents `readers`. A document the server wrote is shown and downloaded only: its writer changes
-it. A
+source's, written by its administrators or its keys, with who attached it; a server administrator
+sees the server's writer by name), date and summary (spec 0053 phase 5b-2). Administrators download
+a document (saved as a file, never opened), remove the tenant's own source's documents and attach
+one on a release of the tenant's own source (never a report: the server writes reports); tenant
+administrators also mark the tenant's own source's documents `readers`. A document the server wrote
+is shown and downloaded only, to the tenant's principals; a server administrator in the tenant's
+console changes and removes any document, and attaches a report too, as the server. A
 vulnerabilities summary never reads "no findings" while a component is unchecked or unmarked, but
 "N of M components checked"; a scan is flagged stale after 30 days. See [Attachments](attachments.md).
 An upstream whose last run met a route version it does not know says so in a line ("This kista is
@@ -200,8 +201,8 @@ is held about that source's version, from one read
 (`GET …/extensions/{ext}/attachments?source=&version=&head=true`):
 
 - who stands behind each report, from kista's record, never from the document: "The server's
-  report" (a server administrator wrote it, spec 0053 phase 5b-2), or "`<source>`'s own report" (an
-  upstream source's, as its index brings it), with who attached it when the tenant wrote it. The
+  report" (a server administrator wrote it, spec 0053 phase 5b-2; to a server administrator, with who
+  attached it), or "`<source>`'s own report" (an upstream source's, as its index brings it). The
   server's and a source's are separate lines;
 - then its issue, date, depth, the points of attention by kind with their counts, the sections not
   `analysed`, and its coverage of the version's builds as the catalogue holds them ("report held
