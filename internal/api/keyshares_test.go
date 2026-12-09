@@ -51,7 +51,7 @@ func TestKeyAttachmentRemovedInFlight(t *testing.T) {
 		t.Fatalf("publish: %d %s", r.status, r.body)
 	}
 	bh := r.json(t)["body_hash"].(string)
-	// held by a release, the build outlives its key's removal with purge_held
+	// held by a release, the build outlives its key's removal
 	if r := m.call(t, "POST", T+"/channels/staging/extensions/newext/releases/place", m.toks["server admin"],
 		`{"source":"tenant:acme","version":"1.0"}`); r.status != 201 {
 		t.Fatalf("place: %d %s", r.status, r.body)
@@ -59,7 +59,7 @@ func TestKeyAttachmentRemovedInFlight(t *testing.T) {
 	A := T + "/extensions/newext/attachments?body_hash=" + bh + "&kind=sbom"
 	sbom := []byte(`{"bomFormat":"CycloneDX","specVersion":"1.5","components":[]}`)
 	finish := m.inFlight(t, A, "application/vnd.cyclonedx+json", h1, sbom, "Kista-Title", "SBOM")
-	if r := m.call(t, "DELETE", T+"/publisher-keys/"+m.signers[h1].id+"?purge_held=true", ta, ""); r.status != 200 {
+	if r := m.call(t, "DELETE", T+"/publisher-keys/"+m.signers[h1].id, ta, ""); r.status != 204 {
 		t.Fatalf("remove the key: %d %s", r.status, r.body)
 	}
 	if rec := finish(); rec.Code != http.StatusUnauthorized {

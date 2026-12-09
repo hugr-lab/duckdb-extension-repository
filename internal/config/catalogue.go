@@ -3,14 +3,17 @@ package config
 import "github.com/hugr-lab/duckdb-extension-repository/internal/release"
 
 // Catalogue is what the catalogue keeps of one source (spec 0033; spec 0053 phase 5a: the trim's
-// settings).
+// settings; phase 5b-1: the trim takes upstream sources only).
 type Catalogue struct {
-	// KeepLanded is how many versions of a name from the tenant's own source the catalogue keeps
-	// landed (placed nowhere), the newest; default 3 (release.DefaultKeepLanded). A mirror's landed
-	// builds follow its cells.
+	// KeepLanded is how many versions of a name, platform and slot from an upstream the trim keeps
+	// landed, the newest in the upstream's order, beside those its cells hold and a placing channel's
+	// delay keeps; default 3 (release.DefaultKeepLanded). A tenant source's builds stay landed until
+	// purged.
 	KeepLanded int `yaml:"keep_landed"`
-	// MaxBytes bounds the bodies of a source's builds placed nowhere: an intake beyond it is refused
-	// until some are placed or purged; default 100 GiB.
+	// MaxBytes bounds a source's backlog, the bodies of its builds stored (landed, or not collected
+	// yet; a purged build's tombstone counts nothing) and its entries' icons: an intake beyond it
+	// first evicts the source's least recently used builds neither landed nor released, then is
+	// refused until builds are purged; default 100 GiB.
 	MaxBytes ByteSize `yaml:"max_bytes"`
 }
 

@@ -55,7 +55,7 @@ const itemChannel = (i: Item) => ('channel' in i ? i.channel : '')
 /** The version an item is about, when it names one: what the row's report lines are read for. */
 const itemVersion = (i: Item) => (i.group === 'manual' ? i.waiting : i.group === 'holds' ? i.version ?? '' : '')
 
-/** How many builds the catalogue holds of a source's version (withdrawn ones aside): what a report
+/** How many builds the catalogue holds of a source's version (taken-back ones aside): what a report
  * on the row is held for N of. */
 export const buildsOf = (v: EntryVersions, version: string) =>
   (v.versions.find((x) => x.version === version)?.builds ?? []).filter((b) => b.state !== 'withdrawn').length
@@ -261,7 +261,8 @@ function Take({ item: i }: { item: Extract<Item, { group: 'manual' }> }) {
   )
 }
 
-/** Purging an entry's builds placed nowhere: of one version, or of every version. */
+/** Purging an entry's builds no release holds: of one version, or of every version. Each stays a
+ * tombstone (spec 0053 phase 5b-1). */
 function PurgeDialog({ source, name, version, onClose, onDone }: { source: string; name: string; version?: string; onClose: () => void; onDone: () => void }) {
   const { client, api } = useTenant()
   const versions = useLoad(() => client.get<EntryVersions>(entryPath(api, source, name)).then((r) => r.data), [api, source, name])
@@ -280,10 +281,11 @@ function PurgeDialog({ source, name, version, onClose, onDone }: { source: strin
         })
       }}>
       {versions.error != null && <ErrorBox error={versions.error} />}
-      {!versions.data ? <Loading /> : builds.length === 0 ? <p>No build of it from <Mono>{source}</Mono> is placed nowhere: nothing to purge.</p> : (
+      {!versions.data ? <Loading /> : builds.length === 0 ? <p>No build of it from <Mono>{source}</Mono> is free of releases: nothing to purge.</p> : (
         <>
-          <p>These builds from <Mono>{source}</Mono> were never released, so no one could have installed them: they are deleted, and their slots are free
-            again.</p>
+          <p>No release holds these builds from <Mono>{source}</Mono>: their bodies are deleted. Each stays as a tombstone, so its version's slot
+            stays taken: another body of it is refused, and the same body arriving again (published, or fetched by the mirror that brought it)
+            brings it back.</p>
           <ul className="m-0 pl-5 text-[13px]">{builds.map(({ b, version: v }) => <li key={b.id}><Mono>{v} {b.platform} {b.slot}</Mono></li>)}</ul>
         </>
       )}

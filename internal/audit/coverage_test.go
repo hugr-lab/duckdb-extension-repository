@@ -85,7 +85,7 @@ var writes = map[string]map[string][]audit.Kind{
 	"tenants.AuthAdmin": {
 		"AddIssuer": {"issuer.add"}, "RemoveIssuer": {"issuer.remove"}, "AddAudience": {"audience.add"},
 		"RemoveAudience": {"audience.remove"}, "AddGrant": {"grant.add"}, "RemoveGrant": {"grant.remove"},
-		"AddPublisherKey": {"publisher.key.add"}, "RemovePublisherKey": {"publisher.key.remove", "catalogue.purge"}, // spec 0053 phase 5a-3
+		"AddPublisherKey": {"publisher.key.add"}, "RemovePublisherKey": {"publisher.key.remove", "catalogue.withdrawn"}, // spec 0053 phase 5a-3, 5b-1
 		"SetConsoleClient": {"issuer.console.set"}, "RemoveConsoleClient": {"issuer.console.remove"}, "ConsoleIssuers": nil, "IssuerConsoleClients": nil,
 		"ReadIssuers": nil, "ReadAudiences": nil, "ReadGrants": nil, "ReadPublisherKeys": nil,
 		"ListIssuers": nil, "ListAudiences": nil, "ListGrants": nil, "ListPublisherKeys": nil,
@@ -117,15 +117,15 @@ var writes = map[string]map[string][]audit.Kind{
 		"Place":     {"release.place", "source.set"},
 		"PlaceRule": {"release.place"}, "Catalogue": nil,
 		"CatalogueVersions": nil, "NewBodyRoom": nil, "AddToCatalogue": {"catalogue.arrival"}, "PurgeEntry": {"catalogue.purge"}, "TrimLanded": nil,
-		"SetFollow": {"follow.set"}, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
+		"PurgeBuild": {"catalogue.purge", "release.purge"}, // spec 0053 phase 5b-1: a taken-back build's dead releases dropped first
+		"SetFollow":  {"follow.set"}, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
 		"PlaceFollow":    {"source.set", "release.place", "follow.skip"},
 		"PlaceArrivals":  {"source.set", "release.place"}, // spec 0053 phase 4b: a source's arrivals placed by the channels' rules
 		"PlaceBuild":     {"source.set", "release.place"}, // spec 0053 phase 4c: a publication's, placed at once
 		"SetChannelHold": {"catalogue.hold"}, "ChannelHold": nil,
-		"Withdraw":     {"catalogue.withdrawn"},
+		// spec 0053 phase 5b-1: a take-back and its lift, told in the source's tenant and at the server
+		"TakeBack": {"catalogue.withdrawn"}, "LiftTakeBack": {"catalogue.lift"}, "TakeBacks": nil,
 		"SetEntryMeta": {"catalogue.meta"}, "EntryMeta": nil, "EntryIcon": nil, "MayWriteEntryMeta": nil, // spec 0036
-		// spec 0039: an upstream's block, yank and lift write their events in the upstream service's act
-		"UpstreamBlocks": nil, "UpstreamYank": nil, "LiftUpstream": nil,
 		// spec 0042: retention
 		"TenantRetention": nil, "SetTenantRetention": {"retention.set"}, "ChannelRetention": nil, "SetChannelRetention": {"retention.set"},
 		"RetentionPlan": nil, "Pins": nil, "Pin": {"retention.pin"}, "Unpin": {"retention.unpin"},
@@ -138,11 +138,9 @@ var writes = map[string]map[string][]audit.Kind{
 		"SetCredential":     {"upstream.change"},
 		"SetFetchMode":      {"upstream.change"},
 		"SetDuckDBVersions": {"upstream.change"}, // spec 0053 phase 4b: its own matrix
-		"RunUpstream":       {"upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected", "upstream.revocation"},
-		"Import":            {"bundle.import", "upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected", "upstream.revocation"},
-		// spec 0039: the switch, the stored revocations, a lift
-		"SetRevocations": {"upstream.revocations"}, "RevocationsOf": nil, "LiftRevocation": {"upstream.revocation.lift"},
-		"ResetBundle": {"bundle.reset"}, "Imports": nil,
+		"RunUpstream":       {"upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected"},
+		"Import":            {"bundle.import", "upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected"},
+		"ResetBundle":       {"bundle.reset"}, "Imports": nil,
 		"CreateUpload": {"bundle.upload"}, "CompleteUpload": {"bundle.upload_complete"}, "AbortUpload": {"bundle.upload_abort"},
 		"PutUploadChunk": nil, "GetUpload": nil, "ListUploads": nil, "UploadExpiresAt": nil, "WakeUploads": nil, "GetImport": nil, "Export": {"bundle.export"},
 		"Sync": nil, "List": nil, "Get": nil, "ReadAll": nil, "Read": nil, "Cells": nil, "WithAuthz": nil, "Plan": nil,
@@ -430,14 +428,17 @@ func TestCoverage(t *testing.T) {
 		pubKey = k.ID
 		return err
 	}), "publisher.key.add")
-	en.expect("tenants.AuthAdmin.RemovePublisherKey", do(func() error { _, err := en.adm.RemovePublisherKey(rctx, admin, "acme", pubKey, true); return err }), "publisher.key.remove")
+	en.expect("tenants.AuthAdmin.RemovePublisherKey", do(func() error {
+		_, err := en.adm.RemovePublisherKey(rctx, admin, "acme", pubKey, st.Now().Add(-time.Hour))
+		return err
+	}), "publisher.key.remove")
 	// releases
 	// spec 0053 phase 4d: an upload lands in the catalogue, a placement by hand releases it (the first
 	// of a name writes its rule)
 	en.expect("release.Service.AddToCatalogue", do(func() error {
 		_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "tresor", "1.0")), release.AddOptions{Name: "tresor"})
 		return err
-	}), "catalogue.arrival")
+	}), "catalogue.arrival", "catalogue.arrival")
 	var relID string
 	en.expect("release.Service.Place", do(func() error {
 		rs, _, err := en.rel.Place(rctx, admin, "acme", "staging", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.0"})
@@ -450,7 +451,7 @@ func TestCoverage(t *testing.T) {
 		_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "acl", "1.0")),
 			release.AddOptions{Name: "acl", Publish: &release.Publication{Version: "1.0", Platform: "linux_amd64", Provenance: `{"run":"7"}`}})
 		return err
-	}), "catalogue.arrival")
+	}), "catalogue.arrival", "catalogue.arrival")
 	en.expect("release.Service.Place", do(func() error {
 		_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "tresor", release.PlaceOptions{Source: "tenant:acme", Version: "1.0"})
 		return err
@@ -474,7 +475,7 @@ func TestCoverage(t *testing.T) {
 	en.expect("release.Service.AddToCatalogue", do(func() error {
 		_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "acl", "2.0")), release.AddOptions{Name: "acl"})
 		return err
-	}), "catalogue.arrival")
+	}), "catalogue.arrival", "catalogue.arrival")
 	en.expect("release.Service.PlaceRule", do(func() error {
 		prod, err := st.GetChannel(ctx, "acme", "prod")
 		if err != nil {
@@ -491,13 +492,23 @@ func TestCoverage(t *testing.T) {
 		b, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "acl", "3.0")), release.AddOptions{Name: "acl"})
 		entry = b.ID
 		return err
-	}), "catalogue.arrival")
+	}), "catalogue.arrival", "catalogue.arrival")
 	en.expect("release.Service.SetEntryMeta", do(func() error { // spec 0036
 		summary := "Access control lists"
 		_, err := en.rel.SetEntryMeta(rctx, admin, "acme", "", "tenant:acme", "acl", release.MetaWrite{Summary: &summary})
 		return err
-	}), "catalogue.meta")
-	en.expect("release.Service.PurgeEntry", do(func() error { _, err := en.rel.PurgeEntry(rctx, admin, "acme", entry); return err }), "catalogue.purge")
+	}), "catalogue.meta", "catalogue.meta") // spec 0053 phase 5b-1: the tenant's own source's, told at the server too
+	en.expect("release.Service.PurgeEntry", do(func() error { _, err := en.rel.PurgeEntry(rctx, admin, "acme", entry); return err }),
+		"catalogue.purge", "catalogue.purge")
+	// spec 0053 phase 5b-1: the server's purge of any source's build: told at the server and in the
+	// source's tenant
+	en.expect("release.Service.AddToCatalogue", do(func() error {
+		b, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "acl", "4.0")), release.AddOptions{Name: "acl"})
+		entry = b.ID
+		return err
+	}), "catalogue.arrival", "catalogue.arrival")
+	en.expect("release.Service.PurgeBuild", do(func() error { _, _, err := en.rel.PurgeBuild(rctx, admin, entry, true); return err }),
+		"catalogue.purge", "catalogue.purge")
 	// spec 0033: a channel follows a source (spec 0053 phase 5a-3: the tenant's own); the pass takes
 	// its name; the follow is removed
 	en.expect("release.Service.SetFollow", do(func() error {
@@ -551,11 +562,25 @@ func TestCoverage(t *testing.T) {
 			t.Fatalf("the pass's tell: %+v", evs)
 		}
 	}
-	// spec 0033 phase B: a version of the tenant's own source withdrawn (spec 0053 phase 5a-3)
-	en.expect("release.Service.Withdraw", do(func() error {
-		_, err := en.rel.Withdraw(rctx, admin, "acme", "", "tenant:acme", "geo", "0.1", "CVE-2026-0001") // a version nothing adds later
+	// spec 0053 phase 5b-1: a version of the tenant's own source taken back by the server (a version
+	// nothing adds later), lifted (the server's alone), taken back again, and again with a new reason:
+	// told in the tenant and at the server
+	en.expect("release.Service.TakeBack", do(func() error {
+		_, err := en.rel.TakeBack(rctx, admin, "", "tenant:acme", "", "geo", "0.1", "CVE-2026-0001")
 		return err
-	}), "catalogue.withdrawn")
+	}), "catalogue.withdrawn", "catalogue.withdrawn")
+	en.expect("release.Service.LiftTakeBack", do(func() error {
+		_, err := en.rel.LiftTakeBack(rctx, admin, "tenant:acme", "", "geo", "0.1")
+		return err
+	}), "catalogue.lift", "catalogue.lift")
+	en.expect("release.Service.TakeBack", do(func() error {
+		_, err := en.rel.TakeBack(rctx, admin, "", "tenant:acme", "", "geo", "0.1", "CVE-2026-0001")
+		return err
+	}), "catalogue.withdrawn", "catalogue.withdrawn")
+	en.expect("release.Service.TakeBack", do(func() error {
+		_, err := en.rel.TakeBack(rctx, admin, "", "tenant:acme", "", "geo", "0.1", "CVE-2026-0002")
+		return err
+	}), "catalogue.withdrawn", "catalogue.withdrawn")
 	en.expect("release.Service.SetChannelHold", do(func() error { _, err := en.rel.SetChannelHold(rctx, admin, "acme", "prod", time.Hour); return err }),
 		"catalogue.hold")
 	en.expect("release.Service.SetChannelHold", do(func() error { _, err := en.rel.SetChannelHold(rctx, admin, "acme", "prod", 0); return err }),
@@ -608,7 +633,7 @@ func TestCoverage(t *testing.T) {
 		en.expect("release.Service.AddToCatalogue", do(func() error {
 			_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "geo", v)), release.AddOptions{Name: "geo"})
 			return err
-		}), "catalogue.arrival")
+		}), "catalogue.arrival", "catalogue.arrival")
 		en.expect("release.Service.Place", do(func() error {
 			_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "geo", release.PlaceOptions{Source: "tenant:acme", Version: v})
 			return err
@@ -657,7 +682,7 @@ func TestCoverage(t *testing.T) {
 	en.expect("release.Service.AddToCatalogue", do(func() error {
 		_, _, err := en.rel.AddToCatalogue(rctx, admin, "acme", bytes.NewReader(ext(t, nil, "json", "9.0")), release.AddOptions{Name: "json"})
 		return err
-	}), "catalogue.arrival")
+	}), "catalogue.arrival", "catalogue.arrival")
 	en.expect("release.Service.Place", do(func() error {
 		_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "json", release.PlaceOptions{Source: "tenant:acme", Version: "9.0"})
 		return err
@@ -808,7 +833,10 @@ func TestCoverage(t *testing.T) {
 	}), "attachment.remove")
 	// spec 0019, the race: a deletion that starts after an operation's checks, before its first
 	// transaction; the operation is refused as a deleting tenant, or writes nothing
-	serverWide := map[string]bool{"tenants.Service.CreateTenant": true, "tenants.Service.CreateTenantWithLimits": true, "tenants.Service.AddVersion": true, "tenants.Service.AddVersionCAPI": true}
+	serverWide := map[string]bool{"tenants.Service.CreateTenant": true, "tenants.Service.CreateTenantWithLimits": true, "tenants.Service.AddVersion": true, "tenants.Service.AddVersionCAPI": true,
+		// spec 0053 phase 5b-1: any source's build, a deleting tenant's included; the server's take-backs
+		// and lifts (the ops above take its route) reach a deleting tenant's source, told at the server
+		"release.Service.PurgeBuild": true, "release.Service.TakeBack": true, "release.Service.LiftTakeBack": true}
 	tid := en.tenantID()
 	chans, err := st.ListChannels(ctx, "acme")
 	if err != nil {
@@ -901,9 +929,7 @@ func TestCoverage(t *testing.T) {
 		"upstream.Service.Import":       true, "upstream.Service.Export": true,
 		"upstream.Service.CreateUpload": true, "upstream.Service.CompleteUpload": true, "upstream.Service.AbortUpload": true,
 		// the relay and the expiry pass: in internal/upstream's licence tests
-		"licenses.Service.RunUpstream": true, "licenses.Service.ExpireOnce": true,
-		// spec 0039: the switch and a lift need a kista remote: in internal/upstream's revocation tests
-		"upstream.Service.SetRevocations": true, "upstream.Service.LiftRevocation": true}
+		"licenses.Service.RunUpstream": true, "licenses.Service.ExpireOnce": true}
 	for svc, ms := range writes {
 		for m, kinds := range ms {
 			if kinds != nil && !en.hit[svc+"."+m] && !elsewhere[svc+"."+m] {

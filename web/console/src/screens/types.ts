@@ -20,8 +20,10 @@ export interface Release {
   /** whose release it is, and whether it is the channel's source of the name (spec 0031): only those are served */
   source: string
   selected: boolean
-  /** its catalogue entry was withdrawn (spec 0033 phase B): served nowhere */
+  /** its build was taken back (spec 0053 phase 5b-1; spec 0033 phase B's withdrawal): served nowhere */
   withdrawn?: boolean
+  /** a taken-back build's reason, shown with the mark (spec 0053 phase 5b-1) */
+  withdrawn_reason?: string
   /** a retired release's state before and when it was retired (spec 0042): served nowhere, restorable */
   retired_from?: string
   retired_at?: string

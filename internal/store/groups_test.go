@@ -86,11 +86,13 @@ func TestPackageGroups(t *testing.T) {
 		other := store.Grant{TenantID: tn.ID, IssuerID: is.ID, Kind: store.PrincipalRole, Value: "team", Verbs: []string{"install"}}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertGrant(ctx, &other) }) // the same principal tenant-wide: another grant
 		pg := store.Grant{TenantID: tn.ID, IssuerID: is.ID, Kind: store.PrincipalClient, Value: "ci", PackageGroupID: g.ID,
-			Verbs: []string{"publish"}, CreatedBy: "os:1:t"}
+			Verbs: []string{"promote"}, CreatedBy: "os:1:t"}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertGrant(ctx, &pg) })
 		for name, bad := range map[string]store.Grant{
 			"audit": {TenantID: tn.ID, IssuerID: is.ID, Kind: "role", Value: "x", PackageGroupID: g.ID, Verbs: []string{"audit"}},
-			"both":  {TenantID: tn.ID, IssuerID: is.ID, Kind: "role", Value: "x", Package: "acl", PackageGroupID: g.ID, Verbs: []string{"install"}},
+			// spec 0053 phase 5b-1: publish is no grant's verb
+			"publish": {TenantID: tn.ID, IssuerID: is.ID, Kind: "role", Value: "x", PackageGroupID: g.ID, Verbs: []string{"publish"}},
+			"both":    {TenantID: tn.ID, IssuerID: is.ID, Kind: "role", Value: "x", Package: "acl", PackageGroupID: g.ID, Verbs: []string{"install"}},
 		} {
 			b := bad
 			if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertGrant(ctx, &b) }); !errors.Is(err, store.ErrInvalid) {

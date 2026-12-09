@@ -4,6 +4,7 @@
 - **Changed by** [0042](../0042-channel-retention/spec.md): a release has a fourth state, `retired` (the channel's retention took it out): served nowhere, every path answers the channel's missing answer as for a version that never existed, and the index's status of it is `retired`; a restore serves it again.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: the grant verb `feed` goes (migration 0063 strips it from every grant, deleting a grant left with no verb and one that became the same as an older one).
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-2): one storage domain and the channels limit: the `503` for a tenant whose storage domain is not configured goes (a tenant has no domain of its own); while the one domain is found public, every tenant is refused.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-1): the grant verb `publish` goes (stripped from stored grants; a grant naming it is `400`, the bootstrap refuses it): an upload by hand is a tenant administrator's, a CI identity publishes with a publisher key, whose signed request alone holds `publish`.
 - **Date**: 2026-10-08
 - **Author**: vgsml, Claude
 

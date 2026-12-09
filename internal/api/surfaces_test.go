@@ -179,22 +179,16 @@ func TestCatalogueRoutePlaces(t *testing.T) {
 	if r := m.call(t, "DELETE", T+"/channels/nokey/follows/tenant:acme", ta, ""); r.status != 204 {
 		t.Fatalf("nokey unfollows: %d %s", r.status, r.body)
 	}
-	// a publish grant on a channel does not reach the catalogue's route
-	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|chan", []string{"publish"}, tenants.GrantOn{Channel: "prod"}); err != nil {
-		t.Fatal(err)
-	}
-	chanTok := m.keys.sign(t, idpURL, map[string]any{"sub": "chan", "aud": publicURL + "/acme"})
-	if r := m.upload(t, T+"/catalogue/extensions/other_ext/builds"+q, chanTok, built(t, "1.0", "other_ext_duckdb_cpp_init")); r.status != 404 {
-		t.Fatalf("a channel's grant on the catalogue's route: %d %s", r.status, r.body)
+	// a channel's administrator does not reach the catalogue's route (spec 0053 phase 5b-1: a tenant
+	// administrator's)
+	if r := m.upload(t, T+"/catalogue/extensions/other_ext/builds"+q, m.toks["channel adm"], built(t, "1.0", "other_ext_duckdb_cpp_init")); r.status != 404 {
+		t.Fatalf("a channel's administrator on the catalogue's route: %d %s", r.status, r.body)
 	}
 	// a tenant principal's publication is the tenant's own source too: prod's auto follow places it at
 	// its arrival, and a build of the version for another DuckDB version prod serves is completed at
 	// its arrival (prod without a delay, which would hold it back)
 	if r := m.call(t, "PUT", T+"/channels/prod/hold", ta, `{"hold":"0s"}`); r.status != 200 {
 		t.Fatalf("prod's hold: %d %s", r.status, r.body)
-	}
-	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|tom", []string{"publish"}, tenants.GrantOn{Package: "own_ext"}); err != nil {
-		t.Fatal(err)
 	}
 	r = m.upload(t, T+"/catalogue/extensions/own_ext/builds"+q, ta, built(t, "1.0", "own_ext_duckdb_cpp_init"))
 	if a := read(r); r.status != 201 || placedIn(a) != "prod:active" || a.Source != "tenant:acme" {

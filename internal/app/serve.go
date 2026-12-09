@@ -183,9 +183,10 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			}
 			return sinkNames(cfg, tenants, counts), nil
 		},
-		UpstreamCells: st.CellOutcomes,
-		UpstreamAsks:  puller.Asks,
-		LimitRefusals: func(context.Context) (map[string]int64, error) { return store.LimitRefusals(), nil }, // spec 0038
+		UpstreamCells:    st.CellOutcomes,
+		UpstreamAsks:     puller.Asks,
+		LimitRefusals:    func(context.Context) (map[string]int64, error) { return store.LimitRefusals(), nil }, // spec 0038
+		CatalogueEvicted: release.Evictions,                                                                     // spec 0053 phase 5b-1
 	}))
 	if err != nil {
 		return err

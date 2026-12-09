@@ -41,6 +41,10 @@ const (
 	CellRejected  = "rejected"
 	CellBlocked   = "blocked"
 	CellFailed    = "failed" // the fetch failed (network, size, rate): retried by the next run
+	// CellTakenBack is a body the intake refused because its version or the body is taken back from
+	// the source (spec 0053 phase 5b-1): recorded with its ETag, so the next run asks conditionally
+	// and does not download it again while the source answers the same.
+	CellTakenBack = "taken_back"
 )
 
 // Limits (spec 0009): ceilings the configuration sets (limits.ceilings, SetCeilings).
@@ -67,11 +71,9 @@ type Upstream struct {
 	CreatedBy                        string
 	Credential                       string // a configured credential's name (spec 0009 phase 3), or tenant:<name> (spec 0049); "": none
 	FetchMode                        string // FetchEager or FetchLazy (spec 0032)
-	// RemoteKista says a repository upstream's remote answered kista's revocations route (spec
-	// 0039); Revocations applies what the remote revoked (switched on by the tenant's
-	// administrators); RevocationsETag is the route's first page's ETag at the last pass.
-	RemoteKista, Revocations bool
-	RevocationsETag          string
+	// RemoteKista says a repository upstream's remote answered kista's names route (spec 0039: what
+	// "*" on a mirror takes; spec 0053 phase 5b-1: a remote's revocations are never read).
+	RemoteKista bool
 
 	// bundle mode's freshness mark (spec 0014): the last imported manifest
 	BundleID, BundleManifestSHA256 string
@@ -154,18 +156,22 @@ type UpstreamCell struct {
 // in a tenant (spec 0009); it is taken before any channel lock.
 func TenantUpstreamLock(tenantID string) string { return "kista/tenant-upstreams/" + tenantID }
 
+// UpstreamLock is an upstream source's lock (spec 0053 phase 5b-1): every intake of the upstream's
+// builds takes it, and so does a take-back of its source, so no build of a taken-back version lands
+// unseen by it. It is taken after the tenant's upstream lock and before any channel lock.
+func UpstreamLock(upstreamID string) string { return "kista/upstream/" + upstreamID }
+
 const upstreamCols = `id, tenant_id, name, kind, prefix, mode, visibility, state, version, requested_at,
 request_dry_run, next_run_at, last_run_at, last_run, created_at, created_by, credential, bundle_id, bundle_created_at,
-bundle_manifest_sha256, fetch_mode, remote_kista, revocations, revocations_etag`
+bundle_manifest_sha256, fetch_mode, remote_kista`
 
 func scanUpstream(r interface{ Scan(...any) error }) (Upstream, error) {
 	var u Upstream
-	var prefix, lastRun, cred, bundleID, bundleSHA, revETag sql.NullString
+	var prefix, lastRun, cred, bundleID, bundleSHA sql.NullString
 	err := r.Scan(&u.ID, &u.TenantID, &u.Name, &u.Kind, &prefix, &u.Mode, &u.Visibility, &u.State, &u.Version,
 		scanTime{&u.RequestedAt}, &u.RequestDryRun, scanTime{&u.NextRunAt}, scanTime{&u.LastRunAt}, &lastRun,
 		scanTime{&u.CreatedAt}, &u.CreatedBy, &cred, &bundleID, scanTime{&u.BundleCreatedAt}, &bundleSHA, &u.FetchMode,
-		&u.RemoteKista, &u.Revocations, &revETag)
-	u.RevocationsETag = revETag.String
+		&u.RemoteKista)
 	u.Prefix, u.LastRun, u.Credential = prefix.String, lastRun.String, cred.String
 	u.BundleID, u.BundleManifestSHA256 = bundleID.String, bundleSHA.String
 	return u, err
@@ -176,6 +182,13 @@ func (d *Dialect) nullTimeArg(t time.Time) any {
 		return nil
 	}
 	return d.timeArg(t)
+}
+
+// SetUpstreamRemote records that a repository upstream's remote is a kista (spec 0039: its names
+// route answered kista's shape). It is not the administrators' change: the version stays.
+func (t *Tx) SetUpstreamRemote(ctx context.Context, upstreamID string, kista bool) error {
+	_, err := t.exec(ctx, "UPDATE upstreams SET remote_kista = ? WHERE id = ?", kista, upstreamID)
+	return err
 }
 
 // InsertUpstream adds an upstream with its keys, platforms and entries. The caller holds the
@@ -195,11 +208,11 @@ func (t *Tx) InsertUpstream(ctx context.Context, u *Upstream) error {
 	if u.FetchMode == "" {
 		u.FetchMode = FetchEager
 	}
-	_, err := t.exec(ctx, "INSERT INTO upstreams ("+upstreamCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err := t.exec(ctx, "INSERT INTO upstreams ("+upstreamCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		u.ID, u.TenantID, u.Name, u.Kind, nullable(u.Prefix), u.Mode, u.Visibility, u.State, u.Version,
 		t.s.d.nullTimeArg(u.RequestedAt), u.RequestDryRun, t.s.d.nullTimeArg(u.NextRunAt), nil, nil,
 		t.s.d.timeArg(u.CreatedAt), u.CreatedBy, nullable(u.Credential), nil, nil, nil, u.FetchMode,
-		u.RemoteKista, u.Revocations, nullable(u.RevocationsETag))
+		u.RemoteKista)
 	if err := t.s.mapErr(err, "upstream "+u.Name); err != nil {
 		return err
 	}
@@ -495,14 +508,7 @@ func (t *Tx) DeleteUpstream(ctx context.Context, u Upstream, expected int64) err
 	if err := t.DeleteLicenseKeysOf(ctx, KeySourceUpstream, u.ID); err != nil {
 		return err // spec 0021: the keys it brought go with it
 	}
-	// spec 0039: its revocations, blocks and yank records go with it (its yanked releases stay
-	// yanked); the channels showing its blocks show them no more
-	if _, err := t.exec(ctx, "UPDATE channels SET release_version = release_version + 1 WHERE id IN "+
-		"(SELECT r.channel_id FROM releases r JOIN builds b ON b.id = r.build_id JOIN upstream_blocks ub ON ub.body_hash = b.body_hash "+
-		"WHERE ub.upstream_id = ? AND b.source = ?)", u.ID, UpstreamSource(u.ID)); err != nil {
-		return err
-	}
-	for _, c := range []string{"upstream_revocations", "upstream_blocks", "upstream_yanks", "upstream_names", "upstream_asks", "upstream_cells", "upstream_versions",
+	for _, c := range []string{"upstream_names", "upstream_asks", "upstream_cells", "upstream_versions",
 		"upstream_entries", "upstream_platforms", "upstream_keys", "upstream_duckdb_versions"} {
 		if _, err := t.exec(ctx, "DELETE FROM "+c+" WHERE upstream_id = ?", u.ID); err != nil {
 			return err
@@ -1018,14 +1024,10 @@ func scanCell(r interface{ Scan(...any) error }) (UpstreamCell, error) {
 	return c, err
 }
 
-// PutCell records a cell's outcome.
+// PutCell records a cell's outcome, whatever its record was (a lazy mirror's cell failed before its
+// fetch started: a record without an ETag undoes nothing; a fetch's record is PutCellOver's).
 func (t *Tx) PutCell(ctx context.Context, c UpstreamCell) error {
-	if len(c.ETag) > 256 {
-		c.ETag = ""
-	}
-	if len(c.Detail) > 1000 {
-		c.Detail = strings.ToValidUTF8(c.Detail[:1000], "")
-	}
+	c = cellBounds(c)
 	if _, err := t.exec(ctx, "DELETE FROM upstream_cells WHERE upstream_id = ? AND duckdb_version = ? AND platform = ? AND name = ?",
 		c.UpstreamID, c.DuckDBVersion, c.Platform, c.Name); err != nil {
 		return err
@@ -1034,6 +1036,53 @@ func (t *Tx) PutCell(ctx context.Context, c UpstreamCell) error {
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.UpstreamID, c.DuckDBVersion, c.Platform, c.Name, nullable(c.ETag), nullable(c.BodyHash),
 		c.Outcome, nullable(c.Detail), t.s.d.timeArg(c.FetchedAt))
 	return err
+}
+
+// cellBounds keeps a record within its columns: an ETag past 256 bytes is not kept (the next fetch
+// is unconditional), a detail is cut at 1000 bytes.
+func cellBounds(c UpstreamCell) UpstreamCell {
+	if len(c.ETag) > 256 {
+		c.ETag = ""
+	}
+	if len(c.Detail) > 1000 {
+		c.Detail = strings.ToValidUTF8(c.Detail[:1000], "")
+	}
+	return c
+}
+
+// PutCellOver records a fetch's outcome of a cell over the record the fetch started from (prev; its
+// zero value: the cell had none), a compare-and-set on the record's ETag (spec 0053 phase 5b-1, the
+// post-PR review): when the stored ETag is no longer prev's (a lift, the trim, the collector, an
+// eviction or a purge cleared it meanwhile, or another fetch recorded the cell), or a record appeared
+// where prev had none, the newer record stays and nothing is written. A 304 written back so never
+// restores an ETag cleared during the fetch. It reports whether it wrote.
+func (t *Tx) PutCellOver(ctx context.Context, c, prev UpstreamCell) (bool, error) {
+	c = cellBounds(c)
+	var res sql.Result
+	var err error
+	if prev.Outcome == "" {
+		res, err = t.exec(ctx, `INSERT INTO upstream_cells (upstream_id, duckdb_version, platform, name, etag, body_hash, outcome, detail, fetched_at)
+SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM upstream_cells WHERE upstream_id = ? AND duckdb_version = ? AND platform = ?
+AND name = ?)`, c.UpstreamID, c.DuckDBVersion, c.Platform, c.Name, nullable(c.ETag), nullable(c.BodyHash), c.Outcome, nullable(c.Detail),
+			t.s.d.timeArg(c.FetchedAt), c.UpstreamID, c.DuckDBVersion, c.Platform, c.Name)
+	} else {
+		// the ETag compared NULL-safely: a record without one is matched by IS NULL (prev's was read
+		// back from the column, so an ETag the bounds dropped is "" there too)
+		q, args := `UPDATE upstream_cells SET etag = ?, body_hash = ?, outcome = ?, detail = ?, fetched_at = ?
+WHERE upstream_id = ? AND duckdb_version = ? AND platform = ? AND name = ? AND etag `, []any{nullable(c.ETag), nullable(c.BodyHash), c.Outcome,
+			nullable(c.Detail), t.s.d.timeArg(c.FetchedAt), c.UpstreamID, c.DuckDBVersion, c.Platform, c.Name}
+		if prev.ETag == "" {
+			q += "IS NULL"
+		} else {
+			q, args = q+"= ?", append(args, prev.ETag)
+		}
+		res, err = t.exec(ctx, q, args...)
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // DeleteCell removes a cell (one that left the matrix).

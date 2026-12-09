@@ -36,9 +36,9 @@ func nameLicense(ctx context.Context, s *store.Store, tenantID, packageType, nam
 
 // Spec 0035: the live keys of an entry are those its source recorded on its own builds of the name
 // that count (spec 0053 phase 4d, post-PR review): the tenant's own released in a channel (spec 0053
-// phase 5a-3: the tenant's source records them), an upstream's in the catalogue; never a withdrawn
+// phase 5a-3: the tenant's source records them), an upstream's in the catalogue; never a taken-back
 // or blocked build's, another source's build's, or a removed source's (a tenant being deleted is
-// one). The tenant's revoked build still released (served until its body is blocked) still counts.
+// one).
 func TestLiveKeysPerEntry(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -139,8 +139,8 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			t.Fatalf("placed: %q %q", live("json", us), listed("json"))
 		}
 
-		// spec 0053 phase 4d (post-PR review): an upstream's build its upstream yanked (an applied
-		// revocation) or whose body it blocked counts for nothing, nor supplies the name
+		// spec 0053 phase 4d (post-PR review): an upstream's build taken back (spec 0053 phase 5b-1: its
+		// mark) or whose body the tenant blocked counts for nothing, nor supplies the name
 		supplied := func(name string) bool {
 			t.Helper()
 			var ok bool
@@ -154,35 +154,29 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			})
 			return ok
 		}
-		yanked := build(us, "yanked")
-		record(yanked, us, "a")
+		takenBack := build(us, "takenback")
+		record(takenBack, us, "a")
 		ublocked := build(us, "ublocked")
 		record(ublocked, us, "b")
-		for _, b := range []store.Build{yanked, ublocked} {
+		for _, b := range []store.Build{takenBack, ublocked} {
 			if live(b.Name, us) == "" || !supplied(b.Name) {
 				t.Fatalf("%s before: %q %v", b.Name, live(b.Name, us), supplied(b.Name))
 			}
 		}
-		if err := store.ExecRaw(ctx, s, "INSERT INTO upstream_revocations (upstream_id, build_id, tenant_id, body_hash, name, package_version, "+
-			"platform, state, reason, seen_at, applied_state, applied_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'yanked', 'compromised', ?, 'yanked', ?)",
-			uid, yanked.ID, tn.ID, yanked.BodyHash, yanked.Name, yanked.PackageVersion, yanked.Platform, store.TimeArg(s, clock),
-			store.TimeArg(s, clock)); err != nil {
+		if err := store.ExecRaw(ctx, s, "UPDATE builds SET withdrawn_at = ? WHERE id = ?", store.TimeArg(s, clock), takenBack.ID); err != nil {
 			t.Fatal(err)
 		}
 		inTx(t, s, func(tx *store.Tx) error {
-			_, err := tx.PutUpstreamBlock(ctx, store.UpstreamBlock{UpstreamID: uid, BodyHash: ublocked.BodyHash, TenantID: tn.ID,
-				State: store.RevokeBlocked, Reason: "bad"})
-			return err
+			return tx.InsertBlock(ctx, &store.Block{TenantID: tn.ID, BodyHash: ublocked.BodyHash, Reason: "bad", CreatedBy: "os:1:t"})
 		})
-		for _, b := range []store.Build{yanked, ublocked} {
+		for _, b := range []store.Build{takenBack, ublocked} {
 			if live(b.Name, us) != "" || listed(b.Name) != "" || supplied(b.Name) {
-				t.Fatalf("%s after its upstream's revocation: %q %q %v", b.Name, live(b.Name, us), listed(b.Name), supplied(b.Name))
+				t.Fatalf("%s after: %q %q %v", b.Name, live(b.Name, us), listed(b.Name), supplied(b.Name))
 			}
 		}
 
-		// withdrawn, blocked: none; revoked and still released: still live
+		// taken back, blocked: none
 		for i, c := range []struct{ name, set string }{
-			{"revoked", "UPDATE builds SET revoked_at = ? WHERE id = ?"},
 			{"withdrawn", "UPDATE builds SET withdrawn_at = ? WHERE id = ?"},
 			{"blocked", ""},
 		} {
@@ -202,15 +196,13 @@ func TestLiveKeysPerEntry(t *testing.T) {
 					return tx.InsertBlock(ctx, &store.Block{TenantID: tn.ID, BodyHash: b.BodyHash, Reason: "CVE", CreatedBy: "os:1:t"})
 				})
 			}
-			if want := map[bool]string{true: k, false: ""}[c.name == "revoked"]; live(c.name, ps) != want {
-				t.Fatalf("%s: %q, want %q", c.name, live(c.name, ps), want)
+			if live(c.name, ps) != "" {
+				t.Fatalf("%s: %q", c.name, live(c.name, ps))
 			}
 		}
 
-		// a removed source: its keys count for nothing, recorded or not (its revocations and blocks go
-		// with it, as an upstream's removal deletes them)
-		for _, q := range []string{"DELETE FROM upstream_revocations WHERE upstream_id = ?", "DELETE FROM upstream_blocks WHERE upstream_id = ?",
-			"DELETE FROM upstreams WHERE id = ?", "UPDATE sources SET removed_at = '2026-12-09T00:00:00Z' WHERE kind = 'upstream' AND id = ?"} {
+		// a removed source: its keys count for nothing, recorded or not
+		for _, q := range []string{"DELETE FROM upstreams WHERE id = ?", "UPDATE sources SET removed_at = '2026-12-09T00:00:00Z' WHERE kind = 'upstream' AND id = ?"} {
 			if err := store.ExecRaw(ctx, s, q, uid); err != nil {
 				t.Fatal(err)
 			}

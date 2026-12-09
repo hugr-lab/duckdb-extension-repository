@@ -39,7 +39,7 @@ type PlaceOptions struct {
 // catalogue; anyone else (a promote holder) only builds live (active or deprecated) in the channel's
 // previous channel of the order (spec 0043), which must serve the name from the source, private
 // where they are private there, and learns nothing else (404): spec 0053 phase 4d, what a promotion
-// did. A revoked entry is placed by no one.
+// did.
 func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, name string, o PlaceOptions) ([]store.Release, bool, error) {
 	res := authz.Resource{Tenant: tenant, Channel: channel, Package: name}
 	if err := s.Authz.Allow(ctx, a, authz.VerbPromote, res); err != nil {
@@ -115,7 +115,6 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		return nil, false, err
 	}
 	var items []item
-	revoked := false // a build of the version skipped as revoked
 	for _, b := range builds {
 		if b.PackageVersion != o.Version || servable(capis, b) != nil || never[b.ID] {
 			continue
@@ -137,10 +136,6 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		if b.Withdrawn() { // spec 0033 phase B: checked again under the channel lock
 			return nil, false, fmt.Errorf("%w: %s %s %s from %s", store.ErrWithdrawn, b.Name, b.PackageVersion, b.Platform, o.Source)
 		}
-		if b.Revoked() { // spec 0053 phase 4d: skipped, as a build never placed again is; checked again under the channel lock
-			revoked = true
-			continue
-		}
 		sv, err := vis.of(ctx, src)
 		if err != nil {
 			return nil, false, err
@@ -160,10 +155,6 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		items = append(items, it)
 	}
 	if len(items) == 0 {
-		if revoked {
-			return nil, false, fmt.Errorf("%w: every build of %s %s from %s the channel serves was revoked (its publisher key removed with "+
-				"purge_held after it was released); nothing places it again", ErrRevoked, name, o.Version, o.Source)
-		}
 		if !admin {
 			return nil, false, missing
 		}
@@ -387,7 +378,7 @@ func (s served) complete(it *item) {
 
 // candidate is a build of a rule's source the channel could take (spec 0033: the placement pass's
 // candidates): checked, for a DuckDB version the channel serves, not purged for good, in a slot that
-// neither has nor had the version, neither revoked nor withdrawn.
+// neither has nor had the version, not taken back.
 type candidate struct {
 	b store.Build
 	// at is when an automatic placement may take it: its arrival plus the channel's delay (spec 0053:
@@ -460,7 +451,7 @@ func lookOf(ch store.Channel, source string, capis map[string][]store.CAPI, buil
 		if !b.Checked || servable(capis, b) != nil || never[b.ID] || lk.sv.had[[3]string{b.PackageVersion, b.Platform, b.Slot()}] {
 			continue
 		}
-		if b.Revoked() || b.Withdrawn() { // spec 0033: revoked or withdrawn, no one places it
+		if b.Withdrawn() { // spec 0033 phase B; spec 0053 phase 5b-1: taken back, no one places it
 			continue
 		}
 		lk.cands = append(lk.cands, candidate{b: b, at: b.DelayedIn(ch.Hold), newer: newer(b.PackageVersion, lk.sv.cells(b), lk.sv.newest, order)})
@@ -468,30 +459,25 @@ func lookOf(ch store.Channel, source string, capis map[string][]store.CAPI, buil
 	return lk
 }
 
-// blockedFn reports whether a body of a source's build is blocked: in the tenant, or by the source's
-// upstream (spec 0039).
-type blockedFn func(ctx context.Context, source, hash string) (bool, error)
+// blockedFn reports whether a body is blocked in the tenant.
+type blockedFn func(ctx context.Context, hash string) (bool, error)
 
-// blockedNow reads each body's blocks as it is asked (the pass's look, a candidate or two).
+// blockedNow reads each body's block as it is asked (the pass's look, a candidate or two).
 func (s *Service) blockedNow(tenantID string) blockedFn {
-	return func(ctx context.Context, source, hash string) (bool, error) {
-		blocked, err := s.Store.Blocked(ctx, tenantID, hash)
-		if id, ok := strings.CutPrefix(source, store.SourceUpstreamPrefix); err == nil && !blocked && ok {
-			blocked, err = s.Store.UpstreamBlocked(ctx, id, hash)
-		}
-		return blocked, err
+	return func(ctx context.Context, hash string) (bool, error) {
+		return s.Store.Blocked(ctx, tenantID, hash)
 	}
 }
 
 // waitingOf is a rule's waiting version (spec 0041): the newest of its candidates newer than what
-// their cells had whose body is not blocked (in the tenant, or by its upstream); "" for none. A
+// their cells had whose body is not blocked in the tenant; "" for none. A
 // candidate of a version the channel holds is not one: the pass completes it by itself. Under a rule
 // placing automatically (auto) it is what the next look places, once the channel's delay has passed
 // (spec 0053: the one delay; WaitsUntil says when): per platform and slot the newest candidate, so
 // a blocked newest one, which the pass tries all the same (its refusal is the rule's outcome), leaves
 // that slot nothing waiting. Under a manual rule it is what an administrator may place by hand (an
 // administrator may take an older one).
-func waitingOf(ctx context.Context, source string, lk ruleLook, auto bool, blocked blockedFn) (string, error) {
+func waitingOf(ctx context.Context, lk ruleLook, auto bool, blocked blockedFn) (string, error) {
 	var cands []store.Build
 	for _, c := range lk.cands {
 		if c.newer && !lk.sv.held[c.b.PackageVersion] {
@@ -500,10 +486,10 @@ func waitingOf(ctx context.Context, source string, lk ruleLook, auto bool, block
 	}
 	slices.SortFunc(cands, func(x, y store.Build) int { return lk.order(nil, y.PackageVersion, x.PackageVersion) })
 	if auto {
-		return autoWaiting(ctx, source, lk, cands, blocked)
+		return autoWaiting(ctx, lk, cands, blocked)
 	}
 	for _, b := range cands {
-		bl, err := blocked(ctx, source, b.BodyHash)
+		bl, err := blocked(ctx, b.BodyHash)
 		if err != nil {
 			return "", err
 		}
@@ -519,7 +505,7 @@ func waitingOf(ctx context.Context, source string, lk ruleLook, auto bool, block
 // another slot shadows (it serves a cell in common, newer there), less a blocked one (the pass tries
 // it, and its refusal is the rule's outcome); the newest of what remains. cands are newest first
 // across cells.
-func autoWaiting(ctx context.Context, source string, lk ruleLook, cands []store.Build, blocked blockedFn) (string, error) {
+func autoWaiting(ctx context.Context, lk ruleLook, cands []store.Build, blocked blockedFn) (string, error) {
 	var best []store.Build // per (platform, slot), in cands' order
 	at := map[[2]string]int{}
 	for _, b := range cands {
@@ -547,7 +533,7 @@ func autoWaiting(ctx context.Context, source string, lk ruleLook, cands []store.
 		if shadowed {
 			continue
 		}
-		bl, err := blocked(ctx, source, b.BodyHash)
+		bl, err := blocked(ctx, b.BodyHash)
 		if err != nil {
 			return "", err
 		}
@@ -619,7 +605,7 @@ func (s *Service) tellWaiting(ctx context.Context, r store.DueRule, start time.T
 // have or had; for both modes, a build of a version the channel holds (an active release of the
 // source) in a slot it lacks, not current where a newer version serves and private where the version
 // is. Never a build whose slot has or had the version (a yanked or purged one stays out), nor one
-// purged for good, nor one within the channel's delay (spec 0053: the one delay), nor one revoked.
+// purged for good, nor one within the channel's delay (spec 0053: the one delay), nor one taken back.
 // Each build is placed on its own, renewing the caller's lease first; it returns how many were placed
 // and the first failure's text ("" for none).
 func (s *Service) PlaceRule(ctx context.Context, r store.DueRule, renew func(context.Context) error) (int, string, error) {
@@ -753,7 +739,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 	})
 	res := lookResult{current: lk.current, order: lk.order}
 	if r.Mode == store.RuleManual {
-		if res.waiting, err = waitingOf(ctx, r.Source, lk, false, s.blockedNow(r.TenantID)); err != nil {
+		if res.waiting, err = waitingOf(ctx, lk, false, s.blockedNow(r.TenantID)); err != nil {
 			return lookResult{}, err
 		}
 	}
@@ -828,13 +814,19 @@ func (p *Placer) Run(ctx context.Context) {
 }
 
 // Once makes one pass: the due follows and rules, or every one (sweep); a sweep also lets the
-// collector take landed builds the catalogue keeps no more (catalogue.keep_landed).
+// collector take landed builds the catalogue keeps no more (catalogue.keep_landed), and tells the
+// other tenants of the take-backs whose fan-out did not finish (spec 0053 phase 5b-1).
 func (p *Placer) Once(ctx context.Context, sweep bool) {
 	if sweep {
 		if n, err := p.Service.TrimLanded(ctx); err != nil {
 			p.Log.Error("release: trimming landed builds", "error", err)
 		} else if n > 0 {
 			p.Log.Info("release: landed builds left to the collector", "builds", n)
+		}
+		if n, err := p.Service.fanOutPending(ctx); err != nil {
+			p.Log.Error("release: telling the tenants of take-backs", "error", err)
+		} else if n > 0 {
+			p.Log.Info("release: take-backs told to the tenants holding them", "rows", n)
 		}
 	}
 	follows, err := p.Service.Store.DueFollows(ctx, sweep)

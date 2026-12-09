@@ -21,6 +21,16 @@ func (en *env) discovered(t *testing.T) []string {
 	return u.Discovered
 }
 
+// kista makes the remote a kista (spec 0039): its -/names answers kista's shape, with no name until
+// a test lists some. Spec 0053 phase 5b-1: its -/revocations is never read.
+func (en *env) kista() {
+	en.repo.mu.Lock()
+	defer en.repo.mu.Unlock()
+	if en.repo.names == nil {
+		en.repo.names = []string{}
+	}
+}
+
 // Spec 0039 PR 2: "*" on a mirror of a kista channel takes the names the remote's -/names lists,
 // DuckDB's among them (spec 0052), except what a pull-through "*" never takes (an alias, a bad
 // name) and what it lists itself (a name another source of the tenant holds or another upstream lists

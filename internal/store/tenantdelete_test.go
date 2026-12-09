@@ -57,8 +57,9 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 		{"INSERT INTO purged_slots (channel_id, source, name, package_version, platform, slot, abi, body_hash, seq, release_id, purged_at) " +
 			"VALUES (?, ?, 'old', '0.1', 'linux_amd64', 'v2.0.0', 'cpp', ?, 1, ?, ?)", []any{cid, own, hash, id("q"), now}},
 		{"INSERT INTO blocks (tenant_id, body_hash, reason, created_at, created_by) VALUES (?, ?, 'CVE', ?, 'os:1:t')", []any{tid, hash, now}},
-		{"INSERT INTO withdrawn_versions (tenant_id, package_type, source, name, package_version, reason, withdrawn_by, withdrawn_at) " +
-			"VALUES (?, 'duckdb_extension', ?, 'geo', '1.0', 'CVE', 'os:1:t', ?)", []any{tid, own, now}},
+		// spec 0053 phase 5b-1: a take-back of its own source's version, kept (the server's table)
+		{"INSERT INTO taken_back (id, source, package_type, name, package_version, platform, body_hash, taken_by, reason, taken_at) " +
+			"VALUES (?, ?, 'duckdb_extension', 'geo', '1.0', '', '', 'os:1:t', 'CVE', ?)", []any{id("t"), own, now}},
 		{"INSERT INTO entry_meta (package_type, source, name, summary, icon_sha256, icon_width, icon_height, icon_bytes, set_by, set_at) " +
 			"VALUES ('duckdb_extension', ?, 'acl', 'Access control', ?, 64, 64, 100, 'os:1:t', ?)", []any{own, hash, now}},
 		// an upstream's entry's metadata: reaped with the tenant (spec 0053 phase 5a-4; its own
@@ -94,13 +95,6 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 			[]any{id("u"), now}},
 		{"INSERT INTO upstream_asks (upstream_id, duckdb_version, platform, name, asked_at) VALUES (?, 'v2.0.0', 'linux_amd64', 'json', ?)",
 			[]any{id("u"), now}},
-		// spec 0039: a revocation stored, an upstream's block and what it yanked
-		{"INSERT INTO upstream_revocations (upstream_id, build_id, tenant_id, body_hash, name, package_version, platform, state, reason, seen_at) " +
-			"VALUES (?, ?, ?, ?, 'acl', '1.0', 'linux_amd64', 'withdrawn', 'CVE', ?)", []any{id("u"), id("b"), tid, hash, now}},
-		{"INSERT INTO upstream_blocks (upstream_id, body_hash, tenant_id, state, reason, created_at) VALUES (?, ?, ?, 'withdrawn', 'CVE', ?)",
-			[]any{id("u"), hash, tid, now}},
-		{"INSERT INTO upstream_yanks (release_id, tenant_id, upstream_id, build_id, body_hash, prior_state, cause) VALUES (?, ?, ?, ?, ?, 'active', 'block')",
-			[]any{id("r"), tid, id("u"), id("b"), hash}},
 		// spec 0039 PR 2: a name a "*" mirror discovered
 		{"INSERT INTO upstream_names (upstream_id, name, discovered_at) VALUES (?, 'geo', ?)", []any{id("u"), now}},
 		{"INSERT INTO licenses (tenant_id, name, license_id, issuer, holder_id, holder, plan_name, token, key_fp, issued_at, expires_at, " +
@@ -338,7 +332,7 @@ func TestReapTenant(t *testing.T) {
 		// spec 0053 phase 5a-4: the catalogue and the sources' rows are the server's: the reaper keeps
 		// the deleted tenant's builds, their keys and its entries' metadata, and its removed sources
 		for table, where := range map[string]string{"builds": "source = ?", "entry_meta": "source = ?",
-			"build_license_keys": "build_id IN (SELECT id FROM builds WHERE source = ?)"} {
+			"build_license_keys": "build_id IN (SELECT id FROM builds WHERE source = ?)", "taken_back": "source = ?"} {
 			if n, err := store.CountRaw(ctx, s, table, where, store.TenantSource(gone.ID)); err != nil || n == 0 {
 				t.Errorf("the reaper took the deleted tenant's %s: %d %v", table, n, err)
 			}

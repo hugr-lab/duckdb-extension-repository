@@ -3,8 +3,6 @@ package api_test
 import (
 	"strings"
 	"testing"
-
-	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
 // Spec 0037 PR 1 named a publisher by its id in its answers, a signed whoami, a publication and its
@@ -42,9 +40,7 @@ func TestPublisherIDs(t *testing.T) {
 		t.Fatalf("a key's publication: %d %s", r.status, r.body)
 	}
 	clean(r, "a key's publication")
-	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|tom", []string{"publish"}, tenants.GrantOn{}); err != nil {
-		t.Fatal(err)
-	}
+	// spec 0053 phase 5b-1: a tenant administrator's upload by hand
 	r = m.upload(t, T+"/catalogue/extensions/tom_ext/builds"+q, ta, built(t, "1.0", "tom_ext_duckdb_cpp_init"))
 	if r.status != 201 || r.json(t)["source"] != "tenant:acme" {
 		t.Fatalf("a tenant principal's publication: %d %s", r.status, r.body)

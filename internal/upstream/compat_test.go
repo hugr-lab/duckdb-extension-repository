@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
@@ -23,150 +23,36 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
-// Spec 0046 at a mirror of a kista newer than this one: a revocation in a state it does not know
-// is a yank (the source's word before its reason), never lowers a stored stronger state and
-// forgets nothing; once this kista knows the state, the same row arrives with it and applies by
-// the usual precedence (so its ETag is never kept meanwhile).
-func TestRevocationUnknownState(t *testing.T) {
-	each(t, func(t *testing.T, en *env) {
-		k := en.kista()
-		for i, v := range []string{"1.0", "1.1"} {
-			en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp(v, "v2.0.0"), i+1, "tresor_duckdb_cpp_init"))
-			if i == 0 {
-				sp := en.spec(store.UpstreamEntry{Name: "tresor"})
-				sp.Revocations = true
-				if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
-				t.Fatalf("run %d: %+v", i, r)
-			}
-		}
-		rels := map[string]store.Candidate{}
-		for _, r := range en.releases(t, "tresor") {
-			rels[r.PackageVersion] = r
-		}
-		v10, v11 := rels["1.0"], rels["1.1"]
-		older := func() string {
-			t.Helper()
-			u, err := en.up.Get(ctx, admin, "acme", "acme-repo")
-			if err != nil {
-				t.Fatal(err)
-			}
-			return upstream.OlderThanSource(u.LastRun)
-		}
-
-		// a state of a later release: a yank, applied, the source's word kept before its reason
-		k.set(row(v10, "recalled", "CVE-1"))
-		r := en.sync(t, false)
-		if r.Counts["revoked"] != 1 || r.Counts["revocations_unknown"] != 1 || r.Error != "" {
-			t.Fatalf("an unknown state: %+v", r)
-		}
-		if s := en.stored(t)["1.0"]; s.State != store.RevokeYanked || s.Reason != "recalled: CVE-1" || s.AppliedState != store.RevokeYanked {
-			t.Fatalf("stored: %+v", s)
-		}
-		if st := states(t, en, "prod", "tresor"); st["1.0"] != store.ReleaseYanked || st["1.1"] != store.ReleaseActive {
-			t.Fatalf("after the yank: %+v", st)
-		}
-		if line := older(); !strings.Contains(line, "1 revocations in a state it does not know") {
-			t.Fatalf("the administrators' line: %q", line)
-		}
-		// the read is never answered 304 while a state is unknown: an upgraded kista must read it again
-		reads, conds := k.reads, k.conds
-		if r := en.sync(t, false); r.Counts["revocations_unknown"] != 1 || r.Counts["revoked"] != 0 || k.reads != reads+1 || k.conds != conds {
-			t.Fatalf("the next run: %+v (reads %d, 304s %d)", r, k.reads-reads, k.conds-conds)
-		}
-
-		// a stored stronger state is never lowered by a state this kista does not know, and a word
-		// that is not one is shown under a fixed label; a complete read of such rows forgets nothing
-		k.set(row(v10, "recalled", "CVE-1"), row(v11, store.RevokeBlocked, "bad"))
-		if r := en.sync(t, false); r.Counts["revoked"] != 1 {
-			t.Fatalf("a block: %+v", r)
-		}
-		k.set(row(v10, "Recalled For Good!", ""), row(v11, "quarantined", "worse"))
-		r = en.sync(t, false)
-		s := en.stored(t)
-		if r.Counts["revocations_unknown"] != 2 || r.Counts["revoked"] != 0 || len(s) != 2 {
-			t.Fatalf("two unknown states: %+v %+v", r, s)
-		}
-		if x := s["1.1"]; x.State != store.RevokeBlocked || x.Reason != "bad" || !x.UnlistedAt.IsZero() || x.AppliedState != store.RevokeBlocked {
-			t.Fatalf("a stored block met an unknown state: %+v", x)
-		}
-		if x := s["1.0"]; x.State != store.RevokeYanked || x.Reason != "unknown" || !x.UnlistedAt.IsZero() {
-			t.Fatalf("a state that is no word: %+v", x)
-		}
-		if st := states(t, en, "prod", "tresor"); st["1.0"] != store.ReleaseYanked || st["1.1"] != store.ReleaseYanked {
-			t.Fatalf("what was applied stays: %+v", st)
-		}
-
-		// "upgraded": the same rows arrive in states this kista knows, and apply by precedence
-		k.set(row(v10, store.RevokeWithdrawn, "CVE-1"), row(v11, store.RevokeBlocked, "bad"))
-		r = en.sync(t, false)
-		if r.Counts["revoked"] != 1 || r.Counts["revocations_unknown"] != 0 || older() != "" {
-			t.Fatalf("the real state: %+v, %q", r, older())
-		}
-		if x := en.stored(t)["1.0"]; x.State != store.RevokeWithdrawn || x.AppliedState != store.RevokeWithdrawn || x.Reason != "CVE-1" {
-			t.Fatalf("the real state stored: %+v", x)
-		}
-	})
-}
-
 // Spec 0046: "api": 1 is frozen on the dash routes and its value is checked as a guard. A higher
-// one fails the run with its reason: nothing is read as major 1, nothing stored is forgotten, and
-// no name is taken or removed.
+// one on -/names fails the run with its reason: nothing is read as major 1, and no name is taken or
+// removed; back at major 1 the run reads again (spec 0053 phase 5b-1: -/revocations is never read).
 func TestDashRoutesNewerAPI(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		k := en.kista()
+		en.kista()
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
 		en.repo.mu.Lock()
 		en.repo.names = []string{"tresor"}
 		en.repo.mu.Unlock()
-		sp := en.spec(store.UpstreamEntry{Name: "*"})
-		sp.Revocations = true
-		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "*"})); err != nil {
 			t.Fatal(err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 || r.Counts["discovered"] != 1 {
 			t.Fatalf("the first run: %+v", r)
 		}
-		c := en.releases(t, "tresor")[0]
-		k.set(row(c, store.RevokeYanked, "old"))
-		if r := en.sync(t, false); r.Counts["revoked"] != 1 || len(en.stored(t)) != 1 {
-			t.Fatalf("a yank: %+v", r)
-		}
-
-		// the revocations route answers a later major: its rows (none: everything would be forgotten
-		// if read as 1) are not read
-		k.set()
-		k.api = 2
-		r := en.sync(t, false)
-		if !strings.Contains(r.Error, "an api newer than this kista reads") || len(r.Problems) != 0 {
-			t.Fatalf("api 2 on -/revocations: %+v", r)
-		}
-		if s := en.stored(t); len(s) != 1 || !s["1.0"].UnlistedAt.IsZero() || s["1.0"].State != store.RevokeYanked {
-			t.Fatalf("api 2 forgot what was stored: %+v", s)
-		}
-		u, _ := en.up.Get(ctx, admin, "acme", "acme-repo")
-		if !u.RemoteKista || !u.Revocations || !strings.Contains(upstream.OlderThanSource(u.LastRun), "not read until an upgrade") {
-			t.Fatalf("the upstream after api 2: %+v, %q", u, upstream.OlderThanSource(u.LastRun))
-		}
-		if st := states(t, en, "prod", "tresor"); st["1.0"] != store.ReleaseYanked {
-			t.Fatalf("what was applied: %+v", st)
-		}
-
-		// the names route alone answers a later major: the run fails, the discovered names stay
-		k.api = 0
-		k.set(row(c, store.RevokeYanked, "old"))
+		// the names route answers a later major: the run fails, the discovered names stay
 		en.repo.mu.Lock()
 		en.repo.names, en.repo.namesAPI = []string{"other"}, 2
 		en.repo.mu.Unlock()
-		r = en.sync(t, false)
+		r := en.sync(t, false)
 		if !strings.Contains(r.Error, "an api newer than this kista reads") {
 			t.Fatalf("api 2 on -/names: %+v", r)
 		}
 		if got := en.discovered(t); !slices.Equal(got, []string{"tresor"}) {
 			t.Fatalf("api 2 changed the names: %v", got)
+		}
+		u, _ := en.up.Get(ctx, admin, "acme", "acme-repo")
+		if !u.RemoteKista || !strings.Contains(upstream.OlderThanSource(u.LastRun), "not read until an upgrade") {
+			t.Fatalf("the upstream after api 2: %+v, %q", u, upstream.OlderThanSource(u.LastRun))
 		}
 		// back at major 1 the run reads again
 		en.repo.mu.Lock()
@@ -174,6 +60,9 @@ func TestDashRoutesNewerAPI(t *testing.T) {
 		en.repo.mu.Unlock()
 		if r := en.sync(t, false); r.Error != "" || r.Counts["discovered"] != 1 {
 			t.Fatalf("api 1 again: %+v", r)
+		}
+		if n := en.repo.gets["/-/revocations"]; n != 0 {
+			t.Fatalf("-/revocations read %d times", n)
 		}
 	})
 }
@@ -361,72 +250,26 @@ func TestExportNewerPlan(t *testing.T) {
 	}
 }
 
-// Spec 0046 (review): a state this kista does not know keeps a stored stronger state only while
-// the source still lists the row; one the source had dropped is not brought back. The source's
-// word goes before its cleaned reason, which is cut to leave the word room, and a reason's own
-// ending is kept.
-func TestRevocationUnknownStateAfterDrop(t *testing.T) {
-	each(t, func(t *testing.T, en *env) {
-		k := en.kista()
-		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		sp := en.spec(store.UpstreamEntry{Name: "tresor"})
-		sp.Revocations = true
-		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
-			t.Fatal(err)
-		}
-		en.sync(t, false)
-		c := en.releases(t, "tresor")[0]
-		k.set(row(c, store.RevokeBlocked, "bad"))
-		if r := en.sync(t, false); r.Counts["revoked"] != 1 {
-			t.Fatalf("the block: %+v", r)
-		}
-		k.set() // the source drops it: kept, unlisted, since it was applied
-		en.sync(t, false)
-		if s := en.stored(t)["1.0"]; s.State != store.RevokeBlocked || s.UnlistedAt.IsZero() {
-			t.Fatalf("after the source dropped it: %+v", s)
-		}
-		k.set(row(c, "recalled", "see advisory: "))
-		if r := en.sync(t, false); r.Counts["revocations_unknown"] != 1 {
-			t.Fatalf("an unknown state after the drop: %+v", r)
-		}
-		if s := en.stored(t)["1.0"]; s.State != store.RevokeYanked || s.Reason != "recalled: see advisory: " || !s.UnlistedAt.IsZero() {
-			t.Fatalf("a dropped block came back: %+v", s)
-		}
-		// a long reason: the word stays, the whole within the reason's bound, cut at a rune
-		k.set(row(c, "recalled", strings.Repeat("é", store.MaxRevocationReason)))
-		en.sync(t, false)
-		s := en.stored(t)["1.0"]
-		if !strings.HasPrefix(s.Reason, "recalled: é") || len(s.Reason) > store.MaxRevocationReason || len(s.Reason) < store.MaxRevocationReason-2 ||
-			!utf8.ValidString(s.Reason) {
-			t.Fatalf("a long reason: %d bytes, %q…", len(s.Reason), s.Reason[:20])
-		}
-	})
-}
-
-// Spec 0046: the probe that tells whether a source is a kista checks api too. A source answering a
-// higher one is not taken as a kista of this wire major: the switch and "*" are refused, saying why.
+// Spec 0046: the probe that tells whether a source is a kista (its -/names: spec 0053 phase 5b-1)
+// checks api too. A source answering a higher one is not taken as a kista of this wire major: "*" is
+// refused, saying why; a mirror without "*" asks nothing and is added, not known as a kista.
 func TestProbeNewerAPI(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		k := en.kista()
-		k.api = 2
+		en.repo.mu.Lock()
+		en.repo.names, en.repo.namesAPI = []string{"tresor"}, 2
+		en.repo.mu.Unlock()
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		sp := en.spec(store.UpstreamEntry{Name: "tresor"})
-		sp.Revocations = true
-		if _, err := en.up.Add(ctx, admin, "acme", sp); err == nil || !strings.Contains(err.Error(), "an api newer than this kista reads") {
-			t.Fatalf("an upstream of a newer source with revocations on: %v", err)
-		}
 		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "*"})); err == nil ||
 			!strings.Contains(err.Error(), "an api newer than this kista reads") {
 			t.Fatalf("a * mirror of a newer source: %v", err)
 		}
-		// without either it is added, not known as a kista; the switch is refused later all the same
 		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"}))
 		if err != nil || u.RemoteKista {
 			t.Fatalf("a plain mirror of a newer source: %+v %v", u, err)
 		}
-		if _, err := en.up.SetRevocations(ctx, admin, "acme", "acme-repo", true, 0); err == nil ||
+		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "*"}); err == nil ||
 			!strings.Contains(err.Error(), "an api newer than this kista reads") {
-			t.Fatalf("the switch on a newer source: %v", err)
+			t.Fatalf("* on a mirror of a newer source: %v", err)
 		}
 	})
 }
@@ -466,19 +309,19 @@ func TestImportMaxBytes(t *testing.T) {
 }
 
 // Spec 0046 (review): what an upstream last learned of a newer source stays in its record through
-// runs that do not reach the source's revocations (a dry run, a source that does not answer): the
-// yanks stored then still stand. A run that reads them says it anew.
+// runs that do not reach the source's names (a dry run, a source that does not answer). A run that
+// reads them to their end says it anew.
 func TestOlderThanSourceKept(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		k := en.kista()
+		en.kista()
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		sp := en.spec(store.UpstreamEntry{Name: "tresor"})
-		sp.Revocations = true
-		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+		en.repo.mu.Lock()
+		en.repo.names = []string{"tresor"}
+		en.repo.mu.Unlock()
+		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "*"})); err != nil {
 			t.Fatal(err)
 		}
 		en.sync(t, false)
-		c := en.releases(t, "tresor")[0]
 		ahead := func() (upstream.SourceAhead, bool) {
 			t.Helper()
 			u, err := en.up.Get(ctx, admin, "acme", "acme-repo")
@@ -490,35 +333,36 @@ func TestOlderThanSourceKept(t *testing.T) {
 		if _, ok := ahead(); ok {
 			t.Fatal("a plain run says the source is newer")
 		}
-		k.set(row(c, "recalled", ""))
+		en.repo.mu.Lock()
+		en.repo.namesAPI = 2
+		en.repo.mu.Unlock()
 		en.sync(t, false)
-		if a, ok := ahead(); !ok || a.RevocationsUnknown != 1 || a.API {
-			t.Fatalf("after an unknown state: %+v %v", a, ok)
+		if a, ok := ahead(); !ok || !a.API {
+			t.Fatalf("after a newer api: %+v %v", a, ok)
 		}
-		// a dry run reads and stores nothing: the record keeps what it said
-		if r := en.sync(t, true); r.Counts["revocations_unknown"] != 0 {
-			t.Fatalf("a dry run counted: %+v", r)
-		}
-		if a, ok := ahead(); !ok || a.RevocationsUnknown != 1 {
+		// the source answers major 1 again, but a dry run stores nothing: the record keeps what it said
+		en.repo.mu.Lock()
+		en.repo.namesAPI = 0
+		en.repo.mu.Unlock()
+		en.sync(t, true)
+		if a, ok := ahead(); !ok || !a.API {
 			t.Fatalf("after a dry run: %+v %v", a, ok)
 		}
 		// the source stops answering the route: the same
 		en.repo.mu.Lock()
-		serve := en.repo.kista
-		en.repo.kista = nil
+		en.repo.namesStatus = http.StatusBadGateway
 		en.repo.mu.Unlock()
 		en.sync(t, false)
-		if a, ok := ahead(); !ok || a.RevocationsUnknown != 1 {
+		if a, ok := ahead(); !ok || !a.API {
 			t.Fatalf("after a run that did not reach the route: %+v %v", a, ok)
 		}
-		// it answers again, in a state this kista knows: read anew, nothing is ahead
+		// it answers again: read anew, nothing is ahead
 		en.repo.mu.Lock()
-		en.repo.kista = serve
+		en.repo.namesStatus = 0
 		en.repo.mu.Unlock()
-		k.set(row(c, store.RevokeYanked, ""))
 		en.sync(t, false)
 		if a, ok := ahead(); ok {
-			t.Fatalf("after the real state: %+v", a)
+			t.Fatalf("after a read at major 1: %+v", a)
 		}
 	})
 }

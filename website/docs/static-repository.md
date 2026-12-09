@@ -12,9 +12,10 @@ kista serves for its own channels. The design is in
 [spec 0050](https://github.com/hugr-lab/duckdb-extension-repository/blob/main/specs/0050-info-file/spec.md).
 
 :::note
-Nothing in kista reads an upstream's index yet: descriptions, icons and revocations arriving at a
-mirror are a later phase of spec 0050. Today a kista mirrors the binaries of a static tree, as
-before, and DuckDB installs from it.
+Nothing in kista reads an upstream's index yet: descriptions and icons arriving at a mirror, and a
+remote's take-backs shown to its administrators as marks, are a later phase of spec 0053. A remote's
+take-backs and yanks are never applied ([a remote's revocations](upstreams.md#revocations-from-a-kista)).
+Today a kista mirrors the binaries of a static tree, as before, and DuckDB installs from it.
 :::
 
 The command needs no server and no database, and it reads no previous output: every run computes
@@ -253,9 +254,9 @@ revoked:
     reason: a regression in row filters
 ```
 
-- `name`, `version`, `platform`, `body_hash` and `state` are required. `state` is one of a kista's
-  [revocation states](upstreams.md#revocations-from-a-kista), strongest first: `withdrawn`,
-  `blocked`, `yanked`. `reason` is optional: printable text on one line, at most 400 bytes.
+- `name`, `version`, `platform`, `body_hash` and `state` are required. `state` is one of the
+  [index's revoked states](index-files.md), strongest first: `withdrawn` (taken back), `blocked`,
+  `yanked`. `reason` is optional: printable text on one line, at most 400 bytes.
 - **Take the `body_hash` before you delete the build.** It is in the `<name>.info.json` beside the
   build and in the name's part (`-/index/<name>.info.json`, under `builds`) from the last run, and
   `kista ext inspect` prints it for the file.

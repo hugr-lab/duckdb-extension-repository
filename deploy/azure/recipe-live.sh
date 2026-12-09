@@ -190,8 +190,8 @@ check() {
 	ok POST tenants/acme/channels/prod/duckdb-versions "$srv" -H "$json" -d "$(jq -cn --arg v "$version" '{duckdb_version: $v}')"
 	ok POST tenants/acme/channels/prod/keys "$srv" -H "$json" -d "$(jq -cn --arg s "$key" '{signer_ref: $s, active: true}')"
 	ok POST tenants/acme/issuers "$srv" -H "$json" -d "$(jq -cn --arg u "$(get iss)" '{name: "entra", url: $u}')"
-	for v in publish install; do
-		# publish: tenant-wide (the catalogue's route); install: in prod
+	for v in admin install; do
+		# admin: tenant-wide (an upload by hand is a tenant administrator's, spec 0053 phase 5b-1); install: in prod
 		ok POST tenants/acme/grants "$srv" -H "$json" -d "$(jq -cn --arg p "$principal" --arg v "$v" \
 			'{principal: $p, verbs: [$v]} + if $v == "install" then {channel: "prod"} else {} end')"
 	done

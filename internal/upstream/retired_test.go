@@ -55,42 +55,6 @@ func TestMirrorRetired(t *testing.T) {
 	})
 }
 
-// Spec 0042: an upstream's yank of a retired release keeps retired_from and retired_at through the
-// yank (prior_state retired), and its lift returns it to retired with a new grace (retired_at the lift).
-func TestRevocationRetired(t *testing.T) {
-	each(t, func(t *testing.T, en *env) {
-		k := en.kista()
-		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
-			t.Fatal(err)
-		}
-		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
-			t.Fatalf("the first run: %+v", r)
-		}
-		rel := en.releases(t, "tresor")[0]
-		en.retire(t, rel.ID)
-		retiredAt := en.releases(t, "tresor")[0].RetiredAt
-		if _, err := en.up.SetRevocations(ctx, admin, "acme", "acme-repo", true, 0); err != nil {
-			t.Fatal(err)
-		}
-		k.set(row(rel, store.RevokeYanked, ""))
-		if r := en.sync(t, false); r.Counts["revoked"] != 1 {
-			t.Fatalf("the yank: %+v", r)
-		}
-		got := en.releases(t, "tresor")[0]
-		if got.State != store.ReleaseYanked || got.RetiredFrom != store.ReleaseActive || !got.RetiredAt.Equal(retiredAt) {
-			t.Fatalf("yanked: %+v", got)
-		}
-		if n, err := en.up.LiftRevocation(ctx, admin, "acme", "acme-repo", rel.BuildID, 0); err != nil || n != 1 {
-			t.Fatalf("lift: %d %v", n, err)
-		}
-		got = en.releases(t, "tresor")[0]
-		if got.State != store.ReleaseRetired || got.RetiredFrom != store.ReleaseActive || !got.RetiredAt.After(retiredAt) {
-			t.Fatalf("lifted: %+v (retired at %v before)", got, retiredAt)
-		}
-	})
-}
-
 // Spec 0042: a bundle's cell whose release is retired leaves it (the cell unchanged: spec 0053 phase 4b).
 func TestImportRetired(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {

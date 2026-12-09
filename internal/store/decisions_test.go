@@ -128,13 +128,13 @@ func TestDecisions(t *testing.T) {
 			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &two[i]) })
 		}
 		set(store.Decision{ChannelID: ch.ID, Kind: store.DecisionSkip, Source: pub, Name: "geo", PackageVersion: "1.1"})
-		inTx(t, s, func(tx *store.Tx) error { _, err := tx.DeleteEntry(ctx, tn.ID, two[0].ID); return err })
+		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, tn.ID, two[0].ID); return err })
 		if n, err := store.CountRaw(ctx, s, "decisions", "name = ?", "geo"); err != nil || n != 1 {
 			t.Fatalf("geo's decision with a build left: %d %v", n, err)
 		}
-		inTx(t, s, func(tx *store.Tx) error { _, err := tx.DeleteEntry(ctx, tn.ID, two[1].ID); return err })
+		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, tn.ID, two[1].ID); return err })
 		if n, err := store.CountRaw(ctx, s, "decisions", "name = ?", "geo"); err != nil || n != 0 {
-			t.Fatalf("geo's decision after a purge of its last build: %d %v", n, err)
+			t.Fatalf("geo's decision after a purge of its last build (its tombstones left): %d %v", n, err)
 		}
 		// a removed source takes its decisions
 		removeUpstream(t, s, u)

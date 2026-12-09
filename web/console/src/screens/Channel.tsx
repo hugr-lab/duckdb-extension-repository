@@ -218,7 +218,12 @@ export function ReleaseList({ channel, ext }: { channel: string; ext?: string })
             )],
             ['Platform', (r) => <Mono>{r.platform}</Mono>],
             ['Build', (r) => <Mono>{r.abi} {r.build_duckdb_version ?? r.build_c_api ?? ''}</Mono>],
-            ['State', (r) => <span className="flex flex-wrap gap-1"><Badge>{r.state}</Badge>{r.withdrawn && <Badge>withdrawn</Badge>}</span>],
+            ['State', (r) => (
+              <span className="flex flex-wrap items-center gap-1">
+                <Badge>{r.state}</Badge>{r.withdrawn && <Badge>taken back</Badge>}
+                {r.withdrawn && r.withdrawn_reason && <span className="text-[12px]"><bdi>{r.withdrawn_reason}</bdi></span>}
+              </span>
+            )],
             ['Visibility', (r) => <Badge>{r.visibility}</Badge>],
             ['Source', (r) => (
               <span className="flex flex-wrap items-center gap-1">

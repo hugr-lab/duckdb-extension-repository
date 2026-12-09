@@ -51,7 +51,7 @@ func (s *Service) readNames(ctx context.Context, tenant string, u store.Upstream
 			url += "/" + cursor
 		}
 		var buf bytes.Buffer
-		_, tok, err = s.getPage(ctx, cred, tok, url, "", maxNamesPage, &buf)
+		_, tok, err = s.getPage(ctx, cred, tok, url, maxNamesPage, &buf)
 		switch {
 		case errors.Is(err, egress.ErrNotFound):
 			return out, errNotKista
@@ -105,6 +105,8 @@ func (s *Service) discover(ctx context.Context, a authz.Actor, tenant string, u 
 	if errors.Is(rerr, errNewerAPI) { // spec 0046: the run fails; no name is read or removed
 		return u, fmt.Errorf("%w: %w", errFailed, rerr)
 	}
+	// spec 0046: the source read to its end, not newer (a dry run keeps what the last run learned)
+	res.reached = res.reached || !res.DryRun && rerr == nil && got.complete
 	if rerr != nil {
 		problem(rerr.Error())
 		if len(got.names) == 0 {

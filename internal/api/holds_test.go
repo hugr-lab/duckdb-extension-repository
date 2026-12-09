@@ -4,15 +4,15 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
 // Spec 0033 phase A2, spec 0053 phase 4d: a channel's administrators set its channel's hold (the one
 // delay); a source's hold is gone: an upstream's and a publisher's hold routes are unknown, a
-// publication into the catalogue is available at once; revoking a publisher key with purge_held
-// purges what it published that no release holds (spec 0053 phase 5a-3: the tenant's key, its
-// entries of the tenant's own source; an administrator's entry stays).
+// publication into the catalogue is available at once.
 func TestHoldRoutes(t *testing.T) {
 	m := newMgmt(t)
 	ta, carl := m.toks["tenant admin"], m.toks["channel adm"]
@@ -73,42 +73,100 @@ func TestHoldRoutes(t *testing.T) {
 	if r := m.call(t, "POST", P, carl, `{"source":"tenant:acme","version":"1.0"}`); r.status != 201 {
 		t.Fatalf("placed: %d %s", r.status, r.body)
 	}
-	// revoking the key with purge_held purges what it published that no release holds (spec 0053);
-	// an administrator's entry of the same source, placed nowhere, stays
-	if r := m.upload(t, T+"/catalogue/extensions/newext/builds?version=1.1&platform=linux_amd64", ci, built(t, "1.1", "newext_duckdb_cpp_init")); r.status != 201 {
-		t.Fatalf("1.1: %d %s", r.status, r.body)
+	if r := m.call(t, "GET", T+"/catalogue/tenant:acme/extensions/newext", ta, ""); !strings.Contains(string(r.body), id) {
+		t.Fatalf("the entry's build: %s", r.body)
 	}
-	own := m.catalogueEntry(t, "newext", "1.2")
+}
+
+// Spec 0053 phase 5b-1: a key's removal with take_back_since takes back every version of the
+// tenant's own source with a build the key published at or after the time, wholly (the reason "its
+// publisher key was removed", naming no key: the fingerprint is the removal's event's), and answers
+// them; older versions and another key's are not taken back. purge_held is gone (400 naming
+// take_back_since); a time that is not RFC 3339 is 400, and so is one in the future (the key stays).
+func TestKeyRemovalTakesBack(t *testing.T) {
+	m := newMgmt(t)
+	ta := m.toks["tenant admin"]
+	const T = "/api/v1/tenants/acme"
+	ci, ci2 := m.addKey(t, ta, "acme"), m.addKey(t, ta, "acme")
+	publish := func(signer, name, version string) string {
+		t.Helper()
+		r := m.upload(t, T+"/catalogue/extensions/"+name+"/builds?version="+version+"&platform=linux_amd64", signer,
+			built(t, version, name+"_duckdb_cpp_init"))
+		if r.status != 201 {
+			t.Fatalf("%s %s: %d %s", name, version, r.status, r.body)
+		}
+		return r.json(t)["id"].(string)
+	}
+	older := publish(ci, "newext", "1.0")
+	publish(ci, "newext", "1.1")
+	publish(ci2, "otherext", "1.0")
+	// 1.0 arrived before the time
+	since := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	if err := store.ExecRaw(ctx, m.st, "UPDATE builds SET created_at = ? WHERE id = ?", store.TimeArg(m.st, since.Add(-time.Hour)), older); err != nil {
+		t.Fatal(err)
+	}
+	// placed in staging: the take-back serves it nowhere from then on
+	if r := m.call(t, "POST", T+"/channels/staging/extensions/newext/releases/place", m.toks["server admin"],
+		`{"source":"tenant:acme","version":"1.1"}`); r.status != 201 {
+		t.Fatalf("place: %d %s", r.status, r.body)
+	}
 	key := m.signers[ci].id
-	if r := m.call(t, "DELETE", T+"/publisher-keys/"+key+"?purge_held=maybe", ta, ""); r.status != 400 {
-		t.Fatalf("purge_held=maybe: %d %s", r.status, r.body)
+	for q, want := range map[string]string{"?purge_held=true": "take_back_since", "?take_back_since=yesterday": "RFC 3339",
+		"?take_back_since=" + since.Format(time.RFC3339) + "&take_back_since=x": "once", "?x=1": "take_back_since",
+		"?take_back_since=" + time.Now().UTC().Add(time.Hour).Format(time.RFC3339): "in the future"} {
+		if r := m.call(t, "DELETE", T+"/publisher-keys/"+key+q, ta, ""); r.status != 400 || !strings.Contains(string(r.body), want) {
+			t.Errorf("%s: %d %s", q, r.status, r.body)
+		}
 	}
-	// the answer lists what it purged, and the entry placed it kept, revoked, with its channels
-	r = m.call(t, "DELETE", T+"/publisher-keys/"+key+"?purge_held=true", ta, "")
-	var purge struct {
-		Purged []struct{ Build, Version string } `json:"purged"`
-		Kept   []struct {
-			Build, Version string
-			Channels       int
-		} `json:"kept"`
+	r := m.call(t, "DELETE", T+"/publisher-keys/"+key+"?take_back_since="+since.Format(time.RFC3339), ta, "")
+	var ans struct {
+		TakenBack []map[string]string `json:"taken_back"`
 	}
-	if r.status != 200 || json.Unmarshal(r.body, &purge) != nil || len(purge.Purged) != 1 || purge.Purged[0].Version != "1.1" ||
-		len(purge.Kept) != 1 || purge.Kept[0].Build != id || purge.Kept[0].Channels != 1 {
-		t.Fatalf("revoked: %d %s", r.status, r.body)
+	if r.status != 200 || json.Unmarshal(r.body, &ans) != nil || len(ans.TakenBack) != 1 || ans.TakenBack[0]["name"] != "newext" ||
+		ans.TakenBack[0]["version"] != "1.1" {
+		t.Fatalf("the key's removal: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "GET", T+"/catalogue/tenant:acme/extensions/newext", ta, ""); strings.Contains(string(r.body), `"1.1"`) ||
-		!strings.Contains(string(r.body), id) || !strings.Contains(string(r.body), `"revoked_at"`) || !strings.Contains(string(r.body), own.ID) {
-		t.Fatalf("after the purge: %s", r.body)
+	if r := m.call(t, "GET", "/api/v1/tenants/acme/whoami", ci, ""); r.status != 401 {
+		t.Errorf("the removed key: %d", r.status)
 	}
-	if r := m.call(t, "GET", T+"/catalogue?name=newext", ta, ""); !strings.Contains(string(r.body), `"revoked":["1.0"]`) {
-		t.Fatalf("the catalogue after the purge: %s", r.body)
+	// 1.1 taken back wholly (its build's row and the version's); 1.0 and the other key's version are
+	// not
+	var rows struct {
+		TakeBacks []map[string]any `json:"take_backs"`
 	}
-	if r := m.call(t, "GET", T+"/events?kind=publisher.key.remove", ta, ""); !strings.Contains(string(r.body), id) ||
-		!strings.Contains(string(r.body), `"subject":"tenant:acme"`) || !strings.Contains(string(r.body), `"key":"`+key+`"`) {
-		t.Fatalf("the key's removal event, with the entry kept: %s", r.body)
+	r = m.call(t, "GET", T+"/catalogue/take-backs", ta, "")
+	if r.status != 200 || json.Unmarshal(r.body, &rows) != nil || len(rows.TakeBacks) != 2 {
+		t.Fatalf("the take-backs: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "GET", T+"/events?kind=catalogue.purge", ta, ""); !strings.Contains(string(r.body), "publisher.key.remove") ||
-		!strings.Contains(string(r.body), `"key":"`+key+`"`) {
-		t.Fatalf("the purge's event: %s", r.body)
+	fp := m.signers[ci].fp
+	for _, row := range rows.TakeBacks {
+		if row["name"] != "newext" || row["version"] != "1.1" || row["reason"] != "its publisher key was removed" {
+			t.Errorf("a row: %v", row)
+		}
+		if _, ok := row["written_by"]; ok {
+			t.Errorf("a row names its writer: %v", row)
+		}
+	}
+	if r := m.call(t, "GET", T+"/catalogue?name=newext", ta, ""); !strings.Contains(string(r.body), `"withdrawn":["1.1"]`) {
+		t.Errorf("the catalogue: %s", r.body)
+	}
+	if r := m.call(t, "GET", T+"/catalogue?name=otherext", ta, ""); strings.Contains(string(r.body), `"withdrawn"`) {
+		t.Errorf("another key's version: %s", r.body)
+	}
+	// the removal's event and the take-back's act, in the tenant
+	if r := m.call(t, "GET", T+"/events?kind=publisher.key.remove", ta, ""); !strings.Contains(string(r.body), `"taken_back":1`) ||
+		!strings.Contains(string(r.body), `"take_back_since"`) {
+		t.Errorf("the removal's event: %s", r.body)
+	}
+	if r := m.call(t, "GET", T+"/events?kind=catalogue.withdrawn", ta, ""); !strings.Contains(string(r.body), `"version":"1.1"`) ||
+		!strings.Contains(string(r.body), "its publisher key was removed") || strings.Contains(string(r.body), fp) {
+		t.Errorf("the take-back's event: %s", r.body)
+	}
+	if r := m.call(t, "GET", T+"/events?kind=publisher.key.remove", ta, ""); !strings.Contains(string(r.body), fp) {
+		t.Errorf("the removal's event names no fingerprint: %s", r.body)
+	}
+	// a key removed without it takes nothing back (204)
+	if r := m.call(t, "DELETE", T+"/publisher-keys/"+m.signers[ci2].id, ta, ""); r.status != 204 {
+		t.Errorf("a routine removal: %d %s", r.status, r.body)
 	}
 }

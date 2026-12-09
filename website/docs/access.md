@@ -161,12 +161,13 @@ per claim. An Entra groups overage is not resolved.
 | --- | --- | --- |
 | `install` | private releases on the DuckDB routes, and their rows in the index | yes |
 | `admin` | management of its resource: the tenant, a channel, an extension or an extension group | - |
-| `publish` | upload a build into the catalogue ([Publishing](publishing.md)), as the tenant's own source (`tenant:<tenant>`, the one its publisher keys and its administrators' adds land in), which every channel following that source or holding an `auto` rule of the name places without `promote`; a grant naming a channel publishes nothing: publication is into the catalogue, which takes `publish` without a channel | **no** |
 | `promote` | place by hand in a channel a version of the catalogue: a channel administrator any version the channel serves, anyone else only a version live in the channel's previous channel of the order (spec 0053) | **no** |
 | `audit` | read the tenant's events and statistics, and its structure read-only ([below](#who-sees-what)); tenant-wide grants of every package type only; `whoami` answers it as `holds_audit` | yes, on a tenant-wide grant of every type |
 
-`publish` and `promote` are never implied by `admin`, so an administrator's install token cannot
-publish native code.
+`promote` is never implied by `admin`. There is no `publish` verb for principals (spec 0053 phase
+5b-1): a grant naming it is `400`, and the bootstrap refuses it. A tenant's builds are published by
+its [publisher keys](publishing.md#publisher-keys) (CI) or uploaded by hand by a tenant
+administrator (`admin` on the tenant, never on an extension).
 
 ## Grants
 
@@ -209,7 +210,7 @@ Rules:
 
 - An `issuer:` grant carries `install` only, and needs the record to have required claims.
 - `audit` is granted on the tenant only, of every package type.
-- No name narrows a grant: `publish` and `promote` on a tenant, a channel or a group reach every
+- No name narrows a grant: `promote` on a tenant, a channel or a group reaches every
   name in their scope, DuckDB's core and community names among them. What holds a name in a channel
   is the channel's [rule](catalogue.md#switch-a-names-source): a placement from another source is refused, whatever
   the grant.
@@ -274,7 +275,7 @@ when it is not the default, and `GET /extension-groups?extension=` takes `?type=
 | Who | a principal of a server issuer listed in `auth.server_admins`, or the OS user running `kista admin` | a principal holding `admin` on the tenant |
 | Token audience | `auth.server_audiences` (default `serve.public_url`) | the tenant's audiences |
 | Scope | every tenant and the server | its tenant |
-| Server-only | creating, suspending and resuming tenants; DuckDB versions and their C APIs; assigned audiences; registering signing and client keys by signer reference; `-force` on key operations; the configured credentials list; [withdrawing](upstreams.md#withdrawals) a version of the tenant's own source | - |
+| Server-only | creating, suspending and resuming tenants; DuckDB versions and their C APIs; assigned audiences; registering signing and client keys by signer reference; `-force` on key operations; the configured credentials list; [taking back](upstreams.md#take-backs) a version of any source and lifting any take-back (a tenant administrator takes back its own source's versions, and lifts none); purging any source's build; a tenant's publisher keys while `publishers.tenant_keys` is off | - |
 
 Administrators of a channel, an extension or an extension group administer that resource only.
 

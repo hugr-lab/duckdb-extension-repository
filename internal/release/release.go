@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -34,9 +35,6 @@ var (
 	// ErrPackageType is a build placed or followed into a channel of another
 	// package type (spec 0034), or an intake of a type this server has none for.
 	ErrPackageType = errors.New("release: the channel serves another package type")
-	// ErrRevoked is a revoked entry placed (spec 0053: its publisher key removed with purge_held after
-	// it was released; phase 4d: nothing places it again).
-	ErrRevoked = errors.New("release: revoked")
 	// errDelayed is an automatic placement within the channel's delay (spec 0053: the one delay):
 	// the placement pass looks again when it ends.
 	errDelayed = errors.New("release: within the channel's delay")
@@ -102,12 +100,17 @@ type Service struct {
 	// the tenant to be public; nil allows none.
 	MayPublish func(tenant, credential string) bool
 
-	// MaxBytes bounds the bodies of a source's builds placed nowhere (spec 0033: catalogue.max_bytes);
-	// 0: no bound.
+	// MaxBytes bounds a source's backlog in the catalogue, its stored bodies (spec 0033:
+	// catalogue.max_bytes; spec 0053 phase 5b-1); 0: no bound.
 	MaxBytes int64
-	// KeepLanded is how many versions of a name from a source the catalogue keeps landed (spec 0053
-	// phase 5a: catalogue.keep_landed); 0: DefaultKeepLanded.
+	// KeepLanded is how many versions of a name, platform and slot from an upstream the trim keeps
+	// landed (spec 0053 phase 5a: catalogue.keep_landed; phase 5b-1: upstream sources only); 0:
+	// DefaultKeepLanded.
 	KeepLanded int
+	// TenantKeysOff is publishers.tenant_keys off (spec 0053 phase 5b-1): a tenant's principals
+	// upload no build by hand (its keys, which a server administrator adds, still publish); its
+	// administrators still write its metadata and documents and take back its versions.
+	TenantKeysOff bool
 
 	// Meta bounds an entry's metadata (spec 0050: the metadata block's settings). The zero value
 	// takes no metadata.
@@ -122,11 +125,16 @@ type Service struct {
 	// none), what a channel's next run is reckoned from.
 	RetentionInterval time.Duration
 
+	// Log is where the service logs what no caller answers for (spec 0053 phase 5b-1: an eviction for
+	// room); nil: slog's default.
+	Log *slog.Logger
+
 	beforeResign     func([]store.Release)       // tests: between reading a re-sign batch and inserting it
 	beforeMetaCommit func()                      // tests: between a metadata write's checks (and upload) and its transaction
 	beforeTell       func() error                // tests: before a tell's transaction (spec 0041); an error fails the tell
 	beforeRetire     func()                      // tests: between the retention pass's look and a retirement's transaction
 	beforeInsert     func(store.DueRule, []item) // tests: between a rule's look and its inserts (spec 0053 phase 4c)
+	beforeFanOut     func() error                // tests: before a take-back's fan-out (spec 0053 phase 5b-1); an error fails it
 }
 
 // CredentialOf is the private upstream credential a release came through (its provenance's
@@ -140,6 +148,14 @@ func CredentialOf(r store.Release) string {
 	}
 	_ = json.Unmarshal([]byte(r.Provenance), &p)
 	return p.Credential
+}
+
+// log is the service's logger.
+func (s *Service) log() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.Default()
 }
 
 func lockKey(channelID string) string { return "kista/channel/" + channelID }
@@ -168,7 +184,8 @@ type Publication struct {
 	Version, Platform string
 	Provenance        string // JSON, recorded on the build
 	// KeyID is the tenant's publisher key that signed the request (spec 0023), recorded on a new build:
-	// revoking it with purge_held purges the entries it published that no release holds (spec 0053).
+	// removing it with take_back_since takes back the versions it published since then (spec 0053
+	// phase 5b-1).
 	// "": none. catalogue.arrival names it, with its KeyFingerprint.
 	KeyID, KeyFingerprint string
 }
@@ -462,23 +479,6 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					}
 					return err
 				}
-				// spec 0039: nor a body its upstream blocked, from that upstream (a placement or a
-				// placement of its build: the block serves it nowhere)
-				if id, ok := strings.CutPrefix(it.source, store.SourceUpstreamPrefix); ok {
-					if blocked, err := tx.UpstreamBlocked(ctx, id, b.BodyHash); err != nil || blocked {
-						if err == nil {
-							err = fmt.Errorf("%w: the upstream revoked it", ErrBlocked)
-						}
-						return err
-					}
-					// spec 0053 phase 4b: nor a build its upstream yanked, in any channel, until a lift
-					if yanked, err := tx.UpstreamYanked(ctx, b.ID); err != nil || yanked {
-						if err == nil {
-							err = fmt.Errorf("%w: its upstream yanked it; an administrator lifts the revocation first", ErrState)
-						}
-						return err
-					}
-				}
 				// spec 0031: only the name's source in the channel lands; a placement by hand sets it
 				// where the name has none, or a removed source's (spec 0053: the manual rule)
 				selected, err := checkSource(ctx, tx, c.TenantID, channelID, b.Name, it.source)
@@ -669,21 +669,13 @@ func newerLive(ctx context.Context, tx *store.Tx, tenantID, channelID string, ca
 	return false, nil
 }
 
-// heldNow refuses an item's entry when it is revoked (spec 0053: its publisher key was removed with
-// purge_held after it was released; phase 4d: nothing places it again), or, for an
-// automatic placement, within the channel's delay (spec 0053: the one delay), read under the channel
-// lock.
+// heldNow refuses an automatic placement of an item's entry within the channel's delay (spec 0053:
+// the one delay), read under the channel lock; a build the collector removed meanwhile is
+// ErrBuildGone for any placement.
 func heldNow(ctx context.Context, tx *store.Tx, c store.Channel, it item) error {
-	created, revoked, err := tx.BuildAvailability(ctx, it.b.ID)
-	if err != nil {
+	created, err := tx.BuildCreatedAt(ctx, it.b.ID)
+	if err != nil || !it.auto {
 		return err
-	}
-	if !revoked.IsZero() {
-		return fmt.Errorf("%w: %s %s %s was revoked (its publisher key revoked with purge_held after it was released); "+
-			"nothing places it again", ErrRevoked, it.b.Name, it.b.PackageVersion, it.b.Platform)
-	}
-	if !it.auto {
-		return nil
 	}
 	if at := (store.Build{CreatedAt: created}).DelayedIn(c.Hold); at.After(tx.Now()) {
 		return fmt.Errorf("%w: %s %s %s waits until %s", errDelayed, it.b.Name, it.b.PackageVersion, it.b.Platform, at.UTC().Format(time.RFC3339))
@@ -768,20 +760,15 @@ func (s *Service) List(ctx context.Context, a authz.Actor, tenant, channel, name
 	return s.Store.ListReleases(ctx, ch.ID, name)
 }
 
-// mayRead allows an extension's administrators and, for one name, the principals holding publish or
-// promote on it.
+// mayRead allows an extension's administrators and, for one name, the principals holding promote on
+// it (spec 0053 phase 5b-1: publish is no grant's).
 func (s *Service) mayRead(ctx context.Context, a authz.Actor, tenant, channel, name string) error {
 	res := authz.Resource{Tenant: tenant, Channel: channel, Package: name}
 	err := s.Authz.Allow(ctx, a, authz.VerbAdmin, res)
 	if name == "" || !errors.Is(err, authz.ErrDenied) {
 		return err
 	}
-	for _, v := range []authz.Verb{authz.VerbPublish, authz.VerbPromote} {
-		if err = s.Authz.Allow(ctx, a, v, res); !errors.Is(err, authz.ErrDenied) {
-			return err
-		}
-	}
-	return err
+	return s.Authz.Allow(ctx, a, authz.VerbPromote, res)
 }
 
 // Change is a change to one release.
@@ -976,15 +963,19 @@ func releaseSubject(c store.Channel, r store.Release) string {
 	return "channel:" + c.Name + "/ext:" + r.Name + "/release:" + r.ID
 }
 
-// buildLocks are the locks a build's transaction takes in the tenant it arrives in: a build of the
-// tenant's own source takes the tenant's auth lock, which removing a publisher key and a withdrawal
-// take too, so an upload in flight when its key is removed is refused (store.PublicationLive, on the
-// key's id) instead of landing after the removal's purge of held entries (spec 0033 phase A2), and no
-// build of a version lands unseen by its withdrawal (spec 0053 phase 5a-3: the tenant's own source is
-// withdrawn).
+// buildLocks are the locks a build's transaction takes in the tenant it arrives in, its source's
+// lock: a build of the tenant's own source takes the tenant's auth lock, which removing a publisher
+// key and a take-back of the source take too, so an upload in flight when its key is removed is
+// refused (store.PublicationLive, on the key's id) instead of landing after the removal's purge of
+// held entries (spec 0033 phase A2); an upstream's build takes the upstream's lock (spec 0053 phase
+// 5b-1), which a take-back of its source takes too: no build of a version lands unseen by its
+// take-back.
 func buildLocks(tenantID string, b store.Build) []string {
 	if b.Source == store.TenantSource(tenantID) {
 		return []string{store.PublisherAuthLock(tenantID)}
+	}
+	if id, ok := strings.CutPrefix(b.Source, store.SourceUpstreamPrefix); ok && id != "" {
+		return []string{store.UpstreamLock(id)}
 	}
 	return nil
 }
@@ -1062,31 +1053,40 @@ func (s *Service) Purge(ctx context.Context, a authz.Actor, tenant, channel, nam
 		if c.State != store.ReleaseYanked && c.State != store.ReleaseRetired {
 			return fmt.Errorf("%w: only a yanked or retired release is purged; yank it first", ErrState)
 		}
-		if err := tx.PurgeRelease(ctx, c); err != nil {
-			return err
-		}
-		// spec 0042: the version's pins left without a release in their line go
-		capis, err := tx.ChannelCAPIs(ctx, ch.ID)
-		if err != nil {
-			return err
-		}
-		pins, err := tx.ChannelPins(ctx, ch.ID)
-		if err != nil {
-			return err
-		}
-		pl, err := pinLines(capis, pins, func(v string) ([]store.CAPI, error) { return tx.DuckDBVersionCAPIs(ctx, v) })
-		if err != nil {
-			return err
-		}
-		dropped, err := dropPins(ctx, tx, ch.ID, c.Name, c.PackageVersion, pl, pins)
-		if err != nil {
-			return err
-		}
 		out = c
-		if err := tx.Event(ctx, ch.TenantID, a.String(), "release.purge", releaseSubject(ch, c.Release), purgeFields(c, dropped)); err != nil {
-			return err
-		}
-		return tx.BumpReleaseVersion(ctx, ch.ID)
+		return purgeReleaseTx(ctx, tx, a, ch, c)
 	})
 	return out, err
+}
+
+// purgeReleaseTx purges a release in its channel's transaction, under the channel's lock (spec 0016
+// phase 2): its slot kept (store.Tx.PurgeRelease), the version's pins left without a release in their
+// line gone (spec 0042), release.purge told in the channel's tenant, the channel bumped. A take-back
+// of its build takes no channel lock (it bumps the holding channels in its own transaction), so on SQL
+// Server the two may deadlock; the store retries the victim's transaction, which then reads what the
+// other committed (spec 0053 phase 5b-1).
+func purgeReleaseTx(ctx context.Context, tx *store.Tx, a authz.Actor, ch store.Channel, c store.Candidate) error {
+	if err := tx.PurgeRelease(ctx, c); err != nil {
+		return err
+	}
+	capis, err := tx.ChannelCAPIs(ctx, ch.ID)
+	if err != nil {
+		return err
+	}
+	pins, err := tx.ChannelPins(ctx, ch.ID)
+	if err != nil {
+		return err
+	}
+	pl, err := pinLines(capis, pins, func(v string) ([]store.CAPI, error) { return tx.DuckDBVersionCAPIs(ctx, v) })
+	if err != nil {
+		return err
+	}
+	dropped, err := dropPins(ctx, tx, ch.ID, c.Name, c.PackageVersion, pl, pins)
+	if err != nil {
+		return err
+	}
+	if err := tx.Event(ctx, ch.TenantID, a.String(), "release.purge", releaseSubject(ch, c.Release), purgeFields(c, dropped)); err != nil {
+		return err
+	}
+	return tx.BumpReleaseVersion(ctx, ch.ID)
 }

@@ -303,12 +303,14 @@ See [Tenants and channels](tenants-and-channels.md) and
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `catalogue list <tenant> [-source <source>] [-name <name>]` | the [catalogue](../upstreams.md#the-catalogue-and-a-channels-rules) read through the tenant's sources | `SOURCE`, `NAME`, `VERSIONS` (newest first), `RULES` (channel=mode), `REVOKED` (the versions a purge kept, revoked), `WITHDRAWN` (the versions withdrawn) |
-| `catalogue show <tenant> <source> <name>` | an entry's builds | `VERSION`, `PLATFORM`, `SLOT`, `BODY`, `VISIBILITY`, `ORIGIN`, `CREATED`, `RELEASED IN`, `REVOKED`, `WITHDRAWN` (when, and the reason), `ID` (the build's, for `catalogue purge`); after the table, `summary:` and `icon: <sha256> <width>x<height>` (`-` for none, spec 0036) |
+| `catalogue list <tenant> [-source <source>] [-name <name>]` | the [catalogue](../upstreams.md#the-catalogue-and-a-channels-rules) read through the tenant's sources | `SOURCE`, `NAME`, `VERSIONS` (newest first), `RULES` (channel=mode), `TAKEN BACK` (the versions taken back) |
+| `catalogue show <tenant> <source> <name>` | an entry's builds | `VERSION`, `PLATFORM`, `SLOT`, `BODY`, `VISIBILITY`, `ORIGIN`, `CREATED`, `RELEASED IN`, `TAKEN BACK` (when it was taken back), `REASON` (the take-back's), `ID` (the build's, for `catalogue purge`); after the table, `summary:` and `icon: <sha256> <width>x<height>` (`-` for none, spec 0036) |
 | `catalogue add <tenant> <file\|-> -name <name> [-private]` | puts the tenant's own build into the catalogue (source `tenant:<tenant>`; the file checks always run: spec 0008; its key block's licence keys are recorded), placed at once by the channels whose rules or follows take the tenant's source; anywhere else by hand (`release place … -source tenant:<tenant>`) | the build's id; on standard error, `admin catalogue add <tenant> <name> <version> <platform> <slot> by <actor>` (or `the catalogue already holds the build`), then `admin placed in <channel> (<state>) by <actor>` per placement; a placement that fails prints `placing it: <error> (the placement pass finishes it)` and the command still exits `0` |
 | `catalogue list\|show\|add … -type <package type>` | the catalogue of a [package type](../concepts.md#packages-and-package-types) (`duckdb_extension` by default; this server reads DuckDB extensions only) | |
-| `catalogue purge <tenant> <build-id>` | deletes a build that was never released; its slot is free again (never a withdrawn one) | |
-| `catalogue withdraw <tenant> tenant:<tenant> <name> <version> -reason <text> [-type <package type>]` | [withdraws](../upstreams.md#withdrawals) a version of the tenant's own source, whether it holds builds of it or not: served nowhere in the tenant from then on, for good | on standard error, `admin catalogue withdraw … (<n> entries) by …`, or `the version was withdrawn already` |
+| `catalogue purge <build-id> [-drop-releases]` | [purges](../upstreams.md#purging-a-build) a build of any source that no release holds (spec 0053 phase 5b-1), a once-released or taken-back one too: its body goes, its row stays a tombstone (the version immutable; the same body published again brings it back); `-drop-releases` purges a taken-back build's dead releases first; `-type` is a usage error (exit `2`): the id names the build, whatever its type | on standard error, `admin catalogue purge <id> <source> <name> <version> <platform> <slot> (<n> releases dropped) by …` |
+| `catalogue take-back <source> <name> <version> -reason <text> [-type <package type>]` | [takes back](../upstreams.md#take-backs) a version of any source (`tenant:<tenant>`, or `upstream:<id>` with the id `upstream show` prints), whether it holds builds of it or not: served and placed nowhere in any tenant from then on, and no build of it arrives again from that source; a version taken back already gets the new reason | on standard error, `admin catalogue take-back … (<n> rows, <n> builds) by …`; for a version taken back already, `admin catalogue take-back … again, its rows taking this reason (<n> rows) by …`, or `the version was taken back already, with this reason` (the same reason by the same actor: nothing changes) |
+| `catalogue take-backs [-source <source>] [-name <name>] [-type <package type>]` | every source's take-back rows, a row per build of a version and one for the version | `SOURCE`, `NAME`, `VERSION`, `PLATFORM` and `BODY` (`-` on a version's row), `BY`, `TAKEN`, `REASON` |
+| `catalogue lift <source> <name> <version> [-type <package type>]` | lifts every take-back row of the version (the one lift: a tenant's administrators lift none): its builds are served again where releases hold them, the rules and follows that never placed them place them, and an upstream's cells of the name are fetched again at its next run | on standard error, `admin catalogue lift … (<n> rows, <n> builds) by …` |
 | `catalogue meta <tenant> <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>] [-repository <url>] [-license <text>] [-clear-summary] [-clear-icon] [-clear-docs] [-clear-homepage] [-clear-repository] [-clear-license] [-type <package type>]` | an entry's [metadata](../catalogue.md#give-an-entry-an-icon-and-a-summary): its icon and summary (spec 0036), its links and licence text (spec 0050), a server administrator's: without a flag, printed; with one, the current metadata read and the whole of it written, a member not named keeping its value (the icon by its hash); a member's flag and its `-clear-…` together are a usage error. It reads, then writes: only the icon is guarded by its hash (`409` when it changed), so a change of a text member made by someone else between the two is overwritten | `summary: <text>`, `icon: <sha256> <width>x<height>`, `docs: <url>`, `homepage: <url>`, `repository: <url>`, `license: <text>` (`-` for none), `set: <when> by <actor>`; a write logs `admin catalogue meta …` on standard error |
 
 ## Channel keys
@@ -347,17 +349,22 @@ it refuses a cloud key tagged `client-assertion`: `client-key add` is that key's
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `release list <tenant>/<channel> [-name <name>]` | `ID`, `NAME`, `VERSION`, `PLATFORM`, `SLOT`, `STATE` (`active`, `deprecated`, `yanked` or `retired`; `(withdrawn)` after it when its build was [withdrawn](../upstreams.md#withdrawals)), `VISIBILITY`, `SEQ`, `CREATED` | |
+| `release list <tenant>/<channel> [-name <name>]` | `ID`, `NAME`, `VERSION`, `PLATFORM`, `SLOT`, `STATE` (`active`, `deprecated`, `yanked` or `retired`; `(withdrawn)` after it when its build was [taken back](../upstreams.md#take-backs)), `VISIBILITY`, `SEQ`, `CREATED` | |
 | `release yank`, `deprecate`, `activate`, `current`, `public`, `private`, `restore` `<tenant>/<channel> <release id>` | changes a release's state, currency or visibility: `deprecate` an active release, `activate` a deprecated one again, `current` makes an active release the one the flat path serves; `restore` a [retired](tenants-and-channels.md#retention) release back to its state before, until the next pass unless the rule or a pin keeps it (pin what must stay: `channel pin`, a channel administrator's act); `yank` is final | |
 | `release purge <tenant>/<channel> <release id> [-force]` | deletes a yanked or retired release for good; its slot stays taken; needs `-force` while `gc.interval` is 0 | |
-| `release place <tenant>/<channel> -name <name> -source <source> -version <v> [-private] [-not-current] [-type <package type>]` | releases a version's builds from the catalogue here ([placing from the catalogue](../publishing.md#placing-from-the-catalogue)), at once (the channel's delay holds automatic placements only), writing the name's `manual` rule where it has none or one naming a removed source (spec 0053); the version's revoked builds are skipped (refused only when nothing else is left); its later builds follow; `-type` names the builds' [package type](../concepts.md#packages-and-package-types) (the channel's when left out; another is refused) | the new release ids |
+| `release place <tenant>/<channel> -name <name> -source <source> -version <v> [-private] [-not-current] [-type <package type>]` | releases a version's builds from the catalogue here ([placing from the catalogue](../publishing.md#placing-from-the-catalogue)), at once (the channel's delay holds automatic placements only), writing the name's `manual` rule where it has none or one naming a removed source (spec 0053); a taken-back version is refused; its later builds follow; `-type` names the builds' [package type](../concepts.md#packages-and-package-types) (the channel's when left out; another is refused) | the new release ids |
 
 A build reaches a channel from the catalogue: put it there with `catalogue add`, then `release
 place` it (or let a rule or a follow take it). A removed command or flag exits `2` and prints one
 line naming its replacement before the usage: `release add` (`catalogue add`, then `release
 place`), `release promote` (`release place`), `upstream hold` and `publisher hold` (`channel
 hold`), `release place -early` (a placement by hand never waits), `upstream add -channel`
-(`channel follow`), `publisher` and every `publisher …` command (`tenant publisher-key add|list|remove`). Details are in [Publishing](../publishing.md).
+(`channel follow`), `publisher` and every `publisher …` command (`tenant publisher-key add|list|remove`);
+since spec 0053 phase 5b-1, `catalogue withdraw` (`catalogue take-back`, `catalogue lift`),
+`catalogue purge <tenant> <build-id>` (`catalogue purge <build-id>`), `upstream revocations` and
+`upstream revocation lift` (a remote's revocations are never read or applied: `catalogue take-back`),
+`upstream add -revocations`, and `tenant publisher-key remove -purge-held` (`-take-back-since`).
+Details are in [Publishing](../publishing.md).
 
 ## Blocks
 
@@ -394,8 +401,8 @@ hold`), `release place -early` (a placement by hand never waits), `upstream add 
 
 A principal is `subject:<issuer>|<value>`, `role:<issuer>|<value>`, `group:<issuer>|<value>`,
 `client:<issuer>|<value>` or `issuer:<issuer>` (a publisher key takes no grant). Verbs are
-`install`, `admin`,
-`publish`, `promote` and `audit`. Quote principals in the shell: `|` is a pipe. See
+`install`, `admin`, `promote` and `audit`: `publish` is a publisher key's alone (spec 0053 phase
+5b-1), and `-verb publish` is refused. Quote principals in the shell: `|` is a pipe. See
 [Access](../access.md).
 
 ## Extension groups
@@ -416,7 +423,7 @@ A principal is `subject:<issuer>|<value>`, `role:<issuer>|<value>`, `group:<issu
 | --- | --- | --- |
 | `tenant publisher-key add <tenant> <file.pub or -> [-expires <days>d or <RFC 3339 time>]` | registers a public SSH key (`ssh-ed25519` or `ecdsa-sha2-nistp256`) on the tenant: a request it signs publishes as the tenant (spec 0023; spec 0053); an expiry within `limits.ceilings.publisher_key_lifetime` (a year by default), or none; at most `limits.ceilings.publisher_keys` unexpired keys a tenant (100 by default), and twice that counting expired ones (remove expired keys to add more) | the key id |
 | `tenant publisher-key list <tenant>` | `ID`, `FINGERPRINT`, `TYPE`, `TITLE`, `EXPIRES`, `LAST USED`, `CREATED`, `BY` | |
-| `tenant publisher-key remove <tenant> <key id> [-purge-held]` | removes it: it stops at once; `-purge-held` purges the builds it published that no release holds (spec 0053), and prints how many and those it kept, revoked (already placed, still served: block their bodies) | `purged N builds no release held`, the kept ones with their channels |
+| `tenant publisher-key remove <tenant> <key id> [-take-back-since <RFC 3339 time>]` | removes it: it stops at once; `-take-back-since` takes back every version of the tenant's own source it published at or after the time (a time in the future is refused), with the reason `its publisher key was removed` ([a stolen key](../publishing.md#a-stolen-key)) | with `-take-back-since`, `… N versions published since <time> taken back` on standard error, then `TYPE`, `NAME`, `VERSION` |
 
 See [Publishing](../publishing.md).
 
@@ -424,9 +431,9 @@ See [Publishing](../publishing.md).
 
 | Command | What it does |
 | --- | --- |
-| `upstream add <tenant> <name> -kind <k> -platforms <p,...> [flags]` | adds an upstream, in no channel (a channel follows it with `channel follow <tenant>/<channel> upstream:<name>`); `-kind` is `duckdb-core`, `duckdb-community` or `repository`; `-revocations` switches on applying its source's revocations (a repository mirror of a kista, or a bundle-mode upstream; [Revocations from a kista](../upstreams.md#revocations-from-a-kista)) |
-| `upstream list <tenant>` | `NAME`, `KIND`, `MODE` (`mirror (lazy)` for a lazy mirror), `STATE`, `VISIBILITY`, `EXTENSIONS`, `LAST RUN` |
-| `upstream show <tenant> <name>` | its settings, entries, a `*` mirror's number of discovered names (`discovered:`), requested run, last run and, in bundle mode, the last bundle; a line when this kista is older than its source ([Compatibility](../compatibility.md)) |
+| `upstream add <tenant> <name> -kind <k> -platforms <p,...> [flags]` | adds an upstream, in no channel (a channel follows it with `channel follow <tenant>/<channel> upstream:<name>`); `-kind` is `duckdb-core`, `duckdb-community` or `repository` |
+| `upstream list <tenant>` | `NAME`, `KIND`, `MODE` (`mirror (lazy)` for a lazy mirror), `STATE`, `VISIBILITY`, `EXTENSIONS`, `LAST RUN`, `ID` (the server's catalogue routes and commands name the upstream `upstream:<id>`) |
+| `upstream show <tenant> <name>` | its id, settings, entries, a `*` mirror's number of discovered names (`discovered:`), requested run, last run and, in bundle mode, the last bundle; a line when this kista is older than its source ([Compatibility](../compatibility.md)) |
 | `upstream remove`, `pause`, `resume`, `public`, `private` `<tenant> <name>` | |
 | `upstream sync <tenant> <name> [-dry-run]` | requests a run; a running `kista serve` takes it (a lazy mirror's: its whole matrix; a dry run: what a scheduled run would fetch) |
 | `upstream fetch <tenant> <name> eager\|lazy` | a mirror's fetch mode ([Lazy mirrors](../upstreams.md#lazy-mirrors)) |
@@ -434,8 +441,6 @@ See [Publishing](../publishing.md).
 | `upstream credential <tenant> <name> <credential>` | sets a private upstream's credential by name; `-` clears it |
 | `upstream credentials` | the credentials in the configuration: `NAME`, `KIND`, `TENANTS`, `PREFIXES`, `PUBLIC`; then, when there are any, the tenants' [own credentials](../upstreams.md#a-tenants-credentials), a line per upstream that names one (`-` when none does): `TENANT`, `CREDENTIAL` (`tenant:<name>`), `PREFIX`, `TOKEN HOST`, `UPSTREAM`, `RELAYS LICENCES` |
 | `upstream licenses <tenant> <name> [-sync]` | the upstream's last licence relay; `-sync` requests one, which a running `kista serve` takes ([Licensing](../licensing.md)) |
-| `upstream revocations <tenant> <name> [on\|off]` | whether the source is a kista, the revocations switch, and the stored revocations (`BUILD`, `NAME`, `VERSION`, `PLATFORM`, `STATE`, `APPLIED`, `LIFTED`, `REASON`); `on` or `off` sets it ([Revocations from a kista](../upstreams.md#revocations-from-a-kista)) |
-| `upstream revocation lift <tenant> <name> <build>` | lifts the upstream's revocation of a build and restores what it yanked |
 | `upstream names <tenant> <name>` | the names a mirror's `*` took from its kista remote, one a line ([`*` on a mirror of a kista](../upstreams.md#on-a-mirror-of-a-kista)) |
 | `upstream extension add <tenant> <name> <extension> [-versions <v,...>] [-eager]` | adds or replaces an allowlist entry; `-eager`: a lazy mirror fetches it unasked |
 | `upstream extension remove <tenant> <name> <extension>` | |

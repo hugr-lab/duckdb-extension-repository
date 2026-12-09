@@ -22,6 +22,9 @@ type entryJSON struct {
 }
 
 type upstreamJSON struct {
+	// ID is the upstream's id: the server's catalogue routes name its source upstream:<id> (spec 0053
+	// phase 5b-1, until 5b-5)
+	ID         string          `json:"id"`
 	Name       string          `json:"name"`
 	Kind       string          `json:"kind"`
 	Prefix     string          `json:"prefix,omitempty"`
@@ -43,9 +46,8 @@ type upstreamJSON struct {
 	// DuckDBVersions is the upstream's own list, its matrix's DuckDB versions (spec 0053 phase 4b);
 	// absent: the DuckDB versions registered on the server
 	DuckDBVersions []string `json:"duckdb_versions,omitempty"`
-	// spec 0039: the remote answers kista's revocations; the switch applying them
+	// spec 0039: the remote answers kista's names ("*" on a mirror takes them)
 	RemoteKista bool `json:"remote_kista"`
-	Revocations bool `json:"revocations"`
 	// Discovered is the number of names a mirror's "*" took from its kista remote (spec 0039 PR 2);
 	// absent without "*"
 	Discovered *int `json:"discovered,omitempty"`
@@ -67,12 +69,12 @@ type cellJSON struct {
 }
 
 func (h *Handler) upstreamOf(u store.Upstream, c caller) upstreamJSON {
-	o := upstreamJSON{Name: u.Name, Kind: u.Kind, Prefix: u.Prefix, Mode: u.Mode,
+	o := upstreamJSON{ID: u.ID, Name: u.Name, Kind: u.Kind, Prefix: u.Prefix, Mode: u.Mode,
 		Visibility: u.Visibility, State: u.State, Run: "idle", Keys: nonNil(u.Keys), Platforms: nonNil(u.Platforms),
 		Extensions: []entryJSON{}, LastRunAt: timeOf(u.LastRunAt), CreatedAt: timeOf(u.CreatedAt),
 		CreatedBy: createdBy(u.CreatedBy, c), Credential: u.Credential, BundleID: u.BundleID,
 		BundleCreatedAt: timeOf(u.BundleCreatedAt), BundleManifest: u.BundleManifestSHA256, ETag: versionTag(u.Version),
-		RemoteKista: u.RemoteKista, Revocations: u.Revocations, DuckDBVersions: u.DuckDBVersions}
+		RemoteKista: u.RemoteKista, DuckDBVersions: u.DuckDBVersions}
 	if u.Mode == store.ModeMirror {
 		o.Fetch = u.FetchMode
 	}
@@ -102,7 +104,7 @@ func (h *Handler) upstreamOf(u store.Upstream, c caller) upstreamJSON {
 func (h *Handler) upstreamErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, upstream.ErrPaused), errors.Is(err, upstream.ErrPullThrough),
-		errors.Is(err, upstream.ErrBundle), errors.Is(err, upstream.ErrNotLiftable):
+		errors.Is(err, upstream.ErrBundle):
 		problem(w, http.StatusConflict, typeConflict, publicRefusal(err))
 	case errors.Is(err, upstream.ErrNoKeys):
 		problem(w, http.StatusBadRequest, typeInvalid, publicRefusal(err))
@@ -154,17 +156,16 @@ func (h *Handler) listUpstreams(w http.ResponseWriter, r *http.Request, c caller
 
 func (h *Handler) addUpstream(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	var in struct {
-		Name        string      `json:"name"`
-		Kind        string      `json:"kind"`
-		Prefix      string      `json:"prefix"`
-		Mode        string      `json:"mode"`
-		Fetch       string      `json:"fetch"`
-		Visibility  string      `json:"visibility"`
-		Keys        []string    `json:"keys"`
-		Platforms   []string    `json:"platforms"`
-		Extensions  []entryJSON `json:"extensions"`
-		Credential  string      `json:"credential"`
-		Revocations bool        `json:"revocations"` // spec 0039
+		Name       string      `json:"name"`
+		Kind       string      `json:"kind"`
+		Prefix     string      `json:"prefix"`
+		Mode       string      `json:"mode"`
+		Fetch      string      `json:"fetch"`
+		Visibility string      `json:"visibility"`
+		Keys       []string    `json:"keys"`
+		Platforms  []string    `json:"platforms"`
+		Extensions []entryJSON `json:"extensions"`
+		Credential string      `json:"credential"`
 		// DuckDBVersions is its own matrix (spec 0053 phase 4b); none: the server's registered versions
 		DuckDBVersions []string `json:"duckdb_versions"`
 	}
@@ -173,7 +174,7 @@ func (h *Handler) addUpstream(w http.ResponseWriter, r *http.Request, c caller, 
 	}
 	sp := upstream.Spec{Name: in.Name, Kind: in.Kind, Prefix: in.Prefix, Mode: in.Mode,
 		Visibility: in.Visibility, Keys: in.Keys, Platforms: in.Platforms, Credential: in.Credential, FetchMode: in.Fetch,
-		Revocations: in.Revocations, DuckDBVersions: in.DuckDBVersions}
+		DuckDBVersions: in.DuckDBVersions}
 	for _, e := range in.Extensions {
 		sp.Entries = append(sp.Entries, store.UpstreamEntry{Name: e.Name, Versions: e.Versions, Eager: e.Eager})
 	}

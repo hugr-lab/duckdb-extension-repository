@@ -388,8 +388,11 @@ type releaseJSON struct {
 	// until the rule's source has a current release of the name): only its releases are served.
 	Source   string `json:"source"`
 	Selected bool   `json:"selected"`
-	// Withdrawn: its build was withdrawn (spec 0033 phase B): served nowhere, never made active again
-	Withdrawn bool `json:"withdrawn,omitempty"`
+	// Withdrawn: its build was taken back (spec 0033 phase B; spec 0053 phase 5b-1): served nowhere,
+	// never made active again; WithdrawnReason its take-back row's reason, for every source and every
+	// reader (never who took it back)
+	Withdrawn       bool   `json:"withdrawn,omitempty"`
+	WithdrawnReason string `json:"withdrawn_reason,omitempty"`
 	// RetiredFrom and RetiredAt: a retired release's state before and when it was retired (spec 0042)
 	RetiredFrom string `json:"retired_from,omitempty"`
 	RetiredAt   string `json:"retired_at,omitempty"`
@@ -435,7 +438,7 @@ func releaseView(x store.Candidate, c caller, admin bool, src *sourcesOf) releas
 		DuckDBVersion: x.DuckDBVersion, State: x.State, Visibility: x.Visibility, Seq: x.Seq, BodyHash: x.BodyHash,
 		CreatedAt: timeOf(x.CreatedAt), StateChangedAt: timeOf(x.StateChangedAt), Origin: x.Origin,
 		Provenance: provenanceView(x.Provenance, c, admin), ETag: versionTag(x.Version),
-		Withdrawn: x.Withdrawn}
+		Withdrawn: x.Withdrawn, WithdrawnReason: x.WithdrawnReason}
 	if x.State == store.ReleaseRetired {
 		o.RetiredFrom, o.RetiredAt = x.RetiredFrom, timeOf(x.RetiredAt)
 	}

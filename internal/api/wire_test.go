@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -53,8 +54,8 @@ import (
 //     member a fixture has (a producer may add members, never drop one, but for the members spec
 //     0053 removed with the feed);
 //   - reads the fixtures with this binary's readers: a mirror's run over the dash routes and the
-//     .well-known file, an import of the bundle with its licence and its revocation (its statements
-//     read through), and the index's files (spec 0050: a root, a part, an info and an icon, and a
+//     .well-known file (spec 0053 phase 5b-1: never -/revocations), an import of the bundle with its
+//     licence (its revocation and its statements read through, never applied), and the index's files (spec 0050: a root, a part, an info and an icon, and a
 //     suspended source's partial root and part, written by a later run with keys of its own) with
 //     internal/info.
 //
@@ -236,7 +237,7 @@ func (k *wireKista) tenant(name string) {
 func (k *wireKista) mirror(tenant string, keys []string, entries ...string) store.Upstream {
 	k.t.Helper()
 	sp := upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: wireSource, FollowIn: "prod", Mode: store.ModeMirror,
-		Visibility: store.Public, Revocations: true, Keys: keys, Platforms: []string{"linux_amd64"}}
+		Visibility: store.Public, Keys: keys, Platforms: []string{"linux_amd64"}}
 	for _, e := range entries {
 		sp.Entries = append(sp.Entries, store.UpstreamEntry{Name: e})
 	}
@@ -312,8 +313,8 @@ func wireProduce(t *testing.T) wireWorld {
 	first := add("1.0")
 	token := src.keys.sign(t, idpURL, map[string]any{"sub": "feeder", "aud": publicURL + "/acme"})
 
-	// the gateway: it mirrors the source's channel, applies its revocations, and holds a licence of
-	// the extension
+	// the gateway: it mirrors the source's channel (spec 0053 phase 5b-1: never its revocations), and
+	// holds a licence of the extension
 	net := &wireNet{h: src.h, sent: map[string][]byte{}, got: map[string][]byte{}}
 	gw := newWireKista(t, net, token)
 	gw.tenant("gw")
@@ -329,7 +330,7 @@ func wireProduce(t *testing.T) wireWorld {
 	// cell
 	gw.tenant("site")
 	_, err = gw.ups.Add(ctx, admin, "site", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: wireSource, FollowIn: "prod",
-		Mode: store.ModeBundle, Visibility: store.Public, Revocations: true, Keys: keys, Platforms: []string{"linux_amd64"},
+		Mode: store.ModeBundle, Visibility: store.Public, Keys: keys, Platforms: []string{"linux_amd64"},
 		Entries: []store.UpstreamEntry{{Name: "wire", Versions: []string{"1.0", "1.1"}}}})
 	fail("the site's upstream", err)
 	keyPEM, fp, err := bundle.GenerateKey()
@@ -358,11 +359,12 @@ func wireProduce(t *testing.T) wireWorld {
 		t.Fatalf("the site's first import: %+v %v", imp, err)
 	}
 
-	// the source releases 1.1 and yanks 1.0: the gateway takes the new one and applies the revocation
+	// the source releases 1.1 and yanks 1.0: the gateway takes the new one (spec 0053 phase 5b-1: the
+	// yank is the source's alone)
 	add("1.1")
 	_, err = src.rel.Apply(ctx, admin, "acme", "prod", "", first.ID, release.Yank, 0)
 	fail("the yank", err)
-	if res := gw.sync("gw"); res.Counts[store.CellLanded] != 1 || res.Counts["revoked"] != 1 || res.Error != "" {
+	if res := gw.sync("gw"); res.Counts[store.CellLanded] != 1 || res.Error != "" {
 		t.Fatalf("the gateway's second run: %+v", res)
 	}
 	// a licence, as its issuer signs it (kista issues none): the gateway holds it for the mirror's entry
@@ -381,9 +383,14 @@ func wireProduce(t *testing.T) wireWorld {
 	// the site's next plan, and the gateway's export for it: the fixtures
 	planData := planOf()
 	res, bundleData := export(planData)
+	// spec 0053 phase 5b-1: a bundle carries no revocations
 	if res.Failed() || len(res.Sources) != 1 || res.Sources[0].Counts[bundle.Fetched] != 1 || len(res.Sources[0].Licenses) != 1 ||
-		res.Sources[0].Counts["revocations"] != 1 {
+		res.Sources[0].Counts["revocations"] != 0 {
 		t.Fatalf("the export: %+v", res.Sources)
+	}
+	if p := readBundle(t, bundleData, nil); len(p.m.Sources) != 1 || p.m.Format != bundle.ManifestFormat ||
+		strings.Contains(string(p.manifest), "revocations") {
+		t.Fatalf("the export's revocations: %s", p.manifest)
 	}
 	// the source's index (spec 0050), as anyone reads it: the entry given its metadata and an icon,
 	// then the root, the part it names, the info of the build the part lists, and the icon
@@ -419,7 +426,7 @@ func wireProduce(t *testing.T) wireWorld {
 		src.addKey(t, sa, "acme"), built(t, "1.0", "geo_tools_duckdb_cpp_init")))
 	must("its placement", 201, src.call(t, "POST", wireAPI+"/channels/prod/extensions/geo_tools/releases/place", sa,
 		`{"source":"tenant:acme","version":"1.0"}`))
-	must("its withdrawal", 200, src.call(t, "POST", wireAPI+"/catalogue/tenant:acme/extensions/geo_tools/versions/1.0/withdraw", sa,
+	must("its take-back", 200, src.call(t, "POST", wireAPI+"/catalogue/extensions/geo_tools/versions/1.0/take-back", sa,
 		`{"reason":"CVE-2026-0001"}`))
 	_, err = src.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|feeder", []string{"install"}, tenants.GrantOn{Package: "geo_tools"})
 	fail("the install grant", err)
@@ -602,9 +609,11 @@ func wireMembers(t *testing.T, name string, data []byte) map[string][]string {
 	return map[string][]string{"bundle manifest": members(t, p.manifest), "bundle .well-known": members(t, p.wellKnown)}
 }
 
-// wireRemoved are the members spec 0053 phase 3 removed with the feed, by part: no producer writes
-// them, and no reader reads them (an unknown member is ignored).
-var wireRemoved = map[string]string{"plan.json": ".feeds", "bundle manifest": ".feeds"}
+// wireRemoved are the members spec 0053 removed, by part: no producer writes them, and no reader
+// reads them (an unknown member is ignored): phase 3's feeds, and phase 5b-1's revocations (a site
+// accepts none, an export carries none, the manifest has no member for them).
+var wireRemoved = map[string][]string{"plan.json": {".feeds", ".accepts_revocations"},
+	"bundle manifest": {".feeds", ".sources[].revocations"}}
 
 func TestWireFixtures(t *testing.T) {
 	// the producer check has teeth: a member dropped anywhere, in a root's payload too, is a path gone
@@ -692,7 +701,9 @@ func TestWireFixtures(t *testing.T) {
 		was, is := wireMembers(t, name, fix[name]), wireMembers(t, name, fresh[name])
 		for part, paths := range was {
 			for _, p := range paths {
-				if gone := wireRemoved[part]; gone != "" && (p == gone || strings.HasPrefix(p, gone+".") || strings.HasPrefix(p, gone+"[]")) {
+				if slices.ContainsFunc(wireRemoved[part], func(gone string) bool {
+					return p == gone || strings.HasPrefix(p, gone+".") || strings.HasPrefix(p, gone+"[]")
+				}) {
 					continue
 				}
 				if !slices.Contains(is[part], p) {
@@ -706,8 +717,9 @@ func TestWireFixtures(t *testing.T) {
 
 	// the readers: a kista of this binary downstream of the fixtures
 	var plan bundle.Plan
+	// (its accepts_revocations, spec 0053 phase 5b-1, a member no kista reads any more)
 	if err := bundle.Decode(fix["plan.json"], &plan); err != nil || plan.Validate() != nil || len(plan.Sources) != 1 ||
-		!plan.Licenses || !plan.AcceptsRevocations {
+		!plan.Licenses || !strings.Contains(string(fix["plan.json"]), `"accepts_revocations": true`) {
 		t.Fatalf("plan.json: %v %v %+v", err, plan.Validate(), plan)
 	}
 	// a cell the site held when it planned (its etag and body, its entry's versions)
@@ -715,8 +727,23 @@ func TestWireFixtures(t *testing.T) {
 		t.Fatalf("plan.json's cell: %+v", c)
 	}
 	parts := readBundle(t, fix["bundle.kbundle"], plan.BundleKeys)
+	// the revocations an earlier kista's export carried (spec 0053 phase 5b-1: no member of this
+	// binary's manifest; read here from the fixture as written)
+	var carried struct {
+		Sources []struct {
+			Revocations []struct {
+				Name     string `json:"name"`
+				Version  string `json:"version"`
+				Platform string `json:"platform"`
+				BodyHash string `json:"body_hash"`
+			} `json:"revocations"`
+		} `json:"sources"`
+	}
+	if err := json.Unmarshal(parts.manifest, &carried); err != nil || len(carried.Sources) != 1 || len(carried.Sources[0].Revocations) != 1 {
+		t.Fatalf("bundle.kbundle's revocations: %+v %v", carried, err)
+	}
 	if parts.m.Format != bundle.ManifestFormatV2 || len(parts.m.Sources) != 1 || len(parts.m.Sources[0].Licenses) != 1 ||
-		len(parts.m.Sources[0].Revocations) != 1 || len(parts.files["wire"]) == 0 {
+		len(parts.files["wire"]) == 0 {
 		t.Fatalf("bundle.kbundle's manifest: %+v", parts.m)
 	}
 	net := &wireNet{sent: map[string][]byte{}, got: map[string][]byte{}, replay: map[string][]byte{
@@ -727,10 +754,10 @@ func TestWireFixtures(t *testing.T) {
 	}}
 	r := newWireKista(t, net, "T")
 	keys := wellKnownKeys(t, fix["well-known.json"])
-	revoked := parts.m.Sources[0].Revocations[0]
+	revoked := carried.Sources[0].Revocations[0]
 	// the revoked build is one a downstream held before the source revoked it (a revoked release is
 	// served and exported no more): each upstream here is given it, as its record only
-	hold := func(tenant string, u store.Upstream) {
+	hold := func(tenant string, u store.Upstream) store.Build {
 		t.Helper()
 		b := store.Build{Source: store.UpstreamSource(u.ID), Name: revoked.Name, PackageVersion: revoked.Version,
 			Platform: revoked.Platform, ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: revoked.BodyHash, Origin: store.OriginUpstream,
@@ -738,20 +765,30 @@ func TestWireFixtures(t *testing.T) {
 		if err := r.m.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, u.TenantID, &b) }); err != nil {
 			t.Fatal(err)
 		}
+		return b
 	}
-	stored := func(tenant, name string) []store.UpstreamRevocation {
+	// spec 0053 phase 5b-1 (the owner's): a remote's revocations are never applied: the held build
+	// stays unmarked, and nothing is taken back
+	untouched := func(what string, b store.Build) {
 		t.Helper()
-		rs, err := r.ups.RevocationsOf(ctx, admin, tenant, name)
-		if err != nil {
+		if err := r.m.st.InTx(ctx, "", func(tx *store.Tx) error {
+			got, err := tx.GetBuild(ctx, b.ID)
+			if err == nil && got.Withdrawn() {
+				err = fmt.Errorf("%s: the held build is marked", what)
+			}
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
-		return rs
+		if n, err := store.CountRaw(ctx, r.m.st, "taken_back", "source = ?", b.Source); err != nil || n != 0 {
+			t.Fatalf("%s: %d take-backs %v", what, n, err)
+		}
 	}
 
-	// online: a mirror reads the .well-known file, -/names ("*") and -/revocations
+	// online: a mirror reads the .well-known file and -/names ("*"), never -/revocations
 	r.tenant("gw")
 	u := r.mirror("gw", keys, "*")
-	hold("gw", u)
+	held := hold("gw", u)
 	res := r.sync("gw")
 	var names struct {
 		Names []string `json:"names"`
@@ -759,30 +796,31 @@ func TestWireFixtures(t *testing.T) {
 	_ = json.Unmarshal(fix["names.json"], &names)
 	got, err := r.ups.Get(ctx, admin, "gw", "src")
 	if err != nil || res.Error != "" || !got.RemoteKista || res.Counts[store.CellLanded] != 1 || !slices.Contains(got.Discovered, "wire") ||
-		!slices.Contains(names.Names, "wire") || res.Counts["revocations_unknown"] != 0 {
+		!slices.Contains(names.Names, "wire") {
 		t.Fatalf("the mirror's run over the fixtures: %+v, discovered %v, names.json %v, %v", res, got.Discovered, names.Names, err)
 	}
 	for _, p := range res.Problems {
-		if p.Outcome == "revocations" || p.Outcome == "names" {
+		if p.Outcome == "names" {
 			t.Fatalf("the mirror could not read a dash route's fixture: %+v", p)
 		}
 	}
-	if rs := stored("gw", "src"); len(rs) != 1 || rs[0].PackageVersion != revoked.Version || rs[0].State != store.RevokeYanked {
-		t.Fatalf("revocations.json at the mirror: %+v", rs)
+	if b, read := net.got["GET "+wirePath+"/-/revocations"]; read {
+		t.Fatalf("the mirror read -/revocations: %s", b)
 	}
+	untouched("the mirror", held)
 
 	// offline: an import of the bundle, into an upstream made before the plan was
 	r.tenant("site")
 	clock := r.m.st.Now
 	r.m.st.Now = func() time.Time { return plan.CreatedAt.Add(-time.Hour) }
 	air, err := r.ups.Add(ctx, admin, "site", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: plan.Sources[0].Prefix, FollowIn: "prod",
-		Mode: store.ModeBundle, Visibility: store.Public, Revocations: true, Keys: plan.Sources[0].Keys, Platforms: []string{"linux_amd64"},
+		Mode: store.ModeBundle, Visibility: store.Public, Keys: plan.Sources[0].Keys, Platforms: []string{"linux_amd64"},
 		Entries: []store.UpstreamEntry{{Name: "wire"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.m.st.Now = clock
-	hold("site", air)
+	heldAir := hold("site", air)
 	imp, err := r.ups.Import(ctx, admin, "site", bytes.NewReader(fix["bundle.kbundle"]), upstream.ImportOptions{BundleKeys: plan.BundleKeys, Holder: "test"})
 	// the statements the bundle carries are read through (spec 0053: a bundle carries no documents)
 	if err != nil || imp.Problem != "" || len(imp.Targets) != 1 || len(imp.LeftOut) != 0 || imp.Skipped == 0 {
@@ -795,9 +833,7 @@ func TestWireFixtures(t *testing.T) {
 	if imp.Licenses == nil || imp.Licenses.Counts["stored"] != 1 || len(imp.Licenses.Refused) != 0 {
 		t.Fatalf("the bundle's licence: %+v", imp.Licenses)
 	}
-	if rs := stored("site", "air"); len(rs) != 1 || rs[0].State != revoked.State || rs[0].PackageVersion != revoked.Version {
-		t.Fatalf("the bundle's revocation: %+v", rs)
-	}
+	untouched("the bundle's import", heldAir)
 	site, _ := r.m.st.GetTenant(ctx, "site")
 	if n, err := store.CountRaw(ctx, r.m.st, "attachments", "tenant_id = ?", site.ID); err != nil || n != 0 {
 		t.Fatalf("the bundle's statements brought documents: %d %v", n, err)

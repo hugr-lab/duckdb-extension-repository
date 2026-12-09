@@ -36,7 +36,10 @@ Each event has these fields:
 | `request` | the request id, logged with the request as `request_id` |
 
 Changes write their event in the same database transaction as the change, so a change and its event
-commit or roll back together. Refusals, authentication failures, failures and install events go
+commit or roll back together. The catalogue is the server's, so what a tenant's own source does
+there is also a server event (spec 0053 phase 5b-1): its `catalogue.arrival`, `catalogue.meta` and
+`catalogue.purge`, and every `catalogue.withdrawn` and `catalogue.lift`, are written in the tenant
+and at the server. Refusals, authentication failures, failures and install events go
 through an asynchronous writer and can be lost in a crash.
 
 Events never carry tokens, signed requests, signer references, credentials or private key
@@ -82,16 +85,17 @@ are all the kinds in `internal/audit`:
 | | `extension_group.change` | `extension-group:<name>` | `description` |
 | | `extension_group.members` | `extension-group:<name>` | `added`, `removed` |
 | | `publisher.key.add` | `tenant:<name>` | `key`, `fingerprint`, `type`, `title`, `expires_at`: one of the tenant's publisher keys registered (a public SSH key, spec 0023) |
-| | `publisher.key.remove` | `tenant:<name>` | `key`, `fingerprint`, `type`, `title`, `purge_held`; with it, `purged` and `kept` (the entries it purged, how many: every entry of the key no release holds, spec 0053; and those it kept, revoked, each with its `channels`) |
+| | `publisher.key.remove` | `tenant:<name>` | `key`, `fingerprint`, `type`, `title`; with `take_back_since` (spec 0053 phase 5b-1), the time and `taken_back` (how many versions it took back, each a `catalogue.withdrawn`) |
 | Licences | `license.refused` | `license:<name>` | `name`, `license`, `issuer`, `rule` (`older`), `source` (the entry named), `count`: an import refused as older than a licence the tenant holds (spec 0037), rate-limited as a refusal |
 | | `license.import` | `license:<name>` | `name`, `license`, `issuer`, `holder`, `plan`, `expires_at`, `replaced`, `source` (the licence's catalogue entry, by its source, spec 0035) |
 | | `license.change` | `license:<name>` | `name`, `license`, `visibility`, `source` |
 | | `license.remove` | `license:<name>` | `name`, `license`, `reason` (`admin`, `revoked`, `expired`, `upstream removed`), `source` |
 | | `license.sync` | `upstream:<name>` | `upstream`, `counts`, `error`, `refused` (the system's relay run into its upstream's own entry) |
 | Releases | `catalogue.arrival` | `ext:<name>` | `build`, `name`, `version`, `platform`, `slot`, `body_hash`, `source`, `visibility`, `provenance` (the build's [provenance](#provenance): a publisher key's publication `{"actor": "publisher:<tenant>", "provider": "key", "credentials": ["key:<fingerprint>"]}`, a principal's `{"actor": …}`, none for `catalogue add`), `key` and `fingerprint` (a publisher key's publication: the key's id and fingerprint): a build of the tenant's own source, published into the catalogue or added by hand (`catalogue add`; spec 0033; spec 0053: the channels taking the tenant's source place it at once, each a `release.place` of actor `system:placement`); an upstream's build (spec 0053 phase 4b: its runs, lazy and pull-through fetches and bundle imports fill the catalogue) carries `upstream`, `url`, `upstream_key` (the fingerprint of the upstream key that verified the file), `bundle` (an import's manifest) and `trigger` (`run`; `sync`, a bundle export's `-sync` too; or `ask`: a caller's miss, pull-through or a lazy mirror's first request; none on a bundle import) instead of `provenance`, its placements being `release.place` events |
-| | `catalogue.purge` | `ext:<name>` | `build`, `name`, `version`, `platform`, `slot`, `body_hash`, `reason`, and `key` (the removed publisher key's id, when its `purge_held` purged the entry, `publisher.key.remove`): an entry purged from the catalogue |
+| | `catalogue.purge` | `ext:<name>` | `build`, `source`, `name`, `version`, `platform`, `slot`, `body_hash`, `releases` (the dead releases a server administrator's purge of a taken-back build dropped first, each a `release.purge` in its channel's tenant): a build's body purged, its row kept as a tombstone (spec 0053 phase 5b-1) |
 | | `catalogue.hold` | `channel:<channel>` | `channel`, `hold`, `before`: a channel's hold, its delay, set (spec 0033; spec 0053 phase 4d: a source has no hold) |
-| | `catalogue.withdrawn` | `ext:<name>` | `source`, `name`, `version`, `reason`, `builds`, `channels` (how many of the tenant's channels it bumped), `package_type`: a version of the tenant's own source withdrawn, served nowhere (spec 0033) |
+| | `catalogue.withdrawn` | `ext:<name>` | `source`, `name`, `version`, `package_type`, `reason`, `by` (who took it back), `channels` (how many channels it bumped), `builds`, `rows`: a version [taken back](upstreams.md#take-backs), served and placed nowhere (spec 0053 phase 5b-1); `already: true` when it was taken back already and the take-back replaced its reason or who took it back. Written in the source's tenant (`by` as the tenant reads actors: a server administrator's or the CLI's is `server`) and at the server (`by` as written); every other tenant whose channels hold its builds gets one without `by`, of actor `system:take-back`, its own builds and channels, at least once (after a crash the placement pass writes those left, so a tenant may get one twice), and again for a new reason, at most once in 10 seconds |
+| | `catalogue.lift` | `ext:<name>` | `source`, `name`, `version`, `package_type`, `by`, `channels`, `builds`, `rows`: a take-back lifted by a server administrator, told as a take-back is (`by` masked in the source's tenant) |
 | | `catalogue.meta` | `ext:<name>` | `source`, `name`, `summary` (the new text, `""` when cleared), `icon` and `icon_before` (the icons' hashes, `""` for none), `docs`, `homepage`, `repository`, `license` (the new values, `""` for none; spec 0050; a link over 400 bytes is cut in the event and ends in `…`: the entry holds it whole), `key` and `fingerprint` (a publisher key's write: the key's id and fingerprint), `package_type`: an entry's [metadata](catalogue.md#give-an-entry-an-icon-and-a-summary) written; the same metadata again writes none (spec 0036). A write refused as `stale`, or failed after its icon was uploaded, is the same kind with the outcome `refused` or `failed`, a `reason` and a `count` (the refusals coalesced) |
 | | `follow.set`, `follow.clear` | `channel:<channel>` | `source`: a channel follows a whole source, or no longer does (spec 0033); `follow.set`'s `mode` (`auto` or `manual`) and, for a follow whose mode changed, `before` (spec 0053); `follow.clear`'s `reason` when its source was removed (a passthrough channel then serves nothing, spec 0053) |
 | | `follow.skip` | `channel:<channel>/ext:<name>` | `source`, `name`, `reason`, `winner` (the source whose rule or follow wins the name), `package_type` when not the default: a name a follow loses to another rule, told once per new build of it from the follow's source (spec 0053; phase 4d: the event alone, no longer listed on the follow), actor `system:placement` |
@@ -108,11 +112,8 @@ are all the kinds in `internal/audit`:
 | | `retention.run` | `channel:<channel>` | `retired`, `purged`, `failed`: a retention pass that changed something in a channel, or failed (actor `system:release-retention`) |
 | | `block.add` | `block:<body hash>` | `body_hash`, `reason` |
 | | `block.remove` | `block:<body hash>` | `body_hash` |
-| Upstreams | `upstream.add` | `upstream:<name>` | `name`, `kind`, `prefix`, `mode`, `fetch`, `visibility`, `keys`, `platforms`, `extensions`, `credential`, `revocations`, `duckdb_versions` (its own matrix, spec 0053 phase 4b); no `channel` (spec 0053 phase 4d: an upstream is made in no channel; a channel's follow of it is `follow.set`) |
+| Upstreams | `upstream.add` | `upstream:<name>` | `name`, `kind`, `prefix`, `mode`, `fetch`, `visibility`, `keys`, `platforms`, `extensions`, `credential`, `duckdb_versions` (its own matrix, spec 0053 phase 4b); no `channel` (spec 0053 phase 4d: an upstream is made in no channel; a channel's follow of it is `follow.set`) |
 | | `upstream.remove` | `upstream:<name>` | `name` |
-| | `upstream.revocations` | `upstream:<name>` | `upstream`, `upstream_id`, `revocations` (the switch), `pending` (stored revocations waiting) |
-| | `upstream.revocation` | `upstream:<name>` | `upstream`, `upstream_id`, `name`, `version`, `platform`, `body_hash`, `action` (`blocked` or `yanked`), `state`, `reason` (the source's), `yanked` (releases yanked) |
-| | `upstream.revocation.lift` | `upstream:<name>` | `upstream`, `upstream_id`, `build`, `body_hash`, `state` (lifted), `restored` (releases restored) |
 | | `upstream.change` | `upstream:<name>` | `name`, `change`, `value`, `versions`, `eager`, `visibility`, `state` |
 | | `upstream.rejected` | `upstream:<name>` | `upstream`, `duckdb_version`, `platform`, `name`, `outcome` |
 | | `upstream.run` | `upstream:<name>` | `upstream`, `dry_run`, `counts`, `error` (a class: `paused`, `egress-host`, `keys`, `credential`, `failed`, `interrupted`, `error`), `bundle` (an import's manifest) |
@@ -145,9 +146,9 @@ are all the kinds in `internal/audit`:
 Notes on some kinds:
 
 - `server.start` is recorded by every replica at start: kista's version, the schema level, a digest
-  of each security-relevant configuration section (`profile`, `signers`, `blob`, `serve`, `egress`,
-  `auth`, `publish`, `upstreams`, `events`, `statistics`, `telemetry`, `tenants`, `rotation`,
-  `limits`), and the sections changed
+  of each of the 15 security-relevant configuration sections (`profile`, `signers`, `blob`, `serve`,
+  `egress`, `auth`, `publish`, `publishers`, `upstreams`, `events`, `statistics`, `telemetry`,
+  `tenants`, `rotation`, `limits`), and the sections changed
   since the previous start.
 - `signer.source.weak` is recorded with every `server.start`, once per `kubesecret` key source: a
   source whose keys are only as safe as the cluster's Secrets
@@ -260,7 +261,8 @@ A reader that follows a tenant's events (spec 0040), such as a watcher holding `
   `kind=!install,!authz.refused,!auth.failure,!extension.*`. An unknown kind or family, an
   entry twice, a list mixing `!` and plain entries, or `kind` given twice is `400`: a kind no
   longer written is unknown (`release.add`, `release.publish` and `release.promote` since spec 0053
-  phase 4d; read `catalogue.arrival` and `release.place`).
+  phase 4d, read `catalogue.arrival` and `release.place`; `upstream.revocation`,
+  `upstream.revocations` and `upstream.revocation.lift` since phase 5b-1).
 - **The tail settles.** The writer commits each replica's events in batches, so an event can commit
   after a later one is already readable. With `order=asc`, a read answers only events older than
   now minus `events.settle` (default 30s), and covers the time up to there.
@@ -276,10 +278,14 @@ A reader that follows a tenant's events (spec 0040), such as a watcher holding `
 - **`pruned_through`** in the answer is the newest event time retention (`events.retention` or
   `events.max_rows_per_tenant`) has removed of the tenant's events, left out until it removed one. A
   reader whose `covered_at` is before it has missed events, and reads the tenant's structure afresh
-  ([Access](access.md#who-sees-what)); a quiet or young tenant shows no false gap.
+  ([Access](access.md#who-sees-what)); a quiet or young tenant shows no false gap. In the server's
+  log (`GET /api/v1/events`) a `pruned_through` that `events.max_rows_per_tenant` moved stands for
+  the server's copies of the `catalogue.*` events only: those at or before it may be gone, while the
+  server's own events before it (`server.start`, administrators' acts, `audit.sink`) are kept until
+  `events.retention` removes them.
   `audit.dropped` counts the events the writer dropped.
-- `request` ties the events one request wrote, such as a key's removal with `purge_held` and the
-  `catalogue.purge` it causes.
+- `request` ties the events one request wrote, such as a key's removal with `take_back_since` and
+  the `catalogue.withdrawn` events it causes.
 
 What a reader gets: `200`; `404` without a right on the tenant, for a suspended, deleting or
 unknown tenant and for a missing object; `401` for a token not of the tenant's issuers, one whose
@@ -297,7 +303,10 @@ Events stay in the database for `events.retention`:
   default);
 - an event not yet delivered to every sink that takes it is kept up to 7 more days;
 - a tenant holds at most `events.max_rows_per_tenant` events (default 1,000,000); older ones go
-  first.
+  first. The server's own log is bounded the same way: past it, the server's copies of the
+  catalogue events a tenant's own source writes there too (`catalogue.*`) go first, oldest first,
+  and the server-level events (`server.start`, administrators' acts, `audit.sink`, …) are kept for
+  `events.retention`.
 
 An hourly pass deletes what is past these limits.
 
@@ -406,7 +415,7 @@ GET /api/v1/tenants/{t}/stats/releases?channel=&extension=
 - The statistics are of one [package type](concepts.md#packages-and-package-types), `?type=`
   (`duckdb_extension` by default): the rows of that type's channels; a `?channel=` of another type
   is refused (`400`).
-- A principal with `audit` on the tenant reads everything; one with `admin`, `publish` or `promote`
+- A principal with `audit` on the tenant reads everything; one with `admin` or `promote`
   on extensions reads those names in the channels its grants cover; anything else answers `404`.
   Server administrators read everything. The routes need a fresh token, like management.
 
@@ -443,6 +452,7 @@ Export errors go to kista's log, at most once a minute.
 | `kista.uploads.active` | gauge, `{upload}` | this replica's uploads in progress |
 | `kista.upstream.pull.queue` | gauge, `{miss}` | pull-through misses waiting on this replica |
 | `kista.events.dropped` | counter, `{event}` | events this replica's writer dropped |
+| `kista.catalogue.evicted` | counter, `{build}` | an upstream's trimmed builds this replica evicted to make room in its source's backlog (`catalogue.max_bytes`, spec 0053 phase 5b-1), each also logged |
 | `kista.usage.dropped` | counter, `{report}` | usage reports this replica did not count: over usage's budgets, or keys lost while the database failed |
 | `kista.events.pending` | gauge, `{event}` | `kista.sink`: events waiting per sink |
 | `kista.upstream.cells` | gauge, `{cell}` | `kista.outcome`: upstream cells per outcome |

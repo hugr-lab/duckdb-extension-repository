@@ -30,8 +30,9 @@ For the database schema between releases, see [Upgrading](administration/upgradi
    meaning. A few members are frozen: the same name, type and meaning in every major, so a reader
    can file an item it cannot read.
 5. **An unreadable item is not an absent one.** Where absence means "remove", an item the reader
-   cannot read removes nothing it may name. What can only take away (a withdrawal, a revocation) is
-   applied in its mildest known form.
+   cannot read removes nothing it may name. A remote's removals (its withdrawals, take-backs,
+   yanks and blocks) are never applied here, read or not
+   ([a remote's revocations](upstreams.md#revocations-from-a-kista)).
 
 Nothing unknown is ever applied or shown. What waits leaves a count and a reason word from a closed
 list, to administrators.
@@ -40,8 +41,7 @@ list, to administrators.
 
 | It receives | What it does |
 | --- | --- |
-| A [revocation](upstreams.md#revocations-from-a-kista) in a state it does not know (an empty or missing one too) | a yank, the source's word before its reason; it never lowers a stronger state stored for a row the source still listed, and forgets nothing |
-| `-/names` or `-/revocations` answering an `api` above 1 | the upstream's run fails with its reason; nothing is read, stored or forgotten. Switching the upstream's revocations on, or giving it `*`, is refused with the same reason |
+| `-/names` answering an `api` above 1 | the upstream's run fails with its reason; nothing is read or forgotten. Giving the upstream `*` is refused with the same reason. A remote's `-/revocations` is never read (spec 0053 phase 5b-1: [a remote's revocations](upstreams.md#revocations-from-a-kista) are never applied) |
 | A [licence](licensing.md) of a higher `v` | refused (`v`). In the relay, the licence stored for its name stays until its own expiry and grace; a name left out is still removed |
 | An SDK usage report with a `status` it does not know | counted under `other` |
 | A [bundle](upstreams.md#bundle-mode)'s plan or manifest with a member it does not know | reads it as before; the member is ignored |

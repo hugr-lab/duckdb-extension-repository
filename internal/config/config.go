@@ -47,6 +47,8 @@ type Config struct {
 	Egress   Egress   `yaml:"egress" kista:"fileonly"`
 	Auth     Auth     `yaml:"auth" kista:"fileonly"`
 	Publish  Publish  `yaml:"publish" kista:"fileonly"`
+	// Publishers says who manages a tenant's publisher keys (spec 0053 phase 5b-1).
+	Publishers Publishers `yaml:"publishers" kista:"fileonly"`
 	// Upstreams configures upstream runs (spec 0009).
 	Upstreams Upstreams `yaml:"upstreams" kista:"fileonly"`
 	// Events configures the event buffer (spec 0010).
@@ -70,8 +72,8 @@ type Config struct {
 	Tenants Tenants `yaml:"tenants" kista:"fileonly"`
 	// Bootstrap names what a first start creates (spec 0020 phase 4a).
 	Bootstrap Bootstrap `yaml:"bootstrap" kista:"fileonly"`
-	// Catalogue is what the catalogue keeps of a source: its landed versions, and the bytes of its
-	// builds placed nowhere (spec 0033; spec 0053 phase 5a: the trim's settings).
+	// Catalogue is what the catalogue keeps of a source: an upstream's landed versions, and the bytes
+	// of a source's stored builds (spec 0033; spec 0053 phase 5a: the trim's settings; phase 5b-1).
 	Catalogue Catalogue `yaml:"catalogue" kista:"fileonly"`
 	// Metadata bounds a catalogue entry's metadata (spec 0050).
 	Metadata Metadata `yaml:"metadata" kista:"fileonly"`

@@ -19,8 +19,7 @@ type CatalogueEntry struct {
 	Source, Name string
 	Versions     []string
 	Rules        map[string]string // channel → mode
-	Revoked      []string          // the versions with a revoked build (spec 0033 phase A2), newest first
-	Withdrawn    []string          // the versions with a withdrawn build (spec 0033 phase B), newest first
+	Withdrawn    []string          // the versions with a taken-back build (spec 0053 phase 5b-1), newest first
 	// Meta is the entry's metadata (spec 0036): its summary and icon; zero for none
 	Meta store.EntryMeta
 }
@@ -64,10 +63,6 @@ func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageT
 	if err != nil {
 		return nil, err
 	}
-	revoked, err := s.Store.RevokedVersions(ctx, t.ID, packageType)
-	if err != nil {
-		return nil, err
-	}
 	withdrawn, err := s.Store.WithdrawnVersions(ctx, t.ID, packageType)
 	if err != nil {
 		return nil, err
@@ -84,11 +79,11 @@ func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageT
 		if source != "" && label != source || name != "" && k[1] != name {
 			continue
 		}
-		rv, wv := revoked[k], withdrawn[k]
-		for _, l := range [][]string{vs, rv, wv} {
+		wv := withdrawn[k]
+		for _, l := range [][]string{vs, wv} {
 			slices.SortFunc(l, newestFirst)
 		}
-		e := &CatalogueEntry{Source: label, Name: k[1], Versions: vs, Rules: map[string]string{}, Revoked: rv, Withdrawn: wv, Meta: metas[k]}
+		e := &CatalogueEntry{Source: label, Name: k[1], Versions: vs, Rules: map[string]string{}, Withdrawn: wv, Meta: metas[k]}
 		byKey[k] = e
 		out = append(out, e)
 	}

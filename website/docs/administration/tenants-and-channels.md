@@ -67,8 +67,8 @@ tenant has no domain of its own.
 A server administrator limits how many channels a tenant's administrators can make (spec 0038): the
 limit `channels`, a number up to its ceiling (1000), `0` (none at all) or `unlimited` (the ceiling).
 It is a tenant's one limit. Nothing bounds the bytes of a tenant's placed builds:
-[`catalogue.max_bytes`](../configuration.md#catalogue) bounds each source's backlog only (its
-builds placed nowhere and its entries' icons). A tenant's upstreams and publisher keys are bounded
+[`catalogue.max_bytes`](../configuration.md#catalogue) bounds each source's backlog only (the
+stored bodies of its builds no release holds, and its entries' icons; spec 0053 phase 5b-1). A tenant's upstreams and publisher keys are bounded
 by their [ceilings](../configuration.md#limitsceilings) alone, the same for every tenant.
 
 ```bash
@@ -176,8 +176,8 @@ for maintenance.
 | Key fingerprints | `key_fingerprints` | forever: a key that signed for this tenant never signs for another |
 | The tenant's events (actor names, reduced client addresses) | `events`, and every configured sink | `events.retention` in the database (sinks keep them as long as they keep anything) |
 | The tenant's sources: its own and its upstreams' | `sources` | forever, marked removed since the delete |
-| What its own source published that the catalogue keeps: its landed builds (within `catalogue.keep_landed`) and its withdrawn builds, with their bodies and licence keys; its entries' metadata and icons; the identifiers they record (`created_by`, `provenance`, `set_by`, `withdrawn_reason`) | `builds`, `build_license_keys`, `entry_meta`, blob storage | kept: they are the catalogue's, not the tenant's. A server administrator reaches and purges them through the server's catalogue routes of spec 0053's phase 5c; until then nothing does |
-| Its other builds: those only released (the reap deletes their releases), and its upstreams' | `builds`, `build_license_keys` | the collector takes each a `gc.grace` after its last use; a removed upstream's landed builds too |
+| What its own source published: every build of it, taken back or not, released or not, with their bodies and licence keys; its take-backs; its entries' metadata and icons; the identifiers they record (`created_by`, `provenance`, `set_by`, a take-back's `taken_by` and reason) | `builds`, `build_license_keys`, `taken_back`, `entry_meta`, blob storage | kept: they are the catalogue's, not the tenant's. A server administrator purges a build (`DELETE /api/v1/catalogue/builds/{id}`, `kista admin catalogue purge <build-id>`: its body goes, its row stays a tombstone) and takes back its versions; the server's other catalogue routes come with spec 0053's phase 5c |
+| Its upstreams' builds | `builds`, `build_license_keys` | its upstreams are removed with it, so the catalogue keeps none of their builds once no release holds them (the tenant's own releases are reaped): the collector takes each a `gc.grace` after the trim |
 | Bodies | blob storage | a kept build's body stays; another is collected on a collector pass at least `gc.grace` after its last build is gone, and its stream a grace later. With `gc.interval: 0`, nothing goes until `kista admin blob gc -apply` runs. |
 | Attachment contents | blob storage, `attachments/` | collected as orphans by the same passes |
 | Objects in versioned or object-locked buckets | the bucket | as the bucket's own policy says |
@@ -309,8 +309,8 @@ ka release restore acme/prod <release-id>
   ordered by when a version first arrived in the line (not by version number; a version's
   platforms count once), and the versions **pinned** for it. `keep: N` counts the current versions
   among the N. A release is retired only when no line it serves keeps it: a C API build serving
-  `v1.5.2` and `v2.0.0` stays while either line keeps its version. Yanked releases, withdrawn
-  entries' releases and releases serving no DuckDB version of the channel are not counted and never
+  `v1.5.2` and `v2.0.0` stays while either line keeps its version. Yanked releases, taken-back
+  builds' releases and releases serving no DuckDB version of the channel are not counted and never
   touched by the pass.
 - **The rule's fields** are in force each on its own: a channel may set `keep` and take the tenant's
   `grace`. A field with no value anywhere means no rule: the pass retires and purges nothing there.
@@ -405,7 +405,7 @@ ka grant list acme
 
 | Grant | Lets the principal manage |
 | --- | --- |
-| `admin` on the tenant | issuers, grants, channels, and everything inside the tenant |
+| `admin` on the tenant | issuers, grants, channels, and everything inside the tenant: its publisher keys and an upload by hand (while `publishers.tenant_keys` is on), taking back its own source's versions (a server administrator lifts a take-back), purging its builds |
 | `admin` with `-channel prod` | that channel's DuckDB versions, keys (activate, retire) and releases |
 | `admin` with `-extension x` (optionally `-channel`) | that extension's releases |
 | `audit` on the tenant | nothing: it reads the tenant's events and statistics, and its issuers, audiences, grants, extension groups, publisher keys, and upstreams, with the administrators' answers (spec 0040) |

@@ -86,27 +86,31 @@ type Build struct {
 	// Inserted is set by FindOrInsertBuild when it inserted the build (not found it).
 	Inserted bool
 	// PublisherKeyID is the tenant's publisher key a publication was signed with (spec 0023; spec 0053
-	// phase 5a-3): revoking it with purge_held purges the entries it published that no release holds
-	// (spec 0053). "": none.
+	// phase 5a-3): removing it with take_back_since takes back the versions it published since then
+	// (spec 0053 phase 5b-1). "": none.
 	PublisherKeyID string
 	// Landed is a build kept in the catalogue placed nowhere (spec 0033), as read.
 	Landed bool
-	// RevokedAt is when the publisher key that published an entry was revoked with purge_held after it
-	// was released (spec 0053): the purge kept it, still served where it is until its body is
-	// blocked, and never placed again (phase 4d: by hand neither). Zero: not revoked.
-	RevokedAt time.Time
-	// WithdrawnAt is when a server administrator withdrew it, with the reason
-	// (spec 0033 phase B): served nowhere, never placed again, its body never arriving again in its
-	// source. Zero: not withdrawn.
-	WithdrawnAt     time.Time
+	// WithdrawnAt is when it was taken back (spec 0033 phase B; spec 0053 phase 5b-1: the mark of its
+	// take-back's row, which holds the reason): served nowhere, never placed again, its body never
+	// arriving again in its source. Zero: not taken back.
+	WithdrawnAt time.Time
+	// PurgedAt is when it was purged (spec 0053 phase 5b-1): its row stays, a tombstone without its
+	// body, keeping its slot taken in its source; offered, placed, served and counted nowhere until
+	// the same body arrives again and revives it. Zero: not purged.
+	PurgedAt time.Time
+	// WithdrawnReason is a taken-back build's reason, its row's (spec 0053 phase 5b-1: the reason
+	// goes with the mark wherever it is shown, never who took it back), as the reads that show
+	// builds read it (SourceBuilds); every other read leaves it empty.
 	WithdrawnReason string
 }
 
-// Withdrawn reports whether the entry was withdrawn (spec 0033 phase B: WithdrawnAt).
-func (b Build) Withdrawn() bool { return !b.WithdrawnAt.IsZero() }
+// Purged reports whether the build is a tombstone (spec 0053 phase 5b-1: PurgedAt).
+func (b Build) Purged() bool { return !b.PurgedAt.IsZero() }
 
-// Revoked reports whether the entry was revoked (spec 0033 phase A2: RevokedAt).
-func (b Build) Revoked() bool { return !b.RevokedAt.IsZero() }
+// Withdrawn reports whether the build is taken back (spec 0033 phase B; spec 0053 phase 5b-1:
+// WithdrawnAt, its row's mark).
+func (b Build) Withdrawn() bool { return !b.WithdrawnAt.IsZero() }
 
 // DelayedIn is when an automatic placement into a channel may take the entry (spec 0053: the one
 // delay, the channel's): its arrival plus the channel's delay.
@@ -155,18 +159,25 @@ func (b Build) Slot() string {
 
 const buildCols = `id, source, name, package_version, platform, abi, duckdb_version, c_api_major, c_api_minor,
 c_api_patch, body_hash, origin, origin_signature, created_at, created_by, checked, visibility, provenance, package_type,
-publisher_key_id, landed, revoked_at, withdrawn_at, withdrawn_reason, body_len`
+publisher_key_id, landed, withdrawn_at, body_len, purged_at`
 
-func scanBuild(r interface{ Scan(...any) error }) (Build, error) {
+// takenBackReason is the select-list member of a taken-back build's (b) reason, its own row's (spec
+// 0053 phase 5b-1: the reason goes with the mark wherever it is shown; at most one row, the row's
+// key being the build's); NULL for a build not taken back.
+const takenBackReason = `CASE WHEN b.withdrawn_at IS NULL THEN NULL ELSE (SELECT tb.reason FROM taken_back tb WHERE tb.source = b.source
+AND tb.package_type = b.package_type AND tb.name = b.name AND tb.package_version = b.package_version AND tb.platform = b.platform
+AND tb.body_hash = b.body_hash) END`
+
+func scanBuild(r interface{ Scan(...any) error }, extra ...any) (Build, error) {
 	var b Build
 	var dv sql.NullString
 	var ma, mi, pa sql.NullInt64
-	var prov, key, why sql.NullString
+	var prov, key sql.NullString
 	var n sql.NullInt64
-	err := r.Scan(&b.ID, &b.Source, &b.Name, &b.PackageVersion, &b.Platform, &b.ABI, &dv, &ma, &mi, &pa,
+	err := r.Scan(append([]any{&b.ID, &b.Source, &b.Name, &b.PackageVersion, &b.Platform, &b.ABI, &dv, &ma, &mi, &pa,
 		&b.BodyHash, &b.Origin, &b.OriginSignature, scanTime{&b.CreatedAt}, &b.CreatedBy, &b.Checked, &b.Visibility, &prov, &b.PackageType,
-		&key, &b.Landed, scanTime{&b.RevokedAt}, scanTime{&b.WithdrawnAt}, &why, &n)
-	b.DuckDBVersion, b.Provenance, b.PublisherKeyID, b.WithdrawnReason = dv.String, prov.String, key.String, why.String
+		&key, &b.Landed, scanTime{&b.WithdrawnAt}, &n, scanTime{&b.PurgedAt}}, extra...)...)
+	b.DuckDBVersion, b.Provenance, b.PublisherKeyID = dv.String, prov.String, key.String
 	b.BodyLen = n.Int64
 	if ma.Valid {
 		b.CAPI = &CAPI{int(ma.Int64), int(mi.Int64), int(pa.Int64)}
@@ -207,7 +218,10 @@ func marks(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), "
 // into b (the footer fields then must agree, which they do for one body). A checked b marks an
 // existing unchecked build checked. Its source must be live and the tenant's it arrives in, read with
 // a lock its removal waits for (spec 0053 phase 5a-4, the deletion fence: SourceLive; another
-// tenant's source is ErrInvalid).
+// tenant's source is ErrInvalid). A build taken back, by its version's row or its own, never arrives
+// again, whatever its source (spec 0053 phase 5b-1: ErrWithdrawn; the caller holds the source's
+// lock, which its take-back takes too). A purged build's tombstone of the body is revived (spec 0053
+// phase 5b-1): the body arrives again, as a new arrival of its row (Inserted set).
 func (t *Tx) FindOrInsertBuild(ctx context.Context, tenantID string, b *Build) error {
 	if b.Visibility == "" {
 		b.Visibility = Private
@@ -231,21 +245,22 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, tenantID string, b *Build) e
 	if owner != tenantID {
 		return fmt.Errorf("%w: source %s is not the tenant's", ErrInvalid, b.Source)
 	}
-	// spec 0033 phase B: no build of a version withdrawn from its source arrives again (a withdrawal
-	// takes the tenant's auth lock, which a key's publication's build transaction takes: one sees the
-	// other; spec 0053 phase 5a-3: the tenant's own source)
-	if b.Source == TenantSource(tenantID) {
-		if w, err := t.VersionWithdrawn(ctx, tenantID, b.PackageType, b.Source, b.Name, b.PackageVersion); err != nil {
-			return err
-		} else if w {
-			return fmt.Errorf("%w: %s %s from this source", ErrWithdrawn, b.Name, b.PackageVersion)
-		}
+	// spec 0053 phase 5b-1: no build of a version taken back from its source arrives again, nor a
+	// taken-back build's body (the take-back holds the source's lock, which the caller's intake
+	// takes: one sees the other)
+	if taken, err := t.TakenBack(ctx, *b); err != nil {
+		return err
+	} else if taken {
+		return fmt.Errorf("%w: %s %s %s was taken back from this source", ErrWithdrawn, b.Name, b.PackageVersion, b.Platform)
 	}
 	cur, err := scanBuild(t.queryRow(ctx, "SELECT "+buildCols+" FROM builds WHERE package_type = ? AND source = ? AND name = ? AND body_hash = ?",
 		b.PackageType, b.Source, b.Name, b.BodyHash))
 	if err == nil && cur.Withdrawn() {
-		// spec 0033 phase B: a withdrawn entry's body never arrives again in its source
-		return fmt.Errorf("%w: %s %s %s from this source", ErrWithdrawn, cur.Name, cur.PackageVersion, cur.Platform)
+		// its row's mark (its row names its own version and platform)
+		return fmt.Errorf("%w: %s %s %s was taken back from this source", ErrWithdrawn, cur.Name, cur.PackageVersion, cur.Platform)
+	}
+	if err == nil && cur.Purged() {
+		return t.reviveBuild(ctx, cur, b)
 	}
 	if err == nil {
 		// its last use (spec 0016): a Build an intake found is not collected under it; an update that
@@ -278,21 +293,64 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, tenantID string, b *Build) e
 	if err := t.SlotTaken(ctx, tenantID, *b); err != nil {
 		return err
 	}
-	b.RevokedAt = time.Time{}
 	b.Landed = false
-	b.WithdrawnAt, b.WithdrawnReason = time.Time{}, ""
+	b.WithdrawnAt = time.Time{}
 	var bodyLen any // NULL when unknown (a test's build): a retention plan counts it as 0
 	if b.BodyLen > 0 {
 		bodyLen = b.BodyLen
 	}
-	_, err = t.exec(ctx, "INSERT INTO builds ("+buildCols+", slot, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err = t.exec(ctx, "INSERT INTO builds ("+buildCols+", slot, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		b.ID, b.Source, b.Name, b.PackageVersion, b.Platform, b.ABI, nullable(b.DuckDBVersion), ma, mi, pa,
 		b.BodyHash, b.Origin, sig, t.s.d.timeArg(b.CreatedAt), b.CreatedBy, b.Checked, b.Visibility, nullable(b.Provenance),
-		b.PackageType, nullable(b.PublisherKeyID), false, t.s.d.nullTimeArg(b.RevokedAt), t.s.d.nullTimeArg(time.Time{}),
-		nullable(""), bodyLen, b.Slot(),
+		b.PackageType, nullable(b.PublisherKeyID), false, t.s.d.nullTimeArg(time.Time{}),
+		bodyLen, t.s.d.nullTimeArg(time.Time{}), b.Slot(),
 		t.s.d.timeArg(t.Now()))
 	b.Inserted = err == nil
 	return t.s.mapErr(err, "build "+b.Name)
+}
+
+// reviveBuild revives a purged build's tombstone with the same body (spec 0053 phase 5b-1): its row,
+// its id and slot kept, takes the arrival's facts (when and by whom, its origin and signature, its
+// visibility, provenance and publisher key) and is a build again, landed by the caller as a new
+// arrival (Inserted). The caller holds the source's lock, so no other intake revives it meanwhile;
+// one that did (no row updated) is ErrExists, and the intake reads the build again.
+func (t *Tx) reviveBuild(ctx context.Context, cur Build, b *Build) error {
+	now := t.Now()
+	var sig []byte // a typed nil: SQL Server refuses an untyped NULL for varbinary
+	if len(b.OriginSignature) > 0 {
+		sig = b.OriginSignature
+	}
+	var bodyLen any
+	if b.BodyLen > 0 {
+		bodyLen = b.BodyLen
+	} else if cur.BodyLen > 0 {
+		bodyLen = cur.BodyLen
+	}
+	res, err := t.exec(ctx, `UPDATE builds SET purged_at = NULL, landed = ?, used_at = ?, created_at = ?, created_by = ?, origin = ?,
+origin_signature = ?, checked = ?, visibility = ?, provenance = ?, publisher_key_id = ?, body_len = ? WHERE id = ? AND purged_at IS NOT NULL`,
+		false, t.s.d.timeArg(now), t.s.d.timeArg(now), b.CreatedBy, b.Origin, sig, b.Checked, b.Visibility, nullable(b.Provenance),
+		nullable(b.PublisherKeyID), bodyLen, cur.ID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		if err == nil {
+			err = fmt.Errorf("%w: build %s was revived meanwhile", ErrExists, cur.ID)
+		}
+		return err
+	}
+	// the row as stored now: the tombstone's own members (its id, slot, version, platform and
+	// footer), the arrival's facts the update wrote
+	rv := cur
+	rv.CreatedAt, rv.CreatedBy, rv.Origin, rv.OriginSignature, rv.Checked = now, b.CreatedBy, b.Origin, sig, b.Checked
+	rv.Visibility, rv.Provenance, rv.PublisherKeyID = b.Visibility, b.Provenance, b.PublisherKeyID
+	rv.Landed, rv.PurgedAt, rv.WithdrawnAt = false, time.Time{}, time.Time{}
+	if b.BodyLen > 0 {
+		rv.BodyLen = b.BodyLen
+	}
+	rv.Inserted = true
+	*b = rv
+	return nil
 }
 
 // GetBuild reads a build by id.
@@ -383,9 +441,6 @@ func (t *Tx) PurgeRelease(ctx context.Context, c Candidate) error {
 		t.s.d.timeArg(t.Now())); err != nil {
 		return t.s.mapErr(err, "purged slot")
 	}
-	if err := t.DeleteUpstreamYank(ctx, c.ID); err != nil { // spec 0039: nothing left to restore
-		return err
-	}
 	res, err := t.exec(ctx, "DELETE FROM releases WHERE id = ? AND version = ?", c.ID, c.Version)
 	if err != nil {
 		return err
@@ -472,9 +527,13 @@ func (t *Tx) InsertRelease(ctx context.Context, r *Release, actor string) error 
 		return fmt.Errorf("%w: provenance is too long", ErrInvalid)
 	}
 	// spec 0053 phase 5a-4: a release takes a build of one of its channel's tenant's sources, its own
-	// source (the composite foreign key to the tenant's build went with the build's tenant)
+	// source (the composite foreign key to the tenant's build went with the build's tenant); phase
+	// 5b-1: never a purged build's tombstone, read with a shared row lock its purge's update waits for
+	// (Tx.PurgeBuild), so the purge either sees this release or this read sees the tombstone
 	var src string
-	if err := t.queryRow(ctx, "SELECT source FROM builds WHERE id = ?", r.BuildID).Scan(&src); errors.Is(err, sql.ErrNoRows) {
+	var purged time.Time
+	if err := t.queryRow(ctx, t.lockedRowQuery("SELECT source, purged_at FROM builds", "id = ?", false), r.BuildID).
+		Scan(&src, scanTime{&purged}); errors.Is(err, sql.ErrNoRows) || err == nil && !purged.IsZero() {
 		return fmt.Errorf("%w: %s", ErrBuildGone, r.BuildID)
 	} else if err != nil {
 		return err
@@ -493,12 +552,9 @@ source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	if t.s.d.foreignKey(err) { // the channel is never deleted: the Build was collected (spec 0016)
 		return fmt.Errorf("%w: %s", ErrBuildGone, r.BuildID)
 	}
-	if err != nil {
-		return t.s.mapErr(err, "release")
-	}
-	// a landed build is the release's now (spec 0033): the release keeps it from the collector
-	_, err = t.exec(ctx, "UPDATE builds SET landed = ? WHERE id = ? AND landed = ?", false, r.BuildID, true)
-	return err
+	// a build stays landed under its release (spec 0053 phase 5b-1: a release never unlands its build;
+	// the trim lets an upstream's go, a purge a tenant's)
+	return t.s.mapErr(err, "release")
 }
 
 // SetReleaseState changes a release's state (compare-and-set). A release set back to retired (spec
@@ -720,22 +776,26 @@ type Candidate struct {
 	Release
 	ABI, DuckDBVersion, BodyHash string
 	CAPI                         *CAPI
-	// Withdrawn says its build was withdrawn (spec 0033 phase B): the release is served nowhere, and
-	// shown as withdrawn, with the withdrawal's reason.
+	// Withdrawn says its build was taken back (spec 0033 phase B; spec 0053 phase 5b-1): the release
+	// is served nowhere, and shown as taken back, with its take-back's reason (WithdrawnReason, which
+	// every read of a release reads: the reason goes with the mark wherever it is shown).
 	Withdrawn       bool
 	WithdrawnReason string
 }
 
-const candidateCols = releaseCols + ", b.abi, b.duckdb_version, b.c_api_major, b.c_api_minor, b.c_api_patch, b.body_hash, b.withdrawn_at, b.withdrawn_reason"
+const candidateCols = releaseCols + ", b.abi, b.duckdb_version, b.c_api_major, b.c_api_minor, b.c_api_patch, b.body_hash, b.withdrawn_at, " +
+	takenBackReason
 
-func scanCandidate(r interface{ Scan(...any) error }) (Candidate, error) {
+func scanCandidate(r interface{ Scan(...any) error }, extra ...any) (Candidate, error) {
 	var c Candidate
-	var dv sql.NullString
+	var dv, reason sql.NullString
 	var ma, mi, pa sql.NullInt64
 	var withdrawn time.Time
-	var reason sql.NullString
-	rel, err := scanRelease(r, &c.ABI, &dv, &ma, &mi, &pa, &c.BodyHash, scanTime{&withdrawn}, &reason)
-	c.Release, c.DuckDBVersion, c.Withdrawn, c.WithdrawnReason = rel, dv.String, !withdrawn.IsZero(), reason.String
+	rel, err := scanRelease(r, append([]any{&c.ABI, &dv, &ma, &mi, &pa, &c.BodyHash, scanTime{&withdrawn}, &reason}, extra...)...)
+	c.Release, c.DuckDBVersion, c.Withdrawn = rel, dv.String, !withdrawn.IsZero()
+	if c.Withdrawn {
+		c.WithdrawnReason = reason.String
+	}
 	if ma.Valid {
 		c.CAPI = &CAPI{int(ma.Int64), int(mi.Int64), int(pa.Int64)}
 	}
@@ -768,11 +828,13 @@ func (s *Store) ChannelReleases(ctx context.Context, channelID string) ([]Candid
 }
 
 // RevokedReleases lists a channel's releases of every source that are revoked (spec 0039): of a
-// withdrawn build, or yanked. A snapshot keeps them apart from ChannelReleases, for the routes that
-// show them (-/revocations, the index's withdrawn rows); nothing serves from them.
+// taken-back build, or yanked. A snapshot keeps them apart from ChannelReleases, for the routes that
+// show them (-/revocations, the index's withdrawn rows); nothing serves from them. A taken-back
+// build's reason is its row's (spec 0053 phase 5b-1: the reason goes with the mark wherever it is
+// shown; who took it back does not).
 func (s *Store) RevokedReleases(ctx context.Context, channelID string) ([]Candidate, error) {
-	return s.candidates(ctx, "SELECT "+candidateCols+" FROM releases r JOIN builds b ON b.id = r.build_id"+
-		" WHERE r.channel_id = ? AND (b.withdrawn_at IS NOT NULL OR r.state = 'yanked') ORDER BY r.created_at, r.id", channelID)
+	return s.candidates(ctx, "SELECT "+candidateCols+` FROM releases r JOIN builds b ON b.id = r.build_id
+WHERE r.channel_id = ? AND (b.withdrawn_at IS NOT NULL OR r.state = 'yanked') ORDER BY r.created_at, r.id`, channelID)
 }
 
 // ListReleases lists a channel's releases (optionally of one name), newest first.
@@ -1104,7 +1166,7 @@ type BlockedBuild struct {
 // one, ""), by body hash: one query joining the blocks to the builds.
 func (s *Store) BlockedBuilds(ctx context.Context, tenantID, hash string) (map[string][]BlockedBuild, error) {
 	q := `SELECT bl.body_hash, b.package_type, b.source, b.name, b.package_version, b.platform, b.slot FROM blocks bl
-JOIN builds b ON b.body_hash = bl.body_hash AND b.source IN ` + s.d.sourcesOf("bl.tenant_id") + ` WHERE bl.tenant_id = ?`
+JOIN builds b ON b.body_hash = bl.body_hash AND b.source IN ` + s.d.sourcesOf("bl.tenant_id") + ` AND b.purged_at IS NULL WHERE bl.tenant_id = ?`
 	args := []any{tenantID}
 	if hash != "" {
 		q, args = q+" AND bl.body_hash = ?", append(args, hash)

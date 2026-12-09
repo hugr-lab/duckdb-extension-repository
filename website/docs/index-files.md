@@ -95,8 +95,10 @@ A part:
                 "info": "<sha256 of the info's bytes>", "href": "acl/1.4.2/v2.0.0/linux_amd64/acl.info.json" } ] }
 ```
 
-- `revoked` are the builds the channel took back, each at its strongest state (`withdrawn`,
-  `blocked`, `yanked`): a build taken back is served at no path, so no file beside it could say so.
+- `revoked` are the builds the channel took back, each at its strongest state (`withdrawn`: its
+  version [taken back](upstreams.md#take-backs) from its source, with the take-back's reason;
+  `blocked`; `yanked`): a build taken back is served at no path, so no file beside it could say so.
+  Who took it back is never in the index.
 - `builds` are the builds the channel serves at a path in the view, by version, platform and body
   hash in byte order. `href` is one of the build's paths (a versioned one before a flat one, then
   the first in byte order); the info answers at each. A [static repository](static-repository.md)

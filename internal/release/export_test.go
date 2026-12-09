@@ -194,3 +194,10 @@ func SetBeforeInsert(s *Service, f func(name string, versions []string)) {
 		f(r.Name, vs)
 	}
 }
+
+// SetBeforeFanOut sets a hook run before a take-back's fan-out (spec 0053 phase 5b-1); an error it
+// returns fails the fan-out, which the placement pass's sweep then finishes.
+func SetBeforeFanOut(s *Service, f func() error) { s.beforeFanOut = f }
+
+// FanOutGrace is how long the placement pass leaves a take-back's own fan-out.
+const FanOutGrace = fanOutGrace

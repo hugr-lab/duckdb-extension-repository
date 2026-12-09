@@ -1,23 +1,33 @@
 import { describe, expect, it } from 'vitest'
 import { Perms } from '../lib/context'
 import { sourceSeg } from '../lib/http'
-import { buildsState, compareVersions, modeWords, placeBody, purgeable, utf8Bytes, versionSeg, versionState } from './Catalogue'
+import { buildsState, compareVersions, modeWords, placeBody, purgeable, takeBackPath, takeBacksPath, takenBackMark, utf8Bytes, versionSeg, versionState } from './Catalogue'
 import { changeTo, holdInput, holdWords, keptMode, newer } from './Sources'
 
 // Spec 0033 phase C: the Catalogue screen and the channel's Sources tab.
 
 describe('catalogue', () => {
-  it("names a version's state, the one that matters most first", () => {
-    const e = { revoked: ['1.0'], withdrawn: ['0.9', '1.0'] }
-    expect(versionState(e, '0.9')).toBe('withdrawn')
-    expect(versionState(e, '1.0')).toBe('withdrawn')
-    expect(versionState({ revoked: ['1.0'] }, '1.0')).toBe('revoked')
+  it("names a version's state: taken back (spec 0053 phase 5b-1) or available", () => {
+    const e = { withdrawn: ['0.9', '1.0'] }
+    expect(versionState(e, '0.9')).toBe('taken back')
+    expect(versionState(e, '1.0')).toBe('taken back')
     expect(versionState({}, '1.2')).toBe('available')
   })
-  it('offers a purge for a build placed nowhere and not withdrawn', () => {
-    expect(purgeable({ state: 'available', placed: [] })).toBe(true)
-    expect(purgeable({ state: 'available', placed: [{ channel: 'prod', state: 'yanked' }] })).toBe(false)
-    expect(purgeable({ state: 'withdrawn', placed: [] })).toBe(false)
+  it('offers a purge for a build no release holds, a taken-back one too (spec 0053 phase 5b-1)', () => {
+    expect(purgeable({ placed: [] })).toBe(true)
+    expect(purgeable({ placed: [{ channel: 'prod', state: 'yanked' }] })).toBe(false)
+    expect(purgeable({})).toBe(true)
+  })
+  it("takes back on the tenant's route, reads its take-backs page by page, and marks a version with its builds' reason", () => {
+    expect(takeBackPath('/tenants/acme', 'geo', '1.0.0+b.7')).toBe('/tenants/acme/catalogue/extensions/geo/versions/1.0.0+b.7/take-back')
+    expect(takeBacksPath('/tenants/acme', 'geo', '', 50)).toBe('/tenants/acme/catalogue/take-backs?name=geo&limit=50')
+    expect(takeBacksPath('/tenants/acme', 'geo', 'c1', 100)).toBe('/tenants/acme/catalogue/take-backs?name=geo&limit=100&cursor=c1')
+    const b = (state: 'available' | 'withdrawn', reason?: string) =>
+      ({ state, ...(state === 'withdrawn' ? { withdrawn_at: '2026-12-09T00:00:00Z', withdrawn_reason: reason } : {}) })
+    // spec 0053 phase 5b-1: the reason goes with the mark, for every source; no lift but the server's
+    expect(takenBackMark([b('available'), b('withdrawn', 'CVE-1')])).toEqual({ at: '2026-12-09T00:00:00Z', reason: 'CVE-1' })
+    expect(takenBackMark([b('withdrawn')])).toEqual({ at: '2026-12-09T00:00:00Z', reason: '' })
+    expect(takenBackMark([b('available')])).toBeNull()
   })
   it("words a rule's mode, and sends a placement's choices only when made", () => {
     expect(modeWords('auto')).toBe('auto')
@@ -51,8 +61,7 @@ describe('catalogue', () => {
     expect(holdInput('0')).toBe('0')
   })
   it("reads a version's state from its builds", () => {
-    expect(buildsState([{ state: 'available' }, { state: 'available', revoked_at: '2026-10-25T00:00:00Z' }])).toBe('revoked')
-    expect(buildsState([{ state: 'withdrawn', revoked_at: '2026-10-25T00:00:00Z' }])).toBe('withdrawn')
+    expect(buildsState([{ state: 'available' }, { state: 'withdrawn' }])).toBe('taken back')
     expect(buildsState([{ state: 'available' }])).toBe('available')
   })
   it('orders versions as the server does', () => {

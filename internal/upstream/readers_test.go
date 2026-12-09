@@ -69,12 +69,11 @@ func TestUpstreamReaders(t *testing.T) {
 				}
 			}
 			// the administrators' paths refuse an auditor: List, Get (an upstream's sub-routes: its
-			// entries, platforms, keys, names, usage), its revocations, its cells
+			// entries, platforms, keys, names, usage), its cells
 			aud := principal("aud")
 			closed := map[string]error{}
 			_, closed["list"] = svc.List(ctx, aud, "acme")
 			_, closed["get"] = svc.Get(ctx, aud, "acme", "core")
-			_, closed["revocations"] = svc.RevocationsOf(ctx, aud, "acme", "core")
 			_, closed["cells"] = svc.Cells(ctx, aud, "acme", "core", "", [3]string{}, 10)
 			for what, err := range closed {
 				if !errors.Is(err, authz.ErrDenied) {

@@ -108,7 +108,7 @@ decided_by, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, d.ID, d.Te
 // outlives its entry under READ COMMITTED (SQLite's writers are serialized already).
 func (t *Tx) EntryVersions(ctx context.Context, tenantID, packageType, source, name string) ([]string, error) {
 	vs, err := t.strings(ctx, t.lockedRowQuery("SELECT package_version FROM builds", "source IN "+t.s.d.ofTenant()+
-		" AND package_type = ? AND source = ? AND name = ?", false), tenantID, packageType, source, name)
+		" AND package_type = ? AND source = ? AND name = ? AND purged_at IS NULL", false), tenantID, packageType, source, name)
 	slices.Sort(vs)
 	return slices.Compact(vs), err
 }
@@ -189,6 +189,6 @@ func (s *Store) ListDecisions(ctx context.Context, tenantID string, f DecisionFi
 func (t *Tx) dropEntryDecisions(ctx context.Context, packageType, source, name string) error {
 	_, err := t.exec(ctx, `DELETE FROM decisions WHERE package_type = ? AND source = ? AND name = ?
 AND NOT EXISTS (SELECT 1 FROM builds b WHERE b.package_type = decisions.package_type
-	AND b.source = decisions.source AND b.name = decisions.name)`, packageType, source, name)
+	AND b.source = decisions.source AND b.name = decisions.name AND b.purged_at IS NULL)`, packageType, source, name)
 	return err
 }

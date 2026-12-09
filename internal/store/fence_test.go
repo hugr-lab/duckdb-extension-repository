@@ -216,9 +216,9 @@ func TestDeletionFence(t *testing.T) {
 	})
 }
 
-// Spec 0053 phase 5a-4: the trim groups landed builds by source, so two tenants' sources sharing a
-// name, a platform and a slot each keep their own newest versions, and the last build of an entry
-// takes its decisions only, of its source.
+// Spec 0053 phase 5a-4: the last build of an entry takes its decisions only, of its source (phase
+// 5b-1: its purge leaves a tombstone, which the same body revives); the trim takes no tenant source's
+// landed builds.
 func TestTrimPerSource(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -248,27 +248,24 @@ func TestTrimPerSource(t *testing.T) {
 		} {
 			inTx(t, s, func(tx *store.Tx) error { _, _, err := tx.SetDecision(ctx, &d); return err })
 		}
-		inTx(t, s, func(tx *store.Tx) error { _, err := tx.DeleteEntry(ctx, a.ID, ga.ID); return err })
+		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, a.ID, ga.ID); return err })
 		if n, _ := store.CountRaw(ctx, s, "decisions", "tenant_id = ?", b.ID); n != 1 {
 			t.Errorf("B's decision went with A's entry's last build: %d", n)
 		}
 		if n, _ := store.CountRaw(ctx, s, "decisions", "tenant_id = ?", a.ID); n != 0 {
 			t.Errorf("A's decision stayed: %d", n)
 		}
-		// keep 2: B's oldest only; A's two are its own
-		landed(a, "1.0", "1")
+		// the same body revives A's tombstone, its id kept
+		if got := landed(a, "1.0", "1"); got.ID != ga.ID || !got.Inserted || got.Purged() {
+			t.Errorf("revived: %+v", got)
+		}
 		landed(a, "2.0", "2")
-		crowded, err := s.CrowdedLanded(ctx, 2)
-		if err != nil {
-			t.Fatal(err)
+		// spec 0053 phase 5b-1: a tenant source's builds stay landed until purged; the trim reads none
+		if up, err := s.UpstreamLanded(ctx); err != nil || len(up) != 0 {
+			t.Errorf("the trim's landed builds: %+v %v", up, err)
 		}
-		for _, c := range crowded {
-			if c.Source != srcB {
-				t.Errorf("A's landed build crowded by B's: %+v", c)
-			}
-		}
-		if len(crowded) != 3 {
-			t.Errorf("crowded: %+v", crowded)
+		if n, _ := store.CountRaw(ctx, s, "builds", "landed = ? AND source IN (?, ?)", true, srcA, srcB); n != 5 {
+			t.Errorf("landed: %d", n)
 		}
 	})
 }

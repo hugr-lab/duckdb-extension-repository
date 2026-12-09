@@ -104,7 +104,6 @@ func TestAuditReads(t *testing.T) {
 		{"POST", T + "/upstreams/core/pause", ""},
 		{"GET", T + "/grants/principals", ""},
 		{"GET", T + "/upstreams/core/cells", ""},
-		{"GET", T + "/upstreams/core/revocations", ""},
 		{"GET", T + "/upstreams/core/names", ""},
 		{"GET", T + "/upstreams/core/licenses", ""},
 		{"GET", T + "/upstreams/core/extensions", ""},

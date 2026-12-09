@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
 // Spec 0023, spec 0053 phase 5a-3: a tenant's publisher keys (its administrators write them, its
@@ -94,49 +94,38 @@ func (h *Handler) addPublisherKey(w http.ResponseWriter, r *http.Request, c call
 }
 
 // removePublisherKey removes one of the tenant's keys; it stops working at once (204).
-// ?purge_held=true purges the entries published with it that no release holds (spec 0053), and
-// answers what it purged and the entries it kept, revoked: released, with how many of the tenant's
-// channels hold them, still served there until their bodies are blocked; a tenant administrator's.
+// ?take_back_since=<RFC 3339 time> takes back, with the removal, every version of the tenant's own
+// source with a build published with it at or after that time (spec 0053 phase 5b-1: a stolen key),
+// and answers the versions it took back; a tenant administrator's.
 func (h *Handler) removePublisherKey(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	purge, ok := purgeHeldParam(w, r)
+	since, ok := takeBackSinceParam(w, r)
 	if !ok {
 		return
 	}
 	a, _ := c.actor()
-	hp, err := h.o.Auth.RemovePublisherKey(r.Context(), a, p["t"], p["id"], purge)
+	taken, err := h.o.Auth.RemovePublisherKey(r.Context(), a, p["t"], p["id"], since)
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
 	}
-	if !purge {
+	if since.IsZero() {
 		noContent(w)
 		return
 	}
-	reply(w, r, http.StatusOK, purgeJSON(hp), "", noStore)
+	reply(w, r, http.StatusOK, map[string]any{"taken_back": takenBackJSON(taken)}, "", noStore)
 }
 
-// purgeEntryJSON is an entry a purge removed or kept.
-type purgeEntryJSON struct {
-	Build    string `json:"build"`
-	Name     string `json:"name"`
-	Version  string `json:"version"`
-	Platform string `json:"platform"`
-	Slot     string `json:"slot"`
-	Channels *int   `json:"channels,omitempty"` // a kept entry's: the tenant's channels holding a release of it
+// takenBackVersionJSON is a version a key's removal took back.
+type takenBackVersionJSON struct {
+	PackageType string `json:"package_type,omitempty"` // spec 0034: omitted when it is the default
+	Name        string `json:"name"`
+	Version     string `json:"version"`
 }
 
-// purgeJSON is what a key's removal with purge_held purged and kept.
-func purgeJSON(hp tenants.HeldPurge) any {
-	out := struct {
-		Purged []purgeEntryJSON `json:"purged"`
-		Kept   []purgeEntryJSON `json:"kept"`
-	}{Purged: []purgeEntryJSON{}, Kept: []purgeEntryJSON{}}
-	for _, b := range hp.Purged {
-		out.Purged = append(out.Purged, purgeEntryJSON{Build: b.ID, Name: b.Name, Version: b.PackageVersion, Platform: b.Platform, Slot: b.Slot()})
-	}
-	for _, k := range hp.Kept {
-		n := k.Channels
-		out.Kept = append(out.Kept, purgeEntryJSON{Build: k.ID, Name: k.Name, Version: k.PackageVersion, Platform: k.Platform, Slot: k.Slot(), Channels: &n})
+func takenBackJSON(taken []release.TakeBack) []takenBackVersionJSON {
+	out := []takenBackVersionJSON{}
+	for _, tb := range taken {
+		out = append(out, takenBackVersionJSON{PackageType: shownType(tb.PackageType), Name: tb.Name, Version: tb.Version})
 	}
 	return out
 }

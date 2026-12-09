@@ -35,22 +35,25 @@ type Ingest struct {
 }
 
 // Ingested is an intake's result: the build in the catalogue, whether the source had its body
-// already (Existed), and the key that verified.
+// already (Existed), the key that verified, the body's hash, and the version its file names (a
+// refused file's too, once its footer was read: a cell refused as taken back checks it again when
+// its record is written).
 type Ingested struct {
 	Build   store.Build
 	Existed bool
 	Key     string
 	Hash    string
+	Version string
 }
 
 // Ingest takes a spooled upstream file into the catalogue as the upstream's build (spec
 // 0053 phase 4b: an upstream fills the catalogue; channels take its builds by their rules and
 // follows, PlaceArrivals): the signature with the upstream's keys, the footer against the cell, the
-// version filter, spec 0008's file checks, the tenant's block and the upstream's, then the source's
-// slot (another body of the version is a conflict: a version is immutable within its source) and
-// room, and the build lands, kept in the catalogue, with its arrival event (catalogue.arrival, with
-// the upstream's facts). The same body again is the build as it is (Existed), kept again. The
-// caller has authorized the run.
+// version filter, spec 0008's file checks, the tenant's block and the upstream's, the source's
+// take-backs (store.ErrWithdrawn), then the source's slot (another body of the version is a
+// conflict: a version is immutable within its source) and room, and the build lands, kept in the
+// catalogue, with its arrival event (catalogue.arrival, with the upstream's facts). The same body
+// again is the build as it is (Existed), kept again. The caller has authorized the run.
 func (s *Service) Ingest(ctx context.Context, a authz.Actor, t store.Tenant, sp *blob.Spool, in Ingest) (Ingested, error) {
 	f := sp.File()
 	key, ok := extfile.Verify(f.Hash, f.Signature, in.Keys)
@@ -62,6 +65,7 @@ func (s *Service) Ingest(ctx context.Context, a authz.Actor, t store.Tenant, sp 
 	if err != nil {
 		return res, err
 	}
+	res.Version = b.PackageVersion
 	b.Origin, b.OriginSignature = store.OriginUpstream, f.Signature
 	if b.Platform != in.Platform {
 		return res, fmt.Errorf("%w: the footer's platform is %q, the path's %q", store.ErrInvalid, b.Platform, in.Platform)
@@ -82,15 +86,16 @@ func (s *Service) Ingest(ctx context.Context, a authz.Actor, t store.Tenant, sp 
 		}
 		return res, err
 	}
-	// spec 0039: a body this upstream blocked is never taken from it again (placements check again)
-	if blocked, err := s.Store.UpstreamBlocked(ctx, in.UpstreamID, b.BodyHash); err != nil || blocked {
-		if err == nil {
-			err = fmt.Errorf("%w: the upstream revoked it", ErrBlocked)
-		}
-		return res, err
-	}
 	it := item{b: b, tenant: t.ID, visibility: in.Visibility, origin: store.OriginUpstream, originSignature: f.Signature, source: store.UpstreamSource(in.UpstreamID)}
 	it.b.Source = it.source
+	// spec 0053 phase 5b-1: no build of a version taken back from the source arrives again, refused
+	// before its slot, its room (an eviction) or its body is stored, a dry run's too, as
+	// AddToCatalogue refuses it (FindOrInsertBuild checks again, under the lock a take-back takes)
+	if taken, err := s.Store.TakenBack(ctx, it.b); err != nil {
+		return res, err
+	} else if taken {
+		return res, fmt.Errorf("%w: %s %s %s was taken back from this source", store.ErrWithdrawn, b.Name, b.PackageVersion, b.Platform)
+	}
 	if in.Provenance != nil {
 		it.provenance = in.Provenance(key)
 	}

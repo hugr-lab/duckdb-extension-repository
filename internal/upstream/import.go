@@ -248,13 +248,7 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 	if stopClass(streamErr) == "bundle" || streamErr == nil {
 		s.leftovers(ictx, t, targets, o.DryRun, b.Ended())
 	}
-	if streamErr == nil && !o.DryRun { // spec 0039: after the files, matched among each target's own builds
-		for _, tg := range targets {
-			if tg.active() {
-				s.importRevocations(ictx, t, tg)
-			}
-		}
-	}
+	// spec 0053 phase 5b-1 (the owner's): a manifest's revocations are never applied
 	// spec 0053 phase 4b: what the import brought is placed by the channels' rules and follows of each
 	// target now (a stopped import's too, unless the import's context ended: the placement pass catches up)
 	for _, tg := range targets {
@@ -578,7 +572,7 @@ func (s *Service) file(ctx context.Context, a authz.Actor, t store.Tenant, it bu
 	// refuse records the file's cells; only a deleting tenant comes back, and it stops the import
 	refuse := func(outcome string, err error) error {
 		for _, w := range todo {
-			if rerr := s.record(ctx, t, w.tg, w.ref.Cell, store.UpstreamCell{Outcome: outcome, Detail: err.Error()}, dryRun); rerr != nil {
+			if rerr := s.record(ctx, t, w.tg, w.ref.Cell, store.UpstreamCell{Outcome: outcome, Detail: err.Error()}, "", dryRun); rerr != nil {
 				return rerr
 			}
 		}
@@ -680,7 +674,7 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 		return nil
 	}
 	if f := sp.File(); f.Hash.String() != c.BodyHash {
-		return s.record(ctx, t, tg, c, store.UpstreamCell{Outcome: store.CellRejected, Detail: "bundle: the body hash differs from the manifest's"}, dryRun)
+		return s.record(ctx, t, tg, c, store.UpstreamCell{Outcome: store.CellRejected, Detail: "bundle: the body hash differs from the manifest's"}, "", dryRun)
 	}
 	u := tg.u
 	base := s.prefix(u)
@@ -716,6 +710,8 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 		rec.Outcome, rec.Detail = store.CellBlocked, err.Error()
 	case errors.Is(err, release.ErrConflict):
 		rec.Outcome, rec.Detail = store.CellConflict, err.Error()
+	case errors.Is(err, store.ErrWithdrawn): // spec 0053 phase 5b-1: the bundle's unchanged answer is enough next time
+		rec.Outcome, rec.Detail = store.CellTakenBack, err.Error()
 	case errors.Is(err, store.ErrBusy), errors.Is(err, store.ErrBuildGone), errors.Is(err, store.ErrStreamBusy),
 		errors.Is(err, store.ErrClaimLost), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
 		errors.Is(err, store.ErrSourceGone):
@@ -733,7 +729,11 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 		s.Log.Info("upstream: a bundle cell was not taken", "tenant", t.Name, "upstream", u.Name, "duckdb_version", c.DuckDBVersion,
 			"platform", c.Platform, "name", c.Name, "outcome", rec.Outcome, "reason", rec.Detail)
 	}
-	return s.record(ctx, t, tg, c, rec, dryRun)
+	refusedVersion := ""
+	if rec.Outcome == store.CellTakenBack {
+		refusedVersion = got.Version
+	}
+	return s.record(ctx, t, tg, c, rec, refusedVersion, dryRun)
 }
 
 // note counts a cell's outcome in its target's run.
@@ -747,9 +747,11 @@ func (tg *target) note(c bundle.Cell, outcome, detail string) {
 	}
 }
 
-// record counts a cell's outcome and, unless dry, records it as a run does, with the manifest's
-// etag and fetched_at. Only a deleting tenant is returned: it stops the import.
-func (s *Service) record(ctx context.Context, t store.Tenant, tg *target, c bundle.Cell, rec store.UpstreamCell, dryRun bool) error {
+// record counts a cell's outcome and, unless dry, records it as a run does (recordCell: over the
+// record the import read, refusedVersion a body refused as taken back), with the manifest's etag and
+// fetched_at. Only a deleting tenant is returned: it stops the import.
+func (s *Service) record(ctx context.Context, t store.Tenant, tg *target, c bundle.Cell, rec store.UpstreamCell, refusedVersion string,
+	dryRun bool) error {
 	k := [3]string{c.DuckDBVersion, c.Platform, c.Name}
 	tg.done[k] = true
 	tg.note(c, rec.Outcome, rec.Detail)
@@ -778,10 +780,7 @@ func (s *Service) record(ctx context.Context, t store.Tenant, tg *target, c bund
 		rec.BodyHash, rec.FetchedAt = prev.BodyHash, cmp.Or(prev.FetchedAt, rec.FetchedAt)
 	}
 	wctx := context.WithoutCancel(ctx)
-	err := s.Store.InTenantTx(wctx, t.ID, nil, func(tx *store.Tx) error {
-		if err := tx.PutCell(wctx, rec); err != nil {
-			return err
-		}
+	wrote, err := s.recordCell(wctx, t.ID, rec, prev, refusedVersion, func(tx *store.Tx) error {
 		if refusal[rec.Outcome] && rec.Outcome != prev.Outcome {
 			return tx.Event(wctx, t.ID, tg.res.actor, "upstream.rejected", "upstream:"+tg.u.Name,
 				map[string]any{"upstream": tg.u.Name, "duckdb_version": c.DuckDBVersion, "platform": c.Platform, "name": c.Name,
@@ -795,7 +794,9 @@ func (s *Service) record(ctx context.Context, t store.Tenant, tg *target, c bund
 	if err != nil {
 		s.Log.Warn("upstream: recording a bundle cell", "upstream", tg.u.Name, "error", err)
 	}
-	tg.last[k] = rec
+	if wrote {
+		tg.last[k] = rec
+	}
 	return nil
 }
 
@@ -832,15 +833,18 @@ func (s *Service) leftovers(ctx context.Context, t store.Tenant, targets []*targ
 					tg.note(c, store.CellUnchanged, "")
 					// the record stays, confirmed at the source as late as the bundle says
 					if !dryRun && c.FetchedAt.After(prev.FetchedAt) {
-						prev.FetchedAt = c.FetchedAt
-						if err := s.Store.InTenantTx(context.WithoutCancel(ctx), t.ID, nil, func(tx *store.Tx) error {
-							return tx.PutCell(context.WithoutCancel(ctx), prev)
+						confirmed := prev
+						confirmed.FetchedAt = c.FetchedAt
+						// over the record read: one cleared meanwhile stays cleared (recordCell)
+						if wrote, err := s.recordCell(context.WithoutCancel(ctx), t.ID, confirmed, prev, "", func(*store.Tx) error {
+							return nil
 						}); errors.Is(err, store.ErrDeleting) {
 							return
 						} else if err != nil {
 							s.Log.Warn("upstream: recording a bundle cell", "upstream", tg.u.Name, "error", err)
+						} else if wrote {
+							tg.last[k] = confirmed
 						}
-						tg.last[k] = prev
 					}
 					continue
 				}
@@ -857,7 +861,7 @@ func (s *Service) leftovers(ctx context.Context, t store.Tenant, targets []*targ
 				rec = store.UpstreamCell{Outcome: store.CellFailed,
 					Detail: "bundle: the exporting kista's outcome " + bundle.Text(c.Outcome, 64) + " is not known here: upgrade this kista"}
 			}
-			if err := s.record(ctx, t, tg, c, rec, dryRun); err != nil {
+			if err := s.record(ctx, t, tg, c, rec, "", dryRun); err != nil {
 				return
 			}
 		}

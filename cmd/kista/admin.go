@@ -71,7 +71,7 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   issuer remove <tenant> <name>                   removes its grants too
   issuer console <tenant> <name> (-client-id <id> [-scopes a,b] [-audience a] [-audience-parameter p] | -remove)
                   the administration console's public client at the issuer (spec 0015)
-  grant add <tenant> -principal kind:issuer|value -verb install|admin|publish|promote|audit... [-channel c]
+  grant add <tenant> -principal kind:issuer|value -verb install|admin|promote|audit... [-channel c]
             [-extension x | -extension-group g] [-type t]   a package type (spec 0034): a name's defaults to
                                                   duckdb_extension, a grant without one to * (every type)
   grant list <tenant> [-extension-group g] [-extension x [-type t]]
@@ -160,11 +160,20 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   put the tenant's own build into the catalogue (its source,
                                                   tenant:<tenant>): placed by the channels whose rules or
                                                   follows take it, or by hand (release place)
-  catalogue purge <tenant> <build-id>             delete a build no release holds; its slot is free again
-  catalogue withdraw <tenant> tenant:<tenant> <name> <version> -reason <text> [-type t]
-                                                  withdraw a version of the tenant's own (spec 0033): served nowhere
-                                                  in the tenant from then on, for good, and no build of it
-                                                  arrives again from that source
+  catalogue purge <build-id> [-drop-releases]     purge a build of any source no release holds (spec 0053): its body goes,
+                                                  its slot stays taken (the same body published again revives it);
+                                                  -drop-releases purges a taken-back build's dead releases first
+  catalogue take-back <source> <name> <version> -reason <text> [-type t]
+                                                  take back a version of a source (tenant:<tenant> or upstream:<id>;
+                                                  spec 0053): served and placed nowhere from then on, in every
+                                                  tenant, and no build of it arrives again from that source
+  catalogue take-backs [-source <source>] [-name <name>] [-type t]
+                                                  the take-backs of every source: a row per build of a version taken
+                                                  back and one for the version
+  catalogue lift <source> <name> <version> [-type t]
+                                                  lift a version's take-back (the server's alone): its builds are served
+                                                  again and placed by the rules that never placed them, and an
+                                                  upstream's version is fetched again
   catalogue meta <tenant> <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>]
                  [-repository <url>] [-license <text>] [-clear-summary] [-clear-icon] [-clear-docs] [-clear-homepage]
                  [-clear-repository] [-clear-license] [-type t]
@@ -178,19 +187,15 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                    register a public SSH key (ssh-ed25519 or ecdsa-sha2-nistp256) on the tenant: a request it
                    signs publishes as the tenant, into its own source (spec 0023; spec 0053)
   tenant publisher-key list <tenant>
-  tenant publisher-key remove <tenant> <key-id> [-purge-held]
-                                                  -purge-held: purge the builds it published that no release
-                                                  holds (a stolen key; spec 0053); those placed are kept,
-                                                  revoked: block their bodies
+  tenant publisher-key remove <tenant> <key-id> [-take-back-since <RFC 3339 time>]
+                                                  -take-back-since: take back every version of the tenant's own
+                                                  source it published at or after the time (a stolen key; spec
+                                                  0053 phase 5b-1)
   upstream add <tenant> <name> -kind duckdb-core|duckdb-community|repository
                -platforms <p,...> [-extensions <name,...|*>] [-prefix <https://...> -keys <sha256:...,...>] [-public]
-               [-mode mirror|pull-through|bundle] [-fetch eager|lazy] [-credential <name>] [-revocations]
+               [-mode mirror|pull-through|bundle] [-fetch eager|lazy] [-credential <name>]
                [-duckdb-versions <v,...>]   its matrix's DuckDB versions (spec 0053: default the server's registered ones)
   upstream duckdb-versions <tenant> <name> <v,...|->   the upstream's own DuckDB versions (- for the server's)
-  upstream revocations <tenant> <name> [on|off]   the source's revocations the upstream stored, and the switch
-                                                  applying them (spec 0039: a mirror of a kista, or bundle mode)
-  upstream revocation lift <tenant> <name> <build>   lift the upstream's revocation of a build: what it yanked
-                                                  is restored, and it is not applied again unless stronger
   upstream names <tenant> <name>                  the names a mirror's "*" took from its kista remote (spec 0039)
   upstream fetch <tenant> <name> eager|lazy       a mirror's fetch mode (spec 0032): lazy fetches the cells asked for
                                                   and its eager entries; sync fetches the whole matrix
@@ -361,8 +366,29 @@ func flags(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-// removedCommand names what replaces a command or a flag spec 0053 phases 4d and 5a removed (a usage
-// error, that line first); "" when args name none.
+// catalogueValueFlags are the catalogue command's flags that take a value (the others are boolean).
+var catalogueValueFlags = append([]string{"source", "name", "type", "reason", "icon"}, metaTextFlags...)
+
+// positionals are args without their flags: a flag named in valued takes the next argument as its
+// value unless it is written -flag=value; any other flag is boolean.
+func positionals(args, valued []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		f, ok := strings.CutPrefix(args[i], "-")
+		if !ok || f == "" {
+			out = append(out, args[i])
+			continue
+		}
+		f = strings.TrimPrefix(f, "-")
+		if !strings.Contains(f, "=") && slices.Contains(valued, f) {
+			i++ // its value
+		}
+	}
+	return out
+}
+
+// removedCommand names what replaces a command or a flag spec 0053 phases 4d, 5a and 5b removed (a
+// usage error, that line first); "" when args name none.
 func removedCommand(args []string) string {
 	if len(args) == 1 && args[0] == "publisher" { // spec 0053 phase 5a-3
 		return "publisher was removed (spec 0053 phase 5a): the tenant publishes as itself; its keys are " +
@@ -372,6 +398,17 @@ func removedCommand(args []string) string {
 		return ""
 	}
 	switch args[0] + " " + args[1] {
+	case "catalogue purge": // spec 0053 phase 5b-1: a build's id names it server-wide
+		if len(positionals(args[2:], catalogueValueFlags)) == 2 {
+			return "catalogue purge <tenant> <build-id> was removed (spec 0053 phase 5b-1): catalogue purge <build-id> " +
+				"[-drop-releases] (a build's id names it server-wide)"
+		}
+	case "catalogue withdraw": // spec 0053 phase 5b-1
+		return "catalogue withdraw was removed (spec 0053 phase 5b-1): catalogue take-back <source> <name> <version> -reason <text> " +
+			"(source tenant:<tenant> or upstream:<id>); catalogue lift <source> <name> <version> lifts it"
+	case "upstream revocations", "upstream revocation": // spec 0053 phase 5b-1 (the owner's)
+		return args[0] + " " + args[1] + " was removed (spec 0053 phase 5b-1): a remote's revocations are never read or applied; " +
+			"catalogue take-back <source> <name> <version> -reason <text> takes a version back, catalogue lift <source> <name> <version> lifts it"
 	case "release add":
 		return "release add was removed (spec 0053 phase 4d): catalogue add <tenant> <file> -name <name>, " +
 			"then release place <tenant>/<channel> -name <name> -source tenant:<tenant> -version <v>"
@@ -399,6 +436,11 @@ func removedCommand(args []string) string {
 		return "release place -early was removed (spec 0053 phase 4d): a placement by hand never waits for the channel's delay"
 	case args[0] == "upstream" && args[1] == "add" && flag("channel"):
 		return "upstream add -channel was removed (spec 0053 phase 4d): add the upstream, then channel follow <tenant>/<channel> upstream:<name>"
+	case args[0] == "upstream" && args[1] == "add" && flag("revocations"):
+		return "upstream add -revocations was removed (spec 0053 phase 5b-1): a remote's revocations are never read or applied"
+	case args[0] == "tenant" && args[1] == "publisher-key" && flag("purge-held"):
+		return "tenant publisher-key remove -purge-held was removed (spec 0053 phase 5b-1): -take-back-since <RFC 3339 time> takes back " +
+			"every version the key published since then"
 	case (args[0] == "tenant" && args[1] == "create" || args[0] == "blob" && (args[1] == "verify" || args[1] == "gc")) && flag("domain"):
 		return args[0] + " " + args[1] + " -domain was removed (spec 0053 phase 5a): one storage domain, default"
 	case args[0] == "tenant" && args[1] == "limits" && (flag("bytes") || flag("upstreams") || flag("publishers")):
@@ -1539,9 +1581,9 @@ func (a *adminCmd) block(ctx context.Context, sub string, args []string) error {
 func (a *adminCmd) publisherKey(ctx context.Context, sub string, args []string) error {
 	fs := flag.NewFlagSet("tenant publisher-key", flag.ContinueOnError)
 	expires := fs.String("expires", "", "")
-	purgeHeld := fs.Bool("purge-held", false, "") // spec 0053: a revoked key's builds no release holds
+	takeBackSince := fs.String("take-back-since", "", "") // spec 0053 phase 5b-1: a stolen key's versions
 	pos, err := flags(fs, args)
-	if err != nil || *purgeHeld && sub != "remove" {
+	if err != nil || *takeBackSince != "" && sub != "remove" {
 		return errUsage
 	}
 	switch {
@@ -1597,32 +1639,31 @@ func (a *adminCmd) publisherKey(ctx context.Context, sub string, args []string) 
 			}
 		})
 	case sub == "remove" && len(pos) == 2:
-		hp, err := a.svc.Auth.RemovePublisherKey(ctx, a.actor, pos[0], pos[1], *purgeHeld)
+		var since time.Time
+		if *takeBackSince != "" {
+			if since, err = time.Parse(time.RFC3339, *takeBackSince); err != nil || since.IsZero() {
+				return fmt.Errorf("%w: -take-back-since <RFC 3339 time>", errUsage)
+			}
+		}
+		taken, err := a.svc.Auth.RemovePublisherKey(ctx, a.actor, pos[0], pos[1], since)
 		if err != nil {
 			return err
 		}
-		a.logf("tenant publisher-key remove %s %s%s", pos[0], pos[1], map[bool]string{true: " (its unreleased builds purged)"}[*purgeHeld])
-		if *purgeHeld { // spec 0053: what the purge did; the builds placed are kept, revoked
-			a.purged(hp)
+		if since.IsZero() {
+			a.logf("tenant publisher-key remove %s %s", pos[0], pos[1])
+			break
 		}
+		a.logf("tenant publisher-key remove %s %s: %d versions published since %s taken back", pos[0], pos[1], len(taken),
+			since.UTC().Format(time.RFC3339))
+		a.table("TYPE\tNAME\tVERSION", func(w io.Writer) { // spec 0053 phase 5b-1: what the removal took back
+			for _, tb := range taken {
+				fmt.Fprintf(w, "%s\t%s\t%s\n", tb.PackageType, tb.Name, tb.Version)
+			}
+		})
 	default:
 		return errUsage
 	}
 	return nil
-}
-
-// purged prints what a key's removal with -purge-held purged and kept (spec 0053: every build it
-// published that no release holds is purged; one placed is kept, revoked, still served until its body
-// is blocked).
-func (a *adminCmd) purged(hp tenants.HeldPurge) {
-	fmt.Fprintf(a.out, "purged %d builds no release held\n", len(hp.Purged))
-	if len(hp.Kept) > 0 {
-		a.table("KEPT (REVOKED, STILL SERVED: BLOCK THEM)\tNAME\tVERSION\tPLATFORM\tSLOT\tCHANNELS", func(w io.Writer) {
-			for _, k := range hp.Kept {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\n", k.ID, k.Name, k.PackageVersion, k.Platform, k.Slot(), k.Channels)
-			}
-		})
-	}
 }
 
 func commaList(s string) []string {
@@ -1655,15 +1696,15 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 	cred := fs.String("credential", "", "")
 	fetch := fs.String("fetch", "", "")
 	sync := fs.Bool("sync", false, "")
-	revocations := fs.Bool("revocations", false, "")
 	duckdbVersions := fs.String("duckdb-versions", "", "")
 	pos, err := flags(fs, args)
 	if err != nil {
 		return err
 	}
 	show := func(u store.Upstream) {
-		fmt.Fprintf(a.out, "name: %s\nkind: %s\nmode: %s\nstate: %s\nvisibility: %s\nplatforms: %s\n", u.Name, u.Kind, u.Mode, u.State,
-			u.Visibility, strings.Join(u.Platforms, ","))
+		// spec 0053 phase 5b-1: its id, how the server's catalogue routes name its source (upstream:<id>)
+		fmt.Fprintf(a.out, "name: %s\nid: %s\nkind: %s\nmode: %s\nstate: %s\nvisibility: %s\nplatforms: %s\n", u.Name, u.ID, u.Kind, u.Mode,
+			u.State, u.Visibility, strings.Join(u.Platforms, ","))
 		if u.Mode == store.ModeMirror {
 			fmt.Fprintf(a.out, "fetch: %s\n", u.FetchMode)
 		}
@@ -1676,8 +1717,8 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		if len(u.DuckDBVersions) > 0 { // spec 0053 phase 4b: its own matrix; none: the server's
 			fmt.Fprintf(a.out, "duckdb versions: %s\n", strings.Join(u.DuckDBVersions, ","))
 		}
-		if u.RemoteKista || u.Revocations { // spec 0039
-			fmt.Fprintf(a.out, "remote kista: %v\nrevocations: %s\n", u.RemoteKista, map[bool]string{true: "on", false: "off"}[u.Revocations])
+		if u.RemoteKista { // spec 0039: its names route answered kista's shape
+			fmt.Fprintln(a.out, "remote kista: true")
 		}
 		if u.BundleID != "" {
 			fmt.Fprintf(a.out, "last bundle: %s (made %s)\n", u.BundleID, ts(u.BundleCreatedAt))
@@ -1702,7 +1743,7 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 	case sub == "add" && len(pos) == 2:
 		sp := upstream.Spec{Name: pos[1], Kind: *kind, Prefix: *prefix, Keys: commaList(*keys),
 			Platforms: commaList(*platforms), Visibility: store.Private, Mode: *mode, Credential: *cred, FetchMode: *fetch,
-			Revocations: *revocations, DuckDBVersions: commaList(*duckdbVersions)}
+			DuckDBVersions: commaList(*duckdbVersions)}
 		if *public {
 			sp.Visibility = store.Public
 		}
@@ -1719,7 +1760,8 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		if err != nil {
 			return err
 		}
-		a.table("NAME\tKIND\tMODE\tSTATE\tVISIBILITY\tEXTENSIONS\tLAST RUN", func(w io.Writer) {
+		// spec 0053 phase 5b-1: the id last, how the server's catalogue routes name its source (upstream:<id>)
+		a.table("NAME\tKIND\tMODE\tSTATE\tVISIBILITY\tEXTENSIONS\tLAST RUN\tID", func(w io.Writer) {
 			for _, u := range us {
 				last := "-"
 				if !u.LastRunAt.IsZero() {
@@ -1729,7 +1771,7 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 				if u.FetchMode == store.FetchLazy {
 					m += " (lazy)"
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n", u.Name, u.Kind, m, u.State, u.Visibility, len(u.Entries), last)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", u.Name, u.Kind, m, u.State, u.Visibility, len(u.Entries), last, u.ID)
 			}
 		})
 	case sub == "show" && len(pos) == 2:
@@ -1773,31 +1815,6 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 			return err
 		}
 		a.logf("upstream fetch %s %s %s", pos[0], pos[1], pos[2])
-	case sub == "revocations" && (len(pos) == 2 || len(pos) == 3): // spec 0039
-		if len(pos) == 3 {
-			if pos[2] != "on" && pos[2] != "off" {
-				return errUsage
-			}
-			if _, err := a.svc.Upstreams.SetRevocations(ctx, a.actor, pos[0], pos[1], pos[2] == "on", 0); err != nil {
-				return err
-			}
-			a.logf("upstream revocations %s %s %s", pos[0], pos[1], pos[2])
-		}
-		u, err := a.svc.Upstreams.Get(ctx, a.actor, pos[0], pos[1])
-		if err != nil {
-			return err
-		}
-		rs, err := a.svc.Upstreams.RevocationsOf(ctx, a.actor, pos[0], pos[1])
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(a.out, "remote kista: %v\nrevocations: %s\n", u.RemoteKista, map[bool]string{true: "on", false: "off"}[u.Revocations])
-		a.table("BUILD\tNAME\tVERSION\tPLATFORM\tSTATE\tAPPLIED\tLIFTED\tREASON", func(w io.Writer) {
-			for _, r := range rs {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.BuildID, r.Name, r.PackageVersion, r.Platform, r.State,
-					dash(r.AppliedState), dash(r.LiftedState), r.Reason)
-			}
-		})
 	case sub == "names" && len(pos) == 2: // spec 0039 PR 2
 		u, err := a.svc.Upstreams.Get(ctx, a.actor, pos[0], pos[1])
 		if err != nil {
@@ -1806,12 +1823,6 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		for _, n := range u.Discovered {
 			fmt.Fprintln(a.out, n)
 		}
-	case sub == "revocation" && len(pos) == 4 && pos[0] == "lift": // spec 0039
-		n, err := a.svc.Upstreams.LiftRevocation(ctx, a.actor, pos[1], pos[2], pos[3], 0)
-		if err != nil {
-			return err
-		}
-		a.logf("upstream revocation lift %s %s %s: %d releases restored", pos[1], pos[2], pos[3], n)
 	case sub == "credentials" && len(pos) == 0:
 		a.table("NAME\tKIND\tTENANTS\tPREFIXES\tPUBLIC", func(w io.Writer) {
 			for _, i := range a.svc.Upstreams.Credentials.Infos() {
@@ -2608,8 +2619,9 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 	source := fs.String("source", "", "")
 	name := fs.String("name", "", "")
 	private := fs.Bool("private", false, "")
-	ptype := fs.String("type", "", "")    // spec 0034: the catalogue's package type
-	reason := fs.String("reason", "", "") // spec 0033 phase B: a withdrawal's
+	ptype := fs.String("type", "", "")                  // spec 0034: the catalogue's package type
+	reason := fs.String("reason", "", "")               // spec 0053 phase 5b-1: a take-back's
+	dropReleases := fs.Bool("drop-releases", false, "") // spec 0053 phase 5b-1: a purge's
 	// spec 0036: an entry's metadata; spec 0050: its links and its licence text
 	iconFile, clearIcon := fs.String("icon", "", ""), fs.Bool("clear-icon", false, "")
 	text, clearText := map[string]*string{}, map[string]*bool{}
@@ -2638,7 +2650,12 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		edit.clear[m] = *clearText[m]
 		metaFlags = metaFlags || set[m] || *clearText[m]
 	}
-	if *reason != "" && sub != "withdraw" || sub == "withdraw" && (*source != "" || *name != "" || *private) ||
+	if sub == "purge" && set["type"] { // spec 0053 phase 5b-1: a purge by build id takes no package type
+		return fmt.Errorf("%w: catalogue purge <build-id> takes no -type: the id names the build, whatever its type", errUsage)
+	}
+	if *reason != "" && sub != "take-back" || *dropReleases && sub != "purge" ||
+		(sub == "take-back" || sub == "lift" || sub == "purge") && (*source != "" || *name != "" || *private) ||
+		sub == "take-backs" && *private ||
 		metaFlags && sub != "meta" || sub == "meta" && (*source != "" || *name != "" || *private || *reason != "") ||
 		set["icon"] && (*clearIcon || *iconFile == "") {
 		return errUsage // a flag another subcommand takes, or two that contradict
@@ -2646,16 +2663,44 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 	switch {
 	case sub == "meta" && len(pos) == 3:
 		return a.catalogueMeta(ctx, pos, typ, metaFlags, edit)
-	case sub == "withdraw" && len(pos) == 4 && *reason != "":
-		w, err := a.svc.Releases.Withdraw(ctx, a.actor, pos[0], typ, pos[1], pos[2], pos[3], *reason)
+	case sub == "take-back" && len(pos) == 3 && *reason != "": // spec 0053 phase 5b-1: the server's, any source
+		tb, err := a.svc.Releases.TakeBack(ctx, a.actor, "", pos[0], typ, pos[1], pos[2], *reason)
 		if err != nil {
 			return err
 		}
-		if w.Already {
-			fmt.Fprintln(a.errw, "the version was withdrawn already")
-			return nil
+		switch {
+		case tb.Already && len(tb.Rows) == 0:
+			fmt.Fprintln(a.errw, "the version was taken back already, with this reason")
+		case tb.Already: // taken back again: the rows take this reason and actor (a new reason is served and told)
+			a.logf("catalogue take-back %s %s %s again, its rows taking this reason (%d rows)", pos[0], pos[1], pos[2], len(tb.Rows))
+		default:
+			a.logf("catalogue take-back %s %s %s (%d rows, %d builds)", pos[0], pos[1], pos[2], len(tb.Rows), len(tb.Builds))
 		}
-		a.logf("catalogue withdraw %s %s %s %s (%d entries)", pos[0], pos[1], pos[2], pos[3], len(w.Builds))
+	case sub == "take-backs" && len(pos) == 0:
+		f := store.TakeBackFilter{Source: *source, Name: *name}
+		if set["type"] {
+			f.PackageType = typ
+		}
+		rows, err := a.svc.Releases.TakeBacks(ctx, a.actor, "", f)
+		if err != nil {
+			return err
+		}
+		a.table("SOURCE\tNAME\tVERSION\tPLATFORM\tBODY\tBY\tTAKEN\tREASON", func(w io.Writer) {
+			for _, r := range rows {
+				body := r.BodyHash
+				if len(body) > 12 {
+					body = body[:12]
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Label, r.Name, r.Version, dash(r.Platform), dash(body),
+					r.By, ts(r.At), r.Reason)
+			}
+		})
+	case sub == "lift" && len(pos) == 3: // spec 0053 phase 5b-1: the server's alone
+		l, err := a.svc.Releases.LiftTakeBack(ctx, a.actor, pos[0], typ, pos[1], pos[2])
+		if err != nil {
+			return err
+		}
+		a.logf("catalogue lift %s %s %s (%d rows, %d builds)", pos[0], pos[1], pos[2], len(l.Rows), len(l.Builds))
 	case sub == "add" && len(pos) == 2 && *name != "":
 		in := a.in
 		if pos[1] != "-" {
@@ -2699,26 +2744,30 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		for _, p := range placed {
 			a.logf("placed in %s (%s)", p.Channel, p.State)
 		}
-	case sub == "purge" && len(pos) == 2:
-		b, err := a.svc.Releases.PurgeEntry(ctx, a.actor, pos[0], pos[1])
+	case sub == "purge" && len(pos) == 1: // spec 0053 phase 5b-1: the server's, any source's build
+		b, dropped, err := a.svc.Releases.PurgeBuild(ctx, a.actor, pos[0], *dropReleases)
 		if err != nil {
 			return err
 		}
-		a.logf("catalogue purge %s %s %s %s %s", pos[0], b.Name, b.PackageVersion, b.Platform, b.Slot())
+		label, err := a.svc.Store.SourceLabel(ctx, b.Source)
+		if err != nil {
+			label = b.Source
+		}
+		a.logf("catalogue purge %s %s %s %s %s %s (%d releases dropped)", b.ID, label, b.Name, b.PackageVersion, b.Platform, b.Slot(), len(dropped))
 	case sub == "list" && len(pos) == 1:
 		es, err := a.svc.Releases.Catalogue(ctx, a.actor, pos[0], typ, *source, *name)
 		if err != nil {
 			return err
 		}
-		a.table("SOURCE\tNAME\tVERSIONS\tRULES\tREVOKED\tWITHDRAWN", func(w io.Writer) {
+		a.table("SOURCE\tNAME\tVERSIONS\tRULES\tTAKEN BACK", func(w io.Writer) {
 			for _, e := range es {
 				var rules []string
 				for ch, mode := range e.Rules {
 					rules = append(rules, ch+"="+mode)
 				}
 				slices.Sort(rules)
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", e.Source, e.Name, strings.Join(e.Versions, " "), dash(strings.Join(rules, " ")),
-					dash(strings.Join(e.Revoked, " ")), dash(strings.Join(e.Withdrawn, " ")))
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", e.Source, e.Name, strings.Join(e.Versions, " "), dash(strings.Join(rules, " ")),
+					dash(strings.Join(e.Withdrawn, " ")))
 			}
 		})
 	case sub == "show" && len(pos) == 3:
@@ -2731,22 +2780,19 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 			return err
 		}
 		// the build's id last: what catalogue purge takes
-		a.table("VERSION\tPLATFORM\tSLOT\tBODY\tVISIBILITY\tORIGIN\tCREATED\tRELEASED IN\tREVOKED\tWITHDRAWN\tID", func(w io.Writer) {
+		a.table("VERSION\tPLATFORM\tSLOT\tBODY\tVISIBILITY\tORIGIN\tCREATED\tRELEASED IN\tTAKEN BACK\tREASON\tID", func(w io.Writer) {
 			for _, v := range vs {
 				for _, b := range v.Builds {
 					var in []string
 					for _, p := range b.Placed {
 						in = append(in, p.Channel+"("+p.State+")")
 					}
-					revoked, withdrawn := "-", "-"
-					if b.Revoked() {
-						revoked = ts(b.RevokedAt)
-					}
-					if b.Withdrawn() {
-						withdrawn = ts(b.WithdrawnAt) + " " + b.WithdrawnReason
+					taken, why := "-", "-"
+					if b.Withdrawn() { // spec 0053 phase 5b-1: its take-back's reason goes with the mark
+						taken, why = ts(b.WithdrawnAt), dash(b.WithdrawnReason)
 					}
 					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Version, b.Platform, b.Slot(), b.BodyHash[:12], b.Visibility,
-						b.Origin, ts(b.CreatedAt), dash(strings.Join(in, " ")), revoked, withdrawn, b.ID)
+						b.Origin, ts(b.CreatedAt), dash(strings.Join(in, " ")), taken, why, b.ID)
 				}
 			}
 		})

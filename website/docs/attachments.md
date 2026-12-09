@@ -12,8 +12,8 @@ build, and it belongs to the tenant that holds the binary.
 Documents come from two places:
 
 - the tenant's administrators (origin `tenant`);
-- the tenant's CI, next to its build, signing with one of the tenant's publisher keys, or a
-  principal holding `publish` (origin `publisher`, SBOMs and provenance only).
+- the tenant's CI, next to its build, signing with one of the tenant's publisher keys (origin
+  `publisher`, SBOMs and provenance only; spec 0053 phase 5b-1: no grant carries `publish`).
 
 kista takes a document on its source's word: no document carries a signed statement, and none
 travels between kistas or in a bundle. Feeds, issuers' statements and attestation keys were removed
@@ -195,9 +195,8 @@ bytes.
 
 - A tenant administrator, or an administrator of the extension (or of an extension group that
   includes it) whose grant has no channel: any kind, origin `tenant`.
-- One of the tenant's publisher keys (any extension), or a principal holding `publish` on the
-  extension with no channel scope: `sbom` and `provenance` only, origin `publisher`, and only for a
-  body that one of its own publications brought into the tenant (a build it published into the
+- One of the tenant's publisher keys (any extension): `sbom` and `provenance` only, origin
+  `publisher`, and only for a body that one of the tenant's publications brought into the tenant (a build it published into the
   catalogue, or a release a channel publication made before) and that no other source of the tenant
   holds: a body an upstream also has takes documents of origin `tenant` only (a removed source's
   leftover builds hold nothing here). A key removed while its attachment is in flight fails it

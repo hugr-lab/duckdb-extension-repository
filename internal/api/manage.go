@@ -99,6 +99,16 @@ func (h *Handler) serviceErr(w http.ResponseWriter, err error, bodyRef bool) {
 	case errors.Is(err, authz.ErrDenied):
 		note(w, func(sw *statusWriter) { sw.refused = true })
 		notFound(w)
+	case errors.Is(err, authz.ErrServerOnly): // spec 0053 phase 5b-1: publishers.tenant_keys off
+		note(w, func(sw *statusWriter) { sw.refused = true })
+		problem(w, http.StatusForbidden, typeForbidden, strings.TrimPrefix(err.Error(), authz.ErrServerOnly.Error()+": "))
+	case errors.Is(err, store.ErrReleased): // spec 0053 phase 5b-1: a purge of a released build
+		problem(w, http.StatusConflict, typeConflict, publicRefusal(err))
+	case errors.Is(err, store.ErrNotFound) && errors.Is(err, store.ErrNoSource) && !bodyRef:
+		// spec 0053 phase 5b-1: a source the server's catalogue routes name (a server administrator's,
+		// whose routes are refused to anyone else first), by its forms until 5b-5
+		writeProblem(w, http.StatusNotFound, typeNotFound, "no such source: a tenant's is tenant:<name>, an upstream's upstream:<id> "+
+			"(the id its upstream's answer shows)", true)
 	case errors.Is(err, store.ErrNotFound):
 		if bodyRef {
 			problem(w, http.StatusBadRequest, typeInvalid, "a name in the body does not exist")
@@ -343,7 +353,11 @@ type tenantOut struct {
 	SuspendedAt string       `json:"suspended_at,omitempty"`
 	DeletableAt string       `json:"deletable_at,omitempty"` // server administrators only
 	Deletion    *deletionOut `json:"deletion,omitempty"`     // server administrators only
-	ETag        string       `json:"etag"`
+	// TenantKeys is the server's publishers.tenant_keys (spec 0053 phase 5b-1): false, a server
+	// administrator adds and removes the tenant's publisher keys and its principals upload nothing by
+	// hand (the console hides those controls)
+	TenantKeys bool   `json:"tenant_keys"`
+	ETag       string `json:"etag"`
 }
 
 type deletionOut struct {
@@ -383,9 +397,9 @@ func (h *Handler) withDeletion(o tenantOut, t store.Tenant, d *store.Deletion, c
 
 func versionTag(v int64) string { return `"v` + strconv.FormatInt(v, 10) + `"` }
 
-func tenantOf(t store.Tenant) tenantOut {
+func (h *Handler) tenantOf(t store.Tenant) tenantOut {
 	return tenantOut{Name: t.Name, DisplayName: t.DisplayName, State: t.Phase(), CreatedAt: t.CreatedAt.UTC().Format(time.RFC3339),
-		SuspendedAt: rfc3339(t.SuspendedAt), ETag: versionTag(t.Version)}
+		SuspendedAt: rfc3339(t.SuspendedAt), TenantKeys: h.o.Releases == nil || !h.o.Releases.TenantKeysOff, ETag: versionTag(t.Version)}
 }
 
 func (h *Handler) listTenants(w http.ResponseWriter, r *http.Request, c caller, _ params) {
@@ -407,7 +421,7 @@ func (h *Handler) listTenants(w http.ResponseWriter, r *http.Request, c caller, 
 	ts, next := paged(ts, func(t store.Tenant) string { return t.Name }, limit, after)
 	out := []tenantOut{}
 	for _, t := range ts {
-		out = append(out, h.withDeletion(tenantOf(t), t, nil, c))
+		out = append(out, h.withDeletion(h.tenantOf(t), t, nil, c))
 	}
 	reply(w, r, http.StatusOK, list("tenants", out, next), "", noStore)
 }
@@ -433,7 +447,7 @@ func (h *Handler) createTenant(w http.ResponseWriter, r *http.Request, c caller,
 		h.serviceErr(w, err, false)
 		return
 	}
-	created(w, r, "/api/v1/tenants/"+esc(t.Name), tenantOf(t), versionTag(t.Version))
+	created(w, r, "/api/v1/tenants/"+esc(t.Name), h.tenantOf(t), versionTag(t.Version))
 }
 
 func (h *Handler) getTenant(w http.ResponseWriter, r *http.Request, c caller, p params) {
@@ -444,7 +458,7 @@ func (h *Handler) getTenant(w http.ResponseWriter, r *http.Request, c caller, p 
 			h.serviceErr(w, err, false)
 			return
 		}
-		reply(w, r, http.StatusOK, h.withDeletion(tenantOf(t), t, d, c), versionTag(t.Version), noStore)
+		reply(w, r, http.StatusOK, h.withDeletion(h.tenantOf(t), t, d, c), versionTag(t.Version), noStore)
 		return
 	}
 	t, err := h.o.Tenants.GetTenant(r.Context(), a, p["t"])
@@ -452,7 +466,7 @@ func (h *Handler) getTenant(w http.ResponseWriter, r *http.Request, c caller, p 
 		h.serviceErr(w, err, false)
 		return
 	}
-	reply(w, r, http.StatusOK, tenantOf(t), versionTag(t.Version), noStore)
+	reply(w, r, http.StatusOK, h.tenantOf(t), versionTag(t.Version), noStore)
 }
 
 // deleteTenant starts a suspended tenant's deletion (spec 0019): an exact If-Match, 202 while the
@@ -477,7 +491,7 @@ func (h *Handler) deleteTenant(w http.ResponseWriter, r *http.Request, c caller,
 		h.serviceErr(w, err, false)
 		return
 	}
-	reply(w, r, http.StatusAccepted, h.withDeletion(tenantOf(t), t, &d, c), versionTag(t.Version), noStore)
+	reply(w, r, http.StatusAccepted, h.withDeletion(h.tenantOf(t), t, &d, c), versionTag(t.Version), noStore)
 }
 
 func (h *Handler) suspend(w http.ResponseWriter, r *http.Request, c caller, p params) {
@@ -516,7 +530,7 @@ func (h *Handler) setTenantState(w http.ResponseWriter, r *http.Request, c calle
 		h.serviceErr(w, err, false)
 		return
 	}
-	reply(w, r, http.StatusOK, h.withDeletion(tenantOf(t), t, nil, c), versionTag(t.Version), noStore)
+	reply(w, r, http.StatusOK, h.withDeletion(h.tenantOf(t), t, nil, c), versionTag(t.Version), noStore)
 }
 
 // --- audiences ---

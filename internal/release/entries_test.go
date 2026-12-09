@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,8 +40,8 @@ func TestCatalogueSlot(t *testing.T) {
 		if _, _, err := en.rel.AddToCatalogue(ctx, admin, "acme", bytes.NewReader(other), release.AddOptions{Name: "tresor"}); !errors.Is(err, release.ErrSlot) {
 			t.Fatalf("the tenant's other 1.0: %v", err)
 		}
-		// a version once released stays the source's after its release is purged and its build
-		// collected: the purged slot is its tombstone, and its entry is not purged
+		// a version once released stays the source's after its release is purged: its build, landed
+		// still, is purged into a tombstone (spec 0053 phase 5b-1), never collected, its slot taken
 		p.publish(t, cpp("2.0"))
 		ch, _ := p.st.GetChannel(ctx, "acme", "staging")
 		rs, _ := p.st.ListReleases(ctx, ch.ID, "tresor")
@@ -56,11 +57,14 @@ func TestCatalogueSlot(t *testing.T) {
 		if _, err := p.rel.Purge(ctx, admin, "acme", "staging", "tresor", r2.ID, 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.rel.PurgeEntry(ctx, admin, "acme", r2.BuildID); !errors.Is(err, store.ErrConflict) {
+		if gone, err := p.st.DeleteBuild(ctx, r2.BuildID, time.Now().Add(48*time.Hour)); err != nil || gone {
+			t.Fatalf("a landed build collected: %v %v", gone, err)
+		}
+		if _, err := p.rel.PurgeEntry(ctx, admin, "acme", r2.BuildID); err != nil {
 			t.Fatalf("the entry of a version once released, purged: %v", err)
 		}
-		if gone, err := p.st.DeleteBuild(ctx, r2.BuildID, time.Now().Add(48*time.Hour)); err != nil || !gone {
-			t.Fatalf("collected: %v %v", gone, err)
+		if gone, err := p.st.DeleteBuild(ctx, r2.BuildID, time.Now().Add(48*time.Hour)); err != nil || gone {
+			t.Fatalf("a tombstone collected: %v %v", gone, err)
 		}
 		if _, _, err := p.catalogueOnly(t, cpp("2.0"), "tresor_duckdb_cpp_init", "again"); !errors.Is(err, release.ErrSlot) {
 			t.Fatalf("another body of a version once released: %v", err)
@@ -69,9 +73,9 @@ func TestCatalogueSlot(t *testing.T) {
 }
 
 // Spec 0033: publishing into the catalogue only lands the build, placed nowhere and kept from the
-// collector; the same body again is the build; a DuckDB version the server does not know is refused;
-// a purge frees the slot; the catalogue keeps a source's catalogue.keep_landed newest landed versions
-// of a name (3 by default).
+// collector; the same body again is the build; a DuckDB version the server does not know is refused.
+// Spec 0053 phase 5b-1: a purge keeps the slot taken (a tombstone), the same body revives it, a
+// released build is not purged, and the trim leaves a tenant source's builds landed, however many.
 func TestCatalogueOnly(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
@@ -94,25 +98,28 @@ func TestCatalogueOnly(t *testing.T) {
 		if dead, err := p.st.DeadBuilds(ctx, time.Now().Add(time.Hour), "", 100); err != nil || len(dead) != 0 {
 			t.Fatalf("a landed build collectable: %v %v", dead, err)
 		}
-		// purged: its slot is free, another body of 1.0 is taken
+		// purged: its slot stays taken, the same body revives it (a new arrival, its id kept)
 		if _, err := p.rel.PurgeEntry(ctx, admin, "acme", b.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := p.catalogueOnly(t, cpp("1.0"), "tresor_duckdb_cpp_init", "fixed"); err != nil {
-			t.Fatalf("1.0 again after the purge: %v", err)
+		if _, _, err := p.catalogueOnly(t, cpp("1.0"), "tresor_duckdb_cpp_init", "fixed"); !errors.Is(err, release.ErrSlot) {
+			t.Fatalf("another body of 1.0 after the purge: %v", err)
+		}
+		if again, existed, err := p.catalogueOnly(t, cpp("1.0")); err != nil || existed || again.ID != b.ID {
+			t.Fatalf("1.0 again after the purge: %+v %v %v", again, existed, err)
 		}
 		// a released build is not purged
 		p.publish(t, cpp("2.0"))
 		bs, _ := p.st.SourceBuilds(ctx, ch.TenantID, pkgtype.DuckDBExtension, p.own, "tresor")
 		for _, x := range bs {
 			if x.PackageVersion == "2.0" {
-				if _, err := p.rel.PurgeEntry(ctx, admin, "acme", x.ID); !errors.Is(err, store.ErrConflict) {
+				if _, err := p.rel.PurgeEntry(ctx, admin, "acme", x.ID); !errors.Is(err, store.ErrReleased) {
 					t.Fatalf("a released build purged: %v", err)
 				}
 			}
 		}
-		// the newest keep_landed landed versions of a (name, platform, slot) stay; older ones are left to
-		// the collector; another slot's are counted apart
+		// a tenant source's landed builds stay, however many (spec 0053 phase 5b-1: the trim takes
+		// upstream sources only)
 		must(t, func() error {
 			_, err := p.ten.AddVersion(ctx, admin, "v2.1.0", "release", []string{"v1.5.6", "v2.0.0"})
 			return err
@@ -127,45 +134,20 @@ func TestCatalogueOnly(t *testing.T) {
 		if _, _, err := p.catalogueOnly(t, on21); err != nil {
 			t.Fatal(err)
 		}
-		n, err := p.rel.TrimLanded(ctx)
-		if err != nil || n != 1 {
+		p.rel.KeepLanded = 1
+		if n, err := p.rel.TrimLanded(ctx); err != nil || n != 0 {
 			t.Fatalf("trimmed: %d %v", n, err)
 		}
-		dead, err := p.st.DeadBuilds(ctx, time.Now().Add(48*time.Hour), "", 100)
-		if err != nil || len(dead) != 1 {
+		if dead, err := p.st.DeadBuilds(ctx, time.Now().Add(48*time.Hour), "", 100); err != nil || len(dead) != 0 {
 			t.Fatalf("collectable after the trim: %v %v", dead, err)
-		}
-		bs, _ = p.st.SourceBuilds(ctx, ch.TenantID, pkgtype.DuckDBExtension, p.own, "tresor")
-		for _, x := range bs {
-			if x.ID == dead[0] && x.PackageVersion != "1.0" {
-				t.Fatalf("trimmed %s, not the oldest", x.PackageVersion)
-			}
-		}
-		if gone, err := p.st.DeleteBuild(ctx, dead[0], time.Now().Add(48*time.Hour)); err != nil || !gone {
-			t.Fatalf("collected: %v %v", gone, err)
-		}
-		// spec 0053 phase 5a: catalogue.keep_landed is a setting; at 2 the next oldest, 1.1, goes too
-		p.rel.KeepLanded = 2
-		if n, err := p.rel.TrimLanded(ctx); err != nil || n != 1 {
-			t.Fatalf("trimmed at keep_landed 2: %d %v", n, err)
-		}
-		dead, err = p.st.DeadBuilds(ctx, time.Now().Add(48*time.Hour), "", 100)
-		if err != nil || len(dead) != 1 {
-			t.Fatalf("collectable at keep_landed 2: %v %v", dead, err)
-		}
-		bs, _ = p.st.SourceBuilds(ctx, ch.TenantID, pkgtype.DuckDBExtension, p.own, "tresor")
-		for _, x := range bs {
-			if x.ID == dead[0] && x.PackageVersion != "1.1" {
-				t.Fatalf("trimmed %s at keep_landed 2, not 1.1", x.PackageVersion)
-			}
 		}
 	})
 }
 
-// Spec 0033: a source's builds placed nowhere hold at most catalogue.max_bytes, the backlog counted:
-// a new build beyond it is refused (though alone it would fit), the same body again is not new, an
-// administrator's add on the bounded service is not bounded, and a purge makes room (spec 0053 phase
-// 5a: catalogue.max_entries is gone).
+// Spec 0033: a source's backlog holds at most catalogue.max_bytes (spec 0053 phase 5b-1: its stored
+// bodies): a new build beyond it is refused (though alone it would fit), told to purge, the same body
+// again is not new, an administrator's add on the bounded service is not bounded, and a purge makes
+// room, a tombstone counting nothing (spec 0053 phase 5a: catalogue.max_entries is gone).
 func TestCatalogueFull(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
@@ -182,8 +164,9 @@ func TestCatalogueFull(t *testing.T) {
 		if err != nil || used == 0 {
 			t.Fatalf("the backlog: %d %v", used, err)
 		}
-		p.pubs.MaxBytes = used // the two bodies placed nowhere fill it
-		if _, _, err := p.catalogueOnly(t, cpp("1.2")); !errors.Is(err, store.ErrCatalogueFull) {
+		p.pubs.MaxBytes = used // the two bodies fill it
+		if _, _, err := p.catalogueOnly(t, cpp("1.2")); !errors.Is(err, store.ErrCatalogueFull) ||
+			!strings.Contains(err.Error(), "purge builds no release holds") || strings.Contains(err.Error(), "yank") {
 			t.Fatalf("beyond the bound: %v", err)
 		}
 		if _, existed, err := p.catalogueOnly(t, cpp("1.1")); err != nil || !existed {

@@ -60,21 +60,29 @@ func (h *Handler) setChannelHold(w http.ResponseWriter, r *http.Request, c calle
 	reply(w, r, http.StatusOK, map[string]any{"channel": p["c"], "hold": d.String()}, "", noStore)
 }
 
-// purgeHeldParam reads a key removal's purge_held (true or false, once; absent: false).
-func purgeHeldParam(w http.ResponseWriter, r *http.Request) (bool, bool) {
+// takeBackSinceParam reads a key removal's take_back_since (an RFC 3339 time, once; absent: zero).
+// purge_held is gone (spec 0053 phase 5b-1): its request is refused, naming take_back_since.
+func takeBackSinceParam(w http.ResponseWriter, r *http.Request) (time.Time, bool) {
 	q := r.URL.Query()
 	for k, vs := range q {
-		if k != "purge_held" || len(vs) != 1 {
-			problem(w, http.StatusBadRequest, typeInvalid, "the parameter is purge_held, once")
-			return false, false
+		switch {
+		case k == "purge_held":
+			problem(w, http.StatusBadRequest, typeInvalid, "purge_held is gone: take_back_since=<RFC 3339 time> takes back what the key "+
+				"published since then")
+			return time.Time{}, false
+		case k != "take_back_since" || len(vs) != 1:
+			problem(w, http.StatusBadRequest, typeInvalid, "the parameter is take_back_since, once")
+			return time.Time{}, false
 		}
 	}
-	switch q.Get("purge_held") {
-	case "", "false":
-		return false, true
-	case "true":
-		return true, true
+	v, ok := q["take_back_since"]
+	if !ok {
+		return time.Time{}, true
 	}
-	problem(w, http.StatusBadRequest, typeInvalid, "purge_held is true or false")
-	return false, false
+	t, err := time.Parse(time.RFC3339, v[0])
+	if err != nil || t.IsZero() {
+		problem(w, http.StatusBadRequest, typeInvalid, "take_back_since is an RFC 3339 time, such as 2026-12-01T00:00:00Z")
+		return time.Time{}, false
+	}
+	return t, true
 }

@@ -14,7 +14,7 @@ async function signIn(page: Page, path: string, user: string) {
   await page.locator('#kc-login').click()
 }
 
-test.describe.configure({ mode: 'serial' }) // the server's test adds a key to the channel the second one creates
+// Each test stands alone: none reads what another made (the server's test makes its own channel).
 
 const nav = (page: Page, name: string) => page.getByRole('navigation').getByRole('link', { name, exact: true })
 const confirm = (page: Page, name: string) => page.getByRole('dialog').getByRole('button', { name, exact: true }).click()
@@ -87,24 +87,21 @@ test('a lazy mirror (spec 0032): an eager entry, the cells not asked for, made e
   await expect(page.getByRole('heading', { name: 'Upstreams' })).toBeVisible()
 })
 
-test('revocations (spec 0039): switched on at creation, shown, switched off', async ({ page }) => {
+test("no revocations (spec 0053 phase 5b-1): a remote's are never read or applied; a cell refused as taken back is listed", async ({ page }) => {
   await signIn(page, '/ui/t/acme/', 'tom')
   await nav(page, 'Upstreams').click()
   await page.getByRole('button', { name: 'New upstream' }).click()
   await page.getByLabel('Name', { exact: true }).fill('air')
   await page.getByLabel('Mode').selectOption('bundle')
   await page.getByLabel('Extensions').fill('json')
-  await page.getByLabel(/apply the source's revocations/).check()
+  await expect(page.getByLabel(/revocations/)).toHaveCount(0) // no switch to set
   await page.getByRole('button', { name: 'Add', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'air' })).toBeVisible()
 
-  const card = page.locator('section', { has: page.getByRole('heading', { name: 'Revocations' }) })
-  await expect(card.locator('.chip', { hasText: 'on' })).toBeVisible()
-  await expect(card.getByText('None stored.')).toBeVisible()
-  await card.getByRole('button', { name: 'Stop applying…' }).click()
-  await confirm(page, 'Stop')
-  await expect(card.locator('.chip', { hasText: 'off' })).toBeVisible()
-  await expect(card.getByRole('button', { name: 'Apply…' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Revocations' })).toHaveCount(0)
+  const cells = page.locator('section', { has: page.getByRole('heading', { name: 'Cells' }) })
+  await cells.getByRole('button', { name: 'taken back', exact: true }).click()
+  await expect(cells.getByText('No cells taken back.')).toBeVisible()
 
   await page.getByRole('group', { name: 'upstream actions' }).getByRole('button', { name: 'Remove…' }).click()
   await confirm(page, 'Remove')
@@ -190,11 +187,18 @@ test('a server administrator: a tenant created, suspended and resumed; a version
   await page.getByRole('button', { name: 'Add', exact: true }).click()
   await expect(page.getByRole('cell', { name: 'v2.1.0' })).toBeVisible()
 
-  // the channel beta the previous test made: a key added by signer reference, then activated (moved
-  // to by links: a reload would drop the session, which lives in memory only)
+  // a channel of its own in acme, delta, serving v2.0.0: a key added by signer reference, then
+  // activated (moved to by links: a reload would drop the session, which lives in memory only)
   await nav(page, 'Tenants').click()
   await page.getByRole('link', { name: 'acme', exact: true }).click()
-  await page.getByRole('link', { name: 'beta', exact: true }).click()
+  await page.getByRole('link', { name: 'Channels' }).first().click()
+  await page.getByRole('button', { name: 'New channel' }).click()
+  await page.getByLabel('Name', { exact: true }).fill('delta')
+  await page.getByRole('button', { name: 'Create' }).click()
+  await expect(page.getByRole('heading', { name: 'delta' })).toBeVisible()
+  await page.getByLabel('DuckDB version to serve').selectOption('v2.0.0')
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'stop serving v2.0.0' })).toBeVisible()
   await page.getByRole('button', { name: 'Keys' }).click()
   // a channel's first key may be active at once (K4); here it starts trusted, to be activated
   await page.getByLabel("Add the channel's first key").fill('file:b.pem')
@@ -210,14 +214,14 @@ test('a server administrator: a tenant created, suspended and resumed; a version
   await confirm(page, 'Activate')
   await expect(page.getByRole('cell', { name: 'active', exact: true })).toBeVisible()
 
-  // K4: vault 1.0 (the key's publication, checked) promoted from prod to beta, which now signs and serves v2.0.0
+  // K4: vault 1.0 (the key's publication, checked) promoted from prod to delta, which now signs and serves v2.0.0
   await page.getByRole('link', { name: 'Channels' }).first().click()
   await page.getByRole('link', { name: 'prod', exact: true }).click()
   await page.getByRole('link', { name: 'vault', exact: true }).click()
   await page.getByRole('button', { name: 'Promote…' }).click()
   const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('To channel').selectOption('beta')
+  await dialog.getByLabel('To channel').selectOption('delta')
   await expect(dialog.getByLabel('Version', { exact: true })).toHaveValue('1.0')
   await confirm(page, 'Promote')
-  await expect(page.getByRole('status').getByText('1.0 promoted to beta')).toBeVisible()
+  await expect(page.getByRole('status').getByText('1.0 promoted to delta')).toBeVisible()
 })

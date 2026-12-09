@@ -273,7 +273,7 @@ func TestAdminCLI(t *testing.T) {
 		t.Fatalf("catalogue list: %q", got)
 	}
 	if got := run(0, "catalogue", "show", "acme", "tenant:acme", "tresor"); !strings.Contains(got, "prod(active)") ||
-		!strings.HasSuffix(strings.SplitN(got, "\n", 2)[0], "WITHDRAWN  ID") { // the build's id, for catalogue purge
+		!strings.HasSuffix(strings.SplitN(got, "\n", 2)[0], "TAKEN BACK  REASON  ID") { // the build's id, for catalogue purge
 
 		t.Fatalf("catalogue show: %q", got)
 	}
@@ -342,8 +342,13 @@ func TestAdminCLI(t *testing.T) {
 	run(1, "catalogue", "meta", "acme", "tenant:acme", "nothere")
 	run(1, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-summary", "two\nlines")
 	run(2, "catalogue", "add", "acme", file) // no -name
-	run(1, "catalogue", "purge", "acme", "nothere")
-	run(1, "catalogue", "purge", "acme", bid) // a release holds it
+	// spec 0053 phase 5b-1: the server's purge, a build's id naming it server-wide (the tenant's form is
+	// gone: TestRemovedCommandValues)
+	run(1, "catalogue", "purge", "nothere")
+	run(2, "catalogue", "purge", "acme", bid)
+	run(2, "catalogue", "purge", bid, "-reason", "x")
+	run(1, "catalogue", "purge", bid)                   // a release holds it
+	run(1, "catalogue", "purge", bid, "-drop-releases") // not taken back: its releases are live
 	// -early goes with a source's hold (spec 0053 phase 4d)
 	run(2, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant:acme", "-version", "1.0", "-early")
 
@@ -537,6 +542,16 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "upstream", "list", "acme"); !strings.Contains(got, "mirror (lazy)") {
 		t.Fatalf("upstream list: %q", got)
 	}
+	// spec 0053 phase 5b-1: the upstream's id, the form the server's catalogue routes name its source by
+	lines := strings.Split(strings.TrimSpace(run(0, "upstream", "list", "acme")), "\n")
+	if !strings.HasSuffix(lines[0], " ID") || len(lines) < 2 || !strings.HasPrefix(lines[1], "core ") {
+		t.Fatalf("upstream list's id: %q", lines)
+	}
+	if fields := strings.Fields(lines[1]); len(fields[len(fields)-1]) != 36 {
+		t.Fatalf("upstream list's id: %q", lines[1])
+	} else if got := run(0, "upstream", "show", "acme", "core"); !strings.Contains(got, "id: "+fields[len(fields)-1]+"\n") {
+		t.Fatalf("upstream show's id: %q", got)
+	}
 	if got := run(0, "upstream", "cells", "acme", "core", "-outcome", "not_asked"); !strings.Contains(got, "parquet") || strings.Contains(got, "json") {
 		t.Fatalf("not_asked: %q", got)
 	}
@@ -610,6 +625,14 @@ func TestAdminCLI(t *testing.T) {
 	run(1, "grant", "add", "acme", "-principal", "server:corp|alice", "-verb", "install")
 	run(1, "grant", "add", "acme", "-principal", "subject:corp|alice", "-verb", "read")
 	run(1, "grant", "add", "acme", "-principal", "issuer:corp", "-verb", "publish") // never issuer-wide (spec 0008)
+	// spec 0053 phase 5b-1: publish is no grant verb, whoever the principal and wherever the grant
+	for _, on := range [][]string{nil, {"-channel", "prod", "-extension", "tresor"}} {
+		var out, errw bytes.Buffer
+		args := append([]string{"-config", cfg, "grant", "add", "acme", "-principal", "subject:corp|alice", "-verb", "install", "-verb", "publish"}, on...)
+		if code := admin(args, nil, &out, &errw); code != 1 || !strings.Contains(errw.String(), "publish is no grant verb") {
+			t.Fatalf("a publish grant %v: %d %q", on, code, errw.String())
+		}
+	}
 	// spec 0053 phase 5a-3: a grant names an issuer's principal; a publisher key holds none
 	run(1, "grant", "add", "acme", "-principal", "publisher:acl-ci", "-verb", "publish", "-channel", "prod", "-extension", "acl")
 	// the tenant's publisher keys (spec 0023; spec 0053 phase 5a-3), publish only
@@ -631,10 +654,14 @@ func TestAdminCLI(t *testing.T) {
 	if !strings.Contains(got, keyID) || !strings.Contains(got, "ssh-ed25519") || !strings.Contains(got, "ci ed25519") {
 		t.Fatalf("key list: %q", got)
 	}
-	// revoking a key purges its unreleased builds (spec 0053)
-	run(2, "tenant", "publisher-key", "list", "acme", "-purge-held")
-	if got := run(0, "tenant", "publisher-key", "remove", "acme", keyID, "-purge-held"); !strings.Contains(got, "purged 0 builds no release held") {
-		t.Fatalf("a key removed with -purge-held: %q", got)
+	// a key removed with -take-back-since takes back what it published since then (spec 0053 phase
+	// 5b-1); -purge-held is gone, naming it
+	run(2, "tenant", "publisher-key", "list", "acme", "-take-back-since", "2026-12-01T00:00:00Z")
+	run(2, "tenant", "publisher-key", "remove", "acme", keyID, "-purge-held") // its message: TestRemovedCommandValues
+	run(2, "tenant", "publisher-key", "remove", "acme", keyID, "-take-back-since", "yesterday")
+	if got := run(0, "tenant", "publisher-key", "remove", "acme", keyID, "-take-back-since", "2026-12-01T00:00:00Z"); !strings.Contains(got, "TYPE") ||
+		strings.Contains(got, "duckdb_extension") {
+		t.Fatalf("a key removed with -take-back-since: %q", got)
 	}
 	run(1, "tenant", "publisher-key", "remove", "acme", keyID)
 	if got := run(0, "tenant", "publisher-key", "list", "acme"); strings.Contains(got, keyID) {
@@ -674,24 +701,55 @@ func TestAdminCLI(t *testing.T) {
 	run(2, "channel", "follow", "acme/staging", "-mode", "manual")                  // a mode without a source
 	run(2, "channel", "unfollow", "acme/staging", "tenant:acme", "-mode", "manual") // unfollow takes none
 	run(0, "channel", "unfollow", "acme/staging", "tenant:acme")
-	// spec 0033 phase B, as spec 0053 leaves it: a server administrator withdraws a version of the
-	// tenant's own source (spec 0053 phase 5a-3)
+	// spec 0053 phase 5b-1: a server administrator (the OS actor) takes back a version of any source,
+	// lists the take-backs and lifts them; catalogue withdraw names its replacement
 	withdrawable(t, filepath.Join(dir, "k.db"), "acme", "geo", "1.0")
-	run(2, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0")                                   // no -reason
-	run(2, "catalogue", "list", "acme", "-reason", "x")                                                    // -reason is withdraw's
-	run(2, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE", "-name", "geo") // list's flag
-	run(2, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE", "-private")
-	run(0, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "9.9", "-reason", "CVE") // not arrived: withdrawn all the same
-	run(1, "catalogue", "withdraw", "acme", "tenant", "geo", "1.0", "-reason", "CVE")      // malformed: tenant:<the tenant's name>
-	run(1, "catalogue", "withdraw", "acme", "upstream:core", "geo", "1.0", "-reason", "CVE")
-	run(1, "catalogue", "withdraw", "acme", "tenant:beta", "geo", "1.0", "-reason", "CVE") // not the tenant's own
-	run(0, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE-2026-0001")
-	run(0, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "again") // withdrawn already
-	if got := run(0, "catalogue", "list", "acme", "-name", "geo"); !strings.Contains(got, "WITHDRAWN") || !strings.Contains(got, "tenant:acme") {
-		t.Fatalf("catalogue list with a withdrawn version: %q", got)
+	run(2, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE")
+	run(2, "catalogue", "take-back", "tenant:acme", "geo", "1.0")                                   // no -reason
+	run(2, "catalogue", "list", "acme", "-reason", "x")                                             // -reason is take-back's
+	run(2, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", "CVE", "-name", "geo") // list's flag
+	run(2, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", "CVE", "-private")
+	run(2, "catalogue", "take-back", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE") // no tenant: a source
+	run(0, "catalogue", "take-back", "tenant:acme", "geo", "9.9", "-reason", "CVE")         // not arrived: its row all the same
+	run(1, "catalogue", "take-back", "tenant", "geo", "1.0", "-reason", "CVE")              // malformed: tenant:<name> or upstream:<id>
+	run(1, "catalogue", "take-back", "upstream:core", "geo", "1.0", "-reason", "CVE")       // an upstream is named by its id
+	run(1, "catalogue", "take-back", "tenant:nope", "geo", "1.0", "-reason", "CVE")
+	run(0, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", "CVE-2026-0001")
+	// taken back already: the same reason changes nothing, a new one is the rows' from then on
+	for _, c := range [][2]string{{"CVE-2026-0001", "taken back already, with this reason"}, {"CVE-2026-0002", "again, its rows taking this reason (2 rows)"}} {
+		var out, errw bytes.Buffer
+		if code := admin([]string{"-config", cfg, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", c[0]}, nil, &out, &errw); code != 0 ||
+			!strings.Contains(errw.String(), c[1]) {
+			t.Fatalf("taken back again (%s): %d %q", c[0], code, errw.String())
+		}
 	}
-	if got := run(0, "catalogue", "show", "acme", "tenant:acme", "geo"); !strings.Contains(got, "CVE-2026-0001") {
-		t.Fatalf("catalogue show with a withdrawn version: %q", got)
+	if got := run(0, "catalogue", "list", "acme", "-name", "geo"); !strings.Contains(got, "TAKEN BACK") || !strings.Contains(got, "tenant:acme") {
+		t.Fatalf("catalogue list with a taken-back version: %q", got)
+	}
+	if got := run(0, "catalogue", "show", "acme", "tenant:acme", "geo"); !strings.Contains(got, "CVE-2026-0002") {
+		t.Fatalf("catalogue show with a taken-back version's reason: %q", got)
+	}
+	if got := run(0, "catalogue", "take-backs", "-name", "geo"); !strings.Contains(got, "CVE-2026-0002") || !strings.Contains(got, "tenant:acme") ||
+		strings.Contains(got, "CVE-2026-0001") || strings.Contains(got, "WRITTEN") || strings.Count(got, "\n") != 4 { // the header, 9.9's row, 1.0's two
+		t.Fatalf("catalogue take-backs: %q", got)
+	}
+	if got := run(0, "catalogue", "take-backs", "-source", "tenant:acme", "-type", "duckdb_extension"); strings.Count(got, "\n") != 4 {
+		t.Fatalf("catalogue take-backs of a source: %q", got)
+	}
+	run(2, "catalogue", "take-backs", "-private")
+	{ // a purge by build id takes no package type: a usage error saying the id names the build
+		var out, errw bytes.Buffer
+		if code := admin([]string{"-config", cfg, "catalogue", "purge", "b", "-type", "duckdb_extension"}, nil, &out, &errw); code != 2 ||
+			!strings.Contains(errw.String(), "the id names the build") {
+			t.Fatalf("catalogue purge -type: %d %q", code, errw.String())
+		}
+	}
+	run(2, "catalogue", "lift", "tenant:acme", "geo")                      // no version
+	run(2, "catalogue", "lift", "tenant:acme", "geo", "9.9", "-name", "x") // list's flag
+	run(0, "catalogue", "lift", "tenant:acme", "geo", "9.9")
+	run(1, "catalogue", "lift", "tenant:acme", "geo", "9.9") // nothing left to lift
+	if got := run(0, "catalogue", "take-backs"); strings.Contains(got, "9.9") {
+		t.Fatalf("lifted: %q", got)
 	}
 	// spec 0053 phase 4d: no held version (no source's hold)
 	withdrawable(t, filepath.Join(dir, "k.db"), "acme", "tiles", "0.5")
@@ -931,6 +989,10 @@ func TestRemovedCommandValues(t *testing.T) {
 	for _, args := range [][]string{
 		{"release", "place", "acme/prod", "-name", "early", "-source", "tenant:acme", "-version", "1.0"},
 		{"upstream", "add", "acme", "channel", "-kind", "duckdb-core", "-platforms", "linux_amd64"},
+		{"catalogue", "purge", "b"}, {"catalogue", "purge", "b", "-drop-releases"}, // spec 0053 phase 5b-1: the server's form
+		// a flag's value is no argument (the purge's usage error is the command's own)
+		{"catalogue", "purge", "b", "-type", "duckdb_extension"}, {"catalogue", "purge", "-type", "duckdb_extension", "b"},
+		{"catalogue", "purge", "b", "--type=duckdb_extension", "-drop-releases"},
 	} {
 		if why := removedCommand(args); why != "" {
 			t.Errorf("%v refused as removed: %s", args, why)
@@ -939,7 +1001,13 @@ func TestRemovedCommandValues(t *testing.T) {
 	for _, args := range [][]string{{"release", "place", "acme/prod", "--early"}, {"upstream", "add", "acme", "x", "-channel=prod"},
 		{"publisher", "add", "acme", "ci"}, {"publisher", "key", "list", "acme", "ci"}, {"publisher", "show", "acme", "ci"},
 		{"tenant", "create", "acme", "-domain", "default"}, {"blob", "gc", "-domain=default"}, {"blob", "verify", "--domain", "default"},
-		{"tenant", "limits", "acme", "-bytes", "1GiB"}, {"tenant", "limits", "acme", "-publishers=1"}} {
+		{"tenant", "limits", "acme", "-bytes", "1GiB"}, {"tenant", "limits", "acme", "-publishers=1"},
+		{"catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "x"},
+		// spec 0053 phase 5b-1
+		{"catalogue", "purge", "acme", "b"}, {"catalogue", "purge", "acme", "b", "-drop-releases"},
+		{"catalogue", "purge", "acme", "-type", "duckdb_extension", "b"},
+		{"upstream", "revocations", "acme", "core"}, {"upstream", "revocation", "lift", "acme", "core", "b"},
+		{"upstream", "add", "acme", "x", "-revocations"}, {"tenant", "publisher-key", "remove", "acme", "k", "-purge-held"}} {
 		if removedCommand(args) == "" {
 			t.Errorf("%v not refused", args)
 		}
@@ -949,6 +1017,17 @@ func TestRemovedCommandValues(t *testing.T) {
 		if why := removedCommand(args); !strings.Contains(why, "tenant publisher-key add|list|remove") {
 			t.Errorf("%v: %q", args, why)
 		}
+	}
+	// spec 0053 phase 5b-1: catalogue withdraw names the take-back and its lift; so do the upstream's
+	// revocations, which are never read or applied; -purge-held names -take-back-since
+	for _, args := range [][]string{{"catalogue", "withdraw"}, {"upstream", "revocations"}, {"upstream", "revocation", "lift"}} {
+		if why := removedCommand(args); !strings.Contains(why, "catalogue take-back <source> <name> <version>") ||
+			!strings.Contains(why, "catalogue lift") {
+			t.Errorf("%v: %q", args, why)
+		}
+	}
+	if why := removedCommand([]string{"tenant", "publisher-key", "remove", "acme", "k", "--purge-held"}); !strings.Contains(why, "-take-back-since") {
+		t.Errorf("-purge-held: %q", why)
 	}
 	// the removed limits name what replaces them
 	if why := removedCommand([]string{"tenant", "limits", "acme", "-upstreams", "3"}); !strings.Contains(why, "catalogue.max_bytes") ||

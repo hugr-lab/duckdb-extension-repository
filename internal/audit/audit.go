@@ -170,10 +170,10 @@ var catalogue = map[Kind][]string{
 	"extension_group.change":  {"description"},
 	"extension_group.members": {"added", "removed", "package_type"},
 	// spec 0053 phase 5a-3: the tenant's publisher keys (publisher.add and publisher.remove went with
-	// publishers); a removal with purge_held: the entries no release held, purged (how many), and those
-	// kept, revoked
+	// publishers); phase 5b-1: a removal with take_back_since, the time and how many versions it took
+	// back (each told as catalogue.withdrawn)
 	"publisher.key.add":    {"key", "fingerprint", "type", "title", "expires_at"},
-	"publisher.key.remove": {"key", "fingerprint", "type", "title", "purge_held", "purged", "kept"},
+	"publisher.key.remove": {"key", "fingerprint", "type", "title", "take_back_since", "taken_back"},
 	// releases (spec 0053 phase 4d: a build reaches a channel by a placement only)
 	"release.place": {"releases", "name", "version", "source", "placed"}, // spec 0033: by hand, auto or manual
 	// spec 0053 phase 4b: an upstream's build says its upstream, url, the key that verified it
@@ -181,12 +181,19 @@ var catalogue = map[Kind][]string{
 	// fingerprint (an event's key is always a key's id)
 	"catalogue.arrival": {"build", "name", "version", "platform", "slot", "body_hash", "source", "visibility", "package_type", "provenance",
 		"key", "fingerprint", "upstream", "url", "upstream_key", "trigger", "bundle"},
-	"catalogue.purge": {"build", "name", "version", "platform", "slot", "body_hash", "package_type", "reason", "key"},
+	// spec 0053 phase 5b-1: a tombstone; its source, and how many dead releases the server's purge of a
+	// taken-back build dropped first (each told as release.purge in its channel's tenant)
+	"catalogue.purge": {"build", "source", "name", "version", "platform", "slot", "body_hash", "package_type", "releases"},
 	// spec 0033 phase A2: a channel's hold (spec 0053 phase 4d: a source's goes)
 	"catalogue.hold": {"channel", "hold", "before"},
-	// spec 0033 phase B: a version withdrawn from the tenant's own source (spec 0053 phase 5a-3; how
-	// many of the tenant's channels it bumped)
-	"catalogue.withdrawn": {"source", "name", "version", "reason", "builds", "channels", "package_type"},
+	// spec 0053 phase 5b-1: a version of a source taken back (spec 0033 phase B's withdrawal), told in
+	// the source's tenant and at the server (who took it back, the builds it marked, the rows it wrote
+	// or gave a new reason, how many channels it bumped; already: taken back again, a new reason), and
+	// to every other tenant whose channels hold its builds (by system:take-back, without who took it
+	// back; its builds and channels there); its lift (a server administrator's) likewise (the lists
+	// last: an event over MaxData keeps its first fields)
+	"catalogue.withdrawn": {"source", "name", "version", "package_type", "reason", "by", "already", "channels", "builds", "rows"},
+	"catalogue.lift":      {"source", "name", "version", "package_type", "by", "channels", "builds", "rows"},
 	// spec 0036: an entry's metadata written (the new summary, "" cleared; the icons' hashes, "" for
 	// none; spec 0050: the new links and licence text, "" for none; a signed write's key, its id and
 	// fingerprint); refused as stale, or failed after its icon was
@@ -221,17 +228,11 @@ var catalogue = map[Kind][]string{
 	"release.purge":     {"release", "name", "version", "platform", "slot", "body_hash", "reason", "pins_removed"},
 	"block.add":         {"body_hash", "reason"},
 	"block.remove":      {"body_hash"},
-	"upstream.add":      {"name", "kind", "prefix", "mode", "fetch", "visibility", "keys", "platforms", "extensions", "credential", "revocations", "duckdb_versions"},
+	"upstream.add":      {"name", "kind", "prefix", "mode", "fetch", "visibility", "keys", "platforms", "extensions", "credential", "duckdb_versions"},
 	"upstream.remove":   {"name"},
 	"upstream.change":   {"name", "change", "value", "versions", "eager", "visibility", "state"},
 	"upstream.rejected": {"upstream", "duckdb_version", "platform", "name", "outcome"},
 	"upstream.run":      {"upstream", "dry_run", "counts", "error", "bundle"},
-	// spec 0039: the switch applying a remote's revocations (and how many stored revocations were not
-	// applied yet); a revocation applied (blocked or yanked, with the remote's state and reason);
-	// an administrator's lift (how many releases it restored)
-	"upstream.revocations":     {"upstream", "upstream_id", "revocations", "pending"},
-	"upstream.revocation":      {"upstream", "upstream_id", "name", "version", "platform", "body_hash", "action", "state", "reason", "yanked"},
-	"upstream.revocation.lift": {"upstream", "upstream_id", "build", "body_hash", "state", "restored"},
 	// licences (spec 0012): refused last, since a truncated event keeps its first fields
 	"license.import": {"name", "license", "issuer", "holder", "plan", "expires_at", "replaced", "package_type", "source"},
 	"license.change": {"name", "license", "visibility", "replaced", "upstream", "package_type", "source"},

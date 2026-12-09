@@ -46,9 +46,6 @@ func (h *Handler) publishErr(w http.ResponseWriter, err error, bodyRef bool) {
 		// flight; it fails as a revoked key's request does (a tenant whose deletion started meanwhile
 		// answers as closed, 404: store.ErrDeleting, spec 0053 phase 5a-4's fence)
 		unauthorized(w)
-	case errors.Is(err, release.ErrRevoked):
-		// spec 0053 phase 4d: a revoked entry placed (nothing places it again)
-		problem(w, http.StatusConflict, typeRevoked, publicRefusal(err))
 	case errors.Is(err, release.ErrBlocked):
 		problem(w, http.StatusConflict, typeConflict, "the body is blocked in this tenant")
 	case errors.Is(err, store.ErrCatalogueFull):

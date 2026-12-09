@@ -172,7 +172,7 @@ func TestSignedPublishing(t *testing.T) {
 	}
 	evs = m.call(t, "GET", T+"/events?kind=publisher.key.remove", ta, "").json(t)["events"].([]any)
 	if ev := evs[0].(map[string]any); len(evs) != 1 || ev["subject"] != "tenant:acme" || ev["data"].(map[string]any)["key"] != k.id ||
-		ev["data"].(map[string]any)["purge_held"] != false {
+		ev["data"].(map[string]any)["take_back_since"] != nil {
 		t.Errorf("the removal's event: %v", evs)
 	}
 	// another tenant's key id is not found under this one

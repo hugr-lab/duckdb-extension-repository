@@ -473,9 +473,9 @@ ecs_check() {
 	ok POST tenants/acme/channels/prod/duckdb-versions "$srv" -H "$json" -d "$(jq -cn --arg v "$version" '{duckdb_version: $v}')"
 	ok POST tenants/acme/channels/prod/keys "$srv" -H "$json" -d "$(jq -cn --arg s "$key" '{signer_ref: $s, active: true}')"
 	ok POST tenants/acme/issuers "$srv" -H "$json" -d "$(jq -cn --arg u "$(get issuer)" '{name: "eks", url: $u}')"
-	for g in ops:publish alice:install; do
+	for g in ops:admin alice:install; do
 		ok POST tenants/acme/grants "$srv" -H "$json" -d "$(jq -cn --arg p "subject:eks|system:serviceaccount:$ns:${g%%:*}" \
-			--arg v "${g##*:}" '{principal: $p, verbs: [$v]} + if $v == "install" then {channel: "prod"} else {} end')" # publish: tenant-wide (the catalogue's route)
+			--arg v "${g##*:}" '{principal: $p, verbs: [$v]} + if $v == "install" then {channel: "prod"} else {} end')" # admin: tenant-wide (an upload by hand is a tenant administrator's, spec 0053 phase 5b-1)
 	done
 
 	step "publication through the load balancer: signed by KMS, stored in S3"

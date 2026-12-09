@@ -354,7 +354,7 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 	}
 	cat := cfg.CatalogueSettings()
 	rel := &release.Service{Store: s, Signers: ks, Authz: az, MaxBytes: int64(cat.MaxBytes), KeepLanded: cat.KeepLanded,
-		Meta: MetaLimits(cfg)}
+		Meta: MetaLimits(cfg), TenantKeysOff: !cfg.Publishers.TenantKeysOn(), Log: slog.Default()}
 	maxBody, maxIngests := cfg.BlobLimits()
 	ul := cfg.UpstreamLimits()
 	creds, err := Credentials(cfg)
@@ -389,7 +389,7 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 		Releases: rel,
 		Auth: &tenants.AuthAdmin{Store: s, Authz: az, Fetch: eg, Hosts: eg, PublicURL: cfg.Serve.PublicURL,
 			AllowHTTP: cfg.Egress.AllowLoopbackHTTP, ServerAudiences: cfg.ServerAudiences(),
-			ServerIssuerURLs: serverIssuerURLs(cfg)},
+			ServerIssuerURLs: serverIssuerURLs(cfg), TenantKeysOff: !cfg.Publishers.TenantKeysOn()},
 		Upstreams: &upstream.Service{Store: s, Releases: rel, Fetch: eg, Hosts: eg, Authz: az, MaxBody: maxBody, MaxIngests: maxIngests,
 			TempDir: filepath.Join(cfg.SpoolDir(), "upstream"), Log: slog.Default(),
 			Config: upstream.Config{Concurrency: ul.Concurrency, PerHost: ul.MaxPerHost, LazyPerHost: ul.PullMaxPerHost,

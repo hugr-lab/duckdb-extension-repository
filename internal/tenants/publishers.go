@@ -7,74 +7,38 @@ import (
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
 // A tenant's publisher keys (spec 0023; spec 0053 phase 5a-3: the tenant's keys, no publisher's): a
 // request one of them signs publishes as the tenant, into its own source; a key holds no grant.
 
-// purgeLocks are the locks of a removal that purges entries (spec 0033 phase A2): the tenant's
-// upstream lock, which every release into its signed channels takes (store.PurgeHeld), then its auth
-// lock. Upstream first, the order of every transaction that takes both (a withdrawal:
-// release.Service.Withdraw), so two of them never wait for each other.
-func purgeLocks(tenantID string) []string {
+// takeBackLocks are the locks of a removal that takes back what the key published (spec 0053 phase
+// 5b-1): the tenant's own source's, as its take-back takes them (release.Service.TakeBack): the
+// tenant's upstream lock, then its auth lock.
+func takeBackLocks(tenantID string) []string {
 	return []string{store.TenantUpstreamLock(tenantID), store.PublisherAuthLock(tenantID)}
 }
 
-// HeldPurge is what revoking a key with purge_held did to the entries published with it (spec 0053:
-// every one no release holds): those purged, and those kept (released, or released once), now
-// revoked.
-type HeldPurge struct {
-	Purged []store.Build
-	Kept   []store.KeptEntry
-}
-
-// event adds the purge to its removal's event: how many entries it purged, and the entries it kept
-// with how many of the tenant's channels hold them.
-func (hp HeldPurge) event(f map[string]any) map[string]any {
-	f["purged"] = len(hp.Purged)
-	if len(hp.Kept) > 0 {
-		kept := make([]map[string]any, len(hp.Kept))
-		for i, k := range hp.Kept {
-			kept[i] = map[string]any{"build": k.ID, "name": k.Name, "version": k.PackageVersion, "platform": k.Platform, "slot": k.Slot(),
-				"channels": k.Channels}
-			if k.PackageType != pkgtype.Default { // spec 0034: an extension's events read as before
-				kept[i]["package_type"] = k.PackageType
-			}
-		}
-		f["kept"] = kept
+// keysTenant authorises a change to a tenant's publisher keys: its administrators', or, with
+// publishers.tenant_keys off, a server administrator's only (spec 0053 phase 5b-1: the tenant's
+// principals are told so, authz.ErrServerOnly).
+func (s *AuthAdmin) keysTenant(ctx context.Context, a authz.Actor, tenant string) (store.Tenant, error) {
+	t, err := s.tenant(ctx, a, tenant)
+	if err == nil && s.TenantKeysOff && a.Kind == authz.ActorPrincipal {
+		err = fmt.Errorf("%w: publishers.tenant_keys is off: a server administrator adds and removes the tenant's publisher keys",
+			authz.ErrServerOnly)
 	}
-	return f
-}
-
-// purgeHeld purges the entries one of the tenant's keys published that no release holds (spec
-// 0053), each with a catalogue.purge event naming why. It marks those it keeps (released) revoked:
-// their bodies are the tenant's to block. The caller holds the tenant's upstream lock
-// (store.PurgeHeld).
-func purgeHeld(ctx context.Context, tx *store.Tx, a authz.Actor, tenantID, keyID, reason string) (HeldPurge, error) {
-	bs, kept, err := tx.PurgeHeld(ctx, tenantID, keyID)
-	if err != nil {
-		return HeldPurge{}, err
-	}
-	for _, b := range bs {
-		f := map[string]any{"build": b.ID, "name": b.Name, "version": b.PackageVersion, "platform": b.Platform, "slot": b.Slot(),
-			"body_hash": b.BodyHash, "reason": reason, "key": keyID}
-		if b.PackageType != pkgtype.Default { // spec 0034: an extension's events read as before
-			f["package_type"] = b.PackageType
-		}
-		if err := tx.Event(ctx, tenantID, a.String(), "catalogue.purge", "ext:"+b.Name, f); err != nil {
-			return HeldPurge{}, err
-		}
-	}
-	return HeldPurge{Purged: bs, Kept: kept}, nil
+	return t, err
 }
 
 // AddPublisherKey registers a public SSH key on a tenant (spec 0023): an OpenSSH line, Ed25519 or
 // ECDSA P-256, unique in the tenant, at most limits.ceilings.publisher_keys of them; expires is
-// optional (zero: none), within store.MaxKeyLifetime. The event targets the tenant.
+// optional (zero: none), within store.MaxKeyLifetime. The event targets the tenant. With
+// publishers.tenant_keys off it is a server administrator's (spec 0053 phase 5b-1).
 func (s *AuthAdmin) AddPublisherKey(ctx context.Context, a authz.Actor, tenant, line string, expires time.Time) (store.PublisherKey, error) {
-	t, err := s.tenant(ctx, a, tenant)
+	t, err := s.keysTenant(ctx, a, tenant)
 	if err != nil {
 		return store.PublisherKey{}, err
 	}
@@ -121,33 +85,49 @@ func (s *AuthAdmin) publisherKeys(ctx context.Context, check tenantCheck, a auth
 	return s.Store.PublisherKeys(ctx, t.ID)
 }
 
-// RemovePublisherKey removes a key: it stops working at once. With purge (purge_held), every entry
-// published with it that no release holds is purged, whatever its hold, and those released are kept,
-// revoked, still served until their bodies are blocked (spec 0053: a stolen key); a routine rotation,
-// without it, keeps them. It returns what the purge did.
-func (s *AuthAdmin) RemovePublisherKey(ctx context.Context, a authz.Actor, tenant, id string, purge bool) (HeldPurge, error) {
-	t, err := s.tenant(ctx, a, tenant)
+// RemovePublisherKey removes a key: it stops working at once. With since (take_back_since; zero:
+// none; one in the future is refused), every version of the tenant's own source that has a build
+// published with the key at or after since is taken back wholly, with the reason "its publisher key
+// was removed" (spec 0053 phase 5b-1: a stolen key; the key's fingerprint is in
+// publisher.key.remove), in the removal's transaction; a routine rotation, without it, keeps them. It
+// answers the versions it took back. With publishers.tenant_keys off it is a server administrator's
+// (spec 0053 phase 5b-1).
+func (s *AuthAdmin) RemovePublisherKey(ctx context.Context, a authz.Actor, tenant, id string, since time.Time) ([]release.TakeBack, error) {
+	t, err := s.keysTenant(ctx, a, tenant)
 	if err != nil {
-		return HeldPurge{}, err
+		return nil, err
+	}
+	if since.After(s.Store.Now()) {
+		return nil, fmt.Errorf("%w: take_back_since is in the future: nothing was published since then", store.ErrInvalid)
 	}
 	locks := []string{store.PublisherAuthLock(t.ID)}
-	if purge {
-		locks = purgeLocks(t.ID)
+	if !since.IsZero() {
+		locks = takeBackLocks(t.ID)
 	}
-	var hp HeldPurge
+	var taken []release.TakeBack
 	err = s.Store.InTenantTxForUpdate(ctx, t.ID, locks, func(tx *store.Tx) error {
+		taken = nil // the transaction may run again
 		k, err := tx.DeletePublisherKey(ctx, t.ID, id)
 		if err != nil {
 			return err
 		}
-		f := map[string]any{"key": id, "fingerprint": k.Fingerprint, "type": k.Type, "title": k.Title, "purge_held": purge}
-		if purge {
-			if hp, err = purgeHeld(ctx, tx, a, t.ID, id, "publisher.key.remove"); err != nil {
+		f := map[string]any{"key": id, "fingerprint": k.Fingerprint, "type": k.Type, "title": k.Title}
+		if !since.IsZero() {
+			if taken, err = release.TakeBackKey(ctx, tx, a, t, id, since); err != nil {
 				return err
 			}
-			f = hp.event(f)
+			f["take_back_since"], f["taken_back"] = since.UTC(), len(taken)
 		}
 		return tx.Event(ctx, t.ID, a.String(), "publisher.key.remove", "tenant:"+t.Name, f)
 	})
-	return hp, err
+	if err != nil {
+		return nil, err
+	}
+	var rows []store.TakenBack
+	for _, tb := range taken {
+		rows = append(rows, tb.Rows...)
+	}
+	// the other tenants holding the builds are told now, or by the placement pass's sweep
+	_ = release.FanOut(ctx, s.Store, rows)
+	return taken, nil
 }

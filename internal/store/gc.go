@@ -225,10 +225,12 @@ func (o Objects) Mark(ctx context.Context, domain, hash string) (bool, error) {
 
 // buildDead is the condition of a Build no release references and not used since the cutoff (?),
 // server-wide (spec 0053 phase 5a-4: the catalogue is the server's). Every Build is inserted with
-// used_at (no replica below migration 0069 runs). A build landed in the catalogue
-// without a release (spec 0033: a manual rule's new version) is kept until a release takes it, and a
-// withdrawn one for good (spec 0033 phase B: its record keeps its body from arriving again).
-const buildDead = "b.used_at < ? AND b.landed = ? AND b.withdrawn_at IS NULL AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)"
+// used_at (no replica below migration 0069 runs). A build landed in the catalogue is kept (spec
+// 0053 phase 5b-1: a tenant source's until its purge, an upstream's until the trim lets it go); a
+// purged build's tombstone for good (its slot stays taken), and a tenant source's taken-back build
+// too (spec 0033 phase B; an upstream's goes, its take-back's rows keeping its body from arriving
+// again: collectable).
+const buildDead = "b.used_at < ? AND b.landed = ? AND " + collectable + " AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)"
 
 // DeadBuilds lists up to limit Builds, after the id after, that no release references and that were
 // not used since cutoff.
@@ -258,24 +260,40 @@ func (s *Store) limit(n int) string {
 // meanwhile (the foreign key) or a lock the store could not get leaves it. It reports whether it was
 // deleted.
 func (s *Store) DeleteBuild(ctx context.Context, id string, cutoff time.Time) (bool, error) {
+	return s.deleteBuild(ctx, id, cutoff)
+}
+
+// deleteBuild is DeleteBuild, and EvictBuild with a zero cutoff (no grace; the checks evictable's).
+// An upstream's cells naming the deleted build's body lose their ETags (spec 0053 phase 5b-1: a cell
+// never claims a body without a build; its next run fetches it again).
+func (s *Store) deleteBuild(ctx context.Context, id string, cutoff time.Time) (bool, error) {
 	deleted := false
 	err := s.tx(ctx, nil, func(t *Tx) error {
 		deleted = false
-		var typ, source, name string
-		err := t.queryRow(ctx, "SELECT package_type, source, name FROM builds WHERE id = ?", id).Scan(&typ, &source, &name)
+		var typ, source, name, body string
+		err := t.queryRow(ctx, "SELECT package_type, source, name, body_hash FROM builds WHERE id = ?", id).Scan(&typ, &source, &name, &body)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		res, err := t.exec(ctx, "DELETE FROM builds WHERE id = ? AND used_at < ? AND landed = ? AND withdrawn_at IS NULL AND "+
-			"NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = builds.id)", id, t.s.d.timeArg(cutoff), false)
+		q, args := "DELETE FROM builds WHERE id = ? AND landed = ? AND "+strings.ReplaceAll(collectable, "b.", "builds.")+
+			" AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = builds.id)", []any{id, false}
+		if cutoff.IsZero() {
+			q, args = "DELETE FROM builds WHERE id = ? AND "+strings.ReplaceAll(evictable, "b.", "builds."), []any{id, false}
+		} else {
+			q, args = q+" AND used_at < ?", append(args, t.s.d.timeArg(cutoff))
+		}
+		res, err := t.exec(ctx, q, args...)
 		if err != nil {
 			return err
 		}
 		n, err := res.RowsAffected()
 		if deleted = n == 1; err != nil || !deleted {
+			return err
+		}
+		if err := t.forgetCells(ctx, source, name, body); err != nil {
 			return err
 		}
 		// spec 0041: the last build of a (source, name) takes its decisions with it, in every tenant
@@ -288,8 +306,9 @@ func (s *Store) DeleteBuild(ctx context.Context, id string, cutoff time.Time) (b
 }
 
 // noBuild is the condition of a body row no Build references (every build's body is in the one
-// domain, spec 0053 phase 5a-2).
-const noBuild = "NOT EXISTS (SELECT 1 FROM builds b WHERE b.body_hash = bl.body_hash)"
+// domain, spec 0053 phase 5a-2); a purged build's tombstone holds no body (spec 0053 phase 5b-1:
+// the same body arriving again stores it again).
+const noBuild = "NOT EXISTS (SELECT 1 FROM builds b WHERE b.body_hash = bl.body_hash AND b.purged_at IS NULL)"
 
 // DeadBody is a body row the collector may delete.
 type DeadBody struct{ BodyHash, StreamHash string }
@@ -320,7 +339,7 @@ func (s *Store) DeleteBody(ctx context.Context, domain string, d DeadBody, cutof
 		deleted = false
 		now := tx.s.d.timeArg(tx.Now())
 		res, err := tx.exec(ctx, "DELETE FROM blobs WHERE domain = ? AND body_hash = ? AND stream_hash = ? AND committed_at < ? AND "+
-			"NOT EXISTS (SELECT 1 FROM builds b WHERE b.body_hash = blobs.body_hash) AND "+
+			"NOT EXISTS (SELECT 1 FROM builds b WHERE b.body_hash = blobs.body_hash AND b.purged_at IS NULL) AND "+
 			"NOT EXISTS (SELECT 1 FROM blob_claims c WHERE c.domain = blobs.domain AND c.stream_hash = blobs.stream_hash AND c.expires_at > ?)",
 			domain, d.BodyHash, d.StreamHash, tx.s.d.timeArg(cutoff), now)
 		if err != nil {

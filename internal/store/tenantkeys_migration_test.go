@@ -36,7 +36,7 @@ func level67(t *testing.T, e storetest.Engine) (s *store.Store, at any, id func(
 		{"INSERT INTO package_groups (id, tenant_id, name, description, version, created_at, created_by) VALUES (?, ?, 'g', '', 1, ?, 'os:1:t')",
 			id("g"), id("t"), at},
 		{"INSERT INTO package_group_grants (id, tenant_id, group_id, issuer_id, kind, value, channel_id, verbs, created_at, created_by) " +
-			"VALUES (?, ?, ?, ?, 'group', 'dev', ?, 'publish', ?, 'os:1:t')", id("d"), id("t"), id("g"), id("i"), id("c"), at},
+			"VALUES (?, ?, ?, ?, 'group', 'dev', ?, 'install publish', ?, 'os:1:t')", id("d"), id("t"), id("g"), id("i"), id("c"), at},
 	} {
 		if err := store.ExecRaw(ctx, s, q[0].(string), q[1:]...); err != nil {
 			t.Fatalf("%s: %v", q[0], err)
@@ -128,14 +128,27 @@ func TestMigrationTenantKeys(t *testing.T) {
 	})
 }
 
-// Spec 0053 phase 5a: liftClean refuses a store migrations 0068 and 0069 cannot lift, naming the
-// first thing it holds ("start from a fresh store"), with nothing applied: an upstream, a publisher
-// (0068's: the table goes with it), a build, or a row naming a source; download statistics without a
-// source, and a bootstrapped store, pass.
+// Spec 0053 phases 5a and 5b-1: liftClean refuses a store migrations 0068, 0069 and 0070 cannot lift,
+// naming the first thing it holds ("start from a fresh store"), with nothing applied: an upstream, a
+// publisher (0068's: the table goes with it), a build, or a row naming a source; download statistics
+// without a source, and a bootstrapped store, pass.
 func TestMigrationLiftClean(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
-		for _, level := range []int{67, 68} {
-			migration := map[int]string{67: "migration 0068_tenant_keys", 68: "migration 0069_sources"}[level]
+		for _, level := range []int{67, 68, 69} {
+			migration := map[int]string{67: "migration 0068_tenant_keys", 68: "migration 0069_sources", 69: "migration 0070_taken_back"}[level]
+			// 0069 took tenant_id from builds and entry_meta
+			build := "INSERT INTO builds (id, tenant_id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, " +
+				"origin, created_at, created_by, checked) VALUES ('b0000000-0000-0000-0000-000000000000', 't0000000-0000-0000-0000-000000000000', " +
+				"'tenant', 'acl', '1.0', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', '" + strings.Repeat("1", 64) + "', 'admin', ?, 'os:1:t', ?)"
+			meta := "INSERT INTO entry_meta (tenant_id, package_type, source, name, summary, set_by, set_at) " +
+				"VALUES ('t0000000-0000-0000-0000-000000000000', 'duckdb_extension', 'tenant', 'acl', 'x', 'os:1:t', ?)"
+			if level >= 69 {
+				build = "INSERT INTO builds (id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, " +
+					"origin, created_at, created_by, checked) VALUES ('b0000000-0000-0000-0000-000000000000', 'tenant:t0000000-0000-0000-0000-000000000000', " +
+					"'acl', '1.0', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', '" + strings.Repeat("1", 64) + "', 'admin', ?, 'os:1:t', ?)"
+				meta = "INSERT INTO entry_meta (package_type, source, name, summary, set_by, set_at) " +
+					"VALUES ('duckdb_extension', 'tenant:t0000000-0000-0000-0000-000000000000', 'acl', 'x', 'os:1:t', ?)"
+			}
 			for _, c := range []struct {
 				what string
 				seed []any
@@ -145,9 +158,7 @@ func TestMigrationLiftClean(t *testing.T) {
 					"'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", false, nil}},
 				{"a publisher", []any{"INSERT INTO publishers (id, tenant_id, name, created_at, created_by) " +
 					"VALUES ('p0000000-0000-0000-0000-000000000000', 't0000000-0000-0000-0000-000000000000', 'ci', ?, 'os:1:t')", nil}},
-				{"a build", []any{"INSERT INTO builds (id, tenant_id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, " +
-					"origin, created_at, created_by, checked) VALUES ('b0000000-0000-0000-0000-000000000000', 't0000000-0000-0000-0000-000000000000', " +
-					"'tenant', 'acl', '1.0', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', '" + strings.Repeat("1", 64) + "', 'admin', ?, 'os:1:t', ?)", nil, true}},
+				{"a build", []any{build, nil, true}},
 				{"a channel's rule", []any{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) " +
 					"VALUES ('c0000000-0000-0000-0000-000000000000', 'acl', 'tenant', 'manual', 'os:1:t', ?)", nil}},
 				{"a channel's follow", []any{"INSERT INTO channel_follows (channel_id, source, set_by, set_at) " +
@@ -158,8 +169,7 @@ func TestMigrationLiftClean(t *testing.T) {
 				{"a purged slot", []any{"INSERT INTO purged_slots (channel_id, source, name, package_version, platform, slot, abi, body_hash, seq, " +
 					"release_id, purged_at) VALUES ('c0000000-0000-0000-0000-000000000000', 'tenant', 'acl', '1.0', 'linux_amd64', 'v2.0.0', 'cpp', '" +
 					strings.Repeat("1", 64) + "', 1, 'r', ?)", nil}},
-				{"an entry's metadata", []any{"INSERT INTO entry_meta (tenant_id, package_type, source, name, summary, set_by, set_at) " +
-					"VALUES ('t0000000-0000-0000-0000-000000000000', 'duckdb_extension', 'tenant', 'acl', 'x', 'os:1:t', ?)", nil}},
+				{"an entry's metadata", []any{meta, nil}},
 				{"a licence", []any{"INSERT INTO licenses (tenant_id, name, entry_source, license_id, issuer, holder_id, holder, plan_name, token, key_fp, " +
 					"issued_at, expires_at, grace_until, source, visibility, actor, updated_at, version) VALUES ('t0000000-0000-0000-0000-000000000000', " +
 					"'acl', 'publisher:p', 'l1', 'https://i.example', 'acme', '', 'pro', 't', 'k', 1, 2, 3, 'import', 'private', 'os:1:t', ?, 1)", nil}},
@@ -176,7 +186,7 @@ func TestMigrationLiftClean(t *testing.T) {
 					"count) VALUES ('t0000000-0000-0000-0000-000000000000', 'c0000000-0000-0000-0000-000000000000', 'acl', '1.0', 'linux_amd64', " +
 					"'v2.0.0', '2026-12-08', ?, 1)", false}},
 			} {
-				if level == 68 && c.what == "a publisher" {
+				if level >= 68 && c.what == "a publisher" {
 					continue // 0068 dropped publishers
 				}
 				s, at, _ := level67(t, e)

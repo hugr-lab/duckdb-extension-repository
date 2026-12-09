@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -96,9 +95,9 @@ var (
 
 // The export's reasons for cells it does not export.
 const (
-	whyWithdrawn   = "withdrawn on the exporting kista"
+	whyWithdrawn   = "withdrawn on the exporting kista" // a channel's release yanked or deprecated
+	whyTakenBack   = "taken back on the exporting kista"
 	whyBlocked     = "blocked on the exporting kista"
-	whyRevokedUp   = "revoked by its source, applied on the exporting kista"
 	whyPullThrough = "never fetched by pull-through"
 	whyMatrix      = "outside the exporting matrix"
 	whyPrivate     = "private on the exporting kista"
@@ -106,6 +105,15 @@ const (
 	whyNoBody      = "the body is not available on the exporting kista"
 	whyVersions    = "no release of the plan's versions on the exporting kista"
 )
+
+// takenBack is a taken-back build's detail (spec 0053 phase 5b-1: the reason goes with the mark
+// wherever it is shown, never who took it back).
+func takenBack(reason string) string {
+	if reason == "" {
+		return whyTakenBack
+	}
+	return whyTakenBack + ": " + reason
+}
 
 // xsource is a plan source being exported.
 type xsource struct {
@@ -138,103 +146,10 @@ func (src *xsource) entries(name string) []string {
 	return out
 }
 
-// revocations are the source's revoked rows of the plan's names (spec 0039), in the export's view
-// (private rows only where -private covers the source), at most bundle.MaxRevocations (and how many
-// rows were left out over it): its own channel's, as its -/revocations route shows them, or its
-// upstreams' builds in the catalogue (spec 0053 phase 4d: upstreamRevoked).
-func (x *exporter) revocations(ctx context.Context, src *xsource) ([]bundle.Revocation, int, error) {
-	names := map[string]bool{}
-	for _, pc := range src.plan.Cells {
-		names[pc.Name] = true
-	}
-	var rows [][]release.RevokedRow
-	if src.ch != nil {
-		rows = append(rows, src.ch.snap.RevokedRows(func(c *store.Candidate) bool {
-			return names[c.Name] && (src.private || c.Visibility == store.Public)
-		}))
-	}
-	for _, xu := range src.ups {
-		rs, err := x.upstreamRevoked(ctx, src, xu, slices.Sorted(maps.Keys(names)))
-		if err != nil {
-			return nil, 0, err
-		}
-		rows = append(rows, rs)
-	}
-	seen := map[[4]string]int{}
-	left := map[[4]string]bool{}
-	var out []bundle.Revocation
-	for _, rs := range rows {
-		for _, r := range rs {
-			rv := bundle.Revocation{Name: r.Name, Version: r.Version, Platform: r.Platform, BodyHash: r.BodyHash, State: r.State,
-				Reason: bundle.Text(r.Reason, bundle.MaxDetail)}
-			if i, ok := seen[r.Key()]; ok {
-				if store.RevocationRank(rv.State) > store.RevocationRank(out[i].State) {
-					out[i] = rv
-				}
-				continue
-			}
-			if len(out) >= bundle.MaxRevocations {
-				left[r.Key()] = true
-				continue
-			}
-			seen[r.Key()] = len(out)
-			out = append(out, rv)
-		}
-	}
-	return out, len(left), nil
-}
-
-// upstreamRevoked are an upstream's revoked builds of names in the catalogue (spec 0053 phase 4d), in
-// the export's view, one row each at its strongest state, in a -/revocations route's order:
-// withdrawn (spec 0033 phase B), its body blocked in the tenant, or the upstream's revocation applied
-// and not lifted (spec 0039).
-func (x *exporter) upstreamRevoked(ctx context.Context, src *xsource, xu *xupstream, names []string) ([]release.RevokedRow, error) {
-	var out []release.RevokedRow
-	for _, name := range names {
-		bs, err := x.s.Store.SourceBuilds(ctx, x.t.ID, pkgtype.DuckDBExtension, store.UpstreamSource(xu.u.ID), name)
-		if err != nil {
-			return nil, err
-		}
-		for _, b := range bs {
-			if !src.private && b.Visibility != store.Public {
-				continue
-			}
-			row := release.RevokedRow{Name: b.Name, Version: b.PackageVersion, Platform: b.Platform, BodyHash: b.BodyHash}
-			take := func(state, reason string) {
-				if store.RevocationRank(state) > store.RevocationRank(row.State) {
-					row.State, row.Reason = state, reason
-				}
-			}
-			if b.Withdrawn() {
-				take(store.RevokeWithdrawn, b.WithdrawnReason)
-			}
-			if x.blocked[b.BodyHash] {
-				take(store.RevokeBlocked, "")
-			}
-			if r, ok := xu.revoked[b.ID]; ok { // the remote's reason, when it is the applied state's
-				reason := ""
-				if r.State == r.AppliedState {
-					reason = r.Reason
-				}
-				take(r.AppliedState, reason)
-			}
-			if row.State != "" {
-				out = append(out, row)
-			}
-		}
-	}
-	slices.SortFunc(out, func(a, b release.RevokedRow) int {
-		ka, kb := a.Key(), b.Key()
-		return slices.Compare(ka[:], kb[:])
-	})
-	return out, nil
-}
-
 type xupstream struct {
-	u       store.Upstream
-	cells   map[[3]string]store.UpstreamCell
-	matrix  []string                            // its DuckDB versions (MatrixVersions)
-	revoked map[string]store.UpstreamRevocation // by build id: applied and not lifted (spec 0039)
+	u      store.Upstream
+	cells  map[[3]string]store.UpstreamCell
+	matrix []string // its DuckDB versions (MatrixVersions)
 }
 
 type xchannel struct {
@@ -390,21 +305,8 @@ func (s *Service) Export(ctx context.Context, a authz.Actor, tenant string, w io
 			bs.Licenses, src.out.Licenses, src.out.LicensesLeftOut = carry(bs.Cells, held, src.entries)
 			carried += len(bs.Licenses)
 		}
-		if plan.AcceptsRevocations { // spec 0039
-			var left int
-			if bs.Revocations, left, err = x.revocations(ctx, src); err != nil {
-				return res, err
-			}
-			if len(bs.Revocations) > 0 {
-				m.Format = bundle.ManifestFormatV2
-				src.out.Counts["revocations"] = len(bs.Revocations)
-			}
-			if left > 0 { // said whatever the cells' problems took: the site misses these
-				src.out.Counts["revocations_left_out"] = left
-				src.out.Problems = append(src.out.Problems, CellNote{Outcome: "revocations",
-					Detail: fmt.Sprintf("%d revoked rows over the %d a bundle carries were left out", left, bundle.MaxRevocations)})
-			}
-		}
+		// spec 0053 phase 5b-1 (the owner's): a bundle carries no revocations (the manifest's member
+		// stays for the format until phase 6c), whatever the plan accepts
 		m.Sources = append(m.Sources, bs)
 	}
 	if m.Sources == nil {
@@ -670,33 +572,21 @@ func (x *exporter) source(ctx context.Context, src *xsource, ups []store.Upstrea
 	return nil
 }
 
-// upstream reads an exporting upstream's cell records, matrix and applied revocations, once per
-// export, and the tenant's blocked bodies with the first: an export from an upstream reads its builds
+// upstream reads an exporting upstream's cell records and matrix, once per export, and the tenant's blocked bodies with the first: an export from an upstream reads its builds
 // in the catalogue, no channel involved (spec 0053 phase 4d; until phase 6c, when a bundle carries
 // the index).
 func (x *exporter) upstream(ctx context.Context, u store.Upstream) (*xupstream, error) {
 	if xu := x.ups[u.ID]; xu != nil {
 		return xu, nil
 	}
-	xu := &xupstream{u: u, revoked: map[string]store.UpstreamRevocation{}}
+	xu := &xupstream{u: u}
 	if err := x.s.Store.InTx(ctx, "", func(tx *store.Tx) error {
 		var err error
 		if xu.cells, err = tx.Cells(ctx, u.ID); err != nil {
 			return err
 		}
-		if xu.matrix, err = tx.MatrixVersions(ctx, u); err != nil {
-			return err
-		}
-		rs, err := tx.UpstreamRevocations(ctx, u.ID)
-		if err != nil {
-			return err
-		}
-		for _, r := range rs {
-			if r.Liftable() { // applied, not lifted
-				xu.revoked[r.BuildID] = r
-			}
-		}
-		return nil
+		xu.matrix, err = tx.MatrixVersions(ctx, u)
+		return err
 	}); err != nil {
 		return nil, err
 	}
@@ -746,10 +636,20 @@ func view(pc bundle.PlanCell, private bool) (all, allowed release.Visible) {
 }
 
 // unservable explains a cell the channel serves nothing for in the view: a private release, a
-// withdrawn one, or none of the plan's versions; missing with no reason otherwise.
-func unservable(snap *release.Snapshot, pc bundle.PlanCell, all release.Visible) (bundle.Cell, bool) {
+// release of a taken-back build (with its reason; a private one without -private is private), a
+// yanked or deprecated one, or none of the plan's versions; missing with no reason otherwise.
+func unservable(snap *release.Snapshot, pc bundle.PlanCell, all release.Visible, private bool) (bundle.Cell, bool) {
 	if snap.Flat(pc.DuckDBVersion, pc.Platform, pc.Name, all) != nil {
 		return rejected(whyPrivate), true
+	}
+	for i := range snap.Withdrawn { // spec 0053 phase 5b-1
+		c := &snap.Withdrawn[i]
+		if c.Name == pc.Name && c.Platform == pc.Platform && all(c) && release.Serves(c, pc.DuckDBVersion, snap.CAPIs) {
+			if !private && c.Visibility != store.Public {
+				return rejected(whyPrivate), true
+			}
+			return rejected(takenBack(c.WithdrawnReason)), true
+		}
 	}
 	for _, c := range snap.Group(pc.Name, pc.Platform) {
 		if all(c) && release.Serves(c, pc.DuckDBVersion, snap.CAPIs) && (c.State == store.ReleaseYanked || c.State == store.ReleaseDeprecated) {
@@ -786,8 +686,8 @@ func (x *exporter) fromUpstreams(ctx context.Context, src *xsource, pc bundle.Pl
 
 // fromUpstream takes a cell from the upstream's own build in the catalogue (spec 0053 phase 4d: no
 // channel involved, until phase 6c): the build of the body its cell record holds, with the original
-// signature, unless the build is withdrawn, its body blocked in the tenant, revoked by the upstream,
-// private without -private, or not of the plan's versions.
+// signature, unless the build is taken back, its body blocked in the tenant, private without
+// -private, or not of the plan's versions.
 func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream, pc bundle.PlanCell) (bundle.Cell, *xfile, error) {
 	u := xu.u
 	_, listed := u.Entry(pc.Name) // listed, or discovered by a mirror's "*" (spec 0039)
@@ -830,7 +730,6 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 			return bundle.Cell{}, nil, err
 		}
 	}
-	_, revoked := xu.revoked[b.ID]
 	switch {
 	case !found:
 		return missing(whyNoBody), nil, nil
@@ -838,12 +737,14 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 		return rejected(whyPrivate), nil, nil
 	case len(pc.Versions) > 0 && !slices.Contains(pc.Versions, b.PackageVersion):
 		return missing(whyVersions), nil, nil
-	case b.Withdrawn():
-		return rejected(whyWithdrawn), nil, nil
+	case b.Withdrawn(): // spec 0053 phase 5b-1: with its take-back's reason
+		reason, err := x.s.Store.TakenBackReason(ctx, b)
+		if err != nil {
+			return bundle.Cell{}, nil, err
+		}
+		return rejected(takenBack(reason)), nil, nil
 	case x.blocked[b.BodyHash]:
 		return rejected(whyBlocked), nil, nil
-	case revoked:
-		return rejected(whyRevokedUp), nil, nil
 	}
 	var prov struct {
 		Credential string `json:"credential"`
@@ -876,8 +777,8 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 
 // kept is the upstream's build the catalogue kept for a conflict cell (another body of a version it
 // holds; the cell record names no version): among its builds of the cell's name and platform
-// serving the cell's DuckDB version that may leave (not withdrawn, blocked or revoked by the
-// upstream, public unless -private, of the plan's versions), the newest landed.
+// serving the cell's DuckDB version that may leave (not taken back or blocked, public unless
+// -private, of the plan's versions), the newest landed.
 func (x *exporter) kept(ctx context.Context, src *xsource, xu *xupstream, pc bundle.PlanCell) (store.Build, bool, error) {
 	bs, err := x.s.Store.SourceBuilds(ctx, x.t.ID, pkgtype.DuckDBExtension, store.UpstreamSource(xu.u.ID), pc.Name)
 	if err != nil {
@@ -891,10 +792,9 @@ func (x *exporter) kept(ctx context.Context, src *xsource, xu *xupstream, pc bun
 	found := false
 	for _, b := range bs {
 		c := store.Candidate{ABI: b.ABI, DuckDBVersion: b.DuckDBVersion, CAPI: b.CAPI}
-		_, revoked := xu.revoked[b.ID]
 		switch {
 		case b.Platform != pc.Platform || !release.Serves(&c, pc.DuckDBVersion, map[string][]store.CAPI{pc.DuckDBVersion: capis}),
-			b.Withdrawn() || x.blocked[b.BodyHash] || revoked,
+			b.Withdrawn() || x.blocked[b.BodyHash],
 			!src.private && b.Visibility != store.Public,
 			len(pc.Versions) > 0 && !slices.Contains(pc.Versions, b.PackageVersion):
 			continue
@@ -916,7 +816,7 @@ func (x *exporter) fromChannel(ctx context.Context, src *xsource, pc bundle.Plan
 	all, allowed := view(pc, src.private)
 	best := snap.Flat(pc.DuckDBVersion, pc.Platform, pc.Name, allowed)
 	if best == nil {
-		c, _ := unservable(snap, pc, all)
+		c, _ := unservable(snap, pc, all, src.private)
 		return c, nil, nil
 	}
 	c := bundle.Cell{BodyHash: best.BodyHash, FetchedAt: x.clamp(best.CreatedAt), Authenticated: best.Visibility == store.Private}

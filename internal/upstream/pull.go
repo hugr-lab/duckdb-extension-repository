@@ -466,7 +466,8 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 		}
 		return store.CellFailed, err
 	}
-	rec := s.cell(ctx, actor, t, u, e, keys, base, gate, cell{m.DuckDBVersion, m.Platform, m.Name}, prev, false, triggerAsk, room, nil)
+	var refusedVersion string
+	rec := s.cell(ctx, actor, t, u, e, keys, base, gate, cell{m.DuckDBVersion, m.Platform, m.Name}, prev, false, triggerAsk, room, nil, &refusedVersion)
 	if ctx.Err() != nil {
 		return "", nil // stopping, or the lease was lost: nothing is recorded
 	}
@@ -495,10 +496,7 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	// a "*" upstream records taken cells only: names probed by callers do not pile up
 	if listed || taken[rec.Outcome] {
 		wctx := context.WithoutCancel(ctx)
-		if err := s.Store.InTenantTx(wctx, u.TenantID, nil, func(tx *store.Tx) error {
-			if err := tx.PutCell(wctx, rec); err != nil {
-				return err
-			}
+		if _, err := s.recordCell(wctx, u.TenantID, rec, prev, refusedVersion, func(tx *store.Tx) error {
 			// a cell turning into a refusal is an event (spec 0010), as in a run
 			if refusal[rec.Outcome] && rec.Outcome != prev.Outcome {
 				return tx.Event(wctx, u.TenantID, actor.String(), "upstream.rejected", "upstream:"+u.Name,

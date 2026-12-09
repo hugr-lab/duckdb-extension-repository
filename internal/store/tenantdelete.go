@@ -286,9 +286,8 @@ var reapSteps = []reapStep{
 	// rows are the server's: they stay, the tenant's sources marked removed at the deletion's
 	// start; of the metadata, its own source's stays (the owner's: a deleted tenant's versions
 	// stay), its upstreams' goes
-	{"withdrawn_versions", ofTenant, false}, {"entry_meta", ofUpstreamSources, false},
+	{"entry_meta", ofUpstreamSources, false},
 	{"license_syncs", ofTenant, false}, {"licenses", ofTenant, false},
-	{"upstream_revocations", ofTenant, false}, {"upstream_blocks", ofTenant, false}, {"upstream_yanks", ofTenant, false}, // spec 0039
 	{"upstream_names", ofUpstreams, false}, {"upstream_asks", ofUpstreams, false}, {"upstream_cells", ofUpstreams, false}, {"upstream_versions", ofUpstreams, false}, {"upstream_entries", ofUpstreams, false},
 	{"upstream_duckdb_versions", ofUpstreams, false}, // spec 0053 phase 4b: an upstream's own matrix
 	{"upstream_platforms", ofUpstreams, false}, {"upstream_keys", ofUpstreams, false}, {"upstreams", ofTenant, false},
@@ -321,6 +320,8 @@ var GlobalTables = []string{"blobs", "blob_claims", "blob_tombstones", "icon_cla
 	// tenant's sources stay, marked removed at the deletion's start; entry_meta is reaped of its
 	// upstreams' rows only)
 	"sources", "builds", "build_license_keys",
+	// spec 0053 phase 5b-1: a take-back outlives its build and its source's tenant
+	"taken_back",
 }
 
 // TenantRows counts a tenant's rows in every table the reaper deletes from (purged_slots by the

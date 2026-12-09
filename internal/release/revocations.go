@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"slices"
-	"strings"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -65,11 +64,10 @@ func (s *Snapshot) RevokedIndex() *RevokedIndex {
 
 // RevokedRows lists the channel's revoked rows a view sees, ordered by (name, version, platform, body
 // hash), one row each, at its strongest state:
-//   - withdrawn: its build was withdrawn (spec 0033 phase B), the withdrawal's reason;
+//   - withdrawn: its build was taken back (spec 0033 phase B; spec 0053 phase 5b-1), the take-back's
+//     reason;
 //   - blocked: its body is blocked by an administrator (spec 0008);
-//   - yanked: the release is yanked;
-//   - for a release this kista yanked applying an upstream's revocation, that revocation's state and
-//     reason (an upstream block's), so a chain carries the strongest state on.
+//   - yanked: the release is yanked.
 func (s *Snapshot) RevokedRows(vis Visible) []RevokedRow {
 	best := map[[4]string]RevokedRow{}
 	for i := range s.Revoked {
@@ -88,14 +86,6 @@ func (s *Snapshot) RevokedRows(vis Visible) []RevokedRow {
 		}
 		if s.Blocked[c.BodyHash] {
 			take(store.RevokeBlocked, "")
-		}
-		// a release of an upstream's build whose body that upstream blocked shows the block, whatever
-		// yanked it (the upstream's yank first, or an administrator's: the block's sweep finds it
-		// yanked already)
-		if id, ok := strings.CutPrefix(c.Source, store.SourceUpstreamPrefix); ok {
-			if b, ok := s.UpstreamBlocks[[2]string{id, c.BodyHash}]; ok {
-				take(b.State, b.Reason)
-			}
 		}
 		if c.State == store.ReleaseYanked {
 			take(store.RevokeYanked, "")

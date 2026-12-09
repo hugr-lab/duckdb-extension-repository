@@ -52,8 +52,10 @@ func OSActor() Actor {
 type Verb string
 
 const (
-	VerbAdmin   Verb = "admin"
-	VerbPublish Verb = "publish" // spec 0008: never implied by admin
+	VerbAdmin Verb = "admin"
+	// VerbPublish is a publisher key's (spec 0008: never implied by admin; spec 0053 phase 5b-1: no
+	// grant's, Grants.Allow gives it to an ActorPublisher only)
+	VerbPublish Verb = "publish"
 	VerbPromote Verb = "promote"
 	VerbAudit   Verb = "audit" // spec 0010: read the tenant's events; admin implies it
 )
@@ -76,6 +78,11 @@ var Server = Resource{}
 
 // ErrDenied is returned when an actor may not act.
 var ErrDenied = errors.New("authz: not allowed")
+
+// ErrServerOnly is an act the server's settings leave to its administrators (spec 0053 phase 5b-1:
+// publishers.tenant_keys off, a tenant's publisher keys and its uploads by hand): the caller may see
+// the resource, so it is told (403), unlike ErrDenied.
+var ErrServerOnly = errors.New("authz: a server administrator's only")
 
 // Authorizer decides whether an actor may perform a verb on a resource.
 type Authorizer interface {
@@ -179,8 +186,9 @@ func (g Grants) typed(ctx context.Context, tenantID string, r Resource) (Resourc
 // covers the tenant and everything in it, one on a channel that channel and everything in it, one on
 // an extension that extension's releases, in its channel or every channel (channels are compared
 // by name: a tenant's are unique and never renamed), one on an extension group its members' as a
-// grant on each would, and reading the group. admin implies every verb but publish and promote
-// (spec 0008), except on an issuer-wide grant, which never carries admin's rights.
+// grant on each would, and reading the group. admin implies every verb but promote (spec 0008),
+// except on an issuer-wide grant, which never carries admin's rights; no grant gives publish (spec
+// 0053 phase 5b-1: a publisher key's alone).
 func Covers(h auth.Held, verb string, r Resource) bool {
 	for _, g := range h.Grants {
 		if GrantCovers(g, verb, r) {
@@ -215,8 +223,9 @@ func (g Grants) Held(ctx context.Context, a Actor, tenant string) (auth.Held, er
 	return auth.HeldBy(a.Principals, ta), nil
 }
 
-// ExtensionVerbs are the verbs a grant can give on an extension (audit is the tenant's log).
-var ExtensionVerbs = []string{store.VerbInstall, store.VerbAdmin, store.VerbPublish, store.VerbPromote}
+// ExtensionVerbs are the verbs a grant can give on an extension (audit is the tenant's log; spec 0053
+// phase 5b-1: publish is no grant's).
+var ExtensionVerbs = []string{store.VerbInstall, store.VerbAdmin, store.VerbPromote}
 
 // Reaching is how a grant reaches a package (tenant, channel, extension or extension_group) and the
 // verbs it gives there, in the grant's own channel scope (spec 0017); no verbs: it does not. The
@@ -243,7 +252,10 @@ func Reaching(g store.Grant, tenant, packageType, ext string) (via string, verbs
 
 // GrantCovers reports whether one grant gives verb on a resource (Covers' rule, per grant).
 func GrantCovers(g store.Grant, verb string, r Resource) bool {
-	explicit := verb == store.VerbPublish || verb == store.VerbPromote
+	if verb == string(VerbPublish) {
+		return false // spec 0053 phase 5b-1: a publisher key's alone, never a grant's
+	}
+	explicit := verb == store.VerbPromote
 	if g.Kind == store.PrincipalIssuer && (verb == store.VerbAdmin || verb == store.VerbAudit || explicit || !slices.Contains(g.Verbs, verb)) {
 		return false
 	}

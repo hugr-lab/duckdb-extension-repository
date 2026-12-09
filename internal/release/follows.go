@@ -370,20 +370,14 @@ func followWinner(lk followLook, f store.DueFollow, name string, r store.Channel
 
 // offered reads, in one statement, what the channel's follows offer (spec 0053): (source, name) with a
 // build the channel can serve (one of its DuckDB versions, or a C API one of them accepts), checked,
-// neither withdrawn nor revoked nor purged for good, its body blocked neither in the tenant nor by its
-// upstream: what the placement pass could place.
+// neither taken back nor purged for good, its body not blocked in the tenant: what the placement
+// pass could place.
 func (s *Service) offered(ctx context.Context, lk followLook, names ...string) (map[[2]string]bool, error) {
 	capis, err := s.Store.ChannelCAPIs(ctx, lk.channel.ID)
 	if err != nil {
 		return nil, err
 	}
-	var upstreams []string
-	for _, f := range lk.follows {
-		if id, ok := strings.CutPrefix(f.Source, store.SourceUpstreamPrefix); ok {
-			upstreams = append(upstreams, id)
-		}
-	}
-	bs, err := s.Store.FollowOffers(ctx, lk.tenant.ID, lk.channel.PackageType, lk.channel.ID, upstreams, names...)
+	bs, err := s.Store.FollowOffers(ctx, lk.tenant.ID, lk.channel.PackageType, lk.channel.ID, names...)
 	if err != nil {
 		return nil, err
 	}

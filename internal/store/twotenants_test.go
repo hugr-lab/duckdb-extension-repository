@@ -62,7 +62,7 @@ func TestTwoTenantsOneBody(t *testing.T) {
 		if got, ok, err := s.BuildOf(ctx, a.ID, typ, srcA, "geo", x); err != nil || !ok || got.ID != ga.ID {
 			t.Errorf("the tenant's own: %+v %v %v", got, ok, err)
 		}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.DeleteEntry(ctx, a.ID, gb.ID); return err }); !errors.Is(err, store.ErrNotFound) {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, a.ID, gb.ID); return err }); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("another tenant's entry purged: %v", err)
 		}
 		inTx(t, s, func(tx *store.Tx) error {
@@ -75,12 +75,6 @@ func TestTwoTenantsOneBody(t *testing.T) {
 			}
 			return nil
 		})
-		if bs, err := s.UpstreamBuilds(ctx, a.ID, ub.ID); err != nil || len(bs) != 0 {
-			t.Errorf("another tenant's upstream's builds: %v %v", bs, err)
-		}
-		if bs, err := s.UpstreamBuilds(ctx, a.ID, ua.ID); err != nil || len(bs) != 1 {
-			t.Errorf("the tenant's upstream's builds: %v %v", bs, err)
-		}
 		old := now.Add(-time.Hour)
 		noErr(t, store.ExecRaw(ctx, s, "UPDATE builds SET used_at = ? WHERE id = ?", store.TimeArg(s, old), gb.ID))
 		inTx(t, s, func(tx *store.Tx) error {
@@ -108,25 +102,25 @@ func TestTwoTenantsOneBody(t *testing.T) {
 		if vs, err := s.SourceVersions(ctx, a.ID, typ); err != nil || len(vs) != 3 || vs[[2]string{srcB, "geo"}] != nil {
 			t.Errorf("the tenant's catalogue: %v %v", vs, err)
 		}
-		// the withdrawal reads the withdrawing tenant's builds
+		// spec 0053 phase 5b-1: a take-back marks its source's builds only, never another source's build
+		// of the body (the service resolves the source the caller may take back)
 		inTx(t, s, func(tx *store.Tx) error {
-			w, _, err := tx.Withdraw(ctx, a.ID, typ, srcA, "geo", "1.0", "CVE", "server:ops|root")
-			if err == nil && (len(w.Builds) != 1 || w.Builds[0].ID != ga.ID) {
-				t.Errorf("withdrawn: %+v", w)
-			}
-			return err
-		})
-		// nor another tenant's source's (a source the service resolves in the tenant; the store reads it
-		// so too)
-		inTx(t, s, func(tx *store.Tx) error {
-			w, _, err := tx.Withdraw(ctx, a.ID, typ, srcB, "geo", "1.0", "CVE", "server:ops|root")
-			if err == nil && len(w.Builds) != 0 {
-				t.Errorf("another tenant's builds withdrawn: %+v", w)
+			res, err := tx.TakeBack(ctx, srcA, typ, "geo", "1.0", "CVE", "server:ops|root", false)
+			if err == nil && (len(res.Builds) != 1 || res.Builds[0].ID != ga.ID || len(res.Rows) != 2) {
+				t.Errorf("taken back: %+v", res)
 			}
 			return err
 		})
 		if n, _ := store.CountRaw(ctx, s, "builds", "withdrawn_at IS NOT NULL"); n != 1 {
-			t.Errorf("withdrawn builds: %d", n)
+			t.Errorf("taken-back builds: %d", n)
+		}
+		// another source's build of the body still arrives; the taken-back source's does not
+		other := store.Build{Source: srcB, Name: "geo", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP,
+			DuckDBVersion: "v2.0.0", BodyHash: x, Origin: store.OriginPublication, CreatedBy: "publisher:beta", Checked: true}
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, b.ID, &other) })
+		other.Source, other.ID = srcA, ""
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, a.ID, &other) }); !errors.Is(err, store.ErrWithdrawn) {
+			t.Errorf("the taken-back source's body again: %v", err)
 		}
 
 		// a build's tenant in a predicate is the reading tenant: a live licence key, a block
@@ -184,11 +178,11 @@ func TestTwoTenantsOneBody(t *testing.T) {
 		if err != nil || len(follows) != 1 || follows[0].ChannelID != aProd.ID {
 			t.Errorf("due follows: %+v %v", follows, err)
 		}
-		if offers, err := s.FollowOffers(ctx, b.ID, typ, bProd.ID, nil); err != nil || len(offers) != 0 {
+		if offers, err := s.FollowOffers(ctx, b.ID, typ, bProd.ID); err != nil || len(offers) != 0 {
 			t.Errorf("another tenant's upstream's builds offered: %+v %v", offers, err)
 		}
 		// the block is the reading tenant's: its own upstream's build is blocked in it, not elsewhere
-		if offers, err := s.FollowOffers(ctx, a.ID, typ, aProd.ID, nil); err != nil || len(offers) != 0 {
+		if offers, err := s.FollowOffers(ctx, a.ID, typ, aProd.ID); err != nil || len(offers) != 0 {
 			t.Errorf("a body the tenant blocked offered: %+v %v", offers, err)
 		}
 
@@ -247,10 +241,10 @@ func TestTwoTenantsOneBody(t *testing.T) {
 		if _, ok, err := s.BuildOf(ctx, a.ID, typ, srcUA, "geo", x); err != nil || !ok {
 			t.Errorf("a removed upstream's build, read by its tenant: %v %v", ok, err)
 		}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.DeleteEntry(ctx, b.ID, gua.ID); return err }); !errors.Is(err, store.ErrNotFound) {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, b.ID, gua.ID); return err }); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("another tenant purged a removed upstream's build: %v", err)
 		}
-		inTx(t, s, func(tx *store.Tx) error { _, err := tx.DeleteEntry(ctx, a.ID, gua.ID); return err })
+		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, a.ID, gua.ID); return err })
 		again := store.Build{Source: srcUA, Name: "geo", PackageVersion: "2.0", Platform: "linux_amd64", ABI: store.ABICPP,
 			DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("2", 64), Origin: store.OriginUpstream, CreatedBy: "upstream"}
 		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, a.ID, &again) }); !errors.Is(err, store.ErrSourceGone) {

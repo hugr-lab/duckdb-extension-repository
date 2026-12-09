@@ -142,7 +142,7 @@ func TestStructureReaders(t *testing.T) {
 			_, writes["group"] = adm.CreatePackageGroup(ctx, aud, "acme", "other", "")
 			_, _, writes["members"] = adm.ChangePackageGroupMembers(ctx, aud, "acme", "platform", "", []string{"acl"}, nil)
 			_, writes["publisher key"] = adm.AddPublisherKey(ctx, aud, "acme", testKeyLine(t), time.Time{})
-			_, writes["publisher key removal"] = adm.RemovePublisherKey(ctx, aud, "acme", "x", false)
+			_, writes["publisher key removal"] = adm.RemovePublisherKey(ctx, aud, "acme", "x", time.Time{})
 			writes["issuer"] = adm.RemoveIssuer(ctx, aud, "acme", "corp", "")
 			for what, err := range writes {
 				if !errors.Is(err, authz.ErrDenied) {
