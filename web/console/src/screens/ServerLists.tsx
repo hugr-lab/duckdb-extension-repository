@@ -1,19 +1,49 @@
 import { useState } from 'react'
-import { Badge, Button, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Table, when } from '../components/ui'
+import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
 import { useLoad } from '../lib/context'
-import { type Client, seg } from '../lib/http'
+import { ApiError, type Client, seg } from '../lib/http'
 import type { License } from './Licenses'
 
-// The server's lists (server administrators): the upstream credentials configured on the server
-// (spec 0009), whose settings are never shown, and the server's licence rows (spec 0053 phase 5b-3).
+// The server's lists (server administrators): the server's credentials (spec 0009; spec 0053 phase
+// 5b-4: the configuration file's entries and the credential rows, one name space), whose settings
+// and secrets are never shown, and the server's licence rows (spec 0053 phase 5b-3).
 
-export interface Credential {
+/** A credential the configuration file names (upstreams.credentials). */
+export interface FileCredential {
   name: string
+  origin: 'file'
   kind: string
   tenants: string[]
   prefixes: string[]
   allow_public: boolean
+}
+
+/** A credential row a server administrator writes (spec 0053 phase 5b-4): client credentials with
+ * private_key_jwt, signed by the server's client key; nothing in it is a secret. */
+export interface CredentialRow {
+  name: string
+  origin: 'row'
+  kind: string
+  token_url: string
+  client_id: string
+  scope?: string
+  audience?: string
+  prefix: string
+  allow_public: boolean
+  used_by: { tenant: string; upstream: string }[]
+  created_at: string
+  changed_at: string
+  etag: string
+}
+
+export type Credential = FileCredential | CredentialRow
+
+/** The server's client key (upstreams.client_key): one PKIX PEM block, as a token endpoint takes it. */
+export interface ClientKey {
+  public_key: string
+  fingerprint: string
+  protection?: string
 }
 
 export function Credentials({ client }: { client: Client }) {
@@ -21,25 +51,71 @@ export function Credentials({ client }: { client: Client }) {
   return (
     <>
       <PageTitle title="Upstream credentials">
-        <span className="pb-1 text-ink-muted">Configured on the server (credentials:), never shown: names, the tenants that may use each, and the prefixes
-          it is sent to.</span>
+        <span className="pb-1 text-ink-muted">The server's: the configuration file's (credentials:) and the rows written through the API, one name
+          space. Never a setting or a secret: names, where each is sent, and who uses it.</span>
       </PageTitle>
-      {list.error ? <ErrorBox error={list.error} /> : !list.data ? <Loading /> : list.data.data.credentials.length === 0 ? <Empty>No credentials configured.</Empty> : (
+      {list.error ? <ErrorBox error={list.error} /> : !list.data ? <Loading /> : list.data.data.credentials.length === 0 ? <Empty>No credentials.</Empty> : (
         <Table
           rows={list.data.data.credentials}
           rowKey={(c) => c.name}
           columns={[
             ['Name', (c) => <Mono>{c.name}</Mono>],
+            ['Defined in', (c) => <Badge>{c.origin === 'row' ? 'a row' : 'the file'}</Badge>],
             ['Kind', (c) => <Badge>{c.kind}</Badge>],
-            ['Tenants', (c) => (c.tenants.includes('*') ? <span className="text-ink-muted">every tenant</span> : c.tenants.join(', '))],
-            ['Prefixes', (c) => <span className="flex flex-col">{c.prefixes.map((p) => <Mono key={p}>{p}</Mono>)}</span>],
+            ['Tenants', (c) => (c.origin === 'row' ? <span className="text-ink-muted">named by a server administrator</span>
+              : c.tenants.includes('*') ? <span className="text-ink-muted">every tenant</span> : c.tenants.join(', '))],
+            ['Prefixes', (c) => <span className="flex flex-col">{(c.origin === 'row' ? [c.prefix] : c.prefixes).map((p) => <Mono key={p}>{p}</Mono>)}</span>],
             ['Public releases', (c) => (c.allow_public ? 'allowed' : 'no')],
+            ['Used by', (c) => (c.origin !== 'row' ? <span className="text-ink-muted">-</span> : c.used_by.length === 0 ? <span className="text-ink-muted">none</span>
+              : <span className="flex flex-col">{c.used_by.map((u) => <Mono key={`${u.tenant}/${u.upstream}`}>{`${u.tenant}/${u.upstream}`}</Mono>)}</span>)],
           ]}
         />
       )}
-      <Note>A credential is sent only to its prefixes, for the tenants it lists; a repository upstream names it. Its secret stays in the
-        server's configuration.</Note>
+      <Note>A credential is sent only to its prefixes; a repository upstream names it. A file entry is used by the tenants it lists and its secret
+        stays in the server's configuration; a row is named only on a server administrator's request, and its assertion is signed by the
+        server's client key.</Note>
+      <ServerClientKey client={client} />
     </>
+  )
+}
+
+/** The server's client key (spec 0053 phase 5b-4): its public key to copy, which a token endpoint
+ * registers for the client of a credential row. A setting, upstreams.client_key: never changed here. */
+function ServerClientKey({ client }: { client: Client }) {
+  const key = useLoad(() => client.get<ClientKey>('/credentials/client-key'), [])
+  const [copied, setCopied] = useState<'no' | 'yes' | 'failed'>('no')
+  const none = key.error instanceof ApiError && key.error.status === 404
+  const copy = async (k: ClientKey) => {
+    try {
+      await navigator.clipboard.writeText(k.public_key)
+      setCopied('yes')
+    } catch {
+      setCopied('failed') // no clipboard here (not a secure origin, or the browser refused): said below
+    }
+  }
+  const k = key.data?.data
+  return (
+    <Card title="Client key">
+      <p className="mb-4 mt-0 text-[13px] text-ink-muted">
+        The server's client key signs every credential row's assertion: the token endpoint registers its public key, and kista proves it holds
+        the key when it asks for a token. The private key stays in the server's key source.
+      </p>
+      {none ? <Note>No client key: the setting upstreams.client_key names one (a key made for this purpose, never a channel key), and no
+        credential row is written without it.</Note>
+        : key.error ? <ErrorBox error={key.error} /> : !k ? <Loading /> : (
+        <div className="space-y-2">
+          <div className="flex items-center gap-3 text-[13px]">
+            <span>The public key of <Mono>{k.fingerprint}</Mono>{k.protection ? <> ({k.protection})</> : null}: register it at the token endpoint, exactly as it is.</span>
+            <Button tone="outline" onClick={() => copy(k)}>Copy</Button>
+            {copied === 'yes' && <span role="status" className="text-success">Copied</span>}
+          </div>
+          {copied === 'failed' && (
+            <p role="alert" className="m-0 text-[13px] text-danger">The browser did not copy it. Select the whole block below, from the BEGIN line to the END line, and copy it by hand.</p>
+          )}
+          <pre role="group" tabIndex={0} aria-label="public key" className="m-0 overflow-x-auto rounded-md bg-surface-soft p-3 font-mono text-[12px]">{k.public_key}</pre>
+        </div>
+      )}
+    </Card>
   )
 }
 

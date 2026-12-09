@@ -42,21 +42,6 @@ export interface Key {
   etag: string
 }
 
-/** A tenant's client key (spec 0049). */
-export interface ClientKey {
-  id: string
-  fingerprint: string
-  retired: boolean
-  /** One PKIX PEM block, as the source of a private upstream takes it. */
-  public_key: string
-  credentials: string[]
-  signer_ref?: string // server administrators only
-  protection?: string // server administrators only
-  created_at: string
-  retired_at?: string
-  etag: string
-}
-
 export interface KeyView {
   keys: Key[]
   serving_key?: string
