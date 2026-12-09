@@ -83,6 +83,12 @@ variable "server_admins" {
   description = "auth.server_admins as YAML."
 }
 
+variable "client_key" {
+  type        = string
+  default     = ""
+  description = "upstreams.client_key: the server's client key, a signer reference (gcp:<key>/<version> of a key in the recipe's key ring labelled kista-purpose=client-assertion), which signs the credential rows' assertions; empty: none."
+}
+
 variable "replicas" {
   type    = number
   default = 2

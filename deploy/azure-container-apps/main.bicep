@@ -81,6 +81,9 @@ param vaultCreateMode string = 'default'
 @allowed(['custom', 'builtin'])
 param signerRole string = 'custom'
 
+@description('upstreams.client_key: the server\'s client key, a signer reference (azure:<key>/<version> of a key in the recipe\'s vault tagged kista-purpose=client-assertion, the identity given the signer\'s role on it), which signs the credential rows\' assertions (spec 0053 phase 5b-4); empty: none.')
+param clientKey string = ''
+
 @description('The bootstrap a first start applies (spec 0020 phase 4a), without keys: { versions, tenant, channel: { name, versions }, issuer, grants }. The channel gets the channel key; empty: no bootstrap.')
 param bootstrap object = {}
 
@@ -396,6 +399,7 @@ var config = {
     empty(serverAudiences) ? {} : { server_audiences: serverAudiences }
   )
   ui: empty(serverConsoleClients) ? {} : { server_clients: serverConsoleClients }
+  upstreams: empty(clientKey) ? {} : { client_key: clientKey }
   bootstrap: bootstrapSection
 }
 
