@@ -92,10 +92,10 @@ relayed from `org`.
 - **A copied key** (another source's build declaring the same key) is another entry, with no licence
   until one is put there: by its own upstream's relay of a licence its keys verify, or by an
   administrator's import. The copy takes nothing from the genuine entry.
-- **Removing a source** drops its keys, so its entries have no live key. Removing an upstream removes
-  the server rows of its entry (relayed, or brought by a bundle); a tenant's import in a removed
-  source's entry stays, listed under the id form, served nowhere, removable, and gone at the end of
-  its grace. Nothing passes to another
+- **Removing a source** drops its keys, so its entries have no live key, and keeps its licences
+  (spec 0053): a tenant's imports and the entry's server rows (relayed, or brought by a bundle) stay,
+  bound to its id, listed under the id form, served nowhere, and gone at the end of their grace; the
+  tenant removes its own, a server administrator a server row. Nothing passes to another
   source. An upstream added again is another source and another entry: its relay supplies a name
   only once a build of it the upstream fetched itself is in the catalogue, and no channel serves its
   licence before one serves the name from it.
@@ -142,9 +142,11 @@ its upstream's).
 A licence's entry shows as `entry` in the API (`upstream:<name>`, `tenant:<tenant>`, or a removed
 source's `upstream-id:<id>`); `source` stays how it arrived (`import` or
 `upstream`), `upstream` names the relaying upstream, and `level` is `tenant` or `server`. A
-tenant's list and reads show what it serves: its own rows, and the server rows of entries where it
-has none. Reads keep `?source=` optional:
-`GET …/licenses/{name}` and `license show|token` act on the name's only licence without it, and
+tenant's list shows its own rows and the server rows of its sources' entries, an entry's two side by
+side, its own first; a server row's ETag is `"s<N>"`, its own `"v<N>"`. A read of one entry
+(`GET …/licenses/{name}`, `license show|token`) answers the licence the tenant serves there, else its
+own. Reads keep `?source=` optional:
+`GET …/licenses/{name}` and `license show|token` act on the name's only entry without it, and
 answer `409` naming the entries when there are several; `GET …/licenses?source=` and `license list
 -source` list one entry's. A licence comes from one of three places: an import is the tenant's own
 row, the relay and a bundle write server rows.
@@ -164,8 +166,12 @@ keys (`kid_untrusted`, naming the entry, otherwise), and its key must not be ref
 `Location` names the entry (`…/licenses/<name>?source=…`). The licence routes are the tenant's
 administrators' and server administrators': a server administrator imports a licence for a tenant
 on the tenant's route, with the server token (Enterest writes its customers' licences so). The
-tenant's own row of an entry wins in the tenant over the entry's server row, whatever their dates;
-remove it to serve the server row again.
+tenant's own row of an entry wins in the tenant over the entry's server row **while it counts**:
+within its grace, its key not refused and declared by a live build of the entry in the channel (a
+licence whose key counts nowhere holds the entry for nobody, spec 0021). Otherwise the server row is
+served. Visibility and grants play no part in the choice: a caller the tenant's own row is not for
+gets nothing, whatever the server row's visibility. A tenant write carrying a server row's tag
+(`"s<N>"`) is `403`, and an import carrying one makes the tenant's own row (as without `If-Match`).
 
 **The relay from an upstream.** A `repository` upstream with a credential
 that is not paused ([private upstreams](upstreams.md#private-upstreams)) is asked for the licences its credential holds, every
@@ -185,7 +191,7 @@ one's grace has ended or its key is no longer live (or the server refuses it), a
 [older](#older-licences-are-refused) than the server row the entry holds from its issuer for its
 holder (refused `older`, the stored licence staying: a licence that lasts longer no longer replaces
 a later one of the same issuer and holder). A tenant's import in the entry is the tenant's own row:
-the relay never replaces or removes it, and it wins in its tenant. A licence
+the relay never replaces or removes it, and it wins in its tenant while it counts. A licence
 refused for its key stays stored if this upstream relayed it before, and is tried again at the next
 run (a key no live build declares now, a rotation under way): it ends with its grace meanwhile, and
 it is not served while no live build of the entry declares its key.
@@ -199,10 +205,11 @@ lists in a format newer than this kista reads (a higher `v`) is refused (`v`, co
 run), and it is not a name left out: the licence stored for that name stays until its own expiry and
 grace ([Compatibility](compatibility.md)). A `404` from the
 upstream means it serves no licences and changes nothing, and so does a failure (the credential
-refused with `401` or `403`, a network error, an answer over 1,000 licences or 8 MiB). Removing the
-upstream removes the server rows of its entry; clearing its credential stops the relay, and its
-licences stay until their grace ends. A licence past its grace is removed, whatever its entry and
-level.
+refused with `401` or `403`, a network error, an answer over 1,000 licences or 8 MiB). The run's
+counts (`stored`, `replaced`, `unchanged`, `removed`, `refused`) are of server rows. Removing the
+upstream keeps the server rows of its entry, served nowhere; clearing its credential stops the
+relay, and its licences stay until their grace ends. A licence past its grace is removed, whatever
+its entry and level.
 
 **A bundle**, for an air-gapped site. The site's plan asks for licences
 (`kista admin bundle plan -licenses`, optionally with the holder it expects), the exporting kista
@@ -214,7 +221,7 @@ placed. It goes into **each** bundle-mode upstream of a carrying source that sup
 whose live keys verify it, as a [server row](#server-rows),
 checked as a relayed licence is (an [older](#older-licences-are-refused) one refused `older` per
 target); an administrator's import at the site is the tenant's own row, which a bundle never
-replaces and which wins in its tenant, and a bundle revokes nothing. The import's counts (stored, replaced, unchanged, refused) are per target, and its
+replaces and which wins in its tenant while it counts, and a bundle revokes nothing. The import's counts (stored, replaced, unchanged, refused), of server rows, are per target, and its
 result lists each target's own counts (`targets`, by upstream)
 ([Exporting a bundle](upstreams.md#exporting-a-bundle),
 [Importing a bundle](upstreams.md#importing-a-bundle),
@@ -229,31 +236,39 @@ writes for a tenant is the tenant's own row.
 - **Who serves it**: every tenant whose channel serves the entry (its rule's source for the name),
   under the same checks as any licence (its grace, its key not refused, a live build of the entry in
   the channel declaring its key, the caller's grant or a public release). A tenant's own row of the
-  entry wins in that tenant, whatever their dates; another tenant still serves the server row.
+  entry wins in that tenant while it counts (within its grace, its key not refused and declared by a
+  live build of the entry in the channel); another tenant still serves the server row.
 - **Until upstreams are the server's** (spec 0053 phase 5b-6), an upstream is a tenant's, and no
   other tenant's channel takes its builds: its server rows are served, and listed, by that tenant
   alone, and they verify against the keys live for the entry in that tenant (its blocks count).
   A tenant lists the server rows of its own sources' entries only.
 - **A tenant cannot change one**: its `DELETE`, `…/public` and `…/private` on an entry whose
   licence it serves from a server row answer `403` `forbidden`. It can import its own licence into
-  the entry, which then wins in it.
+  the entry, which then wins in it while it counts. A tenant write carrying a server row's ETag
+  (`"s<N>"`) is `403` too, so it never touches the tenant's own row.
 - **The server's routes**, a server administrator's: `GET /api/v1/licenses[?source=&type=]` lists
   them; `DELETE /api/v1/licenses/{name}?source=upstream:<id>` removes one, and `POST
   …/{name}/public|private?source=` changes its visibility in every tenant that serves it (`If-Match`
-  on each). The CLI: `kista admin license list -server [-source upstream:<id>]`, `license
-  remove|public|private -server <name> -source upstream:<id>`. The relay stores a removed one again
-  at its next run while its upstream still lists it.
-- **Told at the server**: a server row's `license.remove` (the relay's revocation, the expiry pass,
-  an upstream's removal, a server administrator) and `license.change` are server events, never a
-  tenant's; the relay's run (`license.sync`) stays its upstream's tenant's until upstreams are the
-  server's.
+  on each: its `"s<N>"`, or `*`). They take a removed upstream's id too. The CLI: `kista admin license
+  list -server [-source upstream:<id>] [-type <t>]`, `license remove|public|private -server <name>
+  -source upstream:<id> [-type <t>]`. The relay stores a removed one again at its next run while its
+  upstream still lists it.
+- **A removed source keeps them**: an upstream's removal, or its tenant's deletion, leaves the
+  server rows of its entry, bound to its id, served nowhere (its keys count for nothing), ended by the
+  expiry pass; a server administrator may remove them.
+- **Told at the server and in the tenant**: a server row's `license.remove` (the relay's
+  revocation, the expiry pass, a server administrator) and `license.change` are server events, its
+  entry named `upstream:<id>`, and events in the tenant whose sources hold the entry (until
+  upstreams are the server's, the upstream's tenant), named as that tenant does (`upstream:<name>`, or
+  a removed one's `upstream-id:<id>`). The relay's run (`license.sync`) stays its upstream's tenant's
+  until upstreams are the server's.
 
 ### Older licences are refused
 
 kista refuses to store a licence when its [entry](#a-licences-entry), at its level (the tenant's
 rows, or the server rows), holds another of the same package (type and name), from the same issuer
 (`iss`) for the same holder (its id), issued later (`iat`): the rule `older` (spec 0037, within the
-entry since spec 0053, and its level since phase 5b-3). A licence with an earlier issue time never
+entry and its level since spec 0053). A licence with an earlier issue time never
 replaces a later one in the same entry and level; a tenant's import is not compared with the
 entry's server row. An import, a replacement with `If-Match`
 included, answers `400` "the licence is refused (older): …", naming the entry, checked after the
@@ -290,7 +305,7 @@ the API has `GET` and `POST …/upstreams/{name}/licenses[/sync]`. With `egress.
 is `egress: refused: <host> is not on this server's egress host list`.
 
 **In the console**, tenant administrators have **Licences**: the licences the tenant serves with plan,
-holder, how each arrived (a server row marked `server`, with its upstream), visibility, expiry, status (one expiring within 30 days, or in its grace,
+holder, how each arrived (a server row marked `server`, with its upstream, beside the tenant's own of the entry), visibility, expiry, status (one expiring within 30 days, or in its grace,
 is flagged) and its **Entry**; a licence's claims, limits and the fingerprint of the key that signed
 it; making one of its own public or private, and removing one (a server row's page says a server
 administrator changes it). **Import a licence** reads the file's extension
@@ -301,14 +316,15 @@ and the tenant's own licence stored there is replaced after a confirmation; over
 says the import takes precedence in the tenant. A licence is flagged when no live
 build of its entry declares its key: it is not served. The **licence keys** table shows each key's
 entries with their builds. Last, each relaying upstream's last run with its refusals, and **Sync
-now**. Server administrators have **Licences** in the server scope: the server rows, with **Make
-public**, **Make private** and **Remove…**.
+now**. Server administrators have **Licences** in the server scope: the server rows of a package
+type, with **Make public**, **Make private** and **Remove…**.
 
 ### A changed plan
 
 An upgrade, a downgrade or a renewal is a new licence from the issuer. Nothing is reinstalled: a
 relayed licence is replaced at the next relay run (or at once with `-sync`), and the extension
-fetches it again at its next `LOAD`. The binary is untouched, so `FORCE INSTALL` is neither needed
+fetches it again at its next `LOAD`. A tenant's own licence of the entry wins while it counts: remove
+it to take the renewal. The binary is untouched, so `FORCE INSTALL` is neither needed
 nor enough.
 
 ## What extensions read
@@ -327,7 +343,7 @@ licences on to its regional or air-gapped kistas.
 Who gets a licence:
 
 - a channel serves the licence of the **entry it serves the extension from** (its rule's source for
-  the name): the tenant's own row of the entry, else its [server row](#server-rows), and only while
+  the name): the tenant's own row of the entry while it counts, else its [server row](#server-rows), and only while
   its grace lasts and a live (active or deprecated) release of that entry
   there, that the caller sees, declares the key that signed it. Another entry's licence is never
   served through it, whatever keys its builds declare, and a licence that no live build in the
@@ -467,8 +483,8 @@ extension publicly is not refused.
 ## Events
 
 `license.import`, `license.change` (visibility), `license.remove` (with the reason: `admin`,
-`revoked`, `expired`, `upstream removed`; each names the licence's entry as `source`; a server
-row's are server events, its entry named `upstream:<id>`),
+`revoked`, `expired`; each names the licence's entry as `source`; a server row's are server events,
+its entry named `upstream:<id>`, and events in the tenant whose sources hold the entry),
 `license.sync` (each relay run) and `extension.use` (a usage report by a principal holding
 `install`). The licences a bundle carried are in its
 `bundle.import` event and import record. See

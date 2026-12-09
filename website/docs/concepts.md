@@ -228,7 +228,8 @@ the extension's developer defines. It is signed by the issuer that sells the ext
 none. A tenant serves one per **catalogue entry** (a source's builds of the extension), verified
 against the keys that entry's own builds declare: its own, imported by an administrator into the
 entry it names, or a server row, relayed by an upstream into its own entry or brought by a bundle,
-which every tenant whose channel serves the entry serves (a tenant's own winning there). A channel
+which every tenant whose channel serves the entry serves (a tenant's own winning there while it
+counts). A channel
 serves the licence of the entry it serves the extension from to the callers who may install it.
 See [Licensing](licensing.md).
 ## Events

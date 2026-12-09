@@ -242,10 +242,11 @@ The upstream's `ETag` moves with every change to it or its lists; a sync does no
 
 **Removing** an upstream keeps the releases its builds were placed as (they belong to the channels;
 yank them if you want them gone); the channels that follow it stop following it (`follow.clear`);
-and it removes its cells, the [server rows](licensing.md#server-rows) of its entry, relayed or
-brought by a bundle (each a `license.remove` at the server, reason `upstream removed`; a tenant's
-import there stays, under the entry's id form; see [Licensing](licensing.md#a-licences-entry))
-and the licence keys it brought. Its source stays, removed: nothing arrives from it, a fetch in
+and it removes its cells and the licence keys it brought. The licences of its entry stay, bound to
+its id (spec 0053: removing a source keeps its licences): a tenant's import, under the entry's id
+form, and the [server rows](licensing.md#server-rows) its relay or a bundle wrote, served nowhere,
+ended by the expiry pass, removable by a server administrator
+(see [Licensing](licensing.md#a-licences-entry)). Its source stays, removed: nothing arrives from it, a fetch in
 flight included, and the tenant still lists and purges its builds until the collector or the trim
 takes them. An upstream added again, under the same name or another, is another source and another
 entry: it takes none of the removed one's rules or releases, and its relay supplies a name only once
@@ -1086,9 +1087,9 @@ gateway: its sources, allowlists, platforms, DuckDB versions and the bodies it h
 (`bundle export -licenses`). Without the flag none go, and the command says so; a plan that asks
 for none gets none, with the flag or without. For each repository source the bundle carries:
 
-- the licences the tenant holds for the names whose files are in the bundle (`fetched` cells) or
-  that the site holds already (`unchanged`): a private release's name only under `-private`, as
-  for its file;
+- the licences the tenant serves for the names whose files are in the bundle (`fetched` cells) or
+  that the site holds already (`unchanged`): of each entry its own while it counts, else the server
+  row (spec 0053); a private release's name only under `-private`, as for its file;
 - only those in force (valid, or in grace) whose key the server does not refuse
   (`licenses.refuse_keys`);
 - only those of the holder the plan names, when it names one;
@@ -1205,10 +1206,10 @@ each licence:
 - **Replacing**: the relay's rules ([Licensing](licensing.md#licences-in-a-tenant)). It is stored
   as a [server row](licensing.md#server-rows) (spec 0053) with source `upstream`, naming the target,
   and keeps the stored server row's visibility. An administrator's import at the site is the
-  tenant's own row: a bundle never replaces it, and it wins in its tenant.
+  tenant's own row: a bundle never replaces it, and it wins in its tenant while it counts.
 - **No revocation.** A bundle may be partial: a licence it leaves out stays, and ends at its `exp`
   plus grace through the expiry pass. A bundle-mode upstream has no relay. Removing the upstream
-  removes its server rows.
+  keeps its server rows, served nowhere.
 - **A dry run** stores nothing and counts what it would: it verifies against the keys live before
   it (it places nothing), so a first import's licences need the real import.
 

@@ -454,10 +454,14 @@ catalogue entry (spec 0035): `entry` is the licence's entry, by its source (`ups
 `tenant:<tenant>`, or a removed upstream's `upstream-id:<id>`), and `source` how
 it arrived (`import` or `upstream`): the query's `?source=` names the entry, the answer's `source`
 is how the licence arrived. `level` is `tenant` for the tenant's own row or `server` for a
-[server row](licensing.md#server-rows) it serves (spec 0053: relayed from an upstream or brought by
-a bundle; `source` `upstream`); a tenant's list shows, per entry, its own row where it has one, else
-the server row. A tenant's `DELETE`, `…/public` and `…/private` act on its own rows only: on an entry
-whose licence is a server row they answer `403` `forbidden`. Every write (the import, `DELETE`, `…/public`, `…/private`)
+[server row](licensing.md#server-rows) of its sources' entries (spec 0053: relayed from an upstream
+or brought by a bundle; `source` `upstream`); a tenant's list shows an entry's two side by side, its
+own first, served while it counts (within its grace, its key not refused and declared by a live build
+of the entry), and a read of one entry answers the one it serves, else its own. A server row's ETag
+is `"s<N>"`, the tenant's own `"v<N>"`. A tenant's `DELETE`, `…/public` and `…/private` act on its own
+rows only: on an entry whose licence is a server row, or with a server row's tag in `If-Match`, they
+answer `403` `forbidden`; an import with a server row's tag makes the tenant's own row (as without
+`If-Match`). Every write (the import, `DELETE`, `…/public`, `…/private`)
 **requires** `?source=` naming the entry (`upstream:<name>`, `tenant:<tenant>`,
 `upstream-id:<id>`), given once: `400` without it or given twice, and `400` naming why for
 a malformed form, a source that is no upstream of the tenant nor the tenant, a removed
@@ -494,14 +498,17 @@ package's (spec 0034): these
 routes take `?type=` (`duckdb_extension` by default), an import stores the licence under that type,
 and a channel serves only its own type's licences. See [Licensing](licensing.md).
 
-The server's routes name a server row's entry as the server's routes name an upstream,
-`upstream:<id>` (until upstreams are the server's), in `?source=` and in `entry`; a write requires
-`?source=` (`400` without it, or naming no source) and `If-Match` (`428` without it, `412` for a
-stale one); `404` for an entry with no server row of the name. A tenant's token on them is `404`.
-They are told at the server (`license.remove`, reason `admin`; `license.change`), never in a tenant.
-A server row is written only by an upstream's relay or a bundle's import: there is no `POST
-licenses`. A licence a server administrator writes for a tenant is the tenant's own row, imported on
-the tenant's route with the server token.
+The server's routes name a [server row](licensing.md#server-rows)'s entry as the server's routes
+name an upstream, `upstream:<id>` (until upstreams are the server's; a removed upstream's id too), in
+`?source=` and in `entry`, with `upstream` (its name) and `upstream_tenant` (the tenant it is
+attributed to). A write requires `?source=` (`400` without it, or naming no source) and `If-Match`,
+the row's `"s<N>"` or `*` (`428` without it, `412` for a stale tag or a tenant row's); `404` for an
+entry with no server row of the name. A tenant's token on them is `404`. A server row's changes are
+told at the server and in the tenant whose sources hold its entry (`license.remove`, reason `admin`;
+`license.change`). A server row is written only by an upstream's relay or a bundle's import: there is
+no `POST licenses`. A licence a server administrator writes for a tenant is the tenant's own row,
+imported on the tenant's route with the server token. `GET licenses/{name}` is no route
+(`405`: `licenses/{name}` is a server row's, removed only).
 
 ### Identity, grants and groups
 

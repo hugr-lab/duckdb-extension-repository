@@ -194,7 +194,7 @@ so the operator declares it:
 
 A licence is a tenant's own row, imported by its administrators or a server administrator, or a
 **server row**: what an upstream's relay or a bundle's import brings, served by every tenant whose
-channel serves the entry, a tenant's own row of the entry winning there
+channel serves the entry, a tenant's own row of the entry winning there while it counts
 ([Licensing](../licensing.md#server-rows)).
 
 - **Check before the upgrade, with the old binary**: migration `0072_server_licences` refuses what
@@ -204,31 +204,44 @@ channel serves the entry, a tenant's own row of the entry winning there
   passes.
 - **Migration `0072_server_licences`** makes `licenses` again, empty: an `id` key, `tenant_id`
   nullable (none: a server row), one row per (tenant, type, name, entry) and one server row per
-  (type, name, entry). It raises **`min_reader` to 72**: stop every older replica first.
+  (entry, type, name); `source` and `upstream_id` go (the level says how a row arrived, its entry
+  the upstream). It raises **`min_reader` to 72**: stop every older replica first.
 - **Before the upgrade, remove from what you run:**
   - A tenant's removal or visibility change of a relayed licence (`DELETE` or `POST
     …/tenants/{t}/licenses/{name}/public|private?source=upstream:<name>`): `403` with the problem
     type `forbidden`. A server administrator removes a server row or changes its visibility at
     `DELETE /api/v1/licenses/{name}?source=upstream:<id>` and `POST …/{name}/public|private` (or
     `kista admin license remove|public|private -server`); the tenant imports a licence of its own into
-    the entry, which then wins in it.
+    the entry, which then wins in it while it counts.
   - Expecting the relay or a bundle to replace a tenant's import, or `license.change` naming the
-    import a relay replaced: a tenant's import is its own row, never replaced by them.
+    import a relay replaced: a tenant's import is its own row, never replaced by them. A bundle no
+    longer refuses `superseded` over an administrator's import: a bundle's licence is a server row
+    too, beside it.
+  - Expecting an upstream's removal (or its tenant's deletion) to remove the licences of its entry
+    (`license.remove` with reason `upstream removed`): a removed source keeps its licences, bound to
+    its id, served nowhere, ended by the expiry pass; a server administrator removes its server rows.
+  - A tenant licence write carrying a tag read from a server row: a server row's ETag is `"s<N>"`,
+    and a tenant's write with it is `403` (an import with it makes the tenant's own row).
 - **What changes:**
   - **A tenant's licence answers carry `level`** (`tenant` or `server`); a tenant lists its own rows
-    and, for an entry without one, the server row it serves; `license list` has a `LEVEL` column and
-    `license show` a `level:` line.
+    and the server rows of its sources' entries, an entry's two side by side; `license list` has a
+    `LEVEL` column and `license show` a `level:` line.
   - **Serving**: `<prefix>/-/licenses/<name>` and `-/licenses` serve the tenant's own row of the
-    entry the channel serves the name from, else the server row, under the same key checks.
+    entry the channel serves the name from while it counts (within its grace, its key not refused
+    and declared by a live build there), else the server row; visibility and grants decide only on
+    the licence chosen.
+  - **`older` is per level**: a licence is compared with its entry's rows of its own level only (a
+    tenant's, or the server's).
   - **Until upstreams are the server's**, an upstream is a tenant's, so its server rows are served
     by that tenant alone (no other tenant's channel takes its builds), and they verify against the
     keys live for its entry in that tenant.
-  - **Events**: a server row's changes (`license.remove` by the relay, the expiry pass, an
-    upstream's removal or a server administrator; `license.change`) are told at the server, naming
-    the entry as `upstream:<id>`; `license.sync`, the relay's run, stays the upstream's tenant's. A
-    relay no longer writes `license.change`.
+  - **Events**: a server row's changes (`license.remove` by the relay, the expiry pass or a server
+    administrator; `license.change`) are told at the server, naming the entry as `upstream:<id>`, and
+    in the tenant whose sources hold the entry, as it names it; `license.sync`, the relay's run, stays
+    the upstream's tenant's. A relay no longer writes `license.change`.
   - **The console**: a tenant's Licences mark a server row and offer no change of it; the server
-    scope has **Licences**, the server rows with **Make public**, **Make private** and **Remove…**.
+    scope has **Licences**, the server rows of a package type with **Make public**, **Make private**
+    and **Remove…**.
 
 ### Documents and their visibility (spec 0053, phase 5b-2)
 
