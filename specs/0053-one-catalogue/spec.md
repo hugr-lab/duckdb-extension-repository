@@ -1886,7 +1886,9 @@ and works after it, in the interim written with it. No new test waits out a real
        `UNION ALL`, each by its level's index): its own rows, and the server rows of its sources'
        entries (`sourcesOf`, the interim's: an upstream is a tenant's until 5b-6), by name and entry, its
        own row of an entry first; `ListLicenses`, `NameLicenses` and `EntryLicenses` read them for a
-       tenant, the server rows for `""`. On PostgreSQL with 300 tenants of 5 upstreams of 30 names
+       tenant; `ServerLicenses` reads the server rows, of one entry by `tenant_id IS NULL AND
+       entry_source = ?`, by entry and name as `ux_licenses_server` orders them (`ListLicenses` for `""`).
+       On PostgreSQL with 300 tenants of 5 upstreams of 30 names
        (45,000 server rows, 9,000 tenants' rows) a tenant's list of 180 candidates is an index scan of
        each level (`ux_licenses_tenant`; `ix_sources_tenant`, then `ux_licenses_server` by entry):
        0.08 ms to execute, 0.7 ms a read from Go *(coordinator, review: the reviewers measured 25 to
@@ -1900,7 +1902,7 @@ and works after it, in the interim written with it. No new test waits out a real
        channel declares (`choose`, the snapshot's `LiveKey`), then decide the caller by that one alone:
        never a fallback on visibility or grants, which stay the tenant's choice. `Exportable`, `Get` and
        `Token` take the first that counts in the tenant (`counts`: in force, its key among the entry's
-       live keys there), `Get` and `Token` else the tenant's own.
+       live keys there), `Get` and `Token` else the first: its own, or the server row when it has none.
      - **Locks** *(coordinator, review)*: a tenant's rows take `LicenseLock(tenant)`; an entry's server
        rows `ServerLicenseLock(entry)`, `kista/licenses/server/<entry>` (every server-row write touches
        one entry; a relay is one upstream's, a bundle takes its targets' sorted). An upstream's removal
@@ -1989,6 +1991,21 @@ and works after it, in the interim written with it. No new test waits out a real
        coverage, the console's unit and render tests. The DuckDB cases at the pin: `relay_test.go` and
        `licensebundle_test.go` see server rows (`level` server) the upstreams' tenant serves, and
        DuckDB is licensed from them; `sdk_test.go` is unchanged and covers the tenant's own rows.
+     - **The review of the fix round** *(coordinator, review)*: `TestServedChoice` (the upstream package:
+       an entry's two rows; both counting, `Get`, `Token` and `Exportable` choose the tenant's own; its
+       own of an undeclared key, a refused key or past its grace, the server row; its own counting but of
+       another holder than the export's, nothing exported, never the server row), which kills the
+       reviewers' mutations of `served` (`cands[:1]`) and of `Exportable` choosing per row;
+       `TestServerRowExpiry` with its tenant being deleted (the server's event alone);
+       `TestServerLicencePerChannel` (the serve package: the tenant's own row's key live in prod and not
+       in nightly, prod serving it and nightly the server row). `carry` sorts stably, a tie broken by
+       level (the tenant's own first) and the licence's id, so the export's per-name choice is the same
+       every time. `ServerList ?source=` reads one entry's rows (`ServerLicenses`), not every row.
+       `Tx.NameLicenses` loses its dead server branch. A removed upstream's server row in a tenant's
+       answers names its upstream from its source's row, read once per answer, as the server's answers
+       do. Wording: a read answers "else the first: its own, or the server row when it has none"; the
+       tenant's `403` is "on an entry where it has no row of its own"; the console says "while it
+       counts" wherever a tenant's own wins.
 4. **5b-4, credentials at the server** (migration `0073_server_credentials`, precheck with
    `tenant_credentials`; about 700 written, 1,300 removed).
    - Schema: `credentials (id, name unique, token_url, client_id, scope, audience, prefix,

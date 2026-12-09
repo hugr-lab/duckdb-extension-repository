@@ -144,8 +144,8 @@ source's `upstream-id:<id>`); `source` stays how it arrived (`import` or
 `upstream`), `upstream` names the relaying upstream, and `level` is `tenant` or `server`. A
 tenant's list shows its own rows and the server rows of its sources' entries, an entry's two side by
 side, its own first; a server row's ETag is `"s<N>"`, its own `"v<N>"`. A read of one entry
-(`GET …/licenses/{name}`, `license show|token`) answers the licence the tenant serves there, else its
-own. Reads keep `?source=` optional:
+(`GET …/licenses/{name}`, `license show|token`) answers the licence the tenant serves there, else the
+first: its own, or the server row when it has none. Reads keep `?source=` optional:
 `GET …/licenses/{name}` and `license show|token` act on the name's only entry without it, and
 answer `409` naming the entries when there are several; `GET …/licenses?source=` and `license list
 -source` list one entry's. A licence comes from one of three places: an import is the tenant's own
@@ -242,8 +242,8 @@ writes for a tenant is the tenant's own row.
   other tenant's channel takes its builds: its server rows are served, and listed, by that tenant
   alone, and they verify against the keys live for the entry in that tenant (its blocks count).
   A tenant lists the server rows of its own sources' entries only.
-- **A tenant cannot change one**: its `DELETE`, `…/public` and `…/private` on an entry whose
-  licence it serves from a server row answer `403` `forbidden`. It can import its own licence into
+- **A tenant cannot change one**: its `DELETE`, `…/public` and `…/private` on an entry where it has
+  no row of its own, and the entry's server row is there, answer `403` `forbidden`. It can import its own licence into
   the entry, which then wins in it while it counts. A tenant write carrying a server row's ETag
   (`"s<N>"`) is `403` too, so it never touches the tenant's own row.
 - **The server's routes**, a server administrator's: `GET /api/v1/licenses[?source=&type=]` lists

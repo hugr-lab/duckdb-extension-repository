@@ -457,10 +457,11 @@ is how the licence arrived. `level` is `tenant` for the tenant's own row or `ser
 [server row](licensing.md#server-rows) of its sources' entries (spec 0053: relayed from an upstream
 or brought by a bundle; `source` `upstream`); a tenant's list shows an entry's two side by side, its
 own first, served while it counts (within its grace, its key not refused and declared by a live build
-of the entry), and a read of one entry answers the one it serves, else its own. A server row's ETag
+of the entry), and a read of one entry answers the one it serves, else the first: its own, or the
+server row when it has none. A server row's ETag
 is `"s<N>"`, the tenant's own `"v<N>"`. A tenant's `DELETE`, `…/public` and `…/private` act on its own
-rows only: on an entry whose licence is a server row, or with a server row's tag in `If-Match`, they
-answer `403` `forbidden`; an import with a server row's tag makes the tenant's own row (as without
+rows only: on an entry where it has no row of its own and the server row is there, or with a server
+row's tag in `If-Match`, they answer `403` `forbidden`; an import with a server row's tag makes the tenant's own row (as without
 `If-Match`). Every write (the import, `DELETE`, `…/public`, `…/private`)
 **requires** `?source=` naming the entry (`upstream:<name>`, `tenant:<tenant>`,
 `upstream-id:<id>`), given once: `400` without it or given twice, and `400` naming why for
