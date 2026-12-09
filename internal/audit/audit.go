@@ -184,9 +184,13 @@ var catalogue = map[Kind][]string{
 	"catalogue.purge": {"build", "name", "version", "platform", "slot", "body_hash", "package_type", "reason", "key"},
 	// spec 0033 phase A2: a channel's hold (spec 0053 phase 4d: a source's goes)
 	"catalogue.hold": {"channel", "hold", "before"},
-	// spec 0033 phase B: a version withdrawn from the tenant's own source (spec 0053 phase 5a-3; how
-	// many of the tenant's channels it bumped)
-	"catalogue.withdrawn": {"source", "name", "version", "reason", "builds", "channels", "package_type"},
+	// spec 0053 phase 5b-1: a version of a source taken back (spec 0033 phase B's withdrawal), told in
+	// the source's tenant and at the server (who took it back, the builds it marked, the rows it wrote
+	// or made the server's, how many channels it bumped), and to every other tenant whose channels
+	// hold its builds (by system:take-back, without who took it back; its builds and channels there);
+	// its lift likewise (the lists last: an event over MaxData keeps its first fields)
+	"catalogue.withdrawn": {"source", "name", "version", "package_type", "reason", "by", "channels", "builds", "rows"},
+	"catalogue.lift":      {"source", "name", "version", "package_type", "by", "channels", "builds", "rows"},
 	// spec 0036: an entry's metadata written (the new summary, "" cleared; the icons' hashes, "" for
 	// none; spec 0050: the new links and licence text, "" for none; a signed write's key, its id and
 	// fingerprint); refused as stale, or failed after its icon was

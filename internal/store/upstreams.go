@@ -154,6 +154,11 @@ type UpstreamCell struct {
 // in a tenant (spec 0009); it is taken before any channel lock.
 func TenantUpstreamLock(tenantID string) string { return "kista/tenant-upstreams/" + tenantID }
 
+// UpstreamLock is an upstream source's lock (spec 0053 phase 5b-1): every intake of the upstream's
+// builds takes it, and so does a take-back of its source, so no build of a taken-back version lands
+// unseen by it. It is taken after the tenant's upstream lock and before any channel lock.
+func UpstreamLock(upstreamID string) string { return "kista/upstream/" + upstreamID }
+
 const upstreamCols = `id, tenant_id, name, kind, prefix, mode, visibility, state, version, requested_at,
 request_dry_run, next_run_at, last_run_at, last_run, created_at, created_by, credential, bundle_id, bundle_created_at,
 bundle_manifest_sha256, fetch_mode, remote_kista, revocations, revocations_etag`

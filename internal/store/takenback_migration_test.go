@@ -1,0 +1,116 @@
+package store_test
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
+)
+
+// Migration 0070 (spec 0053 phase 5b-1) on a bootstrapped level-69 store (raw rows): taken_back is
+// made, unique on its six members, its writer the source or the server; withdrawn_versions and
+// builds.withdrawn_reason go; the verb publish leaves every grant and group grant, one left with no
+// verb deleted and one that became the same as an older one deleted (the older stays), the rest
+// kept with their other verbs. A level-69 binary no longer runs here (min_reader 70).
+func TestMigrationTakenBack(t *testing.T) {
+	each(t, func(t *testing.T, e storetest.Engine) {
+		s, at, id := level67(t, e)
+		if err := store.MigrateTo(ctx, s, 69); err != nil {
+			t.Fatal(err)
+		}
+		later := store.TimeArg(s, time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC))
+		grant := func(n, kind, value, verbs string, when any) []any {
+			return []any{"INSERT INTO grants (id, tenant_id, issuer_id, kind, value, package_type, verbs, created_at, created_by) " +
+				"VALUES (?, ?, ?, ?, ?, '*', ?, ?, 'os:1:t')", id(n), id("t"), id("i"), kind, value, verbs, when}
+		}
+		groupGrant := func(n, value, verbs string, when any) []any {
+			return []any{"INSERT INTO package_group_grants (id, tenant_id, group_id, issuer_id, kind, value, verbs, created_at, created_by) " +
+				"VALUES (?, ?, ?, ?, 'role', ?, ?, ?, 'os:1:t')", id(n), id("t"), id("g"), id("i"), value, verbs, when}
+		}
+		for _, q := range [][]any{
+			// publish alone; first, in the middle and last; making a newer grant the same as the
+			// older issuer-wide one (b: install); a grant without it
+			grant("1", "role", "dev", "publish", at),
+			grant("2", "issuer", "", "publish install", later),
+			grant("3", "role", "ops", "admin publish install", at),
+			grant("4", "role", "ci", "promote publish", at),
+			grant("5", "subject", "ann", "audit", at),
+			// the group's: d (level67's, install publish), the same as an older one, mixed
+			groupGrant("e", "dev", "install", at),
+			groupGrant("f", "dev", "install publish", later),
+			groupGrant("h", "qa", "publish install", at),
+			groupGrant("j", "ops", "publish", at),
+		} {
+			if err := store.ExecRaw(ctx, s, q[0].(string), q[1:]...); err != nil {
+				t.Fatalf("%s: %v", q[0], err)
+			}
+		}
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CheckAs(ctx, s, 69); !errors.Is(err, store.ErrSchemaTooNew) {
+			t.Fatalf("a level-69 binary: %v", err)
+		}
+		if n, err := store.CountRaw(ctx, s, "schema_migrations", "version = 70 AND min_reader = 70"); err != nil || n != 1 {
+			t.Fatalf("migration 0070 needs a reader at 70: %d %v", n, err)
+		}
+		tables, err := store.Tables(ctx, s)
+		if err != nil || slices.Contains(tables, "withdrawn_versions") || !slices.Contains(tables, "taken_back") {
+			t.Fatalf("the tables: %v %v", tables, err)
+		}
+		if _, err := store.CountRaw(ctx, s, "builds", "withdrawn_reason IS NOT NULL"); err == nil {
+			t.Error("builds.withdrawn_reason stays")
+		}
+		if _, err := store.CountRaw(ctx, s, "builds", "withdrawn_at IS NOT NULL"); err != nil {
+			t.Errorf("builds.withdrawn_at, the row's mark: %v", err)
+		}
+		// grants: publish gone, empty and duplicate grants deleted
+		for _, c := range []struct {
+			table, id, verbs string // verbs "": deleted
+		}{{"grants", id("a"), "admin install"}, {"grants", id("b"), "install"}, {"grants", id("1"), ""}, {"grants", id("2"), ""},
+			{"grants", id("3"), "admin install"}, {"grants", id("4"), "promote"}, {"grants", id("5"), "audit"},
+			{"package_group_grants", id("d"), "install"}, {"package_group_grants", id("e"), "install"}, {"package_group_grants", id("f"), ""},
+			{"package_group_grants", id("h"), "install"}, {"package_group_grants", id("j"), ""}} {
+			want := int64(1)
+			where, args := "id = ? AND verbs = ?", []any{c.id, c.verbs}
+			if c.verbs == "" {
+				want, where, args = 0, "id = ?", []any{c.id}
+			}
+			if n, err := store.CountRaw(ctx, s, c.table, where, args...); err != nil || n != want {
+				t.Errorf("%s %s: %d %v (want verbs %q)", c.table, c.id, n, err, c.verbs)
+			}
+		}
+		if n, _ := store.CountRaw(ctx, s, "grants", "verbs LIKE '%publish%'"); n != 0 {
+			t.Errorf("grants naming publish: %d", n)
+		}
+		// taken_back: unique on its six members, its writer the source's or the server's
+		row := func(n, platform, body, writer string) error {
+			return store.ExecRaw(ctx, s, "INSERT INTO taken_back (id, source, package_type, name, package_version, platform, body_hash, taken_by, "+
+				"written_by, reason, taken_at) VALUES (?, ?, 'duckdb_extension', 'acl', '1.0', ?, ?, 'os:1:t', ?, 'CVE', ?)", id(n),
+				store.TenantSource(id("t")), platform, body, writer, at)
+		}
+		noErr(t, row("v", "", "", store.WrittenBySource))
+		noErr(t, row("w", "linux_amd64", "aa", store.WrittenByServer))
+		if err := row("x", "", "", store.WrittenByServer); err == nil {
+			t.Error("a second row of the version stored")
+		}
+		if err := row("y", "linux_amd64", "aa", store.WrittenBySource); err == nil {
+			t.Error("a second row of the build stored")
+		}
+		if err := row("z", "osx_arm64", "bb", "tenant"); err == nil {
+			t.Error("a row of an unknown writer stored")
+		}
+		// read through today's code: the version's row refuses its builds
+		b := store.Build{Source: store.TenantSource(id("t")), PackageType: "duckdb_extension", Name: "acl", PackageVersion: "1.0",
+			Platform: "osx_arm64", BodyHash: "cc"}
+		if taken, err := s.TakenBack(ctx, b); err != nil || !taken {
+			t.Errorf("the version's row: %v %v", taken, err)
+		}
+		if rows, err := s.TakeBacks(ctx, store.TakeBackFilter{Name: "acl"}); err != nil || len(rows) != 2 {
+			t.Errorf("the rows: %+v %v", rows, err)
+		}
+	})
+}

@@ -165,7 +165,7 @@ func TestRetiredReleaseChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 		en.retire(t, "prod", r4.ID)
-		if err := store.ExecRaw(ctx, en.st, "UPDATE builds SET withdrawn_at = ?, withdrawn_reason = 'CVE' WHERE id = ?",
+		if err := store.ExecRaw(ctx, en.st, "UPDATE builds SET withdrawn_at = ? WHERE id = ?",
 			store.TimeArg(en.st, time.Now()), r4.BuildID); err != nil {
 			t.Fatal(err)
 		}

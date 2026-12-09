@@ -169,12 +169,12 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 		}
 		return store.Build{}, false, err
 	}
-	// spec 0033 phase B: no build of a version withdrawn from the source arrives again (checked again
-	// at the insert, under the lock a withdrawal takes)
-	if w, err := s.Store.VersionWithdrawn(ctx, t.ID, b.PackageType, it.source, b.Name, b.PackageVersion); err != nil {
+	// spec 0053 phase 5b-1: no build of a version taken back from the source arrives again, refused
+	// before its body is stored (FindOrInsertBuild checks again, under the lock a take-back takes)
+	if taken, err := s.Store.TakenBack(ctx, it.b); err != nil {
 		return store.Build{}, false, err
-	} else if w {
-		return store.Build{}, false, fmt.Errorf("%w: %s %s from this source", store.ErrWithdrawn, b.Name, b.PackageVersion)
+	} else if taken {
+		return store.Build{}, false, fmt.Errorf("%w: %s %s %s was taken back from this source", store.ErrWithdrawn, b.Name, b.PackageVersion, b.Platform)
 	}
 	label, err := s.Store.SourceLabel(ctx, it.source)
 	if err != nil {

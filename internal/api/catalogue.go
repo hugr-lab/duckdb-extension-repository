@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"errors"
 	"net/http"
 
@@ -73,10 +74,9 @@ type catalogueBuildJSON struct {
 	// RevokedAt: when a purge kept it, revoked (spec 0053: its publisher key removed with purge_held
 	// after it was released); omitted for none
 	RevokedAt string `json:"revoked_at,omitempty"`
-	// WithdrawnAt and WithdrawnReason: when and why it was withdrawn (spec 0033 phase B); omitted for
-	// none
-	WithdrawnAt     string `json:"withdrawn_at,omitempty"`
-	WithdrawnReason string `json:"withdrawn_reason,omitempty"`
+	// WithdrawnAt: when it was taken back (spec 0033 phase B; spec 0053 phase 5b-1: why is its
+	// take-back's, …/catalogue/take-backs); omitted for none
+	WithdrawnAt string `json:"withdrawn_at,omitempty"`
 	// Placed is where it is released
 	Placed []store.Placed `json:"placed"`
 }
@@ -213,10 +213,45 @@ func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c c
 	reply(w, r, code, out, "", noStore)
 }
 
-// withdraw withdraws a version of a name from the tenant's own source (spec 0033 phase B; spec 0053
-// phase 5a-3): POST …/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw {"reason": …}, a server
-// administrator's. The answer names the tenant, the version and the entries withdrawn.
-func (h *Handler) withdraw(w http.ResponseWriter, r *http.Request, c caller, p params) {
+// takeBackJSON is a take-back's row as answers show it (spec 0053 phase 5b-1): its source as the
+// route names it.
+type takeBackJSON struct {
+	ID          string `json:"id"`
+	Source      string `json:"source"`
+	PackageType string `json:"package_type,omitempty"` // spec 0034: omitted when it is the default
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	// Platform and BodyHash are the build's; both empty for the version's row (no build of the
+	// version arrives again)
+	Platform  string `json:"platform"`
+	BodyHash  string `json:"body_hash"`
+	By        string `json:"by"`
+	WrittenBy string `json:"written_by"` // source or server: whose lift it is
+	Reason    string `json:"reason"`
+	TakenAt   string `json:"taken_at"`
+	Fanned    bool   `json:"fanned"` // the other tenants holding its build were told
+}
+
+func takeBackOf(label string, r store.TakenBack) takeBackJSON {
+	return takeBackJSON{ID: r.ID, Source: label, PackageType: shownType(r.PackageType), Name: r.Name, Version: r.Version, Platform: r.Platform,
+		BodyHash: r.BodyHash, By: r.By, WrittenBy: r.WrittenBy, Reason: r.Reason, TakenAt: timeOf(r.At), Fanned: !r.FannedAt.IsZero()}
+}
+
+// takeBack takes back a version of the tenant's own source (spec 0053 phase 5b-1): POST
+// …/tenants/{t}/catalogue/extensions/{ext}/versions/{v}/take-back[?type=] {"reason": …}, its
+// administrators'. The answer names the rows written and whether it was taken back already.
+func (h *Handler) takeBack(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	h.takeBackOn(w, r, c, p["t"], "", p)
+}
+
+// serverTakeBack takes back a version of any source (spec 0053 phase 5b-1): POST
+// /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back[?type=] {"reason": …}, a server
+// administrator's; the source is tenant:<name> or upstream:<id>.
+func (h *Handler) serverTakeBack(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	h.takeBackOn(w, r, c, "", p["source"], p)
+}
+
+func (h *Handler) takeBackOn(w http.ResponseWriter, r *http.Request, c caller, tenant, source string, p params) {
 	var in struct {
 		Reason string `json:"reason"`
 	}
@@ -224,31 +259,112 @@ func (h *Handler) withdraw(w http.ResponseWriter, r *http.Request, c caller, p p
 		return
 	}
 	a, _ := c.actor()
-	wd, err := h.o.Releases.Withdraw(r.Context(), a, p["t"], reqType(r), p["source"], p["ext"], p["v"], in.Reason)
+	tb, err := h.o.Releases.TakeBack(r.Context(), a, tenant, source, reqType(r), p["ext"], p["v"], in.Reason)
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
 	}
-	type entryJSON struct {
-		Build    string `json:"build"`
-		Platform string `json:"platform"`
-		Slot     string `json:"slot"`
+	rows := []takeBackJSON{}
+	for _, row := range tb.Rows {
+		rows = append(rows, takeBackOf(tb.Source, row))
 	}
-	out := struct {
-		PackageType string      `json:"package_type,omitempty"`
-		Tenant      string      `json:"tenant"`
-		Source      string      `json:"source"`
-		Name        string      `json:"name"`
-		Version     string      `json:"version"`
-		Reason      string      `json:"reason"`
-		Withdrawn   []entryJSON `json:"withdrawn"` // the entries this withdrawal withdrew
-		Already     bool        `json:"already"`   // the version was withdrawn already
-	}{PackageType: shownType(wd.PackageType), Tenant: wd.Tenant, Source: wd.Source, Name: wd.Name, Version: wd.Version, Reason: wd.Reason,
-		Withdrawn: []entryJSON{}, Already: wd.Already}
-	for _, b := range wd.Builds {
-		out.Withdrawn = append(out.Withdrawn, entryJSON{Build: b.ID, Platform: b.Platform, Slot: b.Slot()})
+	builds := []string{}
+	for _, b := range tb.Builds {
+		builds = append(builds, b.ID)
 	}
-	reply(w, r, http.StatusOK, out, "", noStore)
+	reply(w, r, http.StatusOK, typedAnswer(map[string]any{"source": tb.Source, "name": tb.Name, "version": tb.Version,
+		"reason": tb.Reason, "rows": rows, "builds": builds, "already": tb.Already}, tb.PackageType), "", noStore)
+}
+
+// takeBacks lists the tenant's own source's take-backs (spec 0053 phase 5b-1): GET
+// …/tenants/{t}/catalogue/take-backs[?name=&version=&type=&cursor=&limit=], its administrators'.
+func (h *Handler) takeBacks(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	h.takeBacksOn(w, r, c, p["t"], "")
+}
+
+// serverTakeBacks lists every source's take-backs (spec 0053 phase 5b-1): GET
+// /api/v1/catalogue/take-backs[?source=&name=&version=&type=&cursor=&limit=], a server
+// administrator's.
+func (h *Handler) serverTakeBacks(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	h.takeBacksOn(w, r, c, "", r.URL.Query().Get("source"))
+}
+
+func (h *Handler) takeBacksOn(w http.ResponseWriter, r *http.Request, c caller, tenant, source string) {
+	limit, after, ok := page(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	f := store.TakeBackFilter{Source: source, Name: q.Get("name"), Version: q.Get("version"), After: after, Limit: limit + 1}
+	if t, named, _ := queryType(r); named {
+		f.PackageType = t
+	}
+	a, _ := c.actor()
+	rows, err := h.o.Releases.TakeBacks(r.Context(), a, tenant, f)
+	if err != nil {
+		h.serviceErr(w, err, false)
+		return
+	}
+	out := []takeBackJSON{}
+	for _, row := range rows {
+		out = append(out, takeBackOf(row.Label, row.TakenBack))
+	}
+	next := ""
+	if len(out) > limit { // a full page: the store read one more
+		out = out[:limit]
+		next = base64.RawURLEncoding.EncodeToString([]byte(out[len(out)-1].ID))
+	}
+	reply(w, r, http.StatusOK, list("take_backs", out, next), "", noStore)
+}
+
+// lift lifts what the tenant took back of a version of its own source (spec 0053 phase 5b-1):
+// DELETE …/tenants/{t}/catalogue/take-backs?name=&version=[&type=], its administrators'; a version
+// the server took back is not found.
+func (h *Handler) lift(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	h.liftOn(w, r, c, p["t"], "")
+}
+
+// serverLift lifts every take-back of a version of any source (spec 0053 phase 5b-1): DELETE
+// /api/v1/catalogue/take-backs?source=&name=&version=[&type=], a server administrator's.
+func (h *Handler) serverLift(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	source := r.URL.Query().Get("source")
+	if source == "" {
+		problem(w, http.StatusBadRequest, typeInvalid, "source, name and version name the version to lift")
+		return
+	}
+	h.liftOn(w, r, c, "", source)
+}
+
+func (h *Handler) liftOn(w http.ResponseWriter, r *http.Request, c caller, tenant, source string) {
+	q := r.URL.Query()
+	if q.Get("name") == "" || q.Get("version") == "" {
+		problem(w, http.StatusBadRequest, typeInvalid, "name and version name the version to lift")
+		return
+	}
+	a, _ := c.actor()
+	l, err := h.o.Releases.LiftTakeBack(r.Context(), a, tenant, source, reqType(r), q.Get("name"), q.Get("version"))
+	if err != nil {
+		h.serviceErr(w, err, false)
+		return
+	}
+	rows := []takeBackJSON{}
+	for _, row := range l.Rows {
+		rows = append(rows, takeBackOf(l.Source, row))
+	}
+	builds := []string{}
+	for _, b := range l.Builds {
+		builds = append(builds, b.ID)
+	}
+	reply(w, r, http.StatusOK, typedAnswer(map[string]any{"source": l.Source, "name": l.Name, "version": l.Version,
+		"lifted": rows, "builds": builds}, l.PackageType), "", noStore)
+}
+
+// typedAnswer adds an answer's package_type when it is not the default (spec 0034).
+func typedAnswer(m map[string]any, packageType string) map[string]any {
+	if t := shownType(packageType); t != "" {
+		m["package_type"] = t
+	}
+	return m
 }
 
 func (h *Handler) purgeEntry(w http.ResponseWriter, r *http.Request, c caller, p params) {
@@ -271,7 +387,7 @@ func catalogueBuildOf(b store.Build, placed []store.Placed) catalogueBuildJSON {
 		bj.RevokedAt = timeOf(b.RevokedAt)
 	}
 	if b.Withdrawn() {
-		bj.State, bj.WithdrawnAt, bj.WithdrawnReason = "withdrawn", timeOf(b.WithdrawnAt), b.WithdrawnReason
+		bj.State, bj.WithdrawnAt = "withdrawn", timeOf(b.WithdrawnAt)
 	}
 	if b.CAPI != nil {
 		bj.CAPI = b.CAPI.String()

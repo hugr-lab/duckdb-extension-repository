@@ -357,9 +357,9 @@ func TestPlaceByHand(t *testing.T) {
 		if rs, _, err := place(p.rel, "1.1"); err != nil || len(rs) != 1 {
 			t.Fatalf("an administrator placing 1.1: %+v %v", rs, err)
 		}
-		// a version live in staging, withdrawn since: refused
+		// a version live in staging, taken back since: refused
 		p.publish(t, cpp("1.3"))
-		if _, err := p.rel.Withdraw(ctx, admin, "acme", "", "tenant:acme", "tresor", "1.3", "CVE"); err != nil {
+		if _, err := p.rel.TakeBack(ctx, admin, "", "tenant:acme", "", "tresor", "1.3", "CVE"); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := place(&promoting, "1.3"); !errors.Is(err, store.ErrWithdrawn) {

@@ -161,10 +161,16 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   tenant:<tenant>): placed by the channels whose rules or
                                                   follows take it, or by hand (release place)
   catalogue purge <tenant> <build-id>             delete a build no release holds; its slot is free again
-  catalogue withdraw <tenant> tenant:<tenant> <name> <version> -reason <text> [-type t]
-                                                  withdraw a version of the tenant's own (spec 0033): served nowhere
-                                                  in the tenant from then on, for good, and no build of it
-                                                  arrives again from that source
+  catalogue take-back <source> <name> <version> -reason <text> [-type t]
+                                                  take back a version of a source (tenant:<tenant> or upstream:<id>;
+                                                  spec 0053): served and placed nowhere from then on, in every
+                                                  tenant, and no build of it arrives again from that source
+  catalogue take-backs [-source <source>] [-name <name>] [-type t]
+                                                  the take-backs of every source: a row per build of a version taken
+                                                  back and one for the version
+  catalogue lift <source> <name> <version> [-type t]
+                                                  lift a version's take-back: its builds are served again and placed
+                                                  by the rules that never placed them
   catalogue meta <tenant> <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>]
                  [-repository <url>] [-license <text>] [-clear-summary] [-clear-icon] [-clear-docs] [-clear-homepage]
                  [-clear-repository] [-clear-license] [-type t]
@@ -361,8 +367,8 @@ func flags(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-// removedCommand names what replaces a command or a flag spec 0053 phases 4d and 5a removed (a usage
-// error, that line first); "" when args name none.
+// removedCommand names what replaces a command or a flag spec 0053 phases 4d, 5a and 5b removed (a
+// usage error, that line first); "" when args name none.
 func removedCommand(args []string) string {
 	if len(args) == 1 && args[0] == "publisher" { // spec 0053 phase 5a-3
 		return "publisher was removed (spec 0053 phase 5a): the tenant publishes as itself; its keys are " +
@@ -372,6 +378,9 @@ func removedCommand(args []string) string {
 		return ""
 	}
 	switch args[0] + " " + args[1] {
+	case "catalogue withdraw": // spec 0053 phase 5b-1
+		return "catalogue withdraw was removed (spec 0053 phase 5b-1): catalogue take-back <source> <name> <version> -reason <text> " +
+			"(source tenant:<tenant> or upstream:<id>); catalogue lift <source> <name> <version> lifts it"
 	case "release add":
 		return "release add was removed (spec 0053 phase 4d): catalogue add <tenant> <file> -name <name>, " +
 			"then release place <tenant>/<channel> -name <name> -source tenant:<tenant> -version <v>"
@@ -2609,7 +2618,7 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 	name := fs.String("name", "", "")
 	private := fs.Bool("private", false, "")
 	ptype := fs.String("type", "", "")    // spec 0034: the catalogue's package type
-	reason := fs.String("reason", "", "") // spec 0033 phase B: a withdrawal's
+	reason := fs.String("reason", "", "") // spec 0053 phase 5b-1: a take-back's
 	// spec 0036: an entry's metadata; spec 0050: its links and its licence text
 	iconFile, clearIcon := fs.String("icon", "", ""), fs.Bool("clear-icon", false, "")
 	text, clearText := map[string]*string{}, map[string]*bool{}
@@ -2638,7 +2647,8 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		edit.clear[m] = *clearText[m]
 		metaFlags = metaFlags || set[m] || *clearText[m]
 	}
-	if *reason != "" && sub != "withdraw" || sub == "withdraw" && (*source != "" || *name != "" || *private) ||
+	if *reason != "" && sub != "take-back" || (sub == "take-back" || sub == "lift") && (*source != "" || *name != "" || *private) ||
+		sub == "take-backs" && *private ||
 		metaFlags && sub != "meta" || sub == "meta" && (*source != "" || *name != "" || *private || *reason != "") ||
 		set["icon"] && (*clearIcon || *iconFile == "") {
 		return errUsage // a flag another subcommand takes, or two that contradict
@@ -2646,16 +2656,41 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 	switch {
 	case sub == "meta" && len(pos) == 3:
 		return a.catalogueMeta(ctx, pos, typ, metaFlags, edit)
-	case sub == "withdraw" && len(pos) == 4 && *reason != "":
-		w, err := a.svc.Releases.Withdraw(ctx, a.actor, pos[0], typ, pos[1], pos[2], pos[3], *reason)
+	case sub == "take-back" && len(pos) == 3 && *reason != "": // spec 0053 phase 5b-1: the server's, any source
+		tb, err := a.svc.Releases.TakeBack(ctx, a.actor, "", pos[0], typ, pos[1], pos[2], *reason)
 		if err != nil {
 			return err
 		}
-		if w.Already {
-			fmt.Fprintln(a.errw, "the version was withdrawn already")
+		if tb.Already {
+			fmt.Fprintln(a.errw, "the version was taken back already")
 			return nil
 		}
-		a.logf("catalogue withdraw %s %s %s %s (%d entries)", pos[0], pos[1], pos[2], pos[3], len(w.Builds))
+		a.logf("catalogue take-back %s %s %s (%d rows, %d builds)", pos[0], pos[1], pos[2], len(tb.Rows), len(tb.Builds))
+	case sub == "take-backs" && len(pos) == 0:
+		f := store.TakeBackFilter{Source: *source, Name: *name}
+		if set["type"] {
+			f.PackageType = typ
+		}
+		rows, err := a.svc.Releases.TakeBacks(ctx, a.actor, "", f)
+		if err != nil {
+			return err
+		}
+		a.table("SOURCE\tNAME\tVERSION\tPLATFORM\tBODY\tWRITTEN BY\tBY\tTAKEN\tREASON", func(w io.Writer) {
+			for _, r := range rows {
+				body := r.BodyHash
+				if len(body) > 12 {
+					body = body[:12]
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Label, r.Name, r.Version, dash(r.Platform), dash(body), r.WrittenBy,
+					r.By, ts(r.At), r.Reason)
+			}
+		})
+	case sub == "lift" && len(pos) == 3:
+		l, err := a.svc.Releases.LiftTakeBack(ctx, a.actor, "", pos[0], typ, pos[1], pos[2])
+		if err != nil {
+			return err
+		}
+		a.logf("catalogue lift %s %s %s (%d rows, %d builds)", pos[0], pos[1], pos[2], len(l.Rows), len(l.Builds))
 	case sub == "add" && len(pos) == 2 && *name != "":
 		in := a.in
 		if pos[1] != "-" {
@@ -2742,8 +2777,8 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 					if b.Revoked() {
 						revoked = ts(b.RevokedAt)
 					}
-					if b.Withdrawn() {
-						withdrawn = ts(b.WithdrawnAt) + " " + b.WithdrawnReason
+					if b.Withdrawn() { // spec 0053 phase 5b-1: why is the take-back's (catalogue take-backs)
+						withdrawn = ts(b.WithdrawnAt)
 					}
 					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Version, b.Platform, b.Slot(), b.BodyHash[:12], b.Visibility,
 						b.Origin, ts(b.CreatedAt), dash(strings.Join(in, " ")), revoked, withdrawn, b.ID)

@@ -16,8 +16,8 @@ import (
 
 // purgeLocks are the locks of a removal that purges entries (spec 0033 phase A2): the tenant's
 // upstream lock, which every release into its signed channels takes (store.PurgeHeld), then its auth
-// lock. Upstream first, the order of every transaction that takes both (a withdrawal:
-// release.Service.Withdraw), so two of them never wait for each other.
+// lock. Upstream first, the order of every transaction that takes both (a take-back of the tenant's
+// own source: release.Service.TakeBack), so two of them never wait for each other.
 func purgeLocks(tenantID string) []string {
 	return []string{store.TenantUpstreamLock(tenantID), store.PublisherAuthLock(tenantID)}
 }

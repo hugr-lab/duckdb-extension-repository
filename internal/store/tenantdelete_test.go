@@ -57,8 +57,9 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 		{"INSERT INTO purged_slots (channel_id, source, name, package_version, platform, slot, abi, body_hash, seq, release_id, purged_at) " +
 			"VALUES (?, ?, 'old', '0.1', 'linux_amd64', 'v2.0.0', 'cpp', ?, 1, ?, ?)", []any{cid, own, hash, id("q"), now}},
 		{"INSERT INTO blocks (tenant_id, body_hash, reason, created_at, created_by) VALUES (?, ?, 'CVE', ?, 'os:1:t')", []any{tid, hash, now}},
-		{"INSERT INTO withdrawn_versions (tenant_id, package_type, source, name, package_version, reason, withdrawn_by, withdrawn_at) " +
-			"VALUES (?, 'duckdb_extension', ?, 'geo', '1.0', 'CVE', 'os:1:t', ?)", []any{tid, own, now}},
+		// spec 0053 phase 5b-1: a take-back of its own source's version, kept (the server's table)
+		{"INSERT INTO taken_back (id, source, package_type, name, package_version, platform, body_hash, taken_by, written_by, reason, taken_at) " +
+			"VALUES (?, ?, 'duckdb_extension', 'geo', '1.0', '', '', 'os:1:t', 'source', 'CVE', ?)", []any{id("t"), own, now}},
 		{"INSERT INTO entry_meta (package_type, source, name, summary, icon_sha256, icon_width, icon_height, icon_bytes, set_by, set_at) " +
 			"VALUES ('duckdb_extension', ?, 'acl', 'Access control', ?, 64, 64, 100, 'os:1:t', ?)", []any{own, hash, now}},
 		// an upstream's entry's metadata: reaped with the tenant (spec 0053 phase 5a-4; its own
@@ -338,7 +339,7 @@ func TestReapTenant(t *testing.T) {
 		// spec 0053 phase 5a-4: the catalogue and the sources' rows are the server's: the reaper keeps
 		// the deleted tenant's builds, their keys and its entries' metadata, and its removed sources
 		for table, where := range map[string]string{"builds": "source = ?", "entry_meta": "source = ?",
-			"build_license_keys": "build_id IN (SELECT id FROM builds WHERE source = ?)"} {
+			"build_license_keys": "build_id IN (SELECT id FROM builds WHERE source = ?)", "taken_back": "source = ?"} {
 			if n, err := store.CountRaw(ctx, s, table, where, store.TenantSource(gone.ID)); err != nil || n == 0 {
 				t.Errorf("the reaper took the deleted tenant's %s: %d %v", table, n, err)
 			}

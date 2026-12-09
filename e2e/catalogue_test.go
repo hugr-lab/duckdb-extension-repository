@@ -157,8 +157,8 @@ func TestCatalogueSources(t *testing.T) {
 	}
 	mustOK(t, newSession(t, b, nil).exec(createRepo("r", k.httpURL(), k.pem(t, k.activeKey(t))), "INSTALL kista_demo FROM r"))
 
-	// withdrawn by a server administrator: nightly's install fails at once
-	if w, err := k.rel.Withdraw(ctx, serveAdmin, "acme", "", pubSrc, geo, "e2e-pub", "CVE-2026-0001"); err != nil || len(w.Builds) != 1 {
+	// taken back by a server administrator (spec 0053 phase 5b-1): nightly's install fails at once
+	if w, err := k.rel.TakeBack(ctx, serveAdmin, "", pubSrc, "", geo, "e2e-pub", "CVE-2026-0001"); err != nil || len(w.Builds) != 1 {
 		t.Fatalf("withdrawn: %+v %v", w, err)
 	}
 	res := newSession(t, b, nil).exec(createRepo("r", "http://"+k.addr+"/acme/nightly", k.pem(t, activeKeyOf(t, k, "nightly"))),

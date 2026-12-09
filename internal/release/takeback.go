@@ -1,0 +1,449 @@
+package release
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+)
+
+// Spec 0053 phase 5b-1: take-backs (spec 0033 phase B's withdrawals before). A source's version is
+// taken back by its tenant's administrators (its own source) or a server administrator (any
+// source): a row for each build of it and one for the version (store.Tx.TakeBack), so it is served
+// and placed nowhere and never arrives again. The take-back's act is told in the source's tenant
+// and at the server; the other tenants whose channels hold its builds are told after the commit
+// (fanOut), the placement pass's sweep finishing what a crash left.
+
+// takeBackActor is the actor of a take-back's events in the other tenants holding its builds.
+var takeBackActor = authz.Actor{Kind: authz.ActorSystem, ID: "take-back"}
+
+// fanOutGrace is how long the placement pass leaves a take-back's own fan-out before writing the
+// other tenants' events of its rows itself (a crash between the commit and the fan-out).
+const fanOutGrace = 10 * time.Second
+
+// TakeBack is what a take-back did: the source as the caller names it, the version, the rows it
+// wrote (or made the server's), the builds it marked, and whether it changed nothing.
+type TakeBack struct {
+	Source, PackageType, Name, Version, Reason string
+	Rows                                       []store.TakenBack
+	Builds                                     []store.Build
+	Already                                    bool
+}
+
+// Lift is what a lift did: the rows it deleted and the builds it unmarked.
+type Lift struct {
+	Source, PackageType, Name, Version string
+	Rows                               []store.TakenBack
+	Builds                             []store.Build
+}
+
+// TakenBackRow is a take-back's row with its source as the caller names it.
+type TakenBackRow struct {
+	store.TakenBack
+	Label string
+}
+
+// takeBackScope is who acts on which source: a tenant's route (its own source) or the server's.
+type takeBackScope struct {
+	source string // the stored form
+	owner  string // the tenant the source is attributed to (sources.tenant_id until 5b)
+	label  string // as the caller names it
+	tenant bool   // a tenant's route
+}
+
+// locks are the source's locks: its tenant's upstream lock (every release into its signed channels
+// takes it), then the lock every intake of the source takes (the tenant's auth lock for its own
+// source, the upstream's for an upstream's).
+func (sc takeBackScope) locks() []string {
+	var out []string
+	if sc.owner != "" {
+		out = append(out, store.TenantUpstreamLock(sc.owner))
+	}
+	if id, ok := strings.CutPrefix(sc.source, store.SourceUpstreamPrefix); ok {
+		return append(out, store.UpstreamLock(id))
+	}
+	return append(out, store.PublisherAuthLock(sc.owner))
+}
+
+// writtenBy is whose a take-back's rows are, by its route: the source's on its tenant's (its
+// administrators', or a server administrator acting as one), the server's on the server's.
+func (sc takeBackScope) writtenBy() string {
+	if sc.tenant {
+		return store.WrittenBySource
+	}
+	return store.WrittenByServer
+}
+
+// scope authorises a take-back's act or read and resolves its source: on a tenant's route (tenant
+// set) admin on the name (on the tenant for name ""), the tenant's own source, named
+// tenant:<its name>; on the server's a server administrator, source named tenant:<name> or
+// upstream:<id> (store.ServerSource).
+func (s *Service) scope(ctx context.Context, a authz.Actor, tenant, source, packageType, name string) (takeBackScope, error) {
+	if tenant == "" {
+		if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
+			return takeBackScope{}, err
+		}
+		src, owner, err := s.Store.ServerSource(ctx, source)
+		if errors.Is(err, store.ErrNoSource) {
+			return takeBackScope{}, fmt.Errorf("%w: source %q", store.ErrNotFound, source)
+		}
+		if err != nil {
+			return takeBackScope{}, err
+		}
+		return takeBackScope{source: src, owner: owner, label: source}, nil
+	}
+	if source != "" {
+		return takeBackScope{}, fmt.Errorf("%w: a tenant takes back its own source only", store.ErrInvalid)
+	}
+	res := authz.Resource{Tenant: tenant}
+	if name != "" {
+		res.Package, res.PackageType = name, packageType
+	}
+	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, res); err != nil {
+		return takeBackScope{}, err
+	}
+	t, err := s.Store.GetTenant(ctx, tenant)
+	if err != nil {
+		return takeBackScope{}, err
+	}
+	return takeBackScope{source: store.TenantSource(t.ID), owner: t.ID, label: store.SourceTenantPrefix + t.Name, tenant: true}, nil
+}
+
+// inSourceTx runs fn under the source's locks: on a tenant's route in a transaction of the writable
+// tenant (spec 0019); on the server's in any, writable telling whether the source's tenant still is
+// (a deleted tenant's builds stay in the catalogue: the server takes them back, told at the server
+// only).
+func (s *Service) inSourceTx(ctx context.Context, sc takeBackScope, fn func(tx *store.Tx, writable bool) error) error {
+	if sc.tenant {
+		return s.Store.InTenantTx(ctx, sc.owner, sc.locks(), func(tx *store.Tx) error { return fn(tx, true) })
+	}
+	return s.Store.InTxLocks(ctx, sc.locks(), func(tx *store.Tx) error {
+		writable := sc.owner != ""
+		if writable {
+			switch err := tx.WritableTenant(ctx, sc.owner, false); {
+			case errors.Is(err, store.ErrDeleting), errors.Is(err, store.ErrNotFound):
+				writable = false
+			case err != nil:
+				return err
+			}
+		}
+		return fn(tx, writable)
+	})
+}
+
+func (s *Service) takeBackArgs(packageType, name, version string) (string, error) {
+	if packageType == "" {
+		packageType = pkgtype.Default
+	}
+	if !pkgtype.Known(packageType) {
+		return "", fmt.Errorf("%w: package type %q", store.ErrInvalid, packageType)
+	}
+	if err := ValidExtVersion(version); err != nil { // the builds' grammar (spec 0008)
+		return "", err
+	}
+	return packageType, ValidName(name)
+}
+
+func rowIDs(rows []store.TakenBack) []string {
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.ID
+	}
+	return out
+}
+
+func buildIDs(bs []store.Build) []string {
+	out := make([]string, len(bs))
+	for i, b := range bs {
+		out[i] = b.ID
+	}
+	return out
+}
+
+// TakeBack takes back a version of a name from a source, with a reason (spec 0053 phase 5b-1). On a
+// tenant's route (tenant set, source "") its administrators take back its own source's, the rows the
+// source's (its to lift); on the server's (tenant "") a server administrator any source's, named
+// tenant:<name> or upstream:<id>, the rows the server's.
+// In one transaction under the source's locks, a row is written for each build of the version and
+// one for the version, whether the source holds builds of it or not (none arrives again), the
+// builds are marked, and every channel of any tenant holding a release of them gets its release
+// version bumped: such a release is served nowhere from then on and never made active again. The
+// act is told in the source's tenant and at the server (catalogue.withdrawn), and, after the commit,
+// to every other tenant whose channels hold the builds (without who took it back). Taking back a
+// version taken back already changes nothing (Already), but the server's take-back makes the
+// source's rows the server's.
+func (s *Service) TakeBack(ctx context.Context, a authz.Actor, tenant, source, packageType, name, version, reason string) (TakeBack, error) {
+	packageType, err := s.takeBackArgs(packageType, name, version)
+	if err != nil {
+		return TakeBack{}, err
+	}
+	sc, err := s.scope(ctx, a, tenant, source, packageType, name)
+	if err != nil {
+		return TakeBack{}, err
+	}
+	shown, err := s.Store.SourceLabel(ctx, sc.source) // as events name it
+	if err != nil {
+		return TakeBack{}, err
+	}
+	out := TakeBack{Source: sc.label, PackageType: packageType, Name: name, Version: version, Reason: reason}
+	err = s.inSourceTx(ctx, sc, func(tx *store.Tx, writable bool) error {
+		res, err := tx.TakeBack(ctx, sc.source, packageType, name, version, reason, a.String(), sc.writtenBy())
+		if err != nil {
+			return err
+		}
+		out.Rows, out.Builds, out.Already = res.Rows, res.Builds, res.Already
+		if res.Already {
+			return nil
+		}
+		f := func() map[string]any {
+			return typedEvent(map[string]any{"source": shown, "name": name, "version": version, "reason": reason, "by": a.String(),
+				"builds": buildIDs(res.Builds), "rows": rowIDs(res.Rows), "channels": res.Channels}, packageType)
+		}
+		if writable {
+			if err := tx.Event(ctx, sc.owner, a.String(), "catalogue.withdrawn", "ext:"+name, f()); err != nil {
+				return err
+			}
+		}
+		return tx.Event(ctx, "", a.String(), "catalogue.withdrawn", "ext:"+name, f())
+	})
+	if err != nil {
+		return TakeBack{}, err
+	}
+	var fresh []store.TakenBack
+	for _, r := range out.Rows {
+		if r.FannedAt.IsZero() {
+			fresh = append(fresh, r)
+		}
+	}
+	// the take-back is made: the other tenants' events are told now, or, when that fails, by the
+	// placement pass's sweep (fanOutPending), which finds the rows not marked fanned
+	if len(fresh) > 0 && s.fanOut(ctx, fresh) == nil {
+		now := s.Store.Now()
+		for i := range out.Rows {
+			if out.Rows[i].FannedAt.IsZero() {
+				out.Rows[i].FannedAt = now
+			}
+		}
+	}
+	return out, nil
+}
+
+// fanOut tells every tenant other than a source's whose channels hold releases of the builds the
+// rows take back (catalogue.withdrawn, with the reason but not who took it back: spec 0053 phase
+// 5b-1), once per version and tenant, then marks the rows fanned. A tenant being deleted is skipped.
+func (s *Service) fanOut(ctx context.Context, rows []store.TakenBack) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	if s.beforeFanOut != nil {
+		if err := s.beforeFanOut(); err != nil {
+			return err
+		}
+	}
+	type version struct{ source, packageType, name, version string }
+	var order []version
+	groups := map[version][]store.TakenBack{}
+	for _, r := range rows {
+		k := version{r.Source, r.PackageType, r.Name, r.Version}
+		if groups[k] == nil {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], r)
+	}
+	for _, k := range order {
+		rs := groups[k]
+		holding, err := s.Store.TakeBackHolders(ctx, rs)
+		if err != nil {
+			return err
+		}
+		owner, err := s.Store.SourceOwner(ctx, k.source)
+		if err != nil {
+			return err
+		}
+		var tenants []string
+		builds, channels := map[string][]string{}, map[string]map[string]bool{}
+		for _, h := range holding {
+			if h.TenantID == owner {
+				continue
+			}
+			if channels[h.TenantID] == nil {
+				tenants, channels[h.TenantID] = append(tenants, h.TenantID), map[string]bool{}
+			}
+			channels[h.TenantID][h.ChannelID] = true
+			if !slices.Contains(builds[h.TenantID], h.BuildID) {
+				builds[h.TenantID] = append(builds[h.TenantID], h.BuildID)
+			}
+		}
+		if len(tenants) > 0 {
+			label, err := s.Store.SourceLabel(ctx, k.source)
+			if err != nil {
+				return err
+			}
+			reason := rs[0].Reason
+			for _, tid := range tenants {
+				err := s.Store.InTenantTx(ctx, tid, nil, func(tx *store.Tx) error {
+					return tx.Event(ctx, tid, takeBackActor.String(), "catalogue.withdrawn", "ext:"+k.name, typedEvent(map[string]any{
+						"source": label, "name": k.name, "version": k.version, "reason": reason, "builds": builds[tid], "rows": rowIDs(rs),
+						"channels": len(channels[tid])}, k.packageType))
+				})
+				if err != nil && !errors.Is(err, store.ErrDeleting) && !errors.Is(err, store.ErrNotFound) {
+					return err
+				}
+			}
+		}
+		if err := s.Store.MarkTakeBacksFanned(ctx, rowIDs(rs)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fanOutPending tells the other tenants of the rows whose fan-out did not finish (spec 0053 phase
+// 5b-1: a crash between a take-back's commit and its fan-out), those taken back before the grace
+// its own fan-out has; it returns how many rows it fanned out.
+func (s *Service) fanOutPending(ctx context.Context) (int, error) {
+	n := 0
+	for {
+		rows, err := s.Store.UnfannedTakeBacks(ctx, s.Store.Now().Add(-fanOutGrace), 100)
+		if err != nil || len(rows) == 0 {
+			return n, err
+		}
+		if err := s.fanOut(ctx, rows); err != nil {
+			return n, err
+		}
+		n += len(rows)
+		if ctx.Err() != nil {
+			return n, ctx.Err()
+		}
+	}
+}
+
+// LiftTakeBack lifts the take-back of a source's version (spec 0053 phase 5b-1). On a tenant's route
+// (tenant set, source "") its administrators lift what it took back of its own source (rows the
+// server wrote, or none, are not found); on the server's a server administrator lifts every row of
+// the version, the source named tenant:<name> or upstream:<id>. In one transaction under the
+// source's locks the rows are deleted, the builds unmarked, every channel of any tenant holding a
+// release of them bumped (served again) and the source's rules and follows of the name made due (the
+// placement pass places what it never placed); the act is told in the source's tenant and at the
+// server, and every other tenant holding the builds is told without who lifted it (catalogue.lift).
+func (s *Service) LiftTakeBack(ctx context.Context, a authz.Actor, tenant, source, packageType, name, version string) (Lift, error) {
+	packageType, err := s.takeBackArgs(packageType, name, version)
+	if err != nil {
+		return Lift{}, err
+	}
+	sc, err := s.scope(ctx, a, tenant, source, packageType, name)
+	if err != nil {
+		return Lift{}, err
+	}
+	shown, err := s.Store.SourceLabel(ctx, sc.source)
+	if err != nil {
+		return Lift{}, err
+	}
+	by := "" // the server lifts every row of the version
+	if sc.tenant {
+		by = store.WrittenBySource
+	}
+	out := Lift{Source: sc.label, PackageType: packageType, Name: name, Version: version}
+	err = s.inSourceTx(ctx, sc, func(tx *store.Tx, writable bool) error {
+		res, err := tx.LiftTakeBack(ctx, sc.source, packageType, name, version, by)
+		if err != nil {
+			return err
+		}
+		out.Rows, out.Builds = res.Rows, res.Builds
+		fields := func(tenant string, act bool) map[string]any {
+			f := map[string]any{"source": shown, "name": name, "version": version, "rows": rowIDs(res.Rows)}
+			if act {
+				f["by"], f["builds"], f["channels"] = a.String(), buildIDs(res.Builds), res.Channels
+			} else {
+				var bs []string
+				chs := map[string]bool{}
+				for _, h := range res.Holding {
+					if h.TenantID == tenant {
+						chs[h.ChannelID] = true
+						if !slices.Contains(bs, h.BuildID) {
+							bs = append(bs, h.BuildID)
+						}
+					}
+				}
+				f["builds"], f["channels"] = bs, len(chs)
+			}
+			return typedEvent(f, packageType)
+		}
+		if writable {
+			if err := tx.Event(ctx, sc.owner, a.String(), "catalogue.lift", "ext:"+name, fields(sc.owner, true)); err != nil {
+				return err
+			}
+		}
+		if err := tx.Event(ctx, "", a.String(), "catalogue.lift", "ext:"+name, fields("", true)); err != nil {
+			return err
+		}
+		told := map[string]bool{sc.owner: true}
+		for _, h := range res.Holding {
+			if told[h.TenantID] {
+				continue
+			}
+			told[h.TenantID] = true
+			if err := tx.Event(ctx, h.TenantID, takeBackActor.String(), "catalogue.lift", "ext:"+name, fields(h.TenantID, false)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return Lift{}, err
+	}
+	return out, nil
+}
+
+// TakeBacks lists take-backs (spec 0053 phase 5b-1): on a tenant's route (tenant set) its
+// administrators read its own source's rows; on the server's a server administrator reads every
+// row, f.Source a source named tenant:<name> or upstream:<id> ("": every source). A row's source is
+// named as the route names it.
+func (s *Service) TakeBacks(ctx context.Context, a authz.Actor, tenant string, f store.TakeBackFilter) ([]TakenBackRow, error) {
+	if f.PackageType != "" && !pkgtype.Known(f.PackageType) {
+		return nil, fmt.Errorf("%w: package type %q", store.ErrInvalid, f.PackageType)
+	}
+	var sc takeBackScope
+	var err error
+	if tenant != "" || f.Source != "" {
+		label := f.Source
+		if tenant != "" {
+			label = ""
+		}
+		if sc, err = s.scope(ctx, a, tenant, label, "", ""); err != nil {
+			return nil, err
+		}
+		f.Source = sc.source
+	} else if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
+		return nil, err
+	}
+	rows, err := s.Store.TakeBacks(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	labels := map[string]string{}
+	out := make([]TakenBackRow, 0, len(rows))
+	for _, r := range rows {
+		l, ok := labels[r.Source]
+		switch {
+		case ok:
+		case sc.source == r.Source && sc.label != "":
+			l = sc.label
+		case strings.HasPrefix(r.Source, store.SourceTenantPrefix):
+			if l, err = s.Store.SourceLabel(ctx, r.Source); err != nil {
+				return nil, err
+			}
+		default:
+			l = r.Source // the server names an upstream source by its id (until 5b-5)
+		}
+		labels[r.Source] = l
+		out = append(out, TakenBackRow{TakenBack: r, Label: l})
+	}
+	return out, nil
+}

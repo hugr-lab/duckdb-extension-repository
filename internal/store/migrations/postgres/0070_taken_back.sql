@@ -1,0 +1,51 @@
+-- +min_reader 70
+-- spec 0053 phase 5b-1: a tenant as a source. A take-back is a row of its own (taken_back), keyed by
+-- (source, package type, name, version, platform, body hash) with no foreign key to a build, so it
+-- outlives the build: a version's take-back writes a row for each of its builds and one with an
+-- empty platform and body hash (no build of the version arrives again); written_by says whose lift
+-- it is (the source's or the server's). A build's withdrawn_at stays, the mark of its row; its
+-- withdrawn_reason (the row's reason now) and withdrawn_versions go. The grant verb publish goes from
+-- grants and group grants: a grant left with no verb is deleted, and so is one that became the same
+-- as another (the older stays). The precheck (Go, liftClean) refuses a store holding an upstream, a
+-- build or a row naming a source ("start from a fresh store"). An older replica reads
+-- withdrawn_versions and withdrawn_reason, so it no longer runs here.
+CREATE TABLE taken_back (
+	id              varchar(36) PRIMARY KEY,
+	source          varchar(64) NOT NULL,
+	package_type    varchar(32) NOT NULL,
+	name            varchar(64) NOT NULL,
+	package_version varchar(64) NOT NULL,
+	platform        varchar(64) NOT NULL,
+	body_hash       varchar(64) NOT NULL,
+	taken_by        varchar(400) NOT NULL,
+	written_by      varchar(8) NOT NULL CHECK (written_by IN ('source', 'server')),
+	reason          varchar(400) NOT NULL,
+	taken_at        timestamptz NOT NULL,
+	fanned_at       timestamptz NULL,
+	CONSTRAINT ux_taken_back UNIQUE (source, package_type, name, package_version, platform, body_hash)
+)
+-- +statement
+CREATE INDEX ix_taken_back_version ON taken_back (source, package_type, name, package_version)
+-- +statement
+DROP TABLE withdrawn_versions
+-- +statement
+ALTER TABLE builds DROP COLUMN withdrawn_reason
+-- +statement
+UPDATE grants SET verbs = TRIM(REPLACE(' ' || verbs || ' ', ' publish ', ' ')) WHERE ' ' || verbs || ' ' LIKE '% publish %'
+-- +statement
+UPDATE package_group_grants SET verbs = TRIM(REPLACE(' ' || verbs || ' ', ' publish ', ' ')) WHERE ' ' || verbs || ' ' LIKE '% publish %'
+-- +statement
+DELETE FROM grants WHERE verbs = ''
+-- +statement
+DELETE FROM package_group_grants WHERE verbs = ''
+-- +statement
+DELETE FROM grants WHERE EXISTS (SELECT 1 FROM grants o WHERE o.tenant_id = grants.tenant_id AND o.issuer_id = grants.issuer_id
+AND o.kind = grants.kind AND o.value = grants.value AND COALESCE(o.channel_id, '') = COALESCE(grants.channel_id, '')
+AND o.package_type = grants.package_type AND COALESCE(o.package, '') = COALESCE(grants.package, '') AND o.verbs = grants.verbs
+AND (o.created_at < grants.created_at OR o.created_at = grants.created_at AND o.id < grants.id))
+-- +statement
+DELETE FROM package_group_grants WHERE EXISTS (SELECT 1 FROM package_group_grants o WHERE o.tenant_id = package_group_grants.tenant_id
+AND o.group_id = package_group_grants.group_id AND o.issuer_id = package_group_grants.issuer_id AND o.kind = package_group_grants.kind
+AND o.value = package_group_grants.value AND COALESCE(o.channel_id, '') = COALESCE(package_group_grants.channel_id, '')
+AND o.verbs = package_group_grants.verbs
+AND (o.created_at < package_group_grants.created_at OR o.created_at = package_group_grants.created_at AND o.id < package_group_grants.id))

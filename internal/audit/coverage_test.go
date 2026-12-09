@@ -122,7 +122,8 @@ var writes = map[string]map[string][]audit.Kind{
 		"PlaceArrivals":  {"source.set", "release.place"}, // spec 0053 phase 4b: a source's arrivals placed by the channels' rules
 		"PlaceBuild":     {"source.set", "release.place"}, // spec 0053 phase 4c: a publication's, placed at once
 		"SetChannelHold": {"catalogue.hold"}, "ChannelHold": nil,
-		"Withdraw":     {"catalogue.withdrawn"},
+		// spec 0053 phase 5b-1: a take-back and its lift, told in the source's tenant and at the server
+		"TakeBack": {"catalogue.withdrawn"}, "LiftTakeBack": {"catalogue.lift"}, "TakeBacks": nil,
 		"SetEntryMeta": {"catalogue.meta"}, "EntryMeta": nil, "EntryIcon": nil, "MayWriteEntryMeta": nil, // spec 0036
 		// spec 0039: an upstream's block, yank and lift write their events in the upstream service's act
 		"UpstreamBlocks": nil, "UpstreamYank": nil, "LiftUpstream": nil,
@@ -551,11 +552,20 @@ func TestCoverage(t *testing.T) {
 			t.Fatalf("the pass's tell: %+v", evs)
 		}
 	}
-	// spec 0033 phase B: a version of the tenant's own source withdrawn (spec 0053 phase 5a-3)
-	en.expect("release.Service.Withdraw", do(func() error {
-		_, err := en.rel.Withdraw(rctx, admin, "acme", "", "tenant:acme", "geo", "0.1", "CVE-2026-0001") // a version nothing adds later
+	// spec 0053 phase 5b-1: a version of the tenant's own source taken back (a version nothing adds
+	// later), lifted, and taken back again: told in the tenant and at the server
+	en.expect("release.Service.TakeBack", do(func() error {
+		_, err := en.rel.TakeBack(rctx, admin, "acme", "", "", "geo", "0.1", "CVE-2026-0001")
 		return err
-	}), "catalogue.withdrawn")
+	}), "catalogue.withdrawn", "catalogue.withdrawn")
+	en.expect("release.Service.LiftTakeBack", do(func() error {
+		_, err := en.rel.LiftTakeBack(rctx, admin, "acme", "", "", "geo", "0.1")
+		return err
+	}), "catalogue.lift", "catalogue.lift")
+	en.expect("release.Service.TakeBack", do(func() error {
+		_, err := en.rel.TakeBack(rctx, admin, "acme", "", "", "geo", "0.1", "CVE-2026-0001")
+		return err
+	}), "catalogue.withdrawn", "catalogue.withdrawn")
 	en.expect("release.Service.SetChannelHold", do(func() error { _, err := en.rel.SetChannelHold(rctx, admin, "acme", "prod", time.Hour); return err }),
 		"catalogue.hold")
 	en.expect("release.Service.SetChannelHold", do(func() error { _, err := en.rel.SetChannelHold(rctx, admin, "acme", "prod", 0); return err }),

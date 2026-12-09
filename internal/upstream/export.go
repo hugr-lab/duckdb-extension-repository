@@ -195,6 +195,14 @@ func (x *exporter) upstreamRevoked(ctx context.Context, src *xsource, xu *xupstr
 		if err != nil {
 			return nil, err
 		}
+		var reasons map[[3]string]string // spec 0053 phase 5b-1: a take-back's reason is its row's
+		for _, b := range bs {
+			if b.Withdrawn() && reasons == nil {
+				if reasons, err = x.s.Store.TakeBackReasons(ctx, b.Source, b.PackageType, name); err != nil {
+					return nil, err
+				}
+			}
+		}
 		for _, b := range bs {
 			if !src.private && b.Visibility != store.Public {
 				continue
@@ -206,7 +214,7 @@ func (x *exporter) upstreamRevoked(ctx context.Context, src *xsource, xu *xupstr
 				}
 			}
 			if b.Withdrawn() {
-				take(store.RevokeWithdrawn, b.WithdrawnReason)
+				take(store.RevokeWithdrawn, reasons[[3]string{b.PackageVersion, b.Platform, b.BodyHash}])
 			}
 			if x.blocked[b.BodyHash] {
 				take(store.RevokeBlocked, "")

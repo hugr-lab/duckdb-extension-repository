@@ -828,13 +828,19 @@ func (p *Placer) Run(ctx context.Context) {
 }
 
 // Once makes one pass: the due follows and rules, or every one (sweep); a sweep also lets the
-// collector take landed builds the catalogue keeps no more (catalogue.keep_landed).
+// collector take landed builds the catalogue keeps no more (catalogue.keep_landed), and tells the
+// other tenants of the take-backs whose fan-out did not finish (spec 0053 phase 5b-1).
 func (p *Placer) Once(ctx context.Context, sweep bool) {
 	if sweep {
 		if n, err := p.Service.TrimLanded(ctx); err != nil {
 			p.Log.Error("release: trimming landed builds", "error", err)
 		} else if n > 0 {
 			p.Log.Info("release: landed builds left to the collector", "builds", n)
+		}
+		if n, err := p.Service.fanOutPending(ctx); err != nil {
+			p.Log.Error("release: telling the tenants of take-backs", "error", err)
+		} else if n > 0 {
+			p.Log.Info("release: take-backs told to the tenants holding them", "rows", n)
 		}
 	}
 	follows, err := p.Service.Store.DueFollows(ctx, sweep)

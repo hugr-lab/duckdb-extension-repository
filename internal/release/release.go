@@ -127,6 +127,7 @@ type Service struct {
 	beforeTell       func() error                // tests: before a tell's transaction (spec 0041); an error fails the tell
 	beforeRetire     func()                      // tests: between the retention pass's look and a retirement's transaction
 	beforeInsert     func(store.DueRule, []item) // tests: between a rule's look and its inserts (spec 0053 phase 4c)
+	beforeFanOut     func() error                // tests: before a take-back's fan-out (spec 0053 phase 5b-1); an error fails it
 }
 
 // CredentialOf is the private upstream credential a release came through (its provenance's
@@ -976,15 +977,19 @@ func releaseSubject(c store.Channel, r store.Release) string {
 	return "channel:" + c.Name + "/ext:" + r.Name + "/release:" + r.ID
 }
 
-// buildLocks are the locks a build's transaction takes in the tenant it arrives in: a build of the
-// tenant's own source takes the tenant's auth lock, which removing a publisher key and a withdrawal
-// take too, so an upload in flight when its key is removed is refused (store.PublicationLive, on the
-// key's id) instead of landing after the removal's purge of held entries (spec 0033 phase A2), and no
-// build of a version lands unseen by its withdrawal (spec 0053 phase 5a-3: the tenant's own source is
-// withdrawn).
+// buildLocks are the locks a build's transaction takes in the tenant it arrives in, its source's
+// lock: a build of the tenant's own source takes the tenant's auth lock, which removing a publisher
+// key and a take-back of the source take too, so an upload in flight when its key is removed is
+// refused (store.PublicationLive, on the key's id) instead of landing after the removal's purge of
+// held entries (spec 0033 phase A2); an upstream's build takes the upstream's lock (spec 0053 phase
+// 5b-1), which a take-back of its source takes too: no build of a version lands unseen by its
+// take-back.
 func buildLocks(tenantID string, b store.Build) []string {
 	if b.Source == store.TenantSource(tenantID) {
 		return []string{store.PublisherAuthLock(tenantID)}
+	}
+	if id, ok := strings.CutPrefix(b.Source, store.SourceUpstreamPrefix); ok && id != "" {
+		return []string{store.UpstreamLock(id)}
 	}
 	return nil
 }

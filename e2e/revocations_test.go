@@ -165,7 +165,7 @@ func TestUpstreamRevocations(t *testing.T) {
 	mustServe(ck, "prod", true)
 
 	// A withdraws the version: B blocks it for the upstream, in prod and nightly; C carries it on
-	if _, err := a.rel.Withdraw(ctx, serveAdmin, "acme", "", ownLabel, demo, version, "CVE-2026-0001"); err != nil {
+	if _, err := a.rel.TakeBack(ctx, serveAdmin, "", ownLabel, "", demo, version, "CVE-2026-0001"); err != nil {
 		t.Fatal(err)
 	}
 	run(bUp)

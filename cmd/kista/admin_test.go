@@ -674,24 +674,38 @@ func TestAdminCLI(t *testing.T) {
 	run(2, "channel", "follow", "acme/staging", "-mode", "manual")                  // a mode without a source
 	run(2, "channel", "unfollow", "acme/staging", "tenant:acme", "-mode", "manual") // unfollow takes none
 	run(0, "channel", "unfollow", "acme/staging", "tenant:acme")
-	// spec 0033 phase B, as spec 0053 leaves it: a server administrator withdraws a version of the
-	// tenant's own source (spec 0053 phase 5a-3)
+	// spec 0053 phase 5b-1: a server administrator (the OS actor) takes back a version of any source,
+	// lists the take-backs and lifts them; catalogue withdraw names its replacement
 	withdrawable(t, filepath.Join(dir, "k.db"), "acme", "geo", "1.0")
-	run(2, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0")                                   // no -reason
-	run(2, "catalogue", "list", "acme", "-reason", "x")                                                    // -reason is withdraw's
-	run(2, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE", "-name", "geo") // list's flag
-	run(2, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE", "-private")
-	run(0, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "9.9", "-reason", "CVE") // not arrived: withdrawn all the same
-	run(1, "catalogue", "withdraw", "acme", "tenant", "geo", "1.0", "-reason", "CVE")      // malformed: tenant:<the tenant's name>
-	run(1, "catalogue", "withdraw", "acme", "upstream:core", "geo", "1.0", "-reason", "CVE")
-	run(1, "catalogue", "withdraw", "acme", "tenant:beta", "geo", "1.0", "-reason", "CVE") // not the tenant's own
-	run(0, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE-2026-0001")
-	run(0, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "again") // withdrawn already
+	run(2, "catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE")
+	run(2, "catalogue", "take-back", "tenant:acme", "geo", "1.0")                                   // no -reason
+	run(2, "catalogue", "list", "acme", "-reason", "x")                                             // -reason is take-back's
+	run(2, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", "CVE", "-name", "geo") // list's flag
+	run(2, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", "CVE", "-private")
+	run(2, "catalogue", "take-back", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE") // no tenant: a source
+	run(0, "catalogue", "take-back", "tenant:acme", "geo", "9.9", "-reason", "CVE")         // not arrived: its row all the same
+	run(1, "catalogue", "take-back", "tenant", "geo", "1.0", "-reason", "CVE")              // malformed: tenant:<name> or upstream:<id>
+	run(1, "catalogue", "take-back", "upstream:core", "geo", "1.0", "-reason", "CVE")       // an upstream is named by its id
+	run(1, "catalogue", "take-back", "tenant:nope", "geo", "1.0", "-reason", "CVE")
+	run(0, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", "CVE-2026-0001")
+	run(0, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", "again") // taken back already
 	if got := run(0, "catalogue", "list", "acme", "-name", "geo"); !strings.Contains(got, "WITHDRAWN") || !strings.Contains(got, "tenant:acme") {
-		t.Fatalf("catalogue list with a withdrawn version: %q", got)
+		t.Fatalf("catalogue list with a taken-back version: %q", got)
 	}
-	if got := run(0, "catalogue", "show", "acme", "tenant:acme", "geo"); !strings.Contains(got, "CVE-2026-0001") {
-		t.Fatalf("catalogue show with a withdrawn version: %q", got)
+	if got := run(0, "catalogue", "take-backs", "-name", "geo"); !strings.Contains(got, "CVE-2026-0001") || !strings.Contains(got, "tenant:acme") ||
+		!strings.Contains(got, "server") || strings.Count(got, "\n") != 4 { // the header, 9.9's row, 1.0's two
+		t.Fatalf("catalogue take-backs: %q", got)
+	}
+	if got := run(0, "catalogue", "take-backs", "-source", "tenant:acme", "-type", "duckdb_extension"); strings.Count(got, "\n") != 4 {
+		t.Fatalf("catalogue take-backs of a source: %q", got)
+	}
+	run(2, "catalogue", "take-backs", "-private")
+	run(2, "catalogue", "lift", "tenant:acme", "geo")                      // no version
+	run(2, "catalogue", "lift", "tenant:acme", "geo", "9.9", "-name", "x") // list's flag
+	run(0, "catalogue", "lift", "tenant:acme", "geo", "9.9")
+	run(1, "catalogue", "lift", "tenant:acme", "geo", "9.9") // nothing left to lift
+	if got := run(0, "catalogue", "take-backs"); strings.Contains(got, "9.9") {
+		t.Fatalf("lifted: %q", got)
 	}
 	// spec 0053 phase 4d: no held version (no source's hold)
 	withdrawable(t, filepath.Join(dir, "k.db"), "acme", "tiles", "0.5")
@@ -939,7 +953,8 @@ func TestRemovedCommandValues(t *testing.T) {
 	for _, args := range [][]string{{"release", "place", "acme/prod", "--early"}, {"upstream", "add", "acme", "x", "-channel=prod"},
 		{"publisher", "add", "acme", "ci"}, {"publisher", "key", "list", "acme", "ci"}, {"publisher", "show", "acme", "ci"},
 		{"tenant", "create", "acme", "-domain", "default"}, {"blob", "gc", "-domain=default"}, {"blob", "verify", "--domain", "default"},
-		{"tenant", "limits", "acme", "-bytes", "1GiB"}, {"tenant", "limits", "acme", "-publishers=1"}} {
+		{"tenant", "limits", "acme", "-bytes", "1GiB"}, {"tenant", "limits", "acme", "-publishers=1"},
+		{"catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "x"}} {
 		if removedCommand(args) == "" {
 			t.Errorf("%v not refused", args)
 		}
@@ -949,6 +964,11 @@ func TestRemovedCommandValues(t *testing.T) {
 		if why := removedCommand(args); !strings.Contains(why, "tenant publisher-key add|list|remove") {
 			t.Errorf("%v: %q", args, why)
 		}
+	}
+	// spec 0053 phase 5b-1: catalogue withdraw names the take-back and its lift
+	if why := removedCommand([]string{"catalogue", "withdraw"}); !strings.Contains(why, "catalogue take-back <source> <name> <version>") ||
+		!strings.Contains(why, "catalogue lift") {
+		t.Errorf("catalogue withdraw: %q", why)
 	}
 	// the removed limits name what replaces them
 	if why := removedCommand([]string{"tenant", "limits", "acme", "-upstreams", "3"}); !strings.Contains(why, "catalogue.max_bytes") ||

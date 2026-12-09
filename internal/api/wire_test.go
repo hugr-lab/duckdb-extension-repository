@@ -419,7 +419,7 @@ func wireProduce(t *testing.T) wireWorld {
 		src.addKey(t, sa, "acme"), built(t, "1.0", "geo_tools_duckdb_cpp_init")))
 	must("its placement", 201, src.call(t, "POST", wireAPI+"/channels/prod/extensions/geo_tools/releases/place", sa,
 		`{"source":"tenant:acme","version":"1.0"}`))
-	must("its withdrawal", 200, src.call(t, "POST", wireAPI+"/catalogue/tenant:acme/extensions/geo_tools/versions/1.0/withdraw", sa,
+	must("its take-back", 200, src.call(t, "POST", wireAPI+"/catalogue/extensions/geo_tools/versions/1.0/take-back", sa,
 		`{"reason":"CVE-2026-0001"}`))
 	_, err = src.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|feeder", []string{"install"}, tenants.GrantOn{Package: "geo_tools"})
 	fail("the install grant", err)

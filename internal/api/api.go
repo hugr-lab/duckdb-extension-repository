@@ -662,6 +662,11 @@ func init() {
 		{"tenants/{t}/catalogue/extensions/{ext}/builds", map[string]rule{
 			http.MethodPost: {access: pathVerbs, verbs: []authz.Verb{authz.VerbPublish}, manage: true, raw: true, publishers: true,
 				handle: (*Handler).publishToCatalogue}}},
+		// spec 0053 phase 5b-1: a version of the tenant's own source taken back (admin on the name; never
+		// a publisher key), its take-backs read and lifted (the tenant's administrators)
+		{"tenants/{t}/catalogue/extensions/{ext}/versions/{v}/take-back", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).takeBack)}},
+		{"tenants/{t}/catalogue/take-backs", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).takeBacks),
+			http.MethodDelete: m(pathAdmin, (*Handler).lift)}},
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogueEntry)}},
 		{"tenants/{t}/catalogue/builds/{id}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).purgeEntry)}},
 		// spec 0036: an entry's metadata and its icon, an access rule of their own: any verified caller
@@ -672,10 +677,11 @@ func init() {
 			http.MethodPut: {access: tenantCaller, manage: true, body: true, publishers: true, handle: (*Handler).setEntryMeta}}},
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}/icon", map[string]rule{
 			http.MethodGet: {access: tenantCaller, manage: true, publishers: true, handle: (*Handler).entryIcon}}},
-		// spec 0033 phase B: withdrawing a version of the tenant's own source (server administrators;
-		// spec 0053: a source's take-back is server-wide)
-		{"tenants/{t}/catalogue/{source}/extensions/{ext}/versions/{v}/withdraw", map[string]rule{
-			http.MethodPost: mb(serverAdmin, (*Handler).withdraw)}},
+		// spec 0053 phase 5b-1: a server administrator takes back a version of any source (tenant:<name>
+		// or upstream:<id>), reads every take-back and lifts any
+		{"catalogue/{source}/extensions/{ext}/versions/{v}/take-back", map[string]rule{http.MethodPost: mb(serverAdmin, (*Handler).serverTakeBack)}},
+		{"catalogue/take-backs", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).serverTakeBacks),
+			http.MethodDelete: m(serverAdmin, (*Handler).serverLift)}},
 		// spec 0031: a name's source in a channel ({name}, not {ext}: a channel's administrators)
 		{"tenants/{t}/channels/{c}/sources", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).channelSources)}},
 		// spec 0033: a channel following a whole source (its administrators')
@@ -1171,6 +1177,7 @@ func takesType(pattern, method string) bool {
 	switch {
 	case strings.Contains(pattern, "/channels/{c}"), strings.HasPrefix(pattern, "tenants/{t}/upstreams/{name}"),
 		strings.HasPrefix(pattern, "tenants/{t}/extensions/{ext}/attachments"), strings.HasPrefix(pattern, "tenants/{t}/catalogue"),
+		strings.HasPrefix(pattern, "catalogue/"), // spec 0053 phase 5b-1: the server's take-backs
 		strings.HasPrefix(pattern, "tenants/{t}/stats/"), strings.HasPrefix(pattern, "tenants/{t}/licenses"),
 		strings.HasPrefix(pattern, "tenants/{t}/license-keys"), pattern == "tenants/{t}/channel-order": // spec 0043: an order is of one type
 		return true

@@ -56,6 +56,7 @@ var prechecks = map[int]func(ctx context.Context, tx *Tx) error{
 	67: oneDomain,     // spec 0053 phase 5a-2
 	68: liftClean(68), // spec 0053 phase 5a-3
 	69: liftClean(69), // spec 0053 phase 5a-4
+	70: liftClean(70), // spec 0053 phase 5b-1
 }
 
 // oneDomain refuses a store with a tenant on a storage domain other than the default one (spec 0053
@@ -98,12 +99,12 @@ func cleanStore(ctx context.Context, tx *Tx) error {
 	return nil
 }
 
-// liftClean refuses a store a migration of spec 0053's phase 5a cannot lift (the owner's: clean stores
-// only, no conversion), naming the first thing it holds: cleanStore's (an upstream, a publisher while
-// that table is there, a build), or a row naming a source (a channel's rule or follow, a decision, a
-// purged slot, an entry's metadata, a licence, a withdrawn version, download statistics of a
-// source). A freshly bootstrapped store (tenants, channels, keys, issuers, grants and groups, but no
-// upstream) passes.
+// liftClean refuses a store a migration of spec 0053's phases 5a and 5b cannot lift (the owner's:
+// clean stores only, no conversion), naming the first thing it holds: cleanStore's (an upstream, a
+// publisher while that table is there, a build), or a row naming a source (a channel's rule or
+// follow, a decision, a purged slot, an entry's metadata, a licence, a withdrawn version until 0070
+// or a take-back from it on, download statistics of a source). A freshly bootstrapped store (tenants,
+// channels, keys, issuers, grants and groups, but no upstream) passes.
 func liftClean(migration int) func(ctx context.Context, tx *Tx) error {
 	return func(ctx context.Context, tx *Tx) error {
 		held := [][2]string{{"upstreams", "an upstream"}}
@@ -112,8 +113,13 @@ func liftClean(migration int) func(ctx context.Context, tx *Tx) error {
 		}
 		held = append(held, [][2]string{{"builds", "a build"}, {"channel_sources", "a channel's rule"},
 			{"channel_follows", "a channel's follow"}, {"decisions", "a decision"}, {"purged_slots", "a purged slot"},
-			{"entry_meta", "an entry's metadata"}, {"licenses", "a licence"}, {"withdrawn_versions", "a withdrawn version"},
-			{"download_counts WHERE source <> ''", "download counts of a source"},
+			{"entry_meta", "an entry's metadata"}, {"licenses", "a licence"}}...)
+		if migration <= 70 { // 0070 drops withdrawn_versions (spec 0053 phase 5b-1: taken_back)
+			held = append(held, [2]string{"withdrawn_versions", "a withdrawn version"})
+		} else {
+			held = append(held, [2]string{"taken_back", "a take-back"})
+		}
+		held = append(held, [][2]string{{"download_counts WHERE source <> ''", "download counts of a source"},
 			{"download_installers WHERE source <> ''", "download installers of a source"}}...)
 		for _, t := range held {
 			var n int

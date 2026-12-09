@@ -59,6 +59,21 @@ func (t *Tx) OfTenant(ctx context.Context, tenantID, source string) (bool, error
 	return n > 0, err
 }
 
+// SourceOwner is the tenant a source is attributed to (spec 0053 phase 5a-4: sources.tenant_id until
+// 5b), removed or not; "" for a source with no row.
+func (s *Store) SourceOwner(ctx context.Context, source string) (string, error) {
+	kind, id, ok := splitKeySource(source)
+	if !ok || id == "" {
+		return "", nil
+	}
+	var tid sql.NullString
+	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT tenant_id FROM sources WHERE kind = ? AND id = ?"), kind, id).Scan(&tid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return tid.String, err
+}
+
 // removeSources marks a source removed (an upstream's removal), or every source of a tenant (kind
 // "": its deletion starting, spec 0053 phase 5a-4, the owner's Q11): its row stays, with its builds
 // and their releases; nothing arrives from it any more (SourceLive).
