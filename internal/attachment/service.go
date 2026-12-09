@@ -399,6 +399,9 @@ func (s *Service) list(ctx context.Context, sco scope, pkg pkgtype.Key, version 
 // server's as its routes name them, tenant:<name> or upstream:<id> (until spec 0053's 5b-5).
 func (s *Service) Labels(ctx context.Context, sc Scope, docs []store.Attachment) (map[string]string, error) {
 	out := map[string]string{}
+	if len(docs) == 0 {
+		return out, nil
+	}
 	var own map[string]string
 	if sc.Tenant != "" {
 		t, err := s.Store.GetTenant(ctx, sc.Tenant)
