@@ -232,8 +232,9 @@ sources                          the catalogue (the server's)      a tenant
     /api/v1/tenants/{t}/documents/{source}/extensions/{ext}?type=`); or
   - the document came through an upstream: the remote's index filtered it already.
 
-  Documents are listed in token (install) views of the index and the API only. The public view
-  lists none. The block routes list the tenant's own source's documents only.
+  Documents are listed in token (install) views of the index and the API only: to a caller whose
+  install grant covers the name, or a server administrator. The public view lists none. The block
+  routes of documents go *(coordinator, review of 5b-2)*.
 - **Storage.** One domain, `default`, for bodies, icons, documents and upload chunks.
 
 ### A tenant
@@ -1659,34 +1660,49 @@ and works after it, in the interim written with it. No new test waits out a real
      - **Migration `0071_documents`** (three dialects, `min_reader` 71, `liftClean(71)`, which refuses
        any attachment from 71 on and a visibility row after it): `attachments` made again, empty,
        with the plan's columns (`written_by` checked `source` or `server`, `visibility` checked, the
-       kind the code's, spec 0046), indexed on `(source, package_type, name, body_hash)` and on
-       `(package_type, name)`, the second for a tenant's read of a name across the sources it sees
-       *(drafting)*; `tenant_documents` keyed by its first four columns, its tenant a foreign key to
-       `tenants`. `TestMigrationDocuments` (three dialects: a level-70 store holding a document
-       refused with nothing applied, the columns gone and kept, the checks, the key, a row of no
-       tenant refused, `min_reader` 71). The migration tests that read attachments at the latest
-       level stop at 70 with raw reads (`TestMigration54KeepsAttachments`, `TestMigrationRemoveFeeds`).
+       kind the code's, spec 0046); its indexes: `(source, package_type, name, body_hash)` (chains,
+       the collector), `(package_type, name)` (a tenant's read of a name across the sources it sees)
+       *(drafting)*, `(source, written_by)` (the ceiling's count: its key covers the count, so no
+       `INCLUDE`), and the filtered unique `ux_attachments_supersedes` (one successor per document;
+       a removal deletes before it relinks); `ix_builds_name (package_type, name, body_hash)` for the
+       reads' build check *(coordinator, review of 5b-2: 9)*; `tenant_documents` keyed by its first
+       four columns, its tenant a foreign key to `tenants`. `TestMigrationDocuments` (three dialects:
+       a level-70 store holding a document refused with nothing applied, the columns gone and kept,
+       the checks, the key, a row of no tenant refused, each index and `ix_attachments_body` gone, a
+       second successor refused, `min_reader` 71). The migration tests that read attachments at the
+       latest level stop at 70 with raw reads (`TestMigration54KeepsAttachments`,
+       `TestMigrationRemoveFeeds`).
      - **The store** (`internal/store/attachments.go`): `Documents(DocumentFilter)` reads an entry's
-       documents (narrowed to a source, a version's builds or a body) of bodies a build of their source
-       still holds (a tombstone holds none), by the three rules for a tenant (`a.source` its own; a
-       `tenant_documents` row; `written_by = 'source'` and an upstream source, which nothing writes
-       before 6b) or every one for the server. Chains, the heads limit and the collector stay within
-       (source, type, name, body); `MaxSourceAttachments` (`limits.ceilings.attachments`) counts a
-       source's own documents only (P15). `PublishedBy` is a build of the source the actor published:
-       4d's "no other source of the tenant holds the body" goes, a document being bound to its source
-       *(drafting)*. `AttachmentLock(source)` replaces the tenant's lock. `attachments` is a global
-       table; `tenant_documents` is reaped.
+       documents (narrowed to a source or a version's builds) of bodies a build of their source still
+       holds (a tombstone holds none), by the three rules for a tenant (`a.source` its own; a
+       `tenant_documents` row, which shows the server's documents and the source's own `readers`
+       heads only *(coordinator, review of 5b-2: 2)*; `written_by = 'source'` and an upstream source,
+       which nothing writes before 6b) or every one for the server. Chains, the heads limit and the
+       collector stay within (source, type, name, body); `MaxSourceAttachments`
+       (`limits.ceilings.attachments`) counts a source's own documents only (P15). A purged build's
+       tombstone keeps the server's documents (read again once the body revives), and the collector's
+       removal of a server's document is `attachment.remove` at the server by `system:gc`
+       *(coordinator, review of 5b-2: 6)*. `PublishedBy` is a build of the source the actor
+       published: 4d's "no other source of the tenant holds the body" goes, a document being bound to
+       its source *(drafting)*. `AttachmentLock(source)` replaces the tenant's lock. `attachments` is
+       a global table; `tenant_documents` is reaped, and its rows page by a keyset on (type, source,
+       name) *(coordinator, review of 5b-2: 10)*.
      - **The service** (`internal/attachment`) takes one `Scope`: a tenant's routes (`Tenant`) or the
-       server's (`Source`, named as the take-back route names it). On a tenant's routes it writes its
-       own source's documents (a `report` is `authz.ErrServerOnly`, `403` `forbidden`; a body not of
-       its own source's build of the name `ErrNoBody`, `400`) and changes, supersedes and removes only
-       what its own source wrote (the server's: `403`, a supersession `400`); it lists what the tenant
-       sees, every version of its own source's documents and the heads of the others' *(drafting:
-       "every head to its administrators")*; `?source=` names one of its own sources until 5b-5. On
-       the server's a server administrator writes any kind about any source's body, sets the
-       visibility of the server's documents only (a source's: `403`) and removes any document of the
-       entry (a correction) *(drafting)*. `attached_by` is shown to the writer only: the tenant for its
-       own source's documents, a server administrator for every one *(drafting)*.
+       server's (`Source`, named as the take-back route names it). A server administrator or the OS
+       writes as the server on either route (`written_by: server`; the CLI's `attachment` commands
+       too), any kind, and changes and removes any document (moderation) *(coordinator, review of
+       5b-2: 3, 5)*. A tenant's principals and keys write its own source's documents (a `report` is
+       `ErrReport`, a change of another writer's document `ErrNotWriter`, both `403` `forbidden`
+       *(coordinator, review of 5b-2: 14)*; a body not of its own source's build of the name
+       `ErrNoBody`, `400`; a supersession of another writer's `400`); its list is what the tenant
+       sees, the chains its own source wrote and the heads of the others *(drafting: "every head to
+       its administrators")*; `?source=` names one of its own sources until 5b-5. `attached_by` goes
+       to the server's routes, and to a tenant for its own source's documents and the server's, the
+       server's writer masked as `server` as its events show the actor; never another source's
+       principal *(coordinator, review of 5b-2: 12)*. Labels: a tenant names its own source and
+       upstreams by name (a removed one `upstream:(removed)`), another tenant's source by its name and
+       another tenant's upstream `upstream:<id>` (until 5b-5), each source read once per answer; the
+       server's routes name an upstream `upstream:<id>` *(coordinator, review of 5b-2: 11)*.
      - **Visibility rows**: `PUT /api/v1/tenants/{t}/documents/{source}/extensions/{ext}?type=` answers
        the row, `201` when new and `200` when it was there (unchanged); `DELETE` `204`, `404` without
        one; `GET /api/v1/tenants/{t}/documents` pages them (server administrators, the tenant's
@@ -1694,43 +1710,59 @@ and works after it, in the interim written with it. No new test waits out a real
        bound to its id); the entry need not exist yet (an entitlement may come before the build); no
        ceiling: the server's operator writes them *(drafting)*. A row of the tenant's own source is
        taken and changes nothing.
-     - **The index**: the attachment routes and the rows' `attachments` answer a token's view only (the
-       public view: an empty list, a document `404`, no per-kind summary); a row shows the documents
-       of its release's source and body *(drafting: a document about another source's build of the
-       same body is that source's)*. Answers carry `source` and `written_by` in place of `origin`;
-       `?written_by=` filters (`?origin=` is no filter).
-     - **Events** *(drafting)*: a tenant's own source's `attachment.*` are written in its tenant and at
-       the server (P16's rule for a source's events); the server's at the server and, for a tenant's
-       own source while that tenant is writable, in it (the developer sees Enterest's report arrive);
-       an upstream's at the server only. `documents.set` and `documents.clear` (`source`, `name`,
-       `package_type`) in the tenant only, as a server administrator's write into a tenant. The
-       `attachment.*` kinds gain `source`, `written_by` and `package_type` and lose `origin`.
-     - **CLI** *(drafting)*: the `attachment` commands are the tenant's form (its own source's to
-       write, what it sees to list, with `SOURCE` and `WRITTEN BY`); the server's documents and the
-       visibility rows stay the API's, the CLI's forms being 5c's ("the CLI for the server's
-       documents, visibility, licence rows and credentials").
+     - **The index**: the attachment routes and the rows' `attachments` answer a caller whose install
+       grant covers the name in the channel, or a server administrator; the public view, a grantless
+       token and a server token that is no administrator's get none (an empty list, a document `404`,
+       no per-kind summary) *(coordinator, review of 5b-2: 1)*; a row shows the documents of its
+       release's source and body *(drafting: a document about another source's build of the same
+       body is that source's)*. Answers carry `source` and `written_by` in place of `origin`;
+       `?written_by=` filters, `?origin=` is `400` *(coordinator, review of 5b-2: 7)*.
+     - **Events**: a tenant's own act (`attachment.*`) is written in its tenant only; the server's (a
+       server administrator's or the OS's, on either route) at the server and, for a tenant's own
+       source while that tenant is writable, in it (the developer sees Enterest's report arrive); an
+       upstream's at the server only *(coordinator, review of 5b-2: 4; P16 is about catalogue
+       events)*. `documents.set` and `documents.clear` (`source`, `name`, `package_type`) in the
+       tenant, at the server and in the source's tenant while it is writable, these two naming the
+       tenant (`tenant`): a source learns who sees its documents. The `attachment.*` kinds gain
+       `source`, `written_by` and `package_type` and lose `origin`.
+     - **Removed** *(coordinator, review of 5b-2: 8)*: the block routes of documents (`GET …/blocks/{hash}/attachments`,
+       `DELETE …/{id}`), `BlockedDocuments`, `RemoveBlockedDocument` and `SourceBodyDocuments`: a
+       document goes with its body's last build. `DocumentFilter.BodyHash` goes (unused).
+     - **Upload slots**: the server's routes' uploads share one bucket, `server`, under
+       `publish.max_per_tenant` *(coordinator, review of 5b-2: 13)*.
+     - **CLI**: the `attachment` commands act on a tenant's routes as the OS, so their documents are
+       the server's (a report too) and they change any (`SOURCE` and `WRITTEN BY` listed); documents
+       about another source's builds and the visibility rows stay the API's, the CLI's forms being
+       5c's ("the CLI for the server's documents, visibility, licence rows and credentials").
      - **Console**: the Reports card names the writer ("the server", or "`<source>` itself" with who
-       attached it), offers **Show to readers**, **Hide** and **Remove** on the tenant's own source's
-       documents only, attaches no report and only on a release of the tenant's own source, and a
-       release's card shows its source's documents only *(drafting)*; a report's lines and its page's
-       border name the writer ("The server's report"), the page itself unchanged. Tests: the card's
-       render test and the writer's texts (`report.test.tsx`, `reports.test.ts`), and the Playwright
-       `documents.spec.ts` (a server administrator posts a report about the tenant's build of
-       hello_acme; the tenant's administrator reads it on the release's card, views its page, and can
-       neither hide nor remove it, nor attach a report). `report-frame.spec.ts` is standalone and
-       unchanged.
+       attached it; the server's masked writer not repeated), offers **Show to readers**, **Hide** and
+       **Remove** on the tenant's own source's documents only (a server administrator any, and a
+       report among the kinds it attaches), attaches only on a release of the tenant's own source,
+       and a release's card shows its source's documents only *(drafting)*; a report's lines and its
+       page's border name the writer ("The server's report"), the page itself unchanged. Tests: the
+       card's render tests (a tenant administrator, a server administrator) and the writer's texts
+       (`report.test.tsx`, `reports.test.ts`), and the Playwright `documents.spec.ts` (a server
+       administrator posts a report about the tenant's build of hello_acme; the tenant's
+       administrator reads it on the release's card, views its page, and can neither hide nor remove
+       it, nor attach a report). `report-frame.spec.ts` is standalone and unchanged.
      - **Tests**: the store's `TestDocumentRules` (two tenants: each rule, a row of another name, type
-       or tenant showing nothing, the server's view), `TestTenantDocuments`, `TestAttachments` and
-       `TestAttachmentsOfAVersion` (per writer; the quota per writing source, the server's uncounted),
+       or tenant showing nothing, a row showing the server's documents and the source's readers heads
+       only, the server's view), `TestTenantDocuments` (the keyset pages), `TestAttachments` (per
+       writer; a tombstone keeping the server's document, read again at the revival, the collector's
+       event) and `TestAttachmentsOfAVersion` (the quota per writing source, the server's uncounted),
        `TestReapTenant` (a document kept, a visibility row reaped), `TestTwoTenantsOneBody`; the
-       attachment package's `TestAttachRules` and `TestDocumentVisibility` (two tenants); the API's
-       `TestAttachmentRoutes` (a token's view, the public view none), `TestReportRoutes` (reports
-       posted by the server, a tenant's `403`) and `TestDocumentRoutes` (two tenants: the server's
-       report on one tenant's build seen by it alone until a row, the probes of a tenant writing a
-       report, about another source's body, over or removing the server's document, the rows' routes
-       and events, the public view none); the blob collector's `TestCollectAttachments` (a blocked
-       body's documents go); the audit registry (`documents.set`, `documents.clear`, each tenant
-       write told twice).
+       attachment package's `TestAttachRules` (the server writing on a tenant's route, moderation, the
+       events) and `TestDocumentVisibility` (two tenants: the rules, the labels, `documents.set` in
+       three streams); the API's `TestAttachmentRoutes` (the index to install holders and server
+       administrators only, `?origin=` `400`), `TestReportRoutes` (reports posted by the server, a
+       tenant's `403`), `TestDocumentRoutes` (two tenants: the server's report on one tenant's build
+       seen by it alone until a row, a row hiding the source's administrators' documents, the probes
+       of a tenant writing a report, about another source's body, over or removing the server's
+       document, moderation, the rows' routes, paging and events, the block routes gone) and
+       `TestDocumentProbes` (the review's security probes: two tenants' sources holding one body, none
+       reading or changing the other's documents, a supersession answering as for a document that does
+       not exist, no event naming the other's); the blob collector's `TestCollectAttachments` (a
+       blocked body's documents go); the audit registry.
      - **Interim, until 5b-5**: a tenant reads another tenant's source's documents through a row, in
        its management list, but its channels hold none of that source's builds until 5b-5, so its
        index shows none of them; `?source=` names only its own sources.
@@ -1924,8 +1956,10 @@ tenant's answer's `tenant_keys: false`; a taken-back build purgeable *(coordinat
 end it), documents with `written_by` and `source` in place of `origin` (`?written_by=` in place of
 `?origin=`), `attached_by` only to their writer, none in an index's public view, a tenant's report
 `403` `forbidden`, the server's documents' visibility set on `POST
-/api/v1/catalogue/{source}/extensions/{ext}/attachments/{id}/readers`, `documents.set` and
-`documents.clear` in the tenant *(5b-2)*; no `publish` in grants; licences as today with `level` in
+/api/v1/catalogue/{source}/extensions/{ext}/attachments/{id}/readers`; the order: post the report
+once the build has landed in the catalogue (`400` before), then `POST …/{id}/readers`, then a row per
+entitled customer tenant; `documents.set` and `documents.clear` in the tenant, at the server and in
+the developer's tenant *(5b-2)*; no `publish` in grants; licences as today with `level` in
 the answers; the event watcher without `client_key.*` and the tenant credentials' kinds (a `kind` filter naming them is `400`),
 `upstream.*`, `bundle.*` and `license.sync` now server events; a take-back is a
 `catalogue.withdrawn` by `system:take-back` in each customer tenant whose channels hold it, at
@@ -2124,7 +2158,7 @@ take-backs.
 | 0034 | The eager matrix is the server's registered DuckDB versions, or the upstream's list |
 | 0035 | Phase 2 goes; `older` within an entry; the tenant's own source is an entry (phase 5a) |
 | 0036 | Metadata by the entry's source; phase 2 goes |
-| 0038 | The limit `channels` only |
+| 0038 | The limit `channels` only; `limits.ceilings.attachments` counts a writing source's own documents (`MaxSourceAttachments`), the server's uncounted (phase 5b-2) |
 | 0039 | A remote's revocations are no longer read or applied (phase 5b-1, *(owner, 2026-12-09)*); the dash routes go and the index marks a remote's take-backs for the mirror's administrators (6b) |
 | 0040 | A tenant's auditor reads publisher keys, no upstreams |
 | 0041 | The catalogue read is filtered to the reader's channels |
