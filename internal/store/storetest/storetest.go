@@ -251,35 +251,41 @@ func migrateSQLite() (db, wal []byte, err error) {
 	return db, wal, nil
 }
 
+func sqliteOpen(t testing.TB, path string) *store.Store {
+	t.Helper()
+	st, err := store.OpenSQLite(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+// SQLite opens a migrated, empty SQLite store of the test's own, a copy of the database migrated
+// once per package run, whatever KISTA_TEST_ENGINES selects; the test's cleanup closes it. Tests
+// that need a SQLite store rather than every engine use it instead of migrating a new database.
+func SQLite(t testing.TB) *store.Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "kista.db")
+	if err := sqliteMigrated.copyTo(path); err != nil {
+		t.Fatalf("sqlite: %v", err)
+	}
+	st := sqliteOpen(t, path)
+	if err := st.Migrate(context.Background()); err != nil { // the copy is current: a check
+		t.Fatal(err)
+	}
+	return st
+}
+
 // Engines returns every available engine. SQLite is always there unless KISTA_TEST_ENGINES leaves
 // it out.
 func Engines(t testing.TB) []Engine {
 	t.Helper()
-	sqliteOpen := func(t testing.TB, path string) *store.Store {
-		t.Helper()
-		st, err := store.OpenSQLite(context.Background(), path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { st.Close() })
-		return st
-	}
 	var out []Engine
 	if selected(t, "sqlite") {
 		out = append(out, Engine{
 			Name: "sqlite",
-			Open: func(t testing.TB) *store.Store {
-				t.Helper()
-				path := filepath.Join(t.TempDir(), "kista.db")
-				if err := sqliteMigrated.copyTo(path); err != nil {
-					t.Fatalf("sqlite: %v", err)
-				}
-				st := sqliteOpen(t, path)
-				if err := st.Migrate(context.Background()); err != nil { // the copy is current: a check
-					t.Fatal(err)
-				}
-				return st
-			},
+			Open: SQLite,
 			Fresh: func(t testing.TB, n int) []*store.Store {
 				path := filepath.Join(t.TempDir(), "kista.db")
 				var out []*store.Store
