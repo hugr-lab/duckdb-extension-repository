@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,15 +13,17 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
 // Documents (spec 0011; spec 0053 phase 5b-2): a tenant's install holders see the readers-visible
-// chain heads the tenant sees through the index, in their view (a token's: the public view lists
-// none); its administrators and auditors read what the tenant sees under the extension and write its
-// own source's; a server administrator writes and reads any source's under the catalogue's routes,
-// and says which tenants see an entry's documents.
+// chain heads the tenant sees through the index, of the names their install grant covers in the
+// channel (and a server administrator: no other caller, the public view none); its administrators
+// and auditors read what the tenant sees under the extension and write its own source's; a server
+// administrator writes and reads any source's under the catalogue's routes (and as the server on a
+// tenant's), and says which tenants see an entry's documents.
 
 type attachmentJSON struct {
 	ID        string          `json:"id"`
@@ -51,17 +54,34 @@ type docView struct {
 }
 
 func (h *Handler) attachmentOf(a store.Attachment, v docView, head bool, c caller) attachmentJSON {
-	o := attachmentJSON{ID: a.ID, Source: store.Label(v.labels, a.Source), BodyHash: a.BodyHash, Kind: a.Kind, MediaType: a.MediaType,
+	o := attachmentJSON{ID: a.ID, Source: v.labels[a.Source], BodyHash: a.BodyHash, Kind: a.Kind, MediaType: a.MediaType,
 		Title: a.Title, Size: a.Size, Summary: json.RawMessage(a.Summary), WrittenBy: a.WrittenBy, IssuedAt: timeOf(a.CreatedAt)}
 	if v.manage {
 		o.Supersedes, o.Visibility, o.ETag = a.Supersedes, a.Visibility, versionTag(a.Version)
 		o.Head = &head
-		// who attached a document: its writer's to see (a tenant its own source's, the server every one)
-		if v.sc.Tenant == "" || a.Source == v.own && a.WrittenBy == store.WriterSource {
+		// who attached a document: the server's routes see every writer; a tenant sees its own
+		// source's, and a server writer masked as "server", as its events show the actor; never
+		// another source's principal
+		if v.sc.Tenant == "" || a.WrittenBy == store.WriterServer || a.Source == v.own {
 			o.AttachedBy = createdBy(a.AttachedBy, c)
 		}
 	}
 	return o
+}
+
+// readsDocs says whether a caller reads a name's documents through a channel's index (spec 0053
+// phase 5b-2): a server administrator, or a tenant token whose install grant covers the name in the
+// channel; not the public view, a server token that is no administrator's, nor a token without such
+// a grant.
+func (c caller) readsDocs(channelID, packageType, name string) bool {
+	if c.admin {
+		return true
+	}
+	if c.principals == nil {
+		return false
+	}
+	all, may := auth.InstallScope(c.held(), channelID, packageType)
+	return all || may(name)
 }
 
 // view reads the labels of docs' sources as the scope's caller names them.
@@ -98,7 +118,7 @@ func pagedAttachments(w http.ResponseWriter, r *http.Request, as []store.Attachm
 
 // readableAttachments are the documents a caller may read through the index: the readers-visible
 // heads the tenant sees of the extension's bodies in its view of the channel, each of its release's
-// source (spec 0053 phase 5b-2: a token's view; the public view lists none).
+// source, when the caller reads the name's documents (readsDocs; none otherwise).
 func (h *Handler) readableAttachments(w http.ResponseWriter, r *http.Request, c caller, p params) ([]store.Attachment, bool) {
 	if h.o.Attachments == nil {
 		notFound(w)
@@ -108,7 +128,7 @@ func (h *Handler) readableAttachments(w http.ResponseWriter, r *http.Request, c 
 	if !ok {
 		return nil, false
 	}
-	if c.anonymous() {
+	if !c.readsDocs(snap.Channel.ID, snap.Channel.PackageType, p["name"]) {
 		return nil, true
 	}
 	rs, ok := h.indexResolver(w, r, c, snap, p["name"])
@@ -205,11 +225,15 @@ func typeQuery(r *http.Request) string {
 }
 
 func (h *Handler) attachmentErr(w http.ResponseWriter, err error) {
-	if errors.Is(err, attachment.ErrDocument) {
+	switch {
+	case errors.Is(err, attachment.ErrDocument):
 		problem(w, http.StatusBadRequest, typeInvalid, publicMessage(err))
-		return
+	case errors.Is(err, attachment.ErrNotWriter), errors.Is(err, attachment.ErrReport): // spec 0053 phase 5b-2
+		note(w, func(sw *statusWriter) { sw.refused = true })
+		problem(w, http.StatusForbidden, typeForbidden, strings.TrimPrefix(err.Error(), "attachment: "))
+	default:
+		h.serviceErr(w, err, false)
 	}
-	h.serviceErr(w, err, false)
 }
 
 // docScope is a management route's scope: a tenant's ({t}), or the server's ({source}).
@@ -235,6 +259,10 @@ func (h *Handler) listAttachments(w http.ResponseWriter, r *http.Request, c call
 	// source's version (the row of a version that waits for a decision), ?head=true to the chain heads;
 	// spec 0053 phase 5b-2: ?written_by= to one writer's
 	head, by := q.Get("head"), q.Get("written_by")
+	if q.Has("origin") { // spec 0053 phase 5b-2: written_by in its place
+		problem(w, http.StatusBadRequest, typeInvalid, "origin is gone: written_by (source or server) names a document's writer")
+		return
+	}
 	if head != "" && head != "true" && head != "false" || by != "" && by != store.WriterSource && by != store.WriterServer ||
 		len(q.Get("version")) > 200 || len(q.Get("source")) > 200 {
 		problem(w, http.StatusBadRequest, typeInvalid, "head is true or false; written_by is source or server; source and version are at most 200 bytes")
@@ -355,7 +383,11 @@ func (h *Handler) addAttachment(w http.ResponseWriter, r *http.Request, c caller
 	}
 	a, _ := c.actor()
 	// a document is held in memory and parsed: attaching takes an upload slot, as publishing does
-	done, ok := h.slot(w, c.shareName(a), c.tenant.ID) // the caller's slots, shared with its publications
+	bucket := c.tenant.ID
+	if _, onTenant := p["t"]; !onTenant {
+		bucket = "server" // spec 0053 phase 5b-2: the server's routes' uploads share one bucket
+	}
+	done, ok := h.slot(w, c.shareName(a), bucket) // the caller's slots, shared with its publications
 	if !ok {
 		return
 	}
@@ -419,38 +451,6 @@ func (h *Handler) removeAttachment(w http.ResponseWriter, r *http.Request, c cal
 	noContent(w)
 }
 
-func (h *Handler) blockAttachments(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	a, _ := c.actor()
-	_, all, err := h.o.Attachments.BlockedDocuments(r.Context(), a, p["t"], p["hash"])
-	if err != nil {
-		h.attachmentErr(w, err)
-		return
-	}
-	heads := map[string]bool{}
-	for _, x := range attachment.Heads(all) {
-		heads[x.ID] = true
-	}
-	v, err := h.view(r, c, attachment.Scope{Tenant: p["t"]}, true, all)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	out := []attachmentJSON{}
-	for _, x := range all {
-		out = append(out, h.attachmentOf(x, v, heads[x.ID], c))
-	}
-	reply(w, r, http.StatusOK, map[string]any{"attachments": out}, "", noStore)
-}
-
-func (h *Handler) removeBlockAttachment(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	a, _ := c.actor()
-	if err := h.o.Attachments.RemoveBlockedDocument(r.Context(), a, p["t"], p["hash"], p["id"]); err != nil {
-		h.attachmentErr(w, err)
-		return
-	}
-	noContent(w)
-}
-
 // --- a tenant's visibility of an entry's documents (spec 0053 phase 5b-2) ---
 
 type tenantDocumentsJSON struct {
@@ -472,19 +472,33 @@ func tenantDocumentsOf(v attachment.Visibility, c caller) tenantDocumentsJSON {
 // tenantDocuments lists a tenant's visibility rows: GET /api/v1/tenants/{t}/documents (server
 // administrators and the tenant's auditors, P14), paged by type, source and name.
 func (h *Handler) tenantDocuments(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	limit, after, ok := page(w, r)
+	limit, cursor, ok := page(w, r)
 	if !ok {
 		return
 	}
+	var after store.TenantDocumentsAfter
+	if cursor != "" {
+		parts := strings.Split(cursor, "\n")
+		if len(parts) != 3 {
+			problem(w, http.StatusBadRequest, typeInvalid, "the cursor is not one this server returned")
+			return
+		}
+		after = store.TenantDocumentsAfter{PackageType: parts[0], Source: parts[1], Name: parts[2]}
+	}
 	a, _ := c.actor()
-	rows, err := h.o.Attachments.TenantDocuments(r.Context(), a, p["t"])
+	rows, err := h.o.Attachments.TenantDocuments(r.Context(), a, p["t"], after, limit+1)
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
 	}
-	out, next := paged(rows, func(v attachment.Visibility) string { return v.PackageType + "|" + v.Source + "|" + v.Name }, limit, after)
+	next := ""
+	if len(rows) > limit { // a full page: the store read one more
+		rows = rows[:limit]
+		last := rows[len(rows)-1]
+		next = base64.RawURLEncoding.EncodeToString([]byte(last.PackageType + "\n" + last.Source + "\n" + last.Name))
+	}
 	items := []tenantDocumentsJSON{}
-	for _, v := range out {
+	for _, v := range rows {
 		items = append(items, tenantDocumentsOf(v, c))
 	}
 	reply(w, r, http.StatusOK, list("documents", items, next), "", noStore)
@@ -528,9 +542,9 @@ type kindSummary struct {
 }
 
 // withAttachments fills rows' attachments: the readers-visible heads the tenant sees of each row's
-// source's body, for a token's view only (spec 0053 phase 5b-2: the public view shows none).
-func (h *Handler) withAttachments(r *http.Request, c caller, packageType, name string, rows ...*releaseOut) error {
-	if h.o.Attachments == nil || len(rows) == 0 || c.anonymous() {
+// source's body, for a caller who reads the name's documents (readsDocs; spec 0053 phase 5b-2).
+func (h *Handler) withAttachments(r *http.Request, c caller, channelID, packageType, name string, rows ...*releaseOut) error {
+	if h.o.Attachments == nil || len(rows) == 0 || !c.readsDocs(channelID, packageType, name) {
 		return nil
 	}
 	all, err := h.o.Store.Documents(r.Context(), store.DocumentFilter{PackageType: packageType, Name: name, Tenant: c.tenant.ID})

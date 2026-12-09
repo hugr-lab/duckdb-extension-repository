@@ -499,7 +499,7 @@ func (h *Handler) extension(w http.ResponseWriter, r *http.Request, c caller, p 
 	for i := range rows {
 		ptrs[i] = &rows[i]
 	}
-	if err := h.withAttachments(r, c, snap.Channel.PackageType, name, ptrs...); err != nil {
+	if err := h.withAttachments(r, c, snap.Channel.ID, snap.Channel.PackageType, name, ptrs...); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -638,7 +638,7 @@ func (h *Handler) item(w http.ResponseWriter, r *http.Request, c caller, p param
 		answer(w, r, out, c.anonymous())
 		return
 	}
-	if err := h.withAttachments(r, c, snap.Channel.PackageType, name, ptrs...); err != nil {
+	if err := h.withAttachments(r, c, snap.Channel.ID, snap.Channel.PackageType, name, ptrs...); err != nil {
 		h.fail(w, err)
 		return
 	}

@@ -615,8 +615,6 @@ func init() {
 			http.MethodGet: {access: pathVerbs, verbs: attachmentReaders, manage: true, handle: attachmentRoute((*Handler).attachmentContent)}}},
 		{"tenants/{t}/extensions/{ext}/attachments/{id}/{change}", map[string]rule{
 			http.MethodPost: m(pathAdmin, attachmentRoute((*Handler).changeAttachment))}},
-		{"tenants/{t}/blocks/{hash}/attachments", map[string]rule{http.MethodGet: m(pathAdmin, attachmentRoute((*Handler).blockAttachments))}},
-		{"tenants/{t}/blocks/{hash}/attachments/{id}", map[string]rule{http.MethodDelete: m(pathAdmin, attachmentRoute((*Handler).removeBlockAttachment))}},
 		// spec 0053 phase 5b-2: a server administrator's documents about any source's entry ({source}:
 		// tenant:<name> or upstream:<id> until 5b-5), any kind, a report included
 		{"catalogue/{source}/extensions/{ext}/attachments", map[string]rule{

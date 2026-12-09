@@ -78,10 +78,10 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   grant remove <tenant> <grant-id>
   attachment add <tenant> <extension> <file|-> -body-hash <h> -kind <k> -media-type <t> -title <t> [-supersedes <id>]
                   a document about a body of the tenant's own source (spec 0011): sbom, vulnerabilities,
-                  review, provenance, notes (a report is the server's: the API's catalogue route)
+                  review, provenance, notes, report; written as the server (the CLI acts as the OS)
   attachment list <tenant> <extension> [-body-hash <h>]   the documents the tenant sees (spec 0053)
   attachment show <tenant> <extension> <id> [-content]
-  attachment readers|administrators|remove <tenant> <extension> <id>   its own source's documents only
+  attachment readers|administrators|remove <tenant> <extension> <id>
                                                   every attachment command takes [-type t]: the name's package type
   client-key add <tenant> <signer-ref>          a key that signs the tenant's credentials' assertions (spec 0049)
   client-key list <tenant>
@@ -1304,9 +1304,10 @@ func reaches(g store.Grant, packageType, extension string) bool {
 	return len(verbs) > 0
 }
 
-// attachment manages a tenant's documents about bodies (spec 0011; spec 0053 phase 5b-2: its own
-// source's to write, never a report; what the tenant sees to read). The server's documents about
-// any source's entry are the API's until 5c.
+// attachment manages documents about the bodies of a tenant's own source's builds (spec 0011; spec
+// 0053 phase 5b-2): the CLI acts as the OS, so what it writes is the server's (any kind, a report
+// too), and it changes any document; it lists what the tenant sees. The server's documents about
+// another source's entry are the API's until 5c.
 func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) error {
 	fs := flag.NewFlagSet("attachment", flag.ContinueOnError)
 	bodyHash := fs.String("body-hash", "", "")

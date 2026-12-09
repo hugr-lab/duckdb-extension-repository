@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
@@ -13,7 +14,8 @@ import (
 
 // Documents (spec 0011; spec 0053 phase 5b-2: a source's entry's body, no tenant): records, chains
 // and heads per writer, limits, the publisher's check, removal, and what the collector finds once no
-// build of the body is left (a blocked one's too, a tombstone's).
+// build of the body is left (a blocked one's too); a tombstone keeps the server's documents, and the
+// collector's removal of one is told at the server.
 func TestAttachments(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -75,7 +77,8 @@ func TestAttachments(t *testing.T) {
 		if a := doc(store.KindNotes, store.WriterSource, ""); !errors.Is(insert(&a), store.ErrInvalid) {
 			t.Fatal("a head beyond the limit")
 		}
-		if a := doc(store.KindNotes, store.WriterServer, ""); insert(&a) != nil {
+		srv := doc(store.KindNotes, store.WriterServer, "")
+		if insert(&srv) != nil {
 			t.Fatal("another writer has its own limit")
 		}
 		all, err := s.Documents(ctx, store.DocumentFilter{PackageType: pkgtype.DuckDBExtension, Name: "tresor"})
@@ -189,21 +192,37 @@ func TestAttachments(t *testing.T) {
 			t.Fatal(err)
 		}
 		gone, err := s.AttachmentsOfGoneBodies(ctx, 100)
-		if goneIDs := ids(gone); err != nil || !goneIDs[up.ID] || !goneIDs[second.ID] || !goneIDs[c3.ID] {
+		if goneIDs := ids(gone); err != nil || !goneIDs[up.ID] || !goneIDs[second.ID] || !goneIDs[c3.ID] || goneIDs[srv.ID] {
 			t.Fatalf("gone: %v %v", goneIDs, err)
+		}
+		if ok, err := s.DeleteAttachmentRecord(ctx, srv); err != nil || ok {
+			t.Fatalf("a tombstone's server document deleted: %v %v", ok, err)
 		}
 		if ok, err := s.DeleteAttachmentRecord(ctx, up); err != nil || !ok {
 			t.Fatalf("delete: %v %v", ok, err)
 		}
-		// the same body published again revives the tombstone: its documents are held again
+		if ok, err := s.DeleteAttachmentRecord(ctx, second); err != nil || !ok {
+			t.Fatalf("delete a source's document of a tombstone: %v %v", ok, err)
+		}
+		// the server's document's removal is the server's event, the source's none
+		evs, err := s.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "attachment.remove", Limit: 10})
+		if err != nil || len(evs) != 1 || evs[0].Actor != "system:gc" || evs[0].Subject != "ext:tresor/attachment:"+up.ID ||
+			!strings.Contains(evs[0].Data, `"written_by":"server"`) || !strings.Contains(evs[0].Data, `"source":"`+up.Source+`"`) {
+			t.Fatalf("the collector's events: %+v %v", evs, err)
+		}
+		// the same body published again revives the tombstone: the server's document is read again
 		if err := store.ExecRaw(ctx, s, "UPDATE builds SET purged_at = NULL WHERE id = ?", b.ID); err != nil {
 			t.Fatal(err)
 		}
-		if ok, err := s.DeleteAttachmentRecord(ctx, second); err != nil || ok {
+		if all, err := s.Documents(ctx, store.DocumentFilter{PackageType: pkgtype.DuckDBExtension, Name: "tresor", Source: own}); err != nil ||
+			!ids(all)[srv.ID] || ids(all)[second.ID] {
+			t.Fatalf("after the revival: %v %v", ids(all), err)
+		}
+		if ok, err := s.DeleteAttachmentRecord(ctx, c3); err != nil || ok {
 			t.Fatalf("a held body's document deleted: %v %v", ok, err)
 		}
-		have, err := s.AttachmentRecordsExist(ctx, []string{up.ID, second.ID, store.NewID()})
-		if err != nil || len(have) != 1 || !have[second.ID] {
+		have, err := s.AttachmentRecordsExist(ctx, []string{up.ID, second.ID, srv.ID, store.NewID()})
+		if err != nil || len(have) != 1 || !have[srv.ID] {
 			t.Fatalf("records exist: %v %v", have, err)
 		}
 	})

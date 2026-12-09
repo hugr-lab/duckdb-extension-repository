@@ -7,16 +7,20 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 )
 
 // Documents (spec 0011; spec 0053 phase 5b-2): a document is about a body of a catalogue entry,
 // (source, package type, name, body hash), and names no tenant. Its writer (WrittenBy) is its source
-// (a tenant writing its own source's, with its administrators' tokens or its keys, never a report)
-// or the server (any source, any kind). A supersession stays within (source, type, name, body, kind,
-// writer), and a document's visibility is its writer's to set. A tenant sees a document by three
-// rules (Documents): it is the document's source; a server administrator made the entry's documents
-// visible to it (tenant_documents); or an upstream source wrote it (an index brings those, spec 0053
-// phase 6b). A document goes with the last build of its (source, type, name, body).
+// (a tenant's principals or keys writing its own source's, never a report) or the server (a server
+// administrator or the OS, any source, any kind). A supersession stays within (source, type, name,
+// body, kind, writer); a document's visibility is its writer's to set, and a server
+// administrator's. A tenant sees a document by three rules (Documents): it is the document's source;
+// a server administrator made the entry's documents visible to it (tenant_documents: the server's
+// documents, and the source's own readers heads); or an upstream source wrote it (an index brings
+// those, spec 0053 phase 6b). A document goes with the last build of its (source, type, name, body);
+// a tombstone keeps the server's (a revived build shows them again).
 
 // Attachment kinds, writers and visibilities.
 const (
@@ -177,7 +181,6 @@ type DocumentFilter struct {
 	PackageType, Name string
 	Source            string // one source's (the stored form; "": any)
 	Version           string // the bodies of one package version's builds ("": any; spec 0045)
-	BodyHash          string // one body ("": any)
 	// Tenant is the reading tenant's id: the documents it sees by the three rules; "" reads every
 	// document (the server's view)
 	Tenant string
@@ -185,14 +188,13 @@ type DocumentFilter struct {
 
 // Documents lists the documents of a package's (type, name) bodies that a build of their source
 // still holds (not a tombstone), by body hash, kind and creation: those the filter's tenant sees by
-// the three rules (spec 0053 phase 5b-2), or every one for the server.
+// the three rules (spec 0053 phase 5b-2), or every one for the server. By a visibility row a tenant
+// sees the server's documents and the source's own readers heads only (never an older version in a
+// head's place, nor one the source keeps to its administrators).
 func (s *Store) Documents(ctx context.Context, f DocumentFilter) ([]Attachment, error) {
 	cond, args := "", []any{f.PackageType, f.Name}
 	if f.Source != "" {
 		cond, args = cond+" AND a.source = ?", append(args, f.Source)
-	}
-	if f.BodyHash != "" {
-		cond, args = cond+" AND a.body_hash = ?", append(args, f.BodyHash)
 	}
 	cond += " AND " + liveBuildOf
 	if f.Version != "" {
@@ -201,18 +203,12 @@ func (s *Store) Documents(ctx context.Context, f DocumentFilter) ([]Attachment, 
 	cond += ")"
 	if f.Tenant != "" {
 		cond += ` AND (a.source = ? OR a.written_by = ? AND a.source LIKE 'upstream:%'
-	OR EXISTS (SELECT 1 FROM tenant_documents d WHERE d.tenant_id = ? AND d.package_type = a.package_type AND d.source = a.source AND d.name = a.name))`
-		args = append(args, TenantSource(f.Tenant), WriterSource, f.Tenant)
+	OR EXISTS (SELECT 1 FROM tenant_documents d WHERE d.tenant_id = ? AND d.package_type = a.package_type AND d.source = a.source AND d.name = a.name)
+		AND (a.written_by = ? OR a.visibility = ? AND NOT EXISTS (SELECT 1 FROM attachments n WHERE ` + sameChain + ` AND n.supersedes = a.id)))`
+		args = append(args, TenantSource(f.Tenant), WriterSource, f.Tenant, WriterServer, VisibleReaders)
 	}
 	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a WHERE a.package_type = ? AND a.name = ?`+cond+`
 ORDER BY a.body_hash, a.kind, a.created_at, a.id`, args...)
-}
-
-// SourceBodyDocuments lists a source's documents of one body, under any name (a blocked body's,
-// spec 0011), by kind and creation.
-func (s *Store) SourceBodyDocuments(ctx context.Context, source, bodyHash string) ([]Attachment, error) {
-	return s.listAttachments(ctx, "SELECT "+attachmentCols+" FROM attachments WHERE source = ? AND body_hash = ? ORDER BY kind, created_at, id",
-		source, bodyHash)
 }
 
 func (s *Store) listAttachments(ctx context.Context, q string, args ...any) ([]Attachment, error) {
@@ -251,13 +247,15 @@ func (t *Tx) SetAttachmentVisibility(ctx context.Context, a *Attachment, visibil
 
 // RemoveAttachment removes a document; its object is the caller's to delete.
 func (t *Tx) RemoveAttachment(ctx context.Context, a Attachment) error {
-	// its successor takes over what it superseded: the chain stays one chain, and an older version
-	// never becomes a head again (spec 0011)
-	if _, err := t.exec(ctx, "UPDATE attachments SET supersedes = ? WHERE source = ? AND package_type = ? AND name = ? AND body_hash = ? AND supersedes = ?",
-		nullable(a.Supersedes), a.Source, a.PackageType, a.Name, a.BodyHash, a.ID); err != nil {
+	if err := t.cas(ctx, "DELETE FROM attachments WHERE id = ?", []any{a.ID}, func() {}); err != nil {
 		return err
 	}
-	return t.cas(ctx, "DELETE FROM attachments WHERE id = ?", []any{a.ID}, func() {})
+	// its successor takes over what it superseded: the chain stays one chain, and an older version
+	// never becomes a head again (spec 0011); after the delete, so a document has one successor at
+	// every moment (ux_attachments_supersedes)
+	_, err := t.exec(ctx, "UPDATE attachments SET supersedes = ? WHERE source = ? AND package_type = ? AND name = ? AND body_hash = ? AND supersedes = ?",
+		nullable(a.Supersedes), a.Source, a.PackageType, a.Name, a.BodyHash, a.ID)
+	return err
 }
 
 // SupersededBefore lists up to limit documents superseded before a time (spec 0011: superseded
@@ -294,25 +292,46 @@ AND supersedes = ? AND created_at < ?`, a.Source, a.PackageType, a.Name, a.BodyH
 	return ok, err
 }
 
+// keeps is the condition that a build b keeps a document written by writer (?): a live build, or for
+// the server's document a tombstone too (spec 0053 phase 5b-2: the report outlives a purge, and a
+// revived build shows it again).
+const keeps = "(b.purged_at IS NULL OR ? = 'server')"
+
 // AttachmentsOfGoneBodies lists up to limit documents no build of their (source, type, name, body)
-// holds any more (spec 0053 phase 5b-2: a document goes with the last build of its body, a blocked
-// one's too).
+// keeps any more (spec 0053 phase 5b-2: a document goes with the last build of its body, a blocked
+// one's too; a tombstone keeps the server's).
 func (s *Store) AttachmentsOfGoneBodies(ctx context.Context, limit int) ([]Attachment, error) {
-	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a WHERE NOT `+liveBuildOf+`) ORDER BY a.id`+s.limit(limit))
+	return s.listAttachments(ctx, `SELECT `+prefixed("a.", attachmentCols)+` FROM attachments a WHERE NOT EXISTS (SELECT 1 FROM builds b
+	WHERE b.source = a.source AND b.package_type = a.package_type AND b.name = a.name AND b.body_hash = a.body_hash
+	AND (b.purged_at IS NULL OR a.written_by = 'server')) ORDER BY a.id`+s.limit(limit))
 }
 
-// DeleteAttachmentRecord deletes a record the collector found orphaned, if its body is still gone.
+// DeleteAttachmentRecord deletes a record the collector found orphaned, if its body is still gone; a
+// server's document's removal is told at the server (attachment.remove by system:gc), its source as
+// the server's routes name it.
 func (s *Store) DeleteAttachmentRecord(ctx context.Context, a Attachment) (bool, error) {
 	var ok bool
 	err := s.tx(ctx, nil, func(t *Tx) error {
 		res, err := t.exec(ctx, `DELETE FROM attachments WHERE id = ? AND NOT EXISTS (SELECT 1 FROM builds b WHERE b.source = ? AND b.package_type = ?
-	AND b.name = ? AND b.body_hash = ? AND b.purged_at IS NULL)`, a.ID, a.Source, a.PackageType, a.Name, a.BodyHash)
+	AND b.name = ? AND b.body_hash = ? AND `+keeps+`)`, a.ID, a.Source, a.PackageType, a.Name, a.BodyHash, a.WrittenBy)
 		if err != nil {
 			return err
 		}
 		n, err := res.RowsAffected()
-		ok = n > 0
-		return err
+		if ok = n > 0; err != nil || !ok || a.WrittenBy != WriterServer {
+			return err
+		}
+		label := a.Source
+		if strings.HasPrefix(a.Source, SourceTenantPrefix) {
+			if label, err = t.SourceLabel(ctx, a.Source); err != nil {
+				return err
+			}
+		}
+		f := map[string]any{"source": label, "body_hash": a.BodyHash, "kind": a.Kind, "written_by": a.WrittenBy, "size": a.Size}
+		if a.PackageType != pkgtype.Default {
+			f["package_type"] = a.PackageType
+		}
+		return t.Event(ctx, "", "system:gc", "attachment.remove", "ext:"+a.Name+"/attachment:"+a.ID, f)
 	})
 	return ok, err
 }
@@ -395,17 +414,29 @@ func (t *Tx) ClearTenantDocuments(ctx context.Context, tenantID, packageType, so
 	return nil
 }
 
-// ListTenantDocuments lists a tenant's rows by package type, source and name.
-func (s *Store) ListTenantDocuments(ctx context.Context, tenantID string) ([]TenantDocuments, error) {
+// TenantDocumentsAfter is a position in a tenant's rows: the last (package type, source, name) read.
+type TenantDocumentsAfter struct{ PackageType, Source, Name string }
+
+// ListTenantDocuments lists a tenant's rows by package type, source and name, after a position (its
+// zero value: from the start), at most limit (0: every one).
+func (s *Store) ListTenantDocuments(ctx context.Context, tenantID string, after TenantDocumentsAfter, limit int) ([]TenantDocuments, error) {
+	q, args := "SELECT "+tenantDocumentsCols+" FROM tenant_documents WHERE tenant_id = ?", []any{tenantID}
+	if after != (TenantDocumentsAfter{}) {
+		q += " AND (package_type > ? OR package_type = ? AND (source > ? OR source = ? AND name > ?))"
+		args = append(args, after.PackageType, after.PackageType, after.Source, after.Source, after.Name)
+	}
+	q += " ORDER BY package_type, source, name"
+	if limit > 0 {
+		q += s.limit(limit)
+	}
 	var out []TenantDocuments
-	err := s.eachRow(ctx, "SELECT "+tenantDocumentsCols+" FROM tenant_documents WHERE tenant_id = ? ORDER BY package_type, source, name",
-		[]any{tenantID}, func(sc func(...any) error) error {
-			d, err := scanTenantDocuments(sc)
-			if err != nil {
-				return err
-			}
-			out = append(out, d)
-			return nil
-		})
+	err := s.eachRow(ctx, q, args, func(sc func(...any) error) error {
+		d, err := scanTenantDocuments(sc)
+		if err != nil {
+			return err
+		}
+		out = append(out, d)
+		return nil
+	})
 	return out, err
 }

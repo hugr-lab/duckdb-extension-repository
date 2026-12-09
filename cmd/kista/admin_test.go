@@ -388,8 +388,10 @@ func TestAdminCLI(t *testing.T) {
 	addAtt(1, filepath.Join(dir, "k.db"), "sbom")                        // not JSON
 	run(2, "attachment", "add", "acme", "tresor", sbom, "-kind", "sbom") // no -body-hash
 	aid := addAtt(0, sbom, "sbom")
+	// spec 0053 phase 5b-2: the CLI acts as the OS, so its documents are the server's, about the
+	// tenant's own source's build
 	if got := run(0, "attachment", "list", "acme", "tresor"); !strings.Contains(got, aid) || !strings.Contains(got, `"components":1`) ||
-		!strings.Contains(got, "administrators") {
+		!strings.Contains(got, "administrators") || !strings.Contains(got, "tenant:acme") || !strings.Contains(got, "server") {
 		t.Fatalf("attachment list: %q", got)
 	}
 	if got := run(0, "attachment", "show", "acme", "tresor", aid, "-content"); !strings.Contains(got, "CycloneDX") {

@@ -13,8 +13,9 @@ import (
 // Migration 0071 (spec 0053 phase 5b-2) on a bootstrapped level-70 store (raw rows): a store holding
 // a document is refused with nothing applied ("start from a fresh store"); a clean
 // one gets attachments made again (a source's entry and body, no tenant, origin or feed columns; its
-// writer the source or the server) and tenant_documents (keyed by tenant, type, source and name; its
-// tenant a tenant's). A level-70 binary no longer runs here (min_reader 71).
+// writer the source or the server; one successor per document) with its indexes and builds' by
+// name, and tenant_documents (keyed by tenant, type, source and name; its tenant a tenant's). A
+// level-70 binary no longer runs here (min_reader 71).
 func TestMigrationDocuments(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		level70 := func() (*store.Store, any, func(string) string) {
@@ -99,8 +100,24 @@ func TestMigrationDocuments(t *testing.T) {
 		if err := row(id("z")); err == nil {
 			t.Error("a visibility row of no tenant stored")
 		}
-		if rows, err := s.ListTenantDocuments(ctx, id("t")); err != nil || len(rows) != 1 || rows[0].Source != store.UpstreamSource(id("u")) {
+		if rows, err := s.ListTenantDocuments(ctx, id("t"), store.TenantDocumentsAfter{}, 0); err != nil || len(rows) != 1 ||
+			rows[0].Source != store.UpstreamSource(id("u")) {
 			t.Errorf("the tenant's rows: %+v %v", rows, err)
+		}
+		// the indexes: a source's entry's body, a name, a source's own documents, one successor per
+		// document, builds by name and body; the tenant's body index gone with the table
+		idx := map[string][2]string{"sqlite": {"sqlite_master", "type = 'index' AND name = ?"}, "postgres": {"pg_indexes", "indexname = ?"},
+			"sqlserver": {"sys.indexes", "name = ?"}}[e.Name]
+		for name, want := range map[string]int64{"ix_attachments_source": 1, "ix_attachments_name": 1, "ix_attachments_writer": 1,
+			"ux_attachments_supersedes": 1, "ix_builds_name": 1, "ix_attachments_body": 0} {
+			if n, err := store.CountRaw(ctx, s, idx[0], idx[1], name); err != nil || n != want {
+				t.Errorf("index %s: %d %v, want %d", name, n, err, want)
+			}
+		}
+		noErr(t, store.ExecRaw(ctx, s, "UPDATE attachments SET supersedes = ? WHERE id = ?", id("a"), id("b")))
+		noErr(t, doc("f", store.WriterServer, store.VisibleReaders)) // without supersedes: many may
+		if err := store.ExecRaw(ctx, s, "UPDATE attachments SET supersedes = ? WHERE id = ?", id("a"), id("f")); err == nil {
+			t.Error("a document superseded twice")
 		}
 	})
 }

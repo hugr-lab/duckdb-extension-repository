@@ -163,15 +163,17 @@ var catalogue = map[Kind][]string{
 	"grant.add":             {"principal", "verbs", "channel", "extension", "extension_group", "package_type"},
 	"grant.remove":          {"principal", "verbs", "channel", "extension", "extension_group", "package_type"},
 	// documents (spec 0011; spec 0053 phase 5b-2: a source's entry's, written by the source or the
-	// server, told in the source's tenant and at the server): the source as its writer names it, the
-	// writer; a publisher key's: its id and fingerprint
+	// server; a tenant's own act told in the tenant, the server's at the server and in the source's
+	// tenant; the collector's removal of a server's document at the server, by system:gc): the source
+	// as its writer names it, the writer; a publisher key's: its id and fingerprint
 	"attachment.add":    {"source", "body_hash", "kind", "written_by", "size", "package_type", "key", "fingerprint"},
 	"attachment.remove": {"source", "body_hash", "kind", "written_by", "size", "package_type"},
 	"attachment.change": {"source", "body_hash", "kind", "written_by", "package_type", "change"},
-	// spec 0053 phase 5b-2: a server administrator made an entry's documents visible to the tenant, or
-	// no longer
-	"documents.set":           {"source", "name", "package_type"},
-	"documents.clear":         {"source", "name", "package_type"},
+	// spec 0053 phase 5b-2: a server administrator made an entry's documents visible to a tenant, or
+	// no longer: told in that tenant, at the server and in the source's own tenant (these two naming
+	// the tenant), so a source learns who sees its documents
+	"documents.set":           {"source", "name", "package_type", "tenant"},
+	"documents.clear":         {"source", "name", "package_type", "tenant"},
 	"extension_group.add":     {"name", "description"},
 	"extension_group.remove":  {"name", "description", "members"},
 	"extension_group.change":  {"description"},

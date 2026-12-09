@@ -179,14 +179,14 @@ func TestAttachRules(t *testing.T) {
 		in  attachment.AttachInput
 		err error
 	}{
-		"a tenant's report":               {admin, acme, report, authz.ErrServerOnly},
+		"a tenant's report":               {admin, acme, report, attachment.ErrReport},
 		"a key's report":                  {publisher, acme, report, store.ErrInvalid},
 		"a publisher's review":            {publisher, acme, e.in(e.body, store.KindReview, attachment.Review, "{}"), store.ErrInvalid},
 		"a publisher, a body not its own": {publisher, acme, e.in(e.other, store.KindSBOM, attachment.CycloneDX, sbom), store.ErrInvalid},
 		"a publisher superseding the tenant": {publisher, acme, attachment.AttachInput{BodyHash: e.body, Kind: store.KindSBOM, MediaType: attachment.CycloneDX,
 			Title: "x", Content: []byte(sbom), Supersedes: a.ID}, store.ErrInvalid},
 		"the tenant superseding the server": {admin, acme, attachment.AttachInput{BodyHash: e.body, Kind: store.KindReport, MediaType: attachment.Report,
-			Title: "x", Content: reportOf(e.body), Supersedes: r.ID}, authz.ErrServerOnly},
+			Title: "x", Content: reportOf(e.body), Supersedes: r.ID}, attachment.ErrReport},
 		"the tenant's notes superseding the server's": {admin, acme, attachment.AttachInput{BodyHash: e.body, Kind: store.KindNotes, MediaType: attachment.Markdown,
 			Title: "x", Content: []byte("x"), Supersedes: r.ID}, store.ErrInvalid},
 		"the server superseding the tenant": {server, attachment.Scope{Source: "tenant:acme"}, attachment.AttachInput{BodyHash: e.body, Kind: store.KindSBOM,
@@ -257,14 +257,17 @@ func TestAttachRules(t *testing.T) {
 	if _, err := e.svc.SetVisibility(ctx, extAdmin, acme, tresor, a.ID, readers, 0); !errors.Is(err, authz.ErrDenied) {
 		t.Fatalf("an extension admin's visibility: %v", err)
 	}
-	if _, err := e.svc.SetVisibility(ctx, admin, acme, tresor, r.ID, readers, 0); !errors.Is(err, authz.ErrServerOnly) {
+	if _, err := e.svc.SetVisibility(ctx, admin, acme, tresor, r.ID, readers, 0); !errors.Is(err, attachment.ErrNotWriter) {
 		t.Fatalf("the tenant changes the server's report: %v", err)
-	}
-	if _, err := e.svc.SetVisibility(ctx, server, attachment.Scope{Source: "tenant:acme"}, tresor, a.ID, readers, 0); !errors.Is(err, authz.ErrServerOnly) {
-		t.Fatalf("the server changes the tenant's document: %v", err)
 	}
 	if x, err := e.svc.SetVisibility(ctx, server, attachment.Scope{Source: "tenant:acme"}, tresor, r.ID, readers, 1); err != nil || x.Visibility != readers {
 		t.Fatalf("the server's report made readers': %+v %v", x, err)
+	}
+	// the server changes any document (moderation): a key's made readers' and back
+	for _, v := range []string{readers, store.VisibleAdministrators} {
+		if x, err := e.svc.SetVisibility(ctx, server, attachment.Scope{Source: "tenant:acme"}, tresor, p.ID, v, 0); err != nil || x.Visibility != v {
+			t.Fatalf("the server changes the tenant's document: %+v %v", x, err)
+		}
 	}
 	if _, err := e.svc.SetVisibility(ctx, admin, acme, tresor, a.ID, readers, 9); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("a stale version: %v", err)
@@ -303,7 +306,7 @@ func TestAttachRules(t *testing.T) {
 	if err := e.svc.Remove(ctx, auditor, acme, tresor, newer.ID); !errors.Is(err, authz.ErrDenied) {
 		t.Fatalf("an auditor removes: %v", err)
 	}
-	if err := e.svc.Remove(ctx, admin, acme, tresor, r.ID); !errors.Is(err, authz.ErrServerOnly) {
+	if err := e.svc.Remove(ctx, admin, acme, tresor, r.ID); !errors.Is(err, attachment.ErrNotWriter) {
 		t.Fatalf("the tenant removes the server's report: %v", err)
 	}
 	if err := e.svc.Remove(ctx, extAdmin, acme, tresor, newer.ID); err != nil {
@@ -318,12 +321,30 @@ func TestAttachRules(t *testing.T) {
 	if err := e.svc.Remove(ctx, server, attachment.Scope{Source: "tenant:acme"}, tresor, p.ID); err != nil {
 		t.Fatalf("the server removes a key's document: %v", err)
 	}
-	// events: the tenant's own documents in the tenant and at the server; the server's at the server
-	// and in the source's tenant (an upstream's: at the server only)
+	// a server administrator on the tenant's route writes as the server (a report too), and the
+	// tenant's administrators change none of it
+	sr, err := e.svc.Attach(ctx, server, acme, tresor, report)
+	if err != nil || sr.WrittenBy != store.WriterServer || sr.Source != own {
+		t.Fatalf("the server on the tenant's route: %+v %v", sr, err)
+	}
+	if err := e.svc.Remove(ctx, admin, acme, tresor, sr.ID); !errors.Is(err, attachment.ErrNotWriter) {
+		t.Fatalf("the tenant removes the server's: %v", err)
+	}
+	if _, err := e.svc.Attach(ctx, server, acme, tresor, attachment.AttachInput{BodyHash: e.body, Kind: store.KindReport,
+		MediaType: attachment.Report, Title: "Report 2", Content: reportOf(e.body), Supersedes: r.ID}); err != nil {
+		t.Fatalf("the server supersedes its report from the tenant's route: %v", err)
+	}
+	// events: the tenant's own acts in the tenant only; the server's at the server and in the source's
+	// tenant (an upstream's: at the server only)
 	tev, _ := e.st.ListEvents(ctx, e.t.ID, store.EventFilter{Kind: "attachment.add", Limit: 20})
 	sev, _ := e.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "attachment.add", Limit: 20})
-	if len(tev) != 6 || len(sev) != 7 || !strings.HasPrefix(tev[0].Subject, "ext:tresor/attachment:") {
+	if len(tev) != 8 || len(sev) != 4 || !strings.HasPrefix(tev[0].Subject, "ext:tresor/attachment:") {
 		t.Fatalf("events: %d in the tenant, %d at the server: %+v", len(tev), len(sev), tev)
+	}
+	for _, ev := range sev {
+		if ev.Actor != server.String() {
+			t.Errorf("a tenant's own act at the server: %+v", ev)
+		}
 	}
 }
 
@@ -334,12 +355,19 @@ func reportOf(body string) []byte {
 }
 
 // Spec 0053 phase 5b-2 with two tenants: a tenant sees another source's documents only when a server
-// administrator made the entry's visible to it (documents.set in that tenant), as long as the row
-// stays; the rows are a server administrator's to write, the tenant's auditors' to read.
+// administrator made the entry's visible to it, as long as the row stays: the server's documents and
+// the source's readers heads, never one the source keeps to its administrators; documents.set is told
+// in the tenant, at the server and in the source's tenant. The rows are a server administrator's to
+// write, the tenant's auditors' to read, their sources named as the tenant names them (its own
+// upstream by name, another tenant's upstream by id).
 func TestDocumentVisibility(t *testing.T) {
 	e := newEnv(t)
 	r, err := e.svc.Attach(ctx, server, attachment.Scope{Source: "tenant:acme"}, tresor, attachment.AttachInput{BodyHash: e.body,
 		Kind: store.KindReport, MediaType: attachment.Report, Title: "Report", Content: reportOf(e.body)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes, err := e.svc.Attach(ctx, admin, acme, tresor, e.in(e.body, store.KindNotes, attachment.Markdown, "# ours"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,28 +395,68 @@ func TestDocumentVisibility(t *testing.T) {
 		t.Fatalf("again: %v %v", created, err)
 	}
 	if got := sees(); len(got) != 1 || got[0].ID != r.ID {
-		t.Fatalf("beta with a row: %v", got)
+		t.Fatalf("beta with a row, acme's notes kept to its administrators: %v", got)
+	}
+	if _, err := e.svc.SetVisibility(ctx, admin, acme, tresor, notes.ID, store.VisibleReaders, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := sees(); len(got) != 2 {
+		t.Fatalf("beta with a row, acme's notes shown to readers: %v", got)
 	}
 	if labels, err := e.svc.Labels(ctx, beta, sees()); err != nil || labels[r.Source] != "tenant:acme" {
 		t.Fatalf("its source as beta names it: %v %v", labels, err)
 	}
 	// beta reads, never changes it
-	if err := e.svc.Remove(ctx, betaAdmin, beta, tresor, r.ID); !errors.Is(err, authz.ErrServerOnly) {
-		t.Fatalf("beta removes it: %v", err)
+	for _, id := range []string{r.ID, notes.ID} {
+		if err := e.svc.Remove(ctx, betaAdmin, beta, tresor, id); !errors.Is(err, attachment.ErrNotWriter) {
+			t.Fatalf("beta removes it: %v", err)
+		}
 	}
-	rows, err := e.svc.TenantDocuments(ctx, server, "beta")
+	rows, err := e.svc.TenantDocuments(ctx, server, "beta", store.TenantDocumentsAfter{}, 0)
 	if err != nil || len(rows) != 1 || rows[0].Label != "tenant:acme" || rows[0].Name != "tresor" {
 		t.Fatalf("beta's rows: %+v %v", rows, err)
 	}
-	if _, err := e.svc.TenantDocuments(ctx, admin, "beta"); !errors.Is(err, authz.ErrDenied) {
+	if _, err := e.svc.TenantDocuments(ctx, admin, "beta", store.TenantDocumentsAfter{}, 0); !errors.Is(err, authz.ErrDenied) {
 		t.Fatalf("another tenant reads beta's rows: %v", err)
+	}
+	// labels: acme's upstream seen by beta through a row is upstream:<id>; acme names it by its name
+	ur, err := e.svc.Attach(ctx, server, attachment.Scope{Source: e.upSrc}, tresor, attachment.AttachInput{BodyHash: e.up,
+		Kind: store.KindReport, MediaType: attachment.Report, Title: "Upstream report", Content: reportOf(e.up)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tn := range []string{"beta", "acme"} {
+		if _, _, err := e.svc.SetTenantDocuments(ctx, server, tn, e.upSrc, tresor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for tn, want := range map[string]string{"beta": e.upSrc, "acme": "upstream:repo"} {
+		if labels, err := e.svc.Labels(ctx, attachment.Scope{Tenant: tn}, []store.Attachment{ur}); err != nil || labels[ur.Source] != want {
+			t.Errorf("%s names the upstream: %v %v, want %s", tn, labels, err, want)
+		}
+		rows, err := e.svc.TenantDocuments(ctx, server, tn, store.TenantDocumentsAfter{}, 0)
+		if err != nil || !slices.ContainsFunc(rows, func(v attachment.Visibility) bool { return v.Label == want }) {
+			t.Errorf("%s's rows name the upstream %s: %+v %v", tn, want, rows, err)
+		}
+	}
+	// documents.set: in beta, at the server and in acme (the source's tenant), these two naming beta;
+	// acme's own row of its upstream is told in acme without naming a tenant
+	acmeEvs, _ := e.st.ListEvents(ctx, e.t.ID, store.EventFilter{Kind: "documents.set", Limit: 10})
+	srvEvs, _ := e.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "documents.set", Limit: 10})
+	named := func(evs []store.Event, data string) bool {
+		return slices.ContainsFunc(evs, func(ev store.Event) bool { return strings.Contains(ev.Data, data) })
+	}
+	if len(acmeEvs) != 2 || !named(acmeEvs, `"source":"tenant:acme","tenant":"beta"`) || !named(acmeEvs, `"source":"upstream:repo"}`) ||
+		len(srvEvs) != 3 || !named(srvEvs, `"tenant":"acme"`) {
+		t.Fatalf("documents.set in acme and at the server: %+v %+v", acmeEvs, srvEvs)
 	}
 	if _, _, err := e.svc.SetTenantDocuments(ctx, server, "beta", "upstream:nope", tresor); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("no such source: %v", err)
 	}
 	evs, _ := e.st.ListEvents(ctx, rows[0].TenantID, store.EventFilter{Kind: "documents.set", Limit: 10})
-	if len(evs) != 1 || evs[0].Subject != "ext:tresor" || !strings.Contains(evs[0].Data, `"source":"tenant:acme"`) {
-		t.Fatalf("documents.set: %+v", evs)
+	if len(evs) != 2 || evs[1].Subject != "ext:tresor" || !strings.Contains(evs[1].Data, `"source":"tenant:acme"`) ||
+		strings.Contains(evs[1].Data, `"tenant"`) {
+		t.Fatalf("documents.set in beta: %+v", evs)
 	}
 	if err := e.svc.ClearTenantDocuments(ctx, server, "beta", "tenant:acme", tresor); err != nil {
 		t.Fatal(err)
@@ -396,7 +464,7 @@ func TestDocumentVisibility(t *testing.T) {
 	if err := e.svc.ClearTenantDocuments(ctx, server, "beta", "tenant:acme", tresor); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("cleared twice: %v", err)
 	}
-	if got := sees(); len(got) != 0 {
+	if got := sees(); len(got) != 1 || got[0].ID != ur.ID { // the upstream's row stays
 		t.Fatalf("beta after the row: %v", got)
 	}
 }

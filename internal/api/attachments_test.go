@@ -14,8 +14,9 @@ import (
 
 // Attachments over the API (spec 0011 phase 1a; spec 0053 phase 5b-2: the tenant's own source's):
 // attached by a tenant administrator, refused to a channel-scoped one, readers-visible only on
-// purpose, read through the index in a token's view (the public view lists none), summarised on its
-// index rows, downloaded as files.
+// purpose, read through the index by a token whose install grant covers the name or a server
+// administrator (the public view, a grantless token and a server token that is no administrator's
+// read none), summarised on its index rows, downloaded as files.
 func TestAttachmentRoutes(t *testing.T) {
 	m := newMgmt(t)
 	const T = "/api/v1/tenants/acme"
@@ -68,12 +69,19 @@ func TestAttachmentRoutes(t *testing.T) {
 		got[0].(map[string]any)["source"] != "tenant:acme" {
 		t.Fatalf("readers' list: %v", got)
 	}
-	// the public view lists none (spec 0053 phase 5b-2), and downloads none
-	if got := m.call(t, "GET", idx, anon, "").json(t)["attachments"].([]any); len(got) != 0 {
-		t.Fatalf("the public view lists documents: %v", got)
+	// the public view lists none (spec 0053 phase 5b-2), and downloads none; nor does a token without
+	// an install grant covering the name, or a server token that is no administrator's; a server
+	// administrator does
+	for who, tok := range map[string]string{"the public view": anon, "no grants": m.toks["no grants"], "a server user": m.toks["server user"]} {
+		if got := m.call(t, "GET", idx, tok, "").json(t)["attachments"].([]any); len(got) != 0 {
+			t.Fatalf("%s lists documents: %v", who, got)
+		}
+		if r := m.call(t, "GET", idx+"/"+id, tok, ""); r.status != 404 {
+			t.Fatalf("%s downloads a document: %d", who, r.status)
+		}
 	}
-	if r := m.call(t, "GET", idx+"/"+id, anon, ""); r.status != 404 {
-		t.Fatalf("the public view downloads a document: %d", r.status)
+	if got := m.call(t, "GET", idx, m.toks["server admin"], "").json(t)["attachments"].([]any); len(got) != 1 {
+		t.Fatalf("a server administrator's index: %v", got)
 	}
 	// the download: a file, never rendered
 	dl := m.call(t, "GET", idx+"/"+id, ivan, "")
@@ -103,9 +111,11 @@ func TestAttachmentRoutes(t *testing.T) {
 	if seen == 0 {
 		t.Fatal("no row carried the summary")
 	}
-	for _, x := range rowsOf(anon) {
-		if a, ok := x.(map[string]any)["attachments"]; ok {
-			t.Fatalf("a public row carries documents: %v", a)
+	for _, tok := range []string{anon, m.toks["no grants"], m.toks["server user"]} {
+		for _, x := range rowsOf(tok) {
+			if a, ok := x.(map[string]any)["attachments"]; ok {
+				t.Fatalf("a row carries documents to a caller without install: %v", a)
+			}
 		}
 	}
 	// the management list: administrators (eve is channel-scoped: no)
@@ -122,8 +132,8 @@ func TestAttachmentRoutes(t *testing.T) {
 		len(list.Attachments) != 1 || list.Attachments[0]["head"] != true || list.Attachments[0]["attached_by"] == nil {
 		t.Fatalf("management list: %v %v", list, err)
 	}
-	for _, q := range []string{"written_by=tenant", "origin=tenant"} {
-		if r := m.call(t, "GET", T+"/extensions/tresor/attachments?"+q, tom, ""); (q == "written_by=tenant") != (r.status == 400) {
+	for _, q := range []string{"written_by=tenant", "origin=tenant", "origin="} { // origin is gone: written_by
+		if r := m.call(t, "GET", T+"/extensions/tresor/attachments?"+q, tom, ""); r.status != 400 {
 			t.Errorf("?%s: %d", q, r.status)
 		}
 	}
@@ -137,10 +147,11 @@ func TestAttachmentRoutes(t *testing.T) {
 }
 
 // Spec 0053 phase 5b-2 over the API, with two tenants: a server administrator writes documents about
-// any source's entry (a report too) and makes an entry's documents visible to a tenant; a tenant
-// sees its own source's (the server's on its builds among them), an entry's it was made to see, and
-// nothing else; it writes neither a report nor another source's document, and changes none the
-// server wrote.
+// any source's entry (a report too; on a tenant's route as the server), changes and removes any, and
+// makes an entry's documents visible to a tenant; a tenant sees its own source's (the server's on its
+// builds among them), an entry's it was made to see (the server's and the source's readers heads),
+// and nothing else; it writes neither a report nor another source's document, and changes none the
+// server wrote. The block routes of documents are gone.
 func TestDocumentRoutes(t *testing.T) {
 	m := newMgmt(t)
 	const T, O, S = "/api/v1/tenants/acme", "/api/v1/tenants/other", "/api/v1/catalogue"
@@ -178,7 +189,7 @@ func TestDocumentRoutes(t *testing.T) {
 		t.Fatalf("the server's report: %v", r)
 	}
 	if got := call(200, "GET", O+"/extensions/geo/attachments", olga, "").json(t)["attachments"].([]any); len(got) != 1 ||
-		got[0].(map[string]any)["attached_by"] != nil || got[0].(map[string]any)["written_by"] != "server" {
+		got[0].(map[string]any)["attached_by"] != "server" || got[0].(map[string]any)["written_by"] != "server" { // masked, as its events show the actor
 		t.Fatalf("other's list: %v", got)
 	}
 	if got := ids(T+"/extensions/geo/attachments", tom); len(got) != 0 {
@@ -208,6 +219,23 @@ func TestDocumentRoutes(t *testing.T) {
 		"Kista-Title", "N")
 	call(403, "DELETE", T+"/extensions/tresor/attachments/"+oid, tom, "")
 	call(403, "POST", T+"/extensions/tresor/attachments/"+oid+"/readers", tom, "", "If-Match", `"v1"`)
+	// a server administrator on the tenant's route writes as the server, a report too; the tenant
+	// changes none of it, and sees who attached it masked, as its events show the actor
+	onTenant := report(T+"/extensions/tresor/attachments", sa, tresor, 201).json(t)
+	if onTenant["written_by"] != "server" || onTenant["source"] != "tenant:acme" {
+		t.Fatalf("the server on the tenant's route: %v", onTenant)
+	}
+	call(403, "DELETE", T+"/extensions/tresor/attachments/"+onTenant["id"].(string), tom, "")
+	if got := call(200, "GET", T+"/extensions/tresor/attachments/"+onTenant["id"].(string), tom, "").json(t); got["attached_by"] != "server" {
+		t.Fatalf("a server writer, as the tenant sees it: %v", got)
+	}
+	// the server changes and removes any document (moderation): the tenant's own notes
+	notes := call(201, "POST", T+"/extensions/tresor/attachments?body_hash="+tresor+"&kind=notes", tom, "# n", "Content-Type", "text/markdown",
+		"Kista-Title", "N").json(t)["id"].(string)
+	call(200, "POST", S+"/tenant:acme/extensions/tresor/attachments/"+notes+"/readers", sa, "", "If-Match", `"v1"`)
+	call(204, "DELETE", S+"/tenant:acme/extensions/tresor/attachments/"+notes, sa, "")
+	// the block routes of documents are gone
+	call(404, "GET", T+"/blocks/"+tresor+"/attachments", tom, "")
 	// the server's own report, made readers': acme's install holders see it on tresor's rows, the public
 	// view does not
 	call(200, "POST", S+"/tenant:acme/extensions/tresor/attachments/"+oid+"/readers", sa, "", "If-Match", `"v1"`)
@@ -229,6 +257,19 @@ func TestDocumentRoutes(t *testing.T) {
 	if got := ids(T+"/extensions/geo/attachments", tom); len(got) != 1 || got[0] != rid {
 		t.Fatalf("acme with a row: %v", got)
 	}
+	// other's own notes: kept to its administrators, acme sees none; shown to readers, acme sees them
+	onotes := call(201, "POST", O+"/extensions/geo/attachments?body_hash="+b.BodyHash+"&kind=notes", olga, "# ours", "Content-Type", "text/markdown",
+		"Kista-Title", "Ours").json(t)["id"].(string)
+	if got := ids(T+"/extensions/geo/attachments", tom); len(got) != 1 {
+		t.Fatalf("acme sees other's administrators' notes: %v", got)
+	}
+	call(200, "POST", O+"/extensions/geo/attachments/"+onotes+"/readers", olga, "", "If-Match", `"v1"`)
+	if got := ids(T+"/extensions/geo/attachments", tom); len(got) != 2 {
+		t.Fatalf("acme without other's readers' notes: %v", got)
+	}
+	if got := call(200, "GET", T+"/extensions/geo/attachments/"+onotes, tom, "").json(t); got["attached_by"] != nil {
+		t.Fatalf("another source's principal shown: %v", got)
+	}
 	call(403, "DELETE", T+"/extensions/geo/attachments/"+rid, tom, "")
 	for tok, want := range map[string]int{tom: 200, sa: 200, ivan: 404, olga: 401} {
 		r := call(want, "GET", T+"/documents", tok, "")
@@ -242,9 +283,35 @@ func TestDocumentRoutes(t *testing.T) {
 	if len(evs) != 1 {
 		t.Fatalf("documents.set: %v", evs)
 	}
-	if got := call(200, "GET", O+"/events?kind=attachment.add", olga, "").json(t)["events"].([]any); len(got) != 1 {
-		t.Fatalf("the server's report told in its source's tenant: %v", got)
+	// the source's tenant learns who sees its documents; the server too
+	if got := call(200, "GET", O+"/events?kind=documents.set", olga, "").json(t)["events"].([]any); len(got) != 1 ||
+		got[0].(map[string]any)["data"].(map[string]any)["tenant"] != "acme" {
+		t.Fatalf("documents.set in the source's tenant: %v", got)
 	}
+	if got := call(200, "GET", "/api/v1/events?kind=documents.set", sa, "").json(t)["events"].([]any); len(got) != 1 {
+		t.Fatalf("documents.set at the server: %v", got)
+	}
+	// the server's report told in its source's tenant (and the tenant's own notes too); the tenant's
+	// own act is not the server's
+	if got := call(200, "GET", O+"/events?kind=attachment.add", olga, "").json(t)["events"].([]any); len(got) != 2 {
+		t.Fatalf("attachment.add in other: %v", got)
+	}
+	for _, e := range call(200, "GET", "/api/v1/events?kind=attachment.add", sa, "").json(t)["events"].([]any) {
+		if strings.Contains(e.(map[string]any)["actor"].(string), "olga") || strings.Contains(e.(map[string]any)["actor"].(string), "tom") {
+			t.Fatalf("a tenant's own act at the server: %v", e)
+		}
+	}
+	// the rows page by the API's cursor
+	for _, n := range []string{"hex", "zip"} {
+		call(201, "PUT", T+"/documents/tenant:other/extensions/"+n, sa, "")
+	}
+	page1 := call(200, "GET", T+"/documents?limit=2", tom, "").json(t)
+	page2 := call(200, "GET", T+"/documents?limit=2&cursor="+url.QueryEscape(page1["next"].(string)), tom, "").json(t)
+	if len(page1["documents"].([]any)) != 2 || len(page2["documents"].([]any)) != 1 || page2["next"] != nil && page2["next"] != "" ||
+		page2["documents"].([]any)[0].(map[string]any)["name"] != "zip" {
+		t.Fatalf("pages: %v %v", page1, page2)
+	}
+	call(400, "GET", T+"/documents?cursor=bm9wZQ", tom, "")
 	call(204, "DELETE", V, sa, "")
 	call(404, "DELETE", V, sa, "")
 	if got := ids(T+"/extensions/geo/attachments", tom); len(got) != 0 {
@@ -253,7 +320,7 @@ func TestDocumentRoutes(t *testing.T) {
 	call(200, "GET", T+"/events?kind=documents.clear", tom, "")
 	// the server removes any document of the entry
 	call(204, "DELETE", S+"/tenant:other/extensions/geo/attachments/"+url.PathEscape(rid), sa, "")
-	if got := ids(O+"/extensions/geo/attachments", olga); len(got) != 0 {
+	if got := ids(O+"/extensions/geo/attachments", olga); len(got) != 1 || got[0] != onotes {
 		t.Fatalf("other after the removal: %v", got)
 	}
 }

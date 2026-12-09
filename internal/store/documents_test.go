@@ -13,8 +13,10 @@ import (
 
 // Spec 0053 phase 5b-2, with two tenants: a tenant sees a document of its own source (the server's
 // report on its build too), of an entry a server administrator made visible to it (a row per tenant,
-// type, source and name: another name, type or tenant sees nothing by it), or written by an upstream
-// source; nothing else. The server sees every document.
+// type, source and name: another name, type or tenant sees nothing by it; by a row the server's
+// documents and the source's own readers heads only, never one the source keeps to its
+// administrators nor an older version behind such a head), or written by an upstream source; nothing
+// else. The server sees every document.
 func TestDocumentRules(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -29,15 +31,24 @@ func TestDocumentRules(t *testing.T) {
 		for _, b := range []*store.Build{&ob, &ub} {
 			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, acme.ID, b) })
 		}
-		doc := func(title, source, body, writer string) string {
-			a := store.Attachment{Source: source, PackageType: pkgtype.DuckDBExtension, Name: "geo", BodyHash: body, Kind: store.KindNotes,
+		docOf := func(title, source, body, writer, kind, visibility, supersedes string) string {
+			a := store.Attachment{Source: source, PackageType: pkgtype.DuckDBExtension, Name: "geo", BodyHash: body, Kind: kind,
 				MediaType: "text/markdown", Title: title, Size: 1, ContentHash: strings.Repeat("0", 64), Summary: `{}`, WrittenBy: writer,
-				AttachedBy: "os:1:t", Visibility: store.VisibleReaders}
+				AttachedBy: "os:1:t", Visibility: visibility, Supersedes: supersedes}
 			inTx(t, s, func(tx *store.Tx) error { return tx.InsertAttachment(ctx, &a) })
 			return a.ID
 		}
+		doc := func(title, source, body, writer string) string {
+			return docOf(title, source, body, writer, store.KindNotes, store.VisibleReaders, "")
+		}
 		doc("own's server report", own, ob.BodyHash, store.WriterServer)
 		doc("own's notes", own, ob.BodyHash, store.WriterSource)
+		// the source's own, kept to its administrators; a readers SBOM superseded by an administrators one
+		docOf("own's private review", own, ob.BodyHash, store.WriterSource, store.KindReview, store.VisibleAdministrators, "")
+		old := docOf("own's old sbom", own, ob.BodyHash, store.WriterSource, store.KindSBOM, store.VisibleReaders, "")
+		docOf("own's new sbom", own, ob.BodyHash, store.WriterSource, store.KindSBOM, store.VisibleAdministrators, old)
+		// the server's, kept to administrators: a row shows it (its visibility is for the index)
+		docOf("own's server notes", own, ob.BodyHash, store.WriterServer, store.KindSBOM, store.VisibleAdministrators, "")
 		doc("upstream's server report", up, ub.BodyHash, store.WriterServer)
 		doc("upstream's own", up, ub.BodyHash, store.WriterSource) // an index brings these (6b)
 		sees := func(tenant string) []string {
@@ -67,9 +78,10 @@ func TestDocumentRules(t *testing.T) {
 				return err
 			})
 		}
-		check("the source", acme.ID, "own's server report", "own's notes", "upstream's own")
+		ownAll := []string{"own's server report", "own's notes", "own's private review", "own's old sbom", "own's new sbom", "own's server notes"}
+		check("the source", acme.ID, append(ownAll, "upstream's own")...)
 		check("another tenant", other.ID, "upstream's own")
-		check("the server", "", "own's server report", "own's notes", "upstream's server report", "upstream's own")
+		check("the server", "", append(ownAll, "upstream's server report", "upstream's own")...)
 		// rows of another name, another type, another tenant show nothing
 		set(other.ID, pkgtype.DuckDBExtension, own, "acl")
 		set(other.ID, "adbc_driver", own, "geo")
@@ -77,9 +89,9 @@ func TestDocumentRules(t *testing.T) {
 		check("rows of other entries", other.ID, "upstream's own")
 		// a server administrator's row shows the entry's documents, whoever wrote them
 		set(other.ID, pkgtype.DuckDBExtension, own, "geo")
-		check("a row of acme's geo", other.ID, "own's server report", "own's notes", "upstream's own")
+		check("a row of acme's geo", other.ID, "own's server report", "own's notes", "own's server notes", "upstream's own")
 		set(acme.ID, pkgtype.DuckDBExtension, up, "geo")
-		check("a row of the upstream's geo", acme.ID, "own's server report", "own's notes", "upstream's server report", "upstream's own")
+		check("a row of the upstream's geo", acme.ID, append(ownAll, "upstream's server report", "upstream's own")...)
 		// narrowed to a source: the rules still hold
 		if as, err := s.Documents(ctx, store.DocumentFilter{PackageType: pkgtype.DuckDBExtension, Name: "geo", Source: up, Tenant: other.ID}); err != nil ||
 			len(as) != 1 || as[0].Title != "upstream's own" {
@@ -121,9 +133,33 @@ func TestTenantDocuments(t *testing.T) {
 		if _, _, err := row("tenant", "acl", "os:1:a"); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("no source: %v", err)
 		}
-		rows, err := s.ListTenantDocuments(ctx, tn.ID)
+		rows, err := s.ListTenantDocuments(ctx, tn.ID, store.TenantDocumentsAfter{}, 0)
 		if err != nil || len(rows) != 2 || rows[0].Name != "acl" || rows[1].Source != src {
 			t.Fatalf("rows: %+v %v", rows, err)
+		}
+		// keyset pages by (type, source, name): a later name of the same source, then another type
+		if _, _, err := row(src, "hex", "os:1:a"); err != nil {
+			t.Fatal(err)
+		}
+		inTx(t, s, func(tx *store.Tx) error {
+			_, err := tx.SetTenantDocuments(ctx, &store.TenantDocuments{TenantID: tn.ID, PackageType: "adbc_driver", Source: src, Name: "aa", SetBy: "os:1:a"})
+			return err
+		})
+		var seen []string
+		after := store.TenantDocumentsAfter{}
+		for range 5 {
+			page, err := s.ListTenantDocuments(ctx, tn.ID, after, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page) == 0 {
+				break
+			}
+			seen = append(seen, page[0].PackageType+"/"+page[0].Name)
+			after = store.TenantDocumentsAfter{PackageType: page[0].PackageType, Source: page[0].Source, Name: page[0].Name}
+		}
+		if want := []string{"adbc_driver/aa", "duckdb_extension/acl", "duckdb_extension/geo", "duckdb_extension/hex"}; !slices.Equal(seen, want) {
+			t.Fatalf("pages: %v, want %v", seen, want)
 		}
 		clear := func() error {
 			return s.InTx(ctx, "", func(tx *store.Tx) error {
