@@ -1431,7 +1431,9 @@ and works after it, in the interim written with it. No new test waits out a real
      API's, the CLI's, e2e `revocations_test.go`).
    - Interim: upstreams are still a tenant's; their builds are taken back by the server (until 5b-6
      their tenant's administrators may purge them).
-   - *As built* (*implemented, 2026-12-09*; choices the plan left open are marked *(drafting)*):
+   - *As built* (*implemented, 2026-12-09*; choices the plan left open are marked *(drafting)*;
+     about 5,700 lines of Go written and 5,450 removed, 900 and 750 in the console and the docs, the
+     removal of the revocations import accounting for the rest of the plan's estimate):
      - **Migration `0070_taken_back`** (three dialects, `min_reader` 70, `liftClean(70)`, which lists
        `withdrawn_versions` up to 70 and `taken_back` from 71): `taken_back` with `ux_taken_back` alone
        (an index on its first four columns would repeat it); `withdrawn_versions`,
