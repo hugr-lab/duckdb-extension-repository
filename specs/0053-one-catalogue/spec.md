@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b planned, 5b-1 implemented (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 implemented (documents and their visibility)
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b planned, 5b-1 implemented (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 implemented (documents and their visibility), 5b-3 implemented (server licence rows)
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -1841,7 +1841,87 @@ and works after it, in the interim written with it. No new test waits out a real
      upstream package's licence, bundle-licence and licence-source tests, the serve package's, e2e
      `relay_test.go` and `licensebundle_test.go`.
    - Interim: the relay of a tenant's upstream writes server rows, which only that tenant serves until
-     5b-5.
+     5b-6 *(coordinator, 5b-3: 5b-5's interim keeps another tenant's upstream out of a tenant's
+     channels until the lift, so "until 5b-5" read "until 5b-6")*.
+   - *As built* (*implemented, 2026-12-09*; choices the plan left open are marked *(drafting)*; about
+     520 lines of Go written and 210 removed, 620 and 60 in tests, 210 and 20 in the console, 180 and
+     60 in the docs):
+     - **Migration `0072_server_licences`** (three dialects, `min_reader` 72, `liftClean(72)`, whose
+       list already holds `licenses`, and `tenant_documents` from 72): `licenses` made again, empty,
+       with an `id` key, `tenant_id` nullable (a foreign key to `tenants`), `ux_licenses_tenant` on
+       `(tenant_id, package_type, name, entry_source)` where it has a tenant and `ux_licenses_server`
+       on `(package_type, name, entry_source)` where it has none, `ix_licenses_upstream` kept. `source`
+       (`import`, `upstream`) and `upstream_id` stay: a tenant's row is an import, a server row an
+       upstream's, named by the upstream it came through *(drafting: kept for the answers' `source`
+       and `upstream`, with no check tying them to the level)*. `TestMigrationServerLicences` (three
+       dialects: a level-71 store holding a licence refused with nothing applied, a tenant's row and
+       the server row of one entry both stored, a second of either refused, a row of no tenant
+       refused, the indexes, `min_reader` 72).
+     - **The store** (`internal/store/licenses.go`): `License.TenantID` `""` is a server row
+       (`Level()`: `tenant` or `server`); every read and write names its level (`tenant_id = ?` or
+       `IS NULL`), `SetLicenseVisibility` and `DeleteLicense` by the row's id. What a tenant serves
+       (`servedBy`): its own rows, and the server rows of its sources' entries (`sourcesOf`, the
+       interim's: an upstream is a tenant's until 5b-6) that no row of its own holds; `ListLicenses`
+       and `NameLicenses` read it for a tenant and the server rows for `""`, `ServedLicense` (the
+       DuckDB routes) the tenant's row else the server row. **Precedence is by existence**: a tenant's
+       own row of the entry wins whatever its dates or state (one past its grace goes with the expiry
+       pass) *(drafting)*. `LaterLicenses` is per level, so `older` holds within an entry and level.
+       `UpstreamLicenses(upstream)` lists the server rows of the upstream's entry. `LicenseLock("")` is
+       the server's lock, `kista/licenses/server`.
+     - **The service** (`internal/licenses`): a tenant's `Import` writes its own row (by its
+       administrators, or a server administrator with the server token: Enterest's per-tenant
+       licences); `List`, `Get` and `Token` read what the tenant serves, each with `level`; a tenant's
+       `Remove` and `SetVisibility` act on its own rows, a server row it serves being `ErrServerRow`
+       (`403` `forbidden`). **The relay** writes the server row of its upstream's entry under the
+       server's lock, still in the upstream's tenant's transaction (a deleting tenant's upstream relays
+       nothing), verifying against the keys live for the entry in that tenant (the interim); it never
+       replaces or removes a tenant's import, so its `license.change` over an import goes, and
+       `replaces` loses its cross-upstream and import cases (only the entry's upstream writes its
+       server row). **A bundle's import** writes server rows the same way; its `superseded` refusal over
+       an administrator's import goes. `Exportable` carries what the exporting tenant serves.
+       `ExpireOnce` takes both levels, each under its level's lock. The server's methods,
+       `ServerList`, `ServerRemove` and `ServerSetVisibility`, are a server administrator's (P17's
+       minimal routes; no server administrator writes a server row).
+     - **Removal** *(drafting)*: an upstream's removal, and its tenant's deletion (the reaper's
+       `licenses` step takes the tenant's rows and the server rows its upstreams wrote, by
+       `upstream_id`), remove the server rows of its entry, as the relay's rows went with their
+       upstream; a tenant's import there stays under the entry's id form, as the Decisions keep a
+       removed source's licences. The relay governs the rows it mirrors.
+     - **Events**: a server row's `license.remove` (the relay's revocation, the expiry pass, an
+       upstream's removal, a server administrator's) and `license.change` are server events, `source`
+       the entry as the server's routes name it (`upstream:<id>`); a tenant's own row's stay its
+       tenant's; `license.sync` stays the upstream's tenant's until 5b-6 *(drafting)*.
+     - **Routes**: `GET /api/v1/licenses[?source=&type=]`, `DELETE /api/v1/licenses/{name}?source=` and
+       `POST …/{name}/public|private?source=`, a server administrator's (a tenant's token `404`), the
+       entry named `upstream:<id>` until 5b-5 (`ServerSource`), `If-Match` required on the writes as on
+       the tenant's routes; no `GET` of one row, so the old `/api/v1/licenses/keys` answers `405`. The
+       licence answers carry `level`.
+     - **Serving**: `-/licenses/<name>` and `-/licenses` serve, per channel, the licence the tenant
+       serves of the entry the channel serves the name from, under the unchanged key check (the
+       snapshot's live keys of the entry), so a server row reaches every tenant whose channel serves
+       its entry; until 5b-6 that is its upstream's tenant alone.
+     - **CLI** *(drafting: the plan put the server rows' CLI in 5c; the coordinator asked for it
+       here)*: `license list -server [-source upstream:<id>]`, `license remove|public|private -server
+       <name> -source upstream:<id>`; `license list` gains `LEVEL`, `license show` a `level:` line.
+     - **Console**: the tenant's Licences mark a server row (`server`, with its upstream), offer no
+       change of it, and an import over one says it takes precedence in the tenant (only the tenant's
+       own row is replaced, with `If-Match`); the server scope gains **Licences**, the server rows with
+       **Make public**, **Make private** and **Remove…** (`server-licenses.test.tsx`).
+     - **Tests**: the store's `TestMigrationServerLicences` and `TestServerLicences` (two tenants on
+       one licensed entry, an upstream's of the first: the server row served by the upstream's tenant,
+       its own row winning there and the server row served again once it goes, the second tenant's own
+       row its own and the server row none of its, `older` and a second row per level, expiry over both
+       levels), `TestReapTenant` (a tenant's upstream's server row reaped with it); the relay's
+       `TestLicenseRelay` and `TestLicenseSources` (server rows, an import beside them winning, never
+       replaced, the server row served again once it is removed, the upstream's removal told at the
+       server), the bundle's `TestBundleLicenses` (server rows beside the site's import), the serve
+       package's `TestServerLicenceServed` (a server row served on both routes, the tenant's row
+       winning, public, the key check), the API's `TestServerLicenceRoutes` (the tenant's `level`,
+       `403` on its writes of a server row, the server's routes, `If-Match`, the events at the server),
+       the CLI's `TestAdminLicense` (`LEVEL`, the `-server` forms), `TestReplaces`, the audit
+       registry and coverage, the console's unit and render tests. The DuckDB cases at the pin
+       (`e2e/licensebundle_test.go`, `relay_test.go`, `sdk_test.go`) pass unchanged: the relay's and a
+       bundle's licences are served from server rows.
 4. **5b-4, credentials at the server** (migration `0073_server_credentials`, precheck with
    `tenant_credentials`; about 700 written, 1,300 removed).
    - Schema: `credentials (id, name unique, token_url, client_id, scope, audience, prefix,
@@ -2018,8 +2098,12 @@ end it), documents with `written_by` and `source` in place of `origin` (`?writte
 /api/v1/catalogue/{source}/extensions/{ext}/attachments/{id}/readers`; the order: post the report
 once the build has landed in the catalogue (`400` before), then `POST …/{id}/readers`, then a row per
 entitled customer tenant; `documents.set` and `documents.clear` in the tenant, at the server and in
-the developer's tenant *(5b-2)*; no `publish` in grants; licences as today with `level` in
-the answers; the event watcher without `client_key.*` and the tenant credentials' kinds (a `kind` filter naming them is `400`),
+the developer's tenant *(5b-2)*; no `publish` in grants; licences as today, written per tenant with
+the server token on the tenant's route (`POST /api/v1/tenants/{t}/licenses?source=`), each answer
+with `level` (`tenant` for these), a tenant's own row winning over the entry's server row; a server
+row's changes (`license.remove`, `license.change`) server events, a tenant's write of a server row
+`403` `forbidden`, the server rows at `GET /api/v1/licenses` *(5b-3)*;
+the event watcher without `client_key.*` and the tenant credentials' kinds (a `kind` filter naming them is `400`),
 `upstream.*`, `bundle.*` and `license.sync` now server events; a take-back is a
 `catalogue.withdrawn` by `system:take-back` in each customer tenant whose channels hold it, at
 least once *(coordinator, review)*, and the act's `catalogue.withdrawn` and `catalogue.lift` are
@@ -2203,19 +2287,19 @@ take-backs.
 | 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a) |
 | 0010 | Source events are server events; the read by source |
 | 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2) |
-| 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows |
+| 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it (phase 5b-3) |
 | 0013, 0020, 0024 | Chart values, recipes and bootstrap express rules, follows and the tenant's keys |
 | 0014 | An import is the server's; an export carries the channel's index; feeds go |
 | 0016 | The collector is server-wide; the trim is upstream sources' only; a build's purge is refused under a release and keeps a tombstone; `catalogue.max_bytes` bounds a source's backlog, the builds no release holds (phase 5b-1) |
 | 0019 | The reaper deletes a tenant's rows only; its source stays, removed. A tenant's name is still never reused (the owner, 2026-12-08) |
-| 0021 | The licence-key mark goes; the tenant's own source records every build's keys, counted once released (phase 5a) |
+| 0021 | The licence-key mark goes; the tenant's own source records every build's keys, counted once released (phase 5a); a bundle's licences are server rows (phase 5b-3) |
 | 0022 | The kit publishes into the catalogue |
 | 0023 | One publisher per tenant: the tenant |
 | 0028, 0029, 0030, 0037 | Superseded |
 | 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go; succession goes (phase 4d, the owner's: a removed source's rule counts as none); `catalogue.max_entries` goes and `KeepLanded` becomes `catalogue.keep_landed` (phase 5a) |
 | 0032 | Lazy fetches fill the catalogue, admitted per asking tenant; the lazy gate (`upstreams.pull_max_per_host`) and the caller's share are settings (phase 5a) |
 | 0034 | The eager matrix is the server's registered DuckDB versions, or the upstream's list |
-| 0035 | Phase 2 goes; `older` within an entry; the tenant's own source is an entry (phase 5a) |
+| 0035 | Phase 2 goes; `older` within an entry; the tenant's own source is an entry (phase 5a); an entry holds a licence per level, a tenant's row and a server row (phase 5b-3) |
 | 0036 | Metadata by the entry's source; phase 2 goes |
 | 0038 | The limit `channels` only; `limits.ceilings.attachments` counts a writing source's own documents (`MaxSourceAttachments`), the server's uncounted (phase 5b-2) |
 | 0039 | A remote's revocations are no longer read or applied (phase 5b-1, *(owner, 2026-12-09)*); the dash routes go and the index marks a remote's take-backs for the mirror's administrators (6b) |

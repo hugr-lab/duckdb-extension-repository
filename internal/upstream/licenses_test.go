@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/license"
@@ -162,10 +163,21 @@ func TestLicenseRelay(t *testing.T) {
 			if a := en.repo.authorizations(); a[len(a)-1] != "Bearer T-sub" {
 				t.Fatalf("the relay's Authorization: %q", a[len(a)-1])
 			}
+			// spec 0053 phase 5b-3: a server row, which the upstream's tenant serves
 			l, ok := stored()
-			if !ok || l.Source != store.LicenseUpstream || l.UpstreamID != u.ID || l.Visibility != store.Private || l.Plan != "pro" {
+			if !ok || l.Source != store.LicenseUpstream || l.UpstreamID != u.ID || l.Visibility != store.Private || l.Plan != "pro" ||
+				l.TenantID != "" || l.Level() != store.LevelServer {
 				t.Fatalf("stored: %+v", l)
 			}
+			server := func() store.License {
+				t.Helper()
+				ls, err := en.st.ListLicenses(ctx, "", pkgtype.DuckDBExtension)
+				if err != nil || len(ls) != 1 || ls[0].Entry != store.UpstreamSource(u.ID) {
+					t.Fatalf("the server rows: %+v %v", ls, err)
+				}
+				return ls[0]
+			}
+			server()
 			if due() {
 				t.Fatal("due right after a run")
 			}
@@ -173,8 +185,15 @@ func TestLicenseRelay(t *testing.T) {
 				t.Fatal("the same answer again is not unchanged")
 			}
 
-			// a changed plan replaces it, keeping its visibility
-			if _, err := svc.SetVisibility(ctx, admin, "acme", "", "tresor", "upstream:acme-repo", store.Public, 0); err != nil {
+			// a changed plan replaces it, keeping its visibility: the server's (the tenant's write is
+			// refused, spec 0053 phase 5b-3)
+			if _, err := svc.SetVisibility(ctx, admin, "acme", "", "tresor", "upstream:acme-repo", store.Public, 0); !errors.Is(err, licenses.ErrServerRow) {
+				t.Fatalf("the tenant makes a server row public: %v", err)
+			}
+			if err := svc.Remove(ctx, admin, "acme", "", "tresor", "upstream:acme-repo", 0); !errors.Is(err, licenses.ErrServerRow) {
+				t.Fatalf("the tenant removes a server row: %v", err)
+			}
+			if _, err := svc.ServerSetVisibility(ctx, admin, "", "tresor", store.UpstreamSource(u.ID), store.Public, 0); err != nil {
 				t.Fatal(err)
 			}
 			en.answer(t, lic.sign("tresor", "enterprise", now-30, now+30*day))
@@ -208,8 +227,8 @@ func TestLicenseRelay(t *testing.T) {
 				t.Fatal("a revoked licence is still stored")
 			}
 
-			// an import into the upstream's entry, and the relay against it: the later expiry wins, an
-			// earlier one is refused
+			// spec 0053 phase 5b-3: an import into the upstream's entry is the tenant's own row, which wins
+			// in the tenant; the relay changes only its server row beside it, never the import
 			imported := lic.sign("tresor", "pro", now-10, now+60*day)
 			if _, err := svc.Import(ctx, admin, "acme", "", "upstream:acme-repo", imported, licenses.Create); err != nil {
 				t.Fatal(err)
@@ -218,8 +237,15 @@ func TestLicenseRelay(t *testing.T) {
 				t.Fatalf("an import over a stored licence without If-Match: %v", err)
 			}
 			en.answer(t, lic.sign("tresor", "pro", now, now+30*day))
-			if res := run(); res.Counts["refused"] != 1 || res.Refused[0].Rule != "superseded" {
-				t.Fatalf("a shorter relayed licence: %+v", res)
+			if res := run(); res.Counts["stored"] != 1 || res.Counts["refused"] != 0 {
+				t.Fatalf("a relayed licence beside an import: %+v", res)
+			}
+			if l, _ := stored(); l.Level() != store.LevelTenant || l.Token != imported {
+				t.Fatalf("the tenant serves its import: %+v", l)
+			}
+			if sv, ok, err := svc.Serve(ctx, en.tenantID(t), pkgtype.DuckDBExtension, "tresor", store.UpstreamSource(u.ID)); err != nil || !ok ||
+				sv.Token != imported {
+				t.Fatalf("served: %+v %v %v", sv, ok, err)
 			}
 			longer := lic.sign("tresor", "pro", now, now+90*day)
 			en.answer(t, longer)
@@ -227,13 +253,23 @@ func TestLicenseRelay(t *testing.T) {
 				t.Fatalf("a longer relayed licence: %+v", res)
 			}
 			// spec 0037: an older one (a remote restored from a backup, a stale token), though it lasts
-			// longer, is refused by the rule older; the stored licence stays
+			// longer, is refused by the rule older within the server rows; the stored licence stays
 			en.answer(t, lic.sign("tresor", "pro", now-20, now+120*day))
 			if res := run(); res.Counts["refused"] != 1 || res.Refused[0].Rule != licenses.RuleOlder || res.Counts["replaced"] != 0 {
 				t.Fatalf("an older relayed licence: %+v", res)
 			}
-			if l, _ := stored(); l.ExpiresAt != now+90*day {
+			if l := server(); l.ExpiresAt != now+90*day {
 				t.Fatalf("after an older relayed licence: %+v", l)
+			}
+			if l, _ := stored(); l.Token != imported {
+				t.Fatalf("the import after the relays: %+v", l)
+			}
+			// the import removed, the tenant serves the server row again
+			if err := svc.Remove(ctx, admin, "acme", "", "tresor", "upstream:acme-repo", 0); err != nil {
+				t.Fatal(err)
+			}
+			if l, _ := stored(); l.Level() != store.LevelServer || l.Token != longer {
+				t.Fatalf("the server row served again: %+v", l)
 			}
 			en.answer(t, longer)
 
@@ -286,14 +322,17 @@ func TestLicenseRelay(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// removing the upstream removes what it relayed, recorded
+			// removing the upstream removes what it relayed, recorded at the server (spec 0053 phase 5b-3)
 			if err := en.up.Remove(ctx, admin, "acme", u.Name, 0); err != nil {
 				t.Fatal(err)
 			}
 			if _, ok := stored(); ok {
 				t.Fatal("the removed upstream's licence is still stored")
 			}
-			evs, err := en.st.ListEvents(ctx, en.tenantID(t), store.EventFilter{Kind: "license.remove", Limit: 100})
+			if ls, err := en.st.ListLicenses(ctx, "", pkgtype.DuckDBExtension); err != nil || len(ls) != 0 {
+				t.Fatalf("the removed upstream's server rows: %+v %v", ls, err)
+			}
+			evs, err := en.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "license.remove", Limit: 100})
 			if err != nil {
 				t.Fatal(err)
 			}

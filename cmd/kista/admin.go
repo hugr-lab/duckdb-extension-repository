@@ -215,7 +215,9 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   license keys <tenant> [<name>] [-source s] [-type t]   the live licence keys of the tenant's builds, by name, each
                                                   with the entries it is live for and their builds declaring
                                                   it: what an import into each accepts (spec 0035)
-  license list <tenant> [-source s] [-type t]
+  license list <tenant> [-source s] [-type t]      the licences the tenant serves: its own (LEVEL tenant) and the
+                                                  server rows it serves (LEVEL server: relayed, or brought by a
+                                                  bundle; spec 0053), a tenant's own winning in its entry
   license show|token <tenant> <name> [-source s] [-type t]   a licence's claims and state, or its token as
                                                   received; -source: the licence's entry, where the extension
                                                   has licences in several (spec 0035)
@@ -226,7 +228,11 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   -replace replaces the licence stored there; -type: its
                                                   package type (spec 0034), duckdb_extension by default
   license remove|public|private <tenant> <name> -source s [-type t]   -source: the licence's entry (a removed
-                                                  upstream's id form for remove)
+                                                  upstream's id form for remove); the tenant's own rows only
+  license list -server [-source upstream:<id>] [-type t]   the server rows: licences the relay and bundles
+                                                  brought, served by every tenant whose channel serves the entry
+  license remove|public|private -server <name> -source upstream:<id> [-type t]   a server row removed, or made
+                                                  public or private in every tenant serving it
   license verify <file|-> -key <pem>              check a licence offline against a public key
   events list [-server] [-kind <k>] [-subject <prefix>] [-actor <a>] [-since <RFC 3339>] [-limit <n>]
               [-follow] [-format table|jsonl] [<tenant>]          the event buffer (spec 0010), newest first

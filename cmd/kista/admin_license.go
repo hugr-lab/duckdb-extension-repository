@@ -18,21 +18,23 @@ import (
 
 // license manages a tenant's licences (spec 0012): kista stores what verifies against a key its
 // extension's live builds declare (spec 0021), in the catalogue entry each write names (spec 0035),
-// and issues nothing.
+// and issues nothing. With -server, the server rows the relay and bundles write (spec 0053 phase
+// 5b-3): listed, removed, made public or private.
 func (a *adminCmd) license(ctx context.Context, sub string, args []string) error {
 	fs := flag.NewFlagSet("license", flag.ContinueOnError)
 	replace := fs.Bool("replace", false, "")
 	keyFile := fs.String("key", "", "")
-	ptype := fs.String("type", "", "")    // spec 0034: the licence's package type ("": the default)
-	source := fs.String("source", "", "") // spec 0035: the licence's entry, by its source ("": on a read, the name's only one)
+	ptype := fs.String("type", "", "")     // spec 0034: the licence's package type ("": the default)
+	source := fs.String("source", "", "")  // spec 0035: the licence's entry, by its source ("": on a read, the name's only one)
+	server := fs.Bool("server", false, "") // spec 0053 phase 5b-3: the server rows
 	pos, err := flags(fs, args)
 	if err != nil {
 		return err
 	}
 	ls := a.svc.Licenses
 	show := func(v licenses.View) {
-		fmt.Fprintf(a.out, "name: %s\nentry: %s\nid: %s\nissuer: %s\nholder: %s %s\nplan: %s\nstatus: %s\n", v.Name, v.Entry, v.ID, v.Issuer,
-			v.HolderID, v.Holder, v.Plan, v.Status)
+		fmt.Fprintf(a.out, "name: %s\nentry: %s\nlevel: %s\nid: %s\nissuer: %s\nholder: %s %s\nplan: %s\nstatus: %s\n", v.Name, v.Entry, v.Level,
+			v.ID, v.Issuer, v.HolderID, v.Holder, v.Plan, v.Status)
 		fmt.Fprintf(a.out, "issued: %s\nexpires: %s\ngrace until: %s\nkey: %s\nsource: %s\n", v.IssuedAt, v.ExpiresAt, v.GraceUntil, v.Key,
 			v.Source)
 		if v.Upstream != "" {
@@ -56,6 +58,45 @@ func (a *adminCmd) license(ctx context.Context, sub string, args []string) error
 			b, err = os.ReadFile(path)
 		}
 		return strings.TrimSpace(string(b)), err
+	}
+	list := func(vs []licenses.View) {
+		a.table("NAME\tENTRY\tLEVEL\tPLAN\tHOLDER\tSTATUS\tEXPIRES\tSOURCE\tVISIBILITY", func(w io.Writer) {
+			for _, v := range vs {
+				src := v.Source
+				if v.Upstream != "" {
+					src += ":" + v.Upstream
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.Entry, v.Level, v.Plan, v.HolderID, v.Status, v.ExpiresAt, src,
+					v.Visibility)
+			}
+		})
+	}
+	if *server { // spec 0053 phase 5b-3: the server rows, named by their entry as the server's routes do (upstream:<id>)
+		if (sub == "remove" || sub == "public" || sub == "private") && *source == "" {
+			return fmt.Errorf("%w: license %s -server needs -source <entry> (upstream:<id>)", errUsage, sub)
+		}
+		switch {
+		case sub == "list" && len(pos) == 0:
+			vs, err := ls.ServerList(ctx, a.actor, *ptype, *source)
+			if err != nil {
+				return err
+			}
+			list(vs)
+		case sub == "remove" && len(pos) == 1:
+			if err := ls.ServerRemove(ctx, a.actor, *ptype, pos[0], *source, 0); err != nil {
+				return err
+			}
+			a.logf("license remove -server %s in %s", pos[0], *source)
+		case (sub == "public" || sub == "private") && len(pos) == 1:
+			vis := map[string]string{"public": store.Public, "private": store.Private}[sub]
+			if _, err := ls.ServerSetVisibility(ctx, a.actor, *ptype, pos[0], *source, vis, 0); err != nil {
+				return err
+			}
+			a.logf("license %s -server %s in %s", sub, pos[0], *source)
+		default:
+			return errUsage
+		}
+		return nil
 	}
 	// spec 0035: every write names its entry, refused before any call without one
 	if (sub == "import" || sub == "remove" || sub == "public" || sub == "private") && *source == "" {
@@ -89,15 +130,7 @@ func (a *adminCmd) license(ctx context.Context, sub string, args []string) error
 		if err != nil {
 			return err
 		}
-		a.table("NAME\tENTRY\tPLAN\tHOLDER\tSTATUS\tEXPIRES\tSOURCE\tVISIBILITY", func(w io.Writer) {
-			for _, v := range vs {
-				src := v.Source
-				if v.Upstream != "" {
-					src += ":" + v.Upstream
-				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.Entry, v.Plan, v.HolderID, v.Status, v.ExpiresAt, src, v.Visibility)
-			}
-		})
+		list(vs)
 	case sub == "show" && len(pos) == 2:
 		v, err := ls.Get(ctx, a.actor, pos[0], *ptype, pos[1], *source)
 		if err != nil {

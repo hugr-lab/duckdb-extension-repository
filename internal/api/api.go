@@ -815,6 +815,12 @@ func init() {
 		{"tenants/{t}/licenses/{name}/private", map[string]rule{http.MethodPost: m(pathAdmin, licenseRoute(licenseVisibility(store.Private)))}},
 		{"tenants/{t}/upstreams/{name}/licenses", map[string]rule{http.MethodGet: m(pathAdmin, licenseRoute((*Handler).licenseSync))}},
 		{"tenants/{t}/upstreams/{name}/licenses/sync", map[string]rule{http.MethodPost: m(pathAdmin, licenseRoute((*Handler).syncLicenses))}},
+		// spec 0053 phase 5b-3: the server rows (relayed, or brought by a bundle), a server
+		// administrator's to read, remove and make public or private
+		{"licenses", map[string]rule{http.MethodGet: m(serverAdmin, licenseRoute((*Handler).serverLicenses))}},
+		{"licenses/{name}", map[string]rule{http.MethodDelete: m(serverAdmin, licenseRoute((*Handler).removeServerLicense))}},
+		{"licenses/{name}/public", map[string]rule{http.MethodPost: m(serverAdmin, licenseRoute(serverLicenseVisibility(store.Public)))}},
+		{"licenses/{name}/private", map[string]rule{http.MethodPost: m(serverAdmin, licenseRoute(serverLicenseVisibility(store.Private)))}},
 		{"tenants/{t}/upstreams/{name}/cells", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).listCells)}},
 		{"tenants/{t}/upstreams/{name}/extensions", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).listEntries),
 			http.MethodPost: mb(pathAdmin, (*Handler).putEntry)}},
@@ -1202,6 +1208,7 @@ func takesType(pattern, method string) bool {
 		strings.HasPrefix(pattern, "tenants/{t}/extensions/{ext}/attachments"), strings.HasPrefix(pattern, "tenants/{t}/catalogue"),
 		strings.HasPrefix(pattern, "catalogue/"),             // spec 0053 phase 5b-1: the server's take-backs; 5b-2: its documents
 		strings.HasPrefix(pattern, "tenants/{t}/documents/"), // spec 0053 phase 5b-2: an entry's documents' visibility
+		strings.HasPrefix(pattern, "licenses"),               // spec 0053 phase 5b-3: the server rows
 		strings.HasPrefix(pattern, "tenants/{t}/stats/"), strings.HasPrefix(pattern, "tenants/{t}/licenses"),
 		strings.HasPrefix(pattern, "tenants/{t}/license-keys"), pattern == "tenants/{t}/channel-order": // spec 0043: an order is of one type
 		return true

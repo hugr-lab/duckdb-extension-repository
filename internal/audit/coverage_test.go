@@ -154,7 +154,9 @@ var writes = map[string]map[string][]audit.Kind{
 	},
 	"licenses.Service": {
 		"Import": {"license.import"}, "Remove": {"license.remove"}, "SetVisibility": {"license.change"},
-		"RunUpstream": {"license.sync", "license.remove", "license.change"}, "ExpireOnce": {"license.remove"},
+		"RunUpstream": {"license.sync", "license.remove"}, "ExpireOnce": {"license.remove"},
+		// spec 0053 phase 5b-3: the server rows, a server administrator's
+		"ServerRemove": {"license.remove"}, "ServerSetVisibility": {"license.change"}, "ServerList": nil,
 		"Sync": nil, "List": nil, "Get": nil, "Token": nil, "LastSync": nil, "LicenseKeys": nil, "Serve": nil, "WithAuthz": nil,
 		"Exportable": nil, "ApplyBundle": nil, // a bundle's licences are recorded by the import's bundle.import
 	},
@@ -770,6 +772,27 @@ func TestCoverage(t *testing.T) {
 	}), "follow.set", "upstream.add") // spec 0053 phase 4b: an upstream made in a channel is followed there
 	en.expect("upstream.Service.ResetBundle", do(func() error { _, err := en.up.ResetBundle(rctx, admin, "acme", "offline"); return err }),
 		"bundle.reset")
+	// spec 0053 phase 5b-3: a server row in the offline upstream's entry (as a bundle's import writes
+	// one), made public and removed by a server administrator, told at the server
+	offline, err := en.up.Get(rctx, admin, "acme", "offline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InTx(ctx, "", func(tx *store.Tx) error {
+		l := store.License{PackageType: pkgtype.Default, Name: "inet", Entry: store.UpstreamSource(offline.ID), LicenseID: "l2",
+			Issuer: "https://issuer.example", HolderID: "acme", Plan: "pro", Token: licTok, Key: "k", IssuedAt: 1, ExpiresAt: 2,
+			GraceUntil: base.Unix() + 86400, Source: store.LicenseUpstream, UpstreamID: offline.ID, Visibility: store.Private, Actor: "system:licenses"}
+		return tx.PutLicense(ctx, &l, 0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	en.expect("licenses.Service.ServerSetVisibility", do(func() error {
+		_, err := lic.ServerSetVisibility(rctx, admin, "", "inet", store.UpstreamSource(offline.ID), store.Public, 0)
+		return err
+	}), "license.change")
+	en.expect("licenses.Service.ServerRemove", do(func() error {
+		return lic.ServerRemove(rctx, admin, "", "inet", store.UpstreamSource(offline.ID), 0)
+	}), "license.remove")
 	en.expect("tenants.Service.CreatePassthrough", do(func() error {
 		_, err := en.ten.CreatePassthrough(rctx, admin, "acme", "autoload", "offline")
 		return err
@@ -843,7 +866,9 @@ func TestCoverage(t *testing.T) {
 	serverWide := map[string]bool{"tenants.Service.CreateTenant": true, "tenants.Service.CreateTenantWithLimits": true, "tenants.Service.AddVersion": true, "tenants.Service.AddVersionCAPI": true,
 		// spec 0053 phase 5b-1: any source's build, a deleting tenant's included; the server's take-backs
 		// and lifts (the ops above take its route) reach a deleting tenant's source, told at the server
-		"release.Service.PurgeBuild": true, "release.Service.TakeBack": true, "release.Service.LiftTakeBack": true}
+		"release.Service.PurgeBuild": true, "release.Service.TakeBack": true, "release.Service.LiftTakeBack": true,
+		// spec 0053 phase 5b-3: the server rows, which are no tenant's
+		"licenses.Service.ServerSetVisibility": true, "licenses.Service.ServerRemove": true}
 	tid := en.tenantID()
 	chans, err := st.ListChannels(ctx, "acme")
 	if err != nil {

@@ -1,8 +1,10 @@
-// Package licenses keeps a tenant's licences (spec 0012 phase 1a): an administrator's import, the
-// relay from credentialed upstreams, removal and visibility, and what the DuckDB routes serve.
-// kista issues nothing: every licence it stores verifies against a key that a live build of its
-// extension declares, recorded from a trusted source (spec 0021). A licence belongs to a catalogue
-// entry (spec 0035): a source's builds of the name in the tenant, named by every write; it verifies
+// Package licenses keeps licences (spec 0012 phase 1a): a tenant's rows, imported by its
+// administrators or a server administrator, and the server rows the relay from credentialed upstreams
+// and bundles write (spec 0053 phase 5b-3), every tenant whose channel serves their entry serving
+// them, a tenant's own row of the entry winning there; removal and visibility, and what the DuckDB
+// routes serve. kista issues nothing: every licence it stores verifies against a key that a live
+// build of its extension declares, recorded from a trusted source (spec 0021). A licence belongs to a
+// catalogue entry (spec 0035): a source's builds of the name, named by every write; it verifies
 // against that entry's own keys, and a channel serves the licence of the entry it serves the name
 // from.
 package licenses
@@ -36,6 +38,10 @@ var (
 	// ErrSources is a licence read without its entry where the name has licences in several
 	// entries (spec 0033 phase B; spec 0035).
 	ErrSources = errors.New("licenses: the extension has licences in several entries")
+	// ErrServerRow is a tenant's write of a licence the tenant serves from a server row (spec 0053
+	// phase 5b-3): the server's, removed or changed by a server administrator only.
+	ErrServerRow = errors.New("licenses: the licence is a server row (relayed, or brought by a bundle): a server administrator removes it or " +
+		"changes its visibility (/api/v1/licenses); a licence imported into the entry here takes precedence over it")
 )
 
 // RuleOlder refuses a licence older (by iat) than the one its entry holds, from the same issuer for
@@ -84,7 +90,8 @@ type View struct {
 	PackageType string `json:"package_type,omitempty"`
 	Name        string `json:"name"`
 	// Entry is the licence's catalogue entry (spec 0035), by its source: upstream:<name>,
-	// tenant:<name>, or a removed upstream's upstream-id:<id>.
+	// tenant:<name>, or a removed upstream's upstream-id:<id>; on the server's routes as stored,
+	// upstream:<id> (spec 0053 phase 5b-3).
 	Entry      string            `json:"entry"`
 	ID         string            `json:"id"`
 	Issuer     string            `json:"issuer"`
@@ -100,10 +107,13 @@ type View struct {
 	Source     string            `json:"source"` // how it arrived: import or upstream
 	Upstream   string            `json:"upstream,omitempty"`
 	Visibility string            `json:"visibility"`
-	Status     license.Status    `json:"status"`
-	Version    int64             `json:"-"`
-	Claims     *license.Claims   `json:"-"`
-	Created    bool              `json:"-"` // an import stored it where none was
+	// Level is the row's level (spec 0053 phase 5b-3): tenant (the tenant's own) or server (relayed,
+	// or brought by a bundle, served by every tenant whose channel serves the entry)
+	Level   string          `json:"level"`
+	Status  license.Status  `json:"status"`
+	Version int64           `json:"-"`
+	Claims  *license.Claims `json:"-"`
+	Created bool            `json:"-"` // an import stored it where none was
 }
 
 func seconds(n int64) string { return time.Unix(n, 0).UTC().Format(time.RFC3339) }
@@ -140,7 +150,7 @@ func (lb labels) named(src, given string) bool { return given == lb.of(src) || g
 func (s *Service) view(ctx context.Context, lb labels, l store.License) View {
 	v := View{Name: l.Name, Entry: lb.of(l.Entry), ID: l.LicenseID, Issuer: l.Issuer, HolderID: l.HolderID, Holder: l.Holder, Plan: l.Plan,
 		IssuedAt: seconds(l.IssuedAt), ExpiresAt: seconds(l.ExpiresAt), GraceUntil: seconds(l.GraceUntil), Key: l.Key,
-		Source: l.Source, Visibility: l.Visibility, Version: l.Version}
+		Source: l.Source, Visibility: l.Visibility, Level: l.Level(), Version: l.Version}
 	if l.PackageType != pkgtype.Default {
 		v.PackageType = l.PackageType
 	}
@@ -178,8 +188,9 @@ func parseType(t string) (string, error) {
 	return t, nil
 }
 
-// List lists a tenant's licences of a package type ("": the default), of one entry (its source's
-// label or id form; "": every entry).
+// List lists the licences a tenant serves of a package type ("": the default): its rows and the
+// server rows it serves (spec 0053 phase 5b-3: Level), of one entry (its source's label or id form;
+// "": every entry).
 func (s *Service) List(ctx context.Context, a authz.Actor, tenant, packageType, source string) ([]View, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
@@ -239,8 +250,8 @@ func (s *Service) licenseOf(ctx context.Context, tx *store.Tx, lb labels, tenant
 	return pick(ls, lb, name, source)
 }
 
-// Get reads a tenant's licence for a package (type, "": the default; name) in an entry (its source's
-// label or id form; "": the name's only licence).
+// Get reads the licence a tenant serves for a package (type, "": the default; name) in an entry (its
+// source's label or id form; "": the name's only licence): its row, or the server row it serves.
 func (s *Service) Get(ctx context.Context, a authz.Actor, tenant, packageType, name, source string) (View, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
@@ -263,7 +274,7 @@ func (s *Service) Get(ctx context.Context, a authz.Actor, tenant, packageType, n
 	return s.view(ctx, lb, l), nil
 }
 
-// Token is the stored licence's token, as received (the CLI's license token).
+// Token is the token of the licence a tenant serves, as received (the CLI's license token).
 func (s *Service) Token(ctx context.Context, a authz.Actor, tenant, packageType, name, source string) (string, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
@@ -530,7 +541,7 @@ func typed(f map[string]any, packageType string) map[string]any {
 
 // Remove removes a tenant's licence of a package (type, "": the default; name) in the entry the
 // caller names by its source (spec 0035: required; a removed source's by its id form)
-// (expected: its version; 0 any).
+// (expected: its version; 0 any): its own row only, a server row it serves being ErrServerRow.
 func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, packageType, name, source string, expected int64) error {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
@@ -549,6 +560,9 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, packageType
 	}
 	return s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseLock(t.ID)}, func(tx *store.Tx) error {
 		l, err := tx.GetLicense(ctx, t.ID, packageType, name, src)
+		if errors.Is(err, store.ErrNotFound) {
+			err = serverRow(ctx, tx, packageType, name, src, err)
+		}
 		if errors.Is(err, store.ErrNotFound) && !live {
 			return fmt.Errorf("%w: ?source= %q is removed, and its entry holds no licence of %s", store.ErrInvalid, source, name)
 		}
@@ -563,8 +577,9 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, packageType
 	})
 }
 
-// SetVisibility makes a licence private or public, in the entry the caller names by its source
-// (spec 0035: required) (expected: its version; 0 any).
+// SetVisibility makes a tenant's licence private or public, in the entry the caller names by its
+// source (spec 0035: required) (expected: its version; 0 any): its own row only, a server row it
+// serves being ErrServerRow.
 func (s *Service) SetVisibility(ctx context.Context, a authz.Actor, tenant, packageType, name, source, visibility string, expected int64) (View, error) {
 	t, err := s.tenant(ctx, a, tenant)
 	if err != nil {
@@ -586,7 +601,9 @@ func (s *Service) SetVisibility(ctx context.Context, a authz.Actor, tenant, pack
 		if err := recheck(ctx, tx, t.ID, src, source); err != nil {
 			return err
 		}
-		if l, err = tx.GetLicense(ctx, t.ID, packageType, name, src); err != nil {
+		if l, err = tx.GetLicense(ctx, t.ID, packageType, name, src); errors.Is(err, store.ErrNotFound) {
+			return serverRow(ctx, tx, packageType, name, src, err)
+		} else if err != nil {
 			return err
 		}
 		if expected == 0 {
@@ -607,15 +624,28 @@ func (s *Service) SetVisibility(ctx context.Context, a authz.Actor, tenant, pack
 	return s.view(ctx, lb, l), nil
 }
 
+// serverRow is a tenant's write's refusal where its entry holds no row of the tenant (notFound):
+// ErrServerRow when a server row of the entry is there, which the tenant serves (the entry is one of
+// its sources, as the write's checks found), else notFound.
+func serverRow(ctx context.Context, tx *store.Tx, packageType, name, entry string, notFound error) error {
+	if _, err := tx.GetLicense(ctx, "", packageType, name, entry); err == nil {
+		return ErrServerRow
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	return notFound
+}
+
 // Served adapts the service to the DuckDB routes (serve.Licenses).
 type Served struct{ *Service }
 
 // Enabled reports whether licensing is on (licenses.enabled).
 func (s Served) Enabled() bool { return s.Service.Enabled }
 
-// List is every licence of a tenant of a package type (a channel's: spec 0034, a licence is served
-// only by a channel of its type), of every entry, whose grace lasts and whose key the server does
-// not refuse; the route keeps those of the entries its channel serves the names from.
+// List is every licence a tenant serves of a package type (a channel's: spec 0034, a licence is
+// served only by a channel of its type; spec 0053 phase 5b-3: its rows and the server rows it
+// serves), of every entry, whose grace lasts and whose key the server does not refuse; the route
+// keeps those of the entries its channel serves the names from.
 func (s Served) List(ctx context.Context, tenantID, packageType string) ([]store.License, error) {
 	if !s.Service.Enabled {
 		return nil, nil
@@ -635,14 +665,15 @@ func (s Served) List(ctx context.Context, tenantID, packageType string) ([]store
 }
 
 // Serve is what a DuckDB route serves for a package (the channel's type, a name) in a tenant from an
-// entry (the source the channel serves the name from, spec 0035): the stored licence of that entry
-// while its grace lasts and its key is not refused (ok false: none, past its grace, or refused). The
-// route serves it only in a channel where a live build of the entry declares its key.
+// entry (the source the channel serves the name from, spec 0035): the licence the tenant serves of
+// that entry (spec 0053 phase 5b-3: its own row, else the server row), while its grace lasts and its
+// key is not refused (ok false: none, past its grace, or refused). The route serves it only in a
+// channel where a live build of the entry declares its key.
 func (s *Service) Serve(ctx context.Context, tenantID, packageType, name, source string) (store.License, bool, error) {
 	if !s.Enabled || source == "" {
 		return store.License{}, false, nil
 	}
-	l, err := s.Store.GetLicense(ctx, tenantID, packageType, name, source)
+	l, err := s.Store.ServedLicense(ctx, tenantID, packageType, name, source)
 	if errors.Is(err, store.ErrNotFound) {
 		return l, false, nil
 	}

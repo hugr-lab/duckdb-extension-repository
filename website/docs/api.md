@@ -444,14 +444,20 @@ See [Upstreams](upstreams.md).
 | `GET …/upstreams/{name}/licenses`; `POST …/upstreams/{name}/licenses/sync` | tenant admin |
 | `GET …/upstreams/{name}/names[?prefix=&limit=&after=]` | tenant admin: the names a mirror's `*` took from its kista remote ([`*` on a mirror of a kista](upstreams.md#on-a-mirror-of-a-kista)), `{"names": [...], "next"}`; none without `*`. The upstream's answer carries their number, `discovered`, on a mirror with `*` |
 | `GET tenants/{t}/license-keys[?source=]`, `GET …/license-keys/{name}[?source=]` | tenant admin: the tenant's live licence keys, each with the entries it is live for |
+| `GET licenses[?source=&type=]` | server: the [server rows](licensing.md#server-rows), `{"licenses": [...]}`, of one entry with `?source=upstream:<id>` |
+| `DELETE licenses/{name}?source=`; `POST licenses/{name}/public?source=`, `…/private?source=` (`If-Match`, `*` for any) | server: a server row removed, or made public or private in every tenant that serves it |
 
 A licence is answered as its claims and state (`name`, `entry`, `id`, `issuer`, `holder_id`,
 `holder`, `plan`, `versions`, `limits`, `issued_at`, `expires_at`, `grace_until`, `key`, `source`,
-`upstream`, `visibility`, `status`, `etag`), never with the token. A tenant holds a licence per
+`upstream`, `visibility`, `level`, `status`, `etag`), never with the token. A tenant holds a licence per
 catalogue entry (spec 0035): `entry` is the licence's entry, by its source (`upstream:<name>`,
 `tenant:<tenant>`, or a removed upstream's `upstream-id:<id>`), and `source` how
 it arrived (`import` or `upstream`): the query's `?source=` names the entry, the answer's `source`
-is how the licence arrived. Every write (the import, `DELETE`, `…/public`, `…/private`)
+is how the licence arrived. `level` is `tenant` for the tenant's own row or `server` for a
+[server row](licensing.md#server-rows) it serves (spec 0053: relayed from an upstream or brought by
+a bundle; `source` `upstream`); a tenant's list shows, per entry, its own row where it has one, else
+the server row. A tenant's `DELETE`, `…/public` and `…/private` act on its own rows only: on an entry
+whose licence is a server row they answer `403` `forbidden`. Every write (the import, `DELETE`, `…/public`, `…/private`)
 **requires** `?source=` naming the entry (`upstream:<name>`, `tenant:<tenant>`,
 `upstream-id:<id>`), given once: `400` without it or given twice, and `400` naming why for
 a malformed form, a source that is no upstream of the tenant nor the tenant, a removed
@@ -487,6 +493,15 @@ A licence is a
 package's (spec 0034): these
 routes take `?type=` (`duckdb_extension` by default), an import stores the licence under that type,
 and a channel serves only its own type's licences. See [Licensing](licensing.md).
+
+The server's routes name a server row's entry as the server's routes name an upstream,
+`upstream:<id>` (until upstreams are the server's), in `?source=` and in `entry`; a write requires
+`?source=` (`400` without it, or naming no source) and `If-Match` (`428` without it, `412` for a
+stale one); `404` for an entry with no server row of the name. A tenant's token on them is `404`.
+They are told at the server (`license.remove`, reason `admin`; `license.change`), never in a tenant.
+A server row is written only by an upstream's relay or a bundle's import: there is no `POST
+licenses`. A licence a server administrator writes for a tenant is the tenant's own row, imported on
+the tenant's route with the server token.
 
 ### Identity, grants and groups
 

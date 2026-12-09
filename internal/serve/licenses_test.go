@@ -2,6 +2,7 @@ package serve
 
 import (
 	"bytes"
+	"crypto/rsa"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/license/vectors"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/licenses"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -274,4 +276,114 @@ SELECT ?, kid, pem, 'upstream', ?, recorded_at FROM build_license_keys WHERE bui
 		t.Fatal(err)
 	}
 	missing("switched back")
+}
+
+// Spec 0053 phase 5b-3: a server row (as an upstream's relay or a bundle writes one) in the entry a
+// channel serves the name from is served there, on both licence routes, while a live build of the
+// entry declares its key; the tenant's own row of the entry wins (removed, the server row is served
+// again); a server row signed with a key no live build of the entry declares is not served, and a
+// public one goes to whoever is served a public release.
+func TestServerLicenceServed(t *testing.T) {
+	en, idp, adm, _, _ := licenseEnv(t, "https")
+	k, err := vectors.LoadKey("../license/testdata", vectors.TrustedKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := vectors.LoadKey("../license/testdata", vectors.UntrustedKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn, err := en.st.GetTenant(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
+	uid := toUpstream(t, en, "relay", r)
+	entry := store.UpstreamSource(uid)
+	if _, err := storetest.LicenseKey(ctx, en.st, tn.ID, "tresor", store.KeySourceUpstream, uid, &k.PublicKey); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	n := 0
+	signed := func(key *rsa.PrivateKey) string {
+		n++
+		return vectors.Sign(key, vectors.Header(key), fmt.Sprintf(
+			`{"v":1,"iss":"https://issuer.example","jti":"lic-%d","sub":"acme","ext":"tresor","plan":"pro","iat":%d,"exp":%d}`, n, now-60, now+86400))
+	}
+	put := func(tenantID, token string, key *rsa.PrivateKey) store.License {
+		t.Helper()
+		l := store.License{TenantID: tenantID, Name: "tresor", Entry: entry, LicenseID: fmt.Sprintf("lic-%d", n), Issuer: "https://issuer.example",
+			HolderID: "acme", Plan: "pro", Token: token, Key: licenceKid(t, key), IssuedAt: now - 60, ExpiresAt: now + 86400, GraceUntil: now + 2*86400,
+			Source: store.LicenseImport, Visibility: store.Private, Actor: "os:1:t"}
+		if tenantID == "" {
+			l.Source, l.UpstreamID = store.LicenseUpstream, uid
+		}
+		if err := en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.PutLicense(ctx, &l, 0) }); err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	relayed := signed(k)
+	server := put("", relayed, k)
+	if _, err := adm.AddGrant(ctx, admin, "acme", "subject:corp|alice", []string{"install"}, tenants.GrantOn{Package: "tresor"}); err != nil {
+		t.Fatal(err)
+	}
+	h := bearerHdr(idp.token(t, nil))
+	get := func(path string, hdr map[string]string) answer { return en.do(t, "GET", path, hdr) }
+	const lic = "/acme/prod/-/licenses/tresor"
+	list := func() []string {
+		t.Helper()
+		var out struct{ Licenses []string }
+		if err := json.Unmarshal(get("/acme/prod/-/licenses", h).body, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Licenses
+	}
+	if a := get(lic, h); a.status != 200 || string(a.body) != relayed || !slices.Equal(list(), []string{relayed}) {
+		t.Fatalf("the server row served: %d %q %v", a.status, a.body, list())
+	}
+	// the tenant's own row of the entry wins in the tenant
+	own := signed(k)
+	put(tn.ID, own, k)
+	if a := get(lic, h); a.status != 200 || string(a.body) != own || !slices.Equal(list(), []string{own}) {
+		t.Fatalf("the tenant's own row: %d %q %v", a.status, a.body, list())
+	}
+	if err := store.ExecRaw(ctx, en.st, "DELETE FROM licenses WHERE tenant_id = ?", tn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if a := get(lic, h); a.status != 200 || string(a.body) != relayed {
+		t.Fatalf("the server row served again: %d %q", a.status, a.body)
+	}
+	// public: anonymous callers served the public release get it
+	miss := get("/acme/prod/tresor/9.9/v2.0.0/linux_amd64/tresor.duckdb_extension.gz", nil)
+	if a := get(lic, nil); a.status != miss.status {
+		t.Fatalf("a private server row, anonymous: %d", a.status)
+	}
+	if err := en.st.InTx(ctx, "", func(tx *store.Tx) error {
+		return tx.SetLicenseVisibility(ctx, &server, store.Public, "os:1:t", server.Version)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if a := get(lic, nil); a.status != 200 || string(a.body) != relayed {
+		t.Fatalf("a public server row, anonymous: %d %q", a.status, a.body)
+	}
+	// the keys check: a server row signed with a key no live build of the entry declares
+	if err := store.ExecRaw(ctx, en.st, "DELETE FROM licenses WHERE tenant_id IS NULL"); err != nil {
+		t.Fatal(err)
+	}
+	put("", signed(other), other)
+	missing := get("/acme/prod/tresor/9.9/v2.0.0/linux_amd64/tresor.duckdb_extension.gz", h)
+	if a := get(lic, h); a.status != missing.status || !bytes.Equal(a.body, missing.body) || len(list()) != 0 {
+		t.Fatalf("a server row of an undeclared key: %d %q", a.status, a.body)
+	}
+}
+
+// licenceKid is a private key's licence kid (spec 0021).
+func licenceKid(t *testing.T, k *rsa.PrivateKey) string {
+	t.Helper()
+	kid := extfile.Fingerprint(&k.PublicKey)
+	if kid == "" {
+		t.Fatal("not a licence key")
+	}
+	return kid
 }

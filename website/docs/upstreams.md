@@ -242,8 +242,9 @@ The upstream's `ETag` moves with every change to it or its lists; a sync does no
 
 **Removing** an upstream keeps the releases its builds were placed as (they belong to the channels;
 yank them if you want them gone); the channels that follow it stop following it (`follow.clear`);
-and it removes its cells, the relayed licences of its entry (each a `license.remove`, reason
-`upstream removed`; an import there stays, under the entry's id form; see [Licensing](licensing.md#a-licences-entry))
+and it removes its cells, the [server rows](licensing.md#server-rows) of its entry, relayed or
+brought by a bundle (each a `license.remove` at the server, reason `upstream removed`; a tenant's
+import there stays, under the entry's id form; see [Licensing](licensing.md#a-licences-entry))
 and the licence keys it brought. Its source stays, removed: nothing arrives from it, a fetch in
 flight included, and the tenant still lists and purges its builds until the collector or the trim
 takes them. An upstream added again, under the same name or another, is another source and another
@@ -1201,12 +1202,13 @@ each licence:
   ([The keys a licence verifies against](licensing.md#the-keys-a-licence-verifies-against)).
   Each target is checked on its own: one may take the licence while another refuses it.
   Licensing off at the site refuses each (`off`).
-- **Replacing**: the relay's rules ([Licensing](licensing.md#licences-in-a-tenant)), except that a
-  bundle's licence never replaces one an administrator imported here (`superseded`). It is stored
-  with source `upstream`, naming the target, and keeps the stored licence's visibility.
+- **Replacing**: the relay's rules ([Licensing](licensing.md#licences-in-a-tenant)). It is stored
+  as a [server row](licensing.md#server-rows) (spec 0053) with source `upstream`, naming the target,
+  and keeps the stored server row's visibility. An administrator's import at the site is the
+  tenant's own row: a bundle never replaces it, and it wins in its tenant.
 - **No revocation.** A bundle may be partial: a licence it leaves out stays, and ends at its `exp`
   plus grace through the expiry pass. A bundle-mode upstream has no relay. Removing the upstream
-  removes its licences.
+  removes its server rows.
 - **A dry run** stores nothing and counts what it would: it verifies against the keys live before
   it (it places nothing), so a first import's licences need the real import.
 
@@ -1289,7 +1291,9 @@ principal it grants `install` (see [Access](access.md)). kista obtains it withou
 the platform has an identity.
 
 The credential also reads the upstream's licences for this kista, at `<prefix>/-/licenses`, when
-licensing is on ([Licensing](licensing.md)).
+licensing is on: the relay stores them as [server rows](licensing.md#server-rows), served by every
+tenant whose channel serves the upstream's entry (until upstreams are the server's, only the
+upstream's own tenant's channels take its builds) ([Licensing](licensing.md)).
 
 A credential comes from one of two places, and an upstream's `credential` says which by its form:
 

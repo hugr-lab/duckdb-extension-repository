@@ -123,6 +123,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0069_sources` | 69 | the sources and the catalogue lifted: every source is a row of `sources`, the catalogue's builds, licence keys and entries' metadata name no tenant: an older replica reads builds by tenant; it refuses a store holding an upstream, a build or a row naming a source (start from a fresh store) |
 | `0070_taken_back` | 70 | take-backs are rows of `taken_back`; `withdrawn_versions`, a build's `withdrawn_reason` and `revoked_at`, the upstream revocations' tables and switch go; a purged build is a tombstone; `publish` leaves the grants: an older replica reads the dropped tables and columns; it refuses a store holding an upstream, a build or a row naming a source (start from a fresh store) |
 | `0071_documents` | 71 | a document is a source's entry's, written by the source or the server, with no tenant; a tenant's visibility of an entry's documents is a row of `tenant_documents`: an older replica reads documents by tenant; it refuses a store holding an upstream, a build, a row naming a source or a document (start from a fresh store) |
+| `0072_server_licences` | 72 | a licence is a tenant's row or a server row (no tenant: relayed or brought by a bundle), keyed by an id, one per entry and level: an older replica reads a licence by its tenant alone; it refuses a store holding an upstream, a build or a row naming a source, a licence or a document's visibility among them (start from a fresh store) |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -187,7 +188,47 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 71)
+## Upgrading to the next release (schema 72)
+
+### Server licence rows (spec 0053, phase 5b-3)
+
+A licence is a tenant's own row, imported by its administrators or a server administrator, or a
+**server row**: what an upstream's relay or a bundle's import brings, served by every tenant whose
+channel serves the entry, a tenant's own row of the entry winning there
+([Licensing](../licensing.md#server-rows)).
+
+- **Check before the upgrade, with the old binary**: migration `0072_server_licences` refuses what
+  `0071_documents` refuses (an upstream, a build, or a row naming a source, a licence and a document
+  among them) and a document's visibility row (`SELECT COUNT(*) FROM tenant_documents`), naming the
+  first and ending "start from a fresh store"; it applies nothing. A freshly bootstrapped store
+  passes.
+- **Migration `0072_server_licences`** makes `licenses` again, empty: an `id` key, `tenant_id`
+  nullable (none: a server row), one row per (tenant, type, name, entry) and one server row per
+  (type, name, entry). It raises **`min_reader` to 72**: stop every older replica first.
+- **Before the upgrade, remove from what you run:**
+  - A tenant's removal or visibility change of a relayed licence (`DELETE` or `POST
+    …/tenants/{t}/licenses/{name}/public|private?source=upstream:<name>`): `403` with the problem
+    type `forbidden`. A server administrator removes a server row or changes its visibility at
+    `DELETE /api/v1/licenses/{name}?source=upstream:<id>` and `POST …/{name}/public|private` (or
+    `kista admin license remove|public|private -server`); the tenant imports a licence of its own into
+    the entry, which then wins in it.
+  - Expecting the relay or a bundle to replace a tenant's import, or `license.change` naming the
+    import a relay replaced: a tenant's import is its own row, never replaced by them.
+- **What changes:**
+  - **A tenant's licence answers carry `level`** (`tenant` or `server`); a tenant lists its own rows
+    and, for an entry without one, the server row it serves; `license list` has a `LEVEL` column and
+    `license show` a `level:` line.
+  - **Serving**: `<prefix>/-/licenses/<name>` and `-/licenses` serve the tenant's own row of the
+    entry the channel serves the name from, else the server row, under the same key checks.
+  - **Until upstreams are the server's**, an upstream is a tenant's, so its server rows are served
+    by that tenant alone (no other tenant's channel takes its builds), and they verify against the
+    keys live for its entry in that tenant.
+  - **Events**: a server row's changes (`license.remove` by the relay, the expiry pass, an
+    upstream's removal or a server administrator; `license.change`) are told at the server, naming
+    the entry as `upstream:<id>`; `license.sync`, the relay's run, stays the upstream's tenant's. A
+    relay no longer writes `license.change`.
+  - **The console**: a tenant's Licences mark a server row and offer no change of it; the server
+    scope has **Licences**, the server rows with **Make public**, **Make private** and **Remove…**.
 
 ### Documents and their visibility (spec 0053, phase 5b-2)
 

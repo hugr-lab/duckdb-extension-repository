@@ -13,8 +13,10 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 )
 
-// Licences (spec 0012 phase 1a): a tenant's licences, imported by its administrators or relayed
-// from its credentialed upstreams; kista issues none.
+// Licences (spec 0012 phase 1a): a tenant's licences, imported by its administrators or a server
+// administrator, and the server rows relayed from credentialed upstreams or brought by bundles (spec
+// 0053 phase 5b-3), which every tenant whose channel serves their entry serves, a tenant's own row
+// winning there; kista issues none.
 
 type licenseJSON struct {
 	licenses.View
@@ -51,6 +53,8 @@ func (h *Handler) licenseErr(w http.ResponseWriter, err error) {
 		problem(w, http.StatusConflict, typeConflict, "the upstream is paused: resume it to relay its licences")
 	case errors.Is(err, licenses.ErrSources):
 		problem(w, http.StatusConflict, typeConflict, strings.TrimPrefix(err.Error(), "licenses: ")+"; name one with ?source=")
+	case errors.Is(err, licenses.ErrServerRow): // spec 0053 phase 5b-3
+		problem(w, http.StatusForbidden, typeForbidden, strings.TrimPrefix(err.Error(), "licenses: "))
 	default:
 		h.serviceErr(w, err, false)
 	}
@@ -221,6 +225,69 @@ func sourceQuery(r *http.Request, source string) string {
 		q.Set("type", t)
 	}
 	return "?" + q.Encode()
+}
+
+// serverLicenses lists the server rows (spec 0053 phase 5b-3): GET
+// /api/v1/licenses[?type=&source=], a server administrator's; each names its entry as the server's
+// routes do (upstream:<id>).
+func (h *Handler) serverLicenses(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	source, ok := querySource(w, r)
+	if !ok {
+		return
+	}
+	a, _ := c.actor()
+	vs, err := h.o.Licenses.ServerList(r.Context(), a, reqType(r), source)
+	if err != nil {
+		h.licenseErr(w, err)
+		return
+	}
+	out := make([]licenseJSON, 0, len(vs))
+	for _, v := range vs {
+		out = append(out, licenseOf(v))
+	}
+	reply(w, r, http.StatusOK, map[string]any{"licenses": out}, "", noStore)
+}
+
+// removeServerLicense removes a server row: DELETE /api/v1/licenses/{name}?source=[&type=]
+// (If-Match, * for any), a server administrator's.
+func (h *Handler) removeServerLicense(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	expected, ok := expectedVersion(w, r)
+	if !ok {
+		return
+	}
+	source, ok := querySource(w, r)
+	if !ok {
+		return
+	}
+	a, _ := c.actor()
+	if err := h.o.Licenses.ServerRemove(r.Context(), a, reqType(r), p["name"], source, expected); err != nil {
+		h.licenseErr(w, err)
+		return
+	}
+	noContent(w)
+}
+
+// serverLicenseVisibility makes a server row public or private: POST
+// /api/v1/licenses/{name}/public|private?source=[&type=] (If-Match, * for any), a server
+// administrator's.
+func serverLicenseVisibility(visibility string) handler {
+	return func(h *Handler, w http.ResponseWriter, r *http.Request, c caller, p params) {
+		expected, ok := expectedVersion(w, r)
+		if !ok {
+			return
+		}
+		source, ok := querySource(w, r)
+		if !ok {
+			return
+		}
+		a, _ := c.actor()
+		v, err := h.o.Licenses.ServerSetVisibility(r.Context(), a, reqType(r), p["name"], source, visibility, expected)
+		if err != nil {
+			h.licenseErr(w, err)
+			return
+		}
+		reply(w, r, http.StatusOK, licenseOf(v), versionTag(v.Version), noStore)
+	}
 }
 
 // syncLicenses asks for an upstream's licence relay now (202), and answers its last run.

@@ -697,7 +697,7 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, name string
 	if err != nil {
 		return err
 	}
-	locks := []string{store.TenantUpstreamLock(t.ID), store.LicenseLock(t.ID)}
+	locks := []string{store.TenantUpstreamLock(t.ID), store.LicenseLock("")}
 	return s.Store.InTenantTxForUpdate(ctx, t.ID, locks, func(tx *store.Tx) error {
 		u, err := tx.GetUpstream(ctx, t.ID, name)
 		if err != nil {
@@ -708,9 +708,10 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, name string
 		if expected != 0 && expected != u.Version {
 			return store.ErrConflict
 		}
-		// the licences its relay governs go with it (spec 0012; spec 0035: the relayed licences of its
-		// entry; an import there stays, under the entry's id form), each recorded
-		ls, err := tx.UpstreamLicenses(ctx, t.ID, u.ID)
+		// the licences its relay or a bundle brought go with it (spec 0012; spec 0035: of its entry;
+		// spec 0053 phase 5b-3: the server rows, under the server's licence lock, each told at the
+		// server; a tenant's import there stays, under the entry's id form)
+		ls, err := tx.UpstreamLicenses(ctx, u.ID)
 		if err != nil {
 			return err
 		}
@@ -718,12 +719,12 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, name string
 			if err := tx.DeleteLicense(ctx, l, 0); err != nil {
 				return err
 			}
-			// the licence's entry, as the licence routes name it
-			f := map[string]any{"name": l.Name, "license": l.LicenseID, "reason": "upstream removed", "source": "upstream:" + u.Name}
+			// the licence's entry, as the server's routes name it
+			f := map[string]any{"name": l.Name, "license": l.LicenseID, "reason": "upstream removed", "source": l.Entry}
 			if l.PackageType != pkgtype.Default { // spec 0034: when it is not the default
 				f["package_type"] = l.PackageType
 			}
-			if err := tx.Event(ctx, t.ID, a.String(), "license.remove", "license:"+l.Name, f); err != nil {
+			if err := tx.Event(ctx, "", a.String(), "license.remove", "license:"+l.Name, f); err != nil {
 				return err
 			}
 		}

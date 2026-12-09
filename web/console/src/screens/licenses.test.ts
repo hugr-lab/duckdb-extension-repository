@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { declared, entriesFor, expiry, importPath, licenseKey, licensePath, peek, preselect, replaced, sourcesLine, syncLine } from './Licenses'
+import { arrival, declared, entriesFor, expiry, importPath, licenseKey, licensePath, overridden, peek, preselect, replaced, sourcesLine, syncLine } from './Licenses'
 import type { License, NameKeys } from './Licenses'
 import { usageLines } from './Stats'
 
@@ -62,6 +62,13 @@ describe('licences', () => {
     expect(replaced(ls, 'tresor', 'upstream:org')?.id).toBe('tresor@upstream:org')
     expect(replaced(ls, 'tresor', 'tenant:acme')).toBeUndefined()
     expect(replaced(ls, 'tresor', '')).toBeUndefined()
+    // spec 0053 phase 5b-3: never a server row, which the import takes precedence over in the tenant
+    const server = { ...l('upstream:ci'), level: 'server', upstream: 'ci' } as License
+    expect(replaced([server], 'tresor', 'upstream:ci')).toBeUndefined()
+    expect(overridden([server], 'tresor', 'upstream:ci')?.id).toBe('tresor@upstream:ci')
+    expect(overridden(ls, 'tresor', 'upstream:ci')).toBeUndefined()
+    expect(arrival(server)).toBe("the server's, from upstream ci")
+    expect(arrival({ level: 'tenant' })).toBe('imported')
   })
   it('reads a relay run in a line', () => {
     expect(syncLine({ counts: { received: 3, stored: 1, unchanged: 2, refused: 0 } })).toBe('received 3 · stored 1 · unchanged 2')

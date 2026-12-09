@@ -266,9 +266,16 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
   `auth.server_issuers`, which must have required claims). The `kista admin` CLI acts as the server
   administrator: it runs as the service's OS user with the service's configuration.
 - **An older licence** (by `iat`) than the one its entry holds from the same issuer for the same
-  holder is refused on every path (spec 0037, within the entry since spec 0053). The rule stops
-  replays (a remote restored from a backup, a bundle imported again) but not a writer who may
-  remove the newer licence first; short licence lifetimes remain the real control.
+  holder is refused on every path (spec 0037, within the entry and its level since spec 0053). The
+  rule stops replays (a remote restored from a backup, a bundle imported again) but not a writer who
+  may remove the newer licence first; short licence lifetimes remain the real control.
+- **Server licence rows** (spec 0053): what an upstream's relay or a bundle's import brings is a
+  server row, which every tenant whose channel serves its entry serves (its key checked against
+  that channel's live builds, as any licence's); only those two write one, and only a server
+  administrator removes one or changes its visibility. A tenant cannot change or remove a server
+  row; it can import its own licence of the entry, which wins in that tenant only. Until upstreams
+  are the server's, an upstream is a tenant's and its server rows reach that tenant alone: no other
+  tenant lists or serves them (a tenant lists the server rows of its own sources' entries only).
 - **Publisher keys**: CI signs each request with one of the tenant's SSH keys (spec 0023; spec
   0053: the tenant's keys, which hold no grant and publish any name of the tenant). kista stores
   only public keys, so a copy of its database cannot publish. A signature binds the method, the path
