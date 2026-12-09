@@ -91,7 +91,7 @@ its writer (a `sub` or a client claim). Either failure answers `401`.
 ### ETags and If-Match
 
 Resources that writes change carry a version: their `GET` returns `ETag: "v<version>"` and list rows
-carry it as `etag`. Tenants, keys, client keys, releases, attachments and other
+carry it as `etag`. Tenants, keys, credential rows, releases, attachments and other
 versioned resources work this way.
 
 - A change to a versioned resource needs `If-Match` with its ETag: `428` without one, `412` when it is
