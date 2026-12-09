@@ -258,12 +258,12 @@ ka key check -signer k8s:ext-prod      # prints protection=kubesecret
 ka key add acme/prod -signer k8s:ext-prod -active
 ```
 
-**The tenant's client key** is made at install too, where the channel key is: a second data key of
+**The server's client key** is made at install too, where the channel key is: a second data key of
 the same Secret (or a key of your KMS or Vault, tagged or labelled `kista-purpose=client-assertion`
-where the backend has tags). It identifies the tenant to the source of a private upstream
-([Client keys](../signing-keys.md#client-keys)). A `kubesecret` source holds channel keys and
-client keys. Add it to the Secret made above under a new name, the way
-a rotation adds a key ([Rotation](../signing-keys.md#rotation)):
+where the backend has tags). It identifies this kista to the token endpoint of a private upstream's
+[credential row](../upstreams.md#credential-rows) ([The client key](../signing-keys.md#the-client-key)).
+A `kubesecret` source holds channel keys and the client key. Add it to the Secret made above under a
+new name, the way a rotation adds a key ([Rotation](../signing-keys.md#rotation)):
 
 ```bash
 # only when the name is new: an add on an existing name would replace that key
@@ -272,22 +272,13 @@ test -z "$(kubectl -n kista get secret kista-signing-prod -o jsonpath='{.data.ex
   kubectl -n kista patch secret kista-signing-prod --type json \
     -p "[{\"op\":\"add\",\"path\":\"/data/ext-client\",\"value\":\"$(base64 <ext-client.pem | tr -d '\n')\"}]" &&
   shred -u ext-client.pem
-ka client-key add acme k8s:ext-client     # once the kubelet has updated the mount, within a minute or so
 ```
 
-With a `bootstrap` section in `config`, `bootstrap.client_key: k8s:ext-client` registers it at the
-first start, beside the channel's `key` (the Secret then holds both keys before the first start);
-the chart passes the section through. On a server that already ran its bootstrap, register the key
-with `ka client-key add` or in the console.
-
-A [tenant's credential](../upstreams.md#a-tenants-credentials) names the key and signs with it; a
-tenant's administrator writes one over the API. On an own kista, set
-`upstreams.tenant_credentials_public: true` in `config` at install if the mirror may re-publish
-what its source serves privately: without it, what a tenant's credential brings stays private. The
-setting holds for **every tenant of this server**: with it, any tenant's administrator may make
-public what that tenant's credentials fetched from a private source, served to anyone from this
-server's address. A hosted service, or any server with tenants of several organisations, leaves it
-off (see [Security](../security.md#a-tenants-credentials)).
+Name it in `config`, `upstreams: { client_key: k8s:ext-client }`; kista opens it at its next start
+(once the kubelet has updated the mount, within a minute or so), and refuses to start when it
+cannot. Its public key is at `GET /api/v1/credentials/client-key` and on the console's server
+**Credentials** page. A server administrator then writes credential rows over the API, each with its
+own `allow_public` (see [Security](../security.md#credential-rows)).
 
 kista checks at every open that `dir` is a read-only tmpfs mount (Linux only), that the files have
 the kubelet's layout, and that each key file is root-owned with kista's group (`fsGroup` 65532) and

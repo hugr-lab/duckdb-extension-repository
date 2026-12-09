@@ -3,6 +3,7 @@
 - **Status**: implemented
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 2): the distributor layer, licence managers, the expected holder, the licence-key mark, the public-serving warnings and usage forwarding are removed: no distribution admin reads publishers: the publishers' reads are the tenant's administrators' and auditors'.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-3): the publishers become the tenant's keys: the auditor reads the tenant's publisher keys (`GET …/publisher-keys`, `…/publisher-keys/{id}`), byte for byte the administrator's answer, instead of the publishers and their keys; `/publishers` is gone (`404`).
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-4): credentials and the client key are the server's: an auditor reads no client keys and no credentials.
 - **Date**: 2026-10-31
 - **Author**: vgsml, Claude
 

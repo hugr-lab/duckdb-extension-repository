@@ -139,10 +139,11 @@ is held.
   imported; version pinned; HSM-backed on Azure and Google Cloud by default; tagged or labelled with
   their purpose on Azure, AWS and Google Cloud; properties re-read while in use; every signature
   verified against the registered public key and the key identity the backend reports.
-- **One key, one role.** A key is a channel key or a tenant's client key, and never both, nor two
-  tenants': a fingerprint is registered once on the server and never again, and a cloud key is
-  opened only for the role its `kista-purpose` tag or label names (`channel-signing`,
-  `client-assertion`). A signer signs the 32-byte digest
+- **One key, one role.** A key is a channel key or the server's client key, and never both, nor two
+  tenants': a channel key's fingerprint is registered once on the server and never again, kista
+  refuses to start when the client key (`upstreams.client_key`) is a channel key and a channel key's
+  registration refuses the client key, and a cloud key is opened only for the role its
+  `kista-purpose` tag or label names (`channel-signing`, `client-assertion`). A signer signs the 32-byte digest
   it is given, so it is this separation, not the signing call, that keeps a channel key from signing
   anything but extensions.
 - **References come from the server administrator only.** A reference names a configured source and
@@ -164,8 +165,8 @@ is held.
   acknowledge it, kista checks the files come from a read-only Secret volume, and every start logs
   a warning and records `signer.source.weak`
   ([Kubernetes Secrets](signing-keys.md#kubernetes-secrets)). Such a source holds channel keys and
-  client keys; a client key there is held at this weakest tier, which
-  server administrators see beside the key and its `client_key.add` event records.
+  the client key; a client key there is held at this weakest tier, which
+  server administrators see beside its public key (`GET /api/v1/credentials/client-key`).
 - Signing happens when a release is made, never on a download, so a KMS outage stops publishing,
   not serving.
 
@@ -369,42 +370,38 @@ Key sources and object stores are configured by the server administrator and use
 clients, with the same rules: TLS 1.2 or later, no proxy from the environment, no redirects. See
 [Configuration](configuration.md).
 
-### A tenant's credentials {#a-tenants-credentials}
+### Credential rows {#credential-rows}
 
-A tenant's administrator may write a [credential](upstreams.md#a-tenants-credentials) for a private
-upstream: an address kista posts a token request to, and a prefix the token is sent under.
+A server administrator may write a [credential row](upstreams.md#credential-rows) for a private
+upstream: an address kista posts a token request to, and a prefix the token is sent under (spec
+0053 phase 5b-4: credentials are the server's; a tenant writes none).
 
-- **No secret at rest.** No row, answer, event or log holds one. The credential names a client key
-  of its own tenant; the private key never leaves its key source. Pointing kista at a key stays a
-  server administrator's act: a tenant's administrator names no signer reference, so cannot make
-  kista sign with another tenant's key or probe a key source.
-- **One key, one tenant, one audience.** Two tenants never share a key, so a tenant that names
-  another's client id signs with its own key and is refused. The assertion's `aud` is the endpoint
-  it is posted to and nothing else, so an endpoint that receives one cannot use it at another. The
-  claims are built and signed inside the key service: no route has a client key sign bytes of the
-  caller's choosing.
-- **The request** is bounded as an issuer's or an upstream's URL is: one form
-  `POST` to a path on a host the tenants' egress reaches, with three values the administrator chose
-  (`client_id`, `scope`, `audience`) and an assertion valid a minute for that endpoint only. The
-  URL takes no query and no fragment. Not the configured credentials' client: a tenant credential
-  has no `allow` of its own.
-- **The answer is untrusted**: its token's size and life are bounded by settings, its error code
-  by a grammar. **The request budget is the name's**: a failure's 30 seconds, and the 30 seconds
-  between two checks, cannot be reset by rewriting the credential, by removing and adding it, or by
-  abandoning a request; the names a replica remembers for a tenant are bounded by its ceiling of
-  credentials. A host in either URL takes no percent-encoding, so nothing decoded reaches a record,
-  a list or a log.
-- **Where the token goes**: only to an upstream of the same tenant whose prefix is under the
-  credential's one prefix, on a host egress allows, never on a redirect.
-- **Who decides.** A tenant's administrator alone starts a licence relay from any host egress
-  allows. The operator keeps the view of it (`GET /api/v1/tenant-credentials`) and the
-  [host list](#the-host-list).
-- **Public.** With `upstreams.tenant_credentials_public` off, content fetched with a tenant's
-  credential is not served to anonymous callers. That guards against an accident and is not a
-  boundary: an administrator who can fetch a private file can publish it as an own build. With it
-  on, the mirror re-publishes a source's private content when its administrator chooses so. A
-  hosted service leaves it off.
-- **Fail closed.** No credential of the name, a retired key, a key that changed in its source, a
+- **No secret at rest.** No row, answer, event or log holds one. The assertion is signed by the
+  server's client key, `upstreams.client_key`, a setting; the private key never leaves its key
+  source. No route names a signer reference.
+- **One key, one audience.** The assertion's `aud` is the endpoint it is posted to and nothing else,
+  so an endpoint that receives one cannot use it at another. The claims are built and signed inside
+  the key service: no route has the client key sign bytes of the caller's choosing. One key signs
+  for every row: every row's client id is a server administrator's choice.
+- **The request** is bounded as an issuer's or an upstream's URL is: one form `POST` to a path on a
+  host the tenants' egress reaches, with three values the administrator chose (`client_id`, `scope`,
+  `audience`) and an assertion valid a minute for that endpoint only. The URL takes no query and no
+  fragment. Not the file entries' client: a row has no `allow` of its own.
+- **The answer is bounded**: its token's size and life by settings (`upstreams.token_max_size`,
+  `token_max_life`), its error code by a grammar. **The request budget is the name's**: a failure's
+  30 seconds, and the 30 seconds between two checks, cannot be reset by rewriting the row, by
+  removing and adding it, or by abandoning a request; the names a replica remembers are bounded by
+  `limits.ceilings.credentials`. A host in either URL takes no percent-encoding, so nothing decoded
+  reaches a record, a list or a log.
+- **Where the token goes**: only to an upstream whose prefix is under the row's one prefix, on a
+  host egress allows, never on a redirect.
+- **Who names a row.** Until upstreams are the server's (spec 0053 phase 5b-6), an upstream that
+  names a row is set so only on a server administrator's request; to a tenant's administrator a row's
+  name answers as an unknown one, so no tenant learns the rows' names.
+- **Public.** A row's `allow_public` decides, as a file entry's does: without it, content fetched
+  with the row is not served to anonymous callers. That guards against an accident and is not a
+  boundary: an administrator who can fetch a private file can publish it as an own build.
+- **Fail closed.** No credential of the name, no client key, a key that changed in its source, a
   wrong purpose, a refused host: no token, no fetch, nothing published. A failed read of the
   database is reported as one, never as "not configured".
 

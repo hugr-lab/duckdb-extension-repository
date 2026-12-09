@@ -157,27 +157,25 @@ ka wellknown acme/prod
 
 ### A client key, for a private upstream
 
-Optional. A tenant that will mirror a **private** upstream identifies itself to the source with a
-client key: a second RSA-2048 key, made now beside the channel key and registered for the tenant.
-Never use one key for both.
+Optional. A server that will mirror a **private** upstream through a credential row identifies itself
+to the source's token endpoint with the server's client key: a second RSA-2048 key, made now beside
+the channel key and named in the server's file. Never use one key for both.
 
 ```bash
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/kista/keys/acme-client.pem
-chmod 600 /tmp/kista/keys/acme-client.pem
-ka client-key add acme file:acme-client.pem
-ka client-key list acme
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/kista/keys/client.pem
+chmod 600 /tmp/kista/keys/client.pem
 ```
 
-The console's **Upstreams** screen shows the key's public key, which the source registers. A
-[tenant's credential](upstreams.md#a-tenants-credentials) then names the key and signs with it; a
-tenant's administrator writes one over the API, with no edit of this file and no restart.
+```yaml title="kista.yaml"
+upstreams:
+  client_key: file:client.pem
+```
 
-On an own kista, where the mirror may re-publish what its source serves privately, set
-`upstreams.tenant_credentials_public: true` in the server's file at install: without it, what a
-tenant's credential brings stays private. The setting holds for **every tenant of this server**: with
-it, any tenant's administrator may make public what that tenant's credentials fetched from a private
-source, served to anyone from this server's address. A server that hosts tenants of several
-organisations leaves it off (see [Security](security.md#a-tenants-credentials)).
+kista opens the key at its next start. Its public key, which the token endpoint registers, is at
+`GET /api/v1/credentials/client-key` and on the console's server **Credentials** page. A server
+administrator then writes a [credential row](upstreams.md#credential-rows) over the API, with no edit
+of this file and no restart; the row's own `allow_public` says whether what it brings may be made
+public (see [Security](security.md#credential-rows)).
 
 ## Put an extension into the channel
 

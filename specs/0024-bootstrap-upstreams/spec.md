@@ -3,6 +3,7 @@
 - **Status**: implemented; released in v0.1.0 (2026-10-20)
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: the bootstrap's versions have no `core_extensions`, its entries no `allow_reserved`.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 4d): the removal: an upstream has no home channel: the bootstrap's `channel:` makes the upstream and a follow of it in that channel (a passthrough channel's one follow).
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-4): the bootstrap's `client_key` goes (a section naming it is refused, an unknown member): the server's client key is the setting `upstreams.client_key`; a channel key that is the server's client key is refused in the plan.
 - **Date**: 2026-10-20
 - **Author**: vgsml, Claude
 

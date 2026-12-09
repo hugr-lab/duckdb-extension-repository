@@ -176,44 +176,33 @@ Then:
 Until a client recreates its repository, it still trusts the compromised key; kista cannot change
 that.
 
-## Client keys
+## The client key {#the-client-key}
 
-A tenant's **client key** identifies it to the source of a private upstream (see
-[Client keys](../signing-keys.md#client-keys)). It has two states, live and retired, and no timing
-rules: no client of the channel learns it, only the sources that registered its public key do. A
-tenant may hold several live keys, so a rotation never leaves it without one. The tenant's
-[credentials](../upstreams.md#a-tenants-credentials) each name the key they sign with, and a key is
-not retired while one names it.
+The server's **client key** (`upstreams.client_key`) identifies this kista to the token endpoints of
+its [credential rows](../upstreams.md#credential-rows) (see
+[The client key](../signing-keys.md#the-client-key)). It is a setting, so a rotation is a change of
+the setting and a restart, and it has no timing rules: no client of a channel learns it, only the
+token endpoints that registered its public key do. kista signs with one client key at a time, so
+register the new key's public key at every endpoint **before** the restart, beside the old one.
 
 ```bash
-ka client-key add acme prod:client-acme-2/7a1c...          # the new key
-ka client-key list acme                                     # both live
-# each credential moved to the new key: PUT states every member, with the new key_id
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -H 'If-Match: "v1"' \
-  https://kista.example.com/api/v1/tenants/acme/credentials/enterest -d '{
-  "token_url": "https://enterest.example/oauth2/token", "client_id": "sa-0b6f...",
-  "prefix": "https://enterest.example/acme", "key_id": "<the new key's id>"}'
-ka client-key retire acme <old id or fingerprint>           # once no credential names it
+# 1. the new key, for the purpose client-assertion, in the key source the old one is in
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /etc/kista/keys/client-2.pem
+openssl pkey -in /etc/kista/keys/client-2.pem -pubout          # 2. registered at every token endpoint
+# 3. kista.yaml: upstreams: { client_key: "file:client-2.pem" }, then a rolling restart
+curl -H "Authorization: Bearer $TOKEN" https://kista.example.com/api/v1/credentials/client-key | jq -r .fingerprint
+curl -X POST -H "Authorization: Bearer $TOKEN" https://kista.example.com/api/v1/credentials/enterest/check
 ```
 
-1. **Make the new key** in a key source, for the purpose `client-assertion`, and have a server
-   administrator register it (the CLI, the console's **Upstreams** screen, or
-   `POST /api/v1/tenants/{t}/client-keys`).
-2. **Register its public key at every source** beside the old one. The tenant's administrator
-   copies it from the console or from `GET /api/v1/tenants/{t}/client-keys`.
-3. **Move each credential to the new key**: `PUT /api/v1/tenants/{t}/credentials/{name}` with the
-   new `key_id` (the key's list names the credentials still on the old one). The next token request
-   signs with the new key; `POST …/credentials/{name}/check` says at once whether the source takes
-   it. Nothing is down in between: both keys are registered at the source.
-4. **Retire the old key** (the tenant's administrator: the console, or
-   `POST …/client-keys/{id}/retire` with `If-Match`; or the CLI) and remove its public key at the
-   sources. It is refused, naming them, while a credential names the key. A retired key signs
-   nothing and is never registered again.
-5. **Remove the old key in its key source**: the operator's, as for a channel key.
+1. **Make the new key** in a key source, for the purpose `client-assertion`.
+2. **Register its public key at every token endpoint** beside the old one (from the key source, or
+   `openssl pkey -pubout` for a file key).
+3. **Point `upstreams.client_key` at it** and restart every replica: each opens the new key at its
+   start. While the replicas roll, an old one still signs with the old key; both are registered, so
+   nothing is down. `GET /api/v1/credentials/client-key` shows the new fingerprint, and
+   `POST /api/v1/credentials/{name}/check` says at once whether each endpoint takes it.
+4. **Remove the old key's public key at the endpoints**, then the old key in its key source: the
+   operator's, as for a channel key.
 
-A configuration whose `bootstrap.client_key` names the retired key is refused if the bootstrap is
-ever applied again (`-rearm`, or a new database): point it at the new key.
-
-To revoke a key at once, remove its public key (or the client) at the source: the source then
-refuses it, whatever kista holds. kista holds nothing that outlives it but a token, cached for at
-most `upstreams.tenant_token_max_life`.
+A key changed in its key source under the same reference (a new version made current) is not the
+key opened at start: rows answer `key` / `changed` until a restart opens it again.

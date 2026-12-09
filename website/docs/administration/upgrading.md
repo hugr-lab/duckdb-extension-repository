@@ -124,6 +124,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0070_taken_back` | 70 | take-backs are rows of `taken_back`; `withdrawn_versions`, a build's `withdrawn_reason` and `revoked_at`, the upstream revocations' tables and switch go; a purged build is a tombstone; `publish` leaves the grants: an older replica reads the dropped tables and columns; it refuses a store holding an upstream, a build or a row naming a source (start from a fresh store) |
 | `0071_documents` | 71 | a document is a source's entry's, written by the source or the server, with no tenant; a tenant's visibility of an entry's documents is a row of `tenant_documents`: an older replica reads documents by tenant; it refuses a store holding an upstream, a build, a row naming a source or a document (start from a fresh store) |
 | `0072_server_licences` | 72 | a licence is a tenant's row or a server row (no tenant: relayed or brought by a bundle), keyed by an id, one per entry and level: an older replica reads a licence by its tenant alone; it refuses a store holding an upstream, a build or a row naming a source, a licence or a document's visibility among them (start from a fresh store) |
+| `0073_server_credentials` | 73 | credentials are the server's rows (`credentials`), signed by one client key, a setting; `tenant_credentials` and `client_keys` go: an older replica reads the dropped tables; it refuses a store holding an upstream, a build, a row naming a source or a tenant's credential (start from a fresh store) |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -188,7 +189,53 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 72)
+## Upgrading to the next release (schema 73)
+
+### Credentials at the server (spec 0053, phase 5b-4)
+
+A credential is the server's: the configuration file's entries, and **credential rows** a server
+administrator writes at `/api/v1/credentials` with no restart, in one name space. Every row signs
+its `private_key_jwt` assertion with the server's one **client key**, the setting
+`upstreams.client_key` ([Upstreams](../upstreams.md#credential-rows),
+[The client key](../signing-keys.md#the-client-key)).
+
+- **Check before the upgrade, with the old binary**: migration `0073_server_credentials` refuses what
+  `0072_server_licences` refuses (an upstream, a build, or a row naming a source) and a tenant's
+  credential (`SELECT COUNT(*) FROM tenant_credentials`: names cannot be merged across tenants),
+  naming the first and ending "start from a fresh store"; it applies nothing. A freshly bootstrapped
+  store passes, also one whose bootstrap registered a tenant's client key.
+- **Migration `0073_server_credentials`** drops `tenant_credentials` and `client_keys` (a client
+  key's row is its signer reference: the setting names the key now; its fingerprint stays registered,
+  so the key never becomes a channel key) and makes `credentials`, a name unique server-wide. It
+  raises **`min_reader` to 73**: stop every older replica first.
+- **Before the upgrade, change the configuration:**
+  - `upstreams.tenant_credentials_public`, `tenant_token_max_size` and `tenant_token_max_life` are
+    refused, as any unknown key: a row's own `allow_public` replaces the first, and
+    `upstreams.token_max_size` and `token_max_life` the other two (the same defaults and bounds).
+  - `bootstrap.client_key` is refused: name the key in `upstreams.client_key` (the same reference a
+    tenant's client key had is fine). kista opens it at every start and refuses to start when it
+    cannot, or when it is a channel key.
+  - A file entry named `client-key` is refused: it is the route of the client key.
+- **Before the upgrade, remove from what you run:**
+  - `tenants/{t}/client-keys…`, `tenants/{t}/credentials…` and `tenant-credentials` (`404`):
+    a server administrator reads and writes rows at `GET`, `POST /api/v1/credentials`,
+    `GET|PUT|DELETE …/credentials/{name}` and `POST …/{name}/check`, and the client key's public
+    key at `GET /api/v1/credentials/client-key`.
+  - `tenant:<name>` as an upstream's credential: a row is named by its bare name, and until upstreams
+    are the server's, only on a server administrator's request (a tenant's administrator naming a row
+    gets `400`, "not one this upstream may use").
+  - `kista admin client-key add|list|retire`: it exits `2`, naming `upstreams.client_key`.
+  - The event kinds `client_key.add` and `client_key.retire` (a `kind` filter naming them is `400`);
+    `credential.add`, `credential.change` and `credential.remove` are server events, with
+    `allow_public` in place of `key` and `fingerprint`.
+- **What changes:**
+  - `GET /api/v1/credentials` lists the file's entries (`origin: file`) and the rows
+    (`origin: row`, every member, `used_by` the upstreams that name each); `kista admin upstream
+    credentials` prints the rows in a second table.
+  - `limits.ceilings.credentials` (default 20) counts the server's rows.
+  - The console: the tenant's **Client keys** card goes; the server's **Credentials** page lists the
+    rows beside the file's entries and shows the client key's public key to copy.
+  - A tenant's deletion record lists its channel keys only.
 
 ### Server licence rows (spec 0053, phase 5b-3)
 
@@ -1138,7 +1185,7 @@ No migration. Phases 4a and 4b's mechanisms get their API, CLI and console; noth
 ### Client keys (spec 0049)
 
 - **Migration `0057_client_keys`** creates `client_keys`: a tenant's
-  [client keys](../signing-keys.md#client-keys), each with its fingerprint in `key_fingerprints`. It
+  client keys (spec 0053 phase 5b-4 replaced them with [one, the server's](../signing-keys.md#the-client-key)), each with its fingerprint in `key_fingerprints`. It
   raises `min_reader` to 57: stop every older replica first. An older replica that starts a tenant's
   deletion (`DELETE tenants/{t}`, `tenant delete`) would not list the tenant's client keys among the
   keys to retire, while a current replica's reaper deletes their rows. (The reaper itself runs only
@@ -1175,7 +1222,7 @@ No migration. Phases 4a and 4b's mechanisms get their API, CLI and console; noth
   PostgreSQL 17). It can only meet replicas that keep running while 0059 is applied, and `0057` and
   `0058` already require every older replica to be stopped first.
 - **What changes.**
-  - A [tenant's credentials](../upstreams.md#a-tenants-credentials): six routes under
+  - A tenant's credentials (spec 0053 phase 5b-4 made them [the server's rows](../upstreams.md#credential-rows)): six routes under
     `tenants/{t}/credentials` (with `POST …/{name}/check`), written by the tenant's administrators
     and read by its auditors; the events `credential.add`, `credential.change` and
     `credential.remove`. An upstream names one as `tenant:<name>`; the configured credentials keep
