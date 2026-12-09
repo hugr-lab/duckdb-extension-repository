@@ -1604,7 +1604,18 @@ and works after it, in the interim written with it. No new test waits out a real
        `purged_at`; `reviveBuild` starts from the current row; the CLI's removed-`purge` form is
        detected by its flags; the `-verb publish` refusal is reached by a test; the release purge
        racing a take-back retries on SQL Server. Dead code (15): `fanned` leaves the answers,
-       `catalogue.purge` loses its writerless `reason` and `key`, stale comments say "taken back".
+       `catalogue.purge` loses its writerless `reason` and `key`, stale comments say "taken back"; the
+       bundle manifest's revocation members (`accepts_revocations`, a source's `revocations`) go, 6c
+       not needing them (its bundles carry the index): the decoder ignores them in the fixtures until
+       6c makes them again. As built *(drafting)*: the tenant's `DELETE …/catalogue/take-backs` is
+       `405`; a second take-back with another reason or actor replaces both, writes the other
+       tenants' events again (`fanned_at` cleared) and `catalogue.withdrawn` with `already`, the same
+       one changing nothing; a key's removal leaves a version taken back already as it is (its reason
+       kept); `tenant_keys` is in every tenant answer, the list's too; an eviction counts
+       `kista.catalogue.evicted`; the trim's "a name or platform removed" is "no cell of the (name,
+       platform) left"; `catalogue purge <build-id> -type` is a usage error (the id names the build,
+       *(coordinator, review of 5b-1)*). The reviewers' probe of a second upstream of the same
+       repository bringing a taken-back version in unmarked still fails, by design until 5b-6 (8).
 2. **5b-2, documents and their visibility** (migration `0071_documents`, precheck with
    `attachments`; about 1,100 written, 800 removed).
    - Schema: `attachments` made again empty: `id`, `source`, `package_type`, `name`, `body_hash`,

@@ -1026,7 +1026,7 @@ read. For each of the plan's sources:
 | an upstream's build of the cell's body (an own channel: a servable release) | its file: the stored body with the signature its source made (an own channel: a signature by a key the plan pins, the serving key first) |
 | that build or release, whose body the site already holds (`body_hash` in the plan) | `unchanged`, no file |
 | a private upstream's cell that has a record, or a private build, without `-private <prefix>` (checked first: nothing else of it is told) | `rejected`, "private on the exporting kista" |
-| an upstream's build taken back | `rejected`, "taken back on the exporting kista", with the take-back's reason |
+| an upstream's build taken back, or an own channel's release of a taken-back build | `rejected`, "taken back on the exporting kista: <the take-back's reason>" |
 | an own channel's release yanked (a block too) or deprecated | `rejected`, "withdrawn on the exporting kista" |
 | an upstream's build whose body is blocked in the tenant | `rejected`, "blocked on the exporting kista" |
 | the mirror refused the cell (rejected, blocked) | `rejected`, with the mirror's reason |
