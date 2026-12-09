@@ -33,6 +33,8 @@ func (r rights) Allow(_ context.Context, a authz.Actor, verb authz.Verb, res aut
 		switch {
 		case held == "server": // a server administrator holds every verb
 			return nil
+		case held == "tenant" && scope == "admin" && verb == authz.VerbAudit && res.Tenant == a.Tenant: // admin on the tenant implies audit
+			return nil
 		case authz.Verb(scope) != verb:
 		case res.Tenant == "" || res.Tenant != a.Tenant: // the server's resource, another tenant's
 		case held == "tenant", held == res.Package:
@@ -434,10 +436,22 @@ func TestDocumentVisibility(t *testing.T) {
 		if labels, err := e.svc.Labels(ctx, attachment.Scope{Tenant: tn}, []store.Attachment{ur}); err != nil || labels[ur.Source] != want {
 			t.Errorf("%s names the upstream: %v %v, want %s", tn, labels, err, want)
 		}
-		rows, err := e.svc.TenantDocuments(ctx, server, tn, store.TenantDocumentsAfter{}, 0)
+	}
+	// the rows: a server administrator reads them in the server's naming (upstream:<id>), the tenant's
+	// own in the tenant's (its upstream by name)
+	namedRows := func(a authz.Actor, tn, want string) {
+		t.Helper()
+		rows, err := e.svc.TenantDocuments(ctx, a, tn, store.TenantDocumentsAfter{}, 0)
 		if err != nil || !slices.ContainsFunc(rows, func(v attachment.Visibility) bool { return v.Label == want }) {
-			t.Errorf("%s's rows name the upstream %s: %+v %v", tn, want, rows, err)
+			t.Errorf("%s's rows for %s name the upstream %s: %+v %v", tn, a, want, rows, err)
 		}
+	}
+	namedRows(server, "acme", e.upSrc)
+	namedRows(server, "beta", e.upSrc)
+	namedRows(admin, "acme", "upstream:repo")
+	namedRows(betaAdmin, "beta", e.upSrc)
+	if v, _, err := e.svc.SetTenantDocuments(ctx, server, "acme", e.upSrc, tresor); err != nil || v.Label != e.upSrc {
+		t.Errorf("the PUT's answer names the upstream as the server does: %+v %v", v, err)
 	}
 	// documents.set: in beta, at the server and in acme (the source's tenant), these two naming beta;
 	// acme's own row of its upstream is told in acme without naming a tenant
@@ -466,5 +480,89 @@ func TestDocumentVisibility(t *testing.T) {
 	}
 	if got := sees(); len(got) != 1 || got[0].ID != ur.ID { // the upstream's row stays
 		t.Fatalf("beta after the row: %v", got)
+	}
+	// a removed upstream's row clears by its id, as the server names it
+	if err := e.st.InTx(ctx, "", func(tx *store.Tx) error {
+		u, err := tx.GetUpstream(ctx, e.t.ID, "repo")
+		if err != nil {
+			return err
+		}
+		return tx.DeleteUpstream(ctx, u, 0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	namedRows(server, "acme", e.upSrc)
+	namedRows(admin, "acme", "upstream:(removed)")
+	if err := e.svc.ClearTenantDocuments(ctx, server, "acme", e.upSrc, tresor); err != nil {
+		t.Fatalf("a removed upstream's row cleared by its id: %v", err)
+	}
+}
+
+// Spec 0053 phase 5b-2 (post-PR review): a server administrator's change on a tenant's route about
+// another source's document is the server's act about that source: told at the server and in that
+// source's tenant, never in the route's tenant, the source named as the server names it.
+func TestServerModerationStreams(t *testing.T) {
+	e := newEnv(t)
+	bt, err := e.st.GetTenant(ctx, "beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := []string{"attachment.change", "attachment.remove"}
+	told := func(tenantID string) []store.Event {
+		t.Helper()
+		evs, err := e.st.ListEvents(ctx, tenantID, store.EventFilter{Kinds: kinds, Limit: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return evs
+	}
+	// an upstream's document, moderated on acme's route (acme sees it by a row): the server only
+	ur, err := e.svc.Attach(ctx, server, attachment.Scope{Source: e.upSrc}, tresor, attachment.AttachInput{BodyHash: e.up,
+		Kind: store.KindReport, MediaType: attachment.Report, Title: "Upstream report", Content: reportOf(e.up)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.svc.SetTenantDocuments(ctx, server, "acme", e.upSrc, tresor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.SetVisibility(ctx, server, acme, tresor, ur.ID, store.VisibleReaders, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Remove(ctx, server, acme, tresor, ur.ID); err != nil {
+		t.Fatal(err)
+	}
+	if evs := told(e.t.ID); len(evs) != 0 {
+		t.Fatalf("an upstream's document's moderation told in acme: %+v", evs)
+	}
+	srv := told(audit.ServerTenant)
+	if len(srv) != 2 || !strings.Contains(srv[0].Data, `"source":"`+e.upSrc+`"`) || !strings.Contains(srv[1].Data, `"source":"`+e.upSrc+`"`) {
+		t.Fatalf("at the server: %+v", srv)
+	}
+	// acme's own notes, moderated on beta's route (beta sees them by a row): the server and acme, the
+	// source tenant:acme, beta told nothing
+	notes, err := e.svc.Attach(ctx, admin, acme, tresor, e.in(e.body, store.KindNotes, attachment.Markdown, "# ours"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.SetVisibility(ctx, admin, acme, tresor, notes.ID, store.VisibleReaders, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.svc.SetTenantDocuments(ctx, server, "beta", "tenant:acme", tresor); err != nil {
+		t.Fatal(err)
+	}
+	before := len(told(e.t.ID))
+	if err := e.svc.Remove(ctx, server, beta, tresor, notes.ID); err != nil {
+		t.Fatal(err)
+	}
+	if evs := told(bt.ID); len(evs) != 0 {
+		t.Fatalf("told in beta, the route's tenant: %+v", evs)
+	}
+	acmeEvs := told(e.t.ID)
+	if len(acmeEvs) != before+1 || acmeEvs[0].Kind != "attachment.remove" || !strings.Contains(acmeEvs[0].Data, `"source":"tenant:acme"`) ||
+		acmeEvs[0].Actor != server.String() {
+		t.Fatalf("told in acme: %+v", acmeEvs)
+	}
+	if srv := told(audit.ServerTenant); len(srv) != 3 || srv[0].Kind != "attachment.remove" || !strings.Contains(srv[0].Data, `"source":"tenant:acme"`) {
+		t.Fatalf("at the server: %+v", srv)
 	}
 }

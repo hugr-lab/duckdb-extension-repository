@@ -272,7 +272,9 @@ kind, and says which tenants see an entry's documents.
     supersedes and removes only its own source's documents (another writer's: `403`); a server
     administrator (and the CLI) writes as the server on any route, and changes and removes any.
   - **A document goes with the last build of its body**, a blocked one's too (a blocked body's
-    report no longer outlives its builds); a purged build's tombstone keeps only the server's.
+    report no longer outlives its builds); a purge deletes the source's own documents of the body,
+    and the tombstone keeps the server's (listed on the server's routes as `build_purged`, removed
+    only by a server administrator).
   - **`limits.ceilings.attachments`** counts the documents a source writes of its own (the server's
     are bounded by its operator), `attachment_heads` the heads per source's entry, body, kind and
     writer.

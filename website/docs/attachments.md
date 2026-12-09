@@ -35,10 +35,12 @@ shows it, so a placement in another channel carries its documents along. Only a 
 can take one: the source's entry named in the path must have a build of that body (a purged build,
 a tombstone, holds nothing). When no build of the source's entry holds the body any more (its last
 build is collected or purged, see [Storage](storage.md)), the collector removes its documents too,
-a blocked body's included. A purged build's tombstone keeps the server's documents (a report
-outlives a purge): they are read again once the same body is published again, and go only with the
-build's row; the collector tells the server (`attachment.remove`, actor `system:gc`) when it removes
-one.
+a blocked body's included. A purge deletes the source's own documents of the body at once (the
+same body published again starts with none of them); the purged build's tombstone keeps the
+server's (a report outlives a purge), for as long as the tombstone stays, which is for good, unless a
+server administrator removes them: the server's routes list them, marked `build_purged`, and a
+tenant sees them again once the same body is published again. When the collector removes a server's
+document (its build's row gone), it tells the server (`attachment.remove`, actor `system:gc`).
 
 ### Kinds and media types
 
@@ -194,6 +196,10 @@ auditors under the extension. **No other caller reads a document through the ind
 public view (an anonymous caller), a token without such a grant, nor a server token that is no
 administrator's. Readers never see who attached a document or what it supersedes.
 
+A server administrator's change of a source's document is moderation, not a lock: the source may
+change the visibility of its own document again afterwards. The server's lasting tools are the
+document's removal and the build's take-back.
+
 ### Versions
 
 A document may name an earlier one of the same source's entry, body, kind and writer in
@@ -229,8 +235,9 @@ their own, `server`, under the same per-tenant bound. The quota counts documents
   includes it) whose grant has no channel: any kind but `report` (`403` with the problem type
   `forbidden`), about a body of the tenant's own source's build of the extension; any other body is
   `400`. With `publishers.tenant_keys` off it still writes its own source's documents.
-- One of the tenant's publisher keys (any extension): `sbom` and `provenance` only, and only for a
-  body of a build the tenant's keys published into the catalogue. A key removed while its attachment
+- One of the tenant's publisher keys (any extension): `sbom` and `provenance` only (any other kind,
+  a `report` too, is `400`: the key's kind check comes first), and only for a body of a build the
+  tenant's keys published into the catalogue. A key removed while its attachment
   is in flight fails it (`401`), and the document is not stored; a key's attachment takes one of its
   upload slots (`publish.max_per_principal`).
 - A server administrator: any kind, about any source's build (`/api/v1/catalogue/{source}/…`), or
@@ -292,7 +299,7 @@ A tenant's routes:
 | `POST …/extensions/{ext}/attachments?body_hash=&kind=[&supersedes=]` | administrators; the tenant's publisher keys too: a document of the tenant's own source, never a report; a server administrator's token writes as the server |
 | `POST …/extensions/{ext}/attachments/{id}/readers`, `/administrators` (`If-Match`) | tenant administrators, of the tenant's own source's documents; a server administrator, any |
 | `DELETE …/extensions/{ext}/attachments/{id}` | tenant administrators, the extension's administrators, of the tenant's own source's documents; a server administrator, any |
-| `GET /api/v1/tenants/{t}/documents[?cursor=&limit=]` | server administrators, the tenant's administrators and auditors: the entries whose documents the tenant sees beyond its own source's (`source` as the tenant names it, `name`, `package_type` when not the default, `set_by`, `set_at`), paged by type, source and name |
+| `GET /api/v1/tenants/{t}/documents[?cursor=&limit=]` | server administrators, the tenant's administrators and auditors: the entries whose documents the tenant sees beyond its own source's (`source`, `name`, `package_type` when not the default, `set_by`, `set_at`), paged by type, source and name; `source` in the server's naming to a server administrator (`tenant:<name>`, `upstream:<id>`, so a removed upstream's row clears by its id), in the tenant's to its own principals |
 
 The server's routes, a server administrator's; `{source}` is `tenant:<name>` or `upstream:<id>` (an
 upstream's `id`, which its answer and `kista admin upstream show` give):
@@ -300,11 +307,11 @@ upstream's `id`, which its answer and `kista admin upstream show` give):
 | Route | What |
 | --- | --- |
 | `POST /api/v1/catalogue/{source}/extensions/{ext}/attachments?body_hash=&kind=[&supersedes=&type=]` | a document of the server's, any kind, about a body of the source's build of `{ext}` |
-| `GET …/{ext}/attachments[?body_hash=&kind=&written_by=&version=&head=&cursor=&limit=]` | every document of the source's entry, whoever wrote it |
+| `GET …/{ext}/attachments[?body_hash=&kind=&written_by=&version=&head=&cursor=&limit=]` | every document of the source's entry, whoever wrote it, and the server's documents a purged build's tombstone keeps (`build_purged: true`) |
 | `GET …/{ext}/attachments/{id}`, `GET …/{id}/content` | the record, the document |
 | `POST …/{ext}/attachments/{id}/readers`, `/administrators` (`If-Match`) | any document's visibility |
 | `DELETE …/{ext}/attachments/{id}` | any document of the entry |
-| `PUT /api/v1/tenants/{t}/documents/{source}/extensions/{ext}[?type=]` | the tenant sees the entry's documents: `201` (a new row) or `200`; `documents.set` in the tenant, at the server and in the source's tenant |
+| `PUT /api/v1/tenants/{t}/documents/{source}/extensions/{ext}[?type=]` | the tenant sees the entry's documents: `201` (a new row) or `200`, the row's `source` as named; `documents.set` in the tenant, at the server and in the source's tenant |
 | `DELETE /api/v1/tenants/{t}/documents/{source}/extensions/{ext}[?type=]` | no longer: `204`, `404` without a row; `documents.clear` likewise |
 
 A document's answer names its `source` as the caller names sources (a tenant: its own source and

@@ -1741,7 +1741,11 @@ and works after it, in the interim written with it. No new test waits out a real
        (`limits.ceilings.attachments`) counts a source's own documents only (P15). A purged build's
        tombstone keeps the server's documents (read again once the body revives), and the collector's
        removal of a server's document is `attachment.remove` at the server by `system:gc`
-       *(coordinator, review of 5b-2: 6)*. `PublishedBy` is a build of the source the actor
+       *(coordinator, review of 5b-2: 6)*. A purge deletes the source's own documents of the body in
+       its transaction, so a quick revival does not bring them back; the server's view lists the
+       server's documents a tombstone keeps, marked `build_purged`, and the server's routes read and
+       remove them (they stay, for good, unless the server removes them) *(coordinator, post-PR
+       review of 5b-2: 2, 8)*. `PublishedBy` is a build of the source the actor
        published: 4d's "no other source of the tenant holds the body" goes, a document being bound to
        its source *(drafting)*. `AttachmentLock(source)` replaces the tenant's lock. `attachments` is
        a global table; `tenant_documents` is reaped, and its rows page by a keyset on (type, source,
@@ -1761,21 +1765,31 @@ and works after it, in the interim written with it. No new test waits out a real
        principal *(coordinator, review of 5b-2: 12)*. Labels: a tenant names its own source and
        upstreams by name (a removed one `upstream:(removed)`), another tenant's source by its name and
        another tenant's upstream `upstream:<id>` (until 5b-5), each source read once per answer; the
-       server's routes name an upstream `upstream:<id>` *(coordinator, review of 5b-2: 11)*.
+       server's routes name an upstream `upstream:<id>` *(coordinator, review of 5b-2: 11)*. A server
+       administrator's change on a tenant's route about another source's document is told as on the
+       server's routes (at the server and in that source's tenant), the source in the server's naming
+       *(coordinator, post-PR review of 5b-2: 1)*. A change of the server's is moderation, not a lock:
+       the source may change its own document's visibility again; the lasting tools are removal and
+       take-back *(coordinator, post-PR review of 5b-2: 4)*. A key's `report` is `400` (the key's kind
+       check), a tenant principal's `403` *(coordinator, post-PR review of 5b-2: 6)*.
      - **Visibility rows**: `PUT /api/v1/tenants/{t}/documents/{source}/extensions/{ext}?type=` answers
        the row, `201` when new and `200` when it was there (unchanged); `DELETE` `204`, `404` without
        one; `GET /api/v1/tenants/{t}/documents` pages them (server administrators, the tenant's
        administrators and auditors). The source is any existing one, a removed one too (its rows stay
        bound to its id); the entry need not exist yet (an entitlement may come before the build); no
        ceiling: the server's operator writes them *(drafting)*. A row of the tenant's own source is
-       taken and changes nothing.
+       taken and changes nothing. The rows and the `PUT`'s answer name a source in the server's naming
+       to a server administrator (a removed upstream's row clears by its id), in the tenant's to its
+       principals; the rows' cursor carries the last row's stored source, which grants nothing
+       *(coordinator, post-PR review of 5b-2: 3, 9)*.
      - **The index**: the attachment routes and the rows' `attachments` answer a caller whose install
        grant covers the name in the channel, or a server administrator; the public view, a grantless
        token and a server token that is no administrator's get none (an empty list, a document `404`,
        no per-kind summary) *(coordinator, review of 5b-2: 1)*; a row shows the documents of its
        release's source and body *(drafting: a document about another source's build of the same
-       body is that source's)*. Answers carry `source` and `written_by` in place of `origin`;
-       `?written_by=` filters, `?origin=` is `400` *(coordinator, review of 5b-2: 7)*.
+       body is that source's)*. Answers carry `source` and `written_by` in place of `origin`. The
+       management lists take `?written_by=`, and `?origin=` there is `400` *(coordinator, review of
+       5b-2: 7)*; the index routes take neither *(coordinator, post-PR review of 5b-2: 5)*.
      - **Events**: a tenant's own act (`attachment.*`) is written in its tenant only; the server's (a
        server administrator's or the OS's, on either route) at the server and, for a tenant's own
        source while that tenant is writable, in it (the developer sees Enterest's report arrive); an
@@ -1821,7 +1835,12 @@ and works after it, in the interim written with it. No new test waits out a real
        `TestDocumentProbes` (the review's security probes: two tenants' sources holding one body, none
        reading or changing the other's documents, a supersession answering as for a document that does
        not exist, no event naming the other's); the blob collector's `TestCollectAttachments` (a
-       blocked body's documents go); the audit registry.
+       blocked body's documents go); the audit registry. The post-PR review's: the attachment
+       package's `TestServerModerationStreams` (an upstream's document moderated on acme's route told
+       at the server only; acme's notes moderated on beta's route told at the server and in acme,
+       source `tenant:acme`) and the rows' naming by caller in `TestDocumentVisibility`; the store's
+       `TestPurgeDocuments`; the API's `TestIndexDocumentReaders` (each grant shape: list, row
+       summary, download) and `TestPurgedBuildDocuments`.
      - **Interim, until 5b-5**: a tenant reads another tenant's source's documents through a row, in
        its management list, but its channels hold none of that source's builds until 5b-5, so its
        index shows none of them; `?source=` names only its own sources.
