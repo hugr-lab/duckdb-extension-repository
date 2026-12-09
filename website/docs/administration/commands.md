@@ -345,8 +345,8 @@ place` it (or let a rule or a follow take it). A removed command or flag exits `
 line naming its replacement before the usage: `release add` (`catalogue add`, then `release
 place`), `release promote` (`release place`), `upstream hold` and `publisher hold` (`channel
 hold`), `release place -early` (a placement by hand never waits), `upstream add -channel`
-(`channel follow`), `publisher` and every `publisher …` command (`tenant publisher-key add|list|remove`);
-since spec 0053 phase 5b-1, `catalogue withdraw` (`catalogue take-back`, `catalogue lift`),
+(`channel follow`), `publisher` and every `publisher …` command (`tenant publisher-key add|list|remove`),
+`catalogue withdraw` (`catalogue take-back`, `catalogue lift`),
 `catalogue purge <tenant> <build-id>` (`catalogue purge <build-id>`), `upstream revocations` and
 `upstream revocation lift` (a remote's revocations are never read or applied: `catalogue take-back`),
 `upstream add -revocations`, `tenant publisher-key remove -purge-held` (`-take-back-since`), and

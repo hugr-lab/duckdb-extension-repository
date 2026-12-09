@@ -228,9 +228,11 @@ its `private_key_jwt` assertion with the server's one **client key**, the settin
     channel's `key` that is `upstreams.client_key`'s reference is refused (listed twice).
 - **New refusals at start**: kista does not start while a name is both a file entry and a credential
   row (rename the entry, or remove the row with a kista whose file lacks it), nor when
-  `upstreams.client_key` names a reference not allowed or not found, a key of the wrong purpose, one
-  that fails a check, or a channel or attestation key's fingerprint. A key source that fails is a
-  warning: the key is opened at its first use.
+  `upstreams.client_key` names a reference not allowed, a key its source does not have (AWS KMS,
+  Google Cloud KMS, Azure Key Vault or Vault answering that it does not exist), a key of the wrong
+  purpose, one that fails a check, or a fingerprint registered to another key (a channel key's, or an
+  attestation key's of an earlier release). A key source that fails (unreachable, a timeout, access
+  denied) is a warning: the key is opened at its first use once the source is back, with no restart.
 - **Before the upgrade, remove from what you run:**
   - `tenants/{t}/client-keys…`, `tenants/{t}/credentials…` and `tenant-credentials` (`404`):
     a server administrator reads and writes rows at `GET`, `POST /api/v1/credentials`,
@@ -253,10 +255,12 @@ its `private_key_jwt` assertion with the server's one **client key**, the settin
     credentials` prints the rows in a second table.
   - `limits.ceilings.credentials` (default 100) counts the server's rows.
   - A row is not added while an upstream names its name already (`409`): clear their credential
-    first. A row made after a build arrived does not make that build's releases publishable.
+    first. A row made after a build arrived does not make that build's releases publishable: a row
+    removed and added again (a prefix change is one) leaves the builds that arrived before it private.
   - The console: the tenant's **Client keys** card goes; the server's **Credentials** page lists the
     rows beside the file's entries and shows the client key's public key to copy.
-  - A tenant's deletion record lists its channel keys only.
+  - A tenant's deletion record lists its channel keys only; a record written before keeps the client
+    keys it listed, `kind` `client`.
 
 ### Server licence rows (spec 0053, phase 5b-3)
 

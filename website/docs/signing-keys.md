@@ -944,14 +944,13 @@ One key holds one role. Two mechanisms keep the roles apart:
 
 - **The fingerprint registry.** A key's fingerprint exists once on the server and is never registered
   again, even after its key is retired or its tenant deleted: a channel key's, and the server's
-  [client key](#the-client-key)'s, registered as a client key's when kista opens it (an attestation
-  key's and a tenant's client key's of earlier releases stay too, the latter as a client key's). So
-  the same key can never serve two channels or two tenants; a channel key's registration, from the
-  API, `kista admin key add` or a bootstrap, refuses a client key's fingerprint; and the client key's
-  open refuses a fingerprint a channel or an attestation key holds or held.
+  [client key](#the-client-key)'s, registered as a client key's when kista opens it. So the same key
+  can never serve two channels or two tenants; a channel key's registration, from the API,
+  `kista admin key add` or a bootstrap, refuses a client key's fingerprint; and the client key's open
+  refuses a fingerprint registered to another key.
 - **The purpose tag**, where the backend has tags. On Azure and AWS the `kista-purpose` tag, and on
   Google Cloud the `kista-purpose` label, must be `channel-signing` for a channel key and
-  `client-assertion` for the client key; a key tagged `attestation-signing` opens for no role. A file
+  `client-assertion` for the client key; a key with any other value opens for no role. A file
   key and a Vault Transit key have no tags and rely on the registry. A `kubesecret` source opens
   channel keys and the client key only.
 
@@ -974,10 +973,14 @@ per server.
   ([Configuration](configuration.md)): pointing kista at a key is the operator's act. At every start
   kista opens the key for its purpose, runs [every check](#the-contract-every-key-meets), signs a
   probe and registers its fingerprint as the client key's. It refuses to start on what another try
-  does not change: a reference not allowed or not found, the wrong purpose, a failed check, or a
-  fingerprint a channel or an attestation key holds or held. A key source that fails (unreachable, a
-  timeout) is a warning: kista starts, and opens the key, with the same checks, at its first use; until
-  then the rows bring no token (`key`, `missing`). Without the setting no credential row is written.
+  does not change: a reference not allowed, a key its source does not have (KMS, Key Vault and Vault
+  answer it does not exist), the wrong purpose, a failed check, or a fingerprint registered to another
+  key. A key source that fails (unreachable, a timeout, access denied, which may be permissions still
+  propagating) is a warning: kista starts, and opens the key, with the same checks, at its first use
+  once the source is back, with no restart, and logs its fingerprint then; until then the rows bring
+  no token (`key`, `missing`). A key its first use finds refused (gone from its source, or another
+  key's fingerprint) is refused there: the rows bring no token either, and the source is asked again
+  30 seconds later. Without the setting no credential row is written.
 - **Reading it.** A server administrator reads its public key at `GET /api/v1/credentials/client-key`
   (`{"public_key", "fingerprint", "protection"}`; `404` without one) and on the console's server
   **Credentials** page, with a **Copy** button: one PKIX PEM block (`-----BEGIN PUBLIC KEY-----`)

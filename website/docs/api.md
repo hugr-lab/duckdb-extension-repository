@@ -242,8 +242,8 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
   kista); and, on `GET tenants/{t}` and `DELETE tenants/{t}` of a deleting or deleted tenant,
   `deletion`: `started_at`, `started_by`, `passes`, `table` (the table the reaper reached),
   `deleted_rows`, `last_error` (a class: `lease`, `interrupted` or `error`), `next_attempt_at`
-  (until it finishes), `finished_at`, and `keys`, the keys to retire (`kind` `channel`, or `client`
-  in a record from before schema 73, `id`, `fingerprint`, `signer_ref`).
+  (until it finishes), `finished_at`, and `keys`, the keys to retire (`kind` `channel`, `id`,
+  `fingerprint`, `signer_ref`).
 - `GET tenants?state=deleting,deleted` lists the tenants in those states (`400` for another value).
   Without `state`, every state but `deleted` is listed.
 - `POST tenants` takes `name`, and optionally `display_name` and `limits` (the limits' `PUT` body:
