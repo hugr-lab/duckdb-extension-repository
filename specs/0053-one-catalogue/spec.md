@@ -150,7 +150,10 @@ sources                          the catalogue (the server's)      a tenant
     any repository, extended with its info (and taking usage reports); nothing is managed across. A
     version removed there is simply no longer synced; what landed from it stays (its cells may still
     hold it, channels keep what they placed; a tenant blocks it, its source or the server takes it
-    back here). A take-back is internal to each kista.
+    back here). A take-back is internal to each kista. At most a mirror marks them *(owner, 2026-12-09)*: from
+    the remote's index (6b) its administrators see which versions were taken back at the source
+    ("taken back at the source" on the entry's versions) and decide: block in a channel, or take
+    back here when the source is their own. Nothing is applied automatically.
 - **A tenant publishes as itself**, by a request signed with one of its keys, or by its
   administrator's token (the upload by hand):
   - builds: `POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/builds` (exists, `api.go:783`);
@@ -191,7 +194,8 @@ sources                          the catalogue (the server's)      a tenant
 - **Take-back.** A row keyed by (source, package type, name, version, platform, body hash),
   with no foreign key to a build: it survives the trim and a purge. A source withdrawing a
   version writes a row for every build of it. A tenant takes back its own; a server administrator
-  any; a mirror applies none of its remote's *(owner, 2026-12-09)*. A taken-back build is served nowhere and placed
+  any; a mirror applies none of its remote's, only marks them for its administrators (6b)
+  *(owner, 2026-12-09)*. A taken-back build is served nowhere and placed
   nowhere. **A taken-back version is never published again**: versions are immutable, a fix is
   a new version. A server administrator deletes a row, and the source's tenant one it wrote
   (phase 5b-1, *(coordinator, review)*); placements then return by rules or by hand. The channels
@@ -293,7 +297,7 @@ channel's index shows its tenant. A plan's DuckDB versions are the server's. The
 | --- | --- | --- |
 | A developer's builds | the developer organisation's tenant publishes | an upstream of the organisation's Enterest channel |
 | Metadata | that tenant, once | from the index |
-| Take-back | that tenant, or the server | this kista's own; the remote's are not applied *(owner, 2026-12-09)* |
+| Take-back | that tenant, or the server | this kista's own; the remote's only marked from the index (6b), never applied *(owner, 2026-12-09)* |
 | Reports | Enterest posts once, naming the source | from the index |
 | Licences, report visibility | Enterest writes per tenant | from the index, for every tenant |
 | Into a channel | the tenant's rule | the tenant's rule |
@@ -408,7 +412,7 @@ tests (11,700 lines) are built on a tenant's upstream with a home channel.
 | 5b | Services: upstreams and credentials at the server, with their tables' `tenant_id` (the upstream family, bundles, credentials, `client_keys`; attachments with documents) and a clean-store check; a tenant as a source, `taken_back`, documents and visibility, server licence rows, the build's lifetime (the trim's scope), events; the `publishers.tenant_keys` setting; the `publish` verb removed for tenant principals; `sources.tenant_id` dropped. The relay is reworked onto server rows; the revocations read goes *(owner, 2026-12-09)* | 5,500 | 4,500 |
 | 5c | API, CLI, console, docs; the read by source; bootstrap, Helm, Bicep, the Marketplace form, Terraform, the recipes and every deploy directory rewritten once | 3,500 | 3,500 |
 | 6a | The index per view: licences in parts, documents in infos (token views) | 1,500 | 0 |
-| 6b | The index pass in every mode: names, metadata, icons, documents, licences (a remote's take-backs are not applied, *(owner, 2026-12-09)*). `-/names`, `-/revocations`, the licence relay and their tables go. E2E: a kista mirroring a kista | 3,500 | 3,000 |
+| 6b | The index pass in every mode: names, metadata, icons, documents, licences, and the marks of a remote's take-backs, shown to the mirror's administrators and never applied *(owner, 2026-12-09)*. `-/names`, `-/revocations`, the licence relay and their tables go. E2E: a kista mirroring a kista | 3,500 | 3,000 |
 | 6c | Bundles carry the index; fixtures made again. E2E: an own kista, a bundle, a site | 1,200 | 600 |
 | 6d | Derived metadata for community and core | 1,200 | 0 |
 | 6e | The skew test | 600 | 100 |
@@ -419,7 +423,7 @@ About 32,600 written and 57,600 removed.
 - **Gaps, accepted.**
   - From phase 3 to 6b a mirror of a kista brings no documents, and a bundle carries none.
   - Until 6b a mirror's licences come through the relay; 6b replaces it. A remote's take-backs
-    never come: they are not applied *(owner, 2026-12-09)*.
+    are never applied; from 6b the index brings them as marks only *(owner, 2026-12-09)*.
 - **In flight.**
   - PR #203 merges now.
   - Spec 0050's phase 2 serving lands now without documents (root, parts with metadata, icon,
@@ -1358,7 +1362,9 @@ and works after it, in the interim written with it. No new test waits out a real
      `upstream.revocation`, `upstream.revocations` and `upstream.revocation.lift`, with
      `UpstreamBlocks`, `UpstreamYank`, `LiftUpstream`, `ChannelUpstreamBlocks` and the
      `upstream_blocks` and `upstream_yanks` reads. Serving `-/revocations` stays until 6b, which drops
-     it: a channel's taken-back releases are served as its withdrawn ones were.
+     it: a channel's taken-back releases are served as its withdrawn ones were. 6b's index pass
+     brings a remote's take-backs as marks for the mirror's administrators ("taken back at the
+     source"), never applied *(owner, 2026-12-09)*.
    - **A key's removal** takes `?take_back_since=<time>`: every version the key published since then
      is taken back (reason: the key's removal). `purge_held` is `400`, naming it; `PurgeHeld`,
      `RevokedVersions`, the catalogue's `revoked`, a build's `revoked_at` and the problem `revoked`
@@ -1819,7 +1825,7 @@ take-backs.
 | 0035 | Phase 2 goes; `older` within an entry; the tenant's own source is an entry (phase 5a) |
 | 0036 | Metadata by the entry's source; phase 2 goes |
 | 0038 | The limit `channels` only |
-| 0039 | A remote's revocations are no longer read or applied (phase 5b-1, *(owner, 2026-12-09)*); the dash routes go (6b) |
+| 0039 | A remote's revocations are no longer read or applied (phase 5b-1, *(owner, 2026-12-09)*); the dash routes go and the index marks a remote's take-backs for the mirror's administrators (6b) |
 | 0040 | A tenant's auditor reads publisher keys, no upstreams |
 | 0041 | The catalogue read is filtered to the reader's channels |
 | 0042 | Retention retires and purges releases, never builds |
