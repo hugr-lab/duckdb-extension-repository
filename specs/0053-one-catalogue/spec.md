@@ -1290,9 +1290,11 @@ and works after it, in the interim written with it. No new test waits out a real
 
 1. **5b-1, a tenant as a source: take-backs, the build's lifetime, the keys setting, the `publish`
    verb** (migration `0070_taken_back`; about 1,900 lines written, 1,500 removed).
-   - Schema: `taken_back (id, source, package_type, name, version, platform, body_hash, by, reason,
-     at, fanned_at)`, unique on the six after `id`, indexed on `(source, package_type, name,
-     version)` for the intake (P4: `fanned_at`). Dropped: `withdrawn_versions`, `upstream_blocks`,
+   - Schema: `taken_back (id, source, package_type, name, version, platform, body_hash, by,
+     written_by, reason, at, fanned_at)`, unique on the six after `id`, indexed on `(source,
+     package_type, name, version)` for the intake (P4: `fanned_at`; `written_by`, `source` or
+     `server`, says whose lift it is). A version with no build left is one row with an empty
+     platform and body hash, so it never arrives again either. Dropped: `withdrawn_versions`, `upstream_blocks`,
      `upstream_yanks`, `builds.withdrawn_reason`, `builds.revoked_at`; `builds.withdrawn_at` stays,
      the build's mark of a row (P3). `publish` is stripped from `grants` and `package_group_grants`,
      empty and duplicate grants deleted, as 0063 did `feed` (P12).
@@ -1302,22 +1304,29 @@ and works after it, in the interim written with it. No new test waits out a real
      its own source (its administrators and its keys: `POST
      …/tenants/{t}/catalogue/extensions/{ext}/versions/{v}/take-back?type=`), a server
      administrator any source
-     (`POST /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back`). The intake refuses a build of a version with any row, whatever its platform and body (`409`,
-     the problem `withdrawn` kept). A marked build is served and placed nowhere, its releases kept and
+     (`POST /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back`). A tenant takes
+     back its own versions with `publishers.tenant_keys` on or off *(owner, 2026-12-09)*. The
+     intake refuses a build of a version with any row, whatever its platform and body (`409`, the
+     problem `withdrawn` kept). A marked build is served and placed nowhere, its releases kept and
      never activated, as a withdrawal's are today (P5). **The fan-out**: right after the commit, and
      in the placement pass's sweep for rows not yet fanned, every channel holding a release of a
      marked build is bumped, whatever its tenant (one being deleted is skipped), its tenant gets one
      `catalogue.withdrawn` (actor `system:take-back`, no `by` or `reason`), and the row is marked
-     fanned. **The lift**: `DELETE /api/v1/catalogue/take-backs/{id}` (server administrators)
-     deletes the row, clears the mark and bumps the channels again: the releases are served again
-     and the rules place what they never placed. `GET /api/v1/catalogue/take-backs?source=&name=`
+     fanned. **The lift**: `DELETE /api/v1/catalogue/take-backs/{id}` (server administrators, any
+     row) and `DELETE …/tenants/{t}/catalogue/take-backs/{id}` (the tenant's administrators, a row
+     of its own source that the tenant wrote, never the server's or a mirror's) delete the row, clear
+     the mark and bump the channels again: the releases are served again and the rules place what
+     they never placed. *(coordinator, 2026-12-09: the plan had the server only; a tenant undoing
+     its own take-back needs no operator, and a take-back the server wrote stays the server's to
+     lift. This amends the Decisions' "only a server administrator lifts it" for the source's own
+     take-backs.)* `GET /api/v1/catalogue/take-backs?source=&name=`
      lists the rows. The `withdraw` route and `Service.Withdraw` go.
    - **A mirror's revocations** (its switch on) and a bundle's: each revoked build of the remote,
      withdrawn, blocked or yanked alike, is a row by `upstream:<id>` with the remote's state and
      reason (P6). `upstream_revocations` stays the record until 6b, its `applied_*` set; a lift of
      such a row marks it lifted, so it is not applied again. `UpstreamBlocks`, `UpstreamYank`,
      `LiftUpstream` with its restore of a prior state, `ChannelUpstreamBlocks` and `DELETE
-     …/upstreams/{name}/revocations/{build}` go: only the server lifts. `-/revocations` serves a
+     …/upstreams/{name}/revocations/{build}` go: a mirror's rows are the server's to lift. `-/revocations` serves a
      channel's taken-back releases as it served its withdrawn ones.
    - **A key's removal** takes `?take_back_since=<time>`: every version the key published since then
      is taken back (reason: the key's removal). `purge_held` is `400`, naming it; `PurgeHeld`,
@@ -1338,7 +1347,8 @@ and works after it, in the interim written with it. No new test waits out a real
      here).
    - **`publishers.tenant_keys`** (on by default): off, a tenant's keys are added and removed by a
      server administrator only (`403` for the tenant's principals), and a tenant principal's upload
-     by hand is refused (P10).
+     by hand is refused; its administrators still write its own source's metadata and documents
+     (never `report`) and take back its versions *(owner, 2026-12-09: P10)*.
    - **The `publish` verb for principals goes**: a grant naming it is `400` and the bootstrap refuses
      it; the builds route takes `admin` on the name, or a key (P11); `readers`, `attachmentWriters`,
      `statsVerbs` and the issuer-grant check lose it; `authz.VerbPublish` stays a key's alone.
@@ -1595,8 +1605,8 @@ alternative.
    source's backlog, refusing at intake. Alternative: evicting at intake, or one server-wide total.
 10. **P10** `publishers.tenant_keys` off also refuses a tenant principal's upload by hand ("nothing
     reaches the shared catalogue but what the operator's pipeline signs"); its metadata, documents and
-    take-backs stay its administrators'. Alternative: off governs the keys only. (The owner's
-    question below.)
+    take-backs stay its administrators'. Alternative: off governs the keys only. *(Owner,
+    2026-12-09: as chosen; a tenant takes back its own versions in either mode.)*
 11. **P11** An upload by hand needs `admin` on the name (the tenant's or the extension's
     administrators). Alternative: the tenant's administrators only.
 12. **P12** `publish` is stripped from stored grants, as 0063 stripped `feed`. Alternative:
@@ -1643,7 +1653,10 @@ alternative.
 
 **For the owner**: with `publishers.tenant_keys` off (Enterest), is a developer organisation's
 administrator refused an upload by hand, its keys being the operator's, while it still writes its
-entries' metadata and documents and takes back its versions (P10)?
+entries' metadata and documents and takes back its versions (P10)? *Answered (owner, 2026-12-09)*:
+yes; with the setting off a tenant's administrator does everything with its own source but upload
+builds by hand: its metadata, its documents (never `report`, which the server writes), its
+take-backs.
 
 ## Security
 
