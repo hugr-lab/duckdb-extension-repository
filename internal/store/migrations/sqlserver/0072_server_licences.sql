@@ -3,11 +3,14 @@
 -- (package type, name, entry source) and to a level: a tenant's row (tenant_id set: an import by its
 -- administrators or a server administrator) or a server row (tenant_id NULL: written by an upstream's
 -- relay or a bundle's import only), which every tenant whose channel serves the entry serves, a
--- tenant's own row of the entry winning there. An id is the key, and one row per entry and level:
--- two filtered unique indexes, each of one level (a unique index of SQL Server admits a single NULL).
--- The precheck (Go: liftClean) refuses a store holding an upstream, a build or a row naming a
--- source, a licence among them ("start from a fresh store"), so licenses is made again empty. An
--- older replica reads a licence by its tenant alone, so it no longer runs here.
+-- tenant's own row of the entry winning there while it counts. How a row arrived is its level (an
+-- import, or an upstream's) and the upstream it came through is its entry, so source and upstream_id
+-- go with their index. An id is the key, and one row per entry and level: two filtered unique
+-- indexes, the server's leading with the entry (an upstream's rows are read by it); each of one
+-- level, as a unique index of SQL Server admits a single NULL. The precheck (Go: liftClean) refuses a
+-- store holding an upstream, a build or a row naming a source, a licence among them ("start from a
+-- fresh store"), so licenses is made again empty. An older replica reads a licence by its tenant
+-- alone, so it no longer runs here.
 DROP TABLE licenses
 -- +statement
 CREATE TABLE licenses (
@@ -26,8 +29,6 @@ CREATE TABLE licenses (
 	issued_at    bigint NOT NULL,
 	expires_at   bigint NOT NULL,
 	grace_until  bigint NOT NULL,
-	source       nvarchar(8) COLLATE Latin1_General_100_BIN2 NOT NULL CHECK (source IN ('import', 'upstream')),
-	upstream_id  nvarchar(36) COLLATE Latin1_General_100_BIN2 NULL,
 	visibility   nvarchar(8) COLLATE Latin1_General_100_BIN2 NOT NULL CHECK (visibility IN ('private', 'public')),
 	actor        nvarchar(400) COLLATE Latin1_General_100_BIN2 NOT NULL,
 	updated_at   datetime2(6) NOT NULL,
@@ -36,6 +37,4 @@ CREATE TABLE licenses (
 -- +statement
 CREATE UNIQUE INDEX ux_licenses_tenant ON licenses (tenant_id, package_type, name, entry_source) WHERE tenant_id IS NOT NULL
 -- +statement
-CREATE UNIQUE INDEX ux_licenses_server ON licenses (package_type, name, entry_source) WHERE tenant_id IS NULL
--- +statement
-CREATE INDEX ix_licenses_upstream ON licenses (upstream_id)
+CREATE UNIQUE INDEX ux_licenses_server ON licenses (entry_source, package_type, name) WHERE tenant_id IS NULL

@@ -49,7 +49,7 @@ func TestLicenceOlder(t *testing.T) {
 		t.Helper()
 		l := store.License{TenantID: tid, PackageType: pkgtype.Default, Name: "tresor", Entry: entry, LicenseID: "lic-" + plan,
 			Issuer: "https://issuer.example", HolderID: "acme", Plan: plan, Token: lic(plan, iat), Key: key, IssuedAt: iat,
-			ExpiresAt: graceUntil - 1, GraceUntil: graceUntil, Source: store.LicenseImport, Visibility: store.Private, Actor: "os:1:t"}
+			ExpiresAt: graceUntil - 1, GraceUntil: graceUntil, Visibility: store.Private, Actor: "os:1:t"}
 		if err := m.st.InTenantTx(ctx, tid, []string{store.LicenseLock(tid)}, func(tx *store.Tx) error {
 			stored, err := tx.GetLicense(ctx, tid, pkgtype.Default, "tresor", entry)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {

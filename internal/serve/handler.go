@@ -91,10 +91,10 @@ type UsageCounter interface {
 // false for none), and all of them.
 type Licenses interface {
 	Enabled() bool // licensing is on (licenses.enabled)
-	// Serve and List read a channel's type's licences (spec 0034: a licence is served only by a
-	// channel of its type); Serve the licence of a source (spec 0033 phase B: the channel's for the
-	// name).
-	Serve(ctx context.Context, tenantID, packageType, name, source string) (store.License, bool, error)
+	// Serve and List read a channel's type's licences in force (spec 0034: a licence is served only
+	// by a channel of its type), its own row of an entry before the server row (spec 0053 phase
+	// 5b-3); Serve those of a source (spec 0033 phase B: the channel's for the name).
+	Serve(ctx context.Context, tenantID, packageType, name, source string) ([]store.License, error)
 	List(ctx context.Context, tenantID, packageType string) ([]store.License, error)
 }
 

@@ -230,8 +230,9 @@ func (s *Service) fetch(ctx context.Context, tenant string, u store.Upstream) ([
 // and bound to a name the upstream supplies, into the upstream's own entry (spec 0035) as a server
 // row (spec 0053 phase 5b-3: every tenant whose channel serves the entry serves it, a tenant's own row
 // winning there; until 5b-6 only the upstream's tenant's channels take its builds); the server rows of
-// its entry that the answer leaves out removed. The rows take the server's licence lock and their
-// changes are told at the server; the run (license.sync) stays the upstream's tenant's until 5b-6.
+// its entry that the answer leaves out removed. The rows take the entry's server licence lock, and a
+// revocation is told at the server and in the tenant whose sources hold the entry (tellServerRow);
+// the run (license.sync) stays the upstream's tenant's until 5b-6.
 func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, tokens []string, res *Result) error {
 	actor := authz.Actor{Kind: authz.ActorSystem, ID: "licenses"}.String()
 	res.Counts["received"] = len(tokens)
@@ -272,9 +273,9 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 	// the transaction may run again: its counts reach res only once it holds
 	var counts map[string]int
 	var refused []Refusal
-	err = s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseLock("")}, func(tx *store.Tx) error {
-		// removing the upstream takes the server's licence lock too: one removed meanwhile is gone
-		// here; one paused or pointed elsewhere meanwhile does not take this answer
+	err = s.Store.InTenantTx(ctx, t.ID, []string{store.ServerLicenseLock(src)}, func(tx *store.Tx) error {
+		// removing the upstream takes its entry's server licence lock too: one removed meanwhile is
+		// gone here; one paused or pointed elsewhere meanwhile does not take this answer
 		cur, err := tx.GetUpstreamByID(ctx, u.ID)
 		if err != nil {
 			return err
@@ -313,7 +314,7 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 				return err
 			}
 			l := record(it.tok, "", typ, it.token, actor)
-			l.Entry, l.Source, l.UpstreamID = src, store.LicenseUpstream, u.ID
+			l.Entry = src
 			old, err := tx.GetLicense(ctx, "", typ, name, src)
 			switch {
 			case errors.Is(err, store.ErrNotFound):
@@ -339,7 +340,7 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 				l.Visibility = old.Visibility
 			default:
 				refused = append(refused, Refusal{Name: name, ID: it.tok.ID, Rule: "superseded",
-					Reason: "the licence stored for " + name + " (" + old.Source + ") stays: it is newer or lasts longer"})
+					Reason: "the licence stored for " + name + " stays: it is newer or lasts longer"})
 				continue
 			}
 			if err := tx.PutLicense(ctx, &l, old.Version); err != nil {
@@ -363,8 +364,8 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 				return err
 			}
 			counts["removed"]++
-			if err := tx.Event(ctx, "", actor, "license.remove", "license:"+l.Name,
-				typed(map[string]any{"name": l.Name, "license": l.LicenseID, "reason": "revoked", "source": l.Entry}, l.PackageType)); err != nil {
+			if err := tellServerRow(ctx, tx, actor, "license.remove", l, map[string]any{"name": l.Name, "license": l.LicenseID,
+				"reason": "revoked"}); err != nil {
 				return err
 			}
 		}
@@ -437,26 +438,27 @@ func (s *Service) ExpireOnce(ctx context.Context) error {
 	}
 	actor := authz.Actor{Kind: authz.ActorSystem, ID: "licenses"}.String()
 	for _, l := range ls {
-		source := l.Entry // a server row's, as the server's routes name it
-		in := func(fn func(*store.Tx) error) error {
-			return s.Store.InTxLocks(ctx, []string{store.LicenseLock("")}, fn)
-		}
-		if l.TenantID != "" {
-			source = idLabel(l.Entry)
+		f := map[string]any{"name": l.Name, "license": l.LicenseID, "reason": "expired"}
+		var err error
+		if l.TenantID == "" { // a server row: told at the server and in the tenant whose sources hold it
+			err = s.Store.InTxLocks(ctx, []string{store.ServerLicenseLock(l.Entry)}, func(tx *store.Tx) error {
+				if err := tx.DeleteLicense(ctx, l, 0); err != nil {
+					return err
+				}
+				return tellServerRow(ctx, tx, actor, "license.remove", l, f)
+			})
+		} else {
+			f["source"] = idLabel(l.Entry)
 			if lb, err := s.labels(ctx, l.TenantID); err == nil {
-				source = lb.of(l.Entry)
+				f["source"] = lb.of(l.Entry)
 			}
-			in = func(fn func(*store.Tx) error) error {
-				return s.Store.InTenantTx(ctx, l.TenantID, []string{store.LicenseLock(l.TenantID)}, fn)
-			}
+			err = s.Store.InTenantTx(ctx, l.TenantID, []string{store.LicenseLock(l.TenantID)}, func(tx *store.Tx) error {
+				if err := tx.DeleteLicense(ctx, l, 0); err != nil {
+					return err
+				}
+				return tx.Event(ctx, l.TenantID, actor, "license.remove", "license:"+l.Name, typed(f, l.PackageType))
+			})
 		}
-		err := in(func(tx *store.Tx) error {
-			if err := tx.DeleteLicense(ctx, l, 0); err != nil {
-				return err
-			}
-			return tx.Event(ctx, l.TenantID, actor, "license.remove", "license:"+l.Name,
-				typed(map[string]any{"name": l.Name, "license": l.LicenseID, "reason": "expired", "source": source}, l.PackageType))
-		})
 		if err != nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrNotFound) {
 			if ctx.Err() != nil {
 				return err

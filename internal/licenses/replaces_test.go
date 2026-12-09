@@ -12,9 +12,9 @@ import (
 // its grace or whose key counts nowhere.
 func TestReplaces(t *testing.T) {
 	const now = 1000
-	stored := store.License{Source: store.LicenseUpstream, UpstreamID: "u", Key: "A", IssuedAt: 100, ExpiresAt: 2000, GraceUntil: 3000}
+	stored := store.License{Key: "A", IssuedAt: 100, ExpiresAt: 2000, GraceUntil: 3000}
 	brought := func(key string, iat, exp int64) store.License {
-		return store.License{Source: store.LicenseUpstream, UpstreamID: "u", Key: key, IssuedAt: iat, ExpiresAt: exp}
+		return store.License{Key: key, IssuedAt: iat, ExpiresAt: exp}
 	}
 	for _, c := range []struct {
 		name     string
@@ -26,7 +26,7 @@ func TestReplaces(t *testing.T) {
 		{"older, shorter", stored, brought("A", 50, 1500), false},
 		{"the same iat, longer", stored, brought("A", 100, 2500), true},
 		{"the same iat and end", stored, brought("A", 100, 2000), false},
-		{"past its grace", store.License{Source: store.LicenseUpstream, Key: "A", GraceUntil: now}, brought("B", 50, 1500), true},
+		{"past its grace", store.License{Key: "A", GraceUntil: now}, brought("B", 50, 1500), true},
 	} {
 		if got := replaces(c.old, c.l, now, false); got != c.replaces {
 			t.Errorf("%s: %v, want %v", c.name, got, c.replaces)

@@ -18,9 +18,10 @@ const (
 )
 
 // Exportable lists the licences of a package type a tenant serves that a bundle may carry (spec
-// 0021; spec 0034: a bundle's sources are of one type each; spec 0053 phase 5b-3: its rows and the
-// server rows it serves), by name: those in force, whose key the server does not refuse, of holder
-// when one is named, and whose key is live for its entry (spec 0035). Off, none.
+// 0021; spec 0034: a bundle's sources are of one type each), by name: of each entry the one the
+// tenant serves (spec 0053 phase 5b-3: its own row while it counts, else the server row; counts: in
+// force, its key not refused and live for its entry, spec 0035), when it is valid or in grace and of
+// holder when one is named (never another candidate in its place). Off, none.
 func (s *Service) Exportable(ctx context.Context, tenantID, packageType, holder string) ([]store.License, error) {
 	if !s.Enabled {
 		return nil, ErrOff
@@ -30,30 +31,25 @@ func (s *Service) Exportable(ctx context.Context, tenantID, packageType, holder 
 		return nil, err
 	}
 	now := s.Store.Now()
-	out := ls[:0]
-	for _, l := range ls {
-		t, err := license.Parse(l.Token)
-		if err != nil || s.Refuse[l.Key] || holder != "" && l.HolderID != holder {
-			continue
-		}
-		if st := t.StatusAt(now); st != license.Valid && st != license.Grace {
-			continue
-		}
-		// spec 0035: only a licence its entry serves travels: its key live for the entry (a removed
-		// source's licence, or one whose key no build of the entry declares now, is served nowhere)
-		live := false
-		if err := s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error {
-			keys, err := tx.LiveLicenseKeys(ctx, tenantID, packageType, l.Name, l.Entry)
-			live = slices.ContainsFunc(keys, func(k store.LicenseKey) bool { return k.Kid == l.Key })
-			return err
-		}); err != nil {
-			return nil, err
-		}
-		if live {
+	var out []store.License
+	err = s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error {
+		out = nil
+		for _, cands := range entries(ls) {
+			l, ok, err := s.served(ctx, tx, tenantID, cands)
+			if err != nil {
+				return err
+			}
+			if !ok || holder != "" && l.HolderID != holder {
+				continue
+			}
+			if t, err := license.Parse(l.Token); err != nil || t.StatusAt(now) != license.Valid && t.StatusAt(now) != license.Grace {
+				continue
+			}
 			out = append(out, l)
 		}
-	}
-	return out, nil
+		return nil
+	})
+	return out, err
 }
 
 // BundleLicense is a licence a bundle carries, read once however many of its sources carry it, with
@@ -120,7 +116,15 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 	var counts map[string]int
 	var per map[string]map[string]int // by target
 	var refused []Refusal
-	err = s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseLock("")}, func(tx *store.Tx) error {
+	// the entries' server licence locks, of every upstream a licence may go into, in one order
+	var locks []string
+	for _, it := range ok {
+		for _, u := range it.Upstreams {
+			locks = append(locks, store.ServerLicenseLock(store.UpstreamSource(u.ID)))
+		}
+	}
+	slices.Sort(locks)
+	err = s.Store.InTenantTx(ctx, t.ID, slices.Compact(locks), func(tx *store.Tx) error {
 		counts, per, refused = map[string]int{}, map[string]map[string]int{}, nil
 		for _, it := range ok {
 			name := it.Name
@@ -173,7 +177,7 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 					return err
 				}
 				l := record(it.tok, "", typ, it.Token, actor)
-				l.Entry, l.Source, l.UpstreamID = src, store.LicenseUpstream, u.ID
+				l.Entry = src
 				old, err := tx.GetLicense(ctx, "", typ, name, src)
 				switch {
 				case errors.Is(err, store.ErrNotFound):
@@ -198,7 +202,7 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 					l.Visibility = old.Visibility
 				default:
 					refuse(Refusal{Name: name, ID: it.tok.ID, Rule: "superseded",
-						Reason: "the licence stored for " + name + " from " + lb.of(src) + " (" + old.Source + ") stays: it is newer or lasts longer"})
+						Reason: "the licence stored for " + name + " from " + lb.of(src) + " stays: it is newer or lasts longer"})
 					continue
 				}
 				if !dryRun {

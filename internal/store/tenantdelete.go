@@ -270,10 +270,6 @@ const (
 	// ofUpstreamSources: a row naming one of the tenant's upstreams' sources, removed ones included
 	// (upstream:<id>; spec 0053 phase 5a-4)
 	ofUpstreamSources = "source LIKE 'upstream:%' AND SUBSTRING(source, 10, 36) IN (SELECT so.id FROM sources so WHERE so.tenant_id = ? AND so.kind = 'upstream')"
-	// ofTenantLicenses: the tenant's own licence rows, and the server rows its upstreams' relays and
-	// bundles wrote (spec 0053 phase 5b-3: they go with the upstream, as its removal takes them,
-	// until 5b-6 makes upstreams the server's)
-	ofTenantLicenses = "COALESCE(tenant_id, (SELECT u.tenant_id FROM upstreams u WHERE u.id = licenses.upstream_id)) = ?"
 )
 
 // reapSteps is the order the reaper deletes a tenant's rows in (spec 0019). TestReapCompleteness
@@ -293,7 +289,9 @@ var reapSteps = []reapStep{
 	// start; of the metadata, its own source's stays (the owner's: a deleted tenant's versions
 	// stay), its upstreams' goes
 	{"entry_meta", ofUpstreamSources, false},
-	{"license_syncs", ofTenant, false}, {"licenses", ofTenantLicenses, false},
+	// spec 0053 phase 5b-3: the tenant's own licence rows; the server rows of its upstreams' entries
+	// stay, bound to their ids, as a removed source's licences do
+	{"license_syncs", ofTenant, false}, {"licenses", ofTenant, false},
 	{"upstream_names", ofUpstreams, false}, {"upstream_asks", ofUpstreams, false}, {"upstream_cells", ofUpstreams, false}, {"upstream_versions", ofUpstreams, false}, {"upstream_entries", ofUpstreams, false},
 	{"upstream_duckdb_versions", ofUpstreams, false}, // spec 0053 phase 4b: an upstream's own matrix
 	{"upstream_platforms", ofUpstreams, false}, {"upstream_keys", ofUpstreams, false}, {"upstreams", ofTenant, false},

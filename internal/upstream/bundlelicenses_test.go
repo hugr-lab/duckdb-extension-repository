@@ -263,10 +263,10 @@ func TestBundleLicenses(t *testing.T) {
 				l.Targets["air"]["stored"] != 1 || l.Targets["air2"]["stored"] != 1 {
 				t.Fatalf("the import's licences: %+v", ir.Licenses)
 			}
-			if l := stored(); l.Source != store.LicenseUpstream || l.UpstreamID != air.ID {
-				t.Fatalf("the stored licence: %s %s, not air %s", l.Source, l.UpstreamID, air.ID)
+			if l := stored(); l.Source() != store.LicenseUpstream || l.Upstream() != air.ID {
+				t.Fatalf("the stored licence: %s %s, not air %s", l.Source(), l.Upstream(), air.ID)
 			}
-			if l := in(air2); l.Source != store.LicenseUpstream || l.UpstreamID != air2.ID || l.Token != stored().Token {
+			if l := in(air2); l.Source() != store.LicenseUpstream || l.Upstream() != air2.ID || l.Token != stored().Token {
 				t.Fatalf("air2's licence: %+v", l)
 			}
 			rec, err := g.up.GetImport(ctx, admin, "site", ir.Import.ID)
@@ -351,6 +351,30 @@ func TestBundleLicenses(t *testing.T) {
 				serverRow(air).Token != newer {
 				t.Fatalf("an older licence: %+v", r)
 			}
+			// the replacement's wiring (the coordinator's review of 5b-3): the same iat with an earlier end
+			// is refused superseded by each target, the server rows unchanged; a stored row whose key no
+			// live build declares any more holds the entry for nobody, so a shorter licence replaces it
+			if r := svc.ApplyBundle(ctx, site, "test", "", []licenses.BundleLicense{{Name: "tresor", Token: lic.sign("tresor", "max", now, now+100*86400),
+				Upstreams: []store.Upstream{air, air2}}}, false); r.Error != "" || r.Counts["refused"] != 2 || r.Refused[0].Rule != "superseded" ||
+				r.Refused[1].Rule != "superseded" || serverRow(air).Token != newer || in(air2).Token != newer ||
+				strings.Contains(r.Refused[0].Reason, "(upstream)") {
+				t.Fatalf("a licence of the same iat ending earlier: %+v", r)
+			}
+			must(t, func() error {
+				return g.st.InTxLocks(ctx, []string{store.ServerLicenseLock(store.UpstreamSource(air.ID))}, func(tx *store.Tx) error {
+					l, err := tx.GetLicense(ctx, "", pkgtype.DuckDBExtension, "tresor", store.UpstreamSource(air.ID))
+					if err != nil {
+						return err
+					}
+					l.Key = "sha256:" + strings.Repeat("0", 64) // a key no live build declares
+					return tx.PutLicense(ctx, &l, l.Version)
+				})
+			})
+			shorter := lic.sign("tresor", "max", now, now+10*86400)
+			if r := svc.ApplyBundle(ctx, site, "test", "", []licenses.BundleLicense{{Name: "tresor", Token: shorter, Upstreams: []store.Upstream{air}}},
+				false); r.Error != "" || r.Counts["replaced"] != 1 || serverRow(air).Token != shorter || stored().Token != own {
+				t.Fatalf("a shorter licence over a dead key's: %+v", r)
+			}
 
 			// the holder the plan names: the exporter carries only that holder's
 			res, data = g.export(t, plan("someone-else"), upstream.ExportOptions{Private: private, Licenses: true})
@@ -398,7 +422,7 @@ func TestBundleLicenses(t *testing.T) {
 			// every target of a licence, each once: one gone is passed over, one named twice counts once
 			gone := store.Upstream{ID: "0192f0c4-1b2a-7c3d-8e4f-0123456789ab", Name: "gone"}
 			if r := apply("acme", licenses.BundleLicense{Name: "tresor", Token: tok, Upstreams: []store.Upstream{gone, air2, air, air2}}); r.Counts["stored"] != 2 ||
-				stored().UpstreamID != air.ID || in(air2).UpstreamID != air2.ID {
+				stored().Upstream() != air.ID || in(air2).Upstream() != air2.ID {
 				t.Fatalf("every target: %+v", r)
 			}
 			// licensing off at the site

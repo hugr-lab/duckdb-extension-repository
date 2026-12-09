@@ -12,7 +12,7 @@ import (
 func testLicense(tenantID, name, holder string) store.License {
 	return store.License{TenantID: tenantID, Name: name, Entry: store.TenantSource("ci"), LicenseID: "lic-" + name, Issuer: "https://issuer.example", HolderID: holder,
 		Holder: "Holder", Plan: "pro", Token: "t." + name, Key: "kid", IssuedAt: 1, ExpiresAt: 4102444800, GraceUntil: 4103049600,
-		Source: store.LicenseImport, Visibility: store.Private, Actor: "os:1:test"}
+		Visibility: store.Private, Actor: "os:1:test"}
 }
 
 func putLicense(s *store.Store, l store.License) error {

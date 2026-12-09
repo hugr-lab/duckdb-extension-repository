@@ -215,9 +215,10 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   license keys <tenant> [<name>] [-source s] [-type t]   the live licence keys of the tenant's builds, by name, each
                                                   with the entries it is live for and their builds declaring
                                                   it: what an import into each accepts (spec 0035)
-  license list <tenant> [-source s] [-type t]      the licences the tenant serves: its own (LEVEL tenant) and the
-                                                  server rows it serves (LEVEL server: relayed, or brought by a
-                                                  bundle; spec 0053), a tenant's own winning in its entry
+  license list <tenant> [-source s] [-type t]      the licences the tenant may serve: its own (LEVEL tenant) and
+                                                  the server rows of its sources' entries (LEVEL server: relayed,
+                                                  or brought by a bundle; spec 0053), its own first, served while
+                                                  it counts
   license show|token <tenant> <name> [-source s] [-type t]   a licence's claims and state, or its token as
                                                   received; -source: the licence's entry, where the extension
                                                   has licences in several (spec 0035)

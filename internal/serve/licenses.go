@@ -22,12 +22,25 @@ func (h *Handler) licenses(w http.ResponseWriter, r *http.Request, rt route) {
 	}
 	ctx := r.Context()
 	sc, installs, actor, snap, missing := cc.sc, cc.installs, cc.actor, cc.snap, cc.missing
-	// may reports whether the caller may have a licence for a name in this channel: it is of the
-	// entry the channel serves the name from (spec 0035: never through another entry, whatever keys
-	// its builds declare), and a live build of that entry the caller sees declares its key (spec
-	// 0021); the snapshot holds the selected sources' releases only, and their own sources' keys
-	may := func(l store.License) bool {
-		if src, ok := snap.Selected[l.Name]; !ok || src != l.Entry {
+	// choose is the licence the channel serves of an entry's candidates (the tenant's own row, then
+	// the server row; spec 0053 phase 5b-3): the first of the entry the channel serves the name from
+	// (spec 0035: never through another entry, whatever keys its builds declare) whose key a live
+	// build of that entry in the channel declares (spec 0021: a licence whose key counts nowhere
+	// holds the entry for nobody, so the tenant's own wins only while it counts); nil for none. The
+	// snapshot holds the selected sources' releases only, and their own sources' keys
+	choose := func(cands []store.License) *store.License {
+		for i, l := range cands {
+			if src, ok := snap.Selected[l.Name]; ok && src == l.Entry && snap.LiveKey(l.Name, l.Key, release.Everything) {
+				return &cands[i]
+			}
+		}
+		return nil
+	}
+	// may reports whether the caller may have the licence chosen: a live build of its entry the
+	// caller sees declares its key; never another candidate, whatever its visibility (the tenant's
+	// choice stands)
+	may := func(l *store.License) bool {
+		if l == nil {
 			return false
 		}
 		if installs(l.Name) && snap.LiveKey(l.Name, l.Key, release.Everything) {
@@ -54,10 +67,15 @@ func (h *Handler) licenses(w http.ResponseWriter, r *http.Request, rt route) {
 		out := struct {
 			Licenses []string `json:"licenses"`
 		}{Licenses: []string{}}
-		for _, l := range ls {
-			if may(l) {
+		for i := 0; i < len(ls); {
+			j := i + 1 // an entry's candidates, together (the store's order)
+			for j < len(ls) && ls[j].Name == ls[i].Name && ls[j].Entry == ls[i].Entry {
+				j++
+			}
+			if l := choose(ls[i:j]); may(l) {
 				out.Licenses = append(out.Licenses, l.Token)
 			}
+			i = j
 		}
 		b, _ := json.Marshal(out)
 		hd := w.Header()
@@ -72,16 +90,16 @@ func (h *Handler) licenses(w http.ResponseWriter, r *http.Request, rt route) {
 	}
 	// decided from the snapshot first: a caller who could have no licence costs no database read
 	could := installs(rt.name) && snap.Live(rt.name, release.Everything) || snap.Live(rt.name, release.PublicOnly)
-	var l store.License
-	found := false
+	var l *store.License
 	if could {
-		var err error
-		if l, found, err = h.o.Licenses.Serve(ctx, sc.Tenant.ID, sc.Channel.PackageType, rt.name, snap.Selected[rt.name]); err != nil {
+		cands, err := h.o.Licenses.Serve(ctx, sc.Tenant.ID, sc.Channel.PackageType, rt.name, snap.Selected[rt.name])
+		if err != nil {
 			h.fail(w, err)
 			return
 		}
+		l = choose(cands)
 	}
-	if !found || !may(l) {
+	if !may(l) {
 		missing()
 		// a valid token without install on the name: refused, as on the binary routes
 		if actor != "" && !installs(rt.name) && h.o.Events != nil {

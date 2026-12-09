@@ -132,7 +132,7 @@ var writes = map[string]map[string][]audit.Kind{
 		"RetireLine": {"retention.line", "release.retire"}, "RetainChannel": {"release.retire", "release.purge", "retention.run"},
 	},
 	"upstream.Service": {
-		"Add": {"upstream.add", "follow.set", "source.set"}, "Remove": {"upstream.remove", "license.remove", "follow.clear"}, "Set": {"upstream.change"}, "PutEntry": {"upstream.change"},
+		"Add": {"upstream.add", "follow.set", "source.set"}, "Remove": {"upstream.remove", "follow.clear"}, "Set": {"upstream.change"}, "PutEntry": {"upstream.change"},
 		"RemoveEntry": {"upstream.change"}, "AddPlatform": {"upstream.change"}, "RemovePlatform": {"upstream.change"},
 		"AddKey": {"upstream.change"}, "RemoveKey": {"upstream.change"},
 		"SetCredential":     {"upstream.change"},
@@ -781,7 +781,7 @@ func TestCoverage(t *testing.T) {
 	if err := st.InTx(ctx, "", func(tx *store.Tx) error {
 		l := store.License{PackageType: pkgtype.Default, Name: "inet", Entry: store.UpstreamSource(offline.ID), LicenseID: "l2",
 			Issuer: "https://issuer.example", HolderID: "acme", Plan: "pro", Token: licTok, Key: "k", IssuedAt: 1, ExpiresAt: 2,
-			GraceUntil: base.Unix() + 86400, Source: store.LicenseUpstream, UpstreamID: offline.ID, Visibility: store.Private, Actor: "system:licenses"}
+			GraceUntil: base.Unix() + 86400, Visibility: store.Private, Actor: "system:licenses"}
 		return tx.PutLicense(ctx, &l, 0)
 	}); err != nil {
 		t.Fatal(err)
@@ -789,10 +789,10 @@ func TestCoverage(t *testing.T) {
 	en.expect("licenses.Service.ServerSetVisibility", do(func() error {
 		_, err := lic.ServerSetVisibility(rctx, admin, "", "inet", store.UpstreamSource(offline.ID), store.Public, 0)
 		return err
-	}), "license.change")
+	}), "license.change", "license.change") // at the server and in the tenant whose sources hold the entry
 	en.expect("licenses.Service.ServerRemove", do(func() error {
 		return lic.ServerRemove(rctx, admin, "", "inet", store.UpstreamSource(offline.ID), 0)
-	}), "license.remove")
+	}), "license.remove", "license.remove")
 	en.expect("tenants.Service.CreatePassthrough", do(func() error {
 		_, err := en.ten.CreatePassthrough(rctx, admin, "acme", "autoload", "offline")
 		return err

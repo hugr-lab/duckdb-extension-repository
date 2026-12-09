@@ -107,31 +107,31 @@ func TestLicenseSources(t *testing.T) {
 		return b
 	}
 	build("tresor", &other)
-	// served is what a channel serving tresor from an entry serves: the entry's licence (Serve), while
-	// a live build of the entry declares its key (the route's own check, against its snapshot)
+	// served is what a channel serving tresor from an entry serves: of the entry's candidates in force
+	// (Serve: the tenant's own row, then the server row), the first whose key a live build of the
+	// entry declares (the route's own check, against its snapshot)
 	served := func(src string) string {
 		t.Helper()
-		l, ok, err := svc.Serve(ctx, tid, ext, "tresor", src)
+		cands, err := svc.Serve(ctx, tid, ext, "tresor", src)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !ok {
-			return ""
-		}
-		live := false
-		must(t, func() error {
-			return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-				keys, err := tx.LiveLicenseKeys(ctx, tid, ext, "tresor", src)
-				for _, k := range keys {
-					live = live || k.Kid == l.Key
-				}
-				return err
+		for _, l := range cands {
+			live := false
+			must(t, func() error {
+				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+					keys, err := tx.LiveLicenseKeys(ctx, tid, ext, "tresor", src)
+					for _, k := range keys {
+						live = live || k.Kid == l.Key
+					}
+					return err
+				})
 			})
-		})
-		if !live {
-			return ""
+			if live {
+				return l.Token
+			}
 		}
-		return l.Token
+		return ""
 	}
 	rule := func(err error) string {
 		var le *license.Error
@@ -295,7 +295,8 @@ func TestLicenseSources(t *testing.T) {
 		t.Fatalf("governed by the relay: %+v %v", res, err)
 	}
 
-	// removals. The second upstream's: its relayed licence goes with it, and its successor (the
+	// removals. The second upstream's: its relayed licence stays, a server row bound to its id (spec
+	// 0053 phase 5b-3: removing a source keeps its licences), served nowhere, and its successor (the
 	// upstream added again) is another entry, starting with nothing
 	en.answer(t, renewed)
 	if res, err := svc.RunUpstream(ctx, u2.ID); err != nil || res.Counts["stored"] != 1 {
@@ -304,8 +305,12 @@ func TestLicenseSources(t *testing.T) {
 	if err := en.up.Remove(ctx, admin, "acme", "acme-nightly", 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Get(ctx, admin, "acme", "", "tresor", "upstream-id:"+u2.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("a removed upstream's relayed licence: %v", err)
+	if v, err := svc.Get(ctx, admin, "acme", "", "tresor", "upstream-id:"+u2.ID); err != nil || v.Level != store.LevelServer ||
+		v.Entry != "upstream-id:"+u2.ID || served(us2) != "" {
+		t.Fatalf("a removed upstream's relayed licence: %+v %v", v, err)
+	}
+	if err := svc.Remove(ctx, admin, "acme", "", "tresor", "upstream-id:"+u2.ID, 0); !errors.Is(err, licenses.ErrServerRow) {
+		t.Fatalf("the tenant removes a removed upstream's server row: %v", err)
 	}
 	// an import in the removed upstream's entry (put there as one the migration converted would be):
 	// its successor gets nothing from it, and neither entry serves it
@@ -313,7 +318,7 @@ func TestLicenseSources(t *testing.T) {
 		return en.st.InTx(ctx, "", func(tx *store.Tx) error {
 			l := store.License{TenantID: tid, PackageType: ext, Name: "tresor", Entry: us2, LicenseID: "lic-old", Issuer: "i", HolderID: "acme",
 				Plan: "old", Token: renewed, Key: kid, IssuedAt: now, ExpiresAt: now + 60*day, GraceUntil: now + 61*day,
-				Source: store.LicenseImport, Visibility: store.Private, Actor: "os:1:t"}
+				Visibility: store.Private, Actor: "os:1:t"}
 			return tx.PutLicense(ctx, &l, 0)
 		})
 	})
@@ -332,6 +337,13 @@ func TestLicenseSources(t *testing.T) {
 	}
 	if err := svc.Remove(ctx, admin, "acme", "", "tresor", "upstream-id:"+u2.ID, 0); err != nil {
 		t.Fatal(err)
+	}
+	// a server administrator reaches the removed upstream's server row by its id, and removes it
+	if vs, err := svc.ServerList(ctx, admin, "", us2); err != nil || len(vs) != 1 || vs[0].Upstream != "acme-nightly" || vs[0].UpstreamTenant != "acme" {
+		t.Fatalf("the removed upstream's server rows: %+v %v", vs, err)
+	}
+	if err := svc.ServerRemove(ctx, admin, "", "tresor", us2, 0); err != nil {
+		t.Fatalf("the server removes a removed upstream's server row: %v", err)
 	}
 	// the mirror's: an import in its entry stays, under the id form, live for no key, removable by it
 	if _, err := svc.Import(ctx, admin, "acme", "", ul, imported, licenses.Create); err != nil {
