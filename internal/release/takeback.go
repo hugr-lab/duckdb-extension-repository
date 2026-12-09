@@ -95,21 +95,26 @@ func (sc takeBackScope) locks() []string {
 // scope authorises a take-back's act or read and resolves its source: on a tenant's route (tenant
 // set) admin on the tenant (a tenant administrator's, never an extension administrator's, whatever
 // the route names), the tenant's own source, named tenant:<its name>; on the server's a server
-// administrator, source named tenant:<name> or upstream:<id> (store.ServerSource).
+// administrator, source named tenant:<name>, upstream:<name> or upstream-id:<id> (store.ServerSource;
+// spec 0053 phase 5b-5), its label the server's naming (store.ServerLabel).
 func (s *Service) scope(ctx context.Context, a authz.Actor, tenant, source string) (takeBackScope, error) {
 	if tenant == "" {
 		if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
 			return takeBackScope{}, err
 		}
 		src, owner, err := s.Store.ServerSource(ctx, source)
-		if errors.Is(err, store.ErrNoSource) { // spec 0053 phase 5b-1: the answer hints the forms (until 5b-5)
-			return takeBackScope{}, fmt.Errorf("%w: %w: %q (a tenant's is tenant:<name>, an upstream's upstream:<id>, the id its "+
-				"answer shows)", store.ErrNotFound, store.ErrNoSource, source)
+		if errors.Is(err, store.ErrNoSource) { // spec 0053 phase 5b-1: the answer hints the forms
+			return takeBackScope{}, fmt.Errorf("%w: %w: %q (a tenant's is tenant:<name>, an upstream's upstream:<name>, a removed "+
+				"upstream's upstream-id:<id>)", store.ErrNotFound, store.ErrNoSource, source)
 		}
 		if err != nil {
 			return takeBackScope{}, err
 		}
-		return takeBackScope{source: src, owner: owner, label: source}, nil
+		label, err := s.Store.ServerLabel(ctx, src)
+		if err != nil {
+			return takeBackScope{}, err
+		}
+		return takeBackScope{source: src, owner: owner, label: label}, nil
 	}
 	if source != "" {
 		return takeBackScope{}, fmt.Errorf("%w: a tenant takes back its own source only", store.ErrInvalid)
@@ -184,8 +189,8 @@ func buildIDs(bs []store.Build) []string {
 // TakeBack takes back a version of a name from a source, with a reason (spec 0053 phase 5b-1). On a
 // tenant's route (tenant set, source "") its administrators take back its own source's, a version
 // of which the source holds a build (a purged build's tombstone included; none is not found); on the
-// server's (tenant "") a server administrator any source's, named tenant:<name> or upstream:<id>,
-// a version that has not arrived too. In one transaction under the source's locks, a row is written
+// server's (tenant "") a server administrator any source's, named tenant:<name>, upstream:<name> or
+// upstream-id:<id>, a version that has not arrived too. In one transaction under the source's locks, a row is written
 // for each build of the version and one for the version (none arrives again), the builds are
 // marked, and every channel of any tenant holding a release of them gets its release version
 // bumped: such a release is served nowhere from then on and never made active again. The act is
@@ -419,12 +424,12 @@ func (s *Service) fanOutPending(ctx context.Context) (int, error) {
 
 // LiftTakeBack lifts the take-back of a source's version (spec 0053 phase 5b-1): a server
 // administrator's alone (a take-back is server-wide), every row of the version, the source named
-// tenant:<name> or upstream:<id>. In one transaction under the source's locks the rows are deleted,
-// the builds unmarked, every channel of any tenant holding a release of them bumped (served again)
-// and the source's rules and follows of the name made due (the placement pass places what it never
-// placed); an upstream's cells that refused the version fetch it again at its next run. The act is
-// told in the source's tenant and at the server, and every other tenant holding the builds is told
-// without who lifted it (catalogue.lift).
+// tenant:<name>, upstream:<name> or upstream-id:<id>. In one transaction under the source's locks the
+// rows are deleted, the builds unmarked, every channel of any tenant holding a release of them bumped
+// (served again) and the source's rules and follows of the name made due (the placement pass places
+// what it never placed); an upstream's cells that refused the version fetch it again at its next
+// run. The act is told in the source's tenant and at the server, and every other tenant holding the
+// builds is told without who lifted it (catalogue.lift).
 func (s *Service) LiftTakeBack(ctx context.Context, a authz.Actor, source, packageType, name, version string) (Lift, error) {
 	packageType, err := s.takeBackArgs(packageType, name, version)
 	if err != nil {
@@ -496,8 +501,8 @@ func (s *Service) LiftTakeBack(ctx context.Context, a authz.Actor, source, packa
 
 // TakeBacks lists take-backs (spec 0053 phase 5b-1): on a tenant's route (tenant set) its
 // administrators read its own source's rows; on the server's a server administrator reads every
-// row, f.Source a source named tenant:<name> or upstream:<id> ("": every source). A row's source is
-// named as the route names it.
+// row, f.Source a source named tenant:<name>, upstream:<name> or upstream-id:<id> ("": every source).
+// A row's source is named as the route names it (the server's naming: store.ServerLabel).
 func (s *Service) TakeBacks(ctx context.Context, a authz.Actor, tenant string, f store.TakeBackFilter) ([]TakenBackRow, error) {
 	if f.PackageType != "" && !pkgtype.Known(f.PackageType) {
 		return nil, fmt.Errorf("%w: package type %q", store.ErrInvalid, f.PackageType)
@@ -528,12 +533,10 @@ func (s *Service) TakeBacks(ctx context.Context, a authz.Actor, tenant string, f
 		case ok:
 		case sc.source == r.Source && sc.label != "":
 			l = sc.label
-		case strings.HasPrefix(r.Source, store.SourceTenantPrefix):
-			if l, err = s.Store.SourceLabel(ctx, r.Source); err != nil {
+		default:
+			if l, err = s.Store.ServerLabel(ctx, r.Source); err != nil {
 				return nil, err
 			}
-		default:
-			l = r.Source // the server names an upstream source by its id (until 5b-5)
 		}
 		labels[r.Source] = l
 		out = append(out, TakenBackRow{TakenBack: r, Label: l})

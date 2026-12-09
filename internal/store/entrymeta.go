@@ -9,7 +9,8 @@ import (
 )
 
 // Spec 0036: a catalogue entry's metadata, a row of its own keyed as the entry (package type, source,
-// name; spec 0053 phase 5a-4: the server's, no tenant's, read by a tenant for its sources). A
+// name; spec 0053 phase 5a-4: the server's, no tenant's; phase 5b-5: every tenant reads every
+// source's, and writes its own sources' until 5b-6). A
 // publication never touches it, and it is kept when every build of the entry goes, and when its
 // source's tenant is deleted.
 
@@ -48,32 +49,36 @@ func scanEntryMeta(sc func(...any) error) (EntryMeta, error) {
 	return m, err
 }
 
-// EntryMeta reads the metadata of an entry of one of a tenant's sources inside the transaction, its
-// row locked for the write that follows; ok is false when the entry has none.
-func (t *Tx) EntryMeta(ctx context.Context, tenantID, packageType, source, name string) (m EntryMeta, ok bool, err error) {
+// EntryMeta reads the metadata of an entry inside the transaction, its row locked for the write that
+// follows (PutEntryMeta checks the source is the writer's); ok is false when the entry has none.
+func (t *Tx) EntryMeta(ctx context.Context, packageType, source, name string) (m EntryMeta, ok bool, err error) {
 	m, err = scanEntryMeta(t.queryRow(ctx, t.lockedRowQuery("SELECT "+entryMetaCols+" FROM entry_meta",
-		"source IN "+t.s.d.ofTenant()+" AND package_type = ? AND source = ? AND name = ?", true), tenantID, packageType, source, name).Scan)
+		"package_type = ? AND source = ? AND name = ?", true), packageType, source, name).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return EntryMeta{}, false, nil
 	}
 	return m, err == nil, err
 }
 
-// EntryMeta reads the metadata of an entry of one of a tenant's sources; ok is false when the entry
-// has none.
-func (s *Store) EntryMeta(ctx context.Context, tenantID, packageType, source, name string) (m EntryMeta, ok bool, err error) {
+// EntryMeta reads the metadata of an entry, any source's (spec 0053 phase 5b-5); ok is false when the
+// entry has none.
+func (s *Store) EntryMeta(ctx context.Context, packageType, source, name string) (m EntryMeta, ok bool, err error) {
 	m, err = scanEntryMeta(s.db.QueryRowContext(ctx, s.d.rebind("SELECT "+entryMetaCols+" FROM entry_meta "+
-		"WHERE source IN "+s.d.ofTenant()+" AND package_type = ? AND source = ? AND name = ?"), tenantID, packageType, source, name).Scan)
+		"WHERE package_type = ? AND source = ? AND name = ?"), packageType, source, name).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return EntryMeta{}, false, nil
 	}
 	return m, err == nil, err
 }
 
-// EntryMetas are the metadata of a tenant's sources' entries of a package type, by (source, name).
-func (s *Store) EntryMetas(ctx context.Context, tenantID, packageType string) (map[[2]string]EntryMeta, error) {
+// EntryMetas are the metadata of the entries of a package type (spec 0053 phase 5b-5: every
+// source's), of the sources and names given only (none, or more than MaxNamesIn: every one; its key
+// seeks by source), by (source, name).
+func (s *Store) EntryMetas(ctx context.Context, packageType string, sources, names []string) (map[[2]string]EntryMeta, error) {
 	out := map[[2]string]EntryMeta{}
-	err := s.eachRow(ctx, "SELECT "+entryMetaCols+" FROM entry_meta WHERE source IN "+s.d.ofTenant()+" AND package_type = ?", []any{tenantID, packageType},
+	of, args := namesIn("source", sources, []any{packageType})
+	ofNames, args := namesIn("name", names, args)
+	err := s.eachRow(ctx, "SELECT "+entryMetaCols+" FROM entry_meta WHERE package_type = ?"+of+ofNames, args,
 		func(sc func(...any) error) error {
 			m, err := scanEntryMeta(sc)
 			if err != nil {
@@ -87,7 +92,8 @@ func (s *Store) EntryMetas(ctx context.Context, tenantID, packageType string) (m
 
 // PutEntryMeta writes the metadata of an entry of one of a tenant's sources, replacing what it had,
 // and marks the name for the tenant's channels' indexes (spec 0050); another tenant's source's entry
-// is ErrInvalid (spec 0053 phase 5a-4: the metadata is the server's, keyed by source). The caller holds
+// is ErrInvalid (spec 0053 phase 5a-4: the metadata is the server's, keyed by source; phase 5b-5: a
+// write stays on the tenant's sources until 5b-6, a read takes any). The caller holds
 // the tenant's auth lock (PublisherAuthLock), which orders an entry's writes, and the icon's lock with
 // its claim committed (CommitIcon) when the icon is new.
 func (t *Tx) PutEntryMeta(ctx context.Context, tenantID string, m EntryMeta) error {
@@ -113,9 +119,10 @@ func (t *Tx) PutEntryMeta(ctx context.Context, tenantID string, m EntryMeta) err
 	if k, err := res.RowsAffected(); err != nil {
 		return err
 	} else if k == 0 {
-		if ok, err := t.OfTenant(ctx, tenantID, m.Source); err != nil {
+		// a write stays on the tenant's sources until 5b-6 (spec 0053 phase 5b-5): another's is refused
+		if owner, _, err := t.SourceTenantOf(ctx, m.Source); err != nil {
 			return err
-		} else if !ok {
+		} else if owner != tenantID {
 			return fmt.Errorf("%w: source %s is not the tenant's", ErrInvalid, m.Source)
 		}
 		if _, err := t.exec(ctx, "INSERT INTO entry_meta ("+entryMetaCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -128,12 +135,12 @@ func (t *Tx) PutEntryMeta(ctx context.Context, tenantID string, m EntryMeta) err
 	return t.TouchInfoName(ctx, tenantID, m.PackageType, m.Name)
 }
 
-// EntryExists reports whether one of a tenant's sources has a build of a name and type in the
-// catalogue (held, available or withdrawn; spec 0053 phase 5b-1: a purged build's tombstone is
+// EntryExists reports whether a source (any source, spec 0053 phase 5b-5) has a build of a name and
+// type in the catalogue (held, available or withdrawn; phase 5b-1: a purged build's tombstone is
 // none): what makes it an entry (spec 0036).
-func (s *Store) EntryExists(ctx context.Context, tenantID, packageType, source, name string) (bool, error) {
+func (s *Store) EntryExists(ctx context.Context, packageType, source, name string) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT COUNT(*) FROM builds WHERE source IN "+s.d.ofTenant()+" AND package_type = ? AND source = ? AND name = ? AND purged_at IS NULL"),
-		tenantID, packageType, source, name).Scan(&n)
+	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT COUNT(*) FROM builds WHERE package_type = ? AND source = ? AND name = ? AND purged_at IS NULL"),
+		packageType, source, name).Scan(&n)
 	return n > 0, err
 }

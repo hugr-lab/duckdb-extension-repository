@@ -228,28 +228,32 @@ type MetaWrite struct {
 }
 
 // EntryMetaView is an entry's metadata as answers show it: the row (its fields zero for an entry
-// without metadata) and the source's label.
+// without metadata) and the source's label; Own says the source is the reading tenant's (spec 0053
+// phase 5b-5: who wrote another source's metadata is not shown).
 type EntryMetaView struct {
 	store.EntryMeta
 	Label string
+	Own   bool
 }
 
 // serverActor reports whether an actor is a server administrator (a server token, the CLI).
 func serverActor(a authz.Actor) bool { return a.Kind == authz.ActorServer || a.Kind == authz.ActorOS }
 
-// metaTarget is an entry whose metadata a caller reaches.
+// metaTarget is an entry whose metadata a caller reaches; own: one of the tenant's sources.
 type metaTarget struct {
 	t                     store.Tenant
 	typ, src, label, name string
+	own                   bool
 }
 
 // metaTarget decides whether a caller reaches an entry's metadata (spec 0036), to write or to read,
-// and resolves it: a tenant-wide administrator or a server administrator any source's; a publisher
-// key, by a signed request, its tenant's own source only (tenant:<the tenant's name>; spec 0053
-// phase 5a-3). The entry must exist: a build of
-// the name and type from the source. Every refusal is authz.ErrDenied or store.ErrNotFound, both the
-// same 404.
-func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, label, name string) (metaTarget, error) {
+// and resolves it: a tenant-wide administrator or a server administrator reads any source's (spec
+// 0053 phase 5b-5: every tenant reads every source) and writes the tenant's sources' only (until
+// 5b-6; another's is authz.ErrServerOnly, 403); a publisher key, by a signed request, its tenant's own
+// source only (tenant:<the tenant's name>; phase 5a-3). The entry must exist: a build of the name and
+// type from the source. Every other refusal is authz.ErrDenied or store.ErrNotFound, both the same
+// 404.
+func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, label, name string, write bool) (metaTarget, error) {
 	if typ == "" {
 		typ = pkgtype.Default
 	}
@@ -258,7 +262,6 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 	}
 	x := metaTarget{typ: typ, name: name}
 	var err error
-	var labels map[string]string // the tenant's sources as answers name them, read once
 	switch {
 	case a.Kind == authz.ActorPublisher:
 		if a.Tenant != tenant {
@@ -271,37 +274,40 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 			return x, authz.ErrDenied
 		}
 		x.src = store.TenantSource(x.t.ID)
-		if labels, err = s.Store.SourceLabels(ctx, x.t.ID); err != nil {
-			return x, err
-		}
-		if own, live := labels[x.src]; !live || label != own {
+		if label != store.SourceTenantPrefix+x.t.Name {
 			return x, authz.ErrDenied // another source: refused (the same 404), and audited
 		}
 	case serverActor(a) || a.Kind == authz.ActorPrincipal:
 		if x.t, err = s.mayAdminTenant(ctx, a, tenant); err != nil {
 			return x, err
 		}
-		x.src, err = s.Store.ResolveSource(ctx, x.t.ID, label)
+		x.src, err = s.Store.ResolveSource(ctx, label)
 	default:
 		return x, authz.ErrDenied
 	}
 	if errors.Is(err, store.ErrNoSource) {
-		return x, fmt.Errorf("%w: no source %q in the tenant", store.ErrNotFound, label)
+		return x, fmt.Errorf("%w: no source %q", store.ErrNotFound, label)
 	}
 	if err != nil {
 		return x, err
 	}
-	if ok, err := s.Store.EntryExists(ctx, x.t.ID, typ, x.src, name); err != nil || !ok {
+	if ok, err := s.Store.EntryExists(ctx, typ, x.src, name); err != nil || !ok {
 		if err == nil {
 			err = fmt.Errorf("%w: no build of %s from %s", store.ErrNotFound, name, label)
 		}
 		return x, err
 	}
+	owner, err := s.Store.SourceOwner(ctx, x.src)
+	if err != nil {
+		return x, err
+	}
+	if x.own = owner == x.t.ID; write && !x.own {
+		return x, fmt.Errorf("%w: %s is another tenant's source: its metadata is its own to write", authz.ErrServerOnly, label)
+	}
 	// the source as answers name it
-	if labels == nil {
-		if labels, err = s.Store.SourceLabels(ctx, x.t.ID); err != nil {
-			return x, err
-		}
+	labels, err := s.Store.SourceLabelsOf(ctx, x.src)
+	if err != nil {
+		return x, err
 	}
 	x.label = store.Label(labels, x.src)
 	return x, nil
@@ -311,17 +317,17 @@ func (x metaTarget) view(m store.EntryMeta, ok bool) EntryMetaView {
 	if !ok {
 		m = store.EntryMeta{PackageType: x.typ, Source: x.src, Name: x.name}
 	}
-	return EntryMetaView{EntryMeta: m, Label: x.label}
+	return EntryMetaView{EntryMeta: m, Label: x.label, Own: x.own}
 }
 
 // EntryMeta reads an entry's metadata (spec 0036): the callers who may write it, and the catalogue's
 // readers.
 func (s *Service) EntryMeta(ctx context.Context, a authz.Actor, tenant, packageType, source, name string) (EntryMetaView, error) {
-	x, err := s.metaTarget(ctx, a, tenant, packageType, source, name)
+	x, err := s.metaTarget(ctx, a, tenant, packageType, source, name, false)
 	if err != nil {
 		return EntryMetaView{}, err
 	}
-	m, ok, err := s.Store.EntryMeta(ctx, x.t.ID, x.typ, x.src, name)
+	m, ok, err := s.Store.EntryMeta(ctx, x.typ, x.src, name)
 	return x.view(m, ok), err
 }
 
@@ -329,11 +335,11 @@ func (s *Service) EntryMeta(ctx context.Context, a authz.Actor, tenant, packageT
 // or not matching): the metadata's readers. Nothing is read from the storage domain before the
 // caller is authorized and the entry found.
 func (s *Service) EntryIcon(ctx context.Context, a authz.Actor, tenant, packageType, source, name string) ([]byte, error) {
-	x, err := s.metaTarget(ctx, a, tenant, packageType, source, name)
+	x, err := s.metaTarget(ctx, a, tenant, packageType, source, name, false)
 	if err != nil {
 		return nil, err
 	}
-	m, ok, err := s.Store.EntryMeta(ctx, x.t.ID, x.typ, x.src, name)
+	m, ok, err := s.Store.EntryMeta(ctx, x.typ, x.src, name)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +352,7 @@ func (s *Service) EntryIcon(ctx context.Context, a authz.Actor, tenant, packageT
 // MayWriteEntryMeta reports whether a caller may write an entry's metadata (the checks
 // SetEntryMeta makes first): the API asks before it reads the body.
 func (s *Service) MayWriteEntryMeta(ctx context.Context, a authz.Actor, tenant, packageType, source, name string) error {
-	_, err := s.metaTarget(ctx, a, tenant, packageType, source, name)
+	_, err := s.metaTarget(ctx, a, tenant, packageType, source, name, true)
 	return err
 }
 
@@ -377,7 +383,7 @@ func checkWrite(cur store.EntryMeta, had bool, w MetaWrite, keep string) error {
 // write always advances the entry's mark, a token's that changes something moves it to the later of
 // the server's clock and the mark, and a token's no-op writes nothing.
 func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packageType, source, name string, w MetaWrite) (EntryMetaView, error) {
-	x, err := s.metaTarget(ctx, a, tenant, packageType, source, name)
+	x, err := s.metaTarget(ctx, a, tenant, packageType, source, name, true)
 	if err != nil {
 		return EntryMetaView{}, err
 	}
@@ -410,7 +416,7 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 		data = w.Icon.Data
 	}
 	// the checks the row's transaction makes again, made before anything is uploaded
-	cur, had, err := s.Store.EntryMeta(ctx, x.t.ID, x.typ, x.src, name)
+	cur, had, err := s.Store.EntryMeta(ctx, x.typ, x.src, name)
 	if err != nil {
 		return EntryMetaView{}, err
 	}
@@ -446,7 +452,7 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 		// the entry's icon changed meanwhile: the bytes the client sent are uploaded after all,
 		// rather than answering a conflict the client could not have caused
 		data = w.Icon.Data
-		if cur, _, err = s.Store.EntryMeta(ctx, x.t.ID, x.typ, x.src, name); err != nil {
+		if cur, _, err = s.Store.EntryMeta(ctx, x.typ, x.src, name); err != nil {
 			return EntryMetaView{}, err
 		}
 	}
@@ -510,7 +516,7 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 				return err // its key removed meanwhile: nothing is written
 			}
 		}
-		cur, had, err := tx.EntryMeta(ctx, x.t.ID, x.typ, x.src, x.name)
+		cur, had, err := tx.EntryMeta(ctx, x.typ, x.src, x.name)
 		if err != nil {
 			return err
 		}

@@ -100,7 +100,7 @@ func (s *Service) placeArrivals(ctx context.Context, tenantID, channelID, source
 			continue
 		}
 		if lk == nil {
-			look, ok, err := s.followLook(ctx, f, names...)
+			look, ok, err := s.followLook(ctx, f, sel, names...)
 			if err != nil {
 				return err
 			}

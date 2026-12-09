@@ -62,6 +62,26 @@ func (s *Service) sourceOfType(ctx context.Context, ch store.Channel, src, label
 	return fmt.Errorf("%w: %s brings %s, the channel %s serves %s", ErrPackageType, label, t, ch.Name, ch.PackageType)
 }
 
+// takesSource refuses another tenant's upstream as a channel's source (spec 0053 phase 5b-5, the
+// interim until 5b-6; 400): a rule, a follow or a placement by hand takes any source, another tenant's
+// own source too, but an upstream's credential, privacy, licence relay, passthrough guards and the
+// delays it is held by stay its tenant's until upstreams are the server's. tx nil reads outside a
+// transaction.
+func (s *Service) takesSource(ctx context.Context, tx *store.Tx, tenantID, src, label string) error {
+	var foreign bool
+	var err error
+	if tx != nil {
+		foreign, err = tx.ForeignUpstream(ctx, tenantID, src)
+	} else {
+		foreign, err = s.Store.ForeignUpstream(ctx, tenantID, src)
+	}
+	if err != nil || !foreign {
+		return err
+	}
+	return fmt.Errorf("%w: %s is another tenant's upstream: a channel takes another tenant's own source, not its upstreams, "+
+		"until upstreams are the server's", store.ErrInvalid, label)
+}
+
 // Sources lists a channel's names with their sources: every name with a selected source or a
 // release, by name.
 func (s *Service) Sources(ctx context.Context, a authz.Actor, tenant, channel string) ([]SourceView, error) {
@@ -82,11 +102,26 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 	if err != nil {
 		return nil, err
 	}
-	labels, err := s.Store.SourceLabels(ctx, ch.TenantID)
+	replaced, err := s.Store.ChannelReplaced(ctx, ch.ID)
 	if err != nil {
 		return nil, err
 	}
-	replaced, err := s.Store.ChannelReplaced(ctx, ch.ID)
+	// the sources the answer names, and the names it shows (spec 0053 phase 5b-5: the catalogue read for
+	// the rules' sources and those names only, every tenant reading every source)
+	var sources, ruled, shown []string
+	for n, x := range sel {
+		sources, ruled, shown = append(sources, x.Source, replaced[n]), append(ruled, x.Source), append(shown, n)
+	}
+	for n, bySource := range avail {
+		shown = append(shown, n)
+		for src := range bySource {
+			sources = append(sources, src)
+		}
+	}
+	if only != "" {
+		shown = []string{only}
+	}
+	labels, err := s.Store.SourceLabelsOf(ctx, sources...)
 	if err != nil {
 		return nil, err
 	}
@@ -94,13 +129,15 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 	for n, x := range sel {
 		served[n] = store.Served(x.Source, replaced[n], labels)
 	}
-	catalogue, err := s.Store.SourceVersions(ctx, ch.TenantID, ch.PackageType)
-	if err != nil {
-		return nil, err
-	}
-	withdrawn, err := s.Store.WithdrawnVersions(ctx, ch.TenantID, ch.PackageType)
-	if err != nil {
-		return nil, err
+	catalogue, withdrawn := map[[2]string][]string{}, map[[2]string][]string{}
+	if len(ruled) > 0 { // what the rules' sources have of the names (none: a channel without rules reads nothing of it)
+		ruled = slices.Compact(slices.Sorted(slices.Values(ruled)))
+		if catalogue, err = s.Store.SourceVersions(ctx, ch.PackageType, ruled, shown); err != nil {
+			return nil, err
+		}
+		if withdrawn, err = s.Store.WithdrawnVersions(ctx, ch.PackageType, ruled, shown); err != nil {
+			return nil, err
+		}
 	}
 	rels, err := s.Store.ListReleases(ctx, ch.ID, only)
 	if err != nil {
@@ -265,9 +302,10 @@ func (s *Service) Source(ctx context.Context, a authz.Actor, tenant, channel, na
 	return SourceView{}, fmt.Errorf("%w: no source or release of %s in the channel", store.ErrNotFound, name)
 }
 
-// SetSource selects the source a channel serves a name from (tenant:<the tenant's name> or
-// upstream:<name> of the tenant), whether it has releases there yet or not: its stored releases are
-// served at once, the others' stay stored and unserved. mode is the rule's (spec 0033: auto or
+// SetSource selects the source a channel serves a name from (tenant:<a tenant's name>, upstream:<an
+// upstream of the tenant's name>: spec 0053 phase 5b-5, never another tenant's upstream until 5b-6),
+// whether it has releases there yet or not: its stored releases are served at once, the others' stay
+// stored and unserved. mode is the rule's (spec 0033: auto or
 // manual; "" keeps it, manual for a new rule: spec 0053 phase 4d, a rule always has a mode); the
 // placement pass places what the rule takes (spec 0053 phase 5a-3: the tenant's own source's too).
 func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel, name, label, mode string) (SourceView, error) {
@@ -286,12 +324,14 @@ func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel,
 			return SourceView{}, fmt.Errorf("%w: a %s channel's rules take no mode: its mirrors fill it", store.ErrInvalid, ch.Kind)
 		}
 	}
-	src, err := s.Store.ResolveSource(ctx, ch.TenantID, label)
+	src, err := s.Store.ResolveSource(ctx, label)
 	if errors.Is(err, store.ErrNoSource) {
-		return SourceView{}, fmt.Errorf("%w: %q is not a source of the tenant (tenant:<the tenant>, upstream:<an upstream>)",
-			store.ErrInvalid, label)
+		return SourceView{}, fmt.Errorf("%w: %q is no source (tenant:<a tenant>, upstream:<an upstream>)", store.ErrInvalid, label)
 	}
 	if err != nil {
+		return SourceView{}, err
+	}
+	if err := s.takesSource(ctx, nil, ch.TenantID, src, label); err != nil {
 		return SourceView{}, err
 	}
 	if err := s.sourceOfType(ctx, ch, src, label); err != nil {
@@ -301,10 +341,11 @@ func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel,
 		if _, err := tx.GetChannel(ctx, tenant, channel); err != nil { // a deleting tenant's refuses (spec 0019)
 			return err
 		}
-		// the source read outside: still there under the lock (an upstream removed since)
-		if label, err := tx.SourceLabel(ctx, src); err != nil {
+		// the source read outside: still there under the lock (removed since: an upstream, a tenant
+		// whose deletion started)
+		if live, err := tx.LiveSource(ctx, src); err != nil {
 			return err
-		} else if strings.HasSuffix(label, "(removed)") {
+		} else if !live {
 			return fmt.Errorf("%w: %q was removed", store.ErrInvalid, label)
 		}
 		if ch.Kind == store.ChannelPassthrough { // spec 0053: it serves its one follow's source, never another

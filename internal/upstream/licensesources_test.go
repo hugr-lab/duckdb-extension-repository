@@ -343,10 +343,11 @@ func TestLicenseSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	// a server administrator reaches the removed upstream's server row by its id, and removes it
-	if vs, err := svc.ServerList(ctx, admin, "", us2); err != nil || len(vs) != 1 || vs[0].Upstream != "acme-nightly" || vs[0].UpstreamTenant != "acme" {
+	if vs, err := svc.ServerList(ctx, admin, "", "upstream-id:"+u2.ID); err != nil || len(vs) != 1 || vs[0].Upstream != "acme-nightly" ||
+		vs[0].UpstreamTenant != "acme" || vs[0].Entry != "upstream-id:"+u2.ID {
 		t.Fatalf("the removed upstream's server rows: %+v %v", vs, err)
 	}
-	if err := svc.ServerRemove(ctx, admin, "", "tresor", us2, 0); err != nil {
+	if err := svc.ServerRemove(ctx, admin, "", "tresor", "upstream-id:"+u2.ID, 0); err != nil {
 		t.Fatalf("the server removes a removed upstream's server row: %v", err)
 	}
 	// the mirror's: an import in its entry stays, under the id form, live for no key, removable by it

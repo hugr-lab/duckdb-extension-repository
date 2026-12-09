@@ -79,13 +79,13 @@ func TestPurgeTombstone(t *testing.T) {
 			t.Fatalf("a tombstone purged again: %v", err)
 		}
 		// listed, offered and counted nowhere; its body no build's, its row never collected
-		if _, ok, err := s.BuildOf(ctx, tn.ID, typ, src, "geo", b.BodyHash); err != nil || ok {
+		if _, ok, err := s.BuildOf(ctx, typ, src, "geo", b.BodyHash); err != nil || ok {
 			t.Fatalf("a tombstone read as a build: %v %v", ok, err)
 		}
-		if vs, err := s.SourceVersions(ctx, tn.ID, typ); err != nil || len(vs) != 0 {
+		if vs, err := s.SourceVersions(ctx, typ, nil, nil); err != nil || len(vs) != 0 {
 			t.Fatalf("a tombstone's version listed: %v %v", vs, err)
 		}
-		if ok, err := s.EntryExists(ctx, tn.ID, typ, src, "geo"); err != nil || ok {
+		if ok, err := s.EntryExists(ctx, typ, src, "geo"); err != nil || ok {
 			t.Fatalf("an entry of tombstones only: %v %v", ok, err)
 		}
 		if used, err := s.SourceUsage(ctx, tn.ID, src); err != nil || used != 0 {
@@ -129,7 +129,7 @@ func TestPurgeTombstone(t *testing.T) {
 		if again.ID != b.ID || !again.Inserted || again.Purged() || !again.CreatedAt.Equal(clock) {
 			t.Fatalf("revived: %+v", again)
 		}
-		cur, ok, err := s.BuildOf(ctx, tn.ID, typ, src, "geo", b.BodyHash)
+		cur, ok, err := s.BuildOf(ctx, typ, src, "geo", b.BodyHash)
 		if err != nil || !ok || cur.ID != b.ID || !cur.Landed || cur.Origin != store.OriginPublication || cur.CreatedBy != "publisher:acme" ||
 			cur.Visibility != store.Public || cur.Purged() {
 			t.Fatalf("the revived build: %+v %v %v", cur, ok, err)

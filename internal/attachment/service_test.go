@@ -66,6 +66,9 @@ type env struct {
 	other string // tresor 1.1's body, an administrator's upload
 	up    string // the body of tresor from acme's upstream (spec 0053 phase 5b-2: not acme's own source)
 	upSrc string // that upstream's source
+	// upName and upID are how routes name it (spec 0053 phase 5b-5): upstream:<name> while it is live,
+	// upstream-id:<id> once removed
+	upName, upID string
 }
 
 func newEnv(t *testing.T) *env {
@@ -111,7 +114,7 @@ func newEnv(t *testing.T) *env {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.t, e.upSrc = tn, store.UpstreamSource(up.ID)
+	e.t, e.upSrc, e.upName, e.upID = tn, store.UpstreamSource(up.ID), "upstream:"+up.Name, "upstream-id:"+up.ID
 	e.svc = &attachment.Service{Store: st, Blob: bs, Authz: rights{
 		admin.String():     {"admin@tenant"},
 		extAdmin.String():  {"admin@tresor"},
@@ -165,7 +168,7 @@ func TestAttachRules(t *testing.T) {
 	}
 	upReport := report
 	upReport.BodyHash, upReport.Content = e.up, reportOf(e.up)
-	ur, err := e.svc.Attach(ctx, server, attachment.Scope{Source: e.upSrc}, tresor, upReport)
+	ur, err := e.svc.Attach(ctx, server, attachment.Scope{Source: e.upName}, tresor, upReport)
 	if err != nil || ur.Source != e.upSrc {
 		t.Fatalf("the server's report on an upstream's build: %+v %v", ur, err)
 	}
@@ -227,7 +230,7 @@ func TestAttachRules(t *testing.T) {
 	if all, err := e.svc.List(ctx, admin, attachment.Scope{Tenant: "acme", Source: "upstream:repo"}, tresor, ""); err != nil || len(all) != 0 {
 		t.Errorf("narrowed to its upstream: %d %v", len(all), err)
 	}
-	if all, err := e.svc.List(ctx, server, attachment.Scope{Source: e.upSrc}, tresor, ""); err != nil || len(all) != 1 || all[0].ID != ur.ID {
+	if all, err := e.svc.List(ctx, server, attachment.Scope{Source: e.upName}, tresor, ""); err != nil || len(all) != 1 || all[0].ID != ur.ID {
 		t.Errorf("the server's list of the upstream's entry: %d %v", len(all), err)
 	}
 	if _, err := e.svc.List(ctx, publisher, acme, tresor, ""); !errors.Is(err, authz.ErrDenied) {
@@ -415,24 +418,25 @@ func TestDocumentVisibility(t *testing.T) {
 	if _, err := e.svc.TenantDocuments(ctx, admin, "beta", store.TenantDocumentsAfter{}, 0); !errors.Is(err, authz.ErrDenied) {
 		t.Fatalf("another tenant reads beta's rows: %v", err)
 	}
-	// labels: acme's upstream seen by beta through a row is upstream:<id>; acme names it by its name
-	ur, err := e.svc.Attach(ctx, server, attachment.Scope{Source: e.upSrc}, tresor, attachment.AttachInput{BodyHash: e.up,
+	// labels: acme's upstream seen by beta through a row is named as acme names it (spec 0053 phase
+	// 5b-5: upstream names are unique server-wide)
+	ur, err := e.svc.Attach(ctx, server, attachment.Scope{Source: e.upName}, tresor, attachment.AttachInput{BodyHash: e.up,
 		Kind: store.KindReport, MediaType: attachment.Report, Title: "Upstream report", Content: reportOf(e.up)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tn := range []string{"beta", "acme"} {
-		if _, _, err := e.svc.SetTenantDocuments(ctx, server, tn, e.upSrc, tresor); err != nil {
+		if _, _, err := e.svc.SetTenantDocuments(ctx, server, tn, e.upName, tresor); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for tn, want := range map[string]string{"beta": e.upSrc, "acme": "upstream:repo"} {
+	for tn, want := range map[string]string{"beta": "upstream:repo", "acme": "upstream:repo"} {
 		if labels, err := e.svc.Labels(ctx, attachment.Scope{Tenant: tn}, []store.Attachment{ur}); err != nil || labels[ur.Source] != want {
 			t.Errorf("%s names the upstream: %v %v, want %s", tn, labels, err, want)
 		}
 	}
-	// the rows: a server administrator reads them in the server's naming (upstream:<id>), the tenant's
-	// own in the tenant's (its upstream by name)
+	// the rows: a server administrator reads them in the server's naming, the tenant's own in the
+	// tenant's: both by the upstream's name while it is live (spec 0053 phase 5b-5)
 	namedRows := func(a authz.Actor, tn, want string) {
 		t.Helper()
 		rows, err := e.svc.TenantDocuments(ctx, a, tn, store.TenantDocumentsAfter{}, 0)
@@ -440,11 +444,11 @@ func TestDocumentVisibility(t *testing.T) {
 			t.Errorf("%s's rows for %s name the upstream %s: %+v %v", tn, a, want, rows, err)
 		}
 	}
-	namedRows(server, "acme", e.upSrc)
-	namedRows(server, "beta", e.upSrc)
+	namedRows(server, "acme", "upstream:repo")
+	namedRows(server, "beta", "upstream:repo")
 	namedRows(admin, "acme", "upstream:repo")
-	namedRows(betaAdmin, "beta", e.upSrc)
-	if v, _, err := e.svc.SetTenantDocuments(ctx, server, "acme", e.upSrc, tresor); err != nil || v.Label != e.upSrc {
+	namedRows(betaAdmin, "beta", "upstream:repo")
+	if v, _, err := e.svc.SetTenantDocuments(ctx, server, "acme", e.upName, tresor); err != nil || v.Label != "upstream:repo" {
 		t.Errorf("the PUT's answer names the upstream as the server does: %+v %v", v, err)
 	}
 	// documents.set: in beta, at the server and in acme (the source's tenant), these two naming beta;
@@ -485,9 +489,9 @@ func TestDocumentVisibility(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	namedRows(server, "acme", e.upSrc)
+	namedRows(server, "acme", e.upID)
 	namedRows(admin, "acme", "upstream:(removed)")
-	if err := e.svc.ClearTenantDocuments(ctx, server, "acme", e.upSrc, tresor); err != nil {
+	if err := e.svc.ClearTenantDocuments(ctx, server, "acme", e.upID, tresor); err != nil {
 		t.Fatalf("a removed upstream's row cleared by its id: %v", err)
 	}
 }
@@ -511,12 +515,12 @@ func TestServerModerationStreams(t *testing.T) {
 		return evs
 	}
 	// an upstream's document, moderated on acme's route (acme sees it by a row): the server only
-	ur, err := e.svc.Attach(ctx, server, attachment.Scope{Source: e.upSrc}, tresor, attachment.AttachInput{BodyHash: e.up,
+	ur, err := e.svc.Attach(ctx, server, attachment.Scope{Source: e.upName}, tresor, attachment.AttachInput{BodyHash: e.up,
 		Kind: store.KindReport, MediaType: attachment.Report, Title: "Upstream report", Content: reportOf(e.up)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := e.svc.SetTenantDocuments(ctx, server, "acme", e.upSrc, tresor); err != nil {
+	if _, _, err := e.svc.SetTenantDocuments(ctx, server, "acme", e.upName, tresor); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.SetVisibility(ctx, server, acme, tresor, ur.ID, store.VisibleReaders, 0); err != nil {
@@ -529,7 +533,7 @@ func TestServerModerationStreams(t *testing.T) {
 		t.Fatalf("an upstream's document's moderation told in acme: %+v", evs)
 	}
 	srv := told(audit.ServerTenant)
-	if len(srv) != 2 || !strings.Contains(srv[0].Data, `"source":"`+e.upSrc+`"`) || !strings.Contains(srv[1].Data, `"source":"`+e.upSrc+`"`) {
+	if len(srv) != 2 || !strings.Contains(srv[0].Data, `"source":"upstream:repo"`) || !strings.Contains(srv[1].Data, `"source":"upstream:repo"`) {
 		t.Fatalf("at the server: %+v", srv)
 	}
 	// acme's own notes, moderated on beta's route (beta sees them by a row): the server and acme, the

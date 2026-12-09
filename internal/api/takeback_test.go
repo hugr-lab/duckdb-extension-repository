@@ -175,19 +175,20 @@ func TestTakeBackRoutes(t *testing.T) {
 	call(404, "DELETE", S+"/take-backs?source=tenant:acme&name=geo_tools&version=1.0", ta, "")
 	call(404, "POST", S+"/tenant:nope/extensions/geo_tools/versions/2.0/take-back", sa, `{"reason":"x"}`)
 	call(400, "POST", S+"/publisher:ci/extensions/geo_tools/versions/2.0/take-back", sa, `{"reason":"x"}`)
-	// an upstream named by its name, not its id: the not-found says the forms
-	if r := call(404, "POST", S+"/upstream:repo/extensions/json/versions/1.0/take-back", sa, `{"reason":"x"}`); !strings.Contains(r.json(t)["detail"].(string), "upstream:<id>") {
-		t.Fatalf("an upstream by its name: %s", r.body)
+	// spec 0053 phase 5b-5: an upstream named by its name (upstream:<id> is no name of it); the
+	// not-found says the forms
+	if r := call(404, "POST", S+"/upstream:"+upstream+"/extensions/json/versions/1.0/take-back", sa, `{"reason":"x"}`); !strings.Contains(r.json(t)["detail"].(string), "upstream:<name>") {
+		t.Fatalf("an upstream by its stored form: %s", r.body)
 	}
-	if r := call(404, "GET", S+"/take-backs?source=upstream:repo", sa, ""); !strings.Contains(r.json(t)["detail"].(string), "upstream:<id>") {
-		t.Fatalf("an upstream's list by its name: %s", r.body)
+	if r := call(404, "GET", S+"/take-backs?source=upstream:nope", sa, ""); !strings.Contains(r.json(t)["detail"].(string), "upstream-id:<id>") {
+		t.Fatalf("an unknown upstream's list: %s", r.body)
 	}
-	// the upstream's answer shows its id, the form the server's routes take
+	// the upstream's answer shows its id, which names its source once it is removed (upstream-id:<id>)
 	if r := call(200, "GET", T+"/upstreams/repo", sa, ""); r.json(t)["id"] != upstream {
 		t.Fatalf("the upstream's id: %s", r.body)
 	}
 	// a version not arrived yet: the server's to take back
-	if r := call(200, "POST", S+"/upstream:"+upstream+"/extensions/json/versions/1.0/take-back", sa, `{"reason":"pulled"}`); r.json(t)["source"] != "upstream:"+upstream ||
+	if r := call(200, "POST", S+"/upstream:repo/extensions/json/versions/1.0/take-back", sa, `{"reason":"pulled"}`); r.json(t)["source"] != "upstream:repo" ||
 		len(r.json(t)["rows"].([]any)) != 1 {
 		t.Fatalf("the server's take-back of an upstream's: %s", r.body)
 	}
@@ -227,9 +228,11 @@ func TestTakeBackRoutes(t *testing.T) {
 	if rows := call(200, "GET", S+"/take-backs", sa, "").json(t)["take_backs"].([]any); len(rows) != 5 {
 		t.Fatalf("every take-back: %v", rows)
 	}
-	if rows := call(200, "GET", S+"/take-backs?source="+url.QueryEscape("upstream:"+upstream), sa, "").json(t)["take_backs"].([]any); len(rows) != 1 ||
-		rows[0].(map[string]any)["source"] != "upstream:"+upstream {
-		t.Fatalf("an upstream's take-backs: %v", rows)
+	for _, src := range []string{"upstream:repo", "upstream-id:" + upstream} {
+		if rows := call(200, "GET", S+"/take-backs?source="+url.QueryEscape(src), sa, "").json(t)["take_backs"].([]any); len(rows) != 1 ||
+			rows[0].(map[string]any)["source"] != "upstream:repo" {
+			t.Fatalf("an upstream's take-backs by %s: %v", src, rows)
+		}
 	}
 
 	// lifts: the server's alone (the tenant's route lifts nothing)

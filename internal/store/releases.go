@@ -526,10 +526,10 @@ func (t *Tx) InsertRelease(ctx context.Context, r *Release, actor string) error 
 	if len(r.Provenance) > 4000 {
 		return fmt.Errorf("%w: provenance is too long", ErrInvalid)
 	}
-	// spec 0053 phase 5a-4: a release takes a build of one of its channel's tenant's sources, its own
-	// source (the composite foreign key to the tenant's build went with the build's tenant); phase
-	// 5b-1: never a purged build's tombstone, read with a shared row lock its purge's update waits for
-	// (Tx.PurgeBuild), so the purge either sees this release or this read sees the tombstone
+	// spec 0053 phase 5b-5: a release takes a build of any source, its own source, but no build of
+	// another tenant's upstream (ForeignUpstream: the interim until 5b-6); phase 5b-1: never a purged
+	// build's tombstone, read with a shared row lock its purge's update waits for (Tx.PurgeBuild), so
+	// the purge either sees this release or this read sees the tombstone
 	var src string
 	var purged time.Time
 	if err := t.queryRow(ctx, t.lockedRowQuery("SELECT source, purged_at FROM builds", "id = ?", false), r.BuildID).
@@ -538,10 +538,13 @@ func (t *Tx) InsertRelease(ctx context.Context, r *Release, actor string) error 
 	} else if err != nil {
 		return err
 	}
-	if ok, err := t.OfTenant(ctx, r.TenantID, src); err != nil {
+	if src != r.Source {
+		return fmt.Errorf("%w: the build's source %s is not the release's", ErrInvalid, src)
+	}
+	if foreign, err := t.ForeignUpstream(ctx, r.TenantID, src); err != nil {
 		return err
-	} else if !ok || src != r.Source {
-		return fmt.Errorf("%w: the build's source %s is not the release's, one of the channel's tenant's", ErrInvalid, src)
+	} else if foreign {
+		return fmt.Errorf("%w: the build's source %s is another tenant's upstream", ErrInvalid, src)
 	}
 	_, err := t.exec(ctx, `INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state,
 visibility, seq, created_at, created_by, state_changed_at, state_changed_by, version, origin, provenance, origin_signature,
@@ -1156,17 +1159,17 @@ func (s *Store) ListBlocks(ctx context.Context, tenantID string) ([]Block, error
 	return out, rows.Err()
 }
 
-// BlockedBuild is a build of a tenant's sources with a blocked body (spec 0041: what a block is),
-// any state.
+// BlockedBuild is a build with a body a tenant blocked (spec 0041: what a block is; spec 0053 phase
+// 5b-5: of any source), any state.
 type BlockedBuild struct {
 	BodyHash, PackageType, Source, Name, Version, Platform, Slot string
 }
 
-// BlockedBuilds lists the builds of the tenant's sources of its blocked bodies (of one, hash; every
-// one, ""), by body hash: one query joining the blocks to the builds.
+// BlockedBuilds lists the builds of a tenant's blocked bodies, of every source (spec 0053 phase 5b-5)
+// (of one body, hash; every one, ""), by body hash: one query joining the blocks to the builds.
 func (s *Store) BlockedBuilds(ctx context.Context, tenantID, hash string) (map[string][]BlockedBuild, error) {
 	q := `SELECT bl.body_hash, b.package_type, b.source, b.name, b.package_version, b.platform, b.slot FROM blocks bl
-JOIN builds b ON b.body_hash = bl.body_hash AND b.source IN ` + s.d.sourcesOf("bl.tenant_id") + ` AND b.purged_at IS NULL WHERE bl.tenant_id = ?`
+JOIN builds b ON b.body_hash = bl.body_hash AND b.purged_at IS NULL WHERE bl.tenant_id = ?`
 	args := []any{tenantID}
 	if hash != "" {
 		q, args = q+" AND bl.body_hash = ?", append(args, hash)

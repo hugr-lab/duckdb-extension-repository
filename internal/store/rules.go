@@ -27,14 +27,15 @@ type DueRule struct {
 // a passthrough channel's one follow places too), that the placement pass should look at: every one
 // (sweep), or those whose source has a build of the name made since the pass last looked (or never
 // looked), or whose channel's delay the pass waits for has ended (spec 0033 phase A2); the tenant's
-// own source's too (spec 0053 phase 5a-3: it follows and takes automatic rules as any source).
+// own source's too (spec 0053 phase 5a-3: it follows and takes automatic rules as any source), and
+// any other source's (phase 5b-5: every tenant reads every source).
 func (s *Store) DueRules(ctx context.Context, sweep bool) ([]DueRule, error) {
 	q := `SELECT c.tenant_id, cs.channel_id, cs.name, cs.source, cs.mode, c.package_type, cs.told_version FROM channel_sources cs
 JOIN channels c ON c.id = cs.channel_id JOIN tenants t ON t.id = c.tenant_id
 WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL`
 	var args []any
 	if !sweep {
-		q += ` AND (cs.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.source IN ` + s.d.sourcesOf("c.tenant_id") + ` AND b.package_type = c.package_type
+		q += ` AND (cs.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.package_type = c.package_type
 	AND b.source = cs.source AND b.name = cs.name AND b.purged_at IS NULL AND (cs.checked_at IS NULL OR b.created_at > cs.checked_at)))`
 		args = append(args, s.d.timeArg(s.Now()))
 	}
@@ -54,8 +55,8 @@ WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_
 	return rules, err
 }
 
-// MaxNamesIn is the most names a read narrowed to names lists in one statement (namesIn); more read
-// every name.
+// MaxNamesIn is the most names (or sources) a read narrowed to them lists in one statement (namesIn);
+// more read every one.
 const MaxNamesIn = 500
 
 // namesIn narrows a statement to names (a column), appending them to args; none, or more than
@@ -70,23 +71,23 @@ func namesIn(column string, names []string, args []any) (string, []any) {
 	return " AND " + column + " IN (?" + strings.Repeat(", ?", len(names)-1) + ")", args
 }
 
-// SourceBuilds lists the builds of a package (type, name) from one of a tenant's sources: its
-// catalogue entries (spec 0053 phase 5a-4: none for a source not the tenant's).
-func (s *Store) SourceBuilds(ctx context.Context, tenantID, packageType, source, name string) ([]Build, error) {
-	return sourceBuilds(ctx, s.d, s.query, tenantID, packageType, source, name)
+// SourceBuilds lists the builds of a package (type, name) from a source: its catalogue entry's (spec
+// 0053 phase 5b-5: any source's, every tenant reading every source).
+func (s *Store) SourceBuilds(ctx context.Context, packageType, source, name string) ([]Build, error) {
+	return sourceBuilds(ctx, s.query, packageType, source, name)
 }
 
 // SourceBuilds is Store.SourceBuilds in the transaction (spec 0053 phase 4c: what orders an
 // upstream's versions, read again under a channel's lock).
-func (t *Tx) SourceBuilds(ctx context.Context, tenantID, packageType, source, name string) ([]Build, error) {
-	return sourceBuilds(ctx, t.s.d, t.query, tenantID, packageType, source, name)
+func (t *Tx) SourceBuilds(ctx context.Context, packageType, source, name string) ([]Build, error) {
+	return sourceBuilds(ctx, t.query, packageType, source, name)
 }
 
-func sourceBuilds(ctx context.Context, d *Dialect, query queryFn, tenantID, packageType, source, name string) ([]Build, error) {
+func sourceBuilds(ctx context.Context, query queryFn, packageType, source, name string) ([]Build, error) {
 	// spec 0053 phase 5b-1: a purged build's tombstone is placed nowhere; a taken-back build's
 	// reason is read with it
 	rows, err := query(ctx, "SELECT "+prefixed("b.", buildCols)+", "+takenBackReason+" FROM builds b WHERE b.package_type = ? AND b.source = ? "+
-		"AND b.name = ? AND b.source IN "+d.ofTenant()+" AND b.purged_at IS NULL ORDER BY b.created_at, b.id", packageType, source, name, tenantID)
+		"AND b.name = ? AND b.purged_at IS NULL ORDER BY b.created_at, b.id", packageType, source, name)
 	if err != nil {
 		return nil, err
 	}
@@ -220,12 +221,12 @@ func (rr RuleReads) Of(source, name string) ([]Build, []Candidate) {
 func (s *Store) ChannelRuleReads(ctx context.Context, ch Channel, name string) (RuleReads, error) {
 	rr := RuleReads{Builds: map[[2]string][]Build{}, NeverPlaced: map[string]bool{}, Releases: map[[2]string][]Candidate{}, Slots: map[string][]Candidate{},
 		Cells: map[[2]string]map[[2]string]string{}}
-	of, args := "", []any{ch.ID, ch.TenantID, ch.PackageType}
+	of, args := "", []any{ch.ID, ch.PackageType}
 	if name != "" {
 		of, args = " AND cs.name = ?", append(args, name)
 	}
 	rules := ` FROM builds b JOIN channel_sources cs ON cs.source = b.source AND cs.name = b.name
-WHERE cs.channel_id = ? AND b.source IN ` + s.d.ofTenant() + ` AND b.package_type = ? AND b.purged_at IS NULL` + of
+WHERE cs.channel_id = ? AND b.package_type = ? AND b.purged_at IS NULL` + of
 	if err := s.eachRow(ctx, "SELECT "+prefixed("b.", buildCols)+rules+" ORDER BY b.created_at, b.id", args, func(sc func(...any) error) error {
 		b, err := scanBuild(rowScanner(sc))
 		if err == nil {
@@ -371,13 +372,13 @@ AND EXISTS (SELECT 1 FROM purged_slots p JOIN channels c ON c.id = p.channel_id 
 	AND p.source IN (b.source, '*')))`
 }
 
-// NeverPlaced are the builds of a package (type, name) from one of a tenant's sources that are never
-// placed again in the tenant: purged for good (released nowhere, and a purge took the body out of
-// some channel of the type, spec 0016).
+// NeverPlaced are the builds of a package (type, name) from a source (any source's, spec 0053 phase
+// 5b-5) that are never placed again in the tenant: purged for good (released nowhere, and a purge took
+// the body out of some channel of the type, spec 0016).
 func (s *Store) NeverPlaced(ctx context.Context, tenantID, packageType, source, name string) (map[string]bool, error) {
 	out := map[string]bool{}
-	err := s.eachRow(ctx, `SELECT b.id FROM builds b WHERE b.source IN `+s.d.ofTenant()+` AND b.package_type = ? AND b.source = ? AND b.name = ?
-AND b.purged_at IS NULL AND `+neverPlaced, []any{tenantID, packageType, source, name, tenantID},
+	err := s.eachRow(ctx, `SELECT b.id FROM builds b WHERE b.package_type = ? AND b.source = ? AND b.name = ?
+AND b.purged_at IS NULL AND `+neverPlaced, []any{packageType, source, name, tenantID},
 		func(sc func(...any) error) error {
 			var id string
 			if err := sc(&id); err != nil {
@@ -405,14 +406,17 @@ func ValidRuleMode(m string) error {
 	return nil
 }
 
-// SourceVersions are the catalogue of a type through a tenant's sources: the versions of each
-// (source, name) its sources have builds of, in the order they arrived (by their earliest build;
-// spec 0053 phase 4b: an upstream's versions are ordered so); of the names given only (none: every
-// name). A purged build's tombstone lists no version (spec 0053 phase 5b-1).
-func (s *Store) SourceVersions(ctx context.Context, tenantID, packageType string, names ...string) (map[[2]string][]string, error) {
+// SourceVersions are the catalogue of a type (spec 0053 phase 5b-5: every source's, every tenant
+// reading every source): the versions of each (source, name) with builds, in the order they arrived
+// (by their earliest build; spec 0053 phase 4b: an upstream's versions are ordered so); of the sources
+// given only and of the names given only (none of either, or more than MaxNamesIn: every one), the
+// reads that name them seeking by source or by name. A purged build's tombstone lists no version (spec
+// 0053 phase 5b-1).
+func (s *Store) SourceVersions(ctx context.Context, packageType string, sources, names []string) (map[[2]string][]string, error) {
 	out := map[[2]string][]string{}
-	of, args := namesIn("name", names, []any{tenantID, packageType})
-	err := s.eachRow(ctx, `SELECT source, name, package_version FROM builds WHERE source IN `+s.d.ofTenant()+` AND package_type = ? AND purged_at IS NULL`+of+`
+	of, args := namesIn("source", sources, []any{packageType})
+	ofNames, args := namesIn("name", names, args)
+	err := s.eachRow(ctx, `SELECT source, name, package_version FROM builds WHERE package_type = ? AND purged_at IS NULL`+of+ofNames+`
 GROUP BY source, name, package_version ORDER BY MIN(created_at), package_version`, args, func(sc func(...any) error) error {
 		var src, name, v string
 		if err := sc(&src, &name, &v); err != nil {
@@ -425,12 +429,15 @@ GROUP BY source, name, package_version ORDER BY MIN(created_at), package_version
 	return out, err
 }
 
-// versionsWhere are the versions of a type of a tenant's sources with a build matching cond, by
-// (source, name).
-func (s *Store) versionsWhere(ctx context.Context, tenantID, packageType, cond string, args ...any) (map[[2]string][]string, error) {
+// versionsWhere are the versions of a type, of every source (spec 0053 phase 5b-5), with a build
+// matching cond (no placeholder), by (source, name); of the sources and names given only (none: every
+// one).
+func (s *Store) versionsWhere(ctx context.Context, packageType, cond string, sources, names []string) (map[[2]string][]string, error) {
 	out := map[[2]string][]string{}
-	err := s.eachRow(ctx, `SELECT source, name, package_version FROM builds WHERE source IN `+s.d.ofTenant()+` AND package_type = ? AND purged_at IS NULL
-AND `+cond+` GROUP BY source, name, package_version`, append([]any{tenantID, packageType}, args...), func(sc func(...any) error) error {
+	of, args := namesIn("source", sources, []any{packageType})
+	ofNames, args := namesIn("name", names, args)
+	err := s.eachRow(ctx, `SELECT source, name, package_version FROM builds WHERE package_type = ? AND purged_at IS NULL
+AND `+cond+of+ofNames+` GROUP BY source, name, package_version`, args, func(sc func(...any) error) error {
 		var src, name, v string
 		if err := sc(&src, &name, &v); err != nil {
 			return err
@@ -921,12 +928,12 @@ func (s *Store) DuckDBVersionKnown(ctx context.Context, name string) (bool, erro
 	return n > 0, err
 }
 
-// BuildOf reads the build of a package (type, name) and body from one of a tenant's sources; ok is
-// false when there is none (spec 0053 phase 5b-1: a purged build's tombstone is none).
-func (s *Store) BuildOf(ctx context.Context, tenantID, packageType, source, name, bodyHash string) (b Build, ok bool, err error) {
+// BuildOf reads the build of a package (type, name) and body from a source (any source's, spec 0053
+// phase 5b-5); ok is false when there is none (phase 5b-1: a purged build's tombstone is none).
+func (s *Store) BuildOf(ctx context.Context, packageType, source, name, bodyHash string) (b Build, ok bool, err error) {
 	b, err = scanBuild(s.db.QueryRowContext(ctx, s.d.rebind("SELECT "+buildCols+
-		" FROM builds WHERE source IN "+s.d.ofTenant()+" AND package_type = ? AND source = ? AND name = ? AND body_hash = ? AND purged_at IS NULL"),
-		tenantID, packageType, source, name, bodyHash))
+		" FROM builds WHERE package_type = ? AND source = ? AND name = ? AND body_hash = ? AND purged_at IS NULL"),
+		packageType, source, name, bodyHash))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Build{}, false, nil
 	}

@@ -63,7 +63,7 @@ func (s *Service) room(ctx context.Context, tenantID string, b store.Build, size
 	if admin || s.MaxBytes <= 0 {
 		return nil
 	}
-	if _, ok, err := s.Store.BuildOf(ctx, tenantID, b.PackageType, b.Source, b.Name, b.BodyHash); err != nil || ok {
+	if _, ok, err := s.Store.BuildOf(ctx, b.PackageType, b.Source, b.Name, b.BodyHash); err != nil || ok {
 		return usageErr(err)
 	}
 	return s.sourceRoom(ctx, tenantID, b.Source, size, dry)
@@ -286,7 +286,7 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 func (s *Service) intake(ctx context.Context, sp *blob.Spool, it *item, size int64, admin, dry bool,
 	event func(tx *store.Tx, bb store.Build) error) (bool, error) {
 	b := it.b
-	_, existed, err := s.Store.BuildOf(ctx, it.tenant, b.PackageType, it.source, b.Name, b.BodyHash)
+	_, existed, err := s.Store.BuildOf(ctx, b.PackageType, it.source, b.Name, b.BodyHash)
 	if err != nil {
 		return false, err
 	}

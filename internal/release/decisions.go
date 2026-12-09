@@ -80,10 +80,9 @@ func (s *Service) SetDecision(ctx context.Context, a authz.Actor, tenant string,
 	default:
 		return DecisionView{}, false, fmt.Errorf("%w: a decision's kind is skip or dismiss", store.ErrInvalid)
 	}
-	src, err := s.Store.ResolveSource(ctx, t.ID, in.Source)
+	src, err := s.Store.ResolveSource(ctx, in.Source)
 	if errors.Is(err, store.ErrNoSource) {
-		return DecisionView{}, false, fmt.Errorf("%w: %q is not a source of the tenant (tenant:<the tenant>, upstream:<an upstream>)",
-			store.ErrInvalid, in.Source)
+		return DecisionView{}, false, fmt.Errorf("%w: %q is no source (tenant:<a tenant>, upstream:<an upstream>)", store.ErrInvalid, in.Source)
 	}
 	if err != nil {
 		return DecisionView{}, false, err
@@ -102,14 +101,14 @@ func (s *Service) SetDecision(ctx context.Context, a authz.Actor, tenant string,
 		}
 		// the source read outside: still there, and kept until commit (a source removed since takes its
 		// decisions with it)
-		if live, err := tx.LiveSource(ctx, t.ID, src); err != nil {
+		if live, err := tx.LiveSource(ctx, src); err != nil {
 			return err
 		} else if !live {
 			return fmt.Errorf("%w: %q was removed", store.ErrInvalid, in.Source)
 		}
 		// the entry, read in the transaction: a decision is written only while it is there (its last
 		// build collected or purged takes its decisions with it)
-		if vs, err := tx.EntryVersions(ctx, t.ID, d.PackageType, src, in.Name); err != nil {
+		if vs, err := tx.EntryVersions(ctx, d.PackageType, src, in.Name); err != nil {
 			return err
 		} else if len(vs) == 0 || d.Kind == store.DecisionSkip && !slices.Contains(vs, in.Version) {
 			return fmt.Errorf("%w: no entry of %s %s from %s in the catalogue", store.ErrNotFound, in.Name, in.Version, in.Source)
@@ -189,10 +188,6 @@ func (s *Service) ClearDecision(ctx context.Context, a authz.Actor, tenant, id s
 	if err != nil {
 		return err
 	}
-	labels, err := s.Store.SourceLabels(ctx, t.ID)
-	if err != nil {
-		return err
-	}
 	return s.Store.InTx(ctx, store.DecisionLock(t.ID), func(tx *store.Tx) error {
 		if err := tx.WritableTenant(ctx, t.ID, false); err != nil { // spec 0019: a deleting tenant's refuses
 			return err
@@ -201,7 +196,11 @@ func (s *Service) ClearDecision(ctx context.Context, a authz.Actor, tenant, id s
 		if err != nil {
 			return err
 		}
-		return tx.Event(ctx, t.ID, a.String(), "decision.clear", decisionSubject(d), decisionFields(d, store.Label(labels, d.Source)))
+		label, err := tx.SourceLabel(ctx, d.Source)
+		if err != nil {
+			return err
+		}
+		return tx.Event(ctx, t.ID, a.String(), "decision.clear", decisionSubject(d), decisionFields(d, label))
 	})
 }
 
@@ -248,7 +247,11 @@ func (s *Service) decisions(ctx context.Context, tenantID string, f store.Decisi
 	if err != nil || len(ds) == 0 {
 		return nil, err
 	}
-	labels, err := s.Store.SourceLabels(ctx, tenantID)
+	sources := make([]string, len(ds))
+	for i, d := range ds {
+		sources[i] = d.Source
+	}
+	labels, err := s.Store.SourceLabelsOf(ctx, sources...)
 	if err != nil {
 		return nil, err
 	}

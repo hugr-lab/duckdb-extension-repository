@@ -91,7 +91,7 @@ func TestEntryMeta(t *testing.T) {
 		tn, _ := fixture(t, s)
 		now := time.Date(2026, 10, 29, 10, 0, 0, 0, time.UTC)
 		typ, src := "duckdb_extension", store.TenantSource(tn.ID)
-		if _, ok, err := s.EntryMeta(ctx, tn.ID, typ, src, "geo"); err != nil || ok {
+		if _, ok, err := s.EntryMeta(ctx, typ, src, "geo"); err != nil || ok {
 			t.Fatalf("none yet: %v %v", ok, err)
 		}
 		m := store.EntryMeta{PackageType: typ, Source: src, Name: "geo", Summary: "Geometry \u2014 f\u00FCr alle \U0001F30D",
@@ -100,14 +100,14 @@ func TestEntryMeta(t *testing.T) {
 			// spec 0050: the links and the licence text
 			Docs: "https://docs.example/geo", Homepage: "https://geo.example", Repository: "https://github.com/acme/geo", License: "Apache-2.0"}
 		inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, tn.ID, m) })
-		got, ok, err := s.EntryMeta(ctx, tn.ID, typ, src, "geo")
+		got, ok, err := s.EntryMeta(ctx, typ, src, "geo")
 		if err != nil || !ok || got != m {
 			t.Fatalf("read back: %+v %v %v", got, ok, err)
 		}
 		// a summary of 160 code points beyond the Basic Multilingual Plane fits every dialect
 		m.Summary = strings.Repeat("\U0001F30D", 160)
 		inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, tn.ID, m) })
-		if got, _, _ := s.EntryMeta(ctx, tn.ID, typ, src, "geo"); got.Summary != m.Summary {
+		if got, _, _ := s.EntryMeta(ctx, typ, src, "geo"); got.Summary != m.Summary {
 			t.Fatalf("160 astral characters: %d", len([]rune(got.Summary)))
 		}
 		if n, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 4096 {
@@ -120,7 +120,7 @@ func TestEntryMeta(t *testing.T) {
 		inTx(t, s, func(tx *store.Tx) error {
 			var ok bool
 			var err error
-			if locked, ok, err = tx.EntryMeta(ctx, tn.ID, typ, src, "geo"); err != nil || !ok {
+			if locked, ok, err = tx.EntryMeta(ctx, typ, src, "geo"); err != nil || !ok {
 				return errors.Join(err, errors.New("no row"))
 			}
 			return tx.PutEntryMeta(ctx, tn.ID, cleared)
@@ -128,7 +128,7 @@ func TestEntryMeta(t *testing.T) {
 		if locked.IconSHA256 != m.IconSHA256 {
 			t.Fatalf("the locked read: %+v", locked)
 		}
-		if got, ok, err := s.EntryMeta(ctx, tn.ID, typ, src, "geo"); err != nil || !ok || got != cleared {
+		if got, ok, err := s.EntryMeta(ctx, typ, src, "geo"); err != nil || !ok || got != cleared {
 			t.Fatalf("cleared: %+v %v", got, err)
 		}
 		if n, _ := s.SourceUsage(ctx, tn.ID, src); n != 0 {
@@ -138,20 +138,20 @@ func TestEntryMeta(t *testing.T) {
 		other := m
 		other.PackageType, other.Name = "adbc_driver", "pg"
 		inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, tn.ID, other) })
-		ms, err := s.EntryMetas(ctx, tn.ID, typ)
+		ms, err := s.EntryMetas(ctx, typ, nil, nil)
 		if err != nil || len(ms) != 1 || ms[[2]string{src, "geo"}] != cleared {
 			t.Fatalf("by type: %+v %v", ms, err)
 		}
 		// an entry exists by its builds, of its type, held, available or withdrawn
-		if ok, err := s.EntryExists(ctx, tn.ID, typ, store.TenantSource(tn.ID), "tresor"); err != nil || ok {
+		if ok, err := s.EntryExists(ctx, typ, store.TenantSource(tn.ID), "tresor"); err != nil || ok {
 			t.Fatalf("no build: %v %v", ok, err)
 		}
 		b := cppBuild(tn, "tresor", "1.0", "c")
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
-		if ok, err := s.EntryExists(ctx, tn.ID, typ, store.TenantSource(tn.ID), "tresor"); err != nil || !ok {
+		if ok, err := s.EntryExists(ctx, typ, store.TenantSource(tn.ID), "tresor"); err != nil || !ok {
 			t.Fatalf("a build: %v %v", ok, err)
 		}
-		if ok, _ := s.EntryExists(ctx, tn.ID, "adbc_driver", store.TenantSource(tn.ID), "tresor"); ok {
+		if ok, _ := s.EntryExists(ctx, "adbc_driver", store.TenantSource(tn.ID), "tresor"); ok {
 			t.Fatal("another type's entry")
 		}
 		// icons past 2 GiB in one source (SQL Server sums an int column as int)

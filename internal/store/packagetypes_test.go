@@ -65,15 +65,15 @@ func TestPackageTypes(t *testing.T) {
 		other.PackageType, other.Source, other.Origin = "", store.UpstreamSource(testUpstream(t, s, tn, "q").ID), store.OriginUpstream
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &other) })
 		for typ, want := range map[string]string{pkgtype.DuckDBExtension: x.ID, testType: y.ID} {
-			bs, err := s.SourceBuilds(ctx, tn.ID, typ, psrc, "snowflake")
+			bs, err := s.SourceBuilds(ctx, typ, psrc, "snowflake")
 			if err != nil || len(bs) != 1 || bs[0].ID != want {
 				t.Fatalf("%s's builds: %+v %v", typ, bs, err)
 			}
-			vs, err := s.SourceVersions(ctx, tn.ID, typ)
+			vs, err := s.SourceVersions(ctx, typ, nil, nil)
 			if err != nil || len(vs[[2]string{psrc, "snowflake"}]) != 1 {
 				t.Fatalf("%s's catalogue: %v %v", typ, vs, err)
 			}
-			if b, ok, err := s.BuildOf(ctx, tn.ID, typ, psrc, "snowflake", strings.Repeat("1", 64)); err != nil || !ok || b.ID != want {
+			if b, ok, err := s.BuildOf(ctx, typ, psrc, "snowflake", strings.Repeat("1", 64)); err != nil || !ok || b.ID != want {
 				t.Fatalf("%s's build of the body: %+v %v %v", typ, b, ok, err)
 			}
 		}

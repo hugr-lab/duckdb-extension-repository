@@ -266,7 +266,7 @@ func sourceQuery(r *http.Request, source string) string {
 
 // serverLicenses lists the server rows (spec 0053 phase 5b-3): GET
 // /api/v1/licenses[?type=&source=], a server administrator's; each names its entry as the server's
-// routes do (upstream:<id>).
+// routes do (upstream:<name>, a removed upstream's upstream-id:<id>; spec 0053 phase 5b-5).
 func (h *Handler) serverLicenses(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	source, ok := querySource(w, r)
 	if !ok {

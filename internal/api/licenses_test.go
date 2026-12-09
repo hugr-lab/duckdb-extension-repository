@@ -58,13 +58,16 @@ func TestLicenseRoutes(t *testing.T) {
 	if r := m.call(t, "POST", T, tom, pro); r.status != 400 || !strings.Contains(string(r.body), "?source=") {
 		t.Fatalf("an import without its entry: %d %s", r.status, r.body)
 	}
-	// spec 0053 phase 5a-3: the entries are the tenant's own source and its repository upstreams
+	// spec 0053 phase 5a-3: the entries are the tenant sources and the repository upstreams; phase 5b-5:
+	// any tenant's, verified against the entry's live keys in the importing tenant
 	other := m.repoUpstream(t, "other")
-	if r := m.call(t, "POST", T+"?source=upstream:other", tom, pro); r.status != 400 || !strings.Contains(string(r.body), "kid_untrusted") ||
-		!strings.Contains(string(r.body), "upstream:other") {
-		t.Fatalf("an import into an entry with no key: %d %s", r.status, r.body)
+	for _, entry := range []string{"upstream:other", "tenant:other"} {
+		if r := m.call(t, "POST", T+"?source="+entry, tom, pro); r.status != 400 || !strings.Contains(string(r.body), "kid_untrusted") ||
+			!strings.Contains(string(r.body), entry) {
+			t.Fatalf("an import into an entry with no key, %s: %d %s", entry, r.status, r.body)
+		}
 	}
-	for _, bad := range []string{"tenant", "tenant:other", "publisher:nope", "upstream-id:", "tenant-id:" + m.tenantID(t), "nonsense"} {
+	for _, bad := range []string{"tenant", "tenant:nope", "publisher:nope", "upstream-id:", "tenant-id:" + m.tenantID(t), "nonsense"} {
 		if r := m.call(t, "POST", T+"?source="+bad, tom, pro); r.status != 400 || !strings.Contains(string(r.body), "?source=") {
 			t.Fatalf("an import into %s: %d %s", bad, r.status, r.body)
 		}
@@ -91,7 +94,11 @@ func TestLicenseRoutes(t *testing.T) {
 		len(r.json(t)["names"].([]any)) != 0 {
 		t.Fatalf("an entry with no key: %d %s", r.status, r.body)
 	}
-	for _, bad := range []string{"publisher:nope", "tenant", "tenant:other", "x"} {
+	if r := m.call(t, "GET", "/api/v1/tenants/acme/license-keys?source=tenant:other", tom, ""); r.status != 200 ||
+		len(r.json(t)["names"].([]any)) != 0 {
+		t.Fatalf("another tenant's entry with no key: %d %s", r.status, r.body)
+	}
+	for _, bad := range []string{"publisher:nope", "tenant", "tenant:nope", "x"} {
 		if r := m.call(t, "GET", "/api/v1/tenants/acme/license-keys?source="+bad, tom, ""); r.status != 400 {
 			t.Fatalf("the keys of %s: %d %s", bad, r.status, r.body)
 		}
@@ -219,6 +226,10 @@ func TestLicenseRoutes(t *testing.T) {
 	// a removed source's licence: listed under its id form, removable by it, then 400
 	put(store.UpstreamSource(other))
 	if err := store.ExecRaw(ctx, m.st, "DELETE FROM upstreams WHERE id = ?", other); err != nil {
+		t.Fatal(err)
+	}
+	// its source's row marked, as a removal marks it (spec 0053 phase 5b-5: the labels read it)
+	if err := store.ExecRaw(ctx, m.st, "UPDATE sources SET removed_at = ? WHERE kind = 'upstream' AND id = ?", store.TimeArg(m.st, time.Now()), other); err != nil {
 		t.Fatal(err)
 	}
 	gone := "upstream-id:" + other

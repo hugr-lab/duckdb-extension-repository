@@ -269,11 +269,11 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 		}
 		ok = append(ok, item{tok, token})
 	}
-	lb, err := s.labels(ctx, t.ID)
+	src := store.UpstreamSource(u.ID)
+	lb, err := s.labels(ctx, src)
 	if err != nil {
 		return err
 	}
-	src := store.UpstreamSource(u.ID)
 	// the transaction may run again: its counts reach res only once it holds
 	var counts map[string]int
 	var refused []Refusal
@@ -453,7 +453,7 @@ func (s *Service) ExpireOnce(ctx context.Context) error {
 			})
 		} else {
 			f["source"] = idLabel(l.Entry)
-			if lb, err := s.labels(ctx, l.TenantID); err == nil {
+			if lb, err := s.labels(ctx, l.Entry); err == nil {
 				f["source"] = lb.of(l.Entry)
 			}
 			err = s.Store.InTenantTx(ctx, l.TenantID, []string{store.LicenseLock(l.TenantID)}, func(tx *store.Tx) error {

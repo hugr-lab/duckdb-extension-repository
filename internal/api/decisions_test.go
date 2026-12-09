@@ -83,7 +83,7 @@ func TestDecisionRoutes(t *testing.T) {
 		`{"kind":"skip","channel":"prod","source":"tenant:acme","name":"Bad Name","version":"1.0"}`:                              400,
 		`{"kind":"skip","channel":"prod","source":"tenant:acme","name":"acl","version":"1.0","type":"nope"}`:                     400,
 		`{"kind":"skip","channel":"prod","source":"upstream:repo","name":"acl","version":"1.0"}`:                                 404, // no entry of it
-		`{"kind":"skip","channel":"prod","source":"tenant:other","name":"acl","version":"1.0"}`:                                  400, // another tenant's
+		`{"kind":"skip","channel":"prod","source":"tenant:other","name":"acl","version":"1.0"}`:                                  404, // another tenant's: no entry of it
 		`{"kind":"skip","channel":"prod","source":"tenant:acme","name":"geo","version":"1.0"}`:                                   404,
 		`{"kind":"skip","channel":"prod","source":"tenant:acme","name":"acl","version":"9.9"}`:                                   404,
 		`{"kind":"skip","channel":"nope","source":"tenant:acme","name":"acl","version":"1.0"}`:                                   404,

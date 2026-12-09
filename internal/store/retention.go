@@ -325,7 +325,8 @@ type BodyUse struct {
 	Len     int64
 }
 
-// BodyUses reads the uses of a tenant's bodies by hash: the tenant's own rows only.
+// BodyUses reads the uses of a tenant's bodies by hash: the tenant's own releases, and whether a
+// landed build of any source holds the body (spec 0053 phase 5b-5: the catalogue is every tenant's).
 func (s *Store) BodyUses(ctx context.Context, tenantID string, hashes []string) (map[string]BodyUse, error) {
 	out := map[string]BodyUse{}
 	for chunk := range chunked(hashes, 500) {
@@ -348,9 +349,9 @@ JOIN channels c ON c.id = r.channel_id WHERE r.tenant_id = ? AND b.body_hash IN 
 		}); err != nil {
 			return nil, err
 		}
-		if err := s.eachRow(ctx, "SELECT body_hash, MAX(body_len), MAX(CASE WHEN landed = ? THEN 1 ELSE 0 END) FROM builds WHERE source IN "+s.d.ofTenant()+
-			" AND purged_at IS NULL AND body_hash IN ("+in+") GROUP BY body_hash",
-			append([]any{true}, args...), func(sc func(...any) error) error {
+		if err := s.eachRow(ctx, "SELECT body_hash, MAX(body_len), MAX(CASE WHEN landed = ? THEN 1 ELSE 0 END) FROM builds "+
+			"WHERE purged_at IS NULL AND body_hash IN ("+in+") GROUP BY body_hash",
+			append([]any{true}, args[1:]...), func(sc func(...any) error) error {
 				var h string
 				var n sql.NullInt64
 				var landed int

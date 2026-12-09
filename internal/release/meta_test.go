@@ -194,7 +194,7 @@ func TestEntryMetaWrites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		bs, err := en.st.SourceBuilds(ctx, p.tenantID, "duckdb_extension", p.own, "tile")
+		bs, err := en.st.SourceBuilds(ctx, "duckdb_extension", p.own, "tile")
 		if err != nil || len(bs) != 1 {
 			t.Fatalf("tile's builds: %v %v", bs, err)
 		}
@@ -363,7 +363,7 @@ func TestEntryMetaCatalogueFull(t *testing.T) {
 		_, _, key := metaEnv(t, en)
 		rel := en.rel
 		tn, _ := en.st.GetTenant(ctx, "acme")
-		src, _ := en.st.ResolveSource(ctx, tn.ID, "tenant:acme")
+		src, _ := en.st.ResolveSource(ctx, "tenant:acme")
 		used, err := en.st.SourceUsage(ctx, tn.ID, src)
 		if err != nil {
 			t.Fatal(err)

@@ -337,11 +337,18 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 	// of the name goes to the channel's follows, and a follow takes the name. The removed source's
 	// releases are not given to it: the rule records the source it replaced, served (one source only)
 	// until the rule's source has a current release of the name.
-	labels, err := s.Store.SourceLabels(ctx, c.TenantID)
+	replaced, err := s.Store.ChannelReplaced(ctx, c.ID)
 	if err != nil {
 		return nil, err
 	}
-	replaced, err := s.Store.ChannelReplaced(ctx, c.ID)
+	sources := make([]string, 0, len(selected)+len(replaced)) // the live ones are labelled (spec 0053 phase 5b-5: these only)
+	for _, src := range selected {
+		sources = append(sources, src)
+	}
+	for _, src := range replaced {
+		sources = append(sources, src)
+	}
+	labels, err := s.Store.SourceLabelsOf(ctx, sources...)
 	if err != nil {
 		return nil, err
 	}

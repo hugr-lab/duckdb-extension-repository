@@ -26,7 +26,7 @@ func TestCellTakenBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		// the server takes the version back before any build of it arrived
-		if _, err := en.rel.TakeBack(ctx, admin, "", store.UpstreamSource(u.ID), "", "tresor", "1.0", "CVE-1"); err != nil {
+		if _, err := en.rel.TakeBack(ctx, admin, "", "upstream:"+u.Name, "", "tresor", "1.0", "CVE-1"); err != nil {
 			t.Fatal(err)
 		}
 		r := en.sync(t, false)
@@ -79,7 +79,7 @@ func TestCellTakenBack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.rel.TakeBack(ctx, admin, "", store.UpstreamSource(pu.ID), "", "geo", "2.0", "CVE-2"); err != nil {
+		if _, err := en.rel.TakeBack(ctx, admin, "", "upstream:"+pu.Name, "", "geo", "2.0", "CVE-2"); err != nil {
 			t.Fatal(err)
 		}
 		p := en.puller()
@@ -105,13 +105,13 @@ func TestLiftRefetchesRefusedCell(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.rel.TakeBack(ctx, admin, "", store.UpstreamSource(u.ID), "", "tresor", "1.0", "CVE-1"); err != nil {
+		if _, err := en.rel.TakeBack(ctx, admin, "", "upstream:"+u.Name, "", "tresor", "1.0", "CVE-1"); err != nil {
 			t.Fatal(err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellTakenBack] != 1 {
 			t.Fatalf("the run: %+v", r)
 		}
-		if _, err := en.rel.LiftTakeBack(ctx, admin, store.UpstreamSource(u.ID), "", "tresor", "1.0"); err != nil {
+		if _, err := en.rel.LiftTakeBack(ctx, admin, "upstream:"+u.Name, "", "tresor", "1.0"); err != nil {
 			t.Fatal(err)
 		}
 		if rec := en.cellOf(t, "acme-repo", "tresor", "v2.0.0"); rec.ETag != "" {
@@ -147,7 +147,7 @@ func TestLiftAfterCollect(t *testing.T) {
 			t.Fatalf("the first run: %+v", r)
 		}
 		src := store.UpstreamSource(u.ID)
-		if _, err := en.rel.TakeBack(ctx, admin, "", src, "", "tresor", "1.0", "CVE-1"); err != nil {
+		if _, err := en.rel.TakeBack(ctx, admin, "", "upstream:"+u.Name, "", "tresor", "1.0", "CVE-1"); err != nil {
 			t.Fatal(err)
 		}
 		if n, err := en.rel.TrimLanded(ctx); err != nil || n != 1 {
@@ -167,13 +167,13 @@ func TestLiftAfterCollect(t *testing.T) {
 		if r := en.sync(t, false); r.Counts[store.CellTakenBack] != 1 {
 			t.Fatalf("the run while taken back: %+v", r)
 		}
-		if _, err := en.rel.LiftTakeBack(ctx, admin, src, "", "tresor", "1.0"); err != nil {
+		if _, err := en.rel.LiftTakeBack(ctx, admin, "upstream:"+u.Name, "", "tresor", "1.0"); err != nil {
 			t.Fatal(err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("the run after the lift: %+v", r)
 		}
-		if vs, err := en.st.SourceVersions(ctx, u.TenantID, "duckdb_extension"); err != nil || len(vs[[2]string{src, "tresor"}]) != 1 {
+		if vs, err := en.st.SourceVersions(ctx, "duckdb_extension", nil, nil); err != nil || len(vs[[2]string{src, "tresor"}]) != 1 {
 			t.Fatalf("the lifted version is not in the catalogue: %v %v", vs, err)
 		}
 	})
@@ -220,8 +220,7 @@ func TestLiftDuringRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		src := store.UpstreamSource(u.ID)
-		if _, err := en.rel.TakeBack(ctx, admin, "", src, "", "tresor", "1.0", "CVE"); err != nil {
+		if _, err := en.rel.TakeBack(ctx, admin, "", "upstream:"+u.Name, "", "tresor", "1.0", "CVE"); err != nil {
 			t.Fatal(err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellTakenBack] != 1 {
@@ -237,7 +236,7 @@ func TestLiftDuringRun(t *testing.T) {
 		done := make(chan struct{})
 		go func() { defer close(done); en.run.Once(ctx) }()
 		<-en.repo.hit // the conditional request is in flight
-		if _, err := en.rel.LiftTakeBack(ctx, admin, src, "", "tresor", "1.0"); err != nil {
+		if _, err := en.rel.LiftTakeBack(ctx, admin, "upstream:"+u.Name, "", "tresor", "1.0"); err != nil {
 			t.Fatal(err)
 		}
 		en.repo.mu.Lock()
@@ -268,7 +267,7 @@ func TestTakenBackBeforeIntake(t *testing.T) {
 			t.Fatal(err)
 		}
 		src := store.UpstreamSource(u.ID)
-		if _, err := en.rel.TakeBack(ctx, admin, "", src, "", "tresor", "1.0", "CVE"); err != nil {
+		if _, err := en.rel.TakeBack(ctx, admin, "", "upstream:"+u.Name, "", "tresor", "1.0", "CVE"); err != nil {
 			t.Fatal(err)
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
@@ -319,7 +318,7 @@ func TestTakenBackNotRefetched(t *testing.T) {
 			t.Fatal(err)
 		}
 		en.sync(t, false)
-		if _, err := en.rel.TakeBack(ctx, admin, "", store.UpstreamSource(u.ID), "", "tresor", "1.0", "CVE-1"); err != nil {
+		if _, err := en.rel.TakeBack(ctx, admin, "", "upstream:"+u.Name, "", "tresor", "1.0", "CVE-1"); err != nil {
 			t.Fatal(err)
 		}
 		full := func() int { g, c := en.repo.count(path); return g - c }
@@ -361,8 +360,7 @@ func TestRefusalRecordedAfterLift(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		src := store.UpstreamSource(u.ID)
-		if _, err := en.rel.TakeBack(ctx, admin, "", src, "", "tresor", "1.0", "CVE"); err != nil {
+		if _, err := en.rel.TakeBack(ctx, admin, "", "upstream:"+u.Name, "", "tresor", "1.0", "CVE"); err != nil {
 			t.Fatal(err)
 		}
 		en.sync(t, false)
@@ -384,7 +382,7 @@ func TestRefusalRecordedAfterLift(t *testing.T) {
 		must(t, func() error {
 			return store.ExecRaw(ctx, en.st, "UPDATE upstream_cells SET etag = NULL WHERE upstream_id = ?", u.ID)
 		})
-		if _, err := en.rel.LiftTakeBack(ctx, admin, src, "", "tresor", "1.0"); err != nil {
+		if _, err := en.rel.LiftTakeBack(ctx, admin, "upstream:"+u.Name, "", "tresor", "1.0"); err != nil {
 			t.Fatal(err)
 		}
 		if ok, err := en.up.RecordCell(ctx, u.TenantID, refused, prev, "1.0"); err != nil || !ok {
@@ -417,8 +415,7 @@ func TestBundleLiftRefetches(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			src := store.UpstreamSource(air.ID)
-			if _, err := g.rel.TakeBack(ctx, admin, "", src, "", "tresor", "1.0", "CVE"); err != nil {
+			if _, err := g.rel.TakeBack(ctx, admin, "", "upstream:"+air.Name, "", "tresor", "1.0", "CVE"); err != nil {
 				t.Fatal(err)
 			}
 			cell := func() store.UpstreamCell {
@@ -448,7 +445,7 @@ func TestBundleLiftRefetches(t *testing.T) {
 			if h := held(); h != refused.BodyHash {
 				t.Fatalf("a standing refusal not held: %q", h)
 			}
-			if _, err := g.rel.LiftTakeBack(ctx, admin, src, "", "tresor", "1.0"); err != nil {
+			if _, err := g.rel.LiftTakeBack(ctx, admin, "upstream:"+air.Name, "", "tresor", "1.0"); err != nil {
 				t.Fatal(err)
 			}
 			if h := held(); h != "" {

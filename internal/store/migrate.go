@@ -60,7 +60,36 @@ var prechecks = map[int]func(ctx context.Context, tx *Tx) error{
 	71: liftClean(71), // spec 0053 phase 5b-2
 	72: liftClean(72), // spec 0053 phase 5b-3
 	73: liftClean(73), // spec 0053 phase 5b-4
+	74: upstreamNames, // spec 0053 phase 5b-5
 }
+
+// upstreamNames refuses a store where live upstreams of two tenants share a name (spec 0053 phase
+// 5b-5: an upstream's name is unique among the server's live upstreams), naming the first such name
+// and its tenants: one of them is removed with the binary before this one (nothing else changes
+// meaning, so no fresh store is needed). A removed upstream's row keeps its name and passes.
+func upstreamNames(ctx context.Context, tx *Tx) error {
+	var name sql.NullString
+	if err := tx.queryRow(ctx, "SELECT MIN(name) FROM (SELECT name FROM sources WHERE kind = 'upstream' AND removed_at IS NULL "+
+		"GROUP BY name HAVING COUNT(*) > 1) d").Scan(&name); err != nil || !name.Valid {
+		return err
+	}
+	rows, err := tx.query(ctx, "SELECT t.name FROM sources so JOIN tenants t ON t.id = so.tenant_id "+
+		"WHERE so.kind = 'upstream' AND so.removed_at IS NULL AND so.name = ? ORDER BY t.name", name.String)
+	if err != nil {
+		return err
+	}
+	tenants, err := scanStrings(rows)
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: the upstream name %q is held by live upstreams of the tenants %s; an upstream's name is unique "+
+		"across the server from this version (spec 0053 phase 5b-5): remove all but one of them with the binary before this one, then upgrade",
+		ErrUpstreamNames, name.String, strings.Join(tenants, ", "))
+}
+
+// ErrUpstreamNames is migration 0074 refused on a store where live upstreams of two tenants share a
+// name (spec 0053 phase 5b-5). It is always wrapped, naming the name and the tenants.
+var ErrUpstreamNames = errors.New("an upstream's name is held by more than one tenant")
 
 // oneDomain refuses a store with a tenant on a storage domain other than the default one (spec 0053
 // phase 5a-2: one domain) that is not deleted: live, suspended or being deleted, the error naming the

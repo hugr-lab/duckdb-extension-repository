@@ -98,13 +98,15 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   -type: the package type it serves, never changed (spec 0034;
                                                   default duckdb_extension, a passthrough channel's); -upstream:
                                                   the duckdb-core upstream a passthrough channel follows (spec 0053:
-                                                  an eager mirror or a bundle-mode one, public)
+                                                  an eager mirror or a bundle-mode one, public, the tenant's own)
   channel versions <tenant>/<channel> [-add v]... [-remove v]...
   channel source <tenant>/<channel> [<name> [-set <source>] [-mode auto|manual] | -clear]
                                                   a name's source in the channel (spec 0031):
-                                                  tenant:<tenant> or upstream:<name>; only it is served
+                                                  tenant:<a tenant> or upstream:<name> (spec 0053: any tenant's own
+                                                  source; an upstream of the tenant's); only it is served
   channel follow <tenant>/<channel> [<source> [-mode auto|manual]]
-                                                  follow a whole source (spec 0033): its names the channel has
+                                                  follow a whole source (spec 0033; spec 0053: any tenant's own
+                                                  source, an upstream of the tenant's): its names the channel has
                                                   no rule for are taken, each new version placed (auto, a new
                                                   follow's default) or left to an administrator (manual); -mode
                                                   changes a follow's; a passthrough channel with no follow (none
@@ -152,8 +154,8 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                   manual where it had none); later builds of it follow (-type: the builds' package type,
                   the channel's when left out; another is refused)
   catalogue list <tenant> [-source <source>] [-name <name>] [-type t]
-                                                  the catalogue through the tenant's sources: their names and versions,
-                                                  and the channels whose rule takes them (spec 0033)
+                                                  the catalogue, every source's (spec 0053): their names and versions,
+                                                  and the tenant's channels whose rule takes them (spec 0033)
   catalogue show <tenant> <source> <name> [-type t]   an entry's versions, builds and where each is released
   catalogue add <tenant> <file|-> -name <name> [-private] [-type t]
                                                   put the tenant's own build into the catalogue (its source,
@@ -163,9 +165,10 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   its slot stays taken (the same body published again revives it);
                                                   -drop-releases purges a taken-back build's dead releases first
   catalogue take-back <source> <name> <version> -reason <text> [-type t]
-                                                  take back a version of a source (tenant:<tenant> or upstream:<id>;
-                                                  spec 0053): served and placed nowhere from then on, in every
-                                                  tenant, and no build of it arrives again from that source
+                                                  take back a version of a source (tenant:<tenant>, upstream:<name>,
+                                                  a removed upstream's upstream-id:<id>; spec 0053): served and
+                                                  placed nowhere from then on, in every tenant, and no build of it
+                                                  arrives again from that source
   catalogue take-backs [-source <source>] [-name <name>] [-type t]
                                                   the take-backs of every source: a row per build of a version taken
                                                   back and one for the version
@@ -210,7 +213,7 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   upstream extension add <tenant> <name> <extension> [-versions <v,...>] [-eager]
   upstream extension remove <tenant> <name> <extension>
   upstream platform|key add|remove <tenant> <name> <platform|fingerprint>
-  license keys <tenant> [<name>] [-source s] [-type t]   the live licence keys of the tenant's builds, by name, each
+  license keys <tenant> [<name>] [-source s] [-type t]   the live licence keys of the catalogue's builds in the tenant, by name, each
                                                   with the entries it is live for and their builds declaring
                                                   it: what an import into each accepts (spec 0035)
   license list <tenant> [-source s] [-type t]      the licences the tenant may serve: its own (LEVEL tenant) and
@@ -228,9 +231,9 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   package type (spec 0034), duckdb_extension by default
   license remove|public|private <tenant> <name> -source s [-type t]   -source: the licence's entry (a removed
                                                   upstream's id form for remove); the tenant's own rows only
-  license list -server [-source upstream:<id>] [-type t]   the server rows: licences the relay and bundles
+  license list -server [-source upstream:<name>] [-type t]   the server rows: licences the relay and bundles
                                                   brought, served by every tenant whose channel serves the entry
-  license remove|public|private -server <name> -source upstream:<id> [-type t]   a server row removed, or made
+  license remove|public|private -server <name> -source upstream:<name> [-type t]   a server row removed, or made
                                                   public or private in every tenant serving it
   license verify <file|-> -key <pem>              check a licence offline against a public key
   events list [-server] [-kind <k>] [-subject <prefix>] [-actor <a>] [-since <RFC 3339>] [-limit <n>]
@@ -415,7 +418,7 @@ func removedCommand(args []string) string {
 		}
 	case "catalogue withdraw": // spec 0053 phase 5b-1
 		return "catalogue withdraw was removed (spec 0053 phase 5b-1): catalogue take-back <source> <name> <version> -reason <text> " +
-			"(source tenant:<tenant> or upstream:<id>); catalogue lift <source> <name> <version> lifts it"
+			"(source tenant:<tenant> or upstream:<name>); catalogue lift <source> <name> <version> lifts it"
 	case "upstream revocations", "upstream revocation": // spec 0053 phase 5b-1 (the owner's)
 		return args[0] + " " + args[1] + " was removed (spec 0053 phase 5b-1): a remote's revocations are never read or applied; " +
 			"catalogue take-back <source> <name> <version> -reason <text> takes a version back, catalogue lift <source> <name> <version> lifts it"
@@ -1722,7 +1725,7 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		return err
 	}
 	show := func(u store.Upstream) {
-		// spec 0053 phase 5b-1: its id, how the server's catalogue routes name its source (upstream:<id>)
+		// spec 0053 phase 5b-1: its id, which names its source once it is removed (upstream-id:<id>; phase 5b-5)
 		fmt.Fprintf(a.out, "name: %s\nid: %s\nkind: %s\nmode: %s\nstate: %s\nvisibility: %s\nplatforms: %s\n", u.Name, u.ID, u.Kind, u.Mode,
 			u.State, u.Visibility, strings.Join(u.Platforms, ","))
 		if u.Mode == store.ModeMirror {
@@ -1780,7 +1783,7 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		if err != nil {
 			return err
 		}
-		// spec 0053 phase 5b-1: the id last, how the server's catalogue routes name its source (upstream:<id>)
+		// spec 0053 phase 5b-1: the id last, which names its source once it is removed (upstream-id:<id>; phase 5b-5)
 		a.table("NAME\tKIND\tMODE\tSTATE\tVISIBILITY\tEXTENSIONS\tLAST RUN\tID", func(w io.Writer) {
 			for _, u := range us {
 				last := "-"

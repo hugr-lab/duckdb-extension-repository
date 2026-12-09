@@ -396,7 +396,7 @@ func (rs *resolver) row(rel *store.Candidate) releaseOut {
 	}
 	o.Blocked = rel.State == store.ReleaseYanked && rs.blocked[rel.BodyHash]
 	if rs.provenance {
-		o.Provenance = provenanceView(rel.Provenance, rs.c, rs.admin)
+		o.Provenance = provenanceView(rel.Provenance, rs.c, rs.admin, rel.Source == store.TenantSource(rs.snap.Channel.TenantID))
 	}
 	if rel.CAPI != nil {
 		o.CAPI = rel.CAPI.String()

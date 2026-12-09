@@ -421,7 +421,13 @@ var keyActor = authz.Actor{Kind: authz.ActorPublisher, ID: "acme", Tenant: "acme
 // upstreamOf adds an upstream of the tenant (a second source, beside the tenant's own).
 func upstreamOf(t *testing.T, en *env, name string) store.Upstream {
 	t.Helper()
-	tn, err := en.st.GetTenant(ctx, "acme")
+	return upstreamIn(t, en, "acme", name)
+}
+
+// upstreamIn adds an upstream of a tenant.
+func upstreamIn(t *testing.T, en *env, tenant, name string) store.Upstream {
+	t.Helper()
+	tn, err := en.st.GetTenant(ctx, tenant)
 	if err != nil {
 		t.Fatal(err)
 	}

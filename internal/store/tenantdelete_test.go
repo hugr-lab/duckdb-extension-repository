@@ -33,6 +33,12 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 	sig := make([]byte, 256)
 	tid, cid := tn.ID, ch.ID
 	own := store.TenantSource(tid) // spec 0053 phase 5a-3: the tenant's own source
+	// its upstream's name, unique among the server's live upstreams (spec 0053 phase 5b-5): core for the
+	// first tenant
+	core := "core"
+	if n != "1" {
+		core += "-" + n
+	}
 	for _, q := range []struct {
 		sql  string
 		args []any
@@ -78,8 +84,8 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 			"state, counts, started_at, actor) VALUES (?, ?, ?, ?, ?, '{}', ?, ?, 'done', '{}', ?, 'os:1:t')",
 			[]any{id("m"), tid, id("n"), now, hash, fp("d"), false, now}},
 		{"INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, request_dry_run, created_at, created_by) " +
-			"VALUES (?, ?, 'core', 'duckdb-core', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", []any{id("u"), tid, false, now}},
-		{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', 'core', ?)", []any{id("u"), tid}}, // spec 0053 phase 5a-4
+			"VALUES (?, ?, ?, 'duckdb-core', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", []any{id("u"), tid, core, false, now}},
+		{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', ?, ?)", []any{id("u"), core, tid}}, // spec 0053 phase 5a-4
 		{"INSERT INTO upstream_keys (upstream_id, fingerprint) VALUES (?, ?)", []any{id("u"), fp("c")}},
 		{"INSERT INTO upstream_platforms (upstream_id, platform) VALUES (?, 'linux_amd64')", []any{id("u")}},
 		{"INSERT INTO upstream_entries (upstream_id, name, eager) VALUES (?, 'json', ?)", []any{id("u"), false}},

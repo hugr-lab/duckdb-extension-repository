@@ -211,7 +211,7 @@ func TestUpstreamHoldCatalogue(t *testing.T) {
 			t.Fatal(err)
 		}
 		pass(true)
-		bs, err := en.st.SourceBuilds(ctx, u.TenantID, "duckdb_extension", store.UpstreamSource(u.ID), "acl")
+		bs, err := en.st.SourceBuilds(ctx, "duckdb_extension", store.UpstreamSource(u.ID), "acl")
 		if err != nil {
 			t.Fatal(err)
 		}

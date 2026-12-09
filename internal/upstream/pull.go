@@ -531,7 +531,7 @@ func (p *Puller) channelTakes(ctx context.Context, m release.Miss, listed bool) 
 			return err
 		}
 		if ruled && r.Source != src { // spec 0053 phase 4d (the owner's): a removed source's rule counts as none
-			if ruled, err = tx.LiveSource(ctx, m.TenantID, r.Source); err != nil {
+			if ruled, err = tx.LiveSource(ctx, r.Source); err != nil {
 				return err
 			}
 		}

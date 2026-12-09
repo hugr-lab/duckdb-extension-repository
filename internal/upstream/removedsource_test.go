@@ -161,15 +161,15 @@ func selectedIn(t *testing.T, en *env, id string) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	labels, err := en.st.SourceLabels(ctx, c.TenantID)
-	if err != nil {
-		t.Fatal(err)
-	}
 	sel, err := en.st.ChannelSources(ctx, c.ID, "acl")
 	if err != nil {
 		t.Fatal(err)
 	}
 	rep, err := en.st.ChannelReplaced(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels, err := en.st.SourceLabelsOf(ctx, sel["acl"].Source, rep["acl"])
 	if err != nil {
 		t.Fatal(err)
 	}

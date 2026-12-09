@@ -269,13 +269,13 @@ func TestTakeBackAccess(t *testing.T) {
 				t.Errorf("a row: %+v", r)
 			}
 		}
-		if tb, err := p.rel.TakeBack(ctx, admin, "", "upstream:"+u.ID, "", "json", "1.0", "pulled"); err != nil || tb.Source != "upstream:"+u.ID ||
+		if tb, err := p.rel.TakeBack(ctx, admin, "", "upstream:"+u.Name, "", "json", "1.0", "pulled"); err != nil || tb.Source != "upstream:"+u.Name ||
 			len(tb.Rows) != 1 {
 			t.Fatalf("the server's take-back of an upstream's version: %+v %v", tb, err)
 		}
 		// a purged build's tombstone is a build of its version: the tenant takes it back
 		must(t, func() error { return land("geo", "1.1", "linux_amd64") })
-		bs, err := p.st.SourceBuilds(ctx, p.tenantID, "duckdb_extension", p.own, "geo")
+		bs, err := p.st.SourceBuilds(ctx, "duckdb_extension", p.own, "geo")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -300,9 +300,12 @@ func TestTakeBackAccess(t *testing.T) {
 		if rows, err := p.rel.TakeBacks(ctx, admin, "", store.TakeBackFilter{}); err != nil || len(rows) != 5 {
 			t.Errorf("the server's list: %+v %v", rows, err)
 		}
-		if rows, err := p.rel.TakeBacks(ctx, admin, "", store.TakeBackFilter{Source: "upstream:" + u.ID}); err != nil || len(rows) != 1 ||
-			rows[0].Label != "upstream:"+u.ID {
-			t.Errorf("the server's list of the upstream: %+v %v", rows, err)
+		// spec 0053 phase 5b-5: the server names an upstream by its name, or by its id (upstream-id:<id>)
+		for _, src := range []string{"upstream:" + u.Name, "upstream-id:" + u.ID} {
+			if rows, err := p.rel.TakeBacks(ctx, admin, "", store.TakeBackFilter{Source: src}); err != nil || len(rows) != 1 ||
+				rows[0].Label != "upstream:"+u.Name {
+				t.Errorf("the server's list of the upstream by %s: %+v %v", src, rows, err)
+			}
 		}
 	})
 }
@@ -469,7 +472,7 @@ func TestTakeBackFanOut(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p, land := publisherPlacing(t, en)
 		must(t, func() error { return land("geo", "1.0", "linux_amd64") })
-		bs, err := p.st.SourceBuilds(ctx, p.tenantID, "duckdb_extension", p.own, "geo")
+		bs, err := p.st.SourceBuilds(ctx, "duckdb_extension", p.own, "geo")
 		if err != nil || len(bs) != 1 {
 			t.Fatalf("the build: %+v %v", bs, err)
 		}

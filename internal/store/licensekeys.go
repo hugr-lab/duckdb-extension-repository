@@ -158,7 +158,7 @@ func (t *Tx) LiveLicenseKeys(ctx context.Context, tenantID, packageType, name, s
 	}
 	keys := map[string]string{}
 	rows, err := t.query(ctx, `SELECT DISTINCT k.kid, k.pem FROM build_license_keys k JOIN builds b ON b.id = k.build_id`+readingTenant+`
-WHERE b.source IN `+t.s.d.sourcesOf("rt.tid")+` AND b.package_type = ? AND b.name = ? AND b.source = ? AND k.source_kind = ? AND k.source_id = ? AND `+liveBuild,
+WHERE b.package_type = ? AND b.name = ? AND b.source = ? AND k.source_kind = ? AND k.source_id = ? AND `+liveBuild,
 		tenantID, packageType, name, source, kind, id)
 	if err != nil {
 		return nil, err
@@ -189,8 +189,8 @@ WHERE b.source IN `+t.s.d.sourcesOf("rt.tid")+` AND b.package_type = ? AND b.nam
 // delay or a yank), not taken back, its body not blocked in the tenant.
 func (t *Tx) SuppliedBy(ctx context.Context, u Upstream, packageType, name string) (bool, error) {
 	var n int
-	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds b`+readingTenant+` WHERE b.source IN `+t.s.d.sourcesOf("rt.tid")+
-		` AND b.package_type = ? AND b.name = ? AND b.source = ? AND `+upstreamAvailable("rt.tid"),
+	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds b`+readingTenant+
+		` WHERE b.package_type = ? AND b.name = ? AND b.source = ? AND `+upstreamAvailable("rt.tid"),
 		u.TenantID, packageType, name, UpstreamSource(u.ID)).Scan(&n)
 	return n > 0, err
 }
@@ -247,7 +247,7 @@ func (t *Tx) tenantLicenseKeys(ctx context.Context, tenantID, packageType, name,
 FROM build_license_keys k JOIN builds b ON b.id = k.build_id`+readingTenant+`
 LEFT JOIN tenants st ON k.source_kind = 'tenant' AND st.id = k.source_id
 LEFT JOIN upstreams u ON k.source_kind = 'upstream' AND u.id = k.source_id
-WHERE b.source IN `+t.s.d.sourcesOf("rt.tid")+` AND b.package_type = ? AND `+liveBuild+filter+`
+WHERE b.package_type = ? AND `+liveBuild+filter+`
 ORDER BY b.name, k.kid, k.source_kind, `+keySourceName+`, k.build_id`, args...)
 	if err != nil {
 		return nil, err

@@ -616,7 +616,8 @@ func init() {
 		{"tenants/{t}/extensions/{ext}/attachments/{id}/{change}", map[string]rule{
 			http.MethodPost: m(pathAdmin, attachmentRoute((*Handler).changeAttachment))}},
 		// spec 0053 phase 5b-2: a server administrator's documents about any source's entry ({source}:
-		// tenant:<name> or upstream:<id> until 5b-5), any kind, a report included
+		// tenant:<name>, upstream:<name> or a removed upstream's upstream-id:<id>, phase 5b-5), any kind,
+		// a report included
 		{"catalogue/{source}/extensions/{ext}/attachments", map[string]rule{
 			http.MethodGet:  m(serverAdmin, attachmentRoute((*Handler).listAttachments)),
 			http.MethodPost: {access: serverAdmin, manage: true, raw: true, handle: attachmentRoute((*Handler).addAttachment)}}},
@@ -662,8 +663,10 @@ func init() {
 		{"tenants/{t}/channels/{c}/duckdb-versions", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).channelVersions),
 			http.MethodPost: mb(pathAdmin, (*Handler).addChannelVersion)}},
 		{"tenants/{t}/channels/{c}/duckdb-versions/{v}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).removeChannelVersion)}},
-		// spec 0033: the catalogue through the tenant's sources, read by its administrators
+		// spec 0033: the catalogue, read by the tenant's administrators (spec 0053 phase 5b-5: every
+		// source's), and every source (P24)
 		{"tenants/{t}/catalogue", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogue)}},
+		{"tenants/{t}/catalogue/sources", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogueSources)}},
 		// publishing into the catalogue only (spec 0053 phase 5b-1): a tenant administrator's upload by
 		// hand (admin on the tenant, never on the name), or a publisher key's signed request (publish, a
 		// key's alone); before the entry's route, which an extension named "extensions" would match
@@ -686,8 +689,8 @@ func init() {
 			http.MethodPut: {access: tenantCaller, manage: true, body: true, publishers: true, handle: (*Handler).setEntryMeta}}},
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}/icon", map[string]rule{
 			http.MethodGet: {access: tenantCaller, manage: true, publishers: true, handle: (*Handler).entryIcon}}},
-		// spec 0053 phase 5b-1: a server administrator takes back a version of any source (tenant:<name>
-		// or upstream:<id>), reads every take-back and lifts any
+		// spec 0053 phase 5b-1: a server administrator takes back a version of any source (tenant:<name>,
+		// upstream:<name> or upstream-id:<id>: phase 5b-5), reads every take-back and lifts any
 		{"catalogue/{source}/extensions/{ext}/versions/{v}/take-back", map[string]rule{http.MethodPost: mb(serverAdmin, (*Handler).serverTakeBack)}},
 		{"catalogue/take-backs", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).serverTakeBacks),
 			http.MethodDelete: m(serverAdmin, (*Handler).serverLift)}},

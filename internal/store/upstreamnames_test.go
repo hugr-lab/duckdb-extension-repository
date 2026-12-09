@@ -3,6 +3,7 @@ package store_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,6 +94,81 @@ func TestUpstreamNames(t *testing.T) {
 		inTx(t, s, func(tx *store.Tx) error { return tx.DeleteUpstream(ctx, cur, 0) })
 		if n, err := store.CountRaw(ctx, s, "upstream_names", "1 = 1"); err != nil || n != 0 {
 			t.Fatalf("names left: %d %v", n, err)
+		}
+	})
+}
+
+// Migration 0074 (spec 0053 phase 5b-5) on every dialect: a level-73 store where live upstreams of two
+// tenants share a name is refused with nothing applied, naming the name and the tenants; with one of
+// them removed (its source's row marked) it passes. From then on a second live upstream of a name is
+// refused whatever its tenant, a removed one's row keeps its name and frees it, and a tenant source
+// may bear an upstream's name; a level-73 binary no longer runs here (min_reader 74).
+func TestMigrationUpstreamNamesServerWide(t *testing.T) {
+	each(t, func(t *testing.T, e storetest.Engine) {
+		level73 := func() (*store.Store, any, func(string) string) {
+			s, at, id := level67(t, e)
+			if err := store.MigrateTo(ctx, s, 73); err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range [][]any{
+				{"INSERT INTO tenants (id, name, display_name, state, created_at, version) VALUES (?, 'beta', '', 'active', ?, 1)", id("b"), at},
+				{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'tenant', 'beta', ?)", id("b"), id("b")},
+				{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', 'core', ?)", id("u"), id("t")},
+				{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', 'core', ?)", id("v"), id("b")},
+			} {
+				if err := store.ExecRaw(ctx, s, q[0].(string), q[1:]...); err != nil {
+					t.Fatalf("%s: %v", q[0], err)
+				}
+			}
+			return s, at, id
+		}
+		s, at, id := level73()
+		err := s.Migrate(ctx)
+		if !errors.Is(err, store.ErrUpstreamNames) || !strings.Contains(err.Error(), "migration 0074_upstream_names") ||
+			!strings.Contains(err.Error(), `"core"`) || !strings.Contains(err.Error(), "acme, beta") {
+			t.Fatalf("a level-73 store with two tenants' live upstreams of one name: %v", err)
+		}
+		if err := store.CheckAs(ctx, s, 73); err != nil {
+			t.Fatalf("applied: %v", err)
+		}
+		if err := store.ExecRaw(ctx, s, "UPDATE sources SET removed_at = ? WHERE kind = 'upstream' AND id = ?", at, id("v")); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatalf("one of them removed: %v", err)
+		}
+		if err := store.CheckAs(ctx, s, 73); !errors.Is(err, store.ErrSchemaTooNew) {
+			t.Fatalf("a level-73 binary: %v", err)
+		}
+		if n, err := store.CountRaw(ctx, s, "schema_migrations", "version = 74 AND min_reader = 74"); err != nil || n != 1 {
+			t.Fatalf("migration 0074 needs a reader at 74: %d %v", n, err)
+		}
+		source := func(sid, kind, name, tenant string, removed bool) error {
+			q, args := "INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, ?, ?, ?)", []any{sid, kind, name, tenant}
+			if removed {
+				q, args = "INSERT INTO sources (id, kind, name, tenant_id, removed_at) VALUES (?, ?, ?, ?, ?)", append(args, at)
+			}
+			return store.ExecRaw(ctx, s, q, args...)
+		}
+		if err := source(id("w"), "upstream", "core", id("b"), false); err == nil {
+			t.Error("another tenant's live upstream named as a live one stored")
+		}
+		if err := source(id("w"), "upstream", "core", id("t"), false); err == nil {
+			t.Error("the tenant's second live upstream of a name stored")
+		}
+		for _, c := range []struct {
+			sid, kind, name, tenant string
+			removed                 bool
+		}{{id("x"), "upstream", "core", id("b"), true}, {id("y"), "upstream", "edge", id("b"), false}, {id("z"), "tenant", "core", id("z"), false}} {
+			if err := source(c.sid, c.kind, c.name, c.tenant, c.removed); err != nil {
+				t.Errorf("%+v: %v", c, err)
+			}
+		}
+		if err := store.ExecRaw(ctx, s, "UPDATE sources SET removed_at = ? WHERE kind = 'upstream' AND id = ?", at, id("u")); err != nil {
+			t.Fatal(err)
+		}
+		if err := source(id("w"), "upstream", "core", id("b"), false); err != nil {
+			t.Errorf("a removed upstream's name taken by another tenant: %v", err)
 		}
 	})
 }

@@ -110,7 +110,7 @@ func TestCatalogueOnly(t *testing.T) {
 		}
 		// a released build is not purged
 		p.publish(t, cpp("2.0"))
-		bs, _ := p.st.SourceBuilds(ctx, ch.TenantID, pkgtype.DuckDBExtension, p.own, "tresor")
+		bs, _ := p.st.SourceBuilds(ctx, pkgtype.DuckDBExtension, p.own, "tresor")
 		for _, x := range bs {
 			if x.PackageVersion == "2.0" {
 				if _, err := p.rel.PurgeEntry(ctx, admin, "acme", x.ID); !errors.Is(err, store.ErrReleased) {

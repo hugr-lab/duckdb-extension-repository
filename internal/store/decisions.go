@@ -101,29 +101,29 @@ decided_by, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, d.ID, d.Te
 	return Decision{}, false, t.s.mapErr(err, "decision")
 }
 
-// EntryVersions are the versions of a (source, name) of a type, one of a tenant's sources, in the catalogue, read in
-// a decision's transaction (spec 0041: a decision is written only while its entry is there); none:
-// the entry is gone. The builds read are locked (shared) until commit: the collector's or a purge's
-// delete of the last one waits for the decision, and then deletes it with them, so no decision
-// outlives its entry under READ COMMITTED (SQLite's writers are serialized already).
-func (t *Tx) EntryVersions(ctx context.Context, tenantID, packageType, source, name string) ([]string, error) {
-	vs, err := t.strings(ctx, t.lockedRowQuery("SELECT package_version FROM builds", "source IN "+t.s.d.ofTenant()+
-		" AND package_type = ? AND source = ? AND name = ? AND purged_at IS NULL", false), tenantID, packageType, source, name)
+// EntryVersions are the versions of a (source, name) of a type, any source's (spec 0053 phase 5b-5),
+// in the catalogue, read in a decision's transaction (spec 0041: a decision is written only while its
+// entry is there); none: the entry is gone. The builds read are locked (shared) until commit: the
+// collector's or a purge's delete of the last one waits for the decision, and then deletes it with
+// them, so no decision outlives its entry under READ COMMITTED (SQLite's writers are serialized
+// already).
+func (t *Tx) EntryVersions(ctx context.Context, packageType, source, name string) ([]string, error) {
+	vs, err := t.strings(ctx, t.lockedRowQuery("SELECT package_version FROM builds",
+		"package_type = ? AND source = ? AND name = ? AND purged_at IS NULL", false), packageType, source, name)
 	slices.Sort(vs)
 	return slices.Compact(vs), err
 }
 
-// LiveSource reads a tenant's source in a decision's transaction (spec 0041): whether it is one of
-// the tenant's live sources (spec 0053 phase 5a-4: its row in sources, not removed), its row locked
-// (shared) until commit, so a removal of the source, which marks its row first and deletes its
+// LiveSource reads a source in a decision's or a placement's transaction (spec 0041): whether it is
+// live (spec 0053 phase 5a-4: its row in sources, not removed; phase 5b-5: any tenant's), its row
+// locked (shared) until commit, so a removal of the source, which marks its row first and deletes its
 // decisions after, waits for the decision and deletes it too.
-func (t *Tx) LiveSource(ctx context.Context, tenantID, source string) (bool, error) {
+func (t *Tx) LiveSource(ctx context.Context, source string) (bool, error) {
 	kind, id, ok := splitKeySource(source)
 	if !ok || id == "" {
 		return false, nil
 	}
-	ids, err := t.strings(ctx, t.lockedRowQuery("SELECT id FROM sources", "kind = ? AND id = ? AND tenant_id = ? AND removed_at IS NULL", false),
-		kind, id, tenantID)
+	ids, err := t.strings(ctx, t.lockedRowQuery("SELECT id FROM sources", "kind = ? AND id = ? AND removed_at IS NULL", false), kind, id)
 	return len(ids) == 1, err
 }
 

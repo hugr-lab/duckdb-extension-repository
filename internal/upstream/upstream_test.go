@@ -1360,7 +1360,7 @@ func TestUpstreamWithoutChannel(t *testing.T) {
 		if rs := en.releases(t, "acl"); len(rs) != 0 {
 			t.Fatalf("placed with no channel following it: %+v", rs)
 		}
-		if bs, err := en.st.SourceBuilds(ctx, u.TenantID, "duckdb_extension", store.UpstreamSource(u.ID), "acl"); err != nil || len(bs) != 1 {
+		if bs, err := en.st.SourceBuilds(ctx, "duckdb_extension", store.UpstreamSource(u.ID), "acl"); err != nil || len(bs) != 1 {
 			t.Fatalf("the catalogue: %+v %v", bs, err)
 		}
 		if _, err := en.rel.SetFollow(ctx, admin, "acme", "prod", "upstream:acme-repo", ""); err != nil {
