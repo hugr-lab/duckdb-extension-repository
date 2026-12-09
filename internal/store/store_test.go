@@ -47,6 +47,34 @@ func fixture(t *testing.T, s *store.Store) (store.Tenant, store.Channel) {
 	return tn, ch
 }
 
+// rawSource writes an upstream's source row (spec 0053 phase 5a-4) for one a test inserted raw.
+func rawSource(t *testing.T, s *store.Store, upstreamID, name, tenantID string) {
+	t.Helper()
+	if err := store.ExecRaw(ctx, s, "INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', ?, ?)", upstreamID, name, tenantID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// oldFixture is fixture as raw rows, for a store below the latest level (spec 0053 phase 5a-4: a
+// tenant's creation writes its source's row, a table only level 69 has): the tenant acme and its
+// signed channel prod.
+func oldFixture(t *testing.T, s *store.Store) (store.Tenant, store.Channel) {
+	t.Helper()
+	at := store.TimeArg(s, time.Now().UTC())
+	tn := store.Tenant{ID: store.NewID(), Name: "acme", DisplayName: "Acme", State: store.TenantActive, Version: 1}
+	ch := store.Channel{ID: store.NewID(), TenantID: tn.ID, Name: "prod", Kind: store.ChannelSigned}
+	for _, q := range [][]any{
+		{"INSERT INTO tenants (id, name, display_name, state, created_at, version) VALUES (?, 'acme', 'Acme', 'active', ?, 1)", tn.ID, at},
+		{"INSERT INTO channels (id, tenant_id, name, kind, created_at, version, release_version) VALUES (?, ?, 'prod', 'signed', ?, 1, 1)",
+			ch.ID, tn.ID, at},
+	} {
+		if err := store.ExecRaw(ctx, s, q[0].(string), q[1:]...); err != nil {
+			t.Fatalf("%s: %v", q[0], err)
+		}
+	}
+	return tn, ch
+}
+
 func addKey(t *testing.T, s *store.Store, ch store.Channel, fp, state string) store.Key {
 	t.Helper()
 	k := store.Key{TenantID: ch.TenantID, ChannelID: ch.ID, Fingerprint: fp, SignerRef: "file:" + fp,

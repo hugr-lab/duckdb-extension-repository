@@ -58,7 +58,7 @@ func TestPackageTypes(t *testing.T) {
 		// another body in the other type's slot is that type's own matter
 		taken := cppBuild(tn, "snowflake", "1.0.0", "2")
 		taken.PackageType, taken.Source = testType, psrc
-		if err := s.SlotTaken(ctx, taken); !errors.Is(err, store.ErrCatalogueSlot) {
+		if err := s.SlotTaken(ctx, tn.ID, taken); !errors.Is(err, store.ErrCatalogueSlot) {
 			t.Fatalf("the slot within a type: %v", err)
 		}
 		other := cppBuild(tn, "snowflake", "1.0.0", "3")

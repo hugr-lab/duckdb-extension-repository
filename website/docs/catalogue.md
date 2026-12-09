@@ -262,7 +262,8 @@ An entry (a source's name, of a package type) may carry an **icon** and a **summ
 catalogue and on the entry's page, and (spec 0050) three **links** (`docs`, `homepage`,
 `repository`) and a **licence text**, shown on the entry's page. They belong to the entry, not to a
 version: a new version keeps them, and they outlive the entry's builds (purged or collected), so a
-re-publication finds them again. Only the tenant's deletion removes them.
+re-publication finds them again. They are the catalogue's, as the builds are: a tenant's deletion
+keeps them.
 
 Who sets them:
 

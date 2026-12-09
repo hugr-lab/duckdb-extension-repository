@@ -25,7 +25,74 @@ const (
 	SourceUpstreamPrefix = "upstream:"
 )
 
+// Source kinds (spec 0053 phase 5a-4: sources.kind), a stored label's part before its colon.
+const (
+	SourceKindUpstream = "upstream"
+	SourceKindTenant   = "tenant"
+)
+
 var sourceID = regexp.MustCompile(`^[A-Za-z0-9-]{0,36}$`)
+
+// splitSource splits a stored label into its kind and id; ok is false for anything else.
+func splitSource(source string) (kind, id string, ok bool) {
+	if id, ok := strings.CutPrefix(source, SourceUpstreamPrefix); ok && id != "" {
+		return SourceKindUpstream, id, true
+	}
+	if id, ok := strings.CutPrefix(source, SourceTenantPrefix); ok && id != "" {
+		return SourceKindTenant, id, true
+	}
+	return "", "", false
+}
+
+// sourcesOf is the SQL of a tenant's sources as stored labels (kind:id), tenant an expression or a
+// placeholder for the tenant's id (spec 0053 phase 5a-4: the rows of sources with its id, its own
+// and its upstreams', removed ones included, until 5b): a build's tenant is no column, so a tenant
+// reads the builds of its sources.
+func (d *Dialect) sourcesOf(tenant string) string {
+	return "(SELECT so.kind " + d.concat + " ':' " + d.concat + " so.id FROM sources so WHERE so.tenant_id = " + tenant + ")"
+}
+
+// ofTenant is sourcesOf with its tenant a placeholder.
+func (d *Dialect) ofTenant() string { return d.sourcesOf("?") }
+
+// insertSource writes a source's row (spec 0053 phase 5a-4): a tenant's at its creation, an
+// upstream's at its add. A live source's name is unique among its kind, server-wide (ErrExists).
+func (t *Tx) insertSource(ctx context.Context, kind, id, name, tenantID string) error {
+	_, err := t.exec(ctx, "INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, ?, ?, ?)", id, kind, name, tenantID)
+	if t.s.d.unique(err) {
+		return fmt.Errorf("%w: %s %s (a live source's name is unique on this server)", ErrExists, kind, name)
+	}
+	return err
+}
+
+// removeSources marks a source removed (an upstream's removal), or every source of a tenant (kind
+// "": its deletion starting, spec 0053 phase 5a-4, the owner's Q11): its row stays, with its builds
+// and their releases; nothing arrives from it any more (SourceLive).
+func (t *Tx) removeSources(ctx context.Context, kind, id string) error {
+	now := t.s.d.timeArg(t.Now())
+	if kind == "" {
+		_, err := t.exec(ctx, "UPDATE sources SET removed_at = ? WHERE tenant_id = ? AND removed_at IS NULL", now, id)
+		return err
+	}
+	_, err := t.exec(ctx, "UPDATE sources SET removed_at = ? WHERE kind = ? AND id = ? AND removed_at IS NULL", now, kind, id)
+	return err
+}
+
+// SourceTenant is the tenant a source is attributed to (spec 0053 phase 5a-4: sources.tenant_id until
+// 5b): the tenant itself for its own, its tenant for an upstream's, removed or not; ErrNotFound for
+// a source with no row.
+func (s *Store) SourceTenant(ctx context.Context, source string) (string, error) {
+	kind, id, ok := splitSource(source)
+	if !ok {
+		return "", fmt.Errorf("%w: source %q", ErrNotFound, source)
+	}
+	var tenantID sql.NullString
+	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT tenant_id FROM sources WHERE kind = ? AND id = ?"), kind, id).Scan(&tenantID)
+	if err != nil {
+		return "", notFound(err, "source "+source)
+	}
+	return tenantID.String, nil
+}
 
 // ValidSource says whether s is a source.
 func ValidSource(s string) bool {

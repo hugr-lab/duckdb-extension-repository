@@ -112,7 +112,8 @@ the first step of deleting a tenant.
 ### Deleting a tenant
 
 Deleting a tenant removes its channels, keys, releases, grants, issuers, publisher keys, upstreams,
-documents and download statistics, and cannot be undone. It takes two steps:
+documents and download statistics, and cannot be undone; the catalogue's builds and entries' metadata
+are the server's and stay (the collector takes the builds no release holds). It takes two steps:
 
 1. **Suspend** the tenant (above). This can be undone.
 2. **Delete** it, once it has been suspended for at least `tenants.min_suspended` (default `168h`,
@@ -139,13 +140,17 @@ ka tenant delete acme -confirm acme    # the name twice, so a pasted command can
 
 From the moment of the delete the tenant is **closed**: DuckDB routes and every API route answer
 `404` exactly as for a tenant that never existed, every change is refused, and its upstreams and
-re-signing stop. Only server administrators still read its record
+re-signing stop. Its **sources** (the tenant's own, `tenant:<tenant>`, and each of its upstreams')
+are removed at that moment: nothing arrives from them any more, a publication or a fetch in flight
+included. Only server administrators still read its record
 (`GET /api/v1/tenants/{t}`, `ka tenant show`) and its events (`ka events list acme`). Its state
 shows as `deleting`.
 
 **The reaper.** Two hours after the delete (the settle period, so uploads and upstream fetches that
 started before it are done), `kista serve` removes the tenant's rows in small batches in the
-background, one replica at a time. A pass that fails or is interrupted is resumed later (after 1
+background, one replica at a time. The catalogue is the server's, not the tenant's: the reaper
+removes the tenant's channels and their releases, never a build, its licence keys, an entry's
+metadata or a source's row. A pass that fails or is interrupted is resumed later (after 1
 minute, doubling up to 1 hour). When nothing is left it writes the **tombstone**: the tenant's row
 stays with its id, name and dates, its display name is cleared, and its state shows
 as `deleted`. A replica reaps only while the database's schema is exactly its own version.
@@ -170,7 +175,9 @@ for maintenance.
 | Assigned audiences | `tenant_audiences` | forever: another tenant cannot take them and accept tokens minted for this one |
 | Key fingerprints | `key_fingerprints` | forever: a key that signed for this tenant never signs for another |
 | The tenant's events (actor names, reduced client addresses) | `events`, and every configured sink | `events.retention` in the database (sinks keep them as long as they keep anything) |
-| Bodies | blob storage | Builds go at the reap. Each body is then collected on a collector pass at least `gc.grace` after it was last used, and its stream a grace later. With `gc.interval: 0`, nothing goes until `kista admin blob gc -apply` runs. |
+| The tenant's sources | `sources` | forever, marked removed since the delete: a removed source's name is free for a new upstream, its id never reused |
+| Its builds, their licence keys, its entries' metadata | `builds`, `build_license_keys`, `entry_meta` | the catalogue's: the collector takes a build no release holds once it is unused for `gc.grace` (the reap deletes the releases), the trim the landed builds the catalogue keeps no more (`catalogue.keep_landed`, a mirror's moved cells); the metadata stays |
+| Bodies | blob storage | each body is collected on a collector pass at least `gc.grace` after its last build is gone, and its stream a grace later. With `gc.interval: 0`, nothing goes until `kista admin blob gc -apply` runs. |
 | Attachment contents | blob storage, `attachments/` | collected as orphans by the same passes |
 | Objects in versioned or object-locked buckets | the bucket | as the bucket's own policy says |
 | Key material | the key sources (Vault, Key Vault, a key file) | until the operator retires it; kista only signs with it |

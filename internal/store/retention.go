@@ -348,7 +348,8 @@ JOIN channels c ON c.id = r.channel_id WHERE r.tenant_id = ? AND b.body_hash IN 
 		}); err != nil {
 			return nil, err
 		}
-		if err := s.eachRow(ctx, "SELECT body_hash, MAX(body_len), MAX(CASE WHEN landed = ? THEN 1 ELSE 0 END) FROM builds WHERE tenant_id = ? AND body_hash IN ("+in+") GROUP BY body_hash",
+		if err := s.eachRow(ctx, "SELECT body_hash, MAX(body_len), MAX(CASE WHEN landed = ? THEN 1 ELSE 0 END) FROM builds WHERE source IN "+s.d.ofTenant()+
+			" AND body_hash IN ("+in+") GROUP BY body_hash",
 			append([]any{true}, args...), func(sc func(...any) error) error {
 				var h string
 				var n sql.NullInt64

@@ -412,7 +412,7 @@ A `PUT` that changes the order writes `channel.order` (subject `tenant:<name>`, 
 
 | Route | Who |
 | --- | --- |
-| `GET, POST tenants/{t}/upstreams`; `GET, DELETE …/upstreams/{name}` | tenant admin, an auditor (`GET`, spec 0040; not the sub-routes below). An upstream is made in no channel: `POST` refuses a `channel` member (`400`, an unknown member); a channel follows it (`PUT …/channels/{c}/follows/upstream:<name>`) |
+| `GET, POST tenants/{t}/upstreams`; `GET, DELETE …/upstreams/{name}` | tenant admin, an auditor (`GET`, spec 0040; not the sub-routes below). An upstream is made in no channel: `POST` refuses a `channel` member (`400`, an unknown member); a channel follows it (`PUT …/channels/{c}/follows/upstream:<name>`). Its name is unique among the server's live upstreams: another tenant's live upstream of the name answers `409` |
 | `POST …/upstreams/{name}/public`, `/private`, `/pause`, `/resume`, `/sync`, `/credential` | tenant admin |
 | `POST …/upstreams/{name}/fetch {"fetch": "eager"\|"lazy"}` (`If-Match`) | tenant admin: a mirror's fetch mode ([Lazy mirrors](upstreams.md#lazy-mirrors)); an upstream answers `fetch`, an entry `eager` |
 | `GET …/upstreams/{name}/cells[?outcome=]` | tenant admin; `outcome` one of `landed`, `unchanged`, `conflict`, `missing`, `rejected`, `blocked`, `failed`, or `not_asked`: a lazy mirror's cells offered, not fetched; another is `400` (spec 0053 phase 4c) |

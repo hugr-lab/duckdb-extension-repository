@@ -17,7 +17,7 @@ func TestMigrationUpstreamFollows(t *testing.T) {
 		if err := store.MigrateTo(ctx, s, 64); err != nil {
 			t.Fatal(err)
 		}
-		tn, ch := fixture(t, s)
+		tn, ch := oldFixture(t, s)
 		var ids []string
 		for _, name := range []string{"core", "repo"} {
 			// as the schema at that level has it (a home channel: until migration 0066)

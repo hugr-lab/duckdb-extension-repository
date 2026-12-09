@@ -102,14 +102,14 @@ decided_by, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, d.ID, d.Te
 	return Decision{}, false, t.s.mapErr(err, "decision")
 }
 
-// EntryVersions are the versions of a (source, name) of a tenant's type in the catalogue, read in
+// EntryVersions are the versions of a (source, name) of a type, one of a tenant's sources, in the catalogue, read in
 // a decision's transaction (spec 0041: a decision is written only while its entry is there); none:
 // the entry is gone. The builds read are locked (shared) until commit: the collector's or a purge's
 // delete of the last one waits for the decision, and then deletes it with them, so no decision
 // outlives its entry under READ COMMITTED (SQLite's writers are serialized already).
 func (t *Tx) EntryVersions(ctx context.Context, tenantID, packageType, source, name string) ([]string, error) {
-	vs, err := t.strings(ctx, t.lockedRowQuery("SELECT package_version FROM builds", "tenant_id = ? AND package_type = ? AND source = ? AND name = ?", false),
-		tenantID, packageType, source, name)
+	vs, err := t.strings(ctx, t.lockedRowQuery("SELECT package_version FROM builds", "source IN "+t.s.d.ofTenant()+
+		" AND package_type = ? AND source = ? AND name = ?", false), tenantID, packageType, source, name)
 	slices.Sort(vs)
 	return slices.Compact(vs), err
 }
@@ -182,11 +182,12 @@ func (s *Store) ListDecisions(ctx context.Context, tenantID string, f DecisionFi
 	return out, err
 }
 
-// dropEntryDecisions deletes the decisions on a (source, name) of a tenant's type once the catalogue
-// holds no build of it (spec 0041: they never outlive the entries they are about).
-func (t *Tx) dropEntryDecisions(ctx context.Context, tenantID, packageType, source, name string) error {
-	_, err := t.exec(ctx, `DELETE FROM decisions WHERE tenant_id = ? AND package_type = ? AND source = ? AND name = ?
-AND NOT EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = decisions.tenant_id AND b.package_type = decisions.package_type
-	AND b.source = decisions.source AND b.name = decisions.name)`, tenantID, packageType, source, name)
+// dropEntryDecisions deletes the decisions on a (source, name) of a type, in every tenant, once the
+// catalogue holds no build of it (spec 0041: they never outlive the entries they are about; spec
+// 0053 phase 5a-4: the catalogue is the server's).
+func (t *Tx) dropEntryDecisions(ctx context.Context, packageType, source, name string) error {
+	_, err := t.exec(ctx, `DELETE FROM decisions WHERE package_type = ? AND source = ? AND name = ?
+AND NOT EXISTS (SELECT 1 FROM builds b WHERE b.package_type = decisions.package_type
+	AND b.source = decisions.source AND b.name = decisions.name)`, packageType, source, name)
 	return err
 }

@@ -32,6 +32,8 @@ type Dialect struct {
 	lock func(ctx context.Context, tx *sql.Tx, key string, lockTimeout time.Duration) error
 	// timeArg converts a time for a query argument; times are always UTC, microsecond precision.
 	timeArg func(time.Time) any
+	// concat is the string concatenation operator.
+	concat string
 }
 
 // TimeLayout is how SQLite stores timestamps: RFC 3339, six fraction digits, Z.
@@ -81,6 +83,7 @@ func sqliteCode(err error) int {
 // Postgres is the PostgreSQL dialect.
 var Postgres = &Dialect{
 	Name:       "postgres",
+	concat:     "||",
 	rebind:     numbered("$"),
 	unique:     func(err error) bool { return pgCode(err) == "23505" },
 	foreignKey: func(err error) bool { return pgCode(err) == "23503" },
@@ -103,6 +106,7 @@ var Postgres = &Dialect{
 // SQLServer is the SQL Server dialect.
 var SQLServer = &Dialect{
 	Name:   "sqlserver",
+	concat: "+",
 	rebind: numbered("@p"),
 	unique: func(err error) bool {
 		n := mssqlNumber(err)
@@ -132,6 +136,7 @@ IF @r < 0 THROW 51000, 'kista: could not take the application lock', 1;`, key, l
 // already holds the database write lock, so lock is a no-op.
 var SQLite = &Dialect{
 	Name:   "sqlite",
+	concat: "||",
 	rebind: func(q string) string { return q },
 	unique: func(err error) bool {
 		c := sqliteCode(err)

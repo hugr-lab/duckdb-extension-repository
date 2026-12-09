@@ -51,6 +51,7 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			uid, tn.ID, false, store.TimeArg(s, clock)); err != nil {
 			t.Fatal(err)
 		}
+		rawSource(t, s, uid, "u", tn.ID)
 		ps, us := store.TenantSource(tn.ID), store.UpstreamSource(uid)
 		n := 0
 		build := func(src, name string) store.Build {
@@ -68,7 +69,7 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			t.Helper()
 			kind, id, _ := strings.Cut(src, ":")
 			inTx(t, s, func(tx *store.Tx) error {
-				_, err := tx.RecordLicenseKeys(ctx, tn.ID, b.ID, kind, id, []store.LicenseKey{key(k)})
+				_, err := tx.RecordLicenseKeys(ctx, b.ID, kind, id, []store.LicenseKey{key(k)})
 				return err
 			})
 		}

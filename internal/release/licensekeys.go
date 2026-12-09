@@ -36,7 +36,7 @@ func tenantKeys(f *extfile.File, tenantID string, it *item) error {
 // recordKeys records an item's licence keys on its build for each of its sources.
 func recordKeys(ctx context.Context, tx *store.Tx, b store.Build, it item) error {
 	for _, src := range it.keySources {
-		if _, err := tx.RecordLicenseKeys(ctx, b.TenantID, b.ID, it.keyKind, src, it.keys); err != nil {
+		if _, err := tx.RecordLicenseKeys(ctx, b.ID, it.keyKind, src, it.keys); err != nil {
 			return err
 		}
 	}

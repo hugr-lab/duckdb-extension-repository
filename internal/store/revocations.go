@@ -111,11 +111,11 @@ func (t *Tx) SetUpstreamRemote(ctx context.Context, upstreamID string, kista boo
 	return err
 }
 
-// UpstreamBuilds maps an upstream's builds in a tenant by (name, extension version, platform, body
-// hash) to their ids: what a remote's revocation rows match (spec 0039).
+// UpstreamBuilds maps the builds of one of a tenant's upstreams by (name, extension version,
+// platform, body hash) to their ids: what a remote's revocation rows match (spec 0039).
 func (s *Store) UpstreamBuilds(ctx context.Context, tenantID, upstreamID string) (map[[4]string]string, error) {
-	rows, err := s.db.QueryContext(ctx, s.d.rebind("SELECT id, name, package_version, platform, body_hash FROM builds WHERE tenant_id = ? AND source = ?"),
-		tenantID, UpstreamSource(upstreamID))
+	rows, err := s.db.QueryContext(ctx, s.d.rebind("SELECT id, name, package_version, platform, body_hash FROM builds WHERE source IN "+s.d.ofTenant()+
+		" AND source = ?"), tenantID, UpstreamSource(upstreamID))
 	if err != nil {
 		return nil, err
 	}

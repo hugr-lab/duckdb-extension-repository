@@ -154,6 +154,10 @@ kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:core
 kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:community
 ```
 
+An upstream's **name** is unique among the live upstreams of the server, not only of the tenant:
+the add answers `409` (`upstream add` exits with "already exists") when another tenant's upstream has
+it. A removed upstream's name is free again.
+
 | Flag | Field | Meaning |
 | --- | --- | --- |
 | `-kind` | `kind` | `duckdb-core`, `duckdb-community` or `repository` (fixed at creation) |
@@ -238,7 +242,10 @@ The upstream's `ETag` moves with every change to it or its lists; a sync does no
 yank them if you want them gone); the channels that follow it stop following it (`follow.clear`);
 and it removes its cells, the relayed licences of its entry (each a `license.remove`, reason
 `upstream removed`; an import there stays, under the entry's id form; see [Licensing](licensing.md#a-licences-entry))
-and the licence keys it brought. An upstream added again is another source and another entry: it
+and the licence keys it brought. Its source stays, removed: nothing arrives from it, a fetch in
+flight included, and its builds stay the tenant's (listed in the catalogue, purged by its
+administrators) until the collector or the trim takes them. An upstream added again is another
+source and another entry: it
 takes none of the removed one's rules or releases, and its relay supplies a name only once a build
 of it the upstream fetched itself is in the catalogue.
 

@@ -77,7 +77,7 @@ withdrawn_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, tenantID, packageType, source, n
 			return w, false, t.s.mapErr(err, "withdrawn version")
 		}
 	}
-	rows, err := t.query(ctx, "SELECT "+buildCols+` FROM builds WHERE tenant_id = ? AND package_type = ? AND source = ? AND name = ?
+	rows, err := t.query(ctx, "SELECT "+buildCols+" FROM builds WHERE source IN "+t.s.d.ofTenant()+` AND package_type = ? AND source = ? AND name = ?
 AND package_version = ? AND withdrawn_at IS NULL ORDER BY platform, slot, id`, tenantID, packageType, source, name, version)
 	if err != nil {
 		return w, false, err
@@ -112,7 +112,9 @@ AND package_version = ? AND withdrawn_at IS NULL ORDER BY platform, slot, id`, t
 	if len(w.Builds) == 0 {
 		return w, already, nil
 	}
-	chs, err := t.strings(ctx, `SELECT DISTINCT r.channel_id FROM releases r JOIN builds b ON b.id = r.build_id WHERE b.tenant_id = ?
+	// every channel holding a release of them (spec 0053 phase 5a-4: the builds are the server's; until
+	// 5b only the source's tenant takes its builds)
+	chs, err := t.strings(ctx, `SELECT DISTINCT r.channel_id FROM releases r JOIN builds b ON b.id = r.build_id WHERE b.source IN `+t.s.d.ofTenant()+`
 AND b.package_type = ? AND b.source = ? AND b.name = ? AND b.package_version = ? ORDER BY r.channel_id`, tenantID, packageType, source, name, version)
 	if err != nil {
 		return w, false, err

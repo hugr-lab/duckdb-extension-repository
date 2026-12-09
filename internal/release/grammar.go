@@ -60,9 +60,9 @@ func ValidPlatform(p string) error {
 func ValidDuckDBVersion(v string) error { return store.ValidDuckDBVersion(v) }
 
 // BuildFrom makes a Build from a parsed file and a declared name, checking every grammar.
-func BuildFrom(f *extfile.File, tenantID, name, actor string) (store.Build, error) {
+func BuildFrom(f *extfile.File, name, actor string) (store.Build, error) {
 	m := f.Metadata
-	b := store.Build{TenantID: tenantID, PackageType: pkgtype.DuckDBExtension, Name: name, PackageVersion: m.ExtensionVersion,
+	b := store.Build{PackageType: pkgtype.DuckDBExtension, Name: name, PackageVersion: m.ExtensionVersion,
 		Platform: m.Platform, BodyHash: f.Hash.String(), BodyLen: f.BodySize, Origin: store.OriginAdmin, CreatedBy: actor}
 	if err := ValidName(name); err != nil {
 		return b, err

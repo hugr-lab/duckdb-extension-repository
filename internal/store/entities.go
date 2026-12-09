@@ -403,7 +403,10 @@ func (t *Tx) CreateTenant(ctx context.Context, tn *Tenant) error {
 	tn.Limits = DefaultLimits() // spec 0038: set apart (SetTenantLimits)
 	_, err := t.exec(ctx, "INSERT INTO tenants (id, name, display_name, state, created_at, version) VALUES (?, ?, ?, ?, ?, ?)",
 		tn.ID, tn.Name, tn.DisplayName, tn.State, t.s.d.timeArg(tn.CreatedAt), tn.Version)
-	return t.s.mapErr(err, "tenant "+tn.Name)
+	if err := t.s.mapErr(err, "tenant "+tn.Name); err != nil {
+		return err
+	}
+	return t.insertSource(ctx, SourceKindTenant, tn.ID, tn.Name, tn.ID) // spec 0053 phase 5a-4: its own source
 }
 
 // GetTenant reads a tenant inside the transaction: ErrDeleting or ErrDeleted once its deletion

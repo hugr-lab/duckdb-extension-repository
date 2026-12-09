@@ -45,13 +45,13 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 		{"INSERT INTO duckdb_versions (id, name, kind, created_at) VALUES (?, ?, 'release', ?)", []any{id("v"), "v2.0." + n, now}},
 		{"INSERT INTO channel_duckdb_versions (channel_id, duckdb_version_id) VALUES (?, ?)", []any{cid, id("v")}},
 		{"INSERT INTO key_events (id, key_id, to_state, actor, forced, at) VALUES (?, ?, 'active', 'os:1:t', ?, ?)", []any{id("e"), key.ID, false, now}},
-		{"INSERT INTO builds (id, tenant_id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, origin, created_at, created_by, checked) " +
-			"VALUES (?, ?, ?, 'acl', '1.0', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, 'admin', ?, 'os:1:t', ?)", []any{id("b"), tid, own, hash, now, true}},
+		{"INSERT INTO builds (id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, origin, created_at, created_by, checked) " +
+			"VALUES (?, ?, 'acl', '1.0', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, 'admin', ?, 'os:1:t', ?)", []any{id("b"), own, hash, now, true}},
 		{"INSERT INTO releases (id, tenant_id, channel_id, build_id, source, name, package_version, platform, slot, state, visibility, seq, created_at, " +
 			"created_by, state_changed_at, state_changed_by, version, origin) VALUES (?, ?, ?, ?, ?, 'acl', '1.0', 'linux_amd64', 'v2.0.0', 'active', " +
 			"'public', 1, ?, 'os:1:t', ?, 'os:1:t', 1, 'admin')", []any{id("r"), tid, cid, id("b"), own, now, now}},
-		{"INSERT INTO build_license_keys (tenant_id, build_id, kid, pem, source_kind, source_id, recorded_at) VALUES (?, ?, ?, 'pem', 'upstream', ?, ?)",
-			[]any{tid, id("b"), "sha256:" + hash, id("u"), now}},
+		{"INSERT INTO build_license_keys (build_id, kid, pem, source_kind, source_id, recorded_at) VALUES (?, ?, 'pem', 'upstream', ?, ?)",
+			[]any{id("b"), "sha256:" + hash, id("u"), now}},
 		{"INSERT INTO release_signatures (release_id, channel_id, key_id, signature, created_at) VALUES (?, ?, ?, ?, ?)", []any{id("r"), cid, key.ID, sig, now}},
 		{"UPDATE channels SET serving_key_id = ? WHERE id = ?", []any{key.ID, cid}},
 		{"INSERT INTO purged_slots (channel_id, source, name, package_version, platform, slot, abi, body_hash, seq, release_id, purged_at) " +
@@ -59,8 +59,8 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 		{"INSERT INTO blocks (tenant_id, body_hash, reason, created_at, created_by) VALUES (?, ?, 'CVE', ?, 'os:1:t')", []any{tid, hash, now}},
 		{"INSERT INTO withdrawn_versions (tenant_id, package_type, source, name, package_version, reason, withdrawn_by, withdrawn_at) " +
 			"VALUES (?, 'duckdb_extension', ?, 'geo', '1.0', 'CVE', 'os:1:t', ?)", []any{tid, own, now}},
-		{"INSERT INTO entry_meta (tenant_id, package_type, source, name, summary, icon_sha256, icon_width, icon_height, icon_bytes, set_by, set_at) " +
-			"VALUES (?, 'duckdb_extension', ?, 'acl', 'Access control', ?, 64, 64, 100, 'os:1:t', ?)", []any{tid, own, hash, now}},
+		{"INSERT INTO entry_meta (package_type, source, name, summary, icon_sha256, icon_width, icon_height, icon_bytes, set_by, set_at) " +
+			"VALUES ('duckdb_extension', ?, 'acl', 'Access control', ?, 64, 64, 100, 'os:1:t', ?)", []any{own, hash, now}},
 		{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, 'json', ?, 'manual', 'os:1:t', ?)", []any{cid, own, now}},
 		{"INSERT INTO channel_follows (channel_id, source, set_by, set_at) VALUES (?, ?, 'os:1:t', ?)", []any{cid, "upstream:" + id("u"), now}},
 		// spec 0050: a name an index change marked, which references the channel
@@ -78,7 +78,9 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 			"state, counts, started_at, actor) VALUES (?, ?, ?, ?, ?, '{}', ?, ?, 'done', '{}', ?, 'os:1:t')",
 			[]any{id("m"), tid, id("n"), now, hash, fp("d"), false, now}},
 		{"INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, request_dry_run, created_at, created_by) " +
-			"VALUES (?, ?, 'core', 'duckdb-core', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", []any{id("u"), tid, false, now}},
+			"VALUES (?, ?, ?, 'duckdb-core', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", []any{id("u"), tid, "core-" + n, false, now}},
+		// spec 0053 phase 5a-4: an upstream's name is unique among live sources, server-wide
+		{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', ?, ?)", []any{id("u"), "core-" + n, tid}},
 		{"INSERT INTO upstream_keys (upstream_id, fingerprint) VALUES (?, ?)", []any{id("u"), fp("c")}},
 		{"INSERT INTO upstream_platforms (upstream_id, platform) VALUES (?, 'linux_amd64')", []any{id("u")}},
 		{"INSERT INTO upstream_entries (upstream_id, name, eager) VALUES (?, 'json', ?)", []any{id("u"), false}},
@@ -249,12 +251,19 @@ func TestReapTenant(t *testing.T) {
 			t.Error("a usage count written for a deleting tenant")
 		}
 		err = s.InTx(ctx, "", func(tx *store.Tx) error {
-			b := store.Build{TenantID: gone.ID, Name: "acl", PackageVersion: "2.0", Platform: "linux_amd64", ABI: "cpp", DuckDBVersion: "v2.0.0",
+			b := store.Build{Source: store.TenantSource(gone.ID), Name: "acl", PackageVersion: "2.0", Platform: "linux_amd64", ABI: "cpp", DuckDBVersion: "v2.0.0",
 				BodyHash: strings.Repeat("9", 64), Origin: "admin", CreatedBy: "os:1:t"}
 			return tx.FindOrInsertBuild(ctx, &b)
 		})
-		if !errors.Is(err, store.ErrDeleting) {
+		if !errors.Is(err, store.ErrSourceGone) { // spec 0053 phase 5a-4: the deletion fence
 			t.Fatalf("a Build for a deleting tenant: %v", err)
+		}
+		// its sources are removed now, its own and its upstream's; another tenant's are not
+		if n, _ := store.CountRaw(ctx, s, "sources", "tenant_id = ? AND removed_at IS NOT NULL", gone.ID); n != 2 {
+			t.Fatalf("the deleting tenant's removed sources: %d", n)
+		}
+		if n, _ := store.CountRaw(ctx, s, "sources", "tenant_id = ? AND removed_at IS NULL", kept.ID); n != 2 {
+			t.Fatalf("the other tenant's live sources: %d", n)
 		}
 		if len(d.Keys) != 2 || d.Keys[0].Kind != "channel" || d.Keys[1].Kind != "client" || d.Keys[0].SignerRef == "" ||
 			!slices.Equal(d.ChannelIDs, []string{goneCh.ID}) {
@@ -320,6 +329,17 @@ func TestReapTenant(t *testing.T) {
 		tomb, err := s.GetTenantAny(ctx, "gone")
 		if err != nil || tomb.Phase() != store.TenantDeleted || tomb.DisplayName != "" {
 			t.Fatalf("tombstone: %+v %v", tomb, err)
+		}
+		// spec 0053 phase 5a-4: the catalogue and the sources' rows are the server's: the reaper keeps
+		// the deleted tenant's builds, their keys and its entries' metadata, and its removed sources
+		for table, where := range map[string]string{"builds": "source = ?", "entry_meta": "source = ?",
+			"build_license_keys": "build_id IN (SELECT id FROM builds WHERE source = ?)"} {
+			if n, err := store.CountRaw(ctx, s, table, where, store.TenantSource(gone.ID)); err != nil || n == 0 {
+				t.Errorf("the reaper took the deleted tenant's %s: %d %v", table, n, err)
+			}
+		}
+		if n, _ := store.CountRaw(ctx, s, "sources", "tenant_id = ? AND removed_at IS NOT NULL", gone.ID); n != 2 {
+			t.Errorf("the deleted tenant's sources: %d", n)
 		}
 		if _, err := s.GetTenant(ctx, "gone"); !errors.Is(err, store.ErrDeleted) {
 			t.Fatalf("a tombstone by name: %v", err)

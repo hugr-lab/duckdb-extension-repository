@@ -34,7 +34,7 @@ JOIN channels c ON c.id = cs.channel_id JOIN tenants t ON t.id = c.tenant_id
 WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL`
 	var args []any
 	if !sweep {
-		q += ` AND (cs.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = c.tenant_id AND b.package_type = c.package_type
+		q += ` AND (cs.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.source IN ` + s.d.sourcesOf("c.tenant_id") + ` AND b.package_type = c.package_type
 	AND b.source = cs.source AND b.name = cs.name AND (cs.checked_at IS NULL OR b.created_at > cs.checked_at)))`
 		args = append(args, s.d.timeArg(s.Now()))
 	}
@@ -70,21 +70,21 @@ func namesIn(column string, names []string, args []any) (string, []any) {
 	return " AND " + column + " IN (?" + strings.Repeat(", ?", len(names)-1) + ")", args
 }
 
-// SourceBuilds lists a tenant's builds of a package (type, name) from a source: its catalogue
-// entries.
+// SourceBuilds lists the builds of a package (type, name) from one of a tenant's sources: its
+// catalogue entries (spec 0053 phase 5a-4: none for a source not the tenant's).
 func (s *Store) SourceBuilds(ctx context.Context, tenantID, packageType, source, name string) ([]Build, error) {
-	return sourceBuilds(ctx, s.query, tenantID, packageType, source, name)
+	return sourceBuilds(ctx, s.d, s.query, tenantID, packageType, source, name)
 }
 
 // SourceBuilds is Store.SourceBuilds in the transaction (spec 0053 phase 4c: what orders an
 // upstream's versions, read again under a channel's lock).
 func (t *Tx) SourceBuilds(ctx context.Context, tenantID, packageType, source, name string) ([]Build, error) {
-	return sourceBuilds(ctx, t.query, tenantID, packageType, source, name)
+	return sourceBuilds(ctx, t.s.d, t.query, tenantID, packageType, source, name)
 }
 
-func sourceBuilds(ctx context.Context, query queryFn, tenantID, packageType, source, name string) ([]Build, error) {
-	rows, err := query(ctx, "SELECT "+buildCols+" FROM builds WHERE tenant_id = ? AND package_type = ? AND source = ? AND name = ? ORDER BY created_at, id",
-		tenantID, packageType, source, name)
+func sourceBuilds(ctx context.Context, d *Dialect, query queryFn, tenantID, packageType, source, name string) ([]Build, error) {
+	rows, err := query(ctx, "SELECT "+buildCols+" FROM builds WHERE package_type = ? AND source = ? AND name = ? AND source IN "+d.ofTenant()+
+		" ORDER BY created_at, id", packageType, source, name, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +219,7 @@ func (s *Store) ChannelRuleReads(ctx context.Context, ch Channel, name string) (
 		of, args = " AND cs.name = ?", append(args, name)
 	}
 	rules := ` FROM builds b JOIN channel_sources cs ON cs.source = b.source AND cs.name = b.name
-WHERE cs.channel_id = ? AND b.tenant_id = ? AND b.package_type = ?` + of
+WHERE cs.channel_id = ? AND b.source IN ` + s.d.ofTenant() + ` AND b.package_type = ?` + of
 	if err := s.eachRow(ctx, "SELECT "+prefixed("b.", buildCols)+rules+" ORDER BY b.created_at, b.id", args, func(sc func(...any) error) error {
 		b, err := scanBuild(rowScanner(sc))
 		if err == nil {
@@ -230,7 +230,7 @@ WHERE cs.channel_id = ? AND b.tenant_id = ? AND b.package_type = ?` + of
 	}); err != nil {
 		return rr, err
 	}
-	if err := s.eachRow(ctx, "SELECT b.id"+rules+" AND "+neverPlaced, args, func(sc func(...any) error) error {
+	if err := s.eachRow(ctx, "SELECT b.id"+rules+" AND "+neverPlaced, append(slices.Clone(args), ch.TenantID), func(sc func(...any) error) error {
 		var id string
 		err := sc(&id)
 		rr.NeverPlaced[id] = err == nil
@@ -356,13 +356,20 @@ func (s *Store) TellWaiting(ctx context.Context, r DueRule, start time.Time, ver
 const upstreamYanked = `EXISTS (SELECT 1 FROM upstream_revocations v WHERE v.build_id = b.id AND v.applied_state = 'yanked'
 	AND COALESCE(v.lifted_state, '') = '')`
 
-// neverPlaced holds for a build (b) no rule, follow or placement by hand places again: released
-// nowhere, its body purged out of some channel of its type (spec 0016: for good), or yanked by its
-// upstream until a lift.
-const neverPlaced = `(NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)
-AND EXISTS (SELECT 1 FROM purged_slots p JOIN channels c ON c.id = p.channel_id WHERE c.tenant_id = b.tenant_id
+// neverPlaced holds for a build (b) no rule, follow or placement by hand places again in the reading
+// tenant (its one placeholder; neverPlacedIn names the tenant by an expression): released nowhere,
+// its body purged out of some channel of its type (spec 0016: for good), or yanked by its upstream
+// until a lift.
+var neverPlaced = neverPlacedIn("?")
+
+// neverPlacedIn is neverPlaced in the tenant an expression names (spec 0053 phase 5a-4: a build's
+// tenant is no column; the reading tenant's).
+func neverPlacedIn(tenant string) string {
+	return `(NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)
+AND EXISTS (SELECT 1 FROM purged_slots p JOIN channels c ON c.id = p.channel_id WHERE c.tenant_id = ` + tenant + `
 	AND c.package_type = b.package_type AND p.name = b.name AND p.package_version = b.package_version AND p.body_hash = b.body_hash
 	AND p.source IN (b.source, '*')) OR ` + upstreamYanked + `)`
+}
 
 // UpstreamYanked reports whether a build's upstream yanked it and no administrator lifted the yank
 // (spec 0039; spec 0053 phase 4b: no channel places it from then on).
@@ -385,14 +392,14 @@ AND channel_id IN (SELECT id FROM channels WHERE tenant_id = ?)`, now, source, n
 	return err
 }
 
-// NeverPlaced are a tenant's builds of a package (type, name) from a source that are never placed
-// again: purged for good (released nowhere, and a purge took the body out of some channel of the
-// type, spec 0016), or yanked by their upstream and not lifted (spec 0039; spec 0053 phase 4b: the
-// yank reaches the channels placing later).
+// NeverPlaced are the builds of a package (type, name) from one of a tenant's sources that are never
+// placed again in the tenant: purged for good (released nowhere, and a purge took the body out of
+// some channel of the type, spec 0016), or yanked by their upstream and not lifted (spec 0039; spec
+// 0053 phase 4b: the yank reaches the channels placing later).
 func (s *Store) NeverPlaced(ctx context.Context, tenantID, packageType, source, name string) (map[string]bool, error) {
 	out := map[string]bool{}
-	err := s.eachRow(ctx, `SELECT b.id FROM builds b WHERE b.tenant_id = ? AND b.package_type = ? AND b.source = ? AND b.name = ?
-AND `+neverPlaced, []any{tenantID, packageType, source, name},
+	err := s.eachRow(ctx, `SELECT b.id FROM builds b WHERE b.source IN `+s.d.ofTenant()+` AND b.package_type = ? AND b.source = ? AND b.name = ?
+AND `+neverPlaced, []any{tenantID, packageType, source, name, tenantID},
 		func(sc func(...any) error) error {
 			var id string
 			if err := sc(&id); err != nil {
@@ -419,13 +426,13 @@ func ValidRuleMode(m string) error {
 	return nil
 }
 
-// SourceVersions are a tenant's catalogue of a type: the versions of each (source, name) it has
-// builds of, in the order they arrived (by their earliest build; spec 0053 phase 4b: an upstream's
-// versions are ordered so); of the names given only (none: every name).
+// SourceVersions are a tenant's catalogue of a type: the versions of each (source, name) its sources
+// have builds of, in the order they arrived (by their earliest build; spec 0053 phase 4b: an
+// upstream's versions are ordered so); of the names given only (none: every name).
 func (s *Store) SourceVersions(ctx context.Context, tenantID, packageType string, names ...string) (map[[2]string][]string, error) {
 	out := map[[2]string][]string{}
 	of, args := namesIn("name", names, []any{tenantID, packageType})
-	err := s.eachRow(ctx, `SELECT source, name, package_version FROM builds WHERE tenant_id = ? AND package_type = ?`+of+`
+	err := s.eachRow(ctx, `SELECT source, name, package_version FROM builds WHERE source IN `+s.d.ofTenant()+` AND package_type = ?`+of+`
 GROUP BY source, name, package_version ORDER BY MIN(created_at), package_version`, args, func(sc func(...any) error) error {
 		var src, name, v string
 		if err := sc(&src, &name, &v); err != nil {
@@ -448,7 +455,7 @@ func (s *Store) RevokedVersions(ctx context.Context, tenantID, packageType strin
 // name).
 func (s *Store) versionsWhere(ctx context.Context, tenantID, packageType, cond string, args ...any) (map[[2]string][]string, error) {
 	out := map[[2]string][]string{}
-	err := s.eachRow(ctx, `SELECT source, name, package_version FROM builds WHERE tenant_id = ? AND package_type = ? AND `+cond+`
+	err := s.eachRow(ctx, `SELECT source, name, package_version FROM builds WHERE source IN `+s.d.ofTenant()+` AND package_type = ? AND `+cond+`
 GROUP BY source, name, package_version`, append([]any{tenantID, packageType}, args...), func(sc func(...any) error) error {
 		var src, name, v string
 		if err := sc(&src, &name, &v); err != nil {
@@ -534,7 +541,7 @@ var ErrCatalogueSlot = errors.New("store: the source's slot holds another body; 
 // catalogue.max_bytes).
 var ErrCatalogueFull = errors.New("store: the source's catalogue is full")
 
-// SourceUsage is the bytes of a tenant's source's builds placed nowhere (its catalogue's backlog:
+// SourceUsage is the bytes of one of a tenant's sources' builds placed nowhere (its catalogue's backlog:
 // released builds are the channels'), their bodies'. A withdrawn entry counts, released or not (spec
 // 0033 phase B: kept for good, its body with it): a source that publishes and withdraws does not grow
 // a tenant's storage without bound. The source's entries' icons count too (spec 0036: icon_bytes),
@@ -542,7 +549,7 @@ var ErrCatalogueFull = errors.New("store: the source's catalogue is full")
 func (s *Store) SourceUsage(ctx context.Context, tenantID, source string) (int64, error) {
 	var n, icons sql.NullInt64
 	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT SUM(bl.body_len) FROM builds b
-LEFT JOIN blobs bl ON bl.domain = ? AND bl.body_hash = b.body_hash WHERE b.tenant_id = ? AND b.source = ?
+LEFT JOIN blobs bl ON bl.domain = ? AND bl.body_hash = b.body_hash WHERE b.source IN `+s.d.ofTenant()+` AND b.source = ?
 AND (b.withdrawn_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id))`), DefaultDomain, tenantID, source).Scan(&n)
 	if err != nil {
 		return 0, err
@@ -551,7 +558,7 @@ AND (b.withdrawn_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM releases r WHERE r.
 	if s.d.Name == "sqlserver" {
 		sum = "SUM(CAST(icon_bytes AS bigint))" // spec 0038: an int sum overflows at 2 GiB
 	}
-	err = s.db.QueryRowContext(ctx, s.d.rebind(`SELECT `+sum+` FROM entry_meta WHERE tenant_id = ? AND source = ?`), tenantID,
+	err = s.db.QueryRowContext(ctx, s.d.rebind(`SELECT `+sum+` FROM entry_meta WHERE source IN `+s.d.ofTenant()+` AND source = ?`), tenantID,
 		source).Scan(&icons)
 	return n.Int64 + icons.Int64, err
 }
@@ -559,16 +566,16 @@ AND (b.withdrawn_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM releases r WHERE r.
 // LandedBuild is a build landed in the catalogue without a release (TrimLanded's reads), with its
 // arrival.
 type LandedBuild struct {
-	ID, TenantID, PackageType, Source, Name, Version, Platform, Slot, BodyHash string
-	CreatedAt                                                                  time.Time
+	ID, PackageType, Source, Name, Version, Platform, Slot, BodyHash string
+	CreatedAt                                                        time.Time
 }
 
-const landedCols = "id, tenant_id, package_type, source, name, package_version, platform, slot, body_hash, created_at"
+const landedCols = "id, package_type, source, name, package_version, platform, slot, body_hash, created_at"
 
 func scanLanded(out *[]LandedBuild) func(sc func(...any) error) error {
 	return func(sc func(...any) error) error {
 		var b LandedBuild
-		if err := sc(&b.ID, &b.TenantID, &b.PackageType, &b.Source, &b.Name, &b.Version, &b.Platform, &b.Slot, &b.BodyHash,
+		if err := sc(&b.ID, &b.PackageType, &b.Source, &b.Name, &b.Version, &b.Platform, &b.Slot, &b.BodyHash,
 			scanTime{&b.CreatedAt}); err != nil {
 			return err
 		}
@@ -583,14 +590,15 @@ func knownLanded(bs []LandedBuild) []LandedBuild {
 	return slices.DeleteFunc(bs, func(b LandedBuild) bool { return !pkgtype.Known(b.PackageType) })
 }
 
-// CrowdedLanded lists the landed builds of the tenant's own source (tenant, type, source, name,
-// platform, slot) that has more than keep landed versions; of the registered types only. A withdrawn
-// build is neither (spec 0033 phase B: never collected, it takes no landed version's place).
+// CrowdedLanded lists the landed builds of a tenant's own source (type, source, name, platform,
+// slot) that has more than keep landed versions, server-wide (spec 0053 phase 5a-4: the trim groups
+// by source); of the registered types only. A withdrawn build is neither (spec 0033 phase B: never
+// collected, it takes no landed version's place).
 func (s *Store) CrowdedLanded(ctx context.Context, keep int) ([]LandedBuild, error) {
 	var out []LandedBuild
 	err := s.eachRow(ctx, "SELECT "+landedCols+` FROM builds b WHERE landed = ? AND source NOT LIKE 'upstream:%' AND withdrawn_at IS NULL AND EXISTS (
-SELECT 1 FROM builds o WHERE o.landed = ? AND o.withdrawn_at IS NULL AND o.tenant_id = b.tenant_id AND o.package_type = b.package_type AND o.source = b.source
-	AND o.name = b.name AND o.platform = b.platform AND o.slot = b.slot GROUP BY o.tenant_id HAVING COUNT(DISTINCT o.package_version) > ?)`,
+SELECT 1 FROM builds o WHERE o.landed = ? AND o.withdrawn_at IS NULL AND o.package_type = b.package_type AND o.source = b.source
+	AND o.name = b.name AND o.platform = b.platform AND o.slot = b.slot GROUP BY o.source HAVING COUNT(DISTINCT o.package_version) > ?)`,
 		[]any{true, true, keep}, scanLanded(&out))
 	return knownLanded(out), err
 }
@@ -658,18 +666,18 @@ AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = builds.id)`, false, 
 	})
 }
 
-// DeleteEntry deletes a tenant's build that no release holds (spec 0033: an entry purged from the
-// catalogue; its slot is free, since no one could have installed it), with its licence-key records;
-// the collector removes the body. It returns the build.
+// DeleteEntry deletes a build of one of a tenant's sources that no release holds (spec 0033: an
+// entry purged from the catalogue; its slot is free, since no one could have installed it), with
+// its licence-key records; the collector removes the body. It returns the build.
 func (t *Tx) DeleteEntry(ctx context.Context, tenantID, id string) (Build, error) {
-	b, err := scanBuild(t.queryRow(ctx, "SELECT "+buildCols+" FROM builds WHERE id = ? AND tenant_id = ?", id, tenantID))
+	b, err := scanBuild(t.queryRow(ctx, "SELECT "+buildCols+" FROM builds WHERE id = ? AND source IN "+t.s.d.ofTenant(), id, tenantID))
 	if err != nil {
 		return Build{}, notFound(err, "build "+id)
 	}
 	if b.Withdrawn() { // spec 0033 phase B: its record keeps its body from arriving again
 		return Build{}, fmt.Errorf("%w: a withdrawn entry stays in the catalogue", ErrWithdrawn)
 	}
-	if err := t.entryPlaced(ctx, b); err != nil {
+	if err := t.entryPlaced(ctx, tenantID, b); err != nil {
 		return Build{}, err
 	}
 	if _, err := t.exec(ctx, "DELETE FROM build_license_keys WHERE build_id = ?", id); err != nil {
@@ -682,7 +690,7 @@ func (t *Tx) DeleteEntry(ctx context.Context, tenantID, id string) (Build, error
 		return Build{}, err
 	}
 	// spec 0041: the last build of a (source, name) takes its decisions with it
-	if err := t.dropEntryDecisions(ctx, b.TenantID, b.PackageType, b.Source, b.Name); err != nil {
+	if err := t.dropEntryDecisions(ctx, b.PackageType, b.Source, b.Name); err != nil {
 		return Build{}, err
 	}
 	// a mirror's cell that landed it fetches it again at its next run
@@ -694,9 +702,9 @@ func (t *Tx) DeleteEntry(ctx context.Context, tenantID, id string) (Build, error
 	return b, nil
 }
 
-// entryPlaced refuses (ErrConflict) a tenant's build that a release holds, or that was released once
-// (its release purged since: it was installable, and stays with its slot taken).
-func (t *Tx) entryPlaced(ctx context.Context, b Build) error {
+// entryPlaced refuses (ErrConflict) a build that a release holds, or that was released once in the
+// tenant (its release purged since: it was installable, and stays with its slot taken).
+func (t *Tx) entryPlaced(ctx context.Context, tenantID string, b Build) error {
 	var n int
 	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM releases WHERE build_id = ?", b.ID).Scan(&n); err != nil {
 		return err
@@ -706,7 +714,7 @@ func (t *Tx) entryPlaced(ctx context.Context, b Build) error {
 	}
 	if err := t.queryRow(ctx, `SELECT COUNT(*) FROM purged_slots p JOIN channels c ON c.id = p.channel_id WHERE c.tenant_id = ?
 AND c.package_type = ? AND p.source = ? AND p.name = ? AND p.package_version = ? AND p.platform = ? AND p.slot = ? AND p.body_hash = ?`,
-		b.TenantID, b.PackageType, b.Source, b.Name, b.PackageVersion, b.Platform, b.Slot(), b.BodyHash).Scan(&n); err != nil {
+		tenantID, b.PackageType, b.Source, b.Name, b.PackageVersion, b.Platform, b.Slot(), b.BodyHash).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
@@ -733,11 +741,11 @@ func (s *Store) DuckDBVersionKnown(ctx context.Context, name string) (bool, erro
 	return n > 0, err
 }
 
-// BuildOf reads a tenant's build of a package (type, name) and body from a source; ok is false when
-// there is none.
+// BuildOf reads the build of a package (type, name) and body from one of a tenant's sources; ok is
+// false when there is none.
 func (s *Store) BuildOf(ctx context.Context, tenantID, packageType, source, name, bodyHash string) (b Build, ok bool, err error) {
 	b, err = scanBuild(s.db.QueryRowContext(ctx, s.d.rebind("SELECT "+buildCols+
-		" FROM builds WHERE tenant_id = ? AND package_type = ? AND source = ? AND name = ? AND body_hash = ?"),
+		" FROM builds WHERE source IN "+s.d.ofTenant()+" AND package_type = ? AND source = ? AND name = ? AND body_hash = ?"),
 		tenantID, packageType, source, name, bodyHash))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Build{}, false, nil
@@ -745,22 +753,23 @@ func (s *Store) BuildOf(ctx context.Context, tenantID, packageType, source, name
 	return b, err == nil, err
 }
 
-// SlotTaken refuses a build when its source's slot holds another body, among its builds (legacy
-// duplicates included) or its purged slots in the tenant's channels (spec 0033: a version is
-// immutable within its source, even once its build is gone; spec 0053 phase 5a-3: the tenant's own
-// source too). A slot purged before slots had a source ('*') stays a matter of its own channel.
-func (t *Tx) SlotTaken(ctx context.Context, b Build) error {
+// SlotTaken refuses a build when its source's slot holds another body, among its builds or its purged
+// slots in the channels of the tenant it arrives in (spec 0033: a version is immutable within its
+// source, even once its build is gone; spec 0053 phase 5a-3: the tenant's own source too; phase 5a-4:
+// the source's tenant, sources.tenant_id). A slot purged before slots had a source ('*') stays a
+// matter of its own channel.
+func (t *Tx) SlotTaken(ctx context.Context, tenantID string, b Build) error {
 	typ := b.PackageType
 	if typ == "" {
 		typ = pkgtype.Default
 	}
 	var n int
-	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds WHERE tenant_id = ? AND package_type = ? AND source = ? AND name = ? AND package_version = ?
-AND platform = ? AND slot = ? AND body_hash <> ?`, b.TenantID, typ, b.Source, b.Name, b.PackageVersion, b.Platform, b.Slot(), b.BodyHash).Scan(&n)
+	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds WHERE package_type = ? AND source = ? AND name = ? AND package_version = ?
+AND platform = ? AND slot = ? AND body_hash <> ?`, typ, b.Source, b.Name, b.PackageVersion, b.Platform, b.Slot(), b.BodyHash).Scan(&n)
 	if err == nil && n == 0 {
 		err = t.queryRow(ctx, `SELECT COUNT(*) FROM purged_slots p JOIN channels c ON c.id = p.channel_id WHERE c.tenant_id = ?
 AND c.package_type = ? AND p.source = ? AND p.name = ? AND p.package_version = ? AND p.platform = ? AND p.slot = ? AND p.body_hash <> ?`,
-			b.TenantID, typ, b.Source, b.Name, b.PackageVersion, b.Platform, b.Slot(), b.BodyHash).Scan(&n)
+			tenantID, typ, b.Source, b.Name, b.PackageVersion, b.Platform, b.Slot(), b.BodyHash).Scan(&n)
 	}
 	if err != nil {
 		return err
@@ -772,6 +781,6 @@ AND c.package_type = ? AND p.source = ? AND p.name = ? AND p.package_version = ?
 }
 
 // SlotTaken is the read before a body is stored (the insert checks again).
-func (s *Store) SlotTaken(ctx context.Context, b Build) error {
-	return s.InTx(ctx, "", func(tx *Tx) error { return tx.SlotTaken(ctx, b) })
+func (s *Store) SlotTaken(ctx context.Context, tenantID string, b Build) error {
+	return s.InTx(ctx, "", func(tx *Tx) error { return tx.SlotTaken(ctx, tenantID, b) })
 }

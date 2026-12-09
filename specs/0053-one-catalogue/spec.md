@@ -1077,7 +1077,8 @@ below the migration they test *(coordinator, review)*.
    the key (`key`), and the event writer coalesces refusals per key, the actor written unchanged
    (`TestRefusalPerPublisherKey`). `Attach` keeps the tenant's auth lock: no test shows the key
    row's lock alone ordering the insert against the key's removal on all three engines.
-4. **5a-4, the sources and the catalogue lifted** (migration `0069_sources`). Precheck `liftClean`.
+4. **5a-4, the sources and the catalogue lifted** (migration `0069_sources`): *implemented,
+   2026-12-09*. Precheck `liftClean`.
    Schema, three dialects, made again empty where the precheck guarantees it (no copy):
    - `sources (id, kind, name, removed_at, tenant_id)`: `kind` `upstream` or `tenant`;
      `ux_sources_live` unique on `(kind, name)` where `removed_at` is null (partial on SQLite and
@@ -1118,6 +1119,38 @@ below the migration they test *(coordinator, review)*.
    `reapSteps`; its source rows stay (`TestReapCompleteness`: `builds`, `build_license_keys`,
    `entry_meta`, `sources` global). Docs: `catalogue.md`, `upstreams.md`, `tenants-and-channels.md`,
    `storage.md`, `api.md`, `commands.md`, `console.md`, `upgrading.md`.
+   *As built*: the three dialects make `sources` (primary key `(kind, id)`, `ux_sources_live`
+   partial or filtered, `ix_sources_tenant`), write one row per tenant (`removed_at` its
+   `deleting_at`, else its `deleted_at`), and drop and make again empty `builds`, `build_license_keys`,
+   `entry_meta`, `releases` and `release_signatures` (SQLite with its foreign keys off), `min_reader`
+   69; `ix_builds_body` takes the columns `ix_builds_tenant_body` included (PostgreSQL and SQL
+   Server). A tenant's sources are SQL of their own, `sources.tenant_id` read through a dialect's
+   concatenation (`sourcesOf`: `kind:id` of the rows with the tenant's id, removed ones included):
+   every read naming a tenant filters `b.source IN` them (`BuildOf`, `SourceBuilds`, `NeverPlaced`,
+   `SourceVersions`, `EntryVersions`, `EntryExists`, `EntryMeta(s)`, `SourceUsage`, `DeleteEntry`,
+   `PublishedBy`, `TouchBuild`, the attachments' reads, `Withdraw`, `UpstreamBuilds`, `BodyUses`,
+   `BlockedBuilds`, the licence keys); the reading tenant is a parameter where a build's tenant was
+   (`DueRules` and `DueFollows` by the channel's tenant, `FollowOffers`' blocks, `neverPlacedIn`'s
+   purged slots, `releasedBuild`'s release and block, `upstreamAvailable`'s block; the licence-key
+   reads name it once, `(SELECT CAST(? AS varchar(36)) AS tid) rt`). `SourceLive` reads a source's
+   row with a shared lock and answers its tenant: `FindOrInsertBuild` takes the source's tenant from
+   it for the withdrawn versions and the purged slots (`SlotTaken(tenant, b)`), and refuses a removed
+   source (the fence; `WritableTenant` there goes). `CreateTenant` and `InsertUpstream` write the
+   rows, `DeleteUpstream` and `StartDeletion` mark them removed. The release service's item carries
+   its tenant (the intake's; a placement uses the channel's), passed to `catalogue.arrival`,
+   `PlaceBuild(ctx, tenant, b)` (the API's, the CLI's `catalogue add`) and the intake's reads;
+   `BuildFrom` takes no tenant. A withdrawal bumps every channel holding a release of what it
+   withdrew; `dropEntryDecisions` drops in every tenant. The reaper's four tables are `GlobalTables`.
+   Tests: `TestMigrationSources` (three dialects: the rows of a live, a deleting and a deleted tenant,
+   the columns gone, a release's source required, `ux_sources_live`, `min_reader` 69),
+   `TestMigrationLiftClean` at levels 67 and 68 (0068's and 0069's refusals), `TestTwoTenantsOneBody`
+   (two tenants' sources holding one body: every class above, the collector over both, a removed
+   upstream's builds still its tenant's, an arrival from it refused, its name free again and taken
+   only once among live sources; mutation-checked per filter), `TestReapTenant` (the fence, the
+   sources removed at the start, the catalogue's rows kept), `TestReapCompleteness`. Tests that
+   created tenants or upstreams at an older level seed raw rows (`oldFixture`, `rawSource`);
+   `TestMigrationEntryMetaLinks` reads 0056's columns by raw SQL at 67; seeded upstreams of two
+   tenants take two names.
 
 **What a tenant's deletion removes after 5a**: every per-tenant table of the Data model, and until 5b
 also its upstreams with their children, revocations, blocks, yanks and licence syncs, its bundle

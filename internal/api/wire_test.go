@@ -732,11 +732,7 @@ func TestWireFixtures(t *testing.T) {
 	// served and exported no more): each upstream here is given it, as its record only
 	hold := func(tenant string, u store.Upstream) {
 		t.Helper()
-		tn, err := r.m.st.GetTenant(ctx, tenant)
-		if err != nil {
-			t.Fatal(err)
-		}
-		b := store.Build{TenantID: tn.ID, Source: store.UpstreamSource(u.ID), Name: revoked.Name, PackageVersion: revoked.Version,
+		b := store.Build{Source: store.UpstreamSource(u.ID), Name: revoked.Name, PackageVersion: revoked.Version,
 			Platform: revoked.Platform, ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: revoked.BodyHash, Origin: store.OriginUpstream,
 			CreatedBy: "test"}
 		if err := r.m.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &b) }); err != nil {

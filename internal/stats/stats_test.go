@@ -210,9 +210,9 @@ func TestDailySources(t *testing.T) {
 	st.Now = func() time.Time { return now }
 	at := store.TimeArg(st, now)
 	for _, q := range [][]any{
-		{"INSERT INTO builds (id, tenant_id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, origin, " +
-			"created_at, created_by, checked) VALUES ('b2', ?, 'upstream:u', 'acl', '1.0', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, " +
-			"'upstream', ?, 'os:1:t', 1)", tn.ID, strings.Repeat("2", 64), at},
+		{"INSERT INTO builds (id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, origin, " +
+			"created_at, created_by, checked) VALUES ('b2', 'upstream:u', 'acl', '1.0', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, " +
+			"'upstream', ?, 'os:1:t', 1)", strings.Repeat("2", 64), at},
 		{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, " +
 			"created_at, created_by, state_changed_at, state_changed_by, version, origin, source) VALUES ('r2', ?, ?, 'b2', 'acl', '1.0', " +
 			"'linux_amd64', 'v2.0.0', 'active', 'public', 1, ?, 'os:1:t', ?, 'os:1:t', 1, 'upstream', 'upstream:u')", tn.ID, ch.ID, at, at},

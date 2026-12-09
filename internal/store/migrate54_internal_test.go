@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Migration 0054 (spec 0046) rebuilds SQLite's attachments to drop its kind's CHECK: the rows, the
@@ -50,7 +51,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, '2026-11-01T00:00:00.000000Z',
 			a.ID, a.TenantID, a.BodyHash, a.Kind, a.MediaType, a.Title, a.Size, a.ContentHash, a.Summary, a.Origin, a.AttachedBy, a.Visibility, a.ID)
 		return err
 	}
-	if err := s.InTx(ctx, "", func(tx *Tx) error { return tx.CreateTenant(ctx, &tn) }); err != nil {
+	// as the schema at that level has it (spec 0053 phase 5a-4: a tenant's source row from 0069)
+	tn.ID = NewID()
+	if _, err := s.db.ExecContext(ctx, "INSERT INTO tenants (id, name, display_name, state, created_at, version) VALUES (?, ?, '', 'active', ?, 1)",
+		tn.ID, tn.Name, s.d.timeArg(time.Now())); err != nil {
 		t.Fatal(err)
 	}
 	doc.TenantID, report.TenantID = tn.ID, tn.ID

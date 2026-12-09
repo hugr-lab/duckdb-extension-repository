@@ -33,6 +33,10 @@ func (m *mgmt) repoUpstream(t *testing.T, name string) string {
 		id, m.tenantID(t), name, false, store.TimeArg(m.st, time.Now())); err != nil {
 		t.Fatal(err)
 	}
+	// spec 0053 phase 5a-4: its source's row
+	if err := store.ExecRaw(ctx, m.st, "INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', ?, ?)", id, name, m.tenantID(t)); err != nil {
+		t.Fatal(err)
+	}
 	return id
 }
 
@@ -98,7 +102,7 @@ func TestLicenseRoutes(t *testing.T) {
 	// phase 4d: an upstream's in the catalogue counts): the key lists both, each with its builds
 	twin := m.repoUpstream(t, "twin")
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		b := store.Build{TenantID: m.tenantID(t), Source: store.UpstreamSource(twin), Name: "tresor", PackageVersion: "9.0", Platform: "linux_amd64",
+		b := store.Build{Source: store.UpstreamSource(twin), Name: "tresor", PackageVersion: "9.0", Platform: "linux_amd64",
 			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("9", 64), Origin: store.OriginUpstream, CreatedBy: "os:1:t", Checked: true}
 		if err := tx.FindOrInsertBuild(ctx, &b); err != nil {
 			return err
@@ -107,14 +111,14 @@ func TestLicenseRoutes(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, err = tx.RecordLicenseKeys(ctx, b.TenantID, b.ID, store.KeySourceUpstream, twin, []store.LicenseKey{{Kid: kid, PEM: pemKey}}); err != nil {
+		if _, err = tx.RecordLicenseKeys(ctx, b.ID, store.KeySourceUpstream, twin, []store.LicenseKey{{Kid: kid, PEM: pemKey}}); err != nil {
 			return err
 		}
 		staging, err := tx.GetChannel(ctx, "acme", "staging")
 		if err != nil {
 			return err
 		}
-		r := store.Release{TenantID: b.TenantID, ChannelID: staging.ID, BuildID: b.ID, Name: b.Name, Source: b.Source, PackageVersion: b.PackageVersion,
+		r := store.Release{TenantID: staging.TenantID, ChannelID: staging.ID, BuildID: b.ID, Name: b.Name, Source: b.Source, PackageVersion: b.PackageVersion,
 			Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public, Origin: store.OriginPlacement}
 		if err := tx.InsertRelease(ctx, &r, "os:1:t"); err != nil {
 			return err

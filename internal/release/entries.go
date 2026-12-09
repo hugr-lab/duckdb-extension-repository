@@ -52,14 +52,14 @@ func slotErr(origin string, err error) error {
 // many bytes as it may (catalogue.max_bytes); a body the source has already is no new entry, and an
 // administrator's add is not bounded. The use is read outside any lock: concurrent intakes may pass
 // it together (bounded by the upload slots).
-func (s *Service) room(ctx context.Context, b store.Build, size int64, admin bool) error {
+func (s *Service) room(ctx context.Context, tenantID string, b store.Build, size int64, admin bool) error {
 	if admin || s.MaxBytes <= 0 {
 		return nil
 	}
-	if _, ok, err := s.Store.BuildOf(ctx, b.TenantID, b.PackageType, b.Source, b.Name, b.BodyHash); err != nil || ok {
+	if _, ok, err := s.Store.BuildOf(ctx, tenantID, b.PackageType, b.Source, b.Name, b.BodyHash); err != nil || ok {
 		return usageErr(err)
 	}
-	return s.sourceRoom(ctx, b.TenantID, b.Source, size)
+	return s.sourceRoom(ctx, tenantID, b.Source, size)
 }
 
 // sourceRoom refuses one more entry of size bytes in a source's catalogue backlog (spec 0033) past
@@ -134,11 +134,11 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 	}
 	defer sp.Close()
 	f := sp.File()
-	b, err := BuildFrom(f, t.ID, o.Name, a.String())
+	b, err := BuildFrom(f, o.Name, a.String())
 	if err != nil {
 		return store.Build{}, false, err
 	}
-	it := item{b: b, visibility: o.visibility(), origin: store.OriginAdmin, source: store.TenantSource(t.ID)}
+	it := item{b: b, tenant: t.ID, visibility: o.visibility(), origin: store.OriginAdmin, source: store.TenantSource(t.ID)}
 	it.b.Source = it.source
 	if p := o.Publish; p != nil {
 		if p.Version != b.PackageVersion || p.Platform != b.Platform {
@@ -195,15 +195,15 @@ func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant stri
 func (s *Service) intake(ctx context.Context, sp *blob.Spool, it *item, size int64, admin, dry bool,
 	event func(tx *store.Tx, bb store.Build) error) (bool, error) {
 	b := it.b
-	_, existed, err := s.Store.BuildOf(ctx, b.TenantID, b.PackageType, it.source, b.Name, b.BodyHash)
+	_, existed, err := s.Store.BuildOf(ctx, it.tenant, b.PackageType, it.source, b.Name, b.BodyHash)
 	if err != nil {
 		return false, err
 	}
 	if !existed {
-		if err := s.Store.SlotTaken(ctx, b); err != nil {
+		if err := s.Store.SlotTaken(ctx, it.tenant, b); err != nil {
 			return false, slotErr(it.origin, err)
 		}
-		if err := s.room(ctx, b, size, admin); err != nil {
+		if err := s.room(ctx, it.tenant, b, size, admin); err != nil {
 			return false, err
 		}
 	}
@@ -235,7 +235,7 @@ func arrivalEvent(ctx context.Context, tx *store.Tx, a authz.Actor, label string
 		f["key"], f["fingerprint"] = it.b.PublisherKeyID, it.keyFingerprint
 	}
 	typedEvent(f, bb.PackageType)
-	return tx.Event(ctx, bb.TenantID, a.String(), "catalogue.arrival", "ext:"+bb.Name, f)
+	return tx.Event(ctx, it.tenant, a.String(), "catalogue.arrival", "ext:"+bb.Name, f)
 }
 
 // PurgeEntry deletes a tenant's build that no release holds (spec 0033): its slot is free again, and
@@ -269,9 +269,9 @@ func (s *Service) TrimLanded(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	by := map[[6]string][]store.LandedBuild{}
+	by := map[[5]string][]store.LandedBuild{}
 	for _, b := range crowded {
-		k := [6]string{b.TenantID, b.PackageType, b.Source, b.Name, b.Platform, b.Slot}
+		k := [5]string{b.PackageType, b.Source, b.Name, b.Platform, b.Slot}
 		by[k] = append(by[k], b)
 	}
 	var drop []string

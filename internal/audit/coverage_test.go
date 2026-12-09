@@ -514,7 +514,7 @@ func TestCoverage(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		b := store.Build{TenantID: prod.TenantID, Source: dist, Name: "followed", PackageVersion: "1.0", Platform: "linux_amd64", ABI: "cpp",
+		b := store.Build{Source: dist, Name: "followed", PackageVersion: "1.0", Platform: "linux_amd64", ABI: "cpp",
 			DuckDBVersion: "v2.0.0", Origin: store.OriginPublication, Checked: true, CreatedBy: "test"}
 		h, _, _ := extfile.HashBody(bytes.NewReader(ext(t, nil, "followed", "1.0")), 1<<30)
 		b.BodyHash = h.String()
@@ -537,7 +537,7 @@ func TestCoverage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		b := store.Build{TenantID: prod.TenantID, Source: dist, Name: "followed", PackageVersion: "1.1", Platform: "linux_amd64", ABI: "cpp",
+		b := store.Build{Source: dist, Name: "followed", PackageVersion: "1.1", Platform: "linux_amd64", ABI: "cpp",
 			DuckDBVersion: "v2.0.0", Origin: store.OriginPublication, Checked: true, CreatedBy: "test"}
 		h, _, _ := extfile.HashBody(bytes.NewReader(ext(t, nil, "followed", "1.1")), 1<<30)
 		b.BodyHash = h.String()
@@ -833,13 +833,21 @@ func TestCoverage(t *testing.T) {
 		before, evs := rows(), en.count()
 		store.SetTxHook(func() {
 			store.SetTxHook(nil)
+			// as StartDeletion does: the tenant closed, its sources removed (spec 0053 phase 5a-4: the
+			// deletion fence)
 			if err := store.ExecRaw(ctx, st, "UPDATE tenants SET deleting_at = ? WHERE id = ?", store.TimeArg(st, base), tid); err != nil {
+				t.Error(err)
+			}
+			if err := store.ExecRaw(ctx, st, "UPDATE sources SET removed_at = ? WHERE tenant_id = ? AND removed_at IS NULL", store.TimeArg(st, base), tid); err != nil {
 				t.Error(err)
 			}
 		})
 		err := o.op()
 		store.SetTxHook(nil)
 		if err := store.ExecRaw(ctx, st, "UPDATE tenants SET deleting_at = NULL WHERE id = ?", tid); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ExecRaw(ctx, st, "UPDATE sources SET removed_at = NULL WHERE tenant_id = ? AND removed_at = ?", tid, store.TimeArg(st, base)); err != nil {
 			t.Fatal(err)
 		}
 		after := rows()

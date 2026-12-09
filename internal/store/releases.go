@@ -63,10 +63,11 @@ func ParseCAPI(s string) (CAPI, error) {
 	return CAPI{a, b, c}, nil
 }
 
-// Build is a body as a named extension in a tenant, from a source (spec 0033: upstream:<id> or the
-// tenant itself, tenant:<id>, as a release's).
+// Build is a body as a named extension from a source (spec 0033: upstream:<id> or a tenant itself,
+// tenant:<id>, as a release's): the server's (spec 0053 phase 5a-4), no tenant's; a tenant reads the
+// builds of its sources.
 type Build struct {
-	ID, TenantID, Source, Name, PackageVersion, Platform, ABI string
+	ID, Source, Name, PackageVersion, Platform, ABI string
 	// PackageType is the build's type (spec 0034): its identity and its slot are within the type.
 	PackageType      string
 	DuckDBVersion    string // cpp, c_struct_unstable
@@ -152,7 +153,7 @@ func (b Build) Slot() string {
 	return b.DuckDBVersion
 }
 
-const buildCols = `id, tenant_id, source, name, package_version, platform, abi, duckdb_version, c_api_major, c_api_minor,
+const buildCols = `id, source, name, package_version, platform, abi, duckdb_version, c_api_major, c_api_minor,
 c_api_patch, body_hash, origin, origin_signature, created_at, created_by, checked, visibility, provenance, package_type,
 publisher_key_id, landed, revoked_at, withdrawn_at, withdrawn_reason, body_len`
 
@@ -162,7 +163,7 @@ func scanBuild(r interface{ Scan(...any) error }) (Build, error) {
 	var ma, mi, pa sql.NullInt64
 	var prov, key, why sql.NullString
 	var n sql.NullInt64
-	err := r.Scan(&b.ID, &b.TenantID, &b.Source, &b.Name, &b.PackageVersion, &b.Platform, &b.ABI, &dv, &ma, &mi, &pa,
+	err := r.Scan(&b.ID, &b.Source, &b.Name, &b.PackageVersion, &b.Platform, &b.ABI, &dv, &ma, &mi, &pa,
 		&b.BodyHash, &b.Origin, &b.OriginSignature, scanTime{&b.CreatedAt}, &b.CreatedBy, &b.Checked, &b.Visibility, &prov, &b.PackageType,
 		&key, &b.Landed, scanTime{&b.RevokedAt}, scanTime{&b.WithdrawnAt}, &why, &n)
 	b.DuckDBVersion, b.Provenance, b.PublisherKeyID, b.WithdrawnReason = dv.String, prov.String, key.String, why.String
@@ -202,23 +203,19 @@ func marks(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), "
 
 // --- builds ---
 
-// FindOrInsertBuild inserts b, or, if the tenant already has a build of that source, name and body,
-// loads it into b (the footer fields then must agree, which they do for one body). A checked b marks
-// an existing unchecked build checked.
+// FindOrInsertBuild inserts b, or, if its source already has a build of that name and body, loads it
+// into b (the footer fields then must agree, which they do for one body). A checked b marks an
+// existing unchecked build checked. Its source must be live, read with a lock its removal waits for
+// (spec 0053 phase 5a-4, the deletion fence: a removed upstream, or a tenant whose deletion started,
+// brings nothing; ErrSourceGone).
 func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
-	if err := t.WritableTenant(ctx, b.TenantID, false); err != nil {
-		return err // spec 0019: no Build for a tenant whose deletion started
-	}
-	if b.Source == "" {
-		b.Source = TenantSource(b.TenantID)
-	}
 	if b.Visibility == "" {
 		b.Visibility = Private
 	}
 	if len(b.Provenance) > 4000 {
 		return fmt.Errorf("%w: provenance is too long", ErrInvalid)
 	}
-	if !ValidSource(b.Source) {
+	if !ValidSource(b.Source) || b.Source == SourceUpstreamPrefix {
 		return fmt.Errorf("%w: source %q", ErrInvalid, b.Source)
 	}
 	if b.PackageType == "" {
@@ -227,18 +224,22 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
 	if !pkgtype.Known(b.PackageType) {
 		return fmt.Errorf("%w: package type %q", ErrInvalid, b.PackageType)
 	}
+	tenantID, err := t.SourceLive(ctx, b.Source)
+	if err != nil {
+		return err
+	}
 	// spec 0033 phase B: no build of a version withdrawn from its source arrives again (a withdrawal
 	// takes the tenant's auth lock, which a key's publication's build transaction takes: one sees the
 	// other; spec 0053 phase 5a-3: the tenant's own source)
 	if TenantOwnSource(b.Source) {
-		if w, err := t.VersionWithdrawn(ctx, b.TenantID, b.PackageType, b.Source, b.Name, b.PackageVersion); err != nil {
+		if w, err := t.VersionWithdrawn(ctx, tenantID, b.PackageType, b.Source, b.Name, b.PackageVersion); err != nil {
 			return err
 		} else if w {
 			return fmt.Errorf("%w: %s %s from this source", ErrWithdrawn, b.Name, b.PackageVersion)
 		}
 	}
-	cur, err := scanBuild(t.queryRow(ctx, "SELECT "+buildCols+" FROM builds WHERE tenant_id = ? AND package_type = ? AND source = ? AND name = ? AND body_hash = ?",
-		b.TenantID, b.PackageType, b.Source, b.Name, b.BodyHash))
+	cur, err := scanBuild(t.queryRow(ctx, "SELECT "+buildCols+" FROM builds WHERE package_type = ? AND source = ? AND name = ? AND body_hash = ?",
+		b.PackageType, b.Source, b.Name, b.BodyHash))
 	if err == nil && cur.Withdrawn() {
 		// spec 0033 phase B: a withdrawn entry's body never arrives again in its source
 		return fmt.Errorf("%w: %s %s %s from this source", ErrWithdrawn, cur.Name, cur.PackageVersion, cur.Platform)
@@ -271,11 +272,7 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
 	if len(b.OriginSignature) > 0 {
 		sig = b.OriginSignature
 	}
-	if err := t.SlotTaken(ctx, *b); err != nil {
-		return err
-	}
-	// the source is read with a lock (fail closed: a removed upstream brings nothing)
-	if err := t.SourceLive(ctx, b.Source); err != nil {
+	if err := t.SlotTaken(ctx, tenantID, *b); err != nil {
 		return err
 	}
 	b.RevokedAt = time.Time{}
@@ -285,11 +282,11 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, b *Build) error {
 	if b.BodyLen > 0 {
 		bodyLen = b.BodyLen
 	}
-	_, err = t.exec(ctx, "INSERT INTO builds ("+buildCols+", slot, legacy_duplicate, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		b.ID, b.TenantID, b.Source, b.Name, b.PackageVersion, b.Platform, b.ABI, nullable(b.DuckDBVersion), ma, mi, pa,
+	_, err = t.exec(ctx, "INSERT INTO builds ("+buildCols+", slot, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		b.ID, b.Source, b.Name, b.PackageVersion, b.Platform, b.ABI, nullable(b.DuckDBVersion), ma, mi, pa,
 		b.BodyHash, b.Origin, sig, t.s.d.timeArg(b.CreatedAt), b.CreatedBy, b.Checked, b.Visibility, nullable(b.Provenance),
 		b.PackageType, nullable(b.PublisherKeyID), false, t.s.d.nullTimeArg(b.RevokedAt), t.s.d.nullTimeArg(time.Time{}),
-		nullable(""), bodyLen, b.Slot(), false,
+		nullable(""), bodyLen, b.Slot(),
 		t.s.d.timeArg(t.Now()))
 	b.Inserted = err == nil
 	return t.s.mapErr(err, "build "+b.Name)
@@ -1087,11 +1084,11 @@ type BlockedBuild struct {
 	BodyHash, PackageType, Source, Name, Version, Platform, Slot string
 }
 
-// BlockedBuilds lists the tenant's catalogue builds of its blocked bodies (of one, hash; every one,
-// ""), by body hash: one query joining the blocks to the builds.
+// BlockedBuilds lists the builds of the tenant's sources of its blocked bodies (of one, hash; every
+// one, ""), by body hash: one query joining the blocks to the builds.
 func (s *Store) BlockedBuilds(ctx context.Context, tenantID, hash string) (map[string][]BlockedBuild, error) {
 	q := `SELECT bl.body_hash, b.package_type, b.source, b.name, b.package_version, b.platform, b.slot FROM blocks bl
-JOIN builds b ON b.tenant_id = bl.tenant_id AND b.body_hash = bl.body_hash WHERE bl.tenant_id = ?`
+JOIN builds b ON b.body_hash = bl.body_hash AND b.source IN ` + s.d.sourcesOf("bl.tenant_id") + ` WHERE bl.tenant_id = ?`
 	args := []any{tenantID}
 	if hash != "" {
 		q, args = q+" AND bl.body_hash = ?", append(args, hash)

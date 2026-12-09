@@ -64,6 +64,7 @@ func toUpstream(t *testing.T, en *env, name string, r store.Release) string {
 	for _, q := range [][]any{
 		{"INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, request_dry_run, created_at, created_by) " +
 			"VALUES (?, ?, ?, 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", id, tn.ID, name, false, store.TimeArg(en.st, time.Now())},
+		{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', ?, ?)", id, name, tn.ID}, // spec 0053 phase 5a-4
 		{"UPDATE builds SET source = ? WHERE id = ?", src, r.BuildID},
 		{"UPDATE releases SET source = ? WHERE build_id = ?", src, r.BuildID},
 	} {
@@ -184,8 +185,8 @@ func TestLicenseRoutes(t *testing.T) {
 	// on it, gets none of the tenant's licence
 	other := en.add(t, ext(t, 2000, 4, cpp("1.1")), addOpts{Name: "tresor"})
 	toUpstream(t, en, "mirror", other)
-	if err := store.ExecRaw(ctx, en.st, `INSERT INTO build_license_keys (tenant_id, build_id, kid, pem, source_kind, source_id, recorded_at)
-SELECT tenant_id, ?, kid, pem, source_kind, source_id, recorded_at FROM build_license_keys WHERE build_id = ?`, other.BuildID, tresor.BuildID); err != nil {
+	if err := store.ExecRaw(ctx, en.st, `INSERT INTO build_license_keys (build_id, kid, pem, source_kind, source_id, recorded_at)
+SELECT ?, kid, pem, source_kind, source_id, recorded_at FROM build_license_keys WHERE build_id = ?`, other.BuildID, tresor.BuildID); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.ExecRaw(ctx, en.st, "UPDATE channels SET release_version = release_version + 1"); err != nil {
@@ -242,8 +243,8 @@ func TestLicenseEntrySwitch(t *testing.T) {
 	// an upstream's copy 1.1, declaring the same key as its own, and prod's rule naming the copy
 	copied := en.add(t, ext(t, 2000, 2, cpp("1.1")), addOpts{Name: "tresor"})
 	uid := toUpstream(t, en, "copy", copied)
-	if err := store.ExecRaw(ctx, en.st, `INSERT INTO build_license_keys (tenant_id, build_id, kid, pem, source_kind, source_id, recorded_at)
-SELECT tenant_id, ?, kid, pem, 'upstream', ?, recorded_at FROM build_license_keys WHERE build_id <> ?`, copied.BuildID, uid, copied.BuildID); err != nil {
+	if err := store.ExecRaw(ctx, en.st, `INSERT INTO build_license_keys (build_id, kid, pem, source_kind, source_id, recorded_at)
+SELECT ?, kid, pem, 'upstream', ?, recorded_at FROM build_license_keys WHERE build_id <> ?`, copied.BuildID, uid, copied.BuildID); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.ExecRaw(ctx, en.st, "UPDATE channels SET release_version = release_version + 1"); err != nil {

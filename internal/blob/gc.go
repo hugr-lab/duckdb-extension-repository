@@ -238,16 +238,9 @@ func (c *Collector) release(ctx context.Context, domain string) {
 	_ = c.Service.st.ReleaseLease(context.WithoutCancel(ctx), gcLease(domain), c.Holder)
 }
 
-// builds deletes Builds no release references, unused for the grace.
+// builds deletes Builds no release references, unused for the grace, server-wide (spec 0053 phase
+// 5a-4: the catalogue is the server's; every build is inserted with its use and its length).
 func (c *Collector) builds(ctx context.Context, domain string, cutoff time.Time, r *Result) error {
-	if !r.DryRun {
-		if _, err := c.Service.st.FillUsedAt(ctx); err != nil {
-			return err
-		}
-		if _, err := c.Service.st.FillBodyLen(ctx); err != nil {
-			return err
-		}
-	}
 	after := ""
 	for {
 		ids, err := c.Service.st.DeadBuilds(ctx, cutoff, after, gcBatch)

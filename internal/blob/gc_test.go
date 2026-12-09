@@ -39,7 +39,7 @@ func TestCollector(t *testing.T) {
 		t.Fatal(err)
 	}
 	live := e.commit(t, extension(t, 3000, 1))
-	b := store.Build{TenantID: tn.ID, Name: "acl", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP, DuckDBVersion: "v2.0.0",
+	b := store.Build{Source: store.TenantSource(tn.ID), Name: "acl", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP, DuckDBVersion: "v2.0.0",
 		BodyHash: live.BodyHash, Origin: store.OriginAdmin, CreatedBy: "os:1:t"}
 	r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, Name: "acl", PackageVersion: "1.0", Platform: "linux_amd64",
 		State: store.ReleaseActive, Visibility: store.Public, Seq: 1}
@@ -344,7 +344,7 @@ func TestCollectAttachments(t *testing.T) {
 		if err := tx.CreateTenant(ctx, &tn); err != nil {
 			return err
 		}
-		held.TenantID = tn.ID
+		held.Source = store.TenantSource(tn.ID)
 		if err := tx.FindOrInsertBuild(ctx, &held); err != nil {
 			return err
 		}

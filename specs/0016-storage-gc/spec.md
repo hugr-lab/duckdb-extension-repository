@@ -4,6 +4,7 @@
 - **Changed by** [0042](../0042-channel-retention/spec.md): a retired release is purged as a yanked one is, by an administrator or by the retention pass after its grace (only while `gc.interval` is set; the pass writes `release.purge` with `reason` `retention`), and a purge removes the pins of a pinned line it empties (`pins_removed`).
 - **Changed by** [0036](../0036-entry-meta/spec.md) (phase 1): icons follow the streams' protocol in tables of their own (`icon_claims`, `icon_tombstones`, the lock `kista/blob/<domain>/icon/<sha256>`); the collector marks and deletes unreferenced icons by the same code paths; `storage.gc` counts `icons`.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-2): one storage domain and the channels limit: the collector runs in the one storage domain, `default`: an icon is referenced by any entry's metadata (no tenants by domain), and the collector's reads of builds take no domain.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5a-4): the sources and the catalogue lifted: builds name no tenant; the collector's builds pass is server-wide (every source's builds, a deleted tenant's and a removed upstream's included), and the passes that filled `used_at` and `body_len` of an older replica's rows (`FillUsedAt`, `FillBodyLen`) go: no replica below migration 0069 runs. A build's last decisions go with it in every tenant.
 - **Date**: 2026-10-10
 - **Author**: vgsml, Claude
 

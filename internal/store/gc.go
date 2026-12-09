@@ -223,46 +223,12 @@ func (o Objects) Mark(ctx context.Context, domain, hash string) (bool, error) {
 	return marked, err
 }
 
-// buildDead is the condition of a Build no release references and not used since the cutoff (?).
-// Migration 0013 set used_at of the Builds before it, every Build since is inserted with it, and
-// FillUsedAt sets it on the few an older replica inserted after. A build landed in the catalogue
+// buildDead is the condition of a Build no release references and not used since the cutoff (?),
+// server-wide (spec 0053 phase 5a-4: the catalogue is the server's). Every Build is inserted with
+// used_at (no replica below migration 0069 runs). A build landed in the catalogue
 // without a release (spec 0033: a manual rule's new version) is kept until a release takes it, and a
 // withdrawn one for good (spec 0033 phase B: its record keeps its body from arriving again).
 const buildDead = "b.used_at < ? AND b.landed = ? AND b.withdrawn_at IS NULL AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)"
-
-// FillUsedAt sets used_at of the Builds that have none (inserted by a replica older than migration
-// 0013 that was still running) to their created_at, so the collector can age them.
-func (s *Store) FillUsedAt(ctx context.Context) (int, error) {
-	n := 0
-	err := s.tx(ctx, nil, func(t *Tx) error {
-		res, err := t.exec(ctx, "UPDATE builds SET used_at = created_at WHERE used_at IS NULL")
-		if err != nil {
-			return err
-		}
-		m, err := res.RowsAffected()
-		n = int(m)
-		return err
-	})
-	return n, err
-}
-
-// FillBodyLen sets body_len of the Builds that have none (inserted by a replica older than migration
-// 0047 that was still running) from their blobs; a row whose blob is gone keeps none.
-func (s *Store) FillBodyLen(ctx context.Context) (int, error) {
-	n := 0
-	blob := "SELECT bl.body_len FROM blobs bl WHERE bl.domain = ? AND bl.body_hash = builds.body_hash"
-	q := "UPDATE builds SET body_len = (" + blob + ") WHERE body_len IS NULL AND EXISTS (" + blob + ")"
-	err := s.tx(ctx, nil, func(t *Tx) error {
-		res, err := t.exec(ctx, q, DefaultDomain, DefaultDomain)
-		if err != nil {
-			return err
-		}
-		m, err := res.RowsAffected()
-		n = int(m)
-		return err
-	})
-	return n, err
-}
 
 // DeadBuilds lists up to limit Builds, after the id after, that no release references and that were
 // not used since cutoff.
@@ -295,8 +261,8 @@ func (s *Store) DeleteBuild(ctx context.Context, id string, cutoff time.Time) (b
 	deleted := false
 	err := s.tx(ctx, nil, func(t *Tx) error {
 		deleted = false
-		var tenantID, typ, source, name string
-		err := t.queryRow(ctx, "SELECT tenant_id, package_type, source, name FROM builds WHERE id = ?", id).Scan(&tenantID, &typ, &source, &name)
+		var typ, source, name string
+		err := t.queryRow(ctx, "SELECT package_type, source, name FROM builds WHERE id = ?", id).Scan(&typ, &source, &name)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -312,8 +278,8 @@ func (s *Store) DeleteBuild(ctx context.Context, id string, cutoff time.Time) (b
 		if deleted = n == 1; err != nil || !deleted {
 			return err
 		}
-		// spec 0041: the last build of a (source, name) takes its decisions with it
-		return t.dropEntryDecisions(ctx, tenantID, typ, source, name)
+		// spec 0041: the last build of a (source, name) takes its decisions with it, in every tenant
+		return t.dropEntryDecisions(ctx, typ, source, name)
 	})
 	if s.d.foreignKey(err) || errors.Is(err, ErrBusy) {
 		return false, nil

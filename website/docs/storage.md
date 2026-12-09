@@ -368,10 +368,11 @@ body](administration/backup-restore.md#repairing-a-missing-or-corrupt-body)).
 ## Garbage collection
 
 kista deletes what nothing serves and nothing can serve again: Builds without a release (but those
-that wait in a tenant's [catalogue](upstreams.md#the-catalogue-and-a-channels-rules) as landed, until
-the catalogue lets them go or an administrator purges them), body records no Build uses, streams no
+that wait in the [catalogue](upstreams.md#the-catalogue-and-a-channels-rules) as landed, until the
+catalogue lets them go or an administrator purges them), body records no Build uses, streams no
 record references, `fs` leftovers in `tmp/`, incomplete S3 uploads, and attachment objects without
-a record. A body served by a release is never collected.
+a record. A body served by a release is never collected. The catalogue is the server's: a pass
+looks at every source's builds, a deleted tenant's and a removed upstream's included.
 
 ```yaml title="kista.yaml"
 gc:                     # file-only

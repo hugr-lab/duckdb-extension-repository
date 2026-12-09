@@ -309,7 +309,7 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 
 func (x metaTarget) view(m store.EntryMeta, ok bool) EntryMetaView {
 	if !ok {
-		m = store.EntryMeta{TenantID: x.t.ID, PackageType: x.typ, Source: x.src, Name: x.name}
+		m = store.EntryMeta{PackageType: x.typ, Source: x.src, Name: x.name}
 	}
 	return EntryMetaView{EntryMeta: m, Label: x.label}
 }
@@ -517,7 +517,7 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 		if err := checkWrite(cur, had, w, keep); err != nil {
 			return err
 		}
-		next := store.EntryMeta{TenantID: x.t.ID, PackageType: x.typ, Source: x.src, Name: x.name, Summary: text.summary,
+		next := store.EntryMeta{PackageType: x.typ, Source: x.src, Name: x.name, Summary: text.summary,
 			Docs: text.docs, Homepage: text.homepage, Repository: text.repository, License: text.license}
 		switch {
 		case keep != "":
@@ -549,7 +549,7 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 				next.SignedAt = cur.SignedAt
 			}
 		}
-		if err := tx.PutEntryMeta(ctx, next); err != nil {
+		if err := tx.PutEntryMeta(ctx, x.t.ID, next); err != nil {
 			return err
 		}
 		out = x.view(next, true)

@@ -24,6 +24,7 @@ func TestReplacedBy(t *testing.T) {
 				ids[name], tn.ID, name, false, store.TimeArg(s, s.Now())); err != nil {
 				t.Fatal(err)
 			}
+			rawSource(t, s, ids[name], name, tn.ID)
 		}
 		gone, next := store.UpstreamSource(ids["gone"]), store.UpstreamSource(ids["next"])
 		n := 0

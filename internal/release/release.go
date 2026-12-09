@@ -182,7 +182,10 @@ func (o AddOptions) visibility() string {
 
 // item is one release to insert: a Build and the release's choices.
 type item struct {
-	b                  store.Build
+	b store.Build
+	// tenant is the tenant the item arrives in (spec 0053 phase 5a-4: the intake's, the source's
+	// tenant), or is placed in (the channel's): a build names none
+	tenant             string
 	visibility         string
 	notCurrent         bool
 	origin, provenance string
@@ -445,7 +448,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 			for i, it := range items {
 				b := it.b
 				// spec 0008: a body blocked after the caller's first check is never released
-				if blocked, err := tx.Blocked(ctx, b.TenantID, b.BodyHash); err != nil || blocked {
+				if blocked, err := tx.Blocked(ctx, c.TenantID, b.BodyHash); err != nil || blocked {
 					if err == nil {
 						err = ErrBlocked
 					}
@@ -528,7 +531,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				// the source is live in one of its cells (placed since the look, by a concurrent arrival
 				// or pass), it is not made, as a look now would never place it
 				if it.auto && !it.notCurrent {
-					if superseded, err := newerLive(ctx, tx, channelID, capis, it); err != nil {
+					if superseded, err := newerLive(ctx, tx, c.TenantID, channelID, capis, it); err != nil {
 						return err
 					} else if superseded {
 						return fmt.Errorf("%w: %s %s %s", errSuperseded, b.Name, b.PackageVersion, b.Platform)
@@ -552,7 +555,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				if err := heldNow(ctx, tx, c, it); err != nil { // spec 0033 phase A2
 					return err
 				}
-				r := store.Release{TenantID: b.TenantID, ChannelID: channelID, BuildID: b.ID, Name: b.Name, Source: it.source,
+				r := store.Release{TenantID: c.TenantID, ChannelID: channelID, BuildID: b.ID, Name: b.Name, Source: it.source,
 					PackageVersion: b.PackageVersion, Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive,
 					Visibility: it.visibility, Origin: it.origin, Provenance: it.provenance, OriginSignature: it.originSignature}
 				if !it.notCurrent {
@@ -632,14 +635,14 @@ var errSuperseded = errors.New("release: a newer version of the source is live i
 // newerLive reports, in the transaction holding the channel's lock, whether a version of the item's
 // source newer than the item's, in the source's order (an upstream's read again here: its cells and
 // arrivals), is live (an active release) in a cell of the channel the item's build serves.
-func newerLive(ctx context.Context, tx *store.Tx, channelID string, capis map[string][]store.CAPI, it item) (bool, error) {
+func newerLive(ctx context.Context, tx *store.Tx, tenantID, channelID string, capis map[string][]store.CAPI, it item) (bool, error) {
 	rels, err := tx.SourceReleases(ctx, channelID, it.source, it.b.Name)
 	if err != nil || len(rels) == 0 {
 		return false, err
 	}
 	order := versionOrder(byStrings)
 	if id, ok := strings.CutPrefix(it.source, store.SourceUpstreamPrefix); ok {
-		builds, err := tx.SourceBuilds(ctx, it.b.TenantID, it.b.PackageType, it.source, it.b.Name)
+		builds, err := tx.SourceBuilds(ctx, tenantID, it.b.PackageType, it.source, it.b.Name)
 		if err != nil {
 			return false, err
 		}
@@ -972,7 +975,7 @@ func releaseSubject(c store.Channel, r store.Release) string {
 // lands unseen by its withdrawal (spec 0053 phase 5a-3: the tenant's own source is withdrawn).
 func buildLocks(b store.Build) []string {
 	if store.TenantOwnSource(b.Source) {
-		return []string{store.PublisherAuthLock(b.TenantID)}
+		return []string{store.PublisherAuthLock(strings.TrimPrefix(b.Source, store.SourceTenantPrefix))}
 	}
 	return nil
 }

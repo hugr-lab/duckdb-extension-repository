@@ -77,14 +77,6 @@ func TestStorageGC(t *testing.T) {
 		if err != nil || len(ids) != 1 || ids[0] != dead.ID {
 			t.Fatalf("dead builds: %v %v", ids, err)
 		}
-		// a Build an older replica inserted (no used_at) ages from its creation
-		noErr(t, store.ExecRaw(ctx, s, "UPDATE builds SET used_at = NULL WHERE id = '"+dead.ID+"'"))
-		if n, err := s.FillUsedAt(ctx); err != nil || n != 1 {
-			t.Fatalf("fill used_at: %d %v", n, err)
-		}
-		if ids, _ := s.DeadBuilds(ctx, cutoff, "", 10); len(ids) != 1 {
-			t.Fatalf("a filled build: %v", ids)
-		}
 		// an intake finding it refreshes it: no longer dead
 		again := cppBuild(tn, "tresor", "2.0", "c")
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &again) })

@@ -199,13 +199,13 @@ func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c c
 	}
 	out := publishedJSON{catalogueBuildJSON: catalogueBuildOf(b, nil)}
 	if label, err := h.o.Store.SourceLabel(r.Context(), b.Source); err != nil {
-		h.o.Log.Warn("api: a publication's source", "tenant", b.TenantID, "build", b.ID, "err", err)
+		h.o.Log.Warn("api: a publication's source", "tenant", c.tenant.ID, "build", b.ID, "err", err)
 	} else {
 		out.Source = label
 	}
-	if placed, err := h.o.Releases.PlaceBuild(r.Context(), b); err != nil {
+	if placed, err := h.o.Releases.PlaceBuild(r.Context(), c.tenant.ID, b); err != nil {
 		// the build landed: the placement pass finishes what failed
-		h.o.Log.Warn("api: placing a publication", "tenant", b.TenantID, "build", b.ID, "name", b.Name, "err", err)
+		h.o.Log.Warn("api: placing a publication", "tenant", c.tenant.ID, "build", b.ID, "name", b.Name, "err", err)
 	} else {
 		out.Placed = &placed
 	}

@@ -36,40 +36,49 @@ func splitKeySource(src string) (kind, id string, ok bool) {
 const sourceExists = `(k.source_kind = 'tenant' AND EXISTS (SELECT 1 FROM tenants sx WHERE sx.id = k.source_id AND sx.deleting_at IS NULL)
 OR k.source_kind = 'upstream' AND EXISTS (SELECT 1 FROM upstreams su WHERE su.id = k.source_id))`
 
-// releasedBuild is the condition that build b is live in its tenant (spec 0021): an active or
-// deprecated release in a signed channel that serves its source for the name (spec 0031; another
-// source's releases stay stored, unserved), its body not blocked, and it not withdrawn (spec 0033
-// phase B: served nowhere).
-const releasedBuild = `b.withdrawn_at IS NULL AND EXISTS (SELECT 1 FROM releases r JOIN channels c ON c.id = r.channel_id
+// releasedBuild is the condition that build b is live in the tenant an expression names (spec 0021;
+// spec 0053 phase 5a-4: the reading tenant's, a build's tenant being no column): an active or
+// deprecated release in a signed channel of the tenant that serves its source for the name (spec
+// 0031; another source's releases stay stored, unserved), its body not blocked there, and it not
+// withdrawn (spec 0033 phase B: served nowhere). Two placeholders when tenant is "?".
+func releasedBuild(tenant string) string {
+	return `b.withdrawn_at IS NULL AND EXISTS (SELECT 1 FROM releases r JOIN channels c ON c.id = r.channel_id
 JOIN channel_sources cs ON cs.channel_id = r.channel_id AND cs.name = r.name AND cs.source = r.source
-WHERE r.build_id = b.id AND r.state IN ('active', 'deprecated') AND c.kind = 'signed')
-AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)`
+WHERE r.build_id = b.id AND r.tenant_id = ` + tenant + ` AND r.state IN ('active', 'deprecated') AND c.kind = 'signed')
+AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = ` + tenant + ` AND x.body_hash = b.body_hash)`
+}
 
-// upstreamAvailable is the condition that upstream build b is in the catalogue for placements (spec
-// 0053 phase 4d, post-PR review): neither withdrawn nor revoked, its body blocked neither in the
-// tenant nor by its upstream (whose id upstreamID names: an expression or "?"), and placed again by
+// upstreamAvailable is the condition that upstream build b is in the catalogue for placements in the
+// tenant an expression names (spec 0053 phase 4d, post-PR review; phase 5a-4: the reading tenant's):
+// neither withdrawn nor revoked, its body blocked neither in the tenant nor by its upstream (whose
+// id upstreamID names: an expression or "?"), and placed again by
 // someone (not neverPlaced: its upstream's applied yank, or purged for good and released nowhere).
-func upstreamAvailable(upstreamID string) string {
+func upstreamAvailable(upstreamID, tenant string) string {
 	return `b.source LIKE 'upstream:%' AND b.withdrawn_at IS NULL AND b.revoked_at IS NULL
-AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = b.tenant_id AND x.body_hash = b.body_hash)
+AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = ` + tenant + ` AND x.body_hash = b.body_hash)
 AND NOT EXISTS (SELECT 1 FROM upstream_blocks ub WHERE ub.upstream_id = ` + upstreamID + ` AND ub.body_hash = b.body_hash)
-AND NOT ` + neverPlaced
+AND NOT ` + neverPlacedIn(tenant)
 }
 
 // countedBuild is the condition that build b's licence keys, as key row k records them, count (spec
 // 0053 phase 4d, post-PR review): the tenant's own build once it is released (releasedBuild: a
 // channel's delay covers a stolen publisher key; spec 0053 phase 5a-3), an upstream's once it is in
 // the catalogue (upstreamAvailable: its bytes are the source's, by the source's signature). A record
-// counts only on its own source's build, so k's source is b's.
-var countedBuild = `((k.source_kind = 'upstream' AND ` + upstreamAvailable("k.source_id") + `) OR (k.source_kind = 'tenant' AND ` + releasedBuild + `))`
+// counts only on its own source's build, so k's source is b's. In the reading tenant, rt.tid (the
+// statement joins (SELECT ? AS tid) rt: readingTenant).
+var countedBuild = `((k.source_kind = 'upstream' AND ` + upstreamAvailable("k.source_id", "rt.tid") + `) OR (k.source_kind = 'tenant' AND ` +
+	releasedBuild("rt.tid") + `))`
 
 // liveBuild is countedBuild, and key row k's source exists.
 var liveBuild = sourceExists + " AND " + countedBuild
 
+// readingTenant is the join that names the reading tenant once, rt.tid, its one placeholder.
+const readingTenant = " CROSS JOIN (SELECT CAST(? AS varchar(36)) AS tid) rt"
+
 // RecordLicenseKeys records the keys of a build that a trusted source's intake carried, those not
 // recorded for that source yet. When it records any, it bumps the release version of each channel
 // holding the build, so served snapshots pick them up. It reports whether it recorded any.
-func (t *Tx) RecordLicenseKeys(ctx context.Context, tenantID, buildID, kind, sourceID string, keys []LicenseKey) (bool, error) {
+func (t *Tx) RecordLicenseKeys(ctx context.Context, buildID, kind, sourceID string, keys []LicenseKey) (bool, error) {
 	if len(keys) == 0 {
 		return false, nil
 	}
@@ -98,8 +107,8 @@ func (t *Tx) RecordLicenseKeys(ctx context.Context, tenantID, buildID, kind, sou
 			continue
 		}
 		have = append(have, k.Kid)
-		if _, err := t.exec(ctx, `INSERT INTO build_license_keys (tenant_id, build_id, kid, pem, source_kind, source_id, recorded_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)`, tenantID, buildID, k.Kid, k.PEM, kind, sourceID, t.s.d.timeArg(t.Now())); err != nil {
+		if _, err := t.exec(ctx, `INSERT INTO build_license_keys (build_id, kid, pem, source_kind, source_id, recorded_at)
+VALUES (?, ?, ?, ?, ?, ?)`, buildID, k.Kid, k.PEM, kind, sourceID, t.s.d.timeArg(t.Now())); err != nil {
 			return false, err
 		}
 		added = true
@@ -153,8 +162,8 @@ func (t *Tx) LiveLicenseKeys(ctx context.Context, tenantID, packageType, name, s
 		return nil, nil
 	}
 	keys := map[string]string{}
-	rows, err := t.query(ctx, `SELECT DISTINCT k.kid, k.pem FROM build_license_keys k JOIN builds b ON b.id = k.build_id
-WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.source = ? AND k.source_kind = ? AND k.source_id = ? AND `+liveBuild,
+	rows, err := t.query(ctx, `SELECT DISTINCT k.kid, k.pem FROM build_license_keys k JOIN builds b ON b.id = k.build_id`+readingTenant+`
+WHERE b.source IN `+t.s.d.sourcesOf("rt.tid")+` AND b.package_type = ? AND b.name = ? AND b.source = ? AND k.source_kind = ? AND k.source_id = ? AND `+liveBuild,
 		tenantID, packageType, name, source, kind, id)
 	if err != nil {
 		return nil, err
@@ -186,8 +195,9 @@ WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.source = ? AND
 // tenant nor by the upstream.
 func (t *Tx) SuppliedBy(ctx context.Context, u Upstream, packageType, name string) (bool, error) {
 	var n int
-	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds b WHERE b.tenant_id = ? AND b.package_type = ? AND b.name = ? AND b.source = ?
-AND `+upstreamAvailable("?"), u.TenantID, packageType, name, UpstreamSource(u.ID), u.ID).Scan(&n)
+	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds b`+readingTenant+` WHERE b.source IN `+t.s.d.sourcesOf("rt.tid")+
+		` AND b.package_type = ? AND b.name = ? AND b.source = ? AND `+upstreamAvailable("?", "rt.tid"),
+		u.TenantID, packageType, name, UpstreamSource(u.ID), u.ID).Scan(&n)
 	return n > 0, err
 }
 
@@ -240,10 +250,10 @@ func (t *Tx) tenantLicenseKeys(ctx context.Context, tenantID, packageType, name,
 	}
 	var recs []rec
 	rows, err := t.query(ctx, `SELECT b.name, k.kid, k.build_id, b.source, k.source_kind, k.source_id, `+keySourceName+`
-FROM build_license_keys k JOIN builds b ON b.id = k.build_id
+FROM build_license_keys k JOIN builds b ON b.id = k.build_id`+readingTenant+`
 LEFT JOIN tenants st ON k.source_kind = 'tenant' AND st.id = k.source_id
 LEFT JOIN upstreams u ON k.source_kind = 'upstream' AND u.id = k.source_id
-WHERE b.tenant_id = ? AND b.package_type = ? AND `+liveBuild+filter+`
+WHERE b.source IN `+t.s.d.sourcesOf("rt.tid")+` AND b.package_type = ? AND `+liveBuild+filter+`
 ORDER BY b.name, k.kid, k.source_kind, `+keySourceName+`, k.build_id`, args...)
 	if err != nil {
 		return nil, err

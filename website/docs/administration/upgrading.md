@@ -24,7 +24,7 @@ itself, and what a later release may change, is in [Compatibility](../compatibil
   replicas starting together never apply one twice.
 - Applied migrations are recorded in the table `schema_migrations` (`version`, `name`,
   `min_reader`, `applied_at`).
-- A binary's **schema level** is the number of migrations it carries. The next release carries 68; v0.1.0 to v0.1.3 carry 28, v0.1.4 29.
+- A binary's **schema level** is the number of migrations it carries. The next release carries 69; v0.1.0 to v0.1.3 carry 28, v0.1.4 29.
 
 ### Who migrates: `store.migrate`
 
@@ -184,7 +184,35 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 68)
+## Upgrading to the next release (schema 69)
+
+### The sources and the catalogue lifted (spec 0053, phase 5a-4)
+
+The catalogue is the server's: a build, its licence keys and an entry's metadata belong to their
+source, not to a tenant, and every source is a row of its own (`sources`), a tenant reading the
+builds of its sources.
+
+- **Check before the upgrade, with the old binary**: migration `0069_sources` refuses what
+  `0068_tenant_keys` refuses (below: an upstream, a build, or a row naming a source), with the same
+  check query (its `publishers` line gone at level 68), and applies nothing. A store that passed
+  0068 and holds no upstream, no build and no row naming a source since passes.
+- **Migration `0069_sources`** makes `sources` with one row for each tenant (its own source, removed
+  for a tenant being deleted or deleted, at its deletion's start), and makes `builds`,
+  `build_license_keys`, `entry_meta`, `releases` and `release_signatures` again, empty, without a
+  tenant's id (a release keeps its channel's tenant; its source has no default). It raises
+  **`min_reader` to 69**: stop every older replica first; a level-68 binary no longer starts here.
+- **An upstream's name is unique among the server's live upstreams**: adding one named as another
+  tenant's live upstream answers `409` (`upstream add` "already exists"). A removed upstream's name
+  is free again. A store that passed the check holds no upstream: name the ones you add again so.
+- **A tenant's deletion** removes its sources (its own and its upstreams') at the delete: a
+  publication or a fetch in flight is refused. The reaper no longer deletes the tenant's builds,
+  their licence keys or its entries' metadata: the collector takes a build no release holds a
+  grace after its last use, the trim the landed builds the catalogue keeps no more, and the
+  metadata stays ([Deleting a tenant](tenants-and-channels.md#deleting-a-tenant)).
+- **A removed upstream's builds** stay its tenant's: listed in the catalogue and purged by its
+  administrators until the collector or the trim takes them; nothing arrives from it.
+- **The collector** looks at every source's builds, server-wide; it no longer fills `used_at` and
+  `body_len` of rows an older replica wrote (none runs at level 69).
 
 ### The publishers become the tenant's keys (spec 0053, phase 5a-3)
 

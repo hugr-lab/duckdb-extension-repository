@@ -317,7 +317,7 @@ func TestCatalogueHomeReads(t *testing.T) {
 	}
 	// an auto rule whose candidate is within the channel's delay: waits_until, and it waits (spec 0053:
 	// the one delay; its source's hold delays no automatic placement)
-	geo := store.Build{TenantID: m.tenantID(t), Source: store.TenantSource(m.tenantID(t)), Name: "geo", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP,
+	geo := store.Build{Source: store.TenantSource(m.tenantID(t)), Name: "geo", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP,
 		DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("e", 64), Origin: store.OriginPublication, Checked: true, CreatedBy: "os:1:t"}
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, &geo) }); err != nil {
 		t.Fatal(err)
