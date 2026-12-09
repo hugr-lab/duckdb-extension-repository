@@ -583,9 +583,9 @@ func TestServedChoice(t *testing.T) {
 		entry, tid := store.UpstreamSource(u.ID), en.tenantID(t)
 		now := en.st.Now().Unix()
 		day := int64(24 * 3600)
-		row := func(tenantID, holder, token string, key *rsa.PrivateKey, grace int64) {
+		row := func(tenantID, holder, id, token string, key *rsa.PrivateKey, grace int64) {
 			t.Helper()
-			l := store.License{TenantID: tenantID, PackageType: pkgtype.DuckDBExtension, Name: "tresor", Entry: entry, LicenseID: token,
+			l := store.License{TenantID: tenantID, PackageType: pkgtype.DuckDBExtension, Name: "tresor", Entry: entry, LicenseID: id,
 				Issuer: "https://issuer.example", HolderID: holder, Plan: "pro", Token: token, Key: extfile.Fingerprint(&key.PublicKey),
 				IssuedAt: now - 60, ExpiresAt: now + day, GraceUntil: grace, Visibility: store.Private, Actor: "os:1:t"}
 			must(t, func() error {
@@ -605,7 +605,7 @@ func TestServedChoice(t *testing.T) {
 		serverTok := lic.signFor("acme", "tresor", "pro", now-60, now+day)
 		ownTok := vectors.Sign(other, vectors.Header(other), fmt.Sprintf(
 			`{"v":1,"iss":"https://issuer.example","jti":"own","sub":"acme","ext":"tresor","plan":"pro","iat":%d,"exp":%d}`, now-60, now+day))
-		row("", "acme", serverTok, lic.key, now+2*day)
+		row("", "acme", "server", serverTok, lic.key, now+2*day)
 		chosen := func(holder string) (string, string, string) {
 			t.Helper()
 			v, err := svc.Get(ctx, admin, "acme", "", "tresor", "upstream:acme-repo")
@@ -625,7 +625,7 @@ func TestServedChoice(t *testing.T) {
 				t.Fatalf("an entry exported twice: %+v", ls)
 			}
 			if len(ls) == 1 {
-				exported = ls[0].Level() + ":" + ls[0].Token
+				exported = ls[0].Level() + ":" + ls[0].LicenseID
 			}
 			return v.Level + ":" + v.ID, tok, exported
 		}
@@ -636,27 +636,27 @@ func TestServedChoice(t *testing.T) {
 				t.Errorf("%s: Get %s, Token %s, exported %s; want %s, %s, %s", name, g, k, x, get, tok, exported)
 			}
 		}
-		check("the server row alone", "server:"+serverTok, serverTok, "server:"+serverTok, "")
-		row(tid, "acme", ownTok, other, now+2*day)
-		check("both counting: the tenant's own", "tenant:"+ownTok, ownTok, "tenant:"+ownTok, "")
-		check("both counting, the export of its holder", "tenant:"+ownTok, ownTok, "tenant:"+ownTok, "acme")
+		check("the server row alone", "server:server", serverTok, "server:server", "")
+		row(tid, "acme", "own", ownTok, other, now+2*day)
+		check("both counting: the tenant's own", "tenant:own", ownTok, "tenant:own", "")
+		check("both counting, the export of its holder", "tenant:own", ownTok, "tenant:own", "acme")
 		// its own of a key no live build declares
 		undeclared, err := rsa.GenerateKey(rand.Reader, 2048)
 		if err != nil {
 			t.Fatal(err)
 		}
-		row(tid, "acme", "own-undeclared", undeclared, now+2*day)
-		check("its own of an undeclared key", "server:"+serverTok, serverTok, "server:"+serverTok, "")
+		row(tid, "acme", "own", "own-undeclared", undeclared, now+2*day)
+		check("its own of an undeclared key", "server:server", serverTok, "server:server", "")
 		// its own of a refused key
-		row(tid, "acme", ownTok, other, now+2*day)
+		row(tid, "acme", "own", ownTok, other, now+2*day)
 		svc.Refuse = map[string]bool{extfile.Fingerprint(&other.PublicKey): true}
-		check("its own of a refused key", "server:"+serverTok, serverTok, "server:"+serverTok, "")
+		check("its own of a refused key", "server:server", serverTok, "server:server", "")
 		svc.Refuse = nil
 		// its own past its grace, before the expiry pass
-		row(tid, "acme", ownTok, other, now-1)
-		check("its own past its grace", "server:"+serverTok, serverTok, "server:"+serverTok, "")
+		row(tid, "acme", "own", ownTok, other, now-1)
+		check("its own past its grace", "server:server", serverTok, "server:server", "")
 		// its own counting, of another holder than the export's: nothing, never the server row
-		row(tid, "org-2", ownTok, other, now+2*day)
-		check("its own of another holder", "tenant:"+ownTok, ownTok, "none", "acme")
+		row(tid, "org-2", "own", ownTok, other, now+2*day)
+		check("its own of another holder", "tenant:own", ownTok, "none", "acme")
 	})
 }
