@@ -1939,8 +1939,9 @@ and works after it, in the interim written with it. No new test waits out a real
        `403` on its writes of a server row, the server's routes, `If-Match`, the events at the server),
        the CLI's `TestAdminLicense` (`LEVEL`, the `-server` forms), `TestReplaces`, the audit
        registry and coverage, the console's unit and render tests. The DuckDB cases at the pin
-       (`e2e/licensebundle_test.go`, `relay_test.go`, `sdk_test.go`) pass unchanged: the relay's and a
-       bundle's licences are served from server rows.
+       (`e2e/licensebundle_test.go`, `relay_test.go`, `sdk_test.go`): the relay's and a bundle's
+       licences are server rows (`level` server) the upstreams' tenant serves, and DuckDB is licensed
+       from them as before.
 4. **5b-4, credentials at the server** (migration `0073_server_credentials`, precheck with
    `tenant_credentials`; about 700 written, 1,300 removed).
    - Schema: `credentials (id, name unique, token_url, client_id, scope, audience, prefix,

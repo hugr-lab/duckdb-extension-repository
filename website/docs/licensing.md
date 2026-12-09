@@ -157,7 +157,8 @@ kista admin license import acme tresor.lic -source tenant:acme -replace    # rep
 ```
 
 Over the API the token is the body of `POST /api/v1/tenants/{t}/licenses?source=<entry>`; replacing
-the licence stored in the entry needs `If-Match` with its ETag (`409` without it). The licence must
+the tenant's licence stored in the entry needs `If-Match` with its ETag (`409` without it; the
+entry's server row is no licence of the tenant's to replace). The licence must
 be in force (valid, or in its grace) when it is imported and verify against **that entry's** live
 keys (`kid_untrusted`, naming the entry, otherwise), and its key must not be refused. The answer's
 `Location` names the entry (`…/licenses/<name>?source=…`). The licence routes are the tenant's
