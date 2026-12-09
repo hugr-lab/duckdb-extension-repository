@@ -1,4 +1,4 @@
-// Package upstream fills a tenant's catalogue from upstreams (spec 0009): DuckDB's core and
+// Package upstream fills the catalogue from a tenant's upstreams (spec 0009): DuckDB's core and
 // community repositories and other DuckDB repositories. It manages the upstream records and runs
 // their matrices through the intake into the catalogue, as the upstream's builds; the channels take
 // them by their rules and follows (spec 0053 phase 4b).

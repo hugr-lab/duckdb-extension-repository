@@ -13,7 +13,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Spec 0033: a tenant's catalogue entries arriving without a channel, their room, and their purge.
+// Spec 0033: catalogue entries of a tenant's sources arriving without a channel, their room, and
+// their purge.
 
 // typedEvent adds an event's package_type when it is not the default (spec 0034: events that name a
 // package without a channel carry it then; an extension's events read as before).
@@ -96,10 +97,10 @@ func (s *Service) NewBodyRoom(ctx context.Context, tenantID, source string) erro
 	return s.sourceRoom(ctx, tenantID, source, 1)
 }
 
-// AddToCatalogue puts a built extension into a tenant's catalogue only, placed in no channel (spec
-// 0033): a publication (the caller needs publish on the name tenant-wide) or, without o.Publish, an
-// administrator's add. The build's DuckDB version must be
-// registered on the server. It returns the build and whether the source had it already.
+// AddToCatalogue puts a built extension into the catalogue only, the tenant its source, placed in
+// no channel (spec 0033): a publication (the caller needs publish on the name tenant-wide) or,
+// without o.Publish, an administrator's add. The build's DuckDB version must be registered on the
+// server. It returns the build and whether the source had it already.
 func (s *Service) AddToCatalogue(ctx context.Context, a authz.Actor, tenant string, r io.Reader, o AddOptions) (store.Build, bool, error) {
 	typ := o.PackageType
 	if typ == "" {

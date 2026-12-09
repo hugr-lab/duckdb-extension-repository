@@ -183,8 +183,9 @@ func (o AddOptions) visibility() string {
 // item is one release to insert: a Build and the release's choices.
 type item struct {
 	b store.Build
-	// tenant is the tenant the item arrives in (spec 0053 phase 5a-4: the intake's, the source's
-	// tenant), or is placed in (the channel's): a build names none
+	// tenant is the tenant an intake's item arrives in (spec 0053 phase 5a-4: its source's; a build
+	// names none), read by the intake and land only; a placement leaves it empty and uses its
+	// channel's tenant
 	tenant             string
 	visibility         string
 	notCurrent         bool

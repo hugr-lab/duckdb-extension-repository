@@ -61,6 +61,10 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 			"VALUES (?, 'duckdb_extension', ?, 'geo', '1.0', 'CVE', 'os:1:t', ?)", []any{tid, own, now}},
 		{"INSERT INTO entry_meta (package_type, source, name, summary, icon_sha256, icon_width, icon_height, icon_bytes, set_by, set_at) " +
 			"VALUES ('duckdb_extension', ?, 'acl', 'Access control', ?, 64, 64, 100, 'os:1:t', ?)", []any{own, hash, now}},
+		// an upstream's entry's metadata: reaped with the tenant (spec 0053 phase 5a-4; its own
+		// source's stays)
+		{"INSERT INTO entry_meta (package_type, source, name, summary, set_by, set_at) VALUES ('duckdb_extension', ?, 'json', 'JSON', 'os:1:t', ?)",
+			[]any{"upstream:" + id("u"), now}},
 		{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, 'json', ?, 'manual', 'os:1:t', ?)", []any{cid, own, now}},
 		{"INSERT INTO channel_follows (channel_id, source, set_by, set_at) VALUES (?, ?, 'os:1:t', ?)", []any{cid, "upstream:" + id("u"), now}},
 		// spec 0050: a name an index change marked, which references the channel
@@ -153,6 +157,8 @@ func rowsOf(t *testing.T, s *store.Store, tenantID, channelID string) map[string
 			where = "upstream_id IN (SELECT id FROM upstreams WHERE tenant_id = ?)"
 		case "issuer_console_clients":
 			where = "issuer_id IN (SELECT id FROM issuers WHERE tenant_id = ?)"
+		case "entry_meta": // its upstreams' sources' rows (spec 0053 phase 5a-4)
+			where = "source LIKE 'upstream:%' AND SUBSTRING(source, 10, 36) IN (SELECT so.id FROM sources so WHERE so.tenant_id = ? AND so.kind = 'upstream')"
 		case "release_signatures", "channel_duckdb_versions", "purged_slots", "channel_sources", "channel_follows", "channel_next",
 			"retention_pins", "channel_info_names":
 			where, arg = "channel_id = ?", channelID

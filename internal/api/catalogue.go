@@ -10,7 +10,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Spec 0033: a tenant's catalogue, and placing its builds into a channel by hand.
+// Spec 0033: the catalogue read through a tenant's sources, and placing their builds into a channel
+// by hand.
 
 type catalogueEntryJSON struct {
 	PackageType string            `json:"package_type,omitempty"` // spec 0034: omitted when it is the default
@@ -171,11 +172,11 @@ type publishedJSON struct {
 	Placed *[]store.Placed `json:"placed,omitempty"`
 }
 
-// publishToCatalogue publishes into the tenant's catalogue (spec 0033): publish on the name
-// tenant-wide. It is the developer kit's route (spec 0053 phase 4c; phase 4d: the one publication
-// route): the build is placed at once by the channels whose rules or follows take the tenant's own
-// source, as an upstream's arrivals are (spec 0053 phase 5a-3), after the upload slot is released;
-// the answer says where it is released.
+// publishToCatalogue publishes into the catalogue as the tenant's source (spec 0033): publish on
+// the name tenant-wide. It is the developer kit's route (spec 0053 phase 4c; phase 4d: the one
+// publication route): the build is placed at once by the channels whose rules or follows take the
+// tenant's own source, as an upstream's arrivals are (spec 0053 phase 5a-3), after the upload slot
+// is released; the answer says where it is released.
 func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	u, ok := h.readUpload(w, r, c)
 	if !ok {

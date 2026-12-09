@@ -153,7 +153,7 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                   manual where it had none); later builds of it follow (-type: the builds' package type,
                   the channel's when left out; another is refused)
   catalogue list <tenant> [-source <source>] [-name <name>] [-type t]
-                                                  the tenant's catalogue: each source's names and versions,
+                                                  the catalogue through the tenant's sources: their names and versions,
                                                   and the channels whose rule takes them (spec 0033)
   catalogue show <tenant> <source> <name> [-type t]   an entry's versions, builds and where each is released
   catalogue add <tenant> <file|-> -name <name> [-private] [-type t]
@@ -2601,7 +2601,8 @@ func dash(s string) string {
 	return s
 }
 
-// catalogue lists a tenant's catalogue, shows one entry, adds a build or purges one (spec 0033).
+// catalogue lists the catalogue through a tenant's sources, shows one entry, adds a build or purges
+// one (spec 0033).
 func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) error {
 	fs := flag.NewFlagSet("catalogue", flag.ContinueOnError)
 	source := fs.String("source", "", "")
@@ -2671,6 +2672,12 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		}
 		defer func() { _ = svc.Close() }()
 		a.svc.WithBlob(svc)
+		// the tenant the build arrives in, read first: no failure follows a landed build but
+		// placing it
+		tn, err := a.svc.Store.GetTenant(ctx, pos[0])
+		if err != nil {
+			return err
+		}
 		b, existed, err := a.svc.Releases.AddToCatalogue(ctx, a.actor, pos[0], in, release.AddOptions{Name: *name, PackageType: typ, Private: *private})
 		if err != nil {
 			return err
@@ -2681,12 +2688,9 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 			a.logf("catalogue add %s %s %s %s %s", pos[0], b.Name, b.PackageVersion, b.Platform, b.Slot())
 		}
 		fmt.Fprintln(a.out, b.ID)
-		// spec 0053 phase 5a-3: the tenant's own source is placed at its arrival, as a publication is,
-		// by the channels whose rules or follows take it; a failure is the placement pass's to finish
-		tn, err := a.svc.Store.GetTenant(ctx, pos[0])
-		if err != nil {
-			return err
-		}
+		// spec 0053 phase 5a-3: the tenant's own source is placed at its arrival, as a publication
+		// is, by the channels whose rules or follows take it; a failure is the placement pass's to
+		// finish
 		placed, err := a.svc.Releases.PlaceBuild(ctx, tn.ID, b)
 		if err != nil {
 			fmt.Fprintf(a.errw, "placing it: %v (the placement pass finishes it)\n", err)

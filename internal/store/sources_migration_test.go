@@ -12,8 +12,8 @@ import (
 // Migration 0069 (spec 0053 phase 5a-4) on a level-68 store holding a live, a deleting and a deleted
 // tenant (raw rows): each tenant gets its source's row, removed at its deletion's start for the
 // deleting and the deleted one; the catalogue's tables lose tenant_id (and builds legacy_duplicate),
-// a release's source its default; a live upstream's name is unique in its tenant (until 5b), a live
-// tenant's among tenants; a level-68 binary no longer runs here (min_reader 69).
+// a release's source its default; a live upstream's name is unique in its tenant (until 5b); a
+// level-68 binary no longer runs here (min_reader 69).
 func TestMigrationSources(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s, at, id := level67(t, e)
@@ -99,9 +99,6 @@ func TestMigrationSources(t *testing.T) {
 		}
 		if err := upstream(id("w"), id("o"), false); err != nil {
 			t.Errorf("another tenant's upstream of the name: %v", err)
-		}
-		if err := store.ExecRaw(ctx, s, "INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'tenant', 'acme', ?)", id("y"), id("y")); err == nil {
-			t.Error("two live tenants of one name stored")
 		}
 		if err := upstream(id("t"), id("t"), true); err != nil {
 			t.Fatalf("an upstream source with a tenant's id (another kind): %v", err)

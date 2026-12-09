@@ -1094,8 +1094,8 @@ func (s *Store) ListBlocks(ctx context.Context, tenantID string) ([]Block, error
 	return out, rows.Err()
 }
 
-// BlockedBuild is a tenant's catalogue build with a blocked body (spec 0041: what a block is), any
-// state.
+// BlockedBuild is a build of a tenant's sources with a blocked body (spec 0041: what a block is),
+// any state.
 type BlockedBuild struct {
 	BodyHash, PackageType, Source, Name, Version, Platform, Slot string
 }

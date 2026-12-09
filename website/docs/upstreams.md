@@ -154,6 +154,8 @@ kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:core
 kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:community
 ```
 
+An upstream's name is unique among the tenant's live upstreams (`409` otherwise); a removed one's is free again. Spec 0053's phase 5b makes upstream names server-wide.
+
 | Flag | Field | Meaning |
 | --- | --- | --- |
 | `-kind` | `kind` | `duckdb-core`, `duckdb-community` or `repository` (fixed at creation) |

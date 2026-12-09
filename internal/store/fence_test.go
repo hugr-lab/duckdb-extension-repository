@@ -10,10 +10,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 )
 
-// fenceWait is how long a concurrency test waits to see a transaction blocked: long enough for the
-// other one's statement to reach its lock, short enough to keep the suite fast.
-const fenceWait = 300 * time.Millisecond
-
 func suspended(t *testing.T, s *store.Store, name string) {
 	t.Helper()
 	inTx(t, s, func(tx *store.Tx) error {
@@ -25,9 +21,9 @@ func suspended(t *testing.T, s *store.Store, name string) {
 	})
 }
 
-// startDeletion starts a tenant's deletion, holding its transaction open until hold closes (nil: at
-// once).
-func startDeletion(s *store.Store, name string, hold <-chan struct{}) error {
+// startDeletion starts a tenant's deletion; started (when given) closes once StartDeletion returns,
+// its writes made and uncommitted, and the transaction stays open until hold closes (nil: at once).
+func startDeletion(s *store.Store, name string, started chan<- struct{}, hold <-chan struct{}) error {
 	return s.InTx(ctx, "", func(tx *store.Tx) error {
 		cur, err := tx.GetTenantAnyForUpdate(ctx, name)
 		if err != nil {
@@ -36,6 +32,9 @@ func startDeletion(s *store.Store, name string, hold <-chan struct{}) error {
 		if _, err := tx.StartDeletion(ctx, &cur, "os:1:t"); err != nil {
 			return err
 		}
+		if started != nil {
+			close(started)
+		}
 		if hold != nil {
 			<-hold
 		}
@@ -43,11 +42,44 @@ func startDeletion(s *store.Store, name string, hold <-chan struct{}) error {
 	})
 }
 
-// Spec 0053 phase 5a-4, the deletion fence, on the engines that run transactions concurrently: a build
-// whose source is read (its row locked) when the tenant's deletion starts lands, the deletion waiting
-// for it (A); a build that reads its source while the deletion is uncommitted waits, then is refused
-// as the closed tenant (B); a build that records its licence keys after its source's read never
-// deadlocks with the deletion (C: the key record reads the same sources row, never tenants).
+// lockWaits is the query counting the sessions of the test's database waiting for a lock.
+var lockWaits = map[string]string{
+	"postgres":  "SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()",
+	"sqlserver": "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()",
+}
+
+// waitsForLock reports whether a transaction of the store's database comes to wait for a lock
+// (true) before ch answers (false, the answer kept in got): what shows one transaction waits for
+// another, without guessing how long that takes.
+func waitsForLock(t *testing.T, s *store.Store, engine string, ch <-chan error, got *error) bool {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-ch:
+			*got = err
+			return false
+		default:
+		}
+		var n int
+		if err := store.QueryRowRaw(ctx, s, lockWaits[engine], &n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("no lock wait, nor an answer, in 30s")
+	return false
+}
+
+// Spec 0053 phase 5a-4, the deletion fence, on the engines that run transactions concurrently: a
+// build whose source is read (its row locked) when the tenant's deletion starts lands, the deletion
+// waiting for it (A); a build that reads its source while the deletion is uncommitted waits, then
+// is refused as the closed tenant (B); a build that records its licence keys after its source's
+// read never deadlocks with the deletion (C: the key record reads the same sources row, never
+// tenants). Each wait is seen in the database's lock waits, never assumed from a delay.
 func TestDeletionFence(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		if e.Name == "sqlite" {
@@ -83,28 +115,35 @@ func TestDeletionFence(t *testing.T) {
 		}()
 		<-read
 		deleted := make(chan error, 1)
-		go func() { deleted <- startDeletion(s, tn.Name, nil) }()
-		select {
-		case err := <-deleted:
-			t.Errorf("A: the deletion did not wait for the build in flight: %v", err)
-		case <-time.After(fenceWait):
+		go func() { deleted <- startDeletion(s, tn.Name, nil, nil) }()
+		var delErr error
+		waited := waitsForLock(t, s, e.Name, deleted, &delErr)
+		if !waited {
+			t.Errorf("A: the deletion did not wait for the build in flight: %v", delErr)
 		}
 		close(release)
 		if err := answer(built, "A: the build"); err != nil {
 			t.Errorf("A: the build in flight: %v", err)
 		}
-		if err := answer(deleted, "A: the deletion"); err != nil {
-			t.Errorf("A: the deletion: %v", err)
+		if waited {
+			delErr = answer(deleted, "A: the deletion")
+		}
+		if delErr != nil {
+			t.Errorf("A: the deletion: %v", delErr)
 		}
 
 		// B
 		s2 := e.Open(t)
 		tn2, _ := fixture(t, s2)
 		suspended(t, s2, tn2.Name)
-		hold := make(chan struct{})
+		started, hold := make(chan struct{}), make(chan struct{})
 		deleted2 := make(chan error, 1)
-		go func() { deleted2 <- startDeletion(s2, tn2.Name, hold) }()
-		time.Sleep(fenceWait) // the deletion's update of the sources is made, uncommitted (a read of it would wait)
+		go func() { deleted2 <- startDeletion(s2, tn2.Name, started, hold) }()
+		select { // the deletion's writes are made, uncommitted
+		case <-started:
+		case err := <-deleted2:
+			t.Fatalf("B: the deletion: %v", err)
+		}
 		built2 := make(chan error, 1)
 		go func() {
 			built2 <- s2.InTx(ctx, "", func(tx *store.Tx) error {
@@ -112,17 +151,20 @@ func TestDeletionFence(t *testing.T) {
 				return tx.FindOrInsertBuild(ctx, tn2.ID, &b)
 			})
 		}()
-		select {
-		case err := <-built2:
-			t.Errorf("B: the build did not wait for the deletion: %v", err)
-		case <-time.After(fenceWait):
+		var buildErr error
+		waited = waitsForLock(t, s2, e.Name, built2, &buildErr)
+		if !waited {
+			t.Errorf("B: the build did not wait for the deletion: %v", buildErr)
 		}
 		close(hold)
 		if err := answer(deleted2, "B: the deletion"); err != nil {
 			t.Errorf("B: the deletion: %v", err)
 		}
-		if err := answer(built2, "B: the build"); !errors.Is(err, store.ErrDeleting) {
-			t.Errorf("B: a build after the deletion started: %v", err)
+		if waited {
+			buildErr = answer(built2, "B: the build")
+		}
+		if !errors.Is(buildErr, store.ErrDeleting) {
+			t.Errorf("B: a build after the deletion started: %v", buildErr)
 		}
 
 		// C
@@ -151,14 +193,22 @@ func TestDeletionFence(t *testing.T) {
 		}()
 		<-read3
 		deleted3 := make(chan error, 1)
-		go func() { deleted3 <- startDeletion(s3, tn3.Name, nil) }()
-		time.Sleep(fenceWait) // the deletion reaches the sources row, held by the build
+		go func() { deleted3 <- startDeletion(s3, tn3.Name, nil, nil) }()
+		// the deletion reaches the sources row the build holds, and waits there
+		delErr = nil
+		waited = waitsForLock(t, s3, e.Name, deleted3, &delErr)
+		if !waited {
+			t.Errorf("C: the deletion did not wait for the build in flight: %v", delErr)
+		}
 		close(release3)
 		if err := answer(recorded, "C: the key record"); err != nil || attempts != 1 {
 			t.Errorf("C: the key record: %v after %d attempts", err, attempts)
 		}
-		if err := answer(deleted3, "C: the deletion"); err != nil {
-			t.Errorf("C: the deletion: %v", err)
+		if waited {
+			delErr = answer(deleted3, "C: the deletion")
+		}
+		if delErr != nil {
+			t.Errorf("C: the deletion: %v", delErr)
 		}
 		if n, _ := store.CountRaw(ctx, s3, "build_license_keys", "build_id = ?", b.ID); n != 1 {
 			t.Errorf("C: the keys recorded before the deletion: %d", n)

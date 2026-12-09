@@ -1089,9 +1089,10 @@ below the migration they test *(coordinator, review)*.
      included. The migration writes one row per tenant, `removed_at` the tenant's `deleting_at` for one
      deleting or deleted (a migration test seeds both); a tenant's creation and an upstream's add write
      theirs (upstream names unique among live sources, server-wide; *(coordinator, review)*: until 5b
-     an upstream's name is unique among its tenant's live upstreams, 5b making it server-wide, and a
-     tenant source's among live tenant sources; no squatting of another tenant's names, no
-     cross-tenant `409`); an upstream's removal marks its
+     an upstream's name is unique among its tenant's live upstreams, 5b making it server-wide; a
+     tenant source's name is its tenant's, unique for good by `tenants.name`, which keeps a deleted
+     tenant's; no squatting of another tenant's names, no cross-tenant `409`); an upstream's removal
+     marks its
      row and deletes the upstream as today. `tenants.name` stays unique for good (Q14: spec 0019's
      rule, the owner's): no index change.
    - `builds`: no `tenant_id`, `legacy_duplicate`, `UNIQUE (id, tenant_id)`, `ix_builds_tenant_body`;
@@ -1122,9 +1123,9 @@ below the migration they test *(coordinator, review)*.
    `reapSteps`; its source rows stay (`TestReapCompleteness`: `builds`, `build_license_keys`,
    `entry_meta`, `sources` global). Docs: `catalogue.md`, `upstreams.md`, `tenants-and-channels.md`,
    `storage.md`, `api.md`, `commands.md`, `console.md`, `upgrading.md`.
-   *As built*: the three dialects make `sources` (primary key `(kind, id)`, live names unique by
-   partial or filtered indexes: a tenant source's among live tenant sources, an upstream's among its
-   tenant's live upstreams until 5b; `ix_sources_tenant`), write one row per tenant (`removed_at` its
+   *As built*: the three dialects make `sources` (primary key `(kind, id)`; an upstream's name unique
+   among its tenant's live upstreams until 5b by a partial or filtered index; a tenant source's name
+   is its tenant's, unique for good by `tenants.name`; `ix_sources_tenant`), write one row per tenant (`removed_at` its
    `deleting_at`, else its `deleted_at`), and drop and make again empty `builds`, `build_license_keys`,
    `entry_meta`, `releases` and `release_signatures` (SQLite with its foreign keys off), `min_reader`
    69; `ix_builds_body` takes the columns `ix_builds_tenant_body` included (PostgreSQL and SQL
@@ -1170,9 +1171,10 @@ below the migration they test *(coordinator, review)*.
    its source removed first; `LiveSource` and the key records' `sourceExists` read
    `sources.removed_at`. Indexes: `ix_builds_source_created` and `ix_builds_source_name` lead with
    `source`, `ix_entry_meta_source`, SQLite's `ix_builds_body` covering `(body_hash, body_len, source,
-   landed, withdrawn_at)` (SQL Server's plans for `SourceUsage`, `UpstreamBuilds` and `PurgeHeld` seek,
+   landed, withdrawn_at, id)` (SQL Server's plans for `SourceUsage`, `UpstreamBuilds` and `PurgeHeld` seek,
    about 190 logical reads over 200,000 builds). Upstream names are unique in their tenant until 5b
-   (`ux_sources_upstream (tenant_id, name)`, `ux_sources_tenant (name)`, live rows). One set of kinds
+   (`ux_sources_upstream (tenant_id, name)`, live rows; *(post-PR review)* no index on tenant
+   sources' names: `tenants.name` keeps every tenant's, a deleted one's too). One set of kinds
    (`KeySourceTenant`, `KeySourceUpstream`, `splitKeySource`); `Store.SourceTenant` and
    `TenantOwnSource` go. Tests: `TestTwoTenantsOneBody` gains the writes (a build arriving in another
    tenant, a cross-tenant release, another tenant's metadata), `TestDeletionFence` (PostgreSQL and SQL
@@ -1180,7 +1182,15 @@ below the migration they test *(coordinator, review)*.
    uncommitted deletion waits and is refused as the closed tenant; a key record after the source's
    read never deadlocks), `TestTrimPerSource` and the release's `TestTrimLandedPerSource` (two
    tenants' sources sharing a name, platform and slot keep their own versions; an entry's last build
-   takes its own source's decisions only).
+   takes its own source's decisions only). The post-PR review's *(coordinator, post-PR review)*: the
+   reaper deletes the `entry_meta` rows of the tenant's upstreams' sources (removed ones included),
+   only its own source's metadata staying (the owner's "a deleted tenant's versions stay";
+   `TestReapTenant` seeds both); the CLI's `catalogue add` reads the tenant before the build lands;
+   `TestDeletionFence` sees each wait in the database's lock waits (`pg_stat_activity`,
+   `sys.dm_exec_requests`) and the deletion's writes by a channel closed after `StartDeletion`,
+   never assumed from a delay (stable with a 350 ms delay before the deletion, and with `-race
+   -count=20`); comments say "the catalogue" and "the tenant's sources", never "the tenant's
+   catalogue".
 
 **What a tenant's deletion removes after 5a**: every per-tenant table of the Data model, and until 5b
 also its upstreams with their children, revocations, blocks, yanks and licence syncs, its bundle

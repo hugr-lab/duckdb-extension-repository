@@ -43,7 +43,7 @@ type Ingested struct {
 	Hash    string
 }
 
-// Ingest takes a spooled upstream file into the tenant's catalogue as the upstream's build (spec
+// Ingest takes a spooled upstream file into the catalogue as the upstream's build (spec
 // 0053 phase 4b: an upstream fills the catalogue; channels take its builds by their rules and
 // follows, PlaceArrivals): the signature with the upstream's keys, the footer against the cell, the
 // version filter, spec 0008's file checks, the tenant's block and the upstream's, then the source's

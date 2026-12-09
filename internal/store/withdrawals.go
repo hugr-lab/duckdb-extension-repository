@@ -139,8 +139,8 @@ func (t *Tx) BuildWithdrawn(ctx context.Context, id string) (bool, error) {
 	return !w.IsZero(), err
 }
 
-// WithdrawnVersions are a tenant's catalogue of a type's withdrawn versions (spec 0033 phase B): those
-// of each (source, name) with a withdrawn build.
+// WithdrawnVersions are the withdrawn versions of a type of a tenant's sources (spec 0033 phase B):
+// those of each (source, name) with a withdrawn build.
 func (s *Store) WithdrawnVersions(ctx context.Context, tenantID, packageType string) (map[[2]string][]string, error) {
 	return s.versionsWhere(ctx, tenantID, packageType, "withdrawn_at IS NOT NULL")
 }

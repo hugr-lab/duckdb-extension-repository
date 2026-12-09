@@ -252,7 +252,8 @@ type blockJSON struct {
 	Reason    string `json:"reason"`
 	CreatedAt string `json:"created_at"`
 	CreatedBy string `json:"created_by"`
-	// Builds are the tenant's catalogue builds with the body (spec 0041: what it is), in the reads
+	// Builds are the builds of the tenant's sources with the body (spec 0041: what it is), in the
+	// reads
 	Builds *[]blockedBuildJSON `json:"builds,omitempty"`
 }
 

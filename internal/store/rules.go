@@ -426,9 +426,10 @@ func ValidRuleMode(m string) error {
 	return nil
 }
 
-// SourceVersions are a tenant's catalogue of a type: the versions of each (source, name) its sources
-// have builds of, in the order they arrived (by their earliest build; spec 0053 phase 4b: an
-// upstream's versions are ordered so); of the names given only (none: every name).
+// SourceVersions are the catalogue of a type through a tenant's sources: the versions of each
+// (source, name) its sources have builds of, in the order they arrived (by their earliest build;
+// spec 0053 phase 4b: an upstream's versions are ordered so); of the names given only (none: every
+// name).
 func (s *Store) SourceVersions(ctx context.Context, tenantID, packageType string, names ...string) (map[[2]string][]string, error) {
 	out := map[[2]string][]string{}
 	of, args := namesIn("name", names, []any{tenantID, packageType})
@@ -445,14 +446,14 @@ GROUP BY source, name, package_version ORDER BY MIN(created_at), package_version
 	return out, err
 }
 
-// RevokedVersions are a tenant's catalogue of a type's revoked versions (spec 0033 phase A2): those of
-// each (source, name) with a revoked build.
+// RevokedVersions are the revoked versions of a type of a tenant's sources (spec 0033 phase A2):
+// those of each (source, name) with a revoked build.
 func (s *Store) RevokedVersions(ctx context.Context, tenantID, packageType string) (map[[2]string][]string, error) {
 	return s.versionsWhere(ctx, tenantID, packageType, "revoked_at IS NOT NULL")
 }
 
-// versionsWhere are a tenant's catalogue of a type's versions with a build matching cond, by (source,
-// name).
+// versionsWhere are the versions of a type of a tenant's sources with a build matching cond, by
+// (source, name).
 func (s *Store) versionsWhere(ctx context.Context, tenantID, packageType, cond string, args ...any) (map[[2]string][]string, error) {
 	out := map[[2]string][]string{}
 	err := s.eachRow(ctx, `SELECT source, name, package_version FROM builds WHERE source IN `+s.d.ofTenant()+` AND package_type = ? AND `+cond+`
@@ -541,11 +542,11 @@ var ErrCatalogueSlot = errors.New("store: the source's slot holds another body; 
 // catalogue.max_bytes).
 var ErrCatalogueFull = errors.New("store: the source's catalogue is full")
 
-// SourceUsage is the bytes of one of a tenant's sources' builds placed nowhere (its catalogue's backlog:
-// released builds are the channels'), their bodies'. A withdrawn entry counts, released or not (spec
-// 0033 phase B: kept for good, its body with it): a source that publishes and withdraws does not grow
-// a tenant's storage without bound. The source's entries' icons count too (spec 0036: icon_bytes),
-// whether or not the entries still have builds.
+// SourceUsage is the bytes of one of a tenant's sources' builds placed nowhere (its backlog in the
+// catalogue: released builds are the channels'), their bodies'. A withdrawn entry counts, released
+// or not (spec 0033 phase B: kept for good, its body with it): a source that publishes and
+// withdraws does not grow a tenant's storage without bound. The source's entries' icons count too
+// (spec 0036: icon_bytes), whether or not the entries still have builds.
 func (s *Store) SourceUsage(ctx context.Context, tenantID, source string) (int64, error) {
 	var n, icons sql.NullInt64
 	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT SUM(bl.body_len) FROM builds b

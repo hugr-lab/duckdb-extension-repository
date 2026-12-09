@@ -267,6 +267,9 @@ const (
 	ofUpstreams = "upstream_id IN (SELECT id FROM upstreams WHERE tenant_id = ?)"
 	ofChannels  = "channel_id IN (SELECT id FROM channels WHERE tenant_id = ?)"
 	ofTenant    = "tenant_id = ?"
+	// ofUpstreamSources: a row naming one of the tenant's upstreams' sources, removed ones included
+	// (upstream:<id>; spec 0053 phase 5a-4)
+	ofUpstreamSources = "source LIKE 'upstream:%' AND SUBSTRING(source, 10, 36) IN (SELECT so.id FROM sources so WHERE so.tenant_id = ? AND so.kind = 'upstream')"
 )
 
 // reapSteps is the order the reaper deletes a tenant's rows in (spec 0019). TestReapCompleteness
@@ -280,8 +283,10 @@ var reapSteps = []reapStep{
 	{"issuers", ofTenant, false},
 	{"publisher_keys", ofTenant, false},
 	// spec 0053 phase 5a-4: the catalogue (builds, build_license_keys, entry_meta) and the sources'
-	// rows are the server's: they stay, the tenant's sources marked removed at the deletion's start
-	{"withdrawn_versions", ofTenant, false},
+	// rows are the server's: they stay, the tenant's sources marked removed at the deletion's
+	// start; of the metadata, its own source's stays (the owner's: a deleted tenant's versions
+	// stay), its upstreams' goes
+	{"withdrawn_versions", ofTenant, false}, {"entry_meta", ofUpstreamSources, false},
 	{"license_syncs", ofTenant, false}, {"licenses", ofTenant, false},
 	{"upstream_revocations", ofTenant, false}, {"upstream_blocks", ofTenant, false}, {"upstream_yanks", ofTenant, false}, // spec 0039
 	{"upstream_names", ofUpstreams, false}, {"upstream_asks", ofUpstreams, false}, {"upstream_cells", ofUpstreams, false}, {"upstream_versions", ofUpstreams, false}, {"upstream_entries", ofUpstreams, false},
@@ -312,9 +317,10 @@ var KeptTables = []string{"tenants", "tenant_deletions", "tenant_audiences", "ke
 var GlobalTables = []string{"blobs", "blob_claims", "blob_tombstones", "icon_claims", "icon_tombstones", "duckdb_versions", "duckdb_version_c_apis",
 	"deployment", "leases", "event_sinks", "statistics_days", "schema_migrations",
 	"bootstrap", // spec 0020: the bootstrap names its tenant, and outlives it
-	// spec 0053 phase 5a-4: the catalogue and the sources' rows are the server's (a deleted tenant's
-	// sources stay, marked removed at the deletion's start)
-	"sources", "builds", "build_license_keys", "entry_meta",
+	// spec 0053 phase 5a-4: the catalogue and the sources' rows are the server's (a deleted
+	// tenant's sources stay, marked removed at the deletion's start; entry_meta is reaped of its
+	// upstreams' rows only)
+	"sources", "builds", "build_license_keys",
 }
 
 // TenantRows counts a tenant's rows in every table the reaper deletes from (purged_slots by the

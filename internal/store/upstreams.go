@@ -53,7 +53,7 @@ var (
 	MaxTenantCells     = 100000
 )
 
-// Upstream is a source a tenant mirrors from into its catalogue (spec 0053 phase 4b: channels take
+// Upstream is a source a tenant mirrors from into the catalogue (spec 0053 phase 4b: channels take
 // its builds by their rules and follows; phase 4d: it has no home channel).
 type Upstream struct {
 	ID, TenantID, Name, Kind, Prefix string

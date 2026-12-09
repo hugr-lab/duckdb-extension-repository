@@ -39,8 +39,8 @@ func (d *Dialect) sourcesOf(tenant string) string {
 func (d *Dialect) ofTenant() string { return d.sourcesOf("?") }
 
 // insertSource writes a source's row (spec 0053 phase 5a-4): a tenant's at its creation, an
-// upstream's at its add. Until 5b an upstream's name is unique among its tenant's live upstreams, a
-// tenant's among live tenants (ErrExists).
+// upstream's at its add. Until 5b an upstream's name is unique among its tenant's live upstreams
+// (ErrExists); a tenant's row bears its tenant's name, unique for good (tenants.name).
 func (t *Tx) insertSource(ctx context.Context, kind, id, name, tenantID string) error {
 	_, err := t.exec(ctx, "INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, ?, ?, ?)", id, kind, name, tenantID)
 	return t.s.mapErr(err, kind+" "+name)
