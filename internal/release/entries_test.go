@@ -165,7 +165,8 @@ func TestCatalogueFull(t *testing.T) {
 			t.Fatalf("the backlog: %d %v", used, err)
 		}
 		p.pubs.MaxBytes = used // the two bodies fill it
-		if _, _, err := p.catalogueOnly(t, cpp("1.2")); !errors.Is(err, store.ErrCatalogueFull) || !strings.Contains(err.Error(), "purge") {
+		if _, _, err := p.catalogueOnly(t, cpp("1.2")); !errors.Is(err, store.ErrCatalogueFull) ||
+			!strings.Contains(err.Error(), "purge builds no release holds") || strings.Contains(err.Error(), "yank") {
 			t.Fatalf("beyond the bound: %v", err)
 		}
 		if _, existed, err := p.catalogueOnly(t, cpp("1.1")); err != nil || !existed {

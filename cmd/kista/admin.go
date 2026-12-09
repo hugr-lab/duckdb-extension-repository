@@ -172,8 +172,9 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   the take-backs of every source: a row per build of a version taken
                                                   back and one for the version
   catalogue lift <source> <name> <version> [-type t]
-                                                  lift a version's take-back: its builds are served again and placed
-                                                  by the rules that never placed them
+                                                  lift a version's take-back (the server's alone): its builds are served
+                                                  again and placed by the rules that never placed them, and an
+                                                  upstream's version is fetched again
   catalogue meta <tenant> <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>]
                  [-repository <url>] [-license <text>] [-clear-summary] [-clear-icon] [-clear-docs] [-clear-homepage]
                  [-clear-repository] [-clear-license] [-type t]
@@ -366,6 +367,27 @@ func flags(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
+// catalogueValueFlags are the catalogue command's flags that take a value (the others are boolean).
+var catalogueValueFlags = append([]string{"source", "name", "type", "reason", "icon"}, metaTextFlags...)
+
+// positionals are args without their flags: a flag named in valued takes the next argument as its
+// value unless it is written -flag=value; any other flag is boolean.
+func positionals(args, valued []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		f, ok := strings.CutPrefix(args[i], "-")
+		if !ok || f == "" {
+			out = append(out, args[i])
+			continue
+		}
+		f = strings.TrimPrefix(f, "-")
+		if !strings.Contains(f, "=") && slices.Contains(valued, f) {
+			i++ // its value
+		}
+	}
+	return out
+}
+
 // removedCommand names what replaces a command or a flag spec 0053 phases 4d, 5a and 5b removed (a
 // usage error, that line first); "" when args name none.
 func removedCommand(args []string) string {
@@ -378,7 +400,7 @@ func removedCommand(args []string) string {
 	}
 	switch args[0] + " " + args[1] {
 	case "catalogue purge": // spec 0053 phase 5b-1: a build's id names it server-wide
-		if len(slices.DeleteFunc(slices.Clone(args[2:]), func(a string) bool { return strings.HasPrefix(a, "-") })) == 2 {
+		if len(positionals(args[2:], catalogueValueFlags)) == 2 {
 			return "catalogue purge <tenant> <build-id> was removed (spec 0053 phase 5b-1): catalogue purge <build-id> " +
 				"[-drop-releases] (a build's id names it server-wide)"
 		}
@@ -1692,8 +1714,9 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		return err
 	}
 	show := func(u store.Upstream) {
-		fmt.Fprintf(a.out, "name: %s\nkind: %s\nmode: %s\nstate: %s\nvisibility: %s\nplatforms: %s\n", u.Name, u.Kind, u.Mode, u.State,
-			u.Visibility, strings.Join(u.Platforms, ","))
+		// spec 0053 phase 5b-1: its id, how the server's catalogue routes name its source (upstream:<id>)
+		fmt.Fprintf(a.out, "name: %s\nid: %s\nkind: %s\nmode: %s\nstate: %s\nvisibility: %s\nplatforms: %s\n", u.Name, u.ID, u.Kind, u.Mode,
+			u.State, u.Visibility, strings.Join(u.Platforms, ","))
 		if u.Mode == store.ModeMirror {
 			fmt.Fprintf(a.out, "fetch: %s\n", u.FetchMode)
 		}
@@ -1749,7 +1772,8 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		if err != nil {
 			return err
 		}
-		a.table("NAME\tKIND\tMODE\tSTATE\tVISIBILITY\tEXTENSIONS\tLAST RUN", func(w io.Writer) {
+		// spec 0053 phase 5b-1: the id last, how the server's catalogue routes name its source (upstream:<id>)
+		a.table("NAME\tKIND\tMODE\tSTATE\tVISIBILITY\tEXTENSIONS\tLAST RUN\tID", func(w io.Writer) {
 			for _, u := range us {
 				last := "-"
 				if !u.LastRunAt.IsZero() {
@@ -1759,7 +1783,7 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 				if u.FetchMode == store.FetchLazy {
 					m += " (lazy)"
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n", u.Name, u.Kind, m, u.State, u.Visibility, len(u.Entries), last)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", u.Name, u.Kind, m, u.State, u.Visibility, len(u.Entries), last, u.ID)
 			}
 		})
 	case sub == "show" && len(pos) == 2:
@@ -2638,6 +2662,9 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		edit.clear[m] = *clearText[m]
 		metaFlags = metaFlags || set[m] || *clearText[m]
 	}
+	if sub == "purge" && set["type"] { // spec 0053 phase 5b-1: a purge by build id takes no package type
+		return fmt.Errorf("%w: catalogue purge <build-id> takes no -type: the id names the build, whatever its type", errUsage)
+	}
 	if *reason != "" && sub != "take-back" || *dropReleases && sub != "purge" ||
 		(sub == "take-back" || sub == "lift" || sub == "purge") && (*source != "" || *name != "" || *private) ||
 		sub == "take-backs" && *private ||
@@ -2653,11 +2680,14 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		if err != nil {
 			return err
 		}
-		if tb.Already {
-			fmt.Fprintln(a.errw, "the version was taken back already")
-			return nil
+		switch {
+		case tb.Already && len(tb.Rows) == 0:
+			fmt.Fprintln(a.errw, "the version was taken back already, with this reason")
+		case tb.Already: // taken back again: the new reason is served and told
+			a.logf("catalogue take-back %s %s %s again, its reason changed (%d rows)", pos[0], pos[1], pos[2], len(tb.Rows))
+		default:
+			a.logf("catalogue take-back %s %s %s (%d rows, %d builds)", pos[0], pos[1], pos[2], len(tb.Rows), len(tb.Builds))
 		}
-		a.logf("catalogue take-back %s %s %s (%d rows, %d builds)", pos[0], pos[1], pos[2], len(tb.Rows), len(tb.Builds))
 	case sub == "take-backs" && len(pos) == 0:
 		f := store.TakeBackFilter{Source: *source, Name: *name}
 		if set["type"] {
@@ -2667,18 +2697,18 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		if err != nil {
 			return err
 		}
-		a.table("SOURCE\tNAME\tVERSION\tPLATFORM\tBODY\tWRITTEN BY\tBY\tTAKEN\tREASON", func(w io.Writer) {
+		a.table("SOURCE\tNAME\tVERSION\tPLATFORM\tBODY\tBY\tTAKEN\tREASON", func(w io.Writer) {
 			for _, r := range rows {
 				body := r.BodyHash
 				if len(body) > 12 {
 					body = body[:12]
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Label, r.Name, r.Version, dash(r.Platform), dash(body), r.WrittenBy,
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Label, r.Name, r.Version, dash(r.Platform), dash(body),
 					r.By, ts(r.At), r.Reason)
 			}
 		})
-	case sub == "lift" && len(pos) == 3:
-		l, err := a.svc.Releases.LiftTakeBack(ctx, a.actor, "", pos[0], typ, pos[1], pos[2])
+	case sub == "lift" && len(pos) == 3: // spec 0053 phase 5b-1: the server's alone
+		l, err := a.svc.Releases.LiftTakeBack(ctx, a.actor, pos[0], typ, pos[1], pos[2])
 		if err != nil {
 			return err
 		}
@@ -2741,7 +2771,7 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		if err != nil {
 			return err
 		}
-		a.table("SOURCE\tNAME\tVERSIONS\tRULES\tWITHDRAWN", func(w io.Writer) {
+		a.table("SOURCE\tNAME\tVERSIONS\tRULES\tTAKEN BACK", func(w io.Writer) {
 			for _, e := range es {
 				var rules []string
 				for ch, mode := range e.Rules {
@@ -2762,19 +2792,19 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 			return err
 		}
 		// the build's id last: what catalogue purge takes
-		a.table("VERSION\tPLATFORM\tSLOT\tBODY\tVISIBILITY\tORIGIN\tCREATED\tRELEASED IN\tWITHDRAWN\tID", func(w io.Writer) {
+		a.table("VERSION\tPLATFORM\tSLOT\tBODY\tVISIBILITY\tORIGIN\tCREATED\tRELEASED IN\tTAKEN BACK\tREASON\tID", func(w io.Writer) {
 			for _, v := range vs {
 				for _, b := range v.Builds {
 					var in []string
 					for _, p := range b.Placed {
 						in = append(in, p.Channel+"("+p.State+")")
 					}
-					withdrawn := "-"
-					if b.Withdrawn() { // spec 0053 phase 5b-1: why is the take-back's (catalogue take-backs)
-						withdrawn = ts(b.WithdrawnAt)
+					taken, why := "-", "-"
+					if b.Withdrawn() { // spec 0053 phase 5b-1: its take-back's reason goes with the mark
+						taken, why = ts(b.WithdrawnAt), dash(b.WithdrawnReason)
 					}
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Version, b.Platform, b.Slot(), b.BodyHash[:12], b.Visibility,
-						b.Origin, ts(b.CreatedAt), dash(strings.Join(in, " ")), withdrawn, b.ID)
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Version, b.Platform, b.Slot(), b.BodyHash[:12], b.Visibility,
+						b.Origin, ts(b.CreatedAt), dash(strings.Join(in, " ")), taken, why, b.ID)
 				}
 			}
 		})

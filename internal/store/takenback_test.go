@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,9 +15,12 @@ import (
 // Spec 0053 phase 5b-1: taking back a version writes a row for each of its builds and the version's
 // row, marks the builds and bumps every channel holding a release of them; serving leaves those
 // releases out, listings show them taken back with the row's reason; no build of the version
-// arrives again (any platform, any body) and a taken-back body never does; taking back again
-// changes nothing; a tenant source's taken-back build is never collected, but is purged (a tombstone,
-// its rows surviving), and the source's backlog counts its stored bodies only.
+// arrives again (any platform, any body) and a taken-back body never does; taking back again with the
+// same reason by the same actor changes nothing, with a new reason the rows take it (told again,
+// fanned_at cleared) and the holding channels are bumped; a tenant's route (held) takes back only a
+// version the source has a build of, a tombstone included; a tenant source's taken-back build is
+// never collected, but is purged (a tombstone, its rows surviving), and the source's backlog counts
+// the stored bodies no release holds only.
 func TestTakeBack(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -50,33 +54,37 @@ func TestTakeBack(t *testing.T) {
 			return got.ReleaseVersion
 		}
 		prodBefore, devBefore := version(ch), version(other)
-		takeBack := func(ver, reason, by string) (res store.TakeBackResult, err error) {
+		takeBackBy := func(ver, reason, actor string, held bool) (res store.TakeBackResult, err error) {
 			err = s.InTx(ctx, "", func(tx *store.Tx) error {
 				var err error
-				res, err = tx.TakeBack(ctx, src, "duckdb_extension", "geo", ver, reason, "principal:acme/dev", by)
+				res, err = tx.TakeBack(ctx, src, "duckdb_extension", "geo", ver, reason, actor, held)
 				return err
 			})
 			return res, err
 		}
+		takeBack := func(ver, reason string) (store.TakeBackResult, error) {
+			return takeBackBy(ver, reason, "principal:acme/dev", false)
+		}
 		for _, reason := range []string{"", strings.Repeat("x", store.MaxTakeBackReason+1), "a\x00b"} {
-			if _, err := takeBack("1.0", reason, store.WrittenBySource); !errors.Is(err, store.ErrInvalid) {
+			if _, err := takeBack("1.0", reason); !errors.Is(err, store.ErrInvalid) {
 				t.Errorf("reason %q: %v", reason, err)
 			}
 		}
 		for _, ver := range []string{"", "a b", "1.0\x00", "../1", strings.Repeat("1", 65)} {
-			if _, err := takeBack(ver, "CVE", store.WrittenBySource); !errors.Is(err, store.ErrInvalid) {
+			if _, err := takeBack(ver, "CVE"); !errors.Is(err, store.ErrInvalid) {
 				t.Errorf("version %q: %v", ver, err)
 			}
 		}
-		if _, err := takeBack("1.0", "CVE", "tenant"); !errors.Is(err, store.ErrInvalid) {
-			t.Errorf("an unknown writer: %v", err)
+		// a tenant's route takes back a version only when the source has a build of it
+		if _, err := takeBackBy("9.9", "CVE", "principal:acme/dev", true); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("held, without a build: %v", err)
 		}
 		// a version the source does not have (yet): its row alone, and none of it arrives
-		if res, err := takeBack("9.9", "CVE", store.WrittenBySource); err != nil || res.Already || len(res.Builds) != 0 || len(res.Rows) != 1 ||
+		if res, err := takeBack("9.9", "CVE"); err != nil || res.Already || len(res.Builds) != 0 || len(res.Rows) != 1 ||
 			!res.Rows[0].VersionRow() {
 			t.Fatalf("a version the source does not have: %+v %v", res, err)
 		}
-		if res, err := takeBack("9.9", "again", store.WrittenBySource); err != nil || !res.Already {
+		if res, err := takeBack("9.9", "CVE"); err != nil || !res.Already || len(res.Rows) != 0 {
 			t.Fatalf("again: %+v %v", res, err)
 		}
 		late := cppBuild(tn, "geo", "9.9", "f")
@@ -84,13 +92,13 @@ func TestTakeBack(t *testing.T) {
 		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &late) }); !errors.Is(err, store.ErrWithdrawn) {
 			t.Fatalf("a build of a version taken back before it arrived: %v", err)
 		}
-		res, err := takeBack("1.0", "CVE-2026-0001", store.WrittenBySource)
+		res, err := takeBackBy("1.0", "CVE-2026-0001", "principal:acme/dev", true)
 		if err != nil || res.Already || len(res.Builds) != 2 || len(res.Rows) != 3 || res.Channels != 1 || len(res.Holding) != 1 ||
 			res.Holding[0].ChannelID != ch.ID || res.Holding[0].BuildID != amd.ID || !res.Builds[0].WithdrawnAt.Equal(clock) {
 			t.Fatalf("taken back: %+v %v", res, err)
 		}
 		for _, r := range res.Rows {
-			if r.By != "principal:acme/dev" || r.WrittenBy != store.WrittenBySource || r.Reason != "CVE-2026-0001" || !r.At.Equal(clock) ||
+			if r.By != "principal:acme/dev" || r.Reason != "CVE-2026-0001" || !r.At.Equal(clock) ||
 				!r.FannedAt.IsZero() || r.Source != src || r.Version != "1.0" {
 				t.Errorf("a row: %+v", r)
 			}
@@ -98,12 +106,38 @@ func TestTakeBack(t *testing.T) {
 		if version(ch) <= prodBefore || version(other) != devBefore {
 			t.Fatalf("bumped: prod %d→%d, dev %d→%d", prodBefore, version(ch), devBefore, version(other))
 		}
-		if res, err := takeBack("1.0", "again", store.WrittenBySource); err != nil || !res.Already {
+		ids := map[string]bool{}
+		for _, r := range res.Rows {
+			ids[r.ID] = true
+		}
+		noErr(t, s.MarkTakeBacksFanned(ctx, []string{res.Rows[0].ID, res.Rows[1].ID, res.Rows[2].ID}))
+		// the same reason by the same actor: nothing changes
+		prodAt := version(ch)
+		if res, err := takeBack("1.0", "CVE-2026-0001"); err != nil || !res.Already || len(res.Rows) != 0 || res.Channels != 0 || version(ch) != prodAt {
 			t.Fatalf("again: %+v %v", res, err)
+		}
+		// taken back again with a new reason (the server's): the rows take it and its actor, are told
+		// again (fanned_at cleared), and the channel holding a build is bumped; when stays the first
+		clock = clock.Add(time.Minute)
+		res, err = takeBackBy("1.0", "CVE-2026-0002", "server:ops|root", false)
+		if err != nil || !res.Already || len(res.Rows) != 3 || len(res.Builds) != 0 || res.Channels != 1 || version(ch) <= prodAt {
+			t.Fatalf("a new reason: %+v %v", res, err)
+		}
+		for _, r := range res.Rows {
+			if !ids[r.ID] || r.Reason != "CVE-2026-0002" || r.By != "server:ops|root" || !r.FannedAt.IsZero() || !r.At.Equal(clock.Add(-time.Minute)) {
+				t.Errorf("a row given the new reason: %+v", r)
+			}
+		}
+		unfanned, err := s.UnfannedTakeBacks(ctx, clock.Add(time.Hour), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(slices.DeleteFunc(unfanned, func(r store.TakenBack) bool { return !ids[r.ID] })); n != 3 {
+			t.Fatalf("told again: %d of %+v", n, unfanned)
 		}
 		// rows are unique on their six members
 		if err := store.ExecRaw(ctx, s, "INSERT INTO taken_back (id, source, package_type, name, package_version, platform, body_hash, taken_by, "+
-			"written_by, reason, taken_at) VALUES ('x', ?, 'duckdb_extension', 'geo', '1.0', '', '', 'os:1:t', 'server', 'x', ?)", src,
+			"reason, taken_at) VALUES ('x', ?, 'duckdb_extension', 'geo', '1.0', '', '', 'os:1:t', 'x', ?)", src,
 			store.TimeArg(s, clock)); err == nil {
 			t.Error("a second row of a version stored")
 		}
@@ -121,8 +155,23 @@ func TestTakeBack(t *testing.T) {
 				t.Errorf("listed %s %s withdrawn %v", r.PackageVersion, r.Platform, r.Withdrawn)
 			}
 		}
-		if rv, err := s.RevokedReleases(ctx, ch.ID); err != nil || len(rv) != 1 || !rv[0].Withdrawn || rv[0].WithdrawnReason != "CVE-2026-0001" {
+		for _, r := range all { // every read of a release reads the reason (spec 0053 phase 5b-1)
+			if r.Withdrawn && r.WithdrawnReason != "CVE-2026-0002" || !r.Withdrawn && r.WithdrawnReason != "" {
+				t.Errorf("listed %s's reason: %q", r.PackageVersion, r.WithdrawnReason)
+			}
+		}
+		if rv, err := s.RevokedReleases(ctx, ch.ID); err != nil || len(rv) != 1 || !rv[0].Withdrawn || rv[0].WithdrawnReason != "CVE-2026-0002" {
 			t.Fatalf("revoked: %+v %v", rv, err)
+		}
+		// so does the catalogue's read of a source's builds
+		if bs, err := s.SourceBuilds(ctx, tn.ID, "duckdb_extension", src, "geo"); err != nil || len(bs) != 3 {
+			t.Fatalf("the source's builds: %+v %v", bs, err)
+		} else {
+			for _, b := range bs {
+				if b.Withdrawn() != (b.WithdrawnReason == "CVE-2026-0002") || !b.Withdrawn() && b.WithdrawnReason != "" {
+					t.Errorf("the build %s %s's reason: %q", b.PackageVersion, b.Platform, b.WithdrawnReason)
+				}
+			}
 		}
 		if wv, err := s.WithdrawnVersions(ctx, tn.ID, "duckdb_extension"); err != nil || len(wv[[2]string{src, "geo"}]) != 1 {
 			t.Fatalf("withdrawn versions: %v %v", wv, err)
@@ -147,6 +196,12 @@ func TestTakeBack(t *testing.T) {
 		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &again) }); !errors.Is(err, store.ErrWithdrawn) {
 			t.Fatalf("the purged body again: %v", err)
 		}
+		// a tombstone is a build of its version: a tenant's route takes its version back
+		gone := build("3.0", "g", "linux_amd64")
+		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, tn.ID, gone.ID); return err })
+		if res, err := takeBackBy("3.0", "CVE", "principal:acme/dev", true); err != nil || len(res.Rows) != 2 {
+			t.Fatalf("a tombstone's version: %+v %v", res, err)
+		}
 		// no build of the version arrives again: another body, another platform
 		for _, platform := range []string{"linux_arm64", "osx_arm64"} {
 			other := cppBuild(tn, "geo", "1.0", "d")
@@ -159,14 +214,14 @@ func TestTakeBack(t *testing.T) {
 		if dead, err := s.DeadBuilds(ctx, clock.Add(time.Hour), "", 100); err != nil || len(dead) != 0 {
 			t.Fatalf("dead builds: %v %v", dead, err)
 		}
-		// the stored bodies count, taken back (a) or not (c), released or not; a tombstone's (b) does not
+		// the backlog: a released body counts nothing, taken back (a) or not (c), nor a tombstone's (b)
 		for i, h := range []string{"a", "b", "c"} {
 			bl := blobRec(h, strconv.Itoa(i+1), 3<<20)
 			if err := putBlob(t, s, &bl); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if n, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 2*(3<<20) {
+		if n, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 0 {
 			t.Fatalf("the source's usage: %d %v", n, err)
 		}
 	})
@@ -189,7 +244,7 @@ func TestTakenBackBuildRow(t *testing.T) {
 		a := build("a", "linux_amd64")
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &a) })
 		noErr(t, store.ExecRaw(ctx, s, "INSERT INTO taken_back (id, source, package_type, name, package_version, platform, body_hash, taken_by, "+
-			"written_by, reason, taken_at) VALUES (?, ?, 'duckdb_extension', 'geo', '1.0', 'linux_amd64', ?, 'system:upstream', 'source', "+
+			"reason, taken_at) VALUES (?, ?, 'duckdb_extension', 'geo', '1.0', 'linux_amd64', ?, 'system:upstream', "+
 			"'revoked', ?)", store.NewID(), src, a.BodyHash, store.TimeArg(s, time.Now())))
 		for _, b := range []store.Build{build("a", "linux_amd64")} {
 			if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) }); !errors.Is(err, store.ErrWithdrawn) {
@@ -213,10 +268,11 @@ func TestTakenBackBuildRow(t *testing.T) {
 	})
 }
 
-// Spec 0053 phase 5b-1: the server's take-back of a version the source took back makes its rows the
-// server's (its by and reason), so the source's lift no longer finds them; the server's lift deletes
-// every row of the version, clears the marks, bumps the channels holding the builds and makes the
-// source's rules and follows due; the version arrives again. The lists filter and page.
+// Spec 0053 phase 5b-1: a lift (the server's alone) deletes every row of the version, clears the
+// marks, bumps the channels holding the builds and makes the source's rules and follows due, whether
+// or not a build was marked; the version arrives again. An upstream's cells of the name that refused
+// it (taken_back) or name a lifted row's body lose their ETags, so its next run fetches it again. The
+// lists filter and page.
 func TestLiftTakeBack(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -234,61 +290,46 @@ func TestLiftTakeBack(t *testing.T) {
 		})
 		noErr(t, store.ExecRaw(ctx, s, "INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at, checked_at) "+
 			"VALUES (?, 'geo', ?, 'auto', 'os:1:t', ?, ?)", ch.ID, src, store.TimeArg(s, clock), store.TimeArg(s, clock)))
-		take := func(ver, reason, actor, by string) store.TakeBackResult {
+		take := func(source, ver, reason, actor string) store.TakeBackResult {
 			t.Helper()
 			var res store.TakeBackResult
 			inTx(t, s, func(tx *store.Tx) error {
 				var err error
-				res, err = tx.TakeBack(ctx, src, "duckdb_extension", "geo", ver, reason, actor, by)
+				res, err = tx.TakeBack(ctx, source, "duckdb_extension", "geo", ver, reason, actor, false)
 				return err
 			})
 			return res
 		}
-		lift := func(ver, by string) (res store.LiftResult, err error) {
+		lift := func(source, ver string) (res store.LiftResult, err error) {
 			err = s.InTx(ctx, "", func(tx *store.Tx) error {
 				var err error
-				res, err = tx.LiftTakeBack(ctx, src, "duckdb_extension", "geo", ver, by)
+				res, err = tx.LiftTakeBack(ctx, source, "duckdb_extension", "geo", ver)
 				return err
 			})
 			return res, err
 		}
-		take("1.0", "CVE", "principal:acme/dev", store.WrittenBySource)
-		take("2.0", "pulled", "principal:acme/dev", store.WrittenBySource)
-		// the source lifts what it took back
-		if res, err := lift("2.0", store.WrittenBySource); err != nil || len(res.Rows) != 1 || len(res.Builds) != 0 {
-			t.Fatalf("the source's lift: %+v %v", res, err)
+		take(src, "1.0", "CVE", "principal:acme/dev")
+		take(src, "2.0", "pulled", "server:ops|root")
+		// a version no build arrived of: its row deleted, the rule due all the same
+		if res, err := lift(src, "2.0"); err != nil || len(res.Rows) != 1 || len(res.Builds) != 0 {
+			t.Fatalf("a lift of a version not arrived: %+v %v", res, err)
 		}
-		if _, err := lift("2.0", ""); !errors.Is(err, store.ErrNotFound) {
+		if n, _ := store.CountRaw(ctx, s, "channel_sources", "checked_at IS NULL AND due_at = ?", store.TimeArg(s, clock)); n != 1 {
+			t.Errorf("the rule is not due after a lift that unmarked nothing: %d", n)
+		}
+		if _, err := lift(src, "2.0"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a version taken back by none: %v", err)
-		}
-		// the server's take-back of the source's rows: the server's from then on
-		if res := take("1.0", "CVE-2026-0002", "server:ops|root", store.WrittenByServer); res.Already || len(res.Rows) != 2 || len(res.Builds) != 0 {
-			t.Fatalf("the server's take-back: %+v", res)
-		}
-		if res := take("1.0", "again", "server:ops|root", store.WrittenByServer); !res.Already {
-			t.Fatalf("again: %+v", res)
-		}
-		if res := take("1.0", "again", "principal:acme/dev", store.WrittenBySource); !res.Already {
-			t.Fatalf("the source again: %+v", res)
 		}
 		rows, err := s.TakeBacks(ctx, store.TakeBackFilter{Source: src})
 		if err != nil || len(rows) != 2 {
 			t.Fatalf("listed: %+v %v", rows, err)
-		}
-		for _, r := range rows {
-			if r.WrittenBy != store.WrittenByServer || r.By != "server:ops|root" || r.Reason != "CVE-2026-0002" {
-				t.Errorf("a row made the server's: %+v", r)
-			}
-		}
-		if _, err := lift("1.0", store.WrittenBySource); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("the source lifts the server's rows: %v", err)
 		}
 		// filters and pages
 		for _, c := range []struct {
 			f    store.TakeBackFilter
 			want int
 		}{{store.TakeBackFilter{Name: "geo", Version: "1.0"}, 2}, {store.TakeBackFilter{Name: "tile"}, 0},
-			{store.TakeBackFilter{PackageType: "duckdb_extension", WrittenBy: store.WrittenByServer}, 2},
+			{store.TakeBackFilter{PackageType: "duckdb_extension"}, 2},
 			{store.TakeBackFilter{Source: store.TenantSource("other")}, 0}, {store.TakeBackFilter{Limit: 1}, 1},
 			{store.TakeBackFilter{After: rows[0].ID}, 1}, {store.TakeBackFilter{After: rows[1].ID}, 0}} {
 			if got, err := s.TakeBacks(ctx, c.f); err != nil || len(got) != c.want {
@@ -300,7 +341,7 @@ func TestLiftTakeBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		clock = clock.Add(time.Minute)
-		res, err := lift("1.0", "")
+		res, err := lift(src, "1.0")
 		if err != nil || len(res.Rows) != 2 || len(res.Builds) != 1 || res.Builds[0].ID != b.ID || res.Channels != 1 {
 			t.Fatalf("the server's lift: %+v %v", res, err)
 		}
@@ -323,6 +364,37 @@ func TestLiftTakeBack(t *testing.T) {
 		late := cppBuild(tn, "geo", "1.0", "d")
 		late.Source, late.Platform = src, "linux_arm64"
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &late) })
+
+		// an upstream's: its cells of the name that refused the version, or name a lifted row's body,
+		// fetch it again (no ETag); another name's keep theirs
+		u := testUpstream(t, s, tn, "core")
+		up := store.UpstreamSource(u.ID)
+		ub := cppBuild(tn, "geo", "1.0", "e")
+		ub.Source, ub.Origin = up, store.OriginUpstream
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &ub) })
+		cell := func(version, platform, name, body, outcome string) {
+			inTx(t, s, func(tx *store.Tx) error {
+				return tx.PutCell(ctx, store.UpstreamCell{UpstreamID: u.ID, DuckDBVersion: version, Platform: platform, Name: name, ETag: `"e"`,
+					BodyHash: body, Outcome: outcome, FetchedAt: clock})
+			})
+		}
+		cell("v2.0.0", "linux_amd64", "geo", ub.BodyHash, store.CellLanded)
+		cell("v2.0.0", "linux_arm64", "geo", strings.Repeat("f", 64), store.CellTakenBack)
+		cell("v2.0.0", "osx_arm64", "geo", strings.Repeat("9", 64), store.CellLanded)
+		cell("v2.0.0", "linux_amd64", "tile", strings.Repeat("8", 64), store.CellTakenBack)
+		take(up, "1.0", "CVE", "server:ops|root")
+		if _, err := lift(up, "1.0"); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			platform, name string
+			etag           bool
+		}{{"linux_amd64", "geo", false}, {"linux_arm64", "geo", false}, {"osx_arm64", "geo", true}, {"linux_amd64", "tile", true}} {
+			if n, err := store.CountRaw(ctx, s, "upstream_cells", "upstream_id = ? AND platform = ? AND name = ? AND etag IS NOT NULL", u.ID,
+				c.platform, c.name); err != nil || (n == 1) != c.etag {
+				t.Errorf("the cell %s %s keeps its ETag: %d, want %v (%v)", c.platform, c.name, n, c.etag, err)
+			}
+		}
 	})
 }
 
@@ -372,7 +444,7 @@ func TestTakeBackHolders(t *testing.T) {
 		var res store.TakeBackResult
 		inTx(t, s, func(tx *store.Tx) error {
 			var err error
-			res, err = tx.TakeBack(ctx, src, "duckdb_extension", "geo", "1.0", "CVE", "server:ops|root", store.WrittenByServer)
+			res, err = tx.TakeBack(ctx, src, "duckdb_extension", "geo", "1.0", "CVE", "server:ops|root", false)
 			return err
 		})
 		if res.Channels != 2 || len(res.Holding) != 2 {
@@ -455,7 +527,7 @@ func TestTakeBackRace(t *testing.T) {
 				var res store.TakeBackResult
 				err := s.InTx(ctx, "", func(tx *store.Tx) error {
 					var err error
-					res, err = tx.TakeBack(ctx, src, "duckdb_extension", "geo", ver, "CVE", "os:1:t", store.WrittenByServer)
+					res, err = tx.TakeBack(ctx, src, "duckdb_extension", "geo", ver, "CVE", "os:1:t", false)
 					return err
 				})
 				if err != nil {
@@ -466,10 +538,10 @@ func TestTakeBackRace(t *testing.T) {
 			return done
 		}
 		// the placement first: its release is committed before the take-back reads the channels. The
-		// placement's update of its build (InsertRelease: landed) and the take-back's may deadlock (SQL
-		// Server: the take-back's update lock waits for the placement's shared lock); the victim's
-		// transaction is retried, so when the placement is the victim the take-back went first and the
-		// placement, retried, reads the build taken back: either order is consistent
+		// placement's locked reads of its build (BuildWithdrawn, InsertRelease's shared row lock) and the
+		// take-back's update of it may deadlock on SQL Server; the victim's transaction is retried, so
+		// when the placement is the victim the take-back went first and the placement, retried, reads
+		// the build taken back: either order is consistent
 		first := build("1.0", "a")
 		var done <-chan store.TakeBackResult
 		attempts, placed := 0, false
@@ -501,7 +573,7 @@ func TestTakeBackRace(t *testing.T) {
 		second := build("2.0", "b")
 		seen := make(chan bool, 1)
 		inTx(t, s, func(tx *store.Tx) error {
-			res, err := tx.TakeBack(ctx, src, "duckdb_extension", "geo", "2.0", "CVE", "os:1:t", store.WrittenByServer)
+			res, err := tx.TakeBack(ctx, src, "duckdb_extension", "geo", "2.0", "CVE", "os:1:t", false)
 			if err != nil || len(res.Builds) != 1 {
 				return errors.Join(err, errors.New("not taken back"))
 			}

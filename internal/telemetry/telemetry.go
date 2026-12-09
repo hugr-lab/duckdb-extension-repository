@@ -137,16 +137,17 @@ type Download struct {
 // Gauges read what the observable instruments report; each may be nil. A failing read is logged and
 // its value left out: never the whole export.
 type Gauges struct {
-	Log             *slog.Logger
-	DownloadsActive func() int64
-	UploadsActive   func() int64
-	PullQueue       func() int64
-	EventsDropped   func() int64                                        // cumulative
-	UsageDropped    func() int64                                        // cumulative
-	EventsPending   func(ctx context.Context) (map[string]int64, error) // per sink
-	UpstreamCells   func(ctx context.Context) (map[string]int64, error) // per outcome
-	UpstreamAsks    func(ctx context.Context) (map[string]int64, error) // lazy asks per outcome (spec 0032), cumulative
-	LimitRefusals   func(ctx context.Context) (map[string]int64, error) // refusals by tenant limit (spec 0038), cumulative
+	Log              *slog.Logger
+	DownloadsActive  func() int64
+	UploadsActive    func() int64
+	PullQueue        func() int64
+	EventsDropped    func() int64                                        // cumulative
+	UsageDropped     func() int64                                        // cumulative
+	EventsPending    func(ctx context.Context) (map[string]int64, error) // per sink
+	UpstreamCells    func(ctx context.Context) (map[string]int64, error) // per outcome
+	UpstreamAsks     func(ctx context.Context) (map[string]int64, error) // lazy asks per outcome (spec 0032), cumulative
+	LimitRefusals    func(ctx context.Context) (map[string]int64, error) // refusals by tenant limit (spec 0038), cumulative
+	CatalogueEvicted func() int64                                        // builds evicted for room (spec 0053 phase 5b-1), cumulative
 	// StoreLogin is the database login's kind when it reads a secret service (spec 0027: vault),
 	// with its requests by outcome (cumulative) and the seconds its cached password has left.
 	StoreLogin       string
@@ -231,6 +232,8 @@ func New(mp metric.MeterProvider, tenants Tenants, labels Labels, g Gauges) (*Me
 			per("kista.outcome", g.UpstreamAsks), g.UpstreamAsks != nil},
 		{"kista.tenant.limit.refusals", "{refusal}", "Growth refused by a tenant limit, by limit", true,
 			per("kista.limit", g.LimitRefusals), g.LimitRefusals != nil},
+		{"kista.catalogue.evicted", "{build}", "Upstream builds the trim let go, evicted for room under catalogue.max_bytes", true,
+			value(g.CatalogueEvicted), g.CatalogueEvicted != nil},
 		{"kista.store.login", "{request}", "The database login's password requests by outcome: vault, cached, error, rejected", true,
 			func(_ context.Context, o metric.Observer, i metric.Int64Observable) error {
 				for k, v := range g.StoreLoginCounts() {

@@ -388,8 +388,9 @@ func wireProduce(t *testing.T) wireWorld {
 		res.Sources[0].Counts["revocations"] != 0 {
 		t.Fatalf("the export: %+v", res.Sources)
 	}
-	if m := readBundle(t, bundleData, nil).m; len(m.Sources) != 1 || len(m.Sources[0].Revocations) != 0 {
-		t.Fatalf("the export's revocations: %+v", m.Sources)
+	if p := readBundle(t, bundleData, nil); len(p.m.Sources) != 1 || p.m.Format != bundle.ManifestFormat ||
+		strings.Contains(string(p.manifest), "revocations") {
+		t.Fatalf("the export's revocations: %s", p.manifest)
 	}
 	// the source's index (spec 0050), as anyone reads it: the entry given its metadata and an icon,
 	// then the root, the part it names, the info of the build the part lists, and the icon
@@ -609,9 +610,8 @@ func wireMembers(t *testing.T, name string, data []byte) map[string][]string {
 }
 
 // wireRemoved are the members spec 0053 removed, by part: no producer writes them, and no reader
-// reads them (an unknown member is ignored; a manifest's revocations are read as the format's and
-// never applied): phase 3's feeds, and phase 5b-1's revocations (a site accepts none, an export
-// carries none).
+// reads them (an unknown member is ignored): phase 3's feeds, and phase 5b-1's revocations (a site
+// accepts none, an export carries none, the manifest has no member for them).
 var wireRemoved = map[string][]string{"plan.json": {".feeds", ".accepts_revocations"},
 	"bundle manifest": {".feeds", ".sources[].revocations"}}
 
@@ -717,8 +717,9 @@ func TestWireFixtures(t *testing.T) {
 
 	// the readers: a kista of this binary downstream of the fixtures
 	var plan bundle.Plan
+	// (its accepts_revocations, spec 0053 phase 5b-1, a member no kista reads any more)
 	if err := bundle.Decode(fix["plan.json"], &plan); err != nil || plan.Validate() != nil || len(plan.Sources) != 1 ||
-		!plan.Licenses || !plan.AcceptsRevocations {
+		!plan.Licenses || !strings.Contains(string(fix["plan.json"]), `"accepts_revocations": true`) {
 		t.Fatalf("plan.json: %v %v %+v", err, plan.Validate(), plan)
 	}
 	// a cell the site held when it planned (its etag and body, its entry's versions)
@@ -726,8 +727,23 @@ func TestWireFixtures(t *testing.T) {
 		t.Fatalf("plan.json's cell: %+v", c)
 	}
 	parts := readBundle(t, fix["bundle.kbundle"], plan.BundleKeys)
+	// the revocations an earlier kista's export carried (spec 0053 phase 5b-1: no member of this
+	// binary's manifest; read here from the fixture as written)
+	var carried struct {
+		Sources []struct {
+			Revocations []struct {
+				Name     string `json:"name"`
+				Version  string `json:"version"`
+				Platform string `json:"platform"`
+				BodyHash string `json:"body_hash"`
+			} `json:"revocations"`
+		} `json:"sources"`
+	}
+	if err := json.Unmarshal(parts.manifest, &carried); err != nil || len(carried.Sources) != 1 || len(carried.Sources[0].Revocations) != 1 {
+		t.Fatalf("bundle.kbundle's revocations: %+v %v", carried, err)
+	}
 	if parts.m.Format != bundle.ManifestFormatV2 || len(parts.m.Sources) != 1 || len(parts.m.Sources[0].Licenses) != 1 ||
-		len(parts.m.Sources[0].Revocations) != 1 || len(parts.files["wire"]) == 0 {
+		len(parts.files["wire"]) == 0 {
 		t.Fatalf("bundle.kbundle's manifest: %+v", parts.m)
 	}
 	net := &wireNet{sent: map[string][]byte{}, got: map[string][]byte{}, replay: map[string][]byte{
@@ -738,7 +754,7 @@ func TestWireFixtures(t *testing.T) {
 	}}
 	r := newWireKista(t, net, "T")
 	keys := wellKnownKeys(t, fix["well-known.json"])
-	revoked := parts.m.Sources[0].Revocations[0]
+	revoked := carried.Sources[0].Revocations[0]
 	// the revoked build is one a downstream held before the source revoked it (a revoked release is
 	// served and exported no more): each upstream here is given it, as its record only
 	hold := func(tenant string, u store.Upstream) store.Build {

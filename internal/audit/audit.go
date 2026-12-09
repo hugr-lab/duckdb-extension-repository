@@ -190,15 +190,16 @@ var catalogue = map[Kind][]string{
 		"key", "fingerprint", "upstream", "url", "upstream_key", "trigger", "bundle"},
 	// spec 0053 phase 5b-1: a tombstone; its source, and how many dead releases the server's purge of a
 	// taken-back build dropped first (each told as release.purge in its channel's tenant)
-	"catalogue.purge": {"build", "source", "name", "version", "platform", "slot", "body_hash", "package_type", "releases", "reason", "key"},
+	"catalogue.purge": {"build", "source", "name", "version", "platform", "slot", "body_hash", "package_type", "releases"},
 	// spec 0033 phase A2: a channel's hold (spec 0053 phase 4d: a source's goes)
 	"catalogue.hold": {"channel", "hold", "before"},
 	// spec 0053 phase 5b-1: a version of a source taken back (spec 0033 phase B's withdrawal), told in
 	// the source's tenant and at the server (who took it back, the builds it marked, the rows it wrote
-	// or made the server's, how many channels it bumped), and to every other tenant whose channels
-	// hold its builds (by system:take-back, without who took it back; its builds and channels there);
-	// its lift likewise (the lists last: an event over MaxData keeps its first fields)
-	"catalogue.withdrawn": {"source", "name", "version", "package_type", "reason", "by", "channels", "builds", "rows"},
+	// or gave a new reason, how many channels it bumped; already: taken back again, a new reason), and
+	// to every other tenant whose channels hold its builds (by system:take-back, without who took it
+	// back; its builds and channels there); its lift (a server administrator's) likewise (the lists
+	// last: an event over MaxData keeps its first fields)
+	"catalogue.withdrawn": {"source", "name", "version", "package_type", "reason", "by", "already", "channels", "builds", "rows"},
 	"catalogue.lift":      {"source", "name", "version", "package_type", "by", "channels", "builds", "rows"},
 	// spec 0036: an entry's metadata written (the new summary, "" cleared; the icons' hashes, "" for
 	// none; spec 0050: the new links and licence text, "" for none; a signed write's key, its id and

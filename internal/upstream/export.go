@@ -95,7 +95,8 @@ var (
 
 // The export's reasons for cells it does not export.
 const (
-	whyWithdrawn   = "withdrawn on the exporting kista"
+	whyWithdrawn   = "withdrawn on the exporting kista" // a channel's release yanked or deprecated
+	whyTakenBack   = "taken back on the exporting kista"
 	whyBlocked     = "blocked on the exporting kista"
 	whyPullThrough = "never fetched by pull-through"
 	whyMatrix      = "outside the exporting matrix"
@@ -104,6 +105,15 @@ const (
 	whyNoBody      = "the body is not available on the exporting kista"
 	whyVersions    = "no release of the plan's versions on the exporting kista"
 )
+
+// takenBack is a taken-back build's detail (spec 0053 phase 5b-1: the reason goes with the mark
+// wherever it is shown, never who took it back).
+func takenBack(reason string) string {
+	if reason == "" {
+		return whyTakenBack
+	}
+	return whyTakenBack + ": " + reason
+}
 
 // xsource is a plan source being exported.
 type xsource struct {
@@ -626,10 +636,20 @@ func view(pc bundle.PlanCell, private bool) (all, allowed release.Visible) {
 }
 
 // unservable explains a cell the channel serves nothing for in the view: a private release, a
-// withdrawn one, or none of the plan's versions; missing with no reason otherwise.
-func unservable(snap *release.Snapshot, pc bundle.PlanCell, all release.Visible) (bundle.Cell, bool) {
+// release of a taken-back build (with its reason; a private one without -private is private), a
+// yanked or deprecated one, or none of the plan's versions; missing with no reason otherwise.
+func unservable(snap *release.Snapshot, pc bundle.PlanCell, all release.Visible, private bool) (bundle.Cell, bool) {
 	if snap.Flat(pc.DuckDBVersion, pc.Platform, pc.Name, all) != nil {
 		return rejected(whyPrivate), true
+	}
+	for i := range snap.Withdrawn { // spec 0053 phase 5b-1
+		c := &snap.Withdrawn[i]
+		if c.Name == pc.Name && c.Platform == pc.Platform && all(c) && release.Serves(c, pc.DuckDBVersion, snap.CAPIs) {
+			if !private && c.Visibility != store.Public {
+				return rejected(whyPrivate), true
+			}
+			return rejected(takenBack(c.WithdrawnReason)), true
+		}
 	}
 	for _, c := range snap.Group(pc.Name, pc.Platform) {
 		if all(c) && release.Serves(c, pc.DuckDBVersion, snap.CAPIs) && (c.State == store.ReleaseYanked || c.State == store.ReleaseDeprecated) {
@@ -717,8 +737,12 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 		return rejected(whyPrivate), nil, nil
 	case len(pc.Versions) > 0 && !slices.Contains(pc.Versions, b.PackageVersion):
 		return missing(whyVersions), nil, nil
-	case b.Withdrawn():
-		return rejected(whyWithdrawn), nil, nil
+	case b.Withdrawn(): // spec 0053 phase 5b-1: with its take-back's reason
+		reason, err := x.s.Store.TakenBackReason(ctx, b)
+		if err != nil {
+			return bundle.Cell{}, nil, err
+		}
+		return rejected(takenBack(reason)), nil, nil
 	case x.blocked[b.BodyHash]:
 		return rejected(whyBlocked), nil, nil
 	}
@@ -792,7 +816,7 @@ func (x *exporter) fromChannel(ctx context.Context, src *xsource, pc bundle.Plan
 	all, allowed := view(pc, src.private)
 	best := snap.Flat(pc.DuckDBVersion, pc.Platform, pc.Name, allowed)
 	if best == nil {
-		c, _ := unservable(snap, pc, all)
+		c, _ := unservable(snap, pc, all, src.private)
 		return c, nil, nil
 	}
 	c := bundle.Cell{BodyHash: best.BodyHash, FetchedAt: x.clamp(best.CreatedAt), Authenticated: best.Visibility == store.Private}

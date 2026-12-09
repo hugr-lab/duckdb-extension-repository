@@ -56,6 +56,8 @@ func TestMetrics(t *testing.T) {
 		StoreLoginExpiry: func() int64 { return 42 },
 		// spec 0038: refusals by tenant limit
 		LimitRefusals: func(context.Context) (map[string]int64, error) { return map[string]int64{"bytes": 4}, nil },
+		// spec 0053 phase 5b-1: builds evicted for room
+		CatalogueEvicted: func() int64 { return 6 },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +131,9 @@ func TestMetrics(t *testing.T) {
 	lr := got["kista.tenant.limit.refusals"].Data.(metricdata.Sum[int64])
 	if v, _ := lr.DataPoints[0].Attributes.Value("kista.limit"); v.AsString() != "bytes" || lr.DataPoints[0].Value != 4 || !lr.IsMonotonic {
 		t.Fatalf("limit refusals: %+v", lr)
+	}
+	if ev := got["kista.catalogue.evicted"].Data.(metricdata.Sum[int64]); len(ev.DataPoints) != 1 || ev.DataPoints[0].Value != 6 || !ev.IsMonotonic {
+		t.Fatalf("evicted: %+v", ev)
 	}
 	if _, ok := got["kista.uploads.active"]; ok {
 		t.Fatal("an instrument without its source")

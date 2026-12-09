@@ -68,9 +68,11 @@ type catalogueBuildJSON struct {
 	CreatedAt     string `json:"created_at"`
 	// State is available or withdrawn (spec 0033 phase B)
 	State string `json:"state"`
-	// WithdrawnAt: when it was taken back (spec 0033 phase B; spec 0053 phase 5b-1: why is its
-	// take-back's, …/catalogue/take-backs); omitted for none
-	WithdrawnAt string `json:"withdrawn_at,omitempty"`
+	// WithdrawnAt and WithdrawnReason: when and why it was taken back (spec 0033 phase B; spec 0053
+	// phase 5b-1: its take-back row's reason, whatever its source and whoever reads it; never who
+	// took it back); omitted for none
+	WithdrawnAt     string `json:"withdrawn_at,omitempty"`
+	WithdrawnReason string `json:"withdrawn_reason,omitempty"`
 	// Placed is where it is released
 	Placed []store.Placed `json:"placed"`
 }
@@ -166,11 +168,12 @@ type publishedJSON struct {
 	Placed *[]store.Placed `json:"placed,omitempty"`
 }
 
-// publishToCatalogue publishes into the catalogue as the tenant's source (spec 0033): publish on
-// the name tenant-wide. It is the developer kit's route (spec 0053 phase 4c; phase 4d: the one
-// publication route): the build is placed at once by the channels whose rules or follows take the
-// tenant's own source, as an upstream's arrivals are (spec 0053 phase 5a-3), after the upload slot
-// is released; the answer says where it is released.
+// publishToCatalogue publishes into the catalogue as the tenant's source (spec 0033): a tenant
+// administrator's upload by hand (admin on the tenant; spec 0053 phase 5b-1: with
+// publishers.tenant_keys on) or a publisher key's signed request. It is the developer kit's route
+// (spec 0053 phase 4c; phase 4d: the one publication route): the build is placed at once by the
+// channels whose rules or follows take the tenant's own source, as an upstream's arrivals are (spec
+// 0053 phase 5a-3), after the upload slot is released; the answer says where it is released.
 func (h *Handler) publishToCatalogue(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	u, ok := h.readUpload(w, r, c)
 	if !ok {
@@ -217,30 +220,30 @@ type takeBackJSON struct {
 	Version     string `json:"version"`
 	// Platform and BodyHash are the build's; both empty for the version's row (no build of the
 	// version arrives again)
-	Platform  string `json:"platform"`
-	BodyHash  string `json:"body_hash"`
-	By        string `json:"by"`
-	WrittenBy string `json:"written_by"` // source or server: whose lift it is
-	Reason    string `json:"reason"`
-	TakenAt   string `json:"taken_at"`
-	Fanned    bool   `json:"fanned"` // the other tenants holding its build were told
+	Platform string `json:"platform"`
+	BodyHash string `json:"body_hash"`
+	By       string `json:"by"`
+	Reason   string `json:"reason"`
+	TakenAt  string `json:"taken_at"`
 }
 
 func takeBackOf(label string, r store.TakenBack) takeBackJSON {
 	return takeBackJSON{ID: r.ID, Source: label, PackageType: shownType(r.PackageType), Name: r.Name, Version: r.Version, Platform: r.Platform,
-		BodyHash: r.BodyHash, By: r.By, WrittenBy: r.WrittenBy, Reason: r.Reason, TakenAt: timeOf(r.At), Fanned: !r.FannedAt.IsZero()}
+		BodyHash: r.BodyHash, By: r.By, Reason: r.Reason, TakenAt: timeOf(r.At)}
 }
 
 // takeBack takes back a version of the tenant's own source (spec 0053 phase 5b-1): POST
 // …/tenants/{t}/catalogue/extensions/{ext}/versions/{v}/take-back[?type=] {"reason": …}, its
-// administrators'. The answer names the rows written and whether it was taken back already.
+// administrators', a version of which the source holds a build (404 otherwise). The answer names the
+// rows written (or given the new reason) and whether it was taken back already.
 func (h *Handler) takeBack(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	h.takeBackOn(w, r, c, p["t"], "", p)
 }
 
 // serverTakeBack takes back a version of any source (spec 0053 phase 5b-1): POST
 // /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back[?type=] {"reason": …}, a server
-// administrator's; the source is tenant:<name> or upstream:<id>.
+// administrator's; the source is tenant:<name> or upstream:<id>, the version one that may not have
+// arrived yet.
 func (h *Handler) serverTakeBack(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	h.takeBackOn(w, r, c, "", p["source"], p)
 }
@@ -311,32 +314,17 @@ func (h *Handler) takeBacksOn(w http.ResponseWriter, r *http.Request, c caller, 
 	reply(w, r, http.StatusOK, list("take_backs", out, next), "", noStore)
 }
 
-// lift lifts what the tenant took back of a version of its own source (spec 0053 phase 5b-1):
-// DELETE …/tenants/{t}/catalogue/take-backs?name=&version=[&type=], its administrators'; a version
-// the server took back is not found.
-func (h *Handler) lift(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	h.liftOn(w, r, c, p["t"], "")
-}
-
 // serverLift lifts every take-back of a version of any source (spec 0053 phase 5b-1): DELETE
-// /api/v1/catalogue/take-backs?source=&name=&version=[&type=], a server administrator's.
+// /api/v1/catalogue/take-backs?source=&name=&version=[&type=], a server administrator's (a
+// take-back is server-wide: only the server lifts it).
 func (h *Handler) serverLift(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	source := r.URL.Query().Get("source")
-	if source == "" {
+	q := r.URL.Query()
+	if q.Get("source") == "" || q.Get("name") == "" || q.Get("version") == "" {
 		problem(w, http.StatusBadRequest, typeInvalid, "source, name and version name the version to lift")
 		return
 	}
-	h.liftOn(w, r, c, "", source)
-}
-
-func (h *Handler) liftOn(w http.ResponseWriter, r *http.Request, c caller, tenant, source string) {
-	q := r.URL.Query()
-	if q.Get("name") == "" || q.Get("version") == "" {
-		problem(w, http.StatusBadRequest, typeInvalid, "name and version name the version to lift")
-		return
-	}
 	a, _ := c.actor()
-	l, err := h.o.Releases.LiftTakeBack(r.Context(), a, tenant, source, reqType(r), q.Get("name"), q.Get("version"))
+	l, err := h.o.Releases.LiftTakeBack(r.Context(), a, q.Get("source"), reqType(r), q.Get("name"), q.Get("version"))
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
@@ -403,7 +391,7 @@ func catalogueBuildOf(b store.Build, placed []store.Placed) catalogueBuildJSON {
 		BodyHash: b.BodyHash, Visibility: b.Visibility, Origin: b.Origin, Checked: b.Checked, CreatedAt: timeOf(b.CreatedAt), Placed: placed,
 		State: "available"}
 	if b.Withdrawn() {
-		bj.State, bj.WithdrawnAt = "withdrawn", timeOf(b.WithdrawnAt)
+		bj.State, bj.WithdrawnAt, bj.WithdrawnReason = "withdrawn", timeOf(b.WithdrawnAt), b.WithdrawnReason
 	}
 	if b.CAPI != nil {
 		bj.CAPI = b.CAPI.String()

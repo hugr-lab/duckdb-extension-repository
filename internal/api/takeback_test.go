@@ -9,14 +9,16 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 )
 
-// Spec 0053 phase 5b-1: the tenant's administrators take back a version of its own source (POST
-// …/tenants/{t}/catalogue/extensions/{ext}/versions/{v}/take-back), list and lift what it took back;
-// a server administrator takes back any source's (POST /api/v1/catalogue/{source}/…/take-back,
-// tenant:<name> or upstream:<id>), lists every take-back and lifts any. A publisher key, an
-// installer and another tenant's administrator are refused; the withdraw route is gone. A
-// taken-back version is served nowhere, shown withdrawn with its reason, never made current or
-// placed again, purged by nobody while released (spec 0053 phase 5b-1: 409), and its body never
-// arrives again.
+// Spec 0053 phase 5b-1: the tenant's administrators take back a version of its own source of which it
+// holds a build, a purged build's tombstone included (POST
+// …/tenants/{t}/catalogue/extensions/{ext}/versions/{v}/take-back), and list its source's rows; a
+// server administrator takes back any source's version, one not arrived too (POST
+// /api/v1/catalogue/{source}/…/take-back, tenant:<name> or upstream:<id>, a not-found hinting the
+// forms), lists every take-back and alone lifts one (the tenant's lift route is gone). A second
+// take-back gives the rows its reason and is served. A publisher key, an installer and another
+// tenant's administrator are refused; the withdraw route is gone. A taken-back version is served
+// nowhere, shown withdrawn with its reason wherever it is shown (never who took it back), never made
+// current or placed again, purged by nobody while released (409), and its body never arrives again.
 func TestTakeBackRoutes(t *testing.T) {
 	m := newMgmt(t)
 	ta, sa := m.toks["tenant admin"], m.toks["server admin"]
@@ -60,40 +62,36 @@ func TestTakeBackRoutes(t *testing.T) {
 	call(404, "POST", W, m.toks["no grants"], `{"reason":"CVE-2026-0001"}`)
 	call(401, "POST", W, m.toks["other admin"], `{"reason":"CVE-2026-0001"}`) // another tenant's token is none here
 	// an extension administrator of the name is no tenant administrator: refused, whatever the route
-	// names (the take-backs' list and lift too)
+	// names (the take-backs' list too)
 	if _, err := m.env.adm.AddGrant(ctx, admin, "acme", "subject:corp|eve", []string{"admin"}, tenants.GrantOn{Package: "geo_tools"}); err != nil {
 		t.Fatal(err)
 	}
 	call(404, "POST", W, m.toks["ext admin"], `{"reason":"CVE-2026-0001"}`)
 	call(404, "GET", T+"/catalogue/take-backs", m.toks["ext admin"], "")
-	call(404, "DELETE", T+"/catalogue/take-backs?name=geo_tools&version=1.0", m.toks["ext admin"], "")
 	call(400, "POST", W, ta, `{"reason":""}`)
 	call(400, "POST", W+"?type=nope", ta, `{"reason":"x"}`)
 	// the withdraw route is gone
 	call(404, "POST", T+"/catalogue/tenant:acme/extensions/geo_tools/versions/1.0/withdraw", sa, `{"reason":"x"}`)
-	// a version the source does not have: its row, and none of it ever arrives
-	if r := call(200, "POST", T+"/catalogue/extensions/geo_tools/versions/9.9/take-back", ta, `{"reason":"x"}`); r.json(t)["already"] != false ||
-		len(r.json(t)["rows"].([]any)) != 1 || len(r.json(t)["builds"].([]any)) != 0 {
-		t.Fatalf("a version not arrived: %s", r.body)
-	}
+	// a version the source has no build of: not the tenant's to take back (the server's may)
+	call(404, "POST", T+"/catalogue/extensions/geo_tools/versions/9.9/take-back", ta, `{"reason":"x"}`)
 	r = call(200, "POST", W, ta, `{"reason":"CVE-2026-0001"}`)
 	var tb struct {
 		Source, Name, Version, Reason string
 		Already                       bool
 		Builds                        []string
-		Rows                          []struct {
-			ID, Source, Platform, By, Reason string
-			WrittenBy                        string `json:"written_by"`
-			BodyHash                         string `json:"body_hash"`
-			Fanned                           bool
-		}
+		Rows                          []map[string]any
 	}
 	if json.Unmarshal(r.body, &tb) != nil || tb.Source != "tenant:acme" || tb.Version != "1.0" || tb.Already || len(tb.Builds) != 1 ||
-		tb.Builds[0] != build || len(tb.Rows) != 2 || tb.Rows[0].WrittenBy != "source" || tb.Rows[0].Reason != "CVE-2026-0001" ||
-		tb.Rows[0].Source != "tenant:acme" || !tb.Rows[0].Fanned {
+		tb.Builds[0] != build || len(tb.Rows) != 2 || tb.Rows[0]["reason"] != "CVE-2026-0001" || tb.Rows[0]["source"] != "tenant:acme" {
 		t.Fatalf("taken back: %s", r.body)
 	}
-	if r := call(200, "POST", W, ta, `{"reason":"again"}`); r.json(t)["already"] != true {
+	for _, gone := range []string{"written_by", "fanned"} {
+		if _, ok := tb.Rows[0][gone]; ok {
+			t.Fatalf("a row's %s: %s", gone, r.body)
+		}
+	}
+	// the same reason again changes nothing
+	if r := call(200, "POST", W, ta, `{"reason":"CVE-2026-0001"}`); r.json(t)["already"] != true || len(r.json(t)["rows"].([]any)) != 0 {
 		t.Fatalf("taken back again: %s", r.body)
 	}
 	if r := m.call(t, "GET", geoPath, m.toks["install"], ""); r.status != 404 {
@@ -109,7 +107,7 @@ func TestTakeBackRoutes(t *testing.T) {
 	// shown withdrawn with its reason: the release, the index's row and item, the catalogue and the
 	// entry (whose build shows when, the take-back why)
 	rel := call(200, "GET", T+"/channels/prod/extensions/geo_tools/releases", ta, "").json(t)["releases"].([]any)[0].(map[string]any)
-	if rel["withdrawn"] != true {
+	if rel["withdrawn"] != true || rel["withdrawn_reason"] != "CVE-2026-0001" {
 		t.Fatalf("the release shows it: %v", rel)
 	}
 	if r := call(200, "GET", T+"/channels/prod/extensions/geo_tools", ta, ""); !strings.Contains(string(r.body), `"withdrawn":true`) ||
@@ -124,7 +122,7 @@ func TestTakeBackRoutes(t *testing.T) {
 		t.Fatalf("the catalogue shows it: %s", r.body)
 	}
 	if r := call(200, "GET", T+"/catalogue/tenant:acme/extensions/geo_tools", ta, ""); !strings.Contains(string(r.body), `"state":"withdrawn"`) ||
-		!strings.Contains(string(r.body), `"withdrawn_at"`) || strings.Contains(string(r.body), `withdrawn_reason`) {
+		!strings.Contains(string(r.body), `"withdrawn_at"`) || !strings.Contains(string(r.body), `"withdrawn_reason":"CVE-2026-0001"`) {
 		t.Fatalf("the entry shows it: %s", r.body)
 	}
 
@@ -137,20 +135,30 @@ func TestTakeBackRoutes(t *testing.T) {
 	}
 	problem(m.upload(t, T+"/catalogue/extensions/geo_tools/builds"+q, key, geo), "the body again")
 
+	// a purged build's tombstone is a build of its version: the tenant takes it back
+	r = m.upload(t, T+"/catalogue/extensions/geo_tools/builds?version=1.1&platform=linux_amd64", key, built(t, "1.1", "geo_tools_duckdb_cpp_init"))
+	if r.status != 201 {
+		t.Fatalf("1.1: %d %s", r.status, r.body)
+	}
+	call(204, "DELETE", T+"/catalogue/builds/"+r.json(t)["id"].(string), ta, "")
+	if r := call(200, "POST", T+"/catalogue/extensions/geo_tools/versions/1.1/take-back", ta, `{"reason":"x"}`); len(r.json(t)["rows"].([]any)) != 2 {
+		t.Fatalf("a tombstone's version: %s", r.body)
+	}
+
 	// the tenant's list: its own source's rows, paged; never another's or an installer's
 	const L = T + "/catalogue/take-backs"
-	if rows := call(200, "GET", L, ta, "").json(t)["take_backs"].([]any); len(rows) != 3 {
+	if rows := call(200, "GET", L, ta, "").json(t)["take_backs"].([]any); len(rows) != 4 {
 		t.Fatalf("the tenant's take-backs: %v", rows)
 	}
 	if rows := call(200, "GET", L+"?name=geo_tools&version=1.0", ta, "").json(t)["take_backs"].([]any); len(rows) != 2 {
 		t.Fatalf("a version's: %v", rows)
 	}
-	page := call(200, "GET", L+"?limit=2", ta, "").json(t)
+	page := call(200, "GET", L+"?limit=3", ta, "").json(t)
 	next, _ := page["next"].(string)
-	if len(page["take_backs"].([]any)) != 2 || next == "" {
+	if len(page["take_backs"].([]any)) != 3 || next == "" {
 		t.Fatalf("a page: %v", page)
 	}
-	if rows := call(200, "GET", L+"?limit=2&cursor="+next, ta, "").json(t)["take_backs"].([]any); len(rows) != 1 {
+	if rows := call(200, "GET", L+"?limit=3&cursor="+next, ta, "").json(t)["take_backs"].([]any); len(rows) != 1 {
 		t.Fatalf("the next page: %v", rows)
 	}
 	call(404, "GET", L, m.toks["install"], "")
@@ -165,15 +173,33 @@ func TestTakeBackRoutes(t *testing.T) {
 	call(404, "DELETE", S+"/take-backs?source=tenant:acme&name=geo_tools&version=1.0", ta, "")
 	call(404, "POST", S+"/tenant:nope/extensions/geo_tools/versions/2.0/take-back", sa, `{"reason":"x"}`)
 	call(400, "POST", S+"/publisher:ci/extensions/geo_tools/versions/2.0/take-back", sa, `{"reason":"x"}`)
-	if r := call(200, "POST", S+"/upstream:"+upstream+"/extensions/json/versions/1.0/take-back", sa, `{"reason":"pulled"}`); r.json(t)["source"] != "upstream:"+upstream {
+	// an upstream named by its name, not its id: the not-found says the forms
+	if r := call(404, "POST", S+"/upstream:repo/extensions/json/versions/1.0/take-back", sa, `{"reason":"x"}`); !strings.Contains(r.json(t)["detail"].(string), "upstream:<id>") {
+		t.Fatalf("an upstream by its name: %s", r.body)
+	}
+	if r := call(404, "GET", S+"/take-backs?source=upstream:repo", sa, ""); !strings.Contains(r.json(t)["detail"].(string), "upstream:<id>") {
+		t.Fatalf("an upstream's list by its name: %s", r.body)
+	}
+	// the upstream's answer shows its id, the form the server's routes take
+	if r := call(200, "GET", T+"/upstreams/repo", sa, ""); r.json(t)["id"] != upstream {
+		t.Fatalf("the upstream's id: %s", r.body)
+	}
+	// a version not arrived yet: the server's to take back
+	if r := call(200, "POST", S+"/upstream:"+upstream+"/extensions/json/versions/1.0/take-back", sa, `{"reason":"pulled"}`); r.json(t)["source"] != "upstream:"+upstream ||
+		len(r.json(t)["rows"].([]any)) != 1 {
 		t.Fatalf("the server's take-back of an upstream's: %s", r.body)
 	}
-	// the server's take-back of what the tenant took back: the server's from then on
+	// the server takes back what the tenant took back: taken back again, the rows' reason its own,
+	// served in the channel's snapshot from then on
 	r = call(200, "POST", S+"/tenant:acme/extensions/geo_tools/versions/1.0/take-back", sa, `{"reason":"CVE-2026-0002"}`)
-	if r.json(t)["already"] != false || !strings.Contains(string(r.body), `"written_by":"server"`) {
+	if r.json(t)["already"] != true || len(r.json(t)["rows"].([]any)) != 2 || strings.Contains(string(r.body), "written_by") ||
+		r.json(t)["rows"].([]any)[0].(map[string]any)["reason"] != "CVE-2026-0002" {
 		t.Fatalf("the server's take-back: %s", r.body)
 	}
-	if rows := call(200, "GET", S+"/take-backs", sa, "").json(t)["take_backs"].([]any); len(rows) != 4 {
+	if r := call(200, "GET", T+"/channels/prod/extensions/geo_tools", ta, ""); !strings.Contains(string(r.body), `"withdrawn_reason":"CVE-2026-0002"`) {
+		t.Fatalf("the index's row after the server's reason: %s", r.body)
+	}
+	if rows := call(200, "GET", S+"/take-backs", sa, "").json(t)["take_backs"].([]any); len(rows) != 5 {
 		t.Fatalf("every take-back: %v", rows)
 	}
 	if rows := call(200, "GET", S+"/take-backs?source="+url.QueryEscape("upstream:"+upstream), sa, "").json(t)["take_backs"].([]any); len(rows) != 1 ||
@@ -181,14 +207,14 @@ func TestTakeBackRoutes(t *testing.T) {
 		t.Fatalf("an upstream's take-backs: %v", rows)
 	}
 
-	// lifts: the tenant's of what it took back (never the server's); the server's of any
-	call(400, "DELETE", L+"?name=geo_tools", ta, "")
-	call(404, "DELETE", L+"?name=geo_tools&version=1.0", ta, "")
-	call(404, "DELETE", "/api/v1/tenants/other/catalogue/take-backs?name=geo_tools&version=9.9", m.toks["other admin"], "")
-	if r := call(200, "DELETE", L+"?name=geo_tools&version=9.9", ta, ""); len(r.json(t)["lifted"].([]any)) != 1 {
-		t.Fatalf("the tenant's lift: %s", r.body)
-	}
+	// lifts: the server's alone (the tenant's route lifts nothing)
+	call(405, "DELETE", L+"?name=geo_tools&version=1.1", ta, "")
+	call(405, "DELETE", L+"?name=geo_tools&version=1.1", sa, "")
 	call(400, "DELETE", S+"/take-backs?name=geo_tools&version=1.0", sa, "")
+	call(400, "DELETE", S+"/take-backs?source=tenant:acme&name=geo_tools", sa, "")
+	if r := call(200, "DELETE", S+"/take-backs?source=tenant:acme&name=geo_tools&version=1.1", sa, ""); len(r.json(t)["lifted"].([]any)) != 2 {
+		t.Fatalf("the server's lift of a tombstone's version: %s", r.body)
+	}
 	if r := call(200, "DELETE", S+"/take-backs?source=tenant:acme&name=geo_tools&version=1.0", sa, ""); len(r.json(t)["lifted"].([]any)) != 2 ||
 		len(r.json(t)["builds"].([]any)) != 1 {
 		t.Fatalf("the server's lift: %s", r.body)

@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
@@ -53,26 +54,27 @@ func slotErr(origin string, err error) error {
 	return fmt.Errorf("%w: %v", ErrSlot, err)
 }
 
-// room refuses a new build of a source whose catalogue backlog (its stored bodies: SourceUsage)
-// holds as many bytes as it may (catalogue.max_bytes), once the builds it may evict are gone
-// (sourceRoom); a body the source has already is no new entry, and an administrator's add is not
-// bounded. The use is read outside any lock: concurrent intakes may pass it together (bounded by
-// the upload slots).
-func (s *Service) room(ctx context.Context, tenantID string, b store.Build, size int64, admin bool) error {
+// room refuses a new build of a source whose catalogue backlog (its stored bodies no release holds:
+// SourceUsage) holds as many bytes as it may (catalogue.max_bytes), once the builds it may evict are
+// gone (sourceRoom; dry: counted, nothing deleted); a body the source has already is no new entry,
+// and an administrator's add is not bounded. The use is read outside any lock: concurrent intakes
+// may pass it together (bounded by the upload slots).
+func (s *Service) room(ctx context.Context, tenantID string, b store.Build, size int64, admin, dry bool) error {
 	if admin || s.MaxBytes <= 0 {
 		return nil
 	}
 	if _, ok, err := s.Store.BuildOf(ctx, tenantID, b.PackageType, b.Source, b.Name, b.BodyHash); err != nil || ok {
 		return usageErr(err)
 	}
-	return s.sourceRoom(ctx, tenantID, b.Source, size)
+	return s.sourceRoom(ctx, tenantID, b.Source, size, dry)
 }
 
 // sourceRoom refuses one more entry of size bytes in a source's catalogue backlog (spec 0033) past
-// catalogue.max_bytes. At the bound the source's least recently used builds neither landed nor held
-// by a release (an upstream's the trim let go that the collector has not deleted yet) are deleted
-// first, as the collector would, and the backlog read again (spec 0053 phase 5b-1).
-func (s *Service) sourceRoom(ctx context.Context, tenantID, source string, size int64) error {
+// catalogue.max_bytes. At the bound an upstream's least recently used builds the trim let go
+// (unlanded, not taken back, that no release holds, not yet collected) are deleted first, as the
+// collector would, and the backlog read again (spec 0053 phase 5b-1); a dry run deletes nothing and
+// counts their bodies as freed. A tenant's own source evicts nothing: its builds stay until purged.
+func (s *Service) sourceRoom(ctx context.Context, tenantID, source string, size int64, dry bool) error {
 	bytes, err := s.Store.SourceUsage(ctx, tenantID, source)
 	if err != nil {
 		return usageErr(err)
@@ -80,33 +82,61 @@ func (s *Service) sourceRoom(ctx context.Context, tenantID, source string, size 
 	if s.MaxBytes <= 0 || bytes+size <= s.MaxBytes {
 		return nil
 	}
-	if freed, err := s.evict(ctx, source, bytes+size-s.MaxBytes); err != nil {
-		return usageErr(err)
-	} else if freed > 0 {
-		if bytes, err = s.Store.SourceUsage(ctx, tenantID, source); err != nil {
+	upstream := strings.HasPrefix(source, store.SourceUpstreamPrefix)
+	switch {
+	case upstream && dry:
+		freeable, err := s.Store.EvictableBytes(ctx, source)
+		if err != nil {
 			return usageErr(err)
+		}
+		bytes -= freeable
+	case upstream:
+		if freed, err := s.evict(ctx, source, bytes+size-s.MaxBytes); err != nil {
+			return usageErr(err)
+		} else if freed > 0 {
+			if bytes, err = s.Store.SourceUsage(ctx, tenantID, source); err != nil {
+				return usageErr(err)
+			}
 		}
 	}
 	if bytes+size <= s.MaxBytes {
 		return nil
 	}
-	if strings.HasPrefix(source, store.SourceTenantPrefix) {
-		return fmt.Errorf("%w (catalogue.max_bytes): the tenant's administrators purge builds of its own source that no release holds "+
-			"(DELETE …/catalogue/builds/{id}), or a server administrator raises catalogue.max_bytes", store.ErrCatalogueFull)
+	if !upstream {
+		return fmt.Errorf("%w (catalogue.max_bytes): the source's builds no release holds fill it; the tenant's administrators purge "+
+			"builds no release holds (DELETE …/catalogue/builds/{id}), or a server administrator raises catalogue.max_bytes",
+			store.ErrCatalogueFull)
 	}
-	return fmt.Errorf("%w (catalogue.max_bytes): the upstream's landed builds (those its cells hold, a channel's delay keeps, or of its "+
-		"newest versions, catalogue.keep_landed) fill it; a server administrator raises catalogue.max_bytes or purges builds no release holds",
-		store.ErrCatalogueFull)
+	return fmt.Errorf("%w (catalogue.max_bytes): the upstream's landed builds no release holds fill it (those its cells hold, a "+
+		"channel's delay keeps, or of its catalogue.keep_landed newest versions); a server administrator lowers catalogue.keep_landed "+
+		"or raises catalogue.max_bytes, or its administrators remove entries or platforms it no longer needs; purging a build a cell "+
+		"holds makes no room (the next run fetches it again)", store.ErrCatalogueFull)
 }
 
 // evictBatch is how many builds an eviction reads at once.
 const evictBatch = 100
 
-// evict deletes a source's least recently used builds neither landed nor held by a release until
-// need bytes of their bodies are gone (spec 0053 phase 5b-1: the backlog's eviction at a refusal for
-// room); it returns how many bytes it freed. A build a release took meanwhile stays.
+// evictions counts the builds this process evicted for room (spec 0053 phase 5b-1: the metric
+// kista.catalogue.evicted).
+var evictions atomic.Int64
+
+// Evictions are the builds this process evicted for room since it started (the metric
+// kista.catalogue.evicted).
+func Evictions() int64 { return evictions.Load() }
+
+// evict deletes an upstream source's least recently used builds the trim let go, that no release
+// holds, until need bytes of their bodies are gone (spec 0053 phase 5b-1: the backlog's eviction at
+// a refusal for room); it returns how many bytes it freed, logs what it evicted and counts it. A
+// build a release took meanwhile stays.
 func (s *Service) evict(ctx context.Context, source string, need int64) (int64, error) {
 	var freed int64
+	n := 0
+	defer func() {
+		if n > 0 {
+			evictions.Add(int64(n))
+			s.log().Info("catalogue: evicted builds for room (catalogue.max_bytes)", "source", source, "builds", n, "bytes", freed)
+		}
+	}()
 	for freed < need {
 		es, err := s.Store.EvictableBuilds(ctx, source, evictBatch)
 		if err != nil || len(es) == 0 {
@@ -119,7 +149,7 @@ func (s *Service) evict(ctx context.Context, source string, need int64) (int64, 
 				return freed, err
 			}
 			if ok {
-				freed, gone = freed+e.Len, gone+1
+				freed, gone, n = freed+e.Len, gone+1, n+1
 			}
 			if freed >= need {
 				return freed, nil
@@ -141,14 +171,14 @@ func usageErr(err error) error {
 }
 
 // NewBodyRoom refuses a new body for a source before its download (spec 0038: an upstream's cell),
-// when the source's catalogue backlog is full (spec 0033). It cannot tell a body the source has
-// already, which room passes after the download: a caller asks it only for a cell that would bring
-// a new body.
-func (s *Service) NewBodyRoom(ctx context.Context, tenantID, source string) error {
+// when the source's catalogue backlog is full (spec 0033), once what it may evict is gone (dry: a
+// dry run's, counted, nothing deleted). It cannot tell a body the source has already, which room
+// passes after the download: a caller asks it only for a cell that would bring a new body.
+func (s *Service) NewBodyRoom(ctx context.Context, tenantID, source string, dry bool) error {
 	if s.MaxBytes <= 0 {
 		return nil
 	}
-	return s.sourceRoom(ctx, tenantID, source, 1)
+	return s.sourceRoom(ctx, tenantID, source, 1, dry)
 }
 
 // AddToCatalogue puts a built extension into the catalogue only, the tenant its source, placed in
@@ -262,7 +292,7 @@ func (s *Service) intake(ctx context.Context, sp *blob.Spool, it *item, size int
 		if err := s.Store.SlotTaken(ctx, it.tenant, b); err != nil {
 			return false, slotErr(it.origin, err)
 		}
-		if err := s.room(ctx, it.tenant, b, size, admin); err != nil {
+		if err := s.room(ctx, it.tenant, b, size, admin, dry); err != nil {
 			return false, err
 		}
 	}
@@ -461,11 +491,14 @@ func dropDeadReleases(ctx context.Context, tx *store.Tx, a authz.Actor, id strin
 
 // TrimLanded lets the collector take the upstreams' landed builds the catalogue keeps no more (spec
 // 0053 phase 5b-1: upstream sources only, their bodies can be fetched again; a tenant source's stay
-// landed until purged): a landed build is unlanded when no cell of its upstream holds its body, no
-// channel's delay keeps it (that of a channel that would place it by itself: PlacingDelays), and it
-// is not of the catalogue.keep_landed newest versions of its (type, name, platform, slot) in the
-// upstream's order (orderOf); a taken-back one is unlanded whatever keeps it. A build a release holds
-// stays landed (store.Unland). It returns how many it unlanded.
+// landed until purged): a landed build no release holds is unlanded when no cell of its upstream
+// holds its body, no channel's delay keeps it (that of a channel that would place it by itself:
+// PlacingDelays), and it is not of the catalogue.keep_landed newest versions of its (type, name,
+// platform, slot) in the upstream's order (orderOf). A taken-back one is unlanded whatever keeps it;
+// so is every build of a removed upstream (a tenant's deletion removes its upstreams), and every
+// build of a name or platform the upstream no longer has a cell of (an entry or platform removed),
+// once no delay keeps it: none of them is among the newest kept, as before 5b-1. A build a release
+// holds stays landed (store.Unland). It returns how many it unlanded.
 func (s *Service) TrimLanded(ctx context.Context) (int, error) {
 	keep := s.keepLanded()
 	landed, err := s.Store.UpstreamLanded(ctx)
@@ -483,6 +516,16 @@ func (s *Service) TrimLanded(ctx context.Context) (int, error) {
 	now := s.Store.Now()
 	var drop []string
 	for _, src := range sources {
+		live, scope, err := s.Store.UpstreamScope(ctx, src)
+		if err != nil {
+			return 0, err
+		}
+		if !live { // removed: it places nothing, and nothing of it is kept
+			for _, b := range bySource[src] {
+				drop = append(drop, b.ID)
+			}
+			continue
+		}
 		cells, err := s.Store.CellBodies(ctx, strings.TrimPrefix(src, store.SourceUpstreamPrefix), "")
 		if err != nil {
 			return 0, err
@@ -508,7 +551,7 @@ func (s *Service) TrimLanded(ctx context.Context) (int, error) {
 			order := orderOf(src, builds, cells[k[1]])
 			newest := map[[2]string][]string{} // (platform, slot) → the versions kept as the newest
 			for _, b := range bs {
-				if !b.Withdrawn {
+				if !b.Withdrawn && scope[[2]string{b.Name, b.Platform}] {
 					g := [2]string{b.Platform, b.Slot}
 					if !slices.Contains(newest[g], b.Version) {
 						newest[g] = append(newest[g], b.Version)

@@ -684,11 +684,11 @@ func init() {
 		{"tenants/{t}/catalogue/extensions/{ext}/builds", map[string]rule{
 			http.MethodPost: {access: pathVerbs, verbs: []authz.Verb{authz.VerbAdmin, authz.VerbPublish}, tenantWide: true, manage: true, raw: true,
 				publishers: true, handle: (*Handler).publishToCatalogue}}},
-		// spec 0053 phase 5b-1: a version of the tenant's own source taken back (admin on the name; never
-		// a publisher key), its take-backs read and lifted (the tenant's administrators)
+		// spec 0053 phase 5b-1: a version of the tenant's own source taken back and its take-backs read
+		// (the tenant's administrators: admin on the tenant; never a publisher key); a lift is the
+		// server's alone
 		{"tenants/{t}/catalogue/extensions/{ext}/versions/{v}/take-back", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).takeBack)}},
-		{"tenants/{t}/catalogue/take-backs", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).takeBacks),
-			http.MethodDelete: m(pathAdmin, (*Handler).lift)}},
+		{"tenants/{t}/catalogue/take-backs", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).takeBacks)}},
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogueEntry)}},
 		// spec 0053 phase 5b-1: a build of its sources purged by the tenant's administrators (a tombstone)
 		{"tenants/{t}/catalogue/builds/{id}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).purgeEntry)}},

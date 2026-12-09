@@ -11,13 +11,14 @@ import (
 )
 
 // Migration 0070 (spec 0053 phase 5b-1) on a bootstrapped level-69 store (raw rows): taken_back is
-// made, unique on its six members (no other index), its writer the source or the server;
-// withdrawn_versions and builds.withdrawn_reason go; a remote's revocations go (the owner's: never read
-// or applied): upstream_revocations, upstream_blocks, upstream_yanks, upstreams.revocations and
+// made, unique on its six members (no other index), with no writer column (only a server
+// administrator lifts); the body index covers purged_at (the collector's tombstone check);
+// withdrawn_versions and builds.withdrawn_reason go; a remote's revocations go (the owner's: never
+// read or applied): upstream_revocations, upstream_blocks, upstream_yanks, upstreams.revocations and
 // revocations_etag (remote_kista stays), and builds.revoked_at; the verb publish leaves every grant
-// and group grant, one left with no
-// verb deleted and one that became the same as an older one deleted (the older stays), the rest
-// kept with their other verbs. A level-69 binary no longer runs here (min_reader 70).
+// and group grant, one left with no verb deleted and one that became the same as an older one
+// deleted (the older stays), the rest kept with their other verbs. A level-69 binary no longer runs
+// here (min_reader 70).
 func TestMigrationTakenBack(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s, at, id := level67(t, e)
@@ -90,6 +91,19 @@ func TestMigrationTakenBack(t *testing.T) {
 		if _, err := store.CountRaw(ctx, s, "builds", "purged_at IS NOT NULL"); err != nil {
 			t.Errorf("builds.purged_at, a tombstone's mark: %v", err)
 		}
+		if _, err := store.CountRaw(ctx, s, "taken_back", "written_by IS NOT NULL"); err == nil {
+			t.Error("taken_back.written_by: a lift is the server's alone")
+		}
+		// the body index covers purged_at (DeadBodies' and DeleteBody's tombstone check)
+		bodyIndex := map[string][2]string{
+			"sqlite":   {"sqlite_master", "type = 'index' AND name = 'ix_builds_body' AND sql LIKE '%purged_at%'"},
+			"postgres": {"pg_indexes", "indexname = 'ix_builds_body' AND indexdef LIKE '%purged_at%'"},
+			"sqlserver": {"sys.index_columns ic JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id " +
+				"JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id",
+				"i.name = 'ix_builds_body' AND c.name = 'purged_at'"}}[e.Name]
+		if n, err := store.CountRaw(ctx, s, bodyIndex[0], bodyIndex[1]); err != nil || n != 1 {
+			t.Errorf("ix_builds_body covering purged_at: %d %v", n, err)
+		}
 		// grants: publish gone, empty and duplicate grants deleted
 		for _, c := range []struct {
 			table, id, verbs string // verbs "": deleted
@@ -109,22 +123,19 @@ func TestMigrationTakenBack(t *testing.T) {
 		if n, _ := store.CountRaw(ctx, s, "grants", "verbs LIKE '%publish%'"); n != 0 {
 			t.Errorf("grants naming publish: %d", n)
 		}
-		// taken_back: unique on its six members, its writer the source's or the server's
-		row := func(n, platform, body, writer string) error {
+		// taken_back: unique on its six members
+		row := func(n, platform, body string) error {
 			return store.ExecRaw(ctx, s, "INSERT INTO taken_back (id, source, package_type, name, package_version, platform, body_hash, taken_by, "+
-				"written_by, reason, taken_at) VALUES (?, ?, 'duckdb_extension', 'acl', '1.0', ?, ?, 'os:1:t', ?, 'CVE', ?)", id(n),
-				store.TenantSource(id("t")), platform, body, writer, at)
+				"reason, taken_at) VALUES (?, ?, 'duckdb_extension', 'acl', '1.0', ?, ?, 'os:1:t', 'CVE', ?)", id(n),
+				store.TenantSource(id("t")), platform, body, at)
 		}
-		noErr(t, row("v", "", "", store.WrittenBySource))
-		noErr(t, row("w", "linux_amd64", "aa", store.WrittenByServer))
-		if err := row("x", "", "", store.WrittenByServer); err == nil {
+		noErr(t, row("v", "", ""))
+		noErr(t, row("w", "linux_amd64", "aa"))
+		if err := row("x", "", ""); err == nil {
 			t.Error("a second row of the version stored")
 		}
-		if err := row("y", "linux_amd64", "aa", store.WrittenBySource); err == nil {
+		if err := row("y", "linux_amd64", "aa"); err == nil {
 			t.Error("a second row of the build stored")
-		}
-		if err := row("z", "osx_arm64", "bb", "tenant"); err == nil {
-			t.Error("a row of an unknown writer stored")
 		}
 		// read through today's code: the version's row refuses its builds
 		b := store.Build{Source: store.TenantSource(id("t")), PackageType: "duckdb_extension", Name: "acl", PackageVersion: "1.0",

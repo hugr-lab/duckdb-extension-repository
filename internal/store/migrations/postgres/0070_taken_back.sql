@@ -2,16 +2,16 @@
 -- spec 0053 phase 5b-1: a tenant as a source. A take-back is a row of its own (taken_back), keyed by
 -- (source, package type, name, version, platform, body hash) with no foreign key to a build, so it
 -- outlives the build: a version's take-back writes a row for each of its builds and one with an
--- empty platform and body hash (no build of the version arrives again); written_by says whose lift
--- it is (the source's or the server's). A build's withdrawn_at stays, the mark of its row; its
--- withdrawn_reason (the row's reason now) and withdrawn_versions go. A remote's revocations are never
--- read or applied (the owner's, 2026-12-09): upstream_revocations, upstream_blocks, upstream_yanks
--- and the upstream's switch (revocations, revocations_etag) go; so does a build's revoked_at (a
--- removed key's versions are taken back instead). A build's purge keeps its row, a tombstone
--- (purged_at): its slot stays taken in its source, so another body of the version never arrives,
--- and the same body published again revives it. The grant verb publish goes from grants and group
--- grants: a grant left with no verb is deleted, and so is one that became the same as another (the
--- older stays). The precheck (Go, liftClean) refuses a store holding an upstream, a build or a row
+-- empty platform and body hash (no build of the version arrives again); only a server administrator
+-- lifts it. A build's withdrawn_at stays, the mark of its row; its withdrawn_reason (the row's reason
+-- now) and withdrawn_versions go. A remote's revocations are never read or applied (the owner's,
+-- 2026-12-09): upstream_revocations, upstream_blocks, upstream_yanks and the upstream's switch
+-- (revocations, revocations_etag) go; so does a build's revoked_at (a removed key's versions are
+-- taken back instead). A build's purge keeps its row, a tombstone (purged_at, in the body index the
+-- collector reads): its slot stays taken in its source, so another body of the version never
+-- arrives, and the same body published again revives it. The grant verb publish goes from grants and
+-- group grants: a grant left with no verb is deleted, and so is one that became the same as another
+-- (the older stays). The precheck (Go, liftClean) refuses a store holding an upstream, a build or a row
 -- naming a source ("start from a fresh store"). An older replica reads withdrawn_versions,
 -- withdrawn_reason and the revocations' tables, so it no longer runs here.
 CREATE TABLE taken_back (
@@ -23,7 +23,6 @@ CREATE TABLE taken_back (
 	platform        varchar(64) NOT NULL,
 	body_hash       varchar(64) NOT NULL,
 	taken_by        varchar(400) NOT NULL,
-	written_by      varchar(8) NOT NULL CHECK (written_by IN ('source', 'server')),
 	reason          varchar(400) NOT NULL,
 	taken_at        timestamptz NOT NULL,
 	fanned_at       timestamptz NULL,
@@ -37,6 +36,10 @@ ALTER TABLE builds DROP COLUMN withdrawn_reason
 ALTER TABLE builds DROP COLUMN revoked_at
 -- +statement
 ALTER TABLE builds ADD COLUMN purged_at timestamptz NULL
+-- +statement
+DROP INDEX ix_builds_body
+-- +statement
+CREATE INDEX ix_builds_body ON builds (body_hash) INCLUDE (body_len, source, landed, withdrawn_at, purged_at, id)
 -- +statement
 DROP TABLE upstream_revocations
 -- +statement

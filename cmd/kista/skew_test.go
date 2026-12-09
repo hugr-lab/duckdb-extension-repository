@@ -86,7 +86,6 @@ func TestSkew(t *testing.T) {
 	}
 
 	// the files: a newer exporter's manifest
-	var body string
 	skew = skewHooks{key: priv,
 		plan: func(p map[string]any) { p["licenses"] = true },
 		manifest: func(m map[string]any) {
@@ -112,12 +111,10 @@ func TestSkew(t *testing.T) {
 		}}
 	files := func(m *bundle.Manifest) {
 		src := &m.Sources[0]
-		body = src.Cells[0].BodyHash
 		// a cell in an outcome of a later release
 		src.Cells = append(src.Cells, bundle.Cell{DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "y", Outcome: "quarantined",
 			Detail: "held for review"})
-		m.Format = bundle.ManifestFormatV2
-		src.Revocations = []bundle.Revocation{{Name: "x", Version: "1.0", Platform: "linux_amd64", BodyHash: body, State: "recalled", Reason: "CVE-9"}}
+		m.Format = bundle.ManifestFormatV2 // an earlier kista's format (spec 0053 phase 5b-1: its revocations ignored)
 		m.Plan.Licenses = true
 		src.Licenses = []bundle.License{{Name: "x", Token: newerToken("x")}}
 	}

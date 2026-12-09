@@ -259,10 +259,10 @@ func (r *bodyRoom) refuse(err error) {
 }
 
 // newBodyRoom is the room a run or a lazy fetch starts with: none when the upstream's catalogue is
-// full (catalogue.max_bytes).
-func (s *Service) newBodyRoom(ctx context.Context, u store.Upstream) (*bodyRoom, error) {
+// full (catalogue.max_bytes) once what it may evict is gone (dry: a dry run's, which evicts nothing).
+func (s *Service) newBodyRoom(ctx context.Context, u store.Upstream, dry bool) (*bodyRoom, error) {
 	r := &bodyRoom{}
-	switch err := s.Releases.NewBodyRoom(ctx, u.TenantID, store.UpstreamSource(u.ID)); {
+	switch err := s.Releases.NewBodyRoom(ctx, u.TenantID, store.UpstreamSource(u.ID), dry); {
 	case isRoomRefusal(err):
 		r.short = err
 	case err != nil:
@@ -422,7 +422,7 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 	g := s.gates()
 	hostGate := g.host(pu.Host, s.Config.maxPerHost())
 	// spec 0038: the catalogue's use is read once here; the first refusal in a cell stops new downloads
-	room, err := s.newBodyRoom(ctx, u)
+	room, err := s.newBodyRoom(ctx, u, res.DryRun)
 	if err != nil {
 		return err
 	}

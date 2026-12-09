@@ -134,15 +134,35 @@ func TestPurgeTombstone(t *testing.T) {
 			cur.Visibility != store.Public || cur.Purged() {
 			t.Fatalf("the revived build: %+v %v %v", cur, ok, err)
 		}
+		// the revived build answered is the row as stored (it starts from the tombstone's): its slot,
+		// footer and length the row's, the arrival's facts the update's
+		if again.Slot() != cur.Slot() || again.ABI != cur.ABI || again.DuckDBVersion != cur.DuckDBVersion || again.BodyLen != cur.BodyLen ||
+			again.PackageVersion != cur.PackageVersion || again.Platform != cur.Platform || again.Source != cur.Source ||
+			again.CreatedBy != cur.CreatedBy || !again.CreatedAt.Equal(cur.CreatedAt) || again.Checked != cur.Checked {
+			t.Fatalf("the revived build answered %+v, stored %+v", again, cur)
+		}
+		// an arrival naming another version with the body revives the row as it is (as a build found
+		// by its body answers the build): the answer never claims a version the row does not have
+		if _, err := purge(tn.ID, b.ID); err != nil {
+			t.Fatal(err)
+		}
+		other = cppBuild(tn, "geo", "9.9", "a")
+		land(&other)
+		if other.ID != b.ID || other.PackageVersion != "1.0" || other.Slot() != b.Slot() {
+			t.Fatalf("revived under another version: %+v", other)
+		}
 		if used, err := s.SourceUsage(ctx, tn.ID, src); err != nil || used != 3<<20 {
 			t.Fatalf("the revived body counted: %d %v", used, err)
 		}
 	})
 }
 
-// Spec 0053 phase 5b-1: a source's backlog counts its stored bodies; the builds the intake may evict
-// for room are its own neither landed nor released (an upstream's the trim let go), least recently
-// used first, an upstream's taken-back one included; a tenant source's taken-back build stays.
+// Spec 0053 phase 5b-1: a source's backlog (catalogue.max_bytes) counts its stored bodies no release
+// holds, landed or not, taken back or not (a released build's and a tombstone's count nothing); the
+// builds the intake may evict for room are an upstream's the trim let go (not landed), neither taken
+// back nor released, least recently used first (EvictableBytes their bodies' sum, what a dry run
+// counts); a tenant source's build is never evicted. A deleted upstream build's cells lose their
+// ETags (a cell never claims a body without a build).
 func TestEvictableBuilds(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -164,8 +184,9 @@ func TestEvictableBuilds(t *testing.T) {
 		}
 		landed, old, released, taken, recent := build(src, "1.0", "1"), build(src, "2.0", "2"), build(src, "3.0", "3"), build(src, "4.0", "4"),
 			build(src, "5.0", "5")
-		own := build(store.TenantSource(tn.ID), "1.0", "6")
+		own, purged := build(store.TenantSource(tn.ID), "1.0", "6"), build(src, "6.0", "7")
 		inTx(t, s, func(tx *store.Tx) error { return tx.SetLanded(ctx, landed.ID) })
+		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, "", purged.ID); return err })
 		inTx(t, s, func(tx *store.Tx) error {
 			r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: released.ID, Name: "geo", Source: src, PackageVersion: "3.0",
 				Platform: released.Platform, Slot: released.Slot(), State: store.ReleaseActive, Visibility: store.Public, Origin: store.OriginPlacement}
@@ -175,22 +196,39 @@ func TestEvictableBuilds(t *testing.T) {
 			noErr(t, store.ExecRaw(ctx, s, "UPDATE builds SET used_at = ? WHERE id = ?", store.TimeArg(s, at), id))
 		}
 		noErr(t, store.ExecRaw(ctx, s, "UPDATE builds SET withdrawn_at = ? WHERE id IN (?, ?)", store.TimeArg(s, clock), taken.ID, own.ID))
-		if used, err := s.SourceUsage(ctx, tn.ID, src); err != nil || used != 5*(3<<20) {
+		// a cell holding the old body (the trim let it go: its cell moved on and back, say)
+		inTx(t, s, func(tx *store.Tx) error {
+			return tx.PutCell(ctx, store.UpstreamCell{UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: old.Platform, Name: "geo", ETag: `"o"`,
+				BodyHash: old.BodyHash, Outcome: store.CellLanded, FetchedAt: clock})
+		})
+		// landed, old, taken and recent: no release holds them; released and the tombstone count nothing
+		if used, err := s.SourceUsage(ctx, tn.ID, src); err != nil || used != 4*(3<<20) {
 			t.Fatalf("the upstream's backlog: %d %v", used, err)
 		}
+		if used, err := s.SourceUsage(ctx, tn.ID, store.TenantSource(tn.ID)); err != nil || used != 3<<20 {
+			t.Fatalf("the tenant's backlog, its taken-back build no release holds: %d %v", used, err)
+		}
 		es, err := s.EvictableBuilds(ctx, src, 10)
-		if err != nil || len(es) != 3 || es[0].ID != old.ID || es[1].ID != taken.ID || es[2].ID != recent.ID || es[0].Len != 3<<20 {
+		if err != nil || len(es) != 2 || es[0].ID != old.ID || es[1].ID != recent.ID || es[0].Len != 3<<20 {
 			t.Fatalf("evictable: %+v %v", es, err)
 		}
+		if n, err := s.EvictableBytes(ctx, src); err != nil || n != 2*(3<<20) {
+			t.Fatalf("evictable bytes: %d %v", n, err)
+		}
 		if es, err := s.EvictableBuilds(ctx, store.TenantSource(tn.ID), 10); err != nil || len(es) != 0 {
-			t.Fatalf("a tenant source's taken-back build evictable: %+v %v", es, err)
+			t.Fatalf("a tenant source's build evictable: %+v %v", es, err)
 		}
-		for _, id := range []string{old.ID, taken.ID} {
-			if ok, err := s.EvictBuild(ctx, id); err != nil || !ok {
-				t.Fatalf("evicted %s: %v %v", id, ok, err)
-			}
+		noErr(t, store.ExecRaw(ctx, s, "UPDATE builds SET landed = ? WHERE id = ?", false, own.ID))
+		if ok, err := s.EvictBuild(ctx, own.ID); err != nil || ok {
+			t.Fatalf("a tenant source's build evicted: %v %v", ok, err)
 		}
-		for _, id := range []string{landed.ID, released.ID} {
+		if ok, err := s.EvictBuild(ctx, old.ID); err != nil || !ok {
+			t.Fatalf("evicted: %v %v", ok, err)
+		}
+		if n, err := store.CountRaw(ctx, s, "upstream_cells", "upstream_id = ? AND etag IS NULL AND body_hash = ?", u.ID, old.BodyHash); err != nil || n != 1 {
+			t.Fatalf("the evicted body's cell keeps its ETag: %d %v", n, err)
+		}
+		for _, id := range []string{landed.ID, released.ID, taken.ID, purged.ID} {
 			if ok, err := s.EvictBuild(ctx, id); err != nil || ok {
 				t.Fatalf("a kept build evicted %s: %v %v", id, ok, err)
 			}
@@ -198,8 +236,10 @@ func TestEvictableBuilds(t *testing.T) {
 		if used, err := s.SourceUsage(ctx, tn.ID, src); err != nil || used != 3*(3<<20) {
 			t.Fatalf("the backlog after the eviction: %d %v", used, err)
 		}
-		// an upstream's taken-back build no release holds is the collector's too
-		if dead, err := s.DeadBuilds(ctx, clock.Add(time.Hour), "", 100); err != nil || !slices.Equal(dead, []string{recent.ID}) {
+		// an upstream's taken-back build no release holds is the collector's (after its grace)
+		want := []string{taken.ID, recent.ID}
+		slices.Sort(want)
+		if dead, err := s.DeadBuilds(ctx, clock.Add(time.Hour), "", 100); err != nil || !slices.Equal(dead, want) {
 			t.Fatalf("dead: %v %v", dead, err)
 		}
 	})
@@ -207,8 +247,8 @@ func TestEvictableBuilds(t *testing.T) {
 
 // Spec 0053 phase 5b-1: a channel's delay keeps an upstream's landed build only when the channel would
 // place it by itself: an automatic rule of the name naming the upstream, or an automatic follow of it
-// with no rule of the name (a named rule wins); a manual rule or follow, another source's rule, or a
-// channel of another type keeps nothing.
+// with no rule of the name (a named rule wins, but one naming a removed source counts as none); a
+// manual rule or follow, another live source's rule, or a channel of another type keeps nothing.
 func TestPlacingDelays(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -261,9 +301,72 @@ func TestPlacingDelays(t *testing.T) {
 		if got := d.Of("other_type", "geo"); got != 0 {
 			t.Errorf("another type's: %s", got)
 		}
+		// a rule naming a removed source counts as none (spec 0053 phase 4d): the channel's follow
+		// takes the name, so its delay keeps the build; a live source's rule keeps nothing
+		gone := testUpstream(t, s, tn, "gone")
+		replaced := channel("replaced", 8*time.Hour)
+		follow(replaced, store.RuleAuto)
+		rule(replaced, "geo", store.UpstreamSource(gone.ID), store.RuleAuto)
+		if d, err = s.PlacingDelays(ctx, src); err != nil || d.Of("duckdb_extension", "geo") != 2*time.Hour {
+			t.Fatalf("a live source's rule: %v %v", d.Of("duckdb_extension", "geo"), err)
+		}
+		noErr(t, store.ExecRaw(ctx, s, "UPDATE sources SET removed_at = ? WHERE kind = 'upstream' AND id = ?", now, gone.ID))
+		if d, err = s.PlacingDelays(ctx, src); err != nil || d.Of("duckdb_extension", "geo") != 8*time.Hour {
+			t.Fatalf("a removed source's rule: %v %v", d.Of("duckdb_extension", "geo"), err)
+		}
 		if d, err := s.PlacingDelays(ctx, own); err != nil || d.Of("duckdb_extension", "geo") != 5*time.Hour ||
 			d.Of("duckdb_extension", "tile") != 0 {
 			t.Errorf("the tenant's own source: %v %v", d.Of("duckdb_extension", "geo"), err)
+		}
+	})
+}
+
+// Spec 0053 phase 5b-1 (review): a build's purge racing a placement of it: the release's insert reads
+// its build with a shared row lock the purge's update waits for, so exactly one wins in either order
+// (the purge refused, the build released; or the tombstone made, the release refused as gone), never
+// both, on every engine (a deadlock's victim is retried by the store).
+func TestPurgePlacementRace(t *testing.T) {
+	each(t, func(t *testing.T, e storetest.Engine) {
+		s := e.Open(t)
+		tn, ch := fixture(t, s)
+		src := store.TenantSource(tn.ID)
+		for i := range 6 {
+			ver := "1." + string(rune('0'+i))
+			b := cppBuild(tn, "geo", ver, string(rune('a'+i)))
+			inTx(t, s, func(tx *store.Tx) error {
+				if err := tx.FindOrInsertBuild(ctx, tn.ID, &b); err != nil {
+					return err
+				}
+				return tx.SetLanded(ctx, b.ID)
+			})
+			start := make(chan struct{})
+			var purgeErr, placeErr error
+			done := make(chan struct{}, 2)
+			go func() {
+				defer func() { done <- struct{}{} }()
+				<-start
+				purgeErr = s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, tn.ID, b.ID); return err })
+			}()
+			go func() {
+				defer func() { done <- struct{}{} }()
+				<-start
+				placeErr = s.InTx(ctx, "", func(tx *store.Tx) error {
+					r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: b.ID, Name: "geo", Source: src, PackageVersion: ver,
+						Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public, Origin: store.OriginPlacement}
+					return tx.InsertRelease(ctx, &r, "os:1:t")
+				})
+			}()
+			close(start)
+			<-done
+			<-done
+			released, _ := store.CountRaw(ctx, s, "releases", "build_id = ?", b.ID)
+			purged, _ := store.CountRaw(ctx, s, "builds", "id = ? AND purged_at IS NOT NULL", b.ID)
+			switch {
+			case purgeErr == nil && errors.Is(placeErr, store.ErrBuildGone) && released == 0 && purged == 1:
+			case placeErr == nil && errors.Is(purgeErr, store.ErrReleased) && released == 1 && purged == 0:
+			default:
+				t.Fatalf("%s: purge %v, placement %v: %d releases, purged %d", ver, purgeErr, placeErr, released, purged)
+			}
 		}
 	})
 }

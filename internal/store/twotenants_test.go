@@ -106,7 +106,7 @@ func TestTwoTenantsOneBody(t *testing.T) {
 		// spec 0053 phase 5b-1: a take-back marks its source's builds only, never another source's build
 		// of the body (the service resolves the source the caller may take back)
 		inTx(t, s, func(tx *store.Tx) error {
-			res, err := tx.TakeBack(ctx, srcA, typ, "geo", "1.0", "CVE", "server:ops|root", store.WrittenByServer)
+			res, err := tx.TakeBack(ctx, srcA, typ, "geo", "1.0", "CVE", "server:ops|root", false)
 			if err == nil && (len(res.Builds) != 1 || res.Builds[0].ID != ga.ID || len(res.Rows) != 2) {
 				t.Errorf("taken back: %+v", res)
 			}

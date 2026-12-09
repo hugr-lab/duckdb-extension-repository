@@ -126,8 +126,6 @@ var writes = map[string]map[string][]audit.Kind{
 		// spec 0053 phase 5b-1: a take-back and its lift, told in the source's tenant and at the server
 		"TakeBack": {"catalogue.withdrawn"}, "LiftTakeBack": {"catalogue.lift"}, "TakeBacks": nil,
 		"SetEntryMeta": {"catalogue.meta"}, "EntryMeta": nil, "EntryIcon": nil, "MayWriteEntryMeta": nil, // spec 0036
-		// spec 0039: an upstream's block, yank and lift write their events in the upstream service's act
-		"UpstreamBlocks": nil, "UpstreamYank": nil, "LiftUpstream": nil,
 		// spec 0042: retention
 		"TenantRetention": nil, "SetTenantRetention": {"retention.set"}, "ChannelRetention": nil, "SetChannelRetention": {"retention.set"},
 		"RetentionPlan": nil, "Pins": nil, "Pin": {"retention.pin"}, "Unpin": {"retention.unpin"},
@@ -433,7 +431,7 @@ func TestCoverage(t *testing.T) {
 		return err
 	}), "publisher.key.add")
 	en.expect("tenants.AuthAdmin.RemovePublisherKey", do(func() error {
-		_, err := en.adm.RemovePublisherKey(rctx, admin, "acme", pubKey, time.Now().Add(-time.Hour))
+		_, err := en.adm.RemovePublisherKey(rctx, admin, "acme", pubKey, st.Now().Add(-time.Hour))
 		return err
 	}), "publisher.key.remove")
 	// releases
@@ -566,18 +564,23 @@ func TestCoverage(t *testing.T) {
 			t.Fatalf("the pass's tell: %+v", evs)
 		}
 	}
-	// spec 0053 phase 5b-1: a version of the tenant's own source taken back (a version nothing adds
-	// later), lifted, and taken back again: told in the tenant and at the server
+	// spec 0053 phase 5b-1: a version of the tenant's own source taken back by the server (a version
+	// nothing adds later), lifted (the server's alone), taken back again, and again with a new reason:
+	// told in the tenant and at the server
 	en.expect("release.Service.TakeBack", do(func() error {
-		_, err := en.rel.TakeBack(rctx, admin, "acme", "", "", "geo", "0.1", "CVE-2026-0001")
+		_, err := en.rel.TakeBack(rctx, admin, "", "tenant:acme", "", "geo", "0.1", "CVE-2026-0001")
 		return err
 	}), "catalogue.withdrawn", "catalogue.withdrawn")
 	en.expect("release.Service.LiftTakeBack", do(func() error {
-		_, err := en.rel.LiftTakeBack(rctx, admin, "acme", "", "", "geo", "0.1")
+		_, err := en.rel.LiftTakeBack(rctx, admin, "tenant:acme", "", "geo", "0.1")
 		return err
 	}), "catalogue.lift", "catalogue.lift")
 	en.expect("release.Service.TakeBack", do(func() error {
-		_, err := en.rel.TakeBack(rctx, admin, "acme", "", "", "geo", "0.1", "CVE-2026-0001")
+		_, err := en.rel.TakeBack(rctx, admin, "", "tenant:acme", "", "geo", "0.1", "CVE-2026-0001")
+		return err
+	}), "catalogue.withdrawn", "catalogue.withdrawn")
+	en.expect("release.Service.TakeBack", do(func() error {
+		_, err := en.rel.TakeBack(rctx, admin, "", "tenant:acme", "", "geo", "0.1", "CVE-2026-0002")
 		return err
 	}), "catalogue.withdrawn", "catalogue.withdrawn")
 	en.expect("release.Service.SetChannelHold", do(func() error { _, err := en.rel.SetChannelHold(rctx, admin, "acme", "prod", time.Hour); return err }),
@@ -843,7 +846,9 @@ func TestCoverage(t *testing.T) {
 	// spec 0019, the race: a deletion that starts after an operation's checks, before its first
 	// transaction; the operation is refused as a deleting tenant, or writes nothing
 	serverWide := map[string]bool{"tenants.Service.CreateTenant": true, "tenants.Service.CreateTenantWithLimits": true, "tenants.Service.AddVersion": true, "tenants.Service.AddVersionCAPI": true,
-		"release.Service.PurgeBuild": true} // spec 0053 phase 5b-1: any source's build, a deleting tenant's included
+		// spec 0053 phase 5b-1: any source's build, a deleting tenant's included; the server's take-backs
+		// and lifts (the ops above take its route) reach a deleting tenant's source, told at the server
+		"release.Service.PurgeBuild": true, "release.Service.TakeBack": true, "release.Service.LiftTakeBack": true}
 	tid := en.tenantID()
 	chans, err := st.ListChannels(ctx, "acme")
 	if err != nil {

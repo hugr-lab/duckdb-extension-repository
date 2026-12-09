@@ -79,10 +79,10 @@ func TestPurgeRoutes(t *testing.T) {
 // Spec 0053 phase 5b-1: with publishers.tenant_keys off a tenant's administrators add and remove
 // none of its publisher keys (403), a server administrator does; they still read them; a tenant
 // principal's upload by hand is 403, a key's publication goes on; the tenant's administrators still
-// write its entries' metadata and take back its versions.
+// write its entries' metadata and take back its versions. The tenant's answer says the setting
+// (tenant_keys), for its administrators and the server's alike, so the console hides what is refused.
 func TestTenantKeysOffRoutes(t *testing.T) {
 	m := newMgmt(t)
-	m.apiRel.TenantKeysOff, m.adm.TenantKeysOff = true, true
 	ta, sa := m.toks["tenant admin"], m.toks["server admin"]
 	const T = "/api/v1/tenants/acme"
 	call := func(want int, method, path, tok, body string) resp {
@@ -92,6 +92,20 @@ func TestTenantKeysOffRoutes(t *testing.T) {
 			t.Fatalf("%s %s: %d, want %d: %s", method, path, r.status, want, r.body)
 		}
 		return r
+	}
+	for _, tok := range []string{ta, sa} {
+		if r := call(200, "GET", T, tok, ""); r.json(t)["tenant_keys"] != true {
+			t.Fatalf("tenant_keys on: %s", r.body)
+		}
+	}
+	m.apiRel.TenantKeysOff, m.adm.TenantKeysOff = true, true
+	for _, tok := range []string{ta, sa} {
+		if r := call(200, "GET", T, tok, ""); r.json(t)["tenant_keys"] != false {
+			t.Fatalf("tenant_keys off: %s", r.body)
+		}
+	}
+	if r := call(200, "GET", "/api/v1/tenants", sa, ""); !strings.Contains(string(r.body), `"tenant_keys":false`) {
+		t.Fatalf("the tenants' list: %s", r.body)
 	}
 	k := newSigner(t)
 	if r := call(403, "POST", T+"/publisher-keys", ta, `{"public_key":"`+k.authKey+`"}`); r.json(t)["type"] != "urn:kista:problem:forbidden" ||

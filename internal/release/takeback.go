@@ -16,9 +16,10 @@ import (
 // Spec 0053 phase 5b-1: take-backs (spec 0033 phase B's withdrawals before). A source's version is
 // taken back by its tenant's administrators (its own source) or a server administrator (any
 // source): a row for each build of it and one for the version (store.Tx.TakeBack), so it is served
-// and placed nowhere and never arrives again. The take-back's act is told in the source's tenant
-// and at the server; the other tenants whose channels hold its builds are told after the commit
-// (fanOut), the placement pass's sweep finishing what a crash left.
+// and placed nowhere and never arrives again; only a server administrator lifts it. The take-back's
+// act is told in the source's tenant and at the server; the other tenants whose channels hold its
+// builds are told after the commit (fanOut, at least once), the placement pass's sweep finishing
+// what a crash left.
 
 // takeBackActor is the actor of a take-back's events in the other tenants holding its builds.
 var takeBackActor = authz.Actor{Kind: authz.ActorSystem, ID: "take-back"}
@@ -28,7 +29,8 @@ var takeBackActor = authz.Actor{Kind: authz.ActorSystem, ID: "take-back"}
 const fanOutGrace = 10 * time.Second
 
 // TakeBack is what a take-back did: the source as the caller names it, the version, the rows it
-// wrote (or made the server's), the builds it marked, and whether it changed nothing.
+// wrote or gave the new reason, the builds it marked, and whether the version was taken back
+// already.
 type TakeBack struct {
 	Source, PackageType, Name, Version, Reason string
 	Rows                                       []store.TakenBack
@@ -71,15 +73,6 @@ func (sc takeBackScope) locks() []string {
 	return append(out, store.PublisherAuthLock(sc.owner))
 }
 
-// writtenBy is whose a take-back's rows are, by its route: the source's on its tenant's (its
-// administrators', or a server administrator acting as one), the server's on the server's.
-func (sc takeBackScope) writtenBy() string {
-	if sc.tenant {
-		return store.WrittenBySource
-	}
-	return store.WrittenByServer
-}
-
 // scope authorises a take-back's act or read and resolves its source: on a tenant's route (tenant
 // set) admin on the tenant (a tenant administrator's, never an extension administrator's, whatever
 // the route names), the tenant's own source, named tenant:<its name>; on the server's a server
@@ -90,8 +83,9 @@ func (s *Service) scope(ctx context.Context, a authz.Actor, tenant, source strin
 			return takeBackScope{}, err
 		}
 		src, owner, err := s.Store.ServerSource(ctx, source)
-		if errors.Is(err, store.ErrNoSource) {
-			return takeBackScope{}, fmt.Errorf("%w: source %q", store.ErrNotFound, source)
+		if errors.Is(err, store.ErrNoSource) { // spec 0053 phase 5b-1: the answer hints the forms (until 5b-5)
+			return takeBackScope{}, fmt.Errorf("%w: %w: %q (a tenant's is tenant:<name>, an upstream's upstream:<id>, the id its "+
+				"answer shows)", store.ErrNotFound, store.ErrNoSource, source)
 		}
 		if err != nil {
 			return takeBackScope{}, err
@@ -169,17 +163,18 @@ func buildIDs(bs []store.Build) []string {
 }
 
 // TakeBack takes back a version of a name from a source, with a reason (spec 0053 phase 5b-1). On a
-// tenant's route (tenant set, source "") its administrators take back its own source's, the rows the
-// source's (its to lift); on the server's (tenant "") a server administrator any source's, named
-// tenant:<name> or upstream:<id>, the rows the server's.
-// In one transaction under the source's locks, a row is written for each build of the version and
-// one for the version, whether the source holds builds of it or not (none arrives again), the
-// builds are marked, and every channel of any tenant holding a release of them gets its release
-// version bumped: such a release is served nowhere from then on and never made active again. The
-// act is told in the source's tenant and at the server (catalogue.withdrawn), and, after the commit,
-// to every other tenant whose channels hold the builds (without who took it back). Taking back a
-// version taken back already changes nothing (Already), but the server's take-back makes the
-// source's rows the server's.
+// tenant's route (tenant set, source "") its administrators take back its own source's, a version
+// of which the source holds a build (a purged build's tombstone included; none is not found); on the
+// server's (tenant "") a server administrator any source's, named tenant:<name> or upstream:<id>,
+// a version that has not arrived too. In one transaction under the source's locks, a row is written
+// for each build of the version and one for the version (none arrives again), the builds are
+// marked, and every channel of any tenant holding a release of them gets its release version
+// bumped: such a release is served nowhere from then on and never made active again. The act is
+// told in the source's tenant and at the server (catalogue.withdrawn), and, after the commit, to
+// every other tenant whose channels hold the builds (without who took it back). A version taken back
+// already (Already) is taken back again with the new reason: its rows take it, the channels holding
+// its builds are bumped and every tenant is told again; the same reason by the same actor changes
+// nothing. Only a server administrator lifts a take-back.
 func (s *Service) TakeBack(ctx context.Context, a authz.Actor, tenant, source, packageType, name, version, reason string) (TakeBack, error) {
 	packageType, err := s.takeBackArgs(packageType, name, version)
 	if err != nil {
@@ -227,17 +222,21 @@ func (s *Service) TakeBack(ctx context.Context, a authz.Actor, tenant, source, p
 func takeBackTx(ctx context.Context, tx *store.Tx, a authz.Actor, sc takeBackScope, shown string, writable bool,
 	packageType, name, version, reason string) (TakeBack, error) {
 	out := TakeBack{Source: sc.label, PackageType: packageType, Name: name, Version: version, Reason: reason}
-	res, err := tx.TakeBack(ctx, sc.source, packageType, name, version, reason, a.String(), sc.writtenBy())
+	res, err := tx.TakeBack(ctx, sc.source, packageType, name, version, reason, a.String(), sc.tenant)
 	if err != nil {
 		return out, err
 	}
 	out.Rows, out.Builds, out.Already = res.Rows, res.Builds, res.Already
-	if res.Already {
-		return out, nil
+	if len(res.Rows) == 0 && len(res.Builds) == 0 {
+		return out, nil // taken back already, with this reason by this actor
 	}
 	f := func() map[string]any {
-		return typedEvent(map[string]any{"source": shown, "name": name, "version": version, "reason": reason, "by": a.String(),
-			"builds": buildIDs(res.Builds), "rows": rowIDs(res.Rows), "channels": res.Channels}, packageType)
+		m := map[string]any{"source": shown, "name": name, "version": version, "reason": reason, "by": a.String(),
+			"builds": buildIDs(res.Builds), "rows": rowIDs(res.Rows), "channels": res.Channels}
+		if res.Already {
+			m["already"] = true
+		}
+		return typedEvent(m, packageType)
 	}
 	if writable {
 		if err := tx.Event(ctx, sc.owner, a.String(), "catalogue.withdrawn", "ext:"+name, f()); err != nil {
@@ -247,18 +246,20 @@ func takeBackTx(ctx context.Context, tx *store.Tx, a authz.Actor, sc takeBackSco
 	return out, tx.Event(ctx, "", a.String(), "catalogue.withdrawn", "ext:"+name, f())
 }
 
-// KeyTakeBackReason is the reason of a take-back by a publisher key's removal (spec 0053 phase 5b-1).
-func KeyTakeBackReason(fingerprint string) string { return "publisher key " + fingerprint + " removed" }
+// KeyTakeBackReason is the reason of a take-back by a publisher key's removal (spec 0053 phase 5b-1):
+// the reason is served with the mark wherever it is shown, so it names no key (the key's fingerprint
+// is in publisher.key.remove, which its tenant and the server read).
+const KeyTakeBackReason = "its publisher key was removed"
 
 // TakeBackKey takes back, in the caller's transaction, every version of a tenant's own source that
 // has a build a publisher key published at or after since (spec 0053 phase 5b-1: a key's removal
 // with take_back_since covers a stolen key), each wholly as its administrators take back a version
-// (a row for each build and the version's, the source's to lift), with the reason "publisher key
-// <fingerprint> removed". The caller authorised it (a tenant administrator removing the key) and
-// holds the source's locks (store.TenantUpstreamLock, then store.PublisherAuthLock) in a
-// transaction of the writable tenant; after its commit it gives the rows to FanOut. It answers the
-// versions it took back (one taken back already is left out).
-func TakeBackKey(ctx context.Context, tx *store.Tx, a authz.Actor, t store.Tenant, keyID, fingerprint string, since time.Time) ([]TakeBack, error) {
+// (a row for each build and the version's), with the reason KeyTakeBackReason. The caller authorised
+// it (a tenant administrator removing the key) and holds the source's locks
+// (store.TenantUpstreamLock, then store.PublisherAuthLock) in a transaction of the writable tenant;
+// after its commit it gives the rows to FanOut. It answers the versions it took back; one taken
+// back already keeps its reason (an administrator's, more telling than the key's) and is left out.
+func TakeBackKey(ctx context.Context, tx *store.Tx, a authz.Actor, t store.Tenant, keyID string, since time.Time) ([]TakeBack, error) {
 	sc := takeBackScope{source: store.TenantSource(t.ID), owner: t.ID, label: store.SourceTenantPrefix + t.Name, tenant: true}
 	versions, err := tx.KeyVersions(ctx, sc.source, keyID, since)
 	if err != nil {
@@ -266,13 +267,16 @@ func TakeBackKey(ctx context.Context, tx *store.Tx, a authz.Actor, t store.Tenan
 	}
 	var out []TakeBack
 	for _, v := range versions {
-		tb, err := takeBackTx(ctx, tx, a, sc, sc.label, true, v.PackageType, v.Name, v.Version, KeyTakeBackReason(fingerprint))
+		if taken, err := tx.VersionTakenBack(ctx, sc.source, v.PackageType, v.Name, v.Version); err != nil {
+			return nil, err
+		} else if taken {
+			continue
+		}
+		tb, err := takeBackTx(ctx, tx, a, sc, sc.label, true, v.PackageType, v.Name, v.Version, KeyTakeBackReason)
 		if err != nil {
 			return nil, err
 		}
-		if !tb.Already {
-			out = append(out, tb)
-		}
+		out = append(out, tb)
 	}
 	return out, nil
 }
@@ -376,20 +380,20 @@ func (s *Service) fanOutPending(ctx context.Context) (int, error) {
 	}
 }
 
-// LiftTakeBack lifts the take-back of a source's version (spec 0053 phase 5b-1). On a tenant's route
-// (tenant set, source "") its administrators lift what it took back of its own source (rows the
-// server wrote, or none, are not found); on the server's a server administrator lifts every row of
-// the version, the source named tenant:<name> or upstream:<id>. In one transaction under the
-// source's locks the rows are deleted, the builds unmarked, every channel of any tenant holding a
-// release of them bumped (served again) and the source's rules and follows of the name made due (the
-// placement pass places what it never placed); the act is told in the source's tenant and at the
-// server, and every other tenant holding the builds is told without who lifted it (catalogue.lift).
-func (s *Service) LiftTakeBack(ctx context.Context, a authz.Actor, tenant, source, packageType, name, version string) (Lift, error) {
+// LiftTakeBack lifts the take-back of a source's version (spec 0053 phase 5b-1): a server
+// administrator's alone (a take-back is server-wide), every row of the version, the source named
+// tenant:<name> or upstream:<id>. In one transaction under the source's locks the rows are deleted,
+// the builds unmarked, every channel of any tenant holding a release of them bumped (served again)
+// and the source's rules and follows of the name made due (the placement pass places what it never
+// placed); an upstream's cells that refused the version fetch it again at its next run. The act is
+// told in the source's tenant and at the server, and every other tenant holding the builds is told
+// without who lifted it (catalogue.lift).
+func (s *Service) LiftTakeBack(ctx context.Context, a authz.Actor, source, packageType, name, version string) (Lift, error) {
 	packageType, err := s.takeBackArgs(packageType, name, version)
 	if err != nil {
 		return Lift{}, err
 	}
-	sc, err := s.scope(ctx, a, tenant, source)
+	sc, err := s.scope(ctx, a, "", source)
 	if err != nil {
 		return Lift{}, err
 	}
@@ -397,13 +401,9 @@ func (s *Service) LiftTakeBack(ctx context.Context, a authz.Actor, tenant, sourc
 	if err != nil {
 		return Lift{}, err
 	}
-	by := "" // the server lifts every row of the version
-	if sc.tenant {
-		by = store.WrittenBySource
-	}
 	out := Lift{Source: sc.label, PackageType: packageType, Name: name, Version: version}
 	err = s.inSourceTx(ctx, sc, func(tx *store.Tx, writable bool) error {
-		res, err := tx.LiftTakeBack(ctx, sc.source, packageType, name, version, by)
+		res, err := tx.LiftTakeBack(ctx, sc.source, packageType, name, version)
 		if err != nil {
 			return err
 		}

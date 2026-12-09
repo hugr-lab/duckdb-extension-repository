@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -124,6 +125,10 @@ type Service struct {
 	// none), what a channel's next run is reckoned from.
 	RetentionInterval time.Duration
 
+	// Log is where the service logs what no caller answers for (spec 0053 phase 5b-1: an eviction for
+	// room); nil: slog's default.
+	Log *slog.Logger
+
 	beforeResign     func([]store.Release)       // tests: between reading a re-sign batch and inserting it
 	beforeMetaCommit func()                      // tests: between a metadata write's checks (and upload) and its transaction
 	beforeTell       func() error                // tests: before a tell's transaction (spec 0041); an error fails the tell
@@ -143,6 +148,14 @@ func CredentialOf(r store.Release) string {
 	}
 	_ = json.Unmarshal([]byte(r.Provenance), &p)
 	return p.Credential
+}
+
+// log is the service's logger.
+func (s *Service) log() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.Default()
 }
 
 func lockKey(channelID string) string { return "kista/channel/" + channelID }
@@ -1048,7 +1061,10 @@ func (s *Service) Purge(ctx context.Context, a authz.Actor, tenant, channel, nam
 
 // purgeReleaseTx purges a release in its channel's transaction, under the channel's lock (spec 0016
 // phase 2): its slot kept (store.Tx.PurgeRelease), the version's pins left without a release in their
-// line gone (spec 0042), release.purge told in the channel's tenant, the channel bumped.
+// line gone (spec 0042), release.purge told in the channel's tenant, the channel bumped. A take-back
+// of its build takes no channel lock (it bumps the holding channels in its own transaction), so on SQL
+// Server the two may deadlock; the store retries the victim's transaction, which then reads what the
+// other committed (spec 0053 phase 5b-1).
 func purgeReleaseTx(ctx context.Context, tx *store.Tx, a authz.Actor, ch store.Channel, c store.Candidate) error {
 	if err := tx.PurgeRelease(ctx, c); err != nil {
 		return err
