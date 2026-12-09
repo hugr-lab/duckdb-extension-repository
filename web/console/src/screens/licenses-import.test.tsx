@@ -98,6 +98,19 @@ describe('Import', () => {
     expect(calls[0]).toEqual({ method: 'POST', path: '/api/v1/tenants/acme/licenses?source=tenant%3Aacme', ifMatch: '"v7"' })
   })
 
+  it("over the entry's server row: a new licence of the tenant's, which takes precedence while it counts", async () => {
+    const calls = api()
+    const server = { name: 'tresor', entry: 'tenant:acme', etag: '"s4"', source: 'upstream', level: 'server', upstream: 'org' } as License
+    render(<Import client={client()} api="/tenants/acme" licenses={[server]} keys={keys('tenant:acme')} keysLoading={false}
+      onImported={vi.fn()} onStale={vi.fn()} />)
+    await pickFile()
+    expect(screen.getByText(/It takes precedence in this tenant, while it counts, over the server's licence for tresor in tenant:acme/)).toBeTruthy()
+    expect(screen.queryByText(/It replaces/)).toBeNull()
+    fireEvent.click(importButton())
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]).toEqual({ method: 'POST', path: '/api/v1/tenants/acme/licenses?source=tenant%3Aacme', ifMatch: null })
+  })
+
   it('with no entry listed, sends the one typed; an id form is refused before any call', async () => {
     const calls = api()
     render(<Import client={client()} api="/tenants/acme" licenses={[]} keys={keys()} keysLoading={false} onImported={vi.fn()} onStale={vi.fn()} />)

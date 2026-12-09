@@ -61,6 +61,7 @@ describe('server licence rows', () => {
         </TenantContext.Provider>
       </MemoryRouter>)
     const rows = (await screen.findAllByRole('button', { name: 'tresor' })).map((b) => b.closest('tr')!)
+    expect(screen.getByText(/a licence imported here wins in its entry while it counts/)).toBeTruthy()
     expect(rows).toHaveLength(2)
     expect(within(rows[0]).queryByText('server')).toBeNull()
     expect(within(rows[1]).getByText('server')).toBeTruthy()
@@ -79,6 +80,7 @@ describe('server licence rows', () => {
     const client = new Client({ base: 'https://k.example/api/v1', prefix: '/', getToken: async () => 'tok' })
     render(<MemoryRouter><ServerLicenses client={client} /></MemoryRouter>)
     expect(await screen.findByText(entry)).toBeTruthy()
+    expect(screen.getByText(/A tenant's own licence of the entry wins there while it counts/)).toBeTruthy()
     expect(screen.getByText('upstream enterest')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Make public' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Make public' }))

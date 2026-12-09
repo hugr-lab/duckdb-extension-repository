@@ -9,7 +9,8 @@ import type { Upstream } from './Upstreams'
 
 // Licences (spec 0012 phase 1d): the licences the tenant serves: its own, imported by its
 // administrators, and the server rows (spec 0053 phase 5b-3: relayed from a credentialed upstream or
-// brought by a bundle, a server administrator's to remove), its own row of an entry winning there.
+// brought by a bundle, a server administrator's to remove), its own row of an entry winning there
+// while it counts (within its grace, its key not refused and live).
 // kista issues none: it stores what verifies against a key the extension's live builds declare (spec
 // 0021: their key blocks, recorded from the tenant's own source or a repository upstream) and serves
 // it to the extensions' SDK. A licence belongs to a catalogue entry (spec 0035): a source's builds of
@@ -193,7 +194,7 @@ export function Licenses() {
   return (
     <>
       <PageTitle title="Licences">
-        <span className="pb-1 text-ink-muted">What extensions read from this tenant: imported here, or the server's (relayed from an upstream, or brought by a bundle); a licence imported here wins in its entry. kista issues none.</span>
+        <span className="pb-1 text-ink-muted">What extensions read from this tenant: imported here, or the server's (relayed from an upstream, or brought by a bundle); a licence imported here wins in its entry while it counts. kista issues none.</span>
       </PageTitle>
       <Card title="Licences" actions={<Button onClick={list.reload}>Refresh</Button>}>
         {ls.length === 0 ? <Empty>No licences.</Empty> : (
@@ -413,7 +414,7 @@ export function Import({ client, api, licenses, keys, keysLoading, keysError, on
             {entries()}
             {badEntry && <p className="m-0 text-[13px] text-warning">{badEntry}</p>}
             {stored && <p className="m-0 text-warning">It replaces the licence stored for {p.ext} in {stored.entry} ({arrival(stored)}).</p>}
-            {over && <p className="m-0 text-warning">It takes precedence in this tenant over the server's licence for {p.ext} in {over.entry} ({arrival(over)}), which stays the server's.</p>}
+            {over && <p className="m-0 text-warning">It takes precedence in this tenant, while it counts, over the server's licence for {p.ext} in {over.entry} ({arrival(over)}), which stays the server's.</p>}
           </>
         )}
         {failure != null && <ErrorBox error={failure} />}

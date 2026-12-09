@@ -59,7 +59,7 @@ export function serverLicensesPath(type: string) {
 
 /** The server rows (spec 0053 phase 5b-3): licences an upstream's relay or a bundle's import brought,
  * served by every tenant whose channel serves their entry (a tenant's own licence of the entry winning
- * there); a server administrator makes one public or private, or removes it. */
+ * there while it counts); a server administrator makes one public or private, or removes it. */
 export function ServerLicenses({ client }: { client: Client }) {
   const [type, setType] = useState('')
   const [shown, setShown] = useState('')
@@ -78,7 +78,7 @@ export function ServerLicenses({ client }: { client: Client }) {
     <>
       <PageTitle title="Licences">
         <span className="pb-1 text-ink-muted">The server's: relayed from an upstream or brought by a bundle, served by every tenant whose channel serves
-          the entry. A tenant's own licence of the entry wins there.</span>
+          the entry. A tenant's own licence of the entry wins there while it counts.</span>
       </PageTitle>
       <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); setShown(type) }}>
         <Field label="Package type"><input className="field font-mono" placeholder="duckdb_extension" value={type} onChange={(e) => setType(e.target.value)} /></Field>
