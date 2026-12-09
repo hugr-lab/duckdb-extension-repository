@@ -60,15 +60,7 @@ type env struct {
 
 func openStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "kista.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	return st
+	return storetest.SQLite(t)
 }
 
 func openFS(t *testing.T, dir string) *fs.Store {
