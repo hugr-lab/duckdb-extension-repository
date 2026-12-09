@@ -24,6 +24,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -259,10 +260,11 @@ func (r *bodyRoom) refuse(err error) {
 }
 
 // newBodyRoom is the room a run or a lazy fetch starts with: none when the upstream's catalogue is
-// full (catalogue.max_bytes) once what it may evict is gone (dry: a dry run's, which evicts nothing).
-func (s *Service) newBodyRoom(ctx context.Context, u store.Upstream, dry bool) (*bodyRoom, error) {
+// full (catalogue.max_bytes) even once what it may evict is gone, which it counts without evicting
+// (the intake evicts for a new body it takes).
+func (s *Service) newBodyRoom(ctx context.Context, u store.Upstream) (*bodyRoom, error) {
 	r := &bodyRoom{}
-	switch err := s.Releases.NewBodyRoom(ctx, u.TenantID, store.UpstreamSource(u.ID), dry); {
+	switch err := s.Releases.NewBodyRoom(ctx, u.TenantID, store.UpstreamSource(u.ID)); {
 	case isRoomRefusal(err):
 		r.short = err
 	case err != nil:
@@ -422,7 +424,7 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 	g := s.gates()
 	hostGate := g.host(pu.Host, s.Config.maxPerHost())
 	// spec 0038: the catalogue's use is read once here; the first refusal in a cell stops new downloads
-	room, err := s.newBodyRoom(ctx, u, res.DryRun)
+	room, err := s.newBodyRoom(ctx, u)
 	if err != nil {
 		return err
 	}
@@ -497,7 +499,8 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 				// the cell's lease goes once its record is written, and what it brought placed
 				if stop := func() bool {
 					defer done()
-					outcome := s.cell(cctx, actor, t, cur, e, ks, base, hostGate, c, prev, res.DryRun, trigger, room, rc)
+					var refusedVersion string
+					outcome := s.cell(cctx, actor, t, cur, e, ks, base, hostGate, c, prev, res.DryRun, trigger, room, rc, &refusedVersion)
 					lost := cctx.Err() != nil
 					if outcome.Outcome == "" { // the identity provider refuses the client: the run fails
 						cancel(fmt.Errorf("%w: %w", errFailed, refused(outcome.Detail)))
@@ -527,10 +530,7 @@ func (s *Service) run(ctx context.Context, u store.Upstream, res *Result, renew 
 						return false
 					}
 					wctx := context.WithoutCancel(ctx)
-					if err := s.Store.InTenantTx(wctx, u.TenantID, nil, func(tx *store.Tx) error {
-						if err := tx.PutCell(wctx, outcome); err != nil {
-							return err
-						}
+					if _, err := s.recordCell(wctx, u.TenantID, outcome, prev, refusedVersion, func(tx *store.Tx) error {
 						// a cell turning into a refusal is an event (spec 0010); not its text, which may hold URLs
 						if refusal[outcome.Outcome] && outcome.Outcome != prev.Outcome {
 							return tx.Event(wctx, u.TenantID, actor.String(), "upstream.rejected", "upstream:"+u.Name,
@@ -611,6 +611,44 @@ func (s *Service) paused(ctx context.Context, id string) (bool, error) {
 	return paused, err
 }
 
+// recordCell writes a fetch's record of a cell over the record the fetch started from (prev), in a
+// transaction of the writable tenant, and then event's writes (spec 0053 phase 5b-1, the post-PR
+// review): when the cell's record changed meanwhile (store.Tx.PutCellOver: a lift, the trim, the
+// collector, an eviction or a purge cleared its ETag, or another fetch recorded it), nothing is
+// written, the newer record stays, and it reports false. A body refused as taken back (refusedVersion:
+// the version its file names) is checked again under the upstream's lock, which a lift takes: a lift
+// that came after the intake's check records it without its ETag, so the next run fetches the lifted
+// version again.
+func (s *Service) recordCell(ctx context.Context, tenantID string, rec, prev store.UpstreamCell, refusedVersion string,
+	event func(tx *store.Tx) error) (bool, error) {
+	var locks []string
+	if rec.Outcome == store.CellTakenBack && refusedVersion != "" {
+		locks = []string{store.UpstreamLock(rec.UpstreamID)}
+	}
+	wrote := false
+	err := s.Store.InTenantTx(ctx, tenantID, locks, func(tx *store.Tx) error {
+		wrote = false
+		r := rec
+		if locks != nil {
+			still, err := tx.TakenBack(ctx, store.Build{Source: store.UpstreamSource(r.UpstreamID), PackageType: pkgtype.DuckDBExtension,
+				Name: r.Name, PackageVersion: refusedVersion, Platform: r.Platform, BodyHash: r.BodyHash})
+			if err != nil {
+				return err
+			}
+			if !still {
+				r.ETag = "" // lifted meanwhile: fetched again
+			}
+		}
+		ok, err := tx.PutCellOver(ctx, r, prev)
+		if err != nil || !ok {
+			return err
+		}
+		wrote = true
+		return event(tx)
+	})
+	return wrote, err
+}
+
 // refusal outcomes: a cell turning into one is an upstream.rejected event.
 var refusal = map[string]bool{store.CellRejected: true, store.CellConflict: true, store.CellBlocked: true, store.CellTakenBack: true}
 
@@ -640,10 +678,11 @@ const (
 
 // cell fetches and takes in one cell into the catalogue (spec 0053 phase 4b: channels take
 // it by their rules), and returns its record. room is the run's room for new bodies (spec 0038): a
-// cell meeting the source's full catalogue refuses it.
+// cell meeting the source's full catalogue refuses it. refusedVersion is set to the version a body
+// refused as taken back names (recordCell checks it again).
 func (s *Service) cell(ctx context.Context, a authz.Actor, t store.Tenant, u store.Upstream, e store.UpstreamEntry,
 	keys []*rsa.PublicKey, base string, hostGate chan struct{}, c cell, prev store.UpstreamCell, dryRun bool, trigger string,
-	room *bodyRoom, rc *runCredential) store.UpstreamCell {
+	room *bodyRoom, rc *runCredential, refusedVersion *string) store.UpstreamCell {
 	rec := store.UpstreamCell{UpstreamID: u.ID, DuckDBVersion: c.version, Platform: c.platform, Name: c.name, FetchedAt: time.Now().UTC()}
 	fail := func(outcome string, err error) store.UpstreamCell {
 		rec.Outcome = outcome
@@ -807,6 +846,7 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, t store.Tenant, u sto
 	case errors.Is(err, release.ErrConflict):
 		return fail(store.CellConflict, err)
 	case errors.Is(err, store.ErrWithdrawn): // spec 0053 phase 5b-1: recorded with its ETag
+		*refusedVersion = got.Version
 		return fail(store.CellTakenBack, err)
 	case isRoomRefusal(err): // spec 0038: never the file's fault; new downloads stop
 		room.refuse(err)

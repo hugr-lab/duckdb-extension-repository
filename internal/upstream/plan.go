@@ -134,7 +134,9 @@ func (s *Service) Plan(ctx context.Context, a authz.Actor, tenant string, sel Pl
 						}
 					}
 					c, ok := cells[ck]
-					cond := ok && c.BodyHash != "" && conditional[c.Outcome] // spec 0053 phase 5b-1: a taken-back body's too
+					// spec 0053 phase 5b-1: a taken-back body's too, while it keeps its ETag: a lift cleared
+					// it, and the body is asked for again (post-PR review)
+					cond := ok && c.BodyHash != "" && conditional[c.Outcome] && (c.Outcome != store.CellTakenBack || c.ETag != "")
 					switch {
 					case m.held == nil && cond:
 						m.held = &held{etag: c.ETag, hash: c.BodyHash, ok: true}

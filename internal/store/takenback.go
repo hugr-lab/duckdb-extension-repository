@@ -54,6 +54,12 @@ type TakeBackResult struct {
 	Holding  []HoldingRelease
 	Already  bool
 	Channels int // how many channels it bumped
+	// LastTold is, for a second take-back whose rows the other tenants are to be told (a new reason,
+	// or rows not told yet), the latest time its rows were told before (or were due to be: their
+	// taken_at while untold); zero for none. A take-back tells them at once only past the fan-out's
+	// grace from it (spec 0053 phase 5b-1, the post-PR review: at most once per grace, never racing
+	// a telling in flight), else the placement pass's sweep does.
+	LastTold time.Time
 }
 
 const takenBackCols = `id, source, package_type, name, package_version, platform, body_hash, taken_by, reason, taken_at, fanned_at`
@@ -114,10 +120,19 @@ AND package_version = ? AND platform = ? AND body_hash = ?`), b.Source, b.Packag
 // VersionTakenBack reports whether a source's version is taken back: its version's row (spec 0053
 // phase 5b-1).
 func (t *Tx) VersionTakenBack(ctx context.Context, source, packageType, name, version string) (bool, error) {
-	var n int
-	err := t.queryRow(ctx, `SELECT COUNT(*) FROM taken_back WHERE source = ? AND package_type = ? AND name = ? AND package_version = ?
-AND platform = '' AND body_hash = ''`, source, packageType, name, version).Scan(&n)
-	return n > 0, err
+	_, ok, err := t.VersionTakeBack(ctx, source, packageType, name, version)
+	return ok, err
+}
+
+// VersionTakeBack reads a source's version's row (spec 0053 phase 5b-1): who took the version back
+// and why; ok false for none.
+func (t *Tx) VersionTakeBack(ctx context.Context, source, packageType, name, version string) (TakenBack, bool, error) {
+	r, err := scanTakenBack(t.queryRow(ctx, "SELECT "+takenBackCols+` FROM taken_back WHERE source = ? AND package_type = ? AND name = ?
+AND package_version = ? AND platform = '' AND body_hash = ''`, source, packageType, name, version))
+	if errors.Is(err, sql.ErrNoRows) {
+		return TakenBack{}, false, nil
+	}
+	return r, err == nil, err
 }
 
 // TakenBack reads it outside a transaction (an intake's early refusal, before its body is stored).
@@ -147,9 +162,10 @@ func validTakeBack(name, version string) error {
 // version that has not arrived (or was collected). The builds not marked yet are marked, and every
 // channel holding a release of them, of any tenant not being deleted, gets its release version
 // bumped, so its snapshot, which reads the build's mark, serves none of them from then on. A version
-// taken back already (Already) is taken back again: its rows take the new reason and actor and are
-// told again (fanned_at cleared), and the channels holding its builds are bumped (their snapshots
-// serve the reason); the same reason by the same actor changes nothing. The builds' rows are updated
+// taken back already (Already) is taken back again: its rows take the new actor, reason and time,
+// are told again only when the reason changed (fanned_at cleared; LastTold), and the channels holding
+// its builds are bumped (their snapshots serve the reason); the same reason by the same actor
+// changes nothing. The builds' rows are updated
 // before the releases are read: a placement reads its build with a row lock (BuildWithdrawn) that
 // this update waits for, so it either sees the build taken back or committed its release before this
 // read. The caller holds the source's locks, which every intake of the source takes (the tenant's
@@ -199,13 +215,28 @@ AND package_version = ?`, source, packageType, name, version)
 				return res, t.s.mapErr(err, "take-back")
 			}
 		case r.Reason != reason || r.By != actor:
-			// taken back again: the new reason is served and told (the fan-out writes the other
-			// tenants' events again)
-			if _, err := t.exec(ctx, "UPDATE taken_back SET taken_by = ?, reason = ?, fanned_at = ? WHERE id = ?", actor, reason,
-				t.s.d.nullTimeArg(time.Time{}), r.ID); err != nil {
+			// taken back again: the row is the new take-back's (its actor, reason and time: taken_at
+			// is when the placement pass's sweep may tell it from, past its grace, so it does not race
+			// the take-back's own fan-out); a new reason is served and told to the other tenants
+			// again, who never see the actor (post-PR review of 5b-1)
+			fanned := r.FannedAt
+			if r.Reason != reason {
+				fanned = time.Time{}
+			}
+			if fanned.IsZero() { // to tell (again): when it was last told, or due while untold
+				last := r.FannedAt
+				if last.IsZero() {
+					last = r.At
+				}
+				if last.After(res.LastTold) {
+					res.LastTold = last
+				}
+			}
+			if _, err := t.exec(ctx, "UPDATE taken_back SET taken_by = ?, reason = ?, taken_at = ?, fanned_at = ? WHERE id = ?", actor, reason,
+				t.s.d.timeArg(now), t.s.d.nullTimeArg(fanned), r.ID); err != nil {
 				return res, err
 			}
-			r.By, r.Reason, r.FannedAt = actor, reason, time.Time{}
+			r.By, r.Reason, r.At, r.FannedAt = actor, reason, now, fanned
 		default:
 			continue
 		}
@@ -339,10 +370,10 @@ type LiftResult struct {
 // the mark of each build whose row it deleted, bumps every channel holding a release of them (of any
 // tenant not being deleted), so their releases are served again, and makes the rules and follows of
 // the source's name due in every tenant, so the placement pass places what it never placed. For an
-// upstream source the ETags of its cells of the name are cleared where a cell refused the version
-// (taken_back) or names a lifted row's body, so its next run fetches the version again (a cell's
-// ETag would answer 304 and bring nothing). ErrNotFound when the version has no row. The caller holds
-// the source's locks.
+// upstream source the ETags of its cells of the name are cleared where a cell refused a body as taken
+// back (taken_back) that is not a build of another version of the source, or names a lifted row's
+// body, so its next run fetches the version again (a cell's ETag would answer 304 and bring nothing).
+// ErrNotFound when the version has no row. The caller holds the source's locks.
 func (t *Tx) LiftTakeBack(ctx context.Context, source, packageType, name, version string) (LiftResult, error) {
 	var res LiftResult
 	if err := validTakeBack(name, version); err != nil {
@@ -382,7 +413,12 @@ AND tb.package_version = builds.package_version AND tb.platform = builds.platfor
 		return res, err
 	}
 	if uid, ok := strings.CutPrefix(source, SourceUpstreamPrefix); ok {
-		q, args := "UPDATE upstream_cells SET etag = NULL WHERE upstream_id = ? AND name = ? AND (outcome = ?", []any{uid, name, CellTakenBack}
+		// a refusal of another version stays: a cell's record names no version, but its body does when
+		// the source has (or had: a tombstone) a build of it; a body of none is cleared, a download
+		// spent at worst (post-PR review of 5b-1)
+		q, args := `UPDATE upstream_cells SET etag = NULL WHERE upstream_id = ? AND name = ? AND etag IS NOT NULL AND (outcome = ?
+AND NOT EXISTS (SELECT 1 FROM builds b WHERE b.source = ? AND b.package_type = ? AND b.name = upstream_cells.name
+AND b.body_hash = upstream_cells.body_hash AND b.package_version <> ?)`, []any{uid, name, CellTakenBack, source, packageType, version}
 		var bodies []any
 		for _, r := range rows {
 			if r.BodyHash != "" {
@@ -492,17 +528,19 @@ WHERE tb.id IN (`+marks(len(args))+`) AND tn.deleting_at IS NULL ORDER BY r.chan
 	return out, err
 }
 
-// MarkTakeBacksFanned records that the rows' other tenants' events are written.
-func (s *Store) MarkTakeBacksFanned(ctx context.Context, ids []string) error {
+// MarkTakeBacksFanned records that the rows' other tenants' events are written, those told reason:
+// a row taken back again meanwhile with another reason is left for the sweep to tell (spec 0053
+// phase 5b-1, the post-PR review).
+func (s *Store) MarkTakeBacksFanned(ctx context.Context, ids []string, reason string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	args := []any{s.d.timeArg(s.Now())}
+	args := []any{s.d.timeArg(s.Now()), reason}
 	for _, id := range ids {
 		args = append(args, id)
 	}
 	return s.InTx(ctx, "", func(tx *Tx) error {
-		_, err := tx.exec(ctx, "UPDATE taken_back SET fanned_at = ? WHERE fanned_at IS NULL AND id IN ("+marks(len(ids))+")", args...)
+		_, err := tx.exec(ctx, "UPDATE taken_back SET fanned_at = ? WHERE fanned_at IS NULL AND reason = ? AND id IN ("+marks(len(ids))+")", args...)
 		return err
 	})
 }

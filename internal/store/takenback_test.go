@@ -16,8 +16,10 @@ import (
 // row, marks the builds and bumps every channel holding a release of them; serving leaves those
 // releases out, listings show them taken back with the row's reason; no build of the version
 // arrives again (any platform, any body) and a taken-back body never does; taking back again with the
-// same reason by the same actor changes nothing, with a new reason the rows take it (told again,
-// fanned_at cleared) and the holding channels are bumped; a tenant's route (held) takes back only a
+// same reason by the same actor changes nothing, by another actor the rows take it and its time (not
+// told again), with a new reason the rows take it and its time (told again, fanned_at cleared, due
+// from then on; LastTold the last telling; a telling of the old reason marks nothing) and the
+// holding channels are bumped; a tenant's route (held) takes back only a
 // version the source has a build of, a tombstone included; a tenant source's taken-back build is
 // never collected, but is purged (a tombstone, its rows surviving), and the source's backlog counts
 // the stored bodies no release holds only.
@@ -110,23 +112,57 @@ func TestTakeBack(t *testing.T) {
 		for _, r := range res.Rows {
 			ids[r.ID] = true
 		}
-		noErr(t, s.MarkTakeBacksFanned(ctx, []string{res.Rows[0].ID, res.Rows[1].ID, res.Rows[2].ID}))
+		noErr(t, s.MarkTakeBacksFanned(ctx, []string{res.Rows[0].ID, res.Rows[1].ID, res.Rows[2].ID}, "CVE-2026-0001"))
 		// the same reason by the same actor: nothing changes
 		prodAt := version(ch)
 		if res, err := takeBack("1.0", "CVE-2026-0001"); err != nil || !res.Already || len(res.Rows) != 0 || res.Channels != 0 || version(ch) != prodAt {
 			t.Fatalf("again: %+v %v", res, err)
 		}
-		// taken back again with a new reason (the server's): the rows take it and its actor, are told
-		// again (fanned_at cleared), and the channel holding a build is bumped; when stays the first
+		// the same reason by another actor: the rows are its (actor and time), told already, so not
+		// told again (post-PR review of 5b-1)
+		clock = clock.Add(time.Minute)
+		res, err = takeBackBy("1.0", "CVE-2026-0001", "principal:acme/ops", false)
+		if err != nil || !res.Already || len(res.Rows) != 3 || !res.LastTold.IsZero() {
+			t.Fatalf("another actor: %+v %v", res, err)
+		}
+		for _, r := range res.Rows {
+			if r.By != "principal:acme/ops" || !r.At.Equal(clock) || !r.FannedAt.Equal(clock.Add(-time.Minute)) {
+				t.Errorf("a row taken by another actor: %+v", r)
+			}
+		}
+		if unfanned, err := s.UnfannedTakeBacks(ctx, clock.Add(time.Hour), 10); err != nil ||
+			slices.ContainsFunc(unfanned, func(r store.TakenBack) bool { return ids[r.ID] }) {
+			t.Fatalf("told again for another actor: %+v %v", unfanned, err)
+		}
+		prodAt = version(ch)
+		// taken back again with a new reason (the server's): the rows take it, its actor and its time
+		// (the sweep's grace counts from it), are told again (fanned_at cleared; LastTold the last
+		// telling), and the channel holding a build is bumped
 		clock = clock.Add(time.Minute)
 		res, err = takeBackBy("1.0", "CVE-2026-0002", "server:ops|root", false)
-		if err != nil || !res.Already || len(res.Rows) != 3 || len(res.Builds) != 0 || res.Channels != 1 || version(ch) <= prodAt {
+		if err != nil || !res.Already || len(res.Rows) != 3 || len(res.Builds) != 0 || res.Channels != 1 || version(ch) <= prodAt ||
+			!res.LastTold.Equal(clock.Add(-2*time.Minute)) {
 			t.Fatalf("a new reason: %+v %v", res, err)
 		}
 		for _, r := range res.Rows {
-			if !ids[r.ID] || r.Reason != "CVE-2026-0002" || r.By != "server:ops|root" || !r.FannedAt.IsZero() || !r.At.Equal(clock.Add(-time.Minute)) {
+			if !ids[r.ID] || r.Reason != "CVE-2026-0002" || r.By != "server:ops|root" || !r.FannedAt.IsZero() || !r.At.Equal(clock) {
 				t.Errorf("a row given the new reason: %+v", r)
 			}
+		}
+		if within, err := s.UnfannedTakeBacks(ctx, clock, 10); err != nil || slices.ContainsFunc(within, func(r store.TakenBack) bool { return ids[r.ID] }) {
+			t.Fatalf("the sweep takes a second take-back's rows within its grace: %+v %v", within, err)
+		}
+		// told the old reason meanwhile (a fan-out that read the rows before): not marked told
+		noErr(t, s.MarkTakeBacksFanned(ctx, []string{res.Rows[0].ID}, "CVE-2026-0001"))
+		// taken back again before it was told: due from the second's time
+		clock = clock.Add(time.Second)
+		if again, err := takeBackBy("1.0", "CVE-2026-0003", "server:ops|root", false); err != nil || !again.LastTold.Equal(clock.Add(-time.Second)) {
+			t.Fatalf("a third reason before the second was told: %+v %v", again, err)
+		}
+		clock = clock.Add(time.Minute)
+		res, err = takeBackBy("1.0", "CVE-2026-0002", "server:ops|root", false)
+		if err != nil || len(res.Rows) != 3 {
+			t.Fatalf("back to the second reason: %+v %v", res, err)
 		}
 		unfanned, err := s.UnfannedTakeBacks(ctx, clock.Add(time.Hour), 10)
 		if err != nil {
@@ -271,8 +307,8 @@ func TestTakenBackBuildRow(t *testing.T) {
 // Spec 0053 phase 5b-1: a lift (the server's alone) deletes every row of the version, clears the
 // marks, bumps the channels holding the builds and makes the source's rules and follows due, whether
 // or not a build was marked; the version arrives again. An upstream's cells of the name that refused
-// it (taken_back) or name a lifted row's body lose their ETags, so its next run fetches it again. The
-// lists filter and page.
+// it (taken_back; not a refusal of a body of another version's build) or name a lifted row's body
+// lose their ETags, so its next run fetches it again. The lists filter and page.
 func TestLiftTakeBack(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -366,12 +402,14 @@ func TestLiftTakeBack(t *testing.T) {
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &late) })
 
 		// an upstream's: its cells of the name that refused the version, or name a lifted row's body,
-		// fetch it again (no ETag); another name's keep theirs
+		// fetch it again (no ETag); another name's keep theirs, and so does a refusal of a body the
+		// source has a build of another version of (post-PR review)
 		u := testUpstream(t, s, tn, "core")
 		up := store.UpstreamSource(u.ID)
-		ub := cppBuild(tn, "geo", "1.0", "e")
-		ub.Source, ub.Origin = up, store.OriginUpstream
+		ub, ob := cppBuild(tn, "geo", "1.0", "e"), cppBuild(tn, "geo", "0.9", "c")
+		ub.Source, ub.Origin, ob.Source, ob.Origin = up, store.OriginUpstream, up, store.OriginUpstream
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &ub) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &ob) })
 		cell := func(version, platform, name, body, outcome string) {
 			inTx(t, s, func(tx *store.Tx) error {
 				return tx.PutCell(ctx, store.UpstreamCell{UpstreamID: u.ID, DuckDBVersion: version, Platform: platform, Name: name, ETag: `"e"`,
@@ -382,6 +420,7 @@ func TestLiftTakeBack(t *testing.T) {
 		cell("v2.0.0", "linux_arm64", "geo", strings.Repeat("f", 64), store.CellTakenBack)
 		cell("v2.0.0", "osx_arm64", "geo", strings.Repeat("9", 64), store.CellLanded)
 		cell("v2.0.0", "linux_amd64", "tile", strings.Repeat("8", 64), store.CellTakenBack)
+		cell("v2.0.0", "windows_amd64", "geo", ob.BodyHash, store.CellTakenBack)
 		take(up, "1.0", "CVE", "server:ops|root")
 		if _, err := lift(up, "1.0"); err != nil {
 			t.Fatal(err)
@@ -389,7 +428,8 @@ func TestLiftTakeBack(t *testing.T) {
 		for _, c := range []struct {
 			platform, name string
 			etag           bool
-		}{{"linux_amd64", "geo", false}, {"linux_arm64", "geo", false}, {"osx_arm64", "geo", true}, {"linux_amd64", "tile", true}} {
+		}{{"linux_amd64", "geo", false}, {"linux_arm64", "geo", false}, {"osx_arm64", "geo", true}, {"linux_amd64", "tile", true},
+			{"windows_amd64", "geo", true}} {
 			if n, err := store.CountRaw(ctx, s, "upstream_cells", "upstream_id = ? AND platform = ? AND name = ? AND etag IS NOT NULL", u.ID,
 				c.platform, c.name); err != nil || (n == 1) != c.etag {
 				t.Errorf("the cell %s %s keeps its ETag: %d, want %v (%v)", c.platform, c.name, n, c.etag, err)
@@ -472,7 +512,7 @@ func TestTakeBackHolders(t *testing.T) {
 		if err != nil || len(rows) != 2 {
 			t.Fatalf("not fanned: %+v %v", rows, err)
 		}
-		noErr(t, s.MarkTakeBacksFanned(ctx, []string{rows[0].ID, rows[1].ID}))
+		noErr(t, s.MarkTakeBacksFanned(ctx, []string{rows[0].ID, rows[1].ID}, "CVE"))
 		if rows, err := s.UnfannedTakeBacks(ctx, clock.Add(time.Second), 10); err != nil || len(rows) != 0 {
 			t.Fatalf("fanned: %+v %v", rows, err)
 		}

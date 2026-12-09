@@ -16,7 +16,9 @@ import (
 // /api/v1/catalogue/{source}/…/take-back, tenant:<name> or upstream:<id>, a not-found hinting the
 // forms), lists every take-back and alone lifts one (the tenant's lift route is gone). A second
 // take-back gives the rows its reason and is served. A publisher key, an installer and another
-// tenant's administrator are refused; the withdraw route is gone. A taken-back version is served
+// tenant's administrator are refused; the withdraw route is gone. The tenant's again over a take-back
+// the server wrote is already (its rows unchanged), and who took back or lifted reads "server" to the
+// tenant (its list, its events), as written at the server. A taken-back version is served
 // nowhere, shown withdrawn with its reason wherever it is shown (never who took it back), never made
 // current or placed again, purged by nobody while released (409), and its body never arrives again.
 func TestTakeBackRoutes(t *testing.T) {
@@ -199,6 +201,29 @@ func TestTakeBackRoutes(t *testing.T) {
 	if r := call(200, "GET", T+"/channels/prod/extensions/geo_tools", ta, ""); !strings.Contains(string(r.body), `"withdrawn_reason":"CVE-2026-0002"`) {
 		t.Fatalf("the index's row after the server's reason: %s", r.body)
 	}
+	// a take-back the server wrote stays the server's: the tenant's again is already, with the
+	// server's reason, its rows unchanged (post-PR review)
+	if r := call(200, "POST", W, ta, `{"reason":"superseded by 1.1"}`); r.json(t)["already"] != true || len(r.json(t)["rows"].([]any)) != 0 ||
+		r.json(t)["reason"] != "CVE-2026-0002" {
+		t.Fatalf("the tenant over the server's take-back: %s", r.body)
+	}
+	// who took it back: masked for the tenant (its list and its events), as the server wrote it at the
+	// server
+	const raw = "ops|root"
+	if r := call(200, "GET", L+"?name=geo_tools&version=1.0", ta, ""); strings.Contains(string(r.body), raw) ||
+		strings.Count(string(r.body), `"by":"server"`) != 2 {
+		t.Fatalf("the tenant's rows taken by the server: %s", r.body)
+	}
+	if r := call(200, "GET", S+"/take-backs?source=tenant:acme&name=geo_tools&version=1.0", sa, ""); strings.Count(string(r.body), raw) != 2 {
+		t.Fatalf("the server's rows: %s", r.body)
+	}
+	if r := call(200, "GET", T+"/events?kind=catalogue.withdrawn", ta, ""); strings.Contains(string(r.body), raw) ||
+		!strings.Contains(string(r.body), `"by":"server"`) {
+		t.Fatalf("the tenant's events of the server's take-back: %s", r.body)
+	}
+	if r := call(200, "GET", "/api/v1/events?kind=catalogue.withdrawn", sa, ""); !strings.Contains(string(r.body), `"by":"server:`+raw) {
+		t.Fatalf("the server's events of its take-back: %s", r.body)
+	}
 	if rows := call(200, "GET", S+"/take-backs", sa, "").json(t)["take_backs"].([]any); len(rows) != 5 {
 		t.Fatalf("every take-back: %v", rows)
 	}
@@ -222,5 +247,12 @@ func TestTakeBackRoutes(t *testing.T) {
 	call(404, "DELETE", S+"/take-backs?source=tenant:acme&name=geo_tools&version=1.0", sa, "")
 	if r := m.call(t, "GET", geoPath, m.toks["install"], ""); r.status != 200 {
 		t.Fatalf("served after the lift: %d", r.status)
+	}
+	if r := call(200, "GET", T+"/events?kind=catalogue.lift", ta, ""); strings.Contains(string(r.body), raw) ||
+		strings.Count(string(r.body), `"by":"server"`) != 2 {
+		t.Fatalf("the tenant's lift events: %s", r.body)
+	}
+	if r := call(200, "GET", "/api/v1/events?kind=catalogue.lift", sa, ""); strings.Count(string(r.body), `"by":"server:`+raw) != 2 {
+		t.Fatalf("the server's lift events: %s", r.body)
 	}
 }
