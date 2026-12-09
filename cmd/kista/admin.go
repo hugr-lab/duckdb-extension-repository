@@ -77,10 +77,11 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   grant list <tenant> [-extension-group g] [-extension x [-type t]]
   grant remove <tenant> <grant-id>
   attachment add <tenant> <extension> <file|-> -body-hash <h> -kind <k> -media-type <t> -title <t> [-supersedes <id>]
-                  a document about a body (spec 0011): sbom, vulnerabilities, review, provenance, notes, report
-  attachment list <tenant> <extension> [-body-hash <h>]
+                  a document about a body of the tenant's own source (spec 0011): sbom, vulnerabilities,
+                  review, provenance, notes (a report is the server's: the API's catalogue route)
+  attachment list <tenant> <extension> [-body-hash <h>]   the documents the tenant sees (spec 0053)
   attachment show <tenant> <extension> <id> [-content]
-  attachment readers|administrators|remove <tenant> <extension> <id>
+  attachment readers|administrators|remove <tenant> <extension> <id>   its own source's documents only
                                                   every attachment command takes [-type t]: the name's package type
   client-key add <tenant> <signer-ref>          a key that signs the tenant's credentials' assertions (spec 0049)
   client-key list <tenant>
@@ -1281,7 +1282,9 @@ func reaches(g store.Grant, packageType, extension string) bool {
 	return len(verbs) > 0
 }
 
-// attachment manages documents about bodies (spec 0011).
+// attachment manages a tenant's documents about bodies (spec 0011; spec 0053 phase 5b-2: its own
+// source's to write, never a report; what the tenant sees to read). The server's documents about
+// any source's entry are the API's until 5c.
 func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) error {
 	fs := flag.NewFlagSet("attachment", flag.ContinueOnError)
 	bodyHash := fs.String("body-hash", "", "")
@@ -1300,7 +1303,7 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 		return err
 	}
 	t, ext := pos[0], pos[1]
-	pkg := pkgtype.Key{Type: typ, Name: ext}
+	sc, pkg := attachment.Scope{Tenant: t}, pkgtype.Key{Type: typ, Name: ext}
 	withBlob := func() (func(), error) {
 		svc, err := app.BlobService(ctx, a.cfg, a.svc.Store, slog.New(slog.NewTextHandler(a.errw, &slog.HandlerOptions{Level: slog.LevelWarn})))
 		if err != nil {
@@ -1325,7 +1328,7 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 			return err
 		}
 		defer done()
-		x, err := a.svc.Attachments.Attach(ctx, a.actor, t, pkg, attachment.AttachInput{BodyHash: *bodyHash, Kind: *kind,
+		x, err := a.svc.Attachments.Attach(ctx, a.actor, sc, pkg, attachment.AttachInput{BodyHash: *bodyHash, Kind: *kind,
 			MediaType: *mediaType, Title: *title, Supersedes: *supersedes, Content: b})
 		if err != nil {
 			return err
@@ -1333,7 +1336,11 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 		a.logf("attachment add %s %s %s %s", t, ext, x.Kind, x.ID)
 		fmt.Fprintln(a.out, x.ID)
 	case sub == "list" && len(pos) == 2:
-		all, err := a.svc.Attachments.List(ctx, a.actor, t, pkg)
+		all, err := a.svc.Attachments.List(ctx, a.actor, sc, pkg, "")
+		if err != nil {
+			return err
+		}
+		labels, err := a.svc.Attachments.Labels(ctx, sc, all)
 		if err != nil {
 			return err
 		}
@@ -1341,13 +1348,13 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 		for _, x := range attachment.Heads(all) {
 			heads[x.ID] = true
 		}
-		a.table("ID\tBODY\tKIND\tTITLE\tORIGIN\tVISIBILITY\tHEAD\tSUMMARY", func(w io.Writer) {
+		a.table("ID\tSOURCE\tBODY\tKIND\tTITLE\tWRITTEN BY\tVISIBILITY\tHEAD\tSUMMARY", func(w io.Writer) {
 			for _, x := range all {
 				if *bodyHash != "" && x.BodyHash != *bodyHash {
 					continue
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%v\t%s\n", x.ID, x.BodyHash[:12], x.Kind, x.Title, x.Origin, x.Visibility,
-					heads[x.ID], x.Summary)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v\t%s\n", x.ID, store.Label(labels, x.Source), x.BodyHash[:12], x.Kind, x.Title,
+					x.WrittenBy, x.Visibility, heads[x.ID], x.Summary)
 			}
 		})
 	case sub == "show" && len(pos) == 3:
@@ -1357,19 +1364,24 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 				return err
 			}
 			defer done()
-			return a.svc.Attachments.Content(ctx, a.actor, t, pkg, pos[2], func(_ store.Attachment, b []byte) error {
+			return a.svc.Attachments.Content(ctx, a.actor, sc, pkg, pos[2], func(_ store.Attachment, b []byte) error {
 				_, err := a.out.Write(b)
 				return err
 			})
 		}
-		x, err := a.svc.Attachments.Get(ctx, a.actor, t, pkg, pos[2])
+		x, err := a.svc.Attachments.Get(ctx, a.actor, sc, pkg, pos[2])
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(a.out, "%s %s %q\nbody %s\nmedia type %s, %d bytes, sha256 %s\norigin %s (%s), %s\nsummary %s\n",
-			x.ID, x.Kind, x.Title, x.BodyHash, x.MediaType, x.Size, x.ContentHash, x.Origin, x.AttachedBy, x.Visibility, x.Summary)
+		labels, err := a.svc.Attachments.Labels(ctx, sc, []store.Attachment{x})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(a.out, "%s %s %q\nsource %s, body %s\nmedia type %s, %d bytes, sha256 %s\nwritten by the %s (%s), %s\nsummary %s\n",
+			x.ID, x.Kind, x.Title, store.Label(labels, x.Source), x.BodyHash, x.MediaType, x.Size, x.ContentHash, x.WrittenBy, x.AttachedBy,
+			x.Visibility, x.Summary)
 	case (sub == "readers" || sub == "administrators") && len(pos) == 3:
-		if _, err := a.svc.Attachments.SetVisibility(ctx, a.actor, t, pkg, pos[2], sub, 0); err != nil {
+		if _, err := a.svc.Attachments.SetVisibility(ctx, a.actor, sc, pkg, pos[2], sub, 0); err != nil {
 			return err
 		}
 		a.logf("attachment %s %s %s %s", sub, t, ext, pos[2])
@@ -1379,7 +1391,7 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 			return err
 		}
 		defer done()
-		if err := a.svc.Attachments.Remove(ctx, a.actor, t, pkg, pos[2]); err != nil {
+		if err := a.svc.Attachments.Remove(ctx, a.actor, sc, pkg, pos[2]); err != nil {
 			return err
 		}
 		a.logf("attachment remove %s %s %s", t, ext, pos[2])

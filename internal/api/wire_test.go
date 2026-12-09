@@ -818,8 +818,7 @@ func TestWireFixtures(t *testing.T) {
 		t.Fatalf("the bundle's licence: %+v", imp.Licenses)
 	}
 	untouched("the bundle's import", heldAir)
-	site, _ := r.m.st.GetTenant(ctx, "site")
-	if n, err := store.CountRaw(ctx, r.m.st, "attachments", "tenant_id = ?", site.ID); err != nil || n != 0 {
+	if n, err := store.CountRaw(ctx, r.m.st, "attachments", "1 = 1"); err != nil || n != 0 { // spec 0053 phase 5b-2: documents name no tenant
 		t.Fatalf("the bundle's statements brought documents: %d %v", n, err)
 	}
 }

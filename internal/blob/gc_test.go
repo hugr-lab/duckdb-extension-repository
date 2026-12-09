@@ -331,8 +331,9 @@ func TestRecordCacheTTL(t *testing.T) {
 	}
 }
 
-// Attachments (spec 0011): the documents of a body the tenant no longer holds go with their objects,
-// unless the body is blocked; an object without a record goes once older than the grace.
+// Attachments (spec 0011): the documents of a body no build of their source's entry holds go with
+// their objects, a blocked body's too (spec 0053 phase 5b-2: a document goes with the last build of
+// its body); an object without a record goes once older than the grace.
 func TestCollectAttachments(t *testing.T) {
 	e := newEnv(t, blob.Options{})
 	now := time.Now().UTC()
@@ -354,9 +355,9 @@ func TestCollectAttachments(t *testing.T) {
 	}
 	attach := func(body string) store.Attachment {
 		t.Helper()
-		a := store.Attachment{ID: uuid.NewString(), TenantID: tn.ID, BodyHash: body, Kind: store.KindNotes, MediaType: "text/markdown",
-			Title: "t", Size: 3, ContentHash: blob.ContentHash([]byte("doc")), Summary: "{}", Origin: store.AttachedByTenant,
-			AttachedBy: "os:1:t", Visibility: store.VisibleAdministrators}
+		a := store.Attachment{ID: uuid.NewString(), Source: held.Source, PackageType: pkgtype.DuckDBExtension, Name: "acl", BodyHash: body,
+			Kind: store.KindNotes, MediaType: "text/markdown", Title: "t", Size: 3, ContentHash: blob.ContentHash([]byte("doc")), Summary: "{}",
+			WrittenBy: store.WriterSource, AttachedBy: "os:1:t", Visibility: store.VisibleAdministrators}
 		if err := e.svc.PutAttachment(ctx, "default", a.ID, []byte("doc")); err != nil {
 			t.Fatal(err)
 		}
@@ -380,11 +381,11 @@ func TestCollectAttachments(t *testing.T) {
 		t.Fatalf("a content that does not match: %v", err)
 	}
 	c := &blob.Collector{Service: e.svc, Holder: "test", Grace: 24 * time.Hour, Log: slog.New(slog.DiscardHandler)}
-	// within the grace: the gone body's document goes; the stray object is too new
-	if r, err := c.Pass(ctx, "default", false); err != nil || r.Attachments != 1 {
+	// within the grace: the gone bodies' documents go, the blocked one's too; the stray object is too new
+	if r, err := c.Pass(ctx, "default", false); err != nil || r.Attachments != 2 {
 		t.Fatalf("the first pass: %+v %v", r, err)
 	}
-	if exists(gone.ID) || !exists(kept.ID) || !exists(blocked.ID) || !exists(stray) {
+	if exists(gone.ID) || !exists(kept.ID) || exists(blocked.ID) || !exists(stray) {
 		t.Fatalf("after the first pass: gone %v kept %v blocked %v stray %v", exists(gone.ID), exists(kept.ID), exists(blocked.ID), exists(stray))
 	}
 	// a grace later (its mtime made old): the stray object goes
@@ -403,7 +404,7 @@ func TestCollectAttachments(t *testing.T) {
 	}
 	now = now.AddDate(1, 0, 1)
 	if err := e.st.InTx(ctx, "", func(tx *store.Tx) error {
-		_, err := tx.TouchBuild(ctx, tn.ID, pkgtype.DuckDBExtension, "acl", held.BodyHash)
+		_, err := tx.TouchBuild(ctx, held.Source, pkgtype.DuckDBExtension, "acl", held.BodyHash)
 		return err
 	}); err != nil {
 		t.Fatal(err) // the body is still in use

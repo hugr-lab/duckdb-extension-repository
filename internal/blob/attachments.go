@@ -75,8 +75,9 @@ func (s *Service) DeleteAttachment(ctx context.Context, domain, id string) error
 	return nil
 }
 
-// attachments is the collector's step for them: the records of bodies the tenant no longer holds
-// (and has not blocked) go with their contents; objects without a record older than the cutoff go.
+// attachments is the collector's step for them: the records of bodies no build of their source's
+// entry holds go with their contents (spec 0053 phase 5b-2: a blocked body's too); objects without a
+// record older than the cutoff go.
 func (c *Collector) attachments(ctx context.Context, d Domain, cutoff time.Time, r *Result) error {
 	st := c.Service.st
 	for {

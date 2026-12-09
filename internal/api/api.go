@@ -542,7 +542,8 @@ var readers = []authz.Verb{authz.VerbAdmin, authz.VerbPromote}
 
 // attachmentReaders may reach the extension's attachment routes (spec 0011; the service decides
 // exactly), attachmentWriters may attach (its administrators; a publisher key, publish being a key's
-// alone since spec 0053 phase 5b-1, attaches an SBOM or provenance).
+// alone since spec 0053 phase 5b-1, attaches an SBOM or provenance; phase 5b-2: of the tenant's own
+// source, never a report).
 var (
 	attachmentReaders = []authz.Verb{authz.VerbAdmin, authz.VerbAudit}
 	attachmentWriters = []authz.Verb{authz.VerbAdmin, authz.VerbPublish}
@@ -616,6 +617,24 @@ func init() {
 			http.MethodPost: m(pathAdmin, attachmentRoute((*Handler).changeAttachment))}},
 		{"tenants/{t}/blocks/{hash}/attachments", map[string]rule{http.MethodGet: m(pathAdmin, attachmentRoute((*Handler).blockAttachments))}},
 		{"tenants/{t}/blocks/{hash}/attachments/{id}", map[string]rule{http.MethodDelete: m(pathAdmin, attachmentRoute((*Handler).removeBlockAttachment))}},
+		// spec 0053 phase 5b-2: a server administrator's documents about any source's entry ({source}:
+		// tenant:<name> or upstream:<id> until 5b-5), any kind, a report included
+		{"catalogue/{source}/extensions/{ext}/attachments", map[string]rule{
+			http.MethodGet:  m(serverAdmin, attachmentRoute((*Handler).listAttachments)),
+			http.MethodPost: {access: serverAdmin, manage: true, raw: true, handle: attachmentRoute((*Handler).addAttachment)}}},
+		{"catalogue/{source}/extensions/{ext}/attachments/{id}", map[string]rule{
+			http.MethodGet:    m(serverAdmin, attachmentRoute((*Handler).getAttachment)),
+			http.MethodDelete: m(serverAdmin, attachmentRoute((*Handler).removeAttachment))}},
+		{"catalogue/{source}/extensions/{ext}/attachments/{id}/content", map[string]rule{
+			http.MethodGet: m(serverAdmin, attachmentRoute((*Handler).attachmentContent))}},
+		{"catalogue/{source}/extensions/{ext}/attachments/{id}/{change}", map[string]rule{
+			http.MethodPost: m(serverAdmin, attachmentRoute((*Handler).changeAttachment))}},
+		// spec 0053 phase 5b-2: which entries' documents a tenant sees beyond its own source's, a server
+		// administrator's to write (the tenant's auditors read them)
+		{"tenants/{t}/documents", map[string]rule{http.MethodGet: audited(attachmentRoute((*Handler).tenantDocuments))}},
+		{"tenants/{t}/documents/{source}/extensions/{ext}", map[string]rule{
+			http.MethodPut:    m(serverAdmin, attachmentRoute((*Handler).setTenantDocuments)),
+			http.MethodDelete: m(serverAdmin, attachmentRoute((*Handler).clearTenantDocuments))}},
 		// spec 0049: a tenant's client keys: registered by a server administrator, read by the tenant's
 		// administrators and auditors, retired by its administrators
 		{"tenants/{t}/client-keys", map[string]rule{http.MethodGet: audited((*Handler).listClientKeys),
@@ -1183,7 +1202,8 @@ func takesType(pattern, method string) bool {
 	switch {
 	case strings.Contains(pattern, "/channels/{c}"), strings.HasPrefix(pattern, "tenants/{t}/upstreams/{name}"),
 		strings.HasPrefix(pattern, "tenants/{t}/extensions/{ext}/attachments"), strings.HasPrefix(pattern, "tenants/{t}/catalogue"),
-		strings.HasPrefix(pattern, "catalogue/"), // spec 0053 phase 5b-1: the server's take-backs
+		strings.HasPrefix(pattern, "catalogue/"),             // spec 0053 phase 5b-1: the server's take-backs; 5b-2: its documents
+		strings.HasPrefix(pattern, "tenants/{t}/documents/"), // spec 0053 phase 5b-2: an entry's documents' visibility
 		strings.HasPrefix(pattern, "tenants/{t}/stats/"), strings.HasPrefix(pattern, "tenants/{t}/licenses"),
 		strings.HasPrefix(pattern, "tenants/{t}/license-keys"), pattern == "tenants/{t}/channel-order": // spec 0043: an order is of one type
 		return true

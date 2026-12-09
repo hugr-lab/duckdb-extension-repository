@@ -66,11 +66,12 @@ func TestTwoTenantsOneBody(t *testing.T) {
 			t.Errorf("another tenant's entry purged: %v", err)
 		}
 		inTx(t, s, func(tx *store.Tx) error {
-			// the body's other sources are another tenant's: the tenant's publication documents its own
-			if ok, err := tx.PublishedBy(ctx, a.ID, typ, "tile", y, "publisher:acme"); err != nil || !ok {
+			// a document is its source's (spec 0053 phase 5b-2): the tenant's publication documents its
+			// own source's build, beside another tenant's build of the body
+			if ok, err := tx.PublishedBy(ctx, srcA, typ, "tile", y, "publisher:acme"); err != nil || !ok {
 				t.Errorf("published by the tenant, beside another tenant's build of the body: %v %v", ok, err)
 			}
-			if ok, err := tx.PublishedBy(ctx, a.ID, typ, "tile", y, "publisher:beta"); err != nil || ok {
+			if ok, err := tx.PublishedBy(ctx, srcA, typ, "tile", y, "publisher:beta"); err != nil || ok {
 				t.Errorf("another tenant's publication: %v %v", ok, err)
 			}
 			return nil
@@ -78,7 +79,7 @@ func TestTwoTenantsOneBody(t *testing.T) {
 		old := now.Add(-time.Hour)
 		noErr(t, store.ExecRaw(ctx, s, "UPDATE builds SET used_at = ? WHERE id = ?", store.TimeArg(s, old), gb.ID))
 		inTx(t, s, func(tx *store.Tx) error {
-			ok, err := tx.TouchBuild(ctx, a.ID, typ, "geo", x)
+			ok, err := tx.TouchBuild(ctx, srcA, typ, "geo", x)
 			if err == nil && !ok {
 				err = errors.New("nothing touched")
 			}

@@ -57,6 +57,7 @@ var prechecks = map[int]func(ctx context.Context, tx *Tx) error{
 	68: liftClean(68), // spec 0053 phase 5a-3
 	69: liftClean(69), // spec 0053 phase 5a-4
 	70: liftClean(70), // spec 0053 phase 5b-1
+	71: liftClean(71), // spec 0053 phase 5b-2
 }
 
 // oneDomain refuses a store with a tenant on a storage domain other than the default one (spec 0053
@@ -103,8 +104,9 @@ func cleanStore(ctx context.Context, tx *Tx) error {
 // clean stores only, no conversion), naming the first thing it holds: cleanStore's (an upstream, a
 // publisher while that table is there, a build), or a row naming a source (a channel's rule or
 // follow, a decision, a purged slot, an entry's metadata, a licence, a withdrawn version until 0070
-// or a take-back from it on, download statistics of a source). A freshly bootstrapped store (tenants,
-// channels, keys, issuers, grants and groups, but no upstream) passes.
+// or a take-back from it on, download statistics of a source, a document from 0071 on and a
+// document's visibility after it). A freshly bootstrapped store (tenants, channels, keys, issuers,
+// grants and groups, but no upstream) passes.
 func liftClean(migration int) func(ctx context.Context, tx *Tx) error {
 	return func(ctx context.Context, tx *Tx) error {
 		held := [][2]string{{"upstreams", "an upstream"}}
@@ -121,6 +123,12 @@ func liftClean(migration int) func(ctx context.Context, tx *Tx) error {
 		}
 		held = append(held, [][2]string{{"download_counts WHERE source <> ''", "download counts of a source"},
 			{"download_installers WHERE source <> ''", "download installers of a source"}}...)
+		if migration >= 71 { // 0071 makes attachments again, a document a source's (spec 0053 phase 5b-2)
+			held = append(held, [2]string{"attachments", "a document"})
+		}
+		if migration > 71 {
+			held = append(held, [2]string{"tenant_documents", "a document's visibility"})
+		}
 		for _, t := range held {
 			var n int
 			if err := tx.queryRow(ctx, "SELECT COUNT(*) FROM "+t[0]).Scan(&n); err != nil {

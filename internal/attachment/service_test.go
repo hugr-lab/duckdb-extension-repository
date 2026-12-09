@@ -5,10 +5,12 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob/fs"
@@ -18,7 +20,8 @@ import (
 
 var ctx = context.Background()
 
-// rights is an authorizer by actor: the verbs each holds, tenant-wide or on an extension (no channel).
+// rights is an authorizer by actor: the verbs each holds, on the server, tenant-wide in its tenant,
+// or on an extension (no channel).
 type rights map[string][]string
 
 func (r rights) Allow(_ context.Context, a authz.Actor, verb authz.Verb, res authz.Resource) error {
@@ -26,8 +29,13 @@ func (r rights) Allow(_ context.Context, a authz.Actor, verb authz.Verb, res aut
 		return authz.ErrDenied // the test's grants have no channel
 	}
 	for _, v := range r[a.String()] {
-		scope, held, _ := strings.Cut(v, "@") // admin@tenant, publish@tresor
-		if held == "tenant" && authz.Verb(scope) == verb || held != "tenant" && held == res.Package && authz.Verb(scope) == verb {
+		scope, held, _ := strings.Cut(v, "@") // admin@server, admin@tenant, publish@tresor
+		switch {
+		case held == "server": // a server administrator holds every verb
+			return nil
+		case authz.Verb(scope) != verb:
+		case res.Tenant == "" || res.Tenant != a.Tenant: // the server's resource, another tenant's
+		case held == "tenant", held == res.Package:
 			return nil
 		}
 	}
@@ -40,14 +48,21 @@ var (
 	auditor   = authz.Actor{Kind: authz.ActorPrincipal, ID: "acme/kc|ann", Tenant: "acme"}
 	publisher = authz.Actor{Kind: authz.ActorPublisher, ID: "acme", Tenant: "acme"} // spec 0053 phase 5a-3: every key of acme
 	nobody    = authz.Actor{Kind: authz.ActorPrincipal, ID: "acme/kc|nob", Tenant: "acme"}
+	betaAdmin = authz.Actor{Kind: authz.ActorPrincipal, ID: "beta/kc|bea", Tenant: "beta"}
+	server    = authz.Actor{Kind: authz.ActorServer, ID: "ops|root"}
+	acme      = attachment.Scope{Tenant: "acme"}
+	beta      = attachment.Scope{Tenant: "beta"}
 )
 
 type env struct {
 	st    *store.Store
 	svc   *attachment.Service
 	blobs *fs.Store
-	body  string // tresor's body, released by publisher's publication
-	other string // tresor's other body, released by an administrator
+	t     store.Tenant
+	body  string // tresor 1.0's body, published by acme's keys
+	other string // tresor 1.1's body, an administrator's upload
+	up    string // the body of tresor from acme's upstream (spec 0053 phase 5b-2: not acme's own source)
+	upSrc string // that upstream's source
 }
 
 func newEnv(t *testing.T) *env {
@@ -70,27 +85,29 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { bs.Close() })
-	e := &env{st: st, blobs: fsStore, body: strings.Repeat("a", 64), other: strings.Repeat("b", 64)}
-	tn := store.Tenant{Name: "acme"}
-	ch := store.Channel{Name: "prod", Kind: store.ChannelSigned}
+	e := &env{st: st, blobs: fsStore, body: strings.Repeat("a", 64), other: strings.Repeat("b", 64), up: strings.Repeat("c", 64)}
+	tn, bt := store.Tenant{Name: "acme"}, store.Tenant{Name: "beta"}
+	up := store.Upstream{Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://repo.example", Mode: store.ModeMirror, Visibility: store.Public,
+		State: store.UpstreamActive, CreatedBy: "os:1:t", FetchMode: store.FetchEager, Platforms: []string{"linux_amd64"},
+		Entries: []store.UpstreamEntry{{Name: "*"}}}
 	if err := st.InTx(ctx, "", func(tx *store.Tx) error {
-		if err := tx.CreateTenant(ctx, &tn); err != nil {
-			return err
-		}
-		ch.TenantID = tn.ID
-		if err := tx.CreateChannel(ctx, &ch); err != nil {
-			return err
-		}
-		for i, body := range []string{e.body, e.other} {
-			b := store.Build{Source: store.TenantSource(tn.ID), Name: "tresor", PackageVersion: []string{"1.0", "1.1"}[i], Platform: "linux_amd64", ABI: store.ABICPP,
-				DuckDBVersion: "v2.0.0", BodyHash: body, Origin: store.OriginAdmin, CreatedBy: "os:1:t"}
-			if err := tx.FindOrInsertBuild(ctx, tn.ID, &b); err != nil {
+		for _, x := range []*store.Tenant{&tn, &bt} {
+			if err := tx.CreateTenant(ctx, x); err != nil {
 				return err
 			}
-			r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: b.ID, Name: "tresor", PackageVersion: b.PackageVersion, Platform: b.Platform,
-				Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public, Seq: int64(i + 1),
-				Origin: []string{store.OriginPublication, store.OriginAdmin}[i]}
-			if err := tx.InsertRelease(ctx, &r, []string{publisher.String(), admin.String()}[i]); err != nil {
+		}
+		up.TenantID = tn.ID
+		if err := tx.InsertUpstream(ctx, &up); err != nil {
+			return err
+		}
+		for i, body := range []string{e.body, e.other, e.up} {
+			b := store.Build{Source: store.TenantSource(tn.ID), Name: "tresor", PackageVersion: []string{"1.0", "1.1", "1.2"}[i], Platform: "linux_amd64",
+				ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: body, Origin: []string{store.OriginPublication, store.OriginAdmin, store.OriginAdmin}[i],
+				CreatedBy: []string{publisher.String(), admin.String(), "os:1:t"}[i]}
+			if body == e.up {
+				b.Source = store.UpstreamSource(up.ID)
+			}
+			if err := tx.FindOrInsertBuild(ctx, tn.ID, &b); err != nil {
 				return err
 			}
 		}
@@ -98,11 +115,14 @@ func newEnv(t *testing.T) *env {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	e.t, e.upSrc = tn, store.UpstreamSource(up.ID)
 	e.svc = &attachment.Service{Store: st, Blob: bs, Authz: rights{
 		admin.String():     {"admin@tenant"},
 		extAdmin.String():  {"admin@tresor"},
 		auditor.String():   {"audit@tenant"},
 		publisher.String(): {"publish@tresor"},
+		betaAdmin.String(): {"admin@tenant"},
+		server.String():    {"admin@server"},
 	}}
 	return e
 }
@@ -113,124 +133,270 @@ func (e *env) in(body, kind, mt, doc string) attachment.AttachInput {
 	return attachment.AttachInput{BodyHash: body, Kind: kind, MediaType: mt, Title: "SBOM", Content: []byte(doc)}
 }
 
+var tresor = pkgtype.Of("tresor")
+
+// Spec 0011 and spec 0053 phase 5b-2: a tenant writes its own source's documents (its administrators
+// any kind but a report, its keys an SBOM or provenance of a body they published), reads what it sees
+// and changes only what it wrote; the server writes any source's, any kind.
 func TestAttachRules(t *testing.T) {
 	e := newEnv(t)
-	// an administrator attaches any kind, as the tenant; an extension administrator too
-	a, err := e.svc.Attach(ctx, admin, "acme", pkgtype.Of("tresor"), e.in(e.body, store.KindSBOM, attachment.CycloneDX, sbom))
-	if err != nil || a.Origin != store.AttachedByTenant || a.Visibility != store.VisibleAdministrators || a.Summary == "" {
+	own := store.TenantSource(e.t.ID)
+	// an administrator attaches any kind but a report, as the tenant's own source; an extension
+	// administrator too
+	a, err := e.svc.Attach(ctx, admin, acme, tresor, e.in(e.body, store.KindSBOM, attachment.CycloneDX, sbom))
+	if err != nil || a.Source != own || a.WrittenBy != store.WriterSource || a.Visibility != store.VisibleAdministrators || a.Summary == "" {
 		t.Fatalf("admin: %+v %v", a, err)
 	}
-	if _, err := e.svc.Attach(ctx, extAdmin, "acme", pkgtype.Of("tresor"), e.in(e.body, store.KindNotes, attachment.Markdown, "# ok")); err != nil {
+	if _, err := e.svc.Attach(ctx, extAdmin, acme, tresor, e.in(e.body, store.KindNotes, attachment.Markdown, "# ok")); err != nil {
 		t.Fatalf("extension admin: %v", err)
 	}
 	// a publisher key: an SBOM or provenance, for a body the tenant's keys published, as publisher:acme
-	p, err := e.svc.Attach(ctx, publisher, "acme", pkgtype.Of("tresor"), e.in(e.body, store.KindSBOM, attachment.CycloneDX, sbom))
-	if err != nil || p.Origin != store.AttachedByPublisher || p.AttachedBy != publisher.String() {
+	p, err := e.svc.Attach(ctx, publisher, acme, tresor, e.in(e.body, store.KindSBOM, attachment.CycloneDX, sbom))
+	if err != nil || p.WrittenBy != store.WriterSource || p.AttachedBy != publisher.String() {
 		t.Fatalf("publisher: %+v %v", p, err)
 	}
 	// it supersedes its own, whichever key wrote it (one actor)
-	if p2, err := e.svc.Attach(ctx, publisher, "acme", pkgtype.Of("tresor"), attachment.AttachInput{BodyHash: e.body, Kind: store.KindSBOM,
+	if p2, err := e.svc.Attach(ctx, publisher, acme, tresor, attachment.AttachInput{BodyHash: e.body, Kind: store.KindSBOM,
 		MediaType: attachment.CycloneDX, Title: "x", Content: []byte(sbom), Supersedes: p.ID}); err != nil || p2.Supersedes != p.ID {
 		t.Fatalf("a publisher superseding its own: %+v %v", p2, err)
 	}
+	// the server: any kind, a report included, about any source's body
+	report := attachment.AttachInput{BodyHash: e.body, Kind: store.KindReport, MediaType: attachment.Report, Title: "Report",
+		Content: reportOf(e.body)}
+	r, err := e.svc.Attach(ctx, server, attachment.Scope{Source: "tenant:acme"}, tresor, report)
+	if err != nil || r.Source != own || r.WrittenBy != store.WriterServer || r.AttachedBy != server.String() {
+		t.Fatalf("the server's report: %+v %v", r, err)
+	}
+	upReport := report
+	upReport.BodyHash, upReport.Content = e.up, reportOf(e.up)
+	ur, err := e.svc.Attach(ctx, server, attachment.Scope{Source: e.upSrc}, tresor, upReport)
+	if err != nil || ur.Source != e.upSrc {
+		t.Fatalf("the server's report on an upstream's build: %+v %v", ur, err)
+	}
 	for name, c := range map[string]struct {
 		a   authz.Actor
+		sc  attachment.Scope
 		in  attachment.AttachInput
 		err error
 	}{
-		"a publisher's review":            {publisher, e.in(e.body, store.KindReview, attachment.Review, "{}"), store.ErrInvalid},
-		"a publisher, a body not its own": {publisher, e.in(e.other, store.KindSBOM, attachment.CycloneDX, sbom), store.ErrInvalid},
-		"a publisher superseding the tenant": {publisher, attachment.AttachInput{BodyHash: e.body, Kind: store.KindSBOM, MediaType: attachment.CycloneDX,
+		"a tenant's report":               {admin, acme, report, authz.ErrServerOnly},
+		"a key's report":                  {publisher, acme, report, store.ErrInvalid},
+		"a publisher's review":            {publisher, acme, e.in(e.body, store.KindReview, attachment.Review, "{}"), store.ErrInvalid},
+		"a publisher, a body not its own": {publisher, acme, e.in(e.other, store.KindSBOM, attachment.CycloneDX, sbom), store.ErrInvalid},
+		"a publisher superseding the tenant": {publisher, acme, attachment.AttachInput{BodyHash: e.body, Kind: store.KindSBOM, MediaType: attachment.CycloneDX,
 			Title: "x", Content: []byte(sbom), Supersedes: a.ID}, store.ErrInvalid},
-		"an auditor":          {auditor, e.in(e.body, store.KindNotes, attachment.Markdown, "x"), authz.ErrDenied},
-		"nobody":              {nobody, e.in(e.body, store.KindNotes, attachment.Markdown, "x"), authz.ErrDenied},
-		"a body not held":     {admin, e.in(strings.Repeat("c", 64), store.KindNotes, attachment.Markdown, "x"), store.ErrNotFound},
-		"another name's body": {admin, attachment.AttachInput{BodyHash: e.body, Kind: store.KindNotes, MediaType: attachment.Markdown, Title: "x", Content: []byte("x")}, nil},
-		"not what it says":    {admin, e.in(e.body, store.KindSBOM, attachment.CycloneDX, "{}"), store.ErrInvalid},
-		"a wrong media type":  {admin, e.in(e.body, store.KindSBOM, "text/html", sbom), store.ErrInvalid},
-		"too large":           {admin, e.in(e.body, store.KindNotes, attachment.Markdown, strings.Repeat("x", attachment.DefaultMaxSize+1)), store.ErrInvalid},
-		"a bad body hash":     {admin, e.in("ABC", store.KindNotes, attachment.Markdown, "x"), store.ErrInvalid},
+		"the tenant superseding the server": {admin, acme, attachment.AttachInput{BodyHash: e.body, Kind: store.KindReport, MediaType: attachment.Report,
+			Title: "x", Content: reportOf(e.body), Supersedes: r.ID}, authz.ErrServerOnly},
+		"the tenant's notes superseding the server's": {admin, acme, attachment.AttachInput{BodyHash: e.body, Kind: store.KindNotes, MediaType: attachment.Markdown,
+			Title: "x", Content: []byte("x"), Supersedes: r.ID}, store.ErrInvalid},
+		"the server superseding the tenant": {server, attachment.Scope{Source: "tenant:acme"}, attachment.AttachInput{BodyHash: e.body, Kind: store.KindSBOM,
+			MediaType: attachment.CycloneDX, Title: "x", Content: []byte(sbom), Supersedes: a.ID}, store.ErrInvalid},
+		"another source's body":          {admin, acme, e.in(e.up, store.KindNotes, attachment.Markdown, "x"), attachment.ErrNoBody},
+		"another source named":           {admin, attachment.Scope{Tenant: "acme", Source: "upstream:repo"}, e.in(e.up, store.KindNotes, attachment.Markdown, "x"), store.ErrInvalid},
+		"a tenant on the server's route": {admin, attachment.Scope{Source: "tenant:acme"}, e.in(e.body, store.KindNotes, attachment.Markdown, "x"), authz.ErrDenied},
+		"another tenant":                 {betaAdmin, acme, e.in(e.body, store.KindNotes, attachment.Markdown, "x"), authz.ErrDenied},
+		"the server, no such source":     {server, attachment.Scope{Source: "tenant:nope"}, e.in(e.body, store.KindNotes, attachment.Markdown, "x"), store.ErrNotFound},
+		"an auditor":                     {auditor, acme, e.in(e.body, store.KindNotes, attachment.Markdown, "x"), authz.ErrDenied},
+		"nobody":                         {nobody, acme, e.in(e.body, store.KindNotes, attachment.Markdown, "x"), authz.ErrDenied},
+		"a body not held":                {admin, acme, e.in(strings.Repeat("d", 64), store.KindNotes, attachment.Markdown, "x"), attachment.ErrNoBody},
+		"not what it says":               {admin, acme, e.in(e.body, store.KindSBOM, attachment.CycloneDX, "{}"), store.ErrInvalid},
+		"a wrong media type":             {admin, acme, e.in(e.body, store.KindSBOM, "text/html", sbom), store.ErrInvalid},
+		"too large":                      {admin, acme, e.in(e.body, store.KindNotes, attachment.Markdown, strings.Repeat("x", attachment.DefaultMaxSize+1)), store.ErrInvalid},
+		"a bad body hash":                {admin, acme, e.in("ABC", store.KindNotes, attachment.Markdown, "x"), store.ErrInvalid},
 	} {
-		ext := "tresor"
-		if name == "another name's body" {
-			ext = "acl" // tresor's body is not acl's
-			c.err = store.ErrNotFound
-		}
-		if _, err := e.svc.Attach(ctx, c.a, "acme", pkgtype.Of(ext), c.in); !errors.Is(err, c.err) {
+		if _, err := e.svc.Attach(ctx, c.a, c.sc, tresor, c.in); !errors.Is(err, c.err) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	if _, err := e.svc.Attach(ctx, admin, acme, pkgtype.Of("acl"), e.in(e.body, store.KindNotes, attachment.Markdown, "x")); !errors.Is(err, attachment.ErrNoBody) {
+		t.Errorf("another name's body: %v", err) // tresor's body is not acl's
+	}
 
-	// reading: administrators and auditors; content checked against its hash
+	// reading: administrators and auditors see the tenant's own source's documents, the server's
+	// report on its build among them (rule 1), not the server's report on its upstream's build (no
+	// row); content checked against its hash
+	ids := func(as []store.Attachment) []string {
+		var out []string
+		for _, x := range as {
+			out = append(out, x.ID)
+		}
+		slices.Sort(out)
+		return out
+	}
 	for _, who := range []authz.Actor{admin, extAdmin, auditor} {
-		if all, err := e.svc.List(ctx, who, "acme", pkgtype.Of("tresor")); err != nil || len(all) != 4 {
+		if all, err := e.svc.List(ctx, who, acme, tresor, ""); err != nil || len(all) != 5 || slices.Contains(ids(all), ur.ID) {
 			t.Errorf("%s lists: %d %v", who, len(all), err)
 		}
 	}
-	if _, err := e.svc.List(ctx, publisher, "acme", pkgtype.Of("tresor")); !errors.Is(err, authz.ErrDenied) {
+	if all, err := e.svc.List(ctx, admin, attachment.Scope{Tenant: "acme", Source: "upstream:repo"}, tresor, ""); err != nil || len(all) != 0 {
+		t.Errorf("narrowed to its upstream: %d %v", len(all), err)
+	}
+	if all, err := e.svc.List(ctx, server, attachment.Scope{Source: e.upSrc}, tresor, ""); err != nil || len(all) != 1 || all[0].ID != ur.ID {
+		t.Errorf("the server's list of the upstream's entry: %d %v", len(all), err)
+	}
+	if _, err := e.svc.List(ctx, publisher, acme, tresor, ""); !errors.Is(err, authz.ErrDenied) {
 		t.Errorf("a publisher lists: %v", err)
 	}
+	if _, err := e.svc.Get(ctx, admin, acme, tresor, ur.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a document the tenant does not see: %v", err)
+	}
 	var b []byte
-	if err := e.svc.Content(ctx, auditor, "acme", pkgtype.Of("tresor"), a.ID, func(_ store.Attachment, c []byte) error { b = c; return nil }); err != nil || string(b) != sbom {
+	if err := e.svc.Content(ctx, auditor, acme, tresor, a.ID, func(_ store.Attachment, c []byte) error { b = c; return nil }); err != nil || string(b) != sbom {
 		t.Fatalf("content: %q %v", b, err)
 	}
 	if err := e.blobs.Put(ctx, blob.AttachmentKey(a.ID), strings.NewReader(strings.Replace(sbom, "1.5", "1.6", 1)), int64(len(sbom))); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.svc.Content(ctx, admin, "acme", pkgtype.Of("tresor"), a.ID, func(store.Attachment, []byte) error { return nil }); !errors.Is(err, blob.ErrCorrupt) {
+	if err := e.svc.Content(ctx, admin, acme, tresor, a.ID, func(store.Attachment, []byte) error { return nil }); !errors.Is(err, blob.ErrCorrupt) {
 		t.Fatalf("a changed object: %v", err)
 	}
 
-	// visibility is a tenant administrator's, with the version
+	// visibility is a tenant administrator's of its own source's documents, the server's of the
+	// server's, with the version
 	readers := store.VisibleReaders
-	if _, err := e.svc.SetVisibility(ctx, extAdmin, "acme", pkgtype.Of("tresor"), a.ID, readers, 0); !errors.Is(err, authz.ErrDenied) {
+	if _, err := e.svc.SetVisibility(ctx, extAdmin, acme, tresor, a.ID, readers, 0); !errors.Is(err, authz.ErrDenied) {
 		t.Fatalf("an extension admin's visibility: %v", err)
 	}
-	if _, err := e.svc.SetVisibility(ctx, admin, "acme", pkgtype.Of("tresor"), a.ID, readers, 9); !errors.Is(err, store.ErrConflict) {
+	if _, err := e.svc.SetVisibility(ctx, admin, acme, tresor, r.ID, readers, 0); !errors.Is(err, authz.ErrServerOnly) {
+		t.Fatalf("the tenant changes the server's report: %v", err)
+	}
+	if _, err := e.svc.SetVisibility(ctx, server, attachment.Scope{Source: "tenant:acme"}, tresor, a.ID, readers, 0); !errors.Is(err, authz.ErrServerOnly) {
+		t.Fatalf("the server changes the tenant's document: %v", err)
+	}
+	if x, err := e.svc.SetVisibility(ctx, server, attachment.Scope{Source: "tenant:acme"}, tresor, r.ID, readers, 1); err != nil || x.Visibility != readers {
+		t.Fatalf("the server's report made readers': %+v %v", x, err)
+	}
+	if _, err := e.svc.SetVisibility(ctx, admin, acme, tresor, a.ID, readers, 9); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("a stale version: %v", err)
 	}
-	x, err := e.svc.SetVisibility(ctx, admin, "acme", pkgtype.Of("tresor"), a.ID, readers, 1)
+	x, err := e.svc.SetVisibility(ctx, admin, acme, tresor, a.ID, readers, 1)
 	if err != nil || x.Visibility != store.VisibleReaders || x.Version != 2 {
 		t.Fatalf("readers: %+v %v", x, err)
 	}
 	// a change to what it is already: still a stale If-Match is refused
-	if _, err := e.svc.SetVisibility(ctx, admin, "acme", pkgtype.Of("tresor"), a.ID, readers, 1); !errors.Is(err, store.ErrConflict) {
+	if _, err := e.svc.SetVisibility(ctx, admin, acme, tresor, a.ID, readers, 1); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("a stale no-op: %v", err)
 	}
 
-	// readers see a chain's head only: a newer administrators-only version hides the older one
-	all, _ := e.st.ExtensionAttachments(ctx, x.TenantID, pkgtype.DuckDBExtension, "tresor")
-	if got := attachment.Readable(all, map[string]bool{e.body: true}); len(got) != 1 || got[0].ID != a.ID {
-		t.Fatalf("readable: %v", got)
+	// readers see a chain's head only: a newer administrators-only version hides the older one; a
+	// body of another source is another body
+	all, _ := e.st.Documents(ctx, store.DocumentFilter{PackageType: pkgtype.DuckDBExtension, Name: "tresor", Tenant: e.t.ID})
+	view := map[attachment.Body]bool{{Source: own, Hash: e.body}: true}
+	if got := attachment.Readable(all, view); len(got) != 2 || !slices.Contains(ids(got), a.ID) || !slices.Contains(ids(got), r.ID) {
+		t.Fatalf("readable: %v", ids(got))
 	}
-	newer, err := e.svc.Attach(ctx, admin, "acme", pkgtype.Of("tresor"), attachment.AttachInput{BodyHash: e.body, Kind: store.KindSBOM,
+	if got := attachment.Readable(all, map[attachment.Body]bool{{Source: e.upSrc, Hash: e.body}: true}); len(got) != 0 {
+		t.Fatalf("another source's body: %v", ids(got))
+	}
+	newer, err := e.svc.Attach(ctx, admin, acme, tresor, attachment.AttachInput{BodyHash: e.body, Kind: store.KindSBOM,
 		MediaType: attachment.CycloneDX, Title: "SBOM 2", Content: []byte(sbom), Supersedes: a.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	all, _ = e.st.ExtensionAttachments(ctx, x.TenantID, pkgtype.DuckDBExtension, "tresor")
-	if got := attachment.Readable(all, map[string]bool{e.body: true}); len(got) != 0 {
-		t.Fatalf("an older version shown in a newer one's place: %v", got)
-	}
-	if got := attachment.Readable(all, map[string]bool{e.other: true}); len(got) != 0 {
-		t.Fatal("a body outside the view")
+	all, _ = e.st.Documents(ctx, store.DocumentFilter{PackageType: pkgtype.DuckDBExtension, Name: "tresor", Tenant: e.t.ID})
+	if got := attachment.Readable(all, view); len(got) != 1 || got[0].ID != r.ID {
+		t.Fatalf("an older version shown in a newer one's place: %v", ids(got))
 	}
 
-	// removal: administrators; the object goes too
-	if err := e.svc.Remove(ctx, auditor, "acme", pkgtype.Of("tresor"), newer.ID); !errors.Is(err, authz.ErrDenied) {
+	// removal: the tenant's administrators of its own source's documents; the server of any; the
+	// object goes too
+	if err := e.svc.Remove(ctx, auditor, acme, tresor, newer.ID); !errors.Is(err, authz.ErrDenied) {
 		t.Fatalf("an auditor removes: %v", err)
 	}
-	if err := e.svc.Remove(ctx, extAdmin, "acme", pkgtype.Of("tresor"), newer.ID); err != nil {
+	if err := e.svc.Remove(ctx, admin, acme, tresor, r.ID); !errors.Is(err, authz.ErrServerOnly) {
+		t.Fatalf("the tenant removes the server's report: %v", err)
+	}
+	if err := e.svc.Remove(ctx, extAdmin, acme, tresor, newer.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.blobs.Stat(ctx, blob.AttachmentKey(newer.ID)); !errors.Is(err, blob.ErrNotFound) {
 		t.Fatalf("the object stayed: %v", err)
 	}
-	if _, err := e.svc.Get(ctx, admin, "acme", pkgtype.Of("tresor"), newer.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := e.svc.Get(ctx, admin, acme, tresor, newer.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("a removed document: %v", err)
 	}
-	ev, _ := e.st.ListEvents(ctx, x.TenantID, store.EventFilter{Kind: "attachment.add", Limit: 10})
-	if len(ev) != 5 || !strings.HasPrefix(ev[0].Subject, "ext:tresor/attachment:") {
-		t.Fatalf("events: %d %+v", len(ev), ev)
+	if err := e.svc.Remove(ctx, server, attachment.Scope{Source: "tenant:acme"}, tresor, p.ID); err != nil {
+		t.Fatalf("the server removes a key's document: %v", err)
+	}
+	// events: the tenant's own documents in the tenant and at the server; the server's at the server
+	// and in the source's tenant (an upstream's: at the server only)
+	tev, _ := e.st.ListEvents(ctx, e.t.ID, store.EventFilter{Kind: "attachment.add", Limit: 20})
+	sev, _ := e.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "attachment.add", Limit: 20})
+	if len(tev) != 6 || len(sev) != 7 || !strings.HasPrefix(tev[0].Subject, "ext:tresor/attachment:") {
+		t.Fatalf("events: %d in the tenant, %d at the server: %+v", len(tev), len(sev), tev)
+	}
+}
+
+// reportOf is a report about one body (spec 0045's kind).
+func reportOf(body string) []byte {
+	return []byte(`{"envelope":"kista.report.v1","report":"rep-1","issue":1,"issued_at":"2026-12-09T10:00:00Z","depth":"static",` +
+		`"subject":{"bodies":[{"hash":"` + body + `","read":true}]},"html":"<h1>R</h1>"}`)
+}
+
+// Spec 0053 phase 5b-2 with two tenants: a tenant sees another source's documents only when a server
+// administrator made the entry's visible to it (documents.set in that tenant), as long as the row
+// stays; the rows are a server administrator's to write, the tenant's auditors' to read.
+func TestDocumentVisibility(t *testing.T) {
+	e := newEnv(t)
+	r, err := e.svc.Attach(ctx, server, attachment.Scope{Source: "tenant:acme"}, tresor, attachment.AttachInput{BodyHash: e.body,
+		Kind: store.KindReport, MediaType: attachment.Report, Title: "Report", Content: reportOf(e.body)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sees := func() []store.Attachment {
+		t.Helper()
+		all, err := e.svc.List(ctx, betaAdmin, beta, tresor, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return all
+	}
+	if got := sees(); len(got) != 0 {
+		t.Fatalf("beta without a row: %v", got)
+	}
+	for name, a := range map[string]authz.Actor{"the tenant's administrator": betaAdmin, "another tenant's": admin} {
+		if _, _, err := e.svc.SetTenantDocuments(ctx, a, "beta", "tenant:acme", tresor); !errors.Is(err, authz.ErrDenied) {
+			t.Errorf("%s sets a row: %v", name, err)
+		}
+	}
+	v, created, err := e.svc.SetTenantDocuments(ctx, server, "beta", "tenant:acme", tresor)
+	if err != nil || !created || v.Label != "tenant:acme" || v.SetBy != server.String() {
+		t.Fatalf("a row: %+v %v %v", v, created, err)
+	}
+	if _, created, err := e.svc.SetTenantDocuments(ctx, server, "beta", "tenant:acme", tresor); err != nil || created {
+		t.Fatalf("again: %v %v", created, err)
+	}
+	if got := sees(); len(got) != 1 || got[0].ID != r.ID {
+		t.Fatalf("beta with a row: %v", got)
+	}
+	if labels, err := e.svc.Labels(ctx, beta, sees()); err != nil || labels[r.Source] != "tenant:acme" {
+		t.Fatalf("its source as beta names it: %v %v", labels, err)
+	}
+	// beta reads, never changes it
+	if err := e.svc.Remove(ctx, betaAdmin, beta, tresor, r.ID); !errors.Is(err, authz.ErrServerOnly) {
+		t.Fatalf("beta removes it: %v", err)
+	}
+	rows, err := e.svc.TenantDocuments(ctx, server, "beta")
+	if err != nil || len(rows) != 1 || rows[0].Label != "tenant:acme" || rows[0].Name != "tresor" {
+		t.Fatalf("beta's rows: %+v %v", rows, err)
+	}
+	if _, err := e.svc.TenantDocuments(ctx, admin, "beta"); !errors.Is(err, authz.ErrDenied) {
+		t.Fatalf("another tenant reads beta's rows: %v", err)
+	}
+	if _, _, err := e.svc.SetTenantDocuments(ctx, server, "beta", "upstream:nope", tresor); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("no such source: %v", err)
+	}
+	evs, _ := e.st.ListEvents(ctx, rows[0].TenantID, store.EventFilter{Kind: "documents.set", Limit: 10})
+	if len(evs) != 1 || evs[0].Subject != "ext:tresor" || !strings.Contains(evs[0].Data, `"source":"tenant:acme"`) {
+		t.Fatalf("documents.set: %+v", evs)
+	}
+	if err := e.svc.ClearTenantDocuments(ctx, server, "beta", "tenant:acme", tresor); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.ClearTenantDocuments(ctx, server, "beta", "tenant:acme", tresor); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("cleared twice: %v", err)
+	}
+	if got := sees(); len(got) != 0 {
+		t.Fatalf("beta after the row: %v", got)
 	}
 }

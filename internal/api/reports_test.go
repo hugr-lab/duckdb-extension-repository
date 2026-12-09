@@ -34,24 +34,26 @@ func reportDoc(issue int, bodies ...string) string {
 	return string(b)
 }
 
+// Spec 0045 and spec 0053 phase 5b-2: a report is the server's to write, about a source's body; the
+// source's tenant reads its heads, narrowed to a waiting version.
 func TestReportRoutes(t *testing.T) {
 	m := newMgmt(t)
-	const T = "/api/v1/tenants/acme"
-	tom := m.toks["tenant admin"]
+	const T, S = "/api/v1/tenants/acme", "/api/v1/catalogue/tenant:acme"
+	tom, sa := m.toks["tenant admin"], m.toks["server admin"]
 	body := tresorBody(t, func(p string) map[string]any { return m.call(t, "GET", p, "", "").json(t) })
 	attach := func(q, mt, doc string) resp {
-		return m.call(t, "POST", T+"/extensions/tresor/attachments?"+q, tom, doc, "Content-Type", mt, "Kista-Title", "Report")
+		return m.call(t, "POST", S+"/extensions/tresor/attachments?"+q, sa, doc, "Content-Type", mt, "Kista-Title", "Report")
 	}
 	// the kind: attached with its media type, summarised by its floor; refused when its body list
 	// leaves the body out, or with another kind's media type
 	r := attach("body_hash="+body+"&kind=report", attachment.Report, reportDoc(1, body))
-	if r.status != 201 {
+	if r.status != 201 || !strings.HasPrefix(r.header.Get("Location"), S+"/extensions/tresor/attachments/") {
 		t.Fatalf("attach a report: %d %s", r.status, r.body)
 	}
 	first := r.json(t)
 	sum := first["summary"].(map[string]any)
 	if first["kind"] != "report" || first["media_type"] != attachment.Report || sum["issue"] != 1.0 || sum["read"] != true || sum["bodies"] != 1.0 ||
-		sum["depth"] != "static" || sum["html"] != nil {
+		sum["depth"] != "static" || sum["html"] != nil || first["written_by"] != "server" || first["source"] != "tenant:acme" {
 		t.Fatalf("attached: %v", first)
 	}
 	for name, r := range map[string]resp{
@@ -63,6 +65,11 @@ func TestReportRoutes(t *testing.T) {
 			t.Errorf("%s: %d %s", name, r.status, r.body)
 		}
 	}
+	// the tenant writes none (spec 0053 phase 5b-2)
+	if r := m.call(t, "POST", T+"/extensions/tresor/attachments?body_hash="+body+"&kind=report", tom, reportDoc(1, body), "Content-Type",
+		attachment.Report, "Kista-Title", "Report"); r.status != 403 {
+		t.Fatalf("a tenant's report: %d %s", r.status, r.body)
+	}
 	// a correction supersedes it
 	r = attach("body_hash="+body+"&kind=report&supersedes="+first["id"].(string), attachment.Report, reportDoc(2, body))
 	if r.status != 201 {
@@ -71,14 +78,17 @@ func TestReportRoutes(t *testing.T) {
 	second := r.json(t)["id"].(string)
 
 	// the document is downloaded as its own type, sandboxed: kista never serves text/html
-	got := m.call(t, "GET", T+"/extensions/tresor/attachments/"+second+"/content", tom, "")
-	if got.status != 200 || got.header.Get("Content-Type") != attachment.Report || got.header.Get("Content-Security-Policy") != "sandbox" ||
-		got.header.Get("X-Content-Type-Options") != "nosniff" || !strings.HasPrefix(got.header.Get("Content-Disposition"), "attachment;") ||
-		string(got.body) != reportDoc(2, body) {
-		t.Fatalf("content: %d %v", got.status, got.header)
+	for _, path := range []string{T + "/extensions/tresor/attachments/" + second + "/content", S + "/extensions/tresor/attachments/" + second + "/content"} {
+		got := m.call(t, "GET", path, map[bool]string{true: sa, false: tom}[strings.HasPrefix(path, S)], "")
+		if got.status != 200 || got.header.Get("Content-Type") != attachment.Report || got.header.Get("Content-Security-Policy") != "sandbox" ||
+			got.header.Get("X-Content-Type-Options") != "nosniff" || !strings.HasPrefix(got.header.Get("Content-Disposition"), "attachment;") ||
+			string(got.body) != reportDoc(2, body) {
+			t.Fatalf("%s: %d %v", path, got.status, got.header)
+		}
 	}
 
-	// the list: by kind, and narrowed to a source's version and to chain heads
+	// the tenant's list: the server's heads (every head to its administrators), by kind, and narrowed
+	// to a source's version; the server's list holds the chain
 	source := ""
 	for _, e := range m.call(t, "GET", T+"/catalogue?name=tresor", tom, "").json(t)["entries"].([]any) {
 		source = e.(map[string]any)["source"].(string)
@@ -86,9 +96,9 @@ func TestReportRoutes(t *testing.T) {
 	if source == "" {
 		t.Fatal("no catalogue entry of tresor")
 	}
-	ids := func(q string) []string {
+	ids := func(base, tok, q string) []string {
 		t.Helper()
-		r := m.call(t, "GET", T+"/extensions/tresor/attachments?"+q, tom, "")
+		r := m.call(t, "GET", base+"/extensions/tresor/attachments?"+q, tok, "")
 		if r.status != 200 {
 			t.Fatalf("%s: %d %s", q, r.status, r.body)
 		}
@@ -100,22 +110,30 @@ func TestReportRoutes(t *testing.T) {
 	}
 	src := url.QueryEscape(source)
 	for q, want := range map[string]int{
-		"kind=report":                                      2,
+		"kind=report":                                      1,
 		"kind=report&head=true":                            1,
-		"kind=report&head=false":                           2,
-		"source=" + src + "&version=1.0":                   2,
+		"kind=report&head=false":                           1,
+		"written_by=server":                                1,
+		"written_by=source":                                0,
+		"source=" + src + "&version=1.0":                   1,
 		"source=" + src + "&version=1.0&head=true":         1,
 		"source=" + src + "&version=9.9&head=true":         0,
 		"version=1.0&head=true":                            1,
 		"source=" + src + "&version=1.0&kind=sbom":         0,
-		"source=" + src + "&version=1.0&body_hash=" + body: 2,
+		"source=" + src + "&version=1.0&body_hash=" + body: 1,
 	} {
-		if got := ids(q); len(got) != want {
+		if got := ids(T, tom, q); len(got) != want {
 			t.Errorf("?%s: %d documents, want %d", q, len(got), want)
 		}
 	}
-	if got := ids("source=" + src + "&version=1.0&head=true"); len(got) != 1 || got[0] != second {
+	if got := ids(T, tom, "source="+src+"&version=1.0&head=true"); len(got) != 1 || got[0] != second {
 		t.Fatalf("the head: %v, want %s", got, second)
+	}
+	if got := ids(S, sa, "kind=report"); len(got) != 2 {
+		t.Fatalf("the server's chain: %v", got)
+	}
+	if got := ids(S, sa, "kind=report&head=true"); len(got) != 1 || got[0] != second {
+		t.Fatalf("the server's head: %v", got)
 	}
 	for _, q := range []string{"head=maybe", "source=upstream:nope", "source=elsewhere", "kind=nope", "version=" + strings.Repeat("9", 201)} {
 		if r := m.call(t, "GET", T+"/extensions/tresor/attachments?"+q, tom, ""); r.status != 400 {
@@ -126,5 +144,4 @@ func TestReportRoutes(t *testing.T) {
 	if r := m.call(t, "GET", T+"/extensions/tresor/attachments?head=true", m.toks["install"], ""); r.status != 404 {
 		t.Errorf("a reader lists documents: %d", r.status)
 	}
-
 }

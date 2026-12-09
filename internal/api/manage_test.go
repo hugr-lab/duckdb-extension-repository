@@ -844,7 +844,7 @@ func TestFeedsRemoved(t *testing.T) {
 	for path, tok := range map[string]string{
 		T + "/extensions/tresor/attachments/" + doc:        ta,
 		T + "/extensions/tresor/attachments":               ta,
-		T + "/channels/prod/extensions/tresor/attachments": "",
+		T + "/channels/prod/extensions/tresor/attachments": m.toks["install"], // spec 0053 phase 5b-2: a token's view
 	} {
 		got := m.call(t, "GET", path, tok, "")
 		if got.status != 200 || !strings.Contains(string(got.body), doc) {
@@ -857,9 +857,9 @@ func TestFeedsRemoved(t *testing.T) {
 		}
 	}
 	// the per-kind summary on the channel's rows, of the extension and of the version
-	rows := m.call(t, "GET", T+"/channels/prod/extensions/tresor", "", "").json(t)["releases"].([]any)
-	rows = append(rows, m.call(t, "GET", T+"/channels/prod/extensions/tresor/versions/1.0?duckdb_version=v2.0.0&platform=linux_amd64", "", "").
-		json(t)["release"])
+	rows := m.call(t, "GET", T+"/channels/prod/extensions/tresor", m.toks["install"], "").json(t)["releases"].([]any)
+	rows = append(rows, m.call(t, "GET", T+"/channels/prod/extensions/tresor/versions/1.0?duckdb_version=v2.0.0&platform=linux_amd64",
+		m.toks["install"], "").json(t)["release"])
 	summaries := 0
 	for _, x := range rows {
 		row := x.(map[string]any)

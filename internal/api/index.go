@@ -286,6 +286,7 @@ type servesOut struct {
 type releaseOut struct {
 	id             string
 	created        time.Time
+	source         string      // its build's source (stored form): whose documents the row shows (spec 0053 phase 5b-2)
 	Name           string      `json:"name"`
 	PackageVersion string      `json:"version"`
 	Platform       string      `json:"platform"`
@@ -380,7 +381,7 @@ func (rs *resolver) versionedOf(v, platform, name, extVersion string, withYanked
 // versioned path it would serve, so a node that installed it learns it was yanked; and so does a
 // retired one (spec 0042), so a node learns it is gone from the channel.
 func (rs *resolver) row(rel *store.Candidate) releaseOut {
-	o := releaseOut{id: rel.ID, created: rel.CreatedAt, Name: rel.Name, PackageVersion: rel.PackageVersion, Platform: rel.Platform,
+	o := releaseOut{id: rel.ID, created: rel.CreatedAt, source: rel.Source, Name: rel.Name, PackageVersion: rel.PackageVersion, Platform: rel.Platform,
 		ABI: rel.ABI, DuckDBVersion: rel.DuckDBVersion, State: rel.State, Visibility: rel.Visibility, BodyHash: rel.BodyHash,
 		ServingKey: rs.snap.ServingKey, CreatedAt: rel.CreatedAt.UTC().Format(time.RFC3339),
 		Serves: []servesOut{}, CurrentFor: []string{}}
