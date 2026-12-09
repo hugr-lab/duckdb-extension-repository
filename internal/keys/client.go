@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -27,8 +28,8 @@ import (
 // own purpose (a key source with metadata requires the marker client-assertion). kista opens it at
 // start; a key source that fails there (unreachable, a timeout) leaves it to the first use, which
 // opens it with the same checks. Opened, its fingerprint is claimed in key_fingerprints as the
-// client key's (store.ClaimClientKey): one key, one role, so a channel or attestation key's,
-// current or former, is refused, and a claimed one never becomes a channel key. Each assertion
+// client key's (store.ClaimClientKey): one key, one role, so a key registered to another (a channel
+// key, current or former) is refused, and a claimed one never becomes a channel key. Each assertion
 // opens it again and checks it is the key opened first.
 
 // ErrNoClientKey is a server without upstreams.client_key: no credential row can sign.
@@ -45,14 +46,28 @@ type ClientKey struct {
 	PublicKey   []byte // SPKI DER
 }
 
+// FailFor is how long a failure is given back before it is tried again: a definitive failure of the
+// client key's open (so a use does not probe the key source each time), and the credential rows' token
+// pacing.
+const FailFor = 30 * time.Second
+
 // ServerClientKey is upstreams.client_key's reference and, once opened, the key. One per process:
 // the keys service's copies share it.
 type ServerClientKey struct {
 	ref string
+	// Log says a late open (one after a failed one, at the key's first use); nil: slog.Default().
+	Log *slog.Logger
+	// Now is the clock a failure is given back by; nil: time.Now.
+	Now func() time.Time
 
-	mu   sync.Mutex
-	key  ClientKey
-	open bool
+	sem chan struct{} // one open at a time, waited for with the caller's context
+
+	mu       sync.Mutex // guards what follows
+	key      ClientKey
+	open     bool
+	tried    bool      // an open failed before
+	failed   error     // the last open's definitive failure, given back until failedTo
+	failedTo time.Time // zero: none
 }
 
 // NewServerClientKey is the server's client key named by ref, not opened yet; "" is none (nil).
@@ -60,7 +75,27 @@ func NewServerClientKey(ref string) *ServerClientKey {
 	if ref == "" {
 		return nil
 	}
-	return &ServerClientKey{ref: ref}
+	return &ServerClientKey{ref: ref, sem: make(chan struct{}, 1)}
+}
+
+func (k *ServerClientKey) now() time.Time {
+	if k.Now != nil {
+		return k.Now()
+	}
+	return time.Now()
+}
+
+// state answers the key when it is open, or the definitive failure still given back.
+func (k *ServerClientKey) state(now time.Time) (ClientKey, bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.open {
+		return k.key, true, nil
+	}
+	if k.failed != nil && now.Before(k.failedTo) {
+		return ClientKey{}, false, k.failed
+	}
+	return ClientKey{}, false, nil
 }
 
 // ClientKeyConfigured reports whether the server has a client key (opened or not yet).
@@ -117,44 +152,75 @@ func openErr(ref string, err error) error {
 
 // OpenClientKey opens the server's client key when it is not open yet, and answers it: for its
 // purpose, checked (RSA-2048, e = 65537), probed with a signature as a channel key is, and its
-// fingerprint claimed as the client key's (a channel or attestation key's, current or former, is
-// refused). ErrNoClientKey without one; ErrSigner for what another try does not change (a bad
-// reference, the wrong purpose, a failed check, another key's fingerprint); ErrSource for a key
-// source that failed, and any other error (the database) as itself: both are tried again at the
-// next use.
+// fingerprint claimed as the client key's (one registered to another key is refused). ErrNoClientKey
+// without one; ErrSigner for what another try does not change (a bad reference, a key its source
+// does not have, the wrong purpose, a failed check, another key's fingerprint), given back for
+// FailFor before the key source is asked again; ErrSource for a key source that failed, and any
+// other error (the database) as itself: both are tried again at the next use. A caller waits for
+// another's open with its own context. An open after a failed one (the start's) logs the
+// fingerprint.
 func (s *Service) OpenClientKey(ctx context.Context) (ClientKey, error) {
 	c := s.Client
 	if c == nil {
 		return ClientKey{}, ErrNoClientKey
 	}
+	if k, ok, err := c.state(c.now()); ok || err != nil {
+		return k, err
+	}
+	select { // one open at a time; a caller that goes away stops waiting
+	case c.sem <- struct{}{}:
+	case <-ctx.Done():
+		return ClientKey{}, ctx.Err()
+	}
+	defer func() { <-c.sem }()
+	if k, ok, err := c.state(c.now()); ok || err != nil { // another caller's open meanwhile
+		return k, err
+	}
+	k, err := s.openClientKey(ctx, c.ref)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.open {
-		return c.key, nil
+	switch {
+	case err == nil:
+		if c.tried { // the start did not open it: said once, here
+			log := c.Log
+			if log == nil {
+				log = slog.Default()
+			}
+			log.Info("keys: the client key (upstreams.client_key) opened at its first use", "fingerprint", k.Fingerprint)
+		}
+		c.key, c.open, c.failed = k, true, nil
+	case errors.Is(err, ErrSigner): // given back a while: a use does not probe the key source each time
+		c.tried, c.failed, c.failedTo = true, err, c.now().Add(FailFor)
+	default:
+		c.tried = true
 	}
-	sg, err := s.openClient(ctx, c.ref)
+	return k, err
+}
+
+// openClientKey opens, checks, probes and claims the key ref names.
+func (s *Service) openClientKey(ctx context.Context, ref string) (ClientKey, error) {
+	sg, err := s.openClient(ctx, ref)
 	if err != nil {
-		return ClientKey{}, openErr(c.ref, err)
+		return ClientKey{}, openErr(ref, err)
 	}
 	pub := sg.Public()
 	if err := extfile.CheckKey(pub); err != nil {
 		return ClientKey{}, fmt.Errorf("%w: %w", ErrSigner, err)
 	}
 	if err := Probe(ctx, sg); err != nil {
-		return ClientKey{}, openErr(c.ref, err)
+		return ClientKey{}, openErr(ref, err)
 	}
 	der, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {
 		return ClientKey{}, fmt.Errorf("%w: %w", ErrSigner, err)
 	}
-	k := ClientKey{Ref: c.ref, Fingerprint: extfile.Fingerprint(pub), PublicKey: der}
+	k := ClientKey{Ref: ref, Fingerprint: extfile.Fingerprint(pub), PublicKey: der}
 	if err := s.Store.ClaimClientKey(ctx, k.Fingerprint); errors.Is(err, store.ErrKeyTaken) {
-		return ClientKey{}, fmt.Errorf("%w: %s is registered as a channel or attestation key; the client key signs assertions only", ErrSigner,
+		return ClientKey{}, fmt.Errorf("%w: %s is registered to another key; the client key signs assertions only", ErrSigner,
 			k.Fingerprint)
 	} else if err != nil {
 		return ClientKey{}, err
 	}
-	c.key, c.open = k, true
 	return k, nil
 }
 
@@ -166,12 +232,13 @@ const AssertionLife = time.Minute
 // endpoint and nothing else, AssertionLife from now, a fresh jti, kid the 64 hex digits of the key's
 // fingerprint. The claims are built, hashed and signed here, beside the open: no caller holds the
 // client key's signer, and none has it sign bytes of its own choosing. ErrNoClientKey without one; a
-// key not opened yet is opened first (OpenClientKey: its errors, a key source's failure a
-// *SignerError); a signer that cannot be opened or sign is a *SignerError; a key not the one opened
-// first (changed in its source) ErrMismatch.
+// key not opened yet is opened first (OpenClientKey: a key source's failure and the key's own, a key
+// its source does not have say, are a *SignerError, the rows' key/missing; any other error, the
+// database's, is itself); a signer that cannot be opened or sign is a *SignerError; a key not the one
+// opened first (changed in its source) ErrMismatch.
 func (s *Service) SignAssertion(ctx context.Context, clientID, tokenURL string, now time.Time) (string, error) {
 	k, err := s.OpenClientKey(ctx)
-	if errors.Is(err, ErrSource) {
+	if errors.Is(err, ErrSource) || errors.Is(err, ErrSigner) { // a late open's failure: the key's, never a failed read
 		return "", &SignerError{Cause: err}
 	}
 	if err != nil {

@@ -777,17 +777,14 @@ func (s *Service) cell(ctx context.Context, a authz.Actor, t store.Tenant, u sto
 	}
 	var ae *egress.AuthError
 	switch {
-	case errors.Is(err, credential.ErrClient):
+	case errors.Is(err, credential.ErrClient): // after a 401: the run stops, said as before a download
+		s.tokenFailed(rc, t.Name, u, err)
 		rec.Outcome, rec.Detail = "", failureDetail(err)
 		return rec
 	case errors.As(err, &ae):
 		return fail(store.CellFailed, fmt.Errorf("upstream.auth: the upstream answered %d", ae.Status))
-	case failureDetail(err) != "": // a credential row, after a 401: its own words (spec 0049); a refused client stopped the run above
-		var f *credential.Failure
-		if errors.As(err, &f) && rc.warnOnce(u.Credential+" "+f.Outcome) {
-			s.Log.Warn("upstream: a credential row brought no token", "tenant", t.Name, "upstream", u.Name, "credential", u.Credential,
-				"outcome", f.Outcome, "status", f.Status, "code", f.Code)
-		}
+	case failureDetail(err) != "": // a credential row, after a 401: its own words (spec 0049)
+		s.tokenFailed(rc, t.Name, u, err)
 		return fail(store.CellFailed, err)
 	case errors.Is(err, credential.ErrToken):
 		s.Log.Warn("upstream: no token for a private upstream", "tenant", t.Name, "upstream", u.Name, "error", err)
@@ -1009,32 +1006,43 @@ func (s *Service) tokenOf(ctx context.Context, rc *runCredential, tenant string,
 	var f *credential.Failure
 	var re *credential.ReadError
 	switch {
-	case errors.As(err, &f):
-		// a credential row (spec 0049), once a run, with the outcome: a refused client is the
-		// configuration's, an error as a file entry's is; any other outcome a warning (spec 0053 phase
-		// 5b-4). The failure's words are the cell's
-		if rc.warnOnce(u.Credential + " " + f.Outcome) {
-			args := []any{"tenant", tenant, "upstream", u.Name, "credential", u.Credential, "outcome", f.Outcome, "status", f.Status, "code", f.Code}
-			if f.Refused() {
-				s.Log.Error("upstream: the identity provider refuses kista's own client; check the credential row", args...)
-			} else {
-				s.Log.Warn("upstream: a credential row brought no token", args...)
-			}
-		}
+	case errors.As(err, &f): // a credential row (spec 0049): the failure's words are the cell's
+		s.tokenFailed(rc, tenant, u, f)
 		return nil, "", f
 	case errors.As(err, &re): // a failed read behind the row: itself too, never "no token"
 		return nil, "", err
 	case credential.NotConfigured(err): // the row was removed (or replaced) since the run resolved it
 		return nil, "", errors.New("upstream.auth: the credential is not configured for this upstream")
 	case errors.Is(err, credential.ErrClient):
-		s.Log.Error("upstream: the identity provider refuses kista's own client; check the credential's configuration",
-			"tenant", tenant, "upstream", u.Name, "credential", u.Credential)
+		s.tokenFailed(rc, tenant, u, err)
 		return nil, "", err
 	case err != nil:
 		s.Log.Warn("upstream: no token for a private upstream", "tenant", tenant, "upstream", u.Name, "error", err)
 		return nil, "", errors.New("upstream.auth: no token")
 	}
 	return c, tok, nil
+}
+
+// tokenFailed says a credential that brought no token, before a download or after its 401 alike: a
+// refused client is the configuration's, an error, for a file entry and a row (spec 0053 phase 5b-4);
+// a row's other outcomes a warning. A row's is said once a run for its outcome, with the outcome.
+func (s *Service) tokenFailed(rc *runCredential, tenant string, u store.Upstream, err error) {
+	var f *credential.Failure
+	switch {
+	case errors.As(err, &f):
+		if !rc.warnOnce(u.Credential + " " + f.Outcome) {
+			return
+		}
+		args := []any{"tenant", tenant, "upstream", u.Name, "credential", u.Credential, "outcome", f.Outcome, "status", f.Status, "code", f.Code}
+		if f.Refused() {
+			s.Log.Error("upstream: the identity provider refuses kista's own client; check the credential row", args...)
+		} else {
+			s.Log.Warn("upstream: a credential row brought no token", args...)
+		}
+	case errors.Is(err, credential.ErrClient):
+		s.Log.Error("upstream: the identity provider refuses kista's own client; check the credential's configuration",
+			"tenant", tenant, "upstream", u.Name, "credential", u.Credential)
+	}
 }
 
 // refused is a run stopped because its credential's client is refused: for a credential row,

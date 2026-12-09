@@ -1,12 +1,18 @@
 package credential_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -140,6 +146,113 @@ func TestRoomOverCeiling(t *testing.T) {
 		}
 		if en.rs.Paces() != 3 {
 			t.Fatalf("names remembered: %d", en.rs.Paces())
+		}
+	})
+}
+
+// Spec 0053 phase 5b-4 (coordinator's post-PR review): a stale holder is told by its row as read, not
+// by the ids' order, so a row made again on a replica whose clock is behind (an id that sorts
+// before the removed row's) is still the current one: its holders get its token, and the removed
+// row's holder gets none and evicts nothing.
+func TestStaleHolderNoClock(t *testing.T) {
+	rows(t, func(t *testing.T, en *tenv) {
+		insert := func(id, client string) {
+			at := store.TimeArg(en.st, en.now())
+			if err := store.ExecRaw(ctx, en.st, "INSERT INTO credentials (id, name, token_url, client_id, prefix, allow_public, version, "+
+				"created_at, created_by, changed_at, changed_by) VALUES (?, 'enterest', ?, ?, ?, ?, 1, ?, 'os:1:t', ?, 'os:1:t')",
+				id, tokenURL, client, prefix, false, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		insert("ffffffff-ffff-7fff-bfff-ffffffffffff", "client-old")
+		old := en.resolve(t, "enterest")
+		if _, err := old.Token(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ExecRaw(ctx, en.st, "DELETE FROM credentials WHERE name = 'enterest'"); err != nil { // another replica's removal
+			t.Fatal(err)
+		}
+		insert("00000000-0000-7000-8000-000000000000", "client-new")
+		en.advance(time.Second)
+		cur := en.resolve(t, "enterest")
+		requests := en.idp.requests()
+		for range 3 {
+			if tok, err := cur.Token(ctx); err != nil || tok == "" {
+				t.Fatalf("the current row, its id sorting first: %q %v", tok, err)
+			}
+			if _, err := old.Token(ctx); !errors.Is(err, credential.ErrUnknown) {
+				t.Fatalf("the removed row's holder: %v", err)
+			}
+		}
+		if n := en.idp.requests() - requests; n != 1 {
+			t.Fatalf("%d token requests for the current row, want 1", n)
+		}
+		if _, form := en.idp.last(); form.Get("client_id") != "client-new" {
+			t.Fatalf("asked as %s", form.Get("client_id"))
+		}
+	})
+}
+
+// Spec 0053 phase 5b-4 (coordinator's post-PR review): the resolve hands the row it read to the first
+// token, which does not read it again: a store that fails after the resolve fails no token. A token
+// asked for once more, none cached, reads the row again, and its failure is a ReadError.
+func TestResolveHandsItsRow(t *testing.T) {
+	rows(t, func(t *testing.T, en *tenv) {
+		en.add(t, spec("enterest"))
+		c := en.resolve(t, "enterest")
+		real := en.rs.Store
+		closed, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "closed.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		closed.Close()
+		en.rs.Store = closed
+		defer func() { en.rs.Store = real }()
+		tok, err := c.Token(ctx)
+		if err != nil || tok == "" {
+			t.Fatalf("the first token read the row again: %q %v", tok, err)
+		}
+		en.advance(time.Hour) // the token expired
+		var re *credential.ReadError
+		if _, err := c.Token(ctx); !errors.As(err, &re) {
+			t.Fatalf("a token asked for again, with the row unreadable: %v", err)
+		}
+	})
+}
+
+// refusingOpener is a key source that refuses the key while err is set, else the file resolver's.
+type refusingOpener struct {
+	signer.Resolver
+	err *error
+}
+
+func (p refusingOpener) OpenPurpose(ctx context.Context, ref, _ string) (signer.Signer, error) {
+	if *p.err != nil {
+		return nil, *p.err
+	}
+	_, name, _ := strings.Cut(ref, ":")
+	return p.Open(ctx, "file:"+name)
+}
+
+// Spec 0053 phase 5b-4 (coordinator's post-PR review): a client key not opened at start, whose
+// source then refuses it (a key that does not exist, disabled): a check and a token answer key/missing,
+// the key's outcome, never a failed read.
+func TestLateOpenRefused(t *testing.T) {
+	rows(t, func(t *testing.T, en *tenv) {
+		en.add(t, spec("enterest"))
+		e := fmt.Errorf("%w: the key is Disabled", keysource.ErrKey)
+		en.ks.Signers = refusingOpener{Resolver: signer.Resolver{FileDir: en.dir, AllowFile: true}, err: &e}
+		en.ks.Client = keys.NewServerClientKey("kms:client.pem")
+		res, err := en.svc.Check(ctx, osAdmin, "enterest")
+		if err != nil || res.Outcome != credential.OutcomeKey || res.KeyState != "missing" {
+			t.Fatalf("a check: %+v %v", res, err)
+		}
+		en.advance(time.Minute)
+		_, err = en.resolve(t, "enterest").Token(ctx)
+		var f *credential.Failure
+		var re *credential.ReadError
+		if !errors.As(err, &f) || f.Outcome != credential.OutcomeKey || errors.As(err, &re) {
+			t.Fatalf("a token: %v", err)
 		}
 	})
 }

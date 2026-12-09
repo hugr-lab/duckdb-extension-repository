@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/secretfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream/upspec"
 )
@@ -239,8 +240,9 @@ type clientCredentials struct {
 	inflight chan struct{}
 }
 
-// failFor is how long a failed token fetch is given back before the endpoint is asked again.
-const failFor = 30 * time.Second
+// failFor is how long a failed token fetch is given back before the endpoint is asked again: the
+// keys package's, which a failed open of the client key takes too.
+const failFor = keys.FailFor
 
 const jwtBearer = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 

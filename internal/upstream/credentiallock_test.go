@@ -10,7 +10,7 @@ import (
 )
 
 // Spec 0053 phase 5b-4 (coordinator's review): the credential rows' lock, through the services. While
-// a transaction holds it, a server administrator's credential change naming a row waits; raced
+// a transaction holds it, a server administrator's credential change or add naming a row waits; raced
 // against the row's removal, a credential change or an add naming the row and the removal never both
 // succeed, so no upstream is left naming a row that is gone (PostgreSQL and SQL Server take the lock;
 // SQLite serialises every write).
@@ -21,33 +21,50 @@ func TestCredentialLockThroughServices(t *testing.T) {
 			if _, err := te.up.Add(ctx, admin, "acme", te.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
 				t.Fatal(err)
 			}
-			held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-			go func() {
-				done <- te.st.InTx(ctx, store.CredentialLock(), func(*store.Tx) error {
-					close(held)
-					<-release
-					return nil
-				})
-			}()
-			<-held
-			named := make(chan error, 1)
-			go func() {
-				_, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "enterest", 0)
-				named <- err
-			}()
-			select {
-			case err := <-named:
-				t.Fatalf("named a row while its lock was held: %v", err)
-			case <-time.After(300 * time.Millisecond):
+			// while a transaction holds the lock, a write naming a row waits for it, and is made once it is
+			// free: a credential change, and an add (coordinator's post-PR review)
+			waits := func(what string, write func() error) {
+				t.Helper()
+				held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+				go func() {
+					done <- te.st.InTx(ctx, store.CredentialLock(), func(*store.Tx) error {
+						close(held)
+						<-release
+						return nil
+					})
+				}()
+				<-held
+				named := make(chan error, 1)
+				go func() { named <- write() }()
+				select {
+				case err := <-named:
+					close(release)
+					<-done
+					t.Fatalf("%s named a row while its lock was held: %v", what, err)
+				case <-time.After(300 * time.Millisecond):
+				}
+				close(release)
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				if err := <-named; err != nil {
+					t.Fatalf("%s, once the lock was free: %v", what, err)
+				}
 			}
-			close(release)
-			if err := <-done; err != nil {
+			waits("a credential change", func() error {
+				_, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "enterest", 0)
+				return err
+			})
+			if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "", 0); err != nil {
 				t.Fatal(err)
 			}
-			if err := <-named; err != nil {
-				t.Fatalf("named once the lock was free: %v", err)
-			}
-			if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "", 0); err != nil {
+			waits("an add", func() error {
+				sp := te.spec(store.UpstreamEntry{Name: "tresor"})
+				sp.Name, sp.Credential = "locked", "enterest"
+				_, err := te.up.Add(ctx, admin, "acme", sp)
+				return err
+			})
+			if err := te.up.Remove(ctx, admin, "acme", "locked", 0); err != nil {
 				t.Fatal(err)
 			}
 

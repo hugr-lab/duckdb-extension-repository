@@ -856,6 +856,10 @@ func (s *Service) Apply(ctx context.Context, a authz.Actor, tenant, channel, nam
 					return err
 				}
 				if s.MayPublish == nil || !s.MayPublish(ctx, tx, tenant, cr, b.CreatedAt) {
+					if s.MayPublish != nil && s.MayPublish(ctx, tx, tenant, cr, time.Time{}) { // allows it now, but not for this build
+						return fmt.Errorf("%w: the release came through credential %s before its row was made: a row made after the build "+
+							"arrived allows nothing of it", ErrState, cr)
+					}
 					return fmt.Errorf("%w: the release came through credential %s, which does not allow public releases", ErrState, cr)
 				}
 			}

@@ -294,6 +294,39 @@ func TestCredentialRowUpstream(t *testing.T) {
 			if te.rel.MayPublish(ctx, nil, "acme", "enterest", time.Time{}) {
 				t.Fatal("a removed row's releases may still be made public")
 			}
+
+			// added again, allow_public on (a prefix change is a removal and an add): another credential
+			// of the name, which brought nothing of what arrived before it. Making an earlier build's
+			// release public is refused, saying so, and a rule places an earlier build private; a build
+			// that arrives after it is public (coordinator's post-PR review of 5b-4)
+			stranded := newest()
+			if stranded.Visibility != store.Private {
+				t.Fatalf("the release before the removal: %+v", stranded)
+			}
+			time.Sleep(10 * time.Millisecond) // the row strictly after the builds, at any engine's precision
+			te.credential(t, "enterest", te.repo.srv.URL, true)
+			if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "enterest", 0); err != nil {
+				t.Fatalf("the row named again: %v", err)
+			}
+			_, err = te.rel.Apply(ctx, admin, "acme", "prod", "tresor", stranded.ID, release.SetPublic, 0)
+			if !errors.Is(err, release.ErrState) || !strings.Contains(err.Error(), "before its row was made: a row made after the build arrived allows nothing of it") {
+				t.Fatalf("an earlier build's release made public through the row added again: %v", err)
+			}
+			if _, err := te.rel.SetFollow(ctx, admin, "acme", "other", "upstream:acme-repo", store.RuleAuto); err != nil {
+				t.Fatal(err)
+			}
+			(&release.Placer{Service: te.rel, Holder: "test", Log: slog.New(slog.DiscardHandler)}).Once(ctx, true)
+			if rs := te.releasesIn(t, "other", "tresor"); len(rs) != 1 || rs[0].BuildID != stranded.BuildID || rs[0].Visibility != store.Private ||
+				!strings.Contains(rs[0].Provenance, `"placed":"auto"`) {
+				t.Fatalf("an earlier build placed by a rule through the row added again: %+v", rs)
+			}
+			te.version(t, 3)
+			if r := te.sync(t, false); r.Counts[store.CellLanded] != 1 {
+				t.Fatalf("a run: %+v", r)
+			}
+			if r := newest(); r.Visibility != store.Public || r.BuildID == stranded.BuildID {
+				t.Fatalf("a build that arrived after the row added again: %+v", r)
+			}
 		})
 	}
 }
@@ -680,6 +713,23 @@ func TestCredentialRowLazyRelay(t *testing.T) {
 			if c := fetchCell(); c.Outcome != store.CellFailed || c.Detail != "upstream.auth: no token (no-token)" {
 				t.Fatalf("no token after a 401: %+v", c)
 			}
+			// a refused client after a 401 is said as one before a download is (coordinator's post-PR
+			// review of 5b-4): the run's ERROR line, the cell in the row's words
+			te.advance(31 * time.Second)
+			te.idp.set(nil)
+			if c := fetchCell(); c.Detail != "upstream.auth: the upstream answered 401" {
+				t.Fatalf("a token the upstream refuses: %+v", c)
+			}
+			te.advance(31 * time.Second)
+			te.idp.set(func() (int, string, error) { return 401, `{"error":"invalid_client"}`, nil })
+			before := len(te.log.all())
+			if c := fetchCell(); c.Outcome != store.CellFailed || c.Detail != "upstream.auth: the client is refused (client)" {
+				t.Fatalf("a refused client after a 401: %+v", c)
+			}
+			if logged := te.log.all()[before:]; !strings.Contains(logged,
+				"ERROR upstream: the identity provider refuses kista's own client; check the credential row tenantacme") {
+				t.Fatalf("no ERROR line for a client refused after a 401:\n%s", logged)
+			}
 			te.idp.token = "T-sub"
 
 			for name, logged := range map[string]string{"the relay": relayLog.String(), "the run": te.log.all()} {
@@ -698,6 +748,23 @@ func TestCredentialRowLazyRelay(t *testing.T) {
 				t.Fatalf("the relay with a failed read: %+v %v", res, err)
 			}
 			te.res.Rows = te.rows
+			// and the row read again for a new token after a 401, the resolve's read not failed: the same
+			// words, not "no token" (coordinator's post-PR review of 5b-4)
+			te.later()
+			te.idp.set(nil)
+			te.idp.token = "stale-3"
+			if res, err = lic.RunUpstream(ctx, u.ID); err != nil || !strings.Contains(res.Error, "401") { // the token kept: too young
+				t.Fatalf("the relay with a token refused: %+v %v", res, err)
+			}
+			te.advance(31 * time.Second) // old enough now to be forgotten at the 401
+			real := te.rows.Store
+			lic.Fetch = closeOn401{lic.Fetch, func() { te.rows.Store = closedStore(t) }} // and its row cannot be read again
+			res, err = lic.RunUpstream(ctx, u.ID)
+			te.rows.Store, lic.Fetch = real, te.up.Fetch
+			if err != nil || res.Error != "credential: the credential could not be read" {
+				t.Fatalf("the relay with a failed read again: %+v %v", res, err)
+			}
+			te.idp.token = "T-sub"
 
 			// and with the endpoint answering: the relay asks the source with the token
 			te.idp.set(nil)
@@ -710,6 +777,20 @@ func TestCredentialRowLazyRelay(t *testing.T) {
 			}
 		})
 	}
+}
+
+// closeOn401 is a relay's fetcher that calls then at a 401, before it answers it.
+type closeOn401 struct {
+	licenses.Fetcher
+	then func()
+}
+
+func (c closeOn401) Download(ctx context.Context, raw string, o egress.DownloadOptions, w io.Writer) (egress.Download, error) {
+	d, err := c.Fetcher.Download(ctx, raw, o, w)
+	if ae := (*egress.AuthError)(nil); errors.As(err, &ae) && ae.Status == http.StatusUnauthorized {
+		c.then()
+	}
+	return d, err
 }
 
 // closedStore is a store that is closed: every read of it fails. It is a database of its own, so
