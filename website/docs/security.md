@@ -451,13 +451,22 @@ the actor and, for a key's, the key's id and fingerprint, to alert on.
 
 ## Attachments
 
-[Attachments](attachments.md) are documents about a body (SBOM, vulnerability scan, review,
-provenance, report). They are shown only through a release the reader may see, are served as data
-with `nosniff` and a sandboxing content security policy, and record who stands behind them: a
-publication's self-assessment (a publisher key's) is labelled
-as such. kista takes a document on its source's word: it
-carries no signed statement, and none travels between kistas or in a bundle (spec 0053 removed the
-feed, its statements and attestation keys).
+[Attachments](attachments.md) are documents about a source's body (SBOM, vulnerability scan, review,
+provenance, report). They are served as data with `nosniff` and a sandboxing content security
+policy, and record who wrote them: the source itself (a tenant's administrators or keys, about its
+own source's builds only) or the server (a server administrator, about any source's; a report is
+always the server's). A tenant changes, supersedes and removes only what its own source wrote. kista
+takes a document on its writer's word: it carries no signed statement, and none travels between
+kistas or in a bundle (spec 0053 removed the feed, its statements and attestation keys).
+
+**Who reads a document** (spec 0053 phase 5b-2). A tenant sees its own source's documents, the
+documents of an entry a server administrator made visible to it (a row per tenant and entry, an
+event in the tenant), and an upstream source's own; never another source's otherwise: a second
+tenant reads nothing of a report the server wrote about another tenant's build without its row.
+Within a tenant, its `readers` heads reach its install holders through the index, in a token's
+view only, and every head its administrators and auditors. **The public view of the index lists no
+document** and carries no per-kind summary on its rows. Who attached a document is shown only to
+its writer.
 
 **A report's page.** A report carries its issuer's HTML, which is hostile input. kista never parses
 it and never serves it as `text/html`. The console shows it in a frame with an empty `sandbox`
@@ -475,8 +484,8 @@ nothing, and its links are links. A file could not stop a `meta` refresh, so the
 no download, and builds no file, for a page whose html contains `http-equiv` or `srcdoc` (a
 substring check, any letter case, no parsing; a nested frame's `srcdoc` could carry the instruction
 entity-encoded): such a page is shown in the frame only. What the page
-says is not promised: it is its author's word, inside a border that names who attached it, from
-the record. A report's summary members have fixed names, grammars and bounds; a list that breaks its
+says is not promised: it is its author's word, inside a border that names who wrote it, from the
+record. A report's summary members have fixed names, grammars and bounds; a list that breaks its
 rule is left out and flagged, never shown.
 
 ## Bundles

@@ -5,15 +5,19 @@ title: Attachments
 # Attachments
 
 An **attachment** is a document about one extension binary: an SBOM, a vulnerability report, a
-review, a provenance attestation, a report, or notes. It is bound to the binary's body hash (the
-file without its last 256 bytes, as `kista ext inspect` prints it), so it never applies to another
-build, and it belongs to the tenant that holds the binary.
+review, a provenance attestation, a report, or notes. It is bound to a catalogue entry's binary: the
+entry's source, its package type and name, and the body hash (the file without its last 256 bytes,
+as `kista ext inspect` prints it), so it never applies to another build. A document belongs to no
+tenant: it is about the catalogue, which is the server's.
 
-Documents come from two places:
+A document is **written** by one of two (its `written_by`):
 
-- the tenant's administrators (origin `tenant`);
-- the tenant's CI, next to its build, signing with one of the tenant's publisher keys (origin
-  `publisher`, SBOMs and provenance only; spec 0053 phase 5b-1: no grant carries `publish`).
+- **the source** itself (`written_by: source`): a tenant writing about its own source's builds, by
+  its administrators, or by its CI next to its build, signing with one of the tenant's publisher
+  keys (SBOMs and provenance only; no grant carries `publish`). A tenant never writes a `report`,
+  and never about another source's build;
+- **the server** (`written_by: server`): a server administrator, about any source's build, any
+  kind. A report is always the server's (Enterest's reports, for one, are posted this way).
 
 kista takes a document on its source's word: no document carries a signed statement, and none
 travels between kistas or in a bundle. Feeds, issuers' statements and attestation keys were removed
@@ -25,11 +29,12 @@ a mirror of a kista brings no documents until the index carries them. The design
 
 ### Bound to a body
 
-An attachment names a body hash, not a release. Every release of that body in the tenant shows it,
-so a placement in another channel carries its documents along. Only a body the tenant holds can take one: the
-extension named in the path must have a build of that body. When the tenant stops holding the body
-(its last build is collected, see [Storage](storage.md)), the collector removes its attachments
-too, unless the body is blocked: the report that justified a block stays with the block.
+An attachment names a source's body, not a release. Every release of that build in any channel
+shows it, so a placement in another channel carries its documents along. Only a body the source holds
+can take one: the source's entry named in the path must have a build of that body (a purged build,
+a tombstone, holds nothing). When no build of the source's entry holds the body any more (its last
+build is collected or purged, see [Storage](storage.md)), the collector removes its documents too,
+a blocked body's included.
 
 ### Kinds and media types
 
@@ -158,23 +163,41 @@ the same body, and the head is what is shown. A correction is a **higher issue**
 
 A producer whose own marks differ maps them onto these; the mapping is the producer's job.
 
+### Who sees a document
+
+A tenant sees a document when:
+
+1. the tenant **is the document's source** (a developer sees the server's report about its own build);
+2. a server administrator **made the entry's documents visible to the tenant**: a row per (tenant,
+   package type, source, name), written with `PUT /api/v1/tenants/{t}/documents/{source}/extensions/{ext}`
+   and removed with `DELETE` on the same path; or
+3. the document was **written by an upstream source** (a remote's index filtered what it brings;
+   kista brings none yet).
+
+Nothing else of another source's documents reaches a tenant. A source's removal keeps the rows
+that name it; a tenant's deletion removes its own rows.
+
 ### Visibility
 
-Every document starts as `administrators`. A tenant administrator may make it `readers`, one
-document at a time. A `readers` document is shown, through the index, to whoever may see a release
-of the body in the channel asked about: anyone, for a public release. Readers never see who attached
-a document or what it supersedes.
+A document's visibility is its writer's to set: the source's own documents a tenant administrator
+sets, the server's a server administrator. Every document starts as `administrators`. A tenant that
+sees a document by any of the three rules shows its `readers` heads, through the index, to its
+install holders who may see a release of the body in the channel asked about, and every head to its
+administrators and auditors under the extension. **The public view of the index lists no document**
+(an anonymous caller, or a public release read without a token). Readers never see who attached a
+document or what it supersedes.
 
 ### Versions
 
-A document may name an earlier one of the same body, kind and origin in `supersedes`, forming a
-chain. A publisher supersedes only its own documents (every key of the tenant is one publisher,
-`publisher:<tenant>`, so a key supersedes what another key wrote), and a publisher's document never
-supersedes a tenant's or the reverse.
+A document may name an earlier one of the same source's entry, body, kind and writer in
+`supersedes`, forming a chain: a tenant never supersedes the server's document, nor the server a
+source's. A publisher key supersedes only what the tenant's keys wrote (every key of the tenant is
+one publisher, `publisher:<tenant>`, so a key supersedes what another key wrote).
 
 - Readers see only the head of a chain, and only if it is `readers`. They never see an older version
   in its place.
-- Administrators see the whole chain; list rows carry `head`.
+- A tenant's administrators see the whole chain of its own source's documents and the heads of the
+  others'; a server administrator every chain. List rows carry `head`.
 - Removing a document links its successor to its predecessor; removing a head makes its predecessor
   the head again.
 - A version superseded more than a year ago is removed by the storage collector.
@@ -184,8 +207,8 @@ supersedes a tenant's or the reverse.
 | Limit | Value |
 | --- | --- |
 | Document size | 4 MiB, `attachments.max_size` (64 KiB to 16 MiB); a kista that takes reports usually sets it higher |
-| Chain heads per (body, kind, origin) | 20 (`limits.ceilings.attachment_heads`) |
-| Documents per tenant | 100,000 (`limits.ceilings.attachments`) |
+| Chain heads per (source, type, name, body, kind, writer) | 20 (`limits.ceilings.attachment_heads`) |
+| Documents a source writes of its own | 100,000 (`limits.ceilings.attachments`); the server's are bounded by its operator |
 | Documents held in memory while read and sent | `attachments.max_reads` (default 8) |
 
 Attaching over the API takes an upload slot, as publishing does. The quota counts documents, not
@@ -194,16 +217,19 @@ bytes.
 ### Who attaches and removes
 
 - A tenant administrator, or an administrator of the extension (or of an extension group that
-  includes it) whose grant has no channel: any kind, origin `tenant`.
-- One of the tenant's publisher keys (any extension): `sbom` and `provenance` only, origin
-  `publisher`, and only for a body that one of the tenant's publications brought into the tenant (a build it published into the
-  catalogue, or a release a channel publication made before) and that no other source of the tenant
-  holds: a body an upstream also has takes documents of origin `tenant` only (a removed source's
-  leftover builds hold nothing here). A key removed while its attachment is in flight fails it
-  (`401`), and the document is not stored; a key's attachment takes one of its upload slots
-  (`publish.max_per_principal`).
-- Removing: a tenant administrator, or the extension's administrator with no channel scope.
-- Making a document `readers` or `administrators`: tenant administrators.
+  includes it) whose grant has no channel: any kind but `report` (`403` with the problem type
+  `forbidden`), about a body of the tenant's own source's build of the extension; any other body is
+  `400`. With `publishers.tenant_keys` off it still writes its own source's documents.
+- One of the tenant's publisher keys (any extension): `sbom` and `provenance` only, and only for a
+  body of a build the tenant's keys published into the catalogue. A key removed while its attachment
+  is in flight fails it (`401`), and the document is not stored; a key's attachment takes one of its
+  upload slots (`publish.max_per_principal`).
+- A server administrator: any kind, about any source's build (`/api/v1/catalogue/{source}/…`).
+- Removing: on a tenant's routes, a tenant administrator or the extension's administrator with no
+  channel scope, of the tenant's own source's documents only (the server's: `403`); a server
+  administrator removes any document of the entry.
+- Making a document `readers` or `administrators`: its writer's: tenant administrators for the
+  tenant's own source's, server administrators for the server's (another writer's: `403`).
 
 A channel-scoped grant neither attaches nor removes: an attachment shows in every channel.
 
@@ -222,8 +248,10 @@ kista admin -config kista.yaml attachment remove acme httpfs <id>
 
 `add` reads the document from a file, or from stdin with `-`. `-body-hash`, `-kind`, `-media-type`
 and `-title` are required; `-supersedes <id>` makes it a new version. It prints the new document's
-id. The CLI acts as the server, so its documents have
-origin `tenant`.
+id. These commands act on the tenant's routes: `add` writes a document of the tenant's own source
+(never a report), `list` shows what the tenant sees, with each document's `SOURCE` and `WRITTEN BY`,
+and `readers`, `administrators` and `remove` change only the tenant's own source's documents. The
+server's documents and a tenant's visibility rows are the API's until the CLI gains them.
 
 ### API
 
@@ -242,26 +270,45 @@ curl -X POST "https://repo.example.com/api/v1/tenants/acme/extensions/httpfs/att
 - `Kista-Title` is the title, percent-encoded UTF-8.
 - The answer is `201` with `Location` and the record's ETag (`"v<version>"`).
 
+A tenant's routes:
+
 | Route | Who |
 | --- | --- |
-| `GET /api/v1/tenants/{t}/extensions/{ext}/attachments[?body_hash=&kind=&origin=&source=&version=&head=&cursor=&limit=]` | the extension's administrators, the tenant's auditors. `source` (`tenant:<tenant>`, `upstream:<name>`) and `version` narrow the list to the documents about that source's builds of that version; `head=true` to chain heads: together, what is held about a version that waits for a decision |
+| `GET /api/v1/tenants/{t}/extensions/{ext}/attachments[?body_hash=&kind=&written_by=&source=&version=&head=&cursor=&limit=]` | the extension's administrators, the tenant's auditors: the documents the tenant sees. `written_by` is `source` or `server`; `source` (one of the tenant's: `tenant:<tenant>`, `upstream:<name>`) and `version` narrow the list to the documents about that source's builds of that version; `head=true` to chain heads: together, what is held about a version that waits for a decision |
 | `GET …/extensions/{ext}/attachments/{id}` | the same: the record, with its ETag |
 | `GET …/extensions/{ext}/attachments/{id}/content` | the same: the document, as a download |
-| `POST …/extensions/{ext}/attachments?body_hash=&kind=[&supersedes=]` | administrators; the tenant's publisher keys too |
-| `POST …/extensions/{ext}/attachments/{id}/readers`, `/administrators` (`If-Match`) | tenant administrators |
-| `DELETE …/extensions/{ext}/attachments/{id}` | tenant administrators, the extension's administrators |
-| `GET /api/v1/tenants/{t}/blocks/{hash}/attachments`, `DELETE …/attachments/{id}` | tenant administrators: the documents of a blocked body whose builds are gone |
+| `POST …/extensions/{ext}/attachments?body_hash=&kind=[&supersedes=]` | administrators; the tenant's publisher keys too: a document of the tenant's own source, never a report |
+| `POST …/extensions/{ext}/attachments/{id}/readers`, `/administrators` (`If-Match`) | tenant administrators, of the tenant's own source's documents |
+| `DELETE …/extensions/{ext}/attachments/{id}` | tenant administrators, the extension's administrators, of the tenant's own source's documents |
+| `GET /api/v1/tenants/{t}/blocks/{hash}/attachments`, `DELETE …/attachments/{id}` | tenant administrators: the documents of a blocked body of the tenant's own source (a removal: those it wrote) |
+| `GET /api/v1/tenants/{t}/documents[?cursor=&limit=]` | server administrators, the tenant's administrators and auditors: the entries whose documents the tenant sees beyond its own source's (`source`, `name`, `package_type` when not the default, `set_by`, `set_at`) |
+
+The server's routes, a server administrator's; `{source}` is `tenant:<name>` or `upstream:<id>` (an
+upstream's `id`, which its answer and `kista admin upstream show` give):
+
+| Route | What |
+| --- | --- |
+| `POST /api/v1/catalogue/{source}/extensions/{ext}/attachments?body_hash=&kind=[&supersedes=&type=]` | a document of the server's, any kind, about a body of the source's build of `{ext}` |
+| `GET …/{ext}/attachments[?body_hash=&kind=&written_by=&version=&head=&cursor=&limit=]` | every document of the source's entry, whoever wrote it |
+| `GET …/{ext}/attachments/{id}`, `GET …/{id}/content` | the record, the document |
+| `POST …/{ext}/attachments/{id}/readers`, `/administrators` (`If-Match`) | the server's documents' visibility |
+| `DELETE …/{ext}/attachments/{id}` | any document of the entry |
+| `PUT /api/v1/tenants/{t}/documents/{source}/extensions/{ext}[?type=]` | the tenant sees the entry's documents: `201` (a new row) or `200`; `documents.set` in the tenant |
+| `DELETE /api/v1/tenants/{t}/documents/{source}/extensions/{ext}[?type=]` | no longer: `204`, `404` without a row; `documents.clear` in the tenant |
+
+A document's answer names its `source` (as the caller names sources) and `written_by`; `attached_by`
+only to its writer (a tenant for its own source's documents, a server administrator for every one).
 
 Readers read through the index, in their view of a channel:
 
 | Route | Answer |
 | --- | --- |
-| `GET /api/v1/tenants/{t}/channels/{c}/extensions/{name}/attachments[?body_hash=&kind=&cursor=&limit=]` | the `readers` heads of the extension's bodies that the caller may see in `{c}` |
+| `GET /api/v1/tenants/{t}/channels/{c}/extensions/{name}/attachments[?body_hash=&kind=&cursor=&limit=]` | the `readers` heads the tenant sees of the extension's bodies that the caller may see in `{c}`, each of its release's source; with a token only: the public view answers none |
 | `GET …/channels/{c}/extensions/{name}/attachments/{id}` | one of those, as a download |
 
 The index's extension and version rows (`…/extensions/{name}`, `…/versions/{v}`) carry
-`attachments`: per kind, the count and the latest summary the caller may read. The paged
-`extensions` list does not.
+`attachments`: per kind, the count and the latest summary the caller may read, in a token's view
+only. The paged `extensions` list does not.
 
 Downloads are served with:
 
@@ -274,9 +321,11 @@ Every read checks the content against its recorded SHA-256 before sending anythi
 
 ### Console
 
-The extension and release pages show a **Reports** block: kind, title, origin, date and summary of
-each document. Administrators download and remove documents there, and attach one from a release's
-page; tenant administrators also mark a document `readers`. See [Console](console.md).
+The extension and release pages show a **Reports** block: kind, title, who wrote it (the server, or
+the source itself), date and summary of each document the tenant sees; a release's block shows its
+source's. Administrators download documents there, remove the tenant's own source's and attach one
+from a release of the tenant's own source (never a report); tenant administrators also mark the
+tenant's own source's documents `readers`. See [Console](console.md).
 
 ## Configuration
 
@@ -298,4 +347,5 @@ The block is file-only: there are no `KISTA_ATTACHMENTS_*` variables. See
 
 | Kind | Subject | When |
 | --- | --- | --- |
-| `attachment.add`, `attachment.change`, `attachment.remove` | `ext:<name>/attachment:<id>`; `block:<body hash>/attachment:<id>` for a removal through a block | a document attached (a publisher key's names the key: `key`, its id, and `fingerprint`), its visibility changed, removed |
+| `attachment.add`, `attachment.change`, `attachment.remove` | `ext:<name>/attachment:<id>`; `block:<body hash>/attachment:<id>` for a removal through a block | a document attached (its `source`, `written_by`; a publisher key's names the key: `key`, its id, and `fingerprint`), its visibility changed, removed. A tenant's own source's are told in the tenant and at the server; the server's at the server and in the source's tenant |
+| `documents.set`, `documents.clear` | `ext:<name>` | a server administrator made an entry's documents visible to the tenant (`source`, `name`), or no longer; told in the tenant |

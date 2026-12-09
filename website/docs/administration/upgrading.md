@@ -122,6 +122,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0068_tenant_keys` | 68 | the publishers become the tenant's keys: publishers, publisher grants and a key's publisher go, the tenant's own source is licensable and immutable per version: an older replica reads publishers and their grants; it refuses a store holding an upstream, a publisher, a build or a row naming a source (start from a fresh store) |
 | `0069_sources` | 69 | the sources and the catalogue lifted: every source is a row of `sources`, the catalogue's builds, licence keys and entries' metadata name no tenant: an older replica reads builds by tenant; it refuses a store holding an upstream, a build or a row naming a source (start from a fresh store) |
 | `0070_taken_back` | 70 | take-backs are rows of `taken_back`; `withdrawn_versions`, a build's `withdrawn_reason` and `revoked_at`, the upstream revocations' tables and switch go; a purged build is a tombstone; `publish` leaves the grants: an older replica reads the dropped tables and columns; it refuses a store holding an upstream, a build or a row naming a source (start from a fresh store) |
+| `0071_documents` | 71 | a document is a source's entry's, written by the source or the server, with no tenant; a tenant's visibility of an entry's documents is a row of `tenant_documents`: an older replica reads documents by tenant; it refuses a store holding an upstream, a build, a row naming a source or a document (start from a fresh store) |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -186,7 +187,54 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 70)
+## Upgrading to the next release (schema 71)
+
+### Documents and their visibility (spec 0053, phase 5b-2)
+
+A document ([Attachments](../attachments.md)) is about a source's build, not a tenant's: a tenant
+writes its own source's documents, never a report; a server administrator writes any source's, any
+kind, and says which tenants see an entry's documents.
+
+- **Check before the upgrade, with the old binary**: migration `0071_documents` refuses what
+  `0070_taken_back` refuses (an upstream, a build, or a row naming a source, a take-back included)
+  and any document (`SELECT COUNT(*) FROM attachments`), naming the first and ending "start from a
+  fresh store"; it applies nothing. A freshly bootstrapped store passes.
+- **Migration `0071_documents`** makes `attachments` again, empty: a document names its source,
+  package type, name and body hash, and its writer (`written_by`: `source` or `server`), with no
+  tenant, `origin` or the feed's and statement's columns; it makes `tenant_documents` (a tenant,
+  package type, source and name: the tenant sees the entry's documents). It raises **`min_reader`
+  to 71**: stop every older replica first.
+- **Before the upgrade, remove from what you run:**
+  - A report posted on a tenant's route (`POST /api/v1/tenants/{t}/extensions/{ext}/attachments?kind=report`,
+    `kista admin attachment add … -kind report`): `403` with the problem type `forbidden`. Post it
+    with a server token at `POST /api/v1/catalogue/{source}/extensions/{ext}/attachments`, the
+    source named `tenant:<name>` or `upstream:<id>`, and make the entry's documents visible to each
+    tenant that should read them: `PUT /api/v1/tenants/{t}/documents/{source}/extensions/{ext}`.
+  - A tenant's document about a body of another of its sources (an upstream's build): `400`. A
+    tenant writes about its own source's builds only; the server writes about an upstream's.
+  - `origin` in the documents' answers and the `?origin=` filter (now ignored): read `written_by`
+    (`source` or `server`) and `source`, the entry's source. `attachment list`'s `ORIGIN` column is
+    `WRITTEN BY`, after a new `SOURCE`.
+  - Reading documents through the index without a token: the public view lists none, and its rows
+    carry no `attachments`. An install holder's token sees the `readers` heads, as before.
+- **What changes:**
+  - **Who sees a document**: a tenant sees its own source's documents (the server's report on its
+    build included), an entry's documents a server administrator made visible to it, and an upstream
+    source's own (none arrive yet); its administrators and auditors see every head of those, and its
+    own source's whole chains. The visibility (`readers` or `administrators`) is its writer's to set:
+    a tenant changes, supersedes and removes only its own source's documents (the server's: `403`).
+  - **A document goes with the last build of its body**, a blocked one's too (a blocked body's
+    report no longer outlives its builds); a purged build (a tombstone) holds none. The block routes
+    list the tenant's own source's documents of the body only.
+  - **`limits.ceilings.attachments`** counts the documents a source writes of its own (the server's
+    are bounded by its operator), `attachment_heads` the heads per source's entry, body, kind and
+    writer.
+  - **Events**: `attachment.add`, `attachment.change` and `attachment.remove` carry `source` and
+    `written_by` in place of `origin` (and `package_type` for another type); a tenant's own source's
+    are also server events, the server's are told at the server and in the source's tenant. A
+    tenant's visibility rows are told in it as `documents.set` and `documents.clear`.
+  - **The console**: the Reports block names who wrote each document and offers to change only the
+    tenant's own source's; a tenant attaches no report.
 
 ### Take-backs, the build's lifetime, tenant keys and the `publish` verb (spec 0053, phase 5b-1)
 

@@ -461,11 +461,11 @@ See [Publishing](../publishing.md).
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `attachment add <tenant> <extension> <file or -> -body-hash <h> -kind <k> -media-type <t> -title <t> [-supersedes <id>]` | attaches a document to a body; kinds `sbom`, `vulnerabilities`, `review`, `provenance`, `notes`, `report` | the attachment id |
-| `attachment list <tenant> <extension> [-body-hash <h>]` | `ID`, `BODY`, `KIND`, `TITLE`, `ORIGIN`, `VISIBILITY`, `HEAD`, `SUMMARY` | |
-| `attachment show <tenant> <extension> <id> [-content]` | its record, or with `-content` its bytes | |
-| `attachment readers` or `administrators` `<tenant> <extension> <id>` | who may read it | |
-| `attachment remove <tenant> <extension> <id>` | | |
+| `attachment add <tenant> <extension> <file or -> -body-hash <h> -kind <k> -media-type <t> -title <t> [-supersedes <id>]` | attaches a document to a body of the tenant's own source's build; kinds `sbom`, `vulnerabilities`, `review`, `provenance`, `notes` (a `report` is the server's: the API's [catalogue route](../attachments.md#api), spec 0053 phase 5b-2) | the attachment id |
+| `attachment list <tenant> <extension> [-body-hash <h>]` | the documents the tenant sees: `ID`, `SOURCE`, `BODY`, `KIND`, `TITLE`, `WRITTEN BY` (`source` or `server`), `VISIBILITY`, `HEAD`, `SUMMARY` | |
+| `attachment show <tenant> <extension> <id> [-content]` | its record (its source, who wrote it), or with `-content` its bytes | |
+| `attachment readers` or `administrators` `<tenant> <extension> <id>` | who may read it: the tenant's own source's documents only | |
+| `attachment remove <tenant> <extension> <id>` | the tenant's own source's documents only | |
 | `attachment … -type <package type>` | every attachment command: the extension's [package type](../concepts.md#packages-and-package-types) (`duckdb_extension` by default) | |
 
 See [Attachments](../attachments.md).

@@ -74,7 +74,8 @@ its own.
 | Upstreams | `upstream` | tenant admin | yes |
 | A name's source in a channel | `channel source` | channel admin | yes |
 | Follow a whole source (an upstream too: it is made in no channel, spec 0053 phase 4d) | `channel follow`, `channel unfollow` | channel admin | yes (a channel's Sources tab) |
-| Attachments | `attachment` | extension admin, the tenant's publisher keys (SBOM and provenance); `readers`: tenant admin | yes |
+| Attachments: the tenant's own source's (spec 0053 phase 5b-2: never a report) | `attachment` | extension admin, the tenant's publisher keys (SBOM and provenance); `readers`: tenant admin | yes |
+| Documents about any source, a report included; which tenants see an entry's documents | the API's catalogue and `documents` routes ([Attachments](../attachments.md#api)) | server admin | no |
 | Events | `events list` | tenant admins and auditors; server events for server admins | yes |
 
 ## Day-one setup

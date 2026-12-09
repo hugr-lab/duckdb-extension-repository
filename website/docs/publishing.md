@@ -573,8 +573,8 @@ included) and its own rate of metadata writes, so one busy key does not stop ano
 What a key's signed request may do: publish any name into the catalogue
 ([above](#publishing-into-the-catalogue)), read and write the metadata of the tenant's own entries
 ([An entry's icon and summary](#an-entrys-icon-and-summary)), read an entry's icon, add an SBOM or
-provenance to a body the tenant published into the catalogue and that no other source of the tenant
-holds (see [Attachments](attachments.md)), and `GET …/whoami`, which answers `{"tenant", "source":
+provenance to a body the tenant's keys published into the catalogue (a document of the tenant's own
+source; see [Attachments](attachments.md)), and `GET …/whoami`, which answers `{"tenant", "source":
 "tenant:<tenant>", "key": {"id", "fingerprint"}}`. Nothing else: no install, nothing on a channel
 (no placement, no release reads: `401`), no management. A key removed while its publication,
 attachment or metadata write is in flight fails it (`401`), and nothing it sent lands.
