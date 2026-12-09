@@ -82,7 +82,9 @@ export function writerText(a: Behind) {
   return a.written_by === 'server' ? 'the server' : `${a.source || 'the source'} itself`
 }
 
-const by = (a: Behind) => (a.attached_by ? `, attached by ${a.attached_by}` : '')
+/** Who attached it, when the record names more than its writer: a tenant sees the server's writer
+ * masked as "server" (as its events show the actor), which the writer's own words already say. */
+const by = (a: Behind) => (a.attached_by && a.attached_by !== 'server' ? `, attached by ${a.attached_by}` : '')
 
 /** Who stands behind a report, from its record. */
 export function reportBehind(a: Behind) {

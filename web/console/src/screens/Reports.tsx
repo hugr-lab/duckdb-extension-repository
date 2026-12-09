@@ -68,17 +68,22 @@ export function stale(a: Attachment, now = Date.now()) {
 
 /** Who wrote a document: the server, or its source itself; who attached it, to its writer. */
 export function writtenText(a: Pick<Attachment, 'written_by' | 'source' | 'attached_by'>) {
-  return `${writerText(a)}${a.attached_by ? ` (${a.attached_by})` : ''}`
+  // a tenant sees the server's writer masked as "server": no more than the writer says
+  return `${writerText(a)}${a.attached_by && a.attached_by !== 'server' ? ` (${a.attached_by})` : ''}`
 }
 
 /** Whether the tenant wrote a document: its own source's, written by the source (spec 0053 phase
- * 5b-2). Only those it changes. */
+ * 5b-2). Only those it changes; a server administrator changes any. */
 export function ownDocument(a: Pick<Attachment, 'written_by' | 'source'>, tenant: string) {
   return a.written_by === 'source' && a.source === `tenant:${tenant}`
 }
 
-/** The kinds a tenant attaches: every one but a report, which is the server's to write. */
+/** The kinds a tenant's principal attaches: every one but a report, which is the server's to write
+ * (a server administrator, attaching as the server, attaches any). */
 export const attachableKinds = Object.keys(mediaTypes).filter((k) => k !== 'report')
+
+/** The kinds the caller attaches. */
+export const kindsFor = (server: boolean) => (server ? Object.keys(mediaTypes) : attachableKinds)
 
 const fileExt = (mt: string) => (mt === 'text/markdown' ? 'md' : 'json')
 
@@ -235,12 +240,12 @@ function ReportsBlock({ ext, body, source }: { ext: string; body?: string; sourc
                   <Button tone="outline" expanded={viewing === a.id} onClick={() => setViewing(viewing === a.id ? '' : a.id)}>View page</Button>
                 )}
                 <Button onClick={() => download(a)}>Download</Button>
-                {perms.tenantAdmin && ownDocument(a, tenant) && (
+                {perms.tenantAdmin && (perms.server || ownDocument(a, tenant)) && (
                   <Button tone="outline" onClick={() => ask({ a, change: a.visibility === 'readers' ? 'administrators' : 'readers' })}>
                     {a.visibility === 'readers' ? 'Hide from readers' : 'Show to readers'}
                   </Button>
                 )}
-                {manage && ownDocument(a, tenant) && <Button tone="danger-outline" onClick={() => ask({ a, change: 'remove' })}>Remove</Button>}
+                {manage && (perms.server || ownDocument(a, tenant)) && <Button tone="danger-outline" onClick={() => ask({ a, change: 'remove' })}>Remove</Button>}
               </span>
             )],
           ]}
@@ -281,7 +286,7 @@ function ReportsBlock({ ext, body, source }: { ext: string; body?: string; sourc
 }
 
 function AttachForm({ base, body, onDone }: { base: string; body: string; onDone: () => void }) {
-  const { client } = useTenant()
+  const { client, perms } = useTenant()
   const [kind, setKind] = useState('sbom')
   const [mt, setMt] = useState(mediaTypes.sbom[0][0])
   const [title, setTitle] = useState('')
@@ -313,7 +318,7 @@ function AttachForm({ base, body, onDone }: { base: string; body: string; onDone
             setKind(e.target.value)
             setMt(mediaTypes[e.target.value][0][0])
           }}>
-            {attachableKinds.map((k) => <option key={k} value={k}>{k}</option>)}
+            {kindsFor(perms.server).map((k) => <option key={k} value={k}>{k}</option>)}
           </select>
         </Field>
         <Field label="Format">
@@ -329,7 +334,7 @@ function AttachForm({ base, body, onDone }: { base: string; body: string; onDone
         <input type="file" required onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
       </Field>
       <Note>A document of the tenant's own build, administrators-only: show it to readers once attached, if it is meant for them. A
-        report is the server's to write.</Note>
+        report is the server's to write; a server administrator attaches as the server.</Note>
       <div>
         <Button type="submit" tone="brand" disabled={busy || !file || !title || titleBytes > 200}>Attach</Button>
       </div>

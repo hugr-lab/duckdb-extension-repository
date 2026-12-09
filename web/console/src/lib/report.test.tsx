@@ -191,6 +191,7 @@ describe("a report's row texts", () => {
   it('begins with who stands behind the report, from the record', () => {
     expect(reportBehind({ written_by: 'server', source: 'tenant:acme' })).toBe("The server's report")
     expect(reportBehind({ written_by: 'server', source: 'tenant:acme', attached_by: 'ops|root' })).toBe("The server's report, attached by ops|root")
+    expect(reportBehind({ written_by: 'server', source: 'tenant:acme', attached_by: 'server' })).toBe("The server's report") // masked
     // the source's own is never the server's (an upstream's, as an index brings it)
     expect(reportBehind({ written_by: 'source', source: 'upstream:enterest' })).toBe("upstream:enterest's own report")
   })
@@ -324,9 +325,10 @@ describe('the Reports card (spec 0053 phase 5b-2)', () => {
     held({ id: 'srv', title: 'The review', visibility: 'readers' }),
     held({ id: 'up', title: "A mirror's report", source: 'upstream:core', written_by: 'source', visibility: 'readers' }),
   ]
+  const tom = new Perms(false, [{ principal: 'role:admin', verbs: ['admin'] }])
   it("names each document's writer and offers to change only the tenant's own", async () => {
     api(() => json({ attachments: docs }))
-    tenant(<Reports ext="geo" body={'a'.repeat(64)} source="tenant:acme" />)
+    tenant(<Reports ext="geo" body={'a'.repeat(64)} source="tenant:acme" />, tom)
     await waitFor(() => expect(screen.getByText('Our notes')).toBeTruthy())
     expect(screen.getByText('tenant:acme itself (acme/kc|tom)')).toBeTruthy()
     expect(screen.getByText('the server')).toBeTruthy()
@@ -337,16 +339,25 @@ describe('the Reports card (spec 0053 phase 5b-2)', () => {
   })
   it("offers no attaching on another source's body, and no report among the kinds", async () => {
     api(() => json({ attachments: docs }))
-    tenant(<Reports ext="geo" body={'a'.repeat(64)} source="upstream:core" />)
+    tenant(<Reports ext="geo" body={'a'.repeat(64)} source="upstream:core" />, tom)
     await waitFor(() => expect(screen.getByText("A mirror's report")).toBeTruthy())
     expect(screen.queryByRole('button', { name: 'Attach' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull()
     cleanup()
     api(() => json({ attachments: [] }))
-    tenant(<Reports ext="geo" body={'a'.repeat(64)} source="tenant:acme" />)
+    tenant(<Reports ext="geo" body={'a'.repeat(64)} source="tenant:acme" />, tom)
     fireEvent.click(await waitFor(() => screen.getByRole('button', { name: 'Attach' })))
     const kinds = [...(screen.getByLabelText('Kind') as HTMLSelectElement).options].map((o) => o.value)
     expect(kinds).not.toContain('report')
+  })
+  it('lets a server administrator change any document (moderation) and attach a report', async () => {
+    api(() => json({ attachments: docs }))
+    tenant(<Reports ext="geo" body={'a'.repeat(64)} source="tenant:acme" />)
+    await waitFor(() => expect(screen.getByText('Our notes')).toBeTruthy())
+    expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
+    const kinds = [...(screen.getByLabelText('Kind') as HTMLSelectElement).options].map((o) => o.value)
+    expect(kinds).toContain('report')
   })
 })
 
