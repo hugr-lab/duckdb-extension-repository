@@ -331,13 +331,6 @@ The protection tier is the source's: `file`, `kubesecret` (a Kubernetes Secret, 
 `key check`, `key add` and `key resign` need access to the key source. See
 [Key rotation](key-rotation.md).
 
-## Client keys
-
-`client-key add`, `list` and `retire` were removed (spec 0053 phase 5b-4): the server has one
-[client key](../signing-keys.md#the-client-key), the setting `upstreams.client_key`, a signer
-reference opened at start. The command exits `2`, naming the setting; the key's public key is
-`GET /api/v1/credentials/client-key` and on the console's server **Credentials** page.
-
 ## Releases
 
 | Command | What it does | Output |
@@ -356,7 +349,9 @@ hold`), `release place -early` (a placement by hand never waits), `upstream add 
 since spec 0053 phase 5b-1, `catalogue withdraw` (`catalogue take-back`, `catalogue lift`),
 `catalogue purge <tenant> <build-id>` (`catalogue purge <build-id>`), `upstream revocations` and
 `upstream revocation lift` (a remote's revocations are never read or applied: `catalogue take-back`),
-`upstream add -revocations`, and `tenant publisher-key remove -purge-held` (`-take-back-since`).
+`upstream add -revocations`, `tenant publisher-key remove -purge-held` (`-take-back-since`), and
+`client-key` (the setting `upstreams.client_key`: the server's one
+[client key](../signing-keys.md#the-client-key), its public key at `GET /api/v1/credentials/client-key`).
 Details are in [Publishing](../publishing.md).
 
 ## Blocks

@@ -1364,7 +1364,8 @@ kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:hugr
   unless the credential, as it is at the time, sets `allow_public`. Making such a release public, or
   placing it as public, is refused unless the upstream is public now **and** the credential, as it is
   now, allows it (spec 0053: a mirror's build is as its upstream is now; `allow_public` is a ceiling).
-  A credential removed since allows nothing.
+  A credential removed since allows nothing, and a row made after a build arrived allows nothing of
+  that build: it came through another credential of the name.
 - **Failures**: the upstream's `401` or `403` is a `failed` cell with the detail
   `upstream.auth: the upstream answered <status>`; a removed credential gives
   `upstream.auth: the credential is not configured for this upstream` until an administrator picks another. The IdP refusing kista's own client
@@ -1377,7 +1378,7 @@ a **credential row**, written over the API. It is an OAuth 2.0 `client_credentia
 client authentication, `private_key_jwt`, and it holds **no secret**: its assertion is signed by the
 server's one [client key](signing-keys.md#the-client-key), the setting `upstreams.client_key`, whose
 public key the token endpoint registers for the client. Without a client key no row is written
-(`400`). The console's server **Credentials** page lists the rows and shows the client key's public
+(`400`), nor changed but for its `allow_public`. The console's server **Credentials** page lists the rows and shows the client key's public
 key; its forms for rows are to come: write them over the API.
 
 ```bash
@@ -1408,7 +1409,13 @@ kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:hugr
 | `allow_public` | whether what it brings may be made public (see Visibility above); `false` by default |
 
 There is no `kind`, no `client_auth`, no file, no `tenants` and no `assertion_audience`: an unknown
-member is refused. The server holds at most `limits.ceilings.credentials` rows (20 by default).
+member is refused. The server holds at most `limits.ceilings.credentials` rows (100 by default); a
+start warns when it holds more (a ceiling lowered under them).
+
+- **No adoption.** A row is not added while an upstream names its name already (a file entry, or a
+  row, removed since): `409` naming the upstreams, `<tenant>/<upstream>`. Clear their credential
+  first, then name the row; a start warns about upstreams whose credential names neither a file
+  entry nor a row.
 
 - **Who names a row.** Until upstreams are the server's (spec 0053's phase 5b-6), an upstream is a
   tenant's: its add or credential change names a row only on a server administrator's request (a
@@ -1449,15 +1456,20 @@ member is refused. The server holds at most `limits.ceilings.credentials` rows (
   costs one token request in that while, and a new row does not start its back-off anew. A replica
   remembers at most `limits.ceilings.credentials` names, each until 30 seconds after its last
   request. A token request, once started, ends by itself: a caller that goes away does not erase its
-  record.
+  record. A holder of a row (a run that resolved it) reads it again before it asks for a token: a row
+  changed since asks with its new members, and one removed, or removed and added again, brings it
+  none.
 - **A change** (`PUT`, with `If-Match`) states every member the `POST` takes (`token_url`,
   `client_id`, `prefix`, and `scope`, `audience` and `allow_public` when they are to stay; one left
   out is cleared, `allow_public` false). What a `GET` adds (`origin`, `kind`, `used_by`, the
-  `created_*` and `changed_*` members, `etag`) is not sent back. **A removal** is refused, `409`
+  `created_*` and `changed_*` members, `etag`) is not sent back. A change of `allow_public` alone
+  needs no client key. **A removal** is refused, `409`
   naming them (`<tenant>/<upstream>`), while an upstream names the row. A file entry's name is read
   at `GET …/credentials/{name}`; a `PUT`, a `DELETE` or a check of it is `409`: it is the file's.
 - Each write is a server event: `credential.add`, `credential.change` (with `changed`, the members
-  that moved) and `credential.remove` ([Observability](observability.md)).
+  that moved) and `credential.remove` ([Observability](observability.md)). A change is also told in
+  each tenant whose upstreams name the row, once: its name, `changed` and `allow_public`, no other
+  tenant and no upstream.
 
 **Check now.** `POST /api/v1/credentials/{name}/check` answers what a token request for a row
 brought, `200` whatever the outcome; a token it obtains is cached for use. It asks the endpoint now,
@@ -1491,7 +1503,7 @@ the failure, with `retry_after_seconds`: the corrected row is tried when they ha
 | `egress-host` | the endpoint's host is off `egress.hosts` (`host`) | the server's operator lists the host |
 | `unreachable` | no connection, TLS, a timeout, an address egress refuses, the deployment's own host | the address, or `egress.allow` |
 | `no-token` | any other answer, a token over the size (`status`, `error`); without `checked_at`: the names are over the budget and nothing was asked | the endpoint's answer, or wait `retry_after_seconds` |
-| `key` | the client key is `missing` (no `upstreams.client_key`, or the key gone from its source) or `changed` there since the start (`key_state`) | the server's operator sets or restores the key, and restarts |
+| `key` | the client key is `missing` (no `upstreams.client_key`; the key gone from its source; or not opened yet, its key source failing since the start) or `changed` there since it was opened (`key_state`) | the server's operator sets or restores the key, and restarts |
 
 **In use**, the same outcomes are what a run, a lazy mirror's cell and the licence relay's result
 say:
@@ -1503,8 +1515,9 @@ say:
 | `key`, `no-token`, `unreachable` | cells fail with `upstream.auth: no token (<outcome>)` | `upstream.auth: no token (<outcome>)` |
 | `egress-host` | cells fail with `egress-host: <host>` | `egress-host: <host>` |
 
-A row that brings no token is logged as a warning, once a run, with its outcome. A failed read of the
-database behind a credential is none of these: the cell, or the relay's result, says `credential: the
+A row whose client is refused (`client`, `clock`, `denied`) is the configuration's, logged as an
+error once a run, as a file entry's is; any other outcome may pass, and is a warning once a run. A
+failed read of the database behind a credential is none of these: the cell, or the relay's result, says `credential: the
 credential could not be read` and the cause is in the server's log.
 
 **What the operator sees.** `GET /api/v1/credentials`, for server administrators, lists the file's

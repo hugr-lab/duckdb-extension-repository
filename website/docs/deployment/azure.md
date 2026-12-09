@@ -72,8 +72,8 @@ az deployment group show -g kista -n main --query properties.outputs.address.val
   made by the template. Create it in the recipe's vault with the tag `kista-purpose=client-assertion`
   (the tag names the key's one role: `channel-signing` or `client-assertion`, and kista opens a key
   for no other), assign the identity the signer's role
-  on that key, as the template does for its own keys, and name it in kista's configuration
-  (`upstreams.client_key`).
+  on that key, as the template does for its own keys, and name it in the parameter `clientKey`
+  (`upstreams.client_key`; empty, the default: none).
   Creating a key needs a data-plane role of your own on the vault (Key Vault Crypto Officer):
 
   ```sh
@@ -81,7 +81,7 @@ az deployment group show -g kista -n main --query properties.outputs.address.val
     --kty RSA-HSM --size 2048 --ops sign verify --tags kista-purpose=client-assertion
   az role assignment create --assignee-object-id <the identity's principal id> --assignee-principal-type ServicePrincipal \
     --role <the signer's role> --scope <the key's resource id>
-  # then: upstreams: { client_key: "azure:<prefix>-client/<version>" } in kista's configuration, and a restart
+  # then: param clientKey = 'azure:<prefix>-client/<version>' in the parameters file, and deploy again
   ```
 - **`serverConsoleClients`** sets the server console's clients (`ui.server_clients`), as
   `{ issuer, client_id, scopes }`. With Entra, the scopes must include `<the API app id>/.default`, or

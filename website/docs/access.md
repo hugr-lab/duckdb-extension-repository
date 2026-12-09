@@ -311,8 +311,8 @@ gets `404`. See [HTTP API](api.md).
   reads, read-only and with the administrators' answers, the tenant's structure: `GET` on
   `issuers`, `issuers/{name}`, `audiences`, `grants`, `grants/{id}`, `extension-groups` (every
   group with its grants, `?extension=` too), `extension-groups/{g}` and its `members`,
-  `publisher-keys` and `publisher-keys/{id}`, and `upstreams` and `upstreams/{name}` (spec 0053 phase
-  5b-4: credentials and the client key are the server's, a tenant reads none). It writes
+  `publisher-keys` and `publisher-keys/{id}`, and `upstreams` and `upstreams/{name}` (credentials and
+  the client key are the server's: a tenant reads none). It writes
   nothing, and reads neither `grants/principals` nor an upstream's sub-routes. An administrator of
   one package type, a channel, an extension or a group holds no tenant-wide `audit` (a group's
   administrator still reads its own group). These reads write no event. An auditor reads the

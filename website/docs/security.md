@@ -140,10 +140,12 @@ is held.
   their purpose on Azure, AWS and Google Cloud; properties re-read while in use; every signature
   verified against the registered public key and the key identity the backend reports.
 - **One key, one role.** A key is a channel key or the server's client key, and never both, nor two
-  tenants': a channel key's fingerprint is registered once on the server and never again, kista
-  refuses to start when the client key (`upstreams.client_key`) is a channel key and a channel key's
-  registration refuses the client key, and a cloud key is opened only for the role its
-  `kista-purpose` tag or label names (`channel-signing`, `client-assertion`). A signer signs the 32-byte digest
+  tenants': a key's fingerprint is registered once on the server and never again, as a channel key's
+  or as a client key's (when kista opens the client key, `upstreams.client_key`); a channel key's
+  registration, from any process, refuses a client key's fingerprint, and the client key's open
+  refuses a fingerprint a channel or an attestation key holds or held, refusing the start. A cloud key
+  is opened only for the role its `kista-purpose` tag or label names (`channel-signing`,
+  `client-assertion`). A signer signs the 32-byte digest
   it is given, so it is this separation, not the signing call, that keeps a channel key from signing
   anything but extensions.
 - **References come from the server administrator only.** A reference names a configured source and
@@ -373,8 +375,8 @@ clients, with the same rules: TLS 1.2 or later, no proxy from the environment, n
 ### Credential rows {#credential-rows}
 
 A server administrator may write a [credential row](upstreams.md#credential-rows) for a private
-upstream: an address kista posts a token request to, and a prefix the token is sent under (spec
-0053 phase 5b-4: credentials are the server's; a tenant writes none).
+upstream: an address kista posts a token request to, and a prefix the token is sent under. Credentials
+are the server's: a tenant writes none.
 
 - **No secret at rest.** No row, answer, event or log holds one. The assertion is signed by the
   server's client key, `upstreams.client_key`, a setting; the private key never leaves its key

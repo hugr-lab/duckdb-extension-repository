@@ -203,19 +203,34 @@ its `private_key_jwt` assertion with the server's one **client key**, the settin
   `0072_server_licences` refuses (an upstream, a build, or a row naming a source) and a tenant's
   credential (`SELECT COUNT(*) FROM tenant_credentials`: names cannot be merged across tenants),
   naming the first and ending "start from a fresh store"; it applies nothing. A freshly bootstrapped
-  store passes, also one whose bootstrap registered a tenant's client key.
+  store passes, also one whose bootstrap registered a tenant's client key. A store that holds tenant
+  credentials but no upstream need not start fresh: remove them with the old binary
+  (`DELETE /api/v1/tenants/{t}/credentials/{name}`) and upgrade.
+- **Note the tenants' client keys first**, with the old binary or in the database:
+  `SELECT tenant_id, fingerprint, signer_ref FROM client_keys`. The migration drops their rows: the
+  references are no longer in kista, and the keys stay in their key sources for you to keep (one may
+  become `upstreams.client_key`) or retire.
 - **Migration `0073_server_credentials`** drops `tenant_credentials` and `client_keys` (a client
   key's row is its signer reference: the setting names the key now; its fingerprint stays registered,
-  so the key never becomes a channel key) and makes `credentials`, a name unique server-wide. It
-  raises **`min_reader` to 73**: stop every older replica first.
+  marked a client key's, so the key may become the server's client key and never a channel key) and
+  makes `credentials`, a name unique server-wide. It raises **`min_reader` to 73**: stop every older
+  replica first.
 - **Before the upgrade, change the configuration:**
   - `upstreams.tenant_credentials_public`, `tenant_token_max_size` and `tenant_token_max_life` are
     refused, as any unknown key: a row's own `allow_public` replaces the first, and
     `upstreams.token_max_size` and `token_max_life` the other two (the same defaults and bounds).
   - `bootstrap.client_key` is refused: name the key in `upstreams.client_key` (the same reference a
-    tenant's client key had is fine). kista opens it at every start and refuses to start when it
-    cannot, or when it is a channel key.
-  - A file entry named `client-key` is refused: it is the route of the client key.
+    tenant's client key had is fine). The old binary refuses `upstreams.client_key` as an unknown
+    key: change the configuration together with the binary. A bootstrap section that drops
+    `client_key` has another digest: `serve` notes it once, and `kista admin bootstrap` answers that it
+    changed (naming `client_key`) until you take it with `kista admin bootstrap -accept`.
+  - A file entry named `client-key` is refused: it is the route of the client key, and a bootstrap
+    channel's `key` that is `upstreams.client_key`'s reference is refused (listed twice).
+- **New refusals at start**: kista does not start while a name is both a file entry and a credential
+  row (rename the entry, or remove the row with a kista whose file lacks it), nor when
+  `upstreams.client_key` names a reference not allowed or not found, a key of the wrong purpose, one
+  that fails a check, or a channel or attestation key's fingerprint. A key source that fails is a
+  warning: the key is opened at its first use.
 - **Before the upgrade, remove from what you run:**
   - `tenants/{t}/client-keys…`, `tenants/{t}/credentials…` and `tenant-credentials` (`404`):
     a server administrator reads and writes rows at `GET`, `POST /api/v1/credentials`,
@@ -227,12 +242,18 @@ its `private_key_jwt` assertion with the server's one **client key**, the settin
   - `kista admin client-key add|list|retire`: it exits `2`, naming `upstreams.client_key`.
   - The event kinds `client_key.add` and `client_key.retire` (a `kind` filter naming them is `400`);
     `credential.add`, `credential.change` and `credential.remove` are server events, with
-    `allow_public` in place of `key` and `fingerprint`.
+    `allow_public` in place of `key` and `fingerprint` (a change also in the tenants whose upstreams
+    name the row).
+  - Log alerts on `a tenant's credential brought no token`: the line is now `a credential row brought
+    no token` (WARN), and a refused client of a row is an ERROR, `the identity provider refuses kista's
+    own client; check the credential row`.
 - **What changes:**
   - `GET /api/v1/credentials` lists the file's entries (`origin: file`) and the rows
     (`origin: row`, every member, `used_by` the upstreams that name each); `kista admin upstream
     credentials` prints the rows in a second table.
-  - `limits.ceilings.credentials` (default 20) counts the server's rows.
+  - `limits.ceilings.credentials` (default 100) counts the server's rows.
+  - A row is not added while an upstream names its name already (`409`): clear their credential
+    first. A row made after a build arrived does not make that build's releases publishable.
   - The console: the tenant's **Client keys** card goes; the server's **Credentials** page lists the
     rows beside the file's entries and shows the client key's public key to copy.
   - A tenant's deletion record lists its channel keys only.

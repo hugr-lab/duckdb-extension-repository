@@ -2051,53 +2051,80 @@ and works after it, in the interim written with it. No new test waits out a real
        refuses a tenant's credential at 73 only, the migration dropping the table): `tenant_credentials`
        and `client_keys` dropped, a client key's row with them (P18); `credentials` made with the plan's
        columns, its name unique (`uq_credentials_name`). A client key's fingerprint stays in
-       `key_fingerprints`, never reused, so a tenant's former client key never becomes a channel key
-       *(drafting)*. `TestMigrationServerCredentials` (three dialects: a level-72 store holding a
-       tenant's credential refused with nothing applied; one holding a tenant's client key migrated,
-       its fingerprint kept; the tables gone; a name twice refused; `min_reader` 73).
-     - **The client key** (`internal/keys/client.go`): `upstreams.client_key`, a signer reference.
-       `app.StartCredentials` opens it at `kista serve`'s start for the purpose `client-assertion`,
-       checks it (`extfile.CheckKey`) and probes it, into `keys.Service.Client`, before the API's copy
-       of the services; kista refuses to start when it cannot be opened or is a channel key. It has no
-       row and no registry entry *(drafting)*: the start reads `channel_keys` by its fingerprint, and a
-       channel key's registration (`Keys.Add`) and the bootstrap's plan refuse its fingerprint. Each
-       assertion opens it again and compares the public key with the start's: another is
-       `ErrMismatch` (`key_state` `changed`), none configured `ErrNoClientKey` and a signer that cannot
-       open or sign a `SignerError` (`missing`). `GET /api/v1/credentials/client-key` answers
-       `public_key` (one PKIX PEM block), `fingerprint` and `protection`, `404` without one; never the
-       reference. The admin CLI opens no client key *(drafting)*: a channel key it adds that is the
-       client key is refused at the next start.
+       `key_fingerprints`, marked a client key's (`client-key`, `store.ClientKeyMark`; migration 0073
+       edited in place, unreleased *(coordinator, review)*), so a tenant's former client key may become
+       the server's and never a channel key. `TestMigrationServerCredentials` (three dialects: a
+       level-72 store holding a tenant's credential refused with nothing applied; one holding a
+       tenant's client key migrated, its fingerprint marked and claimable; the tables gone; a name twice
+       refused; `min_reader` 73).
+     - **The client key** (`internal/keys/client.go`): `upstreams.client_key`, a signer reference, held
+       by `keys.ServerClientKey`, which the keys service's copies share. `app.StartCredentials` opens it
+       at `kista serve`'s start (`Service.OpenClientKey`) for the purpose `client-assertion`, checks it
+       (`extfile.CheckKey`), probes it and claims its fingerprint in `key_fingerprints` as the client
+       key's (`store.ClaimClientKey`: insert-if-absent, a mark of a former tenant client key taken, any
+       other key's, a channel or an attestation key's current or former, `ErrKeyTaken`) *(coordinator,
+       review: 2)*. kista refuses to start only on what another try does not change (`ErrSigner`: a
+       reference not allowed or not found, any failure of a file key, the wrong purpose, a failed
+       check, another key's fingerprint); a key source that fails (`ErrSource`: unreachable, a timeout)
+       is a warning, the key opened at its first use with the same checks, the rows answering `key` /
+       `missing` until then, so a KMS outage stops their token requests, not serving *(coordinator,
+       review: 1)*. A channel key's registration from any process meets the claim (`Keys.Add` says
+       "is a client key", the bootstrap's plan refuses it, `InsertKey`'s registry insert refuses it);
+       the configuration refuses a bootstrap channel's `key` equal to `upstreams.client_key` (the
+       `once` set) *(coordinator, review: 2)*. `server.start` carries the key's fingerprint
+       (`client_key`) when the start opened it *(coordinator, review: 2)*. Each assertion opens it
+       again and compares the public key with the one opened first: another is `ErrMismatch`
+       (`key_state` `changed`), none configured `ErrNoClientKey` and a signer that cannot open or sign,
+       or a key not opened yet whose source still fails, a `SignerError` (`missing`).
+       `GET /api/v1/credentials/client-key` answers `public_key` (one PKIX PEM block), `fingerprint` and
+       `protection`, `404` without one, `503` when a key not opened yet cannot be; never the reference.
      - **The rows** (`internal/store/credentials.go`, `internal/credential/service.go`): a server
        administrator's (`authz.Server`), every write and the reads that guard it under
        `store.CredentialLock()`, `kista/credentials` *(drafting: one lock for the rows, which are few)*.
        A row needs the client key (`400` naming the setting) and a name no file entry has
        (`ErrFileEntry`, `409`); `client-key` is no name, a row's or a file entry's (refused at load),
-       since the route takes it *(drafting)*. `limits.ceilings.credentials` (default 20) counts the
-       server's rows *(drafting)*. A `PUT` states every member, `allow_public` among them (left out:
-       false), the name and prefix fixed; one that changes nothing writes nothing. A removal is `409`
-       naming the upstreams (`<tenant>/<upstream>`) that name the row, a tenant in deletion left out
-       *(drafting)*. Events at the server: `credential.add|change|remove`, `allow_public` in place of
-       `key` and `fingerprint`; `client_key.*` go (a `kind` filter naming them is `400`).
-     - **One name space (P19)**: `credential.Names` lists the names that are both a file entry and a
-       row; `StartCredentials` refuses to start naming them, saying to rename the entry or remove the
-       row with a kista whose file lacks it.
+       since the route takes it *(drafting)*. `limits.ceilings.credentials` counts the server's rows,
+       100 by default; a start warns when the rows are more *(coordinator, review: 8)*. A `PUT` states
+       every member, `allow_public` among them (left out: false), the name and prefix fixed; one that
+       changes nothing writes nothing; one that changes `allow_public` alone needs no client key
+       *(coordinator, review: 9)*. **No adoption** *(coordinator, review: 3)*: an add reads
+       `UpstreamsNaming` in its transaction and is `409` (`ErrInUse`) naming the upstreams
+       (`<tenant>/<upstream>`) that name the name already, the fix being to clear their credential
+       first; a start warns about upstreams whose credential names neither a file entry nor a row
+       (`Store.UpstreamsNamingNone`). A removal is `409` naming the upstreams that name the row, a
+       tenant in deletion left out *(drafting)*. Events at the server: `credential.add|change|remove`,
+       `allow_public` in place of `key` and `fingerprint`; a change also in each distinct tenant whose
+       upstreams name the row, in the same transaction, with `name`, `changed` and `allow_public` only
+       (a removal proceeds only when no live tenant's upstream names the row, so it has none to tell)
+       *(coordinator, review: 4)*; `client_key.*` go (a `kind` filter naming them is `400`).
+     - **One name space (P19)**: `StartCredentials` reads the rows and refuses to start naming those a
+       file entry has, saying to rename the entry or remove the row with a kista whose file lacks it.
      - **The resolver** (`credential.Resolver{Configured, Bundles, Rows}`): a file entry first (its
        `tenants` still checked, the interim), else a row by its bare name, with no tenant check, its
-       prefix covering the upstream's; `IsConfigured` tells the two. `MayPublish(ctx, tx, tenant,
-       name)` reads a row's own `allow_public`, through the caller's transaction where it holds one
+       prefix covering the upstream's; `IsConfigured` tells the two. `MayPublish(ctx, tx, tenant, name,
+       arrived)` reads a row's own `allow_public`, through the caller's transaction where it holds one
        (`Apply`; the release service's and the upstream service's callers pass theirs or none)
        *(drafting: the signature takes a context and a transaction)*; a removed row and a failed read
-       are false, private. `credential.Rows` (was `Tenants`) keeps one token source per row and paces
-       per name, the names remembered bounded by the ceiling server-wide; a row's failure logs
-       `a credential row brought no token` at WARN, once a run *(drafting: the rows are the operator's,
-       but a token endpoint's outcome is often passing)*.
+       are false, private. `arrived` is the build's arrival (`Apply` and a placement pass it; a run's
+       intake and an upstream's write pass none: now): a row made after it allows nothing of it, the
+       build having come through another credential of the name *(coordinator, review: 3, the
+       simplest close: across replicas a skewed clock can only make such a release private)*.
+       `credential.Rows` (was `Tenants`) keeps one token source per row and paces per name, the names
+       remembered bounded by max(the ceiling, the rows the store held at the last reconcile)
+       *(coordinator, review: 8)*. A holder of an older row never evicts a newer one's source (UUIDv7
+       ids sort by time): it is stale and gets `ErrUnknown`; with no valid token cached, `rowToken`
+       reads its row again before asking (gone or replaced: `ErrUnknown`, which a run's cell says as
+       "not configured"; changed: its newest members) *(coordinator, review: 9)*. A row's refused
+       client (`client`, `clock`, `denied`: `Failure.Refused`) logs at ERROR, `the identity provider
+       refuses kista's own client; check the credential row`, as a file entry's does; any other outcome
+       at WARN, `a credential row brought no token`, once a run *(coordinator, review: 7)*.
      - **The interim rule (P20)**: `upstream.Service.mayName`, before any read: an add (and
        `CheckAddAll`) or a credential change naming a row needs `Allow(VerbAdmin, authz.Server)`, else
        `400` "credential X is not one this upstream may use", the answer for an unknown name. Such a
        write takes `store.CredentialLock()` after the tenant's upstream lock (and a channel's), and an
        add reads the row again inside its transaction, so a removal cannot pass between the check and
        the insert. Making an upstream public re-checks the row's `allow_public`, whoever asks.
-     - **Routes**: `GET /api/v1/credentials` lists the file's entries (`origin: file`, as before) and the
+     - **Routes**: `GET /api/v1/credentials` lists the file's entries (`origin: file` and the members they had) and the
        rows (`origin: row`, `kind: client_credentials`, every member, `used_by: [{tenant, upstream}]`,
        the ETag) by name, not paged (bounded by the file and the ceiling) *(drafting: `origin`, the
        shape of `used_by`)*; `POST`; `{name}` `GET` (a row with its ETag, or a file entry), `PUT` and
@@ -2106,8 +2133,12 @@ and works after it, in the interim written with it. No new test waits out a real
        `tenant-credentials`.
      - **Configuration**: `upstreams.client_key`, `upstreams.token_max_size` and `token_max_life`
        (P21); `tenant_credentials_public`, `tenant_token_max_size|life` and `bootstrap.client_key` are
-       refused as unknown keys. **Bootstrap**: `client_key` gone; a channel key that is the server's
-       client key is refused in the plan. **CLI**: `client-key` exits `2` naming
+       refused as unknown keys. **Bootstrap**: `client_key` gone; a channel key registered as a client
+       key's is refused in the plan; `changedFields` compares over both sections' members, so a dropped
+       `client_key` is named *(coordinator, review: 10)*. **Recipes** *(coordinator, review: 6)*: an
+       optional `client_key` variable in `deploy/aws-ecs` and `deploy/gcp-gke` and a `clientKey`
+       parameter in `deploy/azure-container-apps` (default empty) give `upstreams: { client_key }`; the
+       Marketplace package stays valid (built). **CLI**: `client-key` exits `2` naming
        `upstreams.client_key`; `upstream credentials` prints the rows in a second table (`ROW`,
        `PREFIX`, `TOKEN HOST`, `PUBLIC`, `USED BY`); `upstream credential` may name a row (the CLI is
        the OS). A deletion record lists channel keys only.
@@ -2123,15 +2154,30 @@ and works after it, in the interim written with it. No new test waits out a real
        `TestResolver`, `TestMayPublish`, `TestRowToken`, `TestRowTokenBounds`, `TestRowTokenSources`,
        `TestCheckOutcomes`, `TestCheckFromMemory`, `TestBudgetByName`, `TestCredentialService`,
        `TestCredentialNameSpace`, `TestCredentialGrammar`, `TestCredentialCeiling`,
-       `TestRemoveRacesNaming`, `TestCredentialEgress`; the upstream package's
+       `TestRemoveRacesNaming`, `TestCredentialEgress`, and the review's `TestNoAdoption`,
+       `TestAllowPublicWithoutClientKey`, `TestStaleHolders`, `TestRoomOverCeiling`; the upstream package's
        `credentialrow_test.go` (moved from `tenantcredential_test.go`): `TestCredentialRowUpstream`,
        `TestCredentialRowInterim` (P20 both ways), `TestUpstreamAddRacesCredentialRemoval`, the run's,
-       the lazy cell's and the relay's outcomes; the API's `TestCredentialRoutes`,
+       the lazy cell's and the relay's outcomes (a refused client at ERROR, any other at WARN), and the
+       review's `TestCredentialLockThroughServices` (the rows' lock held keeps a credential change
+       waiting; a removal raced against a credential change and an add leaves no upstream naming a
+       removed row, three engines); the API's `TestCredentialRoutes`,
        `TestCredentialRowNamedByServer` and `TestCredentialJourneyAsDocumented`; the app's
-       `TestServicesWithAuthzKeepCredentials` and `TestStartCredentials`; the bootstrap's refusal of the
-       client key as a channel key; the CLI's `client-key` exit and the rows' table; the audit registry.
-       Deleted: the client keys' tests (store, keys, API, CLI, bootstrap, console), `TestTenantName`,
-       the operator's list.
+       `TestServicesWithAuthzKeepCredentials` (the arrival bound), `TestStartCredentials` (definitive
+       and transient failures, the warnings) and `TestServerStartClientKey`; the bootstrap's refusal of
+       the client key as a channel key and `TestChangedFields`; the config's refusal of a bootstrap
+       channel's key equal to the client key; the CLI's `client-key` exit and the rows' table; the
+       audit registry. Deleted: the client keys' tests (store, keys, API, CLI, bootstrap, console),
+       `TestTenantName`, the operator's list. Not done *(coordinator, review)*: a DuckDB e2e case with a
+       credential row: the e2e has no identity provider.
+     - **The review of 5b-4** *(coordinator, review, 2026-12-09)*: the decisions above, numbered as
+       the review's (1 to 9); besides, the pages say what is enforced (`security.md`, `signing-keys.md`)
+       and keep history out (`signing-keys.md`, `console.md`, `commands.md`'s removed commands,
+       `configuration.md`, `security.md`, `access.md`) (11); `upgrading.md` gives the bootstrap's
+       `-accept`, the log line, the start's refusals, the configuration changed with the binary, the
+       client keys to note first, and the tenant credentials to remove with the old binary rather than
+       start fresh (10); spec 0051 noted, this table's rows for 0026, 0044 and 0051, the README's status
+       (12); `api.md`'s nits (13).
      - **Enterest**: see "Enterest's one-step move" below (5b-4's sentence).
 5. **5b-5, every tenant reads every source** (migration `0074_upstream_names`: an upstream's name
    unique among live upstreams server-wide; about 900 written, 400 removed).
@@ -2304,7 +2350,8 @@ kista" pastes the public key the own kista's server administrator reads at `GET
 /api/v1/credentials/client-key` (its server's one client key, `upstreams.client_key`), and prints the
 block (prefix, fingerprint, `token_url`, `client_id`) that administrator writes as a credential row
 (`POST /api/v1/credentials`, no `key_id`, an `allow_public`) and names by its bare name in an upstream,
-not `tenant:<name>`; `bootstrap.client_key` out of Enterest's kista configurations *(5b-4)*;
+not `tenant:<name>`; `bootstrap.client_key` is moot, none of Enterest's kista configurations naming it
+*(5b-4)*;
 the event watcher without `client_key.*` (a `kind` filter naming them is `400`; `credential.*` are server
 events, with `allow_public` in place of `key` and `fingerprint` *(5b-4)*),
 `upstream.*`, `bundle.*` and `license.sync` now server events; a take-back is a
@@ -2498,22 +2545,25 @@ take-backs.
 | 0021 | The licence-key mark goes; the tenant's own source records every build's keys, counted once released (phase 5a); a bundle's licences are server rows (phase 5b-3) |
 | 0022 | The kit publishes into the catalogue |
 | 0023 | One publisher per tenant: the tenant |
+| 0026 | `kubesecret` holds channel keys and the server's one client key (phase 5b-4) |
 | 0028, 0029, 0030, 0037 | Superseded |
 | 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go; succession goes (phase 4d, the owner's: a removed source's rule counts as none); `catalogue.max_entries` goes and `KeepLanded` becomes `catalogue.keep_landed` (phase 5a) |
 | 0032 | Lazy fetches fill the catalogue, admitted per asking tenant; the lazy gate (`upstreams.pull_max_per_host`) and the caller's share are settings (phase 5a) |
 | 0034 | The eager matrix is the server's registered DuckDB versions, or the upstream's list |
 | 0035 | Phase 2 goes; `older` within an entry; the tenant's own source is an entry (phase 5a); an entry holds a licence per level, a tenant's row and a server row (phase 5b-3) |
 | 0036 | Metadata by the entry's source; phase 2 goes |
-| 0038 | The limit `channels` only; `limits.ceilings.attachments` counts a writing source's own documents (`MaxSourceAttachments`), the server's uncounted (phase 5b-2) |
+| 0038 | The limit `channels` only; `limits.ceilings.attachments` counts a writing source's own documents (`MaxSourceAttachments`), the server's uncounted (phase 5b-2); `limits.ceilings.credentials` counts the server's credential rows, 100 by default, and `signing_keys` a channel's keys only (phase 5b-4) |
 | 0039 | A remote's revocations are no longer read or applied (phase 5b-1, *(owner, 2026-12-09)*); the dash routes go and the index marks a remote's take-backs for the mirror's administrators (6b) |
 | 0040 | A tenant's auditor reads publisher keys, no upstreams; no client keys and no credentials (phase 5b-4) |
 | 0041 | The catalogue read is filtered to the reader's channels |
 | 0042 | Retention retires and purges releases, never builds |
 | 0043 | Promote is a placement from the previous channel |
+| 0044 | A credential row's token endpoint and prefix, a server administrator's, are hosts `egress.hosts` checks (phase 5b-4) |
 | 0045 | Superseded but the `report` kind and its page; a report is the server's to write (phase 5b-2) |
 | 0046 | The rules for feeds, statements and the relay go with them |
 | 0049 | Rows at the server; one client key as a setting; `client_keys`, `tenant:<name>`, PR 3 go (phase 5b-4) |
 | 0050 | The index stays (root, parts, infos, artifacts), built per view with licences and documents. "Issuers, and whose word a key is", "Documents pushed by an issuer" and "Usage going back" are superseded |
+| 0051 | `client-key` leaves the commands; `upstream credentials` lists the file's entries and the credential rows (phase 5b-4) |
 | 0052 | Absorbed as phase 1 |
 
 ## Alternatives considered

@@ -924,8 +924,8 @@ server log. See [HTTP API](api.md).
 | `kista admin key resign <tenant>/<channel>` | sign releases with the active key; move the serving key |
 
 `key check` opens a key for the channel purpose, so on Azure, AWS and Google Cloud it refuses a key
-tagged or labelled `client-assertion`. The server's [client key](#the-client-key) is a setting, not a
-registered key. The API's key objects carry `protection` next to
+tagged or labelled `client-assertion`. The server's [client key](#the-client-key) is a setting: no
+command registers it, and kista registers its fingerprint when it opens it. The API's key objects carry `protection` next to
 `signer_ref`, for server administrators only.
 
 ## Fingerprints
@@ -942,11 +942,13 @@ openssl pkey -in key.pem -pubout -outform DER | sha256sum
 
 One key holds one role. Two mechanisms keep the roles apart:
 
-- **The fingerprint registry.** A channel key's fingerprint exists once on the server and is never
-  registered again, even after its key is retired or its tenant deleted (an attestation key's and a
-  tenant's client key's, from before spec 0053 removed them, stay too). The same key can never serve
-  two channels or two tenants. The server's [client key](#the-client-key) is checked against it both
-  ways: kista refuses to start when it is a channel key, and a channel key's registration refuses it.
+- **The fingerprint registry.** A key's fingerprint exists once on the server and is never registered
+  again, even after its key is retired or its tenant deleted: a channel key's, and the server's
+  [client key](#the-client-key)'s, registered as a client key's when kista opens it (an attestation
+  key's and a tenant's client key's of earlier releases stay too, the latter as a client key's). So
+  the same key can never serve two channels or two tenants; a channel key's registration, from the
+  API, `kista admin key add` or a bootstrap, refuses a client key's fingerprint; and the client key's
+  open refuses a fingerprint a channel or an attestation key holds or held.
 - **The purpose tag**, where the backend has tags. On Azure and AWS the `kista-purpose` tag, and on
   Google Cloud the `kista-purpose` label, must be `channel-signing` for a channel key and
   `client-assertion` for the client key; a key tagged `attestation-signing` opens for no role. A file
@@ -963,22 +965,25 @@ key stays in its key source.
 What signs with it is a [credential row](upstreams.md#credential-rows): a row a server administrator
 writes over the API. One key signs for every row: the assertion's `aud` is always the row's own
 token endpoint, so an endpoint that receives one cannot use it at another. There is one client key
-per server (spec 0053 phase 5b-4; spec 0049's per-tenant client keys are gone).
+per server.
 
 - **The key** is RSA-2048 in any key source, made the way a channel key is, for this role only:
   on Azure, AWS and Google Cloud it carries `kista-purpose=client-assertion`. Never reuse a channel
   key, or the key file of a configured `key_file` credential.
 - **Naming it** is the setting `upstreams.client_key`, a signer reference, in the server's file
   ([Configuration](configuration.md)): pointing kista at a key is the operator's act. At every start
-  kista opens the key for its purpose, runs [every check](#the-contract-every-key-meets) and signs a
-  probe; it refuses to start when the key cannot be opened, fails a check, or is a channel key. A
-  channel key's registration refuses it. Without the setting no credential row is written.
+  kista opens the key for its purpose, runs [every check](#the-contract-every-key-meets), signs a
+  probe and registers its fingerprint as the client key's. It refuses to start on what another try
+  does not change: a reference not allowed or not found, the wrong purpose, a failed check, or a
+  fingerprint a channel or an attestation key holds or held. A key source that fails (unreachable, a
+  timeout) is a warning: kista starts, and opens the key, with the same checks, at its first use; until
+  then the rows bring no token (`key`, `missing`). Without the setting no credential row is written.
 - **Reading it.** A server administrator reads its public key at `GET /api/v1/credentials/client-key`
   (`{"public_key", "fingerprint", "protection"}`; `404` without one) and on the console's server
   **Credentials** page, with a **Copy** button: one PKIX PEM block (`-----BEGIN PUBLIC KEY-----`)
   with nothing before or after it, the form a token endpoint takes. Never its reference.
 - **At every use** kista opens the key for its purpose and checks that the source's public key is
-  the one it opened at start. A key gone from its source or changed there signs nothing: the row's
+  the one it opened first. A key gone from its source or changed there signs nothing: the row's
   check answers `key` with its `key_state` (`missing` or `changed`), and no token is asked for.
 - **Rotating it** is a change of the setting and a restart ([Key rotation](administration/key-rotation.md#the-client-key)).
 

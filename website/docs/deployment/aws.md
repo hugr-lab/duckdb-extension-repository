@@ -91,7 +91,7 @@ allows the first only, and is applied again first:
 ```sh
 aws kms create-key --key-spec RSA_2048 --key-usage SIGN_VERIFY \
   --tags TagKey=kista-purpose,TagValue=client-assertion TagKey=kista-deployment,TagValue=<prefix>
-# then: upstreams: { client_key: "aws:<key id>" } in kista's configuration, and a restart
+# then: client_key = "aws:<key id>" in my.tfvars (upstreams.client_key), and terraform apply
 ```
 
 ## Run a command

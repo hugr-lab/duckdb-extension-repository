@@ -45,7 +45,7 @@ resource id, which carries the project and the location:
 gcloud kms keys create <prefix>-client --keyring "$(terraform output -raw key_ring)" \
   --purpose asymmetric-signing --default-algorithm rsa-sign-pkcs1-2048-sha256 \
   --protection-level hsm --labels kista-purpose=client-assertion
-# then: upstreams: { client_key: "gcp:<prefix>-client/1" } in kista's configuration, and a restart
+# then: client_key = "gcp:<prefix>-client/1" in my.tfvars (upstreams.client_key), and terraform apply
 ```
 
 ## Deploy

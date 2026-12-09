@@ -67,7 +67,7 @@ are all the kinds in `internal/audit`:
 | | `tenant.purge` | `tenant:<name>` | `rows`, `passes`, `late`, `error` |
 | | `version.add` | `version:<name>` | `version`, `kind`, `c_apis` |
 | | `version.c_apis` | `version:<name>` | `version`, `c_api` |
-| | `server.start` | `server` | `version`, `schema`, `digests`, `changed` |
+| | `server.start` | `server` | `version`, `schema`, `digests`, `changed`, `client_key` (the server's client key's fingerprint, when the start opened it) |
 | | `signer.source.weak` | `source:<name>` | `source`, `kind`, `protection` |
 | Channels and keys | `channel.create` | `channel:<channel>` | `name`, `kind` |
 | | `channel.versions` | `channel:<channel>` | `added`, `removed` |
@@ -130,7 +130,7 @@ are all the kinds in `internal/audit`:
 | | `attachment.remove` | `ext:<name>/attachment:<id>` | `source`, `body_hash`, `kind`, `written_by`, `size`, `package_type`; the collector's removal of a server's document (its body's last build gone) at the server, actor `system:gc` |
 | | `documents.set`, `documents.clear` | `ext:<name>` | `source`, `name`, `package_type`, `tenant`: a server administrator made an entry's documents visible to a tenant, or no longer (spec 0053 phase 5b-2); told in that tenant, at the server and in the source's tenant, these two naming the tenant (`tenant`) |
 | | `credential.add` | `credential:<name>` | `name`, `token_url`, `client_id`, `scope`, `audience`, `prefix`, `allow_public`: a [credential row](upstreams.md#credential-rows), which holds no secret; a server event (spec 0053 phase 5b-4) |
-| | `credential.change` | `credential:<name>` | the same, and `changed`: the names of the members that moved (`token_url`, `client_id`, `scope`, `audience`, `allow_public`) |
+| | `credential.change` | `credential:<name>` | the same, and `changed`: the names of the members that moved (`token_url`, `client_id`, `scope`, `audience`, `allow_public`); also in each tenant whose upstreams name the row, once, with `name`, `changed` and `allow_public` only |
 | | `credential.remove` | `credential:<name>` | `name` |
 | Access | `auth.failure` | `route:<route>` | `reason`, `route`, `count` |
 | | `authz.refused` | `route:<route>` | `route`, `verb`, `status`, `count`, `key` (a publisher key's request: the key's id); for an upstream or issuer add on a host off `egress.hosts` (spec 0044), `reason` `egress-host` and `host` (coalesced per reason: the first event names its host, a burst within a second becomes one count naming the last host; every refused host is in the WARN log) |
@@ -503,12 +503,20 @@ Metrics never carry a principal or a client address.
   `egress: refused: the host is not on egress.hosts`, with `host` and, where the caller knows them,
   `tenant` and the record (`upstream`, `issuer`). A token of an issuer whose host is off the
   list fails with the reason `issuer host not allowed` in the token-failure line.
-- A token request of a [credential row](upstreams.md#credential-rows) that brings no token is
-  logged at WARN, once a run, `a credential row brought no token`, with the tenant, the upstream, the
-  credential, the `outcome`, the endpoint's `status` and its OAuth error `code`. The same refusal of a
-  file entry stays an ERROR, `the identity provider refuses kista's own client`. Nothing else of a
-  token endpoint's answer is logged; a key source's own words about the client key go to the log
-  only, never into a cell, a result or an answer.
+- A token request of a [credential row](upstreams.md#credential-rows) that brings no token is logged
+  once a run, by a run (`upstream: …`) or the licence relay (`licenses: …`), with `tenant`,
+  `upstream`, `credential`, `outcome`, the endpoint's `status` and its OAuth error `code`: at ERROR,
+  `the identity provider refuses kista's own client; check the credential row`, when the client is
+  refused (`client`, `clock`, `denied`: the configuration's, as for a file entry, whose line is `the
+  identity provider refuses kista's own client; check the credential's configuration`); at WARN, `a
+  credential row brought no token`, for any other outcome, which may pass. Nothing else of a token
+  endpoint's answer is logged; a key source's own words about the client key go to the log only
+  (`the server's client key could not sign`, with `credential` and `error`), never into a cell, a
+  result or an answer.
+- At start, serve logs the client key's `fingerprint` (`serve: the client key`), or at WARN that it
+  could not be opened (a key source that failed: `error`) and is opened at its first use; at WARN,
+  rows over `limits.ceilings.credentials` (`rows`, `ceiling`), and each credential name upstreams name
+  that is neither a file entry nor a row (`credential`, `upstreams` as `<tenant>/<upstream>`).
 
 The `kista admin` commands write their messages to stderr.
 
