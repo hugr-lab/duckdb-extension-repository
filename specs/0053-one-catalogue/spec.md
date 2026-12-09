@@ -146,7 +146,11 @@ sources                          the catalogue (the server's)      a tenant
     asked, admitted per asking tenant. The shares (`internal/upstream/pull.go:27-30`) become
     settings.
   - **Bundle**: filled by imports, a server administrator's act.
-  - It keeps the switch "apply this remote's take-backs".
+  - A remote's removals are not applied *(owner, 2026-12-09)*: a remote kista's channel is an upstream like
+    any repository, extended with its info (and taking usage reports); nothing is managed across. A
+    version removed there is simply no longer synced; what landed from it stays (its cells may still
+    hold it, channels keep what they placed; a tenant blocks it, its source or the server takes it
+    back here). A take-back is internal to each kista.
 - **A tenant publishes as itself**, by a request signed with one of its keys, or by its
   administrator's token (the upload by hand):
   - builds: `POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/builds` (exists, `api.go:783`);
@@ -186,11 +190,13 @@ sources                          the catalogue (the server's)      a tenant
   until the tenant or a server administrator purges them. `catalogue.max_entries` goes.
 - **Take-back.** A row keyed by (source, package type, name, version, platform, body hash),
   with no foreign key to a build: it survives the trim and a purge. A source withdrawing a
-  version writes a row for every build of it. A tenant takes back its own; a mirror applies its
-  remote's; a server administrator any. A taken-back build is served nowhere and placed
+  version writes a row for every build of it. A tenant takes back its own; a server administrator
+  any; a mirror applies none of its remote's *(owner, 2026-12-09)*. A taken-back build is served nowhere and placed
   nowhere. **A taken-back version is never published again**: versions are immutable, a fix is
-  a new version. Only a server administrator deletes a row; placements then return by rules or
-  by hand. The fan-out to channels is a resumable pass and never fails on a deleting tenant.
+  a new version. A server administrator deletes a row, and the source's tenant one it wrote
+  (phase 5b-1, *(coordinator, review)*); placements then return by rules or by hand. The channels
+  are bumped in the take-back's transaction; the other tenants' events are a resumable pass that
+  never fails on a deleting tenant *(coordinator, review)*.
 - **Removing a publisher key** may take back every build published with it since a time
   (`?take_back_since=`). This replaces `purge_held`.
 - **Removing a source** (an upstream, or a tenant's deletion): its row stays, marked removed.
@@ -286,7 +292,8 @@ channel's index shows its tenant. A plan's DuckDB versions are the server's. The
 | | Hosted | An organisation's own kista |
 | --- | --- | --- |
 | A developer's builds | the developer organisation's tenant publishes | an upstream of the organisation's Enterest channel |
-| Metadata, take-back | that tenant, once | from the index |
+| Metadata | that tenant, once | from the index |
+| Take-back | that tenant, or the server | this kista's own; the remote's are not applied *(owner, 2026-12-09)* |
 | Reports | Enterest posts once, naming the source | from the index |
 | Licences, report visibility | Enterest writes per tenant | from the index, for every tenant |
 | Into a channel | the tenant's rule | the tenant's rule |
@@ -303,7 +310,7 @@ channel's index shows its tenant. A plan's DuckDB versions are the server's. The
 | The licence relay, `license_syncs`, `…/upstreams/{name}/licenses…`, `-/licenses` as a list | `internal/licenses/relay.go`, `api.go:940-941`, `internal/serve/licenses.go` | server licence rows; the index |
 | Usage forwarding, `-/usage` (daily) | `internal/usage/forward.go`, `api.go:919`, `usage_received`, `usage_forwards` | nothing |
 | Feeds, the relay, `feed`, attestation keys, statements; spec 0050's document issuers and push route | spec 0050's "What is removed"; `internal/statement`; `api.go:722-745` | a source's documents |
-| `-/names`, `-/revocations`; `upstream_names`, `upstream_revocations`; blocks and yanks per upstream | `internal/serve/names.go`, `revocations.go`; `upstream_blocks`, `upstream_yanks` | the index; take-back |
+| `-/names`, `-/revocations`; `upstream_names`, `upstream_revocations`; blocks and yanks per upstream | `internal/serve/names.go`, `revocations.go`; `upstream_blocks`, `upstream_yanks` | the index for names; nothing for revocations: a remote's are not applied *(owner, 2026-12-09)* |
 | The home channel; the rule without a mode; publication and add into a channel; promotion; `follow_skips` | `upstreams.channel_id`; `internal/store/rules.go:36-37`; `api.go:834-837`, `:842-844` | rules, placement |
 | Upstreams and credentials per tenant; `client_keys`; `tenant:<name>` | `api.go:729-738`, `:906-929` | the server's |
 | Limits `bytes`, `upstreams`, `publishers`; `storage_domains` and a tenant's domain; `NarrowBuild`; `catalogue.max_entries`; the constants `KeepLanded`, `pull*`, `maxNegative` and the host gates (2 a host, 1 a lazy host and tenant) | `internal/store/limits.go`; `internal/config/catalogue.go:6`; `internal/release/entries.go:28`; `internal/upstream/pull.go:27-30` | settings |
@@ -364,8 +371,9 @@ change is tagged with its phase.
   - 5a: `publishers` (keys bind the tenant), `storage_domains`, `tenants.storage_domain`, the
     limits' columns but `channels`;
   - 5b: `client_keys` *(coordinator: with the credentials' service)*, `withdrawn_versions`,
-    `upstream_blocks`, `upstream_yanks`, `sources.tenant_id`;
-  - 6b: `license_syncs`, `upstream_names`, `upstream_revocations`.
+    `upstream_blocks`, `upstream_yanks`, `sources.tenant_id`; and in 5b-1 `upstream_revocations`,
+    `upstreams.revocations` and `upstreams.revocations_etag` *(owner, 2026-12-09)*;
+  - 6b: `license_syncs`, `upstream_names`.
 - **Stay per tenant** (the reaper's): `channels` and their keys, versions and order,
   `releases`, `purged_slots` (a channel's), `channel_sources`, `channel_follows`, `decisions`,
   `retention_pins`, `blocks`, `licenses` with a tenant, `tenant_documents`, `publisher_keys`,
@@ -397,10 +405,10 @@ tests (11,700 lines) are built on a tenant's upstream with a home channel.
 | 4c | Additive: API, CLI, console for the above; the developer kit's route | 2,000 | 500 |
 | 4d | The removal, last: the home channel, the rule without a mode, `Add` and `Promote` with their routes, CLI and screens, source holds, `follow_skips`; the console's **Promote…** becomes the one control for a promote holder's placement from the previous channel (4c review). Lands only after the ci-tools and extension template switch to the catalogue's route is merged | 300 | 6,500 |
 | 5a | The lift of the catalogue, in four pull requests (Plan (phase 5a)): the settings (the pull-through and lazy shares, the host gates, `upstreams.negative_max`, `catalogue.keep_landed`; `catalogue.max_entries` removed); one domain and the limits (0067, with a domain check); the publishers become the tenant's keys, with the keys' smallest surface (`followLimit`'s grants check goes: spec 0033's, a follow of a publisher takes only the names it holds `publish` on); `sources`, `tenant_id` dropped from the catalogue's tables, the collector, the reaper, the deletion fence; 0068 and 0069 with the clean-store check | 3,100 | 5,100 |
-| 5b | Services: upstreams and credentials at the server, with their tables' `tenant_id` (the upstream family, bundles, credentials, `client_keys`; attachments with documents) and a clean-store check; a tenant as a source, `taken_back`, documents and visibility, server licence rows, the build's lifetime (the trim's scope), events; the `publishers.tenant_keys` setting; the `publish` verb removed for tenant principals; `sources.tenant_id` dropped. The relay and the revocations read are reworked onto server rows and `taken_back` | 5,500 | 4,500 |
+| 5b | Services: upstreams and credentials at the server, with their tables' `tenant_id` (the upstream family, bundles, credentials, `client_keys`; attachments with documents) and a clean-store check; a tenant as a source, `taken_back`, documents and visibility, server licence rows, the build's lifetime (the trim's scope), events; the `publishers.tenant_keys` setting; the `publish` verb removed for tenant principals; `sources.tenant_id` dropped. The relay is reworked onto server rows; the revocations read goes *(owner, 2026-12-09)* | 5,500 | 4,500 |
 | 5c | API, CLI, console, docs; the read by source; bootstrap, Helm, Bicep, the Marketplace form, Terraform, the recipes and every deploy directory rewritten once | 3,500 | 3,500 |
 | 6a | The index per view: licences in parts, documents in infos (token views) | 1,500 | 0 |
-| 6b | The index pass in every mode: names, take-backs, metadata, icons, documents, licences. `-/names`, `-/revocations`, the licence relay and their tables go. E2E: a kista mirroring a kista | 3,500 | 3,000 |
+| 6b | The index pass in every mode: names, metadata, icons, documents, licences (a remote's take-backs are not applied, *(owner, 2026-12-09)*). `-/names`, `-/revocations`, the licence relay and their tables go. E2E: a kista mirroring a kista | 3,500 | 3,000 |
 | 6c | Bundles carry the index; fixtures made again. E2E: an own kista, a bundle, a site | 1,200 | 600 |
 | 6d | Derived metadata for community and core | 1,200 | 0 |
 | 6e | The skew test | 600 | 100 |
@@ -410,8 +418,8 @@ About 32,600 written and 57,600 removed.
 
 - **Gaps, accepted.**
   - From phase 3 to 6b a mirror of a kista brings no documents, and a bundle carries none.
-  - Until 6b a mirror's take-backs come through `-/revocations` and its licences through the
-    relay; 6b replaces both in one pull request.
+  - Until 6b a mirror's licences come through the relay; 6b replaces it. A remote's take-backs
+    never come: they are not applied *(owner, 2026-12-09)*.
 - **In flight.**
   - PR #203 merges now.
   - Spec 0050's phase 2 serving lands now without documents (root, parts with metadata, icon,
@@ -1276,7 +1284,7 @@ at its end, for the coordinator; one question is the owner's.
 tenant reads the whole catalogue. In order: the take-back with the build's lifetime (a tenant as a
 source), documents and their visibility, server licence rows, credentials with one client key, the
 reads opened, then upstreams and bundles at the server with `sources.tenant_id` dropped. The relay
-and the revocations read stay until 6b, moved onto server rows and `taken_back`. Each service lands
+stays until 6b, moved onto server rows; the revocations read goes in 5b-1 *(owner, 2026-12-09)*. Each service lands
 with its smallest surface where it now lives (P2): the routes a server administrator needs for it,
 the CLI the tests and operators already use, the console's existing screens re-pointed. 5c reworks
 the surfaces and the deployment once.
@@ -1339,15 +1347,18 @@ and works after it, in the interim written with it. No new test waits out a real
    - **Who reads `by` and `reason`**: the source's own tenant and the server only *(coordinator,
      review)*. Elsewhere (`-/revocations`, the index API, the info index's revoked rows, a bundle's
      export) a channel of another tenant serves a fixed reason.
-   - **A mirror's revocations** (its switch on) and a bundle's: only the remote's take-backs (state
-     `withdrawn`) become rows here, by `upstream:<id>`, a row per build, written by the source; a
-     remote kista's yank or block is its channel's decision, never this source's take-back, and is
-     recorded, not applied; an unknown state is counted, never applied *(coordinator, review: the
-     owner's model; P6)*. `upstream_revocations` stays the record until 6b, its `applied_*` set; a lift
-     marks it lifted, so it is not applied again. `UpstreamBlocks`, `UpstreamYank`, `LiftUpstream`
-     with its restore of a prior state, `ChannelUpstreamBlocks` and `DELETE
-     …/upstreams/{name}/revocations/{build}` go: a mirror's rows are the server's to lift.
-     `-/revocations` serves a channel's taken-back releases as it served its withdrawn ones.
+   - **A remote's revocations go** *(owner, 2026-12-09)* (replaces the review's decision 5 and P6): a remote
+     kista's channel is an upstream like any repository; its yanks, blocks, withdrawals and take-backs
+     are never turned into anything here, and a version removed there is no longer synced, what
+     landed staying. The import is contained, so all of it goes in 5b-1: the revocations pass (the
+     `-/revocations` read, its storing and applying), the bundle import's revocations (a manifest's
+     are ignored; an export writes none until 6c), `upstream_revocations`, the switch
+     (`upstreams.revocations`, `revocations_etag`), `…/upstreams/{name}/revocations[/{build}]`, the
+     CLI's `upstream revocations` and `upstream revocation lift`, the console's card, the events
+     `upstream.revocation`, `upstream.revocations` and `upstream.revocation.lift`, with
+     `UpstreamBlocks`, `UpstreamYank`, `LiftUpstream`, `ChannelUpstreamBlocks` and the
+     `upstream_blocks` and `upstream_yanks` reads. Serving `-/revocations` stays until 6b, which drops
+     it: a channel's taken-back releases are served as its withdrawn ones were.
    - **A key's removal** takes `?take_back_since=<time>`: every version the key published since then
      is taken back (reason: the key's removal). `purge_held` is `400`, naming it; `PurgeHeld`,
      `RevokedVersions`, the catalogue's `revoked`, a build's `revoked_at` and the problem `revoked`
@@ -1399,15 +1410,16 @@ and works after it, in the interim written with it. No new test waits out a real
      events resumed by the pass; a deleting tenant skipped; the source's tenant and the server told
      with `by`; the version lift by the server and by the source's tenant, refused for the server's
      rows), the reason served only to the source's tenant, a mirror's cell recording the refusal, a
-     remote's yank not applied, a tombstone keeping the slot and reviving, a purge of a once-released
+     mirror reading no `-/revocations`, a tombstone keeping the slot and reviving, a purge of a once-released
      build, the backlog's eviction and retry, the trim on upstream sources only, a release keeping its
      build landed, `take_back_since`, `publishers.tenant_keys` both ways, a `publish` grant refused.
-     Moved: the withdrawal tests, the upstream revocations' (a row; the server's lift), e2e
-     `revocations_test.go`, `catalogue_test.go:161`, `auth_test.go`'s principal holding `publish`
-     (now a tenant administrator), `internal/upstream/export.go:209`'s reason *(coordinator,
-     review)*. Deleted: the revoked builds' and the upstream yanks' and blocks' tests.
-   - Interim: upstreams are still a tenant's; their remotes' take-backs become rows of their source,
-     lifted by a server administrator only.
+     Moved: the withdrawal tests, e2e `catalogue_test.go:161`, `auth_test.go`'s principal holding
+     `publish` (now a tenant administrator), `internal/upstream/export.go:209`'s reason
+     *(coordinator, review)*, the `-/revocations` serving tests. Deleted: the revoked builds' tests and
+     every test of the revocations import (the store's, the upstream package's, the bundle's, the
+     API's, the CLI's, e2e `revocations_test.go`).
+   - Interim: upstreams are still a tenant's; their builds are taken back by the server (until 5b-6
+     their tenant's administrators may purge them).
 2. **5b-2, documents and their visibility** (migration `0071_documents`, precheck with
    `attachments`; about 1,100 written, 800 removed).
    - Schema: `attachments` made again empty: `id`, `source`, `package_type`, `name`, `body_hash`,
@@ -1633,7 +1645,7 @@ without `client_key.*` and the tenant credentials' kinds (a `kind` filter naming
 
 **Points for the coordinator** *(drafting)*: the simplest choice consistent with the spec, then the
 alternative. *(coordinator, review, 2026-12-09)*: the plan's review decided P4 (the bump in the
-take-back's transaction, only the other tenants' events resumable), P6 (only a remote's take-backs),
+take-back's transaction, only the other tenants' events resumable),
 P7 (a version row and exact rows), P8 (a purge keeps a tombstone), P9 (the backlog), P11 (tenant
 administrators only), P19 (refuse to start), P22 (passthrough and asking channels at once), P25
 (follows kept) and P26 (an empty plan tenant) as the items above now say; the owner P10.
@@ -1652,8 +1664,8 @@ administrators only), P19 (refuse to start), P22 (passthrough and asking channel
 5. **P5** A taken-back build's releases stay, never served or activated; a lift serves them again
    ("placements then return"). Alternative: the take-back yanks them, the lift leaves them yanked
    (and 4b's "yanked is never placed again" keeps the rules from returning them).
-6. **P6** A remote's revocation, of any state, is a take-back; restoring a prior state goes with
-   `upstream_yanks`. Alternative: none after the lift (no tenant to yank in).
+6. **P6** *(Owner, 2026-12-09: replaced)* A remote's revocations are neither read nor applied;
+   the revocations import goes in 5b-1.
 7. **P7** A taken-back version is refused at intake on every platform and body, a later platform's
    build included ("versions are immutable"). Alternative: refused per (platform, body) only.
 8. **P8** Taken-back builds are purgeable (their rows survive), still refused under a release or a
@@ -1737,7 +1749,8 @@ take-backs.
   build is released in a channel (phase 4d), so the delay covers them too. An upstream's build's
   keys count once it lands in the catalogue: its bytes are its source's, verified by the source's
   signature at intake, so no stolen publisher key is involved; they stop counting once the
-  upstream yanks the build or blocks its body. Its metadata, icons and documents reach
+  build is taken back here or its body blocked in the tenant (a remote's yank or block is not
+  applied, *(owner, 2026-12-09)*). Its metadata, icons and documents reach
   every tenant's view of the catalogue at once. Accepted; a server administrator corrects them.
   A key takes nothing back (it only publishes); its removal with `take_back_since` takes back
   every version it published since a time *(coordinator, review of the plan of phase 5b)*.
@@ -1806,7 +1819,7 @@ take-backs.
 | 0035 | Phase 2 goes; `older` within an entry; the tenant's own source is an entry (phase 5a) |
 | 0036 | Metadata by the entry's source; phase 2 goes |
 | 0038 | The limit `channels` only |
-| 0039 | Dash routes go; blocks per upstream become take-backs; lifted by a server administrator |
+| 0039 | A remote's revocations are no longer read or applied (phase 5b-1, *(owner, 2026-12-09)*); the dash routes go (6b) |
 | 0040 | A tenant's auditor reads publisher keys, no upstreams |
 | 0041 | The catalogue read is filtered to the reader's channels |
 | 0042 | Retention retires and purges releases, never builds |
