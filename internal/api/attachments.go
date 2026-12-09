@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,40 +13,87 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Attachments (spec 0011 phase 1a): readers see the readers-visible chain heads through the index,
-// in their view; administrators (and the tenant's auditors) manage every document under the
-// extension.
+// Documents (spec 0011; spec 0053 phase 5b-2): a tenant's install holders see the readers-visible
+// chain heads the tenant sees through the index, of the names their install grant covers in the
+// channel (and a server administrator: no other caller, the public view none); its administrators
+// and auditors read what the tenant sees under the extension and write its own source's; a server
+// administrator writes and reads any source's under the catalogue's routes (and as the server on a
+// tenant's), and says which tenants see an entry's documents.
 
 type attachmentJSON struct {
 	ID        string          `json:"id"`
+	Source    string          `json:"source"`
 	BodyHash  string          `json:"body_hash"`
 	Kind      string          `json:"kind"`
 	MediaType string          `json:"media_type"`
 	Title     string          `json:"title"`
 	Size      int64           `json:"size"`
 	Summary   json.RawMessage `json:"summary"`
-	Origin    string          `json:"origin"`
+	WrittenBy string          `json:"written_by"`
 	IssuedAt  string          `json:"issued_at"`
-	// management only: who attached it, what it supersedes, its visibility and version
+	// management only: who attached it (to its writer), what it supersedes, its visibility and version
 	AttachedBy string `json:"attached_by,omitempty"`
 	Supersedes string `json:"supersedes,omitempty"`
 	Head       *bool  `json:"head,omitempty"`
 	Visibility string `json:"visibility,omitempty"`
 	ETag       string `json:"etag,omitempty"`
+	// the server's routes: a server's document a purged build's tombstone keeps (spec 0053 phase 5b-2)
+	BuildPurged bool `json:"build_purged,omitempty"`
 }
 
-func (h *Handler) attachmentOf(a store.Attachment, manage bool, head bool, c caller) attachmentJSON {
-	o := attachmentJSON{ID: a.ID, BodyHash: a.BodyHash, Kind: a.Kind, MediaType: a.MediaType, Title: a.Title, Size: a.Size,
-		Summary: json.RawMessage(a.Summary), Origin: a.Origin, IssuedAt: timeOf(a.CreatedAt)}
-	if manage {
-		o.AttachedBy, o.Supersedes, o.Visibility, o.ETag = createdBy(a.AttachedBy, c), a.Supersedes, a.Visibility, versionTag(a.Version)
+// docView is how an answer shows documents: their sources' labels, whether it is management, and
+// whose writes show who attached them.
+type docView struct {
+	labels map[string]string
+	manage bool
+	sc     attachment.Scope
+	own    string // a tenant's own source (stored form); "" on the server's routes
+}
+
+func (h *Handler) attachmentOf(a store.Attachment, v docView, head bool, c caller) attachmentJSON {
+	o := attachmentJSON{ID: a.ID, Source: v.labels[a.Source], BodyHash: a.BodyHash, Kind: a.Kind, MediaType: a.MediaType,
+		Title: a.Title, Size: a.Size, Summary: json.RawMessage(a.Summary), WrittenBy: a.WrittenBy, IssuedAt: timeOf(a.CreatedAt)}
+	if v.manage {
+		o.Supersedes, o.Visibility, o.ETag, o.BuildPurged = a.Supersedes, a.Visibility, versionTag(a.Version), a.BuildPurged
 		o.Head = &head
+		// who attached a document: the server's routes see every writer; a tenant sees its own
+		// source's, and a server writer masked as "server", as its events show the actor; never
+		// another source's principal
+		if v.sc.Tenant == "" || a.WrittenBy == store.WriterServer || a.Source == v.own {
+			o.AttachedBy = createdBy(a.AttachedBy, c)
+		}
 	}
 	return o
+}
+
+// readsDocs says whether a caller reads a name's documents through a channel's index (spec 0053
+// phase 5b-2): a server administrator, or a tenant token whose install grant covers the name in the
+// channel; not the public view, a server token that is no administrator's, nor a token without such
+// a grant.
+func (c caller) readsDocs(channelID, packageType, name string) bool {
+	if c.admin {
+		return true
+	}
+	if c.principals == nil {
+		return false
+	}
+	all, may := auth.InstallScope(c.held(), channelID, packageType)
+	return all || may(name)
+}
+
+// view reads the labels of docs' sources as the scope's caller names them.
+func (h *Handler) view(r *http.Request, c caller, sc attachment.Scope, manage bool, docs []store.Attachment) (docView, error) {
+	labels, err := h.o.Attachments.Labels(r.Context(), sc, docs)
+	v := docView{labels: labels, manage: manage, sc: sc}
+	if sc.Tenant != "" {
+		v.own = store.TenantSource(c.tenant.ID)
+	}
+	return v, err
 }
 
 // pagedAttachments filters by body hash and kind, and pages by (body hash, kind, created, id).
@@ -64,14 +112,15 @@ func pagedAttachments(w http.ResponseWriter, r *http.Request, as []store.Attachm
 		return body != "" && a.BodyHash != body || kind != "" && a.Kind != kind
 	})
 	key := func(a store.Attachment) string {
-		return a.BodyHash + "|" + a.Kind + "|" + a.CreatedAt.UTC().Format("20060102T150405.000000000") + "|" + a.ID
+		return a.BodyHash + "|" + a.Kind + "|" + a.CreatedAt.UTC().Format("20060102T150405.000000000") + "|" + a.Source + "|" + a.ID
 	}
 	out, next := paged(as, key, limit, after)
 	return out, next, true
 }
 
 // readableAttachments are the documents a caller may read through the index: the readers-visible
-// heads of the extension's bodies in its view of the channel.
+// heads the tenant sees of the extension's bodies in its view of the channel, each of its release's
+// source, when the caller reads the name's documents (readsDocs; none otherwise).
 func (h *Handler) readableAttachments(w http.ResponseWriter, r *http.Request, c caller, p params) ([]store.Attachment, bool) {
 	if h.o.Attachments == nil {
 		notFound(w)
@@ -81,15 +130,18 @@ func (h *Handler) readableAttachments(w http.ResponseWriter, r *http.Request, c 
 	if !ok {
 		return nil, false
 	}
+	if !c.readsDocs(snap.Channel.ID, snap.Channel.PackageType, p["name"]) {
+		return nil, true
+	}
 	rs, ok := h.indexResolver(w, r, c, snap, p["name"])
 	if !ok {
 		return nil, false
 	}
-	bodies := map[string]bool{}
+	bodies := map[attachment.Body]bool{}
 	for _, o := range rs.rowsOf(p["name"], "") {
-		bodies[o.BodyHash] = true
+		bodies[attachment.Body{Source: o.source, Hash: o.BodyHash}] = true
 	}
-	all, err := h.o.Store.ExtensionAttachments(r.Context(), c.tenant.ID, snap.Channel.PackageType, p["name"])
+	all, err := h.o.Store.Documents(r.Context(), store.DocumentFilter{PackageType: snap.Channel.PackageType, Name: p["name"], Tenant: c.tenant.ID})
 	if err != nil {
 		h.fail(w, err)
 		return nil, false
@@ -106,9 +158,14 @@ func (h *Handler) indexAttachments(w http.ResponseWriter, r *http.Request, c cal
 	if !ok {
 		return
 	}
+	v, err := h.view(r, c, attachment.Scope{Tenant: c.tenant.Name}, false, as)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
 	out := []attachmentJSON{}
 	for _, a := range as {
-		out = append(out, h.attachmentOf(a, false, true, c))
+		out = append(out, h.attachmentOf(a, v, true, c))
 	}
 	answer(w, r, list("attachments", out, next), c.anonymous())
 }
@@ -120,7 +177,7 @@ func (h *Handler) indexAttachment(w http.ResponseWriter, r *http.Request, c call
 	}
 	for _, a := range as {
 		if a.ID == p["id"] {
-			if err := h.o.Attachments.ReadContent(r.Context(), c.tenant, a, func(b []byte) error { download(w, a, b); return nil }); err != nil {
+			if err := h.o.Attachments.ReadContent(r.Context(), a, func(b []byte) error { download(w, a, b); return nil }); err != nil {
 				h.fail(w, err)
 			}
 			return
@@ -170,24 +227,57 @@ func typeQuery(r *http.Request) string {
 }
 
 func (h *Handler) attachmentErr(w http.ResponseWriter, err error) {
-	if errors.Is(err, attachment.ErrDocument) {
+	switch {
+	case errors.Is(err, attachment.ErrDocument):
 		problem(w, http.StatusBadRequest, typeInvalid, publicMessage(err))
-		return
+	case errors.Is(err, attachment.ErrNotWriter), errors.Is(err, attachment.ErrReport): // spec 0053 phase 5b-2
+		note(w, func(sw *statusWriter) { sw.refused = true })
+		problem(w, http.StatusForbidden, typeForbidden, strings.TrimPrefix(err.Error(), "attachment: "))
+	default:
+		h.serviceErr(w, err, false)
 	}
-	h.serviceErr(w, err, false)
+}
+
+// docScope is a management route's scope: a tenant's ({t}), or the server's ({source}).
+func docScope(p params) attachment.Scope {
+	if t, ok := p["t"]; ok {
+		return attachment.Scope{Tenant: t}
+	}
+	return attachment.Scope{Source: p["source"]}
+}
+
+// docBase is a management route's path to ext's documents.
+func docBase(p params) string {
+	if t, ok := p["t"]; ok {
+		return "/api/v1/tenants/" + esc(t) + "/extensions/" + esc(p["ext"]) + "/attachments"
+	}
+	return "/api/v1/catalogue/" + esc(p["source"]) + "/extensions/" + esc(p["ext"]) + "/attachments"
 }
 
 func (h *Handler) listAttachments(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
 	q := r.URL.Query()
-	// spec 0045: ?source= and ?version= narrow the list to the documents about one source's version
-	// (the row of a version that waits for a decision), ?head=true to the chain heads
-	head := q.Get("head")
-	if head != "" && head != "true" && head != "false" || len(q.Get("version")) > 200 || len(q.Get("source")) > 200 {
-		problem(w, http.StatusBadRequest, typeInvalid, "head is true or false; source and version are at most 200 bytes")
+	// spec 0045: ?source= (a tenant's routes) and ?version= narrow the list to the documents about one
+	// source's version (the row of a version that waits for a decision), ?head=true to the chain heads;
+	// spec 0053 phase 5b-2: ?written_by= to one writer's
+	head, by := q.Get("head"), q.Get("written_by")
+	if q.Has("origin") { // spec 0053 phase 5b-2: written_by in its place
+		problem(w, http.StatusBadRequest, typeInvalid, "origin is gone: written_by (source or server) names a document's writer")
 		return
 	}
-	all, err := h.o.Attachments.ListOf(r.Context(), a, p["t"], extOf(r, p), q.Get("source"), q.Get("version"))
+	if head != "" && head != "true" && head != "false" || by != "" && by != store.WriterSource && by != store.WriterServer ||
+		len(q.Get("version")) > 200 || len(q.Get("source")) > 200 {
+		problem(w, http.StatusBadRequest, typeInvalid, "head is true or false; written_by is source or server; source and version are at most 200 bytes")
+		return
+	}
+	sc := docScope(p)
+	if sc.Tenant != "" {
+		sc.Source = q.Get("source")
+	} else if q.Has("source") {
+		problem(w, http.StatusBadRequest, typeInvalid, "the path names the source")
+		return
+	}
+	all, err := h.o.Attachments.List(r.Context(), a, sc, extOf(r, p), q.Get("version"))
 	if errors.Is(err, store.ErrNoSource) {
 		problem(w, http.StatusBadRequest, typeInvalid, "source is tenant:<the tenant> or upstream:<name>, of this tenant")
 		return
@@ -200,42 +290,63 @@ func (h *Handler) listAttachments(w http.ResponseWriter, r *http.Request, c call
 	for _, x := range attachment.Heads(all) {
 		heads[x.ID] = true
 	}
-	if head == "true" {
-		all = slices.DeleteFunc(all, func(x store.Attachment) bool { return !heads[x.ID] })
-	}
-	if o := q.Get("origin"); o != "" {
-		all = slices.DeleteFunc(all, func(x store.Attachment) bool { return x.Origin != o })
-	}
+	all = slices.DeleteFunc(all, func(x store.Attachment) bool { return head == "true" && !heads[x.ID] || by != "" && x.WrittenBy != by })
 	as, next, ok := pagedAttachments(w, r, all)
 	if !ok {
 		return
 	}
-	out := []attachmentJSON{}
-	for _, x := range as {
-		out = append(out, h.attachmentOf(x, true, heads[x.ID], c))
-	}
-	reply(w, r, http.StatusOK, list("attachments", out, next), "", noStore)
-}
-
-func (h *Handler) getAttachment(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	a, _ := c.actor()
-	x, err := h.o.Attachments.Get(r.Context(), a, p["t"], extOf(r, p), p["id"])
-	if err != nil {
-		h.attachmentErr(w, err)
-		return
-	}
-	all, err := h.o.Store.ExtensionAttachments(r.Context(), c.tenant.ID, reqType(r), p["ext"])
+	v, err := h.view(r, c, sc, true, as)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	head := slices.ContainsFunc(attachment.Heads(all), func(y store.Attachment) bool { return y.ID == x.ID })
-	reply(w, r, http.StatusOK, h.attachmentOf(x, true, head, c), versionTag(x.Version), noStore)
+	out := []attachmentJSON{}
+	for _, x := range as {
+		out = append(out, h.attachmentOf(x, v, heads[x.ID], c))
+	}
+	reply(w, r, http.StatusOK, list("attachments", out, next), "", noStore)
+}
+
+// oneAttachment answers one document as management shows it, with whether it heads its chain (a new
+// one does: nothing supersedes it yet; a publisher key, which reads none, learns no more).
+func (h *Handler) oneAttachment(w http.ResponseWriter, r *http.Request, c caller, p params, status int, x store.Attachment) {
+	a, _ := c.actor()
+	sc := docScope(p)
+	head := true
+	if status != http.StatusCreated {
+		heads, err := h.o.Attachments.Heads(r.Context(), a, sc, extOf(r, p))
+		if err != nil {
+			h.attachmentErr(w, err)
+			return
+		}
+		head = heads[x.ID]
+	}
+	v, err := h.view(r, c, sc, true, []store.Attachment{x})
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	o := h.attachmentOf(x, v, head, c)
+	if status == http.StatusCreated {
+		created(w, r, docBase(p)+"/"+esc(x.ID)+typeQuery(r), o, versionTag(x.Version))
+		return
+	}
+	reply(w, r, status, o, versionTag(x.Version), noStore)
+}
+
+func (h *Handler) getAttachment(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	a, _ := c.actor()
+	x, err := h.o.Attachments.Get(r.Context(), a, docScope(p), extOf(r, p), p["id"])
+	if err != nil {
+		h.attachmentErr(w, err)
+		return
+	}
+	h.oneAttachment(w, r, c, p, http.StatusOK, x)
 }
 
 func (h *Handler) attachmentContent(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	err := h.o.Attachments.Content(r.Context(), a, p["t"], extOf(r, p), p["id"], func(x store.Attachment, b []byte) error {
+	err := h.o.Attachments.Content(r.Context(), a, docScope(p), extOf(r, p), p["id"], func(x store.Attachment, b []byte) error {
 		download(w, x, b)
 		return nil
 	})
@@ -274,7 +385,11 @@ func (h *Handler) addAttachment(w http.ResponseWriter, r *http.Request, c caller
 	}
 	a, _ := c.actor()
 	// a document is held in memory and parsed: attaching takes an upload slot, as publishing does
-	done, ok := h.slot(w, c.shareName(a), c.tenant.ID) // the caller's slots, shared with its publications
+	bucket := c.tenant.ID
+	if _, onTenant := p["t"]; !onTenant {
+		bucket = "server" // spec 0053 phase 5b-2: the server's routes' uploads share one bucket
+	}
+	done, ok := h.slot(w, c.shareName(a), bucket) // the caller's slots, shared with its publications
 	if !ok {
 		return
 	}
@@ -293,7 +408,7 @@ func (h *Handler) addAttachment(w http.ResponseWriter, r *http.Request, c caller
 	if c.pub != nil {
 		in.KeyID, in.KeyFingerprint = c.pub.KeyID, c.pub.Fingerprint
 	}
-	x, err := h.o.Attachments.Attach(r.Context(), a, p["t"], extOf(r, p), in)
+	x, err := h.o.Attachments.Attach(r.Context(), a, docScope(p), extOf(r, p), in)
 	if errors.Is(err, store.ErrSourceGone) {
 		// the key that signed the request was removed while the document was in flight: it fails as a
 		// revoked key's request does (spec 0053 phase 5a-3)
@@ -301,15 +416,14 @@ func (h *Handler) addAttachment(w http.ResponseWriter, r *http.Request, c caller
 		return
 	}
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			problem(w, http.StatusBadRequest, typeInvalid, "the body is not one of this extension's, or the document it supersedes does not exist")
+		if errors.Is(err, attachment.ErrNoBody) {
+			problem(w, http.StatusBadRequest, typeInvalid, "the body is not one of this extension's builds of the source")
 			return
 		}
 		h.attachmentErr(w, err)
 		return
 	}
-	created(w, r, "/api/v1/tenants/"+esc(p["t"])+"/extensions/"+esc(p["ext"])+"/attachments/"+esc(x.ID)+typeQuery(r), h.attachmentOf(x, true, true, c),
-		versionTag(x.Version))
+	h.oneAttachment(w, r, c, p, http.StatusCreated, x)
 }
 
 func (h *Handler) changeAttachment(w http.ResponseWriter, r *http.Request, c caller, p params) {
@@ -322,51 +436,101 @@ func (h *Handler) changeAttachment(w http.ResponseWriter, r *http.Request, c cal
 		return
 	}
 	a, _ := c.actor()
-	x, err := h.o.Attachments.SetVisibility(r.Context(), a, p["t"], extOf(r, p), p["id"], p["change"], expected)
+	x, err := h.o.Attachments.SetVisibility(r.Context(), a, docScope(p), extOf(r, p), p["id"], p["change"], expected)
 	if err != nil {
 		h.attachmentErr(w, err)
 		return
 	}
-	all, err := h.o.Store.ExtensionAttachments(r.Context(), c.tenant.ID, reqType(r), p["ext"])
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	head := slices.ContainsFunc(attachment.Heads(all), func(y store.Attachment) bool { return y.ID == x.ID })
-	reply(w, r, http.StatusOK, h.attachmentOf(x, true, head, c), versionTag(x.Version), noStore)
+	h.oneAttachment(w, r, c, p, http.StatusOK, x)
 }
 
 func (h *Handler) removeAttachment(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	if err := h.o.Attachments.Remove(r.Context(), a, p["t"], extOf(r, p), p["id"]); err != nil {
+	if err := h.o.Attachments.Remove(r.Context(), a, docScope(p), extOf(r, p), p["id"]); err != nil {
 		h.attachmentErr(w, err)
 		return
 	}
 	noContent(w)
 }
 
-func (h *Handler) blockAttachments(w http.ResponseWriter, r *http.Request, c caller, p params) {
-	a, _ := c.actor()
-	_, all, err := h.o.Attachments.BlockedDocuments(r.Context(), a, p["t"], p["hash"])
-	if err != nil {
-		h.attachmentErr(w, err)
-		return
-	}
-	heads := map[string]bool{}
-	for _, x := range attachment.Heads(all) {
-		heads[x.ID] = true
-	}
-	out := []attachmentJSON{}
-	for _, x := range all {
-		out = append(out, h.attachmentOf(x, true, heads[x.ID], c))
-	}
-	reply(w, r, http.StatusOK, map[string]any{"attachments": out}, "", noStore)
+// --- a tenant's visibility of an entry's documents (spec 0053 phase 5b-2) ---
+
+type tenantDocumentsJSON struct {
+	Source      string `json:"source"`
+	Name        string `json:"name"`
+	PackageType string `json:"package_type,omitempty"` // omitted for the default type
+	SetBy       string `json:"set_by"`
+	SetAt       string `json:"set_at"`
 }
 
-func (h *Handler) removeBlockAttachment(w http.ResponseWriter, r *http.Request, c caller, p params) {
+func tenantDocumentsOf(v attachment.Visibility, c caller) tenantDocumentsJSON {
+	o := tenantDocumentsJSON{Source: v.Label, Name: v.Name, SetBy: createdBy(v.SetBy, c), SetAt: timeOf(v.SetAt)}
+	if v.PackageType != pkgtype.Default {
+		o.PackageType = v.PackageType
+	}
+	return o
+}
+
+// tenantDocuments lists a tenant's visibility rows: GET /api/v1/tenants/{t}/documents (server
+// administrators and the tenant's auditors, P14), paged by type, source and name.
+func (h *Handler) tenantDocuments(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	limit, cursor, ok := page(w, r)
+	if !ok {
+		return
+	}
+	// the cursor names the last row's stored source (its id): it grants nothing, the rows read being
+	// the caller's tenant's (spec 0053 phase 5b-2)
+	var after store.TenantDocumentsAfter
+	if cursor != "" {
+		parts := strings.Split(cursor, "\n")
+		if len(parts) != 3 {
+			problem(w, http.StatusBadRequest, typeInvalid, "the cursor is not one this server returned")
+			return
+		}
+		after = store.TenantDocumentsAfter{PackageType: parts[0], Source: parts[1], Name: parts[2]}
+	}
 	a, _ := c.actor()
-	if err := h.o.Attachments.RemoveBlockedDocument(r.Context(), a, p["t"], p["hash"], p["id"]); err != nil {
-		h.attachmentErr(w, err)
+	rows, err := h.o.Attachments.TenantDocuments(r.Context(), a, p["t"], after, limit+1)
+	if err != nil {
+		h.serviceErr(w, err, false)
+		return
+	}
+	next := ""
+	if len(rows) > limit { // a full page: the store read one more
+		rows = rows[:limit]
+		last := rows[len(rows)-1]
+		next = base64.RawURLEncoding.EncodeToString([]byte(last.PackageType + "\n" + last.Source + "\n" + last.Name))
+	}
+	items := []tenantDocumentsJSON{}
+	for _, v := range rows {
+		items = append(items, tenantDocumentsOf(v, c))
+	}
+	reply(w, r, http.StatusOK, list("documents", items, next), "", noStore)
+}
+
+// setTenantDocuments makes an entry's documents visible to a tenant: PUT
+// /api/v1/tenants/{t}/documents/{source}/extensions/{ext}[?type=], a server administrator's; 201
+// when the row is new, 200 when it was there.
+func (h *Handler) setTenantDocuments(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	a, _ := c.actor()
+	v, isNew, err := h.o.Attachments.SetTenantDocuments(r.Context(), a, p["t"], p["source"], extOf(r, p))
+	if err != nil {
+		h.serviceErr(w, err, false)
+		return
+	}
+	status := http.StatusOK
+	if isNew {
+		status = http.StatusCreated
+	}
+	reply(w, r, status, tenantDocumentsOf(v, c), "", noStore)
+}
+
+// clearTenantDocuments removes a tenant's visibility of an entry's documents: DELETE
+// /api/v1/tenants/{t}/documents/{source}/extensions/{ext}[?type=], a server administrator's.
+func (h *Handler) clearTenantDocuments(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	a, _ := c.actor()
+	if err := h.o.Attachments.ClearTenantDocuments(r.Context(), a, p["t"], p["source"], extOf(r, p)); err != nil {
+		h.serviceErr(w, err, false)
 		return
 	}
 	noContent(w)
@@ -381,23 +545,24 @@ type kindSummary struct {
 	Latest json.RawMessage `json:"latest"`
 }
 
-// withAttachments fills rows' attachments: the readers-visible heads of each row's body.
-func (h *Handler) withAttachments(r *http.Request, c caller, packageType, name string, rows ...*releaseOut) error {
-	if h.o.Attachments == nil || len(rows) == 0 {
+// withAttachments fills rows' attachments: the readers-visible heads the tenant sees of each row's
+// source's body, for a caller who reads the name's documents (readsDocs; spec 0053 phase 5b-2).
+func (h *Handler) withAttachments(r *http.Request, c caller, channelID, packageType, name string, rows ...*releaseOut) error {
+	if h.o.Attachments == nil || len(rows) == 0 || !c.readsDocs(channelID, packageType, name) {
 		return nil
 	}
-	all, err := h.o.Store.ExtensionAttachments(r.Context(), c.tenant.ID, packageType, name)
+	all, err := h.o.Store.Documents(r.Context(), store.DocumentFilter{PackageType: packageType, Name: name, Tenant: c.tenant.ID})
 	if err != nil || len(all) == 0 {
 		return err
 	}
-	bodies := map[string]bool{}
+	bodies := map[attachment.Body]bool{}
 	for _, o := range rows {
-		bodies[o.BodyHash] = true
+		bodies[attachment.Body{Source: o.source, Hash: o.BodyHash}] = true
 	}
 	readable := attachment.Readable(all, bodies)
 	for _, o := range rows {
 		for _, a := range readable {
-			if a.BodyHash != o.BodyHash {
+			if a.BodyHash != o.BodyHash || a.Source != o.source {
 				continue
 			}
 			if o.Attachments == nil {

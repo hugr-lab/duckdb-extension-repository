@@ -251,35 +251,41 @@ func migrateSQLite() (db, wal []byte, err error) {
 	return db, wal, nil
 }
 
+func sqliteOpen(t testing.TB, path string) *store.Store {
+	t.Helper()
+	st, err := store.OpenSQLite(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+// SQLite opens a migrated, empty SQLite store of the test's own, a copy of the database migrated
+// once per package run, whatever KISTA_TEST_ENGINES selects; the test's cleanup closes it. Tests
+// that need a SQLite store rather than every engine use it instead of migrating a new database.
+func SQLite(t testing.TB) *store.Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "kista.db")
+	if err := sqliteMigrated.copyTo(path); err != nil {
+		t.Fatalf("sqlite: %v", err)
+	}
+	st := sqliteOpen(t, path)
+	if err := st.Migrate(context.Background()); err != nil { // the copy is current: a check
+		t.Fatal(err)
+	}
+	return st
+}
+
 // Engines returns every available engine. SQLite is always there unless KISTA_TEST_ENGINES leaves
 // it out.
 func Engines(t testing.TB) []Engine {
 	t.Helper()
-	sqliteOpen := func(t testing.TB, path string) *store.Store {
-		t.Helper()
-		st, err := store.OpenSQLite(context.Background(), path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { st.Close() })
-		return st
-	}
 	var out []Engine
 	if selected(t, "sqlite") {
 		out = append(out, Engine{
 			Name: "sqlite",
-			Open: func(t testing.TB) *store.Store {
-				t.Helper()
-				path := filepath.Join(t.TempDir(), "kista.db")
-				if err := sqliteMigrated.copyTo(path); err != nil {
-					t.Fatalf("sqlite: %v", err)
-				}
-				st := sqliteOpen(t, path)
-				if err := st.Migrate(context.Background()); err != nil { // the copy is current: a check
-					t.Fatal(err)
-				}
-				return st
-			},
+			Open: SQLite,
 			Fresh: func(t testing.TB, n int) []*store.Store {
 				path := filepath.Join(t.TempDir(), "kista.db")
 				var out []*store.Store
@@ -322,7 +328,7 @@ func Reset(ctx context.Context, st *store.Store) error {
 	if err := store.ExecRaw(ctx, st, "UPDATE channels SET serving_key_id = NULL"); err != nil {
 		return err
 	}
-	for _, table := range []string{"events", "event_pruned", "event_sinks", "download_counts", "download_installers", "usage_counts", "usage_users", "purged_slots", "license_syncs", "licenses", "upstream_names", "upstream_asks", "upstream_cells", "upstream_versions", "upstream_entries", "upstream_platforms", "upstream_keys", "upstreams", "bundle_upload_chunks", "bundle_uploads", "bundle_imports", "blocks", "attachments", "package_group_grants", "package_group_members", "package_groups", "grants", "publisher_keys", "taken_back", "entry_meta", "icon_claims", "icon_tombstones", "issuers", "tenant_audiences", "decisions", "channel_next", "retention_pins", "channel_sources", "channel_follows", "channel_info_names", "release_signatures", "releases", "build_license_keys", "builds", "key_events", "channel_keys", "tenant_credentials", "client_keys",
+	for _, table := range []string{"events", "event_pruned", "event_sinks", "download_counts", "download_installers", "usage_counts", "usage_users", "purged_slots", "license_syncs", "licenses", "upstream_names", "upstream_asks", "upstream_cells", "upstream_versions", "upstream_entries", "upstream_platforms", "upstream_keys", "upstreams", "bundle_upload_chunks", "bundle_uploads", "bundle_imports", "blocks", "attachments", "tenant_documents", "package_group_grants", "package_group_members", "package_groups", "grants", "publisher_keys", "taken_back", "entry_meta", "icon_claims", "icon_tombstones", "issuers", "tenant_audiences", "decisions", "channel_next", "retention_pins", "channel_sources", "channel_follows", "channel_info_names", "release_signatures", "releases", "build_license_keys", "builds", "key_events", "channel_keys", "tenant_credentials", "client_keys",
 		"key_fingerprints", "channel_duckdb_versions", "duckdb_version_c_apis", "channels", "duckdb_versions",
 		"tenant_deletions", "sources", "tenants", "blobs", "deployment", "leases", "bootstrap"} {
 		if err := store.ExecRaw(ctx, st, "DELETE FROM "+table); err != nil {

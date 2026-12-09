@@ -760,8 +760,8 @@ limits:
     group_members: 1000        # per group
     tenant_group_members: 10000
     blocks: 10000
-    attachments: 100000
-    attachment_heads: 20       # per body, kind and origin
+    attachments: 100000        # the documents a source writes of its own
+    attachment_heads: 20       # per source's entry, body, kind and writer
     upstream_entries: 1000     # per upstream
     entry_versions: 100        # per entry
     upstream_keys: 10          # per upstream

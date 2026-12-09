@@ -148,8 +148,9 @@ var writes = map[string]map[string][]audit.Kind{
 	},
 	"attachment.Service": {
 		"Attach": {"attachment.add"}, "SetVisibility": {"attachment.change"}, "Remove": {"attachment.remove"},
-		"RemoveBlockedDocument": {"attachment.remove"},
-		"List":                  nil, "ListOf": nil, "Get": nil, "Content": nil, "ReadContent": nil, "BlockedDocuments": nil,
+		// spec 0053 phase 5b-2: a tenant's visibility of an entry's documents, a server administrator's
+		"SetTenantDocuments": {"documents.set"}, "ClearTenantDocuments": {"documents.clear"},
+		"List": nil, "Get": nil, "Heads": nil, "Labels": nil, "Content": nil, "ReadContent": nil, "TenantDocuments": nil,
 	},
 	"licenses.Service": {
 		"Import": {"license.import"}, "Remove": {"license.remove"}, "SetVisibility": {"license.change"},
@@ -777,16 +778,25 @@ func TestCoverage(t *testing.T) {
 	att := &attachment.Service{Store: st, Blob: bs, Authz: authz.ServerAdmin{}}
 	aclBody := ext(t, nil, "acl", "1.0")
 	ah, _, _ := extfile.HashBody(bytes.NewReader(aclBody[:len(aclBody)-extfile.SignatureSize]), 1<<30)
+	acme := attachment.Scope{Tenant: "acme"}
 	notes := func() (store.Attachment, error) {
-		return att.Attach(rctx, admin, "acme", pkgtype.Of("acl"), attachment.AttachInput{BodyHash: ah.String(), Kind: store.KindNotes,
+		return att.Attach(rctx, admin, acme, pkgtype.Of("acl"), attachment.AttachInput{BodyHash: ah.String(), Kind: store.KindNotes,
 			MediaType: attachment.Markdown, Title: "Notes", Content: []byte("# checked")})
 	}
+	// spec 0053 phase 5b-2: the OS writes as the server, told at the server and in the source's tenant
 	var doc store.Attachment
-	en.expect("attachment.Service.Attach", do(func() (err error) { doc, err = notes(); return err }), "attachment.add")
+	en.expect("attachment.Service.Attach", do(func() (err error) { doc, err = notes(); return err }), "attachment.add", "attachment.add")
 	en.expect("attachment.Service.SetVisibility", do(func() error {
-		_, err := att.SetVisibility(rctx, admin, "acme", pkgtype.Of("acl"), doc.ID, store.VisibleReaders, doc.Version)
+		_, err := att.SetVisibility(rctx, admin, acme, pkgtype.Of("acl"), doc.ID, store.VisibleReaders, doc.Version)
 		return err
-	}), "attachment.change")
+	}), "attachment.change", "attachment.change")
+	en.expect("attachment.Service.SetTenantDocuments", do(func() error {
+		_, _, err := att.SetTenantDocuments(rctx, admin, "acme", "tenant:acme", pkgtype.Of("geo"))
+		return err
+	}), "documents.set", "documents.set") // in the tenant and at the server (the source's tenant is the tenant)
+	en.expect("attachment.Service.ClearTenantDocuments", do(func() error {
+		return att.ClearTenantDocuments(rctx, admin, "acme", "tenant:acme", pkgtype.Of("geo"))
+	}), "documents.clear", "documents.clear")
 	// client keys (spec 0049)
 	if err := signer.GenerateKeyFile(filepath.Join(dir, "client.pem")); err != nil {
 		t.Fatal(err)
@@ -825,12 +835,9 @@ func TestCoverage(t *testing.T) {
 		_, err := en.ks.RetireClient(rctx, admin, "acme", clientKey, 0)
 		return err
 	}), "client_key.retire")
-	en.expect("attachment.Service.Remove", do(func() error { return att.Remove(rctx, admin, "acme", pkgtype.Of("acl"), doc.ID) }), "attachment.remove")
-	en.expect("attachment.Service.Attach", do(func() (err error) { doc, err = notes(); return err }), "attachment.add")
+	en.expect("attachment.Service.Remove", do(func() error { return att.Remove(rctx, admin, acme, pkgtype.Of("acl"), doc.ID) }),
+		"attachment.remove", "attachment.remove")
 	en.expect("release.Service.Block", do(func() error { _, _, err := en.rel.Block(rctx, admin, "acme", ah.String(), "CVE"); return err }), "block.add")
-	en.expect("attachment.Service.RemoveBlockedDocument", do(func() error {
-		return att.RemoveBlockedDocument(rctx, admin, "acme", ah.String(), doc.ID)
-	}), "attachment.remove")
 	// spec 0019, the race: a deletion that starts after an operation's checks, before its first
 	// transaction; the operation is refused as a deleting tenant, or writes nothing
 	serverWide := map[string]bool{"tenants.Service.CreateTenant": true, "tenants.Service.CreateTenantWithLimits": true, "tenants.Service.AddVersion": true, "tenants.Service.AddVersionCAPI": true,

@@ -295,7 +295,7 @@ function Panel({ stage, name, wait, onChanged, onClose, onDone }: {
       {builds.map((b) => (
         <section key={b.what} aria-label={`reports of ${b.what}`} className="flex flex-col gap-1">
           <h4 className="m-0 text-[13px] font-semibold"><Mono>{b.what}</Mono></h4>
-          <Reports ext={name} body={b.body} />
+          <Reports ext={name} body={b.body} source={wait.source} />
         </section>
       ))}
       <Link className="text-[13px]" to={`${base}/catalogue/${seg(name)}`}>Every report of {name}, on its page</Link>

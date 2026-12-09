@@ -112,7 +112,7 @@ the first step of deleting a tenant.
 ### Deleting a tenant
 
 Deleting a tenant removes its channels, keys, releases, grants, issuers, publisher keys, upstreams,
-documents and download statistics, and cannot be undone. The catalogue is the server's: what the
+its visibility of other sources' documents and download statistics, and cannot be undone. The catalogue is the server's: what the
 tenant published that the catalogue keeps stays (below). It takes two steps:
 
 1. **Suspend** the tenant (above). This can be undone.
@@ -176,10 +176,10 @@ for maintenance.
 | Key fingerprints | `key_fingerprints` | forever: a key that signed for this tenant never signs for another |
 | The tenant's events (actor names, reduced client addresses) | `events`, and every configured sink | `events.retention` in the database (sinks keep them as long as they keep anything) |
 | The tenant's sources: its own and its upstreams' | `sources` | forever, marked removed since the delete |
-| What its own source published: every build of it, taken back or not, released or not, with their bodies and licence keys; its take-backs; its entries' metadata and icons; the identifiers they record (`created_by`, `provenance`, `set_by`, a take-back's `taken_by` and reason) | `builds`, `build_license_keys`, `taken_back`, `entry_meta`, blob storage | kept: they are the catalogue's, not the tenant's. A server administrator purges a build (`DELETE /api/v1/catalogue/builds/{id}`, `kista admin catalogue purge <build-id>`: its body goes, its row stays a tombstone) and takes back its versions; the server's other catalogue routes come with spec 0053's phase 5c |
+| What its own source published: every build of it, taken back or not, released or not, with their bodies and licence keys; its take-backs; its entries' metadata and icons; the documents about its builds (spec 0053 phase 5b-2), the server's too; the identifiers they record (`created_by`, `provenance`, `set_by`, a document's `attached_by`, a take-back's `taken_by` and reason) | `builds`, `build_license_keys`, `taken_back`, `entry_meta`, `attachments`, blob storage | kept: they are the catalogue's, not the tenant's. A server administrator purges a build (`DELETE /api/v1/catalogue/builds/{id}`, `kista admin catalogue purge <build-id>`: its body goes, its row stays a tombstone) and takes back its versions; the server's other catalogue routes come with spec 0053's phase 5c |
 | Its upstreams' builds | `builds`, `build_license_keys` | its upstreams are removed with it, so the catalogue keeps none of their builds once no release holds them (the tenant's own releases are reaped): the collector takes each a `gc.grace` after the trim |
 | Bodies | blob storage | a kept build's body stays; another is collected on a collector pass at least `gc.grace` after its last build is gone, and its stream a grace later. With `gc.interval: 0`, nothing goes until `kista admin blob gc -apply` runs. |
-| Attachment contents | blob storage, `attachments/` | collected as orphans by the same passes |
+| Documents of its upstreams' builds | `attachments`, blob storage, `attachments/` | they go with the last build of their body (the collector) |
 | Objects in versioned or object-locked buckets | the bucket | as the bucket's own policy says |
 | Key material | the key sources (Vault, Key Vault, a key file) | until the operator retires it; kista only signs with it |
 | Backups | the operator's database and blob backups | their own retention |

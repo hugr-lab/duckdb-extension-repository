@@ -154,17 +154,26 @@ var catalogue = map[Kind][]string{
 	"credential.change": {"name", "token_url", "client_id", "scope", "audience", "prefix", "key", "fingerprint", "changed"},
 	"credential.remove": {"name"},
 	// identity
-	"issuer.add":              {"name", "url", "algorithms"},
-	"issuer.remove":           {"name", "url"},
-	"issuer.console.set":      {"issuer", "client_id", "audience"},
-	"issuer.console.remove":   {"issuer", "client_id", "audience"},
-	"audience.add":            {"audience"},
-	"audience.remove":         {"audience"},
-	"grant.add":               {"principal", "verbs", "channel", "extension", "extension_group", "package_type"},
-	"grant.remove":            {"principal", "verbs", "channel", "extension", "extension_group", "package_type"},
-	"attachment.add":          {"body_hash", "kind", "origin", "size", "key", "fingerprint"}, // a publisher key's: its id and fingerprint
-	"attachment.remove":       {"body_hash", "kind", "origin", "size"},
-	"attachment.change":       {"body_hash", "kind", "origin", "change"},
+	"issuer.add":            {"name", "url", "algorithms"},
+	"issuer.remove":         {"name", "url"},
+	"issuer.console.set":    {"issuer", "client_id", "audience"},
+	"issuer.console.remove": {"issuer", "client_id", "audience"},
+	"audience.add":          {"audience"},
+	"audience.remove":       {"audience"},
+	"grant.add":             {"principal", "verbs", "channel", "extension", "extension_group", "package_type"},
+	"grant.remove":          {"principal", "verbs", "channel", "extension", "extension_group", "package_type"},
+	// documents (spec 0011; spec 0053 phase 5b-2: a source's entry's, written by the source or the
+	// server; a tenant's own act told in the tenant, the server's at the server and in the source's
+	// tenant; the collector's removal of a server's document at the server, by system:gc): the source
+	// as its writer names it, the writer; a publisher key's: its id and fingerprint
+	"attachment.add":    {"source", "body_hash", "kind", "written_by", "size", "package_type", "key", "fingerprint"},
+	"attachment.remove": {"source", "body_hash", "kind", "written_by", "size", "package_type"},
+	"attachment.change": {"source", "body_hash", "kind", "written_by", "package_type", "change"},
+	// spec 0053 phase 5b-2: a server administrator made an entry's documents visible to a tenant, or
+	// no longer: told in that tenant, at the server and in the source's own tenant (these two naming
+	// the tenant), so a source learns who sees its documents
+	"documents.set":           {"source", "name", "package_type", "tenant"},
+	"documents.clear":         {"source", "name", "package_type", "tenant"},
 	"extension_group.add":     {"name", "description"},
 	"extension_group.remove":  {"name", "description", "members"},
 	"extension_group.change":  {"description"},
@@ -339,7 +348,7 @@ func SubjectForm(k Kind) string {
 	return map[string]string{"tenant": "tenant:<name>", "audience": "tenant:<name>", "version": "version:<name>",
 		"channel": "channel:<channel>", "key": "channel:<channel>/key:<id>", "issuer": "issuer:<name>", "grant": "grant:<id>",
 		"release": release, "block": "block:<body hash>", "upstream": "upstream:<name>",
-		"extension_group": "extension-group:<name>", "attachment": "ext:<name>/attachment:<id>",
+		"extension_group": "extension-group:<name>", "attachment": "ext:<name>/attachment:<id>", "documents": "ext:<name>",
 		"client_key": "client-key:<id>", "credential": "credential:<name>", "license": "license:<name>", "catalogue": "ext:<name>",
 		"follow": "channel:<channel>"}[prefix]
 }

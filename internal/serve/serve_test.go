@@ -34,6 +34,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/symbols"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/symbols/symtest"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
@@ -77,14 +78,7 @@ func cpp(ver string) extfile.Metadata {
 
 func newEnv(t *testing.T, o Options, scheme string) *env {
 	t.Helper()
-	st, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "kista.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	if err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	st := storetest.SQLite(t)
 	dir := t.TempDir()
 	ks := &keys.Service{Store: st, Signers: signer.Resolver{FileDir: dir, AllowFile: true}, Authz: authz.ServerAdmin{}}
 	fsStore, err := fs.Open(filepath.Join(t.TempDir(), "blobs"))

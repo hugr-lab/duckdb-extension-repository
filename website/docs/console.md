@@ -180,10 +180,15 @@ the server's administration or another tenant (each scope signs in on its own).
 | **Events** | auditors | the tenant's events with the API's filters, the kinds' families as chips (`release.*`, a list of them sent as one `kind`), and an event's detail |
 | **Statistics** | administrators, auditors | **Downloads**: per day over 7, 30 or 90 days, and by extension, version or platform; **Usage**: the users per day, and users and events by day, extension or version, with use without a valid licence apart; within the caller's grants |
 
-**Reports** lists the documents attached to a release's body: kind, title, origin (the tenant's
-administrators, or a publisher: one of its keys), date and
-summary. Administrators download a document (saved as a file, never opened)
-and remove it, and attach one on a release's page; tenant administrators also mark it `readers`. A
+**Reports** lists the documents the tenant sees about the name's bodies (a release's page: its
+source's body): kind, title, who wrote it ("the server", or "`<source>` itself": the tenant's own
+source's, written by its administrators or its keys, with who attached it; a server administrator
+sees the server's writer by name), date and summary (spec 0053 phase 5b-2). Administrators download
+a document (saved as a file, never opened), remove the tenant's own source's documents and attach
+one on a release of the tenant's own source (never a report: the server writes reports); tenant
+administrators also mark the tenant's own source's documents `readers`. A document the server wrote
+is shown and downloaded only, to the tenant's principals; a server administrator in the tenant's
+console changes and removes any document, and attaches a report too, as the server. A
 vulnerabilities summary never reads "no findings" while a component is unchecked or unmarked, but
 "N of M components checked"; a scan is flagged stale after 30 days. See [Attachments](attachments.md).
 An upstream whose last run met a route version it does not know says so in a line ("This kista is
@@ -195,10 +200,10 @@ In **Needs a decision**, the row of a version that waits (under a manual rule, o
 is held about that source's version, from one read
 (`GET …/extensions/{ext}/attachments?source=&version=&head=true`):
 
-- who stands behind each report, from kista's record, never from the document: "A publisher's own
-  report, attached by `<who attached it>`" (one of the tenant's keys, `publisher:<tenant>`), or "The
-  tenant's own report, attached by `<principal>`". A
-  publisher's and the tenant's are separate lines;
+- who stands behind each report, from kista's record, never from the document: "The server's
+  report" (a server administrator wrote it, spec 0053 phase 5b-2; to a server administrator, with who
+  attached it), or "`<source>`'s own report" (an upstream source's, as its index brings it). The
+  server's and a source's are separate lines;
 - then its issue, date, depth, the points of attention by kind with their counts, the sections not
   `analysed`, and its coverage of the version's builds as the catalogue holds them ("report held
   for N of M builds; K read"; for a version of one build, whether it was read). The issuer's own
@@ -232,9 +237,9 @@ A `report` document holds its issuer's page. **View page**, in the Reports block
   to a policy; kista's stylesheet states the colours and backgrounds of the body, tables
   (rows, cells, columns, column groups, captions), `font`, `hr` and `marquee` so that none of them
   hides or recolours text.
-- The border around the frame names who attached the page, from the record ("The page of a
-  publisher's own report (`<who attached it>`)", or "The tenant's own report's page"). What the
-  page says is its author's word, not kista's.
+- The border around the frame names who wrote the page, from the record ("The server's report's
+  page", or "The page of `<source>`'s own report"). What the page says is its author's word, not
+  kista's.
 - **Download the page** is the print path (a framed page cannot print itself): a file with the same
   prefix, kista's stylesheet inlined and `style-src 'unsafe-inline'`, then the `html`. Opened, it
   loads nothing, runs no script and submits no form. It is a document of its own, outside any

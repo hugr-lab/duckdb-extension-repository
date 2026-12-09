@@ -275,7 +275,9 @@ const (
 // reapSteps is the order the reaper deletes a tenant's rows in (spec 0019). TestReapCompleteness
 // classifies every table of the schema against it.
 var reapSteps = []reapStep{
-	{"attachments", ofTenant, false},
+	// spec 0053 phase 5b-2: documents are the catalogue's (a source's, kept with its builds); the
+	// tenant's visibility of them is its own
+	{"tenant_documents", ofTenant, false},
 	// spec 0049: a credential names a client key; the keys' fingerprints stay in key_fingerprints
 	{"tenant_credentials", ofTenant, false}, {"client_keys", ofTenant, false},
 	{"package_group_grants", ofTenant, false}, {"package_group_members", ofTenant, false}, {"package_groups", ofTenant, false},
@@ -322,6 +324,8 @@ var GlobalTables = []string{"blobs", "blob_claims", "blob_tombstones", "icon_cla
 	"sources", "builds", "build_license_keys",
 	// spec 0053 phase 5b-1: a take-back outlives its build and its source's tenant
 	"taken_back",
+	// spec 0053 phase 5b-2: a document is about a source's body, and goes with its last build
+	"attachments",
 }
 
 // TenantRows counts a tenant's rows in every table the reaper deletes from (purged_slots by the

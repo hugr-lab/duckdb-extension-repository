@@ -15,7 +15,7 @@ import (
 // its statements and counter, a feed with its keys, channels, cursors, refusals, what it kept and a
 // run's lease, a document a feed brought and one of the tenant's own, grants that hold feed, and
 // bundle uploads that name feeds: the nine tables are gone, the feed's document and lease go, the
-// tenant's document stays and is read and a new one is written without the statement's columns,
+// tenant's document stays (read raw: the test stops at 70, 0071 making attachments again),
 // feed leaves every grant (one with no other verb goes, and one that became the same as an older
 // one), every upload not yet imported that names feeds (a failed one too) is aborted and never
 // completed again, the attestation key's fingerprint stays registered, and a level-62 binary no
@@ -106,7 +106,7 @@ func TestMigrationRemoveFeeds(t *testing.T) {
 				t.Fatalf("%s: %v", q[0], err)
 			}
 		}
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, 70); err != nil {
 			t.Fatal(err)
 		}
 		if n, err := store.CountRaw(ctx, s, "schema_migrations", "version = 63 AND min_reader = 63"); err != nil || n != 1 {
@@ -149,25 +149,13 @@ func TestMigrationRemoveFeeds(t *testing.T) {
 				t.Fatalf("upload %s, aborted, completed again: %v", n, err)
 			}
 		}
-		// the tenant's document stays and is read; the feed's goes
-		if a, err := s.GetAttachment(ctx, tid, id("1")); err != nil || a.ID != id("1") || a.Origin != store.AttachedByTenant {
-			t.Fatalf("the tenant's document: %+v %v", a, err)
+		// the tenant's document stays; the feed's goes (raw reads: 0071 makes the table again, spec 0053
+		// phase 5b-2, so this test stops at 70)
+		if n, err := store.CountRaw(ctx, s, "attachments", "id = ? AND origin = 'tenant'", id("1")); err != nil || n != 1 {
+			t.Fatalf("the tenant's document: %d %v", n, err)
 		}
-		if _, err := s.GetAttachment(ctx, tid, id("2")); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("the feed's document: %v", err)
-		}
-		// a new version of the tenant's document is written and read without the statement's columns
-		next := store.Attachment{TenantID: tid, BodyHash: hash("a"), Kind: "notes", MediaType: "text/markdown", Title: "Notes 2", Size: 5,
-			ContentHash: hash("b"), Summary: "{}", Origin: store.AttachedByTenant, AttachedBy: "os:1:t", Visibility: store.VisibleReaders,
-			Supersedes: id("1")}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertAttachment(ctx, &next) }); err != nil {
-			t.Fatal(err)
-		}
-		if a, err := s.GetAttachment(ctx, tid, next.ID); err != nil || a.Supersedes != id("1") || a.Title != "Notes 2" || a.CreatedAt.IsZero() {
-			t.Fatalf("the new version: %+v %v", a, err)
-		}
-		if n, err := store.CountRaw(ctx, s, "attachments", "id = ? AND issuer_id = id AND issuer = '' AND issued_at = created_at", next.ID); err != nil || n != 1 {
-			t.Fatalf("the columns phase 5b drops are written with their empty values: %d %v", n, err)
+		if n, err := store.CountRaw(ctx, s, "attachments", "id = ?", id("2")); err != nil || n != 0 {
+			t.Fatalf("the feed's document: %d %v", n, err)
 		}
 		ta, err := s.GetTenantAuth(ctx, tid)
 		if err != nil {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mediaTypes, stale, summaryText } from './Reports'
+import { attachableKinds, kindsFor, mediaTypes, ownDocument, stale, summaryText, writtenText } from './Reports'
 import type { Attachment } from './types'
 
 // Spec 0011's summaries in the console: text, by kind.
@@ -23,7 +23,20 @@ describe('reports', () => {
     expect(stale(a, Date.parse('2026-02-20T00:00:00Z'))).toBe(true)
     expect(stale({ ...a, kind: 'sbom' }, Date.parse('2027-01-01T00:00:00Z'))).toBe(false)
   })
-  it('offers the media types the API takes', () => {
+  it('offers the media types the API takes, a report to read only (the server writes it)', () => {
     expect(Object.keys(mediaTypes)).toEqual(['sbom', 'vulnerabilities', 'review', 'provenance', 'notes', 'report'])
+    expect(attachableKinds).toEqual(['sbom', 'vulnerabilities', 'review', 'provenance', 'notes'])
+    expect(kindsFor(false)).toEqual(attachableKinds)
+    expect(kindsFor(true)).toContain('report') // a server administrator attaches as the server
+  })
+  it('names the writer, and changes only what the tenant wrote (spec 0053 phase 5b-2)', () => {
+    expect(writtenText({ written_by: 'server', source: 'tenant:acme' })).toBe('the server')
+    expect(writtenText({ written_by: 'server', source: 'tenant:acme', attached_by: 'server' })).toBe('the server') // masked
+    expect(writtenText({ written_by: 'server', source: 'tenant:acme', attached_by: 'ops|root' })).toBe('the server (ops|root)')
+    expect(writtenText({ written_by: 'source', source: 'tenant:acme', attached_by: 'acme/kc|tom' })).toBe('tenant:acme itself (acme/kc|tom)')
+    expect(ownDocument({ written_by: 'source', source: 'tenant:acme' }, 'acme')).toBe(true)
+    expect(ownDocument({ written_by: 'server', source: 'tenant:acme' }, 'acme')).toBe(false)
+    expect(ownDocument({ written_by: 'source', source: 'upstream:core' }, 'acme')).toBe(false)
+    expect(ownDocument({ written_by: 'source', source: 'tenant:other' }, 'acme')).toBe(false)
   })
 })

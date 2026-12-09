@@ -212,10 +212,13 @@ provider. See [Access](access.md).
 
 ## Attachments
 
-An **attachment** is a document about one body: an SBOM, a vulnerability report, a review, a
-provenance statement, a report or notes. It is bound to the body hash, so it never applies to
-another binary, and it is read only through a release the caller may see. Attachments come from the
-tenant itself: an administrator, or its CI with a publisher key. See [Attachments](attachments.md).
+An **attachment** is a document about one body of a catalogue entry: an SBOM, a vulnerability
+report, a review, a provenance statement, a report or notes. It is bound to the entry's source and
+the body hash, so it never applies to another binary. It is written by its source (a tenant about
+its own builds: an administrator, or its CI with a publisher key) or by the server (any source's, a
+report always). A tenant sees its own source's documents and those of an entry a server
+administrator made visible to it; its install holders read them through a release they may see,
+with a token. See [Attachments](attachments.md).
 
 
 ## Licences

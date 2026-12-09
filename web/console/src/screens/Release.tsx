@@ -116,7 +116,7 @@ export function Release() {
           <pre className="m-0 overflow-x-auto rounded-md bg-surface-soft p-4 font-mono text-[13px]">{JSON.stringify(r.provenance, null, 2)}</pre>
         </Card>
       )}
-      <Reports ext={r.name} body={r.body_hash} />
+      <Reports ext={r.name} body={r.body_hash} source={r.source} />
       <Confirm
         open={pending !== null}
         title={`${pending ?? ''} ${r.name} ${r.version} (${r.platform})`}

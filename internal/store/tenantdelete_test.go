@@ -115,9 +115,13 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 		{"INSERT INTO package_group_members (group_id, tenant_id, package, added_at, added_by) VALUES (?, ?, 'acl', ?, 'os:1:t')", []any{id("x"), tid, now}},
 		{"INSERT INTO package_group_grants (id, tenant_id, group_id, issuer_id, kind, value, verbs, created_at, created_by) " +
 			"VALUES (?, ?, ?, ?, 'role', 'dev', 'install', ?, 'os:1:t')", []any{id("y"), tid, id("x"), id("i"), now}},
-		{"INSERT INTO attachments (id, tenant_id, body_hash, kind, media_type, title, size, content_hash, summary, origin, attached_by, visibility, " +
-			"feedable, version, created_at, issuer, issuer_id, issued_at) VALUES (?, ?, ?, 'notes', 'text/markdown', 'n', 1, ?, '{}', 'tenant', " +
-			"'os:1:t', 'administrators', ?, 1, ?, '', ?, ?)", []any{id("d"), tid, hash, hash, false, now, id("d"), now}},
+		// spec 0053 phase 5b-2: a document of its own source's body, kept (the server's table, it goes
+		// with the body's last build), and its visibility of an upstream's entry's documents, reaped
+		{"INSERT INTO attachments (id, source, package_type, name, body_hash, kind, media_type, title, size, content_hash, summary, written_by, " +
+			"attached_by, visibility, version, created_at) VALUES (?, ?, 'duckdb_extension', 'acl', ?, 'notes', 'text/markdown', 'n', 1, ?, '{}', " +
+			"'source', 'os:1:t', 'administrators', 1, ?)", []any{id("d"), own, hash, hash, now}},
+		{"INSERT INTO tenant_documents (tenant_id, package_type, source, name, set_by, set_at) VALUES (?, 'duckdb_extension', ?, 'json', 'os:1:t', ?)",
+			[]any{tid, "upstream:" + id("u"), now}},
 		{"INSERT INTO bundle_uploads (id, tenant_id, size, chunk_size, options, state, attempts, created_by, created_at, updated_at) " +
 			"VALUES (?, ?, 10, 10, '{}', 'uploading', 0, 'os:1:t', ?, ?)", []any{id("u"), tid, now, now}},
 		{"INSERT INTO bundle_upload_chunks (upload_id, n, object_key, size, sha256, received_at) VALUES (?, 0, 'uploads/x', 10, ?, ?)",
@@ -330,9 +334,10 @@ func TestReapTenant(t *testing.T) {
 			t.Fatalf("tombstone: %+v %v", tomb, err)
 		}
 		// spec 0053 phase 5a-4: the catalogue and the sources' rows are the server's: the reaper keeps
-		// the deleted tenant's builds, their keys and its entries' metadata, and its removed sources
+		// the deleted tenant's builds, their keys and its entries' metadata, and its removed sources;
+		// phase 5b-2: its documents
 		for table, where := range map[string]string{"builds": "source = ?", "entry_meta": "source = ?",
-			"build_license_keys": "build_id IN (SELECT id FROM builds WHERE source = ?)", "taken_back": "source = ?"} {
+			"build_license_keys": "build_id IN (SELECT id FROM builds WHERE source = ?)", "taken_back": "source = ?", "attachments": "source = ?"} {
 			if n, err := store.CountRaw(ctx, s, table, where, store.TenantSource(gone.ID)); err != nil || n == 0 {
 				t.Errorf("the reaper took the deleted tenant's %s: %d %v", table, n, err)
 			}

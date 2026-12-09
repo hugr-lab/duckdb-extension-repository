@@ -73,20 +73,29 @@ const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is Record<strin
 /** An open string of a document, quoted: it is the issuer's word, not kista's. */
 const quoted = (s: string) => `"${s}"`
 
-type Behind = Pick<Attachment, 'origin' | 'attached_by'>
+type Behind = Pick<Attachment, 'written_by' | 'source' | 'attached_by'>
 
-/** Who stands behind a report, from its record, never from the document: a publisher (one of the
- * tenant's publisher keys, publisher:<tenant>, or a principal holding publish, attaching as itself),
- * or the tenant (its administrators). */
+/** Who wrote a document, from its record, never from the document (spec 0053 phase 5b-2): the
+ * server (its operator, the report's issuer: a report is the server's to write), or its source itself
+ * (the tenant's administrators or its keys; an upstream's, as an index brought it). */
+export function writerText(a: Behind) {
+  return a.written_by === 'server' ? 'the server' : `${a.source || 'the source'} itself`
+}
+
+/** Who attached it, when the record names more than its writer: a tenant sees the server's writer
+ * masked as "server" (as its events show the actor), which the writer's own words already say. */
+const by = (a: Behind) => (a.attached_by && a.attached_by !== 'server' ? `, attached by ${a.attached_by}` : '')
+
+/** Who stands behind a report, from its record. */
 export function reportBehind(a: Behind) {
-  if (a.origin === 'publisher') return `A publisher's own report${a.attached_by ? `, attached by ${a.attached_by}` : ''}`
-  return `The tenant's own report${a.attached_by ? `, attached by ${a.attached_by}` : ''}`
+  if (a.written_by === 'server') return `The server's report${by(a)}`
+  return `${a.source || 'The source'}'s own report${by(a)}`
 }
 
 /** The label of the border around a report's page. */
 export function reportPageLabel(a: Behind) {
-  if (a.origin === 'publisher') return `The page of a publisher's own report${a.attached_by ? ` (${a.attached_by})` : ''}`
-  return "The tenant's own report's page"
+  if (a.written_by === 'server') return "The server's report's page"
+  return `The page of ${a.source || 'the source'}'s own report`
 }
 
 /** A report's points of attention, in words: none with kinds_evaluated 0 or absent is "not
@@ -158,9 +167,10 @@ export function vulnerabilitiesText(s: Record<string, unknown>) {
   return parts.join('; ')
 }
 
-type Held = Pick<Attachment, 'id' | 'kind' | 'body_hash' | 'origin' | 'attached_by' | 'summary' | 'issued_at' | 'head'>
+type Held = Pick<Attachment, 'id' | 'kind' | 'body_hash' | 'source' | 'written_by' | 'attached_by' | 'summary' | 'issued_at' | 'head'>
 
-const sourceOf = (a: Held) => `${a.origin} ${a.attached_by ?? ''}`
+/** A line's writer: the server, or the source itself (never merged). */
+const sourceOf = (a: Held) => `${a.written_by} ${a.source} ${a.attached_by ?? ''}`
 
 /** The documents of the Reports block with each body's report heads in the row's order: where a
  * producer did not chain its issues, the highest issue first. Nothing else moves. */
@@ -188,7 +198,7 @@ export interface RowLine {
 }
 
 /** The lines on the row of a version that waits for a decision, from the chain heads held about its
- * builds: per origin (a publisher's and the tenant's administrators' are separate lines, never merged) each report
+ * builds: per writer (the server's and the source's own are separate lines, never merged) each report
  * once (a report covers the version's builds, one document per body), the highest issue first; then
  * the vulnerabilities. Empty: no report is held. builds is the number of the version's builds, when
  * the catalogue told it: a report held for fewer says so. */
@@ -218,7 +228,7 @@ export function rowLines(heads: Held[], date = (iso: string) => iso, builds?: nu
     })),
     vulnerabilities: vulns.map((a) => ({
       key: a.id,
-      behind: a.origin === 'publisher' ? "A publisher's own vulnerabilities document" : "The tenant's own vulnerabilities document",
+      behind: a.written_by === 'server' ? "The server's vulnerabilities document" : `${a.source || 'The source'}'s own vulnerabilities document`,
       text: vulnerabilitiesText(a.summary ?? {}),
     })),
   }

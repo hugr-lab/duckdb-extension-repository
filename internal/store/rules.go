@@ -841,6 +841,13 @@ func (t *Tx) PurgeBuild(ctx context.Context, tenantID, id string) (Build, error)
 	if _, err := t.exec(ctx, "DELETE FROM build_license_keys WHERE build_id = ?", id); err != nil {
 		return Build{}, err
 	}
+	// spec 0053 phase 5b-2: the source's own documents of the body go with it (a body is one build of
+	// a source's entry), so the same body published again starts with none; the tombstone keeps the
+	// server's. Their objects are collected as orphans.
+	if _, err := t.exec(ctx, "DELETE FROM attachments WHERE source = ? AND package_type = ? AND name = ? AND body_hash = ? AND written_by = ?",
+		b.Source, b.PackageType, b.Name, b.BodyHash, WriterSource); err != nil {
+		return Build{}, err
+	}
 	// spec 0041: the last build of a (source, name) takes its decisions with it
 	if err := t.dropEntryDecisions(ctx, b.PackageType, b.Source, b.Name); err != nil {
 		return Build{}, err

@@ -21,8 +21,8 @@ type Ceilings struct {
 	GroupMembers         int // per group
 	TenantGroupMembers   int // per tenant, every group
 	Blocks               int
-	Attachments          int
-	AttachmentHeads      int // per (body, kind, origin)
+	Attachments          int // per writing source (spec 0053 phase 5b-2)
+	AttachmentHeads      int // per (source, type, name, body, kind, writer)
 	UpstreamEntries      int // per upstream
 	EntryVersions        int // per entry
 	UpstreamKeys         int // per upstream
@@ -103,7 +103,7 @@ func SetCeilings(c Ceilings) {
 	MaxPublisherKeys, MaxSigningKeys, MaxIssuers, MaxGrants = c.PublisherKeys, c.SigningKeys, c.Issuers, c.Grants
 	MaxPackageGroups, MaxGroupMembers, MaxTenantMembers = c.PackageGroups, c.GroupMembers, c.TenantGroupMembers
 	MaxBlocks = c.Blocks
-	MaxTenantAttachments, MaxAttachmentHeads = c.Attachments, c.AttachmentHeads
+	MaxSourceAttachments, MaxAttachmentHeads = c.Attachments, c.AttachmentHeads
 	MaxUpstreamEntries, MaxEntryVersions, MaxUpstreamKeys = c.UpstreamEntries, c.EntryVersions, c.UpstreamKeys
 	MaxUpstreamCells, MaxTenantCells, MaxDiscoveredNames = c.UpstreamCells, c.TenantCells, c.DiscoveredNames
 	MaxCredentials = c.Credentials
@@ -115,7 +115,7 @@ func CurrentCeilings() Ceilings {
 	return Ceilings{
 		Channels: MaxChannels, Upstreams: MaxUpstreams, PublisherKeys: MaxPublisherKeys,
 		SigningKeys: MaxSigningKeys, Issuers: MaxIssuers, Grants: MaxGrants, PackageGroups: MaxPackageGroups,
-		GroupMembers: MaxGroupMembers, TenantGroupMembers: MaxTenantMembers, Blocks: MaxBlocks, Attachments: MaxTenantAttachments,
+		GroupMembers: MaxGroupMembers, TenantGroupMembers: MaxTenantMembers, Blocks: MaxBlocks, Attachments: MaxSourceAttachments,
 		AttachmentHeads: MaxAttachmentHeads, UpstreamEntries: MaxUpstreamEntries,
 		EntryVersions: MaxEntryVersions, UpstreamKeys: MaxUpstreamKeys, UpstreamCells: MaxUpstreamCells,
 		TenantCells: MaxTenantCells, DiscoveredNames: MaxDiscoveredNames, Credentials: MaxCredentials, MaxHold: MaxHold,
