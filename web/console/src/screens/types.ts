@@ -78,16 +78,20 @@ export interface Event {
   request: string
 }
 
-/** A document about a body (spec 0011), as the management API shows it. */
+/** A document about a body (spec 0011), as the management API shows it: spec 0053 phase 5b-2, a
+ * source's entry's, written by the source or by the server. */
 export interface Attachment {
   id: string
+  /** the entry's source as the tenant names it: tenant:<name>, upstream:<name> */
+  source: string
   body_hash: string
   kind: string
   media_type: string
   title: string
   size: number
   summary: Record<string, unknown>
-  origin: string // tenant or publisher
+  /** source (the source itself: the tenant's administrators or its keys) or server */
+  written_by: string
   issued_at: string
   attached_by?: string
   supersedes?: string

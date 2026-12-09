@@ -2,14 +2,16 @@ import { useRef, useState } from 'react'
 import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, Table, when } from '../components/ui'
 import { useLoad, useTenant } from '../lib/context'
 import { ApiError, type Client, seg } from '../lib/http'
-import { orderReports, reportText, staleScanOf, vulnerabilitiesText } from '../lib/report'
+import { orderReports, reportText, staleScanOf, vulnerabilitiesText, writerText } from '../lib/report'
 import { ReportPage } from './ReportPage'
 import type { Attachment, Release } from './types'
 
-// The Reports block (spec 0011): the documents about an extension's bodies, as their summaries
-// computed at intake, rendered as text. A document is untrusted: it is downloaded as bytes, and
-// never rendered by the console itself. The one exception is a report's page (spec 0045), the
+// The Reports block (spec 0011): the documents about an extension's bodies the tenant sees, as their
+// summaries computed at intake, rendered as text. A document is untrusted: it is downloaded as bytes,
+// and never rendered by the console itself. The one exception is a report's page (spec 0045), the
 // issuer's own html, shown as it is in an isolated frame under kista's stylesheet (ReportPage).
+// Spec 0053 phase 5b-2: a document is its writer's, the tenant's own source's or the server's; the
+// tenant changes only what its own source wrote, and attaches anything but a report (the server's).
 
 /** The media types each kind takes (the API's closed list). */
 export const mediaTypes: Record<string, [string, string][]> = {
@@ -64,13 +66,19 @@ export function stale(a: Attachment, now = Date.now()) {
   return staleScanOf(a, now)
 }
 
-const origins: Record<string, string> = { tenant: 'the tenant', publisher: 'a publisher' }
-
-/** Who stands behind a document: the tenant (its administrators), or a publisher (one of its publisher
- * keys). */
-export function originText(a: Pick<Attachment, 'origin' | 'attached_by'>) {
-  return `${origins[a.origin] ?? a.origin}${a.attached_by ? ` (${a.attached_by})` : ''}`
+/** Who wrote a document: the server, or its source itself; who attached it, to its writer. */
+export function writtenText(a: Pick<Attachment, 'written_by' | 'source' | 'attached_by'>) {
+  return `${writerText(a)}${a.attached_by ? ` (${a.attached_by})` : ''}`
 }
+
+/** Whether the tenant wrote a document: its own source's, written by the source (spec 0053 phase
+ * 5b-2). Only those it changes. */
+export function ownDocument(a: Pick<Attachment, 'written_by' | 'source'>, tenant: string) {
+  return a.written_by === 'source' && a.source === `tenant:${tenant}`
+}
+
+/** The kinds a tenant attaches: every one but a report, which is the server's to write. */
+export const attachableKinds = Object.keys(mediaTypes).filter((k) => k !== 'report')
 
 const fileExt = (mt: string) => (mt === 'text/markdown' ? 'md' : 'json')
 
@@ -116,16 +124,18 @@ export interface Showing {
   privately: string[]
 }
 
-/** The Reports block of an extension, or of one of its bodies (a release page: attach there). */
-export function Reports(props: { ext: string; body?: string }) {
+/** The Reports block of an extension, or of one of its bodies (a release page: attach there, when the
+ * body is the tenant's own source's), narrowed to one source's when given (a release's: spec 0053
+ * phase 5b-2, a document is about a source's body). */
+export function Reports(props: { ext: string; body?: string; source?: string }) {
   const { perms } = useTenant()
   // only for who may read them: no request is sent that would be refused
   if (!perms.extensionAdmin(props.ext) && !perms.canAudit) return null
   return <ReportsBlock {...props} />
 }
 
-function ReportsBlock({ ext, body }: { ext: string; body?: string }) {
-  const { client, api, perms } = useTenant()
+function ReportsBlock({ ext, body, source }: { ext: string; body?: string; source?: string }) {
+  const { client, api, perms, tenant } = useTenant()
   const base = `${api}/extensions/${seg(ext)}/attachments`
   const { data, error, loading, reload } = useLoad(
     () => every<Attachment>(client, body ? `${base}?${new URLSearchParams({ body_hash: body })}` : base, 'attachments'),
@@ -181,9 +191,11 @@ function ReportsBlock({ ext, body }: { ext: string; body?: string }) {
     }
   }
   // a body's report heads as the waiting version's row has them: the highest issue first
-  const rows = orderReports(data ?? [])
+  const rows = orderReports((data ?? []).filter((a) => !source || a.source === source))
+  // the tenant attaches to its own source's bodies only
+  const attachable = manage && body && (!source || source === `tenant:${tenant}`)
   return (
-    <Card title="Reports" actions={manage && body ? <Button tone="outline" onClick={() => setAttaching(true)}>Attach</Button> : undefined}>
+    <Card title="Reports" actions={attachable ? <Button tone="outline" onClick={() => setAttaching(true)}>Attach</Button> : undefined}>
       {failure != null && <ErrorBox error={failure} />}
       {attaching && body && (
         <AttachForm
@@ -204,7 +216,7 @@ function ReportsBlock({ ext, body }: { ext: string; body?: string }) {
             ['Title', (a) => <span title={a.media_type}>{a.title}</span>],
             ...(body ? [] : ([['Body', (a: Attachment) => <Mono>{a.body_hash.slice(0, 12)}</Mono>]] as [string, (a: Attachment) => React.ReactNode][])),
             ['Summary', (a) => <span className="whitespace-pre-wrap break-words">{summaryText(a.kind, a.summary ?? {})}</span>],
-            ['Origin', (a) => <span className="break-words">{originText(a)}</span>],
+            ['Written by', (a) => <span className="break-words">{writtenText(a)}</span>],
             ['Dated', (a) => (
               <span>
                 {when(dated(a))}
@@ -223,12 +235,12 @@ function ReportsBlock({ ext, body }: { ext: string; body?: string }) {
                   <Button tone="outline" expanded={viewing === a.id} onClick={() => setViewing(viewing === a.id ? '' : a.id)}>View page</Button>
                 )}
                 <Button onClick={() => download(a)}>Download</Button>
-                {perms.tenantAdmin && (
+                {perms.tenantAdmin && ownDocument(a, tenant) && (
                   <Button tone="outline" onClick={() => ask({ a, change: a.visibility === 'readers' ? 'administrators' : 'readers' })}>
                     {a.visibility === 'readers' ? 'Hide from readers' : 'Show to readers'}
                   </Button>
                 )}
-                {manage && <Button tone="danger-outline" onClick={() => ask({ a, change: 'remove' })}>Remove</Button>}
+                {manage && ownDocument(a, tenant) && <Button tone="danger-outline" onClick={() => ask({ a, change: 'remove' })}>Remove</Button>}
               </span>
             )],
           ]}
@@ -301,7 +313,7 @@ function AttachForm({ base, body, onDone }: { base: string; body: string; onDone
             setKind(e.target.value)
             setMt(mediaTypes[e.target.value][0][0])
           }}>
-            {Object.keys(mediaTypes).map((k) => <option key={k} value={k}>{k}</option>)}
+            {attachableKinds.map((k) => <option key={k} value={k}>{k}</option>)}
           </select>
         </Field>
         <Field label="Format">
@@ -316,7 +328,8 @@ function AttachForm({ base, body, onDone }: { base: string; body: string; onDone
       <Field label="Document" hint="Kept as is; the console shows only its summary, computed by kista.">
         <input type="file" required onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
       </Field>
-      <Note>An administrators-only document: show it to readers once attached, if it is meant for them.</Note>
+      <Note>A document of the tenant's own build, administrators-only: show it to readers once attached, if it is meant for them. A
+        report is the server's to write.</Note>
       <div>
         <Button type="submit" tone="brand" disabled={busy || !file || !title || titleBytes > 200}>Attach</Button>
       </div>

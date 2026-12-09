@@ -45,7 +45,7 @@ function useTheme(ref: React.RefObject<HTMLElement | null>): ReportTheme | null 
 /** The frame: an empty sandbox, the prefixed document, a border labelled with who the page is from.
  * A link in the page that navigates the frame is refused by the console's policy and leaves the
  * browser's blocked page in it: "Show the page again" builds the frame anew. */
-export function ReportFrame({ a, html, stylesheet = reportStylesheet() }: { a: Pick<Attachment, 'origin' | 'attached_by'>; html: string;
+export function ReportFrame({ a, html, stylesheet = reportStylesheet() }: { a: Pick<Attachment, 'written_by' | 'source' | 'attached_by'>; html: string;
   /** kista's report stylesheet; given in tests */
   stylesheet?: string }) {
   const label = reportPageLabel(a)

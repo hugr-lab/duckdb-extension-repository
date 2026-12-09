@@ -10,7 +10,7 @@ import {
 } from './report'
 import { RowReports, buildsOf, versionsCache } from '../screens/Decisions'
 import { ReportFrame, ReportLines, ReportPage } from '../screens/ReportPage'
-import { summaryText } from '../screens/Reports'
+import { Reports, summaryText } from '../screens/Reports'
 import type { Attachment } from '../screens/types'
 
 // On Node 26 Response.blob() makes jsdom's Blob in this environment, which has no text() (a browser's
@@ -74,8 +74,8 @@ describe('the report frame', () => {
     expect(policyURL(sheet)).toBe(true)
   })
   it('has an empty sandbox and a border that names who attached it from the record', () => {
-    render(<ReportFrame a={{ origin: 'publisher', attached_by: 'publisher:acme' }} html={hostile} />)
-    const frame = screen.getByTitle("The page of a publisher's own report (publisher:acme)") as HTMLIFrameElement
+    render(<ReportFrame a={{ written_by: 'server', source: 'tenant:acme', attached_by: 'ops|root' }} html={hostile} />)
+    const frame = screen.getByTitle("The server's report's page") as HTMLIFrameElement
     expect(frame.tagName).toBe('IFRAME')
     expect(frame.getAttribute('sandbox')).toBe('') // present and empty: no allow-scripts, no allow-same-origin, nothing
     expect(frame.hasAttribute('src')).toBe(false)
@@ -84,15 +84,15 @@ describe('the report frame', () => {
     const doc = frame.getAttribute('srcdoc') ?? ''
     expect(doc.endsWith(hostile)).toBe(true)
     expect(doc.startsWith('<!doctype html><html data-kista-theme="light"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src http')).toBe(true)
-    expect(screen.getByRole('group', { name: "The page of a publisher's own report (publisher:acme)" })).toBeTruthy()
+    expect(screen.getByRole('group', { name: "The server's report's page" })).toBeTruthy()
     // the page itself is in no element of the console's document
     expect(document.querySelector('script')).toBeNull()
     expect(document.body.textContent).not.toContain('alert(1)')
   })
   it("follows the console's theme, which its prefix carries", async () => {
     document.documentElement.dataset.kistaTheme = 'dark'
-    render(<ReportFrame a={{ origin: 'tenant' }} html="<p>x</p>" />)
-    const frame = screen.getByTitle("The tenant's own report's page")
+    render(<ReportFrame a={{ written_by: 'server', source: 'tenant:acme' }} html="<p>x</p>" />)
+    const frame = screen.getByTitle("The server's report's page")
     expect(frame.getAttribute('srcdoc')).toContain('<html data-kista-theme="dark">')
     document.documentElement.dataset.kistaTheme = 'light'
     await waitFor(() => expect(frame.getAttribute('srcdoc')).toContain('<html data-kista-theme="light">'))
@@ -100,10 +100,10 @@ describe('the report frame', () => {
     delete document.documentElement.dataset.kistaTheme
   })
   it('builds the frame anew on "Show the page again", after a link left the browser\'s blocked page in it', () => {
-    render(<ReportFrame a={{ origin: 'tenant' }} html="<p>x</p>" />)
-    const before = screen.getByTitle("The tenant's own report's page")
+    render(<ReportFrame a={{ written_by: 'server', source: 'tenant:acme' }} html="<p>x</p>" />)
+    const before = screen.getByTitle("The server's report's page")
     fireEvent.click(screen.getByRole('button', { name: 'Show the page again' }))
-    const after = screen.getByTitle("The tenant's own report's page")
+    const after = screen.getByTitle("The server's report's page")
     expect(after).not.toBe(before) // another element: the browser loads its srcdoc again
     expect(after.getAttribute('sandbox')).toBe('')
     expect(after.getAttribute('srcdoc')).toBe(before.getAttribute('srcdoc'))
@@ -120,7 +120,7 @@ describe('the report frame', () => {
       if (n instanceof HTMLIFrameElement) seen.push(n.getAttribute('srcdoc') ?? '')
     })))
     record.observe(container, { childList: true, subtree: true })
-    render(<ReportFrame a={{ origin: 'tenant' }} html="<p>x</p>" />, { container })
+    render(<ReportFrame a={{ written_by: 'server', source: 'tenant:acme' }} html="<p>x</p>" />, { container })
     const frame = container.querySelector('iframe')!
     expect(frame.getAttribute('srcdoc')).toContain('<html data-kista-theme="dark">')
     expect(frame.getAttribute('sandbox')).toBe('')
@@ -128,9 +128,9 @@ describe('the report frame', () => {
     host.remove()
     delete document.documentElement.dataset.kistaTheme
   })
-  it('names the tenant and a publisher', () => {
-    expect(reportPageLabel({ origin: 'publisher', attached_by: 'publisher:acme' })).toBe("The page of a publisher's own report (publisher:acme)")
-    expect(reportPageLabel({ origin: 'tenant' })).toBe("The tenant's own report's page")
+  it('names the writer: the server, or the source itself', () => {
+    expect(reportPageLabel({ written_by: 'server', source: 'tenant:acme', attached_by: 'ops|root' })).toBe("The server's report's page")
+    expect(reportPageLabel({ written_by: 'source', source: 'upstream:enterest' })).toBe("The page of upstream:enterest's own report")
   })
 })
 
@@ -189,10 +189,10 @@ const summary = {
 
 describe("a report's row texts", () => {
   it('begins with who stands behind the report, from the record', () => {
-    expect(reportBehind({ origin: 'tenant', attached_by: 'acme/kc|tom' })).toBe("The tenant's own report, attached by acme/kc|tom")
-    expect(reportBehind({ origin: 'tenant' })).toBe("The tenant's own report")
-    // a publisher's is never the tenant's own
-    expect(reportBehind({ origin: 'publisher', attached_by: 'publisher:acme' })).toBe("A publisher's own report, attached by publisher:acme")
+    expect(reportBehind({ written_by: 'server', source: 'tenant:acme' })).toBe("The server's report")
+    expect(reportBehind({ written_by: 'server', source: 'tenant:acme', attached_by: 'ops|root' })).toBe("The server's report, attached by ops|root")
+    // the source's own is never the server's (an upstream's, as an index brings it)
+    expect(reportBehind({ written_by: 'source', source: 'upstream:enterest' })).toBe("upstream:enterest's own report")
   })
   it('says issue, date, depth, attention, open sections and whether the build was read, open strings quoted', () => {
     expect(reportText(summary)).toBe('issue 2 · 2026-11-16T09:00:00Z · depth "static_v1" · attention: "network" 3, "process" 1 · ' +
@@ -254,26 +254,25 @@ describe('a vulnerabilities summary', () => {
 
 const held = (over: Partial<Attachment>): Attachment => ({
   id: 'd1', body_hash: 'a'.repeat(64), kind: 'report', media_type: 'application/vnd.kista.report+json', title: 'Report', size: 1, summary,
-  origin: 'publisher', attached_by: 'publisher:acme', issued_at: '2026-11-16T09:00:00Z', head: true, ...over,
+  source: 'tenant:acme', written_by: 'server', issued_at: '2026-11-16T09:00:00Z', head: true, ...over,
 })
 
 describe('the row of a waiting version', () => {
-  it("keeps a publisher's and the tenant's reports on separate lines, each report once, the highest issue first", () => {
+  it("keeps the server's and the source's own reports on separate lines, each report once, the highest issue first", () => {
     const lines = rowLines([
       held({ id: 'd1' }),
       held({ id: 'd2', body_hash: 'b'.repeat(64), summary: { ...summary, read: false } }), // the same report, about the version's other build
       held({ id: 'd3', summary: { ...summary, issue: 1 } }), // a head its producer did not chain
-      held({ id: 'd4', origin: 'tenant', attached_by: 'acme/kc|tom', summary: { ...summary, report: 'own', issue: 7 } }),
+      held({ id: 'd4', source: 'upstream:enterest', written_by: 'source', summary: { ...summary, report: 'own', issue: 7 } }),
       held({ id: 'd6', head: false, summary: { ...summary, issue: 8 } }),
       held({ id: 'v1', kind: 'vulnerabilities', summary: { findings: 0, components: 10, checked: 4 }, issued_at: '2026-11-15T00:00:00Z' }),
     ])
-    expect(lines.reports.map((l) => l.behind)).toEqual(["A publisher's own report, attached by publisher:acme",
-      "A publisher's own report, attached by publisher:acme", "The tenant's own report, attached by acme/kc|tom"])
+    expect(lines.reports.map((l) => l.behind)).toEqual(["The server's report", "The server's report", "upstream:enterest's own report"])
     expect(lines.reports[0].text).toContain('issue 2 ·')
     expect(lines.reports[0].text).toContain('report held for 2 of 2 builds; 1 read')
     expect(lines.reports[1].text).toContain('issue 1 ·')
     expect(lines.reports[2].text).toContain('issue 7 ·')
-    expect(lines.vulnerabilities).toEqual([{ key: 'v1', behind: "A publisher's own vulnerabilities document", text: '4 of 10 components checked' }])
+    expect(lines.vulnerabilities).toEqual([{ key: 'v1', behind: "The server's vulnerabilities document", text: '4 of 10 components checked' }])
     expect(rowLines([]).reports).toEqual([])
   })
   it("counts a report's coverage against the version's builds", () => {
@@ -283,10 +282,9 @@ describe('the row of a waiting version', () => {
     expect(rowLines([held({ id: 'd1' })], (iso) => iso, 1).reports[0].text).toContain('this build was read')
     const v = rowLines([held({ id: 'v1', kind: 'vulnerabilities', summary: { findings: 0 } })])
     expect(v.vulnerabilities[0].text).toBe('no findings')
-    // a publisher's report is its own line, never the tenant's
-    const p = rowLines([held({ id: 'd1', origin: 'publisher', attached_by: 'publisher:acme' }),
-      held({ id: 'd2', origin: 'tenant', attached_by: 'acme/kc|tom' })])
-    expect(p.reports.map((l) => l.behind)).toEqual(["A publisher's own report, attached by publisher:acme", "The tenant's own report, attached by acme/kc|tom"])
+    // the server's report is its own line, never the source's
+    const p = rowLines([held({ id: 'd1', written_by: 'server' }), held({ id: 'd2', source: 'upstream:enterest', written_by: 'source' })])
+    expect(p.reports.map((l) => l.behind)).toEqual(["The server's report", "upstream:enterest's own report"])
   })
   it("orders a body's unchained report heads by issue in the Reports block, and moves nothing else", () => {
     const row = (id: string, kind: string, body: string, issue: number, head = true) => ({ id, kind, body_hash: body, head, summary: { issue } })
@@ -319,11 +317,44 @@ function tenant(ui: React.ReactNode, perms = new Perms(true)) {
     </MemoryRouter>)
 }
 
+describe('the Reports card (spec 0053 phase 5b-2)', () => {
+  const docs = [
+    held({ id: 'own', kind: 'notes', media_type: 'text/markdown', title: 'Our notes', source: 'tenant:acme', written_by: 'source', attached_by: 'acme/kc|tom',
+      summary: { first_line: 'checked' }, visibility: 'administrators' }),
+    held({ id: 'srv', title: 'The review', visibility: 'readers' }),
+    held({ id: 'up', title: "A mirror's report", source: 'upstream:core', written_by: 'source', visibility: 'readers' }),
+  ]
+  it("names each document's writer and offers to change only the tenant's own", async () => {
+    api(() => json({ attachments: docs }))
+    tenant(<Reports ext="geo" body={'a'.repeat(64)} source="tenant:acme" />)
+    await waitFor(() => expect(screen.getByText('Our notes')).toBeTruthy())
+    expect(screen.getByText('tenant:acme itself (acme/kc|tom)')).toBeTruthy()
+    expect(screen.getByText('the server')).toBeTruthy()
+    expect(screen.queryByText("A mirror's report")).toBeNull() // another source's body
+    expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: /^(Show to|Hide from) readers$/ })).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Attach' })).toBeTruthy()
+  })
+  it("offers no attaching on another source's body, and no report among the kinds", async () => {
+    api(() => json({ attachments: docs }))
+    tenant(<Reports ext="geo" body={'a'.repeat(64)} source="upstream:core" />)
+    await waitFor(() => expect(screen.getByText("A mirror's report")).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'Attach' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull()
+    cleanup()
+    api(() => json({ attachments: [] }))
+    tenant(<Reports ext="geo" body={'a'.repeat(64)} source="tenant:acme" />)
+    fireEvent.click(await waitFor(() => screen.getByRole('button', { name: 'Attach' })))
+    const kinds = [...(screen.getByLabelText('Kind') as HTMLSelectElement).options].map((o) => o.value)
+    expect(kinds).not.toContain('report')
+  })
+})
+
 describe('the row, read', () => {
   it('reads the heads of the source\'s version once and shows the lines', async () => {
     const calls = api(() => json({ attachments: [held({})] }))
     tenant(<ReportLines name="geo" source="upstream:core" version="1.2.0" />)
-    await waitFor(() => expect(screen.getByText("A publisher's own report, attached by publisher:acme")).toBeTruthy())
+    await waitFor(() => expect(screen.getByText("The server's report")).toBeTruthy())
     expect(calls).toHaveLength(1)
     expect(calls[0].path).toBe('/api/v1/tenants/acme/extensions/geo/attachments')
     const q = new URLSearchParams(calls[0].search)
@@ -353,7 +384,7 @@ describe("a report's page, read", () => {
     const page = hostile.replace(/<meta http-equiv[^>]*>/, '') // everything else an issuer might try
     api(() => new Response(JSON.stringify({ envelope: 'kista.report.v1', html: page }), { status: 200, headers: { 'Content-Type': 'application/vnd.kista.report+json' } }))
     tenant(<ReportPage a={held({})} base="/tenants/acme/extensions/geo/attachments" onClose={() => {}} />)
-    const frame = await waitFor(() => screen.getByTitle("The page of a publisher's own report (publisher:acme)")) as HTMLIFrameElement
+    const frame = await waitFor(() => screen.getByTitle("The server's report's page")) as HTMLIFrameElement
     expect(frame.getAttribute('sandbox')).toBe('')
     expect((frame.getAttribute('srcdoc') ?? '').endsWith(page)).toBe(true)
     expect(screen.getByText(/To print it, download the page/)).toBeTruthy()
@@ -362,7 +393,7 @@ describe("a report's page, read", () => {
   it('offers no download of a page that carries http-equiv, and still frames it', async () => {
     api(() => new Response(JSON.stringify({ html: '<h1>Report</h1><META HTTP-EQUIV="refresh" content="0;url=https://evil.example/">' }), { status: 200 }))
     tenant(<ReportPage a={held({})} base="/tenants/acme/extensions/geo/attachments" onClose={() => {}} />)
-    const frame = await waitFor(() => screen.getByTitle("The page of a publisher's own report (publisher:acme)")) as HTMLIFrameElement
+    const frame = await waitFor(() => screen.getByTitle("The server's report's page")) as HTMLIFrameElement
     expect(frame.getAttribute('sandbox')).toBe('')
     expect(screen.queryByRole('button', { name: 'Download the page' })).toBeNull()
     expect(screen.getByText(/This page cannot be downloaded: it carries an/).textContent).toContain('http-equiv or srcdoc instruction')
@@ -401,11 +432,11 @@ describe("a waiting version's reads", () => {
     expect([reads, calls.length, container.textContent]).toEqual([0, 0, ''])
   })
   it('says what to do by case when the page cannot be framed', () => {
-    render(<ReportFrame a={{ origin: 'tenant' }} html="<p>x</p>" stylesheet="not a url" />)
+    render(<ReportFrame a={{ written_by: 'server', source: 'tenant:acme' }} html="<p>x</p>" stylesheet="not a url" />)
     expect(screen.getByText('The page cannot be shown here: download it instead.')).toBeTruthy()
     expect(document.querySelector('iframe')).toBeNull()
     cleanup()
-    render(<ReportFrame a={{ origin: 'tenant' }} html={'<meta http-equiv="refresh" content="0">'} stylesheet="not a url" />)
+    render(<ReportFrame a={{ written_by: 'server', source: 'tenant:acme' }} html={'<meta http-equiv="refresh" content="0">'} stylesheet="not a url" />)
     expect(screen.getByText('The page cannot be shown here, and it cannot be downloaded either: it carries an http-equiv or srcdoc instruction, which a downloaded file would follow.')).toBeTruthy()
     expect(screen.queryByText(/download it instead/)).toBeNull()
   })
