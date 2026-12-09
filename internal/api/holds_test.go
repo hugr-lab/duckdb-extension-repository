@@ -79,9 +79,10 @@ func TestHoldRoutes(t *testing.T) {
 }
 
 // Spec 0053 phase 5b-1: a key's removal with take_back_since takes back every version of the
-// tenant's own source with a build the key published at or after the time, wholly (rows the
-// source's, the reason naming the key), and answers them; older versions and another key's are not
-// taken back. purge_held is gone (400 naming take_back_since), and a time that is not RFC 3339 is 400.
+// tenant's own source with a build the key published at or after the time, wholly (the reason "its
+// publisher key was removed", naming no key: the fingerprint is the removal's event's), and answers
+// them; older versions and another key's are not taken back. purge_held is gone (400 naming
+// take_back_since); a time that is not RFC 3339 is 400, and so is one in the future (the key stays).
 func TestKeyRemovalTakesBack(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
@@ -111,7 +112,8 @@ func TestKeyRemovalTakesBack(t *testing.T) {
 	}
 	key := m.signers[ci].id
 	for q, want := range map[string]string{"?purge_held=true": "take_back_since", "?take_back_since=yesterday": "RFC 3339",
-		"?take_back_since=" + since.Format(time.RFC3339) + "&take_back_since=x": "once", "?x=1": "take_back_since"} {
+		"?take_back_since=" + since.Format(time.RFC3339) + "&take_back_since=x": "once", "?x=1": "take_back_since",
+		"?take_back_since=" + time.Now().UTC().Add(time.Hour).Format(time.RFC3339): "in the future"} {
 		if r := m.call(t, "DELETE", T+"/publisher-keys/"+key+q, ta, ""); r.status != 400 || !strings.Contains(string(r.body), want) {
 			t.Errorf("%s: %d %s", q, r.status, r.body)
 		}
@@ -127,8 +129,8 @@ func TestKeyRemovalTakesBack(t *testing.T) {
 	if r := m.call(t, "GET", "/api/v1/tenants/acme/whoami", ci, ""); r.status != 401 {
 		t.Errorf("the removed key: %d", r.status)
 	}
-	// 1.1 taken back wholly (its build's row and the version's), the source's to lift; 1.0 and the
-	// other key's version are not
+	// 1.1 taken back wholly (its build's row and the version's); 1.0 and the other key's version are
+	// not
 	var rows struct {
 		TakeBacks []map[string]any `json:"take_backs"`
 	}
@@ -138,9 +140,11 @@ func TestKeyRemovalTakesBack(t *testing.T) {
 	}
 	fp := m.signers[ci].fp
 	for _, row := range rows.TakeBacks {
-		if row["name"] != "newext" || row["version"] != "1.1" || row["written_by"] != store.WrittenBySource ||
-			row["reason"] != "publisher key "+fp+" removed" {
+		if row["name"] != "newext" || row["version"] != "1.1" || row["reason"] != "its publisher key was removed" {
 			t.Errorf("a row: %v", row)
+		}
+		if _, ok := row["written_by"]; ok {
+			t.Errorf("a row names its writer: %v", row)
 		}
 	}
 	if r := m.call(t, "GET", T+"/catalogue?name=newext", ta, ""); !strings.Contains(string(r.body), `"withdrawn":["1.1"]`) {
@@ -155,8 +159,11 @@ func TestKeyRemovalTakesBack(t *testing.T) {
 		t.Errorf("the removal's event: %s", r.body)
 	}
 	if r := m.call(t, "GET", T+"/events?kind=catalogue.withdrawn", ta, ""); !strings.Contains(string(r.body), `"version":"1.1"`) ||
-		!strings.Contains(string(r.body), "publisher key "+fp+" removed") {
+		!strings.Contains(string(r.body), "its publisher key was removed") || strings.Contains(string(r.body), fp) {
 		t.Errorf("the take-back's event: %s", r.body)
+	}
+	if r := m.call(t, "GET", T+"/events?kind=publisher.key.remove", ta, ""); !strings.Contains(string(r.body), fp) {
+		t.Errorf("the removal's event names no fingerprint: %s", r.body)
 	}
 	// a key removed without it takes nothing back (204)
 	if r := m.call(t, "DELETE", T+"/publisher-keys/"+m.signers[ci2].id, ta, ""); r.status != 204 {

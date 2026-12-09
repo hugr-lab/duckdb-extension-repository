@@ -210,10 +210,11 @@ func takeBackEvents(t *testing.T, en *env, tenant, kind string) []store.Event {
 	return evs
 }
 
-// Spec 0053 phase 5b-1: a take-back is its source's tenant's administrators' (admin on the name, its
-// own source only) and a server administrator's (any source, named tenant:<name> or upstream:<id>);
-// a publisher key, a principal without admin and another tenant's administrator are refused; a
-// tenant's route names no source.
+// Spec 0053 phase 5b-1: a take-back is its source's tenant's administrators' (admin on the tenant, its
+// own source only, a version it holds a build of, a tombstone included) and a server administrator's
+// (any source, named tenant:<name> or upstream:<id>, a version not arrived too); a lift is a server
+// administrator's alone; a publisher key, a principal without admin and another tenant's
+// administrator are refused; a tenant's route names no source.
 func TestTakeBackAccess(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p, land := publisherPlacing(t, en)
@@ -229,7 +230,7 @@ func TestTakeBackAccess(t *testing.T) {
 			if _, err := p.rel.TakeBack(ctx, a, "", "tenant:acme", "", "geo", "1.0", "CVE"); !errors.Is(err, authz.ErrDenied) {
 				t.Errorf("%s takes back on the server's route: %v", name, err)
 			}
-			if _, err := p.rel.LiftTakeBack(ctx, a, "acme", "", "", "geo", "1.0"); !errors.Is(err, authz.ErrDenied) {
+			if _, err := p.rel.LiftTakeBack(ctx, a, "tenant:acme", "", "geo", "1.0"); !errors.Is(err, authz.ErrDenied) {
 				t.Errorf("%s lifts: %v", name, err)
 			}
 			if _, err := p.rel.TakeBacks(ctx, a, "acme", store.TakeBackFilter{}); !errors.Is(err, authz.ErrDenied) {
@@ -254,28 +255,49 @@ func TestTakeBackAccess(t *testing.T) {
 				t.Errorf("%+v: %v", c, err)
 			}
 		}
-		// the tenant's administrator takes back its own: the source's rows; the server any source's
+		// the tenant's administrator takes back its own, a version it holds a build of; the server any
+		// source's, one that has not arrived too
+		if _, err := p.rel.TakeBack(ctx, tenantAdmin, "acme", "", "", "geo", "9.9", "CVE"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("the tenant takes back a version it has no build of: %v", err)
+		}
 		tb, err := p.rel.TakeBack(ctx, tenantAdmin, "acme", "", "", "geo", "1.0", "CVE-2026-0001")
 		if err != nil || tb.Source != "tenant:acme" || len(tb.Rows) != 2 || len(tb.Builds) != 1 {
 			t.Fatalf("the tenant's take-back: %+v %v", tb, err)
 		}
 		for _, r := range tb.Rows {
-			if r.WrittenBy != store.WrittenBySource || r.By != tenantAdmin.String() {
+			if r.By != tenantAdmin.String() {
 				t.Errorf("a row: %+v", r)
 			}
 		}
 		if tb, err := p.rel.TakeBack(ctx, admin, "", "upstream:"+u.ID, "", "json", "1.0", "pulled"); err != nil || tb.Source != "upstream:"+u.ID ||
-			len(tb.Rows) != 1 || tb.Rows[0].WrittenBy != store.WrittenByServer {
+			len(tb.Rows) != 1 {
 			t.Fatalf("the server's take-back of an upstream's version: %+v %v", tb, err)
 		}
-		// another tenant's lift finds none of acme's; the tenant lists its own source's only
-		if _, err := p.rel.LiftTakeBack(ctx, admin, "beta", "", "", "geo", "1.0"); !errors.Is(err, store.ErrNotFound) {
-			t.Errorf("beta lifts acme's: %v", err)
+		// a purged build's tombstone is a build of its version: the tenant takes it back
+		must(t, func() error { return land("geo", "1.1", "linux_amd64") })
+		bs, err := p.st.SourceBuilds(ctx, p.tenantID, "duckdb_extension", p.own, "geo")
+		if err != nil {
+			t.Fatal(err)
 		}
-		if rows, err := p.rel.TakeBacks(ctx, tenantAdmin, "acme", store.TakeBackFilter{}); err != nil || len(rows) != 2 || rows[0].Label != "tenant:acme" {
+		for _, b := range bs {
+			if b.PackageVersion == "1.1" {
+				if _, err := p.rel.PurgeEntry(ctx, admin, "acme", b.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if tb, err := p.rel.TakeBack(ctx, tenantAdmin, "acme", "", "", "geo", "1.1", "CVE"); err != nil || len(tb.Rows) != 2 {
+			t.Fatalf("a tombstone's version: %+v %v", tb, err)
+		}
+		// a lift is the server's alone: the tenant's administrator is refused
+		if _, err := p.rel.LiftTakeBack(ctx, tenantAdmin, "tenant:acme", "", "geo", "1.1"); !errors.Is(err, authz.ErrDenied) {
+			t.Errorf("the tenant's administrator lifts: %v", err)
+		}
+		// the tenant lists its own source's only
+		if rows, err := p.rel.TakeBacks(ctx, tenantAdmin, "acme", store.TakeBackFilter{}); err != nil || len(rows) != 4 || rows[0].Label != "tenant:acme" {
 			t.Errorf("the tenant's list: %+v %v", rows, err)
 		}
-		if rows, err := p.rel.TakeBacks(ctx, admin, "", store.TakeBackFilter{}); err != nil || len(rows) != 3 {
+		if rows, err := p.rel.TakeBacks(ctx, admin, "", store.TakeBackFilter{}); err != nil || len(rows) != 5 {
 			t.Errorf("the server's list: %+v %v", rows, err)
 		}
 		if rows, err := p.rel.TakeBacks(ctx, admin, "", store.TakeBackFilter{Source: "upstream:" + u.ID}); err != nil || len(rows) != 1 ||
@@ -286,10 +308,11 @@ func TestTakeBackAccess(t *testing.T) {
 }
 
 // Spec 0053 phase 5b-1: a take-back marks the version's builds, so its release is served and placed
-// nowhere; the act is told in the source's tenant and at the server, with who took it back and why;
-// taking back again changes nothing. The source's tenant lifts what it took back (served again,
-// placed by the rules that never placed it), never what the server took back; the server's take-back
-// makes the source's rows its own, and the server lifts any.
+// nowhere; the act is told in the source's tenant and at the server, with who took it back and why.
+// The same reason by the same actor again changes nothing; a new reason (the server's, or the
+// tenant's) is taken back again: the rows take it, the holding channels are bumped (their snapshots
+// serve it) and it is told again (already). Only the server lifts: served again, placed by the rules
+// that never placed it.
 func TestTakeBack(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p, land := publisherPlacing(t, en)
@@ -302,37 +325,50 @@ func TestTakeBack(t *testing.T) {
 			t.Fatalf("placed: %q", got)
 		}
 		en.rel.Authz = metaRoles{}
-		served := func() int {
+		snaps := &release.Snapshots{Store: p.st}
+		snapshot := func() *release.Snapshot {
 			t.Helper()
 			prod, err := p.st.GetChannel(ctx, "acme", "prod")
 			if err != nil {
 				t.Fatal(err)
 			}
-			snap, err := (&release.Snapshots{Store: p.st}).Get(ctx, prod)
+			snap, err := snaps.Get(ctx, prod)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return len(snap.Releases)
+			return snap
+		}
+		served := func() int { return len(snapshot().Releases) }
+		reason := func() string {
+			t.Helper()
+			rows := snapshot().RevokedRows(release.Everything)
+			if len(rows) != 1 {
+				t.Fatalf("the revoked rows: %+v", rows)
+			}
+			return rows[0].Reason
 		}
 		tb, err := p.rel.TakeBack(ctx, tenantAdmin, "acme", "", "", "geo", "1.0", "CVE-2026-0001")
 		if err != nil || tb.Already || len(tb.Rows) != 2 || len(tb.Builds) != 1 {
 			t.Fatalf("taken back: %+v %v", tb, err)
 		}
-		if served() != 0 {
+		if served() != 0 || reason() != "CVE-2026-0001" {
 			t.Fatal("a taken-back release served")
 		}
 		for _, tenant := range []string{"acme", ""} {
 			evs := takeBackEvents(t, en, tenant, "catalogue.withdrawn")
 			if len(evs) != 1 || evs[0].Actor != tenantAdmin.String() || evs[0].Subject != "ext:geo" ||
 				!strings.Contains(evs[0].Data, `"by":"`+tenantAdmin.String()+`"`) || !strings.Contains(evs[0].Data, `"reason":"CVE-2026-0001"`) ||
-				!strings.Contains(evs[0].Data, `"source":"tenant:acme"`) || !strings.Contains(evs[0].Data, `"channels":1`) {
+				!strings.Contains(evs[0].Data, `"source":"tenant:acme"`) || !strings.Contains(evs[0].Data, `"channels":1`) ||
+				strings.Contains(evs[0].Data, `"already"`) {
 				t.Fatalf("%q's event: %+v", tenant, evs)
 			}
 		}
 		if rows, err := p.st.TakeBacks(ctx, store.TakeBackFilter{Name: "geo"}); err != nil || len(rows) != 2 || rows[0].FannedAt.IsZero() {
 			t.Fatalf("the rows, fanned out (no other tenant holds them): %+v %v", rows, err)
 		}
-		if again, err := p.rel.TakeBack(ctx, tenantAdmin, "acme", "", "", "geo", "1.0", "again"); err != nil || !again.Already {
+		// the same reason by the same actor: nothing changes, nothing is told
+		if again, err := p.rel.TakeBack(ctx, tenantAdmin, "acme", "", "", "geo", "1.0", "CVE-2026-0001"); err != nil || !again.Already ||
+			len(again.Rows) != 0 {
 			t.Fatalf("again: %+v %v", again, err)
 		}
 		if n := len(takeBackEvents(t, en, "", "catalogue.withdrawn")); n != 1 {
@@ -342,36 +378,41 @@ func TestTakeBack(t *testing.T) {
 		if served() != 0 {
 			t.Fatal("placed again")
 		}
-		// the tenant lifts its own: served again
-		l, err := p.rel.LiftTakeBack(ctx, tenantAdmin, "acme", "", "", "geo", "1.0")
-		if err != nil || len(l.Rows) != 2 || len(l.Builds) != 1 {
-			t.Fatalf("the tenant's lift: %+v %v", l, err)
+		// the tenant's administrator lifts nothing: a lift is the server's
+		if _, err := p.rel.LiftTakeBack(ctx, tenantAdmin, "tenant:acme", "", "geo", "1.0"); !errors.Is(err, authz.ErrDenied) {
+			t.Fatalf("the tenant lifts: %v", err)
 		}
-		if served() != 1 {
-			t.Fatal("a lifted release not served")
+		// the server takes back what the tenant took back: its reason served from then on (the
+		// channel bumped in the take-back's transaction), told again
+		prod, err := p.st.GetChannel(ctx, "acme", "prod")
+		if err != nil {
+			t.Fatal(err)
 		}
-		for _, tenant := range []string{"acme", ""} {
-			if evs := takeBackEvents(t, en, tenant, "catalogue.lift"); len(evs) != 1 || !strings.Contains(evs[0].Data, `"by":"`+tenantAdmin.String()+`"`) {
-				t.Fatalf("%q's lift event: %+v", tenant, evs)
-			}
-		}
-		// the server's take-back of what the tenant took back: the server's to lift
-		must(t, func() error {
-			_, err := p.rel.TakeBack(ctx, tenantAdmin, "acme", "", "", "geo", "1.0", "CVE")
-			return err
-		})
 		tb, err = p.rel.TakeBack(ctx, admin, "", "tenant:acme", "", "geo", "1.0", "CVE-2026-0002")
-		if err != nil || tb.Already || len(tb.Rows) != 2 || tb.Rows[0].WrittenBy != store.WrittenByServer || tb.Rows[0].By != admin.String() {
+		if err != nil || !tb.Already || len(tb.Rows) != 2 || tb.Rows[0].By != admin.String() || tb.Rows[0].Reason != "CVE-2026-0002" ||
+			len(tb.Builds) != 0 {
 			t.Fatalf("the server's take-back: %+v %v", tb, err)
 		}
-		if _, err := p.rel.LiftTakeBack(ctx, tenantAdmin, "acme", "", "", "geo", "1.0"); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("the tenant lifts the server's: %v", err)
+		if after, err := p.st.GetChannel(ctx, "acme", "prod"); err != nil || after.ReleaseVersion <= prod.ReleaseVersion {
+			t.Fatalf("not bumped: %d -> %d %v", prod.ReleaseVersion, after.ReleaseVersion, err)
 		}
-		if _, err := p.rel.LiftTakeBack(ctx, admin, "", "tenant:acme", "", "geo", "1.0"); err != nil {
+		if got := reason(); got != "CVE-2026-0002" {
+			t.Fatalf("the served reason: %q", got)
+		}
+		if evs := takeBackEvents(t, en, "", "catalogue.withdrawn"); len(evs) != 2 || !strings.Contains(evs[0].Data, `"already":true`) ||
+			!strings.Contains(evs[0].Data, `"reason":"CVE-2026-0002"`) {
+			t.Fatalf("the server's take-back told: %+v", evs)
+		}
+		if _, err := p.rel.LiftTakeBack(ctx, admin, "tenant:acme", "", "geo", "1.0"); err != nil {
 			t.Fatal(err)
 		}
 		if served() != 1 {
 			t.Fatal("not served after the server's lift")
+		}
+		for _, tenant := range []string{"acme", ""} {
+			if evs := takeBackEvents(t, en, tenant, "catalogue.lift"); len(evs) != 1 || !strings.Contains(evs[0].Data, `"by":"`+admin.String()+`"`) {
+				t.Fatalf("%q's lift event: %+v", tenant, evs)
+			}
 		}
 		// a version the rule never placed: placed once lifted
 		must(t, func() error {
@@ -382,7 +423,7 @@ func TestTakeBack(t *testing.T) {
 			t.Fatalf("a taken-back version arrived: %v", err)
 		}
 		must(t, func() error {
-			_, err := p.rel.LiftTakeBack(ctx, admin, "", "tenant:acme", "", "geo", "2.0")
+			_, err := p.rel.LiftTakeBack(ctx, admin, "tenant:acme", "", "geo", "2.0")
 			return err
 		})
 		must(t, func() error { return land("geo", "2.0", "linux_amd64") })
@@ -489,8 +530,23 @@ func TestTakeBackFanOut(t *testing.T) {
 		if rows, err := p.st.UnfannedTakeBacks(ctx, clock, 10); err != nil || len(rows) != 0 {
 			t.Fatalf("fanned out: %+v %v", rows, err)
 		}
+		// taken back again with a new reason: beta's channel bumped again and beta told again, with
+		// the new reason (at least once)
+		before, err := en.st.GetChannel(ctx, "beta", "prod")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tb, err := p.rel.TakeBack(ctx, admin, "", "tenant:acme", "", "geo", "1.0", "CVE-2026-0004"); err != nil || !tb.Already || len(tb.Rows) != 2 {
+			t.Fatalf("taken back again: %+v %v", tb, err)
+		}
+		if after, err := en.st.GetChannel(ctx, "beta", "prod"); err != nil || after.ReleaseVersion <= before.ReleaseVersion {
+			t.Fatalf("beta's channel not bumped again: %d -> %d %v", before.ReleaseVersion, after.ReleaseVersion, err)
+		}
+		if evs := takeBackEvents(t, en, "beta", "catalogue.withdrawn"); len(evs) != 2 || !strings.Contains(evs[0].Data, `"reason":"CVE-2026-0004"`) {
+			t.Fatalf("beta told the new reason: %+v", evs)
+		}
 		// the lift reaches beta too, without who lifted it
-		if _, err := p.rel.LiftTakeBack(ctx, admin, "", "tenant:acme", "", "geo", "1.0"); err != nil {
+		if _, err := p.rel.LiftTakeBack(ctx, admin, "tenant:acme", "", "geo", "1.0"); err != nil {
 			t.Fatal(err)
 		}
 		if evs := takeBackEvents(t, en, "beta", "catalogue.lift"); len(evs) != 1 || evs[0].Actor != "system:take-back" ||

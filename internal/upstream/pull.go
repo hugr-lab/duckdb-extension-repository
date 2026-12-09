@@ -459,7 +459,7 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	if lazy { // spec 0032: first requests have a gate of their own per host and tenant, so a run does not hold them back
 		gate = s.gates().host("ask "+u.TenantID+" "+pu.Host, s.Config.lazyPerHost())
 	}
-	room, err := s.newBodyRoom(ctx, u) // spec 0038: checked before the download
+	room, err := s.newBodyRoom(ctx, u, false) // spec 0038: checked before the download
 	if err != nil {
 		if lazy { // a fetch that cannot start, as above
 			p.putFailed(ctx, u, m, "the catalogue's use could not be read")

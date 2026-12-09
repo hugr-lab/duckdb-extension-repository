@@ -99,6 +99,10 @@ type Build struct {
 	// body, keeping its slot taken in its source; offered, placed, served and counted nowhere until
 	// the same body arrives again and revives it. Zero: not purged.
 	PurgedAt time.Time
+	// WithdrawnReason is a taken-back build's reason, its row's (spec 0053 phase 5b-1: the reason
+	// goes with the mark wherever it is shown, never who took it back), as the reads that show
+	// builds read it (SourceBuilds); every other read leaves it empty.
+	WithdrawnReason string
 }
 
 // Purged reports whether the build is a tombstone (spec 0053 phase 5b-1: PurgedAt).
@@ -157,15 +161,22 @@ const buildCols = `id, source, name, package_version, platform, abi, duckdb_vers
 c_api_patch, body_hash, origin, origin_signature, created_at, created_by, checked, visibility, provenance, package_type,
 publisher_key_id, landed, withdrawn_at, body_len, purged_at`
 
-func scanBuild(r interface{ Scan(...any) error }) (Build, error) {
+// takenBackReason is the select-list member of a taken-back build's (b) reason, its own row's (spec
+// 0053 phase 5b-1: the reason goes with the mark wherever it is shown; at most one row, the row's
+// key being the build's); NULL for a build not taken back.
+const takenBackReason = `CASE WHEN b.withdrawn_at IS NULL THEN NULL ELSE (SELECT tb.reason FROM taken_back tb WHERE tb.source = b.source
+AND tb.package_type = b.package_type AND tb.name = b.name AND tb.package_version = b.package_version AND tb.platform = b.platform
+AND tb.body_hash = b.body_hash) END`
+
+func scanBuild(r interface{ Scan(...any) error }, extra ...any) (Build, error) {
 	var b Build
 	var dv sql.NullString
 	var ma, mi, pa sql.NullInt64
 	var prov, key sql.NullString
 	var n sql.NullInt64
-	err := r.Scan(&b.ID, &b.Source, &b.Name, &b.PackageVersion, &b.Platform, &b.ABI, &dv, &ma, &mi, &pa,
+	err := r.Scan(append([]any{&b.ID, &b.Source, &b.Name, &b.PackageVersion, &b.Platform, &b.ABI, &dv, &ma, &mi, &pa,
 		&b.BodyHash, &b.Origin, &b.OriginSignature, scanTime{&b.CreatedAt}, &b.CreatedBy, &b.Checked, &b.Visibility, &prov, &b.PackageType,
-		&key, &b.Landed, scanTime{&b.WithdrawnAt}, &n, scanTime{&b.PurgedAt})
+		&key, &b.Landed, scanTime{&b.WithdrawnAt}, &n, scanTime{&b.PurgedAt}}, extra...)...)
 	b.DuckDBVersion, b.Provenance, b.PublisherKeyID = dv.String, prov.String, key.String
 	b.BodyLen = n.Int64
 	if ma.Valid {
@@ -328,9 +339,12 @@ origin_signature = ?, checked = ?, visibility = ?, provenance = ?, publisher_key
 		}
 		return err
 	}
-	rv := *b
-	rv.ID, rv.CreatedAt, rv.Landed, rv.PurgedAt, rv.WithdrawnAt = cur.ID, now, false, time.Time{}, time.Time{}
-	rv.BodyLen = cur.BodyLen
+	// the row as stored now: the tombstone's own members (its id, slot, version, platform and
+	// footer), the arrival's facts the update wrote
+	rv := cur
+	rv.CreatedAt, rv.CreatedBy, rv.Origin, rv.OriginSignature, rv.Checked = now, b.CreatedBy, b.Origin, sig, b.Checked
+	rv.Visibility, rv.Provenance, rv.PublisherKeyID = b.Visibility, b.Provenance, b.PublisherKeyID
+	rv.Landed, rv.PurgedAt, rv.WithdrawnAt = false, time.Time{}, time.Time{}
 	if b.BodyLen > 0 {
 		rv.BodyLen = b.BodyLen
 	}
@@ -763,21 +777,25 @@ type Candidate struct {
 	ABI, DuckDBVersion, BodyHash string
 	CAPI                         *CAPI
 	// Withdrawn says its build was taken back (spec 0033 phase B; spec 0053 phase 5b-1): the release
-	// is served nowhere, and shown as withdrawn, with its take-back's reason (WithdrawnReason, which
-	// RevokedReleases reads; every other read leaves it empty).
+	// is served nowhere, and shown as taken back, with its take-back's reason (WithdrawnReason, which
+	// every read of a release reads: the reason goes with the mark wherever it is shown).
 	Withdrawn       bool
 	WithdrawnReason string
 }
 
-const candidateCols = releaseCols + ", b.abi, b.duckdb_version, b.c_api_major, b.c_api_minor, b.c_api_patch, b.body_hash, b.withdrawn_at"
+const candidateCols = releaseCols + ", b.abi, b.duckdb_version, b.c_api_major, b.c_api_minor, b.c_api_patch, b.body_hash, b.withdrawn_at, " +
+	takenBackReason
 
 func scanCandidate(r interface{ Scan(...any) error }, extra ...any) (Candidate, error) {
 	var c Candidate
-	var dv sql.NullString
+	var dv, reason sql.NullString
 	var ma, mi, pa sql.NullInt64
 	var withdrawn time.Time
-	rel, err := scanRelease(r, append([]any{&c.ABI, &dv, &ma, &mi, &pa, &c.BodyHash, scanTime{&withdrawn}}, extra...)...)
+	rel, err := scanRelease(r, append([]any{&c.ABI, &dv, &ma, &mi, &pa, &c.BodyHash, scanTime{&withdrawn}, &reason}, extra...)...)
 	c.Release, c.DuckDBVersion, c.Withdrawn = rel, dv.String, !withdrawn.IsZero()
+	if c.Withdrawn {
+		c.WithdrawnReason = reason.String
+	}
 	if ma.Valid {
 		c.CAPI = &CAPI{int(ma.Int64), int(mi.Int64), int(pa.Int64)}
 	}
@@ -815,27 +833,8 @@ func (s *Store) ChannelReleases(ctx context.Context, channelID string) ([]Candid
 // build's reason is its row's (spec 0053 phase 5b-1: the reason goes with the mark wherever it is
 // shown; who took it back does not).
 func (s *Store) RevokedReleases(ctx context.Context, channelID string) ([]Candidate, error) {
-	rows, err := s.db.QueryContext(ctx, s.d.rebind("SELECT "+candidateCols+`, tb.reason FROM releases r JOIN builds b ON b.id = r.build_id
-LEFT JOIN taken_back tb ON tb.source = b.source AND tb.package_type = b.package_type AND tb.name = b.name
-AND tb.package_version = b.package_version AND tb.platform = b.platform AND tb.body_hash = b.body_hash
-WHERE r.channel_id = ? AND (b.withdrawn_at IS NOT NULL OR r.state = 'yanked') ORDER BY r.created_at, r.id`), channelID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Candidate
-	for rows.Next() {
-		var reason sql.NullString
-		c, err := scanCandidate(rows, &reason)
-		if err != nil {
-			return nil, err
-		}
-		if c.Withdrawn {
-			c.WithdrawnReason = reason.String
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
+	return s.candidates(ctx, "SELECT "+candidateCols+` FROM releases r JOIN builds b ON b.id = r.build_id
+WHERE r.channel_id = ? AND (b.withdrawn_at IS NOT NULL OR r.state = 'yanked') ORDER BY r.created_at, r.id`, channelID)
 }
 
 // ListReleases lists a channel's releases (optionally of one name), newest first.

@@ -83,18 +83,23 @@ func (t *Tx) SourceBuilds(ctx context.Context, tenantID, packageType, source, na
 }
 
 func sourceBuilds(ctx context.Context, d *Dialect, query queryFn, tenantID, packageType, source, name string) ([]Build, error) {
-	// spec 0053 phase 5b-1: a purged build's tombstone is placed nowhere
-	rows, err := query(ctx, "SELECT "+buildCols+" FROM builds WHERE package_type = ? AND source = ? AND name = ? AND source IN "+d.ofTenant()+
-		" AND purged_at IS NULL ORDER BY created_at, id", packageType, source, name, tenantID)
+	// spec 0053 phase 5b-1: a purged build's tombstone is placed nowhere; a taken-back build's
+	// reason is read with it
+	rows, err := query(ctx, "SELECT "+prefixed("b.", buildCols)+", "+takenBackReason+" FROM builds b WHERE b.package_type = ? AND b.source = ? "+
+		"AND b.name = ? AND b.source IN "+d.ofTenant()+" AND b.purged_at IS NULL ORDER BY b.created_at, b.id", packageType, source, name, tenantID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []Build
 	for rows.Next() {
-		b, err := scanBuild(rows)
+		var reason sql.NullString
+		b, err := scanBuild(rows, &reason)
 		if err != nil {
 			return nil, err
+		}
+		if b.Withdrawn() {
+			b.WithdrawnReason = reason.String
 		}
 		out = append(out, b)
 	}
@@ -511,15 +516,14 @@ var ErrCatalogueSlot = errors.New("store: the source's slot holds another body; 
 var ErrCatalogueFull = errors.New("store: the source's catalogue is full")
 
 // SourceUsage is the bytes of one of a tenant's sources' backlog in the catalogue (spec 0053 phase
-// 5b-1): the bodies of its builds that are stored, landed or not collected yet (a released build's
-// too: a release no longer takes it out of the catalogue), a purged build's tombstone counting
-// nothing; and its entries' icons (spec 0036: icon_bytes), whether or not the entries still have
-// builds.
+// 5b-1, catalogue.max_bytes): the stored bodies of its builds no release holds, landed or not
+// collected yet (a released build counts nothing, nor a purged build's tombstone); and its entries'
+// icons (spec 0036: icon_bytes), whether or not the entries still have builds.
 func (s *Store) SourceUsage(ctx context.Context, tenantID, source string) (int64, error) {
 	var n, icons sql.NullInt64
 	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT SUM(bl.body_len) FROM builds b
 JOIN blobs bl ON bl.domain = ? AND bl.body_hash = b.body_hash WHERE b.source IN `+s.d.ofTenant()+` AND b.source = ?
-AND b.purged_at IS NULL`), DefaultDomain, tenantID, source).Scan(&n)
+AND b.purged_at IS NULL AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)`), DefaultDomain, tenantID, source).Scan(&n)
 	if err != nil {
 		return 0, err
 	}
@@ -538,20 +542,25 @@ type Evictable struct {
 	Len int64
 }
 
+// evictable is the condition of a build (b) the intake may delete for room (spec 0053 phase 5b-1): an
+// upstream's the trim let go (not landed: its body can be fetched again), neither taken back (the
+// collector's, its rows keeping its body from arriving again) nor a tombstone, that no release holds.
+const evictable = `b.source LIKE 'upstream:%' AND b.landed = ? AND b.withdrawn_at IS NULL AND b.purged_at IS NULL
+AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)`
+
 // collectable is the condition of a build (b) the collector may take once it is neither landed nor
 // released: not a tombstone, and not a tenant source's taken-back build (spec 0053 phase 5b-1: an
 // upstream's is, its take-back's rows keeping its body from arriving again).
 const collectable = "b.purged_at IS NULL AND (b.withdrawn_at IS NULL OR b.source LIKE 'upstream:%')"
 
-// EvictableBuilds lists a source's builds the collector may take, neither landed nor held by a
-// release (spec 0053 phase 5b-1: an upstream's builds the trim let go that the collector has not
+// EvictableBuilds lists a source's builds the intake may delete for room (spec 0053 phase 5b-1: an
+// upstream's the trim let go, not taken back, that no release holds and the collector has not
 // deleted yet), least recently used first, at most limit, with their bodies' lengths (a body no
 // longer stored is none of them: it counts nothing).
 func (s *Store) EvictableBuilds(ctx context.Context, source string, limit int) ([]Evictable, error) {
 	var out []Evictable
 	err := s.eachRow(ctx, `SELECT b.id, bl.body_len FROM builds b JOIN blobs bl ON bl.domain = ? AND bl.body_hash = b.body_hash
-WHERE b.source = ? AND b.landed = ? AND `+collectable+` AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)
-ORDER BY b.used_at, b.id`+s.limit(limit), []any{DefaultDomain, source, false}, func(sc func(...any) error) error {
+WHERE b.source = ? AND `+evictable+` ORDER BY b.used_at, b.id`+s.limit(limit), []any{DefaultDomain, source, false}, func(sc func(...any) error) error {
 		var e Evictable
 		if err := sc(&e.ID, &e.Len); err != nil {
 			return err
@@ -562,10 +571,19 @@ ORDER BY b.used_at, b.id`+s.limit(limit), []any{DefaultDomain, source, false}, f
 	return out, err
 }
 
-// EvictBuild deletes a build the collector may take now, whatever its last use (spec 0053 phase
-// 5b-1: an intake refused for room evicts its source's least recently used ones): the checks are
-// the collector's but its grace, in the statement; a release inserted meanwhile leaves it, as does
-// a lock the store could not get. It reports whether it was deleted.
+// EvictableBytes is the bytes of a source's stored bodies EvictableBuilds lists (spec 0053 phase
+// 5b-1: what a dry run counts as freed where a run would evict).
+func (s *Store) EvictableBytes(ctx context.Context, source string) (int64, error) {
+	var n sql.NullInt64
+	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT SUM(bl.body_len) FROM builds b JOIN blobs bl ON bl.domain = ? AND bl.body_hash = b.body_hash
+WHERE b.source = ? AND `+evictable), DefaultDomain, source, false).Scan(&n)
+	return n.Int64, err
+}
+
+// EvictBuild deletes a build the intake may delete for room now, whatever its last use (spec 0053
+// phase 5b-1: an intake refused for room evicts its source's least recently used ones): the checks
+// (evictable) are in the statement; a release inserted meanwhile leaves it, as does a lock the store
+// could not get. It reports whether it was deleted.
 func (s *Store) EvictBuild(ctx context.Context, id string) (bool, error) {
 	return s.deleteBuild(ctx, id, time.Time{})
 }
@@ -578,14 +596,16 @@ type LandedBuild struct {
 	Withdrawn                                                        bool
 }
 
-// UpstreamLanded lists, server-wide, the upstreams' landed builds of the registered types (spec 0053
-// phase 5b-1: the trim takes upstream sources only; a tenant source's builds stay landed until
-// purged), by source, type and name. An older binary does not unland a newer one's builds of a type
-// it does not know (spec 0034).
+// UpstreamLanded lists, server-wide, the upstreams' landed builds of the registered types that no
+// release holds (spec 0053 phase 5b-1: the trim takes upstream sources only, a tenant source's
+// builds staying landed until purged; a released build is held, and takes no place among the newest
+// kept), by source, type and name. An older binary does not unland a newer one's builds of a type it
+// does not know (spec 0034).
 func (s *Store) UpstreamLanded(ctx context.Context) ([]LandedBuild, error) {
 	var out []LandedBuild
 	err := s.eachRow(ctx, `SELECT id, package_type, source, name, package_version, platform, slot, body_hash, created_at, withdrawn_at FROM builds
-WHERE landed = ? AND purged_at IS NULL AND source LIKE 'upstream:%' ORDER BY source, package_type, name, created_at, id`, []any{true},
+WHERE landed = ? AND purged_at IS NULL AND source LIKE 'upstream:%' AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = builds.id)
+ORDER BY source, package_type, name, created_at, id`, []any{true},
 		func(sc func(...any) error) error {
 			var b LandedBuild
 			var w time.Time
@@ -606,7 +626,8 @@ WHERE landed = ? AND purged_at IS NULL AND source LIKE 'upstream:%' ORDER BY sou
 // (spec 0053 phase 5b-1: a channel's delay keeps an upstream's landed build only then): a channel
 // with a delay that has an automatic rule of a name naming the source (auto, or follow while it
 // follows the source automatically), or follows the source automatically and has no rule of the
-// name (a named rule wins over a follow).
+// name (a named rule wins over a follow; one naming a removed source counts as none, spec 0053
+// phase 4d: the follow takes the name).
 type PlacingDelays struct {
 	channels []delayChannel
 }
@@ -655,12 +676,15 @@ WHERE c.hold_seconds > 0 AND (f.source IS NOT NULL OR c.id IN (SELECT cs.channel
 	if err != nil || len(chans) == 0 {
 		return PlacingDelays{}, err
 	}
-	err = s.eachRow(ctx, `SELECT cs.channel_id, cs.name, cs.source, cs.mode FROM channel_sources cs JOIN channels c ON c.id = cs.channel_id
+	err = s.eachRow(ctx, `SELECT cs.channel_id, cs.name, cs.source, cs.mode, CASE WHEN EXISTS (SELECT 1 FROM sources so
+WHERE so.kind `+s.d.concat+` ':' `+s.d.concat+` so.id = cs.source AND so.removed_at IS NULL) THEN 1 ELSE 0 END
+FROM channel_sources cs JOIN channels c ON c.id = cs.channel_id
 WHERE c.hold_seconds > 0 AND (cs.channel_id IN (SELECT f.channel_id FROM channel_follows f WHERE f.source = ?)
 	OR cs.channel_id IN (SELECT o.channel_id FROM channel_sources o WHERE o.source = ?))`, []any{source, source},
 		func(sc func(...any) error) error {
 			var id, name, src, mode string
-			if err := sc(&id, &name, &src, &mode); err != nil {
+			var live int
+			if err := sc(&id, &name, &src, &mode, &live); err != nil {
 				return err
 			}
 			c := chans[id]
@@ -668,6 +692,8 @@ WHERE c.hold_seconds > 0 AND (cs.channel_id IN (SELECT f.channel_id FROM channel
 				return nil
 			}
 			switch {
+			case live == 0 && src != source:
+				// a rule naming a removed source counts as none: the channel's follow takes the name
 			case src == source && (mode == RuleAuto || mode == RuleFollow && c.follows):
 				c.rules[name] = mode
 			default:
@@ -684,7 +710,9 @@ WHERE c.hold_seconds > 0 AND (cs.channel_id IN (SELECT f.channel_id FROM channel
 
 // Unland lets the collector take builds landed in the catalogue that wait no more (spec 0033; spec
 // 0053 phase 5b-1: an upstream's the trim lets go): their grace starts now. A build a release holds
-// stays landed. It returns how many it unlanded.
+// stays landed. An upstream's cells naming an unlanded build's body lose their ETags (a cell never
+// claims a body without a build: its next run fetches it again rather than answer 304 for a body the
+// collector may take). It returns how many it unlanded.
 func (s *Store) Unland(ctx context.Context, ids []string) (int, error) {
 	n := 0
 	err := s.InTx(ctx, "", func(tx *Tx) error {
@@ -699,11 +727,68 @@ AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = builds.id)`, false, 
 			if err != nil {
 				return err
 			}
+			if m == 1 {
+				if err := tx.forgetCellBody(ctx, id); err != nil {
+					return err
+				}
+			}
 			n += int(m)
 		}
 		return nil
 	})
 	return n, err
+}
+
+// forgetCellBody clears the ETags of the cells of a build's upstream that name its body (spec 0053
+// phase 5b-1: a build unlanded or deleted; a tenant source's build has no cells), so their next run
+// fetches it again and lands it (a 304 would bring nothing back).
+func (t *Tx) forgetCellBody(ctx context.Context, buildID string) error {
+	var source, name, body string
+	err := t.queryRow(ctx, "SELECT source, name, body_hash FROM builds WHERE id = ?", buildID).Scan(&source, &name, &body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return t.forgetCells(ctx, source, name, body)
+}
+
+// forgetCells clears the ETags of an upstream source's cells of a name that name a body.
+func (t *Tx) forgetCells(ctx context.Context, source, name, body string) error {
+	uid, ok := strings.CutPrefix(source, SourceUpstreamPrefix)
+	if !ok {
+		return nil
+	}
+	_, err := t.exec(ctx, "UPDATE upstream_cells SET etag = NULL WHERE upstream_id = ? AND name = ? AND body_hash = ? AND etag IS NOT NULL",
+		uid, name, body)
+	return err
+}
+
+// UpstreamScope is what of an upstream's builds the trim keeps by their cells (spec 0053 phase 5b-1):
+// whether its source is live, and the (name, platform) pairs its matrix still has a cell of (an entry,
+// a discovered name or a platform removed takes its cells with it). A removed upstream's builds, and
+// those of a name or platform it no longer has, are trimmed to none, as before 5b-1.
+func (s *Store) UpstreamScope(ctx context.Context, source string) (live bool, cells map[[2]string]bool, err error) {
+	uid, ok := strings.CutPrefix(source, SourceUpstreamPrefix)
+	if !ok {
+		return false, nil, fmt.Errorf("%w: %s is no upstream's", ErrInvalid, source)
+	}
+	var n int
+	if err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT COUNT(*) FROM sources WHERE kind = ? AND id = ? AND removed_at IS NULL"),
+		KeySourceUpstream, uid).Scan(&n); err != nil || n == 0 {
+		return false, nil, err
+	}
+	cells = map[[2]string]bool{}
+	err = s.eachRow(ctx, "SELECT DISTINCT name, platform FROM upstream_cells WHERE upstream_id = ?", []any{uid}, func(sc func(...any) error) error {
+		var k [2]string
+		if err := sc(&k[0], &k[1]); err != nil {
+			return err
+		}
+		cells[k] = true
+		return nil
+	})
+	return true, cells, err
 }
 
 // ErrReleased is a purge of a build a release holds (spec 0053 phase 5b-1): its releases are yanked
@@ -756,11 +841,8 @@ func (t *Tx) PurgeBuild(ctx context.Context, tenantID, id string) (Build, error)
 		return Build{}, err
 	}
 	// a mirror's cell that landed it fetches it again at its next run (and so revives it)
-	if uid, ok := strings.CutPrefix(b.Source, SourceUpstreamPrefix); ok {
-		if _, err := t.exec(ctx, "UPDATE upstream_cells SET etag = NULL WHERE upstream_id = ? AND name = ? AND body_hash = ?", uid, b.Name,
-			b.BodyHash); err != nil {
-			return Build{}, err
-		}
+	if err := t.forgetCells(ctx, b.Source, b.Name, b.BodyHash); err != nil {
+		return Build{}, err
 	}
 	b.PurgedAt, b.Landed = now, false
 	return b, nil

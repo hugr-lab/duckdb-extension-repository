@@ -118,11 +118,10 @@ func (p placing) removeTakingBack(t *testing.T, keyID string, since time.Time) [
 	}
 	must(t, func() error {
 		return p.st.InTenantTx(ctx, p.tenantID, []string{store.TenantUpstreamLock(p.tenantID), store.PublisherAuthLock(p.tenantID)}, func(tx *store.Tx) error {
-			k, err := tx.DeletePublisherKey(ctx, p.tenantID, keyID)
-			if err != nil {
+			if _, err := tx.DeletePublisherKey(ctx, p.tenantID, keyID); err != nil {
 				return err
 			}
-			taken, err = release.TakeBackKey(ctx, tx, admin, tn, keyID, k.Fingerprint, since)
+			taken, err = release.TakeBackKey(ctx, tx, admin, tn, keyID, since)
 			return err
 		})
 	})

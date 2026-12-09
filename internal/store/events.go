@@ -231,7 +231,11 @@ func (s *Store) PruneEvents(ctx context.Context, cutoff, overdue time.Time, batc
 }
 
 // PruneTenantOverflow deletes the tenants' oldest events beyond max rows each, in batches: those
-// every sink has first, then undelivered ones, which it counts.
+// every sink has first, then undelivered ones, which it counts. The server's log (audit.ServerTenant)
+// is pruned of the catalogue's events only (catalogue.*: a tenant source's, copied there, spec 0053
+// phase 5b-1, P16, and a take-back's), those every sink has first: its own events (server.start, the
+// server administrators' acts, audit.sink) are kept until retention prunes them, so the tenants'
+// publications never push them out.
 func (s *Store) PruneTenantOverflow(ctx context.Context, max, batch int) (deleted, undelivered int, err error) {
 	rows, err := s.db.QueryContext(ctx, s.d.rebind("SELECT tenant_id, COUNT(*) FROM events GROUP BY tenant_id HAVING COUNT(*) > ?"), max)
 	if err != nil {
@@ -276,6 +280,9 @@ func (s *Store) deleteOldestOf(ctx context.Context, tenantID string, delivered b
 	cond := "pending <> 0"
 	if delivered {
 		cond = "pending = 0"
+	}
+	if tenantID == audit.ServerTenant {
+		cond += " AND kind LIKE 'catalogue.%'"
 	}
 	return s.pruneEvents(ctx, "tenant_id = ? AND "+cond, n, tenantID)
 }

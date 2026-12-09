@@ -86,15 +86,19 @@ func (s *AuthAdmin) publisherKeys(ctx context.Context, check tenantCheck, a auth
 }
 
 // RemovePublisherKey removes a key: it stops working at once. With since (take_back_since; zero:
-// none), every version of the tenant's own source that has a build published with the key at or
-// after since is taken back wholly, the source's to lift, with the reason "publisher key
-// <fingerprint> removed" (spec 0053 phase 5b-1: a stolen key), in the removal's transaction; a
-// routine rotation, without it, keeps them. It answers the versions it took back. With
-// publishers.tenant_keys off it is a server administrator's (spec 0053 phase 5b-1).
+// none; one in the future is refused), every version of the tenant's own source that has a build
+// published with the key at or after since is taken back wholly, with the reason "its publisher key
+// was removed" (spec 0053 phase 5b-1: a stolen key; the key's fingerprint is in
+// publisher.key.remove), in the removal's transaction; a routine rotation, without it, keeps them. It
+// answers the versions it took back. With publishers.tenant_keys off it is a server administrator's
+// (spec 0053 phase 5b-1).
 func (s *AuthAdmin) RemovePublisherKey(ctx context.Context, a authz.Actor, tenant, id string, since time.Time) ([]release.TakeBack, error) {
 	t, err := s.keysTenant(ctx, a, tenant)
 	if err != nil {
 		return nil, err
+	}
+	if since.After(s.Store.Now()) {
+		return nil, fmt.Errorf("%w: take_back_since is in the future: nothing was published since then", store.ErrInvalid)
 	}
 	locks := []string{store.PublisherAuthLock(t.ID)}
 	if !since.IsZero() {
@@ -109,7 +113,7 @@ func (s *AuthAdmin) RemovePublisherKey(ctx context.Context, a authz.Actor, tenan
 		}
 		f := map[string]any{"key": id, "fingerprint": k.Fingerprint, "type": k.Type, "title": k.Title}
 		if !since.IsZero() {
-			if taken, err = release.TakeBackKey(ctx, tx, a, t, id, k.Fingerprint, since); err != nil {
+			if taken, err = release.TakeBackKey(ctx, tx, a, t, id, since); err != nil {
 				return err
 			}
 			f["take_back_since"], f["taken_back"] = since.UTC(), len(taken)

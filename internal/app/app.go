@@ -354,7 +354,7 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 	}
 	cat := cfg.CatalogueSettings()
 	rel := &release.Service{Store: s, Signers: ks, Authz: az, MaxBytes: int64(cat.MaxBytes), KeepLanded: cat.KeepLanded,
-		Meta: MetaLimits(cfg), TenantKeysOff: !cfg.Publishers.TenantKeysOn()}
+		Meta: MetaLimits(cfg), TenantKeysOff: !cfg.Publishers.TenantKeysOn(), Log: slog.Default()}
 	maxBody, maxIngests := cfg.BlobLimits()
 	ul := cfg.UpstreamLimits()
 	creds, err := Credentials(cfg)

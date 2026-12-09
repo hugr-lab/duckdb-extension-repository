@@ -22,6 +22,9 @@ type entryJSON struct {
 }
 
 type upstreamJSON struct {
+	// ID is the upstream's id: the server's catalogue routes name its source upstream:<id> (spec 0053
+	// phase 5b-1, until 5b-5)
+	ID         string          `json:"id"`
 	Name       string          `json:"name"`
 	Kind       string          `json:"kind"`
 	Prefix     string          `json:"prefix,omitempty"`
@@ -66,7 +69,7 @@ type cellJSON struct {
 }
 
 func (h *Handler) upstreamOf(u store.Upstream, c caller) upstreamJSON {
-	o := upstreamJSON{Name: u.Name, Kind: u.Kind, Prefix: u.Prefix, Mode: u.Mode,
+	o := upstreamJSON{ID: u.ID, Name: u.Name, Kind: u.Kind, Prefix: u.Prefix, Mode: u.Mode,
 		Visibility: u.Visibility, State: u.State, Run: "idle", Keys: nonNil(u.Keys), Platforms: nonNil(u.Platforms),
 		Extensions: []entryJSON{}, LastRunAt: timeOf(u.LastRunAt), CreatedAt: timeOf(u.CreatedAt),
 		CreatedBy: createdBy(u.CreatedBy, c), Credential: u.Credential, BundleID: u.BundleID,

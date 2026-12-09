@@ -431,7 +431,7 @@ func TestExportOutcomes(t *testing.T) {
 				"yanked":     {bundle.Fetched, ""},
 				"deprecated": {bundle.Fetched, ""},
 				"blocked":    {bundle.Rejected, "blocked on the exporting kista"},
-				"takenback":  {bundle.Rejected, "withdrawn on the exporting kista"},
+				"takenback":  {bundle.Rejected, "taken back on the exporting kista: recalled"},
 				"older":      {bundle.Fetched, ""},
 				"wrongkey":   {bundle.Rejected, g.cell(t, "wrongkey").Detail},
 				"replaced":   {bundle.Fetched, ""},
@@ -462,9 +462,10 @@ func TestExportOutcomes(t *testing.T) {
 			if cells["older"].Authenticated {
 				t.Error("a public build of a mirror without a credential is authenticated")
 			}
-			// spec 0053 phase 5b-1: no revoked rows, the block's and the take-back's neither
-			if len(m.Sources[0].Revocations) != 0 || m.Format != bundle.ManifestFormat {
-				t.Errorf("revocations: %+v", m.Sources[0].Revocations)
+			// spec 0053 phase 5b-1: no revoked rows, the block's and the take-back's neither (a v1
+			// manifest, which has no member for them)
+			if m.Format != bundle.ManifestFormat {
+				t.Errorf("the manifest's format: %s", m.Format)
 			}
 			// a build private on the gateway that -private lets out stays private at the site
 			_, data = g.export(t, plan, upstream.ExportOptions{Private: []string{plan.Sources[0].Prefix}})
@@ -479,7 +480,8 @@ func TestExportOutcomes(t *testing.T) {
 // Spec 0053 phase 4d: an export from an upstream reads its builds in the catalogue, no channel
 // involved: an upstream no channel follows exports its fetched cells, each the source's file (its body
 // and original signature); a body blocked in the tenant rejects its cell (spec 0053 phase 5b-1: no
-// revoked row).
+// revoked row), and so does a taken-back build, its detail carrying the take-back's reason (never
+// who took it back).
 func TestExportUnfollowed(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -488,7 +490,8 @@ func TestExportUnfollowed(t *testing.T) {
 			g.put(t, "acl", "1.0", 2)
 			sp := g.spec(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "acl"})
 			sp.FollowIn, sp.Visibility = "", store.Public
-			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
+			u, err := g.up.Add(ctx, admin, "acme", sp)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if r := g.sync(t, false); r.Counts[store.CellLanded] != 2 {
@@ -519,7 +522,7 @@ func TestExportUnfollowed(t *testing.T) {
 					t.Errorf("%s: the file does not verify with the source's key", name)
 				}
 			}
-			if m.Format != bundle.ManifestFormat || len(m.Sources[0].Revocations) != 0 {
+			if m.Format != bundle.ManifestFormat {
 				t.Fatalf("nothing revoked: %+v", m)
 			}
 			// the site takes the bundle
@@ -537,8 +540,18 @@ func TestExportUnfollowed(t *testing.T) {
 			if c := cells["acl"]; c.Outcome != bundle.Rejected || c.Detail != "blocked on the exporting kista" || cells["tresor"].Outcome != bundle.Fetched {
 				t.Fatalf("the cells after the block: %+v", cells)
 			}
-			if rv := m.Sources[0].Revocations; m.Format != bundle.ManifestFormat || len(rv) != 0 || outcomes(res)["revocations"] != 0 {
-				t.Fatalf("revocations: %+v", rv)
+			if m.Format != bundle.ManifestFormat || outcomes(res)["revocations"] != 0 {
+				t.Fatalf("revocations: %+v %+v", m.Format, outcomes(res))
+			}
+
+			// spec 0053 phase 5b-1: a taken-back build's cell is rejected with its take-back's reason
+			if _, err := g.rel.TakeBack(ctx, admin, "", store.UpstreamSource(u.ID), "", "tresor", "1.0", "CVE-2026-9"); err != nil {
+				t.Fatal(err)
+			}
+			_, data = g.export(t, plan, upstream.ExportOptions{})
+			if _, cells, _ = g.open(t, data); cells["tresor"].Outcome != bundle.Rejected ||
+				cells["tresor"].Detail != "taken back on the exporting kista: CVE-2026-9" {
+				t.Fatalf("a taken-back build's cell: %+v", cells["tresor"])
 			}
 		})
 	}

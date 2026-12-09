@@ -263,13 +263,15 @@ func (s *Store) DeleteBuild(ctx context.Context, id string, cutoff time.Time) (b
 	return s.deleteBuild(ctx, id, cutoff)
 }
 
-// deleteBuild is DeleteBuild, and EvictBuild with a zero cutoff (no grace).
+// deleteBuild is DeleteBuild, and EvictBuild with a zero cutoff (no grace; the checks evictable's).
+// An upstream's cells naming the deleted build's body lose their ETags (spec 0053 phase 5b-1: a cell
+// never claims a body without a build; its next run fetches it again).
 func (s *Store) deleteBuild(ctx context.Context, id string, cutoff time.Time) (bool, error) {
 	deleted := false
 	err := s.tx(ctx, nil, func(t *Tx) error {
 		deleted = false
-		var typ, source, name string
-		err := t.queryRow(ctx, "SELECT package_type, source, name FROM builds WHERE id = ?", id).Scan(&typ, &source, &name)
+		var typ, source, name, body string
+		err := t.queryRow(ctx, "SELECT package_type, source, name, body_hash FROM builds WHERE id = ?", id).Scan(&typ, &source, &name, &body)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -278,7 +280,9 @@ func (s *Store) deleteBuild(ctx context.Context, id string, cutoff time.Time) (b
 		}
 		q, args := "DELETE FROM builds WHERE id = ? AND landed = ? AND "+strings.ReplaceAll(collectable, "b.", "builds.")+
 			" AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = builds.id)", []any{id, false}
-		if !cutoff.IsZero() {
+		if cutoff.IsZero() {
+			q, args = "DELETE FROM builds WHERE id = ? AND "+strings.ReplaceAll(evictable, "b.", "builds."), []any{id, false}
+		} else {
 			q, args = q+" AND used_at < ?", append(args, t.s.d.timeArg(cutoff))
 		}
 		res, err := t.exec(ctx, q, args...)
@@ -287,6 +291,9 @@ func (s *Store) deleteBuild(ctx context.Context, id string, cutoff time.Time) (b
 		}
 		n, err := res.RowsAffected()
 		if deleted = n == 1; err != nil || !deleted {
+			return err
+		}
+		if err := t.forgetCells(ctx, source, name, body); err != nil {
 			return err
 		}
 		// spec 0041: the last build of a (source, name) takes its decisions with it, in every tenant

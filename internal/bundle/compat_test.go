@@ -13,8 +13,7 @@ import (
 )
 
 // Spec 0046 in a bundle's formats: a higher format is refused whole, saying which side to upgrade;
-// one unknown thing fails its own part (a cell's outcome, a revocation's state);
-// an extra member anywhere is ignored.
+// one unknown thing fails its own part (a cell's outcome); an extra member anywhere is ignored.
 func TestForwardCompat(t *testing.T) {
 	f := newFixture(t)
 	edit := func(data []byte, fn func(m map[string]any)) []byte {
@@ -88,14 +87,6 @@ func TestForwardCompat(t *testing.T) {
 	g.m.Sources[0].Cells[1].Outcome = "quarantined"
 	if err := g.m.Validate(t0); err != nil || bundle.KnownOutcome("quarantined") || !bundle.KnownOutcome(bundle.Fetched) {
 		t.Errorf("an unknown outcome: %v", err)
-	}
-	// a revocation in a state this binary does not know is carried (the import takes it as a yank)
-	g = newFixture(t)
-	g.m.Format = bundle.ManifestFormatV2
-	g.m.Sources[1].Revocations = []bundle.Revocation{{Name: "acl", Version: "1.0", Platform: "linux_amd64", BodyHash: strings.Repeat("d", 64),
-		State: "recalled"}}
-	if err := g.m.Validate(t0); err != nil {
-		t.Errorf("an unknown revocation state: %v", err)
 	}
 	// a plan's source of an unknown type stays in its place: the exporter leaves it out
 	plan.Sources = []bundle.PlanSource{{Kind: "adbc-registry", PackageType: "adbc_driver", Prefix: "whatever it is there",

@@ -24,18 +24,12 @@ var ErrWithdrawn = errors.New("store: the entry was withdrawn")
 // MaxTakeBackReason bounds a take-back's reason.
 const MaxTakeBackReason = 400
 
-// Who wrote a take-back's row, and so whose lift it is (spec 0053 phase 5b-1): the source's (its
-// tenant's administrators), or the server's (a server administrator, any source).
-const (
-	WrittenBySource = "source"
-	WrittenByServer = "server"
-)
-
 // TakenBack is a take-back's row (spec 0053 phase 5b-1): a build of a source's version (its
-// platform and body hash), or the version itself (both empty: no build of it arrives again).
+// platform and body hash), or the version itself (both empty: no build of it arrives again). Only a
+// server administrator lifts it.
 type TakenBack struct {
 	ID, Source, PackageType, Name, Version, Platform, BodyHash string
-	By, WrittenBy, Reason                                      string
+	By, Reason                                                 string
 	At                                                         time.Time
 	// FannedAt is when the events of the other tenants whose channels hold its build were written
 	// (spec 0053 phase 5b-1: after the take-back's commit, or by the placement pass); zero: not yet.
@@ -51,9 +45,9 @@ type HoldingRelease struct {
 	ChannelID, TenantID, BuildID string
 }
 
-// TakeBackResult is what a take-back did: the rows it wrote (or made the server's), the builds it
-// marked, the channels holding releases of them (whose release version it bumped), and whether it
-// changed nothing.
+// TakeBackResult is what a take-back did: the rows it wrote or changed (a second take-back's new
+// reason), the builds it marked, the channels holding releases of the version's builds (whose
+// release version it bumped), and whether the version was taken back already.
 type TakeBackResult struct {
 	Rows     []TakenBack
 	Builds   []Build
@@ -62,12 +56,11 @@ type TakeBackResult struct {
 	Channels int // how many channels it bumped
 }
 
-const takenBackCols = `id, source, package_type, name, package_version, platform, body_hash, taken_by, written_by, reason, taken_at,
-fanned_at`
+const takenBackCols = `id, source, package_type, name, package_version, platform, body_hash, taken_by, reason, taken_at, fanned_at`
 
 func scanTakenBack(r interface{ Scan(...any) error }) (TakenBack, error) {
 	var x TakenBack
-	err := r.Scan(&x.ID, &x.Source, &x.PackageType, &x.Name, &x.Version, &x.Platform, &x.BodyHash, &x.By, &x.WrittenBy, &x.Reason,
+	err := r.Scan(&x.ID, &x.Source, &x.PackageType, &x.Name, &x.Version, &x.Platform, &x.BodyHash, &x.By, &x.Reason,
 		scanTime{&x.At}, scanTime{&x.FannedAt})
 	return x, err
 }
@@ -95,11 +88,35 @@ const takenBackOf = `source = ? AND package_type = ? AND name = ? AND package_ve
 AND (platform = '' AND body_hash = '' OR platform = ? AND body_hash = ?)`
 
 // TakenBack reports whether a build is taken back (spec 0053 phase 5b-1): its version's row, or its
-// own (its platform and body), whatever its source. The intake refuses such a build (FindOrInsertBuild).
+// own (its platform and body), of its own source (a row binds one source: the same version from
+// another source is not taken back by it), a tenant's or an upstream's alike. The intake refuses such
+// a build (FindOrInsertBuild).
 func (t *Tx) TakenBack(ctx context.Context, b Build) (bool, error) {
 	var n int
 	err := t.queryRow(ctx, "SELECT COUNT(*) FROM taken_back WHERE "+takenBackOf, b.Source, b.PackageType, b.Name, b.PackageVersion,
 		b.Platform, b.BodyHash).Scan(&n)
+	return n > 0, err
+}
+
+// TakenBackReason is a taken-back build's reason, its own row's (spec 0053 phase 5b-1); "" for a
+// build without a row.
+func (s *Store) TakenBackReason(ctx context.Context, b Build) (string, error) {
+	var reason string
+	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT reason FROM taken_back WHERE source = ? AND package_type = ? AND name = ?
+AND package_version = ? AND platform = ? AND body_hash = ?`), b.Source, b.PackageType, b.Name, b.PackageVersion, b.Platform, b.BodyHash).
+		Scan(&reason)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return reason, err
+}
+
+// VersionTakenBack reports whether a source's version is taken back: its version's row (spec 0053
+// phase 5b-1).
+func (t *Tx) VersionTakenBack(ctx context.Context, source, packageType, name, version string) (bool, error) {
+	var n int
+	err := t.queryRow(ctx, `SELECT COUNT(*) FROM taken_back WHERE source = ? AND package_type = ? AND name = ? AND package_version = ?
+AND platform = '' AND body_hash = ''`, source, packageType, name, version).Scan(&n)
 	return n > 0, err
 }
 
@@ -123,19 +140,21 @@ func validTakeBack(name, version string) error {
 }
 
 // TakeBack takes back a version of a name (of a type) from a source (spec 0053 phase 5b-1), in the
-// caller's transaction, by actor with a reason (1 to MaxTakeBackReason bytes of printable text),
-// written by the source or the server. It writes a row for each build of the version the source
-// holds and the version's row, whether the source holds builds of it or not (purged, collected, or
-// not arrived yet), so no build of it arrives again; a row that exists stays, but the server's
-// take-back makes the source's rows of the version its own (its writer, by and reason), so the
-// source can no longer lift them. The builds not marked yet are marked, and every channel holding a
-// release of them, of any tenant not being deleted, gets its release version bumped, so its
-// snapshot, which reads the build's mark, serves none of them from then on. The builds' rows are
-// updated before the releases are read: a placement reads its build with a row lock
-// (BuildWithdrawn) that this update waits for, so it either sees the build taken back or committed
-// its release before this read. The caller holds the source's locks, which every intake of the
-// source takes (the tenant's auth lock, an upstream's lock). Already says it changed nothing.
-func (t *Tx) TakeBack(ctx context.Context, source, packageType, name, version, reason, actor, writtenBy string) (TakeBackResult, error) {
+// caller's transaction, by actor with a reason (1 to MaxTakeBackReason bytes of printable text). It
+// writes a row for each build of the version the source holds and the version's row, so no build of
+// it arrives again; with held (a tenant's route) the source must hold a build of the version, a
+// purged build's tombstone included (ErrNotFound otherwise), while the server's may take back a
+// version that has not arrived (or was collected). The builds not marked yet are marked, and every
+// channel holding a release of them, of any tenant not being deleted, gets its release version
+// bumped, so its snapshot, which reads the build's mark, serves none of them from then on. A version
+// taken back already (Already) is taken back again: its rows take the new reason and actor and are
+// told again (fanned_at cleared), and the channels holding its builds are bumped (their snapshots
+// serve the reason); the same reason by the same actor changes nothing. The builds' rows are updated
+// before the releases are read: a placement reads its build with a row lock (BuildWithdrawn) that
+// this update waits for, so it either sees the build taken back or committed its release before this
+// read. The caller holds the source's locks, which every intake of the source takes (the tenant's
+// auth lock, an upstream's lock).
+func (t *Tx) TakeBack(ctx context.Context, source, packageType, name, version, reason, actor string, held bool) (TakeBackResult, error) {
 	var res TakeBackResult
 	if !validText(reason, MaxTakeBackReason) {
 		return res, fmt.Errorf("%w: reason: 1 to %d bytes of printable text", ErrInvalid, MaxTakeBackReason)
@@ -143,12 +162,15 @@ func (t *Tx) TakeBack(ctx context.Context, source, packageType, name, version, r
 	if err := validTakeBack(name, version); err != nil {
 		return res, err
 	}
-	if !ValidSource(source) || writtenBy != WrittenBySource && writtenBy != WrittenByServer {
-		return res, fmt.Errorf("%w: source %q written by %q", ErrInvalid, source, writtenBy)
+	if !ValidSource(source) {
+		return res, fmt.Errorf("%w: source %q", ErrInvalid, source)
 	}
 	builds, err := t.versionBuilds(ctx, source, packageType, name, version, "")
 	if err != nil {
 		return res, err
+	}
+	if held && len(builds) == 0 {
+		return res, fmt.Errorf("%w: no build of %s %s in the source", ErrNotFound, name, version)
 	}
 	have, err := t.takenBack(ctx, "SELECT "+takenBackCols+` FROM taken_back WHERE source = ? AND package_type = ? AND name = ?
 AND package_version = ?`, source, packageType, name, version)
@@ -159,6 +181,7 @@ AND package_version = ?`, source, packageType, name, version)
 	for _, r := range have {
 		rows[[2]string{r.Platform, r.BodyHash}] = r
 	}
+	_, res.Already = rows[[2]string{"", ""}]
 	now := t.Now()
 	keys := [][2]string{{"", ""}}
 	for _, b := range builds {
@@ -169,28 +192,32 @@ AND package_version = ?`, source, packageType, name, version)
 		switch {
 		case !ok:
 			r = TakenBack{ID: NewID(), Source: source, PackageType: packageType, Name: name, Version: version, Platform: k[0], BodyHash: k[1],
-				By: actor, WrittenBy: writtenBy, Reason: reason, At: now}
-			if _, err := t.exec(ctx, "INSERT INTO taken_back ("+takenBackCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", r.ID, r.Source,
-				r.PackageType, r.Name, r.Version, r.Platform, r.BodyHash, r.By, r.WrittenBy, r.Reason, t.s.d.timeArg(now),
+				By: actor, Reason: reason, At: now}
+			if _, err := t.exec(ctx, "INSERT INTO taken_back ("+takenBackCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", r.ID, r.Source,
+				r.PackageType, r.Name, r.Version, r.Platform, r.BodyHash, r.By, r.Reason, t.s.d.timeArg(now),
 				t.s.d.nullTimeArg(time.Time{})); err != nil {
 				return res, t.s.mapErr(err, "take-back")
 			}
-		case writtenBy == WrittenByServer && r.WrittenBy == WrittenBySource:
-			// the server's take-back of what the source took back: the server's to lift from then on
-			if _, err := t.exec(ctx, "UPDATE taken_back SET written_by = ?, taken_by = ?, reason = ? WHERE id = ?", WrittenByServer, actor,
-				reason, r.ID); err != nil {
+		case r.Reason != reason || r.By != actor:
+			// taken back again: the new reason is served and told (the fan-out writes the other
+			// tenants' events again)
+			if _, err := t.exec(ctx, "UPDATE taken_back SET taken_by = ?, reason = ?, fanned_at = ? WHERE id = ?", actor, reason,
+				t.s.d.nullTimeArg(time.Time{}), r.ID); err != nil {
 				return res, err
 			}
-			r.WrittenBy, r.By, r.Reason = WrittenByServer, actor, reason
+			r.By, r.Reason, r.FannedAt = actor, reason, time.Time{}
 		default:
 			continue
 		}
 		rows[k] = r
 		res.Rows = append(res.Rows, r)
 	}
-	var marked []string
+	var bump []string
 	for _, b := range builds {
 		if b.Withdrawn() {
+			if len(res.Rows) > 0 {
+				bump = append(bump, b.ID) // its reason changed: its holders' snapshots serve the new one
+			}
 			continue
 		}
 		// a take-back committed meanwhile (the update waited for it) keeps its own time
@@ -203,13 +230,12 @@ AND package_version = ?`, source, packageType, name, version)
 		} else if n == 1 {
 			b.WithdrawnAt = now
 			res.Builds = append(res.Builds, b)
-			marked = append(marked, b.ID)
+			bump = append(bump, b.ID)
 		}
 	}
-	if res.Holding, res.Channels, err = t.bumpHolding(ctx, marked); err != nil {
+	if res.Holding, res.Channels, err = t.bumpHolding(ctx, bump); err != nil {
 		return res, err
 	}
-	res.Already = len(res.Rows) == 0 && len(res.Builds) == 0
 	return res, nil
 }
 
@@ -308,24 +334,22 @@ type LiftResult struct {
 	Channels int
 }
 
-// LiftTakeBack lifts the take-back of a source's version (spec 0053 phase 5b-1), in the caller's
-// transaction: it deletes the version's rows (writtenBy "": every row; otherwise those it wrote),
-// clears the mark of each build whose row it deleted, bumps every channel holding a release of them
-// (of any tenant not being deleted), so their releases are served again, and makes the rules and
-// follows of the source's name due in every tenant, so the placement pass places what it never
-// placed. ErrNotFound when no row is deleted (another writer's rows are not told apart from none).
-// The caller holds the source's locks.
-func (t *Tx) LiftTakeBack(ctx context.Context, source, packageType, name, version, writtenBy string) (LiftResult, error) {
+// LiftTakeBack lifts the take-back of a source's version (spec 0053 phase 5b-1; a server
+// administrator's alone), in the caller's transaction: it deletes every row of the version, clears
+// the mark of each build whose row it deleted, bumps every channel holding a release of them (of any
+// tenant not being deleted), so their releases are served again, and makes the rules and follows of
+// the source's name due in every tenant, so the placement pass places what it never placed. For an
+// upstream source the ETags of its cells of the name are cleared where a cell refused the version
+// (taken_back) or names a lifted row's body, so its next run fetches the version again (a cell's
+// ETag would answer 304 and bring nothing). ErrNotFound when the version has no row. The caller holds
+// the source's locks.
+func (t *Tx) LiftTakeBack(ctx context.Context, source, packageType, name, version string) (LiftResult, error) {
 	var res LiftResult
 	if err := validTakeBack(name, version); err != nil {
 		return res, err
 	}
-	q, args := "SELECT "+takenBackCols+" FROM taken_back WHERE source = ? AND package_type = ? AND name = ? AND package_version = ?",
-		[]any{source, packageType, name, version}
-	if writtenBy != "" {
-		q, args = q+" AND written_by = ?", append(args, writtenBy)
-	}
-	rows, err := t.takenBack(ctx, q+" ORDER BY platform, body_hash, id", args...)
+	rows, err := t.takenBack(ctx, "SELECT "+takenBackCols+` FROM taken_back WHERE source = ? AND package_type = ? AND name = ?
+AND package_version = ? ORDER BY platform, body_hash, id`, source, packageType, name, version)
 	if err != nil {
 		return res, err
 	}
@@ -357,24 +381,38 @@ AND tb.package_version = builds.package_version AND tb.platform = builds.platfor
 	if res.Holding, res.Channels, err = t.bumpHolding(ctx, cleared); err != nil {
 		return res, err
 	}
-	if len(cleared) > 0 {
-		now := t.s.d.timeArg(t.Now())
-		if _, err := t.exec(ctx, "UPDATE channel_sources SET checked_at = NULL, due_at = ? WHERE source = ? AND name = ?", now, source, name); err != nil {
+	if uid, ok := strings.CutPrefix(source, SourceUpstreamPrefix); ok {
+		q, args := "UPDATE upstream_cells SET etag = NULL WHERE upstream_id = ? AND name = ? AND (outcome = ?", []any{uid, name, CellTakenBack}
+		var bodies []any
+		for _, r := range rows {
+			if r.BodyHash != "" {
+				bodies = append(bodies, r.BodyHash)
+			}
+		}
+		if len(bodies) > 0 {
+			q, args = q+" OR body_hash IN ("+marks(len(bodies))+")", append(args, bodies...)
+		}
+		if _, err := t.exec(ctx, q+")", args...); err != nil {
 			return res, err
 		}
-		if _, err := t.exec(ctx, "UPDATE channel_follows SET due_at = ? WHERE source = ?", now, source); err != nil {
-			return res, err
-		}
+	}
+	// whether or not a build was marked (an upstream's version arrives again at its next run)
+	now := t.s.d.timeArg(t.Now())
+	if _, err := t.exec(ctx, "UPDATE channel_sources SET checked_at = NULL, due_at = ? WHERE source = ? AND name = ?", now, source, name); err != nil {
+		return res, err
+	}
+	if _, err := t.exec(ctx, "UPDATE channel_follows SET due_at = ? WHERE source = ?", now, source); err != nil {
+		return res, err
 	}
 	return res, nil
 }
 
-// TakeBackFilter narrows a list of take-backs: a source (stored form), a type, a name, a version, a
-// writer ("" for any); after an id, at most Limit rows (0: every one).
+// TakeBackFilter narrows a list of take-backs: a source (stored form), a type, a name, a version
+// ("" for any); after an id, at most Limit rows (0: every one).
 type TakeBackFilter struct {
-	Source, PackageType, Name, Version, WrittenBy string
-	After                                         string
-	Limit                                         int
+	Source, PackageType, Name, Version string
+	After                              string
+	Limit                              int
 }
 
 // TakeBacks lists take-back rows by id (spec 0053 phase 5b-1).
@@ -382,7 +420,7 @@ func (s *Store) TakeBacks(ctx context.Context, f TakeBackFilter) ([]TakenBack, e
 	var conds []string
 	var args []any
 	for _, c := range []struct{ col, v string }{{"source", f.Source}, {"package_type", f.PackageType}, {"name", f.Name},
-		{"package_version", f.Version}, {"written_by", f.WrittenBy}} {
+		{"package_version", f.Version}} {
 		if c.v != "" {
 			conds, args = append(conds, c.col+" = ?"), append(args, c.v)
 		}
