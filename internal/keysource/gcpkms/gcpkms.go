@@ -333,5 +333,8 @@ func describe(status int, body []byte) error {
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(body, &e)
+	if status == http.StatusNotFound { // no such key: a reference's error, which another try does not change
+		return fmt.Errorf("%w: gcpkms: Cloud KMS answered %d %s", keysource.ErrKey, status, word(e.Error.Status))
+	}
 	return fmt.Errorf("gcpkms: Cloud KMS answered %d %s", status, word(e.Error.Status))
 }

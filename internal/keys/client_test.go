@@ -10,9 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 )
 
 // purposeOpener records the purpose a key is opened for.
@@ -109,7 +112,7 @@ func TestOpenClientKey(t *testing.T) {
 			t.Fatal(err)
 		}
 		other.Client = keys.NewServerClientKey(chRef)
-		if _, err := other.OpenClientKey(ctx); !errors.Is(err, keys.ErrSigner) || !strings.Contains(err.Error(), "channel or attestation key") {
+		if _, err := other.OpenClientKey(ctx); !errors.Is(err, keys.ErrSigner) || !strings.Contains(err.Error(), "is registered to another key") {
 			t.Fatalf("a channel key as the client key: %v", err)
 		}
 		// a fingerprint a former key held (an attestation key's, before spec 0053) is refused too; a
@@ -249,6 +252,103 @@ func TestSignAssertion(t *testing.T) {
 		}
 		if _, err := en.svc.SignAssertion(ctx, "client-1", tokenURL, now); !errors.As(err, &se) || strings.Contains(err.Error(), "client.pem") {
 			t.Fatalf("a key gone from its source: %v", err)
+		}
+	})
+}
+
+// countingOpener is failingOpener counting its opens; with a gate, an open says it entered and waits
+// for the gate.
+type countingOpener struct {
+	failingOpener
+	n       *atomic.Int32
+	entered chan struct{}
+	gate    chan struct{}
+}
+
+func (c countingOpener) OpenPurpose(ctx context.Context, ref, purpose string) (signer.Signer, error) {
+	c.n.Add(1)
+	if c.gate != nil {
+		c.entered <- struct{}{}
+		<-c.gate
+	}
+	return c.failingOpener.OpenPurpose(ctx, ref, purpose)
+}
+
+// Spec 0053 phase 5b-4 (coordinator's post-PR review): a late open, the start's having failed. A key
+// its source refuses then (ErrKey, a key that does not exist among them) is the key's: SignAssertion
+// answers a *SignerError, so a row says key/missing, and the failure is given back for FailFor before
+// the source is asked again; a database error stays itself. A caller waits for another's open with
+// its own context. The open that succeeds logs the fingerprint at INFO.
+func TestClientKeyLateOpen(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+		const tokenURL = "https://idp.example/oauth2/token"
+		en.keyFile(t, "client.pem")
+		var fail error
+		var opens atomic.Int32
+		files := failingOpener{Resolver: signer.Resolver{FileDir: en.dir, AllowFile: true}, err: &fail}
+		en.svc.Signers = countingOpener{failingOpener: files, n: &opens}
+		var logs strings.Builder
+		at := now
+		en.svc.Client = keys.NewServerClientKey("kms:client.pem")
+		en.svc.Client.Log, en.svc.Client.Now = slog.New(slog.NewTextHandler(&logs, nil)), func() time.Time { return at }
+
+		fail = errors.New("awskms: KMS could not be reached") // the start's
+		if _, err := en.svc.OpenClientKey(ctx); !errors.Is(err, keys.ErrSource) {
+			t.Fatalf("the start's open: %v", err)
+		}
+		fail = fmt.Errorf("%w: awskms: KMS answered NotFoundException", keysource.ErrKey)
+		var se *keys.SignerError
+		for i := range 3 {
+			if _, err := en.svc.SignAssertion(ctx, "client-1", tokenURL, now); !errors.As(err, &se) || !errors.Is(err, keys.ErrSigner) ||
+				strings.Contains(err.Error(), "NotFound") {
+				t.Fatalf("use %d, the key not in its source: %v", i, err)
+			}
+		}
+		if n := opens.Load(); n != 2 {
+			t.Fatalf("%d opens: a definitive failure is given back, not asked for again", n)
+		}
+		fail = nil
+		at = at.Add(keys.FailFor - time.Second)
+		if _, err := en.svc.OpenClientKey(ctx); !errors.Is(err, keys.ErrSigner) || opens.Load() != 2 {
+			t.Fatalf("within FailFor: %v, %d opens", err, opens.Load())
+		}
+		at = at.Add(time.Second)
+
+		// a database error is itself
+		real := en.svc.Store
+		closed := storetest.SQLite(t)
+		closed.Close()
+		en.svc.Store = closed
+		if _, err := en.svc.SignAssertion(ctx, "client-1", tokenURL, now); err == nil || errors.As(err, &se) || errors.Is(err, keys.ErrSource) {
+			t.Fatalf("a database error: %v", err)
+		}
+		en.svc.Store = real
+
+		// a second caller waits for the first's open, with its own context
+		entered, gate := make(chan struct{}, 1), make(chan struct{})
+		en.svc.Signers = countingOpener{failingOpener: files, n: &opens, entered: entered, gate: gate}
+		first := make(chan error, 1)
+		go func() { _, err := en.svc.OpenClientKey(ctx); first <- err }()
+		<-entered
+		before := opens.Load()
+		wctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		_, err := en.svc.OpenClientKey(wctx)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) || opens.Load() != before {
+			t.Fatalf("a second caller while the first opens: %v, %d opens", err, opens.Load()-before)
+		}
+		close(gate)
+		if err := <-first; err != nil {
+			t.Fatal(err)
+		}
+		k, ok := en.svc.Client.Opened()
+		if !ok || !strings.Contains(logs.String(), "level=INFO") || !strings.Contains(logs.String(), "opened at its first use") ||
+			!strings.Contains(logs.String(), "fingerprint="+k.Fingerprint) {
+			t.Fatalf("the late open's log:\n%s", logs.String())
+		}
+		if _, err := en.svc.SignAssertion(ctx, "client-1", tokenURL, now); err != nil {
+			t.Fatal(err)
 		}
 	})
 }

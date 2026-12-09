@@ -492,3 +492,17 @@ func (h *harness) Mutate(t *testing.T, m sourcetest.Mutation) bool {
 func TestContract(t *testing.T) {
 	sourcetest.Run(t, func(t *testing.T) sourcetest.Harness { return &harness{} })
 }
+
+// Spec 0053 phase 5b-4 (coordinator's post-PR review): a key that does not exist is refused, ErrKey
+// (a typo'd reference refuses kista's start); a server that fails is not.
+func TestFakeMissingKey(t *testing.T) {
+	f, srv := newFake(t)
+	reg := fakeRegistry(t, srv, keysource.Options{Allow: []string{"*"}})
+	if _, err := reg.Open(ctx, "bao:no-such-key:v1"); !errors.Is(err, keysource.ErrKey) {
+		t.Fatalf("a missing key: %v", err)
+	}
+	f.fail5xx.Store(1000)
+	if _, err := reg.Open(ctx, "bao:ext-a:v1"); err == nil || errors.Is(err, keysource.ErrKey) {
+		t.Fatalf("a failing server: %v", err)
+	}
+}

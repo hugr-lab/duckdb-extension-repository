@@ -1373,7 +1373,10 @@ kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:hugr
   placing it as public, is refused unless the upstream is public now **and** the credential, as it is
   now, allows it (spec 0053: a mirror's build is as its upstream is now; `allow_public` is a ceiling).
   A credential removed since allows nothing, and a row made after a build arrived allows nothing of
-  that build: it came through another credential of the name.
+  that build: it came through another credential of the name. So a row removed and added again (a
+  prefix change is one) strands the builds that arrived before it: they stay private, and making
+  one public is refused, `409`, `the release came through credential <name> before its row was made`.
+  A file entry has no such bound: an entry of the name allows what arrived before it.
 - **Failures**: the upstream's `401` or `403` is a `failed` cell with the detail
   `upstream.auth: the upstream answered <status>`; a removed credential gives
   `upstream.auth: the credential is not configured for this upstream` until an administrator picks another. The IdP refusing kista's own client
@@ -1511,7 +1514,7 @@ the failure, with `retry_after_seconds`: the corrected row is tried when they ha
 | `egress-host` | the endpoint's host is off `egress.hosts` (`host`) | the server's operator lists the host |
 | `unreachable` | no connection, TLS, a timeout, an address egress refuses, the deployment's own host | the address, or `egress.allow` |
 | `no-token` | any other answer, a token over the size (`status`, `error`); without `checked_at`: the names are over the budget and nothing was asked | the endpoint's answer, or wait `retry_after_seconds` |
-| `key` | the client key is `missing` (no `upstreams.client_key`; the key gone from its source; or not opened yet, its key source failing since the start) or `changed` there since it was opened (`key_state`) | the server's operator sets or restores the key, and restarts |
+| `key` | the client key is `missing` (no `upstreams.client_key`; the key gone from its source or refused by it; or not opened yet, its key source failing since the start) or `changed` there since it was opened (`key_state`) | a key not opened yet opens once its source is back, with no restart (a refused one is asked for again 30 seconds later); otherwise the server's operator sets or restores the key, and restarts |
 
 **In use**, the same outcomes are what a run, a lazy mirror's cell and the licence relay's result
 say:

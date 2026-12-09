@@ -419,3 +419,24 @@ func TestPurpose(t *testing.T) {
 		}
 	}
 }
+
+// Spec 0053 phase 5b-4 (coordinator's post-PR review): a key that does not exist is refused, ErrKey
+// (a typo'd reference refuses kista's start); a vault that fails is not.
+func TestMissingKey(t *testing.T) {
+	f := newFakeVault(t)
+	src, err := azurekv.New(host, fakeCred{}, true, azurekv.Options{Transport: f.transport()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := keysource.NewRegistry(signer.Resolver{})
+	if err := reg.Add("src", src, keysource.Options{Allow: []string{"*"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Open(context.Background(), "src:no-such-key/"+version); !errors.Is(err, keysource.ErrKey) {
+		t.Fatalf("a missing key: %v", err)
+	}
+	f.fail.Store(1000)
+	if _, err := reg.Open(context.Background(), "src:ext-a/"+version); err == nil || errors.Is(err, keysource.ErrKey) {
+		t.Fatalf("a failing vault: %v", err)
+	}
+}

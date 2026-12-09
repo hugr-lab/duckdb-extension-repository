@@ -186,6 +186,9 @@ func TestStartCredentials(t *testing.T) {
 	if got, err := svc.Keys.OpenClientKey(ctx); err != nil || got.Fingerprint != k.Fingerprint {
 		t.Fatalf("opened at its first use: %+v %v", got, err)
 	}
+	if !strings.Contains(logs.String(), "level=INFO msg=\"keys: the client key (upstreams.client_key) opened at its first use\" fingerprint="+k.Fingerprint) {
+		t.Fatalf("the late open, in the server's log: %s", logs.String())
+	}
 	// a channel key is no client key
 	tn := store.Tenant{Name: "acme"}
 	ch := store.Channel{Name: "prod", Kind: store.ChannelSigned}
@@ -202,7 +205,7 @@ func TestStartCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := start(t, st, func(c *config.Config) { c.Upstreams.ClientKey = "file:channel.pem" }); err == nil ||
-		!strings.Contains(err.Error(), "channel or attestation key") {
+		!strings.Contains(err.Error(), "is registered to another key") {
 		t.Fatalf("a channel key as the client key: %v", err)
 	}
 	// warnings: the rows over the ceiling, an upstream naming neither a file entry nor a row

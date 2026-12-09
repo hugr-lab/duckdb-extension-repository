@@ -213,6 +213,14 @@ a managed resource group in your subscription.
   tenant and its channel, registers the keys, and adds the issuer and the administrators' grant.
   The UI does not check that the subscription's resource providers are registered for you; it warns,
   and the deployment fails until they are.
+- **The client key** ([The client key](../signing-keys.md#the-client-key)) is neither made nor asked
+  for by the package. With your full access you add it as with the recipe ([Deploy](#deploy)):
+  create the key in the managed resource group's vault with the tag
+  `kista-purpose=client-assertion`, assign the app's identity Key Vault Crypto User (the package's
+  signer role) on that key, then add `"upstreams": {"client_key": "azure:<key name>/<version>"}` to
+  the `KISTA_CONFIG` value of the app and of the jobs; the app's change rolls out a new revision,
+  which opens the key. A new application from a new plan version writes `KISTA_CONFIG` afresh: add
+  the setting again there.
 - **Upgrades.** Change the app's and the jobs' image to a new release's digest, or create a new
   application from the new plan version.
 - **Deleting the application** deletes the managed resource group. The vault stays soft-deleted

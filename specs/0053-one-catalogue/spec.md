@@ -2065,11 +2065,21 @@ and works after it, in the interim written with it. No new test waits out a real
        key's (`store.ClaimClientKey`: insert-if-absent, a mark of a former tenant client key taken, any
        other key's, a channel or an attestation key's current or former, `ErrKeyTaken`) *(coordinator,
        review: 2)*. kista refuses to start only on what another try does not change (`ErrSigner`: a
-       reference not allowed or not found, any failure of a file key, the wrong purpose, a failed
-       check, another key's fingerprint); a key source that fails (`ErrSource`: unreachable, a timeout)
-       is a warning, the key opened at its first use with the same checks, the rows answering `key` /
-       `missing` until then, so a KMS outage stops their token requests, not serving *(coordinator,
-       review: 1)*. A channel key's registration from any process meets the claim (`Keys.Add` says
+       reference not allowed, a key its source does not have, any failure of a file key, the wrong
+       purpose, a failed check, another key's fingerprint); a key source that fails (`ErrSource`:
+       unreachable, a timeout, access denied, which may be IAM still propagating) is a warning, the key
+       opened at its first use with the same checks, the rows answering `key` / `missing` until then,
+       so a KMS outage stops their token requests, not serving *(coordinator, review: 1)*. A key that
+       does not exist is `keysource.ErrKey` in every backend (AWS KMS's `NotFoundException`, a `404`
+       from Cloud KMS, Key Vault or Vault), so a typo'd reference refuses the start; a `403` stays the
+       source's *(coordinator, post-PR review: 2)*. A late open (the start's failed) that meets what
+       another try does not change is the key's too: `SignAssertion` answers a `SignerError` for an
+       `ErrSigner` as for an `ErrSource`, the rows `key` / `missing`, never a failed read (a database
+       error stays itself) *(coordinator, post-PR review: 1)*; it is given back for `keys.FailFor`, the
+       one 30 seconds the token pacing uses too (`credential.failFor` is it), before the source is asked
+       again; a caller waits for another's open with its own context; the open that succeeds late logs
+       the fingerprint at INFO (`ServerClientKey.Log`, the server's log from `StartCredentials`)
+       *(coordinator, post-PR review: 7, 8)*. A channel key's registration from any process meets the claim (`Keys.Add` says
        "is a client key", the bootstrap's plan refuses it, `InsertKey`'s registry insert refuses it);
        the configuration refuses a bootstrap channel's `key` equal to `upstreams.client_key` (the
        `once` set) *(coordinator, review: 2)*. `server.start` carries the key's fingerprint
@@ -2088,7 +2098,8 @@ and works after it, in the interim written with it. No new test waits out a real
        100 by default; a start warns when the rows are more *(coordinator, review: 8)*. A `PUT` states
        every member, `allow_public` among them (left out: false), the name and prefix fixed; one that
        changes nothing writes nothing; one that changes `allow_public` alone needs no client key
-       *(coordinator, review: 9)*. **No adoption** *(coordinator, review: 3)*: an add reads
+       *(coordinator, review: 9)*, and `egress.hosts` is checked on a `PUT` only when `token_url`
+       changes (the prefix never does) *(coordinator, post-PR review: 9)*. **No adoption** *(coordinator, review: 3)*: an add reads
        `UpstreamsNaming` in its transaction and is `409` (`ErrInUse`) naming the upstreams
        (`<tenant>/<upstream>`) that name the name already, the fix being to clear their credential
        first; a start warns about upstreams whose credential names neither a file entry nor a row
@@ -2109,16 +2120,26 @@ and works after it, in the interim written with it. No new test waits out a real
        are false, private. `arrived` is the build's arrival (`Apply` and a placement pass it; a run's
        intake and an upstream's write pass none: now): a row made after it allows nothing of it, the
        build having come through another credential of the name *(coordinator, review: 3, the
-       simplest close: across replicas a skewed clock can only make such a release private)*.
+       simplest close: across replicas a skewed clock can only make such a release private)*. So a row
+       removed and added again (a prefix change is one) strands the builds that arrived before it;
+       `Apply` says so, "the release came through credential X before its row was made: a row made
+       after the build arrived allows nothing of it" (`409`), where the row allows public now; a file
+       entry has no such bound *(coordinator, post-PR review: 5)*.
        `credential.Rows` (was `Tenants`) keeps one token source per row and paces per name, the names
        remembered bounded by max(the ceiling, the rows the store held at the last reconcile)
-       *(coordinator, review: 8)*. A holder of an older row never evicts a newer one's source (UUIDv7
-       ids sort by time): it is stale and gets `ErrUnknown`; with no valid token cached, `rowToken`
-       reads its row again before asking (gone or replaced: `ErrUnknown`, which a run's cell says as
-       "not configured"; changed: its newest members) *(coordinator, review: 9)*. A row's refused
-       client (`client`, `clock`, `denied`: `Failure.Refused`) logs at ERROR, `the identity provider
-       refuses kista's own client; check the credential row`, as a file entry's does; any other outcome
-       at WARN, `a credential row brought no token`, once a run *(coordinator, review: 7)*.
+       *(coordinator, review: 8)*. A holder with a valid token cached takes its own source; with none,
+       `rowToken` reads its row again before asking (gone, or another id than its own, as just read:
+       `ErrUnknown`, which a run's cell says as "not configured", evicting nothing; changed: its newest
+       members) *(coordinator, review: 9)*. No id order is compared, so no clock across replicas: a
+       row of the name made again on a replica whose clock is behind is still the current one
+       *(coordinator, post-PR review: 6)*. The resolve hands the row it read to the first token, which
+       does not read it again; a read again that fails is a `ReadError`, which the relay's result says
+       as a cell does, `credential: the credential could not be read` *(coordinator, post-PR review:
+       10)*. A row's refused client (`client`, `clock`, `denied`: `Failure.Refused`) logs at ERROR,
+       `the identity provider refuses kista's own client; check the credential row`, as a file entry's
+       does; any other outcome at WARN, `a credential row brought no token`, once a run *(coordinator,
+       review: 7)*; a run says it the same before a download and after its `401` (`tokenFailed`)
+       *(coordinator, post-PR review: 11)*.
      - **The interim rule (P20)**: `upstream.Service.mayName`, before any read: an add (and
        `CheckAddAll`) or a credential change naming a row needs `Allow(VerbAdmin, authz.Server)`, else
        `400` "credential X is not one this upstream may use", the answer for an unknown name. Such a
@@ -2156,13 +2177,18 @@ and works after it, in the interim written with it. No new test waits out a real
        `TestCheckOutcomes`, `TestCheckFromMemory`, `TestBudgetByName`, `TestCredentialService`,
        `TestCredentialNameSpace`, `TestCredentialGrammar`, `TestCredentialCeiling`,
        `TestRemoveRacesNaming`, `TestCredentialEgress`, and the review's `TestNoAdoption`,
-       `TestAllowPublicWithoutClientKey`, `TestStaleHolders`, `TestRoomOverCeiling`; the upstream package's
+       `TestAllowPublicWithoutClientKey`, `TestStaleHolders`, `TestRoomOverCeiling`, and the post-PR
+       review's `TestStaleHolderNoClock`, `TestResolveHandsItsRow`, `TestLateOpenRefused`; the keys'
+       `TestClientKeyLateOpen` and each backend's missing-key test (`TestAWSMissingKey`,
+       `TestGCPMissingKey`, `TestMissingKey`, `TestFakeMissingKey`); the upstream package's
        `credentialrow_test.go` (moved from `tenantcredential_test.go`): `TestCredentialRowUpstream`,
        `TestCredentialRowInterim` (P20 both ways), `TestUpstreamAddRacesCredentialRemoval`, the run's,
        the lazy cell's and the relay's outcomes (a refused client at ERROR, any other at WARN), and the
-       review's `TestCredentialLockThroughServices` (the rows' lock held keeps a credential change
-       waiting; a removal raced against a credential change and an add leaves no upstream naming a
-       removed row, three engines); the API's `TestCredentialRoutes`,
+       review's `TestCredentialLockThroughServices` (the rows' lock held keeps a credential change and
+       an add waiting; a removal raced against a credential change and an add leaves no upstream naming
+       a removed row, three engines); the post-PR review's arrival bound through `Apply(SetPublic)` and
+       a follow's automatic placement of an earlier build, after the row was removed and added again,
+       the ERROR line after a `401`, and the relay's read again; the API's `TestCredentialRoutes`,
        `TestCredentialRowNamedByServer` and `TestCredentialJourneyAsDocumented`; the app's
        `TestServicesWithAuthzKeepCredentials` (the arrival bound), `TestStartCredentials` (definitive
        and transient failures, the warnings) and `TestServerStartClientKey`; the bootstrap's refusal of
@@ -2179,6 +2205,15 @@ and works after it, in the interim written with it. No new test waits out a real
        client keys to note first, and the tenant credentials to remove with the old binary rather than
        start fresh (10); spec 0051 noted, this table's rows for 0026, 0044 and 0051, the README's status
        (12); `api.md`'s nits (13).
+     - **The post-PR review of 5b-4** *(coordinator, post-PR review, 2026-12-09)*: the entries above
+       marked so (1, 2, 5 to 11), and the tests that kill its mutations (the arrival in `Apply` and in a
+       placement, an add without the rows' lock); `signing-keys.md`, `api.md`, `aws.md` and
+       `commands.md` keep history out (the removed commands' sentence names no phase), and
+       `security.md` and `signing-keys.md` name what exists now: a fingerprint registered to another
+       key (12); `security.md`, `signing-keys.md`, `configuration.md` and `upstreams.md` say a key not
+       opened yet opens once its source is back, with no restart, and one refused at its first use is
+       refused (13); `azure.md`'s Marketplace section says how a managed application's customer sets
+       `upstreams.client_key`, with no field in the package's UI (14).
      - **Enterest**: see "Enterest's one-step move" below (5b-4's sentence).
 5. **5b-5, every tenant reads every source** (migration `0074_upstream_names`: an upstream's name
    unique among live upstreams server-wide; about 900 written, 400 removed).

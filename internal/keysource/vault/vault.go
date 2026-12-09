@@ -237,6 +237,9 @@ func (h *handle) Sign(ctx context.Context, digest []byte) ([]byte, string, error
 func describe(err error) error {
 	var ve *vaultapi.Error
 	if errors.As(err, &ve) {
+		if ve.Status == http.StatusNotFound { // no such key: a reference's error, which another try does not change
+			return fmt.Errorf("%w: vault answered %d", keysource.ErrKey, ve.Status)
+		}
 		return fmt.Errorf("vault answered %d", ve.Status)
 	}
 	if errors.Is(err, vaultapi.ErrUnreachable) || errors.Is(err, context.DeadlineExceeded) {

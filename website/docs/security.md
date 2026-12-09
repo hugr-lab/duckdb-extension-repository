@@ -144,7 +144,8 @@ is held.
   tenants': a key's fingerprint is registered once on the server and never again, as a channel key's
   or as a client key's (when kista opens the client key, `upstreams.client_key`); a channel key's
   registration, from any process, refuses a client key's fingerprint, and the client key's open
-  refuses a fingerprint a channel or an attestation key holds or held, refusing the start. A cloud key
+  refuses a fingerprint registered to another key: at start it refuses the start, and a key opened
+  later (its source failed at start) is refused at its first use. A cloud key
   is opened only for the role its `kista-purpose` tag or label names (`channel-signing`,
   `client-assertion`). A signer signs the 32-byte digest
   it is given, so it is this separation, not the signing call, that keeps a channel key from signing

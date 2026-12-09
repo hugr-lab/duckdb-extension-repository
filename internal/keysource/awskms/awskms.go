@@ -276,6 +276,9 @@ func describe(err error) error {
 	}
 	var ae smithy.APIError
 	if errors.As(err, &ae) {
+		if ae.ErrorCode() == "NotFoundException" { // no such key: a reference's error, which another try does not change
+			return fmt.Errorf("%w: awskms: KMS answered NotFoundException (request %s)", keysource.ErrKey, reqID)
+		}
 		return fmt.Errorf("awskms: KMS answered %s (request %s)", clean(codeRe, ae.ErrorCode()), reqID)
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {

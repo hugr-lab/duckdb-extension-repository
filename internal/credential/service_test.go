@@ -492,6 +492,14 @@ func TestCredentialEgress(t *testing.T) {
 		if n, _ := store.CountRaw(ctx, en.st, "credentials", "name = 'rogue'"); n != 0 {
 			t.Fatal("a refused credential was stored")
 		}
+		// a change that keeps the token endpoint is not checked again (coordinator's post-PR review of
+		// 5b-4): a host taken off the list since does not hold back allow_public, say
+		en.svc.Hosts = hostList{"source.example": true}
+		kept := spec("listed")
+		kept.AllowPublic = true
+		if _, err := en.svc.Put(ctx, osAdmin, kept, 0); err != nil {
+			t.Fatalf("a change keeping token_url: %v", err)
+		}
 		en.svc.Hosts = nil
 
 		// at the use: the tenants' egress client, against a local endpoint (http on loopback is the dev

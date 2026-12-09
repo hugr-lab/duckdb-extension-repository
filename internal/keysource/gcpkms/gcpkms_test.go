@@ -383,3 +383,20 @@ func TestGCPAnswers(t *testing.T) {
 		t.Errorf("a hanging token source: %v after %s", err, time.Since(start))
 	}
 }
+
+// Spec 0053 phase 5b-4 (coordinator's post-PR review): a key that does not exist is refused, ErrKey
+// (a typo'd reference refuses kista's start); a key source that fails is not.
+func TestGCPMissingKey(t *testing.T) {
+	f := newFake(t)
+	reg := keysource.NewRegistry(signer.Resolver{})
+	if err := reg.Add("src", source(f, true), keysource.Options{Allow: []string{"*"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Open(t.Context(), "src:no-such-key/1"); !errors.Is(err, keysource.ErrKey) {
+		t.Fatalf("a missing key: %v", err)
+	}
+	f.fail.Store(1000)
+	if _, err := reg.Open(t.Context(), "src:ext-a/1"); err == nil || errors.Is(err, keysource.ErrKey) {
+		t.Fatalf("a failing source: %v", err)
+	}
+}

@@ -292,9 +292,6 @@ func (s *Service) Put(ctx context.Context, a authz.Actor, sp Spec, expected int6
 	if err := s.check(sp); err != nil {
 		return View{}, err
 	}
-	if err := s.hosts(sp); err != nil {
-		return View{}, err
-	}
 	var c store.Credential
 	var usedBy []store.CredentialUse
 	err := s.Store.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error {
@@ -307,6 +304,13 @@ func (s *Service) Put(ctx context.Context, a authz.Actor, sp Spec, expected int6
 		}
 		if sp.Prefix != c.Prefix {
 			return invalid("a credential's prefix does not change: another prefix is another credential")
+		}
+		// egress.hosts on the token endpoint only when it changes (the prefix never does): a host list
+		// changed since does not hold back a change of allow_public, say (coordinator's post-PR review)
+		if sp.TokenURL != c.TokenURL {
+			if err := egress.CheckHost(s.Hosts, sp.TokenURL, s.Log, "credential", sp.Name); err != nil {
+				return err
+			}
 		}
 		if usedBy, err = tx.UpstreamsNaming(ctx, c.Name); err != nil {
 			return err

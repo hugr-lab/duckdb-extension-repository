@@ -151,8 +151,7 @@ func (s *Store) CredentialUses(ctx context.Context) (map[string][]CredentialUse,
 // (migration 0073 marks them so).
 const ClientKeyMark = "client-key"
 
-// ErrKeyTaken is a fingerprint registered to another key: a channel key's or an attestation key's,
-// current or former.
+// ErrKeyTaken is a fingerprint registered to another key (a channel key, current or former).
 var ErrKeyTaken = errors.New("store: the key is registered as another key")
 
 // UpstreamsNamingNone lists the upstreams of live tenants whose credential names no credential row,
@@ -174,8 +173,8 @@ func (s *Store) UpstreamsNamingNone(ctx context.Context) (map[string][]string, e
 
 // ClaimClientKey registers a fingerprint as the server's client key, when no key holds it; one a
 // client key held already (ClientKeyMark) is the same key, so it passes. Any other is ErrKeyTaken: a
-// channel key or an attestation key, current or former, never becomes the client key, and once
-// claimed the fingerprint never becomes a channel key (InsertKey meets it).
+// key registered to another (a channel key, current or former) never becomes the client key, and
+// once claimed the fingerprint never becomes a channel key (InsertKey meets it).
 func (s *Store) ClaimClientKey(ctx context.Context, fingerprint string) error {
 	err := s.claimClientKey(ctx, fingerprint)
 	if errors.Is(err, ErrExists) { // another replica's claim came first: read it

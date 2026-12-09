@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
@@ -91,7 +92,9 @@ func (r *Resolver) resolve(name, tenant, prefix string, read func() (store.Crede
 	if err != nil || !upspec.Covers([]*url.URL{pu}, prefix) {
 		return nil, fmt.Errorf("%w: %s", ErrNotAllowed, name)
 	}
-	return &Credential{Name: name, AllowPublic: row.AllowPublic, src: &rowToken{t: r.Rows, row: row}}, nil
+	rt := &rowToken{t: r.Rows, row: row}
+	rt.fresh.Store(true) // the row was just read: the first token asks with it, no second read
+	return &Credential{Name: name, AllowPublic: row.AllowPublic, src: rt}, nil
 }
 
 // MayPublish reports whether what the credential named name brought into the tenant may be public:
@@ -312,12 +315,13 @@ type rowSource struct {
 }
 
 // source is the row's token source and its name's pace, made at the first resolve. A row of the
-// name with another id (removed and added again) is another source with the same pace; ids are
-// UUIDv7, ordered by time, so a holder of an older row (a run that resolved it before) never evicts
-// the newer one's source: it is stale (true), and gets no token. It answers no source and a wait
-// when the remembered names are at the ceiling and none is free: cycling through names widens no
+// name with another id (removed and added again) is another source with the same pace, and replaces
+// the source of the id before. Every caller hands it a row just read (a resolve, a check, a holder's
+// read again); a holder with a valid token cached takes its own source, not this one. So a holder of
+// a row no longer current gets no token by its read, and evicts nothing. It answers no source and a
+// wait when the remembered names are at the ceiling and none is free: cycling through names widens no
 // budget.
-func (t *Rows) source(row store.Credential) (*rowSource, time.Duration, bool) {
+func (t *Rows) source(row store.Credential) (*rowSource, time.Duration) {
 	now := t.now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -329,13 +333,10 @@ func (t *Rows) source(row store.Credential) (*rowSource, time.Duration, bool) {
 		t.sweep(now)
 	}
 	key := row.Name
-	if newest, ok := t.names[key]; ok && newest > row.ID {
-		return nil, 0, true
-	}
 	p := t.paces[key]
 	if p == nil {
 		if wait := t.room(now); wait > 0 {
-			return nil, wait, false
+			return nil, wait
 		}
 		p = &pace{}
 		t.paces[key] = p
@@ -352,7 +353,7 @@ func (t *Rows) source(row store.Credential) (*rowSource, time.Duration, bool) {
 	p.mu.Lock()
 	p.used = now
 	p.mu.Unlock()
-	return s, 0, false
+	return s, 0
 }
 
 // room makes room for one more name: the names remembered are at most the ceiling of credential
@@ -534,23 +535,28 @@ func (s *rowSource) invalidate(tok string) {
 // row's one source from the map, so a holder that outlives a sweep (a run) never asks through a
 // second one.
 type rowToken struct {
-	t   *Rows
-	row store.Credential
+	t     *Rows
+	row   store.Credential
+	fresh atomic.Bool // row was just read (a resolve): the first token needs no read again
 }
 
-// token gives the row's token. With none valid cached the row is read again first (coordinator's
-// review of 5b-4): a holder that outlived its row (removed, or removed and added again) gets no
-// token, and one whose row changed asks with the newest members.
+// token gives the row's token. With none valid cached the row is read again first, unless the resolve
+// that made the holder read it just now (coordinator's review of 5b-4): a holder whose row id is not
+// the current row's, as read, gets no token and evicts nothing (no clock is compared across
+// replicas); one whose row changed asks with the newest members.
 func (r *rowToken) token(ctx context.Context) (string, error) {
 	row := r.row
-	if !r.t.cached(row) {
+	if !r.fresh.CompareAndSwap(true, false) {
+		if s := r.t.cached(row); s != nil { // its own source, as it is: no other id's replaced
+			tok, _, err := s.token(ctx, row, false)
+			return tok, err
+		}
 		cur, err := r.t.Store.GetCredential(ctx, row.Name)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			r.t.gone(row.Name)
 			return "", fmt.Errorf("%w: %s", ErrUnknown, row.Name)
 		case err == nil && cur.ID != row.ID: // removed and added again: the holder's row is no more
-			r.t.Drop(row.ID)
 			return "", fmt.Errorf("%w: %s", ErrUnknown, row.Name)
 		case err != nil:
 			r.t.log().Error("credential: reading a credential row", "credential", row.Name, "error", err)
@@ -562,17 +568,20 @@ func (r *rowToken) token(ctx context.Context) (string, error) {
 	return tok, err
 }
 
-// cached reports whether the row's source holds a token still valid.
-func (t *Rows) cached(row store.Credential) bool {
+// cached is the row's source when it holds a token still valid, else nil.
+func (t *Rows) cached(row store.Credential) *rowSource {
 	t.mu.Lock()
 	s := t.sources[row.ID]
 	t.mu.Unlock()
 	if s == nil {
-		return false
+		return nil
 	}
 	s.p.mu.Lock()
 	defer s.p.mu.Unlock()
-	return s.tok != "" && t.now().Before(s.until)
+	if s.tok != "" && t.now().Before(s.until) {
+		return s
+	}
+	return nil
 }
 
 func (r *rowToken) invalidate(tok string) {
@@ -585,17 +594,14 @@ func (r *rowToken) invalidate(tok string) {
 }
 
 func (t *Rows) ask(ctx context.Context, row store.Credential, fresh bool) (string, asked, error) {
-	s, _, stale := t.source(row)
-	if s == nil && !stale {
+	s, _ := t.source(row)
+	if s == nil {
 		// the names remembered may be of rows removed on another replica: forget those, and try once more
 		t.reconcile(ctx)
 		var wait time.Duration
-		if s, wait, stale = t.source(row); s == nil && !stale {
+		if s, wait = t.source(row); s == nil {
 			return "", asked{memory: true, retry: wait}, paced()
 		}
-	}
-	if stale {
-		return "", asked{}, fmt.Errorf("%w: %s", ErrUnknown, row.Name)
 	}
 	return s.token(ctx, row, fresh)
 }

@@ -446,12 +446,14 @@ func Credentials(cfg config.Config) (credential.Registry, error) {
 // StartCredentials makes a start's checks of the credentials (spec 0053 phase 5b-4). It opens the
 // server's client key (upstreams.client_key) and refuses to start on what another try does not
 // change (a bad reference, the wrong purpose, a failed check, another key's fingerprint); a key
-// source that fails (unreachable, a timeout) is a warning, the key opened at its first use: a KMS
-// outage stops the rows' token requests, not serving. It refuses a name that is both a file entry and
-// a credential row (one name space; the row was written before the file gained the entry), and warns
-// about rows over limits.ceilings.credentials and upstreams whose credential names neither.
+// source that fails (unreachable, a timeout) is a warning, the key opened at its first use once the
+// source is back (logged with its fingerprint then): a KMS outage stops the rows' token requests, not
+// serving. It refuses a name that is both a file entry and a credential row (one name space; the row
+// was written before the file gained the entry), and warns about rows over
+// limits.ceilings.credentials and upstreams whose credential names neither.
 func StartCredentials(ctx context.Context, cfg config.Config, svc *Services, log *slog.Logger) error {
 	if svc.Keys.ClientKeyConfigured() {
+		svc.Keys.Client.Log = log // a late open is said in the server's log
 		k, err := svc.Keys.OpenClientKey(ctx)
 		switch {
 		case errors.Is(err, keys.ErrSigner):

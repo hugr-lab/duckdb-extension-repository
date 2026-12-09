@@ -85,8 +85,7 @@ aws kms create-key --key-spec RSA_2048 --key-usage SIGN_VERIFY \
 `kista-purpose` names the key's one role, and kista opens a key only for the role its tag names:
 `channel-signing` for a channel key, `client-assertion` for the server's
 [client key](../signing-keys.md#the-client-key). The task role's policy allows both values, so the
-client key needs no policy change; a deployment applied from a revision of the recipe before client keys
-allows the first only, and is applied again first:
+client key needs no policy change:
 
 ```sh
 aws kms create-key --key-spec RSA_2048 --key-usage SIGN_VERIFY \

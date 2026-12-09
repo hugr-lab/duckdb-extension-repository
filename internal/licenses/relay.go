@@ -196,6 +196,10 @@ func (s *Service) fetch(ctx context.Context, tenant string, u store.Upstream) ([
 			return nil, false, f
 		} else if errors.Is(err, credential.ErrClient) {
 			return nil, false, err
+		} else if re := (*credential.ReadError)(nil); errors.As(err, &re) {
+			return nil, false, re // "credential: the credential could not be read", as a cell says it
+		} else if credential.NotConfigured(err) { // the row removed (or made again) since it was resolved
+			return nil, false, errors.New("upstream.auth: the credential is not configured for this upstream")
 		} else if err != nil {
 			return nil, false, errors.New("upstream.auth: no token")
 		}
