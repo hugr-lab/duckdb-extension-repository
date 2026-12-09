@@ -82,10 +82,11 @@ relayed from `org`.
 
 - **Every write names the entry**: an import, a removal, `…/public` and `…/private` take
   `?source=` (`-source` on the CLI), `400` without it. The forms are `upstream:<name>`,
-  `tenant:<the tenant's name>` and `upstream-id:<id>`. The entry must be a live
-  upstream of the tenant, or the tenant itself, whose builds can declare keys: an unknown, removed or
-  malformed source, or a DuckDB core or community upstream answers `400` naming why. A removal also takes
-  the id form of a removed source whose entry still holds a licence.
+  `tenant:<a tenant's name>` and `upstream-id:<id>`, resolved server-wide (spec 0053 phase 5b-5: an
+  entry is the catalogue's, and any tenant may serve it). The entry must be a live upstream or a live
+  tenant's own source, whose builds can declare keys: an unknown, removed or malformed source, or a
+  DuckDB core or community upstream answers `400` naming why. A removal also takes the id form of a
+  removed upstream, or a deleted tenant's name, whose entry still holds a licence of the tenant.
 - **Only that entry's keys count**: an import or a relay verifies the licence against the keys live
   for its entry, and a channel serves the licence of the entry it serves the name from. No other
   entry matters, whatever keys its builds declare.
@@ -102,7 +103,9 @@ relayed from `org`.
 
 `kista admin license keys <tenant> [<name>] [-source <s>]` and
 `GET /api/v1/tenants/{t}/license-keys[/{name}][?source=]` list exactly what an import's key check
-would accept at that moment: per name and key, the entries it is live for, each with the number of
+would accept at that moment: per name and key, the entries it is live for, any source's (spec 0053
+phase 5b-5: an upstream's in the catalogue, a tenant's own source's once the tenant releases its
+build), each with the number of
 its builds that count declaring it (the tenant's own build in the catalogue alone is not listed). A key
 listed for several entries is declared by several sources. Keys the server refuses are left out. With
 `?source=`, one entry's keys: an empty list when it has none, `400` as for a write (an unknown,
@@ -241,26 +244,27 @@ writes for a tenant is the tenant's own row.
 - **Until upstreams are the server's** (spec 0053 phase 5b-6), an upstream is a tenant's, and no
   other tenant's channel takes its builds: its server rows are served, and listed, by that tenant
   alone, and they verify against the keys live for the entry in that tenant (its blocks count).
-  A tenant lists the server rows of its own sources' entries only.
+  A tenant lists the server rows of its own sources' entries only; another tenant's write naming such
+  an entry answers as for an entry without a server row (`404`).
 - **A tenant cannot change one**: its `DELETE`, `…/public` and `…/private` on an entry where it has
   no row of its own, and the entry's server row is there, answer `403` `forbidden`. It can import its own licence into
   the entry, which then wins in it while it counts. A tenant write carrying a server row's ETag
   (`"s<N>"`) is `403` too, so it never touches the tenant's own row.
 - **The server's routes**, a server administrator's: `GET /api/v1/licenses[?source=&type=]` lists
-  them; `DELETE /api/v1/licenses/{name}?source=upstream:<id>` removes one, and `POST
+  them; `DELETE /api/v1/licenses/{name}?source=upstream:<name>` removes one, and `POST
   …/{name}/public|private?source=` changes its visibility in every tenant that serves it (`If-Match`
-  on each: its `"s<N>"`, or `*`). They take a removed upstream's id too. The CLI: `kista admin license
-  list -server [-source upstream:<id>] [-type <t>]`, `license remove|public|private -server <name>
-  -source upstream:<id> [-type <t>]`. The relay stores a removed one again at its next run while its
+  on each: its `"s<N>"`, or `*`). They name an entry `upstream:<name>`, a removed upstream's
+  `upstream-id:<id>`, and take either (spec 0053 phase 5b-5). The CLI: `kista admin license list
+  -server [-source upstream:<name>] [-type <t>]`, `license remove|public|private -server <name>
+  -source upstream:<name> [-type <t>]`. The relay stores a removed one again at its next run while its
   upstream still lists it.
 - **A removed source keeps them**: an upstream's removal, or its tenant's deletion, leaves the
   server rows of its entry, bound to its id, served nowhere (its keys count for nothing), ended by the
   expiry pass; a server administrator may remove them.
 - **Told at the server and in the tenant**: a server row's `license.remove` (the relay's
-  revocation, the expiry pass, a server administrator) and `license.change` are server events, its
-  entry named `upstream:<id>`, and events in the tenant whose sources hold the entry (until
-  upstreams are the server's, the upstream's tenant), named as that tenant does (`upstream:<name>`, or
-  a removed one's `upstream-id:<id>`). The relay's run (`license.sync`) stays its upstream's tenant's
+  revocation, the expiry pass, a server administrator) and `license.change` are server events and
+  events in the tenant whose sources hold the entry (until upstreams are the server's, the
+  upstream's tenant), both naming the entry `upstream:<name>`, or a removed one's `upstream-id:<id>`. The relay's run (`license.sync`) stays its upstream's tenant's
   until upstreams are the server's.
 
 ### Older licences are refused
@@ -484,7 +488,8 @@ extension publicly is not refused.
 
 `license.import`, `license.change` (visibility), `license.remove` (with the reason: `admin`,
 `revoked`, `expired`; each names the licence's entry as `source`; a server row's are server events,
-its entry named `upstream:<id>`, and events in the tenant whose sources hold the entry),
+its entry named `upstream:<name>` (a removed one's `upstream-id:<id>`), and events in the tenant
+whose sources hold the entry, named the same),
 `license.sync` (each relay run) and `extension.use` (a usage report by a principal holding
 `install`). The licences a bundle carried are in its
 `bundle.import` event and import record. See

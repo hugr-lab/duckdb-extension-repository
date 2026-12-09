@@ -42,13 +42,14 @@ test('a licence: imported from a file into an entry, its claims read, made publi
   const entries = page.getByRole('radiogroup', { name: 'entry' })
   await expect(entries.getByText('several declare its key, choose one')).toHaveCount(0)
   await expect(entries.getByRole('radio', { name: 'tenant:acme' })).toBeChecked()
-  // an entry that is no source of the tenant: sent, and kista's refusal shown
+  // an entry that is no source (spec 0053 phase 5b-5: any tenant's entry resolves): sent, and kista's
+  // refusal shown
   await entries.getByRole('radio', { name: 'another entry' }).check()
   await entries.getByRole('textbox', { name: 'other entry' }).fill('upstream:nope')
   const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/licenses?source=upstream%3Anope'))
   await page.getByRole('button', { name: 'Import', exact: true }).click()
   await sent
-  await expect(page.getByRole('alert')).toContainText('is no upstream of the tenant')
+  await expect(page.getByRole('alert')).toContainText('"upstream:nope" is no source')
   await expect(page.getByRole('row', { name: /^vault pro/ })).toHaveCount(0)
 
   // into the tenant's own entry: ?source= sent

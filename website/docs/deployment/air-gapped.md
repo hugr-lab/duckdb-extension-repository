@@ -280,9 +280,10 @@ one refuses a plan that asks for licences, and a bundle that carries them.
   the bundle key, pin the new key beside the old one, then remove the old one.
 - **Documents.** A bundle carries no documents (reports, reviews, SBOMs): a server administrator
   attaches them at the site, about the bundle upstream's builds, with the API's catalogue route and a
-  server token (`POST /api/v1/catalogue/upstream:<id>/extensions/{ext}/attachments`; the CLI gains
+  server token (`POST /api/v1/catalogue/upstream:<name>/extensions/{ext}/attachments`; the CLI gains
   this route later), and makes them visible to the tenants that read them
-  (`PUT /api/v1/tenants/{t}/documents/upstream:<id>/extensions/{ext}`; [Attachments](../attachments.md)).
+  (`PUT /api/v1/tenants/{t}/documents/upstream:<name>/extensions/{ext}`; [Attachments](../attachments.md)).
+  An upstream's name is unique on the server, so the bundle upstream's name names it.
 - **Autoload.** DuckDB autoloads from the passthrough channel over plain http: set
   `autoinstall_extension_repository` on the clients, and give the site a listener DuckDB's
   built-in client can reach ([Using kista from DuckDB](../duckdb.md#autoloading-and-the-passthrough-channel)).

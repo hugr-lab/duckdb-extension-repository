@@ -107,8 +107,9 @@ is held.
   - a **follow** takes every name of its source the channel has no rule for (spec 0053: any name;
     a rule of the name stays, and between two follows the one set first wins a name with no rule),
     each version once the channel's delay has passed. A follow is the tenant's consent to a source, not to a name: a
-    channel that follows the tenant's own source gets whatever its keys publish, its `httpfs`
-    included, wherever the channel has no rule for `httpfs`;
+    channel that follows the tenant's own source, or another tenant's (spec 0053 phase 5b-5), gets
+    whatever that tenant's keys publish, its `httpfs` included, wherever the channel has no rule for
+    `httpfs`;
   - `*` on a pull-through upstream takes any name no upstream the channel follows lists when its
     fetch starts, and `*` on a mirror of a kista channel every name the source serves, which a
     channel following the mirror takes as any follow does; a name listed after that is settled by
@@ -118,8 +119,8 @@ is held.
   name without a rule.
   `*` never takes a name another upstream the channel follows lists.
 - **What to do.** A channel that must take a name from one source gets a rule for it beforehand: a
-  channel administrator writes a rule for any name and any source of the tenant before a build
-  exists. An administrator who finds a name taken switches the rule back, which lets the other
+  channel administrator writes a rule for any name and any source it may take (any tenant's own,
+  an upstream of the tenant's) before a build exists. An administrator who finds a name taken switches the rule back, which lets the other
   source in again.
 - **Autoload installs DuckDB's builds only.** DuckDB autoloads core extensions from its own
   repository or a passthrough channel, and accepts DuckDB's key only: pointed at a signed channel it
@@ -284,7 +285,7 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
   the server row). Until upstreams are the server's, an upstream is a tenant's and its server rows
   reach that tenant alone: no other tenant lists or serves them (a tenant lists the server rows of
   its own sources' entries only), and another tenant's write naming the entry answers as for an
-  entry that does not exist.
+  entry without a server row (`404`).
 - **Publisher keys**: CI signs each request with one of the tenant's SSH keys (spec 0023; spec
   0053: the tenant's keys, which hold no grant and publish any name of the tenant). kista stores
   only public keys, so a copy of its database cannot publish. A signature binds the method, the path
@@ -297,7 +298,8 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
 - **A stolen publisher key reaches the whole of the tenant's own source**, `tenant:<tenant>`, which
   its CI and its administrators' uploads by hand share: it
   publishes any name, DuckDB core names (`httpfs`, `json`, …) included, which every channel
-  following the source, or holding an `auto` rule of it, places after the channel's delay; it
+  following the source, or holding an `auto` rule of it, places after the channel's delay, another
+  tenant's too (spec 0053 phase 5b-5); it
   writes every entry's metadata of the source (icon, summary, links, licence text), an
   administrator's upload's too; it attaches SBOMs and provenance to the bodies the tenant's keys
   published, and supersedes their documents; the licence keys its builds declare count for the
@@ -335,6 +337,25 @@ Details: [Access](access.md).
   token), and passthrough channels.
 - **Blobs are never reachable by hash.** A body is resolved only through a release the caller may
   see, and whether another tenant stores the same body is not observable: every commit uploads.
+- **Every tenant reads every source** (spec 0053 phase 5b-5). A tenant's administrators read the
+  whole catalogue: every source's name, removed ones included (`GET …/catalogue/sources`: in a
+  hosted kista, the organisations' names), every entry's names, summary, icon, links and versions,
+  every build's facts (version, platform, ABI, DuckDB version or C API, body hash and length,
+  visibility, arrival, whether it is taken back, and a take-back's reason), and a live upstream's
+  kind, mode, fetch mode and visibility. Accepted. A document only by the three rules
+  ([Attachments](#attachments)). Never another tenant's channels, rules, delays, releases and
+  placements, blocks, decisions, licences, visibility rows, keys, grants, principals, statistics or
+  events; who posted another source's build or metadata (its `created_by`, its provenance: a
+  release of another tenant's or an upstream's build shows only `placed_by` and `placed`; the
+  metadata's `set_by`); who took a build back (`by`); an upstream's prefix, credential, keys,
+  platforms, entries, cells and runs. A tenant writes its own sources only: another tenant's
+  metadata is `403`, its build's purge `404`, and only its tenant (or a server administrator)
+  takes back its versions.
+- **`private` is not a wall between tenants.** Any tenant may take another tenant's private build
+  into its channel and serve it to its `install` holders; only the build's own tenant may release it
+  as public. A paid build is protected by its [licence](licensing.md). Until upstreams are the
+  server's, another tenant's upstream is taken by no channel (`400`): its credential, privacy,
+  licence relay and delays stay its tenant's.
 
 ## Outbound requests
 

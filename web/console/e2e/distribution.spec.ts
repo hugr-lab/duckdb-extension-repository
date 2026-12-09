@@ -153,10 +153,11 @@ test("a name's source in a channel: shown, cleared, switched back (specs 0031, 0
   await confirm(page, 'Clear')
   await expect(row.getByText('none: nothing is served')).toBeVisible()
   await actions.getByRole('button', { name: 'Change…' }).click()
-  // a source the tenant does not have is refused, as the API words it
+  // a source that does not exist is refused, as the API words it (spec 0053 phase 5b-5: any tenant's
+  // source resolves)
   await page.getByRole('dialog').getByLabel('Source').fill('upstream:nope')
   await confirm(page, 'Save')
-  await expect(page.getByText(/not a source of the tenant/)).toBeVisible()
+  await expect(page.getByText(/"upstream:nope" is no source/)).toBeVisible()
   await expect(source).toHaveText('none: nothing is served')
   await actions.getByRole('button', { name: 'Change…' }).click()
   await page.getByRole('dialog').getByLabel('Source').fill('tenant:acme')

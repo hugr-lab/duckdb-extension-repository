@@ -278,7 +278,10 @@ places it when the delay ends, by the placement pass), a `manual` one no new ver
 waits for an administrator, who places it by hand; the versions it holds are completed). A channel
 that takes nothing from the tenant's source serves nothing of it. A placement that fails leaves the
 build in the catalogue for the placement pass, which finishes it; the publication succeeds all the
-same.
+same. Another tenant's channels may take the source too (spec 0053 phase 5b-5: every tenant reads
+every source): they place its builds by their own rules and follows through the placement pass, and
+a private build is released private there (only the tenant itself releases its private build as
+public).
 
 The request is [above](#publishing-over-the-api): the body is the file, a key signs it as any
 request (the signed statement is checked, not recorded on the build: the build records the key in
@@ -779,7 +782,9 @@ mirror's, also when placed from the catalogue); a release made before spec 0053 
 a publisher key's fingerprint, or the upstream's fetch; with who placed it and how, as
 [Observability](observability.md#provenance) lists; for an older promotion, the source channel and
 release) is shown to the
-extension's administrators and to holders of `promote` covering it. Who made the
+extension's administrators and to holders of `promote` covering it; a release whose build is not
+the tenant's own source's (another tenant's, or an upstream's) shows only who placed it and how
+(`placed_by`, `placed`; spec 0053 phase 5b-5). Who made the
 release is shown to administrators only.
 
 ## Signatures and key rotation
