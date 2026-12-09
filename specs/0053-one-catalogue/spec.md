@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted)
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b planned, 5b-1 implemented (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb)
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -1431,6 +1431,93 @@ and works after it, in the interim written with it. No new test waits out a real
      API's, the CLI's, e2e `revocations_test.go`).
    - Interim: upstreams are still a tenant's; their builds are taken back by the server (until 5b-6
      their tenant's administrators may purge them).
+   - *As built* (*implemented, 2026-12-09*; choices the plan left open are marked *(drafting)*):
+     - **Migration `0070_taken_back`** (three dialects, `min_reader` 70, `liftClean(70)`, which lists
+       `withdrawn_versions` up to 70 and `taken_back` from 71): `taken_back` with `ux_taken_back` alone
+       (an index on its first four columns would repeat it); `withdrawn_versions`,
+       `upstream_revocations`, `upstream_blocks`, `upstream_yanks`, `builds.withdrawn_reason`,
+       `builds.revoked_at`, `upstreams.revocations` and `revocations_etag` dropped (SQL Server: their
+       default constraints first); `builds.purged_at` added; `publish` stripped from grants as 0063
+       stripped `feed`. `TestMigrationTakenBack` (three dialects) checks each, and that
+       `upstreams.remote_kista` stays.
+     - **The take-back** (`internal/store/takenback.go`, `internal/release/takeback.go`): `written_by`
+       follows the route *(drafting)*: the tenant's routes write the source's rows (a server
+       administrator calling them too), the server's routes and the CLI's OS actor the server's. The
+       tenant's routes are its administrators' (admin on the tenant; an extension administrator is
+       `404`). A tenant source's take-back takes its tenant's upstream lock, then its auth lock; an
+       upstream source's, its tenant's upstream lock, then `kista/upstream/<id>`, which `buildLocks`
+       takes for every build of the upstream. `AddToCatalogue` checks the rows before storing a body
+       (the store's check in `FindOrInsertBuild` decides). The other tenants' events are written after
+       a 10 s grace, 100 rows a pass; a lift writes them in its transaction (its rows are gone after
+       it). A lift answers `200` `{lifted, builds}`, `400` without a name and version, `404` when
+       nothing is the caller's to lift. The server's route reaches a deleting or deleted tenant's
+       source: the server's event is written, the tenant's skipped. `RevokedReleases` (`-/revocations`,
+       the index) reads a taken-back build's reason from its row. Events: `catalogue.withdrawn`
+       (`source`, `name`, `version`, `package_type`, `reason`, `by`, `channels`, `builds`, `rows`;
+       `by` only in the source's tenant and at the server) and `catalogue.lift` (the same without a
+       reason).
+     - **The revocations import is gone** (the owner's): `internal/upstream/revocations.go`,
+       `internal/release/upstreamrevocations.go`, `internal/api/revocations.go`, their routes, the
+       CLI's `upstream revocations`, `upstream revocation lift` and `upstream add -revocations` (exit
+       `2`, saying why), the events, the run's counts. Whether a remote is a kista is now read from
+       the first page of its `-/names`, for a mirror with `*` only *(drafting)*; `older_than_source`
+       records the api alone. A bundle export writes no revocations and a plan no longer sets
+       `accepts_revocations`; the bundle package still reads and checks both members until 6c (the
+       wire test lists them as removed). `internal/store/revocations.go` keeps the states,
+       `RevocationRank` and `CleanReason` for `-/revocations` serving and `repoindex`.
+     - **A key's removal** with `take_back_since` takes back, in the removal's transaction (the
+       tenant's upstream lock, then its auth lock), every version of the tenant's own source with a
+       build the key published since then (`Tx.KeyVersions`, `release.TakeBackKey`), always the
+       source's rows *(drafting)*, so its tenant's administrators may lift them; the answer's
+       `package_type` is omitted for the default type, as elsewhere.
+     - **A refused cell**: `store.CellTakenBack` (`taken_back`, an outcome of the `?outcome=` filter)
+       is recorded with its ETag by a run, a lazy or pull-through fetch and a bundle import; the same
+       ETag is a `304` and downloads nothing, a new one is checked again; a plan counts it as held.
+     - **The tombstone**: `Tx.PurgeBuild` keeps the row (`purged_at`, not landed); every read that
+       offers, places, lists, counts, trims or collects builds leaves tombstones out, and the
+       collector neither deletes the row nor keeps its body alive. The same body published again
+       revives the row, its id kept, as a new arrival (its time, actor, origin, signature,
+       visibility, provenance and key the new intake's; told and placed) *(drafting)*.
+       `InsertRelease` reads the build with a shared row lock and refuses a tombstone
+       (`ErrBuildGone`); a held build's purge is `409` (`store.ErrReleased`). `DeleteEntry` and
+       `entryPlaced` go. `DELETE /api/v1/catalogue/builds/{id}?releases=drop` drops the dead releases
+       of a taken-back build first (any other build `409`; a release in a deleting tenant's channel is
+       left to the reaper); both purge routes answer `204`. The CLI: `catalogue purge <build-id>
+       [-drop-releases]`, the OS actor's (the tenant's form exits `2`). `catalogue.purge` gains
+       `source` and `releases`.
+     - **The lifetime and the backlog**: `UpstreamLanded`, `PlacingDelays` and `TrimLanded` replace
+       `CrowdedLanded` and `StaleMirrorLanded`; a rule in mode `follow` holds a build within the
+       channel's delay only while the channel's follow is `auto`, and a follow holds no name that has
+       a rule in the channel *(drafting)*; a removed upstream keeps its `keep_landed` newest versions
+       landed; a taken-back upstream build is collectable, a tenant's is not. The retention plan
+       shows every released body as the catalogue's. `SourceUsage` counts stored bodies that are not
+       tombstones, and icons; at a refusal `EvictableBuilds`/`EvictBuild` (the collector's checks
+       without its grace) make room, then the intake tries again; the `catalogue-full` text depends on
+       the source's kind, a tenant's saying to purge.
+     - **`publishers.tenant_keys`** (`internal/config/publish.go`, in `server.start`'s digests, now
+       15): off, `authz.ErrServerOnly`, `403` with the problem type `forbidden`, for a tenant
+       principal adding or removing a key or uploading by hand.
+     - **The `publish` verb**: refused by the store, the tenants service and the bootstrap; the
+       builds route takes the tenant's administrators (`tenantWide`) or a key; `attachmentWriters`
+       keeps `VerbPublish` for a key's `sbom` and `provenance` *(drafting)*. The three live recipes
+       grant `admin`.
+     - **Events at the server**: a tenant source's `catalogue.arrival`, `catalogue.meta`,
+       `catalogue.purge` and take-backs (`sourceEvent`); a metadata write's refusal stays the tenant's.
+     - **Console**: **Take back…** and **Lift…** on the tenant's own source (the lift offered when
+       every row of the version is the source's), the taken-back mark with its reason, **Purge…** for
+       any build no release holds, the keys' **take back what it published since**, no revocations
+       card, the `taken_back` cell chip, no `publish` grant (`mayPublishCatalogue` is the tenant
+       administrator's); a new `takeback.test.tsx`, and the Playwright specs moved. **Docs**: the plan's
+       pages and every page naming what went (`upstreams.md`'s "Take-backs", "Purging a build" and
+       "A remote's revocations"; `publishing.md`'s "A stolen key"; `configuration.md`'s `publishers`;
+       `upgrading.md`'s schema 70).
+     - **Tests**: `TestMigrationTakenBack`, the store's `takenback_test.go` and `purge_test.go`, the
+       release's `takeback_test.go`, `purge_test.go` and `trimsources_test.go`, the API's
+       `takeback_test.go`, `purge_test.go` and `TestKeyRemovalTakesBack`, `TestKeyVersions`, the
+       upstream package's `takenback_test.go`; the withdrawal tests moved onto take-backs; every test
+       of the revocations import, `PurgeHeld` and `revoked_at` deleted. `TestTakeBackRace`
+       accepts either order of a placement and a take-back racing on SQL Server (a deadlock victim
+       retried sees the build taken back).
 2. **5b-2, documents and their visibility** (migration `0071_documents`, precheck with
    `attachments`; about 1,100 written, 800 removed).
    - Schema: `attachments` made again empty: `id`, `source`, `package_type`, `name`, `body_hash`,
