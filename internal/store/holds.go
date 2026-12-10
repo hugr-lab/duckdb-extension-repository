@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -18,31 +16,16 @@ var MaxHold = 90 * 24 * time.Hour
 
 // ValidHold says whether d is a hold: whole seconds, 0 (none) up to MaxHold.
 func ValidHold(d time.Duration) error {
-	if d < 0 || d > MaxHold || d%time.Second != 0 {
-		return fmt.Errorf("%w: a hold is a duration of whole seconds from 0 (none) to %s", ErrInvalid, MaxHold)
-	}
-	return nil
+	return ValidHoldUnder(d, MaxHold)
 }
 
-// ParseHold reads a hold as an administrator writes one (kista admin channel hold, the bootstrap's
-// channels): a duration (36h, 90m) or whole days (2d); 0 for none. ValidHold checks its range.
-func ParseHold(s string) (time.Duration, error) {
-	bad := fmt.Errorf("%w: a hold is a duration such as 24h or 2d, 0 for none", ErrInvalid)
-	if n, ok := strings.CutSuffix(s, "d"); ok {
-		days, err := strconv.Atoi(n)
-		if err != nil || days < 0 || days > 3650 { // beyond any hold; and no overflow
-			return 0, bad
-		}
-		return time.Duration(days) * 24 * time.Hour, nil
+// ValidHoldUnder is ValidHold under a ceiling of its own: a configuration's limits.ceilings.max_hold,
+// checked when it loads, before SetCeilings puts it in force.
+func ValidHoldUnder(d, maxHold time.Duration) error {
+	if d < 0 || d > maxHold || d%time.Second != 0 {
+		return fmt.Errorf("%w: a hold is a duration of whole seconds from 0 (none) to %s", ErrInvalid, maxHold)
 	}
-	if s == "0" {
-		return 0, nil
-	}
-	d, err := time.ParseDuration(s)
-	if err != nil {
-		return 0, bad
-	}
-	return d, nil
+	return nil
 }
 
 func seconds(d time.Duration) int64 { return int64(d / time.Second) }

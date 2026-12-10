@@ -308,8 +308,8 @@ func TestBootstrapTakesConfig(t *testing.T) {
       hold: 24h
       follows: [ { source: "tenant:main" }, { source: "upstream:core", mode: manual }, { source: "tenant:other" } ]
       rules: [ { name: httpfs, source: "upstream:core", mode: auto }, { name: json, source: "tenant:other" } ]
-    - { name: stage, kind: signed, key: "file:b.pem", hold: 2d }
-    - { name: nohold, kind: signed, key: "file:c.pem", hold: "0" }
+    - { name: stage, kind: signed, key: "file:b.pem", hold: 48h }
+    - { name: nohold, kind: signed, key: "file:c.pem", hold: 0 }
     - { name: autoload, kind: passthrough, upstream: core }
     - { name: elsewhere, kind: passthrough, upstream: made-by-an-administrator }
 `)
@@ -332,9 +332,14 @@ func TestBootstrapTakesConfig(t *testing.T) {
 			t.Fatalf("%s's hold: %s %v, want %s", d[i].Name, h, err, want)
 		}
 	}
-	// writing a default out is no change of the section
+	// a hold is a Go duration, as the API takes it, written as Go prints it (the coordinator's review)
+	if d[0].Hold != "24h0m0s" || d[2].Hold != "0s" || d[3].Hold != "" || cfg.Bootstrap.Channels[0].Hold != "24h" {
+		t.Fatalf("the holds defaulted: %q %q %q, the section's %q", d[0].Hold, d[2].Hold, d[3].Hold, cfg.Bootstrap.Channels[0].Hold)
+	}
+	// writing a default out, or a duration otherwise, is no change of the section
 	written := strings.Replace(strings.Replace(ok, `{ source: "tenant:main" }`, `{ source: "tenant:main", mode: auto }`, 1),
 		`{ name: json, source: "tenant:other" }`, `{ name: json, source: "tenant:other", mode: manual }`, 1)
+	written = strings.Replace(strings.Replace(written, "hold: 24h", "hold: 1440m", 1), "hold: 0 }", "hold: 0s }", 1)
 	cfg2, err := Load(write(t, written), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -367,8 +372,9 @@ func TestBootstrapTakesConfig(t *testing.T) {
 			"httpfs has two rules in the channel"},
 		"a rule's bad name": {signed(", rules: [ { name: Http, source: 'upstream:core' } ]"), "rules[0].name"},
 		"an alias":          {signed(", rules: [ { name: postgres, source: 'upstream:core' } ]"), "an alias"},
-		"no hold":           {signed(", hold: soon"), `"soon" is no hold`},
-		"a hold too long":   {signed(", hold: 100d"), "a hold is a duration of whole seconds"},
+		"no hold":           {signed(", hold: soon"), `"soon" is no duration`},
+		"days":              {signed(", hold: 2d"), `"2d" is no duration`}, // the CLI's dialect, not the configuration's
+		"a hold too long":   {signed(", hold: 2400h"), "a hold is a duration of whole seconds from 0 (none) to 2160h0m0s (limits.ceilings.max_hold)"},
 		"a hold of a part":  {signed(", hold: 1500ms"), "a hold is a duration of whole seconds"},
 		"a negative hold":   {signed(", hold: -1h"), "a hold is a duration of whole seconds"},
 	} {
@@ -377,6 +383,17 @@ func TestBootstrapTakesConfig(t *testing.T) {
 				t.Fatalf("want %q, got %v", c.want, err)
 			}
 		})
+	}
+	// the hold's range is the configuration's limits.ceilings.max_hold, lowered or raised (the
+	// coordinator's review)
+	ceiling := func(max, hold string) string {
+		return strings.Replace(signed(", hold: "+hold), "bootstrap:\n", "limits: { ceilings: { max_hold: "+max+" } }\nbootstrap:\n", 1)
+	}
+	if _, err := Load(write(t, ceiling("1h", "24h")), nil); err == nil || !strings.Contains(err.Error(), "to 1h0m0s (limits.ceilings.max_hold)") {
+		t.Fatalf("a hold past a lowered ceiling: %v", err)
+	}
+	if _, err := Load(write(t, ceiling("2400h", "2280h")), nil); err != nil {
+		t.Fatalf("a hold under a raised ceiling: %v", err)
 	}
 	// a section that names none of them keeps its digest: the members are left out of the JSON
 	b := Bootstrap{Tenant: BootstrapTenant{Name: "acme"}, Channels: []BootstrapChannel{{Name: "prod", Kind: "signed", Key: "file:a.pem"}}}

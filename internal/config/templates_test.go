@@ -14,13 +14,28 @@ import (
 // Spec 0053 phase 5c-5 (the coordinator's review): the bootstrap sections the deployment templates
 // write and the one configuration.md shows load through kista's loader, so a change of the section's
 // shape that breaks them fails here, not at a customer's first start. The Marketplace form's section
-// is evaluated from its expression for fixed answers; Bicep's bootstrapSection is applied over it
-// (the channel's kind and key added), with the template's serve settings and the form's server
-// issuers, audiences, administrators and console clients.
+// is evaluated from its expression, once per DuckDB version its dropdown offers, its text boxes at
+// their defaults and the rest at fixed answers; Bicep's bootstrapSection is applied over it (the
+// channel's kind and its channelSigner key added), with the template's serve settings and the form's
+// server issuers, audiences, administrators and console clients.
 func TestTemplateBootstraps(t *testing.T) {
 	ui := readTemplate(t, "../../deploy/azure-marketplace/createUiDefinition.json")
+	type element struct {
+		Name         string `json:"name"`
+		Type         string `json:"type"`
+		DefaultValue any    `json:"defaultValue"`
+		Constraints  struct {
+			AllowedValues []struct {
+				Value any `json:"value"`
+			} `json:"allowedValues"`
+		} `json:"constraints"`
+	}
 	var form struct {
 		Parameters struct {
+			Steps []struct {
+				Name     string    `json:"name"`
+				Elements []element `json:"elements"`
+			} `json:"steps"`
 			Outputs map[string]any `json:"outputs"`
 		} `json:"parameters"`
 	}
@@ -28,62 +43,96 @@ func TestTemplateBootstraps(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkBicep(t)
+	// the form's elements: each text box's literal default, and the DuckDB versions offered
+	defaults := map[string]map[string]any{}
+	var duckdb []string
+	for _, st := range form.Parameters.Steps {
+		defaults[st.Name] = map[string]any{}
+		for _, el := range st.Elements {
+			if d, ok := el.DefaultValue.(string); ok && el.Type == "Microsoft.Common.TextBox" && !strings.HasPrefix(d, "[") {
+				defaults[st.Name][el.Name] = d
+			}
+			if st.Name == "tenant" && el.Name == "duckdb" {
+				for _, v := range el.Constraints.AllowedValues {
+					duckdb = append(duckdb, v.Value.(string))
+				}
+			}
+		}
+	}
+	if len(duckdb) == 0 || defaults["tenant"]["name"] == nil || defaults["tenant"]["channel"] == nil {
+		t.Fatalf("the form's elements: %v %v", duckdb, defaults)
+	}
 	const admins = "11111111-1111-4111-8111-111111111111"
-	for name, c := range map[string]struct {
-		tenant, directory, console string
-		wantConsole                bool
-	}{
-		"the server's directory": {tenant: "main", directory: admins},
-		"another directory, a console": {tenant: "acme", directory: "44444444-4444-4444-8444-444444444444",
-			console: "66666666-6666-4666-8666-666666666666", wantConsole: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			steps := map[string]map[string]any{
-				"admins": {"tenantId": admins, "apiAppId": "22222222-2222-4222-8222-222222222222", "adminRole": "kista-admin",
-					"consoleAppId": "33333333-3333-4333-8333-333333333333"},
-				"tenant": {"name": c.tenant, "channel": "prod", "duckdb": "v2.0.0|v1.5.6", "tenantId": c.directory,
-					"apiAppId": "55555555-5555-4555-8555-555555555555", "adminRole": "kista-tenant-admin", "consoleAppId": c.console},
-			}
-			out := func(name string) any {
-				t.Helper()
-				raw, ok := form.Parameters.Outputs[name].(string)
-				if !ok {
-					t.Fatalf("the form has no output %s", name)
+	for _, version := range duckdb {
+		for name, c := range map[string]struct {
+			directory, console string
+			wantConsole        bool
+		}{
+			"the server's directory":       {directory: admins},
+			"another directory, a console": {directory: "44444444-4444-4444-8444-444444444444", console: "66666666-6666-4666-8666-666666666666", wantConsole: true},
+		} {
+			t.Run(version+", "+name, func(t *testing.T) {
+				// the text boxes' defaults, then the answers a person types (those without a literal default)
+				steps := map[string]map[string]any{}
+				for st, d := range defaults {
+					steps[st] = map[string]any{}
+					for k, v := range d {
+						steps[st][k] = v
+					}
 				}
-				return evalARM(t, raw, steps)
-			}
-			boot := out("bootstrap").(map[string]any)
-			// main.bicep's bootstrapChannel and bootstrapSection (checkBicep holds them to this)
-			channel := union(boot["channel"].(map[string]any), map[string]any{"kind": "signed", "key": "azure:kista-channel-acme/0123456789abcdef0123456789abcdef"})
-			section := map[string]any{"tenant": boot["tenant"], "channels": []any{channel}}
-			for _, k := range []string{"versions", "issuer", "grants"} {
-				if v, ok := boot[k]; ok {
-					section[k] = v
+				for k, v := range map[string]any{"tenantId": admins, "apiAppId": "22222222-2222-4222-8222-222222222222",
+					"consoleAppId": "33333333-3333-4333-8333-333333333333"} {
+					steps["admins"][k] = v
 				}
-			}
-			cfg := map[string]any{
-				"store": map[string]any{"kind": "sqlite", "sqlite": map[string]any{"path": "/var/lib/kista/kista.db"}},
-				"serve": map[string]any{"public_url": "https://kista.example", "shutdown_timeout": "120s",
-					"default_tenant": boot["tenant"].(map[string]any)["name"]},
-				"auth": map[string]any{"server_issuers": out("serverIssuers"), "server_admins": out("serverAdmins"),
-					"server_audiences": out("serverAudiences")},
-				"ui":        map[string]any{"server_clients": out("serverConsoleClients")},
-				"bootstrap": section,
-			}
-			body, err := json.Marshal(cfg) // JSON is YAML, as the template writes KISTA_CONFIG
-			if err != nil {
-				t.Fatal(err)
-			}
-			loaded, err := Load(write(t, string(body)), nil)
-			if err != nil {
-				t.Fatalf("the template's bootstrap does not load: %v\n%s", err, body)
-			}
-			b := loaded.Bootstrap
-			if b.Tenant.Name != c.tenant || len(b.Channels) != 1 || b.Channels[0].Kind != "signed" || len(b.Versions) != 1 ||
-				len(b.Grants) != 1 || b.Issuer == nil || (b.Issuer.Console != nil) != c.wantConsole || loaded.DefaultTenant() != c.tenant {
-				t.Fatalf("the section loaded: %+v", b)
-			}
-		})
+				for k, v := range map[string]any{"duckdb": version, "tenantId": c.directory, "apiAppId": "55555555-5555-4555-8555-555555555555",
+					"consoleAppId": c.console} {
+					steps["tenant"][k] = v
+				}
+				out := func(name string) any {
+					t.Helper()
+					raw, ok := form.Parameters.Outputs[name].(string)
+					if !ok {
+						t.Fatalf("the form has no output %s", name)
+					}
+					return evalARM(t, raw, steps)
+				}
+				boot := out("bootstrap").(map[string]any)
+				// main.bicep's channelSigner, bootstrapChannel and bootstrapSection (checkBicep holds them
+				// to this)
+				channelSigner := "azure:kista-channel/0123456789abcdef0123456789abcdef"
+				channel := union(boot["channel"].(map[string]any), map[string]any{"kind": "signed", "key": channelSigner})
+				section := map[string]any{"tenant": boot["tenant"], "channels": []any{channel}}
+				for _, k := range []string{"versions", "issuer", "grants"} {
+					if v, ok := boot[k]; ok {
+						section[k] = v
+					}
+				}
+				tenant := boot["tenant"].(map[string]any)["name"]
+				cfg := map[string]any{
+					"store": map[string]any{"kind": "sqlite", "sqlite": map[string]any{"path": "/var/lib/kista/kista.db"}},
+					"serve": map[string]any{"public_url": "https://kista.example", "shutdown_timeout": "120s", "default_tenant": tenant},
+					"auth": map[string]any{"server_issuers": out("serverIssuers"), "server_admins": out("serverAdmins"),
+						"server_audiences": out("serverAudiences")},
+					"ui":        map[string]any{"server_clients": out("serverConsoleClients")},
+					"bootstrap": section,
+				}
+				body, err := json.Marshal(cfg) // JSON is YAML, as the template writes KISTA_CONFIG
+				if err != nil {
+					t.Fatal(err)
+				}
+				loaded, err := Load(write(t, string(body)), nil)
+				if err != nil {
+					t.Fatalf("the template's bootstrap does not load: %v\n%s", err, body)
+				}
+				b := loaded.Bootstrap
+				if b.Tenant.Name != defaults["tenant"]["name"] || len(b.Channels) != 1 || b.Channels[0].Name != defaults["tenant"]["channel"] ||
+					b.Channels[0].Kind != "signed" || b.Channels[0].Key != channelSigner || len(b.Versions) != 1 ||
+					b.Versions[0].Version+"|"+strings.Join(b.Versions[0].CAPIs, ",") != version || len(b.Grants) != 1 || b.Issuer == nil ||
+					(b.Issuer.Console != nil) != c.wantConsole || loaded.DefaultTenant() != b.Tenant.Name {
+					t.Fatalf("the section loaded: %+v", b)
+				}
+			})
+		}
 	}
 	// configuration.md's example section, its placeholders filled in
 	page := string(readTemplate(t, "../../website/docs/configuration.md"))
@@ -116,8 +165,9 @@ func readTemplate(t *testing.T, path string) []byte {
 }
 
 // checkBicep holds main.bicep's bootstrap to what TestTemplateBootstraps applies: the channel's kind
-// and key added, the section's tenant, channels, versions, issuer and grants, and the server's
-// default tenant the section's. A change there fails here, to be carried into the test.
+// and key (channelSigner: azure:<key>/<version>) added, the section's tenant, channels, versions,
+// issuer and grants, and the server's default tenant the section's. A change there fails here, to be
+// carried into the test.
 func checkBicep(t *testing.T) {
 	t.Helper()
 	src := string(readTemplate(t, "../../deploy/azure-container-apps/main.bicep"))
@@ -125,6 +175,7 @@ func checkBicep(t *testing.T) {
 	norm := func(s string) string { return space.ReplaceAllString(strings.TrimSpace(s), " ") }
 	have := norm(src)
 	for _, want := range []string{
+		`var channelSigner = 'azure:${channelKey.name}/${last(split(channelKey.properties.keyUriWithVersion, '/'))}'`,
 		`var bootstrapChannel = contains(bootstrap, 'channel') ? [union(bootstrap.channel, { kind: 'signed', key: channelSigner })]`,
 		`var bootstrapSection = empty(bootstrap) ? {} : union( { tenant: bootstrap.tenant, channels: bootstrapChannel },
 			contains(bootstrap, 'versions') ? { versions: bootstrap.versions } : {},
@@ -139,7 +190,9 @@ func checkBicep(t *testing.T) {
 	}
 }
 
-// union is ARM's union of two objects, the latter's members winning.
+// union is ARM's union of two objects as the template uses it: their members, the latter's winning.
+// ARM's merges members that are objects in both too; the template's never share one, so this
+// shallow one is the same there.
 func union(a, b map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range a {
@@ -248,7 +301,10 @@ func (e *armExpr) value() (any, error) {
 		if !ok {
 			return nil, fmt.Errorf("a member of %v", v)
 		}
-		v = m[e.ident()]
+		name := e.ident()
+		if v, ok = m[name]; !ok {
+			return nil, fmt.Errorf("no member %s (the test's answers name none)", name)
+		}
 	}
 	return v, nil
 }
@@ -273,9 +329,12 @@ func (e *armExpr) call(name string, args []any) (any, error) {
 	case "parse":
 		var v any
 		return v, json.Unmarshal([]byte(str(0)), &v)
-	case "concat":
+	case "concat": // of strings, as the form's outputs use it
 		var b strings.Builder
-		for i := range args {
+		for i, a := range args {
+			if _, ok := a.(string); !ok {
+				return nil, fmt.Errorf("concat's argument %d is no string: %v", i, a)
+			}
 			b.WriteString(str(i))
 		}
 		return b.String(), nil
@@ -325,4 +384,24 @@ func (e *armExpr) call(name string, args []any) (any, error) {
 		return false, nil
 	}
 	return nil, fmt.Errorf("the function %s is not one the test evaluates", name)
+}
+
+// The template test's evaluator refuses what it would otherwise read wrong: a concat of no string, a
+// member the answers do not have (the coordinator's review of 5c-5).
+func TestEvalARMRefuses(t *testing.T) {
+	steps := map[string]map[string]any{"tenant": {"name": "main"}}
+	for expr, want := range map[string]string{
+		"concat('a', parse('1'))":           "concat's argument 1 is no string",
+		"concat('a', steps('tenant').nope)": "no member nope",
+		"steps('nope')":                     "no step nope",
+	} {
+		e := &armExpr{s: expr, steps: steps}
+		if _, err := e.value(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", expr, err, want)
+		}
+	}
+	e := &armExpr{s: "concat('a', steps('tenant').name)", steps: steps}
+	if v, err := e.value(); err != nil || v != "amain" {
+		t.Fatalf("concat: %v %v", v, err)
+	}
 }

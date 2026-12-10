@@ -502,8 +502,22 @@ func TestBootstrapServerUpstreams(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
 			en := newEnv(t, e)
+			// a source without the pinned key: refused at plan time, its versions not written, no record
+			// (the coordinator's review: the server's section reads its sources)
+			bad, _ := newSource(t)
+			_, other := newSource(t)
+			b := en.withUpstreams(t, bad, other)
+			if _, err := bootstrap.Run(ctx, en.d, config.Bootstrap{Versions: b.Versions, Upstreams: b.Upstreams}, serveOpts); !errors.Is(err, bootstrap.ErrRefused) {
+				t.Fatalf("an unpinned key in the server's section: %v", err)
+			}
+			if vs, err := en.st.ListDuckDBVersions(ctx); err != nil || len(vs) != 0 {
+				t.Fatalf("written before the refusal: %+v %v", vs, err)
+			}
+			if _, err := en.st.GetBootstrap(ctx); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("recorded: %v", err)
+			}
 			src, fp := newSource(t)
-			b := en.withUpstreams(t, src, fp)
+			b = en.withUpstreams(t, src, fp)
 			res, err := bootstrap.Run(ctx, en.d, config.Bootstrap{Versions: b.Versions, Upstreams: b.Upstreams}, serveOpts)
 			if err != nil || !res.Applied || planned(res.Plan, "upstream", "core") != bootstrap.Create || planned(res.Plan, "upstream", "vendor") != bootstrap.Create {
 				t.Fatalf("the server's section: %+v %v", res.Plan.Items, err)
@@ -672,9 +686,12 @@ func (en *env) eventIDs(t *testing.T, tenant, kind string) []string {
 
 // Spec 0053 phase 5c-5 (P37, P40): a signed channel's hold, follows and rules, each mode (a follow auto
 // and a rule manual by default), of the tenant's own source, of another tenant's (a multi-tenant
-// server's) and of an upstream; the plan's items; the hold set before the follows and the rules; the
-// apply done twice making nothing more; another mode, source or hold refused with nothing written;
-// a source that is none refused; in a tenant the bootstrap did not make, only with -adopt.
+// server's) and of an upstream; the plan's items; the holds set first, then the rules, then the
+// follows (the coordinator's review); a hold of 0 on a new channel planning nothing; the apply done
+// twice making nothing more; another mode, source or hold refused with nothing written; a source that
+// is none, or was removed, refused; in a tenant the bootstrap did not make, only with -adopt; a hold
+// cleared, a follow and a rule removed since, a rule a follow wrote and one naming a removed source,
+// all made (the coordinator's review).
 func TestBootstrapFollowsAndRules(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -682,9 +699,12 @@ func TestBootstrapFollowsAndRules(t *testing.T) {
 			src, fp := newSource(t)
 			b := en.withUpstreams(t, src, fp)
 			b.Upstreams = b.Upstreams[:1] // core
-			if _, err := en.d.Tenants.CreateTenant(ctx, authz.OSActor(), "beta", "Beta"); err != nil {
-				t.Fatal(err)
+			for _, tn := range []string{"beta", "gone"} {
+				if _, err := en.d.Tenants.CreateTenant(ctx, authz.OSActor(), tn, ""); err != nil {
+					t.Fatal(err)
+				}
 			}
+			b.Channels = append(b.Channels, config.BootstrapChannel{Name: "stage", Kind: store.ChannelSigned, Key: "file:other.pem", Hold: "0"})
 			b.Channels[0].Hold = "24h"
 			b.Channels[0].Follows = []config.BootstrapFollow{{Source: "tenant:acme"}, {Source: "tenant:beta", Mode: store.RuleManual}}
 			b.Channels[0].Rules = []config.BootstrapRule{{Name: "tresor", Source: "tenant:beta"}, {Name: "httpfs", Source: "upstream:core", Mode: store.RuleAuto}}
@@ -697,6 +717,10 @@ func TestBootstrapFollowsAndRules(t *testing.T) {
 				if a := planned(res.Plan, it[0], it[1]); a != bootstrap.Create {
 					t.Fatalf("%s %s: %q (%+v)", it[0], it[1], a, res.Plan.Items)
 				}
+			}
+			// a new channel's hold of 0 is what it has: nothing planned, nothing written
+			if a := planned(res.Plan, "hold", "stage"); a != "" {
+				t.Fatalf("stage's hold of 0: %q", a)
 			}
 			acme, _ := en.st.GetTenant(ctx, "acme")
 			beta, _ := en.st.GetTenant(ctx, "beta")
@@ -714,10 +738,11 @@ func TestBootstrapFollowsAndRules(t *testing.T) {
 				rules["httpfs"].Source != store.UpstreamSource(core.ID) || rules["httpfs"].Mode != store.RuleAuto {
 				t.Fatalf("prod's rules: %+v %v", rules, err)
 			}
-			// the hold first (P40): its event before every follow's and rule's
+			// the hold first (P40), then the rules, then the follows (the coordinator's review): their events
+			// in that order
 			holds, follows, sets := en.eventIDs(t, "acme", "catalogue.hold"), en.eventIDs(t, "acme", "follow.set"), en.eventIDs(t, "acme", "source.set")
-			if len(holds) != 1 || len(follows) != 2 || len(sets) != 2 || holds[0] > follows[0] || holds[0] > sets[0] || follows[1] > sets[0] {
-				t.Fatalf("the order: holds %v, follows %v, rules %v", holds, follows, sets)
+			if len(holds) != 1 || len(follows) != 2 || len(sets) != 2 || holds[0] > sets[0] || sets[1] > follows[0] {
+				t.Fatalf("the order: holds %v, rules %v, follows %v", holds, sets, follows)
 			}
 
 			// done twice: the record holds; re-armed, everything is the same and nothing is written
@@ -744,6 +769,10 @@ func TestBootstrapFollowsAndRules(t *testing.T) {
 			if err := bootstrap.Rearm(ctx, en.d, authz.OSActor()); err != nil {
 				t.Fatal(err)
 			}
+			gone, _ := en.st.GetTenant(ctx, "gone")
+			if err := store.ExecRaw(ctx, en.st, "UPDATE tenants SET deleting_at = ? WHERE id = ?", store.TimeArg(en.st, en.st.Now()), gone.ID); err != nil {
+				t.Fatal(err)
+			}
 			for name, c := range map[string]struct {
 				change func(*config.BootstrapChannel)
 				kind   string
@@ -758,9 +787,11 @@ func TestBootstrapFollowsAndRules(t *testing.T) {
 					"its source differs (it is upstream:core, not upstream:later)"},
 				"a rule's mode": {func(c *config.BootstrapChannel) { c.Rules[1].Mode = store.RuleManual }, "rule", "prod httpfs",
 					"its mode differs (it is auto, not manual)"},
-				"the hold":           {func(c *config.BootstrapChannel) { c.Hold = "2d" }, "hold", "prod", "its hold differs (it is 24h0m0s, not 48h0m0s)"},
+				"the hold":           {func(c *config.BootstrapChannel) { c.Hold = "48h" }, "hold", "prod", "its hold differs (it is 24h0m0s, not 48h0m0s)"},
+				"no hold":            {func(c *config.BootstrapChannel) { c.Hold = "0" }, "hold", "prod", "its hold differs (it is 24h0m0s, not 0s)"},
 				"no source":          {func(c *config.BootstrapChannel) { c.Follows[0].Source = "tenant:nobody" }, "follow", "prod tenant:nobody", "tenant:nobody is no source"},
 				"no upstream source": {func(c *config.BootstrapChannel) { c.Rules[0].Source = "upstream:nope" }, "rule", "prod tresor", "upstream:nope is no source"},
+				"a deleted tenant":   {func(c *config.BootstrapChannel) { c.Rules[0].Source = "tenant:gone" }, "rule", "prod tresor", "tenant:gone was removed"},
 			} {
 				s := b
 				s.Channels = slices.Clone(b.Channels)
@@ -806,6 +837,67 @@ func TestBootstrapFollowsAndRules(t *testing.T) {
 			}
 			if ch, _ := en.st.GetChannel(ctx, "acme", "prod"); ch.Hold != 24*time.Hour || en.followMode(t, "acme", "prod", store.TenantSource(beta.ID)) != store.RuleManual {
 				t.Fatalf("made again: %+v", ch)
+			}
+
+			// a rule a follow wrote (mode follow), and one naming a removed source, count as none: the
+			// section's rule takes them over (the coordinator's review), the upstream made again
+			must(t, func() error {
+				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+					_, err := tx.SetChannelRule(ctx, ch.ID, "json", store.TenantSource(beta.ID), store.RuleFollow, "os:1:t")
+					return err
+				})
+			})
+			if err := en.d.Upstreams.Remove(ctx, authz.OSActor(), "core", 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := bootstrap.Rearm(ctx, en.d, authz.OSActor()); err != nil {
+				t.Fatal(err)
+			}
+			b.Channels[0].Rules = append(slices.Clone(b.Channels[0].Rules), config.BootstrapRule{Name: "json", Source: "tenant:acme"})
+			res, err = bootstrap.Run(ctx, en.d, b, adopt)
+			if err != nil || planned(res.Plan, "rule", "prod json") != bootstrap.Create || planned(res.Plan, "rule", "prod httpfs") != bootstrap.Create ||
+				planned(res.Plan, "upstream", "core") != bootstrap.Create || planned(res.Plan, "rule", "prod tresor") != bootstrap.Same {
+				t.Fatalf("taken over: %+v %v", res.Plan.Items, err)
+			}
+			newCore := en.upstreams(t)[0]
+			rules, err = en.st.ChannelSources(ctx, ch.ID)
+			if err != nil || newCore.ID == core.ID || rules["json"].Source != store.TenantSource(acme.ID) || rules["json"].Mode != store.RuleManual ||
+				rules["httpfs"].Source != store.UpstreamSource(newCore.ID) || rules["httpfs"].Mode != store.RuleAuto {
+				t.Fatalf("the rules taken over: %+v %v", rules, err)
+			}
+		})
+	}
+}
+
+// Spec 0053 phase 5c-5 (the coordinator's review): a hold's range is the ceiling in force
+// (limits.ceilings.max_hold): past a lowered one it is refused at plan time, with nothing written;
+// under a raised one, above the default, it is made.
+func TestBootstrapHoldCeiling(t *testing.T) {
+	for _, e := range storetest.Engines(t) {
+		t.Run(e.Name, func(t *testing.T) {
+			en := newEnv(t, e)
+			prev := store.CurrentCeilings()
+			t.Cleanup(func() { store.SetCeilings(prev) })
+			c := store.DefaultCeilings()
+			c.MaxHold = time.Hour
+			store.SetCeilings(c)
+			b := section()
+			b.Channels[0].Hold = "24h"
+			res, err := bootstrap.Run(ctx, en.d, b, serveOpts)
+			if it, ok := refusal(res.Plan, "hold", "prod"); !errors.Is(err, bootstrap.ErrRefused) || !ok || !strings.Contains(it.Detail, "to 1h0m0s") {
+				t.Fatalf("past a lowered ceiling: %v %+v", err, res.Plan.Items)
+			}
+			if _, err := en.st.GetTenant(ctx, "acme"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("written before the refusal: %v", err)
+			}
+			c.MaxHold = 2400 * time.Hour
+			store.SetCeilings(c)
+			b.Channels[0].Hold = "2280h"
+			if res, err := bootstrap.Run(ctx, en.d, b, serveOpts); err != nil || !res.Applied || planned(res.Plan, "hold", "prod") != bootstrap.Create {
+				t.Fatalf("under a raised ceiling: %+v %v", res.Plan.Items, err)
+			}
+			if ch, err := en.st.GetChannel(ctx, "acme", "prod"); err != nil || ch.Hold != 2280*time.Hour {
+				t.Fatalf("prod's hold: %+v %v", ch, err)
 			}
 		})
 	}

@@ -940,8 +940,10 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 			made("grant", g.Key())
 		}
 	}
-	// what the channels take (spec 0053 phase 5c-5): every hold first, so a follow's or a rule's first
-	// automatic placement waits for its channel's delay; then the follows, then the rules
+	// what the channels take (spec 0053 phase 5c-5): every hold first, so a rule's or a follow's first
+	// automatic placement waits for its channel's delay; then the rules, so the placement pass never
+	// lets a follow take a name a section's rule gives another source; then the follows (the
+	// coordinator's review of 5c-5)
 	for _, cb := range b.Channels {
 		if p.action("hold", cb.Name) == Create {
 			hold, err := cb.HoldDuration()
@@ -955,22 +957,22 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 		}
 	}
 	for _, cb := range b.Channels {
-		for _, f := range cb.Follows {
-			if k := takeKey(cb.Name, f.Source); p.action("follow", k) == Create {
-				if _, err := d.Releases.SetFollow(ctx, a, tb.Name, cb.Name, f.Source, f.Mode); err != nil {
-					return res, err
-				}
-				made("follow", k)
-			}
-		}
-	}
-	for _, cb := range b.Channels {
 		for _, r := range cb.Rules {
 			if k := takeKey(cb.Name, r.Name); p.action("rule", k) == Create {
 				if _, err := d.Releases.SetSource(ctx, a, tb.Name, cb.Name, r.Name, r.Source, r.Mode); err != nil {
 					return res, err
 				}
 				made("rule", k)
+			}
+		}
+	}
+	for _, cb := range b.Channels {
+		for _, f := range cb.Follows {
+			if k := takeKey(cb.Name, f.Source); p.action("follow", k) == Create {
+				if _, err := d.Releases.SetFollow(ctx, a, tb.Name, cb.Name, f.Source, f.Mode); err != nil {
+					return res, err
+				}
+				made("follow", k)
 			}
 		}
 	}
@@ -1300,6 +1302,12 @@ func (tk takes) source(label string) (src, why string, err error) {
 	}
 	src, err = tk.d.Store.ResolveSource(tk.ctx, label)
 	if errors.Is(err, store.ErrNoSource) {
+		// a deleted tenant (its name never reused) was removed (the coordinator's review of 5c-5)
+		if _, aerr := tk.d.Store.ResolveAnySource(tk.ctx, label); aerr == nil {
+			return "", label + " was removed", nil
+		} else if !errors.Is(aerr, store.ErrNoSource) {
+			return "", "", aerr
+		}
 		return "", label + " is no source: neither the section's nor one the server has", nil
 	}
 	if err != nil {
@@ -1388,7 +1396,6 @@ func (tk takes) passthrough(cb config.BootstrapChannel, ch *store.Channel, item 
 		}
 		u = *cur
 	}
-	follows := 0
 	if ch != nil {
 		fs, err := tk.d.Store.Follows(tk.ctx, ch.ID)
 		if err != nil {
@@ -1406,9 +1413,8 @@ func (tk takes) passthrough(cb config.BootstrapChannel, ch *store.Channel, item 
 			item("passthrough", key, Refused, "the channel follows %s: a passthrough channel's one follow is never changed", label)
 			return nil
 		}
-		follows = len(fs)
 	}
-	if why := followRefusal(store.ChannelPassthrough, pkgtype.DuckDBExtension, follows, u); why != "" {
+	if why := followRefusal(store.ChannelPassthrough, pkgtype.DuckDBExtension, 0, u); why != "" {
 		item("passthrough", key, Refused, "%s", why)
 		return nil
 	}
@@ -1416,44 +1422,122 @@ func (tk takes) passthrough(cb config.BootstrapChannel, ch *store.Channel, item 
 	return nil
 }
 
-// signed plans a signed channel's hold (as SetChannelHold sets it), follows (SetFollow) and rules
-// (SetSource): an upstream's source only in a channel of DuckDB extensions (the bootstrap makes its
-// channels so; one that exists may be of another type).
+// signed plans a signed channel's hold (as SetChannelHold sets it), rules (SetSource) and follows
+// (SetFollow): an upstream's source only in a channel of its package type (the bootstrap makes its
+// channels of DuckDB extensions; one that exists may be of another type).
 func (tk takes) signed(cb config.BootstrapChannel, ch *store.Channel, item itemFunc) error {
 	if cb.Hold != "" {
-		want, err := cb.HoldDuration()
-		if err != nil {
-			return fmt.Errorf("%w: %w", store.ErrInvalid, err)
-		}
 		var have time.Duration
 		if ch != nil {
 			have = ch.Hold
 		}
-		switch have {
-		case want:
+		want, err := cb.HoldDuration()
+		if err == nil {
+			// the ceiling in force (limits.ceilings.max_hold), so the apply never meets a hold
+			// SetChannelHold refuses (the coordinator's review of 5c-5)
+			err = store.ValidHold(want)
+		}
+		switch {
+		case err != nil:
+			item("hold", cb.Name, Refused, "%v", err)
+		case have == want && ch == nil:
+			// a new channel has no hold: nothing to plan for "0" (the coordinator's review of 5c-5)
+		case have == want:
 			item("hold", cb.Name, Same, "%s", want)
-		case 0:
+		case have == 0:
+			// a hold of 0 is none: the store does not tell one an administrator cleared from none ever
+			// set, so the section's is made (the coordinator's review of 5c-5)
 			item("hold", cb.Name, Create, "%s", want)
 		default:
 			item("hold", cb.Name, Refused, "its hold differs (it is %s, not %s)", have, want)
 		}
 	}
-	// fits is why a source may not be the channel's ("" when it may): an upstream's names are DuckDB
-	// extensions (release.Service.sourceOfType)
-	fits := func(label string) string {
-		if ch != nil && strings.HasPrefix(label, store.SourceUpstreamPrefix) && ch.PackageType != pkgtype.DuckDBExtension {
-			return fmt.Sprintf("the channel serves %s, %s brings %s", ch.PackageType, label, pkgtype.DuckDBExtension)
+	// fits is why a source may not be the channel's ("" when it may), as release.Service.sourceOfType
+	// refuses it: the package type its names are of (store.SourceType; the section's upstream to make
+	// brings DuckDB extensions; a tenant's, any type)
+	fits := func(label, src string) (string, error) {
+		if ch == nil {
+			return "", nil
 		}
-		return ""
+		t := ""
+		switch {
+		case src != "":
+			var err error
+			if t, err = tk.d.Store.SourceType(tk.ctx, src); err != nil {
+				return "", err
+			}
+		case strings.HasPrefix(label, store.SourceUpstreamPrefix):
+			t = pkgtype.DuckDBExtension
+		}
+		if t != "" && t != ch.PackageType {
+			return fmt.Sprintf("the channel serves %s, %s brings %s", ch.PackageType, label, t), nil
+		}
+		return "", nil
 	}
-	for _, f := range cb.Follows {
-		key := takeKey(cb.Name, f.Source)
-		src, why, err := tk.source(f.Source)
+	// resolve is a source's stored form and why it may not be the channel's
+	resolve := func(label string) (string, string, error) {
+		src, why, err := tk.source(label)
+		if err != nil || why != "" {
+			return src, why, err
+		}
+		why, err = fits(label, src)
+		return src, why, err
+	}
+	var rules map[string]store.ChannelSource
+	if ch != nil && len(cb.Rules) > 0 {
+		var err error
+		if rules, err = tk.d.Store.ChannelSources(tk.ctx, ch.ID); err != nil {
+			return err
+		}
+	}
+	for _, r := range cb.Rules {
+		key := takeKey(cb.Name, r.Name)
+		src, why, err := resolve(r.Source)
 		if err != nil {
 			return err
 		}
-		if why == "" {
-			why = fits(f.Source)
+		if why != "" {
+			item("rule", key, Refused, "%s", why)
+			continue
+		}
+		cur, had := rules[r.Name]
+		// a rule a follow wrote (mode follow), or one naming a removed source, which counts as none
+		// (spec 0053 phase 4d), is absent: the section's rule takes it over (the coordinator's review
+		// of 5c-5)
+		live := true
+		if had && cur.Mode != store.RuleFollow {
+			if live, err = tk.d.Store.LiveSource(tk.ctx, cur.Source); err != nil {
+				return err
+			}
+		}
+		switch {
+		case !had:
+			item("rule", key, Create, "%s %s", r.Source, r.Mode)
+		case cur.Mode == store.RuleFollow:
+			item("rule", key, Create, "%s %s (in place of a follow's rule)", r.Source, r.Mode)
+		case !live:
+			label, err := tk.d.Store.SourceLabel(tk.ctx, cur.Source)
+			if err != nil {
+				return err
+			}
+			item("rule", key, Create, "%s %s (in place of a rule of the removed %s)", r.Source, r.Mode, label)
+		case src == "" || cur.Source != src:
+			label, err := tk.d.Store.SourceLabel(tk.ctx, cur.Source)
+			if err != nil {
+				return err
+			}
+			item("rule", key, Refused, "its source differs (it is %s, not %s)", label, r.Source)
+		case cur.Mode != r.Mode:
+			item("rule", key, Refused, "its mode differs (it is %s, not %s)", cur.Mode, r.Mode)
+		default:
+			item("rule", key, Same, "%s %s", r.Source, r.Mode)
+		}
+	}
+	for _, f := range cb.Follows {
+		key := takeKey(cb.Name, f.Source)
+		src, why, err := resolve(f.Source)
+		if err != nil {
+			return err
 		}
 		if why != "" {
 			item("follow", key, Refused, "%s", why)
@@ -1472,42 +1556,6 @@ func (tk takes) signed(cb config.BootstrapChannel, ch *store.Channel, item itemF
 			item("follow", key, Same, "%s", f.Mode)
 		default:
 			item("follow", key, Refused, "its mode differs (it is %s, not %s)", mode, f.Mode)
-		}
-	}
-	var rules map[string]store.ChannelSource
-	if ch != nil && len(cb.Rules) > 0 {
-		var err error
-		if rules, err = tk.d.Store.ChannelSources(tk.ctx, ch.ID); err != nil {
-			return err
-		}
-	}
-	for _, r := range cb.Rules {
-		key := takeKey(cb.Name, r.Name)
-		src, why, err := tk.source(r.Source)
-		if err != nil {
-			return err
-		}
-		if why == "" {
-			why = fits(r.Source)
-		}
-		if why != "" {
-			item("rule", key, Refused, "%s", why)
-			continue
-		}
-		cur, had := rules[r.Name]
-		switch {
-		case !had:
-			item("rule", key, Create, "%s %s", r.Source, r.Mode)
-		case src == "" || cur.Source != src:
-			label, err := tk.d.Store.SourceLabel(tk.ctx, cur.Source)
-			if err != nil {
-				return err
-			}
-			item("rule", key, Refused, "its source differs (it is %s, not %s)", label, r.Source)
-		case cur.Mode != r.Mode:
-			item("rule", key, Refused, "its mode differs (it is %s, not %s)", cur.Mode, r.Mode)
-		default:
-			item("rule", key, Same, "%s %s", r.Source, r.Mode)
 		}
 	}
 	return nil

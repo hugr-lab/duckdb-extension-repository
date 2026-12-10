@@ -98,7 +98,7 @@ type BootstrapChannel struct {
 	Versions []string          `yaml:"versions" json:"versions,omitempty"`
 	Key      string            `yaml:"key" json:"key,omitempty"`
 	Upstream string            `yaml:"upstream" json:"upstream,omitempty"`
-	Hold     string            `yaml:"hold" json:"hold,omitempty"` // as channel hold takes it: 24h, 2d; 0 for none
+	Hold     string            `yaml:"hold" json:"hold,omitempty"` // a Go duration, as the API takes it: 24h; 0 for none
 	Follows  []BootstrapFollow `yaml:"follows" json:"follows,omitempty"`
 	Rules    []BootstrapRule   `yaml:"rules" json:"rules,omitempty"`
 }
@@ -118,12 +118,17 @@ type BootstrapRule struct {
 	Mode   string `yaml:"mode" json:"mode,omitempty"`
 }
 
-// HoldDuration is the channel's hold as channel hold reads it; 0 when the section names none.
+// HoldDuration is the channel's hold, a Go duration as every duration of the configuration is and as
+// the API takes a hold (24h; 0 for none); 0 when the section names none.
 func (c BootstrapChannel) HoldDuration() (time.Duration, error) {
 	if c.Hold == "" {
 		return 0, nil
 	}
-	return store.ParseHold(c.Hold)
+	d, err := time.ParseDuration(c.Hold)
+	if err != nil {
+		return 0, fmt.Errorf("%w: hold %q is no duration: 24h, 90m, 0 for none", store.ErrInvalid, c.Hold)
+	}
+	return d, nil
 }
 
 // BootstrapIssuer is the tenant's IdP (issuer add) and, optionally, its console client (issuer
@@ -201,10 +206,11 @@ func (g BootstrapGrant) shownType() string {
 	return g.PackageType
 }
 
-// Defaulted is the section with its defaults filled in: the console's scopes; a follow's mode
-// (auto) and a rule's (manual), as the API defaults them; an upstream's mode (mirror) and visibility
-// (private, whatever takes it: spec 0053 phase 5c-5). Its digest is taken from it, so writing a
-// default out is no change.
+// Defaulted is the section with its defaults filled in: the console's scopes; a channel's hold
+// written as Go prints the duration (24h0m0s), a follow's mode (auto) and a rule's (manual), as the
+// API defaults them; an upstream's mode (mirror) and visibility (private, whatever takes it: spec
+// 0053 phase 5c-5). Its digest is taken from it, so writing a default out, or a duration otherwise,
+// is no change.
 func (b Bootstrap) Defaulted() Bootstrap {
 	if b.Issuer != nil && b.Issuer.Console != nil {
 		is, cc := *b.Issuer, *b.Issuer.Console
@@ -214,6 +220,9 @@ func (b Bootstrap) Defaulted() Bootstrap {
 	if len(b.Channels) > 0 {
 		chs := make([]BootstrapChannel, len(b.Channels))
 		for i, ch := range b.Channels {
+			if d, err := ch.HoldDuration(); err == nil && ch.Hold != "" {
+				ch.Hold = d.String()
+			}
 			if len(ch.Follows) > 0 {
 				ch.Follows = slices.Clone(ch.Follows)
 				for j := range ch.Follows {
@@ -314,7 +323,7 @@ func validateBootstrap(bad func(string, ...any), c Config) {
 	case t.Name == "" && b.tenantParts():
 		// spec 0051: a multi-tenant server's section without a tenant is the server's
 		bad("bootstrap.tenant.name is required: the section names a tenant's parts (channels, an issuer, grants or the tenant's fields), " +
-			"and a multi-tenant server's section without a tenant is the server's (versions)")
+			"and a multi-tenant server's section without a tenant is the server's (versions and upstreams)")
 		return
 	case def != "" && t.Name != "" && t.Name != def:
 		bad("bootstrap.tenant.name: %s is not this single-tenant server's tenant %s (serve.default_tenant, or main): leave the name out, "+
@@ -480,16 +489,17 @@ func validateBootstrap(bad func(string, ...any), c Config) {
 		once("grant", same.Key())
 	}
 	validateBootstrapUpstreams(bad, c, once)
-	validateBootstrapTakes(bad, b)
+	validateBootstrapTakes(bad, b, c.Limits.Ceilings.Settings().MaxHold)
 }
 
 // validateBootstrapTakes checks what each channel takes (spec 0053 phase 5c-5) as the commands that
 // set it check their arguments: a passthrough channel's upstream, one of the section's (a public eager
 // duckdb-core mirror) or a name the plan reads on the server; a signed channel's hold, follows and
 // rules, each source tenant:<name> or upstream:<name> (a removed one, upstream-id:<id>, brings
-// nothing), a source once in a channel's follows and a name once in its rules. Whether a source
-// exists is the plan's (the section's tenant and upstreams counting as made).
-func validateBootstrapTakes(bad func(string, ...any), b Bootstrap) {
+// nothing), a source once in a channel's follows and a name once in its rules; a hold up to the
+// configuration's limits.ceilings.max_hold. Whether a source exists is the plan's (the section's
+// tenant and upstreams counting as made).
+func validateBootstrapTakes(bad func(string, ...any), b Bootstrap, maxHold time.Duration) {
 	ups := map[string]BootstrapUpstream{}
 	for _, u := range b.Defaulted().Upstreams {
 		ups[u.Name] = u
@@ -539,9 +549,9 @@ func validateBootstrapTakes(bad func(string, ...any), b Bootstrap) {
 		}
 		if ch.Hold != "" && ch.Kind == store.ChannelSigned {
 			if d, err := ch.HoldDuration(); err != nil {
-				bad("%s.hold: %q is no hold: a duration such as 24h or 2d, 0 for none", where, ch.Hold)
-			} else if err := store.ValidHold(d); err != nil {
-				bad("%s.hold: %v", where, err)
+				bad("%s.hold: %q is no duration: 24h, 90m, 0 for none", where, ch.Hold)
+			} else if err := store.ValidHoldUnder(d, maxHold); err != nil {
+				bad("%s.hold: %v (limits.ceilings.max_hold)", where, err)
 			}
 		}
 		followed := map[string]bool{}
