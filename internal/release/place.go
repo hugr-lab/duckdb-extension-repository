@@ -810,6 +810,8 @@ type Placer struct {
 	kicks    chan struct{}
 	kickMu   sync.Mutex
 	kicked   map[string]bool // the sources kicked since the last kicked pass
+
+	afterPass func(kicked []string) // tests: after each pass of Run (kicked: its sources, nil for a timed pass)
 }
 
 // DefaultPlacementWorkers is catalogue.placement_workers' default: channels a pass looks at at once.
@@ -869,8 +871,14 @@ func (p *Placer) Run(ctx context.Context) {
 				last = time.Now()
 			}
 			p.Once(ctx, sweep)
+			if p.afterPass != nil {
+				p.afterPass(nil)
+			}
 		} else if sources := p.takeKicked(); len(sources) > 0 {
 			p.once(ctx, false, sources) // the kicked sources' follows and rules only
+			if p.afterPass != nil {
+				p.afterPass(sources)
+			}
 		}
 		select {
 		case <-ctx.Done():

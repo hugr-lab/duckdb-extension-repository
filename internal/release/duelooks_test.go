@@ -61,7 +61,21 @@ func TestPassLooksAndKick(t *testing.T) {
 			t.Fatal(err)
 		}
 		// a kicked pass: the arrival placed at once where it is placed at once (nowhere here: prod is
-		// signed), then in prod by the pass, long before its hour
+		// signed), then in prod by the pass, long before its hour. Each pass of Run is awaited (its
+		// hook), never a sleep: the timed first pass ends before geo lands, so only a kicked pass could
+		// place it.
+		passes := make(chan []string, 4)
+		release.SetAfterPass(p, func(kicked []string) { passes <- kicked })
+		next := func(what string) []string {
+			t.Helper()
+			select {
+			case k := <-passes:
+				return k
+			case <-time.After(time.Minute):
+				t.Fatalf("no %s", what)
+				return nil
+			}
+		}
 		pctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		stopped := make(chan struct{})
@@ -69,25 +83,20 @@ func TestPassLooksAndKick(t *testing.T) {
 		defer func() { cancel(); <-stopped }()
 		en.rel.SetKick(p.Kick)
 		defer en.rel.SetKick(nil)
-		time.Sleep(100 * time.Millisecond)                 // the run's first pass, at its start
+		if k := next("first pass"); k != nil {
+			t.Fatalf("the first pass was a kicked one: %v", k)
+		}
 		landUpstream(t, en, other, "geo", "1.0", "v2.0.0") // due, never kicked: the kicked pass leaves it
 		landUpstream(t, en, u, "json", "1.1", "v2.0.0")
 		if err := en.rel.PlaceArrivals(ctx, src, []string{"json"}, ""); err != nil {
 			t.Fatal(err)
 		}
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			rs, err := en.st.ListReleases(ctx, ch.ID, "json")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if slices.ContainsFunc(rs, func(r store.Candidate) bool { return r.PackageVersion == "1.1" }) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the kicked pass did not place 1.1: %+v", rs)
-			}
-			time.Sleep(20 * time.Millisecond)
+		if k := next("kicked pass"); !slices.Equal(k, []string{src}) {
+			t.Fatalf("the kicked pass's sources: %v", k)
+		}
+		rs, err := en.st.ListReleases(ctx, ch.ID, "json")
+		if err != nil || !slices.ContainsFunc(rs, func(r store.Candidate) bool { return r.PackageVersion == "1.1" }) {
+			t.Fatalf("the kicked pass did not place 1.1: %+v %v", rs, err)
 		}
 		if rs, err := en.st.ListReleases(ctx, ch.ID, "geo"); err != nil || len(rs) != 0 {
 			t.Fatalf("the kicked pass looked at another source: %+v %v", rs, err)

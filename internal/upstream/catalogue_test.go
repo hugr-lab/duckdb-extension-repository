@@ -521,7 +521,7 @@ func TestLazyFirstInstall(t *testing.T) {
 		// retries, within a deadline
 		install := func(name string) bool {
 			t.Helper()
-			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) { // a slow engine's bound, not a timing
 				if served(name) {
 					return true
 				}
@@ -546,7 +546,7 @@ func TestLazyFirstInstall(t *testing.T) {
 		}()
 		defer func() { free(); <-done }() // a failure below does not leave the run waiting
 		<-en.repo.hit
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(time.Minute) // a slow engine's bound, not a timing
 		for en.cell(t, "b").Outcome != store.CellLanded && time.Now().Before(deadline) {
 			time.Sleep(20 * time.Millisecond)
 		}
