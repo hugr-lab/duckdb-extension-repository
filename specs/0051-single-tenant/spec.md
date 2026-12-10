@@ -500,8 +500,9 @@ About 1,000 lines of code, 2,000 of tests, 800 of docs, scripts and templates.
 - *(Spec 0053, the plan of phase 5c; the owner, 2026-12-10)*: one pass with 0053's phase 5c. PR 2
   lands before 0053's bootstrap pull requests (5c-5, 5c-6), and declares `serve.multi_tenant:
   true` in the CI configurations that use several tenants or the long form: the kind job,
-  `web/console/e2e/run.sh`, the air-gapped page, Terraform's `examples/trial.tfvars` and
-  `deploy/azure/managed-app-live.sh`. PR 3 carries 0053's scripts (the chart's notes and a
+  `web/console/e2e/run.sh`, the air-gapped page and Terraform's `examples/trial.tfvars`; the Bicep
+  template (and so `deploy/azure/managed-app-live.sh` and a Marketplace install) sets
+  `serve.default_tenant` to its section's tenant instead. PR 3 carries 0053's scripts (the chart's notes and a
   bootstrap case, the kind job through a bootstrap, the live recipes following the tenant's own
   source); PR 6 its templates (Bicep's and Terraform's bootstrap) and the removal of spec 0053's
   history from every docs page but `upgrading.md`.

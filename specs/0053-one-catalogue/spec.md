@@ -3567,9 +3567,10 @@ single-tenant form (its PR 6), beside the pages each 5c pull request changes for
   configurations that use several tenants or the long form declare `serve.multi_tenant: true`: the
   kind job (`deploy/helm/kind/values.yaml`), `web/console/e2e/run.sh`'s configuration, the air-gapped
   page's (`website/docs/deployment/air-gapped.md`, whose blocks `deploy/air-gapped/test.sh` runs),
-  Terraform's `examples/trial.tfvars` (`deploy/aws-ecs`, `deploy/gcp-gke`) and
-  `deploy/azure/managed-app-live.sh`; the Bicep template's configuration stays valid under the rule
-  (5c-5's `TestTemplateBootstraps` holds it from then on).
+  and Terraform's `examples/trial.tfvars` (`deploy/aws-ecs`, `deploy/gcp-gke`). The Bicep template
+  (which `deploy/azure/managed-app-live.sh` deploys) sets `serve.default_tenant` to its section's
+  tenant, so a Marketplace install is single-tenant under the customer's name (P49,
+  *(coordinator)*); 5c-5's `TestTemplateBootstraps` holds it from then on.
 - **0051's PR 3** (its grammar, the chart's notes and the scripts), with 5c's scripts:
   - **Helm**: `deploy/helm/kista/templates/NOTES.txt`'s first administration adds `ka channel follow
     prod tenant:acme` (in 0051's grammar); no value (`config` passes a `bootstrap` through);
