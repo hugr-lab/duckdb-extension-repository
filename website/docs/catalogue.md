@@ -156,8 +156,8 @@ phase 5c-1): a tenant's administrators read an entry, its metadata and its docum
 `tenant:<name>` while the [sources list](#the-sources-a-tenant-reads) names it (a build of it is in
 the catalogue), so deletion history is not read by typing names; a server administrator reads them
 always, in the server's view of any tenant, and purges its builds there (`DELETE
-/api/v1/catalogue/builds/{id}`, `kista admin catalogue purge <build-id>`). When a tenant's deletion starts,
-the other tenants' follows of its source and their decisions of it go, each follower told
+/api/v1/catalogue/builds/{id}`, `kista admin catalogue purge <build-id>`). When a tenant's deletion
+starts, the other tenants' follows of its source and their decisions of it go, each follower told
 (`follow.clear`, "its tenant was deleted"), and the channels that followed it or whose rules name it
 are read again; the releases they took stay, and so do the licences of them
 ([Licensing](licensing.md)).
