@@ -3422,8 +3422,8 @@ to four times the first estimates *(coordinator, review)*.
      rewritten on this read in place of `DistributorDownloads`: days summed to ISO weeks, public as
      `count − authenticated`, its own anonymity floor *(owner, 2026-12-10)*.
    - *As built* (*implemented, 2026-12-10*; choices the plan left open are marked *(drafting)*, the
-     three reviews' decisions *(coordinator, review)*; about 560 lines of Go written and 90 removed,
-     900 in tests, 140 in the docs, the reviews' included: under the plan's estimate, no console):
+     three reviews' decisions *(coordinator, review)*; about 520 lines of Go written and 80 removed,
+     860 in tests, 110 in the docs, the reviews' included: under the plan's estimate, no console):
      - **Downloads by source (P33)**: `GET /api/v1/stats/downloads`, `serverAdmin` over the API
        only (no command, no console page). It takes `source`, `from`, `to`, `type` and `group`, any
        other parameter `400` (a filter is never ignored) *(coordinator, review)*. `source` resolves by
