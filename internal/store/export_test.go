@@ -34,6 +34,14 @@ func SetReleaseSourcesChunk(n int) (restore func()) {
 	return func() { releaseSourcesChunk = old }
 }
 
+// SetSourceStatsChunk sets how many sources one SourceDownloads statement names, until the returned
+// func restores it.
+func SetSourceStatsChunk(n int) (restore func()) {
+	old := sourceStatsChunk
+	sourceStatsChunk = n
+	return func() { sourceStatsChunk = old }
+}
+
 // SetAfterDecisionRead sets a hook run between SetDecision's read of the decision it replaces and
 // its write (spec 0041), until the returned func clears it.
 func SetAfterDecisionRead(f func(t *Tx, exec func(q string, args ...any) error)) (restore func()) {

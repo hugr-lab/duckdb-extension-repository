@@ -52,7 +52,6 @@ func TestSourceDownloads(t *testing.T) {
 			k(oprod, up, "json", "1.0", "linux_amd64", "v2.0.0", "2026-10-20", true):  7,
 			k(oprod, own, "acl", "2.0", "linux_amd64", "v2.0.0", "2026-10-21", false): 11,
 			k(prod, own, "acl", "2.0", "linux_amd64", "v2.0.0", "2026-10-21", true):   13,
-			k(prod, "", "json", "0.9", "linux_amd64", "v2.0.0", "2026-10-20", false):  17,
 			k(gprod, up, "json", "1.0", "linux_amd64", "v2.0.0", "2026-10-20", false): 100,
 			k(drivers, own, "drv", "1.0", "linux_amd64", "", "2026-10-20", false):     1000,
 			k(prod, up, "json", "1.0", "linux_amd64", "v2.0.0", "2026-09-01", false):  10000,
@@ -107,7 +106,7 @@ func TestSourceDownloads(t *testing.T) {
 			}
 		}
 		check("every source, by source", store.SourceStatsQuery{Group: []string{"source"}},
-			"||||||| 17/0/0", "|||"+own+"|||| 24/13/1", "|||"+up+"|||| 17/10/14")
+			"|||"+own+"|||| 24/13/1", "|||"+up+"|||| 17/10/14")
 		check("one source by tenant", store.SourceStatsQuery{Sources: []string{up}, Group: []string{"tenant"}},
 			"|acme|||||| 10/3/10", "|other|||||| 7/7/4")
 		check("a channel with its tenant", store.SourceStatsQuery{Sources: []string{up}, Group: []string{"channel"}},
@@ -134,11 +133,19 @@ func TestSourceDownloads(t *testing.T) {
 		}
 		check("sources in chunks", store.SourceStatsQuery{Sources: many, Group: []string{"day"}},
 			"2026-10-20||||||| 12/10/6", "2026-10-21||||||| 29/13/9")
+		// chunks of two: a source named twice is read once, though its two names would fall into two
+		// chunks; every source, its four rows past one chunk, read without a source condition
+		restore := store.SetSourceStatsChunk(2)
+		check("a source twice across a chunk's end", store.SourceStatsQuery{Sources: []string{up, own, up}, Group: []string{"day"}},
+			"2026-10-20||||||| 12/10/6", "2026-10-21||||||| 29/13/9")
+		check("every source past one chunk", store.SourceStatsQuery{Group: []string{"source"}},
+			"|||"+own+"|||| 24/13/1", "|||"+up+"|||| 17/10/14")
+		restore()
 		// the bound is on the rows answered: more stored rows than it, aggregated under it, answer
-		check("aggregated under the bound", store.SourceStatsQuery{Group: []string{"source"}, Limit: 3},
-			"||||||| 17/0/0", "|||"+own+"|||| 24/13/1", "|||"+up+"|||| 17/10/14")
+		check("aggregated under the bound", store.SourceStatsQuery{Group: []string{"source"}, Limit: 2},
+			"|||"+own+"|||| 24/13/1", "|||"+up+"|||| 17/10/14")
 		for _, q := range []store.SourceStatsQuery{
-			{Group: []string{"source"}, Limit: 2},
+			{Group: []string{"source"}, Limit: 1},
 			{Group: []string{"nope"}},
 			{},
 		} {

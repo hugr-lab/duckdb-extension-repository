@@ -10,15 +10,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
 // Spec 0053 phase 5c-2 (P33): a server administrator reads downloads by source across tenants, at GET
-// /api/v1/stats/downloads: the sources omitted (every one, grouped by it), named once or repeated, in
-// each form (a removed upstream by its id); tenant a dimension, a channel grouped with its tenant;
-// aggregated before the row bound, so more stored rows than the bound answer under it; the day
-// bound; a deleting tenant's rows left out; nobody else reads it.
+// /api/v1/stats/downloads: the sources omitted (every one, grouped by it) or empty, named once or
+// repeated, in each form (a removed upstream by its id), the one no form resolves named; tenant a
+// dimension, a channel grouped with its tenant, a dimension repeated read once; the package type;
+// aggregated before the row bound, so more stored rows than the bound answer under it, past it
+// too-many-rows; the day bound; a parameter it does not take 400; a deleting tenant's rows left out;
+// nobody else reads it.
 func TestDownloadsBySource(t *testing.T) {
+	defer pkgtype.RegisterForTest("test_package")()
 	m := newMgmt(t)
 	sa, ta := m.toks["server admin"], m.toks["tenant admin"]
 	call := func(want int, path, tok string) resp {
@@ -59,6 +63,10 @@ func TestDownloadsBySource(t *testing.T) {
 	if _, err := m.env.ten.CreateChannel(ctx, admin, "other", "prod", store.ChannelSigned, ""); err != nil {
 		t.Fatal(err)
 	}
+	drivers, err := m.env.ten.CreateChannel(ctx, admin, "acme", "drivers", store.ChannelSigned, "test_package")
+	if err != nil {
+		t.Fatal(err)
+	}
 	acme, _ := m.st.GetTenant(ctx, "acme")
 	other, _ := m.st.GetTenant(ctx, "other")
 	channelOf := func(tenant string) string {
@@ -89,7 +97,7 @@ func TestDownloadsBySource(t *testing.T) {
 		key(other.ID, oprod, src, "geo", today, true):      7,
 		key(other.ID, oprod, own, "tresor", today, false):  11,
 		key(acme.ID, prod, own, "tresor", yesterday, true): 13,
-		key(acme.ID, prod, "", "geo", today, false):        17,
+		key(acme.ID, drivers.ID, own, "drv", today, false): 1000, // another package type
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -105,9 +113,21 @@ func TestDownloadsBySource(t *testing.T) {
 	if g := call(200, S, sa).json(t)["group"]; fmt.Sprint(g) != "[day source]" {
 		t.Errorf("the group of every source: %v", g)
 	}
-	check(S+"?group=source", "source=tenant:acme 24/13/0", "source=unknown 17/0/0", "source=upstream:repo 12/10/6")
+	check(S+"?group=source", "source=tenant:acme 24/13/0", "source=upstream:repo 12/10/6")
 	check(S, "day="+yesterday+",source=tenant:acme 13/13/0", "day="+today+",source=tenant:acme 11/0/0",
-		"day="+today+",source=unknown 17/0/0", "day="+today+",source=upstream:repo 12/10/6")
+		"day="+today+",source=upstream:repo 12/10/6")
+	// an empty source is none (as the take-backs list reads it); a source and a dimension named twice
+	// are read once
+	every := call(200, S+"?group=source", sa)
+	if r := call(200, S+"?source=&group=source", sa); !bytes.Equal(r.body, every.body) {
+		t.Errorf("an empty source: %s, every source: %s", r.body, every.body)
+	}
+	if g := call(200, S+"?source=upstream:repo&group=tenant,tenant", sa).json(t)["group"]; fmt.Sprint(g) != "[tenant]" {
+		t.Errorf("a dimension twice: %v", g)
+	}
+	// the package type: the default's channels, or the type's
+	check(S+"?source=tenant:acme&group=extension", "extension=tresor 24/13/0")
+	check(S+"?source=tenant:acme&group=extension&type=test_package", "extension=drv 1000/0/0")
 	// one source, in each form, by tenant; the same answer
 	byTenant := call(200, S+"?source=upstream:repo&group=tenant", sa)
 	check(S+"?source=upstream:repo&group=tenant", "tenant=acme 5/3/2", "tenant=other 7/7/4")
@@ -117,8 +137,11 @@ func TestDownloadsBySource(t *testing.T) {
 	check(S+"?source=tenant:acme&group=tenant", "tenant=acme 13/13/0", "tenant=other 11/0/0")
 	// repeated: summed, or apart by source; a channel with its tenant
 	check(S+"?source=tenant:acme&source=upstream:repo&group=extension", "extension=geo 12/10/6", "extension=tresor 24/13/0")
-	check(S+"?source=tenant:acme&source=upstream:repo&source=tenant:acme&group=source",
+	check(S+"?source=tenant:acme&source=upstream:repo&source=tenant:acme&source=&group=source",
 		"source=tenant:acme 24/13/0", "source=upstream:repo 12/10/6")
+	if r := call(200, S+"?source=upstream:repo&source=upstream:repo&group=tenant", sa); !bytes.Equal(r.body, byTenant.body) {
+		t.Errorf("a source twice: %s", r.body)
+	}
 	if g := call(200, S+"?source=upstream:repo&group=channel", sa).json(t)["group"]; fmt.Sprint(g) != "[channel tenant]" {
 		t.Errorf("a channel's group: %v", g)
 	}
@@ -129,11 +152,19 @@ func TestDownloadsBySource(t *testing.T) {
 	check(S+"?source=upstream:repo&group=tenant&type=duckdb_extension", "tenant=acme 5/3/2", "tenant=other 7/7/4")
 
 	// the row bound is on the aggregated rows: the upstream's five stored rows answer one under a bound
-	// of three; every source by day, four rows, does not fit
-	m.apiH.SetStatsRows(3)
+	// of two; every source by day, three rows, does not fit: too-many-rows, as the tenant's reads
+	// past it (their stored rows)
+	m.apiH.SetStatsRows(2)
 	check(S+"?source=upstream:repo&group=source", "source=upstream:repo 12/10/6")
-	if r := call(400, S, sa); !strings.Contains(string(r.body), "more than 3 rows") {
-		t.Errorf("past the bound: %s", r.body)
+	for _, p := range []string{S, "/api/v1/tenants/acme/stats/downloads"} {
+		tok := sa
+		if !strings.HasPrefix(p, S) {
+			tok = ta
+		}
+		if r := call(400, p, tok); !strings.Contains(string(r.body), `"type":"urn:kista:problem:too-many-rows"`) ||
+			!strings.Contains(string(r.body), "more than 2 rows: narrow the range") {
+			t.Errorf("%s past the bound: %s", p, r.body)
+		}
 	}
 	m.apiH.SetStatsRows(100000)
 
@@ -143,9 +174,11 @@ func TestDownloadsBySource(t *testing.T) {
 		t.Fatalf("the upstream's removal: %d %s", r.status, r.body)
 	}
 	check(S+"?source=upstream-id:"+up+"&group=source", "source=upstream-id:"+up+" 12/10/6")
-	check(S+"?group=source", "source=tenant:acme 24/13/0", "source=unknown 17/0/0", "source=upstream-id:"+up+" 12/10/6")
-	for _, q := range []string{"upstream:repo", "nope", "tenant:nobody", "", "upstream-id:" + store.NewID()} {
-		if r := call(404, S+"?source="+q, sa); !strings.Contains(string(r.body), "no such source") {
+	check(S+"?group=source", "source=tenant:acme 24/13/0", "source=upstream-id:"+up+" 12/10/6")
+	for _, q := range []string{"upstream:repo", "nope", "tenant:nobody", "upstream-id:" + store.NewID()} {
+		// the one no form resolves is named, beside a source that resolves
+		r := call(404, S+"?source=tenant:acme&source="+q, sa)
+		if detail, _ := r.json(t)["detail"].(string); !strings.HasPrefix(detail, fmt.Sprintf("no such source %q: ", q)) {
 			t.Errorf("?source=%s: %s", q, r.body)
 		}
 	}
@@ -161,25 +194,33 @@ func TestDownloadsBySource(t *testing.T) {
 		"?group=nope", "?group=tenant,nope", "?type=nope"} {
 		call(400, S+q, sa)
 	}
+	// a parameter it does not take is 400, never ignored
+	for _, q := range []string{"?channel=prod", "?extension=geo", "?sources=tenant:acme", "?limit=1", "?cursor=x", "?Source=tenant:acme"} {
+		if r := call(400, S+q, sa); !strings.Contains(string(r.body), "this read takes the parameters source, from, to, type, group") {
+			t.Errorf("%s: %s", q, r.body)
+		}
+	}
 	// a server administrator's, over the API only: nobody else reads it
 	for who, want := range map[string]int{"tenant admin": 404, "other admin": 404, "channel adm": 404, "server user": 404, "anonymous": 401,
 		"stale server": 401} {
 		call(want, S+"?source=tenant:acme", m.toks[who])
 	}
-	// the tenant's own read is unchanged: its rows only, no tenant dimension
+	// the tenant's own read: its rows only, no tenant dimension, a dimension twice read once
 	call(400, "/api/v1/tenants/acme/stats/downloads?group=tenant", ta)
 	if got, want := rows("/api/v1/tenants/acme/stats/downloads?group=source", ta),
-		[]string{"source=tenant:acme 13/13/0", "source=unknown 17/0/0", "source=upstream-id:" + up + " 5/3/2"}; !slices.Equal(got, want) {
+		[]string{"source=tenant:acme 13/13/0", "source=upstream-id:" + up + " 5/3/2"}; !slices.Equal(got, want) {
 		t.Errorf("the tenant's read:\n got %q\nwant %q", got, want)
+	}
+	if g := call(200, "/api/v1/tenants/acme/stats/downloads?group=source,day,source", ta).json(t)["group"]; fmt.Sprint(g) != "[source day]" {
+		t.Errorf("the tenant's group: %v", g)
 	}
 }
 
-// Spec 0053 phase 5c-2 (P35): an upstream's followers, the channels of any tenant that take it (a
-// follow with its mode, a rule, a release), paged by channel id; {name} a live upstream's name or
-// upstream-id:<id>, a removed upstream's by its id only (its follows went with it, its rules and
-// releases stay); no ?type=; a deleting tenant's channels left out; nobody but a server administrator
-// reads it.
-func TestUpstreamFollowers(t *testing.T) {
+// Spec 0053 phase 5c-2 (P35): the channels of any tenant that take an upstream (a follow with its
+// mode, a rule, a release), paged by channel id; {name} a live upstream's name or upstream-id:<id>, a
+// removed upstream's by its id only (its follows went with it, its rules and releases stay); no
+// ?type=; a deleting tenant's channels left out; nobody but a server administrator reads it.
+func TestUpstreamChannels(t *testing.T) {
 	m := newMgmt(t)
 	sa, ta, oa := m.toks["server admin"], m.toks["tenant admin"], m.toks["other admin"]
 	const T, O = "/api/v1/tenants/acme", "/api/v1/tenants/other"
@@ -217,49 +258,55 @@ func TestUpstreamFollowers(t *testing.T) {
 	call(200, "PUT", O+"/channels/dev/follows/upstream:repo", oa, `{"mode":"manual"}`)
 	call(200, "PUT", O+"/channels/quiet/follows/upstream:else", oa, "")
 
-	type follower struct {
+	type taker struct {
 		Tenant, Channel, Follow string
 		Rules, Releases         int
 	}
-	read := func(path string) []follower {
+	// read pages through the list, limit a page, each line once, at most ten pages (a cursor that
+	// does not move fails, never hangs)
+	read := func(path string, limit int) []string {
 		t.Helper()
-		var out []follower
+		var out []string
 		cursor := ""
 		for pages := 0; ; pages++ {
-			q := path + "?limit=1"
+			if pages == 10 {
+				t.Fatalf("%s: the pages do not end", path)
+			}
+			q := path + "?limit=" + fmt.Sprint(limit)
 			if cursor != "" {
 				q += "&cursor=" + cursor
 			}
 			var page struct {
-				Followers []follower `json:"followers"`
-				Next      string     `json:"next"`
+				Channels []taker `json:"channels"`
+				Next     string  `json:"next"`
 			}
 			if err := json.Unmarshal(call(200, "GET", q, sa, "").body, &page); err != nil {
 				t.Fatal(err)
 			}
-			if len(page.Followers) > 1 || page.Next != "" && len(page.Followers) != 1 {
-				t.Fatalf("a page of one: %+v", page)
+			if len(page.Channels) > limit || page.Next != "" && len(page.Channels) != limit {
+				t.Fatalf("a page of %d: %+v", limit, page)
 			}
-			out = append(out, page.Followers...)
+			for _, c := range page.Channels {
+				l := fmt.Sprintf("%s/%s %s %d %d", c.Tenant, c.Channel, cmp.Or(c.Follow, "-"), c.Rules, c.Releases)
+				if slices.Contains(out, l) {
+					t.Fatalf("%s: %s twice", path, l)
+				}
+				out = append(out, l)
+			}
 			if cursor = page.Next; cursor == "" {
+				slices.Sort(out)
 				return out
 			}
 		}
 	}
-	line := func(fs []follower) []string {
-		var out []string
-		for _, f := range fs {
-			out = append(out, fmt.Sprintf("%s/%s %s %d %d", f.Tenant, f.Channel, cmp.Or(f.Follow, "-"), f.Rules, f.Releases))
-		}
-		slices.Sort(out)
-		return out
-	}
 	want := []string{"acme/prod auto 1 1", "acme/staging - 1 0", "other/dev manual 0 0"}
-	if got := line(read("/api/v1/upstreams/repo/followers")); !slices.Equal(got, want) {
-		t.Fatalf("the followers:\n got %q\nwant %q", got, want)
+	for _, limit := range []int{1, 2, 100} {
+		if got := read("/api/v1/upstreams/repo/channels", limit); !slices.Equal(got, want) {
+			t.Fatalf("the channels by %d:\n got %q\nwant %q", limit, got, want)
+		}
 	}
-	byName := call(200, "GET", "/api/v1/upstreams/repo/followers", sa, "")
-	if byID := call(200, "GET", "/api/v1/upstreams/upstream-id:"+up+"/followers", sa, ""); !bytes.Equal(byID.body, byName.body) {
+	byName := call(200, "GET", "/api/v1/upstreams/repo/channels", sa, "")
+	if byID := call(200, "GET", "/api/v1/upstreams/upstream-id:"+up+"/channels", sa, ""); !bytes.Equal(byID.body, byName.body) {
 		t.Errorf("by its id: %s, by its name: %s", byID.body, byName.body)
 	}
 	if !strings.Contains(string(byName.body), `"tenant":"other","channel":"dev","follow":"manual","rules":0,"releases":0`) ||
@@ -268,13 +315,13 @@ func TestUpstreamFollowers(t *testing.T) {
 	}
 	// no ?type=, the cursor and the limit as every list's; an unknown upstream 404; nobody else reads it
 	for _, q := range []string{"?type=duckdb_extension", "?limit=0", "?limit=501", "?cursor=!!!"} {
-		call(400, "GET", "/api/v1/upstreams/repo/followers"+q, sa, "")
+		call(400, "GET", "/api/v1/upstreams/repo/channels"+q, sa, "")
 	}
 	for _, name := range []string{"nope", "upstream-id:" + store.NewID(), "upstream:repo", "tenant:acme"} {
-		call(404, "GET", "/api/v1/upstreams/"+name+"/followers", sa, "")
+		call(404, "GET", "/api/v1/upstreams/"+name+"/channels", sa, "")
 	}
 	for who, status := range map[string]int{"tenant admin": 404, "other admin": 404, "server user": 404, "anonymous": 401, "stale server": 401} {
-		call(status, "GET", "/api/v1/upstreams/repo/followers", m.toks[who], "")
+		call(status, "GET", "/api/v1/upstreams/repo/channels", m.toks[who], "")
 	}
 
 	// a deleting tenant's channels are left out
@@ -282,13 +329,13 @@ func TestUpstreamFollowers(t *testing.T) {
 	if err := store.ExecRaw(ctx, m.st, "UPDATE tenants SET deleting_at = ? WHERE id = ?", store.TimeArg(m.st, m.st.Now()), other.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got := line(read("/api/v1/upstreams/repo/followers")); !slices.Equal(got, want[:2]) {
+	if got := read("/api/v1/upstreams/repo/channels", 1); !slices.Equal(got, want[:2]) {
 		t.Fatalf("without the deleting tenant: %q", got)
 	}
 	// removed: by its id only, its rules and releases staying, its follows gone
 	call(204, "DELETE", "/api/v1/upstreams/repo", sa, "", "If-Match", "*")
-	call(404, "GET", "/api/v1/upstreams/repo/followers", sa, "")
-	if got := line(read("/api/v1/upstreams/upstream-id:" + up + "/followers")); !slices.Equal(got, []string{"acme/prod - 1 1", "acme/staging - 1 0"}) {
-		t.Fatalf("a removed upstream's followers: %q", got)
+	call(404, "GET", "/api/v1/upstreams/repo/channels", sa, "")
+	if got := read("/api/v1/upstreams/upstream-id:"+up+"/channels", 1); !slices.Equal(got, []string{"acme/prod - 1 1", "acme/staging - 1 0"}) {
+		t.Fatalf("a removed upstream's channels: %q", got)
 	}
 }

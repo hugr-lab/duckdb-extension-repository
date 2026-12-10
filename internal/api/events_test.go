@@ -467,4 +467,11 @@ func TestUsageStatistics(t *testing.T) {
 			t.Errorf("%s: %d", q, status)
 		}
 	}
+	// past the row bound: too-many-rows (spec 0053 phase 5c-2, the coordinator's review)
+	m.apiH.SetStatsRows(1)
+	defer m.apiH.SetStatsRows(100000)
+	if r := m.call(t, "GET", T+"/stats/usage", m.toks["tenant admin"], ""); r.status != 400 ||
+		!strings.Contains(string(r.body), `"type":"urn:kista:problem:too-many-rows"`) || !strings.Contains(string(r.body), "more than 1 rows") {
+		t.Errorf("usage past the bound: %d %s", r.status, r.body)
+	}
 }

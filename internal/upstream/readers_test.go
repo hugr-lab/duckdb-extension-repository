@@ -67,6 +67,9 @@ func TestUpstreamReaders(t *testing.T) {
 				got := map[string]error{}
 				_, got["get"] = svc.Get(ctx, c.a, "core")
 				_, got["cells"] = svc.Cells(ctx, c.a, "core", "", [3]string{}, 10)
+				// spec 0053 phase 5c-2: the channels that take it, by its name and its id
+				_, got["channels"] = svc.Channels(ctx, c.a, "core", "", 10)
+				_, got["channels by id"] = svc.Channels(ctx, c.a, "upstream-id:"+store.NewID(), "", 10)
 				got["remove"] = svc.Remove(ctx, c.a, "core", 0)
 				// PutEntry checks admin before it reads the upstream or asks its remote anything
 				_, got["put entry"] = svc.PutEntry(ctx, c.a, "core", store.UpstreamEntry{Name: "*"})

@@ -337,6 +337,10 @@ func (s *Store) DownloadRows(ctx context.Context, tenantID string, f StatsFilter
 	return out, err
 }
 
+// sourceStatsChunk is the most sources one SourceDownloads statement names (MaxNamesIn: under SQL
+// Server's 2,100 parameters); a test makes it small.
+var sourceStatsChunk = MaxNamesIn
+
 // SourceStatsDims are what SourceDownloads groups by (spec 0053 phase 5c-2, P33): a tenant's
 // statistics' dimensions and the tenant, a channel named with its tenant.
 var SourceStatsDims = []string{"day", "tenant", "channel", "source", "extension", "version", "platform", "duckdb_version"}
@@ -348,9 +352,7 @@ var sourceStatsCols = map[string]string{"day": "d.day", "tenant": "t.name", "cha
 
 // SourceStatsQuery is a read of downloads across tenants (SourceDownloads).
 type SourceStatsQuery struct {
-	// Sources are the stored forms (upstream:<id>, tenant:<id>); none: every source, the sources'
-	// rows, removed ones too (every stored source has one), and "" (counted before downloads recorded
-	// their source)
+	// Sources are the stored forms (upstream:<id>, tenant:<id>); none: every source
 	Sources  []string
 	From, To string // days, inclusive
 	// PackageType keeps the rows of channels of a type (spec 0034); "": every type
@@ -362,8 +364,9 @@ type SourceStatsQuery struct {
 }
 
 // SourceStatsRow is downloads at the dimensions a query groups by, the others empty: the tenant's
-// and the channel's names, the stored source. Installers are summed over the rows' tenants and days
-// (never distinct people), none when grouped by DuckDB version.
+// and the channel's names, the stored source. Installers are the daily installers summed over every
+// row the group merges: channels, extensions, versions, platforms, tenants and days; never distinct
+// people. None when grouped by DuckDB version.
 type SourceStatsRow struct {
 	Day, Tenant, Channel, Source, Name, PackageVersion, Platform, DuckDBVersion string
 	Count, Authenticated, Installers                                            int64
@@ -371,11 +374,12 @@ type SourceStatsRow struct {
 
 // SourceDownloads reads downloads and installers across tenants, aggregated in SQL by the asked
 // dimensions before the row bound (spec 0053 phase 5c-2, P33: a server administrator's read by
-// source): per chunk of at most MaxNamesIn sources (every source named, when none is asked), one
-// grouped read of download_counts and one of download_installers (none when grouped by DuckDB
-// version: installers have none), each by its (source, day) index, merged here, in the dimensions'
-// order. A deleting tenant's rows are left out (spec 0019: its statistics go with it). More than
-// q.Limit rows is ErrInvalid.
+// source): per chunk of at most sourceStatsChunk sources, one grouped read of download_counts and
+// one of download_installers (none when grouped by DuckDB version: installers have none), each by
+// its (source, day) index, merged here, in the dimensions' order. With no source asked, every
+// source: the sources' rows named when they fit one chunk (the index again), else one read without
+// a source condition, the planner choosing. A deleting tenant's rows are left out (spec 0019: its
+// statistics go with it). More than q.Limit rows is ErrInvalid.
 func (s *Store) SourceDownloads(ctx context.Context, q SourceStatsQuery) ([]SourceStatsRow, error) {
 	for _, d := range q.Group {
 		if sourceStatsCols[d] == "" {
@@ -395,11 +399,12 @@ func (s *Store) SourceDownloads(ctx context.Context, q SourceStatsQuery) ([]Sour
 		return nil, fmt.Errorf("%w: no dimension", ErrInvalid)
 	}
 	list := strings.Join(cols, ", ")
+	var chunks [][]string // a nil chunk: no source condition
 	srcs := q.Sources
 	if len(srcs) == 0 {
-		// every source, named: the sources' rows (removed ones too) and "", so that the read takes the
-		// (source, day) index too (no index leads with the day)
-		srcs = []string{""}
+		// every source: the sources' rows (removed ones too; every stored source has one), named when
+		// they fit one statement so that the read takes the (source, day) index too (no index leads
+		// with the day); past that, one read without a source condition
 		if err := s.eachRow(ctx, "SELECT kind, id FROM sources", nil, func(sc func(...any) error) error {
 			var kind, id string
 			if err := sc(&kind, &id); err != nil {
@@ -410,10 +415,12 @@ func (s *Store) SourceDownloads(ctx context.Context, q SourceStatsQuery) ([]Sour
 		}); err != nil {
 			return nil, err
 		}
+		if len(srcs) > sourceStatsChunk {
+			srcs, chunks = nil, [][]string{nil}
+		}
 	}
-	var chunks [][]string
 	for srcs = slices.Compact(slices.Sorted(slices.Values(srcs))); len(srcs) > 0; {
-		n := min(len(srcs), MaxNamesIn)
+		n := min(len(srcs), sourceStatsChunk)
 		chunks, srcs = append(chunks, srcs[:n]), srcs[n:]
 	}
 	field := func(k *SourceStatsRow, d string) *string {
@@ -454,9 +461,12 @@ func (s *Store) SourceDownloads(ctx context.Context, q SourceStatsQuery) ([]Sour
 		})
 	}
 	for _, chunk := range chunks {
-		where, args := "t.deleting_at IS NULL AND d.day >= ? AND d.day <= ? AND d.source IN ("+marks(len(chunk))+")", []any{q.From, q.To}
-		for _, src := range chunk {
-			args = append(args, src)
+		where, args := "t.deleting_at IS NULL AND d.day >= ? AND d.day <= ?", []any{q.From, q.To}
+		if chunk != nil {
+			where += " AND d.source IN (" + marks(len(chunk)) + ")"
+			for _, src := range chunk {
+				args = append(args, src)
+			}
 		}
 		if q.PackageType != "" {
 			where += " AND c.package_type = ?"

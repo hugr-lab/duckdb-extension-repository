@@ -195,6 +195,9 @@ const (
 	// typeEgressHost: an upstream or issuer on a host the server's egress.hosts leaves out (spec
 	// 0044): its operator adds it; the problem names the host
 	typeEgressHost = "egress-host"
+	// typeTooManyRows: a statistics read past the rows one answer holds (spec 0053 phase 5c-2): the
+	// client narrows its range, its sources or its group
+	typeTooManyRows = "too-many-rows"
 )
 
 var titles = map[string]string{typeUnauthorized: "Unauthorized", typeForbidden: "Forbidden", typeNotFound: "Not Found", typeMethod: "Method Not Allowed",
@@ -203,7 +206,7 @@ var titles = map[string]string{typeUnauthorized: "Unauthorized", typeForbidden: 
 	typeRateLimited: "Rate Limited", typeUploadSlots: "Upload Slots Taken", typeIngestBusy: "Ingest Busy", typeChunksBusy: "Chunks Busy",
 	typeCatalogueFull: "Catalogue Full", typeIssuerBusy: "Issuer Busy", typeUnavailable: "Service Unavailable", typeSource: "Another Source Holds the Name",
 	typeWithdrawn: "Withdrawn", typeRetired: "Retired", typeStale: "Stale", typeTenantLimit: "Tenant Limit Reached",
-	typeEgressHost: "Host Not Allowed"}
+	typeEgressHost: "Host Not Allowed", typeTooManyRows: "Too Many Rows"}
 
 // problem writes application/problem+json. 401 and 404 have constant bytes.
 func problem(w http.ResponseWriter, status int, typ, detail string) {
@@ -805,7 +808,7 @@ func init() {
 		{"upstreams/{name}/cells", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listCells)}},
 		// spec 0053 phase 5c-2 (P35): the channels of any tenant that take it; {name} also a removed
 		// upstream's upstream-id:<id>
-		{"upstreams/{name}/followers", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).upstreamFollowers)}},
+		{"upstreams/{name}/channels", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).upstreamChannels)}},
 		{"upstreams/{name}/extensions", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listEntries),
 			http.MethodPost: mb(serverAdmin, (*Handler).putEntry)}},
 		{"upstreams/{name}/extensions/{entry}", map[string]rule{http.MethodDelete: m(serverAdmin, (*Handler).removeEntry)}},
@@ -1211,13 +1214,13 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 // keyed or filtered by a name (licences and their keys,
 // a package's attachments, the catalogue's routes, the grants and the groups filtered by extension,
 // statistics, the server's too), and a channel's and an upstream's routes, where it must be the
-// channel's (but an upstream's followers: a list of channels, filtered by no type). Anywhere else a
+// channel's (but the channels taking an upstream: a list filtered by no type). Anywhere else a
 // type would be ignored, so it is refused: a creation, a grant or a member change names its type in
 // its body.
 func takesType(pattern, method string) bool {
 	get := method == http.MethodGet || method == http.MethodHead
 	switch {
-	case pattern == "upstreams/{name}/followers": // spec 0053 phase 5c-2 (P35)
+	case pattern == "upstreams/{name}/channels": // spec 0053 phase 5c-2 (P35)
 		return false
 	case strings.Contains(pattern, "/channels/{c}"), strings.HasPrefix(pattern, "upstreams/{name}"),
 		pattern == "stats/downloads", // spec 0053 phase 5c-2 (P33)

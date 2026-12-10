@@ -13,9 +13,10 @@ import (
 )
 
 // Spec 0053 phase 5c-2 (P35): the channels of any tenant that take an upstream's source, by each of
-// ChannelsTaking's clauses (a follow with its mode, a rule, a release), with their counts; a channel
-// taking another source, or none, is not listed, nor a deleting tenant's; paged by channel id.
-func TestUpstreamFollowers(t *testing.T) {
+// ChannelsTaking's clauses (a follow with its mode, a rule, a release), with their counts, a rule a
+// follow wrote (mode follow) not counted; a channel taking another source, or none, is not listed,
+// nor a deleting tenant's; paged by channel id.
+func TestUpstreamChannels(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		const up, another = "upstream:u1", "upstream:u2"
@@ -36,10 +37,14 @@ func TestUpstreamFollowers(t *testing.T) {
 			t.Helper()
 			inTx(t, s, func(tx *store.Tx) error { _, _, err := tx.SetFollow(ctx, ch.ID, src, mode, "os:1:t"); return err })
 		}
-		rule := func(ch store.Channel, name, src string) {
+		rule := func(ch store.Channel, name, src string, mode ...string) {
 			t.Helper()
+			m := store.RuleManual
+			if len(mode) > 0 {
+				m = mode[0]
+			}
 			inTx(t, s, func(tx *store.Tx) error {
-				_, err := tx.SetChannelRule(ctx, ch.ID, name, src, store.RuleManual, "os:1:t")
+				_, err := tx.SetChannelRule(ctx, ch.ID, name, src, m, "os:1:t")
 				return err
 			})
 		}
@@ -66,8 +71,10 @@ func TestUpstreamFollowers(t *testing.T) {
 		elsewhere, deleting := channel(other, "elsewhere"), channel(gone, "deleting")
 		channel(acme, "none") // takes nothing
 		follow(follows, up, store.RuleAuto)
-		rule(rules, "json", up)
+		rule(follows, "json", up, store.RuleFollow) // the follow's: not a rule of its own
+		rule(rules, "json", up, store.RuleAuto)
 		rule(rules, "parquet", up)
+		rule(rules, "h3", up, store.RuleFollow) // a follow's, the follow gone: not counted
 		release(holds, up)
 		release(holds, up)
 		follow(both, up, store.RuleManual)
@@ -83,7 +90,7 @@ func TestUpstreamFollowers(t *testing.T) {
 		want := map[string]string{follows.ID: "acme/follows auto 0 0", rules.ID: "acme/rules - 2 0", holds.ID: "other/holds - 0 2",
 			both.ID: "other/both manual 1 1"}
 		ids := slices.Sorted(maps.Keys(want))
-		line := func(f store.UpstreamFollower) string {
+		line := func(f store.UpstreamChannel) string {
 			mode := f.Follow
 			if mode == "" {
 				mode = "-"
@@ -94,7 +101,10 @@ func TestUpstreamFollowers(t *testing.T) {
 		var gotIDs []string
 		after := ""
 		for page := 0; ; page++ {
-			fs, err := s.UpstreamFollowers(ctx, up, after, 3)
+			if page > len(want) {
+				t.Fatal("the pages do not end: the cursor does not move")
+			}
+			fs, err := s.UpstreamChannels(ctx, up, after, 3)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -114,9 +124,9 @@ func TestUpstreamFollowers(t *testing.T) {
 			wantLines = append(wantLines, want[id])
 		}
 		if !slices.Equal(gotIDs, ids) || !slices.Equal(got, wantLines) {
-			t.Fatalf("followers:\n got %q\nwant %q", got, wantLines)
+			t.Fatalf("the channels:\n got %q\nwant %q", got, wantLines)
 		}
-		if fs, err := s.UpstreamFollowers(ctx, "upstream:none", "", 10); err != nil || len(fs) != 0 {
+		if fs, err := s.UpstreamChannels(ctx, "upstream:none", "", 10); err != nil || len(fs) != 0 {
 			t.Fatalf("a source nobody takes: %v %v", fs, err)
 		}
 	})
