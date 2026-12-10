@@ -37,7 +37,7 @@ type catalogueEntryJSON struct {
 func (h *Handler) catalogue(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
 	q := r.URL.Query()
-	es, err := h.o.Releases.Catalogue(r.Context(), a, p["t"], reqType(r), q.Get("source"), q.Get("name"))
+	es, err := h.o.Releases.Catalogue(r.Context(), a, p["t"], reqType(r), q["source"], q.Get("name"))
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
@@ -53,7 +53,7 @@ func (h *Handler) catalogue(w http.ResponseWriter, r *http.Request, c caller, p 
 	reply(w, r, http.StatusOK, map[string]any{"entries": out}, "", noStore)
 }
 
-// catalogueSourceJSON is a source as every tenant reads it (spec 0053 phase 5b-5, P24).
+// catalogueSourceJSON is a source as a tenant reads it (spec 0053 phase 5b-5, P24).
 type catalogueSourceJSON struct {
 	// Source is how routes name it: upstream:<name>, tenant:<name>, a removed upstream's
 	// upstream-id:<id>
@@ -61,6 +61,8 @@ type catalogueSourceJSON struct {
 	Kind    string `json:"kind"` // upstream or tenant
 	Name    string `json:"name"`
 	Removed bool   `json:"removed,omitempty"`
+	// Own: the reading tenant's own source, or one of its upstreams (the owner's, 2026-12-10)
+	Own bool `json:"own,omitempty"`
 	// Upstream is a live upstream's kind, mode, fetch mode and visibility
 	Upstream *catalogueUpstreamJSON `json:"upstream,omitempty"`
 }
@@ -72,9 +74,10 @@ type catalogueUpstreamJSON struct {
 	Visibility string `json:"visibility"`
 }
 
-// catalogueSources lists every source, removed ones included (spec 0053 phase 5b-5, P24): GET
-// /api/v1/tenants/{t}/catalogue/sources, the catalogue's readers'. A follow's and a passthrough
-// channel's choices read it.
+// catalogueSources lists the sources a tenant reads (spec 0053 phase 5b-5, P24; the owner's,
+// 2026-12-10): GET /api/v1/tenants/{t}/catalogue/sources, the catalogue's readers': those with a build,
+// removed ones included, and the tenant's own, marked own. A follow's and a passthrough channel's
+// choices read it; a source not listed is still named by typing it.
 func (h *Handler) catalogueSources(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
 	srcs, err := h.o.Releases.CatalogueSources(r.Context(), a, p["t"])
@@ -84,7 +87,7 @@ func (h *Handler) catalogueSources(w http.ResponseWriter, r *http.Request, c cal
 	}
 	out := make([]catalogueSourceJSON, 0, len(srcs))
 	for _, x := range srcs {
-		sj := catalogueSourceJSON{Source: x.Label(), Kind: x.Kind, Name: x.Name, Removed: x.Removed}
+		sj := catalogueSourceJSON{Source: x.Label(), Kind: x.Kind, Name: x.Name, Removed: x.Removed, Own: x.Own}
 		if x.UpstreamKind != "" {
 			sj.Upstream = &catalogueUpstreamJSON{Kind: x.UpstreamKind, Mode: x.Mode, Visibility: x.Visibility}
 			if x.Mode == store.ModeMirror {

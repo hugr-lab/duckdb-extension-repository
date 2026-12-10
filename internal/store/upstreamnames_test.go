@@ -98,11 +98,12 @@ func TestUpstreamNames(t *testing.T) {
 	})
 }
 
-// Migration 0074 (spec 0053 phase 5b-5) on every dialect: a level-73 store where live upstreams of two
-// tenants share a name is refused with nothing applied, naming the name and the tenants; with one of
-// them removed (its source's row marked) it passes. From then on a second live upstream of a name is
-// refused whatever its tenant, a removed one's row keeps its name and frees it, and a tenant source
-// may bear an upstream's name; a level-73 binary no longer runs here (min_reader 74).
+// Migration 0074 (spec 0053 phase 5b-5) on every dialect: a level-73 store holding an upstream (or a
+// build, or a row naming a source) is refused with nothing applied, as every migration of phase 5 that
+// changes meaning refuses it (liftClean: start from a fresh store); a store with none passes. From
+// then on a second live upstream of a name is refused whatever its tenant, a removed one's row keeps
+// its name and frees it, and a tenant source may bear an upstream's name; a level-73 binary no longer
+// runs here (min_reader 74).
 func TestMigrationUpstreamNamesServerWide(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		level73 := func() (*store.Store, any, func(string) string) {
@@ -113,8 +114,6 @@ func TestMigrationUpstreamNamesServerWide(t *testing.T) {
 			for _, q := range [][]any{
 				{"INSERT INTO tenants (id, name, display_name, state, created_at, version) VALUES (?, 'beta', '', 'active', ?, 1)", id("b"), at},
 				{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'tenant', 'beta', ?)", id("b"), id("b")},
-				{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', 'core', ?)", id("u"), id("t")},
-				{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', 'core', ?)", id("v"), id("b")},
 			} {
 				if err := store.ExecRaw(ctx, s, q[0].(string), q[1:]...); err != nil {
 					t.Fatalf("%s: %v", q[0], err)
@@ -123,19 +122,27 @@ func TestMigrationUpstreamNamesServerWide(t *testing.T) {
 			return s, at, id
 		}
 		s, at, id := level73()
+		for _, q := range [][]any{
+			{"INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, request_dry_run, created_at, created_by) " +
+				"VALUES (?, ?, 'core', 'duckdb-core', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", id("u"), id("t"), false, at},
+			{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', 'core', ?)", id("u"), id("t")},
+		} {
+			if err := store.ExecRaw(ctx, s, q[0].(string), q[1:]...); err != nil {
+				t.Fatalf("%s: %v", q[0], err)
+			}
+		}
 		err := s.Migrate(ctx)
-		if !errors.Is(err, store.ErrUpstreamNames) || !strings.Contains(err.Error(), "migration 0074_upstream_names") ||
-			!strings.Contains(err.Error(), `"core"`) || !strings.Contains(err.Error(), "acme, beta") {
-			t.Fatalf("a level-73 store with two tenants' live upstreams of one name: %v", err)
+		if !errors.Is(err, store.ErrNotClean) || !strings.Contains(err.Error(), "migration 0074_upstream_names") ||
+			!strings.Contains(err.Error(), "holds an upstream,") {
+			t.Fatalf("a level-73 store holding an upstream: %v", err)
 		}
 		if err := store.CheckAs(ctx, s, 73); err != nil {
 			t.Fatalf("applied: %v", err)
 		}
-		if err := store.ExecRaw(ctx, s, "UPDATE sources SET removed_at = ? WHERE kind = 'upstream' AND id = ?", at, id("v")); err != nil {
-			t.Fatal(err)
-		}
+
+		s, at, id = level73()
 		if err := s.Migrate(ctx); err != nil {
-			t.Fatalf("one of them removed: %v", err)
+			t.Fatal(err)
 		}
 		if err := store.CheckAs(ctx, s, 73); !errors.Is(err, store.ErrSchemaTooNew) {
 			t.Fatalf("a level-73 binary: %v", err)
@@ -149,6 +156,9 @@ func TestMigrationUpstreamNamesServerWide(t *testing.T) {
 				q, args = "INSERT INTO sources (id, kind, name, tenant_id, removed_at) VALUES (?, ?, ?, ?, ?)", append(args, at)
 			}
 			return store.ExecRaw(ctx, s, q, args...)
+		}
+		if err := source(id("u"), "upstream", "core", id("t"), false); err != nil {
+			t.Fatal(err)
 		}
 		if err := source(id("w"), "upstream", "core", id("b"), false); err == nil {
 			t.Error("another tenant's live upstream named as a live one stored")

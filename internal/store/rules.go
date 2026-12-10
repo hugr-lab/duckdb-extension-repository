@@ -804,8 +804,10 @@ func (s *Store) UpstreamScope(ctx context.Context, source string) (live bool, ce
 }
 
 // ErrReleased is a purge of a build a release holds (spec 0053 phase 5b-1): its releases are yanked
-// and purged first (a taken-back build's, the server's purge drops).
-var ErrReleased = errors.New("store: the build is released")
+// and purged first (a taken-back build's, the server's purge drops); one only another tenant's
+// channel holds, its tenant cannot purge: its version is taken back, after which a server
+// administrator drops the releases (spec 0053 phase 5b-5, the coordinator's review).
+var ErrReleased = errors.New("store: a release holds the build")
 
 // PurgeBuild purges a build no release holds (spec 0053 phase 5b-1), in the caller's transaction: its
 // row stays, a tombstone (purged_at, no longer landed), so its slot stays taken in its source (another
@@ -843,6 +845,17 @@ func (t *Tx) PurgeBuild(ctx context.Context, tenantID, id string) (Build, error)
 		return Build{}, err
 	}
 	if n > 0 {
+		var own int // the releases in the purging tenant's channels
+		if tenantID != "" {
+			if err := t.queryRow(ctx, "SELECT COUNT(*) FROM releases WHERE build_id = ? AND tenant_id = ?", id, tenantID).Scan(&own); err != nil {
+				return Build{}, err
+			}
+		}
+		if tenantID != "" && own == 0 {
+			// spec 0053 phase 5b-5 (the coordinator's review): only another tenant's channel holds it
+			return Build{}, fmt.Errorf("%w, in another tenant's channel: take the version back, after which a server "+
+				"administrator drops its releases", ErrReleased)
+		}
 		return Build{}, fmt.Errorf("%w: yank and purge its releases first", ErrReleased)
 	}
 	if _, err := t.exec(ctx, "DELETE FROM build_license_keys WHERE build_id = ?", id); err != nil {

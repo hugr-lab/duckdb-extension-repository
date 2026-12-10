@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -191,10 +192,31 @@ func (t *Tx) SetUpstreamRemote(ctx context.Context, upstreamID string, kista boo
 	return err
 }
 
+// ErrUpstreamName is an upstream refused a name another live upstream has (spec 0053 phase 5b-5:
+// an upstream's name is unique among the server's live upstreams, whatever their tenants); it is
+// always wrapped with ErrExists.
+var ErrUpstreamName = errors.New("an upstream of the name exists on the server: names are unique across tenants")
+
+// idShaped is a name that reads as a source's id (a UUID): upstream-id:<id> names an upstream by its
+// id, and a name never looks like one (spec 0053 phase 5b-5, the coordinator's review).
+var idShaped = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// ValidUpstreamName checks an upstream's name: a name (ValidName) that is not shaped as an id.
+func ValidUpstreamName(name string) error {
+	if err := ValidName(name); err != nil {
+		return err
+	}
+	if idShaped.MatchString(name) {
+		return fmt.Errorf("%w: an upstream's name %q is shaped as an id (a UUID): choose another", ErrInvalid, name)
+	}
+	return nil
+}
+
 // InsertUpstream adds an upstream with its keys, platforms and entries. The caller holds the
-// tenant's upstream lock and has validated the fields.
+// tenant's upstream lock and has validated the fields. A name another live upstream has, of any
+// tenant, is ErrExists with ErrUpstreamName.
 func (t *Tx) InsertUpstream(ctx context.Context, u *Upstream) error {
-	if err := ValidName(u.Name); err != nil {
+	if err := ValidUpstreamName(u.Name); err != nil {
 		return err
 	}
 	var n int
@@ -213,11 +235,16 @@ func (t *Tx) InsertUpstream(ctx context.Context, u *Upstream) error {
 		t.s.d.nullTimeArg(u.RequestedAt), u.RequestDryRun, t.s.d.nullTimeArg(u.NextRunAt), nil, nil,
 		t.s.d.timeArg(u.CreatedAt), u.CreatedBy, nullable(u.Credential), nil, nil, nil, u.FetchMode,
 		u.RemoteKista)
-	if err := t.s.mapErr(err, "upstream "+u.Name); err != nil {
+	if err := t.s.mapErr(err, "upstream "+u.Name); errors.Is(err, ErrExists) {
+		return fmt.Errorf("%w: upstream %s: %w", ErrExists, u.Name, ErrUpstreamName)
+	} else if err != nil {
 		return err
 	}
-	// spec 0053 phase 5a-4: its source's row, its name unique among the tenant's live upstreams until 5b
-	if err := t.insertSource(ctx, KeySourceUpstream, u.ID, u.Name, u.TenantID); err != nil {
+	// spec 0053 phase 5a-4: its source's row; phase 5b-5: its name unique among the server's live
+	// upstreams
+	if err := t.insertSource(ctx, KeySourceUpstream, u.ID, u.Name, u.TenantID); errors.Is(err, ErrExists) {
+		return fmt.Errorf("%w: upstream %s: %w", ErrExists, u.Name, ErrUpstreamName)
+	} else if err != nil {
 		return err
 	}
 	for _, k := range u.Keys {

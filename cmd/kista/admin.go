@@ -156,6 +156,9 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   catalogue list <tenant> [-source <source>] [-name <name>] [-type t]
                                                   the catalogue, every source's (spec 0053): their names and versions,
                                                   and the tenant's channels whose rule takes them (spec 0033)
+  catalogue sources <tenant>                      the sources the tenant reads (spec 0053): those with a build, and its
+                                                  own (OWN true: its source and its upstreams); a source not listed is
+                                                  still named by its form
   catalogue show <tenant> <source> <name> [-type t]   an entry's versions, builds and where each is released
   catalogue add <tenant> <file|-> -name <name> [-private] [-type t]
                                                   put the tenant's own build into the catalogue (its source,
@@ -2577,8 +2580,9 @@ func dash(s string) string {
 	return s
 }
 
-// catalogue lists the catalogue through a tenant's sources, shows one entry, adds a build or purges
-// one (spec 0033).
+// catalogue lists the catalogue as a tenant reads it (spec 0033; spec 0053 phase 5b-5: every
+// source's) and the sources it reads, shows one entry, adds a build, purges one, takes back and lifts
+// a version, and reads and writes an entry's metadata.
 func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) error {
 	fs := flag.NewFlagSet("catalogue", flag.ContinueOnError)
 	source := fs.String("source", "", "")
@@ -2625,7 +2629,24 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		set["icon"] && (*clearIcon || *iconFile == "") {
 		return errUsage // a flag another subcommand takes, or two that contradict
 	}
+	if sub == "sources" && len(set) > 0 { // every source, whatever its type
+		return errUsage
+	}
 	switch {
+	case sub == "sources" && len(pos) == 1: // spec 0053 phase 5b-5 (P24)
+		srcs, err := a.svc.Releases.CatalogueSources(ctx, a.actor, pos[0])
+		if err != nil {
+			return err
+		}
+		a.table("SOURCE\tKIND\tNAME\tOWN\tREMOVED\tUPSTREAM", func(w io.Writer) {
+			for _, x := range srcs {
+				up := "-"
+				if x.UpstreamKind != "" {
+					up = x.UpstreamKind + " " + x.Mode + " " + x.FetchMode + " " + x.Visibility
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%t\t%t\t%s\n", x.Label(), x.Kind, x.Name, x.Own, x.Removed, up)
+			}
+		})
 	case sub == "meta" && len(pos) == 3:
 		return a.catalogueMeta(ctx, pos, typ, metaFlags, edit)
 	case sub == "take-back" && len(pos) == 3 && *reason != "": // spec 0053 phase 5b-1: the server's, any source
@@ -2720,7 +2741,11 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		}
 		a.logf("catalogue purge %s %s %s %s %s %s (%d releases dropped)", b.ID, label, b.Name, b.PackageVersion, b.Platform, b.Slot(), len(dropped))
 	case sub == "list" && len(pos) == 1:
-		es, err := a.svc.Releases.Catalogue(ctx, a.actor, pos[0], typ, *source, *name)
+		var sources []string
+		if *source != "" {
+			sources = []string{*source}
+		}
+		es, err := a.svc.Releases.Catalogue(ctx, a.actor, pos[0], typ, sources, *name)
 		if err != nil {
 			return err
 		}

@@ -571,31 +571,37 @@ func (s *Store) ResolveSource(ctx context.Context, label string) (string, error)
 	return prefix + id, nil
 }
 
-// CatalogueSource is a source as every tenant reads it (spec 0053 phase 5b-5, P24): its kind, id and
-// name, whether it is removed, and a live upstream's kind, mode, fetch mode and visibility (what a
-// follow and a passthrough channel depend on), never its prefix, credential, keys, platforms, entries
-// or cells.
+// CatalogueSource is a source as a tenant reads it (spec 0053 phase 5b-5, P24): its kind, id and
+// name, whether it is removed, whether it is the reading tenant's own (its own source or one of its
+// upstreams), and a live upstream's kind, mode, fetch mode and visibility (what a follow and a
+// passthrough channel depend on), never its prefix, credential, keys, platforms, entries or cells.
 type CatalogueSource struct {
 	Kind, ID, Name string
-	Removed        bool
+	Removed, Own   bool
 	// a live upstream's ("" for a tenant, or a removed upstream)
 	UpstreamKind, Mode, FetchMode, Visibility string
 }
 
-// CatalogueSources lists every source, removed ones included, by kind and name (spec 0053 phase
-// 5b-5): the server's upstreams and its tenants.
-func (s *Store) CatalogueSources(ctx context.Context) ([]CatalogueSource, error) {
+// CatalogueSources lists, by kind and name, the sources a tenant reads (spec 0053 phase 5b-5; the
+// owner's, 2026-12-10): those with a build in the catalogue (a tombstone is none), removed ones
+// included, and the tenant's own (its own source and its upstreams, with or without builds), marked
+// Own. A source listed nowhere is still named by typing its name.
+func (s *Store) CatalogueSources(ctx context.Context, tenantID string) ([]CatalogueSource, error) {
 	var out []CatalogueSource
-	err := s.eachRow(ctx, `SELECT so.kind, so.id, so.name, CASE WHEN so.removed_at IS NULL THEN 0 ELSE 1 END, u.kind, u.mode, u.fetch_mode, u.visibility
-FROM sources so LEFT JOIN upstreams u ON so.kind = 'upstream' AND so.removed_at IS NULL AND u.id = so.id ORDER BY so.kind, so.name, so.id`, nil,
+	label := "so.kind " + s.d.concat + " ':' " + s.d.concat + " so.id"
+	err := s.eachRow(ctx, `SELECT so.kind, so.id, so.name, CASE WHEN so.removed_at IS NULL THEN 0 ELSE 1 END,
+CASE WHEN so.tenant_id = ? THEN 1 ELSE 0 END, u.kind, u.mode, u.fetch_mode, u.visibility
+FROM sources so LEFT JOIN upstreams u ON so.kind = 'upstream' AND so.removed_at IS NULL AND u.id = so.id
+WHERE so.tenant_id = ? OR EXISTS (SELECT 1 FROM builds b WHERE b.source = `+label+` AND b.purged_at IS NULL)
+ORDER BY so.kind, so.name, so.id`, []any{tenantID, tenantID},
 		func(sc func(...any) error) error {
 			var c CatalogueSource
-			var removed int
+			var removed, own int
 			var kind, mode, fetch, vis sql.NullString
-			if err := sc(&c.Kind, &c.ID, &c.Name, &removed, &kind, &mode, &fetch, &vis); err != nil {
+			if err := sc(&c.Kind, &c.ID, &c.Name, &removed, &own, &kind, &mode, &fetch, &vis); err != nil {
 				return err
 			}
-			c.Removed = removed == 1
+			c.Removed, c.Own = removed == 1, own == 1
 			c.UpstreamKind, c.Mode, c.FetchMode, c.Visibility = kind.String, mode.String, fetch.String, vis.String
 			out = append(out, c)
 			return nil

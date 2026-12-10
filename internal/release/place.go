@@ -84,6 +84,19 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		}
 		return nil, false, err
 	}
+	// spec 0053 phase 5b-5: a removed source brings no new release (but the tenant's own removed
+	// upstream's leftovers); checked again under the channel's lock
+	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+		if live, err := tx.LiveSource(ctx, src); err != nil || live {
+			return err
+		}
+		return leftover(ctx, tx, ch.TenantID, src, o.Source)
+	}); err != nil {
+		if !admin && errors.Is(err, store.ErrInvalid) {
+			return nil, false, missing
+		}
+		return nil, false, err
+	}
 	var placed map[string][]store.Placed
 	prev := "" // the previous channel of the order, whose live releases a promote holder places (spec 0053)
 	if !admin {

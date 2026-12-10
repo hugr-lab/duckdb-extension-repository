@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -384,6 +385,48 @@ func TestSlotsPerSource(t *testing.T) {
 		switchTo("tenant:acme")
 		if r, existed, err := en.add(t, mine, release.AddedOptions{Name: "tresor"}); err != nil || !existed || r.ID != t1.ID {
 			t.Fatalf("the tenant's 1.0 again: %+v %v %v", r, existed, err)
+		}
+	})
+}
+
+// Spec 0053 phase 5b-5 (the coordinator's review): a removed upstream a rule replaced orders its
+// versions as they arrived, as it did while live (phase 4b), so the channel's current version of the
+// name is the one that arrived last, not the highest.
+func TestReplacedArrivalOrder(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		newPlacing(t, en)
+		old := upstreamOf(t, en, "old")
+		first := landUpstream(t, en, old, "json", "2.0", "v2.0.0")
+		last := landUpstream(t, en, old, "json", "1.5", "v2.0.0")
+		now := en.st.Now()
+		for b, at := range map[string]time.Time{first.ID: now.Add(-time.Hour), last.ID: now} {
+			must(t, func() error {
+				return store.ExecRaw(ctx, en.st, "UPDATE builds SET created_at = ? WHERE id = ?", store.TimeArg(en.st, at), b)
+			})
+		}
+		for _, v := range []string{"2.0", "1.5"} {
+			if _, _, err := en.rel.Place(ctx, admin, "acme", "staging", "json", release.PlaceOptions{Source: "upstream:old", Version: v}); err != nil {
+				t.Fatalf("place %s: %v", v, err)
+			}
+		}
+		must(t, func() error {
+			_, err := en.rel.SetSource(ctx, admin, "acme", "staging", "json", "upstream:old", store.RuleManual)
+			return err
+		})
+		if sv, err := en.rel.Source(ctx, admin, "acme", "staging", "json"); err != nil || sv.Current != "1.5" {
+			t.Fatalf("the live upstream's current: %+v %v", sv, err)
+		}
+		must(t, func() error {
+			return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.DeleteUpstream(ctx, old, 0) })
+		})
+		upstreamOf(t, en, "new")
+		must(t, func() error {
+			_, err := en.rel.SetSource(ctx, admin, "acme", "staging", "json", "upstream:new", store.RuleManual)
+			return err
+		})
+		sv, err := en.rel.Source(ctx, admin, "acme", "staging", "json")
+		if err != nil || sv.Source != "upstream:new" || sv.Serving == "" || sv.Current != "1.5" {
+			t.Fatalf("the removed upstream it replaced: %+v %v", sv, err)
 		}
 	})
 }

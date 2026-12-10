@@ -1039,6 +1039,14 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 			}
 			continue
 		}
+		// spec 0053 phase 5b-5: an upstream's name is unique among the server's live upstreams: one of
+		// the name another tenant has refuses the section, nothing written
+		if _, err := d.Store.ResolveSource(ctx, store.SourceUpstreamPrefix+ub.Name); err == nil {
+			item("upstream", ub.Name, Refused, "%s", store.ErrUpstreamName.Error())
+			continue
+		} else if !errors.Is(err, store.ErrNoSource) {
+			return err
+		}
 		// spec 0053 phase 4b: its own matrix's DuckDB versions, registered by the section or on the
 		// server, a development build's for a repository upstream only
 		unknown, dev := "", ""

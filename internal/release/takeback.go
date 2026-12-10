@@ -272,20 +272,33 @@ func takeBackTx(ctx context.Context, tx *store.Tx, a authz.Actor, sc takeBackSco
 	if len(res.Rows) == 0 && len(res.Builds) == 0 {
 		return out, nil // taken back already, with this reason by this actor
 	}
-	f := func(by string) map[string]any {
+	f := func(by string, channels int) map[string]any {
 		m := map[string]any{"source": shown, "name": name, "version": version, "reason": reason, "by": by,
-			"builds": buildIDs(res.Builds), "rows": rowIDs(res.Rows), "channels": res.Channels}
+			"builds": buildIDs(res.Builds), "rows": rowIDs(res.Rows), "channels": channels}
 		if res.Already {
 			m["already"] = true
 		}
 		return typedEvent(m, packageType)
 	}
 	if writable {
-		if err := tx.Event(ctx, sc.owner, a.String(), "catalogue.withdrawn", "ext:"+name, f(maskedBy(a))); err != nil {
+		// spec 0053 phase 5b-5 (the coordinator's review): the source's tenant counts its own channels;
+		// the server's copy, every one
+		if err := tx.Event(ctx, sc.owner, a.String(), "catalogue.withdrawn", "ext:"+name, f(maskedBy(a), channelsOf(res.Holding, sc.owner))); err != nil {
 			return out, err
 		}
 	}
-	return out, tx.Event(ctx, "", a.String(), "catalogue.withdrawn", "ext:"+name, f(a.String()))
+	return out, tx.Event(ctx, "", a.String(), "catalogue.withdrawn", "ext:"+name, f(a.String(), res.Channels))
+}
+
+// channelsOf counts the distinct channels of a tenant among those holding releases.
+func channelsOf(holding []store.HoldingRelease, tenantID string) int {
+	chs := map[string]bool{}
+	for _, h := range holding {
+		if h.TenantID == tenantID {
+			chs[h.ChannelID] = true
+		}
+	}
+	return len(chs)
 }
 
 // KeyTakeBackReason is the reason of a take-back by a publisher key's removal (spec 0053 phase 5b-1):
@@ -457,7 +470,13 @@ func (s *Service) LiftTakeBack(ctx context.Context, a authz.Actor, source, packa
 				if tenant != "" {
 					by = maskedBy(a)
 				}
-				f["by"], f["builds"], f["channels"] = by, buildIDs(res.Builds), res.Channels
+				// spec 0053 phase 5b-5 (the coordinator's review): the source's tenant counts its own
+				// channels; the server's copy, every one
+				channels := res.Channels
+				if tenant != "" {
+					channels = channelsOf(res.Holding, tenant)
+				}
+				f["by"], f["builds"], f["channels"] = by, buildIDs(res.Builds), channels
 			} else {
 				var bs []string
 				chs := map[string]bool{}

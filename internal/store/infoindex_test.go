@@ -45,20 +45,39 @@ func TestMigrationInfoVersion(t *testing.T) {
 }
 
 // Spec 0050: what moves a channel's index without a release moves channels.info_version and marks
-// the name, in every signed channel of the tenant of the package's type, and moves no other
-// counter: an entry's metadata.
+// the name, in every signed channel of the package's type that takes the entry's source (spec 0053
+// phase 5b-5: of any tenant, by a rule, a follow or a release), and moves no other counter: an
+// entry's metadata.
 func TestInfoVersion(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		tn, ch := fixture(t, s)
 		beta := store.Channel{TenantID: tn.ID, Name: "beta", Kind: store.ChannelSigned}
 		mirror := store.Channel{TenantID: tn.ID, Name: "mirror", Kind: store.ChannelPassthrough}
+		own := store.TenantSource(tn.ID)
+		// another tenant's channels: one follows acme's source, one takes nothing of it
+		globex := store.Tenant{Name: "globex", DisplayName: "Globex"}
+		gx, gy := store.Channel{Name: "gx", Kind: store.ChannelSigned}, store.Channel{Name: "gy", Kind: store.ChannelSigned}
 		inTx(t, s, func(tx *store.Tx) error {
 			if err := tx.CreateChannel(ctx, &beta); err != nil {
 				return err
 			}
-			return tx.CreateChannel(ctx, &mirror)
+			if err := tx.CreateChannel(ctx, &mirror); err != nil {
+				return err
+			}
+			if err := tx.CreateTenant(ctx, &globex); err != nil {
+				return err
+			}
+			gx.TenantID, gy.TenantID = globex.ID, globex.ID
+			if err := tx.CreateChannel(ctx, &gx); err != nil {
+				return err
+			}
+			return tx.CreateChannel(ctx, &gy)
 		})
+		for _, c := range []store.Channel{ch, beta, mirror, gx} {
+			noErr(t, store.ExecRaw(ctx, s, "INSERT INTO channel_follows (channel_id, source, mode, set_by, set_at) VALUES (?, ?, 'auto', 'os:1:t', ?)",
+				c.ID, own, store.TimeArg(s, time.Now())))
+		}
 		at := func(name string) store.Channel {
 			t.Helper()
 			c, err := s.GetChannel(ctx, "acme", name)
@@ -106,8 +125,21 @@ func TestInfoVersion(t *testing.T) {
 		meta := store.EntryMeta{PackageType: pkgtype.DuckDBExtension, Source: store.TenantSource(tn.ID), Name: "tresor",
 			Summary: "A vault", SetBy: "os:1:t", SetAt: time.Now().UTC().Truncate(time.Microsecond)}
 		step("an entry's metadata", []string{"tresor"}, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, tn.ID, meta) })
+		// another tenant's channel that follows the source is marked; one that takes nothing of it is not
+		if c, err := s.GetChannel(ctx, "globex", "gx"); err != nil || c.InfoVersion != 1 {
+			t.Fatalf("another tenant's channel following the source: %+v %v", c, err)
+		} else if got, err := s.InfoNamesSince(ctx, c.ID, 0); err != nil || !slices.Equal(got, []string{"tresor"}) {
+			t.Fatalf("its marks: %v %v", got, err)
+		}
+		if c, err := s.GetChannel(ctx, "globex", "gy"); err != nil || c.InfoVersion != 0 {
+			t.Fatalf("another tenant's channel taking nothing of it: %+v %v", c, err)
+		}
 		step("a name marked alone", []string{"acl"}, func(tx *store.Tx) error {
-			return tx.TouchInfoName(ctx, tn.ID, pkgtype.DuckDBExtension, "acl")
+			return tx.TouchInfoName(ctx, pkgtype.DuckDBExtension, own, "acl")
+		})
+		// another source's name: no channel takes it
+		step("another source's name", nil, func(tx *store.Tx) error {
+			return tx.TouchInfoName(ctx, pkgtype.DuckDBExtension, store.UpstreamSource(store.NewID()), "acl")
 		})
 		for _, name := range []string{"prod", "beta"} {
 			if got := since(name, 0); !slices.Equal(got, []string{"acl", "tresor"}) {
@@ -121,7 +153,7 @@ func TestInfoVersion(t *testing.T) {
 			t.Fatalf("a new channel: %v", got)
 		}
 		step("a name of a type no channel serves", nil, func(tx *store.Tx) error {
-			return tx.TouchInfoName(ctx, tn.ID, "other_type", "tresor")
+			return tx.TouchInfoName(ctx, "other_type", own, "tresor")
 		})
 
 		// a release does not move it, and a metadata write moves no counter of the snapshot (since)
@@ -142,6 +174,9 @@ func TestInfoVersionConcurrent(t *testing.T) {
 			t.Fatal(err)
 		}
 		tn, ch := fixture(t, stores[0])
+		// spec 0053 phase 5b-5: the channel takes the source the names are marked of
+		noErr(t, store.ExecRaw(ctx, stores[0], "INSERT INTO channel_follows (channel_id, source, mode, set_by, set_at) VALUES (?, ?, 'auto', 'os:1:t', ?)",
+			ch.ID, store.TenantSource(tn.ID), store.TimeArg(stores[0], time.Now())))
 		const rounds = 21
 		type seen struct {
 			version int64
@@ -159,7 +194,7 @@ func TestInfoVersionConcurrent(t *testing.T) {
 					names := []string{[]string{"shared", "own" + strconv.Itoa(w), "n" + strconv.Itoa(w) + "x" + strconv.Itoa(i)}[i%3]}
 					var at int64
 					err := s.InTx(ctx, "", func(tx *store.Tx) error {
-						if err := tx.TouchInfoName(ctx, tn.ID, pkgtype.DuckDBExtension, names[0]); err != nil {
+						if err := tx.TouchInfoName(ctx, pkgtype.DuckDBExtension, store.TenantSource(tn.ID), names[0]); err != nil {
 							return err
 						}
 						c, err := tx.GetChannel(ctx, "acme", "prod")

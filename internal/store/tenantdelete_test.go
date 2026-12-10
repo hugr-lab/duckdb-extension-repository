@@ -193,6 +193,21 @@ func TestReapTenant(t *testing.T) {
 				t.Fatalf("the fixture has no row in %s", table)
 			}
 		}
+		// spec 0053 phase 5b-5 (the coordinator's review): the other tenant's channel follows the
+		// deleting tenant's own source and holds a decision of it; both go when its deletion starts
+		goneSrc := store.TenantSource(gone.ID)
+		for _, q := range []struct {
+			q    string
+			args []any
+		}{
+			{"INSERT INTO channel_follows (channel_id, source, set_by, set_at) VALUES (?, ?, 'os:1:t', ?)", []any{keptCh.ID, goneSrc, store.TimeArg(s, time.Now())}},
+			{"INSERT INTO decisions (id, tenant_id, package_type, channel_id, kind, source, name, package_version, version, decided_by, decided_at) " +
+				"VALUES (?, ?, 'duckdb_extension', ?, 'skip', ?, 'acl', '1.0', 1, 'os:1:t', ?)", []any{store.NewID(), kept.ID, keptCh.ID, goneSrc, store.TimeArg(s, time.Now())}},
+		} {
+			if err := store.ExecRaw(ctx, s, q.q, q.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
 
 		// only a suspended tenant starts deleting; the transition records the keys and channels
 		start := func(tn *store.Tenant) (store.Deletion, error) {
@@ -268,6 +283,16 @@ func TestReapTenant(t *testing.T) {
 		})
 		if !errors.Is(err, store.ErrDeleting) { // spec 0053 phase 5a-4: the deletion fence answers as the closed tenant
 			t.Fatalf("a Build for a deleting tenant: %v", err)
+		}
+		// nothing follows its source, nor holds a decision of it, in the other tenant; the other
+		// tenant's own follow and decision stand
+		for table, where := range map[string]string{"channel_follows": "channel_id = ?", "decisions": "tenant_id = ?"} {
+			if n, _ := store.CountRaw(ctx, s, table, where+" AND source = ?", map[string]string{"channel_follows": keptCh.ID, "decisions": kept.ID}[table], goneSrc); n != 0 {
+				t.Errorf("the other tenant's %s of the deleting tenant's source: %d", table, n)
+			}
+			if n, _ := store.CountRaw(ctx, s, table, where, map[string]string{"channel_follows": keptCh.ID, "decisions": kept.ID}[table]); n != 1 {
+				t.Errorf("the other tenant's own %s: %d", table, n)
+			}
 		}
 		// its sources are removed now, its own and its upstream's; another tenant's are not
 		if n, _ := store.CountRaw(ctx, s, "sources", "tenant_id = ? AND removed_at IS NOT NULL", gone.ID); n != 2 {

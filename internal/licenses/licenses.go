@@ -584,6 +584,14 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant, packageType
 	if err != nil {
 		return View{}, err
 	}
+	// spec 0053 phase 5b-5 (the coordinator's review; the interim until 5b-6): no entry of another
+	// tenant's upstream, which no channel of the tenant takes
+	if foreign, err := s.Store.ForeignUpstream(ctx, t.ID, src); err != nil {
+		return View{}, err
+	} else if foreign {
+		return View{}, fmt.Errorf("%w: ?source= %s is another tenant's upstream: a licence's entry is any tenant's own source, "+
+			"or one of this tenant's upstreams, until upstreams are the server's", store.ErrInvalid, source)
+	}
 	tok, err := s.parse(token)
 	if err != nil {
 		return View{}, err

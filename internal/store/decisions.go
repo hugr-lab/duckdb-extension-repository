@@ -127,6 +127,17 @@ func (t *Tx) LiveSource(ctx context.Context, source string) (bool, error) {
 	return len(ids) == 1, err
 }
 
+// LiveSource is Tx.LiveSource outside a transaction, its row read without a lock.
+func (s *Store) LiveSource(ctx context.Context, source string) (bool, error) {
+	kind, id, ok := splitKeySource(source)
+	if !ok || id == "" {
+		return false, nil
+	}
+	var n int
+	err := s.queryRow(ctx, "SELECT COUNT(*) FROM sources WHERE kind = ? AND id = ? AND removed_at IS NULL", kind, id).Scan(&n)
+	return n == 1, err
+}
+
 // GetDecision reads a tenant's decision by id (ErrNotFound for one of another tenant).
 func (t *Tx) GetDecision(ctx context.Context, tenantID, id string) (Decision, error) {
 	d, err := scanDecision(t.queryRow(ctx, "SELECT "+decisionCols+decisionFrom+" WHERE d.id = ? AND d.tenant_id = ?", id, tenantID))

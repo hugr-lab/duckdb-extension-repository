@@ -82,6 +82,18 @@ func (s *Service) takesSource(ctx context.Context, tx *store.Tx, tenantID, src, 
 		"until upstreams are the server's", store.ErrInvalid, label)
 }
 
+// leftover refuses a placement by hand from a removed source (spec 0053 phase 5b-5, the owner's: a
+// removed source's releases stay in their channels, no new ones), but for the channel's tenant's own
+// removed upstream, whose leftovers its administrators still place (phase 4d); 400.
+func leftover(ctx context.Context, tx *store.Tx, tenantID, src, label string) error {
+	if strings.HasPrefix(src, store.SourceUpstreamPrefix) {
+		if owner, _, err := tx.SourceTenantOf(ctx, src); err != nil || owner == tenantID {
+			return err
+		}
+	}
+	return fmt.Errorf("%w: %s was removed: it brings no new release", store.ErrInvalid, label)
+}
+
 // Sources lists a channel's names with their sources: every name with a selected source or a
 // release, by name.
 func (s *Service) Sources(ctx context.Context, a authz.Actor, tenant, channel string) ([]SourceView, error) {
@@ -111,6 +123,9 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 	var sources, ruled, shown []string
 	for n, x := range sel {
 		sources, ruled, shown = append(sources, x.Source, replaced[n]), append(ruled, x.Source), append(shown, n)
+		if replaced[n] != "" { // the removed source it serves until then: its order too (the coordinator's review)
+			ruled = append(ruled, replaced[n])
+		}
 	}
 	for n, bySource := range avail {
 		shown = append(shown, n)

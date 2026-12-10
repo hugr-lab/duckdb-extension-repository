@@ -469,11 +469,12 @@ func releaseView(x store.Candidate, c caller, admin bool, src *sourcesOf) releas
 	return o
 }
 
-// provenanceView shows a release's provenance: who made it appears to the extension's
-// administrators as created_by does (server identities masked), and not to its publishers. A release
-// whose build is not the channel's tenant's own source's (own false: another tenant's, or an
-// upstream's) keeps only who placed it and how (placed_by, placed; spec 0053 phase 5b-5): no upstream
-// URL, credential, key or key fingerprint, nor who published it.
+// provenanceView shows a release's provenance: who made it and who placed it appear to the
+// extension's administrators as created_by does (server identities masked; placed_by too, the
+// coordinator's review of 5b-5), and not to its publishers. A release whose build is not the
+// channel's tenant's own source's (own false: another tenant's, or an upstream's) keeps only who
+// placed it and how (placed_by, placed; spec 0053 phase 5b-5): no upstream URL, credential, key or
+// key fingerprint, nor who published it.
 func provenanceView(raw string, c caller, admin, own bool) any {
 	var m map[string]any
 	if raw == "" || json.Unmarshal([]byte(raw), &m) != nil {
@@ -485,16 +486,20 @@ func provenanceView(raw string, c caller, admin, own bool) any {
 				delete(m, k)
 			}
 		}
-		if len(m) == 0 {
-			return nil
+	}
+	// who made it and who placed it, as created_by is shown (spec 0053 phase 5b-5, the coordinator's
+	// review: placed_by too)
+	for _, k := range []string{"actor", "placed_by"} {
+		if a, ok := m[k].(string); ok {
+			if admin {
+				m[k] = createdBy(a, c)
+			} else {
+				delete(m, k)
+			}
 		}
 	}
-	if a, ok := m["actor"].(string); ok {
-		if admin {
-			m["actor"] = createdBy(a, c)
-		} else {
-			delete(m, "actor")
-		}
+	if len(m) == 0 {
+		return nil
 	}
 	return m
 }

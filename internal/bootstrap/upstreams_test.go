@@ -367,3 +367,40 @@ func TestBootstrapUpstreamsBusy(t *testing.T) {
 		})
 	}
 }
+
+// Spec 0053 phase 5b-5: an upstream's name is unique among the server's live upstreams: a section
+// declaring an upstream of a name another tenant's live upstream has is refused at plan time, in a
+// dry run and at serve, with nothing written.
+func TestBootstrapUpstreamNameTaken(t *testing.T) {
+	for _, e := range storetest.Engines(t) {
+		t.Run(e.Name, func(t *testing.T) {
+			en := newEnv(t, e)
+			src, fp := newSource(t)
+			b := en.withUpstreams(t, src, fp)
+			other := store.Tenant{Name: "other", DisplayName: "Other"}
+			must(t, func() error {
+				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+					if err := tx.CreateTenant(ctx, &other); err != nil {
+						return err
+					}
+					u := store.Upstream{TenantID: other.ID, Name: "core", Kind: store.UpstreamCore, Mode: store.ModeMirror, Visibility: store.Private,
+						State: store.UpstreamActive, CreatedBy: "os:1:t", FetchMode: store.FetchEager, Platforms: []string{"linux_amd64"},
+						Entries: []store.UpstreamEntry{{Name: "*"}}}
+					return tx.InsertUpstream(ctx, &u)
+				})
+			})
+			res, err := bootstrap.Run(ctx, en.d, b, bootstrap.Options{Actor: authz.OSActor(), DryRun: true})
+			if err != nil || !slices.ContainsFunc(res.Plan.Items, func(i bootstrap.Item) bool {
+				return i.Kind == "upstream" && i.Name == "core" && i.Action == bootstrap.Refused && strings.Contains(i.Detail, "names are unique across tenants")
+			}) {
+				t.Fatalf("dry run: %+v %v", res.Plan.Items, err)
+			}
+			if _, err := bootstrap.Run(ctx, en.d, b, serveOpts); !errors.Is(err, bootstrap.ErrRefused) || !strings.Contains(err.Error(), "names are unique across tenants") {
+				t.Fatalf("serve: %v", err)
+			}
+			if _, err := en.st.GetTenant(ctx, "acme"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("written before the refusal: %v", err)
+			}
+		})
+	}
+}

@@ -115,6 +115,8 @@ func (h *Handler) serviceErr(w http.ResponseWriter, err error, bodyRef bool) {
 		} else {
 			notFound(w)
 		}
+	case errors.Is(err, store.ErrUpstreamName): // spec 0053 phase 5b-5
+		problem(w, http.StatusConflict, typeConflict, store.ErrUpstreamName.Error())
 	case errors.Is(err, store.ErrExists):
 		problem(w, http.StatusConflict, typeConflict, "it exists already")
 	case errors.Is(err, store.ErrBusy), errors.Is(err, store.ErrStreamBusy), errors.Is(err, store.ErrClaimLost),

@@ -13,7 +13,7 @@ import (
 // holds a build, a purged build's tombstone included (POST
 // …/tenants/{t}/catalogue/extensions/{ext}/versions/{v}/take-back), and list its source's rows; a
 // server administrator takes back any source's version, one not arrived too (POST
-// /api/v1/catalogue/{source}/…/take-back, tenant:<name> or upstream:<id>, a not-found hinting the
+// /api/v1/catalogue/{source}/…/take-back, tenant:<name>, upstream:<name> or upstream-id:<id>, a not-found hinting the
 // forms), lists every take-back and alone lifts one (the tenant's lift route is gone). A second
 // take-back gives the rows its reason and is served. A publisher key, an installer and another
 // tenant's administrator are refused; the withdraw route is gone. The tenant's again over a take-back

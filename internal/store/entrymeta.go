@@ -91,7 +91,8 @@ func (s *Store) EntryMetas(ctx context.Context, packageType string, sources, nam
 }
 
 // PutEntryMeta writes the metadata of an entry of one of a tenant's sources, replacing what it had,
-// and marks the name for the tenant's channels' indexes (spec 0050); another tenant's source's entry
+// and marks the name for the indexes of the channels, of any tenant, that take the source (spec 0050;
+// TouchInfoName); another tenant's source's entry
 // is ErrInvalid (spec 0053 phase 5a-4: the metadata is the server's, keyed by source; phase 5b-5: a
 // write stays on the tenant's sources until 5b-6, a read takes any). The caller holds
 // the tenant's auth lock (PublisherAuthLock), which orders an entry's writes, and the icon's lock with
@@ -131,8 +132,9 @@ func (t *Tx) PutEntryMeta(ctx context.Context, tenantID string, m EntryMeta) err
 			return err
 		}
 	}
-	// spec 0050: the name's part carries the metadata in every channel that selects the source
-	return t.TouchInfoName(ctx, tenantID, m.PackageType, m.Name)
+	// spec 0050: the name's part carries the metadata in every channel that selects the source (spec
+	// 0053 phase 5b-5: of any tenant)
+	return t.TouchInfoName(ctx, m.PackageType, m.Source, m.Name)
 }
 
 // EntryExists reports whether a source (any source, spec 0053 phase 5b-5) has a build of a name and

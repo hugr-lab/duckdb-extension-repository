@@ -150,6 +150,12 @@ func (t *Tx) StartDeletion(ctx context.Context, tn *Tenant, by string) (Deletion
 	if err := t.removeSources(ctx, "", tn.ID); err != nil {
 		return Deletion{}, err
 	}
+	// spec 0053 phase 5b-5 (the coordinator's review): nothing follows its source in any tenant, and
+	// the decisions on its names go, as an upstream's removal drops its own; rules naming it stay,
+	// counting as none
+	if err := t.dropFollows(ctx, TenantSource(tn.ID)); err != nil {
+		return Deletion{}, err
+	}
 	d := Deletion{TenantID: tn.ID, StartedAt: now, StartedBy: by, Keys: []DeletionKey{}, ChannelIDs: []string{}, RunLeases: []string{},
 		NextAttemptAt: now}
 	// its channel keys (spec 0053 phase 5b-4: the client key is the server's setting, no tenant's)

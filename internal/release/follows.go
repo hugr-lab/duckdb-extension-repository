@@ -97,6 +97,13 @@ func (s *Service) SetFollow(ctx context.Context, a authz.Actor, tenant, channel,
 	if err != nil {
 		return FollowView{}, err
 	}
+	// a removed source (a deleted tenant's too) brings nothing new, whosever it was (read again under
+	// the lock below)
+	if live, err := s.Store.LiveSource(ctx, src); err != nil {
+		return FollowView{}, err
+	} else if !live {
+		return FollowView{}, fmt.Errorf("%w: %q was removed", store.ErrInvalid, label)
+	}
 	if err := s.takesSource(ctx, nil, ch.TenantID, src, label); err != nil {
 		return FollowView{}, err
 	}
@@ -430,7 +437,7 @@ func (s *Service) followLook(ctx context.Context, f store.DueFollow, sel map[str
 		return lk, false, err
 	}
 	if _, ok := labels[f.Source]; !ok {
-		return lk, false, nil // a removed source's (its follows go with it)
+		return lk, false, nil // a removed source's (its follows go with it: an upstream's removal, a tenant's deletion)
 	}
 	lk.label, lk.labels = labels[f.Source], labels
 	if lk.tenant, err = s.Store.GetTenantAnyByID(ctx, f.TenantID); err != nil {

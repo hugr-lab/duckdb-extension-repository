@@ -67,6 +67,11 @@ func TestLicenseRoutes(t *testing.T) {
 			t.Fatalf("an import into an entry with no key, %s: %d %s", entry, r.status, r.body)
 		}
 	}
+	// the interim until 5b-6 (the coordinator's review): another tenant's upstream is no entry of a licence
+	if r := m.call(t, "POST", "/api/v1/tenants/other/licenses?source=upstream:other", m.toks["other admin"], pro); r.status != 400 ||
+		!strings.Contains(string(r.body), "another tenant's upstream") {
+		t.Fatalf("an import into another tenant's upstream: %d %s", r.status, r.body)
+	}
 	for _, bad := range []string{"tenant", "tenant:nope", "publisher:nope", "upstream-id:", "tenant-id:" + m.tenantID(t), "nonsense"} {
 		if r := m.call(t, "POST", T+"?source="+bad, tom, pro); r.status != 400 || !strings.Contains(string(r.body), "?source=") {
 			t.Fatalf("an import into %s: %d %s", bad, r.status, r.body)

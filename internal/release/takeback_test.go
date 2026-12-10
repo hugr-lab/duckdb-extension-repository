@@ -212,7 +212,7 @@ func takeBackEvents(t *testing.T, en *env, tenant, kind string) []store.Event {
 
 // Spec 0053 phase 5b-1: a take-back is its source's tenant's administrators' (admin on the tenant, its
 // own source only, a version it holds a build of, a tombstone included) and a server administrator's
-// (any source, named tenant:<name> or upstream:<id>, a version not arrived too); a lift is a server
+// (any source, named tenant:<name>, upstream:<name> or upstream-id:<id>, a version not arrived too); a lift is a server
 // administrator's alone; a publisher key, a principal without admin and another tenant's
 // administrator are refused; a tenant's route names no source.
 func TestTakeBackAccess(t *testing.T) {

@@ -165,7 +165,7 @@ func TestEntryMetaWrites(t *testing.T) {
 			t.Fatalf("a kept icon that changed: %v", err)
 		}
 		// the catalogue answers it
-		es, err := rel.Catalogue(ctx, admin, "acme", pkgtype.Default, "tenant:acme", "acl")
+		es, err := rel.Catalogue(ctx, admin, "acme", pkgtype.Default, []string{"tenant:acme"}, "acl")
 		if err != nil || len(es) != 1 || es[0].Meta.Summary != "ACLs" || es[0].Meta.IconSHA256 != v.IconSHA256 {
 			t.Fatalf("the catalogue: %+v %v", es, err)
 		}
@@ -270,7 +270,7 @@ func TestEntryMetaAccess(t *testing.T) {
 			return err
 		}())
 		refused("no source", write(admin, "upstream:nope", "acl"))
-		if _, err := rel.Catalogue(ctx, key, "acme", pkgtype.Default, "", ""); !errors.Is(err, authz.ErrDenied) {
+		if _, err := rel.Catalogue(ctx, key, "acme", pkgtype.Default, nil, ""); !errors.Is(err, authz.ErrDenied) {
 			t.Errorf("a key reads the catalogue (spec 0053: no signed reads): %v", err)
 		}
 		// spec 0052: an entry under a name DuckDB has is an entry like any other: the key writes and reads
@@ -281,7 +281,7 @@ func TestEntryMetaAccess(t *testing.T) {
 		}
 		allowed("a key, httpfs", write(key, "tenant:acme", "httpfs"))
 		allowed("a key reads httpfs", read(key, "tenant:acme", "httpfs"))
-		if es, err := rel.Catalogue(ctx, admin, "acme", pkgtype.Default, "tenant:acme", ""); err != nil || len(es) != 4 {
+		if es, err := rel.Catalogue(ctx, admin, "acme", pkgtype.Default, []string{"tenant:acme"}, ""); err != nil || len(es) != 4 {
 			t.Errorf("the tenant's entries with httpfs: %+v %v", es, err)
 		} else {
 			for _, e := range es {

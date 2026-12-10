@@ -35,7 +35,7 @@ func TestPurgeRoutes(t *testing.T) {
 
 	call(404, "DELETE", S+build, ta, "") // a tenant's token on the server's route
 	call(400, "DELETE", S+build+"?releases=keep", sa, "")
-	if r := call(409, "DELETE", S+build, sa, ""); !strings.Contains(string(r.body), "released") {
+	if r := call(409, "DELETE", S+build, sa, ""); !strings.Contains(string(r.body), "a release holds the build") {
 		t.Fatalf("a released build: %s", r.body)
 	}
 	call(409, "DELETE", S+build+"?releases=drop", sa, "") // not taken back: its releases are live

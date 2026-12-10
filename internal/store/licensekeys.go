@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"slices"
@@ -67,8 +68,15 @@ AND NOT ` + neverPlacedIn(tenant)
 var countedBuild = `((k.source_kind = 'upstream' AND ` + upstreamAvailable("rt.tid") + `) OR (k.source_kind = 'tenant' AND ` +
 	releasedBuild("rt.tid") + `))`
 
-// liveBuild is countedBuild, and key row k's source exists.
-var liveBuild = sourceExists + " AND " + countedBuild
+// sourceCounts is the condition that key row k's source still vouches for its keys: a live source
+// (sourceExists), or a tenant's whatever its state (spec 0053 phase 5b-5, the coordinator's review: a
+// deleted tenant's versions stay in the channels that took them, so a paid extension keeps working
+// where a reading tenant still releases its build, countedBuild's rule); a removed upstream's count
+// for nothing.
+const sourceCounts = `(k.source_kind = 'tenant' OR ` + sourceExists + `)`
+
+// liveBuild is countedBuild, and key row k's source counts (sourceCounts).
+var liveBuild = sourceCounts + " AND " + countedBuild
 
 // readingTenant is the join that names the reading tenant once, rt.tid, its one placeholder.
 const readingTenant = " CROSS JOIN (SELECT CAST(? AS varchar(36)) AS tid) rt"
@@ -216,8 +224,9 @@ const keySourceName = "COALESCE(st.name, u.name, k.source_id)"
 
 // TenantLicenseKeys lists the live keys of a tenant's packages of a type (of one name, or of all:
 // name ""), by name and kid, with the entries for which each is live (of one source, or of all:
-// source ""): what an import into an entry verifies against (LiveLicenseKeys, every entry read at
-// once).
+// source "", every entry the tenant has to do with: its own sources, its licences' entries and the
+// sources its channels take): what an import into an entry verifies against (LiveLicenseKeys, every
+// entry read at once).
 func (s *Store) TenantLicenseKeys(ctx context.Context, tenantID, packageType, name, source string) (out []NameKey, err error) {
 	err = s.InTx(ctx, "", func(tx *Tx) error {
 		out, err = tx.tenantLicenseKeys(ctx, tenantID, packageType, name, source)
@@ -227,15 +236,24 @@ func (s *Store) TenantLicenseKeys(ctx context.Context, tenantID, packageType, na
 }
 
 func (t *Tx) tenantLicenseKeys(ctx context.Context, tenantID, packageType, name, source string) ([]NameKey, error) {
-	filter := ""
-	args := []any{tenantID, packageType}
-	if name != "" {
-		filter = " AND b.name = ?"
-		args = append(args, name)
-	}
-	if source != "" {
-		filter += " AND b.source = ?"
-		args = append(args, source)
+	sources := []string{source}
+	if source == "" {
+		// spec 0053 phase 5b-5 (the coordinator's review): of every entry the tenant has to do with, not
+		// of every source: its own sources, the entries its licences name, and the sources its channels
+		// take (a rule, a follow, a release). Read first, so the keys' read names its sources by value
+		// (PostgreSQL then plans it by the builds' index, below its JIT's cost: 2026-12-10, 162k builds).
+		rows, err := t.query(ctx, `SELECT so.kind `+t.s.d.concat+` ':' `+t.s.d.concat+` so.id FROM sources so WHERE so.tenant_id = ?
+UNION SELECT l.entry_source FROM licenses l WHERE l.tenant_id = ?
+UNION SELECT cs.source FROM channel_sources cs JOIN channels c ON c.id = cs.channel_id WHERE c.tenant_id = ?
+UNION SELECT f.source FROM channel_follows f JOIN channels c ON c.id = f.channel_id WHERE c.tenant_id = ?
+UNION SELECT r.source FROM releases r JOIN channels c ON c.id = r.channel_id WHERE c.tenant_id = ?`,
+			tenantID, tenantID, tenantID, tenantID, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		if sources, err = scanStrings(rows); err != nil || len(sources) == 0 {
+			return nil, err
+		}
 	}
 	type rec struct {
 		name, kid, build, buildSource string
@@ -243,26 +261,45 @@ func (t *Tx) tenantLicenseKeys(ctx context.Context, tenantID, packageType, name,
 		srcID                         string
 	}
 	var recs []rec
-	rows, err := t.query(ctx, `SELECT b.name, k.kid, k.build_id, b.source, k.source_kind, k.source_id, `+keySourceName+`
+	chunks := 0
+	for chunk := range chunked(sources, MaxNamesIn) {
+		chunks++
+		filter := " AND b.source IN (" + marks(len(chunk)) + ")"
+		args := []any{tenantID, packageType}
+		for _, src := range chunk {
+			args = append(args, src)
+		}
+		if name != "" {
+			filter += " AND b.name = ?"
+			args = append(args, name)
+		}
+		rows, err := t.query(ctx, `SELECT b.name, k.kid, k.build_id, b.source, k.source_kind, k.source_id, `+keySourceName+`
 FROM build_license_keys k JOIN builds b ON b.id = k.build_id`+readingTenant+`
 LEFT JOIN tenants st ON k.source_kind = 'tenant' AND st.id = k.source_id
 LEFT JOIN upstreams u ON k.source_kind = 'upstream' AND u.id = k.source_id
 WHERE b.package_type = ? AND `+liveBuild+filter+`
 ORDER BY b.name, k.kid, k.source_kind, `+keySourceName+`, k.build_id`, args...)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var r rec
-		if err := rows.Scan(&r.name, &r.kid, &r.build, &r.buildSource, &r.src.Kind, &r.srcID, &r.src.Name); err != nil {
-			rows.Close()
+		if err != nil {
 			return nil, err
 		}
-		recs = append(recs, r)
+		for rows.Next() {
+			var r rec
+			if err := rows.Scan(&r.name, &r.kid, &r.build, &r.buildSource, &r.src.Kind, &r.srcID, &r.src.Name); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			recs = append(recs, r)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
+	if chunks > 1 { // each chunk is in order; together, in the same order
+		slices.SortStableFunc(recs, func(x, y rec) int {
+			return cmp.Or(cmp.Compare(x.name, y.name), cmp.Compare(x.kid, y.kid), cmp.Compare(x.src.Kind, y.src.Kind),
+				cmp.Compare(x.src.Name, y.src.Name), cmp.Compare(x.build, y.build))
+		})
 	}
 	var out []NameKey
 	var builds []string // of the last entry
@@ -295,7 +332,7 @@ ORDER BY b.name, k.kid, k.source_kind, `+keySourceName+`, k.build_id`, args...)
 func (s *Store) BuildKids(ctx context.Context, channelID string) (map[string][]string, error) {
 	rows, err := s.query(ctx, `SELECT DISTINCT k.build_id, k.kid, k.source_kind, k.source_id, b.source FROM build_license_keys k
 JOIN builds b ON b.id = k.build_id
-WHERE k.build_id IN (SELECT build_id FROM releases WHERE channel_id = ?) AND `+sourceExists+` ORDER BY k.build_id, k.kid`, channelID)
+WHERE k.build_id IN (SELECT build_id FROM releases WHERE channel_id = ?) AND `+sourceCounts+` ORDER BY k.build_id, k.kid`, channelID)
 	if err != nil {
 		return nil, err
 	}

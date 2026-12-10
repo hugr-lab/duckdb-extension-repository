@@ -490,12 +490,15 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					return fmt.Errorf("%w: the channel has no rule of %s any more", ErrState, b.Name)
 				}
 				// spec 0053 phase 4d (post-PR review): a rule's placement of a removed source's build is
-				// never made (by hand, an administrator may still place a leftover)
-				if !it.hand {
-					if live, err := tx.LiveSource(ctx, it.source); err != nil || !live {
-						if err == nil {
-							err = fmt.Errorf("%w: %s %s %s", store.ErrSourceGone, b.Name, b.PackageVersion, b.Platform)
-						}
+				// never made; by hand, an administrator may still place a leftover of the tenant's own
+				// removed upstream, and nothing else of a removed source (phase 5b-5, the owner's: its
+				// releases stay, no new ones)
+				if live, err := tx.LiveSource(ctx, it.source); err != nil {
+					return err
+				} else if !live && !it.hand {
+					return fmt.Errorf("%w: %s %s %s", store.ErrSourceGone, b.Name, b.PackageVersion, b.Platform)
+				} else if !live {
+					if err := leftover(ctx, tx, c.TenantID, it.source, it.source); err != nil {
 						return err
 					}
 				}
