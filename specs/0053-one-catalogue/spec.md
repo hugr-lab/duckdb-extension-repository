@@ -3803,9 +3803,9 @@ to four times the first estimates *(coordinator, review)*.
        removed upstream's row listed and cleared by its id, `documents.clear`, 502 rows past a page,
        each once; usage errors and refusals); `TestAdminCLI`'s attachment and `catalogue meta` cases on
        the server's forms and `credential list` in place of `upstream credentials`;
-       `TestRemovedCommandsUsage` with eleven forms more (`upstream credentials`, the six attachment
+       `TestRemovedCommandsUsage` with ten forms more (`upstream credentials`, the six attachment
        commands given a tenant, `catalogue meta` given one three ways); `TestAdminPackageTypes` on
-       `tenant:acme`.
+       `tenant:acme`; the audit registry lists `credential.Service.FileEntry`, which writes nothing.
      - **Mutation-checked** (SQLite, the CLI's suite): each fails an assertion: `set` taking every
        flag's value (left out ones too), or `-allow-public`'s whether given or not; `-prefix` taken by
        `set`; `set` without the file entry's refusal before its read; "nothing changed" never said;
