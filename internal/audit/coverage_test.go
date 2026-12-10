@@ -101,10 +101,11 @@ var writes = map[string]map[string][]audit.Kind{
 		// spec 0053 phase 5b-4: the server's client key, opened at start; a token request is not an event
 		"OpenClientKey": nil, "SignAssertion": nil, "ClientKeyConfigured": nil,
 	},
-	// spec 0049, spec 0053 phase 5b-4: the server's credential rows; a check is not an event
+	// spec 0049, spec 0053 phase 5b-4: the server's credential rows; a check is not an event, nor is
+	// CheckAdd, Add's checks writing nothing (phase 5c-6: the bootstrap's plan)
 	"credential.Service": {
 		"Add": {"credential.add"}, "Put": {"credential.change"}, "Remove": {"credential.remove"},
-		"List": nil, "Get": nil, "Check": nil,
+		"List": nil, "Get": nil, "Check": nil, "CheckAdd": nil,
 	},
 	"release.Service": {
 		"SetSource": {"source.set"}, "ClearSource": {"source.clear"}, "Sources": nil, "Source": nil, "Apply": {"release.yank",

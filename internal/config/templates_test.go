@@ -149,12 +149,14 @@ func TestTemplateBootstraps(t *testing.T) {
 	if !ok || !ok2 || !strings.HasPrefix(block, "bootstrap:\n") {
 		t.Fatalf("configuration.md's bootstrap example: %q", block)
 	}
-	fill := strings.NewReplacer("sha256:<fingerprint>", "sha256:"+strings.Repeat("0a", 32), "<tid>", "tid", "<id>", "console-app")
-	loaded, err := Load(write(t, base+fill.Replace(block)), nil)
+	// spec 0053 phase 5c-6: its credential rows need the server's client key, its publisher key a key
+	fill := strings.NewReplacer("sha256:<fingerprint>", "sha256:"+strings.Repeat("0a", 32), "<tid>", "tid", "<id>", "console-app",
+		"ssh-ed25519 AAAA… acl-ci", sshKey(t, "acl-ci"))
+	loaded, err := Load(write(t, base+"upstreams: { client_key: 'file:client.pem' }\n"+fill.Replace(block)), nil)
 	if err != nil {
 		t.Fatalf("configuration.md's bootstrap example does not load: %v\n%s", err, block)
 	}
-	if b := loaded.Bootstrap; len(b.Channels) == 0 || len(b.Upstreams) == 0 {
+	if b := loaded.Bootstrap; len(b.Channels) == 0 || len(b.Upstreams) == 0 || len(b.Credentials) == 0 || len(b.PublisherKeys) == 0 {
 		t.Fatalf("configuration.md's example: %+v", b)
 	}
 }

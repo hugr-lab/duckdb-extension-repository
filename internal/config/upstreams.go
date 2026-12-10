@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/hugr-lab/duckdb-extension-repository/internal/credential/credspec"
 )
 
 // Upstreams configures upstream runs (spec 0009). The whole block is file-only.
@@ -71,7 +73,7 @@ func (c Config) BundleKeys() []string {
 
 // ReservedCredentialName is no credential's name, a file entry's or a row's: the API's route of the
 // server's client key (spec 0053 phase 5b-4).
-const ReservedCredentialName = "client-key"
+const ReservedCredentialName = credspec.Reserved
 
 // Credential is how kista obtains a token for a private upstream (spec 0009 phase 3): no secret
 // in the database, none in the API. These are the file's entries; a server administrator writes

@@ -102,3 +102,29 @@ func TestBootstrapDepsTakes(t *testing.T) {
 		t.Fatalf("prod's follow: %q %v", mode, err)
 	}
 }
+
+// Spec 0053 phase 5c-6: the bootstrap makes its credential rows through the server's credential
+// service (BootstrapDeps passes it), signed by the server's client key: a row made.
+func TestBootstrapDepsCredentials(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Default()
+	cfg.Upstreams.ClientKey = "file:client.pem" // configured; a row's write does not open it
+	cfg.Bootstrap = config.Bootstrap{Credentials: []config.BootstrapCredential{{Name: "vendor", Prefix: "https://repo.example/vendor/",
+		TokenURL: "https://login.example/oauth2/token", ClientID: "kista-mirror"}}}
+	st := storetest.SQLite(t)
+	svc, err := NewServices(cfg, st, authz.ServerAdmin{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := BootstrapDeps(svc, slog.New(slog.DiscardHandler))
+	if d.Credentials == nil || d.Credentials != svc.Credentials {
+		t.Fatal("the bootstrap's credential service is not the server's")
+	}
+	res, err := bootstrap.Run(ctx, d, cfg.Bootstrap, bootstrap.Options{Actor: authz.Bootstrap, Holder: "test", Retry: 1})
+	if err != nil || !res.Applied {
+		t.Fatalf("apply: %+v %v", res, err)
+	}
+	if row, err := st.GetCredential(ctx, "vendor"); err != nil || row.ClientID != "kista-mirror" {
+		t.Fatalf("the row: %+v %v", row, err)
+	}
+}

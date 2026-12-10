@@ -232,7 +232,9 @@ exists already is reused only when its spec is the section's (its keys, platform
 exactly, not a part of them), whichever section made it, and refused at plan time when it differs
 (`its <field> differs: an upstream of the name exists on the server`); every upstream a section
 would make counts against `limits.ceilings.upstreams` when it is planned; `credential:` names a
-server credential, a file entry checked at load or a credential row checked at plan time. A follow
+server credential: a file entry or one of the section's `credentials`, checked at load, or a row the
+server has, checked at plan time. The section's `credentials` are [credential rows](#credential-rows)
+made before its upstreams, so an upstream of the section may name one. A follow
 that exists in another mode, a rule naming another source or in another mode, another hold, and a
 passthrough channel following another upstream are refused, nothing written. Three are made over
 what exists: the section's hold on a channel holding none, the section's rule in place of one naming
@@ -1491,7 +1493,7 @@ secret**: its assertion is signed by the server's one [client key](signing-keys.
 the setting `upstreams.client_key`, whose public key the token endpoint registers for the client.
 Without a client key no row is written (`400`), nor changed but for its `allow_public`. The console's
 server **Credentials** page lists the rows and shows the client key's public key; its forms for rows
-are to come: write them over the API or with the CLI.
+are to come: write them over the API, with the CLI, or in the bootstrap section.
 
 ```bash
 # the public key the token endpoint registers for the client
@@ -1533,6 +1535,27 @@ curl -X POST -H "Authorization: Bearer $TOKEN" $A/credentials/enterest/check
 There is no `kind`, no `client_auth`, no file, no `tenants` and no `assertion_audience`: an unknown
 member is refused. The server holds at most `limits.ceilings.credentials` rows (100 by default); a
 start warns when it holds more (a ceiling lowered under them).
+
+**From the bootstrap.** A first start can write rows: the [bootstrap](configuration.md#bootstrap)
+section's `credentials` take the members above, are checked when the configuration loads as the
+`POST` checks them (a file entry's name, and a section without `upstreams.client_key`, are refused
+there), and are made by `system:bootstrap` before the section's upstreams, which may name them; a
+row of the name with the same members is left alone, one with others is refused. **A row is made
+once**: a credential changed in the section afterwards changes no row (`serve` logs that the
+section changed, `changed=credentials`); change the row with `credential set` or the `PUT`, then
+`kista admin bootstrap -accept`.
+
+```yaml
+upstreams: { client_key: "azure:kista-client/<version>" }
+bootstrap:
+  credentials:
+    - { name: enterest, prefix: "https://enterest.example/acme", token_url: "https://enterest.example/oauth2/token", client_id: sa-0b6f... }
+  upstreams:
+    - { name: hugr, kind: repository, prefix: "https://enterest.example/acme/prod", keys: ["sha256:3f9a…"], credential: enterest,
+        platforms: [linux_amd64], extensions: [ { name: tresor } ] }
+  channels:
+    - { name: prod, kind: signed, key: "azure:kista-channel/<version>", follows: [ { source: "upstream:hugr" } ] }
+```
 
 - **No adoption.** A row is not added while an upstream names its name already (a file entry, or a
   row, removed since): `409` naming the upstreams. Clear their credential first, then name the row;

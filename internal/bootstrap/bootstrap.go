@@ -1,9 +1,9 @@
 // Package bootstrap applies the configuration's bootstrap section once (spec 0020 phase 4a): the
-// DuckDB versions, the server's upstreams and one tenant with its audiences, channels (and what each
-// takes: spec 0053 phase 5c-5), keys, issuer, console client and grants, made through the services
-// the admin commands call. A section without a tenant is the server's: its versions and upstreams
-// alone (spec 0051). It checks everything before any write, never changes what exists, and records
-// that it was applied.
+// DuckDB versions, the server's credential rows and upstreams (spec 0053 phase 5c-6), and one tenant
+// with its audiences, channels (and what each takes: spec 0053 phase 5c-5), keys, issuer, console
+// client, grants and publisher keys, made through the services the admin commands call. A section
+// without a tenant is the server's: its versions, credential rows and upstreams alone (spec 0051). It
+// checks everything before any write, never changes what exists, and records that it was applied.
 package bootstrap
 
 import (
@@ -25,6 +25,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/credential/credspec"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
@@ -54,14 +56,18 @@ type Deps struct {
 	Upstreams *upstream.Service
 	// Releases sets what the section's channels take (spec 0053 phase 5c-5): holds, follows, rules.
 	Releases *release.Service
-	Log      *slog.Logger
+	// Credentials makes the section's credential rows (spec 0053 phase 5c-6).
+	Credentials *credential.Service
+	Log         *slog.Logger
 }
 
 // Options say how one run goes.
 type Options struct {
 	Actor  authz.Actor
 	DryRun bool // the plan only: no lease, no write
-	Adopt  bool // create in an existing tenant the bootstrap did not make
+	// Adopt creates in an existing tenant the bootstrap did not make; a server's section has no tenant,
+	// and Adopt changes nothing for it (spec 0053 phase 5c-6)
+	Adopt bool
 	// Source, Version and Host go into bootstrap.apply: where the configuration came from, which
 	// kista applied it, and where.
 	Source, Version, Host string
@@ -262,14 +268,16 @@ func applied(ctx context.Context, d Deps, digest, section string, o Options) (Re
 	}
 	if o.Actor.Kind == authz.ActorSystem {
 		if rec.SeenDigest != digest {
-			d.Log.Warn("bootstrap: the section changed after it was applied; change the tenant through the API", "tenant", rec.Tenant)
+			// nothing is changed: a credential row, a key or a grant stays as made (spec 0053 phase 5c-6)
+			d.Log.Warn("bootstrap: the section changed after it was applied: nothing is changed; change what it made through the API",
+				"tenant", rec.Tenant, "changed", changedFields(rec.Section, section))
 			if err := d.Store.SeeBootstrap(ctx, digest); err != nil {
 				return res, true, err
 			}
 		}
 		return res, true, nil
 	}
-	return res, true, fmt.Errorf("%w (applied %s by %s; changed: %s): change the tenant through the API, or kista admin bootstrap -accept",
+	return res, true, fmt.Errorf("%w (applied %s by %s; changed: %s): change what it made through the API, or kista admin bootstrap -accept",
 		ErrChanged, rec.AppliedAt.UTC().Format(time.RFC3339), rec.Actor, changedFields(rec.Section, section))
 }
 
@@ -416,13 +424,18 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 			item("version", v.Version, Same, "")
 		}
 	}
-	// the tenant; a section without one is the server's, its versions and upstreams alone (spec 0051:
-	// the configuration refuses one naming a tenant's parts; spec 0053 phase 5c-5: an upstream is the
-	// server's, named by no channel)
+	// the tenant; a section without one is the server's, its versions, credential rows and upstreams
+	// alone (spec 0051: the configuration refuses one naming a tenant's parts; spec 0053 phase 5c-5: an
+	// upstream is the server's, named by no channel; phase 5c-6: its credential rows). It has no tenant
+	// to adopt: what is absent is made, with -adopt or without
 	b = b.Defaulted()
 	tb := b.Tenant
 	if tb.Name == "" {
-		return p, checkUpstreams(ctx, d, b, o, false, true, item)
+		rows, err := checkCredentials(ctx, d, b, o, item)
+		if err != nil {
+			return p, err
+		}
+		return p, checkUpstreams(ctx, d, b, o, false, true, rows, item)
 	}
 	t, err := d.Store.GetTenantAny(ctx, tb.Name)
 	switch {
@@ -663,10 +676,21 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 			item("grant", g.Key(), Create, "")
 		}
 	}
+	var tn *store.Tenant
+	if p.TenantExists {
+		tn = &t
+	}
+	if err := checkKeys(ctx, d, b, tn, item); err != nil {
+		return p, err
+	}
+	rows, err := checkCredentials(ctx, d, b, o, item)
+	if err != nil {
+		return p, err
+	}
 	// a tenant the bootstrap did not make, without -adopt, is refused below whatever its upstreams
 	// are: the sources are not read then, so the refusal is the answer, not a wait on the network
 	readSources := !p.TenantExists || p.Resumed || o.Adopt
-	if err := checkUpstreams(ctx, d, b, o, p.TenantExists, readSources, item); err != nil {
+	if err := checkUpstreams(ctx, d, b, o, p.TenantExists, readSources, rows, item); err != nil {
 		return p, err
 	}
 	if err := checkTakes(ctx, d, b, p.TenantExists, item); err != nil {
@@ -853,6 +877,15 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 			made("audience", aud)
 		}
 	}
+	// the server's credential rows (spec 0053 phase 5c-6), before the upstreams that may name them
+	for _, cb := range b.Credentials {
+		if p.action("credential", cb.Name) == Create {
+			if _, err := d.Credentials.Add(ctx, a, cb.Spec()); err != nil {
+				return res, err
+			}
+			made("credential", cb.Name)
+		}
+	}
 	// the server's upstreams (spec 0024; spec 0053 phase 5c-5: named by no channel), before the
 	// channels, so a passthrough channel is made following its upstream: each due for a first run
 	for _, ub := range b.Upstreams {
@@ -939,6 +972,26 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 			}
 			made("grant", g.Key())
 		}
+	}
+	// the tenant's publisher keys (spec 0053 phase 5c-6), whatever publishers.tenant_keys says: the
+	// bootstrap acts as the server, no tenant principal; an expiry counted from now
+	for _, kb := range b.PublisherKeys {
+		pk, err := auth.ParsePublicKey(kb.PublicKey)
+		if err != nil || p.action("publisher-key", pk.Fingerprint) != Create {
+			continue // the plan refused what does not parse
+		}
+		life, err := kb.Lifetime()
+		if err != nil {
+			return res, err
+		}
+		var expires time.Time
+		if life > 0 {
+			expires = d.Store.Now().Add(life)
+		}
+		if _, err := d.Auth.AddPublisherKey(ctx, a, tb.Name, kb.PublicKey, expires); err != nil {
+			return res, err
+		}
+		made("publisher-key", pk.Fingerprint)
 	}
 	// what the channels take (spec 0053 phase 5c-5): every hold first, so a rule's or a follow's first
 	// automatic placement waits for its channel's delay; then the rules, so the placement pass never
@@ -1108,8 +1161,12 @@ func upstreamSpec(u config.BootstrapUpstream) upstream.Spec {
 // is reused when its spec is the section's, and refused otherwise. An absent one is checked as
 // upstream add checks it, its source's .well-known read, all of them together, as if those before
 // were added (CheckAddAll), so a refusal is found before any write. A source not reachable for now
-// is upstream.ErrSourceFetch, which the bootstrap tries again.
-func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, tenantExists, readSources bool, item itemFunc) error {
+// is upstream.ErrSourceFetch, which the bootstrap tries again. rows are the credential rows the
+// section makes first (spec 0053 phase 5c-6): an upstream naming one is checked without it, since it
+// does not exist yet; the configuration checked it (its prefix and allow_public, as a file entry's),
+// and Add checks it again once it is made.
+func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, tenantExists, readSources bool, rows map[string]bool,
+	item itemFunc) error {
 	if len(b.Upstreams) == 0 {
 		return nil
 	}
@@ -1121,6 +1178,13 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 		if t.State != store.TenantActive || !t.DeletingAt.IsZero() {
 			return nil // the tenant itself is refused: nothing more to check in it
 		}
+	}
+	spec := func(ub config.BootstrapUpstream) upstream.Spec {
+		sp := upstreamSpec(ub)
+		if rows[ub.Credential] {
+			sp.Credential = ""
+		}
+		return sp
 	}
 	var absent []config.BootstrapUpstream
 	making := 0 // the upstreams the section would make: every absent one (the coordinator's review of 5b-6)
@@ -1179,7 +1243,7 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 			continue
 		}
 		if sectionOnly {
-			_, err := d.Upstreams.CheckSource(ctx, upstreamSpec(ub))
+			_, err := d.Upstreams.CheckSource(ctx, spec(ub))
 			if cerr := classify(err, ub, item); cerr != nil {
 				return cerr
 			}
@@ -1207,7 +1271,7 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 	for len(absent) > 0 {
 		sps := make([]upstream.Spec, len(absent))
 		for i, ub := range absent {
-			sps[i] = upstreamSpec(ub)
+			sps[i] = spec(ub)
 		}
 		i, err := d.Upstreams.CheckAddAll(ctx, o.Actor, sps)
 		if err == nil {
@@ -1222,6 +1286,162 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 			return err
 		}
 		absent = slices.Delete(absent, i, i+1)
+	}
+	return nil
+}
+
+// checkCredentials plans the server's credential rows (spec 0053 phase 5c-6), made before the
+// upstreams: a row of the name with the section's members is Same, one that differs is Refused (the
+// bootstrap never changes a row: the API and the console do); an absent one is checked as credential
+// add checks it (CheckAdd: its members, a name no file entry has, the client key, egress.hosts),
+// refused while an upstream names its name already (a row adopts no upstream, spec 0053 phase 5b-4),
+// and Create. Every row the section would make counts against limits.ceilings.credentials with the
+// server's. It answers the rows the apply makes.
+func checkCredentials(ctx context.Context, d Deps, b config.Bootstrap, o Options, item itemFunc) (map[string]bool, error) {
+	if len(b.Credentials) == 0 {
+		return nil, nil
+	}
+	if d.Credentials == nil {
+		return nil, errors.New("bootstrap: the section's credential rows need the credential service")
+	}
+	rows := map[string]bool{}
+	for _, cb := range b.Credentials {
+		sp := cb.Spec()
+		cur, err := d.Store.GetCredential(ctx, cb.Name)
+		switch {
+		case err == nil:
+			if why := credentialDiff(cur, sp); why != "" {
+				item("credential", cb.Name, Refused, "its %s differs: a credential row of the name exists on the server", why)
+			} else {
+				item("credential", cb.Name, Same, "")
+			}
+			continue
+		case !errors.Is(err, store.ErrNotFound):
+			return nil, err
+		}
+		if err := d.Credentials.CheckAdd(ctx, o.Actor, sp); err != nil {
+			switch {
+			case errors.Is(err, store.ErrInvalid), errors.Is(err, credential.ErrFileEntry), errors.Is(err, egress.ErrHostNotAllowed):
+				item("credential", cb.Name, Refused, "%v", err)
+				continue
+			}
+			return nil, err
+		}
+		var by []store.CredentialUse
+		if err := d.Store.InTx(ctx, "", func(tx *store.Tx) error {
+			var err error
+			by, err = tx.UpstreamsNaming(ctx, cb.Name)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		if len(by) > 0 {
+			ups := make([]string, len(by))
+			for i, u := range by {
+				ups[i] = u.Upstream
+			}
+			item("credential", cb.Name, Refused, "the upstreams %s name it already: clear their credential first", strings.Join(ups, ", "))
+			continue
+		}
+		item("credential", cb.Name, Create, "%s", sp.Prefix)
+		rows[cb.Name] = true
+	}
+	if len(rows) > 0 {
+		have, err := d.Store.Credentials(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(have)+len(rows) > store.MaxCredentials {
+			item("credential", "*", Refused, "the server would hold %d credential rows (at most %d)", len(have)+len(rows), store.MaxCredentials)
+		}
+	}
+	return rows, nil
+}
+
+// credentialDiff names the first member a credential row has otherwise than the section's ("" when
+// it is the same).
+func credentialDiff(cur store.Credential, want credspec.Spec) string {
+	switch {
+	case cur.Prefix != want.Prefix:
+		return "prefix"
+	case cur.TokenURL != want.TokenURL:
+		return "token_url"
+	case cur.ClientID != want.ClientID:
+		return "client_id"
+	case cur.Scope != want.Scope:
+		return "scope"
+	case cur.Audience != want.Audience:
+		return "audience"
+	case cur.AllowPublic != want.AllowPublic:
+		return "allow_public"
+	}
+	return ""
+}
+
+// checkKeys plans the tenant's publisher keys (spec 0053 phase 5c-6), by fingerprint: one the tenant
+// holds unexpired is Same, one it holds expired is Refused (an expired key is not renewed in place:
+// publishing.md), an absent one Create, with an expiry within limits.ceilings.publisher_key_lifetime
+// in force; every key the section would make counts against limits.ceilings.publisher_keys with the
+// tenant's, as AddPublisherKey counts them. tenant is nil when it is made by the apply.
+func checkKeys(ctx context.Context, d Deps, b config.Bootstrap, tenant *store.Tenant, item itemFunc) error {
+	if len(b.PublisherKeys) == 0 {
+		return nil
+	}
+	var have []store.PublisherKey
+	if tenant != nil {
+		if tenant.State != store.TenantActive || !tenant.DeletingAt.IsZero() {
+			return nil // the tenant itself is refused: nothing more to check in it
+		}
+		var err error
+		if have, err = d.Store.PublisherKeys(ctx, tenant.ID); err != nil {
+			return err
+		}
+	}
+	now := d.Store.Now()
+	expired := func(k store.PublisherKey) bool { return !k.ExpiresAt.IsZero() && !k.ExpiresAt.After(now) }
+	making := 0
+	for i, kb := range b.PublisherKeys {
+		pk, err := auth.ParsePublicKey(kb.PublicKey)
+		if err != nil {
+			item("publisher-key", fmt.Sprintf("publisher_keys[%d]", i), Refused, "%v", err)
+			continue
+		}
+		life, err := kb.Lifetime()
+		j := slices.IndexFunc(have, func(k store.PublisherKey) bool { return k.Fingerprint == pk.Fingerprint })
+		switch {
+		case err != nil:
+			item("publisher-key", pk.Fingerprint, Refused, "%v", err)
+		case j >= 0 && expired(have[j]):
+			item("publisher-key", pk.Fingerprint, Refused, "the tenant holds it expired (%s): an expired key is not renewed in place; "+
+				"remove it to add it again", have[j].ExpiresAt.UTC().Format(time.RFC3339))
+		case j >= 0:
+			item("publisher-key", pk.Fingerprint, Same, "%s", pk.Title)
+		case life > store.MaxKeyLifetime:
+			item("publisher-key", pk.Fingerprint, Refused, "a key expires within %s (limits.ceilings.publisher_key_lifetime), or never",
+				store.MaxKeyLifetime)
+		default:
+			making++
+			if life > 0 {
+				item("publisher-key", pk.Fingerprint, Create, "%s, expires %s after the apply", pk.Title, life)
+			} else {
+				item("publisher-key", pk.Fingerprint, Create, "%s, never expires", pk.Title)
+			}
+		}
+	}
+	unexpired := 0
+	for _, k := range have {
+		if !expired(k) {
+			unexpired++
+		}
+	}
+	switch {
+	case making == 0:
+	case unexpired+making > store.MaxPublisherKeys:
+		item("publisher-key", "*", Refused, "the tenant would hold %d unexpired publisher keys (at most %d)", unexpired+making,
+			store.MaxPublisherKeys)
+	case len(have)+making > 2*store.MaxPublisherKeys:
+		item("publisher-key", "*", Refused, "the tenant would hold %d publisher keys, expired ones included (at most %d)", len(have)+making,
+			2*store.MaxPublisherKeys)
 	}
 	return nil
 }

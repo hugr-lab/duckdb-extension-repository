@@ -314,7 +314,9 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
   administrator lifts what should
   stay. A tenant administrator's upload by hand reaches as far: what it uploads is placed by the
   same follows and `auto` rules, without `promote`; with `publishers.tenant_keys` off no tenant
-  principal uploads, and only a server administrator adds the keys. Keys are not narrowed to names or channels; the channels
+  principal uploads, and only a server administrator (or the server's bootstrap section) adds the
+  keys. A key the bootstrap section names is added again by `kista admin bootstrap -rearm` then
+  `-adopt`: take a stolen key out of the section when it is removed. Keys are not narrowed to names or channels; the channels
   are: a production channel follows `tenant:<tenant>` in `manual` mode (or with a
   [delay](catalogue.md#hold)), `auto` is for development and staging, and a separate trust boundary
   is a separate tenant ([Publisher keys](publishing.md#publisher-keys)).
@@ -410,7 +412,8 @@ clients, with the same rules: TLS 1.2 or later, no proxy from the environment, n
 
 A server administrator may write a [credential row](upstreams.md#credential-rows) for a private
 upstream: an address kista posts a token request to, and a prefix the token is sent under. Credentials
-are the server's: a tenant writes none.
+are the server's: a tenant writes none. The server's configuration may write rows too, at a first
+start (the bootstrap section's `credentials`), and then never changes them.
 
 - **No secret at rest.** No row, answer, event or log holds one. The assertion is signed by the
   server's client key, `upstreams.client_key`, a setting; the private key never leaves its key

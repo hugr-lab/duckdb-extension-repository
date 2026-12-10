@@ -1,11 +1,17 @@
 package config
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/hugr-lab/duckdb-extension-repository/internal/credential/credspec"
 )
 
 // Spec 0020 phase 4a: the bootstrap section, checked at load.
@@ -457,5 +463,162 @@ func TestBootstrapTenantRule(t *testing.T) {
 		if _, err := load(t, c.file); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
+	}
+}
+
+// sshKey is a new Ed25519 public key's OpenSSH line, as ssh-keygen writes it in the .pub file.
+func sshKey(t *testing.T, comment string) string {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pk))) + " " + comment
+}
+
+// Spec 0053 phase 5c-6 (P39): the server's credential rows, checked at load as credential add checks a
+// row, signed by upstreams.client_key, in one name space with the file's entries; a section's upstream
+// naming one is checked as it would be naming a file entry.
+func TestBootstrapCredentialsConfig(t *testing.T) {
+	const fp = "sha256:" + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const key = "upstreams: { client_key: 'file:client.pem', credentials: [ { name: filed, prefixes: ['https://repo.example/filed/'], kind: token_file, token_file: /t } ] }\n"
+	row := func(extra string) string {
+		return "    - { name: vendor, prefix: 'https://repo.example/vendor/', token_url: 'https://login.example/oauth2/token', client_id: kista-mirror" +
+			extra + " }\n"
+	}
+	sec := func(rows, ups string) string {
+		s := base + key + "bootstrap:\n  credentials:\n" + rows
+		if ups != "" {
+			s += "  upstreams:\n" + ups
+		}
+		return s
+	}
+	repo := func(extra string) string {
+		return "    - { name: vendor, kind: repository, prefix: 'https://repo.example/vendor/prod', keys: [" + fp +
+			"], credential: vendor, platforms: [linux_amd64], extensions: [{ name: acl }]" + extra + " }\n"
+	}
+	cfg, err := Load(write(t, sec(row(", scope: 'repo.read', audience: api://repo, allow_public: true")+
+		"    - { name: other, prefix: 'https://other.example/', token_url: 'https://login.example/oauth2/token', client_id: c2 }\n",
+		repo(", visibility: public"))), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a section of credentials (and upstreams) alone is the server's
+	if b := cfg.Bootstrap; !b.Set() || b.Tenant.Name != "" || len(b.Credentials) != 2 ||
+		b.Credentials[0].Spec() != (credspec.Spec{Name: "vendor", Prefix: "https://repo.example/vendor/", TokenURL: "https://login.example/oauth2/token",
+			ClientID: "kista-mirror", Scope: "repo.read", Audience: "api://repo", AllowPublic: true}) {
+		t.Fatalf("loaded: %+v", b)
+	}
+	if _, err := Load(write(t, strings.Replace(sec(row(""), ""), "bootstrap:\n", "serve: { multi_tenant: true }\nbootstrap:\n", 1)), nil); err != nil {
+		t.Fatalf("credentials alone on a multi-tenant server: %v", err)
+	}
+	hosts := "egress: { hosts_enforce: true, hosts: [login.example] }\n"
+	for name, c := range map[string]struct{ file, want string }{
+		"no client key": {strings.Replace(sec(row(""), ""), "client_key: 'file:client.pem', ", "", 1),
+			"bootstrap.credentials: a credential row's assertion is signed by the server's client key: set upstreams.client_key"},
+		"a file entry's name": {sec(strings.Replace(row(""), "name: vendor", "name: filed", 1), ""),
+			"bootstrap.credentials[0].name: filed is upstreams.credentials' entry: one name names one credential"},
+		"client-key":       {sec(strings.Replace(row(""), "name: vendor", "name: client-key", 1), ""), "client-key is the route of the server's client key"},
+		"a bad name":       {sec(strings.Replace(row(""), "name: vendor", "name: Vendor", 1), ""), "a credential's name must match"},
+		"twice":            {sec(row("")+row(""), ""), `credential "vendor" is listed twice`},
+		"an http endpoint": {sec(strings.Replace(row(""), "https://login", "http://login", 1), ""), "token_url must be https"},
+		"a query":          {sec(strings.Replace(row(""), "/oauth2/token", "/oauth2/token?x=1", 1), ""), "token_url takes no user info, query or fragment"},
+		"an http prefix":   {sec(strings.Replace(row(""), "https://repo", "http://repo", 1), ""), "prefix must be an https URL"},
+		"no client id":     {sec(strings.Replace(row(""), ", client_id: kista-mirror", "", 1), ""), "client_id is 1 to 255 bytes"},
+		"a bad scope":      {sec(row(", scope: 'a  b'"), ""), "scope is scope tokens"},
+		"a kind":           {sec(row(", kind: client_credentials"), ""), "field kind not found"},
+		"an endpoint off the host list": {strings.Replace(sec(row(""), ""), "bootstrap:\n", strings.Replace(hosts, "login.example", "repo.example", 1)+"bootstrap:\n", 1),
+			"bootstrap.credentials[0].token_url: login.example is not on egress.hosts"},
+		"a prefix off the host list": {strings.Replace(sec(row(""), ""), "bootstrap:\n", hosts+"bootstrap:\n", 1),
+			"bootstrap.credentials[0].prefix: repo.example is not on egress.hosts"},
+		"a ceiling": {strings.Replace(sec(row("")+strings.Replace(row(""), "name: vendor", "name: second", 1), ""), "bootstrap:\n",
+			"limits: { ceilings: { credentials: 1 } }\nbootstrap:\n", 1), "bootstrap.credentials: at most 1 (limits.ceilings.credentials)"},
+		// the section's upstream naming its row: checked as one naming a file entry
+		"another prefix": {sec(row(""), strings.Replace(repo(""), "repo.example/vendor/prod", "repo.example/elsewhere", 1)),
+			`bootstrap.upstreams[0].credential "vendor" is not sent to https://repo.example/elsewhere (its prefixes)`},
+		"public without allow_public": {sec(row(""), repo(", visibility: public")),
+			`bootstrap.upstreams[0].credential "vendor" does not allow public releases (allow_public)`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load(write(t, c.file), nil); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("want %q, got %v", c.want, err)
+			}
+		})
+	}
+	// a section without credentials keeps its digest: the member is left out of the JSON
+	b := Bootstrap{Tenant: BootstrapTenant{Name: "acme"}, Credentials: []BootstrapCredential{}, PublisherKeys: []BootstrapPublisherKey{}}
+	if j, _ := json.Marshal(b.Defaulted()); string(j) != `{"tenant":{"name":"acme"}}` {
+		t.Fatalf("the section's JSON changed: %s", j)
+	}
+}
+
+// Spec 0053 phase 5c-6 (P41): the tenant's publisher keys, checked at load as tenant publisher-key add
+// checks a key; an expiry a Go duration from the apply (not the CLI's 365d), within
+// limits.ceilings.publisher_key_lifetime, written as Go prints it.
+func TestBootstrapPublisherKeysConfig(t *testing.T) {
+	k1, k2 := sshKey(t, "acl-ci"), sshKey(t, "tresor-ci")
+	sec := func(keys ...string) string {
+		return base + "bootstrap:\n  publisher_keys:\n" + strings.Join(keys, "")
+	}
+	entry := func(line, extra string) string { return "    - { public_key: '" + line + "'" + extra + " }\n" }
+	cfg, err := Load(write(t, sec(entry(k1, ", expires: 8760h"), entry(k2, ""))), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a single-tenant server's tenant's (spec 0051): publisher keys are a tenant's parts
+	if b := cfg.Bootstrap; b.Tenant.Name != "main" || len(b.PublisherKeys) != 2 {
+		t.Fatalf("loaded: %+v", b)
+	}
+	d := cfg.Bootstrap.Defaulted().PublisherKeys
+	if d[0].Expires != "8760h0m0s" || d[1].Expires != "" || cfg.Bootstrap.PublisherKeys[0].Expires != "8760h" {
+		t.Fatalf("defaulted: %+v, the section's %+v", d, cfg.Bootstrap.PublisherKeys)
+	}
+	if l, err := d[0].Lifetime(); err != nil || l != 8760*time.Hour {
+		t.Fatalf("the lifetime: %s %v", l, err)
+	}
+	// the expiry written otherwise is no change of the section
+	cfg2, err := Load(write(t, sec(entry(k1, ", expires: 525600m"), entry(k2, ""))), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j1, _ := json.Marshal(cfg.Bootstrap.Defaulted())
+	j2, _ := json.Marshal(cfg2.Bootstrap.Defaulted())
+	if string(j1) != string(j2) {
+		t.Fatalf("an expiry written otherwise changed the section:\n%s\n%s", j1, j2)
+	}
+	rsaLine := "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQDFrCnuYTp0VzLkTmxpCfeaSUdlE8NjKKsHgTgm4eTpR+4aybY5rIrs/3dFvDNg5rYK8ap4rpiUsI9N" +
+		"6CCX7JutAzn5TxZWPa79A5L3WqohZvDJkGZ4qCBSYtD2WmZSxyhqrcgw0fFZyFEUWFi6QJSgoPGiVdgXbAZKrVqczoqFXw== rsa"
+	for name, c := range map[string]struct{ file, want string }{
+		"malformed":   {sec(entry("ssh-ed25519 AAAA ci", "")), "bootstrap.publisher_keys[0].public_key: one OpenSSH public key line"},
+		"an RSA key":  {sec(entry(rsaLine, "")), "a publisher key is ssh-ed25519 or ecdsa-sha2-nistp256"},
+		"twice":       {sec(entry(k1, ""), entry(strings.Replace(k1, "acl-ci", "again", 1), "")), "publisher key \"SHA256:"},
+		"days":        {sec(entry(k1, ", expires: 365d")), `bootstrap.publisher_keys[0].expires: "365d" is no duration after the apply`},
+		"a time":      {sec(entry(k1, ", expires: '2027-12-01T00:00:00Z'")), "is no duration after the apply"},
+		"in the past": {sec(entry(k1, ", expires: -1h")), `"-1h" is no duration after the apply`},
+		"zero":        {sec(entry(k1, ", expires: 0")), `"0" is no duration after the apply`},
+		"past the ceiling": {sec(entry(k1, ", expires: 9000h")),
+			"a key expires within 8784h0m0s (limits.ceilings.publisher_key_lifetime), or never"},
+		"a lowered ceiling": {strings.Replace(sec(entry(k1, ", expires: 8760h")), "bootstrap:\n", "limits: { ceilings: { publisher_key_lifetime: 720h } }\nbootstrap:\n", 1),
+			"a key expires within 720h0m0s"},
+		"too many": {strings.Replace(sec(entry(k1, ""), entry(k2, "")), "bootstrap:\n", "limits: { ceilings: { publisher_keys: 1 } }\nbootstrap:\n", 1),
+			"bootstrap.publisher_keys: at most 1 (limits.ceilings.publisher_keys)"},
+		// a multi-tenant server's section naming them needs the tenant
+		"no tenant, multi-tenant": {strings.Replace(sec(entry(k1, "")), "bootstrap:\n", "serve: { multi_tenant: true }\nbootstrap:\n", 1),
+			"bootstrap.tenant.name is required: the section names a tenant's parts (channels, an issuer, grants, publisher keys"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load(write(t, c.file), nil); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("want %q, got %v", c.want, err)
+			}
+		})
+	}
+	// a raised ceiling takes a longer key
+	if _, err := Load(write(t, strings.Replace(sec(entry(k1, ", expires: 17520h")), "bootstrap:\n",
+		"limits: { ceilings: { publisher_key_lifetime: 17520h } }\nbootstrap:\n", 1)), nil); err != nil {
+		t.Fatalf("under a raised ceiling: %v", err)
 	}
 }
