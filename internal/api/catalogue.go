@@ -2,10 +2,8 @@ package api
 
 import (
 	"encoding/base64"
-	"errors"
 	"net/http"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -126,7 +124,9 @@ type catalogueBuildJSON struct {
 
 func (h *Handler) catalogueEntry(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	vs, err := h.o.Releases.CatalogueVersions(r.Context(), a, p["t"], reqType(r), p["source"], p["ext"])
+	// one read, the caller checked once (spec 0053 phase 5c-3): the versions, the source's label and
+	// the metadata
+	e, err := h.o.Releases.CatalogueEntryPage(r.Context(), a, p["t"], reqType(r), p["source"], p["ext"])
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
@@ -136,39 +136,27 @@ func (h *Handler) catalogueEntry(w http.ResponseWriter, r *http.Request, c calle
 		Builds  []catalogueBuildJSON `json:"builds"`
 	}
 	out := []versionJSON{}
-	for _, v := range vs {
+	for _, v := range e.Versions {
 		vj := versionJSON{Version: v.Version, Builds: []catalogueBuildJSON{}}
 		for _, b := range v.Builds {
 			vj.Builds = append(vj.Builds, catalogueBuildOf(b.Build, b.Placed))
 		}
 		out = append(out, vj)
 	}
-	// the source resolved, by the form that reaches it (spec 0053 phase 5c-1, the coordinator's review:
-	// upstream-id:<id> of a live upstream answers upstream:<name>); an entry has a build (else 404)
-	label, err := h.o.Store.SourceLabel(r.Context(), vs[0].Builds[0].Source)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	ans := map[string]any{"source": label, "name": p["ext"], "versions": out}
+	// the source by the form that reaches it, whichever form the path named (spec 0053 phase 5c-1)
+	ans := map[string]any{"source": e.Label, "name": p["ext"], "versions": out}
 	if t := shownType(reqType(r)); t != "" {
 		ans["package_type"] = t
 	}
-	// spec 0036: the entry's metadata, when the caller reads it (every catalogue reader does)
-	switch m, err := h.o.Releases.EntryMeta(r.Context(), a, p["t"], reqType(r), p["source"], p["ext"]); {
-	case err == nil:
-		for k, v := range map[string]string{"summary": m.Summary, "docs": m.Docs, "homepage": m.Homepage, "repository": m.Repository,
-			"license": m.License} { // spec 0050: the links and the licence text beside the summary
-			if v != "" {
-				ans[k] = v
-			}
+	// spec 0036: the entry's metadata; spec 0050: the links and the licence text beside the summary
+	for k, v := range map[string]string{"summary": e.Meta.Summary, "docs": e.Meta.Docs, "homepage": e.Meta.Homepage,
+		"repository": e.Meta.Repository, "license": e.Meta.License} {
+		if v != "" {
+			ans[k] = v
 		}
-		if ic := iconOf(m.EntryMeta); ic != nil {
-			ans["icon"] = ic
-		}
-	case !errors.Is(err, authz.ErrDenied) && !errors.Is(err, store.ErrNotFound):
-		h.fail(w, err)
-		return
+	}
+	if ic := iconOf(e.Meta); ic != nil {
+		ans["icon"] = ic
 	}
 	reply(w, r, http.StatusOK, ans, "", noStore)
 }

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -55,13 +56,21 @@ type catalogueReader struct {
 // reads reports whether the reader reads a channel's rules and placements.
 func (r catalogueReader) reads(channel string) bool { return r.channels == nil || r.channels[channel] }
 
+// holder gives what an actor holds in a tenant, read once (authz.Grants, the API's authorizer; the
+// CLI's authz.ServerAdmin admits the OS as a tenant administrator and nobody else, so it needs none).
+type holder interface {
+	Held(ctx context.Context, a authz.Actor, tenant string) (auth.Held, error)
+}
+
 // mayReadCatalogue admits the catalogue's readers in a tenant (spec 0053 phase 5c-3, P34): a tenant
 // administrator (a server administrator, the OS) reads every channel's rules and placements; a
-// principal administering whole channels of packageType ("": of any type, the sources list) reads
-// theirs, each channel checked as its own routes check it (admin on the channel), as the channels'
-// order is read (a channel's administrator of another type reads none of this type's). Anyone else,
-// an extension's administrator and an install-only principal among them, is authz.ErrDenied (404).
-func (s *Service) mayReadCatalogue(ctx context.Context, a authz.Actor, tenant, packageType string) (catalogueReader, error) {
+// principal holding admin on whole channels, of any package type (a tenant-wide grant of one type
+// covers that type's channels), reads theirs, each channel tested against what the principal holds,
+// read once (authz.Covers, as the channel's own routes test it). Anyone else, an extension's or an
+// extension group's administrator, an auditor, a promote or install holder, is authz.ErrDenied (404).
+// With first, it stops at the first channel admitted: enough to admit a read that names no channel
+// (an entry's metadata and icon), its reader's channels left out.
+func (s *Service) mayReadCatalogue(ctx context.Context, a authz.Actor, tenant string, first bool) (catalogueReader, error) {
 	err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: tenant})
 	if err == nil {
 		t, err := s.Store.GetTenant(ctx, tenant)
@@ -70,20 +79,29 @@ func (s *Service) mayReadCatalogue(ctx context.Context, a authz.Actor, tenant, p
 	if !errors.Is(err, authz.ErrDenied) {
 		return catalogueReader{}, err
 	}
+	h, ok := s.Authz.(holder)
+	if !ok {
+		return catalogueReader{}, err
+	}
+	held, herr := h.Held(ctx, a, tenant)
+	if herr != nil {
+		return catalogueReader{}, herr
+	}
+	// a channel is covered by a grant carrying admin only (a group's grant covers no channel)
+	if !slices.ContainsFunc(held.Grants, func(g store.Grant) bool { return slices.Contains(g.Verbs, store.VerbAdmin) }) {
+		return catalogueReader{}, err
+	}
 	chs, err := s.Store.ListChannels(ctx, tenant)
 	if err != nil {
 		return catalogueReader{}, err
 	}
 	admin := map[string]bool{}
-	for _, c := range chs {
-		if packageType != "" && c.PackageType != packageType {
-			continue
-		}
-		switch err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: tenant, Channel: c.Name}); {
-		case err == nil:
+	for _, c := range store.KnownChannels(chs) {
+		if authz.Covers(held, store.VerbAdmin, authz.Resource{Tenant: tenant, Channel: c.Name, PackageType: c.PackageType}) {
 			admin[c.Name] = true
-		case !errors.Is(err, authz.ErrDenied):
-			return catalogueReader{}, err
+			if first {
+				break
+			}
 		}
 	}
 	if len(admin) == 0 {
@@ -101,7 +119,7 @@ func (s *Service) mayReadCatalogue(ctx context.Context, a authz.Actor, tenant, p
 // deleted tenant's while the sources list names it); one no form resolves names nothing (spec 0053
 // phase 5c-1: every label an answer gives resolves).
 func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageType string, sources []string, name string) ([]CatalogueEntry, error) {
-	rd, err := s.mayReadCatalogue(ctx, a, tenant, packageType)
+	rd, err := s.mayReadCatalogue(ctx, a, tenant, false)
 	if err != nil {
 		return nil, err
 	}
@@ -185,9 +203,9 @@ func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageT
 // 2026-12-10): those with a build in the catalogue, removed ones included, the tenant's own source,
 // marked own, and every live upstream (spec 0053 phase 5b-6: the server's), each with what a follow
 // and a passthrough channel depend on. The catalogue's readers' (mayReadCatalogue: a tenant's
-// administrators, and its channels' administrators of any type, spec 0053 phase 5c-3).
+// administrators, and its channels' administrators, spec 0053 phase 5c-3).
 func (s *Service) CatalogueSources(ctx context.Context, a authz.Actor, tenant string) ([]store.CatalogueSource, error) {
-	rd, err := s.mayReadCatalogue(ctx, a, tenant, "")
+	rd, err := s.mayReadCatalogue(ctx, a, tenant, true) // it names no channel
 	if err != nil {
 		return nil, err
 	}
@@ -200,29 +218,65 @@ func (s *Service) CatalogueSources(ctx context.Context, a authz.Actor, tenant st
 // while the sources list names it (phase 5c-1: store.ResolveListedSource, every caller of a tenant's
 // route alike).
 func (s *Service) CatalogueVersions(ctx context.Context, a authz.Actor, tenant, packageType, source, name string) ([]CatalogueVersion, error) {
-	rd, err := s.mayReadCatalogue(ctx, a, tenant, packageType)
+	rd, err := s.mayReadCatalogue(ctx, a, tenant, false)
 	if err != nil {
 		return nil, err
 	}
-	t := rd.t
+	_, vs, err := s.catalogueVersions(ctx, rd, packageType, source, name)
+	return vs, err
+}
+
+// EntryPage is an entry as its read answers it (GET …/catalogue/{source}/extensions/{ext}): its
+// source by the form that reaches it, its versions as CatalogueVersions answers them, and its
+// metadata (spec 0036; zero for none).
+type EntryPage struct {
+	Label    string
+	Versions []CatalogueVersion
+	Meta     store.EntryMeta
+}
+
+// CatalogueEntryPage reads an entry's page, the caller checked once (spec 0053 phase 5c-3: the
+// coordinator's review): CatalogueVersions' answer, the source's label and the entry's metadata.
+func (s *Service) CatalogueEntryPage(ctx context.Context, a authz.Actor, tenant, packageType, source, name string) (EntryPage, error) {
+	rd, err := s.mayReadCatalogue(ctx, a, tenant, false)
+	if err != nil {
+		return EntryPage{}, err
+	}
+	src, vs, err := s.catalogueVersions(ctx, rd, packageType, source, name)
+	if err != nil {
+		return EntryPage{}, err
+	}
+	// the source resolved, by the form that reaches it (spec 0053 phase 5c-1, the coordinator's
+	// review: upstream-id:<id> of a live upstream answers upstream:<name>)
+	label, err := s.Store.SourceLabel(ctx, src)
+	if err != nil {
+		return EntryPage{}, err
+	}
+	m, _, err := s.Store.EntryMeta(ctx, packageType, src, name)
+	return EntryPage{Label: label, Versions: vs, Meta: m}, err
+}
+
+// catalogueVersions reads an entry's versions for a reader admitted (CatalogueVersions), and the
+// source resolved.
+func (s *Service) catalogueVersions(ctx context.Context, rd catalogueReader, packageType, source, name string) (string, []CatalogueVersion, error) {
 	src, err := s.Store.ResolveListedSource(ctx, source)
 	if errors.Is(err, store.ErrNoSource) {
 		// a removed upstream's entries are reached by its id (upstream-id:<id>), not its name
-		return nil, fmt.Errorf("%w: no source %q", store.ErrNotFound, source)
+		return "", nil, fmt.Errorf("%w: no source %q", store.ErrNotFound, source)
 	}
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	builds, err := s.Store.SourceBuilds(ctx, packageType, src, name)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if len(builds) == 0 {
-		return nil, fmt.Errorf("%w: no build of %s from %s", store.ErrNotFound, name, source)
+		return "", nil, fmt.Errorf("%w: no build of %s from %s", store.ErrNotFound, name, source)
 	}
-	placed, err := s.Store.BuildPlacements(ctx, t.ID, packageType, src, name)
+	placed, err := s.Store.BuildPlacements(ctx, rd.t.ID, packageType, src, name)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	byVer := map[string]*CatalogueVersion{}
 	var out []*CatalogueVersion
@@ -252,5 +306,5 @@ func (s *Service) CatalogueVersions(ctx context.Context, a authz.Actor, tenant, 
 		})
 		res[i] = *v
 	}
-	return res, nil
+	return src, res, nil
 }

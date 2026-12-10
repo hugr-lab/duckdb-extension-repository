@@ -115,7 +115,7 @@ var writes = map[string]map[string][]audit.Kind{
 		"SetDecision": {"decision.set"}, "ClearDecision": {"decision.clear"}, "Decisions": nil, "ChannelDecisions": nil,
 		"Place":     {"release.place", "source.set"},
 		"PlaceRule": {"release.place"}, "Catalogue": nil, "CatalogueSources": nil,
-		"CatalogueVersions": nil, "NewBodyRoom": nil, "AddToCatalogue": {"catalogue.arrival"}, "PurgeEntry": {"catalogue.purge"}, "TrimLanded": nil,
+		"CatalogueVersions": nil, "CatalogueEntryPage": nil, "NewBodyRoom": nil, "AddToCatalogue": {"catalogue.arrival"}, "PurgeEntry": {"catalogue.purge"}, "TrimLanded": nil,
 		"PurgeBuild": {"catalogue.purge", "release.purge"}, // spec 0053 phase 5b-1: a taken-back build's dead releases dropped first
 		"SetFollow":  {"follow.set"}, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
 		"PlaceFollow":    {"source.set", "release.place", "follow.skip"},

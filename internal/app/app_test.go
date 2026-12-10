@@ -10,12 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
@@ -288,5 +290,47 @@ func TestFetchSettingsWiring(t *testing.T) {
 		MaxPerTenant: config.DefaultUpstreamPullMaxPerTenant, TenantPerMinute: config.DefaultUpstreamPullTenantPerMinute,
 		NegativeMax: config.DefaultUpstreamNegativeMax}) {
 		t.Fatalf("the defaults: %+v", l)
+	}
+}
+
+// The API's authorizer gives what a principal holds (Held), through the services WithAuthz makes:
+// a channel's administrator reads the catalogue by it (spec 0053 phase 5c-3, the coordinator's
+// review), and an authorizer wrapping it without forwarding Held would leave the reader at 404.
+func TestAPIAuthorizerHolds(t *testing.T) {
+	cfg := config.Default()
+	cfg.Store = config.Store{Kind: "sqlite", SQLite: config.SQLite{Path: "/tmp/x.db"}, Migrate: "auto", Login: config.Login{Kind: "password"}}
+	st := storetest.SQLite(t)
+	svc, err := NewServices(cfg, st, authz.ServerAdmin{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	osAdmin := authz.Actor{Kind: authz.ActorOS, ID: "1:t"}
+	tn, err := svc.Tenants.CreateTenant(ctx, osAdmin, "main", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"prod", "staging"} {
+		if _, err := svc.Tenants.CreateChannel(ctx, osAdmin, "main", c, store.ChannelSigned, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is := store.Issuer{TenantID: tn.ID, Name: "corp", URL: "https://idp.example", JWKSURI: "https://idp.example/jwks",
+		Algorithms: []string{"RS256"}, CreatedBy: osAdmin.String()}
+	if err := st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertIssuer(ctx, &is) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Auth.AddGrant(ctx, osAdmin, "main", "subject:corp|carl", []string{store.VerbAdmin}, tenants.GrantOn{Channel: "prod"}); err != nil {
+		t.Fatal(err)
+	}
+	carl := authz.Actor{Kind: authz.ActorPrincipal, ID: "main/" + is.ID + "|carl", Tenant: "main",
+		Principals: auth.Principals{{IssuerID: is.ID, Kind: store.PrincipalSubject, Value: "carl"}: true}}
+	az := APIAuthorizer(st, &auth.TenantAuths{Store: st})
+	if _, err := svc.WithAuthz(az).Releases.CatalogueSources(ctx, carl, "main"); err != nil {
+		t.Fatalf("a channel's administrator through the API's authorizer: %v", err)
+	}
+	// a decorator that forwards Allow only: the channel's administrator is refused
+	dropped := struct{ authz.Authorizer }{az}
+	if _, err := svc.WithAuthz(dropped).Releases.CatalogueSources(ctx, carl, "main"); !errors.Is(err, authz.ErrDenied) {
+		t.Fatalf("an authorizer without Held: %v", err)
 	}
 }

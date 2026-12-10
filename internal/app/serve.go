@@ -82,7 +82,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	auths, snaps := &auth.TenantAuths{Store: st}, &release.Snapshots{Store: st}
-	grants := authz.Grants{Store: st, Auths: auths}
+	grants := APIAuthorizer(st, auths)
 	// one read of the issuer records: the CI issuer warning here, the host list's below
 	issuerRecs, ierr := st.IssuerURLs(ctx)
 	if ierr != nil {
